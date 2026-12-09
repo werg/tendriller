@@ -27,13 +27,6 @@ export async function releaseBlobRefs(session, release, { mirror } = {}) {
   if (!root) return new Map();
   const { ContentAddressedStore, MemoryBytesStore, decodeTreeNode } = await import('@chronolog/peer-session/kernel');
   let payload = (await session?.readCasPayload?.(root, 'public').catch(() => null))?.payload ?? null;
-  // A session attached to the agent program (the CLI's `publication-recover`) has no CAS of its
-  // own: read the tree node from the owner's (`cas.get`, `createSourceOwnerExtensions`), where
-  // the release retainer keeps it after the host pruned the release.
-  if (!payload && typeof session?.readCasPayload !== 'function' && typeof session?.extensions?.call === 'function') {
-    const node = await session.extensions.call('cas.get', [root, 'public']).catch(() => null);
-    payload = node?.bytes instanceof Uint8Array ? node.bytes : null;
-  }
   if (!payload && typeof mirror?.fetchNode === 'function') {
     const node = await mirror.fetchNode(root).catch(() => null);
     if (node) {
@@ -229,97 +222,6 @@ export async function recoverPublication(session, release, options = {}) {
     fromHost,
     fromPeers,
   };
-}
-
-/** Every release `$publications` retains: each branch's current release and history, newest first. */
-async function retainedReleases(session) {
-  const view = (await session.query('$publications', {}))?.value ?? null;
-  const out = new Map();
-  for (const entry of Object.values(view?.branches ?? {})) {
-    for (const release of [entry?.current, ...[...(entry?.history ?? [])].reverse()]) {
-      if (release && typeof release.opId === 'string' && Array.isArray(release.files) && !out.has(release.opId)) out.set(release.opId, release);
-    }
-  }
-  return [...out.values()];
-}
-
-/**
- * Keep every release `$publications` retains recoverable from this peer: each file as a pinned
- * public CAS blob and the release's `treeRoot` tree node in the local CAS, so `recoverPublication`
- * finds them after the host prunes a version (it keeps three). Run by the agent program, the
- * always-on peer. A file's bytes come from this peer's content (a session publish already put
- * them), else from `spool.read(sha256)`: the workspace's content-addressed copy of files it
- * published without a live session (deploy-time releases, `tendril page publish`). A release is
- * retained only when the files rebuild its signed `treeRoot` exactly; one still missing bytes
- * is retried on the next change or peer link.
- */
-export function attachReleaseRetainer(session, { spool, mirror, signal, fileTimeoutMs = 15_000 } = {}) {
-  if (!session || typeof session.content?.put !== 'function' || typeof session.query !== 'function' || !session.cas?.put) {
-    return Object.freeze({ retainNow: async () => ({ retained: 0, pending: 0 }), close() {} });
-  }
-  const retained = new Set();
-  let closed = false, running = null, again = false;
-  const fileBytes = async (file, blobRef) => {
-    // The local spool first: a deploy-time release's files are there, and asking peers for blobs
-    // nobody holds would cost the per-file timeout for every file of the release.
-    const spooled = await spool?.read?.(file.hash).catch(() => null);
-    if (spooled && spooled.byteLength === file.size && await matchesHash(spooled, file.hash)) return spooled;
-    const hash = CAS_REF.exec(blobRef ?? '')?.[1];
-    if (!hash) return null;
-    const timeout = AbortSignal.timeout(fileTimeoutMs);
-    const fetched = await session.content.get(hash, { expectedBytes: file.size, cache: true,
-      signal: signal ? AbortSignal.any([signal, timeout]) : timeout }).catch(() => null);
-    return fetched && await matchesHash(fetched, file.hash) ? fetched : null;
-  };
-  const retainOne = async release => {
-    // The tree node from this peer, else the host's CAS mirror (it serves the served releases' trees).
-    const refs = await releaseBlobRefs(session, release, mirror ? { mirror } : {});
-    const entries = [];
-    for (const file of release.files) {
-      checkFile(file);
-      const bytes = await fileBytes(file, refs.get(file.path));
-      if (!bytes) return false;
-      entries.push({ path: file.path, bytes, type: file.type });
-    }
-    const { preparePublication } = await import('./publication.mjs');
-    const prepared = await preparePublication(entries);
-    if (prepared.treeRoot !== release.treeRoot) return false;
-    for (const bytes of prepared.blobs) {
-      const info = await session.content.put(bytes, { visibility: 'public', ...(signal ? { signal } : {}) });
-      if (typeof session.content.pin === 'function') await session.content.pin(info).catch(() => {});
-    }
-    await session.cas.put(prepared.tree.bytes, prepared.tree.links, 'public');
-    for (const file of release.files) await spool?.remove?.(file.hash).catch(() => {});
-    return true;
-  };
-  const pass = async () => {
-    let count = 0, pending = 0;
-    for (const release of await retainedReleases(session)) {
-      if (closed || signal?.aborted) break;
-      if (retained.has(release.opId)) continue;
-      if (typeof release.treeRoot !== 'string' || !CAS_REF.test(release.treeRoot)) { retained.add(release.opId); continue; }
-      if (await retainOne(release).catch(() => false)) { retained.add(release.opId); count++; } else pending++;
-    }
-    return { retained: count, pending };
-  };
-  const retainNow = () => {
-    if (closed || signal?.aborted) return Promise.resolve({ retained: 0, pending: 0 });
-    if (running) { again = true; return running; }
-    running = pass().catch(() => ({ retained: 0, pending: 0 })).finally(() => {
-      running = null;
-      if (again && !closed) { again = false; void retainNow(); }
-    });
-    return running;
-  };
-  const offChange = typeof session.onChange === 'function' ? session.onChange(change => {
-    const changed = change?.changedTopics;
-    if (!Array.isArray(changed) || changed.includes('$publications')) void retainNow();
-  }) : () => {};
-  const offPeer = typeof session.onPeerLink === 'function' ? session.onPeerLink(ev => { if (ev?.type === 'connected') void retainNow(); }) : () => {};
-  void retainNow();
-  const close = () => { closed = true; offChange(); offPeer(); };
-  signal?.addEventListener('abort', close, { once: true });
-  return Object.freeze({ retainNow, close });
 }
 
 function collectContentRefs(value, out, depth = 0) {
