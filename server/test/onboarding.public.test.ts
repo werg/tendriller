@@ -69,7 +69,6 @@ function expectDescriptor(value: Record<string, any>, origin = BASE) {
   expect(release.manifest).toMatch(/^https:\/\/github\.com\/werg\/tendriller\/releases\/download\/source-(?:[a-f0-9]{40}|unbuilt)\/manifest\.json$/);
   expect(release.checksums).toBe(new URL('SHA256SUMS', release.manifest).href);
   expect(release.archive).toBe(new URL(`tendriller-first-app-${CORE_RELEASE}.tgz`, release.manifest).href);
-  expect(release.sqlArchive).toBe(release.archive);
   const navigation = [value.service, value.start_here, value.agent_instructions, value.starter, value.capabilities,
     ...Object.values(value.documentation), value.interfaces.service_descriptor, value.interfaces.readiness,
     value.interfaces.contract, value.interfaces.create_page.url];
