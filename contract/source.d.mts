@@ -1,4 +1,26 @@
-import type { ApplicationSession, GitIdentity, JsonValue } from '@chronolog/peer-session';
+import type { GitIdentity } from '@chronolog/peer-session';
+import type { ContentAddressedStore } from '@chronolog/peer-session/kernel';
+
+/**
+ * A page log session as the repository uses it: the page's content, its topic queries and writes,
+ * and the page owner's extensions (`source.meta|init`, `branches.list|setPolicy|route`,
+ * `privatePub.list`; session/log-source.mjs).
+ */
+export interface SourceSession {
+  readonly identity: { readonly publicKey: string };
+  readonly content: {
+    put(bytes: Uint8Array, options?: Record<string, unknown>): Promise<SourceContentRef>;
+    get(ref: SourceContentRef): Promise<Uint8Array | null>;
+  };
+  query(topic: string, input?: unknown): Promise<unknown>;
+  submit(params: { readonly operationId?: string; readonly updates: readonly { readonly topic: string; readonly input: unknown }[] }): Promise<{
+    readonly id: string;
+    readonly operationId?: string;
+    materialized(): Promise<{ readonly outcome: string; readonly rejectionCode?: string | null }>;
+  }>;
+  readonly operations?: { get?(operationId: string): Promise<{ materialized(): Promise<{ readonly outcome: string; readonly rejectionCode?: string | null }> } | null | undefined> };
+  readonly extensions: { call(name: string, args?: readonly unknown[]): Promise<any> };
+}
 
 export declare const SOURCE_TOPIC: 'source';
 export declare const SOURCE_FORMAT: 'chronolog-source/v2';
@@ -8,9 +30,7 @@ export declare const PAGE_MANIFEST_FILE: 'tendril.json';
 export declare const PAGE_MANIFEST_FORMAT: 'tendriller-page/v1';
 export declare const MAX_COMMITS_PER_PUSH: 256;
 export declare const MAX_SOURCE_PAGE: 256;
-/** The build a release made from a page's source names (`profile: 'external'`, trust-only). */
-export declare const SOURCE_BUILD_FN: 'tendriller/page-build@1';
-/** The `$reducers` binding a page's source repository uses (added on first write). */
+/** The program a page log binds its `source` topic to (on the first push). */
 export declare const SOURCE_BINDING: { readonly module: 'chronolog/source'; readonly export: 'sourceRepo' };
 export declare const DEFAULT_SOURCE_IGNORE: readonly string[];
 
@@ -110,33 +130,22 @@ export interface SourcePushResult {
 }
 
 /** Every regular file of a public source tree read from CAS alone, verified against Git SHAs. */
-export declare function readPublicSourceTree(cas: ApplicationSession['cas'], treeHash: string): Promise<Map<string, { readonly mode: string; readonly bytes: Uint8Array }>>;
+export declare function readPublicSourceTree(cas: Pick<ContentAddressedStore, 'get'>, treeHash: string): Promise<Map<string, { readonly mode: string; readonly bytes: Uint8Array }>>;
 
 export interface SourceRepo {
   readonly privateLog: boolean;
   isPrivateLog(): Promise<boolean>;
-  /** The session's public CAS; null on a page log once known (its content goes through the log). */
-  readonly cas: Pick<ApplicationSession['cas'], 'put' | 'get' | 'has'> | null;
-  /** The CAS a build is recorded in for a derivation; null on a page log, whose releases name none. */
-  buildCas(): Promise<Pick<ApplicationSession['cas'], 'put' | 'get' | 'has'> | null>;
-  /** Bind the `source` topic (on a page log: the page owner's `source.init`, needing `bind`); writes call it first. Reads of an unbound page return an empty repository. */
-  init(options?: { readonly operationId?: string }): Promise<{ readonly topic: string; readonly bound: true; readonly created: boolean; readonly opId?: string }>;
-  initialized(): boolean;
+  /** The CAS a build is recorded in: always null, a release on the page log names no derivation. */
+  buildCas(): Promise<null>;
+  /** Bind the `source` topic (the page owner's `source.init`, needing `bind`); writes call it first. Reads of an unbound page return an empty repository. */
+  init(): Promise<{ readonly topic: string; readonly bound: true; readonly created: boolean }>;
   isInitialized(): Promise<boolean>;
-  /** Store the publication derivation (source commit tree -> published tree) of `ref`'s commit; private pages salt the input. Pass `derivation` to `publishPage`. */
-  derivation(options?: {
-    readonly ref?: string;
-    /** A pinned builder `cas:sha256-…` ref (profile `wasi-cas-v1`, verifiable), or an external builder id (default SOURCE_BUILD_FN, trust-only). */
-    readonly fn?: string;
-    readonly profile?: 'wasi-cas-v1' | 'quickjs-inline' | 'external';
-    readonly params?: Readonly<Record<string, JsonValue>>;
-    /** Further named public inputs (`deps`, `lock`). */
-    readonly inputs?: Readonly<Record<string, string>>;
-  }): Promise<{ readonly commitSha: string; readonly treeHash: string; readonly derivation: string | null; readonly verifiable: boolean }>;
-  /** The served release's provenance against `ref` (or `branch`): `drift` is true when its source tree is not `ref`'s (null when unknown, with `reason`). */
+  /** The commit a publication of `ref` builds; a release on the page log names no derivation (`derivation: null`, `verifiable: false`). */
+  derivation(options?: { readonly ref?: string }): Promise<{ readonly commitSha: string; readonly treeHash: string; readonly derivation: null; readonly verifiable: false }>;
+  /** The published release of `branch` beside `ref`'s head (`source` and `drift` null: `reason: 'no_derivation'`). */
   publication(options?: { readonly ref?: string; readonly branch?: string }): Promise<SourcePublication>;
-  /** List published branches & policies from `$publications` together with source branch heads. */
-  branches(): Promise<{ readonly defaultBranch: string; readonly routes: Readonly<Record<string, string>>; readonly branches: readonly { readonly name: string; readonly sourceSha: string | null; readonly published: { readonly branch?: string; readonly revision?: number; readonly opId?: string; readonly timestampMs?: number; readonly derivation: string | null; readonly treeRoot: string | null; readonly visibility?: 'public' | 'private'; readonly group?: string } | null; readonly policy: Record<string, unknown> | null }[] }>;
+  /** Published branches and their policies (the log's releases, routes and read rules) beside source branch heads. */
+  branches(): Promise<{ readonly defaultBranch: string; readonly routes: Readonly<Record<string, string>>; readonly branches: readonly { readonly name: string; readonly sourceSha: string | null; readonly published: SourcePublished | null; readonly policy: Record<string, unknown> | null }[] }>;
   /** All verified regular files of `ref` (skipping symlinks & submodules). */
   readAllFiles(ref?: string): Promise<{ readonly commit: SourceCommit; readonly files: Map<string, { readonly mode: string; readonly bytes: Uint8Array }> }>;
   summary(): Promise<{ readonly initialized: boolean; readonly format: string; readonly defaultBranch: string; readonly head: string | null; readonly refCount: number; readonly commitCount: number; readonly mirror: { readonly url: string; readonly lastSha?: string } | null }>;
@@ -219,16 +228,23 @@ export interface SourceRepo {
   }>;
 }
 
-export declare function createSourceRepo(session: ApplicationSession, options?: { readonly topic?: string }): SourceRepo;
-export declare function createSourceOwnerExtensions(session: ApplicationSession): { call(name: string, args?: readonly unknown[]): Promise<unknown> };
+export declare function createSourceRepo(session: SourceSession, options?: { readonly topic?: string }): SourceRepo;
+/** A branch's published release: public, or a private page's release under its key group. */
+export interface SourcePublished {
+  readonly branch: string;
+  readonly revision?: number;
+  readonly treeRoot: string | null;
+  readonly derivation: null;
+  readonly visibility: 'public' | 'private';
+  readonly group?: string;
+}
 export interface SourcePublication {
-  readonly branch?: string;
-  readonly published: { readonly branch?: string; readonly revision: number; readonly opId: string; readonly treeRoot: string | null; readonly derivation: string | null; readonly signer: string | null;
-    /** The release's build: pinned (`verifiable: true`, re-derivable) or external (trust-only, with a `note`). */
-    readonly build?: { readonly fn: string; readonly profile: string; readonly verifiable: boolean; readonly note?: string } } | null;
+  readonly branch: string;
+  readonly published: SourcePublished | null;
   readonly head: { readonly commitSha: string; readonly treeHash: string } | null;
-  /** The source tree (`cas:sha256-…`) the release's derivation names. */
-  readonly source: string | null;
+  /** Always null: a release on the page log names no derivation, so its source tree is unknown. */
+  readonly source: null;
+  /** True when the branch has a head and no release; otherwise null (unknown). */
   readonly drift: boolean | null;
-  readonly reason?: 'no_derivation' | 'derivation_unavailable' | 'no_source_input' | 'source_key_unavailable';
+  readonly reason?: 'no_derivation';
 }

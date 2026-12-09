@@ -7,8 +7,10 @@
 // against the Git SHAs the commit names and unchanged subtrees are never stored twice.
 //
 // `createSourceRepo(session)` is the single interface for the CLI, `git-remote-tendril`, hosted and
-// stdio MCP and the browser kit. It works in Node, browsers, Workers and hosted MCP (zero `node:*`).
-import { computeBlobDagHash, decodeDerivationNode, encodeGitCommitPayload, openSaltedDerivationInput, parseCasRef, putPublicationDerivation, readBlobDag, sha1Bytes } from '@chronolog/peer-session/kernel';
+// stdio MCP and the browser kit, over a page log session whose owner serves `source.meta|init`
+// and `branches.*` (session/log-source.mjs). It works in Node, browsers, Workers and hosted MCP
+// (zero `node:*`).
+import { computeBlobDagHash, encodeGitCommitPayload, parseCasRef, readBlobDag, sha1Bytes } from '@chronolog/peer-session/kernel';
 
 export const SOURCE_TOPIC = 'source';
 export const SOURCE_FORMAT = 'chronolog-source/v2';
@@ -19,9 +21,7 @@ export const PAGE_MANIFEST_FORMAT = 'tendriller-page/v1';
 /** The reducer's per-operation commit bound; longer pushes are split into storing chunks. */
 export const MAX_COMMITS_PER_PUSH = 256;
 export const MAX_SOURCE_PAGE = 256;
-/** The build a release made from a page's source names (external, trust-only): its `fn` is this id's public CAS node. */
-export const SOURCE_BUILD_FN = 'tendriller/page-build@1';
-/** The `$reducers` binding of a page's source repository. */
+/** The program a page log binds its `source` topic to. */
 export const SOURCE_BINDING = Object.freeze({ module: 'chronolog/source', export: 'sourceRepo' });
 
 const encoder = new TextEncoder();
@@ -280,146 +280,50 @@ export async function readPublicSourceTree(cas, treeHash) {
 }
 
 export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
-  if (!session?.content || typeof session.query !== 'function') throw failure('source_session_invalid', 'createSourceRepo needs an application session with content.');
-  let cachedPrivateLog = typeof session.genesis?.privateLog === 'boolean' ? session.genesis.privateLog : null;
+  if (!session?.content || typeof session.query !== 'function' || typeof session.extensions?.call !== 'function') {
+    throw failure('source_session_invalid', 'createSourceRepo needs a page log session with content and its owner (source.meta).');
+  }
   const trees = boundedMap(4096); // tree sha -> { entries: [{ name, mode, sha, ref }], files, bytes }
   const objects = boundedMap(262_144); // git sha -> content reference (blobs and trees)
 
-  const topicState = async name => {
-    if (typeof session.topic === 'function') return await session.topic(name);
-    return (await session.query(name))?.value ?? null;
-  };
-  const isPrivateLog = async () => {
-    if (cachedPrivateLog !== null) return cachedPrivateLog;
-    if (typeof session.extensions?.call === 'function') {
-      try {
-        const meta = await session.extensions.call('source.meta', []);
-        if (typeof meta?.privateLog === 'boolean') return (cachedPrivateLog = meta.privateLog);
-      } catch { /* fall through */ }
-    }
-    // A private log's genesis always defines the default key group. Unknown is never public:
-    // a failed read must not turn private source into public CAS blobs.
-    let keys;
-    try { keys = await topicState('$keys'); }
-    catch (error) { throw failure('source_visibility_unknown', `Cannot tell whether this page's source is private (${error?.message ?? error}); refusing to store it.`); }
-    return (cachedPrivateLog = Boolean(keys?.groups?.default));
-  };
-  const publicCas = session.cas ?? (typeof session.extensions?.call === 'function' ? {
-    put: (bytes, links = [], partition = 'public') => session.extensions.call('cas.put', [bytes, links, partition]),
-    get: (hash, partition = 'public') => session.extensions.call('cas.get', [hash, partition]),
-    has: (hash, partition = 'public') => session.extensions.call('cas.has', [hash, partition]),
-  } : null);
-
-  // On a page log the page's owner answers for the repository's binding (`source.meta|init`,
+  // The page's owner answers for the repository's binding (`source.meta|init`,
   // session/log-source.mjs) and its published branches (`branches.*`, the log's releases, routes
-  // and read policies); releases there name no derivation.
-  let logMetaRead = null, logKnown = false, logBound = false;
+  // and read policies); releases on the log name no derivation.
   const ownerCall = (name, args = []) => session.extensions.call(name, args);
-  const logMeta = async () => {
-    if (typeof session.extensions?.call !== 'function') return null;
-    logMetaRead ??= ownerCall('source.meta').then(meta => (meta?.log === true ? meta : null), () => null);
-    const meta = await logMetaRead;
-    if (meta) { logKnown = true; logBound ||= meta.bound === true; }
-    return meta;
+  let metaRead = null, meta = null;
+  const sourceMeta = async () => {
+    metaRead ??= ownerCall('source.meta').then(value => {
+      if (value?.log !== true || typeof value.privateLog !== 'boolean') throw failure('source_session_invalid', 'This session\'s owner does not serve a page log\'s source (source.meta).');
+      return (meta = value);
+    }, error => { metaRead = null; throw error; });
+    return metaRead;
   };
-
-  // The binding is added on first write (`init`), so pages without source never load SQLite.
-  // Direct sessions return topic state synchronously; attached WorkerApplicationSessions return a Promise.
-  const PRIVATE_REDUCERS_DEFAULT = 'chronolog.reducers.default';
-  const HEX64 = /^[0-9a-f]{64}$/u;
-  const syncGroup = () => {
-    if (typeof session.groups?.groupOf === 'function') {
-      const value = session.groups.groupOf(topic);
-      if (value && typeof value.then === 'function') return null;
-      if (typeof value === 'string' && HEX64.test(value)) return value;
-    }
-    const pub = session.topic?.('$reducers');
-    if (pub && typeof pub.then === 'function') return null;
-    if (typeof pub?.topics?.[topic]?.group === 'string' && HEX64.test(pub.topics[topic].group)) return pub.topics[topic].group;
-    return 'default';
+  // Unknown is never public: a failed read must not turn private source into public content.
+  const isPrivateLog = async () => {
+    try { return (await sourceMeta()).privateLog; }
+    catch (error) { throw failure('source_visibility_unknown', `Cannot tell whether this page's source is private (${error?.message ?? error}); refusing to store it.`); }
   };
-  const sourceGroup = async () => {
-    const sync = syncGroup();
-    if (sync !== null && sync !== 'default') return sync;
-    if (typeof session.groups?.groupOf === 'function') {
-      const value = await Promise.resolve(session.groups.groupOf(topic)).catch(() => null);
-      if (typeof value === 'string' && HEX64.test(value)) return value;
-    }
-    const pub = await topicState('$reducers').catch(() => null);
-    if (typeof pub?.topics?.[topic]?.group === 'string' && HEX64.test(pub.topics[topic].group)) return pub.topics[topic].group;
-    return 'default';
-  };
-  const syncBound = () => {
-    if (logKnown) return logBound ? true : null;
-    const grp = syncGroup();
-    if (grp === null) return null;
-    if (grp !== 'default') return true;
-    const pub = session.topic?.('$reducers');
-    if (pub && typeof pub.then === 'function') return null;
-    if (pub?.topics?.[topic]) return true;
-    const priv = session.topic?.(PRIVATE_REDUCERS_DEFAULT);
-    if (priv && typeof priv.then === 'function') return null;
-    return Boolean(priv?.topics?.[topic]);
-  };
+  let bound = false;
   const isBound = async () => {
-    if (await logMeta()) {
-      if (!logBound) logBound = (await ownerCall('source.meta'))?.bound === true;
-      return logBound;
-    }
-    const sync = syncBound();
-    if (sync !== null) return sync;
-    const grp = await sourceGroup();
-    if (grp !== 'default') return true;
-    const pub = await topicState('$reducers');
-    if (pub?.topics?.[topic]) return true;
-    const priv = await topicState(PRIVATE_REDUCERS_DEFAULT);
-    return Boolean(priv?.topics?.[topic]);
+    if (!bound) bound = (await ownerCall('source.meta'))?.bound === true;
+    return bound;
   };
   const EMPTY = { summary: { format: SOURCE_FORMAT, defaultBranch: 'main', head: null, refCount: 0, commitCount: 0, mirror: null },
     refs: { defaultBranch: 'main', refs: [], cursor: null }, log: { head: null, commits: [], cursor: null }, commits: { commits: [] }, tags: { tags: [] }, has: { present: [] } };
-  // A page log's session answers a query with its value; earlier sessions wrapped it (`{ value }`)
   const query = async input => {
     if (!(await isBound())) return EMPTY[input.kind] ?? null;
-    const answer = await session.query(topic, input);
-    return logKnown ? answer ?? null : answer.value;
+    return (await session.query(topic, input)) ?? null;
   };
-  /** Bind the `source` topic (encrypted `chronolog.reducers.default` on private pages, public `$reducers` on public pages). */
-  async function init({ operationId = `source-init-${topic}` } = {}) {
+  /** Bind the `source` topic (the page owner's `source.init`; a device that may `bind`). */
+  async function init() {
     if (await isBound()) return { topic, bound: true, created: false };
-    if (await logMeta()) {
-      const done = await ownerCall('source.init');
-      logBound = true;
-      return done;
-    }
-    const isPriv = await isPrivateLog();
-    const op = isPriv
-      ? await session.submit({ operationId, updates: [{ topic: PRIVATE_REDUCERS_DEFAULT, input: { topics: { [topic]: SOURCE_BINDING } } }] })
-      : await session.submit({ operationId, visibility: 'public', updates: [{ topic: '$reducers', input: { topics: { [topic]: SOURCE_BINDING } } }] });
-    const settled = await op.materialized();
-    if (settled.outcome !== 'accepted' && !(await isBound())) {
-      throw failure('source_uninitialized', `This page has no source repository yet and ${settled.rejectionCode ?? 'this device'} could not add it: an administrator runs \`tendril source init\` (or commits first).`);
-    }
-    return { topic, bound: true, created: true, opId: op.id };
+    const done = await ownerCall('source.init');
+    bound = true;
+    return done;
   }
-  // Public blobs stored since the last commit was prepared; the commit names them through one
-  // linking CAS node, so host sync carries them to the host's public CAS mirror with the push.
-  let fresh = new Set();
-  const put = async (bytes, mediaType) => {
-    const isPriv = await isPrivateLog();
-    const group = isPriv ? await sourceGroup() : 'default';
-    const ref = await session.content.put(bytes, isPriv
-      ? { visibility: 'private', durability: 'peer-only', deduplicate: true, mediaType, ...(group !== 'default' ? { group } : {}) }
-      : { visibility: 'public', mediaType });
-    if (!isPriv) fresh.add(ref.hash);
-    return ref;
-  };
-  const takeFreshObjects = async () => {
-    const links = [...fresh].sort();
-    fresh = new Set();
-    // A page log keeps the page's content at its service already: no linking node there
-    if (!links.length || typeof publicCas?.put !== 'function' || (await logMeta())) return undefined;
-    return publicCas.put(encoder.encode('chronolog-source-objects/v1'), links, 'public');
-  };
+  const put = async (bytes, mediaType) => session.content.put(bytes, (await isPrivateLog())
+    ? { visibility: 'private', durability: 'peer-only', deduplicate: true, mediaType }
+    : { visibility: 'public', mediaType });
 
   async function fetchVerified(ref, type, sha) {
     if (!ref) throw failure('source_object_unavailable', `No content reference for ${type} ${sha}`);
@@ -620,16 +524,6 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
     return op;
   }
 
-  /** One signed `$publications` update (branch policies and routes live there, never host-side). */
-  async function publications(operationId, input) {
-    const op = await session.submit({ ...(operationId ? { operationId } : {}), visibility: 'public', updates: [{ topic: '$publications', input }] });
-    const settled = await op.materialized();
-    if (settled.outcome !== 'accepted') {
-      throw failure(settled.rejectionCode ?? 'publications_rejected', `Branch update rejected: ${settled.rejectionCode ?? 'rejected'}`, { opId: op.id });
-    }
-    return { opId: op.id, accepted: true };
-  }
-
   /**
    * Store `commits` (topologically ordered `{ raw, treeRef, treeHash, files, bytes }`) and `tags`
    * (`{ raw }`) and move `ref` to `newSha`. Chunks of 256 store first; the last chunk moves the ref.
@@ -655,8 +549,7 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
       const present = new Set((await query({ kind: 'has', shas }))?.present ?? []);
       missingTags.push(...tags.slice(i, i + 1024).filter(t => !present.has(t.sha)));
     }
-    const wire = c => ({ sha: c.sha, raw: bytesToBase64(c.raw), treeRef: c.treeRef, treeHash: c.treeHash.replace(/^cas:sha256-/u, ''), files: c.files, bytes: c.bytes,
-      ...(c.objects ? { objects: c.objects } : {}) });
+    const wire = c => ({ sha: c.sha, raw: bytesToBase64(c.raw), treeRef: c.treeRef, treeHash: c.treeHash.replace(/^cas:sha256-/u, ''), files: c.files, bytes: c.bytes });
     const wireTag = t => ({ sha: t.sha, raw: bytesToBase64(t.raw) });
     const chunks = [];
     for (let i = 0; i < missing.length; i += MAX_COMMITS_PER_PUSH) chunks.push(missing.slice(i, i + MAX_COMMITS_PER_PUSH));
@@ -680,125 +573,24 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
   /** Build a commit object over a stored tree. */
   async function prepareCommit(tree, { parents, message, author, committer = author }) {
     const raw = encodeGitCommitPayload({ treeSha: tree.sha, parents, author, committer, message: message.endsWith('\n') ? message : `${message}\n` });
-    const objects = await takeFreshObjects();
-    return { sha: gitObjectSha('commit', raw), raw, treeRef: tree.ref, files: tree.files, bytes: tree.bytes, treeHash: await treeHashOf(tree), ...(objects ? { objects } : {}) };
+    return { sha: gitObjectSha('commit', raw), raw, treeRef: tree.ref, files: tree.files, bytes: tree.bytes, treeHash: await treeHashOf(tree) };
   }
 
   /**
-   * Store the publication derivation of `ref`'s commit (source tree -> published tree) in public
-   * CAS. The input is the commit's tree (`treeHash`); a private page salts it under its source
-   * key group's current epoch, so the public node reveals nothing about private source.
+   * The commit a publication of `ref` would build: a release on the page log names no derivation,
+   * so `derivation` is null and the build is not re-derivable (`verifiable: false`).
    */
   async function derivation(options = {}) {
-    if (await logMeta()) {
-      const commit = await commitOf(options.ref ?? null);
-      if (!commit) throw failure('source_ref_not_found', `This page's source has no commit at ${options.ref ?? 'its default branch'}.`);
-      return { commitSha: commit.sha, treeHash: commit.treeHash, derivation: null, verifiable: false };
-    }
-    if (!session.cas && typeof session.extensions?.call === 'function') {
-      return session.extensions.call('source.derivation', [{ ...options, topic }]);
-    }
-    const { ref, fn: builder = SOURCE_BUILD_FN, profile, params = {}, inputs } = options;
-    const pinned = /^cas:sha256-[0-9a-f]{64}$/u.test(builder);
-    const fn = pinned ? builder : `cas:sha256-${await session.cas.put(encoder.encode(builder), [], 'public')}`;
-    const commit = await commitOf(ref ?? null);
-    if (!commit) throw failure('source_ref_not_found', `This page's source has no commit at ${ref ?? 'its default branch'}.`);
-    let salt;
-    if (await isPrivateLog()) {
-      const group = await sourceGroup(), epoch = session.currentEpoch(group), epochKey = epoch >= 0 ? session.epochKey(epoch, group) : null;
-      if (!epochKey) throw failure('source_key_unavailable', 'This device holds no current key for the page\'s source, so it cannot salt the derivation input.');
-      salt = { group, epoch, epochKey };
-    }
-    const drv = await putPublicationDerivation(session.cas, {
-      source: commit.treeHash, fn, profile: profile ?? (pinned ? 'wasi-cas-v1' : 'external'), params,
-      ...(inputs ? { inputs } : {}), ...(salt ? { salt } : {}),
-    });
-    return { commitSha: commit.sha, treeHash: commit.treeHash, derivation: drv.ref, verifiable: (profile ?? (pinned ? 'wasi-cas-v1' : 'external')) !== 'external' };
-  }
-
-  /** Read private releases across held key groups (`chronolog.publications.<group>`). */
-  async function readPrivateReleases(filterGroup) {
-    if (!(await isPrivateLog())) return [];
-    const groups = filterGroup
-      ? [filterGroup]
-      : [...new Set(['default', ...(typeof session.groups?.list === 'function' ? (await Promise.resolve(session.groups.list()).catch(() => [])) : [])])]
-          .filter(g => g === 'default' || HEX64.test(g));
-    const out = [];
-    for (const group of groups) {
-      const state = (await session.query(`chronolog.publications.${group}`, {}).catch(() => null))?.value ?? null;
-      if (!state || typeof state !== 'object') continue;
-      for (const [name, entry] of Object.entries(state.branches ?? {})) {
-        if (entry?.current) out.push({ group, branch: name, revision: entry.revision ?? entry.current.revision ?? 0, current: entry.current, policy: entry.policy ?? null });
-      }
-    }
-    return out;
-  }
-
-  /**
-   * The served release's provenance against `ref` (default branch, or explicit `branch`):
-   * `source` is the commit tree its derivation names, and `drift` is true when that is not `ref`'s
-   * tree (null when the release names no derivation, or its node or salt key is not on this device).
-   * Checks both public `$publications` and encrypted `chronolog.publications.<group>` releases,
-   * preferring an encrypted release over a generic boot shell (`shell.mjs`).
-   */
-  async function publication(options = {}) {
-    if (await logMeta()) return logPublication(options);
-    if (!session.cas && typeof session.extensions?.call === 'function') {
-      return session.extensions.call('source.publication', [{ ...options, topic }]);
-    }
-    const { ref, branch, group: requestedGroup } = options;
-    const pubState = (await session.query('$publications', branch ? { branch } : {}))?.value ?? null;
-    const resolvedBranch = branch ?? pubState?.branch ?? pubState?.defaultBranch ?? 'main';
-    const commit = await commitOf(ref ?? (branch ? `refs/heads/${branch}` : null));
-    const head = commit ? { commitSha: commit.sha, treeHash: commit.treeHash } : null;
-
-    const pubCurrent = pubState?.current ?? null;
-    const isGenericShell = Boolean(pubCurrent?.files?.some(f => f?.path === 'shell.mjs'));
-    const privateReleases = await readPrivateReleases(requestedGroup);
-    // Prefer a private release when: explicitly scoped to a group, `$publications` has no release
-    // for this branch, or `$publications` holds only the generic two-layer boot shell.
-    const matchingPrivate = privateReleases
-      .filter(r => r.branch === resolvedBranch)
-      .sort((a, b) => (a.group === 'default' ? 1 : 0) - (b.group === 'default' ? 1 : 0) || (b.current.timestampMs ?? 0) - (a.current.timestampMs ?? 0))[0] ?? null;
-    const usePrivate = Boolean(matchingPrivate && (requestedGroup || !pubCurrent || isGenericShell));
-    const current = usePrivate ? matchingPrivate.current : (requestedGroup ? null : pubCurrent);
-    const visibility = usePrivate ? 'private' : 'public';
-    const releaseGroup = usePrivate ? matchingPrivate.group : undefined;
-
-    if (!current) return { branch: resolvedBranch, published: null, head, source: null, drift: head !== null };
-    const published = {
-      branch: current.branch ?? resolvedBranch,
-      revision: current.revision,
-      opId: current.opId,
-      treeRoot: current.treeRoot ?? null,
-      derivation: current.derivation ?? null,
-      signer: current.claim?.signer ?? null,
-      visibility,
-      ...(releaseGroup ? { group: releaseGroup } : {}),
-    };
-    if (!current.derivation) return { branch: resolvedBranch, published, head, source: null, drift: null, reason: 'no_derivation' };
-    const node = await session.cas.get(parseCasRef(current.derivation), 'public');
-    if (!node) return { branch: resolvedBranch, published, head, source: null, drift: null, reason: 'derivation_unavailable' };
-    const drv = decodeDerivationNode(node.bytes);
-    published.build = { fn: drv.fn, profile: drv.profile, verifiable: drv.verifiable,
-      ...(drv.verifiable ? {} : { note: 'external build: trusted on its claim only; re-derivation is impossible (a custom build.mjs or no pinned builder)' }) };
-    const input = drv.inputs.find(i => i.name === 'source');
-    if (!input) return { branch: resolvedBranch, published, head, source: null, drift: null, reason: 'no_source_input' };
-    let source;
-    try {
-      source = 'salted' in input ? await openSaltedDerivationInput(input, (group, epoch) => session.epochKey(epoch, group)) : input.ref;
-    } catch {
-      return { branch: resolvedBranch, published, head, source: null, drift: null, reason: 'source_key_unavailable' };
-    }
-    return { branch: resolvedBranch, published, head, source, drift: head === null || source !== head.treeHash };
+    const commit = await commitOf(options.ref ?? null);
+    if (!commit) throw failure('source_ref_not_found', `This page's source has no commit at ${options.ref ?? 'its default branch'}.`);
+    return { commitSha: commit.sha, treeHash: commit.treeHash, derivation: null, verifiable: false };
   }
 
   /** The page log's published branches, with each branch's private release (on a private page) beside its public one. */
   async function logBranches() {
     const listed = await ownerCall('branches.list');
-    const meta = await logMeta();
     const privateReleases = new Map();
-    if (meta?.privateLog) {
+    if (await isPrivateLog()) {
       const byGroup = (await ownerCall('privatePub.list').catch(() => null))?.publicationsByGroup ?? {};
       for (const [group, state] of Object.entries(byGroup)) {
         for (const [name, entry] of Object.entries(state?.branches ?? {})) {
@@ -812,7 +604,12 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
   const logPublished = (name, release, privateRelease) => privateRelease
     ? { branch: name, revision: privateRelease.entry.revision ?? 0, treeRoot: privateRelease.entry.current.treeRoot ?? null, derivation: null, visibility: 'private', group: privateRelease.group }
     : release?.treeRoot ? { branch: name, treeRoot: release.treeRoot, derivation: null, visibility: 'public' } : null;
-  async function logPublication({ ref, branch } = {}) {
+  /**
+   * The published release of `branch` (default: the page's default branch) beside `ref`'s head:
+   * a public release, or the branch's private release on a private page. Releases on the page log
+   * name no derivation, so `source` and `drift` are null (`reason: 'no_derivation'`).
+   */
+  async function publication({ ref, branch } = {}) {
     const { listed, privateReleases } = await logBranches();
     const resolvedBranch = branch ?? listed.defaultBranch ?? 'main';
     const commit = await commitOf(ref ?? (branch ? `refs/heads/${branch}` : null));
@@ -828,13 +625,11 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
   }
 
   return Object.freeze({
-    get privateLog() { return cachedPrivateLog === true; },
+    get privateLog() { return meta?.privateLog === true; },
     isPrivateLog,
-    get cas() { return logKnown ? null : publicCas; },
-    /** The public CAS a build is recorded in (null on a page log: its releases name no derivation). */
-    buildCas: async () => ((await logMeta()) ? null : publicCas),
+    /** The CAS a build is recorded in: none, a release on the page log names no derivation. */
+    buildCas: async () => null,
     init,
-    initialized: () => syncBound() ?? false,
     isInitialized: isBound,
     summary: async () => ({ ...await query({ kind: 'summary' }), initialized: await isBound() }),
 
@@ -845,63 +640,27 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
     getTag: tagOf,
     derivation,
     publication,
-    /** List published branches & policies from `$publications` and encrypted `chronolog.publications.<group>` together with source branch heads. */
+    /** Published branches and their policies (the log's releases, routes and read rules) beside the source branch heads. */
     async branches() {
-      if (await logMeta()) {
-        const { listed, privateReleases } = await logBranches();
-        const heads = new Map();
-        let next;
-        do {
-          const page = await query({ kind: 'refs', prefix: 'refs/heads/', ...(next ? { cursor: next } : {}) });
-          for (const r of page?.refs ?? []) heads.set(r.name.slice('refs/heads/'.length), r.sha);
-          next = page?.cursor;
-        } while (next);
-        const released = new Map(listed.branches.map(b => [b.name, b]));
-        const names = [...new Set([...released.keys(), ...privateReleases.keys(), ...heads.keys()])].sort();
-        return {
-          defaultBranch: listed.defaultBranch ?? 'main',
-          routes: listed.routes ?? {},
-          branches: names.map(name => ({
-            name,
-            sourceSha: heads.get(name) ?? null,
-            published: logPublished(name, released.get(name), privateReleases.get(name)),
-            policy: released.get(name)?.policy ?? null,
-          })),
-        };
-      }
-      const pub = (await session.query('$publications', { kind: 'branches' }))?.value ?? { defaultBranch: 'main', branches: [], routes: {} };
-      const privateReleases = await readPrivateReleases();
-      const privMap = new Map();
-      for (const r of privateReleases) {
-        const existing = privMap.get(r.branch);
-        if (!existing || (existing.group === 'default' && r.group !== 'default')) privMap.set(r.branch, r);
-      }
-      const sourceRefs = new Map();
-      let cursor;
+      const { listed, privateReleases } = await logBranches();
+      const heads = new Map();
+      let next;
       do {
-        const page = await query({ kind: 'refs', prefix: 'refs/heads/', ...(cursor ? { cursor } : {}) });
-        for (const r of page?.refs ?? []) sourceRefs.set(r.name.slice('refs/heads/'.length), r.sha);
-        cursor = page?.cursor;
-      } while (cursor);
-      const pubMap = new Map((pub.branches ?? []).map(b => [b.name, b]));
-      const names = [...new Set([...pubMap.keys(), ...privMap.keys(), ...sourceRefs.keys()])].sort();
+        const page = await query({ kind: 'refs', prefix: 'refs/heads/', ...(next ? { cursor: next } : {}) });
+        for (const r of page?.refs ?? []) heads.set(r.name.slice('refs/heads/'.length), r.sha);
+        next = page?.cursor;
+      } while (next);
+      const released = new Map(listed.branches.map(b => [b.name, b]));
+      const names = [...new Set([...released.keys(), ...privateReleases.keys(), ...heads.keys()])].sort();
       return {
-        defaultBranch: pub.defaultBranch ?? 'main',
-        routes: pub.routes ?? {},
-        branches: names.map(name => {
-          const b = pubMap.get(name) ?? null;
-          const p = privMap.get(name) ?? null;
-          const isShell = Boolean(b?.current?.files?.some(f => f?.path === 'shell.mjs'));
-          const usePriv = Boolean(p && (!b?.current || isShell));
-          return {
-            name,
-            sourceSha: sourceRefs.get(name) ?? null,
-            published: usePriv
-              ? { revision: p.revision, opId: p.current.opId, timestampMs: p.current.timestampMs, derivation: p.current.derivation ?? null, treeRoot: p.current.treeRoot ?? null, visibility: 'private', group: p.group }
-              : (b?.current ? { revision: b.revision, opId: b.current.opId, timestampMs: b.current.timestampMs, derivation: b.current.derivation ?? null, treeRoot: b.current.treeRoot ?? null, visibility: 'public' } : null),
-            policy: b?.policy ?? p?.policy ?? null,
-          };
-        }),
+        defaultBranch: listed.defaultBranch ?? 'main',
+        routes: listed.routes ?? {},
+        branches: names.map(name => ({
+          name,
+          sourceSha: heads.get(name) ?? null,
+          published: logPublished(name, released.get(name), privateReleases.get(name)),
+          policy: released.get(name)?.policy ?? null,
+        })),
       };
     },
     /** All verified regular files of `ref` (skipping symlinks & submodules): `Map<path, { mode, bytes }>`. */
@@ -1048,8 +807,7 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
           }
           throw error;
         }
-        const objects = await takeFreshObjects();
-        prepared.push({ sha, raw: commit.raw, treeRef: tree.ref, files: tree.files, bytes: tree.bytes, treeHash: await treeHashOf(tree), ...(objects ? { objects } : {}) });
+        prepared.push({ sha, raw: commit.raw, treeRef: tree.ref, files: tree.files, bytes: tree.bytes, treeHash: await treeHashOf(tree) });
       }
       const preparedTags = [];
       for (const tag of tags) {
@@ -1138,18 +896,15 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
     },
     async setDefaultBranch(branch, { operationId } = {}) { await submit(operationId, { action: 'setDefaultBranch', branch }); },
     /**
-     * Set a published branch's `$publications` policy (who reads and writes it, e.g.
-     * `{ read: { mode: 'restricted', groups: ['github-team:acme/eng'] } }`). The reducer decides
-     * who may: administrators for anything, a branch writer for its label and description only.
+     * Set a published branch's read policy (who the host serves it to, e.g.
+     * `{ read: { mode: 'restricted', groups: ['github-team:acme/eng'] } }`; an administrator).
      */
-    async configureBranch(branch, policy, { operationId } = {}) {
-      if (await logMeta()) return { ...(await ownerCall('branches.setPolicy', [branch, policy])), accepted: true };
-      return publications(operationId, { action: 'configureBranch', branch, policy });
+    async configureBranch(branch, policy) {
+      return { ...(await ownerCall('branches.setPolicy', [branch, policy])), accepted: true };
     },
     /** Route `target` (`account:<id>`, `pk:<hex>`, `invite:<id>`, `link:<id>`) to `branch` at the page address, or clear it (`branch: null`). */
-    async route(target, branch, { operationId } = {}) {
-      if (await logMeta()) return { ...(await ownerCall('branches.route', [target, branch])), accepted: true };
-      return publications(operationId, branch === null ? { action: 'deleteRoute', target } : { action: 'setRoute', target, branch });
+    async route(target, branch) {
+      return { ...(await ownerCall('branches.route', [target, branch])), accepted: true };
     },
     /** Record the mirror remote (credentials, query and fragment are stripped first). */
     async setMirror({ url, lastSha, operationId } = {}) {
@@ -1239,54 +994,6 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
         return { status: ahead === 0 ? 'fast-forward' : 'diverged', localSha, baseSha: effectiveBase, ahead, behind: 1 };
       }
       return { status: 'up-to-date', localSha, baseSha: effectiveBase, ahead, behind: 0 };
-    },
-  });
-}
-
-/**
- * Owner-side extensions for native agents (`createApplicationOwner(session, { extensions })`).
- * Keeps raw epoch keys inside the owner while letting attached CLI/Git processes put/get public
- * CAS nodes, compute salted source derivations, verify provenance, and read one signed `$publications` op.
- */
-export function createSourceOwnerExtensions(session) {
-  const actions = {
-    async 'cas.put'(bytes, links = [], partition = 'public') {
-      if (partition !== 'public') throw failure('CAS_PARTITION_FORBIDDEN', 'Only public CAS nodes may be written through owner extensions.');
-      return session.cas.put(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes), links, 'public');
-    },
-    async 'cas.get'(hash, partition = 'public') {
-      if (partition !== 'public') throw failure('CAS_PARTITION_FORBIDDEN', 'Only public CAS nodes may be read through owner extensions.');
-      return session.cas.get(hash, 'public');
-    },
-    async 'cas.has'(hash, partition = 'public') {
-      if (partition !== 'public') throw failure('CAS_PARTITION_FORBIDDEN', 'Only public CAS nodes may be queried through owner extensions.');
-      return session.cas.has(hash, 'public');
-    },
-    async 'source.meta'() {
-      return {
-        privateLog: Boolean(session.genesis?.privateLog),
-        paranoid: Boolean(session.topic?.('$admission')?.paranoid),
-      };
-    },
-    async 'source.derivation'(opts = {}) {
-      return createSourceRepo(session, opts?.topic ? { topic: opts.topic } : {}).derivation(opts);
-    },
-    async 'source.publication'(opts = {}) {
-      return createSourceRepo(session, opts?.topic ? { topic: opts.topic } : {}).publication(opts);
-    },
-    async 'publication.publicOp'(opId) {
-      if (typeof opId !== 'string' || !/^[0-9a-f]{64}$/u.test(opId)) throw failure('PUBLICATION_OP_ID_INVALID', 'Expected a 64-hex publication operation id.');
-      const { bytesToHex, decodeSignedOperation, operationIdDigest } = await import('@chronolog/peer-session');
-      // One fact by id, never the whole log: publishing stays O(1) however long the history is.
-      const facts = typeof session.exportFactsById === 'function' ? await session.exportFactsById('public', [opId]) : await session.exportFacts();
-      return facts.publicOps.find(raw => bytesToHex(operationIdDigest(decodeSignedOperation(raw).coreBytes)) === opId) ?? null;
-    },
-  };
-  return Object.freeze({
-    async call(name, args = []) {
-      const action = actions[name];
-      if (!action) throw failure('EXTENSION_UNKNOWN', `Unknown extension ${name}`);
-      return action(...args);
     },
   });
 }
