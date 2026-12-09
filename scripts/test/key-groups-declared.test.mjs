@@ -1,8 +1,8 @@
-// Declared key groups: labels, person/role members, reducer partitioning, legacy labels and the
+// Declared key groups: labels, person/role members, reducer partitioning and the
 // "who can see this" label.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { groupIdForLabel, normalizeGroupDeclaration, declaredGroups, partitionGroupReducers } from '../../session/groups.mjs';
+import { normalizeGroupDeclaration, declaredGroups, partitionGroupReducers } from '../../session/groups.mjs';
 import { visibilityLabel, visibilityTarget } from '../../docs/tutorial/shared/helpers/visibility.mjs';
 
 const names = { acct_owner: 'Alice', acct_reader: 'Bob' };
@@ -51,18 +51,6 @@ test('declared groups receive just their reducer imports, including dependencies
   assert.deepEqual(Object.keys(split.defaultImports).sort(), ['app/public', 'app/shared']);
   assert.deepEqual(Object.keys(split.groupReducers.journal.imports), ['app/dependency', 'app/journal', 'app/shared']);
   assert.deepEqual(Object.keys(split.groupReducers.stats.imports), ['app/stats']);
-});
-
-test('a materialized group keeps its legacy label when the application record points to a pending group', async () => {
-  const actual = 'a'.repeat(64), pending = 'b'.repeat(64);
-  const encode = labels => new TextEncoder().encode(JSON.stringify(labels));
-  const records = new Map([
-    ['tendriller/group-labels/app', encode({ journal: pending })],
-    ['tendriller/group-labels/log', encode({ journal: actual })],
-  ]);
-  const store = { get: async key => records.get(key) };
-  const session = { applicationId: 'app', logId: 'log', groups: { get: id => id === actual } };
-  assert.equal(await groupIdForLabel(session, store, 'journal'), actual);
 });
 
 test('shipped knowledge template declares the owner-only personal group (agents: false)', async () => {

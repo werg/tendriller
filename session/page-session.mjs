@@ -51,7 +51,7 @@ export function changeStream(session, { signal } = {}) {
 }
 
 /**
- * Signals for a session that has none (an older owner): sends refuse with `signal_unavailable`,
+ * Signals for a session that has none: sends refuse with `signal_unavailable`,
  * subscriptions stay quiet until they end. A log session relays live signals through its log
  * service (`session.signals`).
  */

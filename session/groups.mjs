@@ -297,16 +297,6 @@ export async function readGroupLabels(store, applicationId) {
   catch { return {}; }
 }
 
-async function pageGroupLabels(session, store) {
-  const labels = await readGroupLabels(store, session.applicationId);
-  if (!session.logId || session.logId === session.applicationId) return labels;
-  // Older initialization sessions stored their labels under the log id.
-  for (const [label, id] of Object.entries(await readGroupLabels(store, session.logId))) {
-    if (!Object.hasOwn(labels, label) || (session.groups.get(id) && !session.groups.get(labels[label]))) labels[label] = id;
-  }
-  return labels;
-}
-
 async function writeGroupLabel(store, applicationId, label, id) {
   if (typeof store?.put !== 'function') return;
   const labels = await readGroupLabels(store, applicationId);
@@ -316,7 +306,7 @@ async function writeGroupLabel(store, applicationId, label, id) {
 
 /** The id a label names: this device's map, else a held group whose encrypted policy carries the label. */
 export async function groupIdForLabel(session, store, label) {
-  const labels = await pageGroupLabels(session, store);
+  const labels = await readGroupLabels(store, session.applicationId);
   if (labels[label]) return labels[label];
   for (const id of session.groups.list()) {
     if (id !== 'default' && session.groups.policy(id)?.label === label) return id;
@@ -370,7 +360,7 @@ export async function ensureDeclaredGroups(session, store, { groups, topics = {}
  * (holders only), the pending request, and the plan (`grant`, `remove`).
  */
 export async function groupStatus(session, store) {
-  const labels = await pageGroupLabels(session, store);
+  const labels = await readGroupLabels(store, session.applicationId);
   for (const id of session.groups.list()) {
     const label = id === 'default' ? null : session.groups.policy(id)?.label;
     if (label && !labels[label]) labels[label] = id;
