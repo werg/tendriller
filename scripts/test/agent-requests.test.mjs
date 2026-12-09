@@ -59,14 +59,13 @@ test('multi-agent bus retains chat messages, backchannel activity and receipts a
   assert.equal(rejected.rejectionCode, 'AGENT_MESSAGE_RECIPIENT_INVALID');
   assert.equal((await f.session.operations.retry('bad-1')).id, invalid.id);
 
-  // The feed names a message by its write's intent id on the page log, which finds the write again
+  // The feed names a message by the operation id its program saw (`tx.operationId`), which finds the write again
   await f.command('agentMessage', { channel: 'chat', to: [], text: 'Summarize the budget' }, opId);
   let feed = (await f.session.query('agentFeed', null)).value;
   assert.equal(feed.messages.length, 1);
   assert.equal(feed.messages[0].author, author);
   const asked = feed.messages[0].operationId;
-  assert.match(asked, /^[0-9a-f]{64}$/u);
-  assert.ok(await f.session.operations.get(asked), 'the intent id finds the write');
+  assert.ok(await f.session.operations.get(asked), 'the message\'s operation id finds the write');
   assert.equal(messageDelivery(feed.messages[0], feed), 'delivered');
 
   await f.command('agentReceipt', { messageAuthor: author, messageOperationId: asked, runId: 'run-1', state: 'seen' }, 'rcpt-1');
@@ -233,8 +232,8 @@ async function pair(t) {
   const agent = await open('agent:assistant');
   // The user's device seals the page key to the agent's
   await host.syncAll();
-  // The feed names each message by its write's intent id on the page log; tests name them by the
-  // caller's operation id, and find the intent id by the message's (unique) text in the author's feed
+  // The feed names each message by the operation id its program saw; tests name them by the caller's
+  // operation id, and find the feed's by the message's (unique) text in the author's feed
   const sent = new Map();
   const idOf = async operationId => {
     const message = sent.get(operationId);

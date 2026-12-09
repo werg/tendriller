@@ -8,15 +8,17 @@ import { TOPICS, fresh } from '../../docs/tutorial/shared/observation/protocol.m
 const app = 'a'.repeat(64), browser = 'b'.repeat(3904), native = 'c'.repeat(3904);
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function until(predicate) { const end = Date.now() + 1500; while (!predicate()) { assert(Date.now() < end); await sleep(5); } }
+// Page sessions on one page log: the log service relays each signal as `{ topic, payload, authorId,
+// sentAtMs }` (a page session adds `scope`), to the device named by `to` or to every subscriber.
 function network() {
-  const listeners = new Set(), sent = [], statusListeners = new Set(); let online = true, sequence = 0;
-  const deliver = value => { sent.push(structuredClone(value)); for (const listener of listeners) if (listener.topics.includes(value.topic)) { listener.queue.push(structuredClone(value)); listener.wake?.(); } };
+  const listeners = new Set(), sent = [], statusListeners = new Set(); let online = true;
+  const deliver = (value, to = null) => { sent.push(structuredClone(value)); for (const listener of listeners) if (listener.topics.includes(value.topic) && (to === null || listener.device === to)) { listener.queue.push(structuredClone(value)); listener.wake?.(); } };
   const endpoint = deviceId => ({ identity: { publicKey: deviceId }, applicationId: app, signal: new AbortController().signal,
     get status() { return { connectedPeers: online ? 1 : 0, canAuthor: true }; }, onChange: () => () => {}, onStatus(fn) { statusListeners.add(fn); return () => statusListeners.delete(fn); },
     signals: {
-      async send(topic, payload, { signal, stream } = {}) { signal?.throwIfAborted(); deliver({ scope: app, authorId: deviceId, sessionId: 'stream-transport', sequence: ++sequence, topic, payload, stream, issuedAtMs: Date.now() }); },
+      async send(topic, payload, { signal, to = null } = {}) { signal?.throwIfAborted(); deliver({ scope: app, authorId: deviceId, topic, payload, sentAtMs: Date.now() }, to); },
       subscribe({ topics, signal }) { return { async *[Symbol.asyncIterator]() {
-        const entry = { topics, queue: [], wake: null }; listeners.add(entry);
+        const entry = { device: deviceId, topics, queue: [], wake: null }; listeners.add(entry);
         const wake = () => entry.wake?.(); signal.addEventListener('abort', wake);
         try { while (!signal.aborted) { if (entry.queue.length) yield entry.queue.shift(); else await new Promise(resolve => { entry.wake = resolve; if (signal.aborted || entry.queue.length) resolve(); }); } }
         finally { listeners.delete(entry); signal.removeEventListener('abort', wake); }
@@ -49,13 +51,13 @@ test('receiver validates authenticated identity, exact sample schema and sample 
     { payload: { ...payload, fix: { ...payload.fix, accuracyM: 101 } } },
     { payload: { ...payload, fix: { ...payload.fix, sampledAtMs: clock - 1000 } } },
     { payload: { ...payload, fix: { ...payload.fix, sampledAtMs: clock + 2000 } } },
-  ]) net.deliver({ scope: app, authorId: browser, sessionId: 'real-session', stream: { streamId: 'capture-one', target: native }, topic: TOPICS.sample, issuedAtMs: clock, ...envelope });
+  ]) net.deliver({ scope: app, authorId: browser, topic: TOPICS.sample, sentAtMs: clock, ...envelope }, native);
   await sleep(10); assert.notEqual(receiver.snapshot()[browser].phase, 'fresh');
-  net.deliver({ scope: app, authorId: browser, sessionId: 'real-session', stream: { streamId: 'capture-one', target: native }, topic: TOPICS.sample, payload });
+  net.deliver({ scope: app, authorId: browser, topic: TOPICS.sample, sentAtMs: clock, payload }, native);
   await until(() => receiver.snapshot()[browser].phase === 'fresh');
   const replies = net.sent.filter(value => value.topic === TOPICS.reply && value.payload.status === 'accepted');
   assert.equal(replies.length, 1); assert.equal(replies[0].payload.streamId, payload.streamId); assert.equal(replies[0].payload.sequence, 1);
-  net.deliver({ scope: app, authorId: browser, sessionId: 'real-session', stream: { streamId: 'capture-one', target: native }, topic: TOPICS.sample, payload });
+  net.deliver({ scope: app, authorId: browser, topic: TOPICS.sample, sentAtMs: clock, payload }, native);
   await sleep(10); assert.equal(net.sent.filter(value => value.topic === TOPICS.reply && value.payload.status === 'accepted').length, 1);
   clock += 300;
   await until(() => receiver.snapshot()[browser].phase === 'stale');
@@ -69,7 +71,7 @@ test('pending location registers before permission, and Stop invalidates late ca
   const navigator = { geolocation: { watchPosition(fn) { acquired++; assert.deepEqual(track.sensors.status(), ['pending']); success = fn; return 4; }, clearWatch(id) { cleared.push(id); } } };
   const source = createObservationSource({ session: net.endpoint(browser), runtime: track, nativeDeviceId: native, document, window, navigator, coalesceMs: 100 });
   t.after(() => source.close());
-  await net.endpoint(native).signals.send(TOPICS.request, { recipient: browser, requestId: 'request-one', source: 'location', expiresAtMs: Date.now() + 20_000 }, { stream: { streamId: 'requests', target: browser } });
+  await net.endpoint(native).signals.send(TOPICS.request, { recipient: browser, requestId: 'request-one', source: 'location', expiresAtMs: Date.now() + 20_000 }, { to: browser });
   await until(() => source.snapshot().request !== null);
   assert.equal(acquired, 0); assert.equal(source.snapshot().sharing, false);
   assert.throws(() => source.start({ isTrusted: false }, 'location'), /deliberate local/);
@@ -102,7 +104,7 @@ test('requested source and correlation stay fixed within the authenticated strea
   const net = network(), receiver = serveObservations({ session: net.endpoint(native), allowedDevices: [browser] });
   t.after(() => receiver.close());
   const request = await receiver.requestObservation(browser, 'location');
-  const value = { ...sample(), requestId: request.requestId }, options = { stream: { streamId: value.streamId, target: native } };
+  const value = { ...sample(), requestId: request.requestId }, options = { to: native };
   await net.endpoint(browser).signals.send(TOPICS.sample, { ...value, fix: { ...value.fix, source: 'simulated' } }, options);
   await sleep(15); assert.notEqual(receiver.snapshot()[browser].phase, 'fresh', 'A simulator result cannot answer a location request.');
   await net.endpoint(browser).signals.send(TOPICS.sample, value, options);
@@ -131,7 +133,7 @@ test('a late native acknowledgement after Stop cannot replace the retained revie
   t.after(() => source.close()); source.start({ isTrusted: true }, 'simulated');
   await until(() => net.sent.some(value => value.topic === TOPICS.sample));
   const sent = net.sent.find(value => value.topic === TOPICS.sample).payload; source.stop();
-  await net.endpoint(native).signals.send(TOPICS.reply, { recipient: browser, streamId: sent.streamId, sequence: sent.sequence, requestId: sent.requestId, sampledAtMs: sent.fix.sampledAtMs, status: 'accepted' }, { stream: { streamId: 'replies', target: browser } });
+  await net.endpoint(native).signals.send(TOPICS.reply, { recipient: browser, streamId: sent.streamId, sequence: sent.sequence, requestId: sent.requestId, sampledAtMs: sent.fix.sampledAtMs, status: 'accepted' }, { to: browser });
   await sleep(10); assert.equal(source.reviewedSample(), null); assert.equal(source.snapshot().sharing, false);
 });
 
@@ -155,16 +157,12 @@ test('Stop ends acquisition immediately and orders its marker after the admitted
   let success, releaseSample, releaseStop, busy = false;
   const sampleHeld = new Promise(resolve => { releaseSample = resolve; });
   const stopHeld = new Promise(resolve => { releaseStop = resolve; });
-  // Model local-first sends separately from actual route settlement. Only a
-  // dispatch-confirmed send waits for the admitted transport work to finish.
+  // A page-log send resolves once the log service relayed it; a second send while one is held
+  // models a route that is still busy.
   session.signals.send = (topic, payload, options = {}) => {
     if (![TOPICS.sample, TOPICS.stop].includes(topic)) return original(topic, payload, options);
     attempts.push({ topic, options });
-    if (busy) {
-      return options.awaitDispatch === true
-        ? Promise.reject(Error('SIGNAL_BACKPRESSURE'))
-        : Promise.resolve({ topic, payload });
-    }
+    if (busy) return Promise.reject(Error('SIGNAL_BACKPRESSURE'));
     busy = true;
     const handoff = (async () => {
       await (topic === TOPICS.sample ? sampleHeld : stopHeld);
@@ -173,9 +171,7 @@ test('Stop ends acquisition immediately and orders its marker after the admitted
       handedOff.push(topic);
       return result;
     })().finally(() => { busy = false; });
-    if (options.awaitDispatch === true) return handoff;
-    void handoff.catch(() => {});
-    return Promise.resolve({ topic, payload });
+    return handoff;
   };
   const navigator = { geolocation: { watchPosition(fn) { success = fn; return 7; }, clearWatch(id) { cleared.push(id); } } };
   const receiver = serveObservations({ session: net.endpoint(native), allowedDevices: [browser] });
@@ -185,7 +181,7 @@ test('Stop ends acquisition immediately and orders its marker after the admitted
   const capture = latitude => success({ timestamp: Date.now(), coords: { latitude, longitude: 13.405, accuracy: 3 } });
   capture(1);
   await until(() => attempts.length === 1);
-  assert.equal(attempts[0].options.awaitDispatch, true);
+  assert.equal(attempts[0].options.to, native);
   capture(2); // This newest queued fix must be discarded by Stop.
   source.stop();
   assert.deepEqual(cleared, [7], 'Stop releases the physical watch before waiting for transport.');
@@ -200,7 +196,7 @@ test('Stop ends acquisition immediately and orders its marker after the admitted
   await until(() => attempts.length === 2);
   assert.deepEqual(handedOff, [TOPICS.sample]);
   assert.equal(attempts[1].topic, TOPICS.stop);
-  assert.equal(attempts[1].options.awaitDispatch, true);
+  assert.equal(attempts[1].options.to, native);
   assert.equal(attempts[1].options.signal.aborted, false);
   await until(() => receiver.snapshot()[browser].phase === 'fresh');
   releaseStop();
@@ -303,7 +299,7 @@ test('stale rejection for an unaccepted sample never populates reviewedSample', 
   await net.endpoint(native).signals.send(TOPICS.reply, {
     recipient: browser, streamId: sent.streamId, sequence: sent.sequence,
     requestId: sent.requestId, sampledAtMs: sent.fix.sampledAtMs, status: 'stale',
-  }, { stream: { streamId: 'replies', target: browser } });
+  }, { to: browser });
   await until(() => source.snapshot().receiver === 'stale');
   assert.equal(source.reviewedSample(), null);
   assert.equal(source.snapshot().sample, null);
@@ -317,7 +313,7 @@ test('expired observation requests cannot start a new stream before the periodic
   const request = await receiver.requestObservation(browser, 'location');
   clock = request.expiresAtMs + 1;
   const late = { ...sample(clock), requestId: request.requestId };
-  await net.endpoint(browser).signals.send(TOPICS.sample, late, { stream: { streamId: late.streamId, target: native } });
+  await net.endpoint(browser).signals.send(TOPICS.sample, late, { to: native });
   await sleep(15);
   assert.notEqual(receiver.snapshot()[browser].phase, 'fresh');
 });

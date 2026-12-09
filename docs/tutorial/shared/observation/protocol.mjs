@@ -97,20 +97,10 @@ export function retentionInput(sample, text) {
   };
 }
 
-// Endpoint fields are signer-attested by a session owner, never copied from a
-// sample payload. Include both endpoint ID and incarnation to separate tabs.
+// One capture run of one device: the page log's relay authenticates the sender (`authorId`);
+// each run (each tab, each Share) draws a fresh random `streamId`.
 export function streamIdentity(envelope) {
-  const stream = envelope?.stream;
-  if (!deviceId(envelope?.authorId) || !id(envelope?.sessionId) || !id(stream?.streamId)
-    || (stream.endpointId !== undefined && !id(stream.endpointId))
-    || (stream.endpointIncarnation !== undefined && !id(stream.endpointIncarnation))) {
-    return null;
-  }
-  return JSON.stringify([
-    envelope.authorId,
-    envelope.sessionId,
-    stream.streamId,
-    stream.endpointId ?? null,
-    stream.endpointIncarnation ?? null,
-  ]);
+  const streamId = envelope?.payload?.streamId;
+  if (!deviceId(envelope?.authorId) || !id(streamId)) return null;
+  return JSON.stringify([envelope.authorId, streamId]);
 }
