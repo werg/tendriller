@@ -3,7 +3,7 @@ import type { AgentsRosterNotice, PageAgentEntry } from "../../contract/publicat
 import type { TendrilConfig } from "./types";
 
 const storageKey = (pageId: string) => `tendril:agents:${pageId}`;
-/** Removing a hosted identity is a signed `$admission` change, so only the page's app on an administrator device can do it. */
+/** Removing a hosted identity is a signed change to the page's roster, so only the page's app on an administrator device can do it. */
 export const MCP_DISCONNECT_NEEDS_ADMIN = "Disconnect needs an administrator device; open this page on one.";
 
 function readCached(pageId: string): { primary_agent_id: string | null; agents: PageAgentEntry[] } {

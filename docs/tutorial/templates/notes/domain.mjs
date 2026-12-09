@@ -26,7 +26,7 @@ const noteId = { type: 'string', minLength: 1, maxLength: 128 };
 
 /**
  * Pure deterministic Chronolog ES Module reducer for shared notes over `chronolog:sqlite`.
- * Hash-pinned in `$reducers.imports['app/notes']` and executed inside QuickJS-NG on every
+ * Hash-pinned by the page log's binding of the `notes` topic and executed inside QuickJS-NG on every
  * replica (browser, native agent, and opt-in hosted MCP).
  *
  * Notes live in a SQLite table, not in a JSON object in topic state: the topic state is only

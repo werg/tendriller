@@ -33,7 +33,7 @@ export const CONTROL_ACTIONS = Object.freeze(['pause', 'resume', 'stop', 'status
 export const LIMITS = Object.freeze({ todos: 500, points: 200, events: 1000, charts: 32, seriesPerChart: 8, pointsPerSeries: 1000, artifacts: 200, decisions: 200, data: 64 });
 
 /**
- * The deterministic reducer, pinned in `$reducers` and run in QuickJS-NG on every replica.
+ * The deterministic reducer, bound on the page log and run in QuickJS-NG on every replica.
  * Topic state is only `{ dbRoot }`; each op touches the SQLite pages it changes.
  * Every writer may publish progress. Only a non-agent member may decide a request, so an
  * agent can never approve its own request (`ctx.can('agent')`).
