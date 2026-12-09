@@ -325,6 +325,26 @@ test('initializeWorkspacePage supports declarative domain-only pages without set
   assert.deepEqual(result, { hostPrepared: 'decl', slug: 'decl', creator: 'agent', topics: ['x'] });
 });
 
+test('a declarative page\'s declared groups reach page creation with their topic bindings', async () => {
+  const root = await workspaceFolder();
+  const { workspace } = stubWorkspace(root);
+  await workspace.createPage('grouped', { name: 'Grouped' });
+  const dir = join(root, 'pages', 'grouped');
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, 'tendril.json'), JSON.stringify({ format: 'tendriller-page/v1', name: 'grouped', title: 'Grouped', entry: 'page.mjs', html: 'index.html',
+    groups: { journal: { members: ['owner'], agents: false, topics: ['journal'] } } }));
+  await writeFile(join(dir, 'domain.mjs'), 'export const definition = { id: "grouped" }; export const imports = { "app/x": "export default {};" }; export const topics = { x: { module: "app/x" }, journal: { module: "app/x" } };\n');
+  const kitDir = join(root, 'node_modules', '@tendriller', 'kit');
+  await mkdir(join(kitDir, 'helpers'), { recursive: true });
+  await writeFile(join(kitDir, 'package.json'), JSON.stringify({ name: '@tendriller/kit', type: 'module', exports: { './helpers/*': './helpers/*.mjs' } }));
+  await writeFile(join(kitDir, 'helpers', 'prepare-host.mjs'), 'export async function prepareHost() { return {}; }\n');
+  await writeFile(join(kitDir, 'helpers', 'page-data.mjs'), 'export async function initializePageData(ctx, opts) { return { groups: opts.groups }; }\n');
+  const { groups } = await initializeWorkspacePage(workspace, 'grouped', { genesis: {} });
+  assert.deepEqual(groups.declarations, { journal: { label: 'journal', members: ['owner'], agents: false, topics: ['journal'] } });
+  assert.deepEqual(groups.bindings, { journal: { module: 'app/x' } });
+  assert.deepEqual(Object.keys(groups.imports), ['app/x']);
+});
+
 test('repo-scoped .tendriller/templates/ take precedence, extend workspace templates, and persist templateRepo on instances', async () => {
   const root = await workspaceFolder();
   const repo = await mkdtemp(join(tmpdir(), 'tendriller-repo-tpl-'));

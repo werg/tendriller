@@ -1082,7 +1082,7 @@ export async function syncTemplateInstances(workspace, { slug, template: only, f
  */
 async function syncReducers(slug, template, { attach, declared, stdModules = false, signal }) {
   const domain = await import(pathToFileURL(join(template.codeDirectory, 'domain.mjs')).href);
-  const imports = Object.fromEntries(Object.entries(declared.defaultImports ?? domain.imports ?? {}).filter(([, source]) => typeof source === 'string'));
+  const imports = Object.fromEntries(Object.entries(domain.imports ?? {}).filter(([, source]) => typeof source === 'string'));
   const { ContentAddressedStore, MemoryBytesStore, seedStandardModules } = await import('@chronolog/peer-session/log-service');
   // What each import is by content address, as the log names it
   const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
