@@ -31,7 +31,7 @@ test('portable authority is allowed in declared host controls and tools consume 
 });
 
 for (const [name, file, source] of [
-  ['host cannot import an application session', 'server/src/log-service.ts', "import {createApplicationSession} from '@chronolog/peer-session';"],
+  ['host cannot import an application session', 'server/src/log-service.ts', "import {bindApplicationSession} from '@chronolog/peer-session';"],
   ['unrelated host files cannot import authority', 'server/src/unrelated.ts', "import {evaluateAdmission} from '@chronolog/authority';"],
   ['browser runtime cannot import authority', 'runtime/src/kernel.ts', "import {evaluateAdmission} from '@chronolog/authority';"],
   ['retired ordering packages are not authority', 'server/src/log-service.ts', "import {select} from '@chronolog/peer-generation/control';"],

@@ -4,7 +4,6 @@ import {accountGet, accountPost, pageApiUrl} from './account-api.mjs';
 import { accessFeedback } from '@tendriller/kit/helpers/access-feedback';
 import { approveHomeDevice } from '@tendriller/kit/helpers/home-setup';
 import { mountCentralAccess, mountConnectedPageAccess, mountGovernance } from '@tendriller/kit/helpers/home-access';
-import { mountTeamDeviceGrantHelper } from '@tendriller/kit/helpers/team-access';
 import { createSourceRepo } from '@tendriller/core/source';
 import { openHomeRecoveryDialog } from '@tendriller/kit/helpers/home-recovery';
 import { mountDevices } from '@tendriller/kit/helpers/devices-view';
@@ -2494,13 +2493,6 @@ function renderTeamManagementPanel(container, detail, { apiBase, onRefresh, onDe
     el('div', { style: 'display:grid;gap:.45rem' }, ...routeNodes),
     ...mountRouteForm,
   ));
-
-  // Native $authority device grant helper (when viewing Team Home directly with an active session)
-  if (apiBase === './_tendril/team' && session?.authority) {
-    const authSlot = el('div');
-    mountTeamDeviceGrantHelper(authSlot, { session, team: tm, pages: teamPages });
-    stack.append(authSlot);
-  }
 
   // Team settings & owner delete
   if (canAdmin) {
