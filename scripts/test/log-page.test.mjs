@@ -10,11 +10,12 @@ import {
   createLogServiceHandler,
   createSqliteCasDriver,
 } from '@chronolog/peer-session/log-service';
-import { bytesToHex, hexToBytes } from '@chronolog/peer-session';
+import { bytesToHex, hexToBytes, keyFingerprint as chronologKeyFingerprint } from '@chronolog/peer-session';
 import { bindPageTopics, deviceLogIdentity, openLogPage, sameStringMap, watchAccountRoles } from '../../session/log-page.mjs';
 import { forkExtensions, openForkSeed } from '../../session/log-forks.mjs';
 import { openPublicLog } from '../../session/log-public-reader.mjs';
 import { admissionExtensions, groupExtensions } from '../../session/log-admission.mjs';
+import { keyFingerprint, normalizeSelector } from '../../session/log-groups.mjs';
 import { retireInviteKeyrings } from '../../session/log-invite-keyring.mjs';
 import { HOME_INBOX_ENTRY, homeExtensions } from '../../session/log-home.mjs';
 import { privateReleaseExtensions, releasesTopic } from '../../session/private-publication.mjs';
@@ -265,6 +266,18 @@ test('declared groups: an owner-only journal an agent-created log leaves to the 
   const outside = groupExtensions(guest.app).methods['groups.visibility']('journal');
   assert.equal(outside.canRead, false);
   assert.deepEqual(outside.members, [], 'a viewer outside the group learns nothing about its holders');
+  // One device, by its key's fingerprint (a whole key fits no policy entry): the friend's phone, not its laptop
+  const [phone, laptop] = [await open({ fetch: host.fetchAs('acct:friend') }), await open({ fetch: host.fetchAs('acct:friend') })];
+  await owner.app.sync();
+  const byKey = { label: 'journal', members: ['owner', `pk:${await keyFingerprint(phone.app.publicKeyHex)}`], agents: false, topics: ['journal'] };
+  assert.throws(() => normalizeSelector(`pk:${phone.app.publicKeyHex}`), { code: 'group_member_whole_key' });
+  assert.equal(await keyFingerprint(phone.app.publicKeyHex), chronologKeyFingerprint(phone.app.publicKeyHex));
+  assert.equal((await ext.methods['groups.declare'](byKey, { apply: true })).status, 'updated');
+  for (const s of [phone, laptop]) await s.app.sync();
+  assert.deepEqual(phone.app.topic('journal').map(n => n.text), ['dear diary']);
+  assert.deepEqual(laptop.app.topic('journal'), []);
+  assert.equal(owner.app.holdsGroup(journalGroup, laptop.app.publicKeyHex), false);
+  for (const s of [phone, laptop]) await s.app.close();
   const wider = { label: 'journal', members: ['owner', 'account:acct:guest'], agents: false, topics: ['journal'] };
   assert.equal((await ext.methods['groups.declare'](wider)).status, 'planned');
   assert.equal((await ext.methods['groups.declare'](wider, { apply: true })).status, 'updated');

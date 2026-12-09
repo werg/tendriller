@@ -15,15 +15,31 @@
 
 const failure = (code, message, extra = {}) => Object.assign(new Error(message), { code, ...extra });
 const LABEL = /^[a-z][a-z0-9-]{0,63}$/u;
-const SELECTOR = /^(?:owner|agents|home-recovery|role:(?:admin|writer|reader)|account:[A-Za-z0-9._:@+-]{1,128}|pk:[0-9a-f]{3904})$/u;
+const SELECTOR = /^(?:owner|agents|home-recovery|role:(?:admin|writer|reader)|account:[A-Za-z0-9._:@+-]{1,128}|pk:[0-9a-f]{64})$/u;
+const FINGERPRINT = /^[0-9a-f]{64}$/u;
 const SIGNING = /^[0-9a-f]{3904}$/u;
 const ROLE_ALIASES = Object.freeze({ admin: 'role:admin', writer: 'role:writer', reader: 'role:reader', administrator: 'role:admin' });
 
-/** One member selector: `owner`, `agents`, `role:admin|writer|reader` (or `admin`...), `account:<id>`, `pk:<hex>` (or a bare key). */
+/**
+ * A device key's fingerprint, as a `pk:` selector names the device: SHA-256 of the key's bytes in
+ * 64 hex (Chronolog's `keyFingerprint`; a group policy entry holds at most 256 characters, a whole
+ * ML-DSA-65 key is 3,904 hex).
+ */
+export async function keyFingerprint(publicKeyHex) {
+  if (typeof publicKeyHex !== 'string' || !SIGNING.test(publicKeyHex)) throw failure('group_member_invalid', 'A device key is 3,904 lowercase hex.');
+  const bytes = Uint8Array.from(publicKeyHex.match(/../gu), pair => parseInt(pair, 16));
+  return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), b => b.toString(16).padStart(2, '0')).join('');
+}
+
+/**
+ * One member selector: `owner`, `agents`, `role:admin|writer|reader` (or `admin`...),
+ * `account:<id>`, `pk:<fingerprint>` (or a bare fingerprint; `keyFingerprint` of the device key).
+ */
 export function normalizeSelector(value) {
   const raw = typeof value === 'string' ? value.trim() : '';
-  const selector = SIGNING.test(raw) ? `pk:${raw}` : ROLE_ALIASES[raw] ?? raw.replace(/^role:administrator$/u, 'role:admin');
-  if (!SELECTOR.test(selector)) throw failure('group_member_invalid', `Group member "${raw}" is not owner, agents, role:admin|writer|reader, account:<id> or a public key.`);
+  if (SIGNING.test(raw.replace(/^pk:/u, ''))) throw failure('group_member_whole_key', 'Name a device by its key\'s fingerprint, pk:<64 hex> (keyFingerprint of the key), not by the whole key.');
+  const selector = FINGERPRINT.test(raw) ? `pk:${raw}` : ROLE_ALIASES[raw] ?? raw.replace(/^role:administrator$/u, 'role:admin');
+  if (!SELECTOR.test(selector)) throw failure('group_member_invalid', `Group member "${raw}" is not owner, agents, role:admin|writer|reader, account:<id> or pk:<key fingerprint>.`);
   return selector;
 }
 
@@ -63,7 +79,8 @@ const OWNER_KEYRINGS = ['keyring:account', 'keyring:page', 'keyring:home', 'keyr
 /**
  * The log's `group_policy` for a declaration: `owner` (the owner accounts, their passkey
  * keyrings), `home-recovery` (the recovery keyring), `agents` (agent accounts), `role:X` (X or a
- * stronger role), `account:<id>`, `pk:<hex>`; `agents: false` excludes agent and hosted accounts.
+ * stronger role), `account:<id>`, `pk:<fingerprint>` (one device, by `keyFingerprint`); `agents: false`
+ * excludes agent and hosted accounts.
  */
 export function logGroupPolicy(decl) {
   const roles = new Set(), accounts = new Set(), principals = new Set(), prefixes = new Set();
