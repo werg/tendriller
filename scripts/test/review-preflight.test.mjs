@@ -27,7 +27,7 @@ function fixture(t) {
   const firstApp = { file: 'tendriller-first-app-0.3.0-test.tgz', profile: 'universal', packages: FIRST_APP_PROFILES.events.packages, build_dependency: 'esbuild@0.28.2' };
   const manifest = { format: 'tendriller-core-release', version: body.version, contract: 3, source_commit: source.source,
     source_tree: source.sourceTree, runtime: body.runtime, composition: { file: 'composition.json', id: composition.id },
-    first_app: firstApp, first_apps: { sql: firstApp }, artifacts: [...components, ...extras] };
+    first_app: firstApp, artifacts: [...components, ...extras] };
   writeFileSync(join(root, 'dist/manifest.json'), JSON.stringify(manifest));
   writeFileSync(join(root, 'test/artifacts/current.tgz'), 'current-session');
   writeFileSync(join(root, 'test/artifacts/old.tgz'), 'old-session');

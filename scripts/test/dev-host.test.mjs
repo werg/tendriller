@@ -56,7 +56,7 @@ async function fixture(t) {
     { path: 'README.md', bytes: 'Exact first-app fixture.' }]);
   const firstApp = { file: `tendriller-first-app-${version}.tgz`, profile: 'universal', packages: FIRST_APP_PROFILES.events.packages, build_dependency: 'esbuild-wasm@0.28.2' };
   const manifest = { format: 'tendriller-core-release', version, contract: 3, source_commit: source, source_tree: tree, runtime,
-    composition: { id: composition.id, file: 'composition.json' }, first_app: firstApp, first_apps: { sql: firstApp },
+    composition: { id: composition.id, file: 'composition.json' }, first_app: firstApp,
     artifacts: [...components, artifact('composition', 'composition.json', json(composition)),
       artifact('first-app', `tendriller-first-app-${version}.tgz`, kit), artifact('core-provenance', 'provenance.json'),
       artifact('tools-provenance', 'tools-manifest.json'), artifact('plugin', 'plugin.zip')] };

@@ -30,7 +30,6 @@ function fixture() {
   const manifest = { format: 'tendriller-core-release', version, contract: 3, source_commit: source,
     source_tree: tree, runtime, composition: { id: composition.id, file: 'composition.json' },
     first_app: firstApp,
-    first_apps: { sql: firstApp },
     artifacts: [...components, artifact('composition', 'composition.json', json(composition)),
       artifact('first-app', `tendriller-first-app-${version}.tgz`),
       artifact('core-provenance', 'provenance.json'), artifact('tools-provenance', 'tools-manifest.json'), artifact('plugin', 'tendriller-chatgpt-plugin.zip')] };
@@ -65,11 +64,12 @@ test('current baseline rejects missing profiles, mismatched source trees and inc
     f => { delete f.composition.profiles; },
     f => { f.composition.chronolog.session.sourceTree = 'f'.repeat(40); },
     f => { f.manifest.first_app.packages = ['sdk', 'tools', 'authority', 'session']; },
-    f => { f.manifest.first_apps.sql = { ...f.manifest.first_app, packages: ['sdk', 'tools', 'authority', 'session'] }; },
+    f => { f.manifest.first_app.profile = 'events'; },
+    // The split kit with its own browser SQL session is not a release shape any more
+    f => { f.composition.profiles.sql = { session: 'session-sql-browser', packages: ['sdk', 'kit', 'tools', 'authority', 'session-sql-browser'] }; },
   ]) {
     const f = fixture();
     f.composition.profiles = structuredClone(f.composition.profiles);
-    f.manifest.first_apps = structuredClone(f.manifest.first_apps);
     mutate(f);
     const { id: _id, ...body } = f.composition;
     f.composition.id = hash(JSON.stringify(body)); f.expected.compositionId = f.composition.id; f.manifest.composition.id = f.composition.id;

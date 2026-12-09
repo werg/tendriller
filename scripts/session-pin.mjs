@@ -19,9 +19,9 @@ function sessionArchive(root){
  return {pin,archive,bytes:readFileSync(archive)};
 }
 
-// The browser SQL session is the pinned peer-session archive itself. Its bytes
-// must still match what package-lock.json recorded for that pin.
-export function readBrowserSqlPin(root=resolve(import.meta.dirname,'..')) {
+// The pinned peer-session archive's bytes must still match what package-lock.json
+// recorded for that pin.
+export function readLockedSessionArchive(root=resolve(import.meta.dirname,'..')) {
  const {pin,archive,bytes}=sessionArchive(root);
  const lock=JSON.parse(readFileSync(resolve(root,'package-lock.json'),'utf8')).packages?.['node_modules/@chronolog/peer-session'];
  assert(lock?.resolved===pin&&typeof lock.integrity==='string','SESSION_ARCHIVE_LOCK_REQUIRED');

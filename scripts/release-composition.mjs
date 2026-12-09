@@ -7,7 +7,6 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync
 import { basename, dirname, join, resolve } from 'node:path';
 import { TUTORIAL_DOWNLOAD, TUTORIAL_FILES, tutorialSource, copyTutorialSources } from './onboarding.mjs';
 import { verifyRuntimeManifest } from './runtime-manifest.mjs';
-import { readBrowserSqlPin } from './session-pin.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { RELEASE_DOWNLOAD_LIMITS } from '../contract/release-verify.mjs';
 import { unpackTarGz } from '../contract/archive.mjs';
@@ -20,10 +19,6 @@ const UNIVERSAL_PACKAGES = Object.freeze(['sdk', 'kit', 'tools', 'authority', 's
 export const FIRST_APP_PROFILES = Object.freeze({
   events: Object.freeze({ session: 'session', packages: UNIVERSAL_PACKAGES }),
   sql: Object.freeze({ session: 'session', packages: UNIVERSAL_PACKAGES }),
-});
-const LEGACY_FIRST_APP_PROFILES = Object.freeze({
-  events: Object.freeze({ session: 'session', packages: UNIVERSAL_PACKAGES }),
-  sql: Object.freeze({ session: 'session-sql-browser', packages: Object.freeze(['sdk', 'kit', 'tools', 'authority', 'session-sql-browser']) }),
 });
 
 /** What the first-app kit owns: the workspace upgrader replaces only files whose local bytes
@@ -38,33 +33,18 @@ export const FIRST_APP_BUILD_DEPENDENCY = 'esbuild-wasm@0.28.2';
 const ACCEPTED_BUILD_DEPENDENCIES = new Set([FIRST_APP_BUILD_DEPENDENCY, 'esbuild@0.28.2']);
 
 export function verifyFirstAppProfiles(composition, manifest) {
-  const isUniversal = isDeepStrictEqual(composition.profiles, FIRST_APP_PROFILES);
-  const isLegacySplit = isDeepStrictEqual(composition.profiles, LEGACY_FIRST_APP_PROFILES);
-  if (!isUniversal && !isLegacySplit)
+  if (!isDeepStrictEqual(composition.profiles, FIRST_APP_PROFILES))
     throw Error('The current release requires exact events and browser SQL composition profiles.');
   const authority = composition.chronolog?.authority;
   cleanIdentity(authority ?? {}, 'werg/chronolog', 'Composition authority');
   cleanIdentity(composition.chronolog?.session ?? {}, 'werg/chronolog', 'Composition session', authority);
-  if (isUniversal) {
-    const kit = manifest.first_app;
-    const file = `tendriller-first-app-${manifest.version}.tgz`;
-    if (!['universal', 'events'].includes(kit?.profile) || kit.file !== file ||
-        !isDeepStrictEqual(kit.packages, UNIVERSAL_PACKAGES) ||
-        !ACCEPTED_BUILD_DEPENDENCIES.has(kit.build_dependency) ||
-        manifest.artifacts?.filter(item => item.role === 'first-app' && item.file === file).length !== 1 ||
-        (manifest.first_apps?.sql !== undefined && !isDeepStrictEqual(manifest.first_apps.sql, kit)))
-      throw Error('Release discovery must bind its exact universal first-app kit and selected packages.');
-    return;
-  }
-  for (const [profile, spec] of Object.entries(LEGACY_FIRST_APP_PROFILES)) {
-    const kit = profile === 'events' ? manifest.first_app : manifest.first_apps?.sql;
-    const file = `tendriller-first-app-${profile === 'sql' ? 'sql-' : ''}${manifest.version}.tgz`;
-    if (kit?.profile !== profile || kit.file !== file || !isDeepStrictEqual(kit.packages, spec.packages) ||
-        !ACCEPTED_BUILD_DEPENDENCIES.has(kit.build_dependency) ||
-        manifest.artifacts?.filter(item => item.role === (profile === 'events' ? 'first-app' : 'first-app-sql') && item.file === file).length !== 1)
-      throw Error(`Release discovery must bind its exact ${profile} first-app kit and selected packages.`);
-  }
-  cleanIdentity(composition.chronolog?.['session-sql-browser'] ?? {}, 'werg/chronolog', 'Composition session-sql-browser', authority);
+  const kit = manifest.first_app;
+  const file = `tendriller-first-app-${manifest.version}.tgz`;
+  if (kit?.profile !== 'universal' || kit.file !== file ||
+      !isDeepStrictEqual(kit.packages, UNIVERSAL_PACKAGES) ||
+      !ACCEPTED_BUILD_DEPENDENCIES.has(kit.build_dependency) ||
+      manifest.artifacts?.filter(item => item.role === 'first-app' && item.file === file).length !== 1)
+    throw Error('Release discovery must bind its exact universal first-app kit and selected packages.');
 }
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -146,19 +126,6 @@ export function packedArchive(path) {
   return { read, json: parsed, package: parsed('package.json'), has: name => entries.includes(prefix + name) };
 }
 
-export function verifyBrowserSqlSession(archive, expected) {
-  const proof = archive.json('provenance.json');
-  const identity = cleanIdentity(proof, 'werg/chronolog', 'Browser SQL session dependency', expected);
-  if (archive.package.name !== '@chronolog/peer-session' || proof.format !== 'chronolog-peer-session-package/v3' ||
-      proof.profile !== 'chronolog-interpretation-v1' || proof.zeroNativeBuild !== true ||
-      archive.package.os || archive.package.cpu || archive.package.libc ||
-      archive.package.dependencies?.['better-sqlite3'] || archive.package.dependencies?.['fs-native-extensions'] ||
-      archive.has('engine/index.cjs') || archive.has('engine/build/Release/doltlite.node'))
-    fail('Browser SQL requires a portable Chronolog session archive, without native C/C++ builds.');
-  packageExports(archive, ['.', './browser', './worker', './kernel', './websocket'], 'Browser SQL session');
-  return identity;
-}
-
 function packageExports(archive, required, label) {
   const exports = archive.package.exports;
   if (!exports || required.some(name => {
@@ -233,9 +200,8 @@ export function verifyReleaseArtifacts(root, manifest, { requireSea = false } = 
       manifest.source_tree !== identity.sourceTree || !Number.isSafeInteger(manifest.contract) ||
       manifest.contract < 1 || !/^[a-f0-9]{64}$/.test(manifest.runtime ?? ''))
     fail('Release manifest must identify the exact clean source tree, contract and runtime.');
-  const hasLegacySql = Array.isArray(manifest.artifacts) && manifest.artifacts.some(item => item.role === 'first-app-sql');
   const seaRoles = verifySeaManifest(manifest, manifest.version, { require: requireSea });
-  const required = [...seaRoles, ...roles, 'authority', 'session', ...(hasLegacySql ? ['session-sql-browser'] : []), 'starter', 'composition', 'first-app', ...(hasLegacySql ? ['first-app-sql'] : []), 'core-provenance', 'tools-provenance', 'plugin'];
+  const required = [...seaRoles, ...roles, 'authority', 'session', 'starter', 'composition', 'first-app', 'core-provenance', 'tools-provenance', 'plugin'];
   if (!Array.isArray(manifest.artifacts) || manifest.artifacts.length !== required.length + (manifest.artifacts.some(item => item.role === 'deployment') ? 1 : 0) ||
       required.some(role => manifest.artifacts.filter(item => item.role === role).length !== 1))
     fail('Release manifest must contain the complete SDK/runtime/engine/tools/kit/session/starter composition and its proofs.');
@@ -254,7 +220,7 @@ export function verifyReleaseArtifacts(root, manifest, { requireSea = false } = 
   }
   const byRole = Object.fromEntries(manifest.artifacts.map(item => [item.role, item]));
   if (manifest.composition?.file !== byRole.composition.file || manifest.first_app?.file !== byRole['first-app'].file ||
-      !['universal', 'events'].includes(manifest.first_app?.profile) || JSON.stringify(manifest.first_app?.packages) !== JSON.stringify(UNIVERSAL_PACKAGES))
+      manifest.first_app?.profile !== 'universal' || JSON.stringify(manifest.first_app?.packages) !== JSON.stringify(UNIVERSAL_PACKAGES))
     fail('Release discovery must reference its exact composition and complete first-app kit.');
   const composition = json(join(dist, byRole.composition.file));
   const { id, ...body } = composition;
@@ -266,18 +232,12 @@ export function verifyReleaseArtifacts(root, manifest, { requireSea = false } = 
   for (const role of ['session', 'authority'])
     cleanIdentity(composition.chronolog?.[role] ?? {}, 'werg/chronolog', `Release composition ${role}`);
   verifyFirstAppProfiles(composition, manifest);
-  const componentRoles = [...roles, 'authority', 'session', ...(hasLegacySql ? ['session-sql-browser'] : []), 'starter'];
+  const componentRoles = [...roles, 'authority', 'session', 'starter'];
   if (!Array.isArray(composition.components) || composition.components.length !== componentRoles.length ||
       componentRoles.some(role => {
         const entries = composition.components.filter(item => item.role === role);
         return entries.length !== 1 || ['file', 'size', 'sha256'].some(key => entries[0][key] !== byRole[role][key]);
       })) fail('Release manifest and composition must bind the same complete component graph.');
-  if (hasLegacySql) {
-    const sqlPin = readBrowserSqlPin(root);
-    if (sqlPin.sha256 !== byRole['session-sql-browser'].sha256)
-      fail('Release browser SQL archive must match its explicit source pin.');
-    verifyBrowserSqlSession(packedArchive(join(dist, byRole['session-sql-browser'].file)), composition.chronolog.authority);
-  }
   const core = json(join(dist, byRole['core-provenance'].file));
   const tools = json(join(dist, byRole['tools-provenance'].file));
   cleanIdentity(core, 'werg/tendriller', 'Release core provenance', identity);
@@ -418,7 +378,7 @@ export function prepareRelease({ root, version, contract }) {
     type: item.file.endsWith('.tgz') ? 'application/gzip' : item.file.endsWith('.zip') ? 'application/zip' : 'application/json' }));
   const manifest = { format: 'tendriller-core-release', version, contract, source_commit: identity.source,
     source_tree: identity.sourceTree, runtime: runtime.id, composition: { id: composition.id, file: 'composition.json' },
-    first_app: firstApp, first_apps: { sql: firstApp }, artifacts };
+    first_app: firstApp, artifacts };
   writeJson(join(dist, 'manifest.json'), manifest);
   writeFileSync(join(dist, 'SHA256SUMS'), artifacts.map(item => `${item.sha256}  ${item.file}`).join('\n') + '\n');
   return manifest;

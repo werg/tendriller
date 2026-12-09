@@ -7,7 +7,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { verifyFirstAppComposition } from '../first-app-composition.mjs';
 import { FIRST_APP_PROFILES } from '../release-composition.mjs';
-import { browserSqlArchive } from './helpers/browser-sql-archive.mjs';
 import { runtimeManifest } from '../runtime-manifest.mjs';
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -49,7 +48,7 @@ async function fixture(t) {
   const firstApp = { file: `tendriller-first-app-${version}.tgz`, profile: 'universal', packages: FIRST_APP_PROFILES.events.packages, build_dependency: 'esbuild-wasm@0.28.2' };
   const release = { format: 'tendriller-core-release', version, contract, runtime: runtime.id,
     source_commit: source.source, source_tree: source.sourceTree,
-    composition: { id: composition.id }, first_app: firstApp, first_apps: { sql: firstApp }, artifacts: [...structuredClone(components), { role: 'first-app', file: `tendriller-first-app-${version}.tgz` }] };
+    composition: { id: composition.id }, first_app: firstApp, artifacts: [...structuredClone(components), { role: 'first-app', file: `tendriller-first-app-${version}.tgz` }] };
   const coreProof = { ...source, artifacts: structuredClone(components.filter(item => item.role !== 'tools')) };
   const toolsProof = { version, contract, runtime: runtime.id, source_commit: source.source,
     source_tree: source.sourceTree, dirty: false, artifacts: structuredClone(components.filter(item => item.role === 'tools')) };

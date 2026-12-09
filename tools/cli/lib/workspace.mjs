@@ -910,7 +910,6 @@ const ROLE_TO_PACKAGE = Object.freeze({
   tools: '@tendriller/tools',
   authority: '@chronolog/authority',
   session: '@chronolog/peer-session',
-  'session-sql-browser': '@chronolog/peer-session',
 });
 
 /**

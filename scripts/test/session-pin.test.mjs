@@ -5,7 +5,8 @@ import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {gzipSync} from 'node:zlib';
 import {spawnSync} from 'node:child_process';
-import {readSessionPin} from '../session-pin.mjs';
+import {createHash} from 'node:crypto';
+import {readLockedSessionArchive, readSessionPin} from '../session-pin.mjs';
 const root=resolve(import.meta.dirname,'../..');
 function tar(entries){
  const buffers=[];
@@ -42,4 +43,33 @@ test('CLI appends only the exact safe source GitHub output before installation w
  const dir=mkdtempSync(join(tmpdir(),'session-pin-output-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));const output=join(dir,'output');writeFileSync(output,'existing=value\n');
  const result=spawnSync(process.execPath,[join(root,'scripts/session-pin.mjs')],{cwd:dir,env:{...process.env,PATH:'',GITHUB_OUTPUT:output},encoding:'utf8'});assert.equal(result.status,0,result.stderr);assert.equal(result.stdout,'');
  const pin=readSessionPin(root);assert.equal(readFileSync(output,'utf8'),`existing=value\nsource=${pin.source}\n`);
+});
+
+const sri = bytes => 'sha512-' + createHash('sha512').update(bytes).digest('base64');
+const hash = bytes => createHash('sha256').update(bytes).digest('hex');
+test('the locked session archive derives from the one peer-session pin and rejects outside or changed archives', t => {
+  const root = mkdtempSync(join(tmpdir(), 'locked-session-pin-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, 'artifacts'));
+  const bytes = Buffer.from('exact session archive'), archive = 'artifacts/session.tgz';
+  writeFileSync(join(root, archive), bytes);
+  const pin = (file, lock = { resolved: 'file:' + file, integrity: sri(bytes) }) => {
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ devDependencies: { '@chronolog/peer-session': 'file:' + file } }));
+    writeFileSync(join(root, 'package-lock.json'), JSON.stringify({ packages: { 'node_modules/@chronolog/peer-session': lock } }));
+  };
+  assert.throws(() => readLockedSessionArchive(root), /ENOENT/);
+  pin(archive);
+  assert.deepEqual(readLockedSessionArchive(root), { archive: join(root, archive), sha256: hash(bytes) });
+  pin('../outside.tgz'); assert.throws(() => readLockedSessionArchive(root), /IN_CHECKOUT/);
+  pin(archive, { resolved: 'file:artifacts/other.tgz', integrity: sri(bytes) }); assert.throws(() => readLockedSessionArchive(root), /LOCK_REQUIRED/);
+  pin(archive, { resolved: 'file:' + archive }); assert.throws(() => readLockedSessionArchive(root), /LOCK_REQUIRED/);
+  pin(archive); writeFileSync(join(root, archive), 'changed');
+  assert.throws(() => readLockedSessionArchive(root), /HASH_MISMATCH/);
+});
+
+test('the locked session archive of this checkout is the vendored peer-session tarball', () => {
+  const root = join(import.meta.dirname, '../..'), pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+  const pinned = readLockedSessionArchive(root);
+  assert.equal(pinned.archive, join(root, pkg.devDependencies['@chronolog/peer-session'].slice(5)));
+  assert.equal(pinned.sha256, hash(readFileSync(pinned.archive)));
 });
