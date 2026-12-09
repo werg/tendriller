@@ -24,6 +24,9 @@
     .terminal { font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; background: #070b0f; border: 1px solid var(--line); border-radius: 10px; padding: .9rem 1rem; min-height: 280px; white-space: pre-wrap; color: #d1fae5; }
     .ssh-box { margin-top: .85rem; padding: .7rem .9rem; border-radius: 10px; background: var(--panel); border: 1px solid var(--line); font: 12.5px/1.5 ui-monospace, monospace; color: var(--muted); }
     .ssh-box code { color: var(--accent); }
+    .join { display: flex; align-items: center; justify-content: space-between; gap: .75rem; padding: .7rem 1.15rem; background: #12302c; border-bottom: 1px solid var(--line); }
+    .join[hidden] { display: none; }
+    button:disabled { opacity: .45; cursor: not-allowed; }
     .desktop { margin-top: 1rem; }
     .desktop-head { display: flex; align-items: center; justify-content: space-between; gap: .75rem; margin-bottom: .5rem; }
     .desktop-head p { margin: 0; color: var(--muted); font-size: 12.5px; }
@@ -43,6 +46,10 @@
       <button id="refresh">Refresh VFS</button>
     </div>
   </header>
+  <div class="join" id="join" hidden>
+    <span id="join-text">You have an invitation to this machine: join to get your own account, shell and desktop on it.</span>
+    <button class="primary" id="join-button">Join this machine</button>
+  </div>
   <main>
     <aside>
       <h2>Prolly VFS (/mnt)</h2>
