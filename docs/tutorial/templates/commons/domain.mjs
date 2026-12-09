@@ -66,8 +66,25 @@ function mayWrite(path, who, homes) {
   return false;
 }
 
-/** The paths an action writes. */
-function pathsOf(input) {
+/**
+ * The paths an action writes, or null when it is not a drive write the home rule knows. A machine
+ * command's writes (\`applyFrom { topic }\`: the machine topic stages them for this same fact, and
+ * vfs applies them all or none as the fact's author's) are every path its staged commands name.
+ */
+function pathsOf(input, tx, ctx) {
+  if (input.action === 'applyFrom') {
+    const staged = typeof input.topic === 'string' ? ctx.topic(input.topic) : null;
+    const output = staged && typeof staged === 'object' ? staged.driveOutput : null;
+    if (!output || output.opId !== tx.opId || !Array.isArray(output.commands)) return null;
+    const paths = [];
+    for (const c of output.commands) {
+      const inner = c && typeof c === 'object' && c.arguments && typeof c.arguments === 'object'
+        ? pathsOf({ ...c.arguments, action: c.command }, tx, ctx) : null;
+      if (inner === null) return null;
+      paths.push(...inner);
+    }
+    return paths;
+  }
   switch (input.action) {
     case 'move': return [input.from, input.to];
     case 'resolveConflict': return [input.conflictPath];
@@ -113,7 +130,7 @@ const driveComponent = {
     }
 
     if (!isAdmin(ctx, tx)) {
-      const paths = pathsOf(input);
+      const paths = pathsOf(input, tx, ctx);
       if (paths === null) return { ok: false, code: 'commons:admin_only', detail: String(input.action) };
       for (const raw of paths) {
         const path = normalizePath(raw);
