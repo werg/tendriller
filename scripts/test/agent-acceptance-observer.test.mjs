@@ -9,6 +9,8 @@ import { StarterObserver, verifyBrowserPublication, verifyPublicationLineage, br
 import { loadObserverConfig, publicationAddress } from '../agent-acceptance/observer-data.mjs';
 import { Evidence } from '../agent-acceptance/evidence.mjs';
 
+// The observer's native proof reads v2 sessions: encrypted operation envelopes and retention records
+// from exportFacts, and operation events from readEvents. Page logs have neither yet; those tests are todo.
 const p = await import(process.env.AGENT_ACCEPTANCE_AUTHORITY_SOURCE ?? '@chronolog/peer-session');
 const revision = { digest: 'ca'.repeat(32), view: 'local', stateRoot: 'ed'.repeat(32), historyDigest: 'fd'.repeat(32) };
 const clone = value => structuredClone(value);
@@ -130,7 +132,7 @@ async function fixture(t, { native = true } = {}) {
   };
 }
 
-test('Chronolog genesis verification pins logId and checks writer grants on encrypted envelopes', async t => {
+test('Chronolog genesis verification pins logId and checks writer grants on encrypted envelopes', { todo: 'a page session exports no signed fact of an operation, nor retention records (Chronolog: no exportFacts/genesisBytes on LogApplicationSession)' }, async t => {
   const f = await fixture(t), authority = await verifiedAuthority(f.created.genesisBytes, f.loaded.descriptor, p);
   assert.equal(authority.logId, f.applicationId);
   await verifyEnvelopeScope(f.rawEnvelope, authority, p);
@@ -145,7 +147,7 @@ test('Chronolog genesis verification pins logId and checks writer grants on encr
   await assert.rejects(verifyEnvelopeScope(f.rawEnvelope, noWriterAuthority, p), /operation-writer-grant/);
 });
 
-test('measurement uses get/inspect, coherent top-level applicationId and independent operation facts', async t => {
+test('measurement uses get/inspect, coherent top-level applicationId and independent operation facts', { todo: 'a page session exports no signed fact of an operation, nor retention records (Chronolog: no exportFacts/genesisBytes on LogApplicationSession)' }, async t => {
   const f = await fixture(t), measured = await sessionMeasurement(f.session, f.loaded, p, { operationId: f.state.operationId, author: f.root.publicKey });
   assert.equal(measured.operation.state.opId, f.state.opId);
   assert.equal(measured.operation.envelopeScopeVerified, true);
@@ -160,14 +162,14 @@ test('measurement uses get/inspect, coherent top-level applicationId and indepen
   await assert.rejects(sessionMeasurement(f.session, f.loaded, p), /query-application/);
 });
 
-test('read-only facade without exportFacts precisely blocks crypto evidence, not ordinary coherent reads', async t => {
+test('read-only facade without exportFacts precisely blocks crypto evidence, not ordinary coherent reads', { todo: 'a page session exports no signed fact of an operation, nor retention records (Chronolog: no exportFacts/genesisBytes on LogApplicationSession)' }, async t => {
   const f = await fixture(t); delete f.session.exportFacts;
   const read = await sessionMeasurement(f.session, f.loaded, p); assert.equal(read.rows.length, 1);
   await assert.rejects(sessionMeasurement(f.session, f.loaded, p, { operationId: f.state.operationId, author: f.root.publicKey }), /encrypted-envelope-evidence-unsupported/);
   assert.equal(f.stats.inspections, 1);
 });
 
-test('coherent event evidence binds stable proposal, author and operation, releases pinned view on error', async t => {
+test('coherent event evidence binds stable proposal, author and operation, releases pinned view on error', { todo: 'page-log views have no readEvents (Chronolog: no operation events on a LogReadView)' }, async t => {
   const f = await fixture(t); f.loaded.query.operationId = null;
   const measured = await sessionMeasurement(f.session, f.loaded, p, { operationId: f.state.opId, author: f.root.publicKey });
   assert.equal(measured.events[0].opId, f.state.opId); assert.equal(f.stats.releases, 1);
@@ -176,7 +178,7 @@ test('coherent event evidence binds stable proposal, author and operation, relea
   assert.equal(f.stats.releases, 2);
 });
 
-test('round trip requires real measured encrypted-envelope scope and coherent domain row, not applied/status labels', async t => {
+test('round trip requires real measured encrypted-envelope scope and coherent domain row, not applied/status labels', { todo: 'a page session exports no signed fact of an operation, nor retention records (Chronolog: no exportFacts/genesisBytes on LogApplicationSession)' }, async t => {
   const f = await fixture(t), evidence = new Evidence(f.runDirectory, {});
   const passed = await f.observer.observe({ check: 'agent-to-browser' });
   assert.equal(passed.status, 'passed', JSON.stringify(passed)); evidence.observation(passed, 'unit-observer');
@@ -186,7 +188,7 @@ test('round trip requires real measured encrypted-envelope scope and coherent do
   evidence.finish(); assert.equal(evidence.data.outcome, 'blocked'); assert(!readFileSync(join(f.runDirectory, 'report.json'), 'utf8').includes(f.credential.token));
 });
 
-test('lost response checkpoint preserves proposal, timestamp and exact encrypted-envelope witness on retry', async t => {
+test('lost response checkpoint preserves proposal, timestamp and exact encrypted-envelope witness on retry', { todo: 'a page session exports no signed fact of an operation, nor retention records (Chronolog: no exportFacts/genesisBytes on LogApplicationSession)' }, async t => {
   const f = await fixture(t), measured = await sessionMeasurement(f.session, f.loaded, p, { operationId: f.state.operationId, author: f.root.publicKey });
   const actions = [];
   f.observer.native = async (_config, options) => { actions.push(options); return { ...clone(measured), waiterInterrupted: options.action === 'submit-lost' }; };
@@ -254,7 +256,7 @@ test('native-optional browser reload checks same local identity/proposal and act
   new Evidence(f.directory, {}).observation(passed, 'unit-observer');
 });
 
-test('offline browser authoring needs a new stored/materialized proposal and does not claim convergence/finality', async t => {
+test('offline browser authoring needs a new stored/materialized proposal and does not claim convergence/finality', { todo: 'page-log views have no readEvents (Chronolog: no operation events on a LogReadView)' }, async t => {
   const f = await fixture(t, { native: false }), options = { operationId: f.state.operationId, author: f.browserSigner.publicKey, marker: 'Observer marker' };
   f.browserLocal.events = [];
   assert.equal((await f.observer.observe({ check: 'unavailable-peer', options: { phase: 'before' } })).status, 'blocked');
@@ -294,7 +296,7 @@ test('publication selection binds immutable URL ordinal, runtime identity and a 
   assert.throws(() => verifyBrowserPublication({ runtime: { version: 1, publication: '1', documentPath: 'unsigned.html' } }, receipt), /unpublished-document/);
 });
 
-test('probe only attaches/detaches; current retry uses the original proposal handle and never resubmits', async t => {
+test('probe only attaches/detaches; current retry uses the original proposal handle and never resubmits', { todo: 'a page session exports no signed fact of an operation, nor retention records (Chronolog: no exportFacts/genesisBytes on LogApplicationSession)' }, async t => {
   const f = await fixture(t); let detached = 0, submitted = 0;
   const command = f.session.command;
   f.session.command = (...args) => { submitted++; return command(...args); };
@@ -323,7 +325,7 @@ test('probe only attaches/detaches; current retry uses the original proposal han
   assert.deepEqual([...new Set(attachments.map(entry => entry.join('|')))], [f.project + '|' + f.loaded.handle.id], 'only the workspace page attachment is used');
 });
 
-test('multiple encrypted envelopes preserve one stable proposal and retry selects the original witness', async t => {
+test('multiple encrypted envelopes preserve one stable proposal and retry selects the original witness', { todo: 'a page session exports no signed fact of an operation, nor retention records (Chronolog: no exportFacts/genesisBytes on LogApplicationSession)' }, async t => {
   const f = await fixture(t);
   const before = await sessionMeasurement(f.session, f.loaded, p, { operationId: f.state.operationId, author: f.root.publicKey });
   const other = p.encodeEncryptedEnvelope({
@@ -337,7 +339,7 @@ test('multiple encrypted envelopes preserve one stable proposal and retry select
   assert.equal(measured.operation.state.opId, before.operation.state.opId);
 });
 
-test('peer retention verifies its signature and batched operation IDs independently of finality', async t => {
+test('peer retention verifies its signature and batched operation IDs independently of finality', { todo: 'a page session exports no signed fact of an operation, nor retention records (Chronolog: no exportFacts/genesisBytes on LogApplicationSession)' }, async t => {
   const f = await fixture(t), options = { operationId: f.state.operationId, author: f.root.publicKey };
   const payload = {
     applicationId: f.state.applicationId, items: [f.state.opId, 'de'.repeat(32)],
@@ -352,7 +354,7 @@ test('peer retention verifies its signature and batched operation IDs independen
   await assert.rejects(sessionMeasurement(f.session, f.loaded, p, options));
 });
 
-test('browser callback actually consumes the installed backend and releases one coherent read view', async t => {
+test('browser callback actually consumes the installed backend and releases one coherent read view', { todo: 'page-log views have no readEvents (Chronolog: no operation events on a LogReadView)' }, async t => {
   const f = await fixture(t, { native: false }), options = { operationId: f.state.operationId, author: f.browserSigner.publicKey, marker: 'Observer marker' };
   const evaluate = f.page.evaluate; let releases = 0;
   const backend = {
