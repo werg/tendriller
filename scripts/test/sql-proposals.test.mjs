@@ -15,7 +15,8 @@ function topicSession(session) {
   const split = name => { const at = name.indexOf(':'); return [name.slice(0, at), name.slice(at + 1)]; };
   return new Proxy(session, { get(target, key) {
     if (key === 'command') return (name, input, options = {}) => { const [topic, command] = split(name); return target.write(topic, command, { command, arguments: input }, options); };
-    if (key === 'query') return async (name, input = null) => { const [topic, query] = split(name); return { value: await target.query(topic, { query, arguments: input }) }; };
+    // `topic:query` for the test's own reads; the helpers query a page session directly (`query(topic, input)`)
+    if (key === 'query') return async (name, input = null) => { if (!name.includes(':')) return target.query(name, input); const [topic, query] = split(name); return { value: await target.query(topic, { query, arguments: input }) }; };
     const value = Reflect.get(target, key, target);
     return typeof value === 'function' ? value.bind(target) : value;
   } });

@@ -57,7 +57,7 @@ export async function proposeSqlBranch(session, {
       return { empty: true, proposal };
     }
     const id = crypto.randomUUID();
-    const op = await session.command(`${workflowTopic}:create`, {
+    const op = await session.write(workflowTopic, 'create', { command: 'create', arguments: {
       id,
       title,
       payload: {
@@ -68,7 +68,7 @@ export async function proposeSqlBranch(session, {
         summary: summarizeDiff(proposal.diff),
         diff: proposal.diff,
       },
-    });
+    } });
     const mat = await op.materialized();
     return { empty: false, id, proposal, outcome: mat.outcome, opId: op.id };
   } finally {
@@ -103,8 +103,8 @@ export function summarizeDiff(diff) {
 
 /** List pending AI/collaborator proposals from the workflow topic. */
 export async function listPendingProposals(session, workflowTopic = 'proposals') {
-  const res = await session.query(`${workflowTopic}:list`, { state: 'proposed' });
-  const items = Array.isArray(res?.value?.items) ? res.value.items : [];
+  const res = await session.query(workflowTopic, { query: 'list', arguments: { state: 'proposed' } });
+  const items = Array.isArray(res?.items) ? res.items : [];
   return items.filter(item => item?.payload?.kind === 'sql-branch-proposal');
 }
 
@@ -139,21 +139,20 @@ export async function approveSqlProposal(session, {
     opId: operation.id, approved: false, applied: false, approvalPending: false, conflictRecorded: false,
     reason: materialized.rejectionCode,
   };
-  const query = await session.query(`${sqlTopic}:proposalOutcome`, { opId: operation.id });
-  const result = query.value;
+  const result = await session.query(sqlTopic, { query: 'proposalOutcome', arguments: { opId: operation.id } });
   if (!result || result.id !== id || result.sqlTopic !== sqlTopic) throw Object.assign(Error('The proposal changed while its approval was settling. Refresh the queue to review its current result.'), { code: 'PROPOSAL_OUTCOME_NOT_CURRENT' });
-  return { opId: operation.id, revision: query.revision, ...result,
+  return { opId: operation.id, ...result,
     reason: result.conflictRecorded ? 'sql:precondition_failed' : result.approvalPending ? 'approval_pending' : null,
   };
 }
 
 /** Human dismisses/rejects a pending proposal. */
 export async function dismissSqlProposal(session, { id, workflowTopic = 'proposals', note = '' }) {
-  const op = await session.command(`${workflowTopic}:transition`, {
+  const op = await session.write(workflowTopic, 'transition', { command: 'transition', arguments: {
     id,
     transition: 'reject',
     ...(note ? { note } : {}),
-  });
+  } });
   const mat = await op.materialized();
   return { dismissed: mat.outcome === 'accepted', reason: mat.rejectionCode };
 }
