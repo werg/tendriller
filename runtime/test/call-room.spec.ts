@@ -220,6 +220,8 @@ test.beforeAll(async () => {
       signal: stop.signal,
       signals: aliceSignals,
       async command(name, input) { window.commands.push({ name, input }); return {}; },
+      // The page's members name the speakers: Alice chose a name, Bob did not (anonymous).
+      async members() { return [{ principalHex: aliceKey, displayName: 'Alice', capabilities: ['writer'] }, { principalHex: bobKey, capabilities: ['writer'] }]; },
     };
 
     const ui = await mountCallRoom({
@@ -234,7 +236,7 @@ test.beforeAll(async () => {
     window.ui = ui;
 
     // Announce Bob + two agents (scribe=transcript, coach=audio) + waiting guest Carol.
-    await bobSignals.send('call/presence', { callId: 'main', kind: 'human', displayName: 'Bob', joined: true, muted: false, cameraOn: true });
+    await bobSignals.send('call/presence', { callId: 'main', kind: 'human', joined: true, muted: false, cameraOn: true });
     await scribeSignals.send('call/presence', { callId: 'main', kind: 'agent', handle: 'scribe', mode: 'transcript', joined: true });
     await coachSignals.send('call/presence', { callId: 'main', kind: 'agent', handle: 'coach', mode: 'audio', joined: true });
 
@@ -244,7 +246,7 @@ test.beforeAll(async () => {
         text: 'Hey @scribe, note that we shipped trickle ICE.', startedAtMs: Date.now(), endedAtMs: Date.now() + 1500,
       });
     };
-    window.bobLeaves = () => bobSignals.send('call/presence', { callId: 'main', kind: 'human', displayName: 'Bob', joined: false, mode: 'left' });
+    window.bobLeaves = () => bobSignals.send('call/presence', { callId: 'main', kind: 'human', joined: false, mode: 'left' });
     window.tileLabels = () => [...document.querySelectorAll('.tr-tile-label')].map(node => node.textContent);
 
     window.sendWhiteboardBytes = () => {
@@ -276,8 +278,10 @@ test("mountCallRoom negotiates real WebRTC media tracks, custom binary data stre
   await expect(page.getByText("@scribe (transcript)")).toBeVisible();
   await expect(page.getByText("@coach (audio)")).toBeVisible();
 
-  // Fill display name & click Join call (real trusted gesture -> acquires fake camera/mic).
-  await page.getByPlaceholder("Enter your display name").fill("Alice");
+  // No name to type: the lobby shows the name Alice chose as a page member.
+  await expect(page.getByText("You’ll appear as Alice.")).toBeVisible();
+  await expect(page.getByPlaceholder("Enter your display name")).toHaveCount(0);
+  // Click Join call (real trusted gesture -> acquires fake camera/mic).
   await page.getByRole("button", { name: "Join call" }).click();
 
   // Active call stage renders video tiles, honest agent modality pills, and zero horizontal overflow!
@@ -296,8 +300,9 @@ test("mountCallRoom negotiates real WebRTC media tracks, custom binary data stre
   await page.waitForFunction(() => (window as any).bobReceivedData.length >= 1, { timeout: 10_000 });
   expect(await page.evaluate(() => (window as any).bobReceivedData[0])).toEqual([42, 43, 44]);
 
-  // Our own presence came back over the signal bus: the grid shows Alice once, as herself.
-  expect(await page.evaluate(() => (window as any).tileLabels())).toEqual(["Alice (You)", "Bob"]);
+  // Our own presence came back over the signal bus: the grid shows Alice once, as herself; Bob,
+  // a member without a name, is anonymous with his key's alias.
+  expect(await page.evaluate(() => (window as any).tileLabels())).toEqual(["Alice (You)", "Anonymous · 2222"]);
 
   // Verify per-person transcript.
   await page.evaluate(() => (window as any).triggerTranscript());

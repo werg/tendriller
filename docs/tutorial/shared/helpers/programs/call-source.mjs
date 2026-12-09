@@ -1,4 +1,5 @@
-// One topic owns participant profiles, transcript entries and notes.
+// One topic owns transcript entries and notes. Entries keep their author's key: renderers label
+// speakers by the page's member names (`members()[].displayName`), never by names in this state.
 export default `import { appendEvents, readFeed, collectEvents } from 'tendriller/retained-feed';
 function parseMs(value) {
   if (typeof value === 'number' && Number.isFinite(value)) return value;
@@ -13,12 +14,6 @@ function compareUtterances(a, b) {
   return (a.seq ?? 0) - (b.seq ?? 0);
 }
 const commands = {
-callProfileSet: function(input) {
-      return {
-        displayName: input.displayName.trim(),
-        ...(input.avatar ? { avatar: input.avatar } : {}),
-      };
-    },
 callTranscriptAppend: function(input) {
       const text = input.text.trim();
       if (!text) throw Error('CALL_UTTERANCE_EMPTY');
@@ -30,25 +25,17 @@ callNoteAdd: function(input) {
       return { ...input, text };
     }
 };
-const eventTopics = { callProfileSet: 'call/profile', callTranscriptAppend: 'call/utterance', callNoteAdd: 'call/note' };
+const eventTopics = { callTranscriptAppend: 'call/utterance', callNoteAdd: 'call/note' };
 function projectCallState(events, input = null) {
   const callId = input?.callId || null;
   const sinceMs = typeof input?.sinceMs === 'number' ? input.sinceMs : null;
   const limit = typeof input?.limit === 'number' && input.limit > 0 ? Math.min(2000, input.limit) : null;
-  const profiles = {};
   const utterancesById = new Map();
   const notes = [];
   for (const event of events) {
       const payload = event.payload ?? {};
       const atMs = parseMs(event.authorTimestampMs) ?? 0;
-      if (event.topic === 'call/profile') {
-        profiles[event.author] = {
-          author: event.author,
-          displayName: String(payload.displayName ?? '').trim() || event.author.slice(0, 8),
-          ...(payload.avatar ? { avatar: String(payload.avatar) } : {}),
-          updatedAtMs: atMs,
-        };
-      } else if (event.topic === 'call/utterance') {
+      if (event.topic === 'call/utterance') {
         if (callId && payload.callId !== callId) continue;
         const startedAtMs = parseMs(payload.startedAtMs) ?? atMs;
         if (sinceMs !== null && startedAtMs < sinceMs) continue;
@@ -78,14 +65,11 @@ function projectCallState(events, input = null) {
         });
       }
   }
-  let utterances = [...utterancesById.values()]
-    .map(u => ({ ...u, displayName: profiles[u.author]?.displayName ?? u.author.slice(0, 8) }))
-    .sort(compareUtterances);
+  let utterances = [...utterancesById.values()].sort(compareUtterances);
   if (limit !== null && utterances.length > limit) {
     utterances = utterances.slice(-limit);
   }
-  const enrichedNotes = notes.map(n => ({ ...n, displayName: profiles[n.author]?.displayName ?? n.author.slice(0, 8) }));
-  return { profiles, utterances, notes: enrichedNotes };
+  return { utterances, notes };
 }
 const applicationProgram = {
   reduce(state, tx, ctx) {
@@ -93,7 +77,6 @@ const applicationProgram = {
     if (command === 'callTranscriptAppend' && input.endedAtMs < input.startedAtMs) return { ok: false, code: 'CALL_UTTERANCE_INTERVAL_INVALID' };
     let payload;
     try { payload = commands[command](input); } catch (error) { return { ok: false, code: String(error.message) }; }
-    if (command === 'callProfileSet' && !payload.displayName) return { ok: false, code: 'CALL_PROFILE_EMPTY' };
     return appendEvents(state, tx, ctx, [{ topic: eventTopics[command], payload }]);
   },
   query(state, request) {

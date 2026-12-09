@@ -1,6 +1,7 @@
 // Transport-agnostic WebRTC video/audio + custom binary data streaming + on-device
 // per-person transcription controller for Tendriller browser pages.
 import { callSignalTopics, mergeUtterances } from '../helpers/call-domain.mjs';
+import { anonymousLabel, memberLabel } from '../helpers/member-names.mjs';
 import { PRESENCE_EVERY_MS, PRESENCE_TTL_MS, createPresenceRoster } from './call-presence.mjs';
 
 /**
@@ -26,6 +27,8 @@ const RELAY_UPGRADE_EVERY_MS = 30_000;
 // A peer the session gave up dialing (its directory hint went stale) is dialed again only when
 // the session re-reads the directory: while joined, ask for that once a minute.
 const REDISCOVER_EVERY_MS = 60_000;
+// A participant who is not (yet) among the page's members re-reads the members at most this often.
+const MEMBERS_REFRESH_EVERY_MS = 5_000;
 // A received track that has not started this long after it arrived is stuck: after a
 // renegotiation glare rollback, Chromium can leave a receiver muted while RTP keeps arriving.
 // The receiver then asks the sender (`call/media.resend`) to send its tracks again on fresh
@@ -75,7 +78,6 @@ export function createMediaRoom({
   const myKey = session.identity?.publicKey ?? '';
 
   let joined = false;
-  let displayName = '';
   let audioEnabled = false;
   let videoEnabled = false;
   let screenSharing = false;
@@ -108,6 +110,42 @@ export function createMediaRoom({
   const listeners = new Set();
   const dataStreamSpecs = new Map(); // label -> { options, listeners, channels: Map<peerId, PeerDataStream> }
   let presenceTimer = null;
+
+  // Speakers are named by the page's members (`session.members()[].displayName`, the name each
+  // person chose), never by what a presence signal claims: members without a name show as
+  // "Anonymous · <alias>", agents without one by their handle.
+  let membersByKey = new Map(); // lowercase key -> member
+  let namesKey = '';
+  let membersReadAt = 0;
+  let membersReading = null;
+  const labelFor = (key, { handle } = {}) => {
+    const member = membersByKey.get(String(key ?? '').toLowerCase());
+    const at = handle ? `@${handle}` : null;
+    return member ? memberLabel(member, { handle: at }) : at ?? anonymousLabel(key);
+  };
+  const refreshMembers = () => {
+    if (lifetime.aborted || typeof session.members !== 'function') return Promise.resolve();
+    membersReadAt = Date.now();
+    return membersReading ??= (async () => {
+      try {
+        // In-process sessions return the list; attached owners forward a promise.
+        const members = await session.members();
+        if (!Array.isArray(members) || lifetime.aborted) return;
+        const next = new Map();
+        for (const member of members) {
+          const key = String(member?.principalHex ?? '').toLowerCase();
+          if (key) next.set(key, member);
+        }
+        const nextKey = [...next].map(([key, m]) => `${key}=${typeof m.displayName === 'string' ? m.displayName : ''}`).sort().join('\n');
+        membersByKey = next;
+        if (nextKey !== namesKey) { namesKey = nextKey; emitChange(); }
+      } catch { /* Names stay as they were; labels fall back to anonymous aliases. */ } finally { membersReading = null; }
+    })();
+  };
+  const refreshMembersFor = key => {
+    if (!membersByKey.has(String(key ?? '').toLowerCase()) && Date.now() - membersReadAt >= MEMBERS_REFRESH_EVERY_MS) void refreshMembers();
+  };
+  const offMembers = typeof session.onChange === 'function' ? session.onChange(() => { void refreshMembers(); }) : null;
 
   const emitChange = () => {
     const snap = snapshot();
@@ -345,7 +383,6 @@ export function createMediaRoom({
     try {
       await session.signals.send(callSignalTopics.presence, {
         callId,
-        displayName: displayName || myKey.slice(0, 8),
         kind: 'human',
         mode: joined ? 'av' : 'lobby',
         joined,
@@ -428,6 +465,7 @@ export function createMediaRoom({
         if (frame.topic === callSignalTopics.presence) {
           const { accepted, previous: prev } = roster.apply(frame);
           if (!accepted) continue;
+          refreshMembersFor(frame.authorId);
           if (payload.screenStreamId !== prev?.screenStreamId) rebuildRemoteStream(frame.authorId);
           if (payload.kind === 'agent' && (payload.mode === 'audio' || payload.mode === 'av')) {
             if (agentAudio === 'ask' && !approvedAudioAgents.has(frame.authorId) && !deniedAudioAgents.has(frame.authorId) && prev?.mode !== payload.mode) {
@@ -446,7 +484,7 @@ export function createMediaRoom({
             utteranceId: String(payload.utteranceId ?? crypto.randomUUID()),
             callId,
             author: frame.authorId,
-            displayName: roster.get(frame.authorId)?.displayName ?? frame.authorId.slice(0, 8),
+            displayName: labelFor(frame.authorId, { handle: roster.get(frame.authorId)?.handle }),
             seq: typeof payload.seq === 'number' ? payload.seq : 0,
             text: String(payload.text),
             startedAtMs: Number(payload.startedAtMs) || Date.now(),
@@ -468,7 +506,7 @@ export function createMediaRoom({
       utteranceId: segment.utteranceId,
       callId,
       author: myKey,
-      displayName: displayName || myKey.slice(0, 8),
+      displayName: labelFor(myKey),
       seq: ++seq,
       text: segment.text,
       startedAtMs: segment.startedAtMs,
@@ -549,12 +587,12 @@ export function createMediaRoom({
   const onPageHide = () => { void leave(); };
   globalThis.window?.addEventListener?.('pagehide', onPageHide);
 
-  const join = async (event, { audio = true, video = true, displayName: name, deviceIds } = {}) => {
+  const join = async (event, { audio = true, video = true, deviceIds } = {}) => {
     if (!allowSyntheticGesture && event && event.isTrusted !== true) {
       throw Error('Joining a call with camera/microphone requires a trusted user gesture.');
     }
     if (joined) return snapshot();
-    if (name) displayName = String(name).trim().slice(0, 80);
+    void refreshMembers();
 
     // Register sensors BEFORE calling getUserMedia so Stop sensors cancels pending prompts.
     if (audio && runtime?.sensors?.register) {
@@ -594,9 +632,6 @@ export function createMediaRoom({
 
       joined = true;
       lastRediscoverAt = Date.now();
-      if (displayName && typeof session.command === 'function') {
-        void session.command('callProfileSet', { displayName }, { operationId: `profile:${myKey}:${displayName}` }).catch(() => {});
-      }
       syncAllPeers();
       syncPreferredPeers();
       await publishPresence();
@@ -775,7 +810,7 @@ export function createMediaRoom({
       const hasMedia = direct.has(peerId);
       participants.push({
         peerId,
-        displayName: info.displayName || info.handle || peerId.slice(0, 8),
+        displayName: labelFor(peerId, { handle: info.handle }),
         kind: info.kind || 'human',
         handle: info.handle,
         mode: info.mode,
@@ -802,7 +837,10 @@ export function createMediaRoom({
     return Object.freeze({
       callId,
       joined,
-      displayName: displayName || myKey.slice(0, 8),
+      selfKey: myKey,
+      displayName: labelFor(myKey),
+      // Changes whenever a member's name changes (renderers keyed on content repaint on it).
+      namesKey,
       audioEnabled,
       videoEnabled,
       screenSharing,
@@ -815,7 +853,8 @@ export function createMediaRoom({
       participants,
       agents: participants.filter(p => p.kind === 'agent'),
       humans,
-      transcript: mergeUtterances(durableUtterances, liveUtterances),
+      // Labelled now, from the current members: durable entries carry only their author's key.
+      transcript: mergeUtterances(durableUtterances, liveUtterances).map(u => ({ ...u, displayName: labelFor(u.author, { handle: roster.get(u.author)?.handle }) })),
     });
   }
 
@@ -828,6 +867,7 @@ export function createMediaRoom({
     await leave();
     stop.abort(new Error('MEDIA_ROOM_DISPOSED'));
     clearInterval(rosterTimer);
+    offMembers?.();
     offTransport?.();
     if (typeof transport?.dispose === 'function') await transport.dispose().catch(() => {});
     offSensors?.();
@@ -840,6 +880,8 @@ export function createMediaRoom({
     await signalLoop;
   };
 
+  void refreshMembers();
+
   return Object.freeze({
     snapshot,
     join,
@@ -851,6 +893,8 @@ export function createMediaRoom({
     approveAgentAudio,
     setPersistTranscript,
     setDurableUtterances,
+    /** The label for a key: its page member name, an agent's `@handle`, else "Anonymous · <alias>". */
+    labelFor,
     dataStream,
     subscribe(listener) {
       listeners.add(listener);

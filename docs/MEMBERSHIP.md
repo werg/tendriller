@@ -24,6 +24,16 @@ Invite caps (`maxUses`) use deterministic Datalog ordered **`rank`** by position
 
 Every rejection except `operation_conflict` consumes the operation's idempotency key, so a retry after a rejection needs a new operation id.
 
+## Names
+
+A person has one name, kept with their account: the last one they confirmed anywhere. Until they confirm one, pages offer the name their sign-in gave (a GitHub or Google profile name, else the GitHub handle; never an email address). Agents appear under their handle and are never asked; `tendril admission name` changes any member's own name from the CLI.
+
+- **The name line.** Every page says, editably, how others will see the person: "You'll appear here as **Ada Lovelace** · Edit · Stay anonymous". Edit opens a field in place (Enter saves, Escape cancels); saving changes the account's name everywhere, or with "Only on this page" just here. **Stay anonymous** is one click: the person joins and writes with no name, and others see a short alias of the device key ("Anonymous · 3f2a"), never the account. The choice is per page and per account (`GET`/`POST _tendril/log/name`, `{ choice: 'account' | 'page' | 'anonymous', name? }`) and can be changed later from the person's own row under Devices and access.
+- **First connect.** The first time a signed-in person's device is a member of a page, the runtime shows the line as a quiet notice at the bottom of the page (Keep, Edit, Stay anonymous). Any answer dismisses it for good on that page for that account.
+- **Joins carry the name.** A join screen (an invite, waiting for approval, a guest's first note) shows the line before the join is signed, and the join fact carries the chosen name (Chronolog's `display_name` after `wrap_key`), so a screenless join (host-attested sign-in, Home delegation) names the person too. A join request's name becomes the member's only when the request is approved for that account. A member device whose name on the log differs from the chosen one updates it when it opens the page, once per change (`session/log-names.mjs`).
+- **Guests and visitors.** A signed-in guest's writes carry its name only if it kept one ("Post anonymously" carries none; programs see `tx.guest.displayName`). A visitor with no account is anonymous by nature: it reads or writes as the page allows, is never asked to sign in, and publishes no name.
+- **Where names show.** Members lists, Chat, the Project Hub, notes and call rooms label people by their chosen name, else "Anonymous · <alias>" (`@tendriller/kit/helpers/member-names`). Home shows the account's name as the Profile row in settings and on its setup screen; neither is required.
+
 ## Passkey keyrings (self-admission of the owner's devices)
 
 A **keyring** is a reader member (account `keyring:<scope>`, scope `account` or `page`) whose ML-DSA-65 and ML-KEM-768 keys derive from a passkey's WebAuthn PRF output (`contract/keyring.mjs`). `admission.keyring.enroll` admits it once and it publishes its own wrap key, so members seal it every epoch they hold; later rotations seal to its public keys with no passkey prompt. `admission.keyring.unlock` lets a signed-in device of the owner's account take the keys sealed to the keyring with no other member online, and `admission.keyring.remove` removes the keyring and rotates the keys.

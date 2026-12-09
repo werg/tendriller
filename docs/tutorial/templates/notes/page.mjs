@@ -21,6 +21,7 @@ import {
 } from '@tendriller/kit/ui/design';
 import { deriveNotes } from './domain.mjs';
 import { preparePhotoSource } from './evidence.mjs';
+import { mountNameLine } from '@tendriller/kit/helpers/name-line';
 
 // A shared notebook: write on any device, even offline. Every note opens on its own page (#/notes/<id>);
 // saves that need attention wait in "Needs attention" with a retry of the exact original save; system tools
@@ -119,7 +120,10 @@ const photoButton = el('button.ds-btn.secondary.sm', { type: 'button', onclick: 
 const voiceButton = el('button.ds-btn.secondary.sm', { type: 'button', onclick: () => attach.open('voice'), title: 'Dictate' }, '🎙', el('span', 'Dictate'));
 form.append(starters, el('div.composer-tools', photoButton, voiceButton, el('span.spacer'), submit), submissionStatus, draftHelp);
 note.element.querySelector('.ds-field-label').append(newNote);
-composer.append(form);
+// Someone writing here without joining (a guest of an open page) sees how its notes will show it,
+// before the first one: by its name only if it keeps it, or anonymously
+const guestName = el('div.composer-name', { hidden: true });
+composer.append(form, guestName);
 side.append(composer);
 // Phones show a one-line composer until you use it. It folds back only once focus has left and any press is
 // released, so nothing jumps under your finger mid-tap.
@@ -531,8 +535,19 @@ async function connect() {
       if (key === me) return { name: 'You' };
       const member = admissionState?.members?.find(item => item.publicKey?.toLowerCase() === key);
       const label = member?.label && !/^browser device$/i.test(member.label) ? member.label : null;
-      return member ? { name: label ?? undefined, kind: member.subject === 'agent' ? 'agent' : 'person' } : null;
+      if (member) return { name: label ?? undefined, kind: member.subject === 'agent' ? 'agent' : 'person' };
+      // A guest's note carries the name it wrote under, if it kept one
+      const guest = notes.find(item => item.author === key && item.authorName);
+      return guest ? { name: guest.authorName, kind: 'person' } : null;
     });
+    if (session.extensions?.call) {
+      const call = (name, ...args) => session.extensions.call(name, args);
+      void call('name.state').then(state => {
+        if (state?.mode !== 'guest' && !(state?.mode === 'visitor' && state.guestWrites)) return;
+        guestName.hidden = false;
+        mountNameLine(guestName, { call, keep: state.signedIn });
+      }).catch(() => {});
+    }
     syncStatus = session.status ?? null;
     submission.update({attached:true, admissionPhase:session.extensions?.call ? 'checking' : null});
     lastStatus = session.status;

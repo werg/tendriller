@@ -25,6 +25,11 @@ export const EXACT = Object.freeze({
   LOG_HISTORY_NOT_HELD: 'This device does not keep that part of the page log\'s history (it started from a checkpoint, has not synced that far, or never held the fact). Sync with the page\'s host and export again, or export from a device that holds it.',
   LOG_HISTORY_REQUEST_INVALID: 'Ask exportHistory for one domain of the page with 0 <= fromHeight <= toHeight (at most 256 statements), or for 1 to 64 fact ids of 64 lowercase hex, then export again.',
   // Recovery with trusted contacts (guardian recovery, session/log-recovery.mjs)
+  PAGE_NAME_INVALID: 'A name is 1 to 64 characters, not only spaces, with no control characters. Type a shorter or plainer name, or choose Stay anonymous.',
+  PAGE_NAME_MISSING: 'There is no name to keep yet: this account has none confirmed and its sign-in gave none. Type a name with Edit, or choose Stay anonymous.',
+  PAGE_NAME_AGENT: 'An agent appears on pages under its handle and has no name line. Change the name with `tendril admission name`, or rename the agent from Home.',
+  PAGE_NAME_CHOICE: "The name line takes one of three choices: 'account' (your name everywhere), 'page' (a name for this page only) or 'anonymous'. Send one of those.",
+  DISPLAY_NAME_INVALID: 'A join or guest write carried a name that is empty, longer than 64 characters or has control characters. Fix the name in the name line and join or post again.',
   LOG_RTC_SELF: 'A device cannot open a direct connection to itself. Pick another member of the page to connect to.',
   LOG_RTC_NOT_A_MEMBER: 'Direct connections are only between current members of the page. Ask an administrator to let that device in, or connect to someone who is a member.',
   AUTHORITY_RECOVERY_NOT_SET: 'This log names no trusted contacts, so there is nothing to recover with. Use another recovery method, or set trusted contacts from a device that manages the log (Home settings, Recovery).',

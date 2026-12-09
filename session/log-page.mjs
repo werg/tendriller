@@ -21,6 +21,7 @@ import { linkPageToHome } from './log-home-keyring.mjs';
 import { followHomeDelegation, followRosterDelegation, homeDelegationSource, rosterDelegationSource } from './log-home-delegation.mjs';
 import { syncCentralAccess } from './log-central-access.mjs';
 import { retireInviteKeyrings } from './log-invite-keyring.mjs';
+import { pageNames } from './log-names.mjs';
 
 const IDENTITY_KEY = 'tendriller/log-identity';
 const PAGE_GROUP_KEY = 'tendriller/log-page-group';
@@ -277,8 +278,13 @@ export function watchAccountRoles(app, refreshRoles, { delayMs = 2_000, onError 
  * - Central access: when the host offers its keyring (`centralAccess` in `log/page`), an
  *   administrator admits it as a key courier (session/log-central-access.mjs); `null` removes it.
  *
- * Returns `{ app, created, joined, page, bindTopics }`. A signed-in device that is not a member yet
- * joins with the host's sign-in attestation; a visitor without an account opens outside the log
+ * - Names: `log/page` names the signed-in person's name for the page (`name`, server/src/page-names.ts);
+ *   the join carries it, a member's device puts a changed choice on the log once per change, and a
+ *   guest's writes carry it once kept (session/log-names.mjs; `names` in the result, `fetchName`
+ *   overrides the `_tendril/log/name` route).
+ *
+ * Returns `{ app, created, joined, page, bindTopics, names }`. A signed-in device that is not a member yet
+ * joins with the host's sign-in attestation (and its name); a visitor without an account opens outside the log
  * (`app.isMember()` false) and joins by redeeming an invite. A device that already holds the page
  * opens from its store without the host and catches up in the background.
  *
@@ -292,7 +298,7 @@ export function watchAccountRoles(app, refreshRoles, { delayMs = 2_000, onError 
 export async function openLogPage({
   base, store, imports, topics, privateLog = true, sqliteDriver, sandbox, fetch: doFetch = fetch, signal, syncIntervalMs,
   identity: givenIdentity, pageInfo, attest, openLog, webSocket, definition, stateDefinition, inviteEmail: givenInviteEmail, homeSeal: givenHomeSeal,
-  homeSource: givenHomeSource, rosterSource: givenRosterSource, groups: givenGroups, forkSeed,
+  homeSource: givenHomeSource, rosterSource: givenRosterSource, groups: givenGroups, forkSeed, fetchName: givenFetchName,
 } = {}) {
   // Declared key groups (`tendril.json` "groups"): fixed when the log is created
   const groups = givenGroups ? declaredGroups({ groups: givenGroups }) : {};
@@ -412,12 +418,18 @@ export async function openLogPage({
         offlineGenesis = genesis;
       }
     }
+    // The name this person shows here (session/log-names.mjs): joins carry it, guests keep it
+    const fetchName = givenFetchName ?? (async body => readJson(await pageFetch(new URL('_tendril/log/name', base), body === undefined ? {} : {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+    })));
+    let renewGuest = async () => {};
+    const names = pageNames({ app, page, store, fetchName, renewGuest: () => renewGuest() });
     if (offlineGenesis) {
       // Opened from the device: its state is here; the background sync catches up once online
       await app.sync().catch(() => {});
       const noop = async () => {};
       return { app, created, joined, identity, page, offline: true, ...(restoring ? { awaitingRestore: true, ...(restoreError ? { restoreError } : {}) } : {}),
-        bindTopics: noop, refreshRoles: noop, inviteEmail };
+        bindTopics: noop, refreshRoles: noop, inviteEmail, names };
     }
     await app.sync();
     await store.put(PAGE_OPENED_KEY, textEncoder.encode(encodeLogWire({ page, genesis })));
@@ -436,11 +448,14 @@ export async function openLogPage({
       const regs = app.session.authority?.latest().registers;
       return app.guestWrites() !== null && !regs?.accountRoles?.has(page.accountId) && !(regs?.orgGroupRoles?.size > 0);
     };
-    const renewGuest = async () => {
+    renewGuest = async () => {
       if (app.status.phase === 'closed' || app.isMember() || !writesAsGuest()) return;
       const attestation = await signIn().catch(() => null);
       if (!attestation) return;
-      app.writeAsGuest({ accountId: page.accountId, attestation });
+      // A guest's writes carry a name only once it kept one here; otherwise it writes anonymously
+      const displayName = await names.guestName();
+      clearTimeout(guestRenewal);
+      app.writeAsGuest({ accountId: page.accountId, attestation, ...(displayName !== undefined ? { displayName } : {}) });
       const left = attestation.expiresAtMs - Date.now();
       guestRenewal = setTimeout(() => { renewGuest(); }, Math.max(30_000, left - 120_000));
       guestRenewal.unref?.();
@@ -449,11 +464,15 @@ export async function openLogPage({
       if (writesAsGuest()) {
         await renewGuest();
       } else {
-        await app.join({ accountId: page.accountId, attestation: await signIn() });
+        // The join carries the name this person shows here (none when they stay anonymous)
+        const displayName = await names.joinName();
+        await app.join({ accountId: page.accountId, attestation: await signIn(), ...(displayName !== undefined ? { displayName } : {}) });
         // A page that requires approval keeps the device as a join request until an admitter lets it in
         joined = app.isMember();
       }
     }
+    // A member whose chosen name changed (here, on another page, in Home) puts it on the log, once per change
+    await names.sync().catch(() => {});
     const bindTopics = async () => { if (app.can('bind')) await bindPageTopics(app, { cas: app.cas, imports, topics }); };
     // Seed a copy (or finish seeding one) before the app's own programs are bound
     const seeding = app.can('bind') ? await seedForkLog(app, store, seed, { contentImports }) : null;
@@ -536,7 +555,7 @@ export async function openLogPage({
       await syncCentralAccess(app, now.centralAccess).catch(() => null);
       await retireInviteKeyrings(app).catch(() => {});
     };
-    return { app, created, joined, identity, page, ...(restored ? { restored } : {}), bindTopics, refreshRoles, inviteEmail, ...(page.accountId ? { signIn } : {}) };
+    return { app, created, joined, identity, page, ...(restored ? { restored } : {}), bindTopics, refreshRoles, inviteEmail, names, ...(page.accountId ? { signIn } : {}) };
   } catch (error) {
     await app.close().catch(() => {});
     throw error;

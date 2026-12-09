@@ -5,6 +5,7 @@
 // handles `{ element, update?/render?, destroy() }`. Call `adoptDesign()` once.
 // Read DESIGN.md beside this file for principles, voice and copy-paste examples.
 import { formatRouteHash, parseRouteHash } from '../helpers/router.mjs';
+import { anonymousLabel } from '../helpers/member-names.mjs';
 
 // ───────────────────────────────────────────────────────────── tokens + base CSS
 const DARK = `--ds-paper:#0e1612;--ds-surface:#17241e;--ds-surface-2:#1d2d26;--ds-surface-3:#24362e;--ds-ink:#f3efe4;--ds-muted:#b3c6bc;--ds-faint:#93a99e;--ds-line:#2a3d34;--ds-line-strong:#3b5448;
@@ -566,7 +567,8 @@ export function avatar(key, { name, kind, size } = {}) {
 /** Friendly identity for a public key: name when known (roster/resolver), coloured avatar always. */
 export function identityChip(key, { name, kind, you, roster } = {}) {
   const found = lookupIdentity(key, roster) ?? {};
-  const label = name ?? found.name ?? `Member ${shortHash(key).split('…')[0]}`;
+  // Someone with no name on this page is anonymous: a short alias of its key (helpers/member-names.mjs)
+  const label = name ?? found.name ?? anonymousLabel(key);
   const k = kind ?? found.kind;
   return el('span.ds-identity', { title: k === 'agent' ? `${label} · agent` : label },
     avatar(key, { name: label, kind: k }), el('span', label, (you ?? found.you) ? el('span.ds-you', ' (you)') : null));

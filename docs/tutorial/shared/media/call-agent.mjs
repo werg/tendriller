@@ -7,6 +7,10 @@ import { callSignalTopics, mergeUtterances } from '../helpers/call-domain.mjs';
 import { parseAddressing, shouldAgentRespond } from '../helpers/agent-requests.mjs';
 import { createRtpAudioPublisher, createRtpAudioReceiver } from './native-audio.mjs';
 import { PRESENCE_EVERY_MS, PRESENCE_TTL_MS, presenceExpiresAt } from './call-presence.mjs';
+import { anonymousLabel, memberLabel } from '../helpers/member-names.mjs';
+
+// A participant who is not (yet) among the page's members re-reads the members at most this often.
+const MEMBERS_REFRESH_EVERY_MS = 5_000;
 
 export function followCall(session, {
   callId = 'main',
@@ -38,7 +42,33 @@ export function followCall(session, {
   let presenceTimer = null;
   let offPeerLinks = null;
 
-  const speakerName = authorId => participants.get(authorId)?.displayName || participants.get(authorId)?.handle || authorId.slice(0, 8);
+  // Speakers are named by the page's members (`session.members()[].displayName`, the name each
+  // person chose): an agent without one by its `@handle`, anyone else as "Anonymous · <alias>".
+  let membersByKey = new Map(); // lowercase key -> member
+  let membersReadAt = 0;
+  let membersReading = null;
+  const refreshMembers = () => {
+    if (lifetime.aborted || typeof session.members !== 'function') return Promise.resolve();
+    membersReadAt = Date.now();
+    return membersReading ??= (async () => {
+      try {
+        const members = await session.members();
+        if (!Array.isArray(members)) return;
+        const next = new Map();
+        for (const member of members) {
+          const key = String(member?.principalHex ?? '').toLowerCase();
+          if (key) next.set(key, member);
+        }
+        membersByKey = next;
+      } catch { /* Labels fall back to handles and anonymous aliases. */ } finally { membersReading = null; }
+    })();
+  };
+  const speakerName = authorId => {
+    const handle = participants.get(authorId)?.handle;
+    const at = handle ? `@${handle}` : null;
+    const member = membersByKey.get(String(authorId ?? '').toLowerCase());
+    return member ? memberLabel(member, { handle: at }) : at ?? anonymousLabel(authorId);
+  };
 
   const deliverUtterance = (utterance) => {
     if (seenUtterances.has(utterance.utteranceId)) return;
@@ -58,7 +88,7 @@ export function followCall(session, {
     const enriched = Object.freeze({
       ...utterance,
       speakerId: utterance.author,
-      displayName: utterance.displayName || speakerName(utterance.author),
+      displayName: speakerName(utterance.author),
       addressedTo: addressing.handles,
       shouldRespond,
     });
@@ -75,7 +105,6 @@ export function followCall(session, {
         callId,
         kind: 'agent',
         handle,
-        displayName: handle ? `@${handle}` : myKey.slice(0, 8),
         bio,
         mode,
         joined: true,
@@ -111,14 +140,19 @@ export function followCall(session, {
           // Our own presence comes back over the same subscription: we are not a participant of ourselves.
           if (frame.authorId === myKey) continue;
           if (payload.joined === false) participants.delete(frame.authorId);
-          else participants.set(frame.authorId, { ...payload, peerId: frame.authorId, receivedAtMs: Date.now() });
+          else {
+            participants.set(frame.authorId, { ...payload, peerId: frame.authorId, receivedAtMs: Date.now() });
+            // A newcomer's name is read before its first utterance is labelled (bounded wait).
+            if (!membersByKey.has(frame.authorId.toLowerCase()) && Date.now() - membersReadAt >= MEMBERS_REFRESH_EVERY_MS) {
+              await Promise.race([refreshMembers(), new Promise(resolve => setTimeout(resolve, 2_000).unref?.())]);
+            }
+          }
           try { onRosterChange?.([...participants.values()]); } catch {}
         } else if (frame.topic === callSignalTopics.final && payload.text) {
           deliverUtterance({
             utteranceId: String(payload.utteranceId ?? crypto.randomUUID()),
             callId,
             author: frame.authorId,
-            displayName: speakerName(frame.authorId),
             seq: typeof payload.seq === 'number' ? payload.seq : 0,
             text: String(payload.text),
             startedAtMs: Number(payload.startedAtMs) || Date.now(),
@@ -134,14 +168,13 @@ export function followCall(session, {
 
   // Observe durable persisted utterances (catches up late joins & offline restarts).
   const refreshDurable = async () => {
+    // Members change on the same log (a join, a chosen name): re-read them with the state.
+    const reading = refreshMembers();
     if (lifetime.aborted || typeof session.query !== 'function') return;
     try {
       const state = await session.query('callState', { callId });
+      await reading;
       if (!state) return;
-      for (const [author, profile] of Object.entries(state.profiles ?? {})) {
-        const existing = participants.get(author) ?? { peerId: author, kind: 'human' };
-        participants.set(author, { ...existing, displayName: profile.displayName });
-      }
       durableUtterances = state.utterances ?? [];
       for (const u of durableUtterances) {
         deliverUtterance({ ...u, isFinal: true, persisted: true });
@@ -194,8 +227,12 @@ export function followCall(session, {
 
   return Object.freeze({
     mode,
-    participants: () => [...participants.values()].filter(info => info.receivedAtMs === undefined || Date.now() < presenceExpiresAt(info)),
-    transcript: () => mergeUtterances(durableUtterances, liveUtterances),
+    participants: () => [...participants.values()]
+      .filter(info => info.receivedAtMs === undefined || Date.now() < presenceExpiresAt(info))
+      .map(info => ({ ...info, displayName: speakerName(info.peerId) })),
+    transcript: () => mergeUtterances(durableUtterances, liveUtterances).map(u => ({ ...u, displayName: speakerName(u.author) })),
+    /** The label for a key: its page member name, an agent's `@handle`, else "Anonymous · <alias>". */
+    labelFor: speakerName,
     async postNote({ kind = 'note', text, refUtteranceId }) {
       return session.command('callNoteAdd', {
         callId, kind, text, ...(refUtteranceId ? { refUtteranceId } : {}),

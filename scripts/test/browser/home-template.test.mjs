@@ -254,6 +254,11 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
       }));
       return;
     }
+    if (url.pathname === '/_tendril/account/name') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ confirmed: 'Ada Lovelace', suggested: 'Ada Lovelace' }));
+      return;
+    }
     if (url.pathname === '/_tendril/account/billing') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ plan: 'pro', billingPlan: 'pro', planName: 'Pro', unlimitedHost: false, checkoutLive: true, portalLive: true, payg: { allowed: true, enabled: false, spendCapCents: 2500, overageCents: 0 } }));

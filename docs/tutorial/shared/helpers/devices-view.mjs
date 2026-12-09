@@ -9,6 +9,7 @@ import { accessFeedback } from './access-feedback.mjs';
 // passkey lets the owner's new devices open the page with no other device online). All actions run in the owner
 // (its signer and keys); this page only calls them and re-renders the next coherent state.
 import { passkeyButton, passkeyScope, passkeySupported } from './passkey.mjs';
+import { mountNameLine } from './name-line.mjs';
 import { pageHome, requestHomeUnlock } from '@tendriller/core/home-link';
 import { adoptDesign, icon, avatar, toast, copyButton, badge } from '../ui/design.mjs';
 const short = key => `${key.slice(0, 8)}…${key.slice(-4)}`;
@@ -126,6 +127,7 @@ const STYLE = `
 .dv .person .who .you{font-weight:500;color:var(--ds-muted)}
 .dv .person .detail{grid-column:2;font-size:.8rem;color:var(--ds-muted);overflow-wrap:anywhere}
 .dv .person .acts{grid-row:1/3;grid-column:3;display:flex;gap:.35rem;flex-wrap:wrap;justify-content:flex-end}
+.dv .person .dv-own-name{grid-column:2/-1;font-size:.88rem}.dv .dv-waiting-name,.dv .dv-invite-name{width:100%}
 .dv .admission-pending .person{border-color:color-mix(in srgb,var(--ds-warn) 45%,var(--ds-line));background:color-mix(in srgb,var(--ds-warn) 6%,var(--ds-surface))}
 @media(max-width:520px){.dv .person{grid-template-columns:auto minmax(0,1fr)}.dv .person .acts{grid-row:auto;grid-column:1/-1;justify-content:flex-start}}
 .dv .admission-summary{margin:0;font-size:.86rem;color:var(--ds-muted)}
@@ -195,6 +197,13 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
     element('div', { className: 'row' }, element('label', { htmlFor: 'public-key', className: 'dv-h', textContent: 'This device’s key' }), selfKey, copyButton(() => selfKey.value, { label: 'Copy' })),
     element('p', { className: 'dv-status', textContent: 'An administrator can approve this device by this key from another device or the command line.' }));
   const members = element('ul', { className: 'admission-members' }), pending = element('ul', { className: 'admission-pending' });
+  // How this person appears here (helpers/name-line.mjs), beside their own entry: one node, moved
+  // into the own row on each render so an open edit keeps its text
+  const ownName = element('div', { className: 'dv-own-name' });
+  let nameLine = null, lastOwnName;
+  // While this device waits to be let in, the name its join carried (and can still change)
+  const waitingName = element('div', { className: 'dv-waiting-name', hidden: true });
+  let waitingLine = null;
   const pendingSection = element('section', {}, element('h3', {}, icon('clock'), 'Waiting to join'), pending);
   const summary = element('p', { className: 'admission-summary' });
 
@@ -250,7 +259,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
     element('section', {}, element('h3', {}, icon('inbox'), 'Invites'), invites),
     element('section', {}, element('h3', {}, icon('shield'), 'Security'), accessRow, modeLabel, ownerGrantRow));
   root.classList.add('dv');
-  root.replaceChildren(element('h2', { id: `${prefix}-heading`, className: 'dv-h', textContent: 'Devices and access' }), banner, stuckCard, homeUnlockCard, passkeyCard, linkCard, notices,
+  root.replaceChildren(element('h2', { id: `${prefix}-heading`, className: 'dv-h', textContent: 'Devices and access' }), banner, waitingName, stuckCard, homeUnlockCard, passkeyCard, linkCard, notices,
     element('section', {}, element('h3', {}, icon('user'), 'Who has access'), summary, members), pendingSection, adminTools, selfKeyDetails, status);
   banner.hidden = true;
   let state, closed = false, pendingSeen = '';
@@ -297,6 +306,10 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
       inviteAttention = false;
       dismissAttention();
     }
+    // A join request waiting for an admitter: the name it carried (an invite screen has its own line)
+    const waiting = value.phase === 'waiting-approval';
+    waitingName.hidden = !waiting;
+    if (waiting && !waitingLine) waitingLine = mountNameLine(waitingName, { call: (name, ...args) => session.extensions.call(name, args) });
     renderLink(value);
     renderHomeUnlock(value);
     renderPasskey(value);
@@ -340,18 +353,30 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
           if (await ask(removeAll, { message: `Remove all ${count} device${count === 1 ? '' : 's'} of ${who}? New ones will need a fresh invite or approval.`, yes: 'Remove all', action: 'remove-account' }))
             void call('admission.removeAccount', account).catch(() => {});
         }, { className: 'ds-btn ghost sm', dataset: { action: 'remove-account' } }) : null;
-      return person({ key: member.publicKey, name: member.label, you: member.self ? `this ${value.subject === 'agent' ? 'agent' : 'device'}` : null,
+      const row = person({ key: member.publicKey, name: member.label, you: member.self ? `this ${value.subject === 'agent' ? 'agent' : 'device'}` : null,
         badges: [member.administrator ? adminBadge() : null],
         detail: recoveryKit ? 'Home recovery · restores Home management and connected-page access' : homeLink ? `Opens this page on your new devices · key ${short(member.publicKey)}` : isKeyring(member) ? `Lets your own new devices in · ${member.scopes?.includes('keyring:page') ? 'passkey for this page' : 'one passkey for all your pages'} · key ${short(member.publicKey)}`
             : `${roleOf(member)} · ${member.subject === 'agent' ? 'agent' : member.via === 'invited' ? 'invited' : member.subject}${member.creator ? ' · created this page' : ''} · key ${short(member.publicKey)}${member.email ? ` · ${member.email}` : ''}`,
         acts: [remove, removeAll], dataset: { role: member.administrator ? 'administrator' : member.writer ? 'writer' : 'reader' } });
+      return row;
     });
+    // The own row is rebuilt on changes: keep the name line in it
+    const own = [...members.children].find(node => node.dataset.key === value.publicKey);
+    if (own && value.subject !== 'agent' && ownName.parentNode !== own) own.append(ownName);
+    const ownLogName = value.members.find(member => member.self)?.displayName ?? null;
+    if (own && !nameLine) nameLine = mountNameLine(ownName, { call: (name, ...args) => session.extensions.call(name, args), keep: true });
+    else if (nameLine && ownLogName !== lastOwnName) void nameLine.refresh();
+    lastOwnName = ownLogName;
     pendingSection.hidden = value.pending.length === 0;
     renderList(pending, value.pending, item => item.publicKey, item => {
       const deny = value.administrator ? button('Deny', async () => {
         if (await ask(deny, { message: `Deny ${item.fingerprint ?? short(item.publicKey)}? It stays out until approved.`, yes: 'Deny', action: 'deny' })) void call('admission.remove', item.publicKey).catch(() => {});
       }, { className: 'ds-btn ghost sm', dataset: { action: 'deny' } }) : null;
-      return person({ key: item.publicKey, name: item.accountRole ? `${item.email ?? item.accountId} wants to add a new device` : item.label,
+      // The name its join carried, else anonymous: never the account id alone
+      // An account that already holds a role here is known to administrators (the host names it); anyone
+      // else is who they chose to be, or anonymous
+      const who = item.displayName ?? `Anonymous · ${item.publicKey.slice(0, 4)}`;
+      return person({ key: item.publicKey, name: item.accountRole ? `${item.displayName ?? item.email ?? item.accountId ?? 'Someone'} wants to add a new device` : who,
         detail: item.accountRole
           ? `fingerprint ${item.fingerprint ?? short(item.publicKey)} · joins ${ROLE_WORDS[item.accountRole]} · compare the fingerprint on the new device`
           : item.throughHome
@@ -649,8 +674,19 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
   if (/^invite=[0-9a-f]{64}$/u.test(fragment)) {
     history.replaceState(history.state, '', location.pathname + location.search);
     inviteAttention = !root.closest('dialog[open].ds-sheet');
-    setBanner('Presenting your invite…'); attention();
-    void call('admission.redeem', fragment).then(render).catch(() => {});
+    // The invite screen says how they will appear, editably, before the join is signed: the
+    // name (or none) rides with it
+    banner.dataset.busy = '1';
+    const inviteName = element('div', { className: 'dv-invite-name' });
+    const join = button('Join this page', () => {
+      join.disabled = true;
+      setBanner('Presenting your invite…');
+      delete banner.dataset.busy;
+      void call('admission.redeem', fragment).then(render).catch(() => {}).finally(() => line.close());
+    }, { className: 'ds-btn sm', iconName: 'check', dataset: { action: 'join' } });
+    setBanner('You are invited to this page.', inviteName, element('div', { className: 'row' }, join));
+    const line = mountNameLine(inviteName, { call: (name, ...args) => session.extensions.call(name, args), invite: true });
+    attention();
   }
   const scanned = /^admit=([0-9A-Za-z_-]{32,128})$/u.exec(fragment);
   if (scanned) {
@@ -662,7 +698,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
   return Object.freeze({
     get state() { return state; },
     close() {
-      closed = true; clearTimeout(graceTimer); homeSharing?.close(); passkeyControl?.close(); stop();
+      closed = true; clearTimeout(graceTimer); homeSharing?.close(); passkeyControl?.close(); nameLine?.close(); waitingLine?.close(); stop();
       if (openInvitesBridge && typeof window !== 'undefined' && window.__tendrilOpenInvites === openInvitesBridge) delete window.__tendrilOpenInvites;
     },
   });
