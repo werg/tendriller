@@ -39,6 +39,13 @@ export interface ServeLocalTunnelOptions {
   title?: string;
   basePath?: string;
   allowReaders?: boolean;
+  /**
+   * Name a lowercase `x-…` request header the tunnel sets to the authenticated requester's author id
+   * on every proxied HTTP request and WebSocket open, replacing any value the client sent. The local
+   * server can then serve each participant their own view. WebSocket opens use the init form
+   * `new WebSocketImpl(url, { protocols, headers })`, which Node's WebSocket accepts.
+   */
+  authorHeader?: string | null;
   handle?: string | null;
   sessionId?: string | null;
   machineId?: string | null;

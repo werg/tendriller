@@ -335,6 +335,7 @@ export function serveLocalTunnel(session, {
   title = '',
   basePath = '/',
   allowReaders = false,
+  authorHeader = null,
   handle = null,
   sessionId = null,
   machineId = null,
@@ -350,6 +351,9 @@ export function serveLocalTunnel(session, {
   onRequest,
 } = {}) {
   if (!session?.signals) throw fail('TUNNEL_SESSION_REQUIRED', 'serveLocalTunnel requires a Chronolog session with signals.');
+  if (authorHeader !== null && (typeof authorHeader !== 'string' || !/^x-[a-z0-9-]{1,60}$/.test(authorHeader))) {
+    throw fail('TUNNEL_AUTHOR_HEADER_INVALID', 'authorHeader must be a lowercase x-… header name.');
+  }
   const id = normalizeTunnelId(tunnelId);
   const target = assertLoopbackTarget({ host, port, protocol });
   const cleanBasePath = sanitizeTunnelPath(basePath);
@@ -427,6 +431,8 @@ export function serveLocalTunnel(session, {
       const cleanPath = sanitizeTunnelPath(path);
       const url = `${target.httpOrigin}${cleanPath}`;
       const upstreamHeaders = sanitizeRequestHeaders(headers);
+      // The authenticated requester replaces whatever the client claimed under this name.
+      if (authorHeader) upstreamHeaders.set(authorHeader, authorId);
       const init = {
         method: cleanMethod,
         headers: upstreamHeaders,
@@ -513,7 +519,10 @@ export function serveLocalTunnel(session, {
       const wsUrl = `${target.wsOrigin}${cleanPath}`;
       try {
         const protocols = Array.isArray(msg.protocols) && msg.protocols.length ? msg.protocols.map(String) : undefined;
-        const ws = protocols ? new WebSocketImpl(wsUrl, protocols) : new WebSocketImpl(wsUrl);
+        // Node's WebSocket (undici) takes request headers in its init form; browsers have no such option.
+        const ws = authorHeader
+          ? new WebSocketImpl(wsUrl, { ...(protocols ? { protocols } : {}), headers: { [authorHeader]: authorId } })
+          : protocols ? new WebSocketImpl(wsUrl, protocols) : new WebSocketImpl(wsUrl);
         ws.binaryType = 'arraybuffer';
         activeWs.set(key, { ws, authorId, wsId: msg.id });
 
