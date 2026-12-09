@@ -347,57 +347,35 @@ test('whenConnected waits on the session peer count and status stream, and relea
     status: { connectedPeers: 0 }, onStatus: () => () => {} }, 'native', { signal: deadlineSignal(20) }), { name: 'TimeoutError' });
 });
 
-test('generated replies fit the actual public session signed signal encoder', async () => {
-  const peer = await import('@chronolog/peer-session');
-  const { MemoryBytesStore } = await import('@chronolog/peer-session/kernel');
-  const store = () => new MemoryBytesStore();
-  const definition = peer.defineApplication({ id: 'signal-budget', version: '1', commands: {}, queries: {} });
-  const device = await peer.openApplicationDevice({ store: store(), create: true });
-  let session;
+test('generated replies fit a page log\'s relayed signals and arrive whole', { timeout: 30_000 }, async t => {
+  const [{ pageClient, pageLogHost }, { agentPipe }] = await Promise.all([import('./page-log-fixture.mjs'), import('../../docs/tutorial/shared/helpers/agent-pipe.mjs')]);
+  const host = pageLogHost(), pipe = agentPipe();
+  t.after(() => host.close());
+  const open = async account => pageClient(await host.open({ account, imports: pipe.imports, topics: pipe.topics, syncIntervalMs: 50 }));
+  const page = await open('acct:owner'), worker = await open('agent:worker');
+  await host.syncAll();
+  assert.match(worker.identity.publicKey, /^[a-f0-9]{3904}$/);
+  // The log service refuses a signal over its bound; a reply piece is far below it
+  await assert.rejects(worker.signals.send('app/reply', { z: 'x'.repeat(70_000) }), /SIGNAL_TOO_LARGE/);
+  const f = bus({}, worker.identity.publicKey), stop = new AbortController();
+  const service = serveSignalRequests(f.native, { signal: stop.signal, handle: () => ({ rows: '漢😀"\\\n'.repeat(12_000) }) });
+  const received = [], listening = new AbortController();
+  t.after(() => listening.abort());
+  const reading = (async () => { try { for await (const signal of page.signals.subscribe({ topics: ['app/reply'], signal: listening.signal })) received.push(signal); } catch {} })();
   try {
-    // Browser-owned root and epoch key; this device is only a granted member. Nothing here bootstraps a native root.
-    const root = await peer.createSigningIdentity();
-    const rootWrap = await peer.createWrapKeyPair();
-    peer.destroySigningPrivateKey(root.privateKey);
-    const created = await peer.createLogGenesis({
-      creator: { publicKey: root.publicKey, wrapKey: rootWrap.publicKey, reader: true, writer: true, administrator: true, publisher: false },
-      members: [{ publicKey: device.identity.publicKey, wrapKey: device.wrapKey.publicKey, reader: true, writer: true, administrator: false, publisher: false }],
-      privateLog: true,
-    });
-    rootWrap.privateKey.fill(0);
-    const genesisBytes = created.genesisBytes;
-    session = await peer.createApplicationSession({
-      device,
-      definition,
-      genesis: genesisBytes,
-      casNodes: created.casNodes,
-      epochKeys: new Map([[0, created.epoch0Key]]),
-    });
-    assert.match(session.identity.publicKey, /^[a-f0-9]{3904}$/);
-    assert.equal(session.identity.publicKey, device.identity.publicKey);
-    assert.equal(session.status.canAuthor, true);
-    const wire = [];
-    const route = session.signals.attachRoute({ async trySend(frame) { wire.push(frame); return true; } });
-    // Real encoder accepts 16KiB JSON but rejects its larger signed CBOR frame.
-    await assert.rejects(session.signals.send('app/reply', { z: 'x'.repeat(16_300) }), { code: 'SIGNAL_FRAME_TOO_LARGE' });
-    const f = bus({}, session.identity.publicKey), stop = new AbortController();
-    const service = serveSignalRequests(f.native, { signal: stop.signal, handle: () => ({ rows: '漢😀"\\\n'.repeat(12_000) }) });
-    try {
-      await f.browser.signals.send('app/request', { id: crypto.randomUUID(), q: 'rows' });
-      await until(() => f.sent.some(v => v.topic === 'app/reply' && v.payload.i === v.payload.n - 1));
-      const replies = f.sent.filter(v => v.topic === 'app/reply'); assert.ok(replies.length > 2);
-      assert.ok(replies.every(v => v.payload.r === recipientId(session.identity.publicKey)));
-      for (const { payload } of replies) {
-        assert.ok(new TextEncoder().encode(JSON.stringify(payload)).length <= 9 * 1024);
-        await session.signals.send('app/reply', payload);
-      }
-      await until(() => wire.length >= replies.length);
-      assert.ok(wire.every(frame => frame.byteLength <= 16_384), 'full ML-DSA-65 signed frame remains within 16 KiB');
-      assert.ok(Math.max(...wire.map(frame => frame.byteLength)) > 14_000, 'exercise actual post-quantum overhead on full chunks');
-      assert.equal(session.status.database === 'failed', false);
-      route.close();
-    } finally { stop.abort(); await service; }
-  } finally { await session?.close(); await device.close(); }
+    await f.browser.signals.send('app/request', { id: crypto.randomUUID(), q: 'rows' });
+    await until(() => f.sent.some(v => v.topic === 'app/reply' && v.payload.i === v.payload.n - 1));
+    const replies = f.sent.filter(v => v.topic === 'app/reply'); assert.ok(replies.length > 2);
+    assert.ok(replies.every(v => v.payload.r === recipientId(worker.identity.publicKey)));
+    for (const { payload } of replies) {
+      assert.ok(new TextEncoder().encode(JSON.stringify(payload)).length <= 9 * 1024);
+      await worker.signals.send('app/reply', payload);
+    }
+    // Relayed through the log service: each device polls it
+    for (const deadline = Date.now() + 15_000; received.length < replies.length && Date.now() < deadline;) await new Promise(resolve => setTimeout(resolve, 20));
+    assert.deepEqual(received.map(signal => signal.payload), replies.map(reply => reply.payload), 'every piece arrives whole and in order');
+    assert.ok(received.every(signal => signal.authorId === worker.identity.publicKey));
+  } finally { stop.abort(); await service; listening.abort(); await reading; }
 });
 
 test('a finished send never cancels delivery the session is still completing', async () => {
