@@ -62,10 +62,8 @@ creates the log; a browser-first page sets them after its first open with
 `tendril page owner-grant` and `tendril page paranoid`. Declared key groups
 (below) are fixed when the log is created.
 
-History admission schedules and path seals are not on the page log yet: `init`
-refuses `--admission-schedule`, `--seals` and the other genesis settings the log
-does not take with `page_setting_unported`. `npx tendril --page <slug> seals inspect`
-lists sealed actions and program hashes.
+History admission schedules and path seals are not on the page log.
+`npx tendril --page <slug> seals inspect` lists sealed actions and program hashes.
 
 Use `session.simulate({ updates })` (or `npx tendril --page <slug> simulate <topic> <json>`) to inspect the outcome before signing an irreversible command.
 

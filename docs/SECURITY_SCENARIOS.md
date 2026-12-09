@@ -37,7 +37,7 @@ Every device verifies state itself: it folds the log's signed facts, provisional
 
 Every reducer call on a page log is metered, so a reducer that loops forever is rejected (`vm:fuel_exhausted`) the same way on every replica, and nothing waits behind it. This holds for every page and for open-write pages in particular (anyone's write runs on every visitor).
 
-The page log does not take `fuel`: the unmetered `trusted` tier is not on it, and `init` and `page new` refuse `--fuel` with `page_setting_unported`. There is no **Skip this update** either (`admission.quarantine` is not ported): it existed to skip a write that an unmetered fold hung on.
+The page log has no fuel tier setting: the unmetered `trusted` tier is not on it. There is no **Skip this update** either (`admission.quarantine` is not ported): it existed to skip a write that an unmetered fold hung on.
 
 ## Surfaces
 
@@ -49,7 +49,7 @@ npm run init -- <slug> [--access private|read|write|write-anonymous] [--owner-gr
 
 `tendril page new --template NAME` takes the same flags. `--owner-grant` and `--paranoid` are applied when the agent creates the log; on a `--browser-first` page set them after the first open with `tendril page owner-grant` and `tendril page paranoid`.
 
-History admission schedules and path seals are not on the page log yet: `init` refuses `--admission-schedule`, `--seals` and the other genesis settings the log does not take (`--signal-policy`, `--fuel`, `--consensus`, `--execution-environment`, an agent grant, a `multisig` `--authority`, ...) with `page_setting_unported`.
+History admission schedules and path seals are not on the page log, and neither are a signal-policy preset, a fuel tier, settlement consensus, an agent grant setting or a `multisig` authority.
 
 In code: `initializePageData(context, { authority, ownerGrant, paranoid, groups, ... })` (`@tendriller/kit/helpers/page-data`) applies the settings above; `openLogPage` (`@tendriller/core/log-page`) takes `privateLog`, `topics` and `imports`.
 
@@ -72,7 +72,7 @@ Things to know and tell: every device of a selected account gets the key when it
 
 ### Signal policy
 
-The `writers`, `readers` and `open` signal-policy presets are not on the page log yet: `init` and `page new` refuse `--signal-policy` with `page_setting_unported`, and `tendril page signals` has no log method to call. On the page log, the log service relays signed live signals between the log's readers with their authenticated author. It keeps them in a bounded in-memory ring, never stores them, seals them under the page key on a private page, and pushes them over `_tendril/log/signals`. A signal never grants durable read or write. See [Application signals](APPLICATION_SIGNALS.md).
+The `writers`, `readers` and `open` signal-policy presets are not on the page log. On the page log, the log service relays signed live signals between the log's readers with their authenticated author. It keeps them in a bounded in-memory ring, never stores them, seals them under the page key on a private page, and pushes them over `_tendril/log/signals`. A signal never grants durable read or write. See [Application signals](APPLICATION_SIGNALS.md).
 
 ### Paranoid mode
 
@@ -96,7 +96,7 @@ A compromised administrator agent still holds the data keys and can approve memb
 - `tendril page paranoid <slug> on|off`: off (default) auto-admits the owner's signed-in devices; on holds each for an administrator (see Paranoid mode).
 - `tendril page owner-grant <slug> reader|writer|admin`: rights the owner's devices receive.
 - `tendril page access <slug> private|read|write|write-anonymous` (MCP `page_access`): who reads and writes without an invite. `read` lets anyone read and makes a signed-in stranger a reader; `write` lets signed-in visitors write as guests (an account behind every write, and no device record per visitor); `write-anonymous` lets anyone write as a guest without signing in. Guests write commands only, within the page's guest topics and limits (`tendril page guests`, MCP `page_guests`); `tendril page ban` stops a key or an account and `tendril page withdraw` removes facts (MCP `page_moderate`). It is authority registers (open roles, default join role, guest writes), so it changes any time. A private (encrypted) page takes only `private`; to open one to everyone, publish a public copy of it. On `read`, a guest invited by a host share link joins as a reader too: invite with an on-log role (`tendril page invite --role writer`) to give a guest more.
-- An agent's role is not a setting on the page log yet (`--agent-grant` and `tendril page agent-grant` are not on it). The owner's devices set each granted agent's role from its host grant: `host:manage` makes it an admin, any other grant a key courier, and the devices of an agent whose grant is gone are removed. The agent that created the page keeps the owner role its genesis gave it.
+- An agent's role is not a setting on the page log. The owner's devices set each granted agent's role from its host grant: `host:manage` makes it an admin, any other grant a key courier, and the devices of an agent whose grant is gone are removed. The agent that created the page keeps the owner role its genesis gave it.
 - Each policy field (admission mode, approval scope, owner grant, open roles, account roles, invites, removals) is its own signed fact on the log's authority. Concurrent changes by administrators on different devices, even offline ones, merge field by field; for one field the later change wins.
 - `tendril page invite <slug> --email ADDRESS | --open | --public [--max N] [--expires DAYS] [--role reader|writer|admin]` (or the devices view's invite form) prints a dedicated link `https://<service>/invite/<page-id>/<invite-id>#invite=<token>`; the token is the invite's secret seed and the invite id is the hash of its public key. Email and open invites admit one device, and `--public --max N` admits up to N. The page log holds the invite (role, uses, `expiresAtMs`) and refuses a redemption past the cap (`invite_exhausted`), after the expiry (`invite_expired`) or once revoked. An email binding stays off the log: the host keeps the address beside the invite id, and its invite route opens the page only for an account signed in with that address (`invite_email_mismatch`), checking the token, revocation, uses and expiry against the log first. The invitee's device then redeems the token on the log itself with the invite's role (no member needs to be online) instead of joining with the sign-in attestation, so a reader invite never becomes the default writer role. The account that used an invite may open the page through it again; its other devices join as any device of a member account does.
 - `tendril page revoke-invite <slug> <invite-id>` stops an invite.
@@ -128,9 +128,9 @@ Trusted contacts are a further Home recovery method: other Tendriller accounts t
 
 None of these is on the page log yet.
 
-- **Seals.** `init` and `page new` refuse `--seals` with `page_setting_unported`. `tendril --page <slug> seals inspect` lists sealed actions and program hashes. A binding names its module by content address, and only holders of `bind` (owners and admins) change it; dry-run a risky write first with `tendril simulate`.
-- **History admission schedules.** `--admission-schedule` is refused with `page_setting_unported`: the page's log service sequences and settles every write, and `op.finalized()` resolves once it has, so there is no signed frontier to close.
-- **Settlement consensus.** `--consensus` and `--execution-environment on-log` are refused with `page_setting_unported`. Sealed external effects and replayable query witnesses are not on the page log either.
+- **Seals.** Pages cannot create path seals. `tendril --page <slug> seals inspect` lists sealed actions and program hashes. A binding names its module by content address, and only holders of `bind` (owners and admins) change it; dry-run a risky write first with `tendril simulate`.
+- **History admission schedules.** There are none: the page's log service sequences and settles every write, and `op.finalized()` resolves once it has, so there is no signed frontier to close.
+- **Settlement consensus.** There is none on the page log. Sealed external effects and replayable query witnesses are not on the page log either.
 
 ### Hosted MCP
 

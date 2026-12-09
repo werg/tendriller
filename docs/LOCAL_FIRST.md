@@ -144,7 +144,7 @@ Afterwards the device holds no `chronolog-*` IndexedDB database and no key of th
 
 ## History closing on open-write pages
 
-A page that accepts anonymous writes (`--access write-anonymous`: anyone with the link reads and writes without signing in) takes them as guest writes (no join; each fact is signed by the visitor's key and checked by every replica), and the page's log service settles each write within the page's guest limits (`tendril page guests`). History admission schedules are not on the page log: `--admission-schedule` is refused with `page_setting_unported`.
+A page that accepts anonymous writes (`--access write-anonymous`: anyone with the link reads and writes without signing in) takes them as guest writes (no join; each fact is signed by the visitor's key and checked by every replica), and the page's log service settles each write within the page's guest limits (`tendril page guests`).
 
 - **Late inputs.** Under `authored` order with clamping, late offline writes are placed at the current watermark; under strict `reject` policies, an omitted input stays inspectable as excluded.
 - **Coverage & retention.** Every statement commits its covered set by **prolly-tree root**, never an unbounded inline list.

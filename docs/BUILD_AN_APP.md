@@ -248,7 +248,7 @@ npm run deploy -- notes
 
 `npm run init -- notes --browser-first` leaves creation to the owner's first browser instead: no data exists until they sign in, and the agent is admitted later from its signed host grant. This changes who creates the log and first browser admission only. It does not configure or opt out of agent receipt: prepare the receiver before handoff, connect it as soon as the page is initialized and authorized, and keep receipt marked pending until verified.
 
-History admission schedules and path seals are not on the page log yet: `init` refuses `--admission-schedule`, `--seals` and the other genesis settings the log does not take with `page_setting_unported`. The page's log service sequences and settles every write, so `finalized()` resolves once it has, and ordinary Save stays available when the service is unreachable. Dry-run any destructive or irreversible write first with `npx tendril --page notes simulate <topic> <json>` (or `session.simulate({ updates })` in page code): it signs, stores and sends nothing.
+History admission schedules and path seals are not on the page log. The page's log service sequences and settles every write, so `finalized()` resolves once it has, and ordinary Save stays available when the service is unreachable. Dry-run any destructive or irreversible write first with `npx tendril --page notes simulate <topic> <json>` (or `session.simulate({ updates })` in page code): it signs, stores and sends nothing.
 
 ### Keep growing collections in `chronolog:sqlite`
 
@@ -294,7 +294,7 @@ Pages that keep long-lived browser state (such as an active WebRTC video/audio c
 
 For on-device speech recognition in page code, load `const { bindDictation, transcribeAudio } = await window.tendril.loadVoice()` rather than bundling a second WASM model; it shares the tab's verified Cactus Whistle worker and captures 16 kHz PCM directly via `AudioWorklet`. See [voice & hands-free](HANDS_FREE.md).
 
-For third-party service integrations (GitHub, Google, Linear, Notion, Slack, Spotify, Strava, etc., or BYO OAuth 2.1) and GitHub/Google org or team page admission, discuss the Tier A (`agent-held`, zero-trust) vs. Tier B (`host-brokered`, wrapped `K_conn` with `personal` or `page` custody) trade-offs with the user in chat and configure the chosen tier via API or `tendril connection connect` / `tendril page group`. See [outbound OAuth & org tie-ins](OAUTH_CONNECTIONS.md).
+For third-party service integrations (GitHub, Google, Linear, Notion, Slack, Spotify, Strava, etc., or BYO OAuth 2.1) and GitHub/Google org or team page admission, discuss the Tier A (`agent-held`, zero-trust) vs. Tier B (`host-brokered`, wrapped `K_conn` with `personal` or `page` custody) trade-offs with the user in chat and configure the chosen tier via API or `tendril connection connect`; an administrator sets org or team page admission rules on the page's log (`org_group_role`). See [outbound OAuth & org tie-ins](OAUTH_CONNECTIONS.md).
 
 ## 5. Give the ready page URL to the person
 
@@ -327,7 +327,6 @@ Give the ready page URL, publication ID/receipt, tested devices/viewports, store
 | `APPLICATION_DEVICE_NOT_FOUND`, missing keys or data | Resume from the correct saved device directory/origin. Inspect missing storage; never generate a replacement under an old identity. |
 | `BYTES_STORE_IN_USE` | Close the other owner of that same device. CLI commands attach to the running agent program; only one agent program may own a workspace. |
 | `waiting-admission`, `waiting-approval` or `waiting-keys` | No member holding the keys is online, the page is in paranoid mode, or the keys are not wrapped yet. Keep the page open and start `npm run agent` (or open an admitted device); in paranoid mode an administrator approves it. Never paste an epoch key into the page. |
-| `PAGE_UNINITIALIZED` | The creator has not created the page data. Run `npm run init -- <slug>` (or, on a browser-first page, the owner opens it). |
 | Stale publication or control transition | Inspect the selected head and saved request. Retry exact uncertain work; review a fresh change after a conflict. |
 | An operation is excluded or its outcome changed | A late earlier operation revised it before the log service settled it. Inspect the original signed intent; the person reviews and submits a new operation if the intent is still wanted. |
 
