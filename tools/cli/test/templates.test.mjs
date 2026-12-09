@@ -103,7 +103,7 @@ test('workspace publication honors branch groups and rejects attempts to publish
     { code: 'publication_mode_invalid' });
   let detached = false;
   const attach = async () => ({
-    session: { genesis: { privateLog: false } },
+    session: { extensions: { call: async name => name === 'privatePub.meta' ? { privateLog: false, paranoid: false } : null } },
     detach: async () => { detached = true; },
   });
   await assert.rejects(() => buildAndPublishWorkspacePage(workspace, 'demo', { branch: 'review', attach }),

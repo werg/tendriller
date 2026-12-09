@@ -1483,7 +1483,7 @@ export async function describeWorkspace(workspace, { signal, remote = true } = {
   ]);
   const conversationFaults = delivery.flatMap((status, i) => status.finding ? [{ page: pages[i].slug, ...status.finding }] : []);
   const health = conversationFaults.length ? { ...transportHealth, state: 'degraded', conversationFaults } : transportHealth;
-  const upgradeAdvisories = await collectUpgradeAdvisories(workspace, { versions, catchup, broadcasts, health }).catch(() => null);
+  const upgradeAdvisories = await collectUpgradeAdvisories(workspace, { versions, catchup, broadcasts }).catch(() => null);
   return { workspace: workspace.root, service: workspace.config.service, agent: { ...workspace.config.agent, ...(agent ? { remote: agent } : {}) },
     versions,
     ...(compositionCheck.present ? {

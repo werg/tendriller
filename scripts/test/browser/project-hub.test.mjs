@@ -228,18 +228,14 @@ p{margin:0;color:#4f5954;font-size:17px}
                 definition,
                 identity: { publicKey: meLaptop },
                 signal: new AbortController().signal,
-                async topic(name) {
-                  if (name === '$admission') {
-                    return {
-                      members: {
-                        [meLaptop]: { subject: 'device', attested: { accountId: 'acct-owner', name: 'Owner' } },
-                        [mePhone]: { subject: 'device', attested: { accountId: 'acct-owner', name: 'Owner' } },
-                        [teammate]: { subject: 'device', attested: { accountId: 'acct-ada', name: 'Ada Lovelace' } },
-                        [agentKey]: { subject: 'agent' },
-                      },
-                    };
-                  }
-                  return null;
+                // The page log's members: devices of accounts, and an agent device
+                members() {
+                  return [
+                    { principalHex: meLaptop, role: 'owner', accountId: 'acct:owner', capabilities: ['read', 'write', 'administer'], wrapKey: true },
+                    { principalHex: mePhone, role: 'owner', accountId: 'acct:owner', capabilities: ['read', 'write', 'administer'], wrapKey: true },
+                    { principalHex: teammate, role: 'writer', accountId: 'acct:ada123', capabilities: ['read', 'write'], wrapKey: true },
+                    { principalHex: agentKey, role: 'writer', accountId: 'agent:claude', capabilities: ['read', 'write', 'agent'], wrapKey: true },
+                  ];
                 },
                 extensions: {
                   async call(name) {
@@ -424,7 +420,7 @@ p{margin:0;color:#4f5954;font-size:17px}
                   serveLocalTunnel({
                     applicationId,
                     identity: { publicKey: agentKey },
-                    admission: { async roster() { return { members: [{ publicKey: meLaptop, writer: true }] }; } },
+                    can: async (capability, author) => author === meLaptop && ['read', 'write'].includes(capability),
                     signals: {
                       subscribe: owner.signals.subscribe,
                       async send(topic, payload) {
@@ -572,7 +568,8 @@ test('multi-device unified human identity, channel isolation, selective @handle 
   // Laptop AND phone messages of the same accountId both render as `msg user`; teammate renders as `msg member`!
   assert.equal(await page.locator('.msg.user').count(), 2, 'laptop + phone of same accountId unified as user');
   assert.equal(await page.locator('.msg.member').count(), 1, 'different accountId human renders as member');
-  assert.equal(await page.locator('.msg.member .msg-tag').textContent(), 'Ada Lovelace');
+  // Page-log members carry an account, not a display name
+  assert.equal(await page.locator('.msg.member .msg-tag').textContent(), 'Member ada123');
   assert.equal(await page.locator('.msg.agent').count(), 1);
   assert.equal(await page.locator('.msg.agent .msg-tag').textContent(), '@claude-auth');
 

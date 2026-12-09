@@ -1,6 +1,7 @@
-// Reactive Live Schema & Reducers Explorer for Chronolog apps.
-// Automatically re-renders whenever an admin, agent, or writer evolves `chronolog-db`
-// tables, RLS predicates, user-owned dynamic tables, or `$reducers` ES Module bindings.
+// Reactive Live Schema & Topics Explorer for page logs.
+// Re-renders whenever an admin, agent, or writer evolves `chronolog-db` tables, RLS predicates
+// or user-owned dynamic tables. Topics come from the page log's read view; a topic is SQL when it
+// answers `{ query: 'schema' }`.
 
 const STYLE = `.tse-root{font-size:.9rem;line-height:1.45;display:grid;gap:12px}
 .tse-grid{display:grid;gap:10px;margin-top:8px;grid-template-columns:repeat(auto-fill,minmax(min(100%,15rem),1fr))}
@@ -30,22 +31,25 @@ export function mountSchemaExplorer({ root, session, sqlTopics } = {}) {
 
   async function refresh() {
     if (destroyed) return;
-    const reducers = (await session.topic?.('$reducers')) ?? { imports: {}, topics: {} };
-    const topicMap = reducers.topics ?? {};
-    const targetSqlTopics = Array.isArray(sqlTopics) && sqlTopics.length
-      ? sqlTopics
-      : Object.entries(topicMap)
-          .filter(([name, binding]) => !name.startsWith('$') && binding?.module === 'chronolog/sql')
-          .map(([name]) => name);
+    const schemas = new Map();
+    let appTopics = [];
+    const view = await session.readView?.().catch(() => null);
+    if (!view) return;
+    try {
+      appTopics = [...(view.topics ?? [])].sort();
+      const candidates = Array.isArray(sqlTopics) && sqlTopics.length ? sqlTopics : appTopics;
+      for (const name of candidates) {
+        let schema = null;
+        try { schema = await view.query(name, { query: 'schema', arguments: {} }); } catch { schema = null; }
+        if (Array.isArray(schema?.tables)) schemas.set(name, schema);
+        else if (Array.isArray(sqlTopics) && sqlTopics.includes(name)) schemas.set(name, null);
+      }
+    } finally { await view.release?.(); }
 
     const frag = document.createDocumentFragment();
 
     // 1. Live SQL topics
-    for (const topicName of targetSqlTopics) {
-      let schema = null;
-      try {
-        schema = (await session.query(`${topicName}:schema`, {}))?.value ?? null;
-      } catch { schema = null; }
+    for (const [topicName, schema] of schemas) {
       const section = document.createElement('div');
       section.className = 'tse-card';
       const head = document.createElement('div');
@@ -109,26 +113,24 @@ export function mountSchemaExplorer({ root, session, sqlTopics } = {}) {
       frag.append(section);
     }
 
-    // 2. Hash-pinned $reducers bindings
+    // 2. The page log's topics, each folded by its pinned program
     const redCard = document.createElement('div');
     redCard.className = 'tse-card';
     const rHead = document.createElement('div');
     rHead.className = 'tse-head';
     const rTitle = document.createElement('strong');
     rTitle.textContent = 'Page logic';
-    rTitle.title = 'Hash-pinned $reducers bindings: every device runs exactly this code';
+    rTitle.title = 'Each topic runs a program pinned by its content address: every device runs exactly this code';
     const rCount = document.createElement('span');
     rCount.className = 'tse-badge';
-    const appTopics = Object.entries(topicMap).filter(([name]) => !name.startsWith('$'));
     rCount.textContent = `${appTopics.length} topic${appTopics.length === 1 ? '' : 's'}`;
     rHead.append(rTitle, rCount);
     redCard.append(rHead);
     const list = document.createElement('ul');
     list.className = 'tse-list';
-    for (const [name, binding] of appTopics) {
+    for (const name of appTopics) {
       const li = document.createElement('li');
-      const uri = reducers.imports?.[binding.module] ?? binding.module;
-      li.append(Object.assign(document.createElement('strong'), { textContent: name }), ` runs ${binding.module}${binding.export ? `#${binding.export}` : ''}`, Object.assign(document.createElement('code'), { textContent: `${String(uri).slice(0, 28)}…`, title: String(uri) }));
+      li.append(Object.assign(document.createElement('strong'), { textContent: name }), schemas.has(name) ? ' SQL database' : ' pinned program');
       list.append(li);
     }
     redCard.append(list);
