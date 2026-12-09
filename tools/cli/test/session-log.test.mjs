@@ -11,7 +11,7 @@ import {
   ContentAddressedStore, LogApplicationSession, LogService, LogSession, MemoryBytesStore, QuickJsSandbox,
   createLog, createLogIdentity, serveLogApplication,
 } from '@chronolog/peer-session/log-service';
-import { defineApplication, defineCommand } from '@chronolog/peer-session';
+import { bytesToHex, defineApplication, defineCommand } from '@chronolog/peer-session';
 import { pageOwnerExtensions } from '@tendriller/core/log-admission';
 import { connectPageOwner } from '@tendriller/core/native-owner';
 import { runSessionCommand, watchSession } from '../lib/session.mjs';
@@ -136,6 +136,23 @@ test('reducers inspect and publish bind topics on the log; seals and members rea
   assert.deepEqual(Object.keys(blueprint.topics).sort(), ['counter', 'notes']);
 });
 
+test('admission recovery-* names trusted contacts on the log, lists requests, and clears them', async t => {
+  const { owned, app } = await page(t);
+  const run = (command, args = []) => runSessionCommand(owned, command, args, {});
+  const none = await run('admission', ['recovery-status']);
+  assert.equal(none.guardians, null);
+  assert.match(none.self.matchCode, /^\d{6}$/u);
+  const contacts = [createLogIdentity(), createLogIdentity()];
+  const setup = JSON.stringify({ guardians: contacts.map((c, i) => ({ publicKey: c.publicKeyHex, wrapKey: bytesToHex(c.wrapPublicKey), label: `contact ${i}` })), threshold: 2 });
+  const set = await run('admission', ['recovery-setup', setup]);
+  assert.deepEqual([set.guardians.threshold, set.guardians.role, set.guardians.contacts.map(c => c.label)], [2, 'admin', ['contact 0', 'contact 1']]);
+  assert.equal(app.guardians.threshold, 2);
+  await assert.rejects(run('admission', ['recovery-setup', JSON.stringify({ guardians: [{ publicKey: 'ab', wrapKey: 'cd' }] })]), error => error.code === 'RECOVERY_GUARDIAN_INVALID');
+  await assert.rejects(run('admission', ['recovery-approve']), /publicKey/u);
+  assert.deepEqual((await run('admission', ['recovery-status'])).requests, []);
+  assert.equal((await run('admission', ['recovery-clear'])).guardians, null);
+});
+
 test('commands of replaced mechanisms say what replaces them; unported ones say so, by code', async t => {
   const { owned } = await page(t);
   const run = (command, args = [], options = {}) => runSessionCommand(owned, command, args, options);
@@ -150,7 +167,7 @@ test('commands of replaced mechanisms say what replaces them; unported ones say 
     ['groups', ['rotate', 'x'], 'session_command_replaced'],
     ['mount', [], 'session_command_unported'],
     ['builders', [], 'session_command_unported'],
-    ['admission', ['recovery-setup'], 'session_command_unported'],
+    ['admission', ['multisig-propose'], 'session_command_unported'],
     ['sql', ['history', 'select 1'], 'session_command_unported'],
   ]) {
     await assert.rejects(run(command, args), error => error.code === code, `${command} ${args.join(' ')}`);

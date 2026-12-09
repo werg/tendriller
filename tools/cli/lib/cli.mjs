@@ -194,7 +194,10 @@ Page application session (attaches to tendril agent run; --page <slug|id>):
   derive <drv-ref|drv-json> [--wasi] | registry init [out.json] [--name TEXT]
   admission [status] | admission op <opId> | admission notarize | admission close --through MS | admission submit <record>
   admission schedule --kind open|signed-frontier|threshold-quorum|member-quorum [--signer PK] [--validators PK,PK] [--threshold N] [--effective-after MS] --operation ID
-  admission members | set-member <member-json> | remove-member <pk> (always rotates the epoch key) | invite|revoke-invite|set-open|set-admin|set-antispam|block-author|unblock-author|vouch-author|multisig-propose|multisig-approve|multisig-cancel|recovery-status|recovery-setup|recovery-request|recovery-approve|recovery-complete <json|id> [--operation ID]
+  admission members | set-member <member-json> | remove-member <pk> (always rotates the epoch key) | invite|revoke-invite|set-open|set-admin|set-antispam|block-author|unblock-author|vouch-author|multisig-propose|multisig-approve|multisig-cancel <json|id> [--operation ID]
+  admission recovery-status | recovery-setup <{guardians:[{publicKey,wrapKey,label?}],threshold?,delayMs?}> | recovery-clear | recovery-request [label] | recovery-approve <pk> | recovery-cancel [pk] | recovery-complete
+                                        Recovery with trusted contacts: M of N guardian keys restore the role and keys
+                                        to a device that lost them, after a delay any device of the account can cancel
   groups [list] | status | get <label|id> | of <topic> | add-member <label|id> <member> | remove-member <label|id> <member>
                                         Key groups (declared in tendril.json "groups", fixed when the page log is
                                         created): who holds each; members are owner, agents, role:admin|writer|reader,
