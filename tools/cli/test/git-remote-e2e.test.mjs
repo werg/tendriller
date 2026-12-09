@@ -213,18 +213,18 @@ test('real git clone, push --dry-run, --force-with-lease, annotated tags, A->B->
   }
 });
 
-test('a page URL outside every workspace fails clearly: anonymous public read is not on the page log', async () => {
+test('a page URL outside every workspace is read anonymously: an unreachable service fails the clone', async () => {
   const root = mkdtempSync(join(tmpdir(), 'tendril-public-clone-'));
   const binDir = join(root, 'bin');
   mkdirSync(binDir, { recursive: true });
   // Put the real `git-remote-tendril.mjs` on PATH as `git-remote-tendril`.
   writeFileSync(join(binDir, 'git-remote-tendril'), `#!/bin/sh\nexec "${process.execPath}" "${BIN_HELPER}" "$@"\n`);
   chmodSync(join(binDir, 'git-remote-tendril'), 0o755);
-  // Nothing listens there: the helper refuses before any request
+  // Nothing listens there: the anonymous read's request fails, and the clone with it
   const gitEnv = { PATH: `${binDir}:${process.env.PATH}`, TENDRIL_WORKSPACE: '' };
   try {
     await assert.rejects(() => gitAsync(root, ['clone', '-q', 'tendril::http://127.0.0.1:9/t/abcdefgh2345/', join(root, 'clone')], gitEnv),
-      /reading a page anonymously is not on the page log yet/u);
+      /git-remote-tendril: fetch failed/u);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
