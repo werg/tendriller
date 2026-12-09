@@ -30,7 +30,7 @@ test('the host package exports introductions without a second application framin
 
 test('the host client carries introductions only: no admission, publication, snapshot or sync actions', async () => {
   const client = peers.createPeersClient({ base: 'https://host.test/_tendril/', request: async () => {} });
-  for (const name of ['submit', 'range', 'coverage', 'participant', 'syncControl', 'syncMailbox', 'syncEndpoint', 'application', 'prepare', 'enroll',
+  for (const name of ['submit', 'range', 'coverage', 'participant', 'syncControl', 'syncEndpoint', 'application', 'prepare', 'enroll',
     'enrollAgent', 'initialize', 'admissions', 'publish', 'publication', 'fetchSnapshot', 'fetchSnapshotByHash', 'fetchHistoryHead',
     'fetchHistorySegment', 'requestPass', 'uploadSnapshot', 'uploadControlSnapshot']) assert.equal(client[name], undefined, name);
   for (const name of ['bootstrap', 'discover', 'advertise', 'invite', 'rendezvous', 'relay']) assert.equal(typeof client[name], 'function');

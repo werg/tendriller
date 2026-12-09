@@ -36,43 +36,6 @@ async function kit(t) {
   return directory;
 }
 
-/** Only the host boundary is a fixture: the page admission wire contract (admission-host), signed authority, native storage, build and owner are real. */
-async function hostPeers(applicationId, agentKey) {
-  const { createAdmissionHost } = await import(pathToFileURL(join(root, 'scripts/test/helpers/admission-host.mjs')).href);
-  const published = [];
-  let configuration = null, admission = null;
-  const unavailable = () => { throw Error('Unexpected remote peer'); };
-  const wait = signal => {
-    const done = Promise.withResolvers(), close = () => done.resolve();
-    signal?.addEventListener('abort', close, { once: true }); if (signal?.aborted) close();
-    return { ready: Promise.resolve(), close, done: done.promise, closed: done.promise };
-  };
-  // The agent's page principal: its registered key is the page creator's key.
-  const page = () => admission.client({ agent: { publicKey: agentKey } });
-  const publicationAuthority = () => ({ applicationId, grantId: 'f'.repeat(64), publisherKeys: configuration.publisherKeys });
-  const delegate = name => (...args) => page()[name](...args);
-  return {
-    published, host: () => admission,
-    async prepare(value) {
-      configuration = value; admission ??= await createAdmissionHost({ applicationId, configuration });
-      return { ...await page().application(), publicationAuthority: publicationAuthority() };
-    },
-    application: async () => admission === null ? { selection: { id: applicationId }, configuration: null, genesis: null, publicationAuthority: null }
-      : { ...await page().application(), publicationAuthority: publicationAuthority() },
-    initialize: delegate('initialize'), admissions: delegate('admissions'),
-    get syncEndpoint() { return page().syncEndpoint; },
-    enrollAgent: delegate('enrollAgent'),
-    publication: async () => null,
-    publish: async (publication, assets) => { published.push({ publication, assets }); return { publication, version: published.length }; },
-    discover: async () => ({ peers: [] }), advertise: async () => {}, withdraw: async () => {},
-    invite: unavailable, rendezvous: unavailable, relay: unavailable,
-    watchDiscovery(_identity, { signal }) { const life = wait(signal);
-      return { ...life, notifications: { async *[Symbol.asyncIterator]() { yield { type: 'ready' }; await life.done; } } }; },
-    listenInvitations(_identity, { signal }) { const life = wait(signal);
-      return { ...life, invitations: { async *[Symbol.asyncIterator]() { await life.done; } } }; },
-  };
-}
-
 /** The page context `tendril agent run` hands a page module, over a fixture host. */
 async function pageContext(directory, slug, { signal, requests = [] } = {}) {
   const { openSharedSigner, openPageDevice, savePrivateJson } = await import(pathToFileURL(join(directory, 'node_modules/@tendriller/tools/lib/workspace.mjs')).href);
@@ -81,8 +44,8 @@ async function pageContext(directory, slug, { signal, requests = [] } = {}) {
   const signer = await openSharedSigner(identity, { create: true });
   const p = await import('@chronolog/peer-session'), wrap = await p.createWrapKeyPair();
   const wrapKey = { publicKey: wrap.publicKey, privateKey: await p.importWrapPrivateKey(wrap.privateKey) };
-  const peers = await hostPeers('74'.repeat(32), signer.publicKey), reports = [];
-  const host = { base: `https://service.test/api/agent/pages/${PAGE}`, peers,
+  const reports = [];
+  const host = { base: `https://service.test/api/agent/pages/${PAGE}`,
     info: async () => ({ owner_account_id: 'acct_owner' }),
     async request(path, options) {
       requests.push({ path, ...options });
@@ -96,7 +59,7 @@ async function pageContext(directory, slug, { signal, requests = [] } = {}) {
     try { return JSON.parse(await readFile(join(privateDir, name), 'utf8')); }
     catch (error) { if (optional && error.code === 'ENOENT') return null; throw error; }
   };
-  return { reports, peers, context: { workspace: directory, service: 'https://service.test', agent: { id: AGENT, handle: 'laptop', bio: '' },
+  return { reports, context: { workspace: directory, service: 'https://service.test', agent: { id: AGENT, handle: 'laptop', bio: '' },
     page: { id: PAGE, slug, name: 'Field notes', applicationId: '74'.repeat(32), pageUrl: `https://${PAGE}.pages.test/s/${'e'.repeat(26)}/`,
       directory: privateDir, source: join(directory, 'pages', slug) },
     host, signal, report: value => reports.push(value), signer: { publicKey: signer.publicKey }, wrapKey,

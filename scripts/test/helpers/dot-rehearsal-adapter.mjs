@@ -9,6 +9,7 @@ const [mode, arg] = process.argv.slice(2);
 const checkpoint = join(process.cwd(), 'checkpoint');
 const projection = () => readFile('projection.json', 'utf8').then(JSON.parse);
 const session = {
+  async sync() {},
   async query(topic) {
     if (topic === 'agentFeed') return { value: { messages: (await projection()).messages } };
     if (topic !== '$admission') throw Error('Unexpected query');
@@ -44,7 +45,6 @@ try {
       workspace, page: 'page', checkpoint, mode: mode === 'crash-after-read' ? 'check' : mode,
       waitMs: mode === 'wait' ? Math.min(Number(arg) * 1000, 100) : 0,
       ...(limit > 0 ? { deadline: limit } : {}),
-      synchronizeHost: async () => ({ control: { converged: true }, mailbox: { converged: true } }),
       trace: phase => console.error(phase),
     });
     console.log(JSON.stringify(value));

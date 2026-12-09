@@ -645,7 +645,7 @@ sendBtn.addEventListener('click', async () => {
 
 loadPage(currentPath, { pushHash: false });
 
-// Connect to the real Chronolog v2 browser owner + peer participation.
+// Connect to the real Chronolog browser owner + peer participation.
 const connectionView = mountConnectionView($('#conn-banner'), { hideWhenConnected: true });
 let lastPhase = null;
 const connection = createOwnerConnection({
@@ -656,7 +656,7 @@ const connection = createOwnerConnection({
     if (s.phase === 'connected') {
       dotEl.className = 'tce-dot ok';
       canAuthor = true;
-      if (lastPhase !== 'connected') setStatus('Chronolog v2 ready — click text to edit, nav links to browse');
+      if (lastPhase !== 'connected') setStatus('Chronolog ready — click text to edit, nav links to browse');
     } else if (s.phase === 'key-required') {
       dotEl.className = 'tce-dot';
       canAuthor = false;
@@ -695,11 +695,11 @@ const connection = createOwnerConnection({
         lastSyncErr = null;
         if (canAuthor) {
           dotEl.className = 'tce-dot ok';
-          dotEl.title = connectedPeers > 0 ? `Chronolog synced (${connectedPeers} peer${connectedPeers === 1 ? '' : 's'})` : 'Chronolog local ready (mailbox sync)';
-          setStatus(connectedPeers > 0 ? 'Reconnected & synced via Chronolog' : 'Chronolog v2 ready — edits saved locally');
+          dotEl.title = connectedPeers > 0 ? `Chronolog synced (${connectedPeers} peer${connectedPeers === 1 ? '' : 's'})` : 'Chronolog local ready';
+          setStatus(connectedPeers > 0 ? 'Reconnected & synced via Chronolog' : 'Chronolog ready — edits saved locally');
         }
       } else if (canAuthor) {
-        dotEl.title = connectedPeers > 0 ? `Chronolog synced (${connectedPeers} peer${connectedPeers === 1 ? '' : 's'})` : 'Chronolog local ready (mailbox sync)';
+        dotEl.title = connectedPeers > 0 ? `Chronolog synced (${connectedPeers} peer${connectedPeers === 1 ? '' : 's'})` : 'Chronolog local ready';
       }
       if (st?.canAuthor && live) void live.refresh?.().catch(() => {});
     });

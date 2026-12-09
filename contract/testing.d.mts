@@ -29,10 +29,6 @@ export declare function initializeTestService(migrations: TestMigration[]): Prom
 export declare function createTestPage(options?: { application?: { id: string }; lifetime?: 'ad_hoc' | 'resident' }): Promise<{
   api(method: string, path: string, body?: unknown): Promise<Response>;
   ownerApi(method: string, path: string, body?: unknown): Promise<Response>;
-  /** One raw sync-v3 request (canonical CBOR `HttpSyncPayload` bytes) as the agent. */
-  sync(scope: 'control' | 'mailbox', body: Uint8Array): Promise<Response>;
-  /** The same as the page owner's browser session. */
-  ownerSync(scope: 'control' | 'mailbox', body: Uint8Array): Promise<Response>;
   asset(path?: string): Promise<Response>;
   /** Real Worker HTTP and SDP frame traffic through this fixture; excludes synthetic setup. */
   readonly hostTraffic: TestHostTraffic;
@@ -45,7 +41,6 @@ export declare function createTestPage(options?: { application?: { id: string };
   relaySocket(channel: string, peerId: string, remotePeerId: string, lane: 'reliable' | 'live'): TestPeerSocket;
   ownerRelaySocket(channel: string, peerId: string, remotePeerId: string, lane: 'reliable' | 'live'): TestPeerSocket;
   participant(): Promise<{ account: string; api(method: string, path: string, body?: unknown): Promise<Response>;
-    sync(scope: 'control' | 'mailbox', body: Uint8Array): Promise<Response>;
     discoverySocket(peerId: string): TestPeerSocket;
     rendezvousSocket(channel: string, peerId: string): TestPeerSocket; invitationSocket(peerId: string): TestPeerSocket;
     relaySocket(channel: string, peerId: string, remotePeerId: string, lane: 'reliable' | 'live'): TestPeerSocket }>;
