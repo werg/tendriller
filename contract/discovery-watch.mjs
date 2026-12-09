@@ -3,9 +3,8 @@
 export const clientCloseCode = code => code === 1000 || (Number.isInteger(code) && code >= 3000 && code <= 4999) ? code : 1000;
 
 export const PEER_DISCOVERY_PROTOCOL = 'tendriller.discovery.v1';
-// `admittedBytes` bounds the one frame that carries state: an `admitted` push (see below).
 // `hintBytes` bounds untrusted cross-log upstream wake-up hints (non-Paranoid only).
-export const PEER_DISCOVERY_WATCH_LIMITS = Object.freeze({ messageBytes: 128, hintBytes: 1024, admittedBytes: 256 * 1024, openTimeoutMs: 15_000,
+export const PEER_DISCOVERY_WATCH_LIMITS = Object.freeze({ messageBytes: 128, hintBytes: 1024, openTimeoutMs: 15_000,
   retryMs: 1000, maxRetryMs: 60_000 });
 export class PeerDiscoveryWatchError extends Error {
   constructor(code, message) { super(message); this.name = 'PeerDiscoveryWatchError'; this.code = code; this.retryable = false; }
@@ -13,24 +12,6 @@ export class PeerDiscoveryWatchError extends Error {
 const fail = (code, message) => new PeerDiscoveryWatchError(code, message);
 const REVISION_VECTOR = /^[0-9a-f]{12}(?:\.(?:0|[1-9][0-9]{0,9})){3}$/;
 const REVISION = /^[0-9a-f]{12}\.(?:0|[1-9][0-9]{0,9})$/;
-const HEX_BYTES = /^(?:[0-9a-f]{2})+$/u;
-const HASH = /^[0-9a-f]{64}$/u;
-/**
- * The host's push to a device that a control commit just admitted: the vector (like `changed`)
- * plus that commit's public control ops and the public CAS they name, all hex. These are public
- * control facts the device could read through control sync; its session verifies them as any.
- */
-function validateAdmittedNotification(value) {
-  if (Object.keys(value).sort().join() !== 'casNodes,publicOps,rev,type' || typeof value.rev !== 'string' || !REVISION_VECTOR.test(value.rev) ||
-      !Array.isArray(value.publicOps) || value.publicOps.length < 1 || value.publicOps.length > 256 ||
-      value.publicOps.some(op => typeof op !== 'string' || !HEX_BYTES.test(op)) ||
-      !Array.isArray(value.casNodes) || value.casNodes.length > 256 ||
-      value.casNodes.some(node => !node || typeof node !== 'object' || Object.keys(node).sort().join() !== 'bytes,hash' ||
-        typeof node.hash !== 'string' || !HASH.test(node.hash) || typeof node.bytes !== 'string' || !HEX_BYTES.test(node.bytes)))
-    throw fail('invalid_discovery_notification', 'Expected a bounded admitted notification');
-  return Object.freeze({ type: 'admitted', rev: value.rev, publicOps: Object.freeze([...value.publicOps]),
-    casNodes: Object.freeze(value.casNodes.map(node => Object.freeze({ hash: node.hash, bytes: node.bytes }))) });
-}
 function validateUpstreamHintNotification(value) {
   if (Object.keys(value).sort().join() !== 'hint,type' || !value.hint || typeof value.hint !== 'object' || Array.isArray(value.hint))
     throw fail('invalid_discovery_notification', 'Expected a bounded upstream_hint notification');
@@ -50,7 +31,6 @@ function validateUpstreamHintNotification(value) {
   });
 }
 export function validatePeerDiscoveryNotification(value) {
-  if (value && typeof value === 'object' && !Array.isArray(value) && value.type === 'admitted') return validateAdmittedNotification(value);
   if (value && typeof value === 'object' && !Array.isArray(value) && value.type === 'upstream_hint') return validateUpstreamHintNotification(value);
   const keys = value && typeof value === 'object' && !Array.isArray(value) ? Object.keys(value).sort().join() : '';
   if ((keys !== 'type' && keys !== 'rev,type') || !['ready', 'changed'].includes(value.type) ||
@@ -63,7 +43,7 @@ export function validatePeerDiscoveryNotification(value) {
  * Host invalidation scopes carried by discovery notifications: public control
  * (`control`), pending admissions (`admissions`) and peer directory (`directory`).
  * A notification is a hint to re-read
- * host state and authorizes nothing; only `admitted` also carries public control facts.
+ * host state and authorizes nothing.
  */
 export const HOST_REVISION_SCOPES = Object.freeze(['control', 'admissions', 'directory']);
 const parseVector = rev => {
@@ -210,10 +190,9 @@ export function createPeerDiscoveryWatcher(openSocket, options = {}) {
       if (!live()) return;
       try {
         const size = typeof event.data === 'string' ? new TextEncoder().encode(event.data).byteLength : Infinity;
-        if (size > PEER_DISCOVERY_WATCH_LIMITS.admittedBytes) throw fail('invalid_discovery_notification', 'Discovery accepts bounded JSON notifications only');
+        if (size > PEER_DISCOVERY_WATCH_LIMITS.hintBytes) throw fail('invalid_discovery_notification', 'Discovery accepts bounded JSON notifications only');
         const parsed = JSON.parse(event.data);
-        if (size > PEER_DISCOVERY_WATCH_LIMITS.messageBytes && parsed?.type !== 'admitted' &&
-            !(parsed?.type === 'upstream_hint' && size <= PEER_DISCOVERY_WATCH_LIMITS.hintBytes))
+        if (size > PEER_DISCOVERY_WATCH_LIMITS.messageBytes && parsed?.type !== 'upstream_hint')
           throw fail('invalid_discovery_notification', 'Discovery accepts bounded JSON notifications only');
         if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && parsed.t === 'pong' && Object.keys(parsed).length === 1) {
           clearTimeout(pongTimer); pongTimer = undefined;
@@ -229,8 +208,7 @@ export function createPeerDiscoveryWatcher(openSocket, options = {}) {
         } else {
           if (!opened) throw fail('invalid_discovery_notification', 'Changed notification before ready');
           // Changes are invalidations; while the consumer is busy only the newest
-          // pending vector matters (host counters only grow). An `admitted` push carries facts,
-          // so it is never replaced.
+          // pending vector matters (host counters only grow).
           if (value.type === 'changed' && queue.at(-1)?.type === 'changed') queue[queue.length - 1] = value; else queue.push(value);
         }
         wake();
