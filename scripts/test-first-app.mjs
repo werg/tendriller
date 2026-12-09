@@ -17,7 +17,7 @@ import { chooseSeparateAccess, createLocalDispatcher, localCertificatePin, start
   fixtureBrowserOptions } from './first-app-fixture.mjs';
 import { verifyFirstAppComposition } from './first-app-composition.mjs';
 import { FIRST_APP_PROFILES } from './release-composition.mjs';
-import {prepareWorkspaceQualification,qualifyFirstAppWorkspace,qualifyFirstAppSqlWorkspace} from './first-app-workspace.mjs';
+import {prepareWorkspaceQualification,qualifyFirstAppWorkspace} from './first-app-workspace.mjs';
 import { CONTRACT_VERSION } from '../contract/index.mjs';
 
 const root = resolve(import.meta.dirname, '..');
@@ -26,7 +26,7 @@ const execute = promisify(execFile);
 const { values } = parseArgs({ options: {
   'session-archive': { type: 'string' }, 'authority-archive': { type: 'string' }, 'first-app-archive': { type: 'string' },
   profile: { type: 'string' }, 'ux-second-pass': { type: 'boolean' }, diagnostic: { type: 'boolean' },
-  'native-workspace':{type:'boolean'},'native-only':{type:'boolean'},'sql-native-only':{type:'boolean'},'feedback-qualification':{type:'boolean'},'network-lab-profile':{type:'string'},
+  'native-workspace':{type:'boolean'},'native-only':{type:'boolean'},'feedback-qualification':{type:'boolean'},'network-lab-profile':{type:'string'},
   report: { type: 'string' }, keep: { type: 'boolean' }, transport: { type: 'string', default: 'direct' },
 } });
 if (!values['session-archive'] && !values['first-app-archive']) throw Error('Use --first-app-archive FILE or explicit --session-archive FILE --authority-archive FILE. Select --profile events|sql for the app to qualify.');
@@ -41,10 +41,8 @@ assert.ok(profileSpec, 'Select the supported events or sql profile');
 if (selectedKitProfile) assert.deepEqual({ session: selectedKitProfile.session, packages: selectedKitProfile.packages }, profileSpec, 'The kit profile must name the exact selected package roles');
 const sqlBrowser = selectedProfile === 'sql';
 const feedbackQualification=Boolean(values['feedback-qualification']),networkLab=values['network-lab-profile'];
-const nativeWorkspace=Boolean(values['native-workspace']||values['native-only']||values['sql-native-only']||feedbackQualification||networkLab);
-if(values['native-only']&&sqlBrowser||values['sql-native-only']&&!sqlBrowser)throw Error('Choose native-only for events or sql-native-only with the exact full SQL composition');
-if(nativeWorkspace&&sqlBrowser&&values['first-app-archive'])throw Error('Native SQL qualification needs the explicit clean full SQL archive; the immutable browser SQL kit deliberately omits native capability');
-if((feedbackQualification||networkLab)&&sqlBrowser)throw Error('Feedback/network qualification requires the events notes profile');
+const nativeWorkspace=Boolean(values['native-workspace']||values['native-only']||feedbackQualification||networkLab);
+if(nativeWorkspace&&sqlBrowser)throw Error('Native workspace, feedback and network qualification use the events profile; the sql profile qualifies the browser journey');
 if(networkLab&&(process.env.TENDRILLER_NETWORK_LAB!=='1'||values.transport!=='direct'||!values['first-app-archive']))throw Error('Network lab requires an isolated container, real RTC and an immutable first-app kit');
 let sessionArchive = values['session-archive'] ? resolve(values['session-archive']) : undefined;
 const reportPath = resolve(values.report ?? join(root, `.results/${sqlBrowser ? 'first-app-sql-browser' : 'first-app'}.json`));
@@ -531,7 +529,7 @@ try {
   if(nativeWorkspace){
     const primary={...handle,application:pageRecord.application};
     const common={app,slug,primary,journal,publicKey:prepared.publisherKey,first,second,profile,setup,tendril,node,cli,preload,expect,report,screenshot,service:SERVICE,transportCounters,transport:values.transport,feedback:feedbackQualification,network:networkLab,checkpoint,passed,sha256};
-    if(sqlBrowser)await qualifyFirstAppSqlWorkspace(common);else await qualifyFirstAppWorkspace(common);
+    await qualifyFirstAppWorkspace(common);
   }
   report.native_checks = nativeWorkspace?'passed':'not-required'; report.browser_checks = 'passed'; report.status = values.diagnostic ? 'diagnostic-passed' : 'passed'; report.qualified = !values.diagnostic;
   console.log(nativeWorkspace?'Browser-first baseline plus explicitly requested optional workspace qualification completed. Exact evidence and process lifetimes are recorded.':'Browser-first journey completed without a native data process. Exact evidence and explicit limits are in the report.');

@@ -111,7 +111,7 @@ All five routes implement the exact same application command semantics and resul
 | Execution Route | What It Enables | Installation Footprint | Persistence & Post-Exit Availability Contract |
 | :--- | :--- | :--- | :--- |
 | **1. Remote HTTP / MCP Connector** | Discover an existing app, submit single/batched commands, inspect operations, and query state with zero local install. | **0 MB** local install. | State and availability live on the remote participant. A connector alone does not host a new application. |
-| **2. Bounded Local Participant (In-Process)** | Open retained state, run finite work, flush/checkpoint, and exit cleanly using a compatible JS runtime (no sockets/pipes/daemons). | Minimal JS bundle (`events-relay-only` or `sql-portable-relay-only`). | State persists in project storage or exported checkpoint. **After exit, this process cannot receive or apply remote commands.** |
+| **2. Bounded Local Participant (In-Process)** | Open retained state, run finite work, flush/checkpoint, and exit cleanly using a compatible JS runtime (no sockets/pipes/daemons). | Minimal JS bundle (the universal first-app kit; events and SQL apps load only what they use). | State persists in project storage or exported checkpoint. **After exit, this process cannot receive or apply remote commands.** |
 | **3. Shared Running Participant (Local IPC)** | Multiple local callers (terminals, local MCP, multi-bot VM) automatically share one open application instance. | Same as Bounded Local + zero-dependency platform IPC adapter. | Process lifetime depends on the host VM; not an OS daemon. Automatically handles concurrent callers and refcounted disconnects. |
 | **4. Browser Participant & Browser Coordinator** | Run the app (including WASM SQL and optional write coordination) directly in a qualified browser tab/worker. | Static web bundle + WASM SQL assets (loaded on demand). | State persists in OPFS/IndexedDB (verified via `navigator.storage.persist()`). **A closed or suspended browser tab is not an always-on service**; supports encrypted checkpoint export/handoff. |
 | **5. External / Serverless Host** | Continuous remote command acceptance when the originating agent sandbox exits. | Ordinary Node process, container, OS service, or `ServerlessHostAdapter`. | Continues applying commands after agent sandbox exit according to the chosen host's uptime and storage contract. |
@@ -235,13 +235,9 @@ All twelve workstreams are mandatory and execute concurrently against shared ver
 
 ### Workstream W7: Versioned Cross-Repository Composition Contracts & Minimal SQL Starter UI (`chronolog`, `tendriller`)
 
-* **Current Baseline:** `tendriller/scripts/release-composition.mjs` enforces a single SQL-free graph with mandatory native RTC support. `docs/STATE_MODELS.md` provides partial SQL runtime pieces rather than a finished starter UI.
+* **Current Baseline:** `tendriller/scripts/release-composition.mjs` enforces one universal first-app graph with mandatory native RTC support and lazily loaded SQLite-CAS. `docs/STATE_MODELS.md` provides partial SQL runtime pieces rather than a finished starter UI.
 * **Mandatory Deliverables:**
-  1. **Versioned Composition Manifest (`v2`) & Relay-Only Profiles:** Update `chronolog/tools/package-peer-session.mjs`, `tendriller/scripts/release-composition.mjs`, producer CI, discovery, verifiers, and consumers atomically as a versioned `v2` contract supporting four explicit profiles:
-     - `events-relay-only` (zero SQL, zero native WebRTC — smallest possible footprint)
-     - `events-full` (events + WebRTC)
-     - `sql-portable-relay-only` (prebuilt WASM SQL + optional native SQL, zero native WebRTC)
-     - `sql-full` (prebuilt WASM + native SQL + WebRTC)
+  1. **One Universal Kit:** There is a single composition, `tendriller-release-composition-v1`, and a single first-app kit (`first-app-profile.json` profile `universal`: SDK, kit, tools, authority and the pinned session). The session bundles `werift` for native RTC (bundled or pinned `werift@0.27.0`) and loads SQLite-CAS lazily, so an events app installs and loads no SQL and a SQL app needs no second kit. `FIRST_APP_PROFILES` (`events`, `sql`) names the app a run qualifies, not a different kit. There are no relay-only or per-engine profile variants, and the standalone bootstrap takes the one kit and no `--profile`.
   2. **Minimal Working End-to-End SQL Starter UI:** Build and ship a complete, runnable SQL starter web page (schema initialization, command submission, SQL query view, operation status inspector, checkpoint export button, and embedded diagnostics panel) so `tendriller create --model sql` works end-to-end with zero manual UI wiring.
 
 ### Workstream W8: Multi-Runtime Qualification — Node 22.15+, Node 24+, Bun & Deno (`tendriller`, `chronolog`)
@@ -344,7 +340,7 @@ Every release candidate and qualified target surface must publish a dated scorec
 
 | Metric | Measurement Definition | Target / Ceiling |
 | :--- | :--- | :--- |
-| **Cold download size (MB)** | Measured separately for `events-relay-only`, `sql-portable-relay-only` (WASM vs. native), browser bundle, and standalone bootstrapper. | Recorded per profile; zero compiler/browser bloat in core profiles. |
+| **Cold download size (MB)** | Measured for the universal first-app kit, the browser bundle, and the standalone bootstrapper. | Recorded per artifact; zero compiler/browser bloat in the kit. |
 | **Cold install-to-ready time (s)** | Elapsed time from empty directory to `project_prepared` and `app_initialized`. | Recorded per OS and cloud target. |
 | **Time to first applied shared command (s)** | End-to-end elapsed time to first `applied` command across two participants. | Recorded per route. |
 | **Peak RSS memory (MB)** | Measured separately for `events`, Node WASM SQL, and Node-API native SQL under representative starter workloads. | `< 256 MB` RSS (events); `< 512 MB` RSS (SQL) to fit ~1.9 GB RAM sandboxes. |

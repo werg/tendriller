@@ -33,7 +33,7 @@ substitute a registry package or rebuild a moving companion branch.
 | --- | --- |
 | SDK, runtime, engine and tools | Archive SHA-256 and size, core source commit/tree, clean provenance, contract and runtime ID |
 | First-app source | Allowlisted starter archive SHA-256 and size, checked byte-for-byte against this core checkpoint |
-| Chronolog session | Public archive SHA-256 and size, full source commit/tree, clean events profile |
+| Chronolog session | Public archive SHA-256 and size, full source commit/tree, clean `chronolog-interpretation-v1` profile, zero native build |
 | Chronolog authority | Portable authority/publication/admission package (`chronolog-authority-package/v3`, profile `chronolog-interpretation-v1`) with full source commit/tree and clean provenance, also embedded and verified inside the hashed engine archive |
 
 The versioned `tendriller-first-app-VERSION.tgz` contains that starter,
@@ -54,7 +54,7 @@ compares its source with the actual served starter, installs the bundled public
 archives in a separate empty-cache consumer, and exercises native and Chromium
 behavior. The Public service workflow requires this gate on its retained
 artifact graph before publication and retains `.results/first-app.json`. The
-SQL onboarding job consumes the same graph with its separately pinned engine.
+SQL onboarding job consumes the same graph and the same universal kit.
 `--native-only` is an explicitly partial local
 check and does not satisfy that workflow's full browser gate. Generating a
 composition is not itself qualification; assess the recorded checks and limits.

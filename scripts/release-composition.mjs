@@ -60,45 +60,6 @@ export const REQUIRED_SDK_EXPORTS = ['.', './contract', './onboarding', './setup
 /** `@tendriller/kit`: the page helpers the docs tell agents to import (`docs/tutorial/shared/`). */
 export const REQUIRED_KIT_EXPORTS = ['.', './starter-bar', './page-build', './publish', './local', './connection'];
 
-export const COMPOSITION_V2_PROFILES = Object.freeze({
-  'events-relay-only': Object.freeze({ sql: false, nativeRtc: false, wasmSql: false, nativeSql: false }),
-  'events-full': Object.freeze({ sql: false, nativeRtc: true, wasmSql: false, nativeSql: false }),
-  'sql-portable-relay-only': Object.freeze({ sql: true, nativeRtc: false, wasmSql: true, nativeSql: false }),
-  'sql-full': Object.freeze({ sql: true, nativeRtc: true, wasmSql: true, nativeSql: true }),
-});
-
-/**
- * Construct a versioned v2 multi-profile composition manifest binding all four explicit
- * profiles (`events-relay-only`, `events-full`, `sql-portable-relay-only`, `sql-full`) cleanly.
- */
-export function buildCompositionV2({ version, contract, runtime, core, chronolog, profiles }) {
-  if (!profiles || typeof profiles !== 'object') fail('Composition v2 requires a profiles map.');
-  const normalized = {};
-  for (const [name, spec] of Object.entries(profiles)) {
-    if (!Object.hasOwn(COMPOSITION_V2_PROFILES, name)) fail(`Unknown composition v2 profile: ${name}`);
-    const rules = COMPOSITION_V2_PROFILES[name];
-    if (!spec || typeof spec !== 'object' || Array.isArray(spec) ||
-        ['sql', 'nativeRtc', 'wasmSql', 'nativeSql'].some(key => Boolean(spec[key]) !== rules[key])) {
-      fail(`Profile ${name} capabilities do not match its declared v2 contract.`);
-    }
-    normalized[name] = {
-      profile: name,
-      sql: rules.sql,
-      nativeRtc: rules.nativeRtc,
-      wasmSql: Boolean(spec.wasmSql),
-      nativeSql: Boolean(spec.nativeSql),
-      components: (spec.components ?? []).map(component => {
-        if (!component || typeof component !== 'object' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/.test(component.file) ||
-            !/^[a-f0-9]{64}$/.test(component.sha256) || !Number.isSafeInteger(component.size) || component.size < 1)
-          fail(`Profile ${name} must bind exact component file names, SHA-256 values and sizes.`);
-        return { ...component };
-      }),
-    };
-  }
-  const body = { format: 'tendriller-release-composition-v2', version, contract, runtime, core, chronolog, profiles: normalized };
-  return { ...body, id: digest(JSON.stringify(body)) };
-}
-
 export function sourceIdentity(root) {
   const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
   return { repository: 'werg/tendriller', source: git('rev-parse', 'HEAD'), sourceTree: git('rev-parse', 'HEAD^{tree}'),

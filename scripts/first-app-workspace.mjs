@@ -187,36 +187,3 @@ export async function qualifyFirstAppWorkspace({ app, slug, primary, journal, pu
     if (errors.length) throw new AggregateError(failure?[failure,...errors]:errors, 'Optional workspace cleanup failed', { cause: failure??errors[0] });
   }
 }
-
-// Full native SQL capability is optional and explicit. Tables, grants and rows
-// are ordinary operations already authored by the browser, never setup DDL.
-export async function qualifyFirstAppSqlWorkspace({app,slug,primary,publicKey,first,second,setup,tendril,cli,preload,expect,report,checkpoint,passed}) {
- let program,failure;const events=[];
- const query=()=>tendril(['--page',slug,'query','inventory','null']);
- const command=(name,input,id)=>tendril(['--page',slug,'command',name,JSON.stringify(input),'--operation',id,'--wait','materialized']);
- try {
-  checkpoint('optional full native SQL: automatic agent admission and independent SQL grants');
-  await second.context.close();
-  await first.page.evaluate(()=>{location.hash='#/system/developer';});await expect(first.page.locator('#sql-grantee')).toBeVisible({timeout:30000});
-  await first.page.locator('#sql-grantee').fill(publicKey);await first.page.locator('#sql-grant').click();
-  await expect(first.page.locator('#result')).toContainText('accepted',{timeout:30000});
-  const start=()=>startWorkspaceProgram({app,cli,preload,socketDirectory:'unused-sql-qualification',events});
-  program=start();await program.waitFor(value=>value.hub==='connected','SQL workspace hub');await admittedAgent(program,primary.id,'full SQL page');
-  await expect.poll(async()=>{try{return(await query()).value.catalog.map(row=>row.name);}catch{return[];}},{timeout:60000}).toContain('inventory');
-  for(const[id,units]of[['native-source',10],['native-destination',0]])assert.equal((await command('addBin',{id,units},'sql-'+id)).materialized?.outcome,'accepted');
-  const input={transferId:'native-transfer',from:'native-source',to:'native-destination',units:3,expectedSource:10,expectedDestination:0};
-  const accepted=await command('transfer',input,'sql-native-transfer');assert.equal(accepted.materialized?.outcome,'accepted');
-  const retry=await command('transfer',input,'sql-native-transfer');assert.equal(retry.opId,accepted.opId);assert.equal(retry.authorTimestampMs,accepted.authorTimestampMs);
-  const before=(await query()).value;
-  const rejected=await command('transfer',{transferId:'native-rejected',from:'native-source',to:'native-destination',units:8,expectedSource:7,expectedDestination:3},'sql-native-rejected');assert.equal(rejected.materialized?.outcome,'rejected');
-  assert.deepEqual((await query()).value,before,'Rejected transfer changes no balances, receipts or schema');
-  assert.equal(before.transfers.filter(row=>row.id==='native-transfer').length,1,'Exact retry creates one transfer receipt');
-  assert.deepEqual(Object.fromEntries(before.stock.filter(row=>row.id.startsWith('native-')).map(row=>[row.id,row.units])),{'native-destination':3,'native-source':7});
-  assert.deepEqual(await program.stop(),{code:0,signal:null});program=start();await program.waitFor(value=>value.page===primary.id&&value.state==='running','same native SQL page reopened');
-  assert.equal((await tendril(['--page',slug,'self'])).identity.publicKey,publicKey);assert.deepEqual((await query()).value,before);
-  const original=await tendril(['--page',slug,'operation','sql-native-rejected']);assert.equal(original.opId,rejected.opId);assert.equal(original.materialized?.outcome,'rejected');
-  report.optional_native_sql={passed:true,accepted:accepted.opId,rejected:rejected.opId,exactRetry:true,reopened:true};report.native_checks='passed';
-  passed('actual optional full native SQL guarded transfer, rejected rollback, exact retry and same-state restart');
- }catch(error){failure=error;throw error;}
- finally{if(program){try{const stopped=await program.stop();report.optional_workspace_shutdown=stopped;assert.deepEqual(stopped,{code:0,signal:null});}catch(error){if(failure)throw new AggregateError([failure,error],'Native SQL qualification and shutdown failed',{cause:failure});throw error;}}}
-}

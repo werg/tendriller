@@ -172,7 +172,7 @@ installs only public archives in a temporary consumer, and drives it as document
 signed publication through the attach socket before claim, one owner sign-in that
 claims the agent and every page it created and whose browser the agent admits,
 attached CLI commands, admission of additional devices,
-browser/agent convergence over the selected transport, local saving while the agent
+browser/agent convergence through the page's log service, local saving while the agent
 program is stopped with convergence after it restarts, a second page in another tab,
 a page initialized while the program runs, a clean SIGTERM exit, uncertain-operation
 retry after reload and the account-linked `register_agent` route. It records
@@ -210,30 +210,31 @@ publication alongside the unmodified-kit and native/browser checks.
 For a local offline run, set `FIRST_APP_NPM_CACHE` to an existing npm download
 cache and `npm_config_offline=true`; the application install is still isolated,
 artifact hashes are verified, and missing cached packages fail the run. `--session-archive` remains available
-for deliberate alternate-source and SQL qualification, without claiming that it
+for deliberate alternate-source qualification, without claiming that it
 is the released first-app composition. Use Playwright's installed Chromium,
 or set `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` to an existing Chromium executable.
 If the environment cannot start
 a browser, `--native-only` runs setup, durable commands/reopen, bundling and signed
 publication, and explicitly records a **partial** result with browser checks
-omitted. It does not qualify browser behavior. The default browser run requires real native/browser WebRTC traffic with no
-host relay payload, including recovery after the original RTC provider tab closes.
-`--transport relay` deliberately disables browser RTC and requires encrypted
-relay traffic carrying the same verified application command. Both modes use a
+omitted. Browsers and the agent program sync through the page's log service (the report
+records `transport.sync` as `page log service` with the host's request counters), and no
+page depends on a peer link. `--transport relay` makes `RTCPeerConnection` unavailable in
+both browsers, and the same journey must still pass; the Public service workflow runs
+it as "Qualify automatic relay fallback when RTC is unavailable". Both modes use a
 synthetic local owner session. They do not qualify live OAuth, Internet NAT
-traversal, physical mobile execution or unaided agent usability. A native-only
-run does not qualify browser transport.
+traversal, physical mobile execution or unaided agent usability. A
+`--native-only` run does not qualify browser behavior.
 
-The workflow also builds the pinned optional SQL-native engine on its Node 24
-runner and runs `test:first-app -- --session-archive /absolute/sql-archive.tgz
---sql-native-only`. That mode records `.results/first-app-sql.json` and qualifies
-an inventory page of the workspace (`page:new --template inventory`): native
-engine preflight, setup, signed schema, guarded transfer through the running agent
-program (`npm run demo`), atomic rejection, exact retry and reopen after the agent
-program restarts. It reports native coverage
-explicitly and does not claim the supplied SQL browser Worker is qualified by
-that check. Engine archives must match the target Node/platform/architecture/libc
-requirements; an events-only archive cannot stand in for SQL.
+There is one first-app kit and no separate SQL kit or SQL-native engine. The `Agent
+onboarding` workflow (job `sql-starter`) installs the pinned Chronolog session from the
+retained artifact graph, runs `test:first-app -- --first-app-archive` on the universal kit
+(zero native build; the session loads SQLite-CAS lazily) and then drives the signed SQL
+tutorial UI in Chromium (`test/e2e/sql-tutorial.spec.ts`): the signed inventory page, the
+agent's admission and SQL grant, a transfer made in the browser and read by the native
+participant and the reverse, an exact retry after reload, and a reopened native SQLite-CAS
+device that reproduces the state and receipts. `test:first-app -- --profile sql` qualifies the
+inventory page in the browser against the same kit; `--native-only`,
+`--native-workspace` and the feedback and network gates use the events profile.
 
 
 ## Keep guidance synchronized
