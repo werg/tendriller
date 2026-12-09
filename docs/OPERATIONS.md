@@ -11,7 +11,7 @@ snapshots and 90-day analytics retention.
 
 ## Fresh storage baseline
 
-Check the current Durable Object schema revision with `node scripts/storage-schema.mjs`: **revision 20** (consolidated page metadata; `log_store` for each page's persistent Chronolog `LogService` over DO SQLite; branch-aware release versions `versions`/`branch_versions` with their stored files; agent grants and hosted MCP participant tables). The schema still creates tables of the removed control plane (`control_ops`, `control_cas`, `checkpoints`, `mailbox_*`, `history_*`, `admission_attestations`, `invite_redemptions`, `member_accounts`, `host_passes`, `device_pairings`), but nothing writes them. Table names and `meta` keys carry no version prefix. A mismatched existing schema is rejected before mutation, so provision a fresh Durable Object namespace.
+Check the current Durable Object schema revision with `node scripts/storage-schema.mjs`: **revision 21** (consolidated page metadata; `log_store` for each page's persistent Chronolog `LogService` over DO SQLite; branch-aware release versions `versions`/`branch_versions` with their stored files; agent grants and hosted MCP participant tables). Table names and `meta` keys carry no version prefix. Any schema change bumps the revision, and a release with a new revision deploys to a fresh Durable Object namespace. Storage of any other revision is rejected before mutation: it is never read, converted or upgraded.
 
 This pre-release target uses fresh matching storage only — there are no legacy migration paths or compatibility readers:
 1. Initialize fresh D1 `ACCOUNTS` using Wrangler `d1 migrations apply ACCOUNTS --remote --config <selected-config>` and all ordered migrations in `server/migrations/`: `0001_accounts.sql` through `0008_custom_subdomains.sql` establish accounts, agents, broadcasts, limits, billing, OAuth/groups, and domain routing; `0009_premium_grants.sql` adds complimentary grants, mandatory audit triggers, billing exemptions and effective quota guards; `0010_operational_analytics.sql` adds aggregate usage and inventory. The engine exports `@tendriller/engine/{accounts,agents,broadcasts,limits,billing,oauth-groups,custom-domains,custom-subdomains,premium-grants,analytics}-schema`. Verify `d1_migrations` records all ten; applying raw SQL alone leaves the journal empty and makes the next CI apply attempt duplicate table creation. This baseline does not convert legacy storage. An existing current-baseline D1 with migrations 0001–0008 can apply 0009–0010 normally; no reset or new Durable Object namespace is needed for these two additions.
@@ -19,57 +19,19 @@ This pre-release target uses fresh matching storage only — there are no legacy
    - Optional managed billing secrets (Polar.sh MoR): `POLAR_ACCESS_TOKEN`, `POLAR_WEBHOOK_SECRET`, `POLAR_SERVER` (`production` or `sandbox`), `POLAR_PRODUCTS_JSON`, `POLAR_METERS_JSON`.
    - Optional Cloudflare Realtime SFU & TURN secrets: `CF_REALTIME_APP_ID`, `CF_REALTIME_API_TOKEN`, `CF_TURN_KEY_ID`, `CF_TURN_API_TOKEN`. Leave both unset on private/self-hosted hosts if unused; see [Self-hosting](SELF_HOSTING.md).
    - Optional Worker secrets for outbound OAuth & instant org offboarding: `OUTBOUND_OAUTH_CLIENTS_JSON` (JSON map of provider client credentials), `OAUTH_CONFIG_KEY` (envelope-encrypts BYO client secrets and HMAC webhook secrets at rest in D1; falls back to `HOST_ATTESTATION_KEY`), and `GITHUB_ORG_WEBHOOK_SECRET` (HMAC-SHA256 secret for `/api/webhooks/github-org`). Use `node scripts/setup-oauth.mjs` to validate and upload these secrets cleanly. See [outbound OAuth & org tie-ins](OAUTH_CONNECTIONS.md).
-2. Provision fresh `Tendril`, `Admission` and `AgentHub` Durable Object namespaces (`TendrilS20`, `AdmissionS20`, `AgentHubS20` matching revision 20; `AgentHub` is one object per agent, holding its single control-traffic connection).
+2. Provision fresh `Tendril`, `Admission` and `AgentHub` Durable Object namespaces (`TendrilS21`, `AdmissionS21`, `AgentHubS21` matching revision 21; `AgentHub` is one object per agent, holding its single control-traffic connection).
 3. Missing or mismatched storage fails closed without mutating existing records.
 
 `scripts/provision.mjs` plans and provisions fresh named Worker, D1, R2, and domain resources and writes a complete Wrangler config. Review resource names and page-domain isolation before deploying.
 
-### Revision 20 cutover procedure (existing `s11` Workers)
+### Storage revision cutover procedure (existing `s11` Workers)
 
-Revision 20 adds the per-page `log_store` table for Chronolog's persistent `LogService` (`/_tendril/log/*`). It keeps the `tendriller-{staging,production}-s11` Worker scripts, public routes and `FILES` buckets while binding fresh D1 databases (`tendriller-staging-s20-accounts` and `tendriller-production-s20-accounts`) and fresh `TendrilS20`, `AdmissionS20`, and `AgentHubS20` Durable Object namespaces (migration tag `storage-20` in `server/wrangler.<env>.jsonc`). Earlier Cloudflare class declarations (`S13`–`S19`) remain exported and inert so deployment history stays valid. No existing records are converted:
+A new revision keeps the `tendriller-{staging,production}-s11` Worker scripts, public routes and `FILES` buckets while binding a fresh D1 accounts database and fresh Durable Object classes named for the revision (`TendrilS<rev>`, `AdmissionS<rev>`, `AgentHubS<rev>`; revision 21: migration tag `storage-21`, databases `tendriller-{staging,production}-s21-accounts`). Earlier class declarations (`S13`–`S20`) stay exported and inert because Cloudflare rejects a deploy that drops a migrated class without a `deleted_classes` migration. Existing records are not converted:
 
-1. Create fresh D1 databases: `npx wrangler d1 create tendriller-staging-s20-accounts` and `npx wrangler d1 create tendriller-production-s20-accounts`.
-2. Update `server/wrangler.{staging,production}.jsonc` with the new `database_name` / `database_id`, DO bindings (`TendrilS20`, `AdmissionS20`, `AgentHubS20`), and migration `{ "tag": "storage-20", "new_sqlite_classes": ["TendrilS20", "AdmissionS20", "AgentHubS20"] }`.
-3. Apply all D1 migrations to each new database: `npx wrangler d1 migrations apply ACCOUNTS --remote --config server/wrangler.<env>.jsonc`.
-4. Set GitHub Actions repository variables `STAGING_STORAGE_SCHEMA=20` and `PRODUCTION_STORAGE_SCHEMA=20` (CI gates deploy until they match `node scripts/storage-schema.mjs`), deploy through `.github/workflows/service.yml`, verify `/api/readiness`, `/api/service`, and a page's `/_tendril/log/capabilities`.
-
-## Recorded revision 19 deployment in the existing s11 Workers
-
-Revision 19 stores a single ML-KEM-768 wrapping key per ML-DSA-65 identity. It keeps the `tendriller-{staging,production}-s11` Worker scripts, public routes and `FILES` buckets while binding fresh D1 databases (`tendriller-staging-s19-accounts` and `tendriller-production-s19-accounts`), fresh `TendrilS19`, `AdmissionS19`, and `AgentHubS19` Durable Object namespaces, rotated ML-DSA-65 `HOST_ATTESTATION_KEY` secrets, and RS256 (≥3072-bit) `OAUTH_SIGNING_JWK` secrets. Earlier Cloudflare class declarations remain inert so deployment history stays valid. No existing records are converted.
-
-## Recorded revision 18 deployment in the existing s11 Workers
-
-Revision 18 keeps the `tendriller-{staging,production}-s11` Worker scripts, their
-secrets, public routes and `FILES` buckets (content-addressed runtime and opaque encrypted
-publication files). It binds fresh storage: fresh D1 databases
-`tendriller-staging-s18-accounts` and `tendriller-production-s18-accounts` and the Durable
-Object classes `TendrilS18`, `AdmissionS18` and `AgentHubS18` (migration tag `storage-18` in
-`server/wrangler.<env>.jsonc`). Earlier classes (`S13`–`S17`) stay exported so previously
-applied Cloudflare migrations remain inert without dropping classes.
-
-## Recorded revision 16 deployment in the existing s11 Workers
-
-Revision 16 keeps the `tendriller-{staging,production}-s11` Worker scripts, their
-secrets, public routes and `FILES` buckets (content-addressed runtime files). It
-binds fresh storage: a fresh D1 database `tendriller-{staging,production}-s16-accounts`
-and the Durable Object classes `TendrilS16`, `AdmissionS16` and `AgentHubS16` (migration tag
-`storage-16` in `server/wrangler.<env>.jsonc`). Durable Object tables and `meta` keys have
-unprefixed names (`control_ops`, `control_cas`, `checkpoints`, `mailbox_*`, ...). The engine
-exports the same implementations under every earlier class name; those namespaces are not
-bound, so their data is never read, converted or deleted. There is no in-place upgrade:
-pages and agents registered under an earlier revision do not open, and owners create them again.
-
-The recorded revision-16 provisioning procedure was:
-
-1. `npx wrangler d1 create tendriller-<env>-s16-accounts`, then put the returned
-   `database_name`/`database_id` in the `ACCOUNTS` binding of
-   `server/wrangler.<env>.jsonc`.
-2. Apply the D1 migrations to the fresh database and set the repository variable
-   `<ENV>_STORAGE_SCHEMA` to `16` (the schema script's output at that revision).
-3. Verify the host attestation key is configured (see the `HOST_ATTESTATION_KEY` section below).
-4. Deploy through the normal workflow, verify readiness (including
-   `attestation.available`) and the deployment checks, and only then reopen creation
-   with the conditional update below.
+1. Create fresh D1 databases: `npx wrangler d1 create tendriller-staging-s<rev>-accounts` and `npx wrangler d1 create tendriller-production-s<rev>-accounts`.
+2. Update `server/wrangler.{staging,production}.jsonc` with the new `database_name` / `database_id`, the DO bindings (`TendrilS<rev>`, `AdmissionS<rev>`, `AgentHubS<rev>`), and the migration `{ "tag": "storage-<rev>", "new_sqlite_classes": ["TendrilS<rev>", "AdmissionS<rev>", "AgentHubS<rev>"] }`. Export the same three classes under the new names from `server/src/index.ts`.
+3. Set GitHub Actions repository variables `STAGING_STORAGE_SCHEMA` and `PRODUCTION_STORAGE_SCHEMA` to `<rev>` (CI gates deploy until they match `node scripts/storage-schema.mjs`). The deploy job applies all D1 migrations to the new database (`npx wrangler d1 migrations apply ACCOUNTS --remote --config server/wrangler.<env>.jsonc`).
+4. Deploy through `.github/workflows/service.yml`, then verify `/api/readiness`, `/api/service`, and a page's `/_tendril/log/capabilities`.
 
 ## Required s10 → fresh s11 cutover precondition
 

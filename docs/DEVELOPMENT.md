@@ -130,7 +130,7 @@ must reproduce the existing bytes or fail; it cannot silently replace a release.
 The workflow's existing readiness, storage-schema, current-main and environment
 gates still apply. No local check performs publication or deployment.
 
-Fresh deployments apply the D1 migrations in `server/migrations/` to a fresh account database and bind new Durable Object classes (storage revision 20: `TendrilS20`, `AdmissionS20`, `AgentHubS20`). `node scripts/storage-schema.mjs` reports the current baseline. Existing mismatched storage is rejected without mutation. See [operations](OPERATIONS.md).
+Fresh deployments apply the D1 migrations in `server/migrations/` to a fresh account database and bind new Durable Object classes (storage revision 21: `TendrilS21`, `AdmissionS21`, `AgentHubS21`). `node scripts/storage-schema.mjs` reports the current baseline. Existing mismatched storage is rejected without mutation. See [operations](OPERATIONS.md).
 
 For a candidate spanning core, Chronolog, and cookbooks, use the [three-repository qualification guide](RELEASE_COMPOSITION.md).
 
