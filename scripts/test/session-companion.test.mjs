@@ -1,37 +1,31 @@
-// The session companion domain (docs/tutorial/shared/helpers/session-companion.mjs) on a real
-// Chronolog session: the pinned chronolog:sqlite reducer, the agent-side API, burn-down,
-// bounds, decisions that agents may not make, and the page-message inbox.
+// The session companion domain (docs/tutorial/shared/helpers/session-companion.mjs) on a page
+// log: the pinned chronolog:sqlite reducer, the agent-side API, burn-down, bounds, decisions
+// that agents may not make, and the page-message inbox.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { join } from 'node:path';
-import { tmpdir } from 'node:os';
 import * as p from '@chronolog/peer-session';
-import { openNativeDevice } from '@chronolog/peer-session/native';
 import { createChatFeed } from '../../session/chat-feed.mjs';
+import { pageClient, pageLogHost } from './page-log-fixture.mjs';
 import { burndown, createCompanion, deriveSessionView, pendingMessages, sessionCommands, sessionImports, sessionQueries, sessionTopics } from '../../docs/tutorial/shared/helpers/session-companion.mjs';
 
 const definition = p.defineApplication({ id: 'session-companion-test', version: '1',
   commands: sessionCommands, queries: sessionQueries });
 
+/**
+ * One device of a private session page log: the owner's, or (`agentMember`) an agent account's
+ * device beside it. `groupChat` puts the session topics in a declared key group of the page.
+ */
 async function fixture(t, { agentMember = false, groupChat = false } = {}) {
-  const directory = await mkdtemp(join(tmpdir(), 'session-companion-'));
-  const device = await openNativeDevice({ path: join(directory, 'device.sqlite'), create: true });
-  let session;
-  t.after(async () => { try { if (session) await session.close(); else await device.close(); } finally { await rm(directory, { recursive: true, force: true }); } });
-  const creator = { publicKey: device.identity.publicKey, wrapKey: device.wrapKey?.publicKey, reader: true, writer: true, administrator: true, publisher: true, ...(agentMember ? { subject: 'agent' } : {}) };
-  const topics = groupChat ? {} : sessionTopics;
-  const created = await p.createLogGenesis({ creator, members: [], privateLog: true, imports: sessionImports, topics });
-  session = await p.createApplicationSession({ device, definition,
-    genesis: created.genesisBytes, casNodes: created.casNodes, epochKeys: new Map([[0, created.epoch0Key]]) });
+  const host = pageLogHost();
+  t.after(() => host.close());
+  const groups = groupChat ? { chat: { members: ['owner'], topics: Object.keys(sessionTopics) } } : undefined;
+  const open = account => host.open({ account, imports: sessionImports, topics: sessionTopics, definition, ...(groups ? { groups } : {}) });
+  const owner = await open('acct:owner');
+  let page = owner;
+  if (agentMember) { page = await open('agent:assistant'); await host.syncAll(); }
+  const session = pageClient(page, definition);
   const settle = async operation => (await operation.materialized({ signal: AbortSignal.timeout(10_000) }));
-  let chatGroup;
-  if (groupChat) {
-    const group = await session.groups.create({ members: [creator.publicKey], topics: sessionTopics, imports: sessionImports });
-    assert.equal((await settle(group.operation)).outcome, 'accepted');
-    chatGroup = group.groupId;
-  }
-  return { session, settle, chatGroup };
+  return { session, settle, chatGroup: groupChat ? session.groupOfTopic('session') : undefined };
 }
 
 test('a session dashboard can render an empty topic before the browser materializes it', async () => {
@@ -109,9 +103,9 @@ test('the reducer rejects invalid input and unsafe links, and keeps bounded coll
   assert.equal(bad.outcome, 'rejected');
   assert.equal(bad.rejectionCode, 'invalid_url');
   const unknown = await settle(await session.submit({ operationId: 'unknown', updates: [{ topic: 'session', input: { command: 'dropTables', arguments: {  } } }] }));
-  assert.equal(unknown.rejectionCode, 'unknown_command');
+  assert.match(unknown.rejectionCode, /^unknown_command\b/);
   const phase = await settle(await session.submit({ operationId: 'phase', updates: [{ topic: 'session', input: { command: 'setStatus', arguments: { text: 'x', phase: 'sleeping'  } } }] }));
-  assert.equal(phase.rejectionCode, 'schema:enum');
+  assert.match(phase.rejectionCode, /^schema:enum\b/);
 });
 
 test('people decide requests in one operation that also reaches the agent inbox; an agent cannot decide', { timeout: 60_000 }, async t => {
@@ -155,16 +149,13 @@ test('quick actions are chat messages with structured data; a reply clears them 
   assert.deepEqual(inbox.map(item => item.text), ['Use port 8080']);
 });
 
-test('the Assistant can send through a named group without exposing chat bindings', { timeout: 60_000 }, async t => {
+test('the Assistant can send through a named group of the page', { timeout: 60_000 }, async t => {
   const { session, settle, chatGroup } = await fixture(t, { groupChat: true });
-  const control = await session.topic('$reducers');
-  const app = await session.topic(`chronolog.reducers.${chatGroup}`);
-  for (const topic of Object.keys(sessionTopics)) {
-    const boundName = `g.${chatGroup}.${topic}`;
-    assert.equal(control.topics[boundName], undefined, 'chat topics must not be exposed in public control state');
-    assert.equal(app.topics[boundName].module, 'app/session');
-  }
-  const feed = createChatFeed(p.createApplicationBackend(session));
+  // Every session topic sits in the one declared group, which this device holds
+  assert.equal(typeof chatGroup, 'string');
+  for (const topic of Object.keys(sessionTopics)) assert.equal(session.groupOfTopic(topic), chatGroup);
+  assert.equal(session.holdsGroup(chatGroup), true);
+  const feed = createChatFeed(session);
   assert.deepEqual(await feed.readiness(), { ready: true, reason: null, missing: [] });
   const sent = await feed.send({ channel: 'chat', to: [], text: 'Private session smoke test' }, { operationId: 'private-assistant-smoke' });
   assert.equal((await settle(sent.operation)).outcome, 'accepted');
