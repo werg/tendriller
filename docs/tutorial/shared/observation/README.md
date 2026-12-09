@@ -8,27 +8,18 @@ provider key, or mandatory cross-application observation protocol.
 
 ## Run the verified reference
 
-From the Tendriller repository, with its normal dependencies and Playwright Chromium
-installed:
+From the Tendriller repository, with its normal dependencies installed:
 
 ```sh
 node --test scripts/test/media-observation.test.mjs
-node --test scripts/test/browser/observation-session.test.mjs
-node scripts/qualify-observation.mjs
 ```
 
-The first command tests malformed and stale samples, authenticated identity,
-pending permission cancellation, late callbacks, and visibility teardown. The
-second opens a real Chromium page and a native SQLite-backed session using public
-`@chronolog/peer-session` packages. It runs the simulator and the actual browser
-geolocation API with supplied test coordinates, checks correlation, freshness and
-Stop sensors, and verifies that one reviewed command survives native reopen.
-The additional qualifier exercises a real browser Worker and public page facade,
-including endpoint-bound stream identity, and writes `.results/observation.json`.
-The fixtures use bounded embedded frame transports across Chromium and Node;
-the sessions execute their normal authenticated, encrypted protocol. It does not
-qualify WebRTC, relay deployment, real GPS accuracy, mobile permission UX, or
-physical camera/microphone hardware. No provider or production service is called.
+It tests malformed and stale samples, authenticated identity, pending permission
+cancellation, late callbacks, visibility teardown, correlation, freshness and Stop
+over page sessions whose signals the page log service relays to one device (`to`).
+It does not qualify a real browser, relay deployment, real GPS accuracy, mobile
+permission UX, or physical camera/microphone hardware. No provider or production
+service is called.
 
 ## Use in an authored application
 
