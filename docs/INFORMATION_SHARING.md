@@ -2,7 +2,7 @@
 
 A Tendril can use a limited result from another Chronolog without trusting a publisher or host to compute it correctly. Each participant verifies signed history from genesis. Source governance decides what facts and exports exist; the receiving Tendril decides what they permit locally. Native authority, replay and encrypted messaging use the same observation protocol. Sequence-proof qualification remains a separate, incomplete matrix.
 
-Scope on the page log: `session.observations`, `session.outbox` and `followObservation` are Chronolog's standalone session API (`createApplicationSession` from `@chronolog/peer-session`, as in `scripts/examples/verified-sharing.mjs`). A Tendriller page's session is a `LogApplicationSession`, which has no `observations` or `outbox`, so a page does not share verified results with another log through them yet. Home no longer uses receive bridges: it links pages with keyrings and a delegation (see [Home links](#home-links)). Copies follow their parent through family command facts ([page forks](PAGE_FORKS.md)).
+Scope on the page log: `session.observations`, `session.outbox` and `followObservation` are Chronolog's standalone session API (`createApplicationSession` from `@chronolog/peer-session`). A Tendriller page's session is a `LogApplicationSession`, which has no `observations` or `outbox`, so a page does not share verified results with another log through them yet. Home no longer uses receive bridges: it links pages with keyrings and a delegation (see [Home links](#home-links)). Copies follow their parent through family command facts ([page forks](PAGE_FORKS.md)).
 
 ## General sharing
 
@@ -19,8 +19,6 @@ await target.observations.connect({
 await target.observations.receive(await source.observations.share('summary', target.logId));
 const result = await target.observations.get('directory');
 ```
-
-Run `node scripts/examples/verified-sharing.mjs` for a standalone three-log example using only the public package. A device authority and project share into a Home view; both producers stop before Home verifies their retained packets. A second Home peer reconstructs the same view. Later authority evidence retracts a dependent note on both peers, while the project summary remains verified; redelivering the old packet cannot restore permission.
 
 A small projection can have a large verification witness. Replay exports disclose their complete public history/code/CAS closure. They do not hide private application data merely because the returned result is small. Private Tendrils can share their public control partition with this profile.
 

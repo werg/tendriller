@@ -51,7 +51,7 @@ Historical qualification before the post-quantum cutover (2026-12-03, classical 
 - Chronolog: 212 test files / 1,085 tests; lint, types, build, documentation links, Node/Chromium determinism and Lean model checks pass. The protocol's ProVerif models were also executed successfully. The offline rotation-debt regression was shown to fail without execution-CAS hydration and pass with it.
 - Tendriller: `npm run check` passes, including 99 Worker test files / 582 tests. After the final Home fixes, the SDK/tools were rebuilt and types, boundaries, CI, independent public-package consumers and tool tests passed again.
 - Home: 14 focused Node cases; actual Chromium desktop/phone admission with the original administrator closed, two-peer convergence, host-offline IndexedDB reload/write, custody rotation and source-device revocation; a separate Chromium enrollment-confirmation boundary; and Home layout checks pass. Public targets also reject stale grants despite continuing public readability and accept an explicit fresh generation.
-- General sharing: `node scripts/examples/verified-sharing.mjs` verifies independent authority/project exports while both producers are offline, reconstructs a second Home peer, and propagates rollback without restoring permission from an old packet.
+- General sharing: a standalone three-log example over the v2 session (since removed) verified independent authority/project exports while both producers were offline, reconstructed a second Home peer, and propagated rollback without restoring permission from an old packet.
 - Contrib: generated content checks and all 108 tests pass. No deployment or stored-page migration was performed.
 
 ## 1 Goals and boundaries
