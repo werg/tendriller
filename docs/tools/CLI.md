@@ -134,7 +134,6 @@ tendril page agent-grant notes admin|writer|reader   # not on the page log yet: 
 tendril page invite notes --email friend@example.com | --open | --public [--max N] [--expires DAYS] [--role reader|writer|admin]
 tendril page revoke-invite notes INVITE_ID
 tendril page signals notes [writers|readers|open]   # not on the page log yet (signalPolicy)
-tendril page min-client-version notes [SEMVER|--clear]           # not on the page log yet (minClientVersion)
 tendril page passkey notes [status|account|page|off|remove] [--no-publish]   # passkey unlock for your new devices (default account)
 tendril page group notes [--add github-team:acme/eng --role writer] [--remove RULE_ID]   # not served by the page owner yet
 tendril connection providers [--server https://YOUR_HOST]
@@ -186,7 +185,7 @@ and creates it, builds `pages/<slug>/dist/` from the template's source and
 publishes it, reporting per-step `timings`; it takes `npm run init`'s settings
 (`--owner-grant`, `--paranoid`, `--access`, `--browser-first`). The ones
 the page log does not take yet (`--admission-schedule`, `--seals`, `--consensus`,
-`--signal-policy`, `--min-client-version`, `--fuel`, `--execution-environment`
+`--signal-policy`, `--fuel`, `--execution-environment`
 and `--authority multisig`) are refused with `page_setting_unported`. An instance's
 `agent.mjs`, `setup.mjs` and `build.mjs` are its template's (with `tendril page init|build|publish`
 providing the standard defaults when shims are omitted).
@@ -297,10 +296,10 @@ so the invitee opens the page with nobody online. The fragment is the only copy 
 share it only with the invitee. `revoke-invite` withdraws it (and retires its keyring). On a
 log with a quorum (`governance.setQuorum`), `approve`, `remove-device`, `remove-account`,
 `paranoid` and `owner-grant` answer `{proposed}` and wait for endorsements instead of applying
-the change. `page agent-grant`, `page signals`, `page min-client-version` and `page group` are not on the
+the change. `page agent-grant`, `page signals` and `page group` are not on the
 page log yet: the page owner serves no matching extension, so they fail. Presence and live
 signals go through the log service, which relays them between the log's readers; their
-policy (`signalPolicy`) and the advisory minimum client version are not log settings yet.
+policy (`signalPolicy`) is not a log setting yet.
 `builders` and its per-topic policies are not on the log either (see below).
 
 The Chronolog runtime manifest is separate from the advisory minimum. The

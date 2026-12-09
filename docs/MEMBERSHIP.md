@@ -48,8 +48,6 @@ Keyrings are **off on a Paranoid page** (turning on Paranoid removes them and ro
 
 A device verifies state by folding the log's signed facts itself. It accepts no service-claimed authority root or checkpoint claim as authority, and the log service holds no snapshot of application state. See [Security scenarios](SECURITY_SCENARIOS.md#state-verification).
 
-The minimum client version (`minClientVersion`, an advisory SemVer 2.0.0 hint) is not on the page log yet: `init` refuses `--min-client-version` with `page_setting_unported`. An incompatible pinned program or deterministic runtime fails fast so replicas never diverge.
-
 ## Key groups & declared groups
 
 Every encrypted part of a page log is a key group: the page's own (every member holds it) and one per declared group.

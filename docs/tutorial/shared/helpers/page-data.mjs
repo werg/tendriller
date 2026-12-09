@@ -9,7 +9,7 @@ import { openNativePage } from '../native-page.mjs';
 // Genesis settings of the old page session that the page log does not take yet. A page that
 // names one is refused rather than created without it (see docs/design/CUTOVER.md).
 const UNPORTED = ['agentGrant', 'homeGovernance', 'runtime', 'interpretation',
-  'executionEnvironment', 'consensus', 'admissionSchedule', 'seals', 'signalPolicy', 'minClientVersion', 'fuel'];
+  'executionEnvironment', 'consensus', 'admissionSchedule', 'seals', 'signalPolicy', 'fuel'];
 // Log roles for the owner grant (the devices view's words: admin, writer, reader)
 const OWNER_GRANT_ROLES = { admin: 'owner', administrator: 'owner', owner: 'owner', writer: 'writer', reader: 'reader' };
 
