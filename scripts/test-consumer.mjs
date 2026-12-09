@@ -140,7 +140,7 @@ const introductions = createPeerIntroductions({ peers: client.peers, identity: '
 assert.equal(typeof introductions.discovery.invitations, 'function');
 assert.equal(typeof introductions.transport.open, 'function');
 assert.equal(requests, 0);
-for (const name of ['exchange', 'participant', 'syncControl', 'syncMailbox', 'syncEndpoint', 'enroll']) assert.equal(client.peers[name], undefined, 'Facts travel on the page log');
+for (const name of ['exchange', 'participant', 'syncControl', 'syncEndpoint', 'enroll']) assert.equal(client.peers[name], undefined, 'Facts travel on the page log');
 assert.deepEqual(authorityRecordBytes(authorityRecord(Uint8Array.of(0))), Uint8Array.of(0));
 assert.throws(() => authorityRecordBytes({record:'zz'}), {code:'authority_record_invalid'});
 assert.equal(requests, 0);
@@ -224,7 +224,7 @@ import {initializeTestService, createTestPage} from '@tendriller/engine/testing'
 void initializeTestService([{name:'empty.sql',queries:[]}]);
 async function test() {
   const page = await createTestPage({application:{id:'12'.repeat(32)}});
-  await page.sync('control', new Uint8Array()); await page.asset('page.mjs'); await page.restart();
+  await page.api('GET', ''); await page.asset('page.mjs'); await page.restart();
 }
 void test;
 export {Admission, Tendril};

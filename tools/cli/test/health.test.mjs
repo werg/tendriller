@@ -76,34 +76,6 @@ test('createAgentHealthTracker alerts immediately on critical faults, debounces 
   }
 });
 
-test('trimmed host history is a page fault that says where older history comes from', () => {
-  const fault = classifyAgentReport({ page: 'p1', slug: 'notes', canAuthor: true, database: 'ready',
-    hostStorage: { state: 'trimmed', trimmed: 338, bytes: 16_700_000, maxBytes: 16_777_216, items: 1800, maxItems: 4096 } });
-  assert.equal(fault.kind, 'fault');
-  assert.equal(fault.severity, 'critical');
-  assert.equal(fault.code, 'host_history_trimmed');
-  assert.equal(fault.page, 'notes');
-  assert.match(fault.message, /338 oldest/);
-  assert.match(fault.message, /checkpoint/);
-  // Without the extension, the same report is healthy-neutral as before.
-  assert.equal(classifyAgentReport({ page: 'p1', slug: 'notes', canAuthor: true, database: 'ready' }), null);
-});
-
-test('classifyAgentReport reports host refusals for good and history the host cannot serve', () => {
-  const refused = classifyAgentReport({ page: 'p1', slug: 'notes', canAuthor: true,
-    hostRefused: { facts: 2, control: 0, mailbox: 2, codes: { auth: 2 } } });
-  assert.equal(refused.kind, 'fault');
-  assert.equal(refused.severity, 'warn');
-  assert.equal(refused.code, 'host_refused:auth');
-  assert.match(refused.message, /refused 2 updates/);
-  const unavailable = classifyAgentReport({ page: 'p1', slug: 'notes',
-    hostStorage: { state: 'unavailable', trimmed: 0, unavailable: 40, bytes: 0, maxBytes: 0, items: 0, maxItems: 0 } });
-  assert.equal(unavailable.code, 'host_history_unavailable');
-  assert.equal(unavailable.severity, 'warn');
-  assert.match(unavailable.message, /40 older updates/);
-});
-
-
 test('agent logs an active relay only once for repeated direct rendezvous closes, without a health fault', () => {
   const notices = [];
   const report = participationReporter(value => notices.push(value), () => 1);

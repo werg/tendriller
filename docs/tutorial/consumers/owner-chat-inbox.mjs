@@ -13,35 +13,24 @@ export async function resolveInbox(workspace, pageRef, root) {
   return { page: page.id, checkpoint: join(root, page.id) };
 }
 
-async function catchUp(synchronizeHost, session, peers, signal) {
+/** One sync of the page log with its host; a failed or interrupted sync never lets a stale projection be read. */
+async function catchUp(session, signal) {
   signal.throwIfAborted();
   const stopped = Promise.withResolvers();
   const subscription = addAbortListener(signal, () => stopped.reject(signal.reason));
   try {
-    const synchronize = () => Promise.race([
-      Promise.resolve().then(() => synchronizeHost(session, peers)), stopped.promise,
+    await Promise.race([
+      Promise.resolve().then(() => session.sync()).catch(() => { throw issue('INBOX_HOST_NOT_SYNCED'); }),
+      stopped.promise,
     ]);
-    const converged = round => round?.control?.converged === true && round?.mailbox?.converged === true;
-    const missing = round => (round.control.unavailable?.length ?? 0) > 0 ||
-      (round.mailbox.unavailable?.length ?? 0) > 0;
-    let round = await synchronize();
     signal.throwIfAborted();
-    if (!converged(round)) throw issue('INBOX_HOST_NOT_SYNCED');
-    if (missing(round)) {
-      // The first retained round can pull archive segments after reporting
-      // unavailable IDs. Reconcile again before classifying a history gap.
-      round = await synchronize();
-      signal.throwIfAborted();
-      if (!converged(round)) throw issue('INBOX_HOST_NOT_SYNCED');
-      if (missing(round)) throw issue('INBOX_HISTORY_UNAVAILABLE');
-    }
   } finally { subscription[Symbol.dispose](); }
 }
 
 /** Reconcile only the explicitly selected, locally retained native page. */
 export async function readOwnerInbox({ workspace, page, mode, checkpoint, transportMode = 'auto',
   waitMs = 0, deadline = Date.now() + waitMs + 22_000,
-  trace = () => {}, signal: outerSignal, rescanMs = 5000, synchronizeHost }) {
+  trace = () => {}, signal: outerSignal, rescanMs = 5000 }) {
   if (!['init', 'check', 'wait'].includes(mode)) throw issue('INBOX_ARGUMENT_INVALID');
   const previous = mode === 'init' ? null : readCheckpoint(join(checkpoint, 'checkpoint.json'));
   if (previous && (!/^[a-f0-9]{64}$/.test(previous.identity) || !Array.isArray(previous.seen)))
@@ -62,7 +51,7 @@ export async function readOwnerInbox({ workspace, page, mode, checkpoint, transp
     owned = await module.openPage(context);
     const session = owned.session;
     trace('host-catch-up');
-    await catchUp(synchronizeHost, session, context.host.peers, signal);
+    await catchUp(session, signal);
     const seen = new Set(previous?.seen ?? []);
     const sample = async () => {
       signal.throwIfAborted();
@@ -93,7 +82,7 @@ export async function readOwnerInbox({ workspace, page, mode, checkpoint, transp
     }
     if (!fresh.length && mode === 'wait') {
       // An empty window is meaningful only after an authoritative retained read.
-      await catchUp(synchronizeHost, session, context.host.peers, signal);
+      await catchUp(session, signal);
       fresh = await sample();
       source = 'final';
     }
@@ -137,13 +126,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       acknowledge(target.checkpoint, options.arg);
       console.log('Checkpoint advanced.');
     } else {
-      // The page log session syncs with its host; a completed sync is one converged round
-      const synchronizeHost = async session => {
-        await session.sync();
-        return { control: { converged: true }, mailbox: { converged: true } };
-      };
       const limit = Number(process.env.TENDRIL_LISTENER_DEADLINE_EPOCH) * 1000;
-      console.log(JSON.stringify(await readOwnerInbox({ ...options, ...target, workspace, synchronizeHost,
+      console.log(JSON.stringify(await readOwnerInbox({ ...options, ...target, workspace,
         ...(limit > 0 ? { deadline: limit } : {}), signal: abort.signal, trace: phase })));
     }
   } catch (error) {

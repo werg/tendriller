@@ -20,7 +20,7 @@ test('parseAgentDiagnosticLine classifies tendril agent run faults and healthy e
   assert.equal(parseAgentDiagnosticLine('{"state":"agent_revoked","next":"reenroll"}').severity, 'critical');
   assert.equal(parseAgentDiagnosticLine('{"state":"grants_unavailable","code":"page_unavailable","status":null}').code, 'grants:page_unavailable');
   assert.equal(parseAgentDiagnosticLine('{"page":"3riqjips7lnz","admission":"error","error":"terminated"}').code, 'admission:terminated');
-  assert.equal(parseAgentDiagnosticLine('StorageSchemaError: missing required tables (v2_mailbox_envelopes)').code, 'StorageSchemaError');
+  assert.equal(parseAgentDiagnosticLine('StorageSchemaError: missing required tables (log_store)').code, 'StorageSchemaError');
   assert.deepEqual(parseAgentDiagnosticLine('{"hub":"connected"}'), { kind: 'healthy', source: 'hub', page: null });
   assert.deepEqual(parseAgentDiagnosticLine('{"page":"3riqjips7lnz","slug":"copy-editor-v2","connection":"connected"}'), { kind: 'healthy', source: 'peer', page: 'copy-editor-v2' });
   assert.equal(parseAgentDiagnosticLine('{"page":"3riqjips7lnz","connection":"connecting"}'), null);

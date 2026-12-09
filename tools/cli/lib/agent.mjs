@@ -542,11 +542,7 @@ export async function runAgent(workspace, {
         report({ page: id, slug: entry.slug,
           canAuthor: status.canAuthorData ?? status.canAuthor, ...(status.canAuthorControl !== undefined ? { canAuthorControl: status.canAuthorControl } : {}),
           ...(status.keyState ? { keyState: status.keyState } : {}), database: status.database,
-          ...(rec ? { clientUpgradeRecommended: rec } : {}),
-          // The host trimmed old envelopes for space (tendril status shows it; older history comes from checkpoints or peers).
-          ...(status.extensions?.hostStorage ? { hostStorage: status.extensions.hostStorage } : {}),
-          // Facts this agent holds that the host refused for good (`auth`: written without the role).
-          ...(status.extensions?.hostRefused ? { hostRefused: status.extensions.hostRefused } : {}) });
+          ...(rec ? { clientUpgradeRecommended: rec } : {}) });
         const upgradeKey = rec ? `${rec.current}->${rec.minimum}` : null;
         if (upgradeKey !== (entry.lastClientUpgradeKey ?? null)) {
           entry.lastClientUpgradeKey = upgradeKey;

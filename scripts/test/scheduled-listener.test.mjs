@@ -116,10 +116,10 @@ function ownerFixture(t) {
     subject: 'device', accountId: 'owner', attestation: { payload: { publicKey: 'key' } },
   } } } } } };
   const chat = operationId => ({ channel: 'chat', author: 'key', operationId, text: 'not sent' });
-  const converged = { control: { converged: true }, mailbox: { converged: true } };
   let messages = [chat('old')], id = 'page', nextChange = null, opens = 0, closes = 0, queries = 0, transport;
-  let sync = async () => converged;
+  let sync = async () => {};
   const session = {
+    sync: () => sync(),
     async query(topic) { queries++; return topic === 'agentFeed' ? { value: { messages } } : admission; },
     async *changes({ signal }) {
       if (nextChange) { const advance = nextChange; nextChange = null; if (advance()) yield {}; return; }
@@ -140,11 +140,11 @@ function ownerFixture(t) {
   };
   return {
     checkpoint, workspace, run: (mode, extra={}) => readOwnerInbox({ workspace, page: 'example', mode,
-      checkpoint, synchronizeHost: (...args) => sync(...args), ...extra }),
+      checkpoint, ...extra }),
     add(op) { messages = [...messages, chat(op)]; },
     onChange(fn) { nextChange = fn; },
     changeIdentity() { id = 'replacement'; },
-    onSync(fn) { sync = () => fn(converged); },
+    onSync(fn) { sync = fn; },
     queries: () => queries,
     opened: () => opens, closed: () => closes, transport: () => transport,
   };
@@ -214,15 +214,15 @@ test('slug and canonical page ID share one retained checkpoint', async t => {
 
 test('init and retained checks wait for the host, never baseline an unsynced local projection', async t => {
   const f = ownerFixture(t);
-  f.onSync(() => ({ control: { converged: true }, mailbox: { converged: false } }));
+  f.onSync(async () => { throw new Error('host unreachable'); });
   await assert.rejects(f.run('init'), { code: 'INBOX_HOST_NOT_SYNCED' });
   assert.equal(f.queries(), 0);
   assert(!existsSync(join(f.checkpoint, 'checkpoint.json')));
-  f.onSync(round => { f.add('previously-offline'); return round; });
+  f.onSync(async () => { f.add('previously-offline'); });
   await f.run('init');
-  f.onSync(round => round);
+  f.onSync(async () => {});
   assert.deepEqual(await f.run('check'), { new: [] });
-  f.onSync(round => { f.add('since-init'); return round; });
+  f.onSync(async () => { f.add('since-init'); });
   assert.equal((await f.run('check')).new.length, 1);
 });
 
@@ -239,36 +239,9 @@ test('an otherwise empty listening window checks retained history again before r
   const f = ownerFixture(t);
   await f.run('init');
   let syncs = 0;
-  f.onSync(round => { if (++syncs === 2) f.add('near-close'); return round; });
+  f.onSync(async () => { if (++syncs === 2) f.add('near-close'); });
   const trace = [];
   assert.equal((await f.run('wait', { waitMs: 8, trace: value => trace.push(value) })).new.length, 1);
   assert.equal(syncs, 2);
   assert.equal(trace.at(-1), 'final-match');
-});
-
-test('converged scopes with required unavailable facts cannot create a baseline or false empty result', async t => {
-  const f = ownerFixture(t);
-  const unavailable = { control: { converged: true }, mailbox: { converged: true, unavailable: ['unserved-envelope'] } };
-  f.onSync(() => unavailable);
-  await assert.rejects(f.run('init'), { code: 'INBOX_HISTORY_UNAVAILABLE' });
-  assert.equal(f.queries(), 0);
-  assert(!existsSync(join(f.checkpoint, 'checkpoint.json')));
-  f.onSync(round => round);
-  await f.run('init');
-  f.onSync(() => unavailable);
-  await assert.rejects(f.run('check'), { code: 'INBOX_HISTORY_UNAVAILABLE' });
-});
-
-test('one reconciliation after archive recovery accepts a now-complete projection', async t => {
-  const f = ownerFixture(t);
-  let rounds = 0;
-  f.onSync(round => {
-    if (++rounds === 1) return { ...round, control: { converged: true, unavailable: ['archived-op'] } };
-    f.add('archived-old');
-    return round;
-  });
-  assert.deepEqual(await f.run('init'), { initialized: true });
-  assert.equal(rounds, 2);
-  f.onSync(round => round);
-  assert.deepEqual(await f.run('check'), { new: [] });
 });
