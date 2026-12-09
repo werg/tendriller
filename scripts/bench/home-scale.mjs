@@ -20,7 +20,10 @@
 // Counters are deterministic; each budget is an absolute ceiling or a ratio between N and 10N, so
 // the gate holds on a loaded machine. Wall times are reported, and gated only under generous bounds.
 //
-//   node scripts/bench/home-scale.mjs [--assert] [--out FILE] [--no-server] [--quick]
+//   - durable moves: in `roster:100x100:fail30` (and `--wide`'s 1,000 x 200) some pushes are lost;
+//     every page must still reach the cut through Home's object alarm, in counted rounds.
+//
+//   node scripts/bench/home-scale.mjs [--assert] [--out FILE] [--no-server] [--quick] [--wide]
 import { spawnSync } from 'node:child_process';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
@@ -52,6 +55,7 @@ const { values } = parseArgs({
     out: { type: 'string' },
     server: { type: 'boolean', default: true },
     quick: { type: 'boolean', default: false },
+    wide: { type: 'boolean', default: false },
   },
   allowNegative: true,
 });
@@ -318,6 +322,8 @@ function gate(r) {
   check(g100.total <= 2 && g10.total <= 2, `guardians: a status with ${g100.k} guarded Homes made ${g100.total} host requests (budget 2)`);
   for (const s of r.server?.roster ?? []) {
     check(s.moved === s.pages, `roster ${s.members}x${s.pages}: ${s.moved} of ${s.pages} pages moved to the new cut`);
+    // Pages whose push was lost converge through Home's alarm, in counted rounds, with nobody online
+    if (s.durable?.failed) check(s.durable.behind === 0 && s.durable.rounds <= 2, `roster ${s.members}x${s.pages}: ${s.durable.failed} lost pushes left ${s.durable.behind} pages behind after ${s.durable.rounds} alarm rounds (budget 2)`);
     check(!s.announce.doRequests['/home-delegation/read'], `roster ${s.members}x${s.pages}: pages called Home back ${s.announce.doRequests['/home-delegation/read']} times (the push carries the change)`);
     check(s.announce.doRequestsTotal <= 4 + 2 * s.pages, `roster ${s.members}x${s.pages}: ${s.announce.doRequestsTotal} object requests (budget 4 + 2 per page: the advance and the session revocation)`);
     check(s.announce.d1 <= 40 + 3 * s.pages, `roster ${s.members}x${s.pages}: ${s.announce.d1} D1 statements (budget 40 + 3 per page: the session revocation's)`);
@@ -358,8 +364,8 @@ for (const n of scales) result.homeRoster.push(await homeRosterCost(n));
 result.pageOpen = await pageOpen();
 for (const k of values.quick ? [3, 10] : [10, 100]) result.guardians.push(await guardians(k));
 if (values.server) {
-  const scenarios = values.quick ? ['roster:10x3', 'roster:100x3', 'delivery:20', 'delivery:100']
-    : ['roster:100x10', 'roster:1000x10', 'roster:100x100', 'delivery:100', 'delivery:1000'];
+  const scenarios = values.quick ? ['roster:10x3:fail34', 'roster:100x3', 'delivery:20', 'delivery:100']
+    : ['roster:100x10', 'roster:1000x10', 'roster:100x100:fail30', 'delivery:100', 'delivery:1000', ...(values.wide ? ['roster:1000x200:fail10'] : [])];
   const { results, failures } = await serverBench(scenarios);
   result.server = { roster: results.filter(x => x.scenario === 'roster'), delivery: results.filter(x => x.scenario === 'delivery'), failures };
 }

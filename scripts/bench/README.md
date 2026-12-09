@@ -230,6 +230,10 @@ follow and the host's central keyring delivering page keys. Every budget is a de
 counter (Durable Object requests, D1 statements, host calls, bytes, signature checks, lockboxes)
 or its ratio between N and 10N; wall time is gated only under generous bounds.
 
+The `roster:100x100:fail30` scenario loses 30% of the pushes: every page must still reach the
+cut through Home's object alarm within two counted rounds. `--wide` adds 1,000 members x 200 pages
+with 10% of pushes lost (minutes of setup; not in CI).
+
 ```sh
 npm run bench:home-scale -- --assert            # every scenario, budgets enforced
 npm run bench:home-scale -- --no-server --quick # session side only, small scales

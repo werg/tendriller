@@ -50,6 +50,17 @@ const PUSHED_KEY = (logId: string) => `home_delegation_pushed:${logId}`;
 const PUSH_CONCURRENCY = 6;
 /** How long a roster announce waits for its pushes before answering (its caller gives up after 20 s). */
 const PUSH_ANSWER_MS = 10_000;
+/**
+ * The following pages a push did not move yet, by `<pageId> <sourceLogId>`: the cut height each
+ * must reach (null: the latest), its failed tries and when it is retried next. Home's object alarm
+ * keeps moving them (`retryBehindFollowers`) until every follower is current, so a removal reaches
+ * every following page with nobody online.
+ */
+const BEHIND_KEY = 'home_delegation_behind';
+type Behind = Record<string, { readonly height: number | null; readonly tries: number; readonly retryAt: number }>;
+/** The first retry of a page a push missed; each later one waits four times longer, up to an hour. */
+const BEHIND_RETRY_MS = 15_000;
+const BEHIND_RETRY_MAX_MS = 3_600_000;
 /** Wire bytes of changes a push carries at most; a page moved by a larger change reads it itself. */
 const PUSH_CHANGES_MAX_BYTES = 96 * 1024;
 const HOME_CACHE_KEY = 'home_delegation_home';
@@ -308,16 +319,78 @@ async function pushToFollowers(t: Tendril, sourceLogId: string, viewName: string
     const wire = read && height > since! ? logWire.encode(read) : '';
     if (wire && wire.length <= PUSH_CHANGES_MAX_BYTES) changes = wire;
   } catch { /* no cut held, or the last pushed one is gone: each page reads what it needs */ }
-  const gone = new Set<string>();
-  const queue = [...followers];
+  // Every follower is behind until its push lands: recorded first, so an object that stops mid-push retries the rest
+  const now = t.now();
+  const behind = t.db.get<Behind>(BEHIND_KEY, {});
+  for (const f of followers) {
+    const held = behind[`${f.pageId} ${sourceLogId}`];
+    behind[`${f.pageId} ${sourceLogId}`] = { height: Math.max(held?.height ?? 0, height ?? 0) || null, tries: held?.tries ?? 0, retryAt: now + BEHIND_RETRY_MS };
+  }
+  t.db.set(BEHIND_KEY, behind);
+  t.scheduleAlarm();
+  if (height !== null) t.db.set(PUSHED_KEY(sourceLogId), height);
+  await moveFollowers(t, followers.map(f => `${f.pageId} ${sourceLogId}`), changes);
+}
+
+/**
+ * Ask following pages (`<pageId> <sourceLogId>` keys of the behind record) to move, six at a time,
+ * then settle the record: a page that moved to its height (or that follows no more, or whose own
+ * members move it: a paranoid page, or one without central access) is no longer behind; one that
+ * failed is retried later, each time four times later, up to an hour.
+ */
+async function moveFollowers(t: Tendril, keys: readonly string[], changes?: string): Promise<void> {
+  const behind = t.db.get<Behind>(BEHIND_KEY, {});
+  const reached = new Map<string, number>(), failed = new Set<string>(), gone = new Set<string>();
+  const queue = keys.filter(k => behind[k]);
   await Promise.all(Array.from({ length: Math.min(PUSH_CONCURRENCY, queue.length) }, async () => {
-    for (let f = queue.shift(); f; f = queue.shift()) {
-      const res = await internal<{ following?: boolean }>(t, f.pageId, 'advance', { sourceLogId, from: t.tid, ...(changes ? { changes } : {}) }).catch(() => null);
-      if (res && res.following === false) gone.add(f.pageId);
+    for (let key = queue.shift(); key; key = queue.shift()) {
+      const [pageId, sourceLogId] = key.split(' ') as [string, string];
+      const target = behind[key]!.height;
+      // A page that is gone (404) follows no more
+      const res: { following?: boolean; height?: number } | null = await internal<{ following?: boolean; height?: number }>(t, pageId, 'advance', { sourceLogId, from: t.tid, ...(changes ? { changes } : {}) })
+        .catch(error => (error instanceof HttpError && error.status === 404 ? { following: false } : null));
+      if (res === null) failed.add(key);
+      else {
+        if (res.following === false) gone.add(pageId);
+        if (res.height === undefined || target === null || res.height >= target) reached.set(key, res.height ?? Infinity);
+        else failed.add(key);
+      }
     }
   }));
-  if (height !== null) t.db.set(PUSHED_KEY(sourceLogId), height);
+  // Pushes that landed meanwhile may have changed the record: settle against the stored one
+  const now = t.now();
+  const latest = t.db.get<Behind>(BEHIND_KEY, {});
+  for (const [key, height] of reached) if (latest[key] && height >= (latest[key]!.height ?? 0)) delete latest[key];
+  for (const key of failed) {
+    const held = latest[key];
+    if (held) latest[key] = { ...held, tries: held.tries + 1, retryAt: now + Math.min(BEHIND_RETRY_MS * 4 ** Math.min(held.tries, 8), BEHIND_RETRY_MAX_MS) };
+  }
+  for (const key of Object.keys(latest)) if (gone.has(key.split(' ')[0]!)) delete latest[key];
+  t.db.set(BEHIND_KEY, latest);
   if (gone.size) t.db.set(FOLLOWERS_KEY, t.db.get<{ pageId: string; at: number }[]>(FOLLOWERS_KEY, []).filter(f => !gone.has(f.pageId)));
+  if (Object.keys(latest).length) t.scheduleAlarm();
+}
+
+/** When Home's object next retries a following page a push missed (its alarm), or null when none is behind. */
+export function nextFollowerDeadline(t: Tendril): number | null {
+  const times = Object.values(t.db.get<Behind>(BEHIND_KEY, {})).map(b => b.retryAt);
+  return times.length ? Math.min(...times) : null;
+}
+
+/** The following pages still behind a cut (`pageId`, source log, tries), for status and tests. */
+export function behindFollowers(t: Tendril): { pageId: string; sourceLogId: string; tries: number }[] {
+  return Object.entries(t.db.get<Behind>(BEHIND_KEY, {})).map(([key, b]) => {
+    const [pageId, sourceLogId] = key.split(' ') as [string, string];
+    return { pageId, sourceLogId, tries: b.tries };
+  });
+}
+
+/** Home's object alarm: move the following pages whose retry is due (six at a time); returns how many it asked. */
+export async function retryBehindFollowers(t: Tendril): Promise<number> {
+  const now = t.now();
+  const due = Object.entries(t.db.get<Behind>(BEHIND_KEY, {})).filter(([, b]) => b.retryAt <= now).map(([key]) => key);
+  if (due.length) await moveFollowers(t, due);
+  return due.length;
 }
 
 /** After Home published a cut of its view: tell every page that follows it (once the call returned). */
