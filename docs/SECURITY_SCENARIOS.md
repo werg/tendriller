@@ -49,7 +49,7 @@ npm run init -- <slug> [--access private|read|write|write-anonymous] [--owner-gr
 
 `tendril page new --template NAME` takes the same flags. `--owner-grant` and `--paranoid` are applied when the agent creates the log; on a `--browser-first` page set them after the first open with `tendril page owner-grant` and `tendril page paranoid`.
 
-History admission schedules and path seals are not on the page log yet: `init` refuses `--admission-schedule`, `--seals` and the other genesis settings the log does not take (`--signal-policy`, `--fuel`, `--consensus`, `--execution-environment`, `--min-client-version`, an agent grant, a `multisig` `--authority`, ...) with `page_setting_unported`.
+History admission schedules and path seals are not on the page log yet: `init` refuses `--admission-schedule`, `--seals` and the other genesis settings the log does not take (`--signal-policy`, `--fuel`, `--consensus`, `--execution-environment`, an agent grant, a `multisig` `--authority`, ...) with `page_setting_unported`.
 
 In code: `initializePageData(context, { authority, ownerGrant, paranoid, groups, ... })` (`@tendriller/kit/helpers/page-data`) applies the settings above; `openLogPage` (`@tendriller/core/log-page`) takes `privateLog`, `topics` and `imports`.
 

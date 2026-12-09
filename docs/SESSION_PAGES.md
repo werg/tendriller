@@ -418,7 +418,7 @@ tendril page sync-template [--std-modules]              # rebuild, republish, up
 
 `page new --template` creates the host page, writes the instance, creates the page's log (this
 agent holds the page keys), builds and publishes in one call, and reports per-step
-`timings`. It accepts the log settings of `npm run init` (`--owner-grant`, `--paranoid`, `--access`). `--admission-schedule`, `--seals`, `--signal-policy`, `--min-client-version`
+`timings`. It accepts the log settings of `npm run init` (`--owner-grant`, `--paranoid`, `--access`). `--admission-schedule`, `--seals`, `--signal-policy`
 and the other settings the page log does not take yet are refused with `page_setting_unported`.
 A retry resumes the same page. `sync-template` compares each instance's recorded template
 digest with the template's current files; it republishes the UI and, through the running

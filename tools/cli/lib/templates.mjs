@@ -676,7 +676,7 @@ async function initializePageSource(workspace, slug, { context, resolved, genesi
     importSharedKitModule(workspace.root, 'helpers/page-data.mjs'),
     import(pathToFileURL(domainScript).href),
   ]);
-  const { admissionSchedule, seals, browserFirst = false, ownerGrant, authority, access, signalPolicy, minClientVersion, fuel, paranoid, consensus, executionEnvironment, interpretation } = genesis;
+  const { admissionSchedule, seals, browserFirst = false, ownerGrant, authority, access, signalPolicy, fuel, paranoid, consensus, executionEnvironment, interpretation } = genesis;
   const prepared = await prepareHost(page, { definition: domain.definition, admissionSchedule, seals });
   const resolvedConsensus = consensus ?? domain.consensus;
   const resolvedExecutionEnvironment = executionEnvironment ?? domain.executionEnvironment;
@@ -697,7 +697,6 @@ async function initializePageSource(workspace, slug, { context, resolved, genesi
     admissionSchedule,
     seals: seals ?? domain.seals,
     signalPolicy,
-    ...(minClientVersion === undefined ? {} : { minClientVersion }),
     fuel,
     paranoid,
   });
