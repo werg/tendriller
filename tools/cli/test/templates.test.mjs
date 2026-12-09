@@ -314,15 +314,15 @@ test('initializeWorkspacePage supports declarative domain-only pages without set
   const dir = join(root, 'pages', 'decl');
   await mkdir(dir, { recursive: true });
   await writeFile(join(dir, 'tendril.json'), JSON.stringify({ format: 'tendriller-page/v1', name: 'decl', title: 'Declarative', entry: 'page.mjs', html: 'index.html' }));
-  await writeFile(join(dir, 'domain.mjs'), 'export const definition = { id: "decl" }; export const imports = { "app/x": "export default {};" }; export const topics = { x: { module: "app/x" } }; export const executionProfile = "chronolog-v2";\n');
+  await writeFile(join(dir, 'domain.mjs'), 'export const definition = { id: "decl" }; export const imports = { "app/x": "export default {};" }; export const topics = { x: { module: "app/x" } };\n');
   // Stub @tendriller/kit helpers inside the workspace node_modules so the fallback path is exercised directly.
   const kitDir = join(root, 'node_modules', '@tendriller', 'kit');
   await mkdir(join(kitDir, 'helpers'), { recursive: true });
   await writeFile(join(kitDir, 'package.json'), JSON.stringify({ name: '@tendriller/kit', type: 'module', exports: { './helpers/*': './helpers/*.mjs' } }));
-  await writeFile(join(kitDir, 'helpers', 'prepare-host.mjs'), 'export async function prepareHost(ctx, opts) { return { hostPrepared: opts.executionProfile, slug: ctx.page.slug }; }\n');
+  await writeFile(join(kitDir, 'helpers', 'prepare-host.mjs'), 'export async function prepareHost(ctx, opts) { return { hostPrepared: opts.definition.id, slug: ctx.page.slug }; }\n');
   await writeFile(join(kitDir, 'helpers', 'page-data.mjs'), 'export async function initializePageData(ctx, opts) { return { creator: opts.browserFirst ? "browser" : "agent", topics: Object.keys(opts.topics) }; }\n');
   const result = await initializeWorkspacePage(workspace, 'decl', { genesis: { browserFirst: false } });
-  assert.deepEqual(result, { hostPrepared: 'chronolog-v2', slug: 'decl', creator: 'agent', topics: ['x'] });
+  assert.deepEqual(result, { hostPrepared: 'decl', slug: 'decl', creator: 'agent', topics: ['x'] });
 });
 
 test('repo-scoped .tendriller/templates/ take precedence, extend workspace templates, and persist templateRepo on instances', async () => {

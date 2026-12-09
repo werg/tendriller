@@ -44,7 +44,7 @@ const context = await local.pageContext();
 const print = value => console.log(JSON.stringify(value));
 
 if (mode === 'init') {
-  const prepared = await prepareHost(context, { definition, executionProfile: 'chronolog-v2' });
+  const prepared = await prepareHost(context, { definition });
   print({ ...prepared, ...await initializePageData(context, { imports, topics, browserFirst: true }) });
   process.exit(0);
 }

@@ -5,7 +5,6 @@ import { definition, imports, topics } from './domain.mjs';
 export async function initializePage(context, { admissionSchedule, seals, groups = null, browserFirst = false, ownerGrant, authority, signalPolicy, fuel, paranoid } = {}) {
   const prepared = await prepareHost(context, {
     definition,
-    executionProfile: 'chronolog-v2',
     admissionSchedule,
     seals,
   });
