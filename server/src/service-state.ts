@@ -91,7 +91,8 @@ export async function serviceReadiness(env: Env) {
     attestation: await attestationReadiness(env),
     readinessUrl: origin + '/api/readiness',
     statusUrl: origin + '/status',
-    broadcasts: await broadcastSummary(env),
+    // An unreadable accounts database has no broadcasts to summarize; readiness still answers (unavailable).
+    broadcasts: mode === 'unavailable' ? { latestSeq: 0, activeCount: 0, criticalCount: 0 } : await broadcastSummary(env),
     checkedAt: new Date().toISOString(),
   };
 }
