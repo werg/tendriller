@@ -1,0 +1,265 @@
+import { pinApplicationInterface } from '@tendriller/kit/helpers/pinned-interface';
+import { defineApplication, defineCommand, defineQuery } from '@chronolog/peer-session/browser';
+
+/**
+ * The commons: one public log that everyone writes to without joining (page access `write`).
+ *
+ * - `vfs`: the shared drive (`chronolog/vfs`, the drive every machine of the log mounts at /mnt),
+ *   with one rule on top: a person claims a home, `/home/<name>`, and only they write below it.
+ *   `/shared` is anyone's; everything else is the administrators'. A home belongs to the account
+ *   the claim was signed in as (`tx.guest.account`: a signed-in visitor's write carries it), so it
+ *   is theirs on every device; a member device that writes as itself owns its home by its key.
+ * - `wall`: short messages everyone sees, newest first.
+ *
+ * - who is around: an open page says so every two minutes (`here`); the wall keeps the last time
+ *   it heard from each person, one entry per person (live signals need a role on the log, and a
+ *   visitor writing as a guest has none).
+ */
+const driveSource = `
+import { vfsComponent } from 'chronolog/vfs';
+import { componentProgram } from 'chronolog/reducer';
+
+const NAME = /^[a-z][a-z0-9-]{1,30}$/;
+const RESERVED = new Set(['root', 'admin', 'administrator', 'shared', 'home', 'public', 'www', 'nobody',
+  'guest', 'anon', 'anonymous', 'system', 'chronolog', 'commons', 'everyone', 'wall']);
+const MAX_HOMES = 10000;
+
+function normalizePath(raw) {
+  if (typeof raw !== 'string') return null;
+  const parts = raw.split('/').filter(Boolean);
+  for (const p of parts) if (p === '.' || p === '..' || p.length > 255) return null;
+  return '/' + parts.join('/');
+}
+
+/** Who wrote: their account (a signed-in guest), else the member device's key; null for an anonymous guest. */
+function identity(tx) {
+  if (tx.guest) return typeof tx.guest.account === 'string' && tx.guest.account ? 'account:' + tx.guest.account : null;
+  return 'key:' + tx.author;
+}
+
+const isAdmin = (ctx, tx) => ctx.can('administrator', tx.author);
+
+/**
+ * The drive as this write's author sees it. The log admitted the write before the drive sees it
+ * (a member's write, or a signed-in visitor's guest write, which no writer role names), so the
+ * drive's own writer check passes and the home rule decides.
+ */
+const CTX_METHODS = ['topic', 'query', 'reject', 'mount', 'mountQuery', 'opOutcome', 'topicLastOpId', 'authorLastOpId',
+  'authorLastOpTime', 'effectId', 'importLocalView', 'observe', 'keyExposures'];
+// The context is frozen, so it is copied (its methods delegating), not wrapped
+function admitted(ctx) {
+  const view = {
+    get logId() { return ctx.logId; },
+    get config() { return ctx.config; },
+    get views() { return ctx.views; },
+    can: (capability, actor) => capability === 'writer' || ctx.can(capability, actor),
+  };
+  for (const key of CTX_METHODS) if (typeof ctx[key] === 'function') view[key] = (...args) => ctx[key](...args);
+  return view;
+}
+
+function mayWrite(path, who, homes) {
+  if (path === null) return false;
+  if (path === '/shared' || path.startsWith('/shared/')) return true;
+  const home = /^[/]home[/]([^/]+)(?:[/]|$)/.exec(path);
+  if (home) return who !== null && Object.hasOwn(homes, home[1]) && homes[home[1]].owner === who;
+  return false;
+}
+
+/** The paths an action writes. */
+function pathsOf(input) {
+  switch (input.action) {
+    case 'move': return [input.from, input.to];
+    case 'resolveConflict': return [input.conflictPath];
+    case 'mkdir': case 'writeFile': case 'writeRange': case 'append': case 'truncate':
+    case 'symlink': case 'chmod': case 'delete': return [input.path];
+    default: return null;
+  }
+}
+
+const homesOf = state => (state && typeof state === 'object' && state.homes && typeof state.homes === 'object') ? state.homes : {};
+const keep = (outcome, homes) => outcome.ok ? { ...outcome, state: { ...outcome.state, homes } } : outcome;
+
+const driveComponent = {
+  reduce(state, tx, ctx) {
+    const input = tx.payload;
+    if (!input || typeof input !== 'object') return { ok: false, code: 'invalid_input' };
+    const homes = { ...homesOf(state) };
+    const who = identity(tx);
+
+    if (input.action === 'claimHome') {
+      const name = typeof input.name === 'string' ? input.name : '';
+      if (who === null) return { ok: false, code: 'sign_in_required' };
+      if (!NAME.test(name) || RESERVED.has(name)) return { ok: false, code: 'invalid_name', detail: name };
+      if (Object.hasOwn(homes, name)) {
+        return homes[name].owner === who ? { ok: true, state } : { ok: false, code: 'name_taken', detail: name };
+      }
+      if (Object.values(homes).some(h => h.owner === who)) return { ok: false, code: 'already_has_home' };
+      if (Object.keys(homes).length >= MAX_HOMES) return { ok: false, code: 'commons_full' };
+      const made = vfsComponent.reduce(state, { ...tx, payload: { action: 'mkdir', path: '/home/' + name } }, admitted(ctx));
+      if (!made.ok) return made;
+      const displayName = tx.guest && typeof tx.guest.displayName === 'string' ? tx.guest.displayName.slice(0, 80) : null;
+      homes[name] = { name, owner: who, displayName, at: Number(tx.authorTimestampMs || 0) };
+      return { ok: true, state: { ...made.state, homes }, events: [...(made.events ?? []), { type: 'commons.home', payload: { name } }] };
+    }
+
+    if (input.action === 'releaseHome') {
+      const name = typeof input.name === 'string' ? input.name : '';
+      if (!Object.hasOwn(homes, name)) return { ok: false, code: 'unknown_home' };
+      if (homes[name].owner !== who && !isAdmin(ctx, tx)) return { ok: false, code: 'not_your_home' };
+      delete homes[name];
+      const gone = vfsComponent.reduce(state, { ...tx, payload: { action: 'delete', path: '/home/' + name } }, admitted(ctx));
+      return gone.ok ? keep(gone, homes) : { ok: true, state: { ...state, homes } };
+    }
+
+    if (!isAdmin(ctx, tx)) {
+      const paths = pathsOf(input);
+      if (paths === null) return { ok: false, code: 'commons:admin_only', detail: String(input.action) };
+      for (const raw of paths) {
+        const path = normalizePath(raw);
+        if (!mayWrite(path, who, homes)) return { ok: false, code: 'commons:not_yours', detail: String(path ?? raw) };
+      }
+    }
+    return keep(vfsComponent.reduce(state, tx, admitted(ctx)), homes);
+  },
+
+  query(state, request, ctx) {
+    if (request && typeof request === 'object' && request.query === 'homes') {
+      return Object.values(homesOf(state)).sort((a, b) => a.at - b.at)
+        .map(h => ({ name: h.name, displayName: h.displayName, at: h.at, owner: h.owner }));
+    }
+    const answer = vfsComponent.query(state, request, ctx);
+    return request === null || request === undefined ? { ...answer, homes: homesOf(state) } : answer;
+  },
+
+  describe() {
+    const vfs = vfsComponent.describe();
+    const anyObj = { type: 'object', properties: {}, additionalProperties: true };
+    return {
+      commands: [...vfs.commands,
+        { name: 'claimHome', description: 'Claim /home/<name> (a-z, 0-9, dash; 2-31): only you write below it', input: anyObj },
+        { name: 'releaseHome', description: 'Give up a home (its owner or an administrator); its files go with it', input: anyObj }],
+      queries: [...vfs.queries,
+        { name: 'homes', description: 'Every claimed home: name, display name, when, owner', input: anyObj }],
+    };
+  },
+};
+
+export default componentProgram(driveComponent);
+`;
+
+const wallProgramSource = `
+const MAX_POSTS = 300;
+const MIN_GAP_MS = 5000;
+const HERE_GAP_MS = 60000;
+const MAX_SEEN = 5000;
+
+function identity(tx) {
+  if (tx.guest) return typeof tx.guest.account === 'string' && tx.guest.account ? 'account:' + tx.guest.account : null;
+  return 'key:' + tx.author;
+}
+
+const implementation = {
+  reduce(state, tx, ctx) {
+    const cur = state && typeof state === 'object' ? state : {};
+    const posts = Array.isArray(cur.posts) ? cur.posts.slice() : [];
+    const input = tx.payload;
+    const at = Number(tx.authorTimestampMs || 0);
+    const who = identity(tx);
+
+    if (input.action === 'post') {
+      const text = typeof input.text === 'string' ? input.text.trim() : '';
+      if (!text || text.length > 280) return { ok: false, code: 'invalid_text' };
+      if (who === null) return { ok: false, code: 'sign_in_required' };
+      let last = null;
+      for (const p of posts) if (p.by === who) last = p;
+      if (last && at - last.at < MIN_GAP_MS) return { ok: false, code: 'too_fast' };
+      const displayName = tx.guest && typeof tx.guest.displayName === 'string' ? tx.guest.displayName.slice(0, 80) : null;
+      posts.push({ id: tx.opId, by: who, displayName, text, at });
+      return { ok: true, state: { ...cur, posts: posts.slice(-MAX_POSTS) } };
+    }
+
+    if (input.action === 'here') {
+      if (who === null) return { ok: false, code: 'sign_in_required' };
+      const seen = { ...(cur.seen ?? {}) };
+      const before = seen[who];
+      if (before && at - before < HERE_GAP_MS) return { ok: true, state: cur };
+      seen[who] = at;
+      const names = Object.keys(seen);
+      if (names.length > MAX_SEEN) {
+        names.sort((a, b) => seen[a] - seen[b]);
+        for (const old of names.slice(0, names.length - MAX_SEEN)) delete seen[old];
+      }
+      return { ok: true, state: { ...cur, seen } };
+    }
+
+    if (input.action === 'removePost') {
+      const index = posts.findIndex(p => p.id === input.id);
+      if (index < 0) return { ok: false, code: 'unknown_post' };
+      if (posts[index].by !== who && !ctx.can('administrator')) return { ok: false, code: 'not_yours' };
+      posts.splice(index, 1);
+      return { ok: true, state: { ...cur, posts } };
+    }
+
+    return { ok: false, code: 'unknown_action' };
+  },
+
+  query(state) {
+    const cur = state && typeof state === 'object' ? state : {};
+    return { posts: (Array.isArray(cur.posts) ? cur.posts : []).slice().reverse(), seen: cur.seen ?? {} };
+  },
+};
+
+// Commands arrive as { command, arguments }; queries as { query, arguments }.
+const applicationProgram = {
+  reduce(state, tx, ctx) {
+    const request = tx.payload;
+    if (!request || typeof request.command !== 'string' || !Object.hasOwn(request, 'arguments')) return { ok: false, code: 'invalid_command' };
+    return implementation.reduce(state, { ...tx, payload: { ...request.arguments, action: request.command } }, ctx);
+  },
+  query(state, request, ctx) {
+    return implementation.query(state, request && typeof request === 'object' ? { query: request.query, ...(request.arguments ?? {}) } : null, ctx);
+  },
+};
+`;
+
+export const definition = defineApplication({
+  id: 'commons',
+  version: '1',
+  commands: {
+    post: defineCommand({
+      description: 'Write on the wall (up to 280 characters; one post every 5 seconds).',
+      input: { type: 'object', properties: { text: { type: 'string', minLength: 1, maxLength: 280 } }, required: ['text'], additionalProperties: false },
+      topic: 'wall',
+      command: 'post',
+    }),
+    here: defineCommand({
+      description: 'Say you are around (an open page does, every two minutes).',
+      input: { type: 'object', properties: {}, additionalProperties: false },
+      topic: 'wall',
+      command: 'here',
+    }),
+    removePost: defineCommand({
+      description: 'Take a post off the wall (its author or an administrator).',
+      input: { type: 'object', properties: { id: { type: 'string', minLength: 1, maxLength: 256 } }, required: ['id'], additionalProperties: false },
+      topic: 'wall',
+      command: 'removePost',
+    }),
+  },
+  queries: {
+    wall: defineQuery({
+      description: 'The wall, newest first, and when each person was last around.',
+      input: { anyOf: [{ type: 'null' }, { type: 'object', properties: {}, additionalProperties: false }] },
+      topic: 'wall',
+      query: 'wall',
+    }),
+  },
+});
+
+export const WALL_REDUCER_SOURCE = pinApplicationInterface(wallProgramSource, { topic: 'wall', ...definition, diagnosticQuery: true });
+
+export const imports = Object.freeze({ 'app/wall': WALL_REDUCER_SOURCE, 'app/drive': driveSource });
+export const topics = Object.freeze({
+  wall: Object.freeze({ module: 'app/wall' }),
+  vfs: Object.freeze({ module: 'app/drive' }),
+});
