@@ -1,0 +1,119 @@
+// Guardian recovery ("trusted contacts") on a page log, as owner methods (`recovery.*`).
+//
+// Chronolog's threshold recovery (`LogApplicationSession.setGuardians`, `requestRecovery`,
+// `approveRecovery`, `cancelRecovery`, `completeRecovery`; docs/design/HOME_KEYRING.md "Trusted
+// contacts"): an administrator names guardians and how many of them must answer; a fresh recovery
+// keyring (a reader member sealed every epoch's keys) holds what the recovered role holds, its
+// secret Shamir-split among the guardians. A device that lost everything asks, shows a six-digit
+// match code, and once `delayMs` has passed (a day by default, while the account's live devices can
+// cancel) the threshold of guardians reseal their shares to it; it then rebuilds the keyring, takes
+// the role and adopts the keys with nobody else online. The keyring holds the key groups the
+// recovered role and account hold (Home's owner-only `access` group included), so the recovered
+// device opens everything a device of the account would. Guardians never become members and never
+// read application data.
+//
+// The CLI (`tendril admission recovery-*`) and Personal Home (session/log-home-guardians.mjs) call
+// these methods. Home's trusted contacts are guardian keys Home derives per account; a page's CLI
+// guardian is the agent's own device key (`recovery.approve`).
+import { DEFAULT_RECOVERY_DELAY_MS } from '@chronolog/peer-session/log-service';
+
+const SIGNING_KEY = /^[0-9a-f]{3904}$/u;
+const WRAP_KEY = /^[0-9a-f]{2368}$/u;
+const ROLES = new Map([['administrator', 'admin'], ['admin', 'admin'], ['writer', 'writer'], ['reader', 'reader']]);
+const refused = (code, message) => Object.assign(Error(message), { code });
+
+/** A guardian as callers name it: `{ publicKey | publicKeyHex, wrapKey | wrapKeyHex, label? }`. */
+function guardianSpec(raw) {
+  const publicKeyHex = raw?.publicKeyHex ?? raw?.publicKey;
+  const wrapKeyHex = raw?.wrapKeyHex ?? raw?.wrapKey;
+  if (!SIGNING_KEY.test(publicKeyHex ?? '') || !WRAP_KEY.test(wrapKeyHex ?? '')) {
+    throw refused('RECOVERY_GUARDIAN_INVALID', 'Each trusted contact needs its ML-DSA-65 key (publicKey, 3904 hex) and ML-KEM-768 key (wrapKey, 2368 hex).');
+  }
+  const label = typeof raw.label === 'string' ? raw.label.trim().slice(0, 64) : '';
+  return { publicKeyHex, wrapPublicKey: wrapKeyHex, ...(label ? { label } : {}) };
+}
+
+/** What `recovery.status` answers: the guardians (no sealed shares), pending requests, and this device's own. */
+export function recoveryStatus(app) {
+  const g = app.guardians;
+  const requests = app.recoveryRequests().map(r => ({ ...r, self: r.principalHex === app.publicKeyHex }));
+  return {
+    guardians: g ? {
+      threshold: g.threshold, role: g.role, delayMs: g.delayMs, setAtMs: g.setAtMs, keyringHex: g.keyringHex,
+      ...(g.accountId !== undefined ? { accountId: g.accountId } : {}),
+      contacts: g.guardians.map(x => ({ publicKey: x.principalHex, ...(x.label !== undefined ? { label: x.label } : {}) })),
+    } : null,
+    requests,
+    self: {
+      publicKey: app.publicKeyHex,
+      member: app.isMember(),
+      matchCode: app.recoveryMatchCode(),
+      request: requests.find(r => r.self) ?? null,
+    },
+  };
+}
+
+/** Name (or replace) the log's guardians; under a quorum an administrator role is proposed. */
+export async function setGuardians(app, { guardians, threshold, delayMs, role, expiresAtMs } = {}) {
+  if (!Array.isArray(guardians) || guardians.length === 0) throw refused('RECOVERY_GUARDIANS_REQUIRED', 'Choose at least one trusted contact.');
+  const specs = guardians.map(guardianSpec);
+  if (new Set(specs.map(s => s.publicKeyHex)).size !== specs.length) throw refused('RECOVERY_GUARDIAN_DUPLICATE', 'Each trusted contact counts once.');
+  const n = Number(threshold ?? Math.min(2, specs.length));
+  if (!Number.isSafeInteger(n) || n < 1 || n > specs.length) throw refused('RECOVERY_THRESHOLD_INVALID', `Choose how many must help: 1 to ${specs.length}.`);
+  const logRole = role === undefined ? undefined : ROLES.get(role);
+  if (role !== undefined && !logRole) throw refused('RECOVERY_ROLE_INVALID', 'A recovered device is an administrator, writer or reader.');
+  const proposal = await app.setGuardians({
+    guardians: specs, threshold: n, delayMs: delayMs ?? DEFAULT_RECOVERY_DELAY_MS,
+    ...(logRole ? { role: logRole } : {}), ...(expiresAtMs ? { expiresAtMs } : {}),
+  });
+  return proposal ? { proposed: proposal } : recoveryStatus(app);
+}
+
+/**
+ * Ask the guardians to recover this device. When they recover an account (Tendriller's Home
+ * always names its owner's), only a device signed in as it may ask: one the log knows as that
+ * account, or one carrying the host's fresh sign-in `attestation` for this device.
+ */
+export function requestRecovery(app, { label, attestation } = {}) {
+  const text = typeof label === 'string' ? label.trim().slice(0, 64) : '';
+  return app.requestRecovery({ ...(text ? { label: text } : {}), ...(attestation ? { attestation } : {}) });
+}
+
+/**
+ * The `recovery.*` owner methods of a page Worker or agent program:
+ * - `recovery.status`: guardians, pending requests (label, ready time, shares of threshold, match
+ *   code) and this device's own request;
+ * - `recovery.setup({ guardians: [{ publicKey, wrapKey, label? }], threshold, delayMs?, role? })`
+ *   and `recovery.clear()` (an administrator);
+ * - `recovery.request({ label? })` (with the host's sign-in attestation, `signIn()`, when the page
+ *   Worker has one) and `recovery.complete()` on the device that lost access;
+ * - `recovery.approve(device)` as a guardian whose key is this device's own;
+ * - `recovery.cancel(device?)` (an admitter, a device of the recovered account, or the requester).
+ */
+export function recoveryExtensions(app, { signIn = null } = {}) {
+  return {
+    methods: {
+      'recovery.status': async () => recoveryStatus(app),
+      'recovery.setup': input => setGuardians(app, input),
+      'recovery.clear': async () => {
+        const proposal = await app.setGuardians(null);
+        return proposal ? { proposed: proposal } : recoveryStatus(app);
+      },
+      'recovery.request': async ({ label, attestation } = {}) => requestRecovery(app, { label, attestation: attestation ?? (signIn && app.guardians?.accountId !== undefined ? await signIn() : undefined) }),
+      'recovery.approve': async device => {
+        if (!SIGNING_KEY.test(device ?? '')) throw refused('RECOVERY_DEVICE_INVALID', 'Name the requesting device by its public key.');
+        await app.approveRecovery(device, app.identity);
+        return recoveryStatus(app);
+      },
+      'recovery.cancel': async device => {
+        await app.cancelRecovery(device ?? app.publicKeyHex);
+        return recoveryStatus(app);
+      },
+      'recovery.complete': () => app.completeRecovery(),
+    },
+    access: {
+      'recovery.status': 'read', 'recovery.setup': 'write', 'recovery.clear': 'write', 'recovery.request': 'write',
+      'recovery.approve': 'write', 'recovery.cancel': 'write', 'recovery.complete': 'write',
+    },
+  };
+}

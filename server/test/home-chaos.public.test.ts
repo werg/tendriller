@@ -14,7 +14,7 @@ import { describe, expect, it } from 'vitest';
 import { env } from 'cloudflare:workers';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import { openKeyBytes } from '../../contract/key-envelope.mjs';
-import { deriveKeyringSeeds, recoveryEnrollmentId } from '../../contract/keyring.mjs';
+import { keyringIdentity, recoveryEnrollmentId } from '../../contract/keyring.mjs';
 import { LogApplicationSession, MemoryBytesStore as LogMemoryStore, QuickJsSandbox, connectLogService, createLog, createLogIdentity } from '@chronolog/peer-session/log-service';
 import { bytesToHex } from '@chronolog/peer-session';
 import type { HomeSetup } from '../../contract/home-setup.mjs';
@@ -372,8 +372,7 @@ describe('Home Tendril chaos: host-bridge security, provisioning races, lifecycl
     const headers = {Cookie:pageCookie,Origin:pageOrigin,'Content-Type':'application/json'};
     const backup = (body:Record<string,unknown>) => req(api,{method:'POST',headers,body:JSON.stringify(body)});
     const seed = crypto.getRandomValues(new Uint8Array(32));
-    const seeds = await deriveKeyringSeeds(seed, genesis.logId);
-    const kit = createLogIdentity(seeds);
+    const kit = keyringIdentity(seed, genesis.logId);
     try {
       expect(await (await req(api,{headers})).json()).toMatchObject({hosted:false,passkey:false,accountStorage:true,enrollment:null});
       await app.enrollKeyring(kit, 'keyring:recovery');
@@ -403,7 +402,7 @@ describe('Home Tendril chaos: host-bridge security, provisioning races, lifecycl
       await app.setAdmissionMode('approval');
       expect(await (await req(api,{headers})).json()).toMatchObject({accountStorage:false,passkeyStorage:false,hosted:false,passkey:false});
       expect((await backup({action:'save-hosted',enrollment,seed:bytesToHex(seed)})).status).toBe(403);
-    } finally {seed.fill(0);seeds.signingSeed.fill(0);seeds.wrapSeed.fill(0);await app.close();}
+    } finally {seed.fill(0);kit.signingSeed.fill(0);kit.wrapSecretKey.fill(0);await app.close();}
 
     // Pointer CAS contention: 2 agents with host:manage racing to set different pages as Personal Home
     const ag1 = await createClaimedAgent(owner.accountId, 'cas-bot-1');

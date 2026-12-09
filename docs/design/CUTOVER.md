@@ -150,7 +150,7 @@ Each lands green and committed; the exit test names what proves it.
   (log roles admin/writer/reader), `blueprint export` (definition, domains, bindings;
   `tendriller-log-blueprint/v1`), `publication` (releases and routes), `content put|get`.
   Author time is a safe integer of milliseconds (`authorTimeMs`), not an int64 BigInt.
-  Replaced (refused with `session_command_replaced`, naming the replacement): `publish` (→
+  Replaced (refused by name until 2026-12-09, now unknown commands; see below): `publish` (→
   `tendril page publish`), `publication-operation`, `reducers set`, `admission
   op|notarize|close|submit|schedule` (the sequencer settles every write),
   `admission set-open|set-admin|block-author|unblock-author|vouch-author|set-antispam` (log
@@ -158,9 +158,9 @@ Each lands green and committed; the exit test names what proves it.
   name modules by content address).
   `simulate` folds a would-be write into a fork of the owner's local state (Chronolog `761c3d8`,
   `LogApplicationSession.simulate`).
-  Not yet on the log (refused with `session_command_unported`): `forks`, `groups`,
+  Not yet on the log (refused by name until 2026-12-09, now unknown commands): `forks`, `groups`,
   `mount`, `builders`, `derive`, `seals seal|spec|audit`,
-  `sql history`, `admission recovery-*|multisig-*`, `publication-history|recover|rollback`.
+  `sql history`, `admission multisig-*`, `publication-history|recover|rollback`.
   Verified by `tools/cli/test/session-log.test.mjs` against a real log service and owner port.
 
 - 2026-12-08, test suite on the log: the review plugin's Worker is the starter's page Worker
@@ -469,6 +469,27 @@ Each lands green and committed; the exit test names what proves it.
   with `tendril agent run`), which ends the re-seed. Not restored (Chronolog keeps them off the
   history): other members' lockboxes (an admitter seals them again), notice subscriptions,
   exported views, checkpoint claims and content not re-sent.
+- 2026-12-09, recovery with trusted contacts (guardians) on the log (Chronolog guardian recovery,
+  `session/log-recovery.mjs` `recovery.*`, `tendril admission recovery-*`). Personal Home names
+  other accounts' guardian keys as its trusted contacts (`session/log-home-guardians.mjs`,
+  `server/src/home-guardians.ts`, `docs/design/HOME_KEYRING.md` "Trusted contacts"); verified by
+  `scripts/test/home-guardians.test.mjs` and `server/test/home-guardians.public.test.ts`.
+- 2026-12-09, the CLI off the old session (`tools/cli`, `session/native.mjs`, `session/upstream.mjs`).
+  The agent's signing key is a seed in `.tendriller/agent/signing-key.json`, the page-log identity
+  with the ML-KEM-768 pair (no `identity.sqlite`, no per-page `device.sqlite`). `tendril checkpoint`
+  is gone: the page log has no device-store export, so a workspace moves by copying its stopped
+  `.tendriller/` and `tendriller.json` (docs/tools/CLI.md "Move a workspace"). Gone too:
+  `tendril registry init`, the session commands the log replaced or does not have (`mount`,
+  `builders`, `derive`, `publish`, `publication-operation|history|recover|rollback`,
+  `reducers set`, `sql history`, `seals seal|spec|audit`, the old `admission` subcommands,
+  `groups create|rotate`, `content status|release`; each is now an unknown command, no
+  `session_command_replaced|unported`), MCP `seals_spec_set` and `verifications_audit`, the
+  owner's `publicationOperation` and `evaluateDerivation` control methods, and the upstream
+  reducer migration (a home-bundle release carries no reducers). `seals inspect` (CLI and MCP)
+  reads `log.bindings`; `reducers publish` and `page sync-template` load a module in the reducer
+  sandbox before binding it (`checkReducerModule`), and `sync-template` compares imports by
+  content address with the log's bindings. Verified by the tools suite (`session-log`,
+  `mcp-stdio`, `workspace`, `workspace-devices`, `agent`) and `scripts/test/upstream-upgrades.test.mjs`.
 
 ### Old session members on the log session
 
@@ -483,15 +504,15 @@ Not yet on the log (each is a next step, none is dropped):
 row-level private groups (`session.groups.seal`),
 copies that follow their parent, fork announcements and merges, private-label modules.
 The agent program on the log does not yet run release retention (`attachReleaseRetainer`,
-`attachPrivateReleaseKeeper`) or close signed frontiers (`attachFrontierCloser`): they come back
-with publications on the log. `tendril page init` refuses the genesis settings the log does not take
+`attachPrivateReleaseKeeper`): it comes back with publications on the log. Closing signed
+frontiers (`attachFrontierCloser`) is gone: the log's sequencer settles every write. `tendril page init` refuses the genesis settings the log does not take
 yet (`page_setting_unported`: groups, ownerGrant, authority, seals, consensus, paranoid, …).
 
 ## Next, in order
 
 1. Milestone 3 surface still to port: copies that follow their parent and merges (cross-log
    imports), `forkSql`, publications, private-label modules.
-2. Milestone 2: releases/routes/read rules, guardians and recovery, scopes and caveats, retention,
+2. Milestone 2: releases/routes/read rules, scopes and caveats, retention,
    path seals, fork notices, builder claims as Datalog relations with preset rules.
 3. Milestone 4 then 5: page DO serves its log/content/releases from `LogService` only; Tendriller's
    browser Worker, native owner, agents and CLI open `LogApplicationSession`.

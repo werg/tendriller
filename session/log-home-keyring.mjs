@@ -10,9 +10,9 @@
 // (session/home-link.mjs). Home also manages the page's access as that keyring (session/log-home.mjs
 // `homePages.*`: join requests, devices, invites that carry keys, central access) without the page
 // being open. Paranoid (approval) pages have no keyrings.
-import { bytesToHex, createLogIdentity } from '@chronolog/peer-session';
+import { bytesToHex } from '@chronolog/peer-session';
 import { openKeyBytes, sealKeyBytes } from '../contract/key-envelope.mjs';
-import { deriveKeyringSeeds } from '../contract/keyring.mjs';
+import { keyringIdentity } from '../contract/keyring.mjs';
 import { delegateToHome, delegateToRoster } from './log-home-delegation.mjs';
 
 export const HOME_KEYRING_ACCOUNT = 'keyring:home';
@@ -31,8 +31,7 @@ const sealContext = (logId, keyringHex) => JSON.stringify([logId, keyringHex]);
 
 /** A keyring's log identity from its secret on this log; the caller wipes it. */
 export async function homeKeyringIdentity(secret, logId) {
-  const { signingSeed, wrapSeed } = await deriveKeyringSeeds(secret, logId);
-  try { return createLogIdentity({ signingSeed, wrapSeed, accountId: HOME_KEYRING_ACCOUNT }); } finally { signingSeed.fill(0); wrapSeed.fill(0); }
+  return keyringIdentity(secret, logId, { accountId: HOME_KEYRING_ACCOUNT });
 }
 const wipe = keyring => { keyring.signingSeed.fill(0); keyring.wrapSecretKey.fill(0); };
 

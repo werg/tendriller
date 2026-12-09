@@ -10,7 +10,7 @@ import { openHomeRecoveryDialog } from '@tendriller/kit/helpers/home-recovery';
 import { mountDevices } from '@tendriller/kit/helpers/devices-view';
 import { mountPageForks } from '@tendriller/kit/helpers/forks-view';
 import { mountDiagnosticsPanel } from '@tendriller/kit/helpers/diagnostics-panel';
-import { mountRecoveryPanel } from '@tendriller/kit/ui/recovery-panel';
+import { mountRecoveryRequest, mountTrustedContacts, recoveryRequestNotices } from '@tendriller/kit/ui/trusted-contacts';
 import { mountBootRollbackPrompt, mountRollbackControl, mountUpstreamUpdateBanner } from '@tendriller/kit/helpers/upstream-upgrade';
 import {
   adoptDesign, mountAppShell, mountSheet, mountCollection, mountFieldEditor, localSuggestions,
@@ -884,6 +884,8 @@ navBar.append(tabList, navEnd);
 
 const setupSlot = el('div.home-bounce-card');
 const recoveryBannerSlot = el('div.home-bounce-card', { role: 'region', 'aria-label': 'Admission and recovery status' });
+// Recovery requests on Home's log that are not this device's: any live device can cancel one
+const contactsRequestSlot = el('div.home-card-stack', { role: 'region', 'aria-label': 'Recovery requests' });
 const upstreamBannerSlot = el('div');
 const noticesBannerSlot = el('div.home-card-stack');
 const heroSlot = el('div');
@@ -895,7 +897,7 @@ const teamWrap = el('div.home-card-stack', { hidden: true });
 const accountWrap = el('div.home-card-stack', { hidden: true });
 const homeFooter = el('footer.home-footer');
 pagesWrap.append(heroSlot);
-shell.main.append(navBar, setupSlot, recoveryBannerSlot, upstreamBannerSlot, noticesBannerSlot, pagesWrap, templatesWrap, unlockWrap, teamWrap, accountWrap, homeFooter);
+shell.main.append(navBar, setupSlot, contactsRequestSlot, recoveryBannerSlot, upstreamBannerSlot, noticesBannerSlot, pagesWrap, templatesWrap, unlockWrap, teamWrap, accountWrap, homeFooter);
 
 function refreshSiteChrome() {
   const origin = serviceOriginUrl();
@@ -1203,7 +1205,9 @@ templatesWrap.prepend(el('section.ds-card',
 
 const bridgeStatusSlot = el('span', badge('Checking…', 'neutral'));
 const rollbackControlSlot = el('div');
-const trustedContactsSlot = el('section.ds-card', el('div.ds-section-head', el('strong', 'Trusted Backup Contacts')));
+const trustedContactsSlot = el('section.ds-card', { id: 'trusted-contacts' }, el('div.ds-section-head', el('strong', 'Trusted contacts')));
+/** Home's owner methods (session/log-home.mjs, session/log-recovery.mjs). */
+const homeCall = (name, ...args) => session.extensions.call(name, args);
 
 const updatesSheet = mountSheet({
   path: '/updates',
@@ -1295,20 +1299,16 @@ unlockWrap.append(
 );
 
 async function refreshTrustedContacts() {
-  if (!session || admissionState?.phase !== 'admitted') return;
+  if (!session || scopeParam !== 'account' || admissionState?.phase !== 'admitted') return;
   const host = el('div');
   trustedContactsSlot.replaceChildren(
     el('div.ds-section-head',
-      el('strong', 'Trusted Backup Contacts'),
-      whatsThis('Choose trusted friends or family who can help you recover Home if you lose all your devices and passkeys.'),
+      el('strong', 'Trusted contacts'),
+      whatsThis('People you trust who use Tendriller. If you lose every device and passkey, enough of them together can let a new device of yours in, after a day any of your devices can use to cancel. They never see your data.'),
     ),
     host,
   );
-  try {
-    await mountRecoveryPanel(host, session, { onRecovered: () => void renderDirectory() });
-  } catch {
-    host.replaceChildren(el('p.ds-muted', { style: 'margin:0' }, 'Trusted backup contacts are available once Home finishes syncing.'));
-  }
+  await mountTrustedContacts(host, homeCall, { onChange: () => void refreshAccountOverview() });
 }
 
 function connectPageButton(item, logId, label) {
@@ -1353,6 +1353,14 @@ function renderTopNotices() {
     ));
   }
   for (const n of accountOverview.notices ?? []) {
+    if (n.kind === 'guardian_request') {
+      cards.push(el('div.home-bounce-card', { dataset: { notice: 'guardian-request' } },
+        el('strong', 'Someone you help needs you'),
+        el('p.ds-muted', { style: 'margin:0' }, `${n.reason || ''} · ${new Date(n.created_at).toLocaleDateString()}`),
+        el('div.home-bounce-actions', el('button.ds-btn.sm', { type: 'button', onclick: () => { switchTab('unlock'); document.getElementById('trusted-contacts')?.scrollIntoView({ behavior: 'smooth' }); } }, icon('shield'), el('span', 'Review the request'))),
+      ));
+      continue;
+    }
     cards.push(el('div.home-bounce-card',
       el('strong', `${String(n.kind || 'Notice').replaceAll('_', ' ')}${n.tendril_id ? ` · ${n.tendril_id}` : ''}`),
       el('p.ds-muted', { style: 'margin:0' }, `${n.reason || ''} · ${new Date(n.created_at).toLocaleDateString()}`),
@@ -2740,9 +2748,33 @@ function manageHomeRecovery(mode) {
   return openHomeRecoveryDialog({mode, enabled:admissionState?.homeRecoveryEnabled, configuration, session, logId:admissionState?.logId});
 }
 
+/** A device that lost access asks Home's trusted contacts (resumes a request already on the log). */
+let contactsRecovery = null;
+const contactsRecoveryHost = el('div');
+function renderContactsRecovery(state) {
+  contactsRequestSlot.replaceChildren(...(scopeParam === 'account' ? recoveryRequestNotices(state?.recovery, homeCall) : []));
+  const waiting = scopeParam === 'account' && state?.recovery && ['waiting-admission', 'waiting-keys'].includes(state.phase);
+  if (!waiting) { contactsRecovery?.stop(); contactsRecovery = null; return null; }
+  contactsRecovery ??= mountRecoveryRequest(contactsRecoveryHost, homeCall, { onRecovered: () => void renderDirectory() });
+  return contactsRecoveryHost;
+}
+/** A `#guardian-invite=<token>` link: accept it once this device holds Home's keys. */
+let guardianInviteToken = /(?:^#|&)guardian-invite=([A-Za-z0-9_-]{16,96})/u.exec(location.hash)?.[1] ?? null;
+function acceptGuardianInvite(state) {
+  if (!guardianInviteToken || scopeParam !== 'account' || state?.phase !== 'admitted') return;
+  const token = guardianInviteToken;
+  guardianInviteToken = null;
+  history.replaceState(null, '', location.pathname + location.search);
+  void homeCall('homeGuardian.accept', { token })
+    .then(() => { toast('You are now a trusted contact: you can help them get back into their Home.'); switchTab('unlock'); })
+    .catch(error => toast(`Couldn’t accept the invitation: ${error?.message ?? error}`, { tone: 'danger' }));
+}
+
 function renderAdmissionRecoveryBanner(state) {
   admissionState = state;
   updateAccessSetup();
+  acceptGuardianInvite(state);
+  const contacts = renderContactsRecovery(state);
   const phase = state?.phase;
   if (!['waiting-admission','waiting-approval','waiting-keys','removed'].includes(phase)) {
     recoveryBannerSlot.replaceChildren();
@@ -2754,6 +2786,7 @@ function renderAdmissionRecoveryBanner(state) {
     : 'Waiting for access to your Home';
   const copy = phase === 'removed'
     ? 'This device no longer has access to Home. Re-open on another device, use your Passkey, or recover/replace Home.'
+    : state.recovery && scopeParam === 'account' ? 'Ask your trusted contacts below, use a recovery method you set up, or approve this browser on another Home device.'
     : state.homeRecoveryEnabled ? 'Choose Recover Home to use a recovery method you set up. Your other devices can stay offline.'
     : 'Approve this browser on another Home device, use a configured passkey, or bring your local agent online.';
   recoveryBannerSlot.replaceChildren(
@@ -2764,6 +2797,7 @@ function renderAdmissionRecoveryBanner(state) {
       el('button.ds-btn.sm', { type: 'button', onclick: () => systemSheet.open('devices') }, icon('devices'), el('span', 'Devices & passkeys')),
       el('a.ds-btn.secondary.sm', { href: recoveryHref('locked'), dataset: { action: 'home-recovery-link' } }, icon('shield'), el('span', 'Recover or replace Home')),
     ),
+    contacts,
   );
   rebuildMergedPages();
 }

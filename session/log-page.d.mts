@@ -61,6 +61,8 @@ export interface OpenedLogPage {
   readonly offline?: boolean;
   bindTopics(): Promise<void>;
   refreshRoles(): Promise<void>;
+  /** The host's fresh sign-in attestation for this device and the page's account (signed-in pages only). */
+  signIn?(): Promise<unknown>;
 }
 
 export function deviceLogIdentity(store: BytesStore, options?: { readonly accountId?: string }): Promise<LogPrincipalIdentity>;
