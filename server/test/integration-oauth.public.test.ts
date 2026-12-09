@@ -695,7 +695,7 @@ it('hosted MCP acts on the page log as its own account: keyed by the owner, writ
   expect(hosted.owner.app.members().some(m => m.principalHex === hosted.publicKey)).toBe(false);
 });
 
-it('hosted MCP reads the page source on the page log and pushes only where the log lets it publish', async t => {
+it('hosted MCP reads the page source on the page log, pushes as a writer and leaves administration to administrators', async t => {
   const f = await hostFixture(), issued = await tokens(f);
   const restore = await inDO(f.page.id, d => ({ OAUTH_CONFIG_JSON: d.env.OAUTH_CONFIG_JSON, OAUTH_SIGNING_JWK: d.env.OAUTH_SIGNING_JWK }));
   await inDO(f.page.id, d => { d.env.OAUTH_CONFIG_JSON = f.settings.OAUTH_CONFIG_JSON; d.env.OAUTH_SIGNING_JWK = f.settings.OAUTH_SIGNING_JWK; });
@@ -733,10 +733,15 @@ it('hosted MCP reads the page source on the page log and pushes only where the l
   const log = await call('source_log', { ref: 'main' });
   expect(log.value.commits.map((c: { sha: string }) => c.sha)).toEqual([pushed.commitSha]);
 
-  // A writer account may not push: the source module's publisher is whoever may bind
-  const refused = await call('source_commit', { ref: 'refs/heads/main', message: 'Nope', patch: { 'index.html': 'changed' }, operationId: 'hosted-push-1' });
+  // A writer account pushes (the source module's writer is whoever may write, once the topic is bound)
+  const second = await call('source_commit', { ref: 'refs/heads/main', message: 'Second', patch: { 'index.html': 'changed' }, expectedOldSha: pushed.commitSha, operationId: 'hosted-push-1' });
+  expect(second.result.isError, failure(second)).not.toBe(true);
+  const after = await call('source_log', { ref: 'main' });
+  expect(after.value.commits.map((c: { sha: string }) => c.sha)).toEqual([second.value.commitSha, pushed.commitSha]);
+  // Choosing the default branch is an administrator's: a writer is refused
+  const refused = await call('source_default_branch', { branch: 'main', operationId: 'hosted-default-1' });
   expect(refused.result.isError).toBe(true);
-  expect(failure(refused)).toContain('publisher_required');
+  expect(failure(refused)).toContain('admin_required');
 });
 
 it('supports Google Antigravity CIMD OAuth and exposes the Tendriller Inbox MCP App with plain-text fallback', async () => {
