@@ -11,11 +11,12 @@ const projection = () => readFile('projection.json', 'utf8').then(JSON.parse);
 const session = {
   async sync() {},
   async query(topic) {
-    if (topic === 'agentFeed') return { value: { messages: (await projection()).messages } };
-    if (topic !== '$admission') throw Error('Unexpected query');
-    return { value: { members: { shard: { key: { publicKey: 'key', writer: true, attested: {
-      subject: 'device', accountId: 'owner', attestation: { payload: { publicKey: 'key' } },
-    } } } } } };
+    if (topic !== 'agentFeed') throw Error('Unexpected query');
+    return { value: { messages: (await projection()).messages } };
+  },
+  // The page log's member list: the owner account's one writing device
+  members() {
+    return [{ principalHex: 'key', role: 'writer', accountId: 'owner', capabilities: ['read', 'write'] }];
   },
   async *changes({ signal }) {
     // No local change event: a truly empty process window must reconcile
