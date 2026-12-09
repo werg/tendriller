@@ -52,7 +52,7 @@ export function buildOfficialTemplateManifest(entries, { sourceCommit = null, ge
 
 export function officialTemplateCreateArgs(tpl) {
   return ['page','new',tpl.slug,'--template',tpl.id,'--name',tpl.title,
-    '--repo',ROOT,'--agent-handle',tpl.slug,'--authority','open','--open-read','true','--open-write','false'];
+    '--repo',ROOT,'--agent-handle',tpl.slug,'--access','read'];
 }
 export function readOfficialPageMetadata(workspace, slug) {
   const config=JSON.parse(readFileSync(join(workspace,'tendriller.json'),'utf8'));

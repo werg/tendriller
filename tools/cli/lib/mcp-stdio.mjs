@@ -288,6 +288,28 @@ const TOOL_SPECS = [
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
   {
+    name: 'page_access',
+    description: 'Who reads and writes this page without an invite. Without `access`, reads it; with it, sets it (administrator only): private (members and invited accounts), read (anyone reads; signed-in strangers join as readers), write (anyone reads; signed-in visitors write as guests under their account, without joining) or write-anonymous (anyone reads and writes as a guest, signed in or not). Guests write commands only (programs see `tx.guest`), within page_guests limits. Changeable any time; a private (encrypted) page takes only private: publish a public copy of it instead.',
+    inputSchema: { type: 'object', properties: { access: { type: 'string', enum: ['private', 'read', 'write', 'write-anonymous'] } }, additionalProperties: false },
+  },
+  {
+    name: 'page_guests',
+    description: 'Where guests (writers who never joined, page_access write or write-anonymous) may write and how much. Without input, reads it; with it, sets it (administrator only): `topics` (a list, or null for every topic) and `limits` per window (`perKey`, `perAccount`, `perLog` facts, `windowMs`, and `maxFactBytes`). The service refuses guest writes past the limits.',
+    inputSchema: { type: 'object', properties: {
+      topics: { anyOf: [{ type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 256 }, { type: 'null' }] },
+      limits: { type: 'object', properties: { perKey: { type: 'integer', minimum: 0 }, perAccount: { type: 'integer', minimum: 0 }, perLog: { type: 'integer', minimum: 0 }, windowMs: { type: 'integer', minimum: 1000 }, maxFactBytes: { type: 'integer', minimum: 0 } }, additionalProperties: false },
+    }, additionalProperties: false },
+  },
+  {
+    name: 'page_moderate',
+    description: 'Moderate guests (administrator only). `ban`: a guest key (hex) or an account (`account:<id>`) stops writing as a guest and joining (`lift: true` lifts it). `withdraw`: fact ids that never happened: every device folds the page again without them, the administrator\'s device publishes a checkpoint without them, and the service deletes their content. `withdrawBy`: a key (hex) or `account:<id>`: withdraw every settled fact of that author. Without input, lists the bans.',
+    inputSchema: { type: 'object', properties: {
+      ban: { type: 'string', minLength: 1, maxLength: 4000 }, lift: { type: 'boolean' },
+      withdraw: { type: 'array', items: { type: 'string', pattern: '^[0-9a-f]{64}$' }, minItems: 1, maxItems: 1024 },
+      withdrawBy: { type: 'string', minLength: 1, maxLength: 4000 },
+    }, additionalProperties: false },
+  },
+  {
     name: 'device_approve',
     description: 'Approve a pending device (see page_devices). A new device of an account that is already a member joins at that account\'s role; anyone else as a writer unless `role` says otherwise. Administrator only.',
     inputSchema: { type: 'object', properties: { publicKey: { type: 'string', pattern: '^[0-9a-f]{3904}$' }, role: { type: 'string', enum: ['reader', 'writer', 'admin'] } }, required: ['publicKey'], additionalProperties: false },
@@ -582,8 +604,26 @@ export async function handleStdioMcpMessage(pages, message, { signal } = {}) {
       }
       if (name === 'page_devices') {
         const state = await session.extensions.call('admission.state', []);
-        return toolOk({ page: args.page, phase: state.phase, paranoid: state.paranoid, administrator: state.administrator,
+        return toolOk({ page: args.page, phase: state.phase, paranoid: state.paranoid, access: state.access, administrator: state.administrator,
           members: state.members, pending: state.pending, invites: state.invites });
+      }
+      if (name === 'page_access') {
+        const { access, openRoles, defaultJoinRole, guests } = await session.extensions.call('admission.access', [args.access ?? null]);
+        return toolOk({ page: args.page, access, openRoles, defaultJoinRole, ...(guests !== undefined ? { guests } : {}) });
+      }
+      if (name === 'page_guests') {
+        const input = args.topics !== undefined || args.limits !== undefined ? { ...(args.topics !== undefined ? { topics: args.topics } : {}), ...(args.limits !== undefined ? { limits: args.limits } : {}) } : null;
+        const { guests } = await session.extensions.call('admission.guests', [input]);
+        return toolOk({ page: args.page, guests });
+      }
+      if (name === 'page_moderate') {
+        const out = { page: args.page };
+        if (args.ban !== undefined) Object.assign(out, await session.extensions.call('admission.ban', [{ subject: args.ban, banned: args.lift !== true }]));
+        if (args.withdraw !== undefined) Object.assign(out, await session.extensions.call('admission.withdraw', [args.withdraw]));
+        if (args.withdrawBy !== undefined) Object.assign(out, await session.extensions.call('admission.withdraw', [{ by: args.withdrawBy }]));
+        if (args.ban === undefined && args.withdraw === undefined && args.withdrawBy === undefined) Object.assign(out, await session.extensions.call('admission.ban', [null]));
+        delete out.state;
+        return toolOk(out);
       }
       if (name === 'device_approve') {
         const role = args.role === 'admin' ? { writer: true, administrator: true } : args.role === 'writer' ? { writer: true } : args.role === 'reader' ? { writer: false } : {};

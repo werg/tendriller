@@ -114,8 +114,8 @@ export async function resolveConfiguredUpstream(session, { upstream = null, conf
 
 /**
  * Fetch an upstream template's current release descriptor: a host-seeded
- * `tendriller-home-bundle/v1` manifest. A Tendril page upstream (`kind: 'tendril'`) is refused
- * (`UPSTREAM_TENDRIL_UNPORTED`) until a page log can be read anonymously.
+ * `tendriller-home-bundle/v1` manifest, or a public Tendril page's release read from its page log
+ * (`kind: 'tendril'`).
  */
 export async function fetchUpstreamDescriptor(upstream, { fetcher = globalThis.fetch, signal } = {}) {
   if (!upstream) throw fail('UPSTREAM_REQUIRED', 'Upstream specification is required.');
@@ -161,9 +161,67 @@ export async function fetchUpstreamDescriptor(upstream, { fetcher = globalThis.f
     return manifestVerified ? bindUpstreamDescriptor(descriptor, { source: upstream.logId, url: upstream.url }) : descriptor;
   }
 
-  // Another Tendril page's release is read from its own page log as an anonymous visitor, which
-  // the page log does not offer yet (anonymous public read)
-  throw fail('UPSTREAM_TENDRIL_UNPORTED', 'Following another Tendril page as an upstream reads its release from its page log, which is not available yet; use a pinned home-bundle manifest upstream.');
+  return fetchTendrilUpstream(upstream, { fetcher, signal });
+}
+
+/**
+ * Another Tendril page's release, read from its public page log without signing in
+ * (`openPublicLog`: every statement and fact verified, starting from the page's newest checkpoint).
+ * The release register names each file's hash, size and type; the bytes come from the page's served
+ * release and are checked against those hashes when applied. `trustedSigners` (when set) names
+ * the devices whose releases this page takes.
+ */
+async function fetchTendrilUpstream(upstream, { fetcher, signal }) {
+  const pageUrl = new URL('./', upstream.url).href;
+  const doFetch = (input, init = {}) => fetcher(input, { ...init, ...(signal ? { signal } : {}) });
+  let logId = upstream.logId;
+  if (logId === null) {
+    const res = await doFetch(new URL('_tendril/log/page', pageUrl).href, { headers: { Accept: 'application/json' }, credentials: 'omit' });
+    if (!res.ok) throw fail('UPSTREAM_FETCH_FAILED', `The upstream page did not answer for its log (${res.status}).`, { status: res.status });
+    logId = (await res.json())?.logId ?? null;
+    if (!LOG_ID_RE.test(logId ?? '')) throw fail('UPSTREAM_FETCH_FAILED', 'The upstream page has no page log yet.');
+  }
+  const { openPublicLog } = await import('./log-public-reader.mjs');
+  let reader;
+  try {
+    reader = await openPublicLog(pageUrl, logId, { fetch: doFetch });
+  } catch (error) {
+    if (error?.code === 'PUBLIC_LOG_PRIVATE') throw fail('UPSTREAM_PRIVATE', 'The upstream page is private: only a public page can be followed as an upstream.');
+    throw error;
+  }
+  try {
+    const registers = reader.app.session.authority?.latest().registers;
+    const release = registers?.releases?.get(upstream.branch) ?? null;
+    if (!release) throw fail('UPSTREAM_RELEASE_MISSING', `The upstream page has no release on branch ${upstream.branch}.`);
+    if (upstream.trustedSigners.length > 0 && !upstream.trustedSigners.includes(release.author)) {
+      throw fail('UPSTREAM_SIGNER_UNTRUSTED', 'The upstream release was published by a device this page does not trust (trustedSigners).');
+    }
+    const defaultBranch = registers.routes?.get('default') ?? 'main';
+    const base = upstream.branch === defaultBranch ? pageUrl : new URL(`~${encodeURIComponent(upstream.branch)}/`, pageUrl).href;
+    const files = Object.entries(release.files).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([path, f]) => ({
+      path, type: String(f.type || 'application/octet-stream'), size: Number(f.size || 0), hash: String(f.hash), url: new URL(path, base).href,
+    }));
+    const descriptor = {
+      kind: 'tendril',
+      logId,
+      branch: upstream.branch,
+      revision: reader.app.session.authority?.latest().height ?? null,
+      version: null,
+      sourceCommit: null,
+      bundleHash: await publicationFileHash(encoder.encode(JSON.stringify(files.map(f => [f.path, f.hash])))),
+      treeRoot: release.treeRoot ?? null,
+      derivation: null,
+      signer: release.author ?? null,
+      runtime: null,
+      entry: String(release.entry || 'index.html'),
+      files,
+      changelog: [],
+      verified: true,
+    };
+    return bindUpstreamDescriptor(descriptor, { source: upstream.logId, url: upstream.url });
+  } finally {
+    await reader.close();
+  }
 }
 
 async function boundedResponseText(response, maximum) {

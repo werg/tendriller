@@ -426,10 +426,31 @@ export async function openLogPage({
     })));
     // A visitor without an account stays outside until it redeems an invite (`admission.redeem`)
     // A guest who came through an invite redeems it on the log instead (`admission.redeem`): its role holds
+    // On a page that takes guest writes (`write`, `write-anonymous` access), a signed-in visitor the
+    // page names nowhere writes as a guest under its account and never joins: no device record on the
+    // log per visitor. Its credential is the host's short-lived sign-in attestation, renewed while open.
+    let guestRenewal = null;
+    const writesAsGuest = () => {
+      const regs = app.session.authority?.latest().registers;
+      return app.guestWrites() !== null && !regs?.accountRoles?.has(page.accountId) && !(regs?.orgGroupRoles?.size > 0);
+    };
+    const renewGuest = async () => {
+      if (app.status.phase === 'closed' || app.isMember() || !writesAsGuest()) return;
+      const attestation = await signIn().catch(() => null);
+      if (!attestation) return;
+      app.writeAsGuest({ accountId: page.accountId, attestation });
+      const left = attestation.expiresAtMs - Date.now();
+      guestRenewal = setTimeout(() => { renewGuest(); }, Math.max(30_000, left - 120_000));
+      guestRenewal.unref?.();
+    };
     if (!app.isMember() && page.accountId && !page.invite) {
-      await app.join({ accountId: page.accountId, attestation: await signIn() });
-      // A page that requires approval keeps the device as a join request until an admitter lets it in
-      joined = app.isMember();
+      if (writesAsGuest()) {
+        await renewGuest();
+      } else {
+        await app.join({ accountId: page.accountId, attestation: await signIn() });
+        // A page that requires approval keeps the device as a join request until an admitter lets it in
+        joined = app.isMember();
+      }
     }
     const bindTopics = async () => { if (app.can('bind')) await bindPageTopics(app, { cas: app.cas, imports, topics }); };
     // Seed a copy (or finish seeding one) before the app's own programs are bound

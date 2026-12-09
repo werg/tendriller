@@ -13,12 +13,11 @@ export function bindUpstreamDescriptor(remote, binding) {
 }
 
 /**
- * Check that `descriptor` is the one this device verified for `upstream` before publication. Only a
- * pinned home-bundle manifest is verified: another Tendril page's release would be read from its
- * page log, which is not available anonymously yet.
+ * Check that `descriptor` is the one this device verified for `upstream` before publication: a
+ * pinned home-bundle manifest, or a Tendril page's release read from its verified page log.
  */
 export async function assertUpstreamApplicable(_session, upstream, descriptor) {
   const receipt = receipts.get(descriptor);
   if (!receipt || receipt.fingerprint !== stable(descriptor) || receipt.source !== upstream.logId || receipt.url !== upstream.url) throw fail('UPSTREAM_VERIFICATION_REQUIRED');
-  if (descriptor.kind !== 'home-bundle') throw fail('UPSTREAM_TENDRIL_UNPORTED', 'Following another Tendril page as an upstream is not available on the page log yet.');
+  if (descriptor.kind !== 'home-bundle' && descriptor.kind !== 'tendril') throw fail('UPSTREAM_KIND_UNKNOWN', `Unknown upstream kind ${descriptor.kind}.`);
 }

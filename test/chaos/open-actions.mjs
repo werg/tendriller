@@ -1,5 +1,5 @@
 // Pure parts of the open-write actions (the `open` preset; executors in open.mjs). The fixture's
-// open page (`--authority open`: openRead + openWrite, a public log) is created by the agent
+// open page (`--access write-anonymous`: a public log anyone reads and writes) is created by the agent
 // program, which is its administrator and the `signed-frontier` signer that closes its history.
 // Visitors are anonymous browser profiles (no account cookie): the host stores their operations
 // under per-author public shares, and drops those behind a closed history frontier.

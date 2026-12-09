@@ -30,7 +30,7 @@ export const PAGE_SLUGS = Object.freeze(['notes', 'journal', 'diary', 'ledger'])
 export const SQL_PAGE_SLUGS = Object.freeze(['inventory', 'warehouse', 'depot', 'stock']);
 /** Media pages a fixture prepared with `media: true` adds beside the notes pages (the kit's `call` template). */
 export const MEDIA_PAGE_SLUGS = Object.freeze(['call']);
-/** Open-write pages a fixture prepared with `open: true` adds (agent-created notes pages, `--authority open`). */
+/** Open-write pages a fixture prepared with `open: true` adds (agent-created notes pages, `--access write-anonymous`). */
 export const OPEN_PAGE_SLUGS = Object.freeze(['square']);
 /** Chromium flags for media runs: fake camera/microphone/screen without permission prompts. */
 export const MEDIA_BROWSER_ARGS = Object.freeze(['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream',
@@ -236,7 +236,7 @@ export async function prepareGolden({ root, firstAppArchive, directory, port, pa
       log(`chaos setup: create, prepare and publish open-write page ${slug} v1 (${templateName}, agent-created genesis)`);
       const signer = Object.values(pages)[0].nativeDeviceId;
       const created = await setup(['new', slug, '--template', templateName, '--name', `Chaos ${slug}`, '--agent-handle', `chaos-${slug}`]);
-      await setup(['init', slug, '--authority', 'open']);
+      await setup(['init', slug, '--access', 'write-anonymous']);
       const prepared = await jsonFile(join(app, '.tendriller/pages', created.id, 'prepared.json'));
       assert.equal(prepared.publisherKey, signer, 'The open page must use the shared workspace signer.');
       await markUiVersion(join(app, 'pages', slug), 1);

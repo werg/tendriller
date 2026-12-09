@@ -452,13 +452,14 @@ test('Item 6: live WebSocket upstream_hint extension events wake non-Paranoid wa
     onState: s => states.push(s),
   });
   await watcher.checkNow();
-  assert.equal(watcher.snapshot()?.phase, 'error', 'a Tendril page upstream is not verified on the page log yet');
+  // The stub answers no page log: reading the upstream's release fails, and says so
+  assert.equal(watcher.snapshot()?.phase, 'error', 'an upstream page whose log cannot be read is an error');
   const before = states.length;
   rev = 2;
   extListener?.({ topic: 'upstream_hint', hint: { sourceId: 'upstream', latestRev: 2, observedAtMs: Date.now() } });
   await new Promise(r => setTimeout(r, 40));
   assert.ok(states.length > before, 'the hint wakes a new independent verification attempt');
-  assert.equal(requests, 0, 'nothing is fetched for a Tendril page upstream');
+  assert.ok(requests > 0, 'a Tendril page upstream is read from its page log');
   assert.equal(watcher.snapshot()?.phase, 'error');
   watcher.stop();
 
@@ -489,7 +490,7 @@ test('official publisher uses supported creation options and canonical workspace
   const args=officialTemplateCreateArgs({id:'home',slug:'template-home',title:'Official Home'});
   const parsed=parseArgs(args);
   assert.equal(parsed.cmd,'page');assert.deepEqual(parsed.args,['new','template-home']);
-  assert.equal(parsed.flags['open-write'],'false');assert.equal(parsed.flags.authority,'open');
+  assert.equal(parsed.flags.access,'read');assert.equal(parsed.flags.authority,undefined);
   const dir=mkdtempSync(join(tmpdir(),'official-record-'));
   try{
     writeFileSync(join(dir,'tendriller.json'),JSON.stringify({pages:{'template-home':{id:'abcdefgh2345'}}}));

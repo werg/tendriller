@@ -386,9 +386,7 @@ Each lands green and committed; the exit test names what proves it.
   the re-seed) stores files on `/log/assets` and states the release with `publishRelease`;
   organization Home setup asks `_tendril/log/page` whether the log exists; in-browser upstream
   upgrades and rollbacks upload to `_tendril/log/assets` and publish on the log; the starter bar
-  reads source through the log's content. Failing clearly until anonymous public read is on the
-  page log: `git clone tendril::<url>` of a page outside the workspace (`public_read_unported`)
-  and Tendril-page upstreams (`UPSTREAM_TENDRIL_UNPORTED`, `UPSTREAM_CAS_UNPORTED`).
+  reads source through the log's content. `git clone tendril::<url>` of a public page outside the workspace and Tendril-page upstreams read the page's public log without signing in (`openPublicSource`, `openPublicLog`; 2026-12-09).
 - 2026-12-08, Home governance on the page log is its roles, admission mode and approval scope.
   Organization Home setup no longer asks for controller keys and an approval threshold
   (`configuration.homeAuthority`; `configureHomeAuthority` is now `requireHomeSetup`, which only

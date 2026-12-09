@@ -262,7 +262,7 @@ Parts of these presets still drive commands the page log has replaced or does no
 not ported: `release.recover` calls `publication-history` and `publication-recover`, `open.close` calls
 `admission close` and `admission submit`, and `source.publish` calls `derive`. The CLI does not have
 those commands, so those actions end as `error` entries. The open page is
-created with `--authority open` and no admission schedule (history admission is not on the page log yet), and
+created with `--access write-anonymous` and no admission schedule (history admission is not on the page log yet), and
 `open.close` has weight 0 in the `open`, `hosted` and `forks` presets, so none of them plans it. The `history` and `keys` actions that only save notes and open pages (`history.fill`,
 `history.join`, `history.lateOp`) run on the page log.
 
@@ -278,7 +278,7 @@ created with `--authority open` and no admission schedule (history admission is 
   The readers' side is `converges` and the joins' invariants; the removed side is `revoked-cannot-read`,
   `revoked-writes-refused` and `removal-wipes-device`. Pages are created with the default `visible` key
   history: Tendriller has no switch for `from-join`, so "a joiner cannot read pre-join content" is not tested.
-- `--preset open`: the fixture gets an agent-created open-write page (`square`: `--authority open`, a
+- `--preset open`: the fixture gets an agent-created open-write page (`square`: `--access write-anonymous`, a
   public log, with a `signed-frontier` history schedule signed by the agent, which the page log does not take yet; setup checks that its deploy is
   served and writable to an anonymous visitor). `open.visit` opens its bare origin in a
   browser profile without an account cookie (an anonymous visitor), `open.anonWrite` saves there online or

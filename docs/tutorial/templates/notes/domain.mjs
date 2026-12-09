@@ -57,11 +57,17 @@ function noteOf(row) {
 
 const implementation = {
   reduce(state, tx, ctx) {
-    if (!ctx.can('writer')) return { ok: false, code: 'writer_required' };
+    // A guest (a visitor of an open page, writing without joining: tx.guest) adds notes, and
+    // changes or deletes only its own; members share every note
+    if (!ctx.can('writer') && tx.guest === undefined) return { ok: false, code: 'writer_required' };
     const cur = state && typeof state === 'object' ? state : {};
     const input = tx.payload;
     if (!input || typeof input !== 'object') return { ok: false, code: 'invalid_input' };
     if (typeof input.noteId !== 'string' || !input.noteId) return { ok: false, code: 'invalid_note' };
+    if (tx.guest !== undefined && cur.dbRoot) {
+      const owner = withDb(cur.dbRoot, db => db.query('SELECT author FROM notes WHERE id = ?', [input.noteId]).rows[0]?.[0]);
+      if (owner !== undefined && owner !== null && String(owner) !== tx.author) return { ok: false, code: 'not_your_note' };
+    }
     const write = statements => withDb(cur.dbRoot ?? null, db => {
       if (!cur.dbRoot) db.exec(SCHEMA, [], { mode: 'admin' });
       db.exec(INDEX, [], { mode: 'admin' });

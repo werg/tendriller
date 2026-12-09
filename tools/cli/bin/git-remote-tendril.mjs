@@ -57,8 +57,23 @@ async function matchWorkspacePage(workspace, target) {
  * A page URL outside every workspace page: reading it means opening its page log as an anonymous
  * visitor, which the page log does not offer yet (anonymous public read). Fails without fetching.
  */
-function publicReadUnavailable(rawUrl) {
-  return Object.assign(new Error(`${clean(rawUrl)} is not a page of this workspace, and reading a page anonymously is not on the page log yet. Fork it (\`tendril page fork\`) or ask its owner to grant this agent, then retry from the workspace.`), { code: 'public_read_unported' });
+/**
+ * A page outside the workspace: read its public log without signing in (`openPublicSource`, which
+ * verifies what it is served and starts from the page's newest checkpoint). Fetch and clone only;
+ * pushing needs a page of the workspace.
+ */
+async function withPublicPage(rawUrl, fn) {
+  const { openPublicSource } = await import('@tendriller/core/log-public-source');
+  let opened;
+  try {
+    opened = await openPublicSource(rawUrl);
+  } catch (error) {
+    if (error?.code === 'PUBLIC_LOG_PRIVATE') {
+      throw Object.assign(new Error(`${clean(rawUrl)} is a private page and not one of this workspace's: ask its owner to grant this agent, then clone from the workspace.`), { code: 'page_private' });
+    }
+    throw error;
+  }
+  try { return await fn(opened.session, { slug: null, workspaceRoot: null, publicRead: true }); } finally { await opened.close(); }
 }
 
 try {
@@ -98,7 +113,7 @@ try {
           return withSession(options => attachPage(workspace, slug, options), ({ session }) => fn(session, { slug, workspaceRoot: workspace.root }));
         }
       }
-      if (target.kind === 'url') throw publicReadUnavailable(target.url);
+      if (target.kind === 'url') return withPublicPage(target.url, fn);
       if (!root) {
         throw Object.assign(new Error('No Tendriller workspace found (checked TENDRIL_WORKSPACE, parent folders, and `git config tendril.workspace`). Run from inside a workspace, set TENDRIL_WORKSPACE, or use `tendril git ...`.'), { code: 'workspace_required' });
       }

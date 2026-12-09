@@ -9,8 +9,8 @@ export interface PublicLogReader {
   readonly app: LogApplicationSession;
   /** Verify what came since; resolves once the reader holds the host's latest statement. */
   sync(): Promise<void>;
-  /** The log's settled commands for its fork family after `after`, as signed (`app.familyFacts`). */
-  familyFacts(after?: FamilyPlace, limit?: number): { readonly facts: readonly { readonly domain: string; readonly factId: string; readonly fact: unknown }[]; readonly next: FamilyPlace };
+  /** The log's settled commands for its fork family after `after`, as signed (`app.fetchFamilyFacts`: reaches before the reader's checkpoint). */
+  familyFacts(after?: FamilyPlace, limit?: number): Promise<{ readonly facts: readonly { readonly domain: string; readonly factId: string; readonly fact: unknown }[]; readonly next: FamilyPlace }>;
   /** The page's settled releases (the authority's `releases` register), or null before any. */
   releases(): unknown;
   close(): Promise<void>;
@@ -25,4 +25,6 @@ export declare function openPublicLog(pageUrl: string | URL, logId: string, opti
   readonly store?: unknown;
   readonly sandbox?: unknown;
   readonly sqliteDriver?: unknown;
+  /** As for `LogApplicationSession.open`: `{ trust: 'none' }` replays from the genesis instead of starting from a checkpoint. */
+  readonly checkpoints?: { readonly trust?: 'admins' | 'none'; readonly publishEvery?: number };
 }): Promise<PublicLogReader>;

@@ -37,29 +37,14 @@ export async function createPage(slug,{template='notes',name,icon,'theme-color':
    next:`npm run init -- ${slug} (this agent creates the page keys), then npm run deploy -- ${slug}.${!cleanIcon?` Set a recognizable favicon before delivery with npx tendril --page ${slug} meta '{"icon":"..."}'.`:''}`,
  };
 }
-function parseBoolOption(raw, defaultValue) {
-  if (raw === undefined) return defaultValue;
-  const s = String(raw).trim().toLowerCase();
-  if (s === 'true' || s === '1' || s === 'yes') return true;
-  if (s === 'false' || s === '0' || s === 'no') return false;
-  throw Error(`Expected boolean (true|false), got "${raw}"`);
-}
-function parseAuthorityOption(values) {
-  const mode = values.authority;
-  if (!mode || mode === 'attested') return undefined;
-  if (mode === 'open') {
-    return {
-      mode: 'open',
-      openRead: parseBoolOption(values['open-read'], true),
-      openWrite: parseBoolOption(values['open-write'], true),
-    };
+/** `--access private|read|write|write-anonymous`: who reads and writes without an invite (`tendril page access` changes it later). */
+function parseAccessOption(values) {
+  if (values.authority !== undefined || values['open-read'] !== undefined || values['open-write'] !== undefined) {
+    throw Error('--authority is gone: choose who reads and writes with --access private|read|write|write-anonymous');
   }
-  if (mode === 'multisig') {
-    const signers = values.signers ? String(values.signers).split(',').map(s => s.trim()).filter(Boolean) : [];
-    const threshold = values.threshold === undefined ? undefined : Number(values.threshold);
-    return { mode: 'multisig', signers, ...(threshold === undefined ? {} : { threshold }) };
-  }
-  throw Error('Choose --authority attested, multisig, or open');
+  if (values.access === undefined) return undefined;
+  if (!['private', 'read', 'write', 'write-anonymous'].includes(values.access)) throw Error('--access takes private, read, write or write-anonymous');
+  return values.access;
 }
 /**
  * Optional genesis choices for an agent-created page: `--admission-schedule` takes one history
@@ -98,14 +83,14 @@ function parseGenesisOptions(values) {
   return out;
 }
 export async function run(action,args) {
- const{values,positionals}=parseArgs({args,allowPositionals:true,strict:true,options:{template:{type:'string'},name:{type:'string'},icon:{type:'string'},'theme-color':{type:'string'},'agent-handle':{type:'string'},'agent-bio':{type:'string'},handle:{type:'string'},bio:{type:'string'},events:{type:'boolean'},'admission-schedule':{type:'string'},consensus:{type:'string'},'execution-environment':{type:'string'},seals:{type:'string'},'signal-policy':{type:'string'},fuel:{type:'string'},paranoid:{type:'boolean'},'browser-first':{type:'boolean'},'owner-grant':{type:'string'},authority:{type:'string'},'open-read':{type:'string'},'open-write':{type:'string'},signers:{type:'string'},threshold:{type:'string'}}});
+ const{values,positionals}=parseArgs({args,allowPositionals:true,strict:true,options:{template:{type:'string'},name:{type:'string'},icon:{type:'string'},'theme-color':{type:'string'},'agent-handle':{type:'string'},'agent-bio':{type:'string'},handle:{type:'string'},bio:{type:'string'},events:{type:'boolean'},'admission-schedule':{type:'string'},consensus:{type:'string'},'execution-environment':{type:'string'},seals:{type:'string'},'signal-policy':{type:'string'},fuel:{type:'string'},paranoid:{type:'boolean'},'browser-first':{type:'boolean'},'owner-grant':{type:'string'},authority:{type:'string'},'open-read':{type:'string'},'open-write':{type:'string'},access:{type:'string'}}});
  const[slug]=positionals;if(action==='new')return createPage(slug,values);
  const selected=await workspace(),context=await selected.pageContext(requireSlug(slug));
  if(action==='demo'){await sourceModule(slug,'demo.mjs');return;}
  if(action==='init'){
-  const authority=parseAuthorityOption(values);
+  const access=parseAccessOption(values);
   const genesis=parseGenesisOptions(values);
-  const result=await initializeWorkspacePage(selected,slug,{context,genesis:{...genesis,browserFirst:values['browser-first']===true,...(values['owner-grant']===undefined?{}:{ownerGrant:values['owner-grant']}),...(authority===undefined?{}:{authority})}});
+  const result=await initializeWorkspacePage(selected,slug,{context,genesis:{...genesis,browserFirst:values['browser-first']===true,...(values['owner-grant']===undefined?{}:{ownerGrant:values['owner-grant']}),...(access===undefined?{}:{access})}});
   return{...result,next:result.creator==='agent'?`tendril page publish ${slug}, then give the owner the page URL. Keep tendril agent run running so this agent admits the owner's browsers; it already holds this page's keys and can import data now.`:`tendril page publish ${slug}, then give the owner the page URL. Their first browser creates the page data; tendril agent run is admitted from its signed grant once a holder is online.`};
  }
  if(action==='build'||action==='deploy'){

@@ -104,10 +104,10 @@ zero-hardcoded-path hook files:
 - `.codex/hooks.json` (Codex CLI 0.172+)
 - `.agents/hooks.json` (Antigravity 1.5+)
 
-Each command uses the fail-open guard:
+Each command uses the fail-open guard (no `tendril` on PATH, or one that fails, never fails the harness's turn):
 
 ```sh
-command -v tendril >/dev/null 2>&1 && exec tendril session hook [--harness <name>] <event> || exit 0
+command -v tendril >/dev/null 2>&1 || exit 0; tendril session hook [--harness <name>] <event> || exit 0
 ```
 
 Add `.tendriller-workspace` to `.gitignore` and paste the concise snippet in
@@ -418,8 +418,7 @@ tendril page sync-template [--std-modules]              # rebuild, republish, up
 
 `page new --template` creates the host page, writes the instance, creates the page's log (this
 agent holds the page keys), builds and publishes in one call, and reports per-step
-`timings`. It accepts the log settings of `npm run init` (`--owner-grant`, `--paranoid`,
-`--authority open`). `--admission-schedule`, `--seals`, `--signal-policy`, `--min-client-version`
+`timings`. It accepts the log settings of `npm run init` (`--owner-grant`, `--paranoid`, `--access`). `--admission-schedule`, `--seals`, `--signal-policy`, `--min-client-version`
 and the other settings the page log does not take yet are refused with `page_setting_unported`.
 A retry resumes the same page. `sync-template` compares each instance's recorded template
 digest with the template's current files; it republishes the UI and, through the running

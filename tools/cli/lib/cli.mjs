@@ -59,7 +59,7 @@ Workspace (one agent credential and signing key for many pages):
                                         Merge a copy's public changes into another page of its family (its parent),
                                         with their authors' signatures, under that page's rules
   page new [<slug>] --template NAME [--preset PRESET] [--param KEY=VALUE]... [--params JSON] [--agent-session ID] [--no-publish]
-       [--authority …|--admission-schedule …|--seals …|--signal-policy …|--fuel …|--owner-grant …|--paranoid|--no-paranoid]
+       [--access private|read|write|write-anonymous|--admission-schedule …|--seals …|--signal-policy …|--fuel …|--owner-grant …|--paranoid|--no-paranoid]
                                         Create, initialize, build and publish a page from templates/NAME in one call;
                                         pages/<slug>/instance.json records the template, version and params.
                                         --agent-session ID names the page after that agent session (slug and title)
@@ -68,7 +68,7 @@ Workspace (one agent credential and signing key for many pages):
   page groups <slug> [--apply]          Reconcile tendril.json "groups" (labels, person/role members, topics);
                                         removals (rotations) are planned until --apply; groups an excluded agent
                                         may not hold materialize on the owner's next visit
-  page init|build|publish <slug>        Initialize genesis (optional --authority/--paranoid/…), build dist/, or sign and publish
+  page init|build|publish <slug>        Initialize genesis (optional --access/--paranoid/…), build dist/, or sign and publish
   page eject <slug>                     Copy an instance's template source into pages/<slug>/ so it can diverge
   source init <slug>                    Add the page's Git source repository (administrators; the first commit also adds it)
   source status|refs|tree|log|diff <slug> [--branch B] [--ref REF] [--base B --head H] [--cursor C] [--limit N]  Inspect the page's Git source (paginated); status reports the served release's source and drift
@@ -120,6 +120,13 @@ Workspace (one agent credential and signing key for many pages):
                                         sources (Home's list), the default for listed accounts on pages that follow Home
   page remove-device <slug> <public-key>  Remove a device or agent (or deny a pending one) and rotate the page key
   page remove-account <slug> <account-id>  Remove every device of an account (its role ends) and rotate the page key
+  page access <slug> [private|read|write|write-anonymous]   Who reads and writes without an invite: read = anyone reads,
+                                        write = signed-in visitors write as guests (no join), write-anonymous = no sign-in
+                                        needed; changeable any time
+  page guests <slug> [--topics a,b|all] [--per-key N] [--per-account N] [--per-log N] [--window-ms N] [--max-fact-bytes N]
+                                        Where guests write and how much per window; no flags prints it
+  page ban <slug> [<key-hex>|account:<id>] [--lift]   Stop a guest key or account writing as a guest and joining; no subject lists bans
+  page withdraw <slug> <fact-id>[,<fact-id>…] | --by <key>|account:<id>   Withdraw facts (or all of an author's): they never happened, their content is deleted
   page paranoid <slug> [on|off]         Paranoid mode: approve every device, trust no snapshot, meter all code; no value prints it
   page owner-grant <slug> admin|writer|reader   Rights owner-account devices get on admission (default admin)
   page agent-grant <slug> admin|writer|reader   Rights the owner's attested agents get on admission (default writer)
@@ -226,7 +233,7 @@ const flagsByCommand = {
   guide: ['server'], probe: ['server', 'check-network', 'project'],
   handoff: ['project'],
   readiness: ['server'], service: ['server'], broadcasts: ['server', 'audience', 'all', 'ack'], changelog: ['server', 'since', 'since-core', 'category', 'limit'],
-  workspace: ['service', 'owner', 'handle', 'bio', 'code', 'kit', 'previous-kit', 'credential', 'check', 'plan', 'force', 'keep-local', 'no-install', 'clear'], page: ['template', 'preset', 'param', 'params', 'agent-session', 'handle', 'bio', 'agent-handle', 'agent-bio', 'repo', 'no-publish', 'force', 'dry-run', 'std-modules', 'follow-parent', 'keep-parent-writers', 'clean', 'announce', 'operations', 'operation', 'authority', 'open-read', 'open-write', 'signers', 'threshold', 'admission-schedule', 'seals', 'signal-policy', 'min-client-version', 'fuel', 'owner-grant', 'paranoid', 'no-paranoid', 'browser-first', 'name', 'icon', 'theme-color', 'subdomain', 'clear', 'reassign', 'swap', 'writer', 'admin', 'inherit', 'start-over', 'email', 'open', 'public', 'max', 'expires', 'role', 'add', 'remove', 'label', 'branch', 'group', 'publication', 'skip-public-shell', 'apply', 'restricted', 'hidden', 'limit'], source: ['set', 'check', 'log-id', 'policy', 'upstream', 'preview-branch', 'publish-preview', 'dry-run', 'ref', 'base', 'head', 'prefix', 'cursor', 'limit', 'message', 'allow-unignored', 'github', 'remote', 'direction', 'branch', 'all', 'clear', 'from-dir', 'snapshot', 'no-git', 'kind', 'read', 'owner-account', 'owner-key', 'read-accounts', 'read-links', 'read-keys', 'read-groups', 'hidden', 'operation', 'group', 'publication', 'skip-public-shell'], agent: ['handle', 'bio', 'on-demand', 'idle-grace'], connection: ['server', 'tier', 'custody', 'scopes', 'actions', 'page', 'label'], 'mcp-stdio': [], pages: ['archived', 'search', 'state', 'sort', 'limit', 'cursor'],
+  workspace: ['service', 'owner', 'handle', 'bio', 'code', 'kit', 'previous-kit', 'credential', 'check', 'plan', 'force', 'keep-local', 'no-install', 'clear'], page: ['template', 'preset', 'param', 'params', 'agent-session', 'handle', 'bio', 'agent-handle', 'agent-bio', 'repo', 'no-publish', 'force', 'dry-run', 'std-modules', 'follow-parent', 'keep-parent-writers', 'clean', 'announce', 'operations', 'operation', 'authority', 'open-read', 'open-write', 'access', 'admission-schedule', 'seals', 'signal-policy', 'min-client-version', 'fuel', 'owner-grant', 'paranoid', 'no-paranoid', 'browser-first', 'name', 'icon', 'theme-color', 'subdomain', 'clear', 'reassign', 'swap', 'writer', 'admin', 'inherit', 'start-over', 'email', 'open', 'public', 'max', 'expires', 'role', 'add', 'remove', 'label', 'branch', 'group', 'publication', 'skip-public-shell', 'apply', 'restricted', 'hidden', 'limit', 'topics', 'per-key', 'per-account', 'per-log', 'window-ms', 'max-fact-bytes', 'lift', 'by'], source: ['set', 'check', 'log-id', 'policy', 'upstream', 'preview-branch', 'publish-preview', 'dry-run', 'ref', 'base', 'head', 'prefix', 'cursor', 'limit', 'message', 'allow-unignored', 'github', 'remote', 'direction', 'branch', 'all', 'clear', 'from-dir', 'snapshot', 'no-git', 'kind', 'read', 'owner-account', 'owner-key', 'read-accounts', 'read-links', 'read-keys', 'read-groups', 'hidden', 'operation', 'group', 'publication', 'skip-public-shell'], agent: ['handle', 'bio', 'on-demand', 'idle-grace'], connection: ['server', 'tier', 'custody', 'scopes', 'actions', 'page', 'label'], 'mcp-stdio': [], pages: ['archived', 'search', 'state', 'sort', 'limit', 'cursor'],
   template: ['from', 'extends', 'title', 'description', 'repo', 'to', 'force', 'message'],
   team: ['name','description','role','email','label','path','kind'],
   home: ['org', 'handle', 'slug', 'title', 'folder', 'notes', 'no-publish'],
@@ -532,10 +539,10 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
       const page = await workspace.registerPage(slug, granted);
       return { slug, id: page.id, name: page.name, source: page.source };
     }
-    if (['devices', 'approve', 'remove-device', 'remove-account', 'paranoid', 'owner-grant', 'agent-grant', 'invite', 'revoke-invite', 'group', 'signals', 'min-client-version'].includes(action)) return pageAdmission(workspace, action, slug, id, flags, signal);
+    if (['devices', 'approve', 'remove-device', 'remove-account', 'paranoid', 'access', 'guests', 'ban', 'withdraw', 'owner-grant', 'agent-grant', 'invite', 'revoke-invite', 'group', 'signals', 'min-client-version'].includes(action)) return pageAdmission(workspace, action, slug, id, flags, signal);
     if (action === 'passkey') return pagePasskey(workspace, slug, id, flags, signal);
     if (['archive', 'restore', 'pin', 'unpin'].includes(action) && args.length === 2) return changePageLifecycle(workspace, action, slug, { signal, startOver: Boolean(flags['start-over']) });
-    throw invalid('Use page new|init|build|publish|eject|sync-template|groups|fork|merge|subdomain|grant|list|archive|restore|pin|unpin|devices|approve|remove-device|remove-account|paranoid|owner-grant|agent-grant|invite|revoke-invite|group|signals|min-client-version|passkey; see --help');
+    throw invalid('Use page new|init|build|publish|eject|sync-template|groups|fork|merge|subdomain|grant|list|archive|restore|pin|unpin|devices|approve|remove-device|remove-account|access|paranoid|owner-grant|agent-grant|invite|revoke-invite|group|signals|min-client-version|passkey; see --help');
   }
   if (command === 'source') {
     const [action, slug, maybeArg, extraArg] = args;
@@ -962,9 +969,11 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
 function genesisFlags(flags) {
   const json = name => { try { return JSON.parse(flags[name]); } catch { throw invalid(`--${name} takes JSON`); } };
   const out = {};
-  if (flags.authority === 'open') out.authority = { mode: 'open', openRead: flags['open-read'] !== 'false', openWrite: flags['open-write'] !== 'false' };
-  else if (flags.authority === 'multisig') out.authority = { mode: 'multisig', signers: String(flags.signers ?? '').split(',').filter(Boolean), ...(flags.threshold ? { threshold: Number(flags.threshold) } : {}) };
-  else if (flags.authority !== undefined && flags.authority !== 'attested') throw invalid('Choose --authority attested, multisig or open');
+  if (flags.authority !== undefined || flags['open-read'] !== undefined || flags['open-write'] !== undefined) throw invalid('--authority is gone: choose who reads and writes with --access private|read|write|write-anonymous');
+  if (flags.access !== undefined) {
+    if (!['private', 'read', 'write', 'write-anonymous'].includes(flags.access)) throw invalid('--access takes private, read, write or write-anonymous');
+    out.access = flags.access;
+  }
   if (flags['admission-schedule'] !== undefined) { const value = json('admission-schedule'); out.admissionSchedule = Array.isArray(value) ? value : [{ effectiveAfterMs: 0, policy: value }]; }
   if (flags.consensus !== undefined) out.consensus = json('consensus');
   if (flags['execution-environment'] !== undefined) {
@@ -1075,6 +1084,42 @@ async function pageAdmission(workspace, action, slug, value, flags, signal) {
   if (action === 'paranoid') {
     if (value !== undefined && !['on', 'off'].includes(value)) throw invalid('page paranoid takes on or off');
     return value === undefined ? { page: slug, ...await call('admission.paranoid', null) } : confirmedSetting('paranoid', value);
+  }
+  if (action === 'access') {
+    if (value !== undefined && !['private', 'read', 'write', 'write-anonymous'].includes(value)) throw invalid('page access takes private, read, write or write-anonymous');
+    return value === undefined ? { page: slug, ...await call('admission.access', null) } : confirmedSetting('access', value);
+  }
+  if (action === 'guests') {
+    // Where guests write and how much; who they are is `page access`
+    const limitFlags = { 'per-key': 'perKey', 'per-account': 'perAccount', 'per-log': 'perLog', 'window-ms': 'windowMs', 'max-fact-bytes': 'maxFactBytes' };
+    const given = Object.entries(limitFlags).filter(([flag]) => flags[flag] !== undefined);
+    if (flags.topics === undefined && given.length === 0) return { page: slug, ...await call('admission.guests', null) };
+    const input = {};
+    if (flags.topics !== undefined) {
+      const topics = String(flags.topics).split(',').map(t => t.trim()).filter(Boolean);
+      if (topics.length === 0) throw invalid('page guests --topics takes a comma-separated topic list, or all');
+      input.topics = topics.length === 1 && topics[0] === 'all' ? null : topics;
+    }
+    if (given.length > 0) {
+      const current = (await call('admission.guests', null))?.guests?.limits ?? {};
+      input.limits = { ...current };
+      for (const [flag, key] of given) {
+        const n = Number(flags[flag]);
+        if (!Number.isSafeInteger(n) || n < 0) throw invalid(`page guests --${flag} takes a whole number`);
+        input.limits[key] = n;
+      }
+    }
+    return { page: slug, ...await call('admission.guests', input) };
+  }
+  if (action === 'ban') {
+    if (value === undefined) return { page: slug, ...await call('admission.ban', null) };
+    return { page: slug, ...await call('admission.ban', { subject: value, banned: !flags.lift }) };
+  }
+  if (action === 'withdraw') {
+    if (typeof flags.by === 'string') return { page: slug, ...await call('admission.withdraw', { by: flags.by }) };
+    const ids = String(value ?? '').split(',').map(id => id.trim()).filter(Boolean);
+    if (ids.length === 0 || !ids.every(id => /^[0-9a-f]{64}$/u.test(id))) throw invalid('page withdraw takes fact ids (64 hex, comma-separated) or --by <key>|account:<id>');
+    return { page: slug, ...await call('admission.withdraw', ids) };
   }
   if (action === 'owner-grant') { if (!['admin', 'writer', 'reader'].includes(value)) throw invalid('page owner-grant takes admin, writer or reader'); return call('admission.ownerGrant', value); }
   if (action === 'agent-grant') { if (!['admin', 'writer', 'reader'].includes(value)) throw invalid('page agent-grant takes admin, writer or reader'); return call('admission.agentGrant', value); }
