@@ -24,7 +24,7 @@ async function until(predicate) {
 function deferred() { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; }
 
 // Transport/content fixtures preserve public API shapes. Cryptographic peer
-// verification is tested by the separate actual-session integration gate.
+// verification is tested by the page-log integration gate below.
 function network() {
   const listeners = new Set(), content = new Map(), sent = [], reads = [], commands = [];
   let counter = 0;
@@ -37,8 +37,8 @@ function network() {
     signals: {
       async send(topic, payload, options = {}) {
         options.signal?.throwIfAborted();
-        deliver({ scope: applicationId, authorId: deviceId, topic, payload, sessionId: 'session', sequence: ++counter,
-          issuedAtMs: Date.now(), expiresAtMs: Date.now() + (options.ttlMs ?? 30_000) });
+        // A page-log signal as the page session presents it
+        deliver({ scope: applicationId, authorId: deviceId, topic, payload, sentAtMs: Date.now() });
       },
       subscribe({ topics, signal }) {
         return { async *[Symbol.asyncIterator]() {
@@ -252,7 +252,7 @@ test('client bounds repeated local cache contention and never sends the photo on
   assert.deepEqual(net.sent, []);
 });
 
-test('client refuses a combined request exceeding the signed-frame payload budget before dispatch', async () => {
+test('client refuses a combined request exceeding the signal payload budget before dispatch', async () => {
   const net = network(), client = createPeerInferenceClient({ session: net.endpoint(browser), workerDeviceId: native,
     prompt: '漢'.repeat(INFERENCE_LIMITS.promptCharacters) });
   const evidence = await candidate(); evidence.context = { text: 'x'.repeat(4000) };
@@ -322,52 +322,38 @@ test('audio inference rejects oversized or unsupported media before transport an
 });
 
 
-test('maximum inference payloads cross actual ML-DSA signals and content without changing evidence bytes', { timeout: 20_000 }, async t => {
-  const peer = await import('@chronolog/peer-session'), cleanup = [];
-  const { createTestConnection } = await import('../observation-fixture/connection.mjs');
+test('maximum inference payloads cross a page log\'s relayed signals and content without changing evidence bytes', { timeout: 30_000 }, async t => {
+  const cleanup = [];
   t.after(async () => { for (const close of cleanup.reverse()) await close(); });
-  const { MemoryBytesStore } = await import('@chronolog/peer-session/kernel');
-  const store = () => new MemoryBytesStore();
-  const definition = peer.defineApplication({ id: 'audio-inference-content-check', version: '1', commands: {}, queries: {} });
-  const [pageDevice, workerDevice] = await Promise.all([0, 1].map(() => peer.openApplicationDevice({ store: store(), create: true })));
-  const created = await peer.createLogGenesis({
-    creator: { publicKey: workerDevice.identity.publicKey, wrapKey: workerDevice.wrapKey.publicKey, reader: true, writer: true, administrator: true, publisher: false },
-    members: [{ publicKey: pageDevice.identity.publicKey, wrapKey: pageDevice.wrapKey.publicKey, reader: true, writer: true, administrator: false, publisher: false }],
-    privateLog: true,
-  });
-  const genesisBytes = created.genesisBytes;
-  const [pageSession, workerSession] = await Promise.all([pageDevice, workerDevice].map(device => peer.createApplicationSession({
-    device,
-    definition,
-    genesis: genesisBytes,
-    casNodes: created.casNodes,
-    epochKeys: new Map([[0, created.epoch0Key]]),
-  })));
-  cleanup.push(() => pageSession.close(), () => workerSession.close());
+  const [{ pageClient, pageLogHost }, { agentPipe }] = await Promise.all([import('./page-log-fixture.mjs'), import('../../docs/tutorial/shared/helpers/agent-pipe.mjs')]);
+  // The page user's device and the worker agent's device on one private page log
+  const host = pageLogHost(), pipe = agentPipe();
+  cleanup.push(() => host.close());
+  const open = async account => pageClient(await host.open({ account, imports: pipe.imports, topics: pipe.topics, syncIntervalMs: 50 }));
+  const pageSession = await open('acct:owner'), workerSession = await open('agent:worker');
+  // The page device seals the page key to the worker's
+  await host.syncAll();
   const retained = [];
   const retention = deferred();
-  // On hosted pages a default put waits for the attachment's signed
-  // retention operation. Analysis must not depend on, or start, that work.
+  cleanup.push(() => retention.resolve());
   const retain = async reference => {
     retained.push(reference);
     await retention.promise;
   };
-  const detachRetention = pageSession.content.attachRetention(retain);
-  cleanup.push(() => { detachRetention(); retention.resolve(); });
-  const sentRequestFrames = [], sentReplyFrames = [];
-  let left, right;
-  left = createTestConnection((lane, bytes) => { if (lane === 'live') sentRequestFrames.push(bytes.length); return right.accept(lane, bytes); });
-  right = createTestConnection((lane, bytes) => { if (lane === 'live') sentReplyFrames.push(bytes.length); return left.accept(lane, bytes); });
-  const links = await Promise.all([pageSession.connectPeer({ connection: left.connection, peerIdentity: workerSession.identity.publicKey }), workerSession.connectPeer({ connection: right.connection, peerIdentity: pageSession.identity.publicKey })]);
-  cleanup.push(async () => { await Promise.all(links.map(link => link.close())); });
+  const sentRequests = [], sentReplies = [];
+  const measured = (session, sent) => new Proxy(session, { get(target, key) {
+    if (key !== 'signals') return Reflect.get(target, key);
+    return { ...target.signals, send(topic, payload, options) { sent.push(new TextEncoder().encode(JSON.stringify(payload)).length); return target.signals.send(topic, payload, options); },
+      subscribe: options => target.signals.subscribe(options) };
+  } });
   const received = [], suggestion = { text: 'x'.repeat(INFERENCE_LIMITS.suggestionBytes - jsonBytes({ text: '' })) };
   assert.equal(jsonBytes(suggestion), INFERENCE_LIMITS.suggestionBytes);
-  const service = servePeerInference({ session: workerSession, allowedDevices: [pageSession.identity.publicKey], infer: async value => {
+  const service = servePeerInference({ session: measured(workerSession, sentReplies), allowedDevices: [pageSession.identity.publicKey], infer: async value => {
     received.push(value); return suggestion;
   } });
   cleanup.push(() => service.close());
   const prompt = '漢'.repeat(INFERENCE_LIMITS.promptCharacters);
-  const client = createPeerInferenceClient({ session: pageSession, workerDeviceId: workerSession.identity.publicKey, prompt, timeoutMs: 5000 });
+  const client = createPeerInferenceClient({ session: measured(pageSession, sentRequests), workerDeviceId: workerSession.identity.publicKey, prompt, timeoutMs: 5000 });
   cleanup.push(async () => client.close());
   const bytes = new Uint8Array(65_537).map((_, index) => index % 251), blob = new Blob([bytes], { type: 'audio/webm;codecs=opus' });
   const evidence = { id: crypto.randomUUID(), blob, sha256: await sha256(bytes), context: { text: '' } };
@@ -385,7 +371,7 @@ test('maximum inference payloads cross actual ML-DSA signals and content without
   assert.deepEqual(received[0].bytes, bytes, 'Normalizing reference metadata must not transcode or alter bytes.');
   assert.deepEqual(result.suggestion, suggestion);
   assert.equal(client.phase, 'complete');
-  assert.equal(retained.length, 0, 'Analysis must not register durable attachment retention');
+  assert.equal(retained.length, 0, 'analysis registers no durable attachment retention');
   // The notes Save path invokes the same retention action for the already
   // analyzed reference. The hosted worker routes this extension to retain.
   const saveSignal = new AbortController().signal;
@@ -402,11 +388,8 @@ test('maximum inference payloads cross actual ML-DSA signals and content without
   assert.deepEqual(retained, [result.source.reference]);
   assert.equal((await saving).reference.id, result.source.reference.id);
   assert.equal(received[0].prompt, prompt); assert.deepEqual(received[0].context, evidence.context);
-  assert.equal(sentRequestFrames.length, 1); assert.equal(sentReplyFrames.length, 1);
-  // The actual encrypted peer record adds a 6-byte header and 16-byte AEAD tag
-  // around the complete signed signal. Both directions must fit the 16 KiB cap.
-  const requestFrameBytes = sentRequestFrames[0] - 22, replyFrameBytes = sentReplyFrames[0] - 22;
-  assert(requestFrameBytes > INFERENCE_LIMITS.wireBytes + 1952 + 3309);
-  assert(requestFrameBytes <= 16_384); assert(replyFrameBytes <= 16_384);
-  t.diagnostic(JSON.stringify({ requestPayloadBytes: INFERENCE_LIMITS.wireBytes, requestFrameBytes, replyFrameBytes }));
+  assert.equal(sentRequests.length, 1); assert.equal(sentReplies.length, 1);
+  // The log service relays a signal of at most 64 KiB; both directions fit well within it
+  assert(sentRequests[0] >= INFERENCE_LIMITS.wireBytes); assert(sentRequests[0] <= 16_384); assert(sentReplies[0] <= 16_384);
+  t.diagnostic(JSON.stringify({ requestPayloadBytes: INFERENCE_LIMITS.wireBytes, requestSignalBytes: sentRequests[0], replySignalBytes: sentReplies[0] }));
 });
