@@ -218,9 +218,13 @@ export default {
 
 Bound reads too. Arguments and results are finite JSON values with explicit traversal and byte budgets; event payloads have a separate, smaller budget. A query should return a page with a keyset cursor and a separate count. Index the order columns (`CREATE INDEX IF NOT EXISTS notes_by_time ON notes (author_ts, id)`). The notes template reads pages from one coherent view, and its list grows with “Show older notes.”
 
-A page using it sets `executionProfile: 'chronolog-v2-sqlite'` in its setup and passes `sqliteWasmUrl` (from `@chronolog/peer-session/sqlite-cas.wasm`) to `servePageWorker`; see `templates/notes/`.
+A page-log template uses SQL in three steps; `docs/tutorial/templates/notes/` is the reference, and the inventory template does the same with `chronolog/sql`:
 
-A session loads SQLite when a pinned local program or an independently replayed source declares that builtin. The loader is shared and cached: merely opening a session does not load it. The page's Git source repository (`chronolog/source`, itself SQL-backed) is bound by its first write (`createSourceRepo(session).init()`, `tendril source init`). Pages that keep source provide `sqliteWasmUrl` to the browser owner.
+1. `domain.mjs` exports the program in `imports` and binds the topic to it in `topics` (`{ notes: { module: 'app/notes' } }`, or `{ inventory: { module: 'chronolog/sql' } }` for the standard component). The creator's `initializePageData` (`tendril page init`) records the binding on the log, and every device folds the topic with exactly that program. There is no execution profile to choose.
+2. `worker.mjs` passes the SQL engine to the browser Worker: `import sqliteCasWasmUrl from '@chronolog/peer-session/sqlite-cas.wasm'` and `servePageWorker({ definition, imports, topics, sqliteWasmUrl: sqliteCasWasmUrl })`.
+3. The agent program (`tendril agent run`) and the hosted MCP session create their own SQLite-CAS driver, so they fold the same topic with no setup.
+
+A Worker compiles `sqlite-cas.wasm` only when the page passes `sqliteWasmUrl`, so a page without SQL topics keeps it out of its boot path. The page's Git source repository (`chronolog/source`, itself SQL-backed) is bound by its first write (`createSourceRepo(session).init()`, `tendril source init`); pages that keep source provide `sqliteWasmUrl` to the browser owner.
 
 Custom SQL reducers can also import `{ openDb } from 'chronolog:sqlite'` and `{ applyRls, groupBoxPolicy, sealRecipientsPolicy, getOwnedTables, recordTableOwners } from 'chronolog/rls'` directly (or use `defineSqlReducer` from `chronolog/sqlite-helpers`), and verify signatures inside reducers via `chronolog:crypto` (`crypto@4`: SHA-256, HMAC-SHA256, ML-DSA-65, and P-256 `verifyP256(pub, msg, sig, 'der' | 'compact')` for WebAuthn). Pack reducers and npm dependencies deterministically into `chronolog-pkg/v1` packages with `@chronolog/pack` (`tendril reducers publish <spec> <file> --pack`).
 

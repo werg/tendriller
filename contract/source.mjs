@@ -328,7 +328,7 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
   async function fetchVerified(ref, type, sha) {
     if (!ref) throw failure('source_object_unavailable', `No content reference for ${type} ${sha}`);
     const bytes = await session.content.get(ref);
-    if (!bytes) throw failure('source_object_unavailable', `${type} ${sha} is not available from this device or its connected peers yet.`, { sha });
+    if (!bytes) throw failure('source_object_unavailable', `${type} ${sha} is not available from this device or the page's log yet.`, { sha });
     return bytes;
   }
 

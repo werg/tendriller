@@ -102,7 +102,7 @@ async function outputAssets(output, files) {
 /**
  * Re-send the files of the page log's main release (`app.releases()`) from the agent program's
  * open page: from this workspace's build output (`output`, verified against the release's
- * hashes), the blobs the session retained at publish time, or connected peers.
+ * hashes), or the blobs the session retained at publish time (the page log's content).
  */
 export async function reseedPublication({ session, app, control }, { output, signal, attempts = 5, report = () => {} } = {}) {
   if (!control) return { republished: false, reason: 'no_publisher_port' };
@@ -114,7 +114,7 @@ export async function reseedPublication({ session, app, control }, { output, sig
   const local = await outputAssets(output, files);
   const rest = files.filter(file => !local.has(file.hash));
   const recovered = rest.length ? await recoverPublication(session, { ...release, files: rest }, { signal }) : { complete: true, files: [], missing: [] };
-  if (!recovered.complete) throw fail('reseed_assets_missing', 'Some published files are not in this workspace or on connected peers; publish the page source again.', { missing: recovered.missing.map(f => f.path) });
+  if (!recovered.complete) throw fail('reseed_assets_missing', 'Some published files are not in this workspace or on the page log; publish the page source again.', { missing: recovered.missing.map(f => f.path) });
   const assets = [...new Map([...local, ...recovered.files.map(file => [file.hash, file.bytes])]
     .map(([hash, bytes]) => [hash, { hash, bytes: Buffer.from(bytes).toString('base64') }])).values()];
   let lastError;
