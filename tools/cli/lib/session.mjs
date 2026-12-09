@@ -4,7 +4,7 @@ import { assessConversationDelivery, declaresConversation } from './conversation
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
-import { diagnoseApplicationSession } from '@tendriller/core/diagnostics';
+import { diagnosePageSession } from '@tendriller/core/diagnostics';
 import { logGroupPolicy, normalizeSelector } from '@tendriller/core/log-groups';
 
 function invocationFailure(error, signal) {
@@ -130,7 +130,7 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
     return session.endpoints();
   }
   if (command === 'doctor') {
-    const diagnosis = await diagnoseApplicationSession(session, { mode: 'attach', signal });
+    const diagnosis = await diagnosePageSession(session, { mode: 'attach', signal });
     const declared = declaresConversation(diagnosis.definition);
     const conversationDelivery = await owned.inspectConversationDelivery?.(declared)
       ?? assessConversationDelivery({ declared });

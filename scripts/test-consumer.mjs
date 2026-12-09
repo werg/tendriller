@@ -255,14 +255,14 @@ import assert from 'node:assert/strict';
 import { openBrowserOwner, createBrowserIdentity } from '@tendriller/core/browser-owner';
 import { serveBrowserOwner } from '@tendriller/core/worker-owner';
 import { createNativeAttachmentKey, createNativeSessionSupervisor, createNativeWorkspaceSupervisor, attachNativeSession } from '@tendriller/core/native-owner';
-import { diagnoseApplicationSession } from '@tendriller/core/diagnostics';
+import { diagnosePageSession } from '@tendriller/core/diagnostics';
 import { createTransportDiagnostics, readTransportDiagnostics } from '@tendriller/core/transport-diagnostics';
 import { watchApplicationSetup } from '@tendriller/core/setup';
 import { authorityRecord, authorityRecordBytes } from '@tendriller/core/authority';
 import { bindApplicationSession, createLiveView, createScopedApplicationTools, createViewStore } from '@chronolog/peer-session/browser';
 import { LogApplicationSession, connectLogApplication, serveLogApplication } from '@chronolog/peer-session/log-service';
 for (const api of [openBrowserOwner, createBrowserIdentity, serveBrowserOwner, createNativeSessionSupervisor, attachNativeSession,
-  diagnoseApplicationSession, createLiveView, createScopedApplicationTools, createViewStore, bindApplicationSession,
+  diagnosePageSession, createLiveView, createScopedApplicationTools, createViewStore, bindApplicationSession,
   createTransportDiagnostics, readTransportDiagnostics, connectLogApplication, serveLogApplication, LogApplicationSession.open,
   watchApplicationSetup, createNativeWorkspaceSupervisor, authorityRecord, authorityRecordBytes]) assert.equal(typeof api, 'function');
 assert.match(createNativeAttachmentKey(), /^td_n_[a-f0-9]{64}$/);
@@ -273,7 +273,7 @@ import type {} from '@tendriller/core/browser';
 import { openBrowserOwner, type BrowserOwnerOptions } from '@tendriller/core/browser-owner';
 import { serveBrowserOwner, type BrowserOwnerConfiguration } from '@tendriller/core/worker-owner';
 import { createNativeSessionSupervisor, attachNativeSession, type NativeSessionOwner } from '@tendriller/core/native-owner';
-import { diagnoseApplicationSession, type DiagnosticReport } from '@tendriller/core/diagnostics';
+import { diagnosePageSession, type DiagnosticReport } from '@tendriller/core/diagnostics';
 import { createTransportDiagnostics, readTransportDiagnostics, type TransportDiagnosticReport } from '@tendriller/core/transport-diagnostics';
 import type { LogApplicationSession } from '@chronolog/peer-session/log-service';
 import type { LogOperationInspection, LogRevision } from '@chronolog/peer-session';
@@ -286,7 +286,7 @@ declare const owner: NativeSessionOwner;
 declare const browser: BrowserOwnerOptions;
 declare const worker: BrowserOwnerConfiguration;
 declare const app: LogApplicationSession;
-const report: DiagnosticReport = await diagnoseApplicationSession(app);
+const report: DiagnosticReport = await diagnosePageSession(app);
 const attached = await openBrowserOwner(browser);
 const written = await app.submit({updates:[{topic:'notes',input:{command:'put',arguments:{title:'Hello'}}}],operationId:'first-note',authorTimeMs:1});
 const stored: boolean = written.stored;

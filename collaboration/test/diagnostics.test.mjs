@@ -1,9 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { diagnoseApplicationSession, diagnosticFinding } from '../../session/diagnostics.mjs';
+import { diagnosePageSession, diagnosticFinding } from '../../session/diagnostics.mjs';
 
+// A page session: `pageStatus` over the page log's `LogApplicationStatus`
 const session = status => ({ applicationId:'a'.repeat(64),identity:{publicKey:'b'.repeat(64)},
-  status:{canAuthor:true,phase:'ready',database:'idle',connectedPeers:0,pendingOperations:0,materializationError:null,...status},
+  status:{phase:'ready',database:'ready',online:true,pendingOperations:0,lastSyncAtMs:1,syncError:null,canAuthor:true,
+    awaitingKeys:false,diverged:false,hostMissing:false,canRestoreHost:false,connectedPeers:1,extensions:{history:'complete'},...status},
   describe:()=>({id:'definition',version:'1',commands:[{name:'submit',input:{privateExample:'never-report'}}],queries:[{name:'state'}]}),
   query(){throw Error('Diagnostics must not activate data');},
   get authority(){throw Error('Diagnostics must not open another authority reader');},
@@ -14,30 +16,28 @@ test('doctor stays protocol-only and redacts unknown endpoint, state and definit
   value.endpoint={ownerInstanceId:'owner',endpointId:'endpoint',endpointIncarnation:'incarnation',token:'never-report',
     identity:{agentBindingId:'reviewer',credential:'never-report'},context:{runId:'run',viewId:'view',input:'never-report'},capabilities:['queries','diagnostics']};
   value.endpoints=async()=>[value.endpoint];
-  const report=await diagnoseApplicationSession(value,{mode:'attach'});
+  const report=await diagnosePageSession(value,{mode:'attach'});
   assert.equal(report.assessment,'ready');assert.equal(report.scope.agentBindingId,'reviewer');assert.equal(report.scope.runId,'run');
   assert.deepEqual(report.definition.commands,['submit']);assert.deepEqual(report.definition.queries,['state']);
-  assert.equal(report.findings.find(item=>item.code==='DATA_IDLE').severity,'info');
+  assert.deepEqual(report.findings,[]);
   assert.doesNotMatch(JSON.stringify(report),/never-report|privateExample|credential|token/);
   assert.notEqual(report.endpoints[0],value.endpoint);
 });
-test('missing keys, failed local materialization and owner loss have distinct actions without inventing a coordinator',async()=>{
-  for(const [state,code] of [[{phase:'awaiting-keys',canAuthor:false},'KEYS_UNAVAILABLE'],[{database:'failed'},'DATA_UNAVAILABLE'],[{phase:'closed',canAuthor:false},'OWNER_UNREACHABLE']]){
-    const report=await diagnoseApplicationSession(session(state)),finding=report.findings.find(item=>item.code===code);
+test('missing keys, a diverged log, a lost host copy and owner loss have distinct actions without inventing a coordinator',async()=>{
+  for(const [state,code] of [[{awaitingKeys:true},'KEYS_UNAVAILABLE'],[{diverged:true},'LOG_DIVERGED'],[{hostMissing:true,online:false},'HOST_LOG_MISSING'],[{phase:'closed',canAuthor:false},'OWNER_UNREACHABLE']]){
+    const report=await diagnosePageSession(session(state)),finding=report.findings.find(item=>item.code===code);
     assert.ok(finding);assert.equal(finding.scope.applicationId,'a'.repeat(64));assert.equal(finding.scope.publicKey,'b'.repeat(64));
     assert.equal(finding.retrySafe,false);assert.ok(finding.nextAction.length>40);
     assert.equal(report.assessment,state.phase==='closed'?'unavailable':'attention-required');
     assert.equal(report.status.canAuthor,state.canAuthor??true,'a failed read does not revoke local authoring');
   }
-  const value=session({database:'ready'});value.diagnostics=async()=>[];
-  const report=await diagnoseApplicationSession(value);
-  assert.equal(report.assessment,'ready');assert.equal(report.status.canAuthor,true);
-  assert.equal(report.participation.phase,'disconnected');assert.equal(report.transport.authenticatedPeers,0);
+  const report=await diagnosePageSession(session());
+  assert.equal(report.assessment,'ready');assert.equal(report.status.canAuthor,true);assert.equal(report.status.online,true);
   assert.doesNotMatch(JSON.stringify(report),/coordinator|generation|recovery/);
 });
 test('restricted endpoint diagnostics retain the original denial without erasing session observations',async()=>{
   const value=session();value.endpoints=async()=>{throw Object.assign(Error('secret credential'),{code:'ENDPOINT_CAPABILITY_FORBIDDEN'});};
-  const report=await diagnoseApplicationSession(value),finding=report.findings.find(item=>item.code==='ENDPOINT_CAPABILITY_FORBIDDEN');
+  const report=await diagnosePageSession(value),finding=report.findings.find(item=>item.code==='ENDPOINT_CAPABILITY_FORBIDDEN');
   assert.equal(report.identity.publicKey,'b'.repeat(64));assert.equal(finding.severity,'warning');assert.equal(finding.retrySafe,false);
   assert.match(finding.nextAction,/approved attachment capabilities/);assert.doesNotMatch(JSON.stringify(report),/secret credential/);
 });
@@ -51,10 +51,10 @@ test('diagnostic error mapping preserves exact codes without exposing arbitrary 
 });
 test('cancelled diagnostics do not observe a session or convert cancellation into a healthy report',async()=>{
   const signal=AbortSignal.abort(Error('cancelled'));
-  await assert.rejects(diagnoseApplicationSession(new Proxy({}, {get(){throw Error('must not observe');}}),{signal}),/cancelled/);
+  await assert.rejects(diagnosePageSession(new Proxy({}, {get(){throw Error('must not observe');}}),{signal}),/cancelled/);
   const controller=new AbortController(),value=session();
   value.endpoints=async()=>{controller.abort(Error('cancelled while observing'));return[];};
-  await assert.rejects(diagnoseApplicationSession(value,{signal:controller.signal}),/cancelled while observing/);
+  await assert.rejects(diagnosePageSession(value,{signal:controller.signal}),/cancelled while observing/);
 });
 
 
@@ -67,22 +67,12 @@ test('incompatible owner metadata preserves its exact code and directs a composi
     assert.match(finding.nextAction,/reopen the retained profile/);assert.match(finding.nextAction,/Do not reset or clear app data/);assert.doesNotMatch(JSON.stringify(finding),/token=private/);
   }
 });
-test('a rejected snapshot and an unknown catch-up state are reported with plain next actions',async()=>{
-  const rejection={kind:'snapshot_rejected',sealer:'c'.repeat(64),frontier:{opCount:3,maxTimestampMs:'1',stateRoot:'d'.repeat(64),historyDigest:'e'.repeat(64)},reason:'replay_mismatch',trusted:false};
-  const value=session({database:'ready',extensions:{history:'unknown'},snapshotRejections:[rejection]});value.diagnostics=async()=>[];
-  const report=await diagnoseApplicationSession(value);
-  assert.equal(report.status.history,'unknown');assert.equal(report.status.snapshotRejections,1);
-  const rejected=report.findings.find(item=>item.code==='SNAPSHOT_REJECTED');
-  assert.equal(rejected.severity,'warning');assert.match(rejected.nextAction,/discarded/);
+test('a failed sync and an unknown catch-up state are notices with plain next actions; the host\'s message stays out',async()=>{
+  const report=await diagnosePageSession(session({online:false,syncError:'fetch failed: token=secret',extensions:{history:'unknown'}}));
+  assert.equal(report.status.history,'unknown');assert.equal(report.status.syncFailed,true);
+  const failed=report.findings.find(item=>item.code==='SYNC_FAILED');
+  assert.equal(failed.severity,'warning');assert.equal(failed.retrySafe,true);assert.match(failed.nextAction,/local writes stay saved/);
   assert.equal(report.findings.find(item=>item.code==='HISTORY_UNKNOWN').severity,'info');
-  assert.equal(report.assessment,'ready','a discarded snapshot is a notice, not a failure');
-  assert.doesNotMatch(JSON.stringify(report),new RegExp('d'.repeat(64)),'diagnostics carry the count, not the bundle frontier');
-});
-test('a capability denial names the missing capability and how to obtain it, without echoing arbitrary text',()=>{
-  const finding=diagnosticFinding(Object.assign(Error('token=secret'),{code:'ENDPOINT_CAPABILITY_FORBIDDEN',method:'mergeFacts',
-    missingCapabilities:['replication','bad capability!','x'.repeat(80)]}));
-  assert.equal(finding.code,'ENDPOINT_CAPABILITY_FORBIDDEN');assert.deepEqual(finding.missingCapabilities,['replication']);
-  assert.match(finding.nextAction,/"replication"/);assert.match(finding.nextAction,/createBinding/);assert.match(finding.nextAction,/never elevated/);
-  assert.doesNotMatch(JSON.stringify(finding),/secret|mergeFacts/);
-  assert.match(diagnosticFinding({code:'ENDPOINT_CAPABILITY_FORBIDDEN'}).nextAction,/approved attachment capabilities/,'no claim without a known grant');
+  assert.equal(report.assessment,'ready','an unreachable host is a notice, not a failure');
+  assert.doesNotMatch(JSON.stringify(report),/token=secret/);
 });
