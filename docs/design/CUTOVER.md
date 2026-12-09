@@ -441,7 +441,9 @@ Each lands green and committed; the exit test names what proves it.
   (`delegateToRoster`, `rosterLogId` in `log/page`, `_tendril/log/roster/*` and `log/roster/*` on a
   managing agent's page API); a departure takes effect with no device online. Home's own view lists
   only what Home's log decides; the device-written roster path (`syncHomeRoster`, `homeRoster.sync`,
-  the five-minute timer, `GET _tendril/log/roster`) is gone. Personal Homes are unchanged.
+  the five-minute timer, `GET _tendril/log/roster`) is gone. Personal Homes are unchanged. Roster
+  changes are durable (D1 migration `0026_team_roster_revision.sql`: revision, published revision,
+  backed-off retry) and retried by team requests, team page or Home opens and the scheduled sweep.
 - 2026-12-08, starting over after host loss: when no device holds the log the host lost, the owner
   chooses **Start over with a new log** (Home's page sheet, `start_over` in
   `/_tendril/account/pages/bulk`, `POST /api/agent/pages/<id>/restore` with `{ start_over: true }`,

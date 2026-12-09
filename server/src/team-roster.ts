@@ -11,6 +11,13 @@
 // each importing the view under `roster` and delegating to it. A departure takes effect at once,
 // with no device online.
 //
+// A change is durable before it is announced: it bumps the team's `roster_revision` in D1 in the
+// same batch, and Home's object records the revision each cut carries (`roster_published_revision`).
+// A change Home's object did not take (unreachable, failed) is retried with backoff
+// (`roster_retry_at`): by the next request that touches the team (teams.ts), when a team page or
+// the team's Home opens (home-delegation.ts `catchUpTeamRoster`), and by the scheduled sweep
+// (`retryTeamRosters`).
+//
 // Trust is unchanged: the host's roster already drove page roles. The view is not public: the
 // team's members, the pages that follow it and managing agents read it (home-delegation.ts), and
 // the generic log routes refuse the roster log (log-service.ts).
@@ -125,12 +132,19 @@ const publishing = new WeakMap<Tendril, Promise<unknown>>();
 async function publishLocked(t: Tendril): Promise<{ logId: string; height: number; published: boolean } | null> {
   const current = record(t);
   if (!current) return null;
+  // The revision first: a change that lands while this publishes stays pending for the next run
+  const revision = await t.env.ACCOUNTS.prepare('SELECT roster_revision FROM teams WHERE id = ?').bind(current.teamId).first<number>('roster_revision').catch(() => null);
   const roster = await teamRoster(t);
   // A team that is gone (or a Home that serves another team now) lists nobody
   const grants = rosterGrants(roster && roster.team.id === current.teamId ? roster.members : []);
   const out = await publishDelegationAsKeyring(t, {
     logId: current.logId, secretHex: current.secret, saltHex: await rosterSalt(), accountId: TEAM_ROSTER_ACCOUNT, domain: ROSTER_DOMAIN, viewName: TEAM_ROSTER_VIEW,
   }, grants);
+  if (revision !== null) {
+    await t.env.ACCOUNTS.prepare(`UPDATE teams SET roster_published_revision = MAX(roster_published_revision, ?1),
+      roster_retries = CASE WHEN roster_revision <= ?1 THEN 0 ELSE roster_retries END,
+      roster_retry_at = CASE WHEN roster_revision <= ?1 THEN NULL ELSE roster_retry_at END WHERE id = ?2`).bind(revision, current.teamId).run();
+  }
   return { logId: current.logId, ...out };
 }
 
@@ -147,15 +161,55 @@ export async function publishTeamRoster(t: Tendril): Promise<{ logId: string; he
   return run.finally(() => { if (publishing.get(t) === run) publishing.delete(t); });
 }
 
+/** The first retry of a roster change Home's object did not take; each later one waits four times longer, up to an hour. */
+const ROSTER_RETRY_MS = 15_000;
+const ROSTER_RETRY_MAX_MS = 3_600_000;
+
 /**
- * After a change of a team's roster (teams.ts, account deletion): its Home's object publishes the
- * roster log's next cut and moves the logs that follow it before this returns. Best effort: a Home
- * that cannot answer publishes on its next change, and the host already refuses the departed
- * account's new sign-ins on team pages.
+ * The statement that records a change of team `teamId`'s roster, for the batch that changes it: the
+ * revision goes up, and a retry is due shortly unless this request announces it first.
  */
-export async function announceTeamRoster(env: Env, homeTendrilId: string | null | undefined): Promise<void> {
-  if (!homeTendrilId) return;
-  await env.TENDRIL.get(env.TENDRIL.idFromName(homeTendrilId)).fetch(new Request('https://tendril.internal/home-delegation/roster', {
+export function bumpTeamRoster(env: Env, teamId: string, now = Date.now()): D1PreparedStatement {
+  return env.ACCOUNTS.prepare('UPDATE teams SET roster_revision = roster_revision + 1, roster_retry_at = COALESCE(roster_retry_at, ?2) WHERE id = ?1')
+    .bind(teamId, now + ROSTER_RETRY_MS);
+}
+
+/**
+ * After a change of a team's roster (teams.ts, account deletion, or a retry): its Home's object
+ * publishes the roster log's next cut, records its revision and moves the logs that follow it
+ * before this returns. When Home's object does not take it, the next retry is set back (four times
+ * longer each time); until then the host already refuses a departed account's new sign-ins on team
+ * pages.
+ */
+export async function announceTeamRoster(env: Env, team: { id: string; home: string | null | undefined }): Promise<boolean> {
+  if (!team.home) return false;
+  const ok = await env.TENDRIL.get(env.TENDRIL.idFromName(team.home)).fetch(new Request('https://tendril.internal/home-delegation/roster', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}', signal: AbortSignal.timeout(20_000),
-  })).then(res => res.body?.cancel(), () => undefined);
+  })).then(async res => { await res.body?.cancel(); return res.ok; }, () => false);
+  if (!ok) await noteTeamRosterRetry(env, team.id).catch(() => undefined);
+  return ok;
+}
+
+/** Set back a pending roster change's next retry (only while the change is still pending). */
+export async function noteTeamRosterRetry(env: Env, teamId: string, now = Date.now()): Promise<void> {
+  await env.ACCOUNTS.prepare(`UPDATE teams SET roster_retries = roster_retries + 1,
+    roster_retry_at = ?2 + MIN(?3 * (1 << (2 * MIN(roster_retries, 8))), ?4)
+    WHERE id = ?1 AND roster_published_revision < roster_revision`).bind(teamId, now, ROSTER_RETRY_MS, ROSTER_RETRY_MAX_MS).run();
+}
+
+/** Retry team `teamId`'s pending roster change when its retry is due (`retryAt` as read with the team). */
+export async function retryTeamRosterIfDue(env: Env, team: { id: string; home: string | null; retryAt: number | null }, now = Date.now()): Promise<void> {
+  if (team.retryAt !== null && team.retryAt <= now) await announceTeamRoster(env, team);
+}
+
+/** The scheduled sweep: retry the roster changes that are due, a bounded batch at a time. */
+export async function retryTeamRosters(env: Env, now = Date.now()): Promise<void> {
+  if (!env.ACCOUNTS) return;
+  const due = await env.ACCOUNTS.prepare(`SELECT id, home_tendril_id AS home FROM teams
+    WHERE roster_retry_at IS NOT NULL AND roster_retry_at <= ? ORDER BY roster_retry_at LIMIT 25`).bind(now).all<{ id: string; home: string | null }>();
+  for (const team of due.results ?? []) {
+    if (team.home) await announceTeamRoster(env, team);
+    // A team without a Home has no roster log: nothing to retry
+    else await env.ACCOUNTS.prepare('UPDATE teams SET roster_retry_at = NULL, roster_retries = 0 WHERE id = ?').bind(team.id).run();
+  }
 }

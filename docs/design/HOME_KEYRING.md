@@ -101,6 +101,13 @@ mode keeps none of what follows.
   `linkPageToHome` alongside `home`; a page's cap applies as for Home), so a member holds its roster
   role on Home and on the team's pages at first sign-in, and a member who leaves loses it with the
   next cut, with no device online. `homeRoster` shows the members as Home's log imported them.
+  A change is durable before it is announced: its D1 batch bumps the team's `roster_revision`, and
+  Home's object records the revision each cut carries (`roster_published_revision`). One Home's
+  object did not take (unreachable, failed) is retried with backoff (`roster_retry_at`, 15 seconds
+  growing fourfold up to an hour): by the next request that touches the team, when a team page or
+  the team's Home opens (`catchUpTeamRoster`, which also moves a page whose imported cut a push
+  missed), and by the scheduled sweep (`retryTeamRosters`). Deleting a team removes its row: if
+  that last, empty cut does not go out, the team's former Home publishes it when it next opens.
 - **Trust.** Unchanged: the host's roster already drove page roles. Whoever controls the host's team
   records (the host, or a team owner or administrator through it) can give any account up to
   administrator on an organization's Home and on every page that follows the team's roster, at most

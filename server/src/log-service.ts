@@ -53,7 +53,7 @@ import { homeInboxKey, noteTeamHomeLog } from './home-tendrils';
 import { HOME_SETUP_KEY } from '../../contract/home-setup.mjs';
 import { handleBootstrapRelease, handleLogAssets, noteLogAuthorityChange, servePageLogReleases } from './log-publications';
 import { centralAccessOffer, centralAccessStatus, handleCentralAccess, noteCentralAuthority } from './central-access';
-import { delegatedAccounts, delegationSummary, handleDelegationSourceLog, homeOfPage, noteHomeDelegation, rosterLogIdOfPage, scheduleHomeDelegationPush, HOME_DELEGATION_VIEW } from './home-delegation';
+import { catchUpTeamRoster, delegatedAccounts, delegationSummary, handleDelegationSourceLog, homeOfPage, noteHomeDelegation, rosterLogIdOfPage, scheduleHomeDelegationPush, HOME_DELEGATION_VIEW } from './home-delegation';
 import { TEAM_ROSTER_ALIAS, teamRosterLogId } from './team-roster';
 
 /** What this tier runs: every Log Service rule, on the page's own Durable Object. */
@@ -779,6 +779,8 @@ export async function handleAgentLog(tendril: Tendril, req: Request, rest: strin
     if (req.method !== 'GET') throw new HttpError(405, 'method_not_allowed');
     const owner = tendril.db.get<string | null>('owner_account', null);
     const toRestore = pageLogToRestore(tendril);
+    // A team's page or Home: catch up with a roster change its Home did not take yet
+    catchUpTeamRoster(tendril);
     return json({
       logId, sequencerPublicKeyHex: serviceIdentity(tendril.db).publicKeyHex, accountId, role: 'agent',
       // A lost log is restored from a device that holds it, never replaced by a new one
@@ -988,6 +990,8 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
     try { principal = await pagePrincipal(tendril, req); } catch (err) { if (!(err instanceof HttpError) || (err.status !== 401 && err.status !== 403)) throw err; }
     const logId = tendril.db.get<string | null>(LOG_KEY, null);
     const toRestore = pageLogToRestore(tendril);
+    // A team's page or Home: catch up with a roster change its Home did not take yet
+    if (principal?.accountId) catchUpTeamRoster(tendril);
     return json({
       logId,
       // The log the host lost: a device that holds its history restores it (session/log-page.mjs)

@@ -35,7 +35,7 @@ import { isCanonicalPersonalHome, personalHomeId } from './home-tendrils';
 import { TENDRIL_ID_RE } from './ids';
 import { advanceDelegationAsKeyring, logServiceHost, logWire, pageLogId, pageLogRegisters, type DelegationSource } from './log-service';
 import { centralKeyringSecret } from './central-access';
-import { TEAM_ROSTER_ALIAS, TEAM_ROSTER_VIEW, ensureTeamRosterLog, isTeamMember, publishTeamRoster } from './team-roster';
+import { TEAM_ROSTER_ALIAS, TEAM_ROSTER_VIEW, announceTeamRoster, ensureTeamRosterLog, isTeamMember, noteTeamRosterRetry, publishTeamRoster, teamRosterLogId } from './team-roster';
 
 /** The view Home publishes (session/log-home-delegation.mjs `HOME_DELEGATION_VIEW`). */
 export const HOME_DELEGATION_VIEW = 'delegation';
@@ -293,6 +293,34 @@ export async function teamRosterChanged(t: Tendril): Promise<{ logId: string | n
     await pushToFollowers(t, out.logId);
   }
   return out;
+}
+
+/**
+ * When a team's page or the team's Home opens (`log/page`): a roster change the Home's object did
+ * not take yet (team-roster.ts: its revision is ahead of the published one) is published now, and a
+ * page whose imported roster cut a push missed moves to the latest one. Runs after the response.
+ */
+export function catchUpTeamRoster(t: Tendril): void {
+  if (!t.env.ACCOUNTS) return;
+  t.ctx.waitUntil((async () => {
+    // Only a team's Home (it keeps a roster log) or a team's page (its Home names one, cached) asks D1
+    if (teamRosterLogId(t) === null && !(await homeOfPage(t))?.rosterLogId) return;
+    const team = await t.env.ACCOUNTS.prepare(`SELECT id, home_tendril_id AS home, roster_revision AS revision, roster_published_revision AS published
+      FROM teams WHERE home_tendril_id = ?1 OR id = (SELECT owner_team_id FROM tendrils WHERE id = ?1) LIMIT 1`)
+      .bind(t.tid).first<{ id: string; home: string | null; revision: number; published: number }>();
+    // A Home whose team is gone publishes its empty last cut, if a push of it was lost (a no-op once out)
+    if (!team) { if (teamRosterLogId(t) !== null) await teamRosterChanged(t); return; }
+    if (!team.home) return;
+    if (team.published < team.revision) {
+      // The team's Home publishes itself; a page asks its Home (both move this log with the rest)
+      if (team.home === t.tid) await teamRosterChanged(t).catch(() => noteTeamRosterRetry(t.env, team.id));
+      else await announceTeamRoster(t.env, team);
+      return;
+    }
+    const regs = await pageLogRegisters(t);
+    const roster = regs ? delegationSummary(regs, TEAM_ROSTER_ALIAS) : null;
+    if (roster) await advanceFollowedLog(t, roster.sourceLogId, team.home === t.tid ? localSource(t) : undefined);
+  })().then(() => undefined, () => undefined));
 }
 
 function scheduleSubscribe(t: Tendril, sources: string): void {
