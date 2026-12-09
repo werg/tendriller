@@ -65,7 +65,7 @@ A renamed or deleted source path fails contrib's `npm run check`, so update its 
 Keep the host application-neutral:
 - `server/` owns authentication, OAuth 2.1, the page log service (`server/src/log-service.ts`: a thin owner/attestation layer over Chronolog's `LogService` (`@chronolog/peer-session/log-service`) on each page DO, never a second implementation of its rules), RAM-only host-trusted hosted MCP, signed release R2 assets, introductions/relay, and the Node 22+ self-hosted Log Service (`server/node-service.mjs`, same service and wire). Zero `node:*` imports in `dist/engine/worker.mjs`.
 - `contract/` owns the public SDK and the pure codecs the host and participant owners share (page blueprint, passkey keyring derivation, Git source repository client).
-- `session/` owns browser/worker/native owners, admission, participation, and diagnostics. It sits above `contract/` and `server/`: `server/src` and `contract/` never import it (`npm run check:boundaries` enforces this).
+- `session/` owns browser/worker/native owners, admission, direct peer links (`log-peers.mjs`), and diagnostics. It sits above `contract/` and `server/`: `server/src` and `contract/` never import it (`npm run check:boundaries` enforces this).
 - `collaboration/` holds only the browser-owner and native-owner qualification tests (`npm run test:collaboration*`); it ships no package.
 - `runtime/` owns zero-Chronolog browser composition, offline cache, sensors, and optional voice.
 - `tools/` consumes built public artifacts only.

@@ -2,7 +2,7 @@
  * Cloudflare Realtime SFU & Hybrid MediaTransport for Tendriller call rooms.
  *
  * Implements the exact `MediaTransport` interface expected by `createMediaRoom`
- * (`kind`, `peers()`, `getPeer(peerId)`, `onPeer(listener)`, plus `status()` and `dispose()`).
+ * (`kind`, `peers()`, `getPeer(peerId)`, `onPeer(listener)`, `connect(peerId)`, plus `status()` and `dispose()`).
  *
  * Strategy:
  * - Starts on direct peer-to-peer WebRTC (`attachment.rtc`) for zero host media bandwidth.
@@ -424,6 +424,8 @@ export function createHybridMediaTransport({
     get kind() { return activeSfu ? 'cloudflare-sfu' : 'chronolog-direct'; },
     peers: () => (activeSfu ? activeSfu.peers() : directPeers()),
     getPeer: peerId => (activeSfu ? activeSfu.getPeer(peerId) : attachment?.rtc?.getPeer?.(peerId) ?? null),
+    // Direct links are asked for only while media goes peer to peer (the SFU carries it otherwise)
+    connect: async peerId => { if (!activeSfu) await attachment?.rtc?.connect?.(peerId); },
     onPeer(listener) {
       peerListeners.add(listener);
       return () => peerListeners.delete(listener);

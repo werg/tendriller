@@ -2,7 +2,7 @@
  * Platform-wide health & fault alerting for `tendril agent run`.
  *
  * Observes every structured event emitted by `runAgent` (hub, grants, admission,
- * peer participation, page open/materialization, broadcasts) so agents are never
+ * direct peer links, page open/materialization, broadcasts) so agents are never
  * blind when a running workspace daemon degrades:
  *  - Critical faults (`agent_revoked`, `page_failed`, `session_ended`,
  *    `broadcast_rejected`, `materialization_error`) alert immediately.
@@ -21,72 +21,24 @@ import { dirname } from 'node:path';
 
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/iu;
 
-/** Convert the noisy participation snapshot stream into meaningful log events.
- * A route notice is not an outage. A healthy link can coexist with a distinct
- * discovery/advertise fault that still blocks admissions for another device. */
-export function participationReporter(report, now = () => Date.now(), { readStatus, signal, recoveryMs = 1000 } = {}) {
-  const seen = new Map(), routeNotices = new Set();
-  let lastPhase, lastLegacy, hadFault = false, stableTimer;
-  const cancel = () => { clearTimeout(stableTimer); stableTimer = undefined; };
-  signal?.addEventListener('abort', cancel, { once: true });
-  return status => {
-    if (signal?.aborted) return;
-    const { phase: connection, routes = [] } = status;
-    const at = new Date(now()).toISOString();
-    if (status.faults === undefined) {
-      const signature = `${connection}:${status.error ?? ''}`;
-      if (lastLegacy !== signature) {
-        lastLegacy = signature;
-        report({ at, connection, ...(status.error ? { error: status.error } : {}) });
-      }
-      return;
+/**
+ * Report a page's direct links (`owner.rtc` of `openNativePage`) when their counts change:
+ * `{ peerLinks: { direct, connecting, relay } }`. A peer on the relay is not a fault (the page's
+ * log service carries everything but a call's media), so these reports are neutral.
+ */
+export function peerLinkReporter(report) {
+  let last = '';
+  return links => {
+    const counts = { direct: 0, connecting: 0, relay: 0 };
+    for (const link of links ?? []) {
+      if (link?.phase === 'connected') counts.direct++;
+      else if (link?.phase === 'connecting') counts.connecting++;
+      else if (link?.phase === 'failed') counts.relay++;
     }
-    const faults = status.faults;
-    const liveStages = new Set(faults.map(item => item.stage));
-    const recovered = seen.size > 0 && !faults.length;
-    if (connection !== 'connected' || status.error || faults.length) cancel();
-    for (const stage of seen.keys()) if (!liveStages.has(stage)) seen.delete(stage);
-    if (!liveStages.has('connect') || connection === 'disconnected' || connection === 'closed') routeNotices.clear();
-    let emitted = false;
-    for (const fault of faults) {
-      const directClosed = fault.stage === 'connect' && fault.code === 'connect:rendezvous_closed';
-      // A one-off loss with another live route is not a page outage. After
-      // repeated *actual* opens fail, retain a warning about the stranded dial.
-      const notice = directClosed && connection === 'connected' && fault.count < 3;
-      const signature = `${fault.revision}:${notice}`;
-      if (seen.get(fault.stage) === signature) continue;
-      seen.set(fault.stage, signature);
-      if (notice) {
-        const route = routes.includes('relay') ? 'relay' : routes.includes('direct') ? 'direct' : 'unknown';
-        if (routeNotices.has(route)) continue;
-        routeNotices.add(route);
-        report({ at, connection, routeNotice: { path: 'direct', reason: 'rendezvous_closed', activeRoute: route } });
-      } else {
-        hadFault = true;
-        report({ at, connection, transportFault: fault, ...(status.error === fault.code ? { error: fault.code } : {}) });
-      }
-      emitted = true;
-    }
-    const phaseChanged = lastPhase !== connection;
-    lastPhase = connection;
-    if (!emitted && (phaseChanged || recovered)) {
-      report({ at, connection, ...(status.error ? { transportPending: status.error } : {}) });
-    }
-    if (!emitted && hadFault && connection === 'connected' && !status.error && !faults.length && readStatus && !stableTimer) {
-      // The first observation comes from the transition and the tracker still
-      // requires a second. Re-read the same participant after a quiet interval
-      // so an idle page need not wait for unrelated hub or materialization work.
-      stableTimer = setTimeout(() => {
-        stableTimer = undefined;
-        if (signal?.aborted) return;
-        let latest;
-        try { latest = readStatus(); } catch { return; }
-        if (latest?.phase !== 'connected' || latest.error || latest.faults?.length !== 0) return;
-        hadFault = false;
-        report({ at: new Date(now()).toISOString(), connection: 'connected' });
-      }, recoveryMs);
-      stableTimer.unref?.();
-    }
+    const key = JSON.stringify(counts);
+    if (key === last) return;
+    last = key;
+    report({ peerLinks: counts });
   };
 }
 
@@ -132,15 +84,8 @@ export function classifyAgentReport(obj) {
   if (obj.database === 'error' || obj.database === 'corrupt') {
     return { kind: 'fault', severity: 'critical', code: `database:${obj.database}`, page, message: JSON.stringify(obj) };
   }
-  if (obj.routeNotice || obj.transportPending) return null;
-  if (typeof obj.transportFault?.code === 'string') {
-    const { code, count, firstAt, lastAt, retryInMs, cause } = obj.transportFault;
-    return { kind: 'fault', severity: 'warn', code, page,
-      message: JSON.stringify({ code, count, firstAt, lastAt, retryInMs, cause, connection: obj.connection }) };
-  }
+  if (obj.peerLinks) return null;
   if (typeof obj.error === 'string' && obj.error) {
-    // participation.mjs retains the last `error` across `connecting` retries; only count actual disconnect/error transitions.
-    if (obj.connection === 'connecting') return null;
     return { kind: 'fault', severity: 'warn', code: obj.error, page, message: JSON.stringify(obj) };
   }
   if (obj.error && typeof obj.error === 'object' && typeof obj.error.code === 'string') {
@@ -155,7 +100,6 @@ export function classifyAgentReport(obj) {
       return { kind: 'fault', severity: 'warn', code: `setup:reconnecting_${obj.setup.retryInMs}ms`, page, message: JSON.stringify(obj) };
     }
   }
-  if (obj.connection === 'connected') return { kind: 'healthy', source: 'peer', page };
   if (obj.state === 'running') return { kind: 'healthy', source: 'page', page };
   if (obj.change === 'materialized') return { kind: 'healthy', source: 'materialized', page };
   if (obj.hub === 'connected') return { kind: 'healthy', source: 'hub', page };

@@ -116,44 +116,58 @@ test('native-audio encodes WAV, resamples 48k->16k, decodes RTP to VAD utterance
   assert.equal(written.length, 0);
 });
 
-test('followCall attributes per-person transcripts, detects @handle addressing, and attaches audio only when mode=audio', async () => {
+test('followCall attributes per-person transcripts, detects @handle addressing, and in mode=audio links to people in the call for their audio', async () => {
   const bus = makeSignalBus();
   const aliceKey = '1'.repeat(3904);
   const bobKey = '2'.repeat(3904);
   const agentKey = '3'.repeat(3904);
   const stop = new AbortController();
 
-  const peerListeners = new Set();
-  let unsubscribed = 0;
   const agentSession = {
     identity: { publicKey: agentKey },
     signal: stop.signal,
-    status: { connectedPeers: 2 },
+    status: { connectedPeers: 1 },
     onStatus: () => () => {},
     signals: bus.createPort(agentKey),
     // The page's members: Alice chose a name, Bob did not.
     members: () => [{ principalHex: aliceKey, displayName: 'Alice', capabilities: ['writer'] }, { principalHex: bobKey, capabilities: ['writer'] }],
-    // As ApplicationSession.onPeerLink: the unsubscribe function is returned synchronously.
-    onPeerLink(fn) { peerListeners.add(fn); return () => { unsubscribed++; peerListeners.delete(fn); }; },
+  };
+  // The page's direct peers (`owner.rtc` of openNativePage): the agent asks for links, and a
+  // person who approved its audio connects back.
+  const peerListeners = new Set();
+  const connects = [];
+  let unsubscribed = 0;
+  const rtc = {
+    async connect(peerId) { connects.push(peerId); },
+    onPeer(fn) { peerListeners.add(fn); return () => { unsubscribed++; peerListeners.delete(fn); }; },
   };
   const alicePort = bus.createPort(aliceKey);
   const bobPort = bus.createPort(bobKey);
+  let agentPresence = null;
+  void (async () => {
+    for await (const frame of bus.createPort(aliceKey).subscribe({ topics: [callSignalTopics.presence], signal: stop.signal })) {
+      if (frame.authorId === agentKey) agentPresence = frame.payload;
+    }
+  })();
 
   const utterances = [];
   const audioTracks = [];
   const roster = [{ id: 'ag_1', handle: 'scribe', public_key: agentKey, is_primary: true }];
 
+  assert.throws(() => followCall(agentSession, { mode: 'audio' }), /direct peers/);
   const call = followCall(agentSession, {
     handle: 'scribe',
     mode: 'audio',
+    rtc,
     roster,
     decodeOpus: payload => new Int16Array(payload.buffer, payload.byteOffset, payload.byteLength / 2),
     onUtterance: u => utterances.push(u),
     onAudioTrack: (speaker, stream) => audioTracks.push({ speaker, stream }),
+    onDataStream: () => {},
   });
 
-  await alicePort.send(callSignalTopics.presence, { callId: 'main', kind: 'human', joined: true });
-  await bobPort.send(callSignalTopics.presence, { callId: 'main', kind: 'human', joined: true });
+  await alicePort.send(callSignalTopics.presence, { callId: 'main', kind: 'human', mode: 'av', joined: true, direct: true, everyMs: 5_000 });
+  await bobPort.send(callSignalTopics.presence, { callId: 'main', kind: 'human', mode: 'av', joined: true, direct: false, everyMs: 5_000 });
   await alicePort.send(callSignalTopics.final, { callId: 'main', utteranceId: 'u-a1', seq: 1, text: 'Let us review the Q3 numbers', startedAtMs: 1000, endedAtMs: 2000 });
   await bobPort.send(callSignalTopics.final, { callId: 'main', utteranceId: 'u-b1', seq: 1, text: 'Hey @scribe, capture that as an action item', startedAtMs: 2100, endedAtMs: 3000 });
 
@@ -164,25 +178,36 @@ test('followCall attributes per-person transcripts, detects @handle addressing, 
   assert.equal(utterances[1].displayName, 'Anonymous · 2222', 'a member without a name is anonymous');
   assert.deepEqual(utterances[1].addressedTo, ['scribe']);
   assert.equal(utterances[1].shouldRespond, true);
+  assert.equal(agentPresence?.direct, true, 'an audio agent says it takes direct links');
 
-  // Verify a media-capable relayed link attaches its audio track per speaker with verified identity.
+  // Within a second it asks for a link to Alice, whose browser can open one, and not to Bob
+  await new Promise(r => setTimeout(r, 1_100));
+  assert.deepEqual(connects, [aliceKey]);
+
+  // Alice approved: her link's audio track is attributed to her, and a data stream opens on it
   const trackCallbacks = new Set();
-  const fakeLink = {
-    peerIdentity: aliceKey,
-    transportKind: 'relay',
+  const opened = [];
+  const alice = {
+    peerId: aliceKey,
+    connectionId: 'link-1',
+    transportKind: 'direct',
     signal: stop.signal,
-    media: {
-      available: true,
-      onTrack(fn) { trackCallbacks.add(fn); return () => trackCallbacks.delete(fn); },
-    },
-    streams: { available: false },
+    media: { available: true, onTrack(fn) { trackCallbacks.add(fn); return () => trackCallbacks.delete(fn); } },
+    streams: { available: true, onStream: () => () => {}, open: (label, options) => { opened.push({ label, options }); return { label }; } },
   };
-  for (const fn of peerListeners) fn({ type: 'connected', link: fakeLink });
+  for (const fn of peerListeners) fn({ type: 'connected', peer: alice });
   for (const fn of trackCallbacks) fn({ track: { kind: 'audio', onRtp: () => () => {} } });
 
   assert.equal(audioTracks.length, 1);
   assert.equal(audioTracks[0].speaker.speakerId, aliceKey);
   assert.equal(audioTracks[0].speaker.displayName, 'Alice');
+  assert.deepEqual(call.directPeers(), [aliceKey]);
+  assert.equal(call.openDataStream(aliceKey, 'app:notes').label, 'app:notes');
+  assert.throws(() => call.openDataStream(bobKey, 'app:notes'), /PEER_DIRECT_STREAM_UNAVAILABLE/);
+
+  // A connected peer is not asked for again
+  await new Promise(r => setTimeout(r, 1_100));
+  assert.deepEqual(connects, [aliceKey]);
 
   // The agent's own presence echo is not a participant; Leave removes a participant at once.
   await bus.createPort(agentKey).send(callSignalTopics.presence, { callId: 'main', kind: 'agent', handle: 'scribe', joined: true });
@@ -191,7 +216,21 @@ test('followCall attributes per-person transcripts, detects @handle addressing, 
   assert.deepEqual(call.participants().map(p => p.displayName), ['Alice']);
 
   await call.close();
-  assert.equal(unsubscribed, 1, 'close() unsubscribes from peer links');
+  stop.abort();
+  assert.equal(unsubscribed, 1, 'close() unsubscribes from the direct peers');
+});
+
+test('followCall in transcript mode asks for no links and needs no direct peers', async () => {
+  const bus = makeSignalBus();
+  const stop = new AbortController();
+  const agentKey = '3'.repeat(3904), aliceKey = '1'.repeat(3904);
+  const call = followCall({ identity: { publicKey: agentKey }, signal: stop.signal, status: { connectedPeers: 1 }, onStatus: () => () => {}, signals: bus.createPort(agentKey) }, { handle: 'scribe' });
+  await bus.createPort(aliceKey).send(callSignalTopics.presence, { callId: 'main', kind: 'human', mode: 'av', joined: true, direct: true });
+  await new Promise(r => setTimeout(r, 20));
+  assert.deepEqual(call.directPeers(), []);
+  assert.throws(() => call.openDataStream(aliceKey, 'app:x'), /PEER_DIRECT_STREAM_UNAVAILABLE/);
+  await call.close();
+  stop.abort();
 });
 
 test('createMediaRoom gates agent audio on explicit approval and fans out custom data streams to direct peers', async () => {
@@ -527,11 +566,11 @@ export async function resolve(specifier, context, next) {
   }
 });
 
-test('createMediaRoom asks the session to retry direct WebRTC for a relayed participant that could use it', async () => {
+test('createMediaRoom asks for a direct link to each participant it sends media to, and leaves a failed one on the relay', async () => {
   const bus = makeSignalBus();
-  const me = '1'.repeat(3904), bob = '2'.repeat(3904), blocked = '3'.repeat(3904);
+  const me = '1'.repeat(3904), bob = '2'.repeat(3904), blocked = '3'.repeat(3904), agent = '4'.repeat(3904), lobby = '5'.repeat(3904);
   const stop = new AbortController();
-  let reconsidered = 0;
+  const connects = [];
   const origNav = globalThis.navigator, origPc = globalThis.RTCPeerConnection;
   globalThis.RTCPeerConnection = class { close() {} };
   const audio = fakeTrack('audio');
@@ -539,23 +578,37 @@ test('createMediaRoom asks the session to retry direct WebRTC for a relayed part
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { mediaDevices: { async getUserMedia() { return localStream; } } } });
   try {
     const room = createMediaRoom({ runtime: { on: () => () => {} }, session: { identity: { publicKey: me }, signal: stop.signal, signals: bus.createPort(me) },
-      transport: { peers: () => [], getPeer: () => undefined, onPeer: () => () => {}, reconsider: () => { reconsidered++; } },
-      transcription: 'off', allowSyntheticGesture: true });
-    await room.join({ isTrusted: true }, { video: false });
-    // A relayed participant that cannot open direct connections is not worth a retry.
-    await bus.createPort(blocked).send(callSignalTopics.presence, { callId: 'main', kind: 'human', mode: 'av', joined: true, direct: false });
-    await new Promise(r => setTimeout(r, 1_200));
-    assert.equal(reconsidered, 0);
+      // Every attempt fails here: the peer stays on the relay
+      transport: { peers: () => [], getPeer: () => undefined, onPeer: () => () => {}, connect: async peerId => { connects.push(peerId); throw Object.assign(Error('timed out'), { code: 'APPLICATION_WORKER_CONNECTION_TIMEOUT' }); } },
+      transcription: 'off', allowSyntheticGesture: true, agentAudio: 'ask' });
+    // Before joining, nobody is asked
     await bus.createPort(bob).send(callSignalTopics.presence, { callId: 'main', kind: 'human', mode: 'av', joined: true, direct: true });
     await new Promise(r => setTimeout(r, 1_200));
-    assert.equal(reconsidered, 1, 'one retry, then the next one waits 30 s');
+    assert.deepEqual(connects, []);
+    await room.join({ isTrusted: true }, { video: false });
+    // A participant whose browser cannot open direct connections, one in the lobby, and an agent
+    // nobody approved are not asked
+    await bus.createPort(blocked).send(callSignalTopics.presence, { callId: 'main', kind: 'human', mode: 'av', joined: true, direct: false });
+    await bus.createPort(lobby).send(callSignalTopics.presence, { callId: 'main', kind: 'human', mode: 'lobby', joined: false, direct: true });
+    await bus.createPort(agent).send(callSignalTopics.presence, { callId: 'main', kind: 'agent', handle: 'coach', mode: 'audio', joined: true, direct: true });
+    await new Promise(r => setTimeout(r, 1_200));
+    assert.deepEqual(connects, [bob], 'both sides ask, whatever their keys');
     assert.equal(room.snapshot().participants.find(p => p.peerId === bob).transportKind, 'relay');
+    // A failed attempt waits before the next one
+    await new Promise(r => setTimeout(r, 1_200));
+    assert.deepEqual(connects, [bob]);
+    // An approved audio agent is asked for a link too
+    room.approveAgentAudio(agent, true);
+    await new Promise(r => setTimeout(r, 1_200));
+    assert.deepEqual(connects, [bob, agent]);
     await room.dispose();
   } finally {
     Object.defineProperty(globalThis, 'navigator', { configurable: true, value: origNav });
     globalThis.RTCPeerConnection = origPc;
+    stop.abort();
   }
 });
+
 
 test('createMediaRoom: a renegotiation Chronolog gave up on is counted, and a repeated one resends this side\'s tracks', async () => {
   const bus = makeSignalBus();

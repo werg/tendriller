@@ -14,6 +14,8 @@ import { forkExtensions, openForkSeed } from '@tendriller/core/log-forks';
 import { privateReleaseExtensions } from '@tendriller/core/private-publication';
 import { branchExtensions, releaseFileRecord, uploadReleaseAssets } from '@tendriller/core/publication';
 import { pageSession } from '@tendriller/core/page-session';
+import { logPeerExtensions } from '@tendriller/core/log-peers';
+import { openNativeLogPeers } from '@tendriller/core/log-peers/native';
 
 /** What an attached terminal may call: its binding's capabilities, as owner-port access. */
 function attachAccess(policy) {
@@ -137,20 +139,29 @@ export async function openNativePage(context, { definition, imports, topics, pri
       context.report({ admission: notice.kind, subject: notice.subject, publicKey: notice.publicKey });
     }
   });
+  // Direct WebRTC links to other members (a call's audio, data streams), opened in this process,
+  // which holds the signing key: `owner.rtc.connect(peerKey)`, `peers()`, `onPeer()`
+  const rtc = openNativeLogPeers(app);
+  // An attached terminal reads them (`tendril --page <slug> status`); only the agent opens them
+  const links = logPeerExtensions(rtc);
+  const served = { ...extensions, methods: { ...extensions.methods, 'rtc.links': links.methods['rtc.links'] }, access: { ...extensions.access, 'rtc.links': 'read' },
+    subscribe: emit => { const stopPage = extensions.subscribe(emit), stopLinks = links.subscribe(emit); return () => { stopPage(); stopLinks(); }; } };
   const paged = pageSession(app, { applicationId: context.page.applicationId, definition: definition ?? null });
   const session = definition ? bindApplicationSession(paged, definition) : paged;
   let closing;
   return {
     session,
     app,
+    rtc,
     created: opened.created,
     ...(opened.awaitingRestore ? { awaitingRestore: true } : {}),
     control: publicationControl(context, definition, app),
     /** Serve the session to an attached terminal under its binding's policy. */
-    attach: (port, policy) => serveLogApplication(app, port, { access: attachAccess(policy), extensions }),
+    attach: (port, policy) => serveLogApplication(app, port, { access: attachAccess(policy), extensions: served }),
     close: () => closing ??= (async () => {
       stopRoles();
       stopNotices?.();
+      await rtc.close();
       try { await app.close(); } finally { await store.close?.(); }
     })(),
   };

@@ -13,8 +13,8 @@ export function nameTransportAgents(api: RuntimeTransport, roster: AgentRoster |
 const admissionOf = (value: unknown): AdmissionMembers | null =>
   value && typeof value === 'object' && Array.isArray((value as AdmissionMembers).members) ? value as AdmissionMembers : null;
 
-/** One page registers its participant, without granting the runtime data access. */
-export function createTransportBinding({ onInstall }: { onInstall?: (participation: TransportDiagnosticSource) => void } = {}): { api: RuntimeTransport; suspend(): void; resume(): void } {
+/** One page registers its session (its owner serves the direct links), without granting the runtime data access. */
+export function createTransportBinding({ onInstall }: { onInstall?: (session: TransportDiagnosticSource) => void } = {}): { api: RuntimeTransport; suspend(): void; resume(): void } {
   let roster: AgentRoster | null = null, admission: AdmissionMembers | null = null;
   const describePeer = (peerId: string) => {
     let agents: PeerDirectory['agents'] = [];
@@ -46,11 +46,11 @@ export function createTransportBinding({ onInstall }: { onInstall?: (participati
     ]).finally(() => clearTimeout(timer));
   };
   const api: RuntimeTransport = Object.freeze({
-    install(participation: TransportDiagnosticSource) {
-      if (!participation || typeof participation !== 'object') throw TypeError('Register an owned application participant');
-      if (source) { if (source === participation) return; throw Error('TRANSPORT_ALREADY_INSTALLED'); }
-      source = participation; off(); inspector.close(); if (!suspended) observe();
-      try { onInstall?.(participation); } catch { /* Observers never block installation. */ }
+    install(session: TransportDiagnosticSource) {
+      if (!session || typeof session !== 'object') throw TypeError('Register the page\'s session');
+      if (source) { if (source === session) return; throw Error('TRANSPORT_ALREADY_INSTALLED'); }
+      source = session; off(); inspector.close(); if (!suspended) observe();
+      try { onInstall?.(session); } catch { /* Observers never block installation. */ }
     },
     status: () => inspector.status(),
     async refresh() {

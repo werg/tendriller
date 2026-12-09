@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { openWorkerWebRtcConnection } from '@chronolog/peer-session/webrtc';
 import {
   BROWSER_RTC_PROTOCOL, checkRtcMessage, createTabRtcEndpoint,
   createWorkerRtcOpener, MAX_RTC_MESSAGE_BYTES, startTabRtcHost,
@@ -32,7 +33,7 @@ test('1:1 tab RTC host and worker RTC opener demultiplex isolated RTC messages a
   let networkChanges = 0;
   const opener = createWorkerRtcOpener(right, { signal: stop.signal, onNetworkChange: () => { networkChanges++; } });
   const host = startTabRtcHost(left, { signal: stop.signal });
-  assert.equal(typeof opener.openDirectConnection, 'function');
+  assert.equal(typeof opener.connectLogPeer, 'function');
   assert.deepEqual(host.peers(), []);
   left.postMessage({ protocol: BROWSER_RTC_PROTOCOL, type: 'network-change' });
   await new Promise(r => setTimeout(r, 15));
@@ -85,8 +86,9 @@ test('startTabRtcHost.closeNow synchronously closes tracked RTCPeerConnections o
 
   const stop = new AbortController();
   const host = startTabRtcHost(left, { signal: stop.signal, createPeerConnection: fakePeerConnection });
-  const opener = createWorkerRtcOpener(right, { signal: stop.signal });
-  const openPromise = opener.openDirectConnection({
+  // The Worker side of a connection, as connectWorkerLogPeer opens it over the tab's endpoint
+  const endpoint = createTabRtcEndpoint(right, { signal: stop.signal });
+  const openPromise = openWorkerWebRtcConnection(endpoint, {
     role: 'offerer',
     signaling: { ready: Promise.resolve({ role: 'offerer' }), messages: { async *[Symbol.asyncIterator]() { await new Promise(() => {}); } }, send: async () => {}, close() {} },
     signal: stop.signal,
@@ -104,6 +106,6 @@ test('startTabRtcHost.closeNow synchronously closes tracked RTCPeerConnections o
 
   stop.abort();
   await host.close();
-  opener.close();
+  endpoint.close();
   await openPromise;
 });
