@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import {
-  claudeHook, claudeHooksConfig, collectWaitMessages, detectHost, harnessHook, harnessHooksConfig, installSessionHooks,
+  collectWaitMessages, detectHost, harnessHook, harnessHooksConfig, installSessionHooks,
   messageInstructions, readSessionRecord, sessionIdFrom,
 } from '../lib/companion.mjs';
 import { acquireLease, sweepLeases } from '../lib/session-leases.mjs';
@@ -66,13 +66,13 @@ test('page messages become instructions that name each id and explain quick acti
 
 test('Claude Code hooks: no session page means no output after start; start explains rules/templates and exports workspace', async () => {
   const ws = await workspace();
-  assert.equal(await claudeHook(ws, 'post-tool', {}, { input: { session_id: 's-1' } }), undefined);
-  assert.equal(await claudeHook(ws, 'stop', {}, { input: { session_id: 's-1', stop_hook_active: false } }), undefined);
-  assert.equal(await claudeHook(ws, 'stop', {}, { input: {} }), undefined, 'no session id: nothing to do');
+  assert.equal(await harnessHook(ws, 'post-tool', { harness: 'claude' }, { input: { session_id: 's-1' } }), undefined);
+  assert.equal(await harnessHook(ws, 'stop', { harness: 'claude' }, { input: { session_id: 's-1', stop_hook_active: false } }), undefined);
+  assert.equal(await harnessHook(ws, 'stop', { harness: 'claude' }, { input: {} }), undefined, 'no session id: nothing to do');
   const envFile = join(ws.root, 'claude-env');
   process.env.CLAUDE_ENV_FILE = envFile;
   try {
-    const started = await claudeHook(ws, 'session-start', {}, { input: { session_id: 's-1', source: 'startup', cwd: '/repo' } });
+    const started = await harnessHook(ws, 'session-start', { harness: 'claude' }, { input: { session_id: 's-1', source: 'startup', cwd: '/repo' } });
     const context = started.hookSpecificOutput.additionalContext;
     assert.equal(started.hookSpecificOutput.hookEventName, 'SessionStart');
     assert.match(context, /a one-off question gets no page/);
@@ -124,14 +124,14 @@ test('Codex and Antigravity hooks format startup context natively and release le
 
 test('hooks-config generates local and portable configs for Claude, Codex, Antigravity, and all', async () => {
   const ws = await workspace();
-  const config = claudeHooksConfig(ws, { cli: '/opt/tendril.mjs', eager: true });
+  const config = harnessHooksConfig(ws, { harness: 'claude', cli: '/opt/tendril.mjs', eager: true });
   assert.deepEqual(Object.keys(config.hooks), ['SessionStart', 'UserPromptSubmit', 'PostToolUse', 'Stop', 'SessionEnd']);
   assert.equal(config.hooks.SessionStart[0].matcher, 'startup|resume|clear|compact');
   assert.match(config.hooks.SessionStart[0].hooks[0].command, /^node "\/opt\/tendril\.mjs" --workspace ".+" session hook session-start --eager$/);
   assert.match(config.hooks.Stop[0].hooks[0].command, /session hook stop$/);
   for (const [, [entry]] of Object.entries(config.hooks)) assert.ok(entry.hooks[0].timeout <= 30);
   assert.equal(config.env.TENDRIL_WORKSPACE, ws.root);
-  assert.throws(() => claudeHooksConfig(ws, {}), { code: 'tendril_cli_missing' });
+  assert.throws(() => harnessHooksConfig(ws, { harness: 'claude' }), { code: 'tendril_cli_missing' });
 
   const allPortable = harnessHooksConfig(ws, { harness: 'all', portable: true });
   assert.equal(allPortable.claude.file, '.claude/settings.json');

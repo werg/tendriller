@@ -340,8 +340,8 @@ const keyOf = message => `${message.author}:${message.operationId}`;
 
 /**
  * A checkpoint-aware receiver may replay unanswered messages rather than trusting that
- * a previous process's stdout reached its destination. Legacy interactive waiters still
- * use their local delivery record.
+ * a previous process's stdout reached its destination. Without `replayPending`, a waiter
+ * uses its local delivery record.
  */
 export async function collectWaitMessages(workspace, sessionId, pending, { replayPending = false } = {}) {
   if (replayPending || pending.length === 0) return pending;
@@ -704,10 +704,6 @@ export async function harnessHook(workspace, event, flags = {}, { signal, input:
   } catch { return undefined; }
 }
 
-/** Backwards-compatible alias for Claude Code hook callers/tests. */
-export const claudeHook = (workspace, event, flags = {}, options = {}) =>
-  harnessHook(workspace, event, { harness: 'claude', ...flags }, options);
-
 function buildHookCommand(workspace, { harness, event, portable = false, eager = false, cli } = {}) {
   const harnessFlag = harness && harness !== 'claude-code' ? ` --harness ${harness}` : '';
   const eagerFlag = event === 'session-start' && eager ? ' --eager' : '';
@@ -767,9 +763,6 @@ export function harnessHooksConfig(workspace, flags = {}) {
   }
   throw fail('harness_unknown', `Unknown --harness ${target}. Use claude, codex, antigravity or all.`);
 }
-
-/** Backwards-compatible alias for Claude Code hooks-config callers/tests. */
-export const claudeHooksConfig = (workspace, flags = {}) => harnessHooksConfig(workspace, { ...flags, harness: 'claude' });
 
 const isTendrilHookEntry = entry => {
   const list = Array.isArray(entry?.hooks) ? entry.hooks : [entry];

@@ -20,7 +20,7 @@ separate page for one task.
    tendril hub init --local --handle project-hub --name "My project"
    ```
 
-   Pointer lookup precedence is `.tendriller/hub.local.json` → `.tendriller-hub` →
+   Pointer lookup precedence is `.tendriller/hub.local.json` →
    `.tendriller/hub.json`, so maintainers of public repos can keep `.tendriller/templates/`,
    `.tendriller/tools/`, and `.tendriller/hub-actions.mjs` in Git while keeping their Hub pointer
    strictly local.

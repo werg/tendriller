@@ -1100,8 +1100,7 @@ async function pageAdmission(workspace, action, slug, value, flags, signal) {
   const confirmedSetting = async (setting, requested) => {
     const owned = await attachPage(workspace, slug, { signal });
     try {
-      return await setAdmissionSetting({ setting, slug, value: requested, call: (name, ...input) => owned.session.extensions.call(name, input),
-        pinned: () => owned.session.topic?.('$reducers')?.imports?.['chronolog/admission'] });
+      return await setAdmissionSetting({ setting, slug, value: requested, call: (name, ...input) => owned.session.extensions.call(name, input) });
     } finally { await owned.detach(); }
   };
   if (action === 'devices') {

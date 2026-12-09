@@ -51,10 +51,9 @@ async function readHubConfigFile(path) {
 async function findHubConfigInParents(cwd) {
   let current = resolve(cwd);
   for (;;) {
-    // Precedence: local machine-private override -> legacy/local .tendriller-hub -> shared repo .tendriller/hub.json.
+    // Precedence: local machine-private override -> shared repo .tendriller/hub.json.
     for (const candidate of [
       join(current, '.tendriller', 'hub.local.json'),
-      join(current, '.tendriller-hub'),
       join(current, '.tendriller', 'hub.json'),
     ]) {
       if (!existsSync(candidate)) continue;
@@ -68,7 +67,7 @@ async function findHubConfigInParents(cwd) {
 }
 
 /** Add local-private Hub pointer patterns to `.git/info/exclude` without touching tracked `.gitignore`. */
-async function ensureGitExclude(repoDir, patterns = ['.tendriller/hub.local.json', '.tendriller/hub.local.json.*.tmp', '.tendriller-hub']) {
+async function ensureGitExclude(repoDir, patterns = ['.tendriller/hub.local.json', '.tendriller/hub.local.json.*.tmp']) {
   const commonDir = gitRun(repoDir, ['rev-parse', '--git-common-dir']);
   if (!commonDir) return false;
   const excludePath = join(resolve(repoDir, commonDir), 'info', 'exclude');

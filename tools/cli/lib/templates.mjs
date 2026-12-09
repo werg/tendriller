@@ -275,7 +275,7 @@ async function resolveVirtualPreset(workspaceRoot, name, { repoRoot, builtinOnly
 /**
  * One template resolved through its `extends` chain across repo `.tendriller/templates/`
  * (higher precedence) and workspace `templates/`. Supports inline `presets` (`--preset <name>`
- * as well as `<base>-<preset>` aliases such as `session-review` for backwards compatibility).
+ * as well as `<base>-<preset>` aliases such as `session-review`).
  */
 export async function loadTemplate(workspaceRoot, name, { repoRoot, preset, builtinOnly, resolving = new Set() } = {}) {
   if (typeof name !== 'string' || !NAME.test(name)) throw failure('template_unknown', 'Name a template with lowercase letters, digits and dashes; see tendril template list.');
