@@ -8,16 +8,6 @@
 //   DAG refs): the release as content-addressed data, which the CAS mirror serves and a
 //   derivation names as its output.
 
-const PAGE_RESERVED_ROOTS = ['_tendril', '_publications', '~*'];
-
-/** Preserve an overlay's configuration while reserving the host API and branch routes. */
-export function pagePublicationBinding(binding = { module: 'chronolog/publications', export: 'signedReleases' }) {
-  const configured = binding.config?.reservedPathRoots ?? [];
-  if (!Array.isArray(configured)) throw new TypeError('reservedPathRoots must be an array');
-  if (PAGE_RESERVED_ROOTS.every(root => configured.includes(root))) return binding;
-  return { ...binding, config: { ...binding.config, reservedPathRoots: [...new Set([...PAGE_RESERVED_ROOTS, ...configured])] } };
-}
-
 const TYPES = Object.freeze({
   html: 'text/html; charset=utf-8', mjs: 'text/javascript', js: 'text/javascript', json: 'application/json', wasm: 'application/wasm',
   css: 'text/css', png: 'image/png', webp: 'image/webp', svg: 'image/svg+xml', txt: 'text/plain; charset=utf-8',
@@ -43,7 +33,7 @@ const base64 = bytes => {
 
 /**
  * A release's files from `entries` (`[{ path, bytes, type? }]`): `files` (sorted by path, for the
- * `$publications` op), `assets` (unique `{ hash, bytes: base64 }` for the host upload), `treeRoot`
+ * `release` fact), `assets` (unique `{ hash, bytes: base64 }` for the host upload), `treeRoot`
  * and its encoded `tree` node, and `blobs` (each file's bytes, to store as CAS blobs).
  */
 export async function preparePublication(entries) {
@@ -124,7 +114,7 @@ export async function publishPageRelease({ request, session, files, assets, tree
 
 /**
  * Sign a host-seeded version (a browser-first page's deploy, a fork's copied app) on-log as a
- * `$publications` release. Every release names its treeRoot; the host keeps a seeded version's
+ * `release`. Every release names its treeRoot; the host keeps a seeded version's
  * (the deploy's signed one, or the tree it computed over a copy). `seeded` is
  * `{ version, entry, files, treeRoot }`.
  */

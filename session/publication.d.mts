@@ -1,7 +1,3 @@
-/** Bind the page host's reserved publication routes, preserving the selected module and other configuration. */
-export declare function pagePublicationBinding(binding?: { readonly module: string; readonly [key: string]: unknown }): {
-  readonly module: string; readonly [key: string]: unknown;
-};
 /** The media type a publication serves `path` with. */
 export declare function publicationType(path: string): string;
 /** SHA-256 of `bytes` as lowercase hex: a publication file's `hash`. */
