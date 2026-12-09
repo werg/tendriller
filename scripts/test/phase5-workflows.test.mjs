@@ -44,8 +44,7 @@ async function pair(t, imports, topics) {
   return { sAdmin, sAgent, sync: () => host.syncAll() };
 }
 
-test('Human + Agent Data PRs (proposals.mjs) and the conflict inbox (finality-ux.mjs)',
-  { todo: 'Chronolog page log: no SQL branch (session.forkSql) for an agent to draft a proposal on' }, async t => {
+test('Human + Agent Data PRs (proposals.mjs) and the conflict inbox (finality-ux.mjs)', async t => {
   const reviewedSql = sqlProposals();
   const { sAdmin, sAgent, sync } = await pair(t, reviewedSql.imports, reviewedSql.topics);
   // Set up SQL table with _last_op_id stamping + audit log

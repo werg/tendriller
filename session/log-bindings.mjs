@@ -15,14 +15,18 @@ export function logBindings(app) {
   for (const [topic, b] of [...(registers?.bindings ?? new Map())].sort(([a], [c]) => (a < c ? -1 : a > c ? 1 : 0))) {
     topics[topic] = { domain: b.domain, module: b.module, export: b.exportName, imports: b.imports, programHash: b.programHash };
   }
-  const domains = app.genesis.domains.map(d => ({ domain: d.domain, label: d.label === 'public' ? 'public' : 'group', topics: [...d.topics] }));
+  // A domain's topics: those the log was created with and those bound into it since
+  const bound = [...(registers?.bindings ?? new Map())];
+  const domains = app.genesis.domains.map(d => ({ domain: d.domain, label: d.label === 'public' ? 'public' : 'group',
+    topics: [...new Set([...d.topics, ...bound.filter(([, b]) => b.domain === d.domain).map(([t]) => t)])].sort() }));
   return { logId: app.logId, domains, topics, sealed: [...(registers?.seals ?? [])].sort() };
 }
 
 /**
  * Bind topics to modules: `sources` (specifier → ES module source) and packed `packages`
  * (`{ specifier, ref, nodes: [{ hash, bytes }] }`, encoded CAS nodes as `@chronolog/pack` returns them) go into the log's content first; `topics`
- * names each topic's module by specifier (`{ module, export? }`). A topic must be one of the log's.
+ * names each topic's module by specifier (`{ module, export? }`). A topic the log does not have yet
+ * is bound into its default domain.
  */
 export async function bindLogTopics(app, { sources = {}, packages = [], topics = {} } = {}) {
   if (!app.can('bind')) throw refused('LOG_BIND_DENIED', 'Binding topics needs the bind capability (an admin of the page)');
@@ -44,8 +48,6 @@ export async function bindLogTopics(app, { sources = {}, packages = [], topics =
     }
     imports[pkg.specifier] = pkg.ref;
   }
-  const known = new Set(app.genesis.domains.flatMap(d => d.topics));
-  for (const topic of Object.keys(topics)) if (!known.has(topic)) throw refused('PAGE_LOG_TOPIC_UNKNOWN', `Topic ${topic} is in none of the log's domains`);
   // Everything is content already: the import map names it by content address
   const bound = await bindPageTopics(app, { cas: app.cas, imports, topics });
   await app.sync().catch(() => {});

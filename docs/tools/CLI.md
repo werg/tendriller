@@ -191,9 +191,8 @@ and `--authority multisig`) are refused with `page_setting_unported`. An instanc
 providing the standard defaults when shims are omitted).
 `sync-template` republishes instances whose template digest changed and, through
 the running agent program, binds the template's topics whose module or imports changed
-to the new modules on the page's log (`log.bind`, after a dry run). A page log's topics are
-fixed when it is created: template topics the log does not have are reported in `notOnLog`
-and not added. Pass `--std-modules` to also diff and upgrade pinned `chronolog/*` standard
+to the new modules on the page's log (`log.bind`, after a dry run). Template topics the log
+does not have yet are bound into its default domain. Pass `--std-modules` to also diff and upgrade pinned `chronolog/*` standard
 modules.
 `eject` copies the source into `pages/<slug>/` (recorded in `origin.json`).
 
@@ -454,6 +453,7 @@ Session commands manage the page log's members and invites, its key groups and t
 ```sh
 # Membership: roster and invites, admit (role admin|writer|reader), remove (always rotates)
 tendril --page notes admission members
+tendril --page notes admission name "Ada Lovelace"
 tendril --page notes admission set-member '{"publicKey":"<3904-hex>","role":"writer"}'
 tendril --page notes admission remove-member <3904-hex>
 tendril --page notes admission invite '{"role":"writer","maxUses":1,"expiresInMs":604800000}'
@@ -498,6 +498,7 @@ Command reference (`tendril help`):
 | --- | --- |
 | `admission [members\|status]` | The log's members and invites, and this device's key |
 | `admission set-member <member-json>` | Admit a device as a member with `{publicKey, role: admin\|writer\|reader, accountId?}`; online admitters seal it the key groups' keys |
+| `admission name [name]` | Name this member for the others (the log's `display_name`: any member, only for itself, kept per account); `members` lists it as `displayName`; no name clears it |
 | `admission remove-member <pk>` | Remove the member; always rotates every key group the member held |
 | `admission invite [json]`, `admission revoke-invite <id>` | Create a log invite (`{role?, maxUses?, expiresInMs?}`; returns the token as `fragment: invite=<token>`) or withdraw one |
 | `admission recovery-*` | Guardian recovery of an account's devices (see `tendril help`) |

@@ -1071,8 +1071,8 @@ export async function syncTemplateInstances(workspace, { slug, template: only, f
 
 /**
  * Bind every template topic whose module or imports differ from what the page's log binds now
- * (`log.bindings`), through the owner's `log.bind`. A page log's topics are fixed when it is
- * created: a template topic the log does not have is reported in `notOnLog`, never added.
+ * (`log.bindings`), through the owner's `log.bind`. A template topic the log does not have yet is
+ * bound into the log's default domain.
  * Every binding pins the owner's standard modules (`chronolog/*`), so `stdModules` rebinds the
  * page's topics to them where the log still pins older ones.
  */
@@ -1088,17 +1088,15 @@ async function syncReducers(slug, template, { attach, declared, stdModules = fal
   const owned = await attach(slug, { signal });
   try {
     const bindings = await logBindings(owned.session);
-    const onLog = logTopics(bindings);
     const live = liveReducerState(bindings);
-    const declaredTopics = Object.fromEntries(Object.entries(declared.defaultTopics ?? domain.topics ?? {})
-      .filter(([topic]) => onLog.has(topic)).map(([topic, b]) => [topic, { module: b.module, ...(b.export && b.export !== 'default' ? { export: b.export } : {}) }]));
     // Control topics (`$publications` and the like) are not topics of a page log
-    const notOnLog = Object.keys(declared.defaultTopics ?? domain.topics ?? {}).filter(topic => !topic.startsWith('$') && !onLog.has(topic)).sort();
+    const declaredTopics = Object.fromEntries(Object.entries(declared.defaultTopics ?? domain.topics ?? {})
+      .filter(([topic]) => !topic.startsWith('$')).map(([topic, b]) => [topic, { module: b.module, ...(b.export && b.export !== 'default' ? { export: b.export } : {}) }]));
     const changedImports = Object.keys(local).filter(specifier => live.imports[specifier] !== local[specifier]).sort();
     const sameTopic = (a, b) => a?.module === b?.module && (a?.export ?? 'default') === (b?.export ?? 'default');
     const changedTopics = Object.keys(declaredTopics).filter(topic => changedImports.length > 0 || !sameTopic(live.topics[topic], declaredTopics[topic])).sort();
     const staleStandard = stdModules ? Object.keys(standard).filter(specifier => specifier in live.imports && live.imports[specifier] !== standard[specifier]).sort() : [];
-    const extra = { ...(staleStandard.length ? { standardModules: staleStandard } : {}), ...(notOnLog.length ? { notOnLog } : {}) };
+    const extra = staleStandard.length ? { standardModules: staleStandard } : {};
     // Topics the template does not declare keep their module; rebinding them only refreshes the standard modules they pin
     const topics = staleStandard.length ? { ...live.topics, ...declaredTopics } : Object.fromEntries(changedTopics.map(topic => [topic, declaredTopics[topic]]));
     if (!Object.keys(topics).length) return { action: 'current', ...extra };

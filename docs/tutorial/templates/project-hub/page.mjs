@@ -209,7 +209,8 @@ async function refreshAdmissionMembers() {
       if (!pk) continue;
       const accountId = member.accountId ?? null;
       const subject = member.capabilities?.includes('agent') || accountId?.startsWith('agent:') ? 'agent' : 'device';
-      const label = accountId ? `Member ${String(accountId).slice(-6)}` : null;
+      // The name the member gave itself on the log (`display_name`), else a short account label
+      const label = typeof member.displayName === 'string' ? member.displayName : accountId ? `Member ${String(accountId).slice(-6)}` : null;
       next.set(pk, { subject, accountId, label });
       if (myKey && pk === myKey && accountId) myAccountId = accountId;
     }

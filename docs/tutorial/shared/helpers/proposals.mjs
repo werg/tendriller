@@ -122,13 +122,14 @@ export async function approveSqlProposal(session, {
   try {
     if (typeof view.topicLastOpId !== 'function') throw Object.assign(Error('Wait for a verified view before approving this proposal.'), { code: 'PROPOSAL_VERIFIED_VIEW_REQUIRED' });
     item = await view.query(workflowTopic, { query: 'item', arguments: { id } });
-    lastOpId = await view.topicLastOpId(workflowTopic);
+    lastOpId = view.topicLastOpId(workflowTopic);
   } finally { await view.release(); }
   if (!item || item.payload?.kind !== 'sql-branch-proposal') throw Object.assign(Error('This proposal is no longer available. Refresh the review queue.'), { code: 'PROPOSAL_NOT_FOUND' });
   const { sqlTopic } = item.payload;
   const operation = await session.submit({
     operationId,
-    assumptions: { checks: [{ kind: 'topic_revision', topic: workflowTopic, lastOpId }], onFailed: 'reject' },
+    // Refused whole if the review queue moved since this view (`ASSUMPTION_FAILED:<topic>`)
+    assumes: [{ topic: workflowTopic, lastOpId }],
     updates: [
       { topic: workflowTopic, input: { command: 'transition', arguments: { id, transition: 'approve', ...(note ? { note } : {}) } } },
       { topic: sqlTopic, input: { command: 'applyProposal', arguments: { id, reviewedPayload: item.payload, recordConflictOnRace } } },
@@ -139,8 +140,9 @@ export async function approveSqlProposal(session, {
     opId: operation.id, approved: false, applied: false, approvalPending: false, conflictRecorded: false,
     reason: materialized.rejectionCode,
   };
-  const result = await session.query(sqlTopic, { query: 'proposalOutcome', arguments: { opId: operation.id } });
+  const result = await session.query(sqlTopic, { query: 'proposalOutcome', arguments: { operationId: operation.operationId } });
   if (!result || result.id !== id || result.sqlTopic !== sqlTopic) throw Object.assign(Error('The proposal changed while its approval was settling. Refresh the queue to review its current result.'), { code: 'PROPOSAL_OUTCOME_NOT_CURRENT' });
+  // `opId`: the write as its programs name it (workflow history, conflicts)
   return { opId: operation.id, ...result,
     reason: result.conflictRecorded ? 'sql:precondition_failed' : result.approvalPending ? 'approval_pending' : null,
   };

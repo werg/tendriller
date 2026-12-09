@@ -25,11 +25,14 @@ export function withSqlProposals(program, sqlProgram, sqlComponent, defineReduce
     && !description.commands.some(existing => existing.name === entry.name));
   const extraQueries = sqlDescription.queries.filter(entry => entry.name === 'conflicts'
     && !description.queries.some(existing => existing.name === entry.name));
-  const recordOutcome = (state, tx, result, events = []) => {
+  // An approval's outcome, kept by the request that made it (`tx.operationId`, the id its author
+  // chose) and naming the write as programs see it (`opId`), as workflow history and conflicts do
+  const recordOutcome = (state, tx, decided, events = []) => {
+    const result = { ...decided, opId: tx.opId };
     const db = openDb(state?.dbRoot ?? null);
     try {
-      db.exec('CREATE TABLE IF NOT EXISTS _chronolog_sql_proposals (op_id TEXT PRIMARY KEY, proposal_id TEXT NOT NULL, result TEXT NOT NULL)', [], { mode: 'admin' });
-      db.exec('INSERT INTO _chronolog_sql_proposals VALUES (?, ?, ?)', [tx.opId, result.id, JSON.stringify(result)], { mode: 'admin' });
+      db.exec('CREATE TABLE IF NOT EXISTS _chronolog_sql_proposals (operation_id TEXT PRIMARY KEY, proposal_id TEXT NOT NULL, result TEXT NOT NULL)', [], { mode: 'admin' });
+      db.exec('INSERT INTO _chronolog_sql_proposals VALUES (?, ?, ?)', [tx.operationId ?? tx.opId, result.id, JSON.stringify(result)], { mode: 'admin' });
       return { state: { ...(state ?? {}), dbRoot: db.commit() },
         events: [...events, { topic: 'sql_proposal.reviewed', payload: result }] };
     } finally { db.close(); }
@@ -83,13 +86,13 @@ export function withSqlProposals(program, sqlProgram, sqlComponent, defineReduce
     queries: {
       proposalOutcome: {
         description: 'Read the pinned outcome of one atomic SQL proposal approval.',
-        input: { type: 'object', properties: { opId: { type: 'string', pattern: '^[0-9a-f]{64}$' } }, required: ['opId'] },
+        input: { type: 'object', properties: { operationId: { type: 'string', minLength: 1, maxLength: 128 } }, required: ['operationId'] },
         run(state, input) {
           if (!state?.dbRoot) return null;
           const db = openDb(state.dbRoot);
           try {
             if (!db.query("SELECT name FROM sqlite_master WHERE name='_chronolog_sql_proposals'").rows.length) return null;
-            const row = db.query('SELECT result FROM _chronolog_sql_proposals WHERE op_id = ?', [input.opId]).rows[0];
+            const row = db.query('SELECT result FROM _chronolog_sql_proposals WHERE operation_id = ?', [input.operationId]).rows[0];
             return row ? JSON.parse(row[0]) : null;
           } finally { db.close(); }
         },
