@@ -18,6 +18,8 @@ import { sha256Hex } from '../src/ids';
 
 const logBase = (h: Handle) => `${h.page_url.endsWith('/') ? h.page_url : `${h.page_url}/`}_tendril/log`;
 const bytesHex = (b: Uint8Array) => Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
+/** A whole cut's entries (a read without `since` has no removals). */
+const present = (es: readonly { key: Uint8Array; value: Uint8Array | null }[]) => es.flatMap(e => e.value === null ? [] : [{ key: e.key, value: e.value }]);
 
 /** The owner's page session on a second page of the same account. */
 async function ownerCookie(p: Handle, account: string): Promise<string> {
@@ -225,7 +227,7 @@ describe("Home's list of people and the team's roster, followed by the account's
       // Its view: owners and administrators administer, members write; billing and expired members are not on it
       const homeRoster = connectLogService(`${logBase(homeHandle)}/roster`, { fetch: homeSide.fetcher, webSocket: false });
       const cut = await homeRoster.readExportedView(rosterLogId, 'roster');
-      const grants = (c: typeof cut) => parseDelegationViewEntries(c.entries).map(g => `account:${g.accountId}`).sort();
+      const grants = (c: typeof cut) => parseDelegationViewEntries(present(c.entries)).map(g => `account:${g.accountId}`).sort();
       expect(grants(cut)).toEqual([account, lead, member].map(id => `account:${id}`).sort());
 
       // Not public: anonymous, another account, and the generic log routes are refused
@@ -358,7 +360,7 @@ describe("Home's list of people and the team's roster, followed by the account's
       });
       const roster = () => inDO(homeHandle.id, async t => {
         const { logServiceHost } = await import('../src/log-service');
-        return parseDelegationViewEntries((await logServiceHost(t).service.readExportedView(record.logId, 'roster')).entries).map(g => [g.accountId, g.role]);
+        return parseDelegationViewEntries(present((await logServiceHost(t).service.readExportedView(record.logId, 'roster')).entries)).map(g => [g.accountId, g.role]);
       });
 
       // Home's object refuses: the removal is recorded as pending, with a retry set back

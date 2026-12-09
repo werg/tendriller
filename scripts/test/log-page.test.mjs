@@ -109,7 +109,7 @@ function pageHost({ owner = 'acct:owner' } = {}) {
       return result;
     },
   });
-  return { fetchAs, agents, managers, agentRoutes, emailBindings, invitedGuests, serviceStore, claim: account => { claimedBy = account; }, get logId() { return logId; },
+  return { fetchAs, agents, managers, agentRoutes, emailBindings, invitedGuests, service, serviceStore, claim: account => { claimedBy = account; }, get logId() { return logId; },
     setHomeInbox: key => { homeInbox = key; }, get homeSeal() { return homeSeal; } };
 }
 
@@ -629,7 +629,7 @@ test('Home stands in for a keyring: an agent-created private page links itself t
   await (await agent.app.write('notes', 'add', { command: 'add', arguments: { text: 'written by the agent' } })).finalized();
   assert.ok(host.homeSeal, 'the agent sealed the page\'s Home keyring secret to Home');
   assert.ok(agent.app.members().some(m => m.accountId === 'keyring:home'), 'and admitted the keyring');
-  assert.equal(await host.serviceStore.holds(host.homeSeal.keyring.slice(0, 64)), true);
+  assert.equal((await host.service.authorityRegisters(agent.app.logId)).roles.get(host.homeSeal.keyring), 'owner', 'the host holds the keyring\'s admission');
   // Opening again does not link twice
   await agent.refreshRoles();
   assert.equal(agent.app.members().filter(m => m.accountId === 'keyring:home').length, 1);
