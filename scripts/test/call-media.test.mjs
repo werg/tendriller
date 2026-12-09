@@ -611,18 +611,14 @@ test('createMediaRoom: a received track that never starts asks the sender to sen
 
 
 test('call commands and read projections execute in one pinned topic', { timeout: 20_000 }, async t => {
-  const [{ mkdtemp, rm }, { tmpdir }, { join }, p, { openNativeDevice }, { genesisForDevices }] = await Promise.all([
-    import('node:fs/promises'), import('node:os'), import('node:path'), import('@chronolog/peer-session'),
-    import('@chronolog/peer-session/native'), import('../../collaboration/test/physical-fixture.mjs'),
+  const [{ defineApplication }, { pageClient, pageLogHost }] = await Promise.all([
+    import('@chronolog/peer-session'), import('./page-log-fixture.mjs'),
   ]);
-  const directory = await mkdtemp(join(tmpdir(), 'call-program-'));
-  const device = await openNativeDevice({ path: join(directory, 'device.sqlite'), create: true });
-  let session;
-  t.after(async () => { try { await (session ? session.close() : device.close()); } finally { await rm(directory, { recursive: true, force: true }); } });
-  const created = await genesisForDevices([device], { imports: callImports, topics: callBindings });
-  session = await p.createApplicationSession({ device,
-    genesis: created.genesisBytes, casNodes: created.casNodes, epochKeys: new Map([[0, created.key]]),
-  });
+  const definition = defineApplication({ id: 'call', version: '1', commands: callCommands, queries: callQueries });
+  const host = pageLogHost();
+  t.after(() => host.close());
+  const session = pageClient(await host.open({ imports: callImports, topics: callBindings, definition }), definition);
+  const device = { identity: session.identity };
   const submit = async (name, input, operationId) => {
     const operation = await session.command(name, input, { operationId });
     return operation.materialized();
