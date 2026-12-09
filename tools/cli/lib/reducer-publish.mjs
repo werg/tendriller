@@ -50,5 +50,8 @@ export async function publishReducers(session, { sources = {}, pkg, topics = {} 
   return session.extensions.call('log.bind', [{ sources, packages, topics: bindings }]);
 }
 
-/** One reducer module loads as the page log runs it (`@tendriller/core/source-tools`). */
-export { checkReducerModule } from '@tendriller/core/source-tools';
+/**
+ * One reducer module loads as the page log runs it (`@tendriller/core/source-tools`). Loaded on
+ * use, like every core import of the CLI: an extracted tools archive has no node_modules.
+ */
+export const checkReducerModule = async (...args) => (await import('@tendriller/core/source-tools')).checkReducerModule(...args);
