@@ -28,7 +28,7 @@ export declare const SOURCE_TREE_FORMAT: 'chronolog-source-tree/v1';
 export declare const SOURCE_TREE_MEDIA_TYPE: string;
 export declare const PAGE_MANIFEST_FILE: 'tendril.json';
 export declare const PAGE_MANIFEST_FORMAT: 'tendriller-page/v1';
-export declare const MAX_COMMITS_PER_PUSH: 256;
+export declare const MAX_COMMITS_PER_PUSH: 64;
 export declare const MAX_SOURCE_PAGE: 256;
 /** The program a page log binds its `source` topic to (on the first push). */
 export declare const SOURCE_BINDING: { readonly module: 'chronolog/source'; readonly export: 'sourceRepo' };
