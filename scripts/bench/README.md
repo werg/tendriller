@@ -35,9 +35,8 @@ npm run bench:compare -- before.json after.json   # medians, change and Mann-Whi
 | `--skip-cold-object` | skip the large page's cold page-object visit (it restarts the local host) |
 | `--headed`, `--keep` | show Chromium; keep the temporary world directory |
 
-Every load also records the document's source (`documentFromServiceWorker`), first contentful
-paint, and the cost of a first `readView()` plus a full `readEvents` loop (`readViewMs`,
-`readEventsMs`), as an event-replaying derive would pay it.
+Every load also records the document's source (`documentFromServiceWorker`) and first contentful
+paint.
 
 Results are written as JSON to `test-results/bench/` (gitignored) after every
 scenario, so a failing scenario is recorded (`scenarios.<name>.error`, `failures`)

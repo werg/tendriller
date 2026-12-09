@@ -51,8 +51,8 @@ async function bundles() {
           const mode = { hold: false, failRead: false, loseReply: false, beforeSave: false, rejectOnRetry: false };
           let readGate, releaseRead; const gate = () => { readGate = new Promise(resolve => { releaseRead = resolve; }); }; gate();
           const emitStatus = () => { for (const fn of [...statusListeners]) fn({ ...status }); };
-          const changed = () => { for (const fn of [...changeListeners]) fn({ kind: 'materialized', revision: revision(), revisedOpIds: [] }); for (const fn of [...factListeners]) fn(); };
-          const revision = () => ({ digest: 'revision-' + store.version, view: 'local', executionManifestDigest: 'e'.repeat(64), policyDigest: 'f'.repeat(64) });
+          const changed = () => { for (const fn of [...changeListeners]) fn({ kind: 'materialized', revision: revision(), changedTopics: [] }); for (const fn of [...factListeners]) fn(); };
+          const revision = () => ({ digest: 'revision-' + store.version, basis: { state: 'settled' } });
           const find = id => store.ops.find(op => op.operationId === id || op.opId === id);
           const inspection = op => ({ applicationId, author, authorTimestampMs: '1000', opId: op.opId, operationId: op.operationId,
             stored: true, pending: null, materialized: op.materialized ? { opId: op.opId, revision: revision(), failingStatementIndex: null, ...op.materialized } : null,
@@ -94,8 +94,7 @@ async function bundles() {
                     });
                   }
                   return { columns: [], rows: [] };
-                },
-                readEvents(options = {}) { const topics = options.topics; return { revision: revision(), events: structuredClone(store.events.filter(event => !topics || topics.includes(event.topic))), cursor: '', hasMore: false }; } };
+                } };
             },
             async command(name, input, options) {
               calls.push({ name, input, options });

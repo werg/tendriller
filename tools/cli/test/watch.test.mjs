@@ -10,8 +10,8 @@ import { fileURLToPath } from 'node:url';
 
 const run = promisify(execFile);
 const cli = fileURLToPath(new URL('./support/run-cli.mjs', import.meta.url));
-const revision = {"digest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","view":"local","executionManifestDigest":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","policyDigest":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"};
-const change = { kind: 'materialized', revision, revisedOpIds: [] };
+const revision = {"digest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","stateRoot":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","basis":{"state":"settled"}};
+const change = { kind: 'materialized', revision, changedTopics: [] };
 
 const page = (commands, next, more = false) => ({ commands, next, more });
 const quiet = signal => new Promise(resolve => { signal.addEventListener('abort', resolve, { once: true }); if (signal.aborted) resolve(); });
@@ -104,7 +104,7 @@ test('watch CLI timeout succeeds with progress after cleanup; unexpected end and
   await writeFile(module, `
 export async function attach({signal}) {
   return {session:{async *changes(){
-    yield {kind:'materialized',revision:{"digest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","view":"local","executionManifestDigest":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","policyDigest":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"},revisedOpIds:[]};
+    yield {kind:'materialized',revision:{"digest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","stateRoot":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","basis":{"state":"settled"}},changedTopics:[]};
     if(process.env.FIXTURE_END)return;
     await new Promise((resolve,reject)=>{if(signal.aborted)reject(signal.reason);else signal.addEventListener('abort',()=>reject(signal.reason),{once:true});});
   }},detach(){if(process.env.FIXTURE_CLEANUP_FAIL)throw Object.assign(Error('detach failed'),{code:'CLEANUP_FAILED'});}};
@@ -112,7 +112,7 @@ export async function attach({signal}) {
   const args = [cli, '--fixture', module, 'watch', '--page', 'fixture', '--timeout', '1'];
   const result = await run(process.execPath, args);
   assert.deepEqual(JSON.parse(result.stderr), { watch: {
-    mode: 'changes', cursor: null, revision: {"digest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","view":"local","executionManifestDigest":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","policyDigest":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}, reason: 'timeout',
+    mode: 'changes', cursor: null, revision: {"digest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","stateRoot":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","basis":{"state":"settled"}}, reason: 'timeout',
   } });
   assert.deepEqual(result.stdout.trim().split('\n').map(line => JSON.parse(line).kind), ['status', 'materialized']);
   for (const [env, code] of [[{ FIXTURE_END: '1' }, 'SESSION_WATCH_ENDED'], [{ FIXTURE_CLEANUP_FAIL: '1' }, 'CLEANUP_FAILED']]) {

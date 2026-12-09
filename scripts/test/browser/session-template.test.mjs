@@ -55,8 +55,8 @@ async function bundles() {
           let version = 0;
           // \`window.fixtureStatus\` replaces the status (a first visit still catching up); \`fixture.setStatus\` changes it.
           let status = window.fixtureStatus ?? { canAuthor: true, phase: 'ready', database: 'ready', connectedPeers: 1, extensions: { history: 'current' } };
-          const revision = () => ({ digest: 'revision-' + version, view: 'local', executionManifestDigest: 'e'.repeat(64), policyDigest: 'f'.repeat(64) });
-          const changed = () => { version++; for (const fn of [...changeListeners]) fn({ kind: 'materialized', revision: revision(), revisedOpIds: [] }); };
+          const revision = () => ({ digest: 'revision-' + version, basis: { state: 'settled' } });
+          const changed = () => { version++; for (const fn of [...changeListeners]) fn({ kind: 'materialized', revision: revision(), changedTopics: [] }); };
           const feed = () => ({ messages: messages.map(m => ({ ...m })), activity: [], receipts: {} });
           const owner = { applicationId, definition, identity: { publicKey: me }, signal: new AbortController().signal,
             extensions: { async call(name) { if (name !== 'admission.state') throw Error('unsupported ' + name);
@@ -75,7 +75,7 @@ async function bundles() {
               return { applicationId, revision: capturedRevision, release() {}, query(topic, input) {
                 if (topic !== 'session' || input?.query !== 'sessionView' || input.arguments !== null || Object.keys(input).length !== 2) throw Error('unsupported session query');
                 return structuredClone(value);
-              }, readEvents() { return { revision: capturedRevision, events: [], cursor: '', hasMore: false }; } };
+              } };
             },
             async query(name) { if (name === 'agentFeed') return { value: feed() }; throw Error('unknown query ' + name); },
             async command(name, input, options) {

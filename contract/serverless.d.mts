@@ -47,7 +47,7 @@ export interface ServerlessSessionInspection {
   readonly materialized: {
     readonly outcome: 'accepted' | 'rejected';
     readonly rejectionCode: string | null;
-    readonly revision: {readonly digest: string; readonly view: 'local' | 'final'; readonly stateRoot: string; readonly historyDigest: string; readonly orderLength: number};
+    readonly revision: {readonly digest: string; readonly stateRoot?: string; readonly basis: {readonly state: 'provisional' | 'settled'}};
   } | null;
   readonly retained: readonly {readonly payload: {readonly peer: string; readonly storageId: string}}[];
   readonly finalized: boolean;
@@ -72,7 +72,7 @@ export interface ServerlessOperationFacts {
   readonly materialized: {
     readonly outcome: string | null;
     readonly rejectionCode: string | null;
-    readonly revision: {readonly digest: string | null; readonly view: string | null; readonly stateRoot: string | null; readonly historyDigest: string | null; readonly orderLength: number | null} | null;
+    readonly revision: {readonly digest: string | null; readonly stateRoot: string | null; readonly basis: 'provisional' | 'settled' | null} | null;
   } | null;
   readonly retained: readonly {readonly peer: string | null; readonly storageId: string | null}[];
   readonly finalized: boolean;

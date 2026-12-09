@@ -140,26 +140,6 @@ export async function measureLoad({ profile, page, url, reload = false, until = 
     return { timeOrigin: performance.timeOrigin, marks: { ...window.__bench?.marks }, navigation, resources, paint,
       perf: perf ? JSON.parse(JSON.stringify(perf)) : null, notes: document.querySelectorAll('#notes li').length };
   });
-  // An event-replaying derive (a full readEvents loop over the live view), as pages that
-  // fold their own events do; timed in the page after its data is ready.
-  const replay = await page.evaluate(async () => {
-    const backend = window.tendril?.application?.backend;
-    if (!backend) return null;
-    const started = performance.now();
-    const view = await backend.readView();
-    const opened = performance.now();
-    let events = 0, bytes = 0, cursor;
-    try {
-      for (;;) {
-        const batch = await view.readEvents({ limit: 128, ...(cursor ? { cursor } : {}) });
-        events += batch.events.length;
-        for (const event of batch.events) bytes += JSON.stringify(event.payload ?? null).length;
-        if (!batch.hasMore || cursor === batch.cursor) break;
-        cursor = batch.cursor;
-      }
-    } finally { await view.release(); }
-    return { readViewMs: opened - started, readEventsMs: performance.now() - opened, events, bytes };
-  }).catch(error => ({ error: String(error?.message ?? error).slice(0, 200) }));
   const { timeOrigin, marks, navigation, resources } = snapshot;
   const doneAt = marks[until] ?? null;
   const metrics = {
@@ -172,7 +152,6 @@ export async function measureLoad({ profile, page, url, reload = false, until = 
     // Where the document came from: the Service Worker's saved copy, the HTTP cache, or the network.
     documentFromServiceWorker: navigation ? (navigation.workerStart > 0 ? 1 : 0) : null,
     documentTransferBytes: navigation?.transferSize ?? null,
-    ...(replay && !replay.error ? { readViewMs: round(replay.readViewMs), readEventsMs: round(replay.readEventsMs), readEvents: replay.events, readEventBytes: replay.bytes } : {}),
   };
   // Requests of the whole context (page + workers) started before the milestone (or the timeout).
   const cutoffWall = timeOrigin + (doneAt ?? (Date.now() - timeOrigin));
@@ -204,7 +183,7 @@ export async function measureLoad({ profile, page, url, reload = false, until = 
   } catch { /* CDP unavailable on non-Chromium engines */ }
   metrics.hostRssMiB = round(process.memoryUsage().rss / (1024 * 1024));
   return { metrics, marks, timedOut, notes: snapshot.notes, perf: snapshot.perf, waterfall, hostItems, timeOrigin,
-    ...(replay?.error ? { replayError: replay.error } : {}), ...(profiles ? { cpuProfiles: profiles } : {}) };
+    ...(profiles ? { cpuProfiles: profiles } : {}) };
 }
 
 const shortUrl = url => {
