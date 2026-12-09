@@ -255,12 +255,11 @@ All twelve workstreams are mandatory and execute concurrently against shared ver
 ### Workstream W9: Automated Handoff, Checkpointing & Anti-Split-Brain Recovery (`tendriller`)
 
 * **Current Baseline:** `docs/BUILD_AN_APP.md` documents manual private checkpoints and describes the private `.tendriller/` workspace checkpoint (agent credential, shared signer and page device stores).
-* **Mandatory Deliverables:** Automate all three distinct continuity flows so agents never manually copy SQLite sidecar files or stash private keys in undocumented memory folders:
+* **Mandatory Deliverables:** Automate the distinct continuity flows so agents never manually copy SQLite sidecar files or stash private keys in undocumented memory folders:
 
 | Command / Flow | Purpose | Artifact Contents & Safety Guarantees |
 | :--- | :--- | :--- |
 | `tendriller handoff source <out>` | Continue building an **uninitialized** project in another sandbox. | Non-secret source files, pinned `v2` release composition, config, build inputs, and exact next command. Verified to contain zero private keys or device state. |
-| `tendriller checkpoint export <out>` / `tendriller checkpoint restore <in>` (dropped with the page log, which has no device-store export: a stopped workspace's `.tendriller/` is copied instead) | Move or recover an **initialized** device across sandbox replacement or turn boundaries. | Encrypted, atomic snapshot of device identity, consistent record store + SQLite state (quiesced and flushed via SQLite backup/checkpoint API—never raw sidecar copy), and pending outbox `operationId`s. Automatically verifies reopen integrity on restore and marks the exported source instance retired/tombstoned to prevent two active copies of the same device. Never relies on 24-hour setup credentials. |
 | `tendriller device enroll` | Add a **new device** to an existing app. | Uses existing enrollment/continuity flow while an authorized participant is reachable; explains coordinator eligibility and offline consequences in plain language. |
 
 ### Workstream W10: Complete Deployment Decision Guide & Serverless Host Adapter (`tendriller`, `tendriller-contrib`)

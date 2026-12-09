@@ -4,7 +4,7 @@ Start with [setup](BUILD_AN_APP.md), [ownership/bootstrap](SESSION_BOOTSTRAP.md)
 
 ## Connect the browser
 
-`worker.mjs` calls `servePageWorker` (`@tendriller/kit/helpers/page-worker`), which opens the page's log session with `openLogPage` (`@tendriller/core/log-page`) over the profile's IndexedDB store: a device that holds the page opens locally, then syncs with the page's log service. `page.mjs` uses `openBrowserOwner` and installs `createApplicationBackend(session)` into the runtime. `shared/helpers/browser-profile.mjs` supplies the same stable profile for every document. Never gate Save on network, discovery, native-provider or history-admission signer reachability.
+`worker.mjs` calls `servePageWorker` (`@tendriller/kit/helpers/page-worker`), which opens the page's log session with `openLogPage` (`@tendriller/core/log-page`) over the profile's IndexedDB store: a device that holds the page opens locally, then syncs with the page's log service. `page.mjs` uses `openBrowserOwner` and installs `createApplicationBackend(session)` into the runtime. `shared/helpers/browser-profile.mjs` supplies the same stable profile for every document. Never gate Save on network, discovery, or native-provider reachability.
 
 The Worker also serves the page owner's `admission.*` methods (`pageOwnerExtensions` from `@tendriller/core/log-admission`) as the session's `extensions`. A signed-in browser joins the log with the host's attestation and waits until an online member seals it the page's keys; mount `shared/helpers/devices-view.mjs` (`mountDevices({root, session, pageUrl, onAttention})`; `onAttention()` fires when a new device waits for this administrator or an admit/invite link is opened, so a page can bring its Devices sheet forward) for the waiting banner, devices and agents list, New device notices, Remove device (which always rotates every key group the device held), pending Approve, the paranoid-mode switch, invites and invite-link redemption. Device linking is one gesture: a waiting computer shows an "admit me" code and a member device shows a single-use invite, each rendered locally with `tendril.qrSvg(text, { sizePx, label })` and shown as a plain link when the URL is too long for a QR code. A same-account device is usually admitted automatically within seconds, so the code appears only after a short grace period. It re-renders each coherent `{topic:'admission', state}` notice; actions run in the owner. No ordering pause exists. SQL permission grants remain ordinary transactions, separate from crypto membership.
 
@@ -410,7 +410,7 @@ closure is not an operation token: an early call followed by a second call in
 original operation; finishing this UI lifecycle does not cancel, retry or declare
 the command accepted. Materialized outcomes remain revisable.
 
-`shared/helpers/submission-state.mjs` deliberately has no peer, current-global-read or history-admission gate. Use `shared/cli-lifetime.mjs`/owned signals for optional native process cleanup. Detaching a view cancels observation, not the durable proposal.
+`shared/helpers/submission-state.mjs` deliberately has no peer or current-global-read gate. Use `shared/cli-lifetime.mjs`/owned signals for optional native process cleanup. Detaching a view cancels observation, not the durable proposal.
 
 ## 4. Ordinary schema and permission edits
 

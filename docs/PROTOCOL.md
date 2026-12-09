@@ -27,7 +27,7 @@ A session keeps one watch open on `log/signals` and syncs on each pushed notice 
 
 ## History archive
 
-There is no history archive, snapshot store or mailbox. The page's log service holds the signed facts, statements and content itself, and a device that needs history pulls it with `pullAfter`. Closing signed frontiers (history admission schedules) are not on the page log yet.
+There is no history archive, snapshot store or mailbox. The page's log service holds the signed facts, statements and content itself, and a device that needs history pulls it with `pullAfter`.
 
 ## Identity, admission, and ordering
 

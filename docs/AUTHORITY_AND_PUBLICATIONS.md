@@ -48,7 +48,7 @@ Publishing UI code is a signed `release` / `route` register assertion (evaluated
 2. The files go to the host first (`POST log/assets`), where each is checked against its SHA-256. `session.publishRelease` then signs the `release` fact (`tendril page publish` and `npm run deploy` do both through the running agent program).
 3. **Serving rule:** the host serves a branch's current release once its `release` fact settles on the page log (`servePageLogReleases`, run after every settled authority fact), and builds its branch view from the log's `release`, `route` and `branch_policy` registers and members. Before the page has a log, the host serves a granted agent's bootstrap release (`log/bootstrap-release`) until the log names one.
 
-Release provenance claims (`claim(Builder, Drv, Tree)`, `derivation`) are not on the page log yet: a release on the log names no derivation, so `publication()` reports `reason: 'no_derivation'`. History-admission contracts (`signed-frontier`, `threshold-quorum`, `member-quorum`, `optimistic-challenge`, `merkle-anchor`, `pinned-checkpoint`) are not on the page log yet either.
+Release provenance claims (`claim(Builder, Drv, Tree)`, `derivation`) are not on the page log yet: a release on the log names no derivation, so `publication()` reports `reason: 'no_derivation'`.
 
 ## Derivations and claims
 
@@ -68,4 +68,4 @@ For **private releases**, public releases serve only the generic preloaded boot 
 
 ### Release retention
 
-Release retention is not on the page log yet: no peer pins older releases' files by `treeRoot`, and the CLI has no `publication-history`, `publication-recover` or `publication-rollback`. The log keeps each branch's current release; republish an earlier tree with `tendril page publish`.
+Release retention is not on the page log yet: no peer pins older releases' files by `treeRoot`. The log keeps each branch's current release; republish an earlier tree with `tendril page publish`.

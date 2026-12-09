@@ -69,7 +69,7 @@ Unclaimed pages expire after 24 hours. Creating another page is a new applicatio
 
 ## Browser readiness, storage and peer connections
 
-A usable signing identity, verified membership and required keys plus durable local storage permit submission. Neither `connectedPeers`, a successful initial query nor history-admission signer readiness belongs in the ordinary Save condition. SQL activation/query errors are separate from local durable submission.
+A usable signing identity, verified membership and required keys plus durable local storage permit submission. Neither `connectedPeers` nor a successful initial query belongs in the ordinary Save condition. SQL activation/query errors are separate from local durable submission.
 
 `OWNER_BUSY` means attach to the existing retained profile owner, not steal its store. `OWNER_STORAGE_UNSUPPORTED` requires the engine's supported Worker mode with the same profile. A lost/stale attachment needs a fresh bounded local owner proof and inspection of original work. Preserve Web Locks/root lifetimes, physical storage fencing and exact signed operation bytes through hide/show, restart and uncertain calls.
 

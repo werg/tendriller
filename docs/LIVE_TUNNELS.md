@@ -107,8 +107,8 @@ What happens automatically:
    browsers can only supply relative paths (`/...`); protocol-relative URLs (`//...`) and control
    characters are rejected, and redirects pointing to `http://localhost:<port>/...` are rewritten to
    relative paths.
-2. **Chronolog `$admission` authentication:** Every HTTP request and WebSocket open is authenticated
-   against the signed Chronolog sender `authorId` in `$admission.members` (writers/admins by default;
+2. **Page-log role authentication:** Every HTTP request and WebSocket open is authenticated
+   against the signed Chronolog sender `authorId`'s role on the page log (writers/admins by default;
    the reader option enables GET and HEAD only). WebSockets and all other HTTP methods still
    require a writer or administrator. Only enable reader access for upstreams whose GET and HEAD
    endpoints are safe to share.
