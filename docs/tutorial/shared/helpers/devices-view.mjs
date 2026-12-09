@@ -300,7 +300,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
       const kindWord = member.subject === 'agent' ? 'agent' : 'device';
       const recoveryKit = isKeyring(member) && member.scopes?.includes('keyring:recovery');
       const homeLink = isKeyring(member) && member.scopes?.includes('keyring:home');
-      const remove = value.administrator && !member.self ? button(recoveryKit ? 'Turn off Home recovery' : homeLink ? 'Disconnect from Home' : isKeyring(member) ? 'Remove passkey' : configuration?.homeSetup ? 'Remove browser group' : `Remove ${kindWord}`, async () => {
+      const remove = value.administrator && !member.self ? button(recoveryKit ? 'Turn off Home recovery' : homeLink ? 'Disconnect from Home' : isKeyring(member) ? 'Remove passkey' : configuration?.homeSetup ? 'Remove from Home' : `Remove ${kindWord}`, async () => {
         const message = recoveryKit ? 'Turn off all Home recovery methods, including the account copy, and rotate their Home keys?'
           : homeLink ? 'Disconnect this page from your Home? Your new devices then wait for your agent or another device to open it.'
           : isKeyring(member) ? 'Remove passkey unlock? New devices then wait for your agent or another device.'
