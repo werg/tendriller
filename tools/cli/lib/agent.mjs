@@ -85,14 +85,9 @@ async function isAdmittedErrorSender(session, authorId) {
   if (!authorId || typeof authorId !== 'string') return false;
   if (session?.identity?.publicKey && authorId === session.identity.publicKey) return true;
   try {
-    if (typeof session?.can === 'function') {
-      return await session.can('reader', authorId) === true
-        || await session.can('writer', authorId) === true
-        || await session.can('administrator', authorId) === true;
-    }
-    const admission = await session?.topic?.('$admission');
-    const entry = admission?.members?.[authorId];
-    return Boolean(entry && !entry.removed && (entry.reader || entry.writer || entry.administrator));
+    return await session?.can?.('reader', authorId) === true
+      || await session?.can?.('writer', authorId) === true
+      || await session?.can?.('administrator', authorId) === true;
   } catch {
     return false;
   }

@@ -183,7 +183,7 @@ test('hub connect writes git-excluded .tendriller/hub.local.json with highest pr
   assert.match(exclude, /\.tendriller\/hub\.local\.json/, 'automatically added to .git/info/exclude');
 });
 
-test('createWorkspacePage tolerates rolling-upgrade server skew on agent_handle while retaining local handle', async () => {
+test('createWorkspacePage sends the page handle once and retains it in the workspace', async () => {
   const saved = new Map();
   const store = {
     async read(k) { return saved.get(k) ?? null; },
@@ -203,9 +203,6 @@ test('createWorkspacePage tolerates rolling-upgrade server skew on agent_handle 
         async *all() {},
         async create(body) {
           attempts.push(body);
-          if ('agent_handle' in body) {
-            throw Object.assign(Error('Unknown page field agent_handle'), { status: 400 });
-          }
           return { id: 'abc123456789', application: { id: appId }, api: 'https://tendriller.dev/api/agent/pages/abc123456789' };
         },
       },
@@ -215,9 +212,8 @@ test('createWorkspacePage tolerates rolling-upgrade server skew on agent_handle 
     agent_handle: 'demo-hub',
     newApplicationId: () => appId,
   });
-  assert.equal(attempts.length, 2, 'retried once without agent_handle against older server');
-  assert.equal('agent_handle' in attempts[0], true);
-  assert.equal('agent_handle' in attempts[1], false);
+  assert.equal(attempts.length, 1);
+  assert.equal(attempts[0].agent_handle, 'demo-hub');
   assert.equal(res.agent_handle, 'demo-hub', 'retained distinct handle locally in workspace');
 });
 

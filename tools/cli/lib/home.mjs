@@ -31,7 +31,7 @@ export async function resolveWorkspaceHomes(workspace, { signal } = {}) {
     const client = await workspace.client();
     const res = await client.home.get({ signal });
     if (res?.home) remote = res.home;
-  } catch { /* offline or older host: fall back to workspace pointers */ }
+  } catch { /* offline: fall back to workspace pointers */ }
 
   const decorate = entry => entry ? {
     ...entry,

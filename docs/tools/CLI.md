@@ -241,7 +241,7 @@ tendril hub runner [--actions .tendriller/hub-actions.mjs] [--scan-interval 30] 
 ```
 
 Resolves the project's hub from `--page`, `TENDRIL_HUB_PAGE`, or the nearest
-`.tendriller/hub.local.json` → `.tendriller-hub` → `.tendriller/hub.json`. Use `--local`
+`.tendriller/hub.local.json` → `.tendriller/hub.json`. Use `--local`
 (or `tendril hub connect` on a second machine) in public repos so your Hub `pageId` stays
 git-excluded via `.git/info/exclude`. See [Project Command Center](../PROJECT_HUB.md).
 

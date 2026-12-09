@@ -537,7 +537,7 @@ export async function openWorkspace({ root = findWorkspace(), fetch: fetcher, We
       if (!entry) return { handle: null, bio: '', explicit: false, ok: false, reason: 'page_unknown' };
       const activeEntries = entries.filter(([, meta]) => !ignoredPageIds.has(meta.id));
       const explicit = typeof entry.handle === 'string' && entry.handle.trim().length > 0;
-      // Only a single-page legacy workspace may inherit the workspace handle implicitly;
+      // Only a single-page workspace may inherit the workspace handle implicitly;
       // multi-page workspaces require every connected page to choose its own distinct handle.
       const candidate = explicit
         ? entry.handle.trim().replace(/^@+/u, '').toLowerCase()

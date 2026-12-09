@@ -77,21 +77,7 @@ export async function createWorkspacePage({ workspace, client, store, slug, name
     application: { id: intent.applicationId },
     slug,
   };
-  let created;
-  try {
-    created = await client.pages.create(createPayload, { signal });
-  } catch (error) {
-    // Rolling-upgrade skew tolerance: older servers reject optional `agent_handle` / `agent_bio` /
-    // `semantic_subdomain` on POST /api/agent/pages with 400 Unknown page field. Retry once without
-    // them while keeping the distinct per-page handle retained locally in tendriller.json.
-    if (error?.status === 400 && /Unknown page field (?:agent_(?:handle|bio)|semantic_subdomain)/i.test(String(error?.message ?? ''))
-      && (createPayload.agent_handle !== undefined || createPayload.agent_bio !== undefined || createPayload.semantic_subdomain !== undefined)) {
-      const { agent_handle: _h, agent_bio: _b, semantic_subdomain: _s, ...legacyPayload } = createPayload;
-      created = await client.pages.create(legacyPayload, { signal });
-    } else {
-      throw error;
-    }
-  }
+  const created = await client.pages.create(createPayload, { signal });
   if (created.application?.id !== intent.applicationId) throw uncertain();
   if (created.api !== undefined && new URL(created.api).origin !== service) throw fail('page_creation_service_mismatch', 'The created page does not belong to the retained service.');
   return workspace.registerPage(slug, { ...created, ...(intent.agent_handle ? { agent_handle: intent.agent_handle } : {}), ...(intent.agent_bio !== undefined ? { agent_bio: intent.agent_bio } : {}) });
