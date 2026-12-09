@@ -322,7 +322,7 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
     return done;
   }
   const put = async (bytes, mediaType) => session.content.put(bytes, (await isPrivateLog())
-    ? { visibility: 'private', durability: 'peer-only', deduplicate: true, mediaType }
+    ? { visibility: 'private', deduplicate: true, mediaType }
     : { visibility: 'public', mediaType });
 
   async function fetchVerified(ref, type, sha) {

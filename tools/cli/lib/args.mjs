@@ -8,7 +8,6 @@
 // with `Boolean(flags…)`, must be listed; no flag documented with a value may be.
 
 export const BOOLEAN = new Set([
-  'peer-only',
   "pretty", "help", "yes", "headed", "headless", "desktop", "show-url", "events",
   "check-network", "all", "check", "clear", "reassign", "swap", "writer", "admin", "inherit", "start-over",
   "open", "public", "latest", "pack", "verify", "closed-imports", "skip-dry-run", "wasi", "no-schema", "include-private-programs", "no-dedup",

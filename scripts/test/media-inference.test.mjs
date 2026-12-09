@@ -200,7 +200,7 @@ test('client backs off on local cache contention before sending exactly one appr
   const net = network(), session = net.endpoint(browser), calls = [], writes = [];
   const put = session.content.put;
   session.content.put = async (bytes, options) => {
-    writes.push({ bytes: bytes.slice(), mediaType: options.mediaType, durability: options.durability });
+    writes.push({ bytes: bytes.slice(), mediaType: options.mediaType });
     assert.equal(net.sent.filter(item => item.topic === topics.request).length, 0);
     if (writes.length === 1) throw Error('CONTENT_CACHE_CONTENTION');
     if (writes.length === 2) throw Object.assign(Error('Cache is busy'), { code: 'CONTENT_CACHE_CONTENTION' });
@@ -214,7 +214,6 @@ test('client backs off on local cache contention before sending exactly one appr
   const evidence = await candidate(), analysis = await client.analyze({ candidate: evidence });
   assert.equal(analysis.suggestion.text, 'Ready to review.');
   assert.equal(writes.length, 3);
-  assert.equal(writes[0].durability, 'peer-only');
   assert.deepEqual(writes, [writes[0], writes[0], writes[0]]);
   assert.equal(calls.length, 1);
   assert.equal(net.sent.filter(item => item.topic === topics.request).length, 1);
@@ -333,13 +332,6 @@ test('maximum inference payloads cross a page log\'s relayed signals and content
   const pageSession = await open('acct:owner'), workerSession = await open('agent:worker');
   // The page device seals the page key to the worker's
   await host.syncAll();
-  const retained = [];
-  const retention = deferred();
-  cleanup.push(() => retention.resolve());
-  const retain = async reference => {
-    retained.push(reference);
-    await retention.promise;
-  };
   const sentRequests = [], sentReplies = [];
   const measured = (session, sent) => new Proxy(session, { get(target, key) {
     if (key !== 'signals') return Reflect.get(target, key);
@@ -371,22 +363,13 @@ test('maximum inference payloads cross a page log\'s relayed signals and content
   assert.deepEqual(received[0].bytes, bytes, 'Normalizing reference metadata must not transcode or alter bytes.');
   assert.deepEqual(result.suggestion, suggestion);
   assert.equal(client.phase, 'complete');
-  assert.equal(retained.length, 0, 'analysis registers no durable attachment retention');
-  // The notes Save path invokes the same retention action for the already
-  // analyzed reference. The hosted worker routes this extension to retain.
+  // The notes Save path reuses the already analyzed reference without storing the bytes again.
   const saveSignal = new AbortController().signal;
-  const saving = preparePhotoSource({
+  const saved = await preparePhotoSource({
     applicationId: pageSession.applicationId,
-    content: pageSession.content,
-    extensions: { call: (name, args) => {
-      assert.equal(name, 'attachments.retain');
-      return retain(...args);
-    } },
+    content: { put() { assert.fail('Save must not store an analyzed photo a second time'); } },
   }, { candidate: evidence, source: result.source, signal: saveSignal });
-  await until(() => retained.length === 1);
-  retention.resolve();
-  assert.deepEqual(retained, [result.source.reference]);
-  assert.equal((await saving).reference.id, result.source.reference.id);
+  assert.equal(saved.reference.id, result.source.reference.id);
   assert.equal(received[0].prompt, prompt); assert.deepEqual(received[0].context, evidence.context);
   assert.equal(sentRequests.length, 1); assert.equal(sentReplies.length, 1);
   // The log service relays a signal of at most 64 KiB; both directions fit well within it
