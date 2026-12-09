@@ -292,7 +292,7 @@ test('source-qualified graph carries the current plugin guidance and detects ZIP
       'review/support/participant-lifecycle.mjs', 'review/support/native-page.mjs', 'review/native-page.mjs',
       'review/support/page-worker.mjs', 'review/support/boot-fetch.mjs', 'review/support/prepare-host.mjs',
       'review/support/publish.mjs', 'review/support/page-data.mjs', 'review/support/page-api.mjs',
-      'review/support/browser-profile.mjs', 'review/connection.mjs', 'review/support/devices-view.mjs', 'review/support/access-feedback.mjs', 'review/ui/design.mjs', 'review/helpers/router.mjs',
+      'review/support/browser-profile.mjs', 'review/connection.mjs', 'review/support/devices-view.mjs', 'review/support/name-line.mjs', 'review/support/member-names.mjs', 'review/helpers/member-names.mjs', 'review/support/access-feedback.mjs', 'review/ui/design.mjs', 'review/helpers/router.mjs',
       'review/support/passkey.mjs', 'review/support/hosted-mcp.mjs',
       'plugin.json', 'mcp.json', 'assets/icon.png', skill]);
   assert.deepEqual(execFileSync('unzip', ['-p', join(f.root,'dist',plugin.file), 'review/support/participant-lifecycle.mjs']), readFileSync(join(f.root,'docs/tutorial/shared/participant-lifecycle.mjs')));

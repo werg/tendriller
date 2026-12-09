@@ -27,6 +27,10 @@ export const REVIEW_FIXTURE_FILES = [
   ['support/browser-profile.mjs', 'docs/tutorial/shared/helpers/browser-profile.mjs'],
   ['connection.mjs', 'docs/tutorial/shared/connection.mjs'],
   ['support/devices-view.mjs', 'docs/tutorial/shared/helpers/devices-view.mjs'],
+  ['support/name-line.mjs', 'docs/tutorial/shared/helpers/name-line.mjs'],
+  // name-line.mjs (in support/) and ui/design.mjs (as ../helpers/) both read the member names
+  ['support/member-names.mjs', 'docs/tutorial/shared/helpers/member-names.mjs'],
+  ['helpers/member-names.mjs', 'docs/tutorial/shared/helpers/member-names.mjs'],
   ['support/access-feedback.mjs', 'docs/tutorial/shared/helpers/access-feedback.mjs'],
   ['ui/design.mjs', 'docs/tutorial/shared/ui/design.mjs'],
   ['helpers/router.mjs', 'docs/tutorial/shared/helpers/router.mjs'],
