@@ -21,7 +21,7 @@ import { renderAuthControls } from './accounts/local-auth';
 import { servicePage } from './accounts/ui';
 import { requireWritesOpen } from './service-state';
 import { provisionTeamHomeWithSteward } from './steward';
-import { announceTeamRoster } from './team-roster';
+import { announceTeamRoster, bumpTeamRoster, retryTeamRosterIfDue } from './team-roster';
 import { PUBLIC_CORS_HEADERS } from './upstream-hints';
 import { pageOriginForLabel, publicBase } from './urls';
 
@@ -107,18 +107,21 @@ async function requireTeamRole(
   accountId: string,
   allowed: readonly TeamRole[],
 ): Promise<{ team: { id: string; slug: string; name: string; description: string; home_tendril_id: string | null; home_log_id: string | null; plan: string; external_org_scope: string | null; created_at: number }; role: TeamRole }> {
-  const team = await env.ACCOUNTS.prepare(
-    'SELECT id, slug, name, description, home_tendril_id, home_log_id, plan, external_org_scope, created_at FROM teams WHERE slug = ?',
+  const row = await env.ACCOUNTS.prepare(
+    'SELECT id, slug, name, description, home_tendril_id, home_log_id, plan, external_org_scope, created_at, roster_retry_at FROM teams WHERE slug = ?',
   ).bind(slug.toLowerCase()).first<{
     id: string; slug: string; name: string; description: string;
     home_tendril_id: string | null; home_log_id: string | null;
-    plan: string; external_org_scope: string | null; created_at: number;
+    plan: string; external_org_scope: string | null; created_at: number; roster_retry_at: number | null;
   }>();
-  if (!team) throw new HttpError(404, 'team_not_found', `Team "${slug}" was not found.`);
+  if (!row) throw new HttpError(404, 'team_not_found', `Team "${slug}" was not found.`);
+  const { roster_retry_at: rosterRetryAt, ...team } = row;
   const mem = await teamMembership(env, team.id, accountId);
   if (!mem || !allowed.includes(mem.role)) {
     throw new HttpError(403, 'team_permission_required', 'You do not have permission to manage this team.');
   }
+  // A roster change the team's Home did not take yet is retried by the next request that touches the team
+  await retryTeamRosterIfDue(env, { id: team.id, home: team.home_tendril_id, retryAt: rosterRetryAt });
   return { team, role: mem.role };
 }
 
@@ -189,9 +192,10 @@ export async function createTeam(
        VALUES (?, ?, 'owner', ?, ?, ?, NULL)`,
     ).bind(teamId, accountId, creatorHomeLogId, now, accountId),
     env.ACCOUNTS.prepare('UPDATE tendrils SET owner_team_id = ? WHERE id = ?').bind(teamId, home.id),
+    bumpTeamRoster(env, teamId, now),
   ]);
   // The team's roster log starts with its creator (team-roster.ts)
-  await announceTeamRoster(env, home.id);
+  await announceTeamRoster(env, { id: teamId, home: home.id });
 
   const origin = publicBase(env);
   return {
@@ -348,13 +352,16 @@ export async function upsertTeamMember(
     : null;
   const homeLogId = typeof input.homeLogId === 'string' && HEX64_RE.test(input.homeLogId) ? input.homeLogId : null;
 
-  await env.ACCOUNTS.prepare(
-    `UPDATE team_members
-     SET role = ?, home_log_id = COALESCE(?, home_log_id), expires_at = ?
-     WHERE team_id = ? AND account_id = ?`,
-  ).bind(role, homeLogId, expiresAt, team.id, targetAccountId).run().catch(teamMembershipFailure);
+  await env.ACCOUNTS.batch([
+    env.ACCOUNTS.prepare(
+      `UPDATE team_members
+       SET role = ?, home_log_id = COALESCE(?, home_log_id), expires_at = ?
+       WHERE team_id = ? AND account_id = ?`,
+    ).bind(role, homeLogId, expiresAt, team.id, targetAccountId),
+    bumpTeamRoster(env, team.id, now),
+  ]).catch(teamMembershipFailure);
   // Logs that follow the team's roster give the new role (and expiry) at once
-  await announceTeamRoster(env, team.home_tendril_id);
+  await announceTeamRoster(env, { id: team.id, home: team.home_tendril_id });
 
   return { updated: true, team_id: team.id, account_id: targetAccountId, role, expires_at: expiresAt, home_log_id: homeLogId };
 }
@@ -392,9 +399,10 @@ export async function removeTeamMember(env: Env, actorAccountId: string, slug: s
     env.ACCOUNTS.prepare(`UPDATE tendrils SET owner_account=(${successor})
       WHERE owner_team_id=? AND owner_account=?`).bind(team.id,targetAccountId,team.id,targetAccountId),
     env.ACCOUNTS.prepare('DELETE FROM team_members WHERE team_id = ? AND account_id = ?').bind(team.id,targetAccountId),
+    bumpTeamRoster(env, team.id, now),
   ]).catch(teamMembershipFailure);
   // Logs that follow the team's roster (its Home, its pages) take the member's roles away now
-  await announceTeamRoster(env, team.home_tendril_id);
+  await announceTeamRoster(env, { id: team.id, home: team.home_tendril_id });
 
   // Immediately revoke ALL host page sessions (owner + guest) for the removed member across team pages.
   const teamPages = await env.ACCOUNTS.prepare('SELECT id FROM tendrils WHERE owner_team_id = ?')
@@ -459,8 +467,9 @@ export async function deleteTeam(env: Env, actorAccountId: string, slug: string)
     env.ACCOUNTS.prepare('DELETE FROM team_invites WHERE team_id = ?').bind(team.id),
     env.ACCOUNTS.prepare('DELETE FROM team_members WHERE team_id = ?').bind(team.id),
   ]);
-  // The roster log's last cut lists nobody: pages that followed it give no role through it
-  await announceTeamRoster(env, team.home_tendril_id);
+  // The roster log's last cut lists nobody: pages that followed it give no role through it (the team
+  // row is gone, so this one is not retried; the Home publishes it when it next opens)
+  await announceTeamRoster(env, { id: team.id, home: team.home_tendril_id });
 
   // Immediately revoke host page sessions for every former teammate who is not the page's personal owner.
   const revocations: Promise<unknown>[] = [];
@@ -599,6 +608,7 @@ export async function acceptTeamInvite(env: Env, accountId: string, accountEmail
     env.ACCOUNTS.prepare(
       'UPDATE team_invites SET redeemed_by = ?, redeemed_at = ? WHERE id = ? AND redeemed_at IS NULL AND revoked_at IS NULL AND expires_at > ?',
     ).bind(accountId, now, row.id, now),
+    bumpTeamRoster(env, row.team_id, now),
   ]);
   if (!claimed.meta.changes) {
     // A concurrent retry by this recipient may have completed the transaction.
@@ -609,7 +619,7 @@ export async function acceptTeamInvite(env: Env, accountId: string, accountEmail
   const member = await teamMembership(env, row.team_id, accountId, now);
   if (!member) throw new HttpError(410, 'invite_unavailable', 'Your team access has changed. Ask a team manager for a new invitation.');
   // The new member holds its roster role on the team's Home and pages at first sign-in
-  await announceTeamRoster(env, row.home_tendril_id);
+  await announceTeamRoster(env, { id: row.team_id, home: row.home_tendril_id });
   const finalRole = member.role;
   return {
     joined: true,

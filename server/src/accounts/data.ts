@@ -3,7 +3,7 @@ import { serviceSession } from "./auth";
 import { sessionCookieHeader } from "./local-auth";
 import { errorResponse, HttpError, readBody } from "../http";
 import { publicBase } from "../urls";
-import { announceTeamRoster } from "../team-roster";
+import { announceTeamRoster, bumpTeamRoster } from "../team-roster";
 
 type FileRow = { hash: string; size: number };
 type TendrilExport = { id: string; stored_files: FileRow[]; [key: string]: unknown };
@@ -92,15 +92,16 @@ export async function deleteAccountWithChecks(env: Env, account: string, confirm
   if (results.some(result => result.status === "rejected")) {
     throw new HttpError(503, "retry", "Some tendrils could not be deleted. Retry account deletion.");
   }
-  // The account's teams (its memberships go with it): their rosters are published again below
-  const rosterHomes = await env.ACCOUNTS.prepare(
-    "SELECT DISTINCT t.home_tendril_id AS home FROM teams t JOIN team_members tm ON tm.team_id = t.id WHERE tm.account_id = ? AND t.home_tendril_id IS NOT NULL",
-  ).bind(account).all<{ home: string }>().catch(() => ({ results: [] as { home: string }[] }));
+  // The account's teams (its memberships go with it): their rosters change in the same batch
+  const rosterTeams = await env.ACCOUNTS.prepare(
+    "SELECT DISTINCT t.id, t.home_tendril_id AS home FROM teams t JOIN team_members tm ON tm.team_id = t.id WHERE tm.account_id = ?",
+  ).bind(account).all<{ id: string; home: string | null }>().catch(() => ({ results: [] as { id: string; home: string | null }[] }));
   await env.ACCOUNTS.batch([
+    ...(rosterTeams.results ?? []).map(team => bumpTeamRoster(env, team.id)),
     env.ACCOUNTS.prepare('DELETE FROM page_session_revocations WHERE account_id=?').bind(account),
     env.ACCOUNTS.prepare("DELETE FROM accounts WHERE id = ?").bind(account),
   ]);
-  await Promise.all((rosterHomes.results ?? []).map(r => announceTeamRoster(env, r.home)));
+  await Promise.all((rosterTeams.results ?? []).map(team => announceTeamRoster(env, team)));
 }
 
 export async function accountData(req: Request, env: Env, url: URL): Promise<Response> {

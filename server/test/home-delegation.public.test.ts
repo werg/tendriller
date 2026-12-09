@@ -299,4 +299,97 @@ describe("Home's list of people and the team's roster, followed by the account's
       for (const a of apps) await a.close().catch(() => {});
     }
   });
+  it("retries a roster change the team's Home did not take: a team page opening, or the scheduled sweep, lands it with no other membership change", async () => {
+    const homeHandle = await create();
+    const account = homeHandle.account!;
+    const p = await createPage({ token: homeHandle.token, agent: homeHandle.agent });
+    const pageCookie = await ownerCookie(p, account);
+    const teamId = `team${crypto.randomUUID().replace(/-/gu, '').slice(0, 12)}`;
+    const slug = `q-${teamId.slice(4, 12)}`;
+    const now = Date.now();
+    const db = env.ACCOUNTS!;
+    const lead = crypto.randomUUID(), member = crypto.randomUUID();
+    for (const id of [lead, member]) await db.prepare('INSERT INTO accounts (id, created_at, email) VALUES (?, ?, ?)').bind(id, now, `${id}@example.com`).run();
+    await db.prepare("INSERT INTO teams (id, slug, name, home_tendril_id, created_by_account, created_at, updated_at) VALUES (?, ?, 'Team', ?, ?, ?, ?)")
+      .bind(teamId, slug, homeHandle.id, account, now, now).run();
+    await db.prepare('UPDATE tendrils SET owner_team_id = ? WHERE id = ?').bind(teamId, p.id).run();
+    for (const [id, role] of [[account, 'owner'], [lead, 'admin'], [member, 'member']] as const) {
+      await db.prepare('INSERT INTO team_members (team_id, account_id, role, joined_at) VALUES (?, ?, ?, ?)').bind(teamId, id, role, now).run();
+    }
+    const pageSide = as(p, pageCookie);
+    const apps: LogApplicationSession[] = [];
+    const rosterRow = () => db.prepare('SELECT roster_revision AS revision, roster_published_revision AS published, roster_retry_at AS retryAt, roster_retries AS retries FROM teams WHERE id = ?')
+      .bind(teamId).first<{ revision: number; published: number; retryAt: number | null; retries: number }>();
+    // Home's object fails to publish while its roster record names a log it does not hold
+    const record = await inDO(homeHandle.id, async t => {
+      const { ensureTeamRosterLog } = await import('../src/team-roster');
+      await ensureTeamRosterLog(t);
+      return t.db.get<{ teamId: string; logId: string; secret: string }>('team_roster_log', null as never);
+    });
+    const breakHome = () => inDO(homeHandle.id, t => { t.db.set('team_roster_log', { ...record, logId: 'f'.repeat(64) }); });
+    const mendHome = () => inDO(homeHandle.id, t => { t.db.set('team_roster_log', record); });
+    try {
+      // The team page follows the roster, with the host's central keyring; the member holds writer
+      const info = (await pageSide.json('page')).body;
+      expect(info.rosterLogId).toBe(record.logId);
+      const pageApp = await privateLog(pageSide.client, info.sequencerPublicKeyHex, createLogIdentity({ accountId: account }));
+      apps.push(pageApp);
+      const offer = (await pageSide.json('page')).body.centralAccess as { keyring: string; wrapKey: string };
+      await pageApp.admitMember({ principalHex: offer.keyring, role: 'key-courier', accountId: 'keyring:central', wrapKeyHex: offer.wrapKey });
+      await pageApp.importView({ alias: 'roster', sourceHost: connectLogService(`${logBase(p)}/roster`, { fetch: pageSide.fetcher, webSocket: false }), sourceLogId: record.logId, viewName: 'roster' });
+      await pageApp.setDelegation('roster', 'admin');
+      await pageApp.setDefaultJoinRole(null);
+      const memberKey = createLogIdentity({ accountId: member });
+      const attestation = await inDO(p.id, async t => {
+        const { logServiceHost } = await import('../src/log-service');
+        return logServiceHost(t).service.issueJoinAttestation(pageApp.logId, { deviceHex: memberKey.publicKeyHex, accountId: member, issuedAtMs: Date.now() });
+      });
+      const memberApp = await LogApplicationSession.open({ genesis: await pageSide.client.genesisOf(pageApp.logId), identity: memberKey, host: pageSide.client, store: new MemoryBytesStore(), syncIntervalMs: 0, sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }) });
+      apps.push(memberApp);
+      await memberApp.join({ accountId: member, attestation });
+      expect(memberApp.isWriter()).toBe(true);
+      await eventually(() => inDO(homeHandle.id, t => t.db.get<{ pageId: string }[]>('home_delegation_followers', [])), f => f.some(x => x.pageId === p.id));
+      for (const a of apps.splice(0)) await a.close();
+      const roleOnPage = () => inDO(p.id, async t => {
+        const { logServiceHost } = await import('../src/log-service');
+        const { effectiveRole } = await import('@chronolog/peer-session/log-service');
+        const service = logServiceHost(t).service;
+        return effectiveRole(await service.authorityRegisters(pageApp.logId), await service.genesisOf(pageApp.logId), memberKey.publicKeyHex);
+      });
+      const roster = () => inDO(homeHandle.id, async t => {
+        const { logServiceHost } = await import('../src/log-service');
+        return parseDelegationViewEntries((await logServiceHost(t).service.readExportedView(record.logId, 'roster')).entries).map(g => [g.accountId, g.role]);
+      });
+
+      // Home's object refuses: the removal is recorded as pending, with a retry set back
+      await breakHome();
+      const { removeTeamMember, upsertTeamMember } = await import('../src/teams');
+      await removeTeamMember(env, account, slug, member);
+      const pending = await rosterRow();
+      expect(pending!.published).toBeLessThan(pending!.revision);
+      expect(pending!.retries).toBe(1);
+      expect(pending!.retryAt).toBeGreaterThan(Date.now());
+      expect(await roleOnPage()).toBe('writer');
+      // Home recovers; nobody changes the team. The page's owner opening it lands the change
+      await mendHome();
+      expect((await pageSide.json('page')).status).toBe(200);
+      expect(await eventually(roleOnPage, role => role === null)).toBeNull();
+      expect(await rosterRow()).toMatchObject({ published: pending!.revision, retryAt: null, retries: 0 });
+
+      // Again, and this time the scheduled sweep lands it once the retry is due
+      await breakHome();
+      await upsertTeamMember(env, account, slug, { accountId: lead, role: 'member' });
+      expect((await rosterRow())!.retryAt).not.toBeNull();
+      await mendHome();
+      const { retryTeamRosters } = await import('../src/team-roster');
+      await retryTeamRosters(env, Date.now() + 3_600_000);
+      expect(await roster()).toContainEqual([lead, 'writer']);
+      const landed = await rosterRow();
+      expect(landed).toMatchObject({ published: landed!.revision, retryAt: null, retries: 0 });
+      const moved = await inDO(p.id, async t => (await (await import('../src/log-service')).logServiceHost(t).service.authorityRegisters(pageApp.logId)).imports.get('roster')?.grants?.get(`account:${lead}`)?.role);
+      expect(moved).toBe('writer');
+    } finally {
+      for (const a of apps) await a.close().catch(() => {});
+    }
+  });
 });
