@@ -4,15 +4,10 @@ import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build as esbuild } from 'esbuild';
-import {
-  createApplicationSession,
-  createLiveView,
-  createLogGenesis,
-  openApplicationDevice,
-} from '@chronolog/peer-session';
-import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
+import { createLiveView } from '@chronolog/peer-session';
 import { NODE_PREVIEW_PLUGINS, renderEditableSitePages } from '../copy-editor-app/build.mjs';
 import { definition, deriveCopyState, imports, topics } from '../copy-editor-app/domain.mjs';
+import { pageClient, pageLogHost } from './page-log-fixture.mjs';
 import {
   computeCopyEditorFingerprint,
   createDebouncedRepublisher,
@@ -114,24 +109,11 @@ test('copy-editor renders all site pages with valid site-copy.json keys and zero
   }
 });
 
-test('copy-editor Chronolog session handles putEdit, undoEdit, submitBatch, and markApplied', async () => {
-  const admin = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
-  const created = await createLogGenesis({
-    creator: { publicKey: admin.identity.publicKey, wrapKey: admin.wrapKey.publicKey, reader: true, writer: true, administrator: true, publisher: true },
-    privateLog: true,
-    imports,
-    topics,
-  });
-
-  const session = await createApplicationSession({
-    device: admin,
-    genesis: created.genesisBytes,
-    casNodes: created.casNodes,
-    epochKeys: new Map([[0, created.epoch0Key]]),
-    definition,
-  });
-
-  try {
+test('copy-editor page log handles putEdit, undoEdit, submitBatch, and markApplied', { timeout: 30_000 }, async t => {
+  const host = pageLogHost();
+  t.after(() => host.close());
+  const session = pageClient(await host.open({ imports, topics, definition }), definition);
+  {
     const op1 = await session.command('putEdit', {
       key: 'home.hero.title',
       before: 'A face for your agent',
@@ -187,8 +169,6 @@ test('copy-editor Chronolog session handles putEdit, undoEdit, submitBatch, and 
     snap = (await session.query('state', null)).value;
     assert.equal(snap.submitted.length, 0);
     assert.equal(snap.batches.length, 1);
-  } finally {
-    await session.close();
   }
 });
 
