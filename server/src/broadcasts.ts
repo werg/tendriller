@@ -147,23 +147,21 @@ export async function publicBroadcastKeys(env: Env): Promise<{ issuer: string; k
     byKid.set(extra.kid, extra);
   }
   if (env.ACCOUNTS) {
-    try {
-      const rows = await env.ACCOUNTS.prepare('SELECT public_key_json FROM broadcast_keys ORDER BY active DESC, created_at DESC LIMIT 16')
-        .all<{ public_key_json: string }>();
-      for (const row of rows.results) {
-        try {
-          const parsed = JSON.parse(row.public_key_json) as unknown;
-          if (validateBroadcastKey(parsed) && !byKid.has(parsed.kid)) {
-            byKid.set(parsed.kid, { kid: parsed.kid, alg: parsed.alg, publicKey: parsed.publicKey });
-          }
-        } catch { /* ignore corrupt row */ }
-      }
-      if (byKid.size === 0 && !env.BROADCAST_SIGNING_KEY?.trim()) {
-        const key = await ensureSigningKey(env);
-        const pub = publicBroadcastKeyFromPrivate(key);
-        byKid.set(pub.kid, pub);
-      }
-    } catch { /* table not yet applied in partial migration tests */ }
+    const rows = await env.ACCOUNTS.prepare('SELECT public_key_json FROM broadcast_keys ORDER BY active DESC, created_at DESC LIMIT 16')
+      .all<{ public_key_json: string }>();
+    for (const row of rows.results) {
+      try {
+        const parsed = JSON.parse(row.public_key_json) as unknown;
+        if (validateBroadcastKey(parsed) && !byKid.has(parsed.kid)) {
+          byKid.set(parsed.kid, { kid: parsed.kid, alg: parsed.alg, publicKey: parsed.publicKey });
+        }
+      } catch { /* ignore corrupt row */ }
+    }
+    if (byKid.size === 0 && !env.BROADCAST_SIGNING_KEY?.trim()) {
+      const key = await ensureSigningKey(env);
+      const pub = publicBroadcastKeyFromPrivate(key);
+      byKid.set(pub.kid, pub);
+    }
   }
   const value = { issuer, keys: [...byKid.values()] };
   if (env.ACCOUNTS) keysCache.set(env.ACCOUNTS, { key: cacheSig, expiresAt: Date.now() + BROADCAST_CACHE_TTL_MS, value });
@@ -305,74 +303,69 @@ export async function syncReleaseBroadcasts(env: Env, options: { now?: number; f
     syncedDbs.add(env.ACCOUNTS);
     return { synced: 0 };
   }
-  try {
-    const placeholders = candidates.map(() => '?').join(',');
-    const existingRows = await env.ACCOUNTS.prepare(`SELECT id FROM system_broadcasts WHERE id IN (${placeholders})`)
-      .bind(...candidates.map(c => c.broadcast!.id)).all<{ id: string }>();
-    const existingIds = new Set(existingRows.results.map(r => r.id));
-    const missing = candidates.filter(c => !existingIds.has(c.broadcast!.id));
-    if (!missing.length) {
-      syncedDbs.add(env.ACCOUNTS);
-      return { synced: 0 };
-    }
-    const signingKey = await ensureSigningKey(env);
-    const issuer = issuerOrigin(env);
-    let synced = 0;
-    // Publish oldest-to-newest so monotonic seq matches chronological release order.
-    for (const entry of [...missing].reverse()) {
-      const spec = entry.broadcast!;
-      const docsUrl = resolveEntryDocsUrl(issuer, spec.docs_path);
-      const inserted = await env.ACCOUNTS.prepare(`INSERT OR IGNORE INTO system_broadcasts (
-          id, kind, severity, audiences, title, summary, body, docs_url, action_json, match_json,
-          dismissible, issuer, payload_json, signature_alg, signature_kid, signature_b64, created_by, created_at, expires_at, superseded_by
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', 'ML-DSA-65', ?, '', 'release', ?, ?, NULL) RETURNING seq`)
-        .bind(
-          spec.id, spec.kind, spec.severity, JSON.stringify(spec.audiences), spec.title, spec.summary, spec.body,
-          docsUrl, spec.action ? JSON.stringify(spec.action) : null, spec.match ? JSON.stringify(spec.match) : null,
-          spec.dismissible ? 1 : 0, issuer, signingKey.kid, now, spec.expires_at,
-        ).first<{ seq: number }>();
-      if (!inserted) continue;
-      const payload: BroadcastPayload = {
-        schema_version: BROADCAST_SCHEMA_VERSION,
-        id: spec.id,
-        seq: inserted.seq,
-        issuer,
-        kind: spec.kind,
-        severity: spec.severity,
-        audiences: spec.audiences,
-        title: spec.title,
-        summary: spec.summary,
-        body: spec.body,
-        docs_url: docsUrl,
-        action: spec.action,
-        match: spec.match,
-        dismissible: spec.dismissible,
-        created_at: now,
-        expires_at: spec.expires_at,
-        superseded_by: null,
-      };
-      const signed = await signBroadcastPayload(payload, signingKey);
-      const stmts = [
-        env.ACCOUNTS.prepare('UPDATE system_broadcasts SET payload_json = ?, signature_alg = ?, signature_kid = ?, signature_b64 = ? WHERE id = ?')
-          .bind(JSON.stringify(payload), signed.signature.alg, signed.signature.kid, signed.signature.sig, spec.id),
-        env.ACCOUNTS.prepare('INSERT INTO audit_log (id, actor, action, subject, reason, created_at) VALUES (?, ?, ?, ?, ?, ?)')
-          .bind(crypto.randomUUID(), 'release', 'broadcast_publish', spec.id, `release/${entry.slug}: ${spec.title}`, now),
-      ];
-      if (spec.supersedes_id) {
-        stmts.push(
-          env.ACCOUNTS.prepare('UPDATE system_broadcasts SET superseded_by = ? WHERE id = ? AND superseded_by IS NULL')
-            .bind(spec.id, spec.supersedes_id),
-        );
-      }
-      await env.ACCOUNTS.batch(stmts);
-      synced++;
-    }
+  const placeholders = candidates.map(() => '?').join(',');
+  const existingRows = await env.ACCOUNTS.prepare(`SELECT id FROM system_broadcasts WHERE id IN (${placeholders})`)
+    .bind(...candidates.map(c => c.broadcast!.id)).all<{ id: string }>();
+  const existingIds = new Set(existingRows.results.map(r => r.id));
+  const missing = candidates.filter(c => !existingIds.has(c.broadcast!.id));
+  if (!missing.length) {
     syncedDbs.add(env.ACCOUNTS);
-    return { synced };
-  } catch {
-    // Non-fatal if broadcasts migration is absent in minimal test fixtures.
     return { synced: 0 };
   }
+  const signingKey = await ensureSigningKey(env);
+  const issuer = issuerOrigin(env);
+  let synced = 0;
+  // Publish oldest-to-newest so monotonic seq matches chronological release order.
+  for (const entry of [...missing].reverse()) {
+    const spec = entry.broadcast!;
+    const docsUrl = resolveEntryDocsUrl(issuer, spec.docs_path);
+    const inserted = await env.ACCOUNTS.prepare(`INSERT OR IGNORE INTO system_broadcasts (
+        id, kind, severity, audiences, title, summary, body, docs_url, action_json, match_json,
+        dismissible, issuer, payload_json, signature_alg, signature_kid, signature_b64, created_by, created_at, expires_at, superseded_by
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', 'ML-DSA-65', ?, '', 'release', ?, ?, NULL) RETURNING seq`)
+      .bind(
+        spec.id, spec.kind, spec.severity, JSON.stringify(spec.audiences), spec.title, spec.summary, spec.body,
+        docsUrl, spec.action ? JSON.stringify(spec.action) : null, spec.match ? JSON.stringify(spec.match) : null,
+        spec.dismissible ? 1 : 0, issuer, signingKey.kid, now, spec.expires_at,
+      ).first<{ seq: number }>();
+    if (!inserted) continue;
+    const payload: BroadcastPayload = {
+      schema_version: BROADCAST_SCHEMA_VERSION,
+      id: spec.id,
+      seq: inserted.seq,
+      issuer,
+      kind: spec.kind,
+      severity: spec.severity,
+      audiences: spec.audiences,
+      title: spec.title,
+      summary: spec.summary,
+      body: spec.body,
+      docs_url: docsUrl,
+      action: spec.action,
+      match: spec.match,
+      dismissible: spec.dismissible,
+      created_at: now,
+      expires_at: spec.expires_at,
+      superseded_by: null,
+    };
+    const signed = await signBroadcastPayload(payload, signingKey);
+    const stmts = [
+      env.ACCOUNTS.prepare('UPDATE system_broadcasts SET payload_json = ?, signature_alg = ?, signature_kid = ?, signature_b64 = ? WHERE id = ?')
+        .bind(JSON.stringify(payload), signed.signature.alg, signed.signature.kid, signed.signature.sig, spec.id),
+      env.ACCOUNTS.prepare('INSERT INTO audit_log (id, actor, action, subject, reason, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+        .bind(crypto.randomUUID(), 'release', 'broadcast_publish', spec.id, `release/${entry.slug}: ${spec.title}`, now),
+    ];
+    if (spec.supersedes_id) {
+      stmts.push(
+        env.ACCOUNTS.prepare('UPDATE system_broadcasts SET superseded_by = ? WHERE id = ? AND superseded_by IS NULL')
+          .bind(spec.id, spec.supersedes_id),
+      );
+    }
+    await env.ACCOUNTS.batch(stmts);
+    synced++;
+  }
+  syncedDbs.add(env.ACCOUNTS);
+  return { synced };
 }
 
 const VALID_CHANGELOG_CATEGORIES = new Set(['feature', 'deprecation', 'breaking', 'security']);
@@ -455,20 +448,14 @@ export async function listActiveBroadcasts(env: Env, options: {
     : options.audience
       ? [options.audience]
       : null;
-  let rows: BroadcastRow[] = [];
-  let maxSeq = 0;
-  try {
-    const [latest, active] = await Promise.all([
-      env.ACCOUNTS.prepare('SELECT COALESCE(MAX(seq), 0) AS max_seq FROM system_broadcasts').first<{ max_seq: number }>(),
-      env.ACCOUNTS.prepare(`SELECT * FROM system_broadcasts
-        WHERE revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?) AND seq > ? AND signature_b64 != ''
-        ORDER BY seq DESC LIMIT ?`).bind(now, since, limit * 2).all<BroadcastRow>(),
-    ]);
-    maxSeq = latest?.max_seq ?? 0;
-    rows = active.results;
-  } catch {
-    return { issuer, keys, latest_seq: 0, etag: '"bc-empty"', broadcasts: [] };
-  }
+  const [latest, active] = await Promise.all([
+    env.ACCOUNTS.prepare('SELECT COALESCE(MAX(seq), 0) AS max_seq FROM system_broadcasts').first<{ max_seq: number }>(),
+    env.ACCOUNTS.prepare(`SELECT * FROM system_broadcasts
+      WHERE revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?) AND seq > ? AND signature_b64 != ''
+      ORDER BY seq DESC LIMIT ?`).bind(now, since, limit * 2).all<BroadcastRow>(),
+  ]);
+  const maxSeq = latest?.max_seq ?? 0;
+  const rows = active.results;
   const signed: SignedBroadcast[] = [];
   for (const row of rows) {
     if (signed.length >= limit) break;
@@ -496,42 +483,34 @@ export async function listActiveBroadcasts(env: Env, options: {
 export async function listAllBroadcastsForAdmin(env: Env, limit = 50): Promise<StoredBroadcastRecord[]> {
   if (!env.ACCOUNTS) return [];
   await syncReleaseBroadcasts(env);
-  try {
-    const rows = await env.ACCOUNTS.prepare("SELECT * FROM system_broadcasts WHERE signature_b64 != '' ORDER BY seq DESC LIMIT ?")
-      .bind(limit).all<BroadcastRow>();
-    return rows.results.map(row => ({
-      ...rowToSigned(row),
-      created_by: row.created_by,
-      revoked_at: row.revoked_at,
-    }));
-  } catch {
-    return [];
-  }
+  const rows = await env.ACCOUNTS.prepare("SELECT * FROM system_broadcasts WHERE signature_b64 != '' ORDER BY seq DESC LIMIT ?")
+    .bind(limit).all<BroadcastRow>();
+  return rows.results.map(row => ({
+    ...rowToSigned(row),
+    created_by: row.created_by,
+    revoked_at: row.revoked_at,
+  }));
 }
 
-/** Lightweight readiness summary (isolate-cached 60s; never throws if migration hasn't run). */
+/** Lightweight readiness summary (isolate-cached 60s). */
 export async function broadcastSummary(env: Env): Promise<{ latestSeq: number; activeCount: number; criticalCount: number }> {
   if (!env.ACCOUNTS) return { latestSeq: 0, activeCount: 0, criticalCount: 0 };
   const cached = summaryCache.get(env.ACCOUNTS);
   if (cached && cached.expiresAt > Date.now()) return cached.value;
   await syncReleaseBroadcasts(env);
-  try {
-    const now = Date.now();
-    const row = await env.ACCOUNTS.prepare(`SELECT
-      COALESCE(MAX(seq), 0) AS latest_seq,
-      SUM(CASE WHEN revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?) AND signature_b64 != '' THEN 1 ELSE 0 END) AS active_count,
-      SUM(CASE WHEN revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?) AND signature_b64 != '' AND severity IN ('urgent', 'critical') THEN 1 ELSE 0 END) AS critical_count
-      FROM system_broadcasts`).bind(now, now).first<{ latest_seq: number; active_count: number | null; critical_count: number | null }>();
-    const value = {
-      latestSeq: row?.latest_seq ?? 0,
-      activeCount: row?.active_count ?? 0,
-      criticalCount: row?.critical_count ?? 0,
-    };
-    summaryCache.set(env.ACCOUNTS, { expiresAt: now + BROADCAST_CACHE_TTL_MS, value });
-    return value;
-  } catch {
-    return { latestSeq: 0, activeCount: 0, criticalCount: 0 };
-  }
+  const now = Date.now();
+  const row = await env.ACCOUNTS.prepare(`SELECT
+    COALESCE(MAX(seq), 0) AS latest_seq,
+    SUM(CASE WHEN revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?) AND signature_b64 != '' THEN 1 ELSE 0 END) AS active_count,
+    SUM(CASE WHEN revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?) AND signature_b64 != '' AND severity IN ('urgent', 'critical') THEN 1 ELSE 0 END) AS critical_count
+    FROM system_broadcasts`).bind(now, now).first<{ latest_seq: number; active_count: number | null; critical_count: number | null }>();
+  const value = {
+    latestSeq: row?.latest_seq ?? 0,
+    activeCount: row?.active_count ?? 0,
+    criticalCount: row?.critical_count ?? 0,
+  };
+  summaryCache.set(env.ACCOUNTS, { expiresAt: now + BROADCAST_CACHE_TTL_MS, value });
+  return value;
 }
 
 /** Record an agent's self-reported package/runtime versions in D1. */
@@ -569,38 +548,32 @@ export async function recordAgentVersions(env: Env, agentId: string, rawVersions
 
 export async function getAgentVersions(env: Env, agentId: string): Promise<(ClientVersions & { updated_at: number }) | null> {
   if (!env.ACCOUNTS) return null;
-  try {
-    const row = await env.ACCOUNTS.prepare('SELECT core_version, tools_version, chronolog_version, authority_version, node_version, kit_id, packages_json, updated_at FROM agent_versions WHERE agent_id = ?')
-      .bind(agentId).first<{ core_version: string | null; tools_version: string | null; chronolog_version: string | null; authority_version: string | null; node_version: string | null; kit_id: string | null; packages_json: string | null; updated_at: number }>();
-    if (!row) return null;
-    return {
-      ...(row.core_version ? { core: row.core_version } : {}),
-      ...(row.tools_version ? { tools: row.tools_version } : {}),
-      ...(row.chronolog_version ? { chronolog: row.chronolog_version } : {}),
-      ...(row.authority_version ? { authority: row.authority_version } : {}),
-      ...(row.node_version ? { node: row.node_version } : {}),
-      ...(row.kit_id ? { kit: row.kit_id } : {}),
-      ...(row.packages_json ? { packages: JSON.parse(row.packages_json) as Record<string, string> } : {}),
-      updated_at: row.updated_at,
-    };
-  } catch {
-    return null;
-  }
+  const row = await env.ACCOUNTS.prepare('SELECT core_version, tools_version, chronolog_version, authority_version, node_version, kit_id, packages_json, updated_at FROM agent_versions WHERE agent_id = ?')
+    .bind(agentId).first<{ core_version: string | null; tools_version: string | null; chronolog_version: string | null; authority_version: string | null; node_version: string | null; kit_id: string | null; packages_json: string | null; updated_at: number }>();
+  if (!row) return null;
+  return {
+    ...(row.core_version ? { core: row.core_version } : {}),
+    ...(row.tools_version ? { tools: row.tools_version } : {}),
+    ...(row.chronolog_version ? { chronolog: row.chronolog_version } : {}),
+    ...(row.authority_version ? { authority: row.authority_version } : {}),
+    ...(row.node_version ? { node: row.node_version } : {}),
+    ...(row.kit_id ? { kit: row.kit_id } : {}),
+    ...(row.packages_json ? { packages: JSON.parse(row.packages_json) as Record<string, string> } : {}),
+    updated_at: row.updated_at,
+  };
 }
 
 /** Record a page's latest published runtime version in D1 for fleet observability. */
 export async function recordPageVersion(env: Env, pageId: string, version: number, runtimeId: string, runtimeVersion: string, publishedAt: number): Promise<void> {
   if (!env.ACCOUNTS) return;
-  try {
-    await env.ACCOUNTS.prepare(`INSERT INTO page_versions (page_id, version, runtime_id, runtime_version, published_at)
-      VALUES (?, ?, ?, ?, ?)
-      ON CONFLICT(page_id) DO UPDATE SET
-        version = excluded.version,
-        runtime_id = excluded.runtime_id,
-        runtime_version = excluded.runtime_version,
-        published_at = excluded.published_at`)
-      .bind(pageId, version, runtimeId, runtimeVersion, publishedAt).run();
-  } catch { /* Non-fatal if table absent in minimal test fixtures */ }
+  await env.ACCOUNTS.prepare(`INSERT INTO page_versions (page_id, version, runtime_id, runtime_version, published_at)
+    VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(page_id) DO UPDATE SET
+      version = excluded.version,
+      runtime_id = excluded.runtime_id,
+      runtime_version = excluded.runtime_version,
+      published_at = excluded.published_at`)
+    .bind(pageId, version, runtimeId, runtimeVersion, publishedAt).run();
 }
 
 export interface FleetVersionSummary {
@@ -625,45 +598,41 @@ export async function fleetVersionSummary(env: Env): Promise<FleetVersionSummary
     pages: { published: 0, agentlessPublished: 0, byRuntime: [] },
   };
   if (!env.ACCOUNTS) return empty;
-  try {
-    const [agentTotals, byCore, byChronolog, byTools, pageTotals, byRuntime] = await Promise.all([
-      env.ACCOUNTS.prepare(`SELECT
-        (SELECT COUNT(*) FROM agents WHERE revoked_at IS NULL) AS total,
-        (SELECT COUNT(*) FROM agent_versions v JOIN agents a ON a.id = v.agent_id WHERE a.revoked_at IS NULL) AS reporting`).first<{ total: number; reporting: number }>(),
-      env.ACCOUNTS.prepare(`SELECT COALESCE(v.core_version, 'unknown') AS version, COUNT(*) AS count
-        FROM agent_versions v JOIN agents a ON a.id = v.agent_id WHERE a.revoked_at IS NULL
-        GROUP BY version ORDER BY count DESC, version DESC LIMIT 20`).all<{ version: string; count: number }>(),
-      env.ACCOUNTS.prepare(`SELECT COALESCE(v.chronolog_version, 'unknown') AS version, COUNT(*) AS count
-        FROM agent_versions v JOIN agents a ON a.id = v.agent_id WHERE a.revoked_at IS NULL
-        GROUP BY version ORDER BY count DESC, version DESC LIMIT 20`).all<{ version: string; count: number }>(),
-      env.ACCOUNTS.prepare(`SELECT COALESCE(v.tools_version, 'unknown') AS version, COUNT(*) AS count
-        FROM agent_versions v JOIN agents a ON a.id = v.agent_id WHERE a.revoked_at IS NULL
-        GROUP BY version ORDER BY count DESC, version DESC LIMIT 20`).all<{ version: string; count: number }>(),
-      env.ACCOUNTS.prepare(`SELECT
-        COUNT(*) AS published,
-        SUM(CASE WHEN NOT EXISTS (SELECT 1 FROM agent_grants g JOIN agents a ON a.id = g.agent_id WHERE g.page_id = pv.page_id AND a.revoked_at IS NULL) THEN 1 ELSE 0 END) AS agentless
-        FROM page_versions pv JOIN tendrils t ON t.id = pv.page_id WHERE t.state = 'active'`).first<{ published: number; agentless: number | null }>(),
-      env.ACCOUNTS.prepare(`SELECT pv.runtime_version AS version, pv.runtime_id AS runtimeId, COUNT(*) AS count
-        FROM page_versions pv JOIN tendrils t ON t.id = pv.page_id WHERE t.state = 'active'
-        GROUP BY pv.runtime_version, pv.runtime_id ORDER BY count DESC, pv.runtime_version DESC LIMIT 20`).all<{ version: string; runtimeId: string; count: number }>(),
-    ]);
-    return {
-      agents: {
-        total: agentTotals?.total ?? 0,
-        reporting: agentTotals?.reporting ?? 0,
-        byCore: byCore.results,
-        byChronolog: byChronolog.results,
-        byTools: byTools.results,
-      },
-      pages: {
-        published: pageTotals?.published ?? 0,
-        agentlessPublished: pageTotals?.agentless ?? 0,
-        byRuntime: byRuntime.results,
-      },
-    };
-  } catch {
-    return empty;
-  }
+  const [agentTotals, byCore, byChronolog, byTools, pageTotals, byRuntime] = await Promise.all([
+    env.ACCOUNTS.prepare(`SELECT
+      (SELECT COUNT(*) FROM agents WHERE revoked_at IS NULL) AS total,
+      (SELECT COUNT(*) FROM agent_versions v JOIN agents a ON a.id = v.agent_id WHERE a.revoked_at IS NULL) AS reporting`).first<{ total: number; reporting: number }>(),
+    env.ACCOUNTS.prepare(`SELECT COALESCE(v.core_version, 'unknown') AS version, COUNT(*) AS count
+      FROM agent_versions v JOIN agents a ON a.id = v.agent_id WHERE a.revoked_at IS NULL
+      GROUP BY version ORDER BY count DESC, version DESC LIMIT 20`).all<{ version: string; count: number }>(),
+    env.ACCOUNTS.prepare(`SELECT COALESCE(v.chronolog_version, 'unknown') AS version, COUNT(*) AS count
+      FROM agent_versions v JOIN agents a ON a.id = v.agent_id WHERE a.revoked_at IS NULL
+      GROUP BY version ORDER BY count DESC, version DESC LIMIT 20`).all<{ version: string; count: number }>(),
+    env.ACCOUNTS.prepare(`SELECT COALESCE(v.tools_version, 'unknown') AS version, COUNT(*) AS count
+      FROM agent_versions v JOIN agents a ON a.id = v.agent_id WHERE a.revoked_at IS NULL
+      GROUP BY version ORDER BY count DESC, version DESC LIMIT 20`).all<{ version: string; count: number }>(),
+    env.ACCOUNTS.prepare(`SELECT
+      COUNT(*) AS published,
+      SUM(CASE WHEN NOT EXISTS (SELECT 1 FROM agent_grants g JOIN agents a ON a.id = g.agent_id WHERE g.page_id = pv.page_id AND a.revoked_at IS NULL) THEN 1 ELSE 0 END) AS agentless
+      FROM page_versions pv JOIN tendrils t ON t.id = pv.page_id WHERE t.state = 'active'`).first<{ published: number; agentless: number | null }>(),
+    env.ACCOUNTS.prepare(`SELECT pv.runtime_version AS version, pv.runtime_id AS runtimeId, COUNT(*) AS count
+      FROM page_versions pv JOIN tendrils t ON t.id = pv.page_id WHERE t.state = 'active'
+      GROUP BY pv.runtime_version, pv.runtime_id ORDER BY count DESC, pv.runtime_version DESC LIMIT 20`).all<{ version: string; runtimeId: string; count: number }>(),
+  ]);
+  return {
+    agents: {
+      total: agentTotals?.total ?? 0,
+      reporting: agentTotals?.reporting ?? 0,
+      byCore: byCore.results,
+      byChronolog: byChronolog.results,
+      byTools: byTools.results,
+    },
+    pages: {
+      published: pageTotals?.published ?? 0,
+      agentlessPublished: pageTotals?.agentless ?? 0,
+      byRuntime: byRuntime.results,
+    },
+  };
 }
 
 /** Verify optional bearer BROADCAST_ADMIN_TOKEN for operator/CI broadcast API calls. */
