@@ -105,21 +105,21 @@ test('the inventory declares one pinned program for SQL mutations and complete r
   assert.equal(await deriveInventory(view), snapshot);
 });
 
-test('a fresh Inventory accepts an administrator grant', async () => {
-  const { createPhysicalSession } = await import('../../collaboration/test/physical-fixture.mjs');
+test('a fresh Inventory accepts an administrator grant', { timeout: 60_000 }, async t => {
+  const { pageClient, pageLogHost } = await import('./page-log-fixture.mjs');
   const domain = await import('../../test/fixtures/templates/inventory/domain.mjs');
-  const session = await createPhysicalSession(domain);
+  const host = pageLogHost();
+  t.after(() => host.close());
+  const session = pageClient(await host.open({ imports: domain.imports, topics: domain.topics, definition: domain.definition }), domain.definition);
   const admin = session.identity.publicKey;
-  try {
-    const initialized = await session.command('initialize', null);
-    assert.equal((await initialized.materialized()).outcome, 'accepted');
+  const initialized = await session.command('initialize', null);
+  assert.equal((await initialized.materialized()).outcome, 'accepted');
 
-    const grant = await session.command('grantBinWrites', { publicKey: admin });
-    assert.equal((await grant.materialized()).outcome, 'accepted');
-    const view = await session.readView();
-    try {
-      const result = await view.query('inventory', { query: 'sql', arguments: { sql: 'SELECT grantee, granted_by FROM bin_grants' } });
-      assert.deepEqual(result.rows, [[admin, admin]]);
-    } finally { view.release(); }
-  } finally { await session.close(); }
+  const grant = await session.command('grantBinWrites', { publicKey: admin });
+  assert.equal((await grant.materialized()).outcome, 'accepted');
+  const view = await session.readView();
+  try {
+    const result = await view.query('inventory', { query: 'sql', arguments: { sql: 'SELECT grantee, granted_by FROM bin_grants' } });
+    assert.deepEqual(result.rows, [[admin, admin]]);
+  } finally { view.release(); }
 });
