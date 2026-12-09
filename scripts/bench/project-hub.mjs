@@ -1,16 +1,16 @@
 #!/usr/bin/env node
 // Project Hub Performance & Scalability Benchmark (`scripts/bench/project-hub.mjs`).
 //
-// Measures real encrypted Chronolog (`privateLog: true` + QuickJS-NG + `sqlite-cas.wasm` + FTS5)
-// latencies, payload sizes, diff-gating speedup, and cold-peer replay under a realistic busy
-// multi-repo Project Command Center workload.
+// Measures a private page log (QuickJS-NG + `sqlite-cas.wasm` + FTS5, over Chronolog's log service
+// in memory) latencies, payload sizes, diff-gating speedup, and a cold device's sync and replay
+// under a realistic busy multi-repo Project Command Center workload.
 //
 // Run:
 //   node scripts/bench/project-hub.mjs
 //   node scripts/bench/project-hub.mjs --assert --json
 import { performance } from 'node:perf_hooks';
 import * as p from '@chronolog/peer-session';
-import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
+import { pageClient, pageLogHost } from '../test/page-log-fixture.mjs';
 import {
   createProjectHub,
   projectHubCommands,
@@ -25,24 +25,6 @@ const definition = p.defineApplication({
   commands: projectHubCommands,
   queries: projectHubQueries,
 });
-
-function framedPair() {
-  const stop = new AbortController(), queues = [[], []], wakes = [[], []];
-  let closed = false;
-  const side = idx => ({
-    signal: stop.signal,
-    async send(frame) { if (closed || stop.signal.aborted) return; queues[1 - idx].push(frame.slice()); wakes[1 - idx].splice(0).forEach(fn => fn()); },
-    async *frames(sig) {
-      const combined = sig ? AbortSignal.any([stop.signal, sig]) : stop.signal;
-      while (!combined.aborted) {
-        if (queues[idx].length) { yield queues[idx].shift(); continue; }
-        await new Promise(resolve => { const wake = () => { combined.removeEventListener('abort', wake); resolve(); }; wakes[idx].push(wake); combined.addEventListener('abort', wake, { once: true }); });
-      }
-    },
-    async close() { if (closed) return; closed = true; if (!stop.signal.aborted) stop.abort(); wakes.flat().forEach(fn => fn()); },
-  });
-  return [side(0), side(1)];
-}
 
 const pct = (samples, q) => {
   if (!samples.length) return 0;
@@ -61,25 +43,11 @@ async function timeOp(fn) {
 }
 
 export async function runProjectHubBench() {
-  const devA = await p.openApplicationDevice({ store: new MemoryBytesStore(), create: true });
-  const devCold = await p.openApplicationDevice({ store: new MemoryBytesStore(), create: true });
-  const created = await p.createLogGenesis({
-    creator: { publicKey: devA.identity.publicKey, wrapKey: devA.wrapKey.publicKey, reader: true, writer: true, administrator: true, publisher: true },
-    members: [{ publicKey: devCold.identity.publicKey, wrapKey: devCold.wrapKey.publicKey, reader: true, writer: true }],
-    privateLog: true,
-    imports: projectHubImports,
-    topics: projectHubTopics,
-  });
+  const host = pageLogHost();
+  // A device of the page's owner; the first creates the private log and binds the hub's topics
+  const open = async () => pageClient(await host.open({ imports: projectHubImports, topics: projectHubTopics, definition }), definition);
 
-  const open = dev => p.createApplicationSession({
-    device: dev,
-    definition,
-    genesis: created.genesisBytes,
-    casNodes: created.casNodes,
-    epochKeys: new Map([[0, created.epoch0Key]]),
-  });
-
-  const session = await open(devA);
+  const session = await open();
   const hub = createProjectHub(session);
 
   try {
@@ -211,21 +179,15 @@ export async function runProjectHubBench() {
 
     const audit = await hub.audit();
 
-    // Cold-peer full sync + replay of all ~400 operations
-    const cold = await open(devCold);
-    let coldReplayMs = 0;
-    try {
-      const [a, b] = framedPair();
-      const [linkA, linkB] = await Promise.all([session.connectPeer({ connection: a }), cold.connectPeer({ connection: b })]);
-      const t0 = performance.now();
-      await Promise.all([linkA.synchronize(), linkB.synchronize()]);
-      const coldView = (await cold.query('hubView', null)).value;
-      coldReplayMs = Number((performance.now() - t0).toFixed(2));
-      if (coldView.plans.length !== 25 || coldView.worktrees.length !== 50) throw Error('Cold replay incomplete');
-      await Promise.allSettled([linkA.close(), linkB.close(), a.close(), b.close()]);
-    } finally {
-      await cold.close();
-    }
+    // A cold device of the owner: join, sync from the log service and replay all ~400 operations
+    await session.sync();
+    const t0 = performance.now();
+    const cold = await open();
+    // The owner's first device delivers the new device its keys; the cold device then syncs and replays
+    await host.syncAll();
+    const coldView = (await cold.query('hubView', null)).value;
+    const coldReplayMs = Number((performance.now() - t0).toFixed(2));
+    if (coldView.plans.length !== 25 || coldView.worktrees.length !== 50) throw Error(`Cold replay incomplete: ${coldView.plans.length} plans, ${coldView.worktrees.length} worktrees`);
 
     return {
       dataset: {
@@ -257,7 +219,7 @@ export async function runProjectHubBench() {
       },
     };
   } finally {
-    await session.close();
+    await host.close();
   }
 }
 

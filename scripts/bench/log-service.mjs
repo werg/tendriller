@@ -1,15 +1,13 @@
 #!/usr/bin/env node
-// Unified Log Service (`@chronolog/peer-session/log-service` + `server/node-service.mjs`),
-// SQLite-CAS Clean Fork, and Memory Ceiling Benchmark.
+// Unified Log Service (`@chronolog/peer-session/log-service` + `server/node-service.mjs`)
+// and Memory Ceiling Benchmark.
 //
 // Measures hot paths that the notes-starter browser bench (`scripts/bench/run.mjs`) does not cover:
 //   1. Standalone Node 22+ persistent Log Service (`server/node-service.mjs`) over real HTTP:
 //      - `createLog` + 50-member `admitPrincipal` + `LogSession.bootFromHost()` (1-RTT boot + lockbox unwrap)
 //      - `LogSession.syncWithHost()` (20 ML-DSA-65 signed commands) + `pullAfter` + `reconcileUnsequenced`
 //      - `publishExportedView` + `proveExportedViewLookup` + `rotateGroupEpoch`
-//   2. Live `ApplicationSession` + `chronolog/sql` (`sqlite-cas.wasm` + FTS5) + `quickjs-ng`:
-//      - 150-row + FTS5 disclosure-scoped clean fork (`session.fork({ clean: true })`) with 0-leak byte scan
-//   3. Peak process RSS and JS heap ceilings (`peakRssMiB`).
+//   2. Peak process RSS and JS heap ceilings (`peakRssMiB`).
 //
 // Usage:
 //   node scripts/bench/log-service.mjs [--assert] [--out FILE]
@@ -18,14 +16,10 @@ import { dirname, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { parseArgs } from 'node:util';
 import {
-  createApplicationSession,
-  createLogGenesis,
   createPseudonym,
   generateEpochKey,
   groupEpoch,
   LogSession,
-  MemoryBytesStore,
-  openApplicationDevice,
   sealGroupLockbox,
 } from '@chronolog/peer-session';
 import {
@@ -237,91 +231,8 @@ async function benchNodeLogService() {
   }
 }
 
-async function benchSqliteCasCleanFork() {
-  const device = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
-  const created = await createLogGenesis({
-    creator: {
-      publicKey: device.identity.publicKey,
-      wrapKey: device.wrapKey.publicKey,
-      reader: true,
-      writer: true,
-      administrator: true,
-    },
-    privateLog: false,
-    topics: { db: { module: 'chronolog/sql' } },
-  });
-  const session = await createApplicationSession({
-    device,
-    genesis: created.genesisBytes,
-    casNodes: created.casNodes,
-  });
-  const SECRET = 'BENCH_CLEAN_FORK_SECRET_DO_NOT_LEAK_778899';
-  const ROW_COUNT = 150;
-  try {
-    await (await session.submit({
-      visibility: 'public',
-      updates: [{
-        topic: 'db',
-        input: {
-          command: 'migrate',
-          arguments: {
-            statements: [
-              'CREATE TABLE items (id INTEGER PRIMARY KEY, body TEXT NOT NULL)',
-              'CREATE VIRTUAL TABLE items_fts USING fts5(body)',
-            ],
-          },
-        },
-      }],
-    })).materialized();
-
-    const stmts = [
-      { sql: 'INSERT INTO items (id, body) VALUES (0, ?)', params: [SECRET] },
-      { sql: 'INSERT INTO items_fts (body) VALUES (?)', params: [SECRET] },
-    ];
-    for (let i = 1; i <= ROW_COUNT; i++) {
-      const body = `bench retained row ${i} with searchable content`;
-      stmts.push({ sql: 'INSERT INTO items (id, body) VALUES (?, ?)', params: [i, body] });
-      stmts.push({ sql: 'INSERT INTO items_fts (body) VALUES (?)', params: [body] });
-    }
-    await (await session.submit({
-      visibility: 'public',
-      updates: [{ topic: 'db', input: { command: 'exec', arguments: { statements: stmts } } }],
-    })).materialized();
-
-    await (await session.submit({
-      visibility: 'public',
-      updates: [{
-        topic: 'db',
-        input: {
-          command: 'exec',
-          arguments: {
-            statements: [
-              { sql: 'DELETE FROM items WHERE id = 0' },
-              { sql: 'DELETE FROM items_fts WHERE body = ?', params: [SECRET] },
-            ],
-          },
-        },
-      }],
-    })).materialized();
-
-    const t0 = performance.now();
-    const clean = await session.fork({ clean: true });
-    const cleanForkMs = Math.round((performance.now() - t0) * 100) / 100;
-
-    const needle = Buffer.from(SECRET, 'utf8');
-    let leakedNodes = 0;
-    for (const node of clean.casNodes) {
-      if (Buffer.from(node.bytes).includes(needle)) leakedNodes++;
-    }
-    return { rows: ROW_COUNT, cleanForkMs, casNodes: clean.casNodes.length, leakedNodes };
-  } finally {
-    await session.close();
-  }
-}
-
 const startedAt = new Date().toISOString();
 const nodeService = await benchNodeLogService();
-const sqliteCleanFork = await benchSqliteCasCleanFork();
 const mem = process.memoryUsage();
 const ruMaxRssMiB = (process.resourceUsage?.().maxRSS ?? 0) / 1024;
 const rssMiB = mem.rss / (1024 * 1024);
@@ -337,7 +248,6 @@ const budgets = {
   reconcileP95Ms: 150,
   exportProofMs: 300,
   rotateEpochMs: 500,
-  cleanFork150RowsMs: 5000,
   peakRssMiB: 768,
 };
 
@@ -348,11 +258,9 @@ if (nodeService.pullAfter.p95Ms > budgets.pullAfterP95Ms) violations.push(`pullA
 if (nodeService.reconcileUnsequenced.p95Ms > budgets.reconcileP95Ms) violations.push(`reconcileUnsequenced.p95Ms=${nodeService.reconcileUnsequenced.p95Ms} > ${budgets.reconcileP95Ms}`);
 if (nodeService.exportProofMs > budgets.exportProofMs) violations.push(`exportProofMs=${nodeService.exportProofMs} > ${budgets.exportProofMs}`);
 if (nodeService.rotateEpochMs > budgets.rotateEpochMs) violations.push(`rotateEpochMs=${nodeService.rotateEpochMs} > ${budgets.rotateEpochMs}`);
-if (sqliteCleanFork.cleanForkMs > budgets.cleanFork150RowsMs) violations.push(`cleanForkMs=${sqliteCleanFork.cleanForkMs} > ${budgets.cleanFork150RowsMs}`);
-if (sqliteCleanFork.leakedNodes !== 0) violations.push(`cleanFork leakedNodes=${sqliteCleanFork.leakedNodes} !== 0`);
 if (memory.peakRssMiB > budgets.peakRssMiB) violations.push(`peakRssMiB=${memory.peakRssMiB} > ${budgets.peakRssMiB}`);
 
-const report = { format: 'tendriller-log-service-bench/v1', startedAt, ok: violations.length === 0, nodeService, sqliteCleanFork, memory, budgets, violations };
+const report = { format: 'tendriller-log-service-bench/v1', startedAt, ok: violations.length === 0, nodeService, memory, budgets, violations };
 console.log(JSON.stringify(report, null, 2));
 
 if (values.out) {
