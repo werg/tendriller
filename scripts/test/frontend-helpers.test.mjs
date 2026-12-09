@@ -11,7 +11,7 @@ const deferred = () => {
   const promise = new Promise((a, b) => { resolve = a; reject = b; });
   return { promise, resolve, reject };
 };
-const revision = (digest, sequence = 0) => ({ digest: `${digest}-${sequence}`, view: 'local', executionManifestDigest: 'execution', policyDigest: 'policy' });
+const revision = (digest, sequence = 0) => ({ digest: `${digest}-${sequence}`, basis: { state: 'settled' } });
 function fixture() {
   const lifetime = new AbortController(), statuses = new Set(), changes = new Set(), streams = new Set();
   let status = { canAuthor: true, phase: 'ready', database: 'ready', connectedPeers: 0 }, closedSessions = 0;
@@ -36,7 +36,7 @@ function fixture() {
     try { while (!signal.aborted) { if (!dirty) await new Promise(resolve => { wake = resolve; }); if (signal.aborted) break; dirty = false; const op = await session.operations.get(operationId); if (op) yield await op.inspect(); } }
     finally { stopStatus(); stopChange(); signal.removeEventListener('abort', changed); }
   };
-  return { session, change() { const change = { kind: 'materialized', revision: revision('revised'), revisedOpIds: [] }; for (const listener of changes) listener(change); for (const stream of streams) stream.push(change); },
+  return { session, change() { const change = { kind: 'materialized', revision: revision('revised'), changedTopics: [] }; for (const listener of changes) listener(change); for (const stream of streams) stream.push(change); },
     status(value) { status = { ...status, ...value }; for (const fn of statuses) fn(status); }, get observers() { return statuses.size + changes.size + streams.size; }, get closedSessions() { return closedSessions; } };
 }
 // Chronolog publishes a superseded derive (each captured read is a coherent revision) and then

@@ -215,8 +215,8 @@ p{margin:0;color:#4f5954;font-size:17px}
               let nextMessageFailure;
               let version = 0;
               const status = { canAuthor: true, phase: 'ready', database: 'ready', connectedPeers: 1, extensions: { history: 'current' } };
-              const revision = () => ({ digest: 'rev-' + version, view: 'local', executionManifestDigest: 'e'.repeat(64), policyDigest: 'f'.repeat(64) });
-              const changed = () => { version++; for (const fn of [...changeListeners]) fn({ kind: 'materialized', revision: revision(), revisedOpIds: [] }); };
+              const revision = () => ({ digest: 'rev-' + version, basis: { state: 'settled' } });
+              const changed = () => { version++; for (const fn of [...changeListeners]) fn({ kind: 'materialized', revision: revision(), changedTopics: [] }); };
               const buildFeed = () => {
                 const rooms = {};
                 for (const m of [...feedMessages, ...feedActivity]) (rooms[m.room] ??= []).push({ ...m });
@@ -313,7 +313,6 @@ p{margin:0;color:#4f5954;font-size:17px}
                       if (topic === 'tool/copy-editor' && (request == null || request.query === 'state')) return structuredClone(capturedTool);
                       throw Error('unknown topic query ' + topic + ':' + request?.query);
                     },
-                    readEvents() { return { revision: capturedRevision, events: [], cursor: '', hasMore: false }; },
                   };
                 },
                 async submit({ updates = [], operationId } = {}) {

@@ -51,8 +51,8 @@ async function bundles() {
           const statusListeners = new Set(), changeListeners = new Set(), factListeners = new Set(), calls = [];
           const mode = { beforeSave: false };
           const emitStatus = () => { for (const fn of [...statusListeners]) fn({ ...status }); };
-          const revision = () => ({ digest: 'revision-' + store.version, view: 'local', executionManifestDigest: 'e'.repeat(64), policyDigest: 'f'.repeat(64) });
-          const changed = () => { for (const fn of [...changeListeners]) fn({ kind: 'materialized', revision: revision(), revisedOpIds: [] }); for (const fn of [...factListeners]) fn(); };
+          const revision = () => ({ digest: 'revision-' + store.version, basis: { state: 'settled' } });
+          const changed = () => { for (const fn of [...changeListeners]) fn({ kind: 'materialized', revision: revision(), changedTopics: [] }); for (const fn of [...factListeners]) fn(); };
           const find = id => store.ops.find(op => op.operationId === id || op.opId === id);
           const inspection = op => ({ applicationId, author, authorTimestampMs: '1000', opId: op.opId, operationId: op.operationId,
             stored: true, pending: null, materialized: op.materialized ? { opId: op.opId, revision: revision(), failingStatementIndex: null, ...op.materialized } : null,
@@ -98,8 +98,7 @@ async function bundles() {
                   if (topic !== 'inventory' || input?.query !== 'inventory' || input.arguments !== null
                     || Object.keys(input).sort().join(',') !== 'arguments,query') throw Error('Unsupported fixture query route');
                   return structuredClone(inventory);
-                },
-                readEvents() { return { revision: viewRevision, events: [], cursor: '', hasMore: false }; } };
+                } };
             },
             async command(name, input, options) {
               calls.push({ name, input, options });

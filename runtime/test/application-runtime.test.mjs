@@ -17,7 +17,7 @@ function storage() {
 }
 
 function backend() {
-  const operations = new Map(), applicationId = '12'.repeat(32), revision = { digest: 'one', view: 'local', stateRoot: 'state', historyDigest: 'inputs', orderLength: 0, eventsFrom: 0, basis: { state: 'replayed', control: 'replayed' } };
+  const operations = new Map(), applicationId = '12'.repeat(32), revision = { digest: 'one', stateRoot: 'state', basis: { state: 'settled' } };
   const submit = async ({ program, operationId }) => {
     if (!operations.has(operationId)) {
       const inspection = { applicationId, author: 'author', opId: `proposal:${operationId}`, operationId, stored: true, pending: null, materialized: null, retained: [], finalized: false, excluded: false };
@@ -26,8 +26,8 @@ function backend() {
     return operations.get(operationId);
   };
   return { applicationId, submit, status: { canAuthor: true, phase: 'ready', database: 'ready', connectedPeers: 0, pendingOperations: 0, materializationError: null },
-    onStatus() { return () => {}; }, async *changes() { yield { kind: 'materialized', revision, revisedOpIds: [] }; },
-    readView: () => ({ applicationId, revision, query: () => [...operations.keys()], readEvents: async () => ({ revision, events: [], cursor: 'one', hasMore: false }), release() {} }),
+    onStatus() { return () => {}; }, async *changes() { yield { kind: 'materialized', revision, changedTopics: [] }; },
+    readView: () => ({ applicationId, revision, query: () => [...operations.keys()], release() {} }),
     events: { publish: (topic, payload, options) => submit({ program: { version: 3, steps: [{ op: 'emit', topic, payload }] }, ...options }), read: async () => ({}), async *subscribe() {} },
     operations: { get: id => operations.get(id), retry: async id => operations.get(id), async *subscribe({ operationId }) { yield operations.get(operationId)?.inspect(); } },
   };

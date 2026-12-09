@@ -1,14 +1,13 @@
 /** Host handle identity is independent from the application's data and publication grants. */
 export interface ApplicationSelection { readonly id: string }
 export interface ApplicationSubmitOptions { readonly operationId?: string; readonly authorTimestampMs?: bigint }
+/** A state of the page log: `digest` changes whenever any topic state does. */
 export interface ApplicationRevisionState {
   readonly digest: string;
-  readonly view: 'local' | 'final';
-  readonly stateRoot: string;
-  readonly historyDigest: string;
-  readonly orderLength: number;
-  readonly eventsFrom: number;
-  readonly basis: { readonly state: 'replayed' | 'provisional'; readonly control: 'replayed' };
+  /** Canonical SHA-256 state root across the log's topics at this revision. */
+  readonly stateRoot?: string;
+  /** `provisional` while writes made here or by peers wait for the log service; `settled` otherwise. */
+  readonly basis: { readonly state: 'provisional' | 'settled' };
 }
 export interface MaterializedApplicationOperation {
   readonly opId: string;
@@ -56,26 +55,29 @@ export interface ApplicationEvent {
   readonly topic: string;
   readonly payload: unknown;
 }
-/** Cursors are bound to the captured operation-set revision; changed projections require a fresh read. */
+/** A page of a retained feed (`tendriller/retained-feed`); cursors are bound to the feed's order. */
 export interface ApplicationEventBatch { readonly revision: ApplicationRevisionState; readonly events: readonly ApplicationEvent[]; readonly cursor: string; readonly hasMore: boolean }
 export interface ApplicationEventReadOptions { readonly cursor?: string; readonly topics?: readonly string[]; readonly limit?: number; readonly signal?: AbortSignal }
 export interface ApplicationEvents {
   publish(topic: string, payload: unknown, options?: ApplicationSubmitOptions): Promise<ApplicationOperation>;
-  read(options?: ApplicationEventReadOptions): Promise<ApplicationEventBatch>;
+  /** Absent on a page log: a topic keeps its events in a retained feed, read with its `feed` query. */
+  read?(options?: ApplicationEventReadOptions): Promise<ApplicationEventBatch>;
 }
 export type ApplicationView = 'local' | 'final';
+/** One coherent read of the page log at a revision. */
 export interface ApplicationReadView<QueryResult = unknown, Parameter = unknown> {
-  readonly applicationId: string;
   readonly revision: ApplicationRevisionState;
+  /** The log's active topics. */
+  readonly topics: readonly string[];
   query(topic: string, input?: unknown): QueryResult | Promise<QueryResult>;
-  topicLastOpId?(topic: string): Promise<string | null>;
-  readEvents(options?: ApplicationEventReadOptions): ApplicationEventBatch | Promise<ApplicationEventBatch>;
   release(): void | Promise<void>;
 }
 export interface ApplicationChange {
-  readonly kind: 'materialized' | 'finalized' | 'dependency';
+  readonly kind: 'materialized';
+  readonly changedTopics: readonly string[];
+  /** `store`: taken from the device store another session (a sibling tab) wrote. */
+  readonly source?: string;
   readonly revision: ApplicationRevisionState;
-  readonly revisedOpIds: readonly string[];
 }
 export interface ApplicationChangeOptions { readonly view?: ApplicationView; readonly signal?: AbortSignal }
 export interface ApplicationStatus {

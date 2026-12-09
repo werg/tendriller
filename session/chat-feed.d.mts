@@ -5,7 +5,7 @@ export declare const CHAT_RECEIPT_COMMAND: 'agentReceipt';
 export declare const CHAT_FEED_QUERY: 'agentFeed';
 export declare const CHAT_TOPICS: readonly ['agent/message'];
 
-/** Why a page cannot take a chat message: the command or feed query is not declared, or a topic has no `$reducers` binding. */
+/** Why a page cannot take a chat message: the command or feed query is not declared, or the page log lacks a chat topic. */
 export type ChatUnavailableReason = 'command_undeclared' | 'feed_undeclared' | 'topic_unbound';
 export interface ChatReadiness {
   readonly ready: boolean;

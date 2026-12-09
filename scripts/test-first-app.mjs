@@ -484,7 +484,7 @@ try {
       const observer=page;
       await observer.evaluate(()=>{window.__uxSignals=[];window.__uxSignalStop=new AbortController();window.__uxSignalTask=(async()=>{try{for await(const value of window.tendril.signals.subscribe({mode:'all',signal:window.__uxSignalStop.signal}))window.__uxSignals.push(value.topic);}catch(error){if(!window.__uxSignalStop.signal.aborted)throw error;}})();});
       await expect.poll(async()=>{await second.page.evaluate(()=>window.tendril.signals.send('ux/media-boundary-probe',{ready:true}));return observer.evaluate(()=>window.__uxSignals.includes('ux/media-boundary-probe'));},{timeout:15000}).toBe(true);
-      const eventCount=async()=>second.page.evaluate(async()=>{const view=await window.tendril.application.backend.readView();try{return(await view.readEvents()).events.length;}finally{await view.release();}});
+      const eventCount=async()=>second.page.evaluate(async()=>{const view=await window.tendril.application.backend.readView();try{return view.revision.digest;}finally{await view.release();}});
       const before=await eventCount();await second.page.locator('#note').fill('UX media cancellation draft');
       await second.page.getByRole('button',{name:/Photo/}).first().click();await expect(second.page.locator('#media-file')).toBeAttached();
       const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lXcAAAAASUVORK5CYII=','base64');

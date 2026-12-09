@@ -1261,7 +1261,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     sessionAbort = new AbortController();
     const signal = sessionAbort.signal;
     feedWatch = feedFor().watch(snapshot => { void renderSessionFeed(snapshot); }, { signal });
-    // Check before the person types, and again whenever the page changes: a `$reducers` publication can add the binding live.
+    // Check before the person types, and again whenever the page changes.
     void checkAssistant();
     void (async () => {
       try {
