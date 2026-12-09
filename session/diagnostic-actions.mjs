@@ -12,6 +12,8 @@ const words = value => value.toLowerCase().replaceAll('_', ' ');
 
 export const EXACT = Object.freeze({
   // Recovery with trusted contacts (guardian recovery, session/log-recovery.mjs)
+  LOG_RTC_SELF: 'A device cannot open a direct connection to itself. Pick another member of the page to connect to.',
+  LOG_RTC_NOT_A_MEMBER: 'Direct connections are only between current members of the page. Ask an administrator to let that device in, or connect to someone who is a member.',
   AUTHORITY_RECOVERY_NOT_SET: 'This log names no trusted contacts, so there is nothing to recover with. Use another recovery method, or set trusted contacts from a device that manages the log (Home settings, Recovery).',
   AUTHORITY_RECOVERY_NOT_GUARDIAN: 'This key is not one of the log\'s current trusted contacts, so its answer counts for nothing. The owner may have changed the contacts: refresh, and approve only requests of Homes that still list you.',
   AUTHORITY_RECOVERY_REQUEST_UNKNOWN: 'There is no pending recovery request for that device: it was cancelled, completed, lapsed a week after its ready time unanswered, or the contacts were changed. On the new device, ask your trusted contacts again for a new code.',
