@@ -12,8 +12,9 @@ const url = 'https://receiver.example/hook', secret = 'fixture-secret-for-local-
 const agent = 'a'.repeat(3904), human = 'b'.repeat(3904), stranger = 'c'.repeat(3904);
 const owner = { owner_account_id: 'account', id: 'page', handle: 'bot', primary_agent_id: 'agent',
   agents: [{ id: 'agent', public_key: agent, handle: 'bot' }] };
-const admission = { value: { members: { [human]: { publicKey: human, writer: true, subject: 'device',
-  attested: { subject: 'device', accountId: 'account', attestation: { payload: { publicKey: human } } } } } } };
+// The page log's members: the owner's device, joined to the owner's account
+const members = [{ principalHex: human, accountId: 'account', role: 'writer', capabilities: ['read', 'write'], wrapKey: true }];
+// One retained-feed event (`tendriller/retained-feed`)
 const event = (operationId, author = human, payload = {}) => ({ topic: 'agent/message', author, operationId,
   payload: { channel: 'chat', text: operationId, ...payload } });
 
@@ -31,19 +32,19 @@ test('webhook signs the encoded body exactly and never follows a redirect', asyn
   });
 });
 
-// Model only the retained session boundary: snapshots are revision-bound and
-// commands/peer writes notify subscribers. Use the actual cursor loop and locked
-// on-disk checkpoint, and a synthetic HTTPS receiver (never a live endpoint).
+// Model only the page session boundary: a read view captures one revision, its topic's retained
+// `feed` query pages through the events, and commands/peer writes notify subscribers. Use the actual
+// cursor loop and locked on-disk checkpoint, and a synthetic HTTPS receiver (never a live endpoint).
 function retainedSession(initial) {
   const events = [...initial], listeners = new Set(), receipts = new Map(), reads = [];
-  let revision = 0, staleReads = 0, releasedViews = 0, failReceipt = false;
+  let revision = 0, openedViews = 0, releasedViews = 0, failReceipt = false;
   const changed = () => { revision++; for (const listener of listeners) listener(); };
   return {
     applicationId: 'application', identity: { publicKey: agent }, signal: new AbortController().signal,
-    receipts, reads, get staleReads() { return staleReads; }, get releasedViews() { return releasedViews; },
+    receipts, reads, get openedViews() { return openedViews; }, get releasedViews() { return releasedViews; },
     add(...rows) { events.push(...rows); changed(); },
     interruptNextReceipt() { failReceipt = true; },
-    async query(topic) { assert.equal(topic, '$admission'); return admission; },
+    async members() { return members; },
     async *changes({ signal }) {
       while (!signal.aborted) {
         const wake = Promise.withResolvers();
@@ -57,18 +58,17 @@ function retainedSession(initial) {
     },
     async readView() {
       const current = revision, snapshot = [...events];
+      openedViews++;
       return {
         async release() { releasedViews++; },
-        readEvents({ topics, limit, cursor }) {
-          assert.deepEqual(topics, ['agent/message']);
-          reads.push({ revision: current, cursor });
-          const [cursorRevision, offset] = cursor?.split(':').map(Number) ?? [current, 0];
-          if (cursorRevision !== current) {
-            staleReads++;
-            throw Object.assign(Error('Projection changed'), { code: 'EVENT_CURSOR_STALE' });
-          }
+        query(topic, { query, arguments: { cursor, limit } }) {
+          assert.equal(topic, 'agent/message');
+          assert.equal(query, 'feed');
+          const offset = Number(cursor);
+          reads.push({ revision: current, offset });
           const end = Math.min(snapshot.length, offset + limit);
-          return { events: snapshot.slice(offset, end), cursor: current + ':' + end, hasMore: end < snapshot.length };
+          return { events: snapshot.slice(offset, end).map((row, i) => ({ id: 'event-' + (offset + i), ...row })),
+            cursor: String(end), hasMore: end < snapshot.length };
         },
       };
     },
@@ -92,7 +92,7 @@ async function until(predicate) {
   }
 }
 
-test('real cursor loop rescans after acceptance and restart without reposting history or completed requests', { timeout: 15000 }, async t => {
+test('real cursor loop resumes after acceptance and restart without reposting history or completed requests', { timeout: 15000 }, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'tendriller-webhook-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const checkpoint = join(directory, 'checkpoint.json'), sent = [];
@@ -144,7 +144,7 @@ test('real cursor loop rescans after acceptance and restart without reposting hi
   session.add(event('second', human, { toHandles: ['renamed'] }));
   await assert.rejects(runSignedWebhook(session, options), { code: 'WEBHOOK_NOT_ACCEPTED' });
   assert.deepEqual(sent.map(row => row.operationId), ['first', 'second']);
-  assert.ok(Number((await saved()).cursor.split(':')[1]) < 74, 'A non-2xx does not advance beyond the undelivered event');
+  assert.ok(Number((await saved()).cursor.split(':')[0]) < 74, 'A non-2xx does not advance beyond the undelivered event');
   failSecond = false;
   const secondRestart = new AbortController();
   const resumed = runSignedWebhook(session, { ...options, signal: secondRestart.signal });
@@ -154,7 +154,6 @@ test('real cursor loop rescans after acceptance and restart without reposting hi
     assert.deepEqual(sent.map(row => row.operationId), ['first', 'second', 'second']);
     assert.equal(sent[1].deliveryId, sent[2].deliveryId, 'Retry stays idempotent at the receiver');
     assert.deepEqual([...session.receipts.values()].map(row => row.messageOperationId), ['first', 'second']);
-    assert.ok(session.staleReads >= 3, 'Both peer messages and bridge receipts invalidate the cursor');
-    assert.equal(session.reads.length, session.releasedViews);
+    assert.equal(session.openedViews, session.releasedViews, 'every read view is released');
   } finally { secondRestart.abort(interruption); await expectedEnd; }
 });

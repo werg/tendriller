@@ -55,8 +55,8 @@ export async function readOwnerInbox({ workspace, page, mode, checkpoint, transp
     const seen = new Set(previous?.seen ?? []);
     const sample = async () => {
       signal.throwIfAborted();
-      const [inbox, admission] = await Promise.all([session.query('agentFeed', null), session.query('$admission', null)]);
-      const { receipts } = eligibleOwnerChat(info, { ...inbox, applicationId: app }, admission);
+      const [inbox, members] = await Promise.all([session.query('agentFeed', null), session.members()]);
+      const { receipts } = eligibleOwnerChat(info, { ...inbox, applicationId: app }, members);
       return [...receipts].filter(receipt => !seen.has(receipt));
     };
     const stopAt = Math.min(Date.now() + waitMs, deadline - 12_000);

@@ -24,6 +24,7 @@ import {
   runAntigravityDoctor,
 } from '../../docs/tutorial/consumers/antigravity-bridge.mjs';
 import { openConsumerCheckpoint } from '../../docs/tutorial/shared/helpers/agent-consumer.mjs';
+import { feedQuery } from './helpers/feed-view.mjs';
 
 const execFileAsync = promisify(execFile);
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -63,28 +64,8 @@ function makeFakeSession({ events = [], feed = { messages: [], activity: [], rec
       return { value: structuredClone(currentFeed) };
     },
     async readView() {
-      const snapRev = revision;
-      const snapEvents = [...currentEvents];
-      return {
-        async readEvents({ topics, cursor }) {
-          if (cursor !== undefined && cursor !== `rev:${snapRev}:${snapEvents.length}`) {
-            if (!String(cursor).startsWith(`rev:${snapRev}:`)) {
-              throw Object.assign(Error('EVENT_CURSOR_STALE'), { code: 'EVENT_CURSOR_STALE' });
-            }
-          }
-          const filtered = snapEvents.filter(e => topics.includes(e.topic));
-          const offset = cursor && String(cursor).startsWith(`rev:${snapRev}:`)
-            ? Number(String(cursor).split(':')[2])
-            : 0;
-          const slice = filtered.slice(offset);
-          return {
-            events: slice,
-            cursor: `rev:${snapRev}:${filtered.length}`,
-            hasMore: false,
-          };
-        },
-        async release() {},
-      };
+      // The topic's retained feed at this revision; later writes append to it
+      return { query: feedQuery(currentEvents.filter(e => e.topic === 'agent/message')), async release() {} };
     },
     changes({ signal } = {}) {
       return {

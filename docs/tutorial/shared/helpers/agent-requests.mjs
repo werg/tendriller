@@ -289,7 +289,16 @@ const validPresence = value => value && typeof value === 'object' && !Array.isAr
   && value.topics.every(item => presenceText(item))
   && Number.isSafeInteger(value.startedAtMs) && value.startedAtMs >= 0
   && Number.isSafeInteger(value.atMs) && value.atMs >= value.startedAtMs
+  && (value.ttlMs === undefined || (Number.isSafeInteger(value.ttlMs) && value.ttlMs > 0 && value.ttlMs <= MAX_PRESENCE_TTL_MS))
   && validCard(value);
+// The page log's relay keeps a signal for two minutes at most
+const MAX_PRESENCE_TTL_MS = 120_000;
+/**
+ * Until when a received card stands: its sender's `ttlMs` from when the log service relayed it
+ * (never later than from now, whatever the service's clock says). A card without one expires at once.
+ */
+const presenceExpiry = (frame, value, now = Date.now()) => (Number.isSafeInteger(value.ttlMs)
+  ? Math.min(Number.isSafeInteger(frame.sentAtMs) ? frame.sentAtMs : now, now) + value.ttlMs : 0);
 const positiveMs = value => Number.isSafeInteger(value) && value > 0;
 
 /**
@@ -334,7 +343,7 @@ export function announceAgentPresence(session, {
   if (!presenceText(consumerId) || !presenceText(runId) || !presenceText(role)
     || !Array.isArray(topics) || !topics.length || topics.length > 32
     || !topics.every(item => presenceText(item)) || !presenceStates.has(state)
-    || !validCard(card) || !positiveMs(intervalMs) || !positiveMs(ttlMs)) throw Error('AGENT_PRESENCE_OPTIONS_INVALID');
+    || !validCard(card) || !positiveMs(intervalMs) || !positiveMs(ttlMs) || ttlMs > MAX_PRESENCE_TTL_MS) throw Error('AGENT_PRESENCE_OPTIONS_INVALID');
   const selectedTopics = [...new Set(topics)];
   const stop = new AbortController();
   const lifetime = AbortSignal.any([stop.signal, signal, session.signal].filter(Boolean));
@@ -345,7 +354,7 @@ export function announceAgentPresence(session, {
 
   const hasPeer = () => (session.status?.connectedPeers ?? 0) > 0;
   const payload = next => ({ consumerId, runId, role, topics: selectedTopics, ...card,
-    capabilities: [...card.capabilities], state: next, startedAtMs, atMs: Math.max(startedAtMs, Date.now()) });
+    capabilities: [...card.capabilities], state: next, startedAtMs, atMs: Math.max(startedAtMs, Date.now()), ttlMs });
   const publish = () => {
     if (!active || lifetime.aborted || !hasPeer()) return Promise.resolve();
     publishPending = true;
@@ -353,7 +362,7 @@ export function announceAgentPresence(session, {
     publishing = (async () => {
       while (publishPending && active && !lifetime.aborted && hasPeer()) {
         publishPending = false;
-        try { await session.signals.send(topic, payload(currentState), { ttlMs, signal: lifetime, awaitDispatch: true, stream: { streamId: consumerId } }); }
+        try { await session.signals.send(topic, payload(currentState), { ttlMs, signal: lifetime }); }
         catch { /* Signals are disposable; they do not acknowledge any message. */ }
       }
     })().finally(() => { publishing = undefined; });
@@ -380,10 +389,7 @@ export function announceAgentPresence(session, {
         })]);
         stop.abort();
         finalSignal.throwIfAborted();
-        await session.signals.send(topic, payload('stopped'), {
-          ttlMs, signal: finalSignal, awaitDispatch: true,
-          stream: { streamId: consumerId },
-        });
+        await session.signals.send(topic, payload('stopped'), { ttlMs, signal: finalSignal });
       } catch { /* Abrupt loss is represented by expiry on observers. */ }
       finally { stop.abort(); if (abort) finalSignal.removeEventListener('abort', abort); }
     })();
@@ -446,14 +452,11 @@ export function announceAgentPresence(session, {
   });
 }
 
-// Accept one worker's frames in signed-session order; a restarted run must be newer.
-function acceptPresence(previous, frame, value) {
+// Accept one worker's cards in order: within a run by card time, and a restarted run must be newer.
+function acceptPresence(previous, value) {
   if (!previous) return true;
-  if (previous.signalSession === frame.sessionId && frame.sequence <= previous.sequence) return false;
-  if ((previous.signalSession !== frame.sessionId || previous.value.runId !== value.runId)
-    && value.startedAtMs <= previous.value.startedAtMs) return false;
-  if (previous.value.runId === value.runId && value.startedAtMs !== previous.value.startedAtMs) return false;
-  return true;
+  if (previous.runId === value.runId) return value.startedAtMs === previous.startedAtMs && value.atMs >= previous.atMs;
+  return value.startedAtMs > previous.startedAtMs;
 }
 
 /** Observe one actual worker/topic; a connected peer alone is not availability. */
@@ -508,26 +511,19 @@ export function watchAgentPresence(session, {
   const loop = (async () => {
     if (lifetime.aborted) return;
     try {
-      // Stream selectors run before latest coalescing. Separate workers keep
-      // separate slots; native signal sequence checks reject delayed older states.
-      for await (const frame of session.signals.subscribe({
-        topics: [topic], mode: 'latest', includeLatest: true, signal: lifetime,
-        ...((peer || consumerId !== undefined) ? {
-          streams: [{ ...(peer ? { authorId: peer } : {}),
-            ...(consumerId !== undefined ? { streamId: consumerId } : {}) }],
-        } : {}),
-      })) {
+      // The relay names each card's authenticated sender; cards of one worker are taken in order.
+      for await (const frame of session.signals.subscribe({ topics: [topic], mode: 'all', signal: lifetime })) {
         if (peer && frame.authorId !== peer) continue;
         const value = frame.payload;
         if (!validPresence(value)) continue;
         if (consumerId !== undefined && value.consumerId !== consumerId) continue;
         if (requestTopic !== undefined && !value.topics.includes(requestTopic)) continue;
         const sameWorker = accepted && latest.author === frame.authorId && latest.consumerId === value.consumerId;
-        if (sameWorker && !acceptPresence(accepted, frame, value)) continue;
-        accepted = { signalSession: frame.sessionId, sequence: frame.sequence, value };
+        if (sameWorker && !acceptPresence(accepted, value)) continue;
+        accepted = value;
         latest = { ...value, ...cardOf(value), topics: [...value.topics], author: frame.authorId };
         lastReceivedAtMs = Date.now();
-        expiresAtMs = Number.isSafeInteger(frame.expiresAtMs) ? frame.expiresAtMs : 0;
+        expiresAtMs = presenceExpiry(frame, value, lastReceivedAtMs);
         emitChange();
       }
     } catch { /* Observation failure is unknown, never a retained Live badge. */ }
@@ -554,15 +550,14 @@ export function watchAgentsPresence(session, {
   if (!positiveMs(staleAfterMs)) throw Error('AGENT_PRESENCE_OPTIONS_INVALID');
   const stop = new AbortController();
   const lifetime = AbortSignal.any([stop.signal, signal, session.signal].filter(Boolean));
-  const workers = new Map(); // JSON[author, consumerId] -> { author, value, receivedAtMs, expiresAtMs, accepted }
+  const workers = new Map(); // JSON[author, consumerId] -> { author, value, receivedAtMs, expiresAtMs }
   let enrolledKeys = new Set();
 
   const refreshAuthority = async () => {
     try {
-      // `session.admission.roster()`: synchronous in-process, a forwarded promise on attached owners.
-      const roster = typeof session.admission?.roster === 'function' ? await session.admission.roster() : null;
-      const members = roster?.members ?? [];
-      if (Array.isArray(members)) enrolledKeys = new Set(members.filter(m => m.reader || m.writer).map(m => m.publicKey));
+      // The page log's members (`session.members()`: in-process, or a forwarded promise on attached owners)
+      const members = typeof session.members === 'function' ? await session.members() : null;
+      if (Array.isArray(members)) enrolledKeys = new Set(members.filter(m => m.role).map(m => m.principalHex));
     } catch { /* Optional authority inspection */ }
   };
   const snapshot = (now = Date.now()) => {
@@ -625,16 +620,15 @@ export function watchAgentsPresence(session, {
   const loop = (async () => {
     if (lifetime.aborted) return;
     try {
-      // Latest mode keeps one slot per signer/session/worker stream and replays retained cards.
-      for await (const frame of session.signals.subscribe({ topics: [topic], mode: 'latest', includeLatest: true, signal: lifetime })) {
+      // One slot per signer and worker; a ping asks every worker to announce itself again.
+      for await (const frame of session.signals.subscribe({ topics: [topic], mode: 'all', signal: lifetime })) {
         const value = frame.payload;
         if (!validPresence(value)) continue;
         const key = JSON.stringify([frame.authorId, value.consumerId]);
         const previous = workers.get(key);
-        if (previous && !acceptPresence(previous.accepted, frame, value)) continue;
-        workers.set(key, { author: frame.authorId, value, receivedAtMs: Date.now(),
-          expiresAtMs: Number.isSafeInteger(frame.expiresAtMs) ? frame.expiresAtMs : 0,
-          accepted: { signalSession: frame.sessionId, sequence: frame.sequence, value } });
+        if (previous && !acceptPresence(previous.value, value)) continue;
+        const receivedAtMs = Date.now();
+        workers.set(key, { author: frame.authorId, value, receivedAtMs, expiresAtMs: presenceExpiry(frame, value, receivedAtMs) });
         emitChange();
       }
     } catch { /* Observation failure is unknown, never a retained Live badge. */ }
@@ -667,8 +661,7 @@ export async function streamAgentReply(session, {
     atMs: Date.now(),
   };
   const encoder = new TextEncoder();
-  // Leave room inside the 16KiB signed frame for the full public key,
-  // ML-DSA-65 signature, and bounded protocol metadata.
+  // Keep a preview well inside the log service's signal size bound.
   while (encoder.encode(JSON.stringify(payload)).length > 9 * 1024) {
     if (!payload.text.length) throw Error('AGENT_STREAM_TOO_LARGE');
     payload.text = Array.from(payload.text).slice(0, Math.floor(Array.from(payload.text).length * 0.8)).join('');
@@ -694,8 +687,7 @@ export function watchAgentStreams(session, {
   const emitChange = () => { try { onChange?.([...streams.values()]); } catch { /* UI callback */ } };
   const loop = (async () => {
     try {
-      for await (const frame of session.signals.subscribe({ topics: [topic], mode: 'all', signal: lifetime,
-        ...(peer ? { streams: [{ authorId: peer }] } : {}) })) {
+      for await (const frame of session.signals.subscribe({ topics: [topic], mode: 'all', signal: lifetime })) {
         if (peer && frame.authorId !== peer) continue;
         const value = frame.payload;
         if (!value || typeof value !== 'object' || Array.isArray(value)) continue;

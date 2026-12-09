@@ -33,11 +33,12 @@ export function pageLogHost({ owner = 'acct:owner' } = {}) {
     get logId() { return logId; },
     /**
      * Open a device of `account` (the owner by default) on the page. The owner's first open creates
-     * the log with `imports`, `topics` and `groups`, private unless `privateLog: false`.
+     * the log with `imports`, `topics` and `groups`, private unless `privateLog: false`. A device
+     * syncs when told to (`syncAll`, `app.sync()`), or every `syncIntervalMs`.
      */
-    async open({ account = owner, imports = {}, topics = {}, groups, definition, privateLog = true, store = new MemoryBytesStore(), sql = false } = {}) {
+    async open({ account = owner, imports = {}, topics = {}, groups, definition, privateLog = true, store = new MemoryBytesStore(), sql = true, syncIntervalMs = 0 } = {}) {
       const page = await openLogPage({
-        base: PAGE_BASE, store, imports, topics, privateLog, fetch, webSocket: false, syncIntervalMs: 0,
+        base: PAGE_BASE, store, imports, topics, privateLog, fetch, webSocket: false, syncIntervalMs,
         ...(groups ? { groups } : {}),
         ...(definition ? { definition } : {}),
         ...(sql ? { sqliteDriver: await sqliteDriver() } : {}),

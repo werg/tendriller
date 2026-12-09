@@ -1,12 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFile, mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import * as p from '@chronolog/peer-session';
-import { openNativeDevice } from '@chronolog/peer-session/native';
-import { definition, imports, topics } from '../../docs/tutorial/templates/notes/domain.mjs';
-import { genesisForDevices } from '../../collaboration/test/physical-fixture.mjs';
+import { readFile } from 'node:fs/promises';
+import { defineApplication } from '@chronolog/peer-session';
+import { agentPipe } from '../../docs/tutorial/shared/helpers/agent-pipe.mjs';
+import { agentRequestCommands, agentRequestQueries } from '../../docs/tutorial/shared/helpers/agent-requests.mjs';
+import { pageClient, pageLogHost } from './page-log-fixture.mjs';
 
 // Execute the published example itself: the native API and cleanup contract
 // must stay usable without a private package import or an undocumented method.
@@ -14,9 +12,12 @@ const guide = await readFile(new URL('../../docs/AGENT_RESTART.md', import.meta.
 const example = guide.match(/```js\n(\/\/ native-event-consumer-example\n[\s\S]*?)\n```/)[1];
 const { consumeNativeEvents } = await import('data:text/javascript;base64,' + Buffer.from(example).toString('base64'));
 
+// A handled cursor names the event it follows: position 1, after `handled-event`
+const HANDLED = '1:handled-event';
+
 function fixture({ failRead, failCommit, cancelOnAcquire, staleCursor, change } = {}) {
   const owner = new AbortController(), cancellation = new AbortController();
-  let released = 0, observed = 0, cursor = 'handled', committed = 0;
+  let released = 0, observed = 0, cursor = HANDLED, committed = 0;
   const failure = Error('Retained failure');
   const session = {
     signal: owner.signal,
@@ -26,17 +27,19 @@ function fixture({ failRead, failCommit, cancelOnAcquire, staleCursor, change } 
       observed++;
       if (cancelOnAcquire) cancellation.abort(failure);
       return {
-        async readEvents(options) {
-          assert.deepEqual(options.topics, ['note']); assert.equal(options.cursor, 'handled');
+        async query(topic, request) {
+          assert.equal(topic, 'agent/message');
+          assert.deepEqual(request, { query: 'feed', arguments: { cursor: '0', limit: 65 } }, 'reads from the event before the cursor');
           if (failRead) throw failure;
-          if (staleCursor) throw Object.assign(Error('EVENT_CURSOR_STALE'), { code: 'EVENT_CURSOR_STALE' });
-          return { events: [{ id: 'stable-event' }], cursor: 'next', hasMore: false };
+          // A late operation folded in before the handled event moves it: the cursor no longer matches
+          const before = staleCursor ? 'late-event' : 'handled-event';
+          return { events: [{ id: before }, { id: 'stable-event' }], cursor: '2', hasMore: false };
         },
         async release() { released++; },
       };
     },
   };
-  const run = () => consumeNativeEvents(session, { topics: ['note'], signal: cancellation.signal,
+  const run = () => consumeNativeEvents(session, { topic: 'agent/message', signal: cancellation.signal,
     loadCursor: () => cursor,
     async commitBatch(batch, { signal }) {
       signal.throwIfAborted();
@@ -54,14 +57,14 @@ for (const scenario of ['failRead', 'failCommit', 'cancelOnAcquire', 'staleCurso
     await assert.rejects(f.run(), error => scenario === 'staleCursor'
       ? error.code === 'EVENT_CURSOR_STALE' : error === f.failure);
     assert.equal(f.released, 1); assert.equal(f.committed, 0);
-    assert.equal(f.cursor, 'handled');
+    assert.equal(f.cursor, HANDLED);
   });
 }
 
 test('documented event consumer reads once after subscribing, then treats a stream that yields nothing and ends as failure', async () => {
   const ended = fixture();
   await assert.rejects(ended.run(), /Event observation ended/);
-  assert.equal(ended.released, 1); assert.equal(ended.committed, 1); assert.equal(ended.cursor, 'next');
+  assert.equal(ended.released, 1); assert.equal(ended.committed, 1); assert.equal(ended.cursor, '2:stable-event');
 });
 
 test('documented event consumer subscribes before its initial read and a change during that read wakes a second pass', async () => {
@@ -76,45 +79,47 @@ test('documented event consumer subscribes before its initial read and a change 
       order.push('read'); const pass = reads++;
       // The change lands while the first coherent read is in progress; it is not lost.
       if (pass === 0) queueMicrotask(() => wake());
-      return { async readEvents() { return { events: [{ id: 'pass-' + pass }], cursor: 'cursor-' + pass, hasMore: false }; }, async release() { order.push('release'); } };
+      // The feed grows by one event per pass
+      return { async query(_topic, { arguments: { cursor } }) {
+        const events = Array.from({ length: pass + 1 }, (_, i) => ({ id: 'pass-' + i })).slice(Number(cursor));
+        return { events, cursor: String(pass + 1), hasMore: false };
+      }, async release() { order.push('release'); } };
     } };
-  const running = consumeNativeEvents(session, { topics: ['note.put'], signal: cancellation.signal, loadCursor: () => undefined,
+  const running = consumeNativeEvents(session, { topic: 'agent/message', signal: cancellation.signal, loadCursor: () => undefined,
     commitBatch: batch => { batches.push(batch.cursor); if (batches.length === 2) cancellation.abort(Error('done')); } });
   await assert.rejects(running, error => error === cancellation.signal.reason);
   assert.deepEqual(order.slice(0, 3), ['subscribe', 'next', 'read'], 'the first pending next() exists before the initial read');
-  assert.deepEqual(batches, ['cursor-0', 'cursor-1']);
+  assert.deepEqual(batches, ['1:pass-0', '2:pass-1']);
 });
 
-test('documented consumer reads the pinned public native session and resumes its actual opaque cursor', { timeout: 20000 }, async t => {
-  const directory = await mkdtemp(join(tmpdir(), 'native-read-doc-'));
-  const device = await openNativeDevice({ path: join(directory, 'device.sqlite'), create: true });
-  let session;
-  t.after(async () => { try { await (session ? session.close() : device.close()); }
-    finally { await rm(directory, { recursive: true, force: true }); } });
-  const { genesisBytes, casNodes, key: epoch0Key } = await genesisForDevices([device], { imports, topics });
-  session = await p.createApplicationSession({ device, definition, genesis: genesisBytes, casNodes, epochKeys: new Map([[0, epoch0Key]]) });
-  for (const operationId of ['first', 'second']) {
-    const operation = await session.command('putNote', { noteId: operationId, text: operationId }, { operationId });
-    assert.equal((await operation.materialized({ signal: AbortSignal.timeout(5000) })).outcome, 'accepted');
+test('documented consumer reads a page log\'s retained feed and resumes its actual cursor', { timeout: 30000 }, async t => {
+  const host = pageLogHost();
+  t.after(() => host.close());
+  const pipe = agentPipe();
+  const definition = defineApplication({ id: 'event-consumer-doc', version: '1', commands: agentRequestCommands, queries: agentRequestQueries });
+  const session = pageClient(await host.open({ imports: pipe.imports, topics: pipe.topics, definition }), definition);
+  for (const text of ['first', 'second']) {
+    const operation = await session.command('agentMessage', { channel: 'chat', to: [], text });
+    assert.equal((await operation.materialized()).outcome, 'accepted');
   }
   let released = 0, cursor;
   const observed = { signal: session.signal, changes: session.changes.bind(session),
     async readView() {
       const view = await session.readView();
-      return { readEvents: view.readEvents.bind(view), async release() { await view.release(); released++; } };
+      return { query: view.query.bind(view), async release() { await view.release(); released++; } };
     } };
   for (const expected of [['first', 'second'], []]) {
     const cancellation = new AbortController(), handled = Promise.withResolvers(), events = [];
-    const run = consumeNativeEvents(observed, { topics: ['note.put'], signal: cancellation.signal, loadCursor: () => cursor,
-      commitBatch(batch) { events.push(...batch.events.map(event => event.operationId)); cursor = batch.cursor; handled.resolve(); } });
+    const run = consumeNativeEvents(observed, { topic: 'agent/message', signal: cancellation.signal, loadCursor: () => cursor,
+      commitBatch(batch) { events.push(...batch.events.map(event => event.payload.text)); cursor = batch.cursor; handled.resolve(); } });
     const ended = assert.rejects(run, error => error === cancellation.signal.reason);
     await handled.promise;
     // Let the local commit finish and its captured view release before cancelling
     // the idle changes wait. This is read/cursor evidence, not external-effect qualification.
     await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(events, expected); assert.equal(typeof cursor, 'string');
+    assert.deepEqual(events, expected); assert.match(cursor, /^2:/u);
     cancellation.abort(Error('Consumer stopped')); await ended;
   }
   assert.equal(released, 2);
-  assert.equal((await session.query('notes', null)).value.length, 2, 'consumer cleanup never closes the owned session');
+  assert.equal(session.status.phase, 'ready', 'consumer cleanup never closes the owned session');
 });

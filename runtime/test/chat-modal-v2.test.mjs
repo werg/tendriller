@@ -494,7 +494,7 @@ test('chat presence distinguishes online, busy, stopped, offline, and unknown ho
     status: { canAuthor: true, phase: 'ready', database: 'ready', connectedPeers: 1, pendingOperations: 0, materializationError: null },
     onStatus: () => () => {},
     async *changes() {},
-    async readView() { return { async readEvents() { return { events: [], cursor: '', hasMore: false }; }, async release() {} }; },
+    async readView() { return { async query() { return { events: [], cursor: '0', hasMore: false }; }, async release() {} }; },
     operations: { get: () => null, retry: async () => null, async *subscribe() {} },
     submit: async () => ({ id: '1', operationId: '1', stored: true }),
   };

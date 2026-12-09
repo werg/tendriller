@@ -18,28 +18,23 @@ export function saveCheckpoint(directory, state, initialize = false) {
   } finally { try { unlinkSync(temp); } catch (error) { if (error.code !== 'ENOENT') throw error; } }
 }
 
-function* members(tree) {
-  if (!tree || typeof tree !== 'object') return;
-  if (typeof tree.publicKey === 'string') yield tree;
-  else for (const child of Object.values(tree)) yield* members(child);
-}
-
-export function eligibleOwnerChat(info, feed, admission) {
+/**
+ * Receipts for the chat the page owner's own devices wrote. `members` is the page log's member
+ * list (`session.members()`): a device counts as the owner's when the log joined it to the owner's
+ * account and it may write.
+ */
+export function eligibleOwnerChat(info, feed, members) {
   const { owner_account_id: owner, id: page } = info;
   const { applicationId: app, value } = feed;
   if (![owner, page, app].every(value => typeof value === 'string' && value) || !Array.isArray(value?.messages))
     throw new Error('Inbox identity or feed unavailable.');
-  const nowMs = Date.now();
   const trusted = new Set();
-  for (const row of members((admission.value ?? admission).members)) {
-    const { attested } = row;
-    const expired = typeof row.expiresAtMs === 'number' && Number.isFinite(row.expiresAtMs) && row.expiresAtMs <= nowMs;
-    if (!expired && row.writer === true && (row.subject ?? 'device') === 'device' &&
-        attested?.subject === 'device' && attested.accountId === owner &&
-        attested.attestation?.payload?.publicKey === row.publicKey)
-      trusted.add(row.publicKey);
+  for (const member of Array.isArray(members) ? members : []) {
+    if (member?.accountId === owner && typeof member.principalHex === 'string'
+        && Array.isArray(member.capabilities) && member.capabilities.includes('write'))
+      trusted.add(member.principalHex);
   }
-  if (!trusted.size) throw Object.assign(new Error('No verified owner device in native admission.'), { code: 'INBOX_OWNER_DEVICE_UNVERIFIED' });
+  if (!trusted.size) throw Object.assign(new Error('No verified owner device among the page log members.'), { code: 'INBOX_OWNER_DEVICE_UNVERIFIED' });
   const receipts = new Set();
   for (const { author, operationId, channel } of value.messages) {
     if (channel === 'chat' && trusted.has(author) && typeof operationId === 'string' && operationId)
