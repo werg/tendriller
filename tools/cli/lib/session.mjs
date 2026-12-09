@@ -363,10 +363,10 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
     if (sub === 'get') return find(required(args[1], 'a group label or id'));
     if (sub === 'of') return ownerCall(session, 'groups.visibility', required(args[1], 'a topic'));
     if (sub === 'add-member' || sub === 'remove-member') {
-      // One member selector (owner, agents, role:X, account:<id>, pk:<hex>) more or less in the group's policy
+      // One member selector (owner, agents, role:X, account:<id>, pk:<key fingerprint>) more or less in the group's policy
       const g = await find(required(args[1], 'a group label or id'));
       if (g.id === 'default') throw Error('The page\'s own group is every member\'s; change membership with admission set-member|remove-member.');
-      const one = logGroupPolicy({ members: [normalizeSelector(required(args[2], 'a member: owner, agents, role:admin|writer|reader, account:<id> or pk:<hex>'))] });
+      const one = logGroupPolicy({ members: [normalizeSelector(required(args[2], 'a member: owner, agents, role:admin|writer|reader, account:<id> or pk:<key fingerprint>'))] });
       const next = { ...(g.policy ?? {}) };
       for (const [key, value] of Object.entries(one)) {
         if (key === 'owners') { if (sub === 'add-member') next.owners = true; else delete next.owners; continue; }

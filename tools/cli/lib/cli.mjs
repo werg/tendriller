@@ -194,7 +194,7 @@ Page application session (attaches to tendril agent run; --page <slug|id>):
   groups [list] | status | get <label|id> | of <topic> | add-member <label|id> <member> | remove-member <label|id> <member>
                                         Key groups (declared in tendril.json "groups", fixed when the page log is
                                         created): who holds each; members are owner, agents, role:admin|writer|reader,
-                                        account:<id> or pk:<key>. Leaving a group rotates its key
+                                        account:<id> or pk:<key fingerprint>. Leaving a group rotates its key
   seals [inspect]                       Sealed actions and each topic's program hash on the page log
   simulate <topic> <json> | simulate <updates-json-array>   Dry-run against the current state without signing
   blueprint export [out.json] [--title TEXT] [--no-schema]
