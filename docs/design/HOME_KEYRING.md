@@ -75,8 +75,9 @@ mode keeps none of what follows.
 - **Home publishes.** Home's Worker publishes its delegation view (`delegation`, entries
   `account:<accountId>` → `{ role }`) whenever its roster changes (`watchHomeDelegation`; a burst of
   changes is one cut; nothing is published when the list is unchanged; `homeDelegation.publish` /
-  `homeDelegation.status`). Only an owner's or administrator's device can (`bind`). At most 256
-  people (the strongest roles are kept beyond that).
+  `homeDelegation.status`). Only an owner's or administrator's device can (`bind`). It publishes
+  only what changed (`{ set, removed }`). At most 100,000 people (Chronolog's
+  `MAX_DELEGATION_GRANTS`; the strongest roles are kept beyond that).
 - **Roles.** `PAGE_ROLE_OF`: a Home owner or administrator → `admin` on pages, a writer → `writer`,
   a reader → `reader`. A delegation never gives `owner`: the owner's account administers its pages
   through Home, and the device that created a page stays its owner. Keyrings, agents and devices
@@ -139,12 +140,17 @@ mode keeps none of what follows.
   by push instead: the host moves pages at once, members as they open.
 - **The host moves pages.** A following page subscribes with its Home's object. After a new cut
   (Home's devices publish Home's; the host publishes the roster's), Home's object tells each
-  follower; the page's object reads the cut and relays it as its central-access keyring (a member
-  may relay a cut), so a removal reaches the page with no device online. For the roster, Home's
-  object first moves Home's own log the same way, and answers the roster change only after every
-  follower was told. Paranoid pages and pages with central access off are moved by any member device
-  as it opens (`followHomeDelegation`, `followRosterDelegation`), and by an administrator's
-  `refreshRoles`.
+  follower, six at a time, with what changed since the previous cut; the page's object relays it
+  as its central-access keyring in one fact (a member may relay a cut; the page's log checks it
+  against the source's signed root), so a removal reaches the page with no device online. For the
+  roster, Home's object first moves Home's own log the same way, and answers the roster change once
+  every follower was told or after 10 seconds, the rest continuing after the answer. Moves are
+  durable: before telling anyone, Home's object records every follower as behind the cut
+  (`home_delegation_behind`), and clears a page once it reports the cut (or that it follows no
+  more, or that its members move it). Its alarm retries the rest, six at a time, 15 seconds after
+  and each time four times later up to an hour, until every follower is current. Paranoid pages and
+  pages with central access off are moved by any member device as it opens
+  (`followHomeDelegation`, `followRosterDelegation`), and by an administrator's `refreshRoles`.
 - **No default join role.** A page that follows Home sets `default_join_role` to none
   (`setDefaultJoinRole(null)`) in the same step: a signed-in device holds a role only from Home's
   list, its account's role on the page (the owner, agents), an organization group rule, an invite or

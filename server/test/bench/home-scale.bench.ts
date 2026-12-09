@@ -36,6 +36,8 @@ const FOLLOWERS_KEY = 'home_delegation_followers';
 
 const counts = { d1: 0, d1Sql: new Map<string, number>(), doRequests: new Map<string, number>() };
 const INSTRUMENTED = Symbol('bench-instrumented');
+/** Pages whose next push from Home fails once (the durable-convergence check). */
+const failPushes = new Set<string>();
 
 const SQL = Symbol('sql');
 const tally = (sql: string) => {
@@ -71,6 +73,8 @@ function countedObjects(ns: DurableObjectNamespace): DurableObjectNamespace {
         const path = new URL(input instanceof Request ? input.url : String(input)).pathname.replace(/\/[a-z2-7]{12}(?=\/|$)/u, '/:id');
         // `/` is runInDurableObject's own call (the bench looking inside an object), not the service's
         if (path !== '/') counts.doRequests.set(path, (counts.doRequests.get(path) ?? 0) + 1);
+        // An injected failure: the page's first push is lost (`failPushes`)
+        if (path === '/home-delegation/advance' && id.name && failPushes.delete(id.name)) return Promise.resolve(Response.json({ error: { message: 'injected push failure' } }, { status: 503 }));
         return fetch(input as Request, init);
       } });
       return stub;
@@ -170,7 +174,7 @@ async function submit(session: LogSession, assertions: Record<string, unknown>[]
 
 // --- Team roster: one membership change, announced to every page that follows the roster ---
 
-async function rosterScenario(members: number, pages: number) {
+async function rosterScenario(members: number, pages: number, failPercent = 0) {
   const home = await create();
   const owner = home.account!;
   const now = Date.now();
@@ -253,13 +257,32 @@ async function rosterScenario(members: number, pages: number) {
     })));
     return heights.filter(h => h.height === cut && h.listed === false).length;
   };
+  const { behindFollowers, retryBehindFollowers } = await import('../../src/home-delegation');
+  const behind = () => inDO(home.id, t => behindFollowers(t));
+  // Some pages lose the push (every `100 / failPercent`th): Home's object must keep moving them
+  const failing = failPercent > 0 ? pageIds.filter((_, i) => i % Math.round(100 / failPercent) === 0) : [];
+  for (const id of failing) failPushes.add(id);
   let answeredMs = 0, moved = 0;
   const announce = await measure(async () => {
     const t0 = performance.now();
     await removeTeamMember(env, owner, slug, leaving);
     answeredMs = Math.round(performance.now() - t0);
-    for (const until = performance.now() + 300_000; (moved = await movedNow()) < pages && performance.now() < until;) await new Promise(r => setTimeout(r, 250));
+    // Until the push is through: every page moved but those whose push failed, which are recorded behind
+    for (const until = performance.now() + 300_000; performance.now() < until; await new Promise(r => setTimeout(r, 250))) {
+      moved = await movedNow();
+      const held = await behind();
+      if (moved + held.length >= pages && held.every(b => b.tries > 0)) break;
+    }
   });
+  // Durable convergence: Home's alarm rounds (its clock moved past each retry) until no page is behind, counted
+  const pushedMoved = moved;
+  let rounds = 0;
+  while ((await behind()).length > 0 && rounds < 10) {
+    rounds += 1;
+    await inDO(home.id, async t => { t.skew += 3_600_000; await retryBehindFollowers(t); });
+  }
+  moved = await movedNow();
+  const durable = { failed: failing.length, movedByPush: pushedMoved, rounds, behind: (await behind()).length };
 
   // The scheduled sweep with nothing due: what every cron run pays
   const { retryTeamRosters } = await import('../../src/team-roster');
@@ -274,7 +297,7 @@ async function rosterScenario(members: number, pages: number) {
     members, pages, setupMs,
     firstCut: { ms: first.ms, d1: first.d1, signatures: first.signatures },
     announce: { ms: announce.ms, answeredMs, d1: announce.d1, d1Top: announce.d1Top, doRequests: announce.doRequests, doRequestsTotal: announce.doRequestsTotal, signatures: announce.signatures, verifications: announce.verifications },
-    moved,
+    moved, durable,
     sweep: { d1: sweep.d1, doRequestsTotal: sweep.doRequestsTotal },
     logPage: { ms: open.ms, d1: open.d1, doRequests: open.doRequests },
   });
@@ -359,11 +382,13 @@ const scenarios = (inject('benchScenarios') || 'roster:100x10').split(',');
 for (const spec of scenarios) {
   const [kind, scale = ''] = spec.split(':');
   const [a = 0, b = 0] = scale.split('x').map(Number);
+  // `roster:100x100:fail30`: 30% of the pages lose their push
+  const failPercent = Number(/^fail(\d+)$/u.exec(spec.split(':')[2] ?? '')?.[1] ?? 0);
   const run = (name: string, fn: () => Promise<unknown>) => it(name, async ({ task }) => {
     results = [];
     await fn();
     (task.meta as Record<string, unknown>).bench = results;
   }, 1_800_000);
-  if (kind === 'roster') run(`roster announce, ${a} members, ${b} pages`, () => rosterScenario(a, b));
+  if (kind === 'roster') run(`roster announce, ${a} members, ${b} pages${failPercent ? `, ${failPercent}% of pushes lost` : ''}`, () => rosterScenario(a, b, failPercent));
   if (kind === 'delivery') run(`central key delivery, ${a} members`, () => deliveryScenario(a));
 }
