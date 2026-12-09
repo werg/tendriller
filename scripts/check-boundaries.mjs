@@ -25,6 +25,9 @@ const contractCodecImports = new Map([
   ['contract/keyring.d.mts', new Set(['@chronolog/peer-session'])],
   ['contract/source.mjs', new Set(['@chronolog/peer-session', '@chronolog/peer-session/kernel'])],
   ['contract/source.d.mts', new Set(['@chronolog/peer-session', '@chronolog/peer-session/kernel'])],
+  // Reducer dry runs load a module as the page log runs programs
+  ['contract/source-tools.mjs', new Set(['@chronolog/peer-session/log-service'])],
+  ['contract/source-tools.d.mts', new Set(['@chronolog/peer-session/log-service'])],
 ]);
 // Layering: `contract/` is the lowest layer, then the host (`server/`), and `session/` (participant
 // owners) sits above both. A lower layer never imports a higher one; code both need moves down

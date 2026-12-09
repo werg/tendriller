@@ -60,6 +60,13 @@ async function enterHostedRun(t: Tendril, inputs: string): Promise<void> {
 
 let sqliteDriver: ReturnType<typeof createSqliteCasDriver> | undefined;
 
+/** A reducer sandbox over the Worker's static QuickJS and SQLite modules, as hosted sessions run programs. */
+export async function hostedReducerSandbox(): Promise<QuickJsSandbox> {
+  sqliteDriver ??= createSqliteCasDriver({ wasmModule: sqliteCasWasm });
+  const driver = await sqliteDriver.catch(error => { sqliteDriver = undefined; throw error; });
+  return new QuickJsSandbox({ wasmModule: quickJsWasm, sqliteDriver: driver });
+}
+
 function prefixUpperBound(prefix: string): string {
   return prefix.slice(0, -1) + String.fromCharCode(prefix.charCodeAt(prefix.length - 1) + 1);
 }

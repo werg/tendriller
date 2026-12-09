@@ -7,7 +7,8 @@ import { validateSchema } from './index.mjs';
 const ref = { type: 'string', minLength: 1, maxLength: 256, description: 'Branch, tag, full ref or commit SHA (default HEAD).' };
 const cursor = { type: 'string', minLength: 1, maxLength: 4096, description: 'The `cursor` of the previous page.' };
 const limit = max => ({ type: 'integer', minimum: 1, maximum: max });
-const operationId = { type: 'string', minLength: 1, maxLength: 512, pattern: '^[^\\u0000-\\u001f\\u007f]+$', description: 'Stable id; a retry with the same id returns the first outcome.' };
+// The page log's command id (`COMMAND_ID_RE`, 128 characters), less room for a push's chunk suffixes
+const operationId = { type: 'string', minLength: 1, maxLength: 96, pattern: '^[A-Za-z0-9][A-Za-z0-9_.:#-]*$', description: 'Stable id (letters, digits, `_.:#-`); a retry with the same id returns the first outcome.' };
 const object = (properties, required = []) => ({ type: 'object', properties, ...(required.length ? { required } : {}), additionalProperties: false });
 const fail = (code, message) => Object.assign(new Error(message), { code });
 const decoder = new TextDecoder('utf-8', { fatal: true });
@@ -184,6 +185,32 @@ export async function runSourceTool(name, repo, args, context = {}) {
   const issues = validateSchema(tool.inputSchema, args ?? {});
   if (issues.length) throw fail('invalid_arguments', `${issues[0].path} ${issues[0].message}`);
   return tool.run(repo, args ?? {}, context);
+}
+
+/**
+ * Load one reducer module the way the page log's programs run it (QuickJS with the standard
+ * library and `chronolog:sqlite`), without binding anything: a syntax error, a missing import or a
+ * missing export fails here instead of on every later write. `sandbox`: the reducer sandbox to load
+ * it in (a Worker passes one over its static QuickJS and SQLite modules; it stays the caller's);
+ * default, an in-process QuickJS with SQLite. Resolves `{ ok: true }` or `{ ok: false, code, error }`.
+ */
+export async function checkReducerModule({ specifier, source, exportName = 'default', sandbox }) {
+  const { ContentAddressedStore, DEFAULT_PROGRAM_BUILTINS, MemoryBytesStore, QuickJsSandbox, createSqliteCasDriver, seedStandardModules } =
+    await import('@chronolog/peer-session/log-service');
+  const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
+  const imports = { ...(await seedStandardModules(cas)), [specifier]: `cas:sha256-${await cas.put(new TextEncoder().encode(source), [], 'public')}` };
+  const own = sandbox ?? new QuickJsSandbox({ sqliteDriver: await createSqliteCasDriver() });
+  let res;
+  try {
+    // `describe` is optional: a module that loads and lacks it reports only the missing method
+    res = await own.invoke({ imports, builtins: DEFAULT_PROGRAM_BUILTINS, moduleSpecifier: specifier, exportName, method: 'describe',
+      logId: '00'.repeat(32), state: null, payload: null, topics: {}, executionState: null, publicOnly: true, cas, casPartition: 'public',
+      readOnly: true, maxFuel: 10_000_000 });
+  } catch (error) {
+    return { ok: false, code: error?.code ?? 'vm:module_load_error', error: String(error?.message ?? error) };
+  } finally { if (own !== sandbox) own.dispose?.(); }
+  if (res.ok || res.code === 'vm:missing_method:describe') return { ok: true };
+  return { ok: false, code: res.code, error: res.detail ? `${res.code}: ${res.detail}` : res.code };
 }
 
 function base64(bytes) {

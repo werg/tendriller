@@ -59,7 +59,7 @@ repository. The CLI, `git-remote-tendril`, hosted and local MCP and the browser 
 - **Retries are idempotent.** Every write takes an `operationId`; the reducer records each author's
   outcome per `operationId`, and a retry replays cleanly while re-pushing a previous tip
   (`A -> B -> A -> B`) or delete/recreate/delete still applies.
-- **Bounded and paginated.** A push stores at most 256 commits per operation (longer pushes are
+- **Bounded and paginated.** A push stores at most 64 commits per operation (longer pushes are
   split; only the last part moves the ref). `refs`, `log`, `tree` and `diff` are paginated with a
   `cursor`, so a long history never exceeds the reducer's output limits.
 - **One path policy.** `sourcePathPolicy` rejects empty, `.`, `..` and `.git` segments (any case),
@@ -67,9 +67,10 @@ repository. The CLI, `git-remote-tendril`, hosted and local MCP and the browser 
   refuse `.env*` (except `.env.example`/`.env.sample`/`.env.template`), `.tendriller/`,
   `node_modules/`, `wrap-key.json`, `*.pem` and `*.key` unless `allowUnignored` is set; review the
   diff for credentials stored under ordinary filenames.
-- **Authorization.** Pushing requires the module's `publisher`, which the log answers for whoever
-  holds `bind` (owners and admins); `force` on the default branch requires `administrator`. There
-  are no branch-scoped write rights: the log's `bind` capability decides who pushes and publishes.
+- **Authorization.** Pushing requires the module's `writer`, which the log answers for whoever
+  holds `write` (writers, key couriers, admins and owners); the first push binds the `source` topic,
+  which needs `bind` (owners and admins). `force` on the default branch requires `administrator`.
+  There are no branch-scoped write rights: publishing a branch needs the log's `bind` capability.
 - **Derivation input.** Each commit exposes `treeHash` (`cas:sha256-…` of its root tree), the
   input a build derivation names for the release built from that commit.
 

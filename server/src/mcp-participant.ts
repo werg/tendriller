@@ -14,8 +14,6 @@
 import { bindApplicationSession, bytesToHex, normalizeJsonValue, type ApplicationDefinition } from '@chronolog/peer-session';
 import type { LogApplicationSession, LogOperation } from '@chronolog/peer-session/log-service';
 import type { BytesStore } from '@chronolog/peer-session';
-import { dryRunReducerUpgrade } from '@chronolog/peer-session/kernel';
-import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import { activeGrant } from './accounts/oauth-data';
 import { allows, type PagePrincipal } from './access';
 import { addActivity } from './activity';
@@ -23,8 +21,8 @@ import { notifyRosterChanged, pageAgents, reconcilePrimaryAgent, validAgentBio, 
 import { selectedApplication } from './application';
 import { HttpError, isPlainObject, json, readJson } from './http';
 import { unbase64url } from './mcp-crypto';
-import { deleteHostedDevice, withHostedLogSession } from './mcp-log-session';
-import { runSourceTool, sourceTool } from '../../contract/source-tools.mjs';
+import { deleteHostedDevice, hostedReducerSandbox, withHostedLogSession } from './mcp-log-session';
+import { checkReducerModule, runSourceTool, sourceTool } from '../../contract/source-tools.mjs';
 import { createSourceRepo } from '../../contract/source.mjs';
 import { mcpOAuth, REQUEST_LIMIT, requireScope, string, UNPORTED_TOOLS, type McpPrincipal } from './mcp-shared';
 import { pageLogId, pageLogParanoid } from './log-service';
@@ -141,13 +139,15 @@ function hostedSourceSession(app: LogApplicationSession) {
   const registers = () => app.session.authority?.latest().registers;
   const meta = () => {
     const binding = registers()?.bindings?.get('source');
+    const bound = Boolean(binding && binding.exportName === 'sourceRepo');
     return {
       log: true,
       available: app.genesis.domains.some(d => d.topics.includes('source')),
-      bound: Boolean(binding && binding.exportName === 'sourceRepo'),
+      bound,
       privateLog: app.genesis.domains.some(d => d.label !== 'public'),
       paranoid: app.admissionMode === 'approval',
-      canPush: app.can('bind'),
+      // Writers push; the first push binds the topic, which needs `bind`
+      canPush: app.can('writer') && (bound || app.can('bind')),
     };
   };
   const branches = () => {
@@ -518,9 +518,13 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
       try {
         return json({ value: await runSourceTool(method, createSourceRepo(hostedSourceSession(app) as unknown as Parameters<typeof createSourceRepo>[0]), args, {
           author: { name: conn.handle || 'Tendriller MCP', email: `${handle}@tendriller.local`, timestampSec: Math.floor(Date.now() / 1000), tzOffset: '+0000' },
+          // Loaded as the page log runs programs, in a sandbox over the Worker's static modules
           dryRunReducer: async (path: string, code: string) => {
-            const dry = await dryRunReducerUpgrade({ specifier: `@app/${path}`, source: code, wasmModule: quickJsWasm });
-            if (!dry.ok) throw Object.assign(new Error(`Reducer dry-run failed for ${path}: ${dry.error ?? 'invalid module'}`), { code: 'reducer_dry_run_failed' });
+            const sandbox = await hostedReducerSandbox();
+            try {
+              const dry = await checkReducerModule({ specifier: `@app/${path}`, source: code, sandbox });
+              if (!dry.ok) throw Object.assign(new Error(`Reducer dry-run failed for ${path}: ${dry.error}`), { code: 'reducer_dry_run_failed' });
+            } finally { sandbox.dispose(); }
           },
         }) });
       } catch (error) {

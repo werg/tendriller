@@ -20,12 +20,6 @@ const env = { GIT_AUTHOR_NAME: 'Alice Dev', GIT_AUTHOR_EMAIL: 'alice@example.com
 const git = (cwd, args, extra = {}, input) => execFileSync('git', args, { cwd, encoding: 'utf8', input, maxBuffer: 256 * 1024 * 1024, env: { ...process.env, ...env, ...extra } }).trim();
 const at = seconds => ({ GIT_AUTHOR_DATE: `${seconds} +0100`, GIT_COMMITTER_DATE: `${seconds} +0100` });
 
-// On the page log a program's `tx.operationId` is the write's intent id, so `chronolog/source`
-// records each request under it, and the source repo (`@tendriller/core/source`) finds no outcome
-// for the caller's operationId: a commit or push answers no `outcome`, a retry is not `replayed`,
-// and the Git remote helper reports a push as failed. These tests wait for that port.
-const REQUESTS_BY_INTENT = { todo: 'source requests on the page log are recorded by intent id, not the caller operationId' };
-
 const cleanups = [];
 after(async () => { for (const cleanup of cleanups.reverse()) await cleanup().catch(() => {}); });
 
@@ -99,7 +93,7 @@ function sampleRepo(root) {
   return { dir, signed };
 }
 
-test('git push and fetch through git-remote-tendril keep every commit id, signature, mergetag, mode and symlink', REQUESTS_BY_INTENT, async () => {
+test('git push and fetch through git-remote-tendril keep every commit id, signature, mergetag, mode and symlink', async () => {
   const root = mkdtempSync(join(tmpdir(), 'tendril-source-git-'));
   const { session } = await openSourceLog();
   try {
@@ -179,7 +173,7 @@ test('the recorded mirror URL never keeps credentials', async () => {
   } finally { await session.close(); }
 });
 
-test('a page binds its source repository on first write, so pages without source never need SQLite', REQUESTS_BY_INTENT, async () => {
+test('a page binds its source repository on first write, so pages without source never need SQLite', async () => {
   const { session } = await openSourceLog();
   try {
     const repo = createSourceRepo(session);
@@ -195,35 +189,41 @@ test('a page binds its source repository on first write, so pages without source
   } finally { await session.close(); }
 });
 
-// `chronolog/source` asks `ctx.can('publisher')`, a word the page log's capabilities do not have, so a writer's push is refused
-test('a concurrent push with an earlier timestamp keeps both commits and the refs converge', { todo: 'chronolog/source checks the v2 publisher capability, which a page log writer never holds' }, async () => {
+test('two writers pushing from the same base keep both commits: the later push is kept as a conflict and the refs converge', async () => {
   const { session: a, app: appA, open } = await openSourceLog();
   const other = createLogIdentity();
   try {
     await appA.admitMember({ principalHex: other.publicKeyHex, role: 'writer' });
     const repoA = createSourceRepo(a);
     const base = await repoA.commit({ files: { 'a.txt': 'base\n' }, message: 'Base', operationId: 'base' });
+    // A writer of the page (not an administrator) opens it at `base` and pushes concurrently
     const { app: appB, session: b } = await open(other);
     const repoB = createSourceRepo(b);
-    // B's clock runs behind: its later push orders first on every replica.
     const mine = await repoA.commit({ patch: { 'a.txt': 'mine\n' }, message: 'Mine', operationId: 'mine', expectedOldSha: base.commitSha });
     const theirs = await repoB.commit({ patch: { 'b.txt': 'theirs\n' }, message: 'Theirs', operationId: 'theirs', expectedOldSha: base.commitSha,
       author: { name: 'Bob', email: 'bob@example.com', timestampSec: 1, tzOffset: '+0000' } });
     assert.equal(mine.outcome, 'updated');
-    assert.equal(theirs.outcome, 'updated');
-    await appA.sync();
+    // B answers from its own view: before or after it learned of A's push
+    assert.ok(['updated', 'conflict'].includes(theirs.outcome), theirs.outcome);
     await appB.sync();
+    await appA.sync();
+    // Settled, A's push ordered first: B's is the conflict, which a retry of it reports
+    const settled = await repoB.commit({ patch: { 'b.txt': 'theirs\n' }, message: 'Theirs', operationId: 'theirs', expectedOldSha: base.commitSha });
+    assert.equal(settled.replayed, true);
+    assert.equal(settled.outcome, 'conflict');
     const heads = await Promise.all([repoA, repoB].map(r => r.resolve('main')));
     assert.equal(heads[0], heads[1]);
+    assert.equal(heads[0], mine.commitSha);
     const conflicts = await Promise.all([repoA, repoB].map(async r => (await r.refs({ prefix: 'refs/conflicts/' })).refs));
     assert.deepEqual(conflicts[0], conflicts[1]);
     assert.equal(conflicts[0].length, 1);
-    assert.deepEqual(new Set([heads[0], conflicts[0][0].sha]), new Set([mine.commitSha, theirs.commitSha]));
+    assert.equal(conflicts[0][0].name, settled.conflictRef);
+    assert.equal(conflicts[0][0].sha, theirs.commitSha);
     assert.deepEqual(await repoA.has([mine.commitSha, theirs.commitSha]), [mine.commitSha, theirs.commitSha]);
   } finally { await a.close(); }
 });
 
-test('a retried commit with the same operationId yields one commit', REQUESTS_BY_INTENT, async () => {
+test('a retried commit with the same operationId yields one commit', async () => {
   const { session } = await openSourceLog();
   try {
     const repo = createSourceRepo(session);
@@ -237,7 +237,7 @@ test('a retried commit with the same operationId yields one commit', REQUESTS_BY
   } finally { await session.close(); }
 });
 
-test('a retried push replays its first outcome and never moves a ref someone advanced since', REQUESTS_BY_INTENT, async () => {
+test('a retried push replays its first outcome and never moves a ref someone advanced since', async () => {
   const { session } = await openSourceLog();
   try {
     const repo = createSourceRepo(session);
@@ -255,7 +255,7 @@ test('a retried push replays its first outcome and never moves a ref someone adv
   } finally { await session.close(); }
 });
 
-test('paths outside the source path policy and secrets on public pages are refused', REQUESTS_BY_INTENT, async () => {
+test('paths outside the source path policy and secrets on public pages are refused', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'tendril-source-secret-'));
   const { session } = await openSourceLog();
   try {
@@ -275,7 +275,7 @@ test('paths outside the source path policy and secrets on public pages are refus
   }
 });
 
-test('a session that cannot tell whether its log is private never stores source as public content', REQUESTS_BY_INTENT, async () => {
+test('a session that cannot tell whether its log is private never stores source as public content', async () => {
   const { session } = await openSourceLog({ privateLog: true });
   try {
     // The owner cannot answer whether the log is private (it is restarting)
@@ -304,7 +304,7 @@ test('a session that cannot tell whether its log is private never stores source 
   }
 });
 
-test('a 10 MB private repository round-trips through encrypted content', REQUESTS_BY_INTENT, async () => {
+test('a 10 MB private repository round-trips through encrypted content', async () => {
   const { session } = await openSourceLog({ privateLog: true });
   try {
     const repo = createSourceRepo(session);
@@ -323,7 +323,7 @@ test('a 10 MB private repository round-trips through encrypted content', REQUEST
   } finally { await session.close(); }
 });
 
-test('1,000 commits of 100 files push in chunks, page through log and tree, and stay readable', { ...REQUESTS_BY_INTENT, timeout: 600_000 }, async () => {
+test('1,000 commits of 100 files push in chunks, page through log and tree, and stay readable', { timeout: 600_000 }, async () => {
   const root = mkdtempSync(join(tmpdir(), 'tendril-source-scale-'));
   const { session } = await openSourceLog();
   try {
@@ -357,7 +357,7 @@ test('1,000 commits of 100 files push in chunks, page through log and tree, and 
   }
 });
 
-test('the stdio MCP server lists the contract source tools and commits idempotently', REQUESTS_BY_INTENT, async () => {
+test('the stdio MCP server lists the contract source tools and commits idempotently', async () => {
   const { sourceToolDescriptors } = await import('@tendriller/core/source-tools');
   const page = { type: 'string', minLength: 1, maxLength: 64, description: 'Workspace page slug or page id (see pages_list).' };
   const listed = (await listTools()).filter(tool => tool.name.startsWith('source_'));
