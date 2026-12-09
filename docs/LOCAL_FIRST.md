@@ -51,7 +51,7 @@ The UI remains editable while `status.presentation === 'provisional'`. `syncStat
 
 #### Host storage and missing history
 
-The page's log service holds the log's signed facts, statements and content itself. There are no archive segments, mailbox or trimmed history: a device that needs older history pulls it with `pullAfter`, and a signed snapshot cannot replace the original facts. A page at its storage limit refuses further writes with 413 `quota`. A completed sync describes what the service held, not what other devices hold.
+The page's log service holds the log's signed facts, statements and content itself. There are no archive segments or mailbox: a device that needs history pulls it with `pullAfter`. A new device starts from the newest checkpoint and pulls only what came after it. Under the default retention (`auto`), the service may drop the content of old writes behind the page's second-newest checkpoint once the page is large. A device that comes back behind that point starts again from the newest checkpoint (`HISTORY_PRUNED`) and keeps its unsent writes ([how much history the service keeps](VERIFIED_CHECKPOINTS.md#how-much-history-the-service-keeps)). `tendril page retention <slug> all` keeps everything. A page at its storage limit refuses further writes with 413 `quota`. A completed sync describes what the service held, not what other devices hold.
 
 If the host loses its log (its copy of the page was deleted, or its store was lost), a device that kept the log (its signed history and the retained genesis) still opens it from its own store. An administrator's device, or an agent holding the whole verified history, gives the host its log back (`app.restoreHost()`); other devices open offline with `awaitingRestore` until then.
 

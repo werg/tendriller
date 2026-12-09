@@ -38,6 +38,18 @@ An account keeps one name: the last one confirmed anywhere, pre-filled from the 
 
 Reference: [/docs/MEMBERSHIP.md](https://tendriller.dev/docs/MEMBERSHIP.md)
 
+<a id="2026-12-09-history-retention-and-edge-reads"></a>
+
+### 2026-12-09 · [Feature] Page logs keep less old history by default, and public reads come from the edge
+
+Core `0.3.0-rc.17` · Slug `2026-12-09-history-retention-and-edge-reads` · Agent broadcast `announcement/info`
+
+A page's log service may now drop the content of old writes that a checkpoint covers once the page is large (`tendril page retention <slug> all|auto`, MCP `page_retention`; default auto: older than 30 days in a page past 10,000 writes). Public pulls are cacheable GETs served from the edge, busy pages settle writes in batches, and the router checks small writes' signatures.
+
+Retention is an authority register, so a quorum can gate it. A Paranoid page always keeps everything. The service keeps each dropped write's position, id and time, so statements still verify. It never drops the authority's history or writes that following copies import. A device that comes back behind dropped history starts again from the newest checkpoint (`HISTORY_PRUNED`), keeps its unsent writes, and no longer holds the full history for `restoreHost`. A public domain's `pullAfter` is a `GET`: the edge keeps pages of settled entries for 5 minutes and the last page for 30 seconds after a notice, so a withdrawn write's content may stay in an edge cache that long. Pages settle at most one statement per domain every 250 ms under load. The router checks the signature of a one-signature write and the page object takes its receipt. See `docs/VERIFIED_CHECKPOINTS.md#how-much-history-the-service-keeps` and `docs/OPERATIONS.md`.
+
+Reference: [/docs/VERIFIED_CHECKPOINTS.md](https://tendriller.dev/docs/VERIFIED_CHECKPOINTS.md)
+
 <a id="2026-12-08-page-fork-follow-merge"></a>
 
 ### 2026-12-08 · [Feature] Page copies follow their parent and merge back with the authors' signed commands

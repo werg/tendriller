@@ -127,6 +127,7 @@ Workspace (one agent credential and signing key for many pages):
                                         Where guests write and how much per window; no flags prints it
   page ban <slug> [<key-hex>|account:<id>] [--lift]   Stop a guest key or account writing as a guest and joining; no subject lists bans
   page withdraw <slug> <fact-id>[,<fact-id>…] | --by <key>|account:<id>   Withdraw facts (or all of an author's): they never happened, their content is deleted
+  page retention <slug> [all|auto] [--min-age-days N] [--min-entries N]   How much history the page's service keeps (auto: old bodies a checkpoint covers may go)
   page paranoid <slug> [on|off]         Paranoid mode: approve every device, trust no snapshot, meter all code; no value prints it
   page owner-grant <slug> admin|writer|reader   Rights owner-account devices get on admission (default admin)
   page agent-grant <slug> admin|writer|reader   Rights the owner's attested agents get on admission (default writer)
@@ -234,7 +235,7 @@ const flagsByCommand = {
   guide: ['server'], probe: ['server', 'check-network', 'project'],
   handoff: ['project'],
   readiness: ['server'], service: ['server'], broadcasts: ['server', 'audience', 'all', 'ack'], changelog: ['server', 'since', 'since-core', 'category', 'limit'],
-  workspace: ['service', 'owner', 'handle', 'bio', 'code', 'kit', 'previous-kit', 'credential', 'check', 'plan', 'force', 'keep-local', 'no-install', 'clear'], page: ['template', 'preset', 'param', 'params', 'agent-session', 'handle', 'bio', 'agent-handle', 'agent-bio', 'repo', 'no-publish', 'force', 'dry-run', 'std-modules', 'follow-parent', 'keep-parent-writers', 'clean', 'announce', 'operations', 'operation', 'authority', 'open-read', 'open-write', 'access', 'admission-schedule', 'seals', 'signal-policy', 'min-client-version', 'fuel', 'owner-grant', 'paranoid', 'no-paranoid', 'browser-first', 'name', 'icon', 'theme-color', 'subdomain', 'clear', 'reassign', 'swap', 'writer', 'admin', 'inherit', 'start-over', 'email', 'open', 'public', 'max', 'expires', 'role', 'add', 'remove', 'label', 'branch', 'group', 'publication', 'skip-public-shell', 'apply', 'restricted', 'hidden', 'limit', 'topics', 'per-key', 'per-account', 'per-log', 'window-ms', 'max-fact-bytes', 'lift', 'by'], source: ['set', 'check', 'log-id', 'policy', 'upstream', 'preview-branch', 'publish-preview', 'dry-run', 'ref', 'base', 'head', 'prefix', 'cursor', 'limit', 'message', 'allow-unignored', 'github', 'remote', 'direction', 'branch', 'all', 'clear', 'from-dir', 'snapshot', 'no-git', 'kind', 'read', 'owner-account', 'owner-key', 'read-accounts', 'read-links', 'read-keys', 'read-groups', 'hidden', 'operation', 'group', 'publication', 'skip-public-shell'], agent: ['handle', 'bio', 'on-demand', 'idle-grace'], connection: ['server', 'tier', 'custody', 'scopes', 'actions', 'page', 'label'], 'mcp-stdio': [], pages: ['archived', 'search', 'state', 'sort', 'limit', 'cursor'],
+  workspace: ['service', 'owner', 'handle', 'bio', 'code', 'kit', 'previous-kit', 'credential', 'check', 'plan', 'force', 'keep-local', 'no-install', 'clear'], page: ['template', 'preset', 'param', 'params', 'agent-session', 'handle', 'bio', 'agent-handle', 'agent-bio', 'repo', 'no-publish', 'force', 'dry-run', 'std-modules', 'follow-parent', 'keep-parent-writers', 'clean', 'announce', 'operations', 'operation', 'authority', 'open-read', 'open-write', 'access', 'admission-schedule', 'seals', 'signal-policy', 'min-client-version', 'fuel', 'owner-grant', 'paranoid', 'no-paranoid', 'browser-first', 'name', 'icon', 'theme-color', 'subdomain', 'clear', 'reassign', 'swap', 'writer', 'admin', 'inherit', 'start-over', 'email', 'open', 'public', 'max', 'expires', 'role', 'add', 'remove', 'label', 'branch', 'group', 'publication', 'skip-public-shell', 'apply', 'restricted', 'hidden', 'limit', 'topics', 'per-key', 'per-account', 'per-log', 'window-ms', 'max-fact-bytes', 'lift', 'by', 'min-age-days', 'min-entries'], source: ['set', 'check', 'log-id', 'policy', 'upstream', 'preview-branch', 'publish-preview', 'dry-run', 'ref', 'base', 'head', 'prefix', 'cursor', 'limit', 'message', 'allow-unignored', 'github', 'remote', 'direction', 'branch', 'all', 'clear', 'from-dir', 'snapshot', 'no-git', 'kind', 'read', 'owner-account', 'owner-key', 'read-accounts', 'read-links', 'read-keys', 'read-groups', 'hidden', 'operation', 'group', 'publication', 'skip-public-shell'], agent: ['handle', 'bio', 'on-demand', 'idle-grace'], connection: ['server', 'tier', 'custody', 'scopes', 'actions', 'page', 'label'], 'mcp-stdio': [], pages: ['archived', 'search', 'state', 'sort', 'limit', 'cursor'],
   template: ['from', 'extends', 'title', 'description', 'repo', 'to', 'force', 'message'],
   team: ['name','description','role','email','label','path','kind'],
   home: ['org', 'handle', 'slug', 'title', 'folder', 'notes', 'no-publish'],
@@ -540,7 +541,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
       const page = await workspace.registerPage(slug, granted);
       return { slug, id: page.id, name: page.name, source: page.source };
     }
-    if (['devices', 'approve', 'remove-device', 'remove-account', 'paranoid', 'access', 'guests', 'ban', 'withdraw', 'owner-grant', 'agent-grant', 'invite', 'revoke-invite', 'group', 'signals', 'min-client-version'].includes(action)) return pageAdmission(workspace, action, slug, id, flags, signal);
+    if (['devices', 'approve', 'remove-device', 'remove-account', 'paranoid', 'access', 'guests', 'retention', 'ban', 'withdraw', 'owner-grant', 'agent-grant', 'invite', 'revoke-invite', 'group', 'signals', 'min-client-version'].includes(action)) return pageAdmission(workspace, action, slug, id, flags, signal);
     if (action === 'passkey') return pagePasskey(workspace, slug, id, flags, signal);
     if (['archive', 'restore', 'pin', 'unpin'].includes(action) && args.length === 2) return changePageLifecycle(workspace, action, slug, { signal, startOver: Boolean(flags['start-over']) });
     throw invalid('Use page new|init|build|publish|eject|sync-template|groups|fork|merge|subdomain|grant|list|archive|restore|pin|unpin|devices|approve|remove-device|remove-account|access|paranoid|owner-grant|agent-grant|invite|revoke-invite|group|signals|min-client-version|passkey; see --help');
@@ -1111,6 +1112,13 @@ async function pageAdmission(workspace, action, slug, value, flags, signal) {
       }
     }
     return { page: slug, ...await call('admission.guests', input) };
+  }
+  if (action === 'retention') {
+    if (value === undefined) return { page: slug, ...await call('admission.history', null) };
+    if (value !== 'all' && value !== 'auto') throw invalid('page retention takes all or auto');
+    const number = name => { if (flags[name] === undefined) return undefined; const n = Number(flags[name]); if (!Number.isInteger(n)) throw invalid(`--${name} takes a whole number`); return n; };
+    const minAgeDays = number('min-age-days'), minEntries = number('min-entries');
+    return { page: slug, ...await call('admission.history', { keep: value, ...(minAgeDays !== undefined ? { minAgeDays } : {}), ...(minEntries !== undefined ? { minEntries } : {}) }) };
   }
   if (action === 'ban') {
     if (value === undefined) return { page: slug, ...await call('admission.ban', null) };

@@ -301,6 +301,13 @@ const TOOL_SPECS = [
     }, additionalProperties: false },
   },
   {
+    name: 'page_retention',
+    description: 'How much settled history the page\'s log service keeps (administrator only to change). `all`: every write\'s content, forever. `auto` (the default): once the page is large, old writes a checkpoint covers (older than `minAgeDays`, default 30, in a page past `minEntries`, default 10000) may lose their content; readers start from checkpoints. A Paranoid page keeps everything. Without `keep`, reads it.',
+    inputSchema: { type: 'object', properties: {
+      keep: { type: 'string', enum: ['all', 'auto'] }, minAgeDays: { type: 'integer', minimum: 1, maximum: 3650 }, minEntries: { type: 'integer', minimum: 1000 },
+    }, additionalProperties: false },
+  },
+  {
     name: 'page_moderate',
     description: 'Moderate guests (administrator only). `ban`: a guest key (hex) or an account (`account:<id>`) stops writing as a guest and joining (`lift: true` lifts it). `withdraw`: fact ids that never happened: every device folds the page again without them, the administrator\'s device publishes a checkpoint without them, and the service deletes their content. `withdrawBy`: a key (hex) or `account:<id>`: withdraw every settled fact of that author. Without input, lists the bans.',
     inputSchema: { type: 'object', properties: {
@@ -615,6 +622,11 @@ export async function handleStdioMcpMessage(pages, message, { signal } = {}) {
         const input = args.topics !== undefined || args.limits !== undefined ? { ...(args.topics !== undefined ? { topics: args.topics } : {}), ...(args.limits !== undefined ? { limits: args.limits } : {}) } : null;
         const { guests } = await session.extensions.call('admission.guests', [input]);
         return toolOk({ page: args.page, guests });
+      }
+      if (name === 'page_retention') {
+        const input = args.keep === undefined ? null : { keep: args.keep, ...(args.minAgeDays !== undefined ? { minAgeDays: args.minAgeDays } : {}), ...(args.minEntries !== undefined ? { minEntries: args.minEntries } : {}) };
+        const { history } = await session.extensions.call('admission.history', [input]);
+        return toolOk({ page: args.page, history });
       }
       if (name === 'page_moderate') {
         const out = { page: args.page };

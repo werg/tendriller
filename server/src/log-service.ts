@@ -25,6 +25,7 @@ import {
   LOG_SERVICE_METHODS,
   LOG_SIGNAL_PROTOCOL,
   openLogServiceHost,
+  acceptLogCallReceipts,
   type LogPrincipalIdentity,
   type RelayedSignal,
   type LogServiceApi,
@@ -33,6 +34,7 @@ import {
   type LogSqlRunner,
   type LogSqlValue,
 } from '@chronolog/peer-session/log-service';
+import { LOG_RECEIPTS_HEADER } from './log-edge';
 import { accountActive, authenticateLocalPage, currentPrincipal } from './access';
 import { chargesOwner } from './capacity';
 import type { Db } from './db';
@@ -644,6 +646,12 @@ async function guardDelegationRead(tendril: Tendril, req: Request): Promise<Requ
  * that follow it and managing agents). Returns the request to serve, or a refusal.
  */
 async function guardRosterLog(tendril: Tendril, req: Request): Promise<Request | Response> {
+  if (req.method === 'GET') {
+    // A GET pull names its log in its query (`?a=`)
+    let first: unknown;
+    try { first = (decodeLogWire(new URL(req.url).searchParams.get('a') ?? '[]') as unknown[])[0]; } catch { return wire(400, { error: 'LOG_WIRE_MALFORMED' }); }
+    return first === teamRosterLogId(tendril) ? wire(403, { error: "FORBIDDEN: the team's roster is read through _tendril/log/roster" }) : req;
+  }
   const text = await readBoundedText(req, LOG_SERVICE_MAX_BODY_BYTES);
   if (text === null) return wire(413, { error: 'LOG_BODY_TOO_LARGE' });
   let args: unknown;
@@ -956,6 +964,13 @@ export function isUngrantedAccount(tendril: Tendril, accountId: string): boolean
   return false;
 }
 
+/**
+ * Statements per domain at most one per this many milliseconds under load: writes within the window
+ * of the last statement share the next one (a write after a quiet spell settles at once), so a busy
+ * page costs its Durable Object one statement, signature and row set a window, not one a write.
+ */
+export const LOG_BATCH_WINDOW_MS = 250;
+
 /** The page's hosted service over its store; the log's head records load on first use after a wake. */
 export function logServiceHost(tendril: Tendril): LogServiceHost {
   let host = hosts.get(tendril);
@@ -964,6 +979,7 @@ export function logServiceHost(tendril: Tendril): LogServiceHost {
       identity: serviceIdentity(tendril.db),
       now: () => tendril.now(),
       store: createSqlLogStorage(doLogSqlRunner(tendril.db)),
+      batchWindowMs: LOG_BATCH_WINDOW_MS,
       // An agent or hosted connection whose grant is gone (revoked, or removed from the page) is
       // refused at once, before an owner device removes its keys on the log. (An account Home's list
       // dropped needs nothing here: on a page that follows Home it holds no role on the log itself.)
@@ -1210,7 +1226,8 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
   const method = subPath.slice(1) as LogServiceMethod;
   // Validate route & HTTP method BEFORE calling logServiceHost() so bogus requests never allocate an identity row.
   if (!LOG_SERVICE_ALLOWED.has(method)) return wire(404, { error: `LOG_METHOD_UNKNOWN: ${method}` });
-  if (req.method !== 'POST') return wire(405, { error: 'LOG_METHOD_NOT_ALLOWED: use POST' });
+  // A public domain's pull may be a GET, which the page's router and browsers cache (`pullByGet`)
+  if (req.method !== 'POST' && !(req.method === 'GET' && method === 'pullAfter')) return wire(405, { error: 'LOG_METHOD_NOT_ALLOWED: use POST' });
 
   if (OWNER_METHODS.has(method)) {
     // A page has one log, which its signed-in owner opens, or adopts page by page from another
@@ -1256,6 +1273,9 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
   }
   // The cut of Home's list a publish changes: its push carries what changed since (home-delegation.ts)
   const changedFrom = method === 'publishExportedView' ? await delegationHeight(tendril) : null;
+  // Signatures the page's router already checked (its own header: a visitor's x-tendril-* never reaches here)
+  const receipts = req.headers.get(LOG_RECEIPTS_HEADER);
+  if (receipts) acceptLogCallReceipts(receipts.split(',').slice(0, 16));
   const res = await handler(request);
   if (res === null) throw new HttpError(404, 'not_found');
   // A new cut of Home's list: the pages that follow it move to it
@@ -1267,9 +1287,24 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
     tendril.db.set(LOG_KEY, null);
     await noteTeamHomeLog(tendril.env, tendril.tid, tendril.db.get(HOME_SETUP_KEY, null), null);
   }
+  // A checkpoint that thinned older ones released their content: the daily cleanup sweeps it
+  if (method === 'publishCheckpoint' && res.ok) tendril.db.set(LOG_SWEEP_DUE_KEY, true);
   // A settled release is served before its publisher hears back
   await serveSettledReleases(tendril);
   return res;
+}
+
+const LOG_SWEEP_DUE_KEY = 'log_sweep_due';
+
+/**
+ * Delete the page log's content nodes nothing retains any more (checkpoints thinned since the last
+ * sweep): at most once a day, from the page's cleanup, since a sweep reads every content row.
+ */
+export async function sweepPageLogContent(tendril: Tendril): Promise<number> {
+  if (!tendril.db.get<boolean>(LOG_SWEEP_DUE_KEY, false) || pageLogId(tendril) === null) return 0;
+  const { sweptNodes } = await logServiceHost(tendril).service.sweepUnretainedRoots();
+  tendril.db.del(LOG_SWEEP_DUE_KEY);
+  return sweptNodes;
 }
 
 /** Who holds access to the page log, as its owner's Home lists it: members, join requests, invites, central access. */

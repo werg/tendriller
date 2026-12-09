@@ -47,6 +47,7 @@ import { pinnedAssetResponse, resolvePinnedFile, type PinnedGrant } from "./file
 import { pinnedGrant, pinnedGrantKey } from "./pinned-grants";
 import { verifyIconToken } from "./page-icon";
 import type { CacheContext } from "./immutable-cache";
+import { cachedLogPull, edgeCheckLogRequest, keepLogPull, LOG_RECEIPTS_HEADER } from "./log-edge";
 import { ServerTiming, withServerTiming } from "./server-timing";
 import { TtlCache } from "./isolate-cache";
 
@@ -387,13 +388,20 @@ async function routeInner(
     const rest = page.rest;
     if (rest === "_tendril/log" || rest.startsWith("_tendril/log/")) {
       const subPath = rest === "_tendril/log" ? "" : rest.slice("_tendril/log".length);
-      const res = await timing.time("do", () => forward(env, page.id, `log${subPath}`, req, url, {
+      // A public pull the edge cache holds never reaches the page's Durable Object (log-edge.ts)
+      const publicPull = req.method === "GET" && subPath === "/pullAfter";
+      const cached = publicPull ? await cachedLogPull(env.PUBLIC_BASE, page.id, page.key, url) : null;
+      // A small write's signature is checked here, and the DO takes the receipt instead of checking it again
+      const checked = cached === null ? await edgeCheckLogRequest(req, subPath.slice(1)) : { request: req, receipts: [] };
+      const res = cached ?? await timing.time("do", () => forward(env, page.id, `log${subPath}`, checked.request, url, {
         "x-tendril-key": page.key,
         ...(page.bare ? { "x-tendril-bare": "1" } : {}),
         "x-tendril-origin": url.origin,
         "x-tendril-base": page.base,
         "x-visitor-ip": req.headers.get("CF-Connecting-IP") ?? "",
+        ...(checked.receipts.length > 0 ? { [LOG_RECEIPTS_HEADER]: checked.receipts.join(",") } : {}),
       }));
+      if (publicPull && cached === null) keepLogPull(env.PUBLIC_BASE, page.id, page.key, url, res, context);
       if (originHeader && originHeader !== url.origin && !logCookieGated) {
         const headers = new Headers(res.headers);
         headers.set("Access-Control-Allow-Origin", originHeader);

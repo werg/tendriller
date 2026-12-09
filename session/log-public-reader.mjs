@@ -37,6 +37,8 @@ export async function openPublicLog(pageUrl, logId, { fetch: doFetch = globalThi
   const host = connectLogService(new URL('_tendril/log', pageUrl).href, {
     fetch: (input, init = {}) => doFetch(input, { ...init, credentials: 'omit', cache: 'no-store' }),
     webSocket: false,
+    // Pages of settled entries come from the page router's edge cache
+    pullByGet: true,
   });
   const genesis = await host.genesisOf(logId);
   // The session verifies the genesis against the log id before it trusts a statement
