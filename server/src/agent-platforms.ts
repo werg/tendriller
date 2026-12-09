@@ -77,7 +77,7 @@ export const AGENT_PLATFORMS: readonly AgentPlatform[] = [
     `Deliver the signed page URL for owner claim and verify durability plus offline reload. Set up session hooks or the Codex App Server bridge where supported. Verify active steering and idle queueing only if those modes are available in this host.`,
   ]),
   makePlatform("antigravity", "Antigravity", "cli-and-mcp", (base) => [
-    `Zero user setup required: read ${base}/api/readiness, ${base}/api/service, ${base}/.well-known/tendriller.json, and ${base}/docs/BUILD_AN_APP.md, use the standalone SEA \`tendril-<os>-<arch>\` binary or install the universal Chronolog v2 kit with Node 22.15+ (\`npm ci --ignore-scripts\`), publish the signed UI before claim, and return the ready page URL.`,
+    `Zero user setup required: read ${base}/api/readiness, ${base}/api/service, ${base}/.well-known/tendriller.json, and ${base}/docs/BUILD_AN_APP.md, use the standalone SEA \`tendril-<os>-<arch>\` binary or install the universal Chronolog kit with Node 22.15+ (\`npm ci --ignore-scripts\`), publish the signed UI before claim, and return the ready page URL.`,
     `For interactive pages, qualify the Antigravity conversation bridge. Use \`agentapi\` where the actual host exposes it and verify the intended conversation ID. Use \`--mode wait\` only if reactive background tasks are supported, and re-arm after each handled wake; otherwise use retained on-demand catch-up.`,
     `If Tendriller MCP (${base}/mcp) is already connected, call \`tendril_guide\` (\`topic: "build"\`) or \`open_tendriller_inbox\` (renders as a docked side panel in Antigravity App v2.34.0+). Never ask the end user to hand-edit config JSON files; see ${base}/docs/ANTIGRAVITY_INTEGRATION.md for details.`,
   ]),

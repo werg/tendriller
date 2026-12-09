@@ -24,7 +24,7 @@ const allowDirty = process.argv.slice(2).includes('--allow-dirty');
 if ((authorityProof.dirty !== false && !(allowDirty && authorityProof.dirty === true)) || authorityProof.format !== 'chronolog-authority-package/v3' || authorityProof.profile !== 'chronolog-interpretation-v1' ||
     !/^[0-9a-f]{40}$/.test(authorityProof.source) || !Array.isArray(authorityProof.inputs) ||
     Object.values(authorityProof.runtimeModules ?? {}).some(module => module.inputs.some(input => /(?:materializer|peer-session|node:)/.test(input))))
-  throw Error('Application authority must identify a clean portable Chronolog v2 CRDT source checkpoint');
+  throw Error('Application authority must identify a clean portable Chronolog source checkpoint');
 // A diagnostic dependency must taint the complete artifact graph, even if this
 // checkout itself is clean. Normal builds and release qualification stay strict.
 if (authorityProof.dirty) identity.dirty = true;

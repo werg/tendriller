@@ -226,7 +226,7 @@ test('release rejects a stale served starter even with a matching core version',
 
 test('first-app composition rejects dirty or non-zero-native-build companion packages', t => {
   assert.throws(fixture(t, { sessionDirty: true }).prepare, /Chronolog session dependency must identify a clean/);
-  assert.throws(fixture(t, { sqlEngines: ['native'] }).prepare, /zero-native-build Chronolog v2 session package/);
+  assert.throws(fixture(t, { sqlEngines: ['native'] }).prepare, /zero-native-build Chronolog session package/);
 });
 
 test('different package bytes produce a different complete composition identity', t => {
@@ -330,7 +330,7 @@ test('sealing omits development runtime residue while restored-graph checks reje
 
 
 test('release requires the native factory and normal exact RTC dependency in the default session', t => {
-  assert.throws(fixture(t, { nativeRtc: false }).prepare, /zero-native-build Chronolog v2 session package/);
+  assert.throws(fixture(t, { nativeRtc: false }).prepare, /zero-native-build Chronolog session package/);
   assert.throws(fixture(t, { werift: '^0.27.0' }).prepare, /bundled or pinned werift@0.27.0/);
 });
 

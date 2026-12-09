@@ -2,7 +2,7 @@ import { pinApplicationInterface } from '@tendriller/kit/helpers/pinned-interfac
 import { defineApplication, defineCommand, defineQuery } from '@chronolog/peer-session';
 
 /**
- * Pure deterministic Chronolog v2 ES Module reducer for the Tendriller Copy Editor.
+ * Pure deterministic Chronolog ES Module reducer for the Tendriller Copy Editor.
  * Hash-pinned in `$reducers.imports['app/copy-editor']` and executed identically
  * inside QuickJS-NG on every replica (browser, native agent, and opt-in hosted MCP).
  */
