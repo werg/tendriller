@@ -10,8 +10,7 @@
 // and by any administrator device that opens the page once the invite expired or was used up.
 // Paranoid (approval) pages have no keyrings.
 import { bytesToHex } from '@chronolog/peer-session';
-import { createLogIdentity } from '@chronolog/peer-session/log-service';
-import { deriveKeyringSeeds } from '../contract/keyring.mjs';
+import { keyringIdentity } from '../contract/keyring.mjs';
 
 export const INVITE_KEYRING_PREFIX = 'keyring:invite:';
 const HEX64 = /^[0-9a-f]{64}$/u;
@@ -32,10 +31,7 @@ export async function inviteKeyringIdentity(token, logId) {
   ikm.fill(0);
   // Its own label: the token itself is the invite's signing seed
   const secret = new Uint8Array(await crypto.subtle.deriveBits({ name: 'HKDF', hash: 'SHA-256', salt: hexBytes(logId), info: new TextEncoder().encode('tendriller/invite-keyring/v1') }, key, 256));
-  try {
-    const { signingSeed, wrapSeed } = await deriveKeyringSeeds(secret, logId);
-    try { return createLogIdentity({ signingSeed, wrapSeed }); } finally { signingSeed.fill(0); wrapSeed.fill(0); }
-  } finally { secret.fill(0); }
+  try { return keyringIdentity(secret, logId); } finally { secret.fill(0); }
 }
 const wipe = keyring => { keyring.signingSeed.fill(0); keyring.wrapSecretKey.fill(0); };
 

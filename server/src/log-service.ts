@@ -37,7 +37,7 @@ import { HttpError, json, readJson } from './http';
 import { ACCOUNT_STORAGE_LIMIT } from './limits';
 import { requireWritesOpen } from './service-state';
 import { publicBase } from './urls';
-import { deriveKeyringSeeds } from '../../contract/keyring.mjs';
+import { keyringIdentity } from '../../contract/keyring.mjs';
 import type { Tendril } from './tendril';
 import { DEFAULT_BRANCH, type LogBranchState } from './branch-delivery';
 import type { BranchPolicyLike } from '@chronolog/peer-session/kernel';
@@ -55,6 +55,7 @@ import { handleBootstrapRelease, handleLogAssets, noteLogAuthorityChange, serveP
 import { centralAccessOffer, centralAccessStatus, handleCentralAccess, noteCentralAuthority } from './central-access';
 import { catchUpTeamRoster, delegatedAccounts, delegationSummary, handleDelegationSourceLog, homeOfPage, noteHomeDelegation, rosterLogIdOfPage, scheduleHomeDelegationPush, HOME_DELEGATION_VIEW } from './home-delegation';
 import { TEAM_ROSTER_ALIAS, teamRosterLogId } from './team-roster';
+import { noteGuardianRequests } from './home-guardians';
 
 /** What this tier runs: every Log Service rule, on the page's own Durable Object. */
 export function logServiceCapabilities() {
@@ -194,6 +195,14 @@ function wire(status: number, body: unknown): Response {
 
 /** The log service's wire codec and answers, for host code that relays log calls (home-delegation.ts). */
 export const logWire = { encode: encodeLogWire, decode: decodeLogWire, response: wire };
+export type { LogServiceMethod };
+
+/** One log service call on this page's log, among `methods` only (a trusted contact's route, home-guardians.ts). */
+export async function servePageLogCall(tendril: Tendril, method: LogServiceMethod, args: readonly unknown[], methods: readonly LogServiceMethod[]): Promise<Response> {
+  const handler = createLogServiceHandler(logServiceHost(tendril), { prefix: '/log', methods: [...methods] });
+  const res = await handler(new Request(`https://tendril.internal/log/${method}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: encodeLogWire(args) }));
+  return res ?? wire(404, { error: `LOG_METHOD_UNKNOWN: ${method}` });
+}
 
 async function readBoundedText(req: Request, maxBytes: number): Promise<string | null> {
   const declaredHeader = req.headers.get('content-length');
@@ -372,20 +381,14 @@ async function ownerLogCall(tendril: Tendril, req: Request, method: LogServiceMe
 
 /** The public key of the keyring a 32-byte secret derives on a log (contract/keyring.mjs): Home's recovery code. */
 export async function keyringPublicKey(secret: Uint8Array, logId: string): Promise<string> {
-  const { signingSeed, wrapSeed } = await deriveKeyringSeeds(secret, logId);
-  try {
-    const identity = createLogIdentity({ signingSeed, wrapSeed });
-    try { return identity.publicKeyHex; } finally { identity.signingSeed.fill(0); identity.wrapSecretKey.fill(0); }
-  } finally { signingSeed.fill(0); wrapSeed.fill(0); }
+  const identity = keyringIdentity(secret, logId);
+  try { return identity.publicKeyHex; } finally { wipeIdentity(identity); }
 }
 
 const hexOf = (bytes: Uint8Array) => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
 export async function keyringOf(secretHex: string, logId: string, accountId?: string): Promise<LogPrincipalIdentity> {
   const secret = Uint8Array.from(secretHex.match(/../gu) ?? [], b => parseInt(b, 16));
-  try {
-    const { signingSeed, wrapSeed } = await deriveKeyringSeeds(secret, logId);
-    try { return createLogIdentity({ signingSeed, wrapSeed, ...(accountId ? { accountId } : {}) }); } finally { signingSeed.fill(0); wrapSeed.fill(0); }
-  } finally { secret.fill(0); }
+  try { return keyringIdentity(secret, logId, accountId ? { accountId } : {}); } finally { secret.fill(0); }
 }
 export const wipeIdentity = (identity: LogPrincipalIdentity) => { identity.signingSeed.fill(0); identity.wrapSecretKey.fill(0); };
 
@@ -888,6 +891,8 @@ export function logServiceHost(tendril: Tendril): LogServiceHost {
       noteOrgGroupRules(tendril, change.after.orgGroupRoles);
       // Central access: forget a removed keyring's secret, or seal keys to devices that joined without them
       noteCentralAuthority(tendril, change.after);
+      // A Personal Home's new recovery request: its trusted contacts get a notice
+      noteGuardianRequests(tendril, change.before, change.after);
     };
     hosts.set(tendril, host);
   }

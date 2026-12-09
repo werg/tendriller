@@ -7,15 +7,17 @@
 // is online. The code may also be kept by the account (sealed by the host, opened only to a device
 // of the account on Home's log) or by a passkey (sealed with the passkey's PRF output); both
 // copies belong to one enrollment, the keyring's key hash, so a new code retires them.
-import { bytesToHex, createLogIdentity, createWrapKeyPair, hexToBytes } from '@chronolog/peer-session';
+import { bytesToHex, createWrapKeyPair, hexToBytes } from '@chronolog/peer-session';
 import { LogApplicationSession, MemoryBytesStore, connectLogService, effectiveRole } from '@chronolog/peer-session/log-service';
 import { openKeyBytes } from '../contract/key-envelope.mjs';
-import { deriveKeyringSeeds, recoveryEnrollmentId } from '../contract/keyring.mjs';
+import { keyringIdentity, recoveryEnrollmentId } from '../contract/keyring.mjs';
 import { admissionExtensions } from './log-admission.mjs';
 import { governed } from './log-governance.mjs';
 import { centralAccessRoute, setCentralAccess } from './log-central-access.mjs';
 export { centralAccessRoute };
 import { HOME_KEYRING_ROLE, homeKeyringIdentity, openHomeSeal } from './log-home-keyring.mjs';
+import { HOME_GUARDIAN_ENTRY, homeGuardianExtensions } from './log-home-guardians.mjs';
+export { homeGuardianRoutes } from './log-home-guardians.mjs';
 import { PAGE_ROLE_OF, PERSON_ACCOUNT, delegateToHome, delegateToRoster, homeDelegationGrants, readHomeDelegation, rosterDelegationOf, rosterDelegationSource, stopFollowingHome, watchHomeDelegation } from './log-home-delegation.mjs';
 export { rosterDelegationSource };
 
@@ -77,7 +79,7 @@ export function homeRoster(app, links = {}) {
     ...(rosterRole.has(e.accountId) ? { rosterRole: rosterRole.get(e.accountId) } : {}),
     devices: e.devices.sort(),
   })).sort((a, b) => (String(a.accountId ?? a.devices[0]) < String(b.accountId ?? b.devices[0]) ? -1 : 1));
-  const pages = Object.entries(links).filter(([logId, e]) => logId !== HOME_INBOX_ENTRY && e?.pageId)
+  const pages = Object.entries(links).filter(([logId, e]) => !RESERVED_ENTRIES.has(logId) && e?.pageId)
     .map(([logId, e]) => ({ logId, pageId: e.pageId, origin: e.origin ?? null }))
     .sort((a, b) => (a.logId < b.logId ? -1 : 1));
   return { format: 'tendriller-home-roster/v1', homeLogId: app.logId, ...(roster ? { rosterLogId: roster.sourceLogId } : {}), accounts, pages };
@@ -88,6 +90,8 @@ export function homeRoster(app, links = {}) {
  */
 export const HOME_INBOX_ENTRY = '9fcf7afba0ae29a3735ac9174a11e58eced830845a2d4fcd804cebf4bf01960e';
 export const HOME_INBOX_PAGE = 'home-inbox';
+/** Access-directory entries that are Home's own keys, not pages: the inbox seed and the trusted-contact (guardian) secret. */
+const RESERVED_ENTRIES = new Set([HOME_INBOX_ENTRY, HOME_GUARDIAN_ENTRY]);
 /** The inbox key pair a 32-byte inbox seed derives; the caller zeroes `privateKey`. */
 async function inboxKeyPair(seedHex) {
   const material = await crypto.subtle.importKey('raw', hexToBytes(seedHex), 'HKDF', false, ['deriveBits']);
@@ -106,10 +110,7 @@ function seedBytes(seed) {
   return hexToBytes(hex);
 }
 
-async function recoveryKeyring(logId, bytes) {
-  const { signingSeed, wrapSeed } = await deriveKeyringSeeds(bytes, logId);
-  try { return createLogIdentity({ signingSeed, wrapSeed, accountId: RECOVERY_ACCOUNT }); } finally { signingSeed.fill(0); wrapSeed.fill(0); }
-}
+const recoveryKeyring = async (logId, bytes) => keyringIdentity(bytes, logId, { accountId: RECOVERY_ACCOUNT });
 const wipe = keyring => { keyring.signingSeed.fill(0); keyring.wrapSecretKey.fill(0); };
 
 async function passkeyCipher(prf, logId, enrollment) {
@@ -124,7 +125,8 @@ async function passkeyCipher(prf, logId, enrollment) {
 
 /**
  * Home's owner methods (`homeRecovery.*`, `homeLink.*`, `homeInbox.ensure`, `homeCentral.*`,
- * `homePages.*`). `identity` is this device's log identity (its wrap key opens the account's copy);
+ * `homePages.*`, and the trusted contacts' `homeGuardians.*` / `homeGuardian.*`,
+ * session/log-home-guardians.mjs, over `guardians`: `homeGuardianRoutes(base)`). `identity` is this device's log identity (its wrap key opens the account's copy);
  * `backup(input?)` reads (no input) or changes the account's recovery copies
  * (`_tendril/account/recovery-backup`); `pages` (`homePageRoutes(base)`) reaches the account's
  * pages' logs through Home; `central` (`centralAccessRoute(...)`) is Home's own central access;
@@ -132,7 +134,7 @@ async function passkeyCipher(prf, logId, enrollment) {
  * (Home's own log follows it, set up as Home opens, session/log-page.mjs), so Home's sheet turns
  * following it on for a page along with Home's list.
  */
-export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null, pages = null, central = null, roster: rosterSource = null }) {
+export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null, pages = null, central = null, roster: rosterSource = null, guardians: guardianRoute = null }) {
   /** The active recovery keyring on the log, if any: its key and enrollment id. */
   const active = async () => {
     const found = app.members().filter(m => m.accountId === RECOVERY_ACCOUNT).at(-1);
@@ -388,12 +390,14 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
     }
     return { removed: home.applied, ...(home.applied ? {} : { proposed: home.proposed }), removedFrom, pendingAccess, followingHome };
   }
+  const contacts = homeGuardianExtensions(app, { links, accessHolder, route: guardianRoute });
   const removeRecoveryKeyrings = async (except = null) => {
     for (const m of app.members()) if (m.accountId === RECOVERY_ACCOUNT && m.principalHex !== except) await app.removeMember(m.principalHex);
   };
   return {
     methods: {
       ...pageMethods,
+      ...contacts.methods,
       /** Home's devices and the role each holds on the pages Home links (the view Home will export to its pages). */
       'homeDevices.roster': () => { accessHolder(); return roster(links()); },
       /** Publish Home's delegation view now if the roster changed since its last cut (it also does so on its own). */
@@ -475,7 +479,7 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
        */
       'homeLink.secret': async ({ logId, origin, pageId = null, seal = null }) => {
         accessHolder();
-        if (logId === HOME_INBOX_ENTRY) throw refused('HOME_LINK_UNKNOWN', 'This page is not linked to your Home.');
+        if (RESERVED_ENTRIES.has(logId)) throw refused('HOME_LINK_UNKNOWN', 'This page is not linked to your Home.');
         const entry = links()[logId];
         if (entry && entry.origin === origin && !seal) return { secret: entry.secret, pageId: entry.pageId };
         if (!seal || typeof pageId !== 'string') {
@@ -520,6 +524,7 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
     },
     access: {
       ...Object.fromEntries(Object.keys(pageMethods).map(name => [name, name === 'homePages.access' ? 'read' : 'write'])),
+      ...contacts.access,
       'homeCentral.status': 'read', 'homeCentral.set': 'write',
       'homeDevices.roster': 'read', 'admission.removeHomeDevice': 'write',
       'homeDelegation.publish': 'write', 'homeDelegation.status': 'read',

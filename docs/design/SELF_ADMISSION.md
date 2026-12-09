@@ -108,7 +108,7 @@ If many pages shared a parent RP ID, a hostile agent's page on the same base dom
 | Host-held escrow (HSM or threshold) | The host could decrypt. That breaks the blind-host property, as hosted MCP already does by design. |
 | Password-derived key (Argon2id) | The ciphertext sits in public control state, so it can be brute-forced offline. Rejected. |
 | Push-woken admitter: Web Push wakes an owner device's service worker, which admits in the background | Needs a device that is online but asleep, and on iOS an installed PWA. A useful extra fast path, not "nobody online". |
-| Social recovery (`setupTrustedContacts`) | Exists, but takes M-of-N humans. Recovery, not daily speed. |
+| Trusted contacts (guardian recovery, `session/log-recovery.mjs`) | Takes M-of-N humans and a day's wait. Recovery, not daily speed. |
 | `$keys.recovery` vault (`setRecoveryVault`) | A symmetric vault that only an admin can rewrite, so it has the same rotation problem as (a). |
 | WebAuthn cross-device (hybrid QR) | This is a *transport* for (c): unlock this laptop with my phone's passkey. Whether PRF works over hybrid varies by platform (Q3). |
 

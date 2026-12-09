@@ -87,7 +87,32 @@ async function setupHomeRecovery({enabled, configuration, session, logId, onComp
     body.append(action('Use a recovery code', showCode, canPasskey));
     if (methods.accountStorage) body.append(back(chooseMethod));
   }
-  // One choice, two options, each with its trade-off in one line; the details wait behind a disclosure
+  /**
+   * Trusted contacts: invite them now (they accept in their own Home); Home's Recovery settings
+   * turn them on once enough accepted. Until then a passkey or recovery code keeps Home recoverable.
+   */
+  function trustedContacts() {
+    const name = el('input.ds-input', {type:'text', placeholder:'Name (Ana)', maxLength:64, ariaLabel:'Contact name'});
+    const email = el('input.ds-input', {type:'email', placeholder:'Their email', ariaLabel:'Contact email'});
+    const sent = el('ul.home-access-invites', {ariaLabel:'Invited contacts'});
+    const invite = async () => {
+      if (!email.value.trim()) { status.textContent = 'Enter their email address: they accept in their own Home.'; return; }
+      try {
+        await readyDevice();
+        await session.extensions.call('homeGuardians.invite', [{email:email.value.trim(), label:name.value.trim()}]);
+        sent.append(el('li', `${name.value.trim() || email.value.trim()}: invited`));
+        name.value = ''; email.value = '';
+        status.textContent = sent.children.length >= 3 ? 'Three contacts invited. You can choose how many must help once they accept.' : 'Invited. Two or three contacts work well.';
+      } catch (error) { status.textContent = error.message || 'Could not invite. Try again.'; }
+    };
+    screen('Choose your trusted contacts',
+      el('p', 'Invite two or three people you trust who use Tendriller. Each accepts in their own Home; once enough have, turn them on in Home’s Recovery settings.'),
+      el('p.ds-muted', 'Any two of them together can restore your Home after a day’s wait, during which any of your devices can cancel. They never see your data.'),
+      name, email, action('Invite', invite), sent,
+      el('p', 'Until they accept, keep a passkey or a recovery code.'),
+      action('Next: passkey or recovery code', privateMethods), back(chooseMethod));
+  }
+  // One choice, three options, each with its trade-off in one line; the details wait behind a disclosure
   const option = (heading, line, work, badge = null) => el('button.home-access-option', {type:'button', onclick:work},
     el('span.home-access-option-title', heading, ...(badge ? [el('span.home-access-badge', badge)] : [])),
     el('span.home-access-option-line', line));
@@ -97,9 +122,11 @@ async function setupHomeRecovery({enabled, configuration, session, logId, onComp
       el('p', 'Your Home holds the keys to your private pages. It opens them on any device you sign in on, even when nothing else is running.'),
       option('Sign in and it opens', 'Easiest. Tendriller keeps a recovery copy, so the service could open your Home.', () => enable('hosted', {hosted:true}), 'Recommended'),
       option('Only I hold the key', 'Use a passkey or a recovery code. If you lose both, nobody can recover your Home.', privateMethods),
+      option('Trusted contacts', 'People you trust restore your Home together, after a day’s wait any of your devices can cancel. They never see your data.', trustedContacts),
       el('details.home-access-more', el('summary', 'What’s the difference?'),
         el('p', 'With a recovery copy, a new device opens Home as soon as you sign in. Tendriller stores the copy encrypted and releases it only to your signed-in devices, but the service itself could use it.'),
         el('p', 'With a passkey or recovery code, only you can open Home on a new device. Tendriller can’t read your private pages, and can’t help if you lose them.'),
+        el('p', 'With trusted contacts, any two of three people you choose (or the number you pick) can let a new device of yours in. They must use Tendriller and accept in their own Home; the wait gives your devices a day to cancel a request that isn’t yours.'),
         el('p', 'You can change this later in Home’s settings.')));
   }
   async function load() {

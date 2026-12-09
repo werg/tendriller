@@ -15,34 +15,26 @@
 //   SHA-256("tendriller/keyring/v1" ‖ logId);
 // - `recovery`: a Home recovery code;
 // - `home`: a Personal Home's link to a page (its secret kept in Home's access group).
-import { bytesToHex, hexToBytes } from '@chronolog/peer-session';
+import { bytesToHex, deriveLogPrincipal, hexToBytes } from '@chronolog/peer-session';
 
 export const KEYRING_SUBJECT = 'keyring';
 const KEYRING_SCOPES = Object.freeze(['account', 'page', 'recovery', 'home']);
 export const KEYRING_LABEL = 'Passkey unlock';
+/** The HKDF `info` every keyring derives under, salted with its log id. */
+export const KEYRING_INFO = 'tendriller/keyring/v1';
 const HEX32 = /^[0-9a-f]{64}$/u;
 const failure = (code, message = code) => Object.assign(new Error(message), { code });
-const utf8 = value => new TextEncoder().encode(value);
-async function hkdf(ikm, salt, info, length = 32) {
-  const key = await crypto.subtle.importKey('raw', ikm, 'HKDF', false, ['deriveBits']);
-  return new Uint8Array(await crypto.subtle.deriveBits({ name: 'HKDF', hash: 'SHA-256', salt, info: utf8(info) }, key, length * 8));
-}
 
 /**
- * The raw seeds of a keyring's keys: an ML-DSA-65 signing seed and a 64-byte ML-KEM-768 seed, for
- * a page log identity (`createLogIdentity({ signingSeed, wrapSeed })`). The same secret on another
- * log yields unrelated keys. The caller zeroes both seeds after use.
+ * A keyring's log identity on `logId` (ML-DSA-65 signing and ML-KEM-768 wrap keys): Chronolog's
+ * `deriveLogPrincipal(secret, 'tendriller/keyring/v1', { salt: logId })`. The same secret on
+ * another log yields unrelated keys. The caller zeroes `secret` and wipes the identity's
+ * `signingSeed` and `wrapSecretKey` after use.
  */
-export async function deriveKeyringSeeds(secret, logId) {
+export function keyringIdentity(secret, logId, { accountId } = {}) {
   if (!(secret instanceof Uint8Array) || secret.byteLength < 32) throw failure('KEYRING_SECRET_INVALID', 'The passkey returned no usable secret.');
   if (!HEX32.test(logId ?? '')) throw failure('KEYRING_LOG_ID_INVALID');
-  const seed = await hkdf(secret, hexToBytes(logId), 'tendriller/keyring/v1');
-  try {
-    return {
-      signingSeed: await hkdf(seed, new Uint8Array(0), 'tendriller/keyring/v1/ML-DSA-65'),
-      wrapSeed: await hkdf(seed, new Uint8Array(0), 'tendriller/keyring/v1/ML-KEM-768', 64),
-    };
-  } finally { seed.fill(0); }
+  return deriveLogPrincipal(secret, KEYRING_INFO, { salt: hexToBytes(logId), ...(accountId ? { accountId } : {}) });
 }
 
 export function keyringScope(value) {

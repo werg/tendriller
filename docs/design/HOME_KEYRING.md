@@ -198,6 +198,53 @@ paranoid ones (`server/src/central-access.ts`).
   the secret; removing the keyring on the log does the same. Turning it on makes a new secret.
 - The copy says the trade-off: with it on the host could read the page.
 
+## Trusted contacts
+
+A Personal Home's further recovery method, beside **Sign in and it opens** and **Only I hold the
+key**: other Tendriller accounts the owner trusts, any M of N of whom restore Home on a new device.
+It is Chronolog's guardian recovery on Home's log (`session/log-recovery.mjs`; any page log can use
+it through `tendril admission recovery-*`).
+
+- **A contact's key.** Each account that agrees to help has one guardian key, derived (Chronolog
+  `deriveLogPrincipal`, info `tendriller/guardian/v1`) from a 32-byte secret its own Home keeps as a
+  reserved entry of its owner-only `homeAccess` directory (`HOME_GUARDIAN_ENTRY`, beside the inbox
+  key's), so it survives the helper's own device changes. Its Home publishes the public halves
+  (`PUT _tendril/account/guardian-key`, table `guardian_keys`).
+- **Choosing contacts.** The owner invites by email or by link (`homeGuardians.invite`,
+  `POST _tendril/account/guardians/invite`; table `home_guardians`, a hashed one-time token, 30 days,
+  email-bound invitations shown only to an account with that verified email). The invitee accepts in
+  their own Home (`homeGuardian.accept`, or the `#guardian-invite=<token>` link), which makes their
+  key first. Once enough accepted, **Turn on** (`homeGuardians.setup`) names the accepted contacts'
+  keys on Home's log with M (two of three by default) and a day's delay; the setter's account (the
+  owner's) becomes the guardians' account. Setup offers **Trusted contacts** next to the other two
+  methods: it sends the invitations and keeps a passkey or recovery code until they accept.
+- **What they hold.** Chronolog admits a fresh recovery keyring and Shamir-splits its secret among
+  the contacts, each share sealed to the contact's ML-KEM key. The keyring holds the key groups the
+  recovered device will hold (Home's administrator role and the owner account, so the owner-only
+  `access` group too). Contacts never become members and never see Home's data.
+- **Recovering.** A device that lost access (signed in as the owner, so the host's sign-in
+  attestation goes with its request: `recovery.request`) shows a six-digit code, the contacts and
+  when it is ready ("ready in 23 h; ask 2 of Ana, Ben and Chris to approve"). Each contact's Home
+  lists the request ("Ana asks for your help getting back into their Home"), with the code, the
+  remaining delay, **The codes match: approve** and **Not now**; the host leaves the contacts an
+  account notice when the request appears. After the delay, M approvals reseal their shares to the
+  device, which rebuilds the keyring, takes the role and adopts every key with nobody else online
+  (`recovery.complete`), then opens Home and its linked pages as any device of the account. The
+  request is on the log, so a reload resumes it; unanswered requests lapse a week after their ready
+  time.
+- **Cancelling.** Every live device of the account shows a pending request at the top of Home with
+  **Cancel recovery** (`recovery.cancel`); the day's delay is for that.
+- **The contacts' route.** A contact reaches the Homes it guards through its own Home's origin
+  (`_tendril/account/guarding/<home>/log/<method>`, `server/src/home-guardians.ts`): the guarded
+  Home's object answers only an accepted contact whose guardian key Home's log lists now, only the
+  methods a non-member session needs to read the log's authority and public programs, and only a
+  submitted fact signed by that key that asserts `recovery_share`. The log decides who guards it;
+  Chronolog checks every share again.
+- **Trust.** M colluding contacts with a host that signs a device in as the owner could recover
+  Home once the delay passes, unless one of the owner's devices cancels. A Home whose owner keeps
+  no live device and turned central access off relies on the contacts' honesty for that day. The
+  host learns who guards whom, never a share.
+
 ## Governance
 
 Home and its pages govern by roles: an owner's device acts alone. An organization can require M of

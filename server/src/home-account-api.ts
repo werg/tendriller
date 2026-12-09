@@ -13,6 +13,7 @@
  *   revocation, and account deletion remain strictly owner-browser-only.
  */
 import { completeHomeAccess, homeRecoveryBackup } from './home-recovery';
+import { handleGuardianAccountRequest } from './home-guardians';
 import { hasAgentScope, type Principal } from './access';
 import { deleteAccountWithChecks } from './accounts/data';
 import { removeOwnedPage, setAutoDeleteArchived, setDefaultParanoid } from './accounts/pages-api';
@@ -137,6 +138,12 @@ export async function handleHomeAccountRequest(
     const { wrapKeyHex } = await readJson<{ wrapKeyHex?: unknown }>(req, 8192);
     await setHomeInboxKey(t.env, accountId, t.tid, wrapKeyHex);
     return json({ ok: true }, 200, HEADERS);
+  }
+  // Trusted contacts: this account's guardian key, its invitations and contacts, and the Homes it guards
+  if (sub === 'account/guardian-key' || sub.startsWith('account/guardians') || sub.startsWith('account/guarding/')) {
+    requireOwnerBrowser('Trusted contacts need your signed-in browser session.');
+    const handled = await handleGuardianAccountRequest(t, req, sub, accountId);
+    if (handled) return handled;
   }
   if (sub === 'account/recovery-backup') {
     requireOwnerBrowser();

@@ -18,13 +18,6 @@ import {
   resolveConflictEntry,
 } from '../../docs/tutorial/shared/helpers/finality-ux.mjs';
 import {
-  approveContactRecovery,
-  finishDeviceRecovery,
-  inspectRecoveryState,
-  setupTrustedContacts,
-  startDeviceRecovery,
-} from '../../docs/tutorial/shared/helpers/social-recovery.mjs';
-import {
   grantAgentAllowance,
   listAgentAllowances,
   reclaimAgentAllowance,
@@ -163,74 +156,5 @@ test('Human + Agent Data PRs (proposals.mjs), conflict inbox (finality-ux.mjs), 
   } finally {
     await sAdmin.close();
     await sAgent.close();
-  }
-});
-
-test('Trusted Backup Contacts social recovery helper (social-recovery.mjs)', async () => {
-  const owner = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
-  const c1 = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
-  const c2 = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
-  const replacement = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
-
-  const created = await createLogGenesis({
-    creator: {
-      publicKey: owner.identity.publicKey,
-      wrapKey: owner.wrapKey.publicKey,
-      reader: true,
-      writer: true,
-      administrator: true,
-      publisher: true,
-    },
-    privateLog: true,
-    topics: { notes: { module: 'chronolog/crdt', export: 'lwwMap' } },
-  });
-
-  const sOwner = await createApplicationSession({
-    device: owner,
-    genesis: created.genesisBytes,
-    casNodes: created.casNodes,
-    epochKeys: new Map([[0, created.epoch0Key]]),
-  });
-  const sC1 = await createApplicationSession({ device: c1, genesis: created.genesisBytes, casNodes: created.casNodes });
-  const sC2 = await createApplicationSession({ device: c2, genesis: created.genesisBytes, casNodes: created.casNodes });
-  const sNew = await createApplicationSession({ device: replacement, genesis: created.genesisBytes, casNodes: created.casNodes });
-  try {
-    await (await sOwner.command('notes:set', { key: 'pin', value: 'hello-world' })).materialized();
-    const setup = await setupTrustedContacts(sOwner, {
-      threshold: 2,
-      contacts: [
-        { publicKey: c1.identity.publicKey, wrapKey: c1.wrapKey.publicKey, label: 'Friend A' },
-        { publicKey: c2.identity.publicKey, wrapKey: c2.wrapKey.publicKey, label: 'Friend B' },
-      ],
-    });
-    assert.equal(setup.ok, true);
-
-    const f0 = await sOwner.exportFacts();
-    await sC1.mergeFacts(f0);
-    await sC2.mergeFacts(f0);
-    await sNew.mergeFacts(f0);
-
-    const started = await startDeviceRecovery(sNew, { label: 'Replacement Phone' });
-    assert.equal(started.ok, true);
-    assert.match(started.verificationCode, /^\d{6}$/);
-
-    await sC1.mergeFacts(await sNew.exportFacts());
-    assert.equal((await approveContactRecovery(sC1, started.requestId)).ok, true);
-    await sC2.mergeFacts(await sC1.exportFacts());
-    assert.equal((await approveContactRecovery(sC2, started.requestId)).ok, true);
-
-    await sNew.mergeFacts(await sC2.exportFacts());
-    const recState = await inspectRecoveryState(sNew);
-    assert.equal(recState.requests[0].status, 'completed');
-    const restored = await finishDeviceRecovery(sNew);
-    assert.equal(restored.restoredEpochs, 1);
-
-    const recovered = (await sNew.query('notes:get', { key: 'pin' })).value;
-    assert.equal(recovered, 'hello-world');
-  } finally {
-    await sOwner.close();
-    await sC1.close();
-    await sC2.close();
-    await sNew.close();
   }
 });

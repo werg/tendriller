@@ -10,7 +10,7 @@ import { mountDevices } from '@tendriller/kit/helpers/devices-view';
 import { listPendingProposals } from '@tendriller/kit/helpers/proposals';
 import { listUnresolvedConflicts, resolveConflictEntry } from '@tendriller/kit/helpers/finality-ux';
 import { renderProposalCard } from '@tendriller/kit/ui/proposal-card';
-import { mountRecoveryPanel } from '@tendriller/kit/ui/recovery-panel';
+import { mountPageRecovery } from '@tendriller/kit/ui/trusted-contacts';
 import { definition, deriveInventory } from './domain.mjs';
 import { liveViewKey, liveViewStorage, persistedSnapshot, syncState, zeroRecordState } from '@tendriller/kit/helpers/persisted-view';
 import { openPageStorage } from '@tendriller/kit/helpers/page-storage';
@@ -470,7 +470,7 @@ async function refreshReviewPanels() {
     $('#proposals-status').hidden = !proposals.length && !conflicts.length;
     if (!proposals.length && !conflicts.length) $('#proposals-list').replaceChildren(emptyState({ icon: 'inbox', title: 'Nothing waiting for review',
       body: 'When your agent suggests changes (say, recounting a shelf), they wait here for your OK before anything changes. Edits that crossed show up here too.' }));
-    await mountRecoveryPanel($('#recovery-mount'), session, { onRecovered: () => void live?.refresh() }).catch(() => {});
+    await mountPageRecovery($('#recovery-mount'), (name, ...args) => session.extensions.call(name, args), { onRecovered: () => void live?.refresh() }).catch(() => {});
   } catch { /* optional panels may not be materialized yet */ }
 }
 async function saveOffline() {

@@ -412,13 +412,15 @@ export async function openLogPage({
     }
     await app.sync();
     await store.put(PAGE_OPENED_KEY, textEncoder.encode(encodeLogWire({ page, genesis })));
+    // The host's fresh sign-in attestation of this device for the signed-in account (a join, or a
+    // guardian recovery request, session/log-recovery.mjs)
+    const signIn = async () => (attest ? attest(identity.publicKeyHex) : readJson(await pageFetch(new URL('_tendril/log/attest', base), {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ deviceHex: identity.publicKeyHex }),
+    })));
     // A visitor without an account stays outside until it redeems an invite (`admission.redeem`)
     // A guest who came through an invite redeems it on the log instead (`admission.redeem`): its role holds
     if (!app.isMember() && page.accountId && !page.invite) {
-      const attestation = attest ? await attest(identity.publicKeyHex) : await readJson(await pageFetch(new URL('_tendril/log/attest', base), {
-        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ deviceHex: identity.publicKeyHex }),
-      }));
-      await app.join({ accountId: page.accountId, attestation });
+      await app.join({ accountId: page.accountId, attestation: await signIn() });
       // A page that requires approval keeps the device as a join request until an admitter lets it in
       joined = app.isMember();
     }
@@ -493,7 +495,7 @@ export async function openLogPage({
       await syncCentralAccess(app, now.centralAccess).catch(() => null);
       await retireInviteKeyrings(app).catch(() => {});
     };
-    return { app, created, joined, identity, page, ...(restored ? { restored } : {}), bindTopics, refreshRoles, inviteEmail };
+    return { app, created, joined, identity, page, ...(restored ? { restored } : {}), bindTopics, refreshRoles, inviteEmail, ...(page.accountId ? { signIn } : {}) };
   } catch (error) {
     await app.close().catch(() => {});
     throw error;

@@ -3,14 +3,14 @@
 // (`@tendriller/kit/helpers/devices-view`) and `observeAdmission` call these through the owner
 // port's extensions (`session.extensions.call('admission.state')`) and receive
 // `{ topic: 'admission', state }` whenever membership changes.
-import { createLogIdentity } from '@chronolog/peer-session/log-service';
-import { deriveKeyringSeeds, KEYRING_LABEL, KEYRING_SUBJECT, keyringScope } from '../contract/keyring.mjs';
+import { keyringIdentity as deriveKeyring, KEYRING_LABEL, KEYRING_SUBJECT, keyringScope } from '../contract/keyring.mjs';
 import { bindingExtensions } from './log-bindings.mjs';
 import { groupLabelOfDomain, logGroupPolicy, normalizeGroupDeclaration } from './log-groups.mjs';
 import { sourceExtensions } from './log-source.mjs';
 import { attachInviteKeys, inviteKeyrings, inviteOfKeyring, openWithInvite } from './log-invite-keyring.mjs';
 import { governanceExtensions, governed } from './log-governance.mjs';
 import { approvalRole, homeListsAccount } from './log-home-delegation.mjs';
+import { recoveryExtensions } from './log-recovery.mjs';
 
 const INVITE_FRAGMENT = /^invite=([0-9a-f]{64})$/u;
 // The devices view's words for roles, and the log's
@@ -53,10 +53,7 @@ function secretBytes(secret) {
 /** The keyring's log identity, derived from its secret and this page's log id. */
 async function keyringIdentity(app, secret) {
   const bytes = secretBytes(secret);
-  try {
-    const { signingSeed, wrapSeed } = await deriveKeyringSeeds(bytes, app.logId);
-    try { return createLogIdentity({ signingSeed, wrapSeed }); } finally { signingSeed.fill(0); wrapSeed.fill(0); }
-  } finally { bytes.fill(0); }
+  try { return deriveKeyring(bytes, app.logId); } finally { bytes.fill(0); }
 }
 
 /** Whether this device lacks a key it needs to read the page: a group's current epoch, or a fact it stopped at. */
@@ -89,6 +86,8 @@ export async function admissionState(app, { now = Date.now() } = {}) {
   const administrator = app.can('admit');
   // Passkey unlock is for private pages (key groups) in trusting mode
   const privateLog = (app.session.authority?.latest().registers.groups.size ?? 0) > 0;
+  // The trusted contacts' recovery keyring (session/log-recovery.mjs): a reader with no account
+  const contactsKeyring = app.guardians?.keyringHex ?? null;
   const keyrings = members.filter(m => keyringScopeOfAccount(m.accountId) !== null)
     .map(m => ({ publicKey: m.principalHex, scope: keyringScopeOfAccount(m.accountId) }));
   const waitingForKeys = member && needsKeys(app);
@@ -115,8 +114,8 @@ export async function admissionState(app, { now = Date.now() } = {}) {
     members: members.map(m => ({
       publicKey: m.principalHex,
       self: m.principalHex === self,
-      subject: keyringScopeOfAccount(m.accountId) ? KEYRING_SUBJECT : m.accountId?.startsWith('agent:') ? 'agent' : 'device',
-      label: KEYRING_LABELS[keyringScopeOfAccount(m.accountId)] ?? (keyringScopeOfAccount(m.accountId) ? KEYRING_LABEL : m.accountId ?? null),
+      subject: keyringScopeOfAccount(m.accountId) || m.principalHex === contactsKeyring ? KEYRING_SUBJECT : m.accountId?.startsWith('agent:') ? 'agent' : 'device',
+      label: m.principalHex === contactsKeyring ? 'Trusted contacts recovery' : KEYRING_LABELS[keyringScopeOfAccount(m.accountId)] ?? (keyringScopeOfAccount(m.accountId) ? KEYRING_LABEL : m.accountId ?? null),
       accountId: m.accountId ?? null,
       role: VIEW_ROLE[m.role] ?? null,
       // The devices view's administrators let devices in (the log's `admin` role); the owner also holds `admin`
@@ -164,6 +163,16 @@ export async function admissionState(app, { now = Date.now() } = {}) {
     keyrings,
     /** A Home recovery code (a keyring `keyring:recovery`) can open this page on a device of the owner's account. */
     homeRecoveryEnabled: keyrings.some(k => k.scope === 'recovery'),
+    /**
+     * Trusted contacts (guardian recovery, session/log-recovery.mjs): how many must help, the wait,
+     * and pending requests with their match codes, so any live device of the account can cancel one
+     * (null: none set). A device that lost access sees it too, and its own request (`self`).
+     */
+    recovery: app.guardians ? {
+      threshold: app.guardians.threshold, contacts: app.guardians.guardians.length, delayMs: app.guardians.delayMs,
+      requests: app.recoveryRequests().map(r => ({ publicKey: r.principalHex, label: r.label ?? null, requestedAtMs: r.requestedAtMs,
+        readyAtMs: r.readyAtMs, shares: r.shares, threshold: r.threshold, matchCode: r.matchCode, self: r.principalHex === self })),
+    } : null,
     /** The page is linked to the owner's Personal Home: Home can open it on a device of the account. */
     homeSharing: keyrings.some(k => k.scope === 'home'),
     /** The host keeps a key for this page (central access): it seals the keys to new devices of signed-in accounts. */
@@ -403,21 +412,22 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
 }
 
 /**
- * Everything a page Worker serves beside its session: the `admission.*`, `log.*`, `groups.*` and `source.*` methods and, when the
+ * Everything a page Worker serves beside its session: the `admission.*`, `log.*`, `groups.*`, `source.*` and `recovery.*` methods and, when the
  * page has one, its application definition (`app.definition`), which the tab binds so
  * `session.command(name, input)` and `session.query(name, input)` follow its routes.
  */
-export function pageOwnerExtensions(app, { definition = null, onJoined, inviteEmail } = {}) {
+export function pageOwnerExtensions(app, { definition = null, onJoined, inviteEmail, signIn } = {}) {
   const admission = admissionExtensions(app, { onJoined, inviteEmail });
   const governance = governanceExtensions(app);
   const bindings = bindingExtensions(app);
   const groups = groupExtensions(app);
   const source = sourceExtensions(app);
   const content = contentExtensions(app);
+  const recovery = recoveryExtensions(app, { signIn });
   const plain = definition ? JSON.parse(JSON.stringify(definition)) : null;
   return {
-    methods: { ...admission.methods, ...governance.methods, ...bindings.methods, ...groups.methods, ...source.methods, ...content.methods, 'app.definition': () => plain },
-    access: { ...admission.access, ...governance.access, ...bindings.access, ...groups.access, ...source.access, ...content.access, 'app.definition': 'read' },
+    methods: { ...admission.methods, ...governance.methods, ...bindings.methods, ...groups.methods, ...source.methods, ...content.methods, ...recovery.methods, 'app.definition': () => plain },
+    access: { ...admission.access, ...governance.access, ...bindings.access, ...groups.access, ...source.access, ...content.access, ...recovery.access, 'app.definition': 'read' },
     subscribe: admission.subscribe,
   };
 }
