@@ -8,75 +8,62 @@ import { at, need, same, MeasurementError } from './observer-data.mjs';
 import { hash } from './evidence.mjs';
 
 export function requireAuthoredProofSDK(sdk) {
-  if (['decodeLogGenesis', 'genesisLogId', 'decodeEncryptedEnvelope', 'encryptedEnvelopeDigest',
-    'decodeSignedOperation', 'verifySignedOperation', 'verifyRecord', 'recordDigest', 'encodeRecord', 'decodeRecord',
-    'bytesToHex', 'hexToBytes', 'isSigningPublicKeyHex'].some(name => typeof sdk?.[name] !== 'function')) {
+  if (['computeGenesisLogId', 'verifyLogHistory', 'encodeSignedFact', 'bytesToHex', 'isSigningPublicKeyHex'].some(name => typeof sdk?.[name] !== 'function')) {
     throw new MeasurementError('authored-public-proof-sdk-unavailable');
   }
 }
 
-function toBytes(value, sdk) {
-  if (value instanceof Uint8Array) return value;
-  if (value && typeof value === 'object' && typeof value.record === 'string') return sdk.hexToBytes(value.record);
-  throw new MeasurementError('genesis-record-format', 'failed');
+/** The page log's genesis, as the host's `genesisOf` and a session's `genesis` give it. */
+function genesisOf(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value) || !/^[a-f0-9]{64}$/u.test(value.logId ?? '') || !Array.isArray(value.domains)) {
+    throw new MeasurementError('genesis-record-format', 'failed');
+  }
+  return value;
 }
 
-/** Verify a Chronolog v2 LogGenesis without opening a device/store or holding keys. */
-export async function verifiedAuthority(genesisRecord, pinned, sdk, permissionsOverride = null) {
+/** Verify a page log's genesis without opening a device or store: it hashes to its log id, the pinned one. */
+export async function verifiedAuthority(genesisRecord, pinned, sdk) {
   requireAuthoredProofSDK(sdk);
-  const raw = toBytes(genesisRecord, sdk);
-  const genesis = sdk.decodeLogGenesis(raw);
-  const logId = sdk.bytesToHex(sdk.genesisLogId(raw));
-  if (pinned !== undefined && pinned !== null) {
-    const pinnedBytes = toBytes(pinned, sdk);
-    const pinnedChainId = sdk.bytesToHex(sdk.genesisLogId(pinnedBytes));
-    same(logId, pinnedChainId, 'pinned-genesis-mismatch');
-  }
-  const permissions = permissionsOverride ?? genesis.initialTopics.$admission ?? { members: {} };
-  const finality = { schedule: permissions.schedule ?? [{ effectiveAfterMs: -1, policy: { kind: 'open' } }] };
-  return {
-    logId,
-    applicationId: logId,
-    genesis,
-    genesisBytes: raw,
-    permissions,
-    finality,
-    grant: author => (Object.hasOwn(permissions.members ?? {}, author) ? permissions.members[author] : null),
-  };
+  const genesis = genesisOf(genesisRecord);
+  let logId;
+  try { logId = sdk.computeGenesisLogId(genesis); } catch { throw new MeasurementError('genesis-record-format', 'failed'); }
+  if (logId !== genesis.logId) throw new MeasurementError('genesis-record-format', 'failed');
+  if (pinned !== undefined && pinned !== null) same(logId, genesisOf(pinned).logId, 'pinned-genesis-mismatch');
+  // A page log's writes are final once its sequencer settles them: the sequencer the genesis names, or one its takeovers hand the log to
+  const finality = { kind: 'sequencer', sequencer: genesis.sequencerPublicKeyHex, takeover: genesis.takeover ?? null };
+  return { logId, applicationId: logId, genesis, finality };
 }
 
 /**
- * Validate an exported encrypted envelope against selected genesis/permissions.
- * Checks logId, opId, author, epoch and writer grant; does not decrypt or verify the inner signature.
+ * Verify an exported page-log history (`exportHistory({ factIds: [opId] })`) against the pinned log,
+ * with no session: the operation's fact is signed by `author` for this log and, once settled, sits
+ * in an entry of a statement the log's sequencer signed, whose author held `write` there by the
+ * authority the export replays from height 0. A sealed entry binds to the fact by its author's
+ * envelope signature, author time, label and epoch; its plaintext is not opened.
  */
-export async function verifyEnvelopeScope(rawEnvelope, authority, sdk) {
-  const raw = toBytes(rawEnvelope, sdk);
-  const env = sdk.decodeEncryptedEnvelope(raw);
-  same(env.version, 1, 'operation-envelope-version');
-  same(sdk.bytesToHex(env.logId), authority.logId, 'operation-authority-application');
-  const opId = sdk.bytesToHex(env.opId);
-  const author = sdk.bytesToHex(env.author);
-  if (!/^[a-f0-9]{64}$/.test(opId) || !sdk.isSigningPublicKeyHex(author) || !Number.isSafeInteger(env.epoch) || env.epoch < 0) {
-    throw new MeasurementError('operation-envelope-scope', 'failed');
+export async function verifyOperationHistory(history, authority, { opId, author }, sdk) {
+  let verified;
+  try { verified = await sdk.verifyLogHistory(history, { logId: authority.logId }); }
+  catch (error) { throw new MeasurementError('operation-history-' + String(error?.code ?? 'invalid').toLowerCase().replaceAll('_', '-'), 'failed'); }
+  const fact = need(verified.facts.find(item => item.factId === opId), 'signed-operation-fact');
+  same(fact.author, author, 'operation-signer');
+  const bytes = sdk.encodeSignedFact(fact.fact);
+  let settlement = null;
+  if (fact.settlement) {
+    const s = fact.settlement;
+    same(s.author, author, 'settled-operation-signer');
+    if (!s.capabilities) throw new MeasurementError('operation-writer-grant-unverified');
+    same(s.capabilities.includes('write'), true, 'operation-writer-grant');
+    settlement = { domain: s.domain, height: s.height, position: s.position, epoch: s.epoch, statementTimeMs: s.statementTimeMs, binding: s.binding };
   }
-  const grant = authority.grant(author);
-  same(grant?.writer, true, 'operation-writer-grant');
-  const digest = sdk.bytesToHex(sdk.encryptedEnvelopeDigest(raw));
-  return { opId, author, epoch: env.epoch, digest, raw };
+  return { fact, bytes, settlement, authorityHeight: verified.authority?.height ?? null };
 }
 
-async function sessionGenesisBytes(session) {
-  if (session.genesisBytes instanceof Uint8Array) return session.genesisBytes;
-  if (typeof session.readGenesis === 'function') return session.readGenesis();
-  throw new MeasurementError('public-authority-evidence-unsupported');
-}
-
-export async function sessionMeasurement(session, config, sdk, { operationId, author, expectedProofHash } = {}) {
+export async function sessionMeasurement(session, config, sdk, { operationId, author, member } = {}) {
   same(session.applicationId, config.applicationId, 'session-application');
   const deviceId = need(session.identity?.publicKey, 'session-public-key');
   same(deviceId, config.native.deviceId, 'session-native-device');
-  const perms = typeof session.admission?.roster === 'function' ? session.admission.roster() : null;
-  const authority = await verifiedAuthority(await sessionGenesisBytes(session), need(config.descriptor, 'pinned-data-descriptor'), sdk, perms);
+  const authority = await verifiedAuthority(need(config.descriptor, 'pinned-data-descriptor'), config.descriptor, sdk);
   const query = need(config.query, 'query-config');
   const snapshot = await session.query(need(query.name, 'query-name'), query.input ?? null);
   same(snapshot.applicationId, config.applicationId, 'query-application');
@@ -91,6 +78,8 @@ export async function sessionMeasurement(session, config, sdk, { operationId, au
     status: session.status,
     module: config.native.modulePath,
   };
+  // Another device's capabilities as this session holds the log's authority (a session observation)
+  if (member) result.member = { publicKey: member, capabilities: ['read', 'write', 'admin'].filter(capability => session.can?.(capability, member) === true) };
   if (operationId) {
     const handle = need(await session.operations.get(operationId), 'stored-operation-handle');
     const state = await handle.inspect();
@@ -99,40 +88,21 @@ export async function sessionMeasurement(session, config, sdk, { operationId, au
     const stateOpId = state.opId;
     same(stateOpId, handle.id, 'operation-proposal-id');
     if (operationId !== stateOpId) same(state.operationId, operationId, 'requested-operation-id');
-    if (typeof session.exportFacts !== 'function') throw new MeasurementError('encrypted-envelope-evidence-unsupported');
-    const facts = await session.exportFacts();
-    const envelopes = facts.encryptedEnvelopes ?? [];
-    const parsed = [];
-    for (const raw of envelopes) {
-      try {
-        const bytes = toBytes(raw, sdk);
-        const env = sdk.decodeEncryptedEnvelope(bytes);
-        if (sdk.bytesToHex(env.opId) === stateOpId && sdk.bytesToHex(env.author) === state.author) {
-          parsed.push({ bytes, digest: sdk.bytesToHex(sdk.encryptedEnvelopeDigest(bytes)) });
-        }
-      } catch {}
-    }
-    const chosen = need(
-      parsed.find(item => !expectedProofHash || hash(item.bytes) === expectedProofHash),
-      'original-encrypted-operation-envelope',
-    );
-    await verifyEnvelopeScope(chosen.bytes, authority, sdk);
-    for (const evidence of state.retained) {
-      await sdk.verifyRecord('operation-retention', evidence, evidence.payload.peer);
-      same(evidence.payload.applicationId, config.applicationId, 'retention-application');
-      same(Array.isArray(evidence.payload.items) && evidence.payload.items.includes(stateOpId), true, 'retention-operation');
-      if (evidence.payload.peer === deviceId || typeof evidence.payload.storageId !== 'string' || !evidence.payload.storageId || evidence.payload.storageId.length > 128) {
-        throw new MeasurementError('retention-independent-peer', 'failed');
-      }
-      need(authority.grant(evidence.payload.peer), 'retention-member-grant');
-    }
+    if (typeof session.exportHistory !== 'function') throw new MeasurementError('operation-history-unsupported');
+    const history = await session.exportHistory({ factIds: [stateOpId] });
+    const proof = await verifyOperationHistory(history, authority, { opId: stateOpId, author: state.author }, sdk);
+    // The request and author time the author signed are those the session reports
+    same(proof.fact.operationId, state.operationId, 'operation-signed-request');
+    same(String(proof.fact.authorTimeMs), state.authorTimestampMs, 'operation-signed-author-time');
     result.operation = {
       state,
-      envelope: { record: Buffer.from(chosen.bytes).toString('hex') },
-      proofHash: hash(chosen.bytes),
-      envelopeScopeVerified: true,
-      inspectionSource: 'authorized-public-exportFacts',
-      proofScope: 'Encrypted operation envelope scope, proposal digest and writer grant; inner ML-DSA signature, operation ID, reducer execution and revisable outcome remain session observations, not independent decrypted-core verification',
+      fact: { record: Buffer.from(proof.bytes).toString('hex') },
+      proofHash: hash(proof.bytes),
+      signatureVerified: true,
+      settlement: proof.settlement,
+      authorityHeight: proof.authorityHeight,
+      inspectionSource: 'exportHistory',
+      proofScope: 'Signed operation fact (author, log, request id and author time) and, once settled, its sequencer-signed statement, delta root and the author\'s write grant replayed from the log\'s authority; a sealed write is bound by its author\'s envelope signature, not decrypted; reducer execution and the revisable outcome remain session observations',
     };
     if (config.query.operationId === null) {
       const view = await session.readView(), events = [];
@@ -177,7 +147,7 @@ export async function probe(config, options, { packages = importReviewPackages, 
     await sessionMeasurement(session, config, sdk);
     let operationId = options.operationId, author = options.author, waiterInterrupted = false;
     if (options.action === 'submit' || options.action === 'submit-lost') {
-      if (typeof session.exportFacts !== 'function') throw new MeasurementError('encrypted-envelope-evidence-unsupported');
+      if (typeof session.exportHistory !== 'function') throw new MeasurementError('operation-history-unsupported');
       const operation = await session.command(options.command, options.input, { operationId });
       const saved = await operation.inspect();
       same(saved.stored, true, 'submission-not-stored');
@@ -193,7 +163,7 @@ export async function probe(config, options, { packages = importReviewPackages, 
     }
     if (options.action === 'retry') {
       const before = await sessionMeasurement(session, config, sdk, { ...options, operationId, author });
-      same(before.operation.proofHash, options.expectedProofHash, 'retry-envelope-changed');
+      same(before.operation.proofHash, options.expectedProofHash, 'retry-signed-fact-changed');
       const beforeOpId = before.operation.state.opId;
       same(beforeOpId, options.expectedOpId, 'retry-proposal-changed');
       const operation = await session.operations.retry(beforeOpId);

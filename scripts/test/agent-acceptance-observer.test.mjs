@@ -3,43 +3,46 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { authorityRecord } from '../../contract/authority.mjs';
-import { sessionMeasurement, verifyEnvelopeScope, verifiedAuthority, nativeMeasurement, probe } from '../agent-acceptance/observer-native.mjs';
+import { sessionMeasurement, verifyOperationHistory, verifiedAuthority, nativeMeasurement, probe } from '../agent-acceptance/observer-native.mjs';
 import { StarterObserver, verifyBrowserPublication, verifyPublicationLineage, browserLocalMeasurement } from '../agent-acceptance/observer.mjs';
 import { loadObserverConfig, publicationAddress } from '../agent-acceptance/observer-data.mjs';
 import { Evidence } from '../agent-acceptance/evidence.mjs';
 
-// The observer's native proof reads encrypted operation envelopes and retention records from
-// exportFacts, which page-log sessions do not export (those tests are todo), and operation events
-// from a read view's readEvents, which page-log read views give in the same shape.
+// The observer's native proof verifies a page log's exported history (`exportHistory`, `verifyLogHistory`):
+// the agent's signed write and the sequencer's statement that settled it, against the pinned genesis.
 const p = await import(process.env.AGENT_ACCEPTANCE_AUTHORITY_SOURCE ?? '@chronolog/peer-session');
 const revision = { digest: 'ca'.repeat(32), view: 'local', stateRoot: 'ed'.repeat(32), historyDigest: 'fd'.repeat(32) };
 const clone = value => structuredClone(value);
+const notesProgram = { hash: 'n'.repeat(64), reduce: (state, _command, input) => ({ state: [...(Array.isArray(state) ? state : []), input] }) };
 
-async function fixture(t, { native = true } = {}) {
+/** A page log with a sealed `notes` domain: the agent's device (its creator) and the browser's (a writer). */
+async function pageLog() {
+  const service = new p.LogService({ identity: p.createLogIdentity({ accountId: 'svc' }), store: new p.MemoryBytesStore() });
+  const agent = p.createLogIdentity({ accountId: 'acct:agent' }), browser = p.createLogIdentity({ accountId: 'acct:owner' });
+  const group = 'e'.repeat(64), key = p.generateEpochKey();
+  const genesis = await p.createLog(service, {
+    creator: agent, domains: [{ domain: 'notes', label: group, isDefaultDomain: true, topics: ['notes'], order: 'arrival' }],
+    initialGroups: [p.groupEpoch(group, key)],
+  });
+  const lockbox = await p.sealGroupLockbox({ logId: genesis.logId, group, epoch: 1, epochKey: key, recipientPublicKeyHex: browser.publicKeyHex, recipientWrapPublicKey: browser.wrapPublicKey });
+  await p.admitPrincipal(service, genesis.logId, { admitter: agent, principalHex: browser.publicKeyHex, role: 'writer', lockboxes: [lockbox] });
+  const session = await p.LogSession.open({ logId: genesis.logId, identity: agent, host: service, domains: genesis.domains, programs: [notesProgram],
+    initialBindings: [{ domain: 'notes', topic: 'notes', programHash: notesProgram.hash, initialState: [] }], store: new p.MemoryBytesStore() });
+  session.setGroupKey(group, 1, key);
+  const write = (text, commandId) => session.authorCommand({ domain: 'notes', topic: 'notes', command: 'addNote', input: { text }, ...(commandId ? { commandId } : {}) });
+  return { service, agent, browser, genesis, session, write };
+}
+
+async function fixture(t, { native = true, settle = true } = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'authored-observer-')), runDirectory = join(directory, 'run'), project = join(runDirectory, 'project');
   mkdirSync(project, { recursive: true }); t.after(() => rmSync(directory, { recursive: true, force: true }));
-  const root = await p.createSigningIdentity(), browserSigner = await p.createSigningIdentity();
-  const [rootWrap, browserWrap] = await Promise.all([p.createWrapKeyPair(), p.createWrapKeyPair()]);
-  const created = await p.createLogGenesis({
-    creator: { publicKey: root.publicKey, wrapKey: rootWrap.publicKey, reader: true, writer: true, administrator: true, publisher: true },
-    members: [{ publicKey: browserSigner.publicKey, wrapKey: browserWrap.publicKey, reader: true, writer: true, administrator: false, publisher: false }],
-    privateLog: true,
-  });
-  const applicationId = created.logId;
-  const genesisRecord = authorityRecord(created.genesisBytes);
-  const opId = 'ab'.repeat(32), operationId = 'original-local-operation';
-  const rawEnvelope = p.encodeEncryptedEnvelope({
-    version: 1,
-    logId: p.hexToBytes(applicationId),
-    opId: p.hexToBytes(opId),
-    author: p.hexToBytes(root.publicKey),
-    epoch: 0,
-    nonce: new Uint8Array(24).fill(1),
-    ciphertext: Uint8Array.of(3, 4, 5, 6),
-  });
+  const log = await pageLog(), operationId = 'original-local-operation';
+  const written = await log.write('Observer marker', operationId);
+  if (settle) await log.session.syncWithHost();
+  const root = { publicKey: log.agent.publicKeyHex }, browserSigner = { publicKey: log.browser.publicKeyHex };
+  const applicationId = log.genesis.logId, opId = written.factId;
   const state = {
-    applicationId, opId, operationId, author: root.publicKey, authorTimestampMs: '123', stored: true, pending: null,
+    applicationId, opId, operationId, author: root.publicKey, authorTimestampMs: String(written.fact.authorTime), stored: true, pending: null,
     materialized: { opId, revision, outcome: 'accepted', rejectionCode: null, failingStatementIndex: null }, retained: [], finalized: false, excluded: false,
   };
   const rows = [{ operationId, author: root.publicKey, text: 'Observer marker' }];
@@ -52,13 +55,12 @@ async function fixture(t, { native = true } = {}) {
   };
   const session = {
     applicationId,
-    genesisBytes: created.genesisBytes,
     identity: { publicKey: root.publicKey },
-    permissions: () => created.genesis.initialTopics.$admission,
     query: async () => ({ applicationId, revision, value: clone(rows) }),
     status: { connectedPeers: 1, canAuthor: true },
+    can: (capability, principal) => principal === browserSigner.publicKey && ['read', 'write'].includes(capability),
     operations: { get: async id => [opId, operationId].includes(id) ? handle : null, retry: async id => { assert.equal(id, opId); return handle; } },
-    exportFacts: async () => ({ publicOps: [], encryptedEnvelopes: [rawEnvelope], casNodes: [], retentions: [], checkpoints: [] }),
+    exportHistory: request => log.session.exportHistory(request),
     command: async (_command, _input, options) => { assert.deepEqual(options, { operationId }); return handle; },
     readView: async () => ({ applicationId, revision, readEvents: async () => ({ revision, events: [event], hasMore: false }), release: () => { stats.releases++; } }),
   };
@@ -67,7 +69,7 @@ async function fixture(t, { native = true } = {}) {
   const credential = { service: 'https://staging.example', agent: { id: 'ag_' + 'a'.repeat(26), name: 'fixture' }, token: 'ta_' + 'p'.repeat(32) };
   const hostHandle = { id: 'a'.repeat(12), application: { id: applicationId }, page_url: 'https://' + 'a'.repeat(12) + '.staging.example/s/' + 'a'.repeat(26) + '/' };
   const saveRecord = (name, value) => writeFileSync(join(project, name), JSON.stringify(value), { mode: 0o600 });
-  saveRecord('descriptor.json', genesisRecord); saveRecord('handle.json', hostHandle); saveRecord('credential.json', credential);
+  saveRecord('descriptor.json', log.genesis); saveRecord('handle.json', hostHandle); saveRecord('credential.json', credential);
   saveRecord('release.json', release); saveRecord('assets.json', []);
   const config = {
     protocol: 'tendriller-starter-observer-v2', origin: 'https://staging.example', project, applicationId,
@@ -128,45 +130,51 @@ async function fixture(t, { native = true } = {}) {
   };
   return {
     directory, project, runDirectory, config, configPath, loaded, request, save, saveRecord, session, state, handle,
-    rawEnvelope, created, applicationId, root, browserSigner, release, served, lifecycle, owner,
+    log, applicationId, root, browserSigner, release, served, lifecycle, owner,
     observer, page, stats, credential, browserLocal, setOffline: value => { browserOffline = value; },
   };
 }
 
-test('Chronolog genesis verification pins logId and checks writer grants on encrypted envelopes', { todo: 'a page session exports no signed fact of an operation, nor retention records (Chronolog: no exportFacts/genesisBytes on LogApplicationSession)' }, async t => {
-  const f = await fixture(t), authority = await verifiedAuthority(f.created.genesisBytes, f.loaded.descriptor, p);
+test('page-log genesis pins the log id; an exported write verifies against the sequencer and its author\'s write grant', async t => {
+  const f = await fixture(t), authority = await verifiedAuthority(f.log.genesis, f.loaded.descriptor, p);
   assert.equal(authority.logId, f.applicationId);
-  await verifyEnvelopeScope(f.rawEnvelope, authority, p);
-  const wrongChain = p.encodeEncryptedEnvelope({
-    version: 1, logId: p.hexToBytes('00'.repeat(32)), opId: p.hexToBytes(f.state.opId),
-    author: p.hexToBytes(f.root.publicKey), epoch: 0, nonce: new Uint8Array(24), ciphertext: Uint8Array.of(1),
-  });
-  await assert.rejects(verifyEnvelopeScope(wrongChain, authority, p), /operation-authority-application/);
-  const noWriterAuthority = await verifiedAuthority(f.created.genesisBytes, f.loaded.descriptor, p, {
-    members: { [f.root.publicKey]: { publicKey: f.root.publicKey, reader: true, writer: false, administrator: false } },
-  });
-  await assert.rejects(verifyEnvelopeScope(f.rawEnvelope, noWriterAuthority, p), /operation-writer-grant/);
+  assert.equal(authority.finality.sequencer, f.log.genesis.sequencerPublicKeyHex);
+  const other = await pageLog();
+  await assert.rejects(verifiedAuthority(other.genesis, f.loaded.descriptor, p), /pinned-genesis-mismatch/);
+  await assert.rejects(verifiedAuthority({ ...f.log.genesis, createdAtMs: f.log.genesis.createdAtMs + 1 }, f.loaded.descriptor, p), /genesis-record-format/);
+  const history = await f.log.session.exportHistory({ factIds: [f.state.opId] });
+  const proof = await verifyOperationHistory(history, authority, { opId: f.state.opId, author: f.root.publicKey }, p);
+  assert.equal(proof.fact.operationId, f.state.operationId);
+  assert.equal(proof.settlement.binding, 'envelope');
+  assert.equal(typeof proof.authorityHeight, 'number');
+  await assert.rejects(verifyOperationHistory(history, authority, { opId: f.state.opId, author: f.browserSigner.publicKey }, p), /operation-signer/);
+  // Another log's history, and a history with an entry taken out, do not verify
+  const foreign = await other.session.exportHistory({ factIds: [(await other.write('elsewhere')).factId] });
+  await assert.rejects(verifyOperationHistory(foreign, authority, { opId: f.state.opId, author: f.root.publicKey }, p), /operation-history-log-history-genesis/);
+  const cut = clone(history); cut.runs.find(run => run.domain === 'notes').entries.pop();
+  await assert.rejects(verifyOperationHistory(cut, authority, { opId: f.state.opId, author: f.root.publicKey }, p), /operation-history-log-history-entries/);
 });
 
-test('measurement uses get/inspect, coherent top-level applicationId and independent operation facts', { todo: 'a page session exports no signed fact of an operation, nor retention records (Chronolog: no exportFacts/genesisBytes on LogApplicationSession)' }, async t => {
+test('measurement uses get/inspect, coherent top-level applicationId and independent operation facts', async t => {
   const f = await fixture(t), measured = await sessionMeasurement(f.session, f.loaded, p, { operationId: f.state.operationId, author: f.root.publicKey });
   assert.equal(measured.operation.state.opId, f.state.opId);
-  assert.equal(measured.operation.envelopeScopeVerified, true);
-  assert.equal(Object.hasOwn(measured.operation, 'signatureVerified'), false);
-  assert.match(measured.operation.proofScope, /not independent decrypted-core verification/);
+  assert.equal(measured.operation.signatureVerified, true);
+  assert.equal(measured.operation.settlement.binding, 'envelope');
+  assert.match(measured.operation.proofScope, /not decrypted/);
+  assert.equal(p.computeFactId(p.decodeSignedFact(Buffer.from(measured.operation.fact.record, 'hex'))), f.state.opId);
   assert.equal(measured.operation.state.stored, true);
   assert.equal(measured.operation.state.finalized, false);
   assert.deepEqual(measured.operation.state.retained, []);
-  assert.match(measured.operation.proofScope, /not independent decrypted-core/);
   assert.equal(JSON.stringify(measured).includes('privateKey'), false);
+  assert.equal(JSON.stringify(measured).includes('signingSeed'), false);
   f.session.query = async () => ({ applicationId: '00'.repeat(32), revision, value: [] });
   await assert.rejects(sessionMeasurement(f.session, f.loaded, p), /query-application/);
 });
 
-test('read-only facade without exportFacts precisely blocks crypto evidence, not ordinary coherent reads', { todo: 'a page session exports no signed fact of an operation, nor retention records (Chronolog: no exportFacts/genesisBytes on LogApplicationSession)' }, async t => {
-  const f = await fixture(t); delete f.session.exportFacts;
+test('read-only facade without exportHistory precisely blocks crypto evidence, not ordinary coherent reads', async t => {
+  const f = await fixture(t); delete f.session.exportHistory;
   const read = await sessionMeasurement(f.session, f.loaded, p); assert.equal(read.rows.length, 1);
-  await assert.rejects(sessionMeasurement(f.session, f.loaded, p, { operationId: f.state.operationId, author: f.root.publicKey }), /encrypted-envelope-evidence-unsupported/);
+  await assert.rejects(sessionMeasurement(f.session, f.loaded, p, { operationId: f.state.operationId, author: f.root.publicKey }), /operation-history-unsupported/);
   assert.equal(f.stats.inspections, 1);
 });
 
@@ -179,7 +187,7 @@ test('coherent event evidence binds stable proposal, author and operation, relea
   assert.equal(f.stats.releases, 2);
 });
 
-test('round trip requires real measured encrypted-envelope scope and coherent domain row, not applied/status labels', { todo: 'a page session exports no signed fact of an operation, nor retention records (Chronolog: no exportFacts/genesisBytes on LogApplicationSession)' }, async t => {
+test('round trip requires a verified signed operation fact and coherent domain row, not applied/status labels', async t => {
   const f = await fixture(t), evidence = new Evidence(f.runDirectory, {});
   const passed = await f.observer.observe({ check: 'agent-to-browser' });
   assert.equal(passed.status, 'passed', JSON.stringify(passed)); evidence.observation(passed, 'unit-observer');
@@ -189,7 +197,7 @@ test('round trip requires real measured encrypted-envelope scope and coherent do
   evidence.finish(); assert.equal(evidence.data.outcome, 'blocked'); assert(!readFileSync(join(f.runDirectory, 'report.json'), 'utf8').includes(f.credential.token));
 });
 
-test('lost response checkpoint preserves proposal, timestamp and exact encrypted-envelope witness on retry', { todo: 'a page session exports no signed fact of an operation, nor retention records (Chronolog: no exportFacts/genesisBytes on LogApplicationSession)' }, async t => {
+test('lost response checkpoint preserves proposal, timestamp and exact signed-fact witness on retry', async t => {
   const f = await fixture(t), measured = await sessionMeasurement(f.session, f.loaded, p, { operationId: f.state.operationId, author: f.root.publicKey });
   const actions = [];
   f.observer.native = async (_config, options) => { actions.push(options); return { ...clone(measured), waiterInterrupted: options.action === 'submit-lost' }; };
@@ -297,7 +305,7 @@ test('publication selection binds immutable URL ordinal, runtime identity and a 
   assert.throws(() => verifyBrowserPublication({ runtime: { version: 1, publication: '1', documentPath: 'unsigned.html' } }, receipt), /unpublished-document/);
 });
 
-test('probe only attaches/detaches; current retry uses the original proposal handle and never resubmits', { todo: 'a page session exports no signed fact of an operation, nor retention records (Chronolog: no exportFacts/genesisBytes on LogApplicationSession)' }, async t => {
+test('probe only attaches/detaches; current retry uses the original proposal handle and never resubmits', async t => {
   const f = await fixture(t); let detached = 0, submitted = 0;
   const command = f.session.command;
   f.session.command = (...args) => { submitted++; return command(...args); };
@@ -320,39 +328,36 @@ test('probe only attaches/detaches; current retry uses the original proposal han
   assert.equal(retried.operation.state.opId, lost.operation.state.opId);
   assert.equal(retried.operation.state.authorTimestampMs, lost.operation.state.authorTimestampMs);
   assert.equal(retried.operation.proofHash, lost.operation.proofHash); assert.equal(submitted, 1); assert.equal(detached, 2);
-  delete f.session.exportFacts;
-  await assert.rejects(probe(f.loaded, { ...options, action: 'submit' }, dependencies), /encrypted-envelope-evidence-unsupported/);
+  delete f.session.exportHistory;
+  await assert.rejects(probe(f.loaded, { ...options, action: 'submit' }, dependencies), /operation-history-unsupported/);
   assert.equal(submitted, 1); assert.equal(detached, 3);
   assert.deepEqual([...new Set(attachments.map(entry => entry.join('|')))], [f.project + '|' + f.loaded.handle.id], 'only the workspace page attachment is used');
 });
 
-test('multiple encrypted envelopes preserve one stable proposal and retry selects the original witness', { todo: 'a page session exports no signed fact of an operation, nor retention records (Chronolog: no exportFacts/genesisBytes on LogApplicationSession)' }, async t => {
-  const f = await fixture(t);
-  const before = await sessionMeasurement(f.session, f.loaded, p, { operationId: f.state.operationId, author: f.root.publicKey });
-  const other = p.encodeEncryptedEnvelope({
-    version: 1, logId: p.hexToBytes(f.applicationId), opId: p.hexToBytes(f.state.opId),
-    author: p.hexToBytes(f.root.publicKey), epoch: 1,
-    nonce: new Uint8Array(24).fill(9), ciphertext: Uint8Array.of(7, 8),
-  });
-  f.session.exportFacts = async () => ({ publicOps: [], encryptedEnvelopes: [other, f.rawEnvelope], casNodes: [], retentions: [], checkpoints: [] });
-  const measured = await sessionMeasurement(f.session, f.loaded, p, { operationId: f.state.operationId, author: f.root.publicKey, expectedProofHash: before.operation.proofHash });
+test('the proof hash is the signed fact: unchanged once the service settles the write, and a substituted fact is no proof', async t => {
+  const f = await fixture(t, { settle: false }), options = { operationId: f.state.operationId, author: f.root.publicKey };
+  const before = await sessionMeasurement(f.session, f.loaded, p, options);
+  assert.equal(before.operation.settlement, null);
+  await f.log.session.syncWithHost();
+  const measured = await sessionMeasurement(f.session, f.loaded, p, options);
   assert.equal(measured.operation.proofHash, before.operation.proofHash);
   assert.equal(measured.operation.state.opId, before.operation.state.opId);
+  assert.equal(measured.operation.settlement.binding, 'envelope');
+  const other = await f.log.write('Another marker');
+  f.session.exportHistory = () => f.log.session.exportHistory({ factIds: [other.factId] });
+  await assert.rejects(sessionMeasurement(f.session, f.loaded, p, options), /signed-operation-fact/);
 });
 
-test('peer retention verifies its signature and batched operation IDs independently of finality', { todo: 'a page session exports no signed fact of an operation, nor retention records (Chronolog: no exportFacts/genesisBytes on LogApplicationSession)' }, async t => {
+test('the sequencer\'s signed settlement, not a peer retention record, makes the write durable, independently of finality', async t => {
   const f = await fixture(t), options = { operationId: f.state.operationId, author: f.root.publicKey };
-  const payload = {
-    applicationId: f.state.applicationId, items: [f.state.opId, 'de'.repeat(32)],
-    peer: f.browserSigner.publicKey, storageId: 'independent-peer-store',
-  };
-  f.state.retained = [await p.signRecord('operation-retention', payload, f.browserSigner)];
   const measured = await sessionMeasurement(f.session, f.loaded, p, options);
-  assert.equal(measured.operation.state.retained.length, 1); assert.equal(measured.operation.state.finalized, false);
-  f.state.retained = [await p.signRecord('operation-retention', { ...payload, items: ['00'.repeat(32)] }, f.browserSigner)];
-  await assert.rejects(sessionMeasurement(f.session, f.loaded, p, options), /retention-operation/);
-  f.state.retained = [await p.signRecord('operation-retention', payload, f.browserSigner)]; f.state.retained[0].signature = '00'.repeat(p.MLDSA65_SIGNATURE_BYTES);
-  await assert.rejects(sessionMeasurement(f.session, f.loaded, p, options));
+  assert.equal(measured.operation.state.finalized, false); assert.deepEqual(measured.operation.state.retained, []);
+  assert.equal(measured.operation.settlement.domain, 'notes'); assert.equal(Number.isSafeInteger(measured.operation.settlement.height), true);
+  const forge = change => { f.session.exportHistory = async request => { const history = await f.log.session.exportHistory(request); change(history); return history; }; };
+  forge(history => { history.runs.find(run => run.domain === 'notes').statements[0].signatures[0].signature[3] ^= 1; });
+  await assert.rejects(sessionMeasurement(f.session, f.loaded, p, options), /operation-history-log-history-unsigned/);
+  forge(history => { history.facts[0].settled = { ...history.facts[0].settled, position: history.facts[0].settled.position + 1 }; });
+  await assert.rejects(sessionMeasurement(f.session, f.loaded, p, options), /operation-history-log-history-fact/);
 });
 
 test('browser callback actually consumes the installed backend and releases one coherent read view', async t => {

@@ -14,6 +14,16 @@ export const EXACT = Object.freeze({
   // Page-log topic assumptions and SQL branches (log-sql-branch.d.ts)
   ASSUMPTION_CROSS_DOMAIN: 'A write can assume only the current state of topics in its own domain, and the topic it assumed belongs to another. Drop that assumption, or assume a topic bound in the same domain as the one you write.',
   SQL_BRANCH_REFUSED: 'The page\'s reducer refused that statement, so the branch did not take it. Read the reason in the error (a constraint, a permission or a limit), change the statement and run it again; the statements the branch already accepted are kept.',
+  // Exported page-log history (exportHistory) and its independent check (verifyLogHistory)
+  LOG_HISTORY_FORMAT: 'That is not a page-log history export (chronolog-log-history/v1). Export it again with exportHistory and pass the object it returns, unchanged, to verifyLogHistory.',
+  LOG_HISTORY_GENESIS: 'The export\'s genesis is not the page log you pinned: it does not hash to that log id. Check that you exported from the right page, and pin the genesis the page\'s host gives for its log.',
+  LOG_HISTORY_UNSIGNED: 'A statement in the export is not signed by the page log\'s sequencer (or its takeovers do not follow from the genesis). Treat the export as forged: do not rely on it, export again from a device that synced with the page\'s host, and keep this one as evidence.',
+  LOG_HISTORY_CHAIN: 'The statements in the export do not link into the chain the sequencer signed (a predecessor, height or settled position does not follow on). Treat it as altered: export again from a device that synced with the page\'s host.',
+  LOG_HISTORY_ENTRIES: 'The entries in the export are not the ones its statements settled: one is missing, extra, changed, or lacks its author\'s signature. Treat it as altered and export again from a device that synced with the page\'s host.',
+  LOG_HISTORY_FACT: 'A fact the export names is not one its author signed for this page log, or is not the entry it claims settles it. Treat that claim as false; export the fact again from the device that wrote it or holds it.',
+  LOG_HISTORY_AUTHORITY: 'Replaying the page log\'s authority refuses a change its sequencer settled, so the export\'s roles cannot be trusted. Keep the export as evidence and report it to whoever runs the page\'s host.',
+  LOG_HISTORY_NOT_HELD: 'This device does not keep that part of the page log\'s history (it started from a checkpoint, has not synced that far, or never held the fact). Sync with the page\'s host and export again, or export from a device that holds it.',
+  LOG_HISTORY_REQUEST_INVALID: 'Ask exportHistory for one domain of the page with 0 <= fromHeight <= toHeight (at most 256 statements), or for 1 to 64 fact ids of 64 lowercase hex, then export again.',
   // Recovery with trusted contacts (guardian recovery, session/log-recovery.mjs)
   LOG_RTC_SELF: 'A device cannot open a direct connection to itself. Pick another member of the page to connect to.',
   LOG_RTC_NOT_A_MEMBER: 'Direct connections are only between current members of the page. Ask an administrator to let that device in, or connect to someone who is a member.',
