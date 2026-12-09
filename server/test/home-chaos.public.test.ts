@@ -333,10 +333,17 @@ describe('Home Tendril chaos: host-bridge security, provisioning races, lifecycl
     const info = await (await agentReq(agent.token, 'GET', `/api/agent/pages/${page.id}/log/page`)).json() as { homeInbox?: string | null };
     expect(info.homeInbox).toBe(inbox);
     const seal = { keyring: 'cd'.repeat(1952), inbox: 'ef'.repeat(32), box: { v: 1, alg: 'ML-KEM-768/HKDF-SHA256/AES-256-GCM', enc: '00'.repeat(1088), ct: 'AAAAAAAAAAAAAAAAAAAAAA' } };
-    expect((await agentReq(agent.token, 'PUT', `/api/agent/pages/${page.id}/log/home-seal`, { ...seal, keyring: 'zz' })).status).toBe(400);
-    const stored = await agentReq(agent.token, 'PUT', `/api/agent/pages/${page.id}/log/home-seal`, seal);
+    const sealPath = `/api/agent/pages/${page.id}/log/home-seal`;
+    expect((await agentReq(agent.token, 'PUT', sealPath, { ...seal, keyring: 'zz', replaces: null })).status).toBe(400);
+    expect((await agentReq(agent.token, 'PUT', sealPath, seal)).status, 'a replacement names the keyring it replaces').toBe(400);
+    const stored = await agentReq(agent.token, 'PUT', sealPath, { ...seal, replaces: null });
     expect(stored.status, await stored.clone().text()).toBe(200);
-    expect(await (await agentReq(agent.token, 'GET', `/api/agent/pages/${page.id}/log/home-seal`)).json()).toEqual({ seal });
+    expect(await stored.json()).toEqual({ stored: true, seal: { keyring: seal.keyring, inbox: seal.inbox } });
+    expect(await (await agentReq(agent.token, 'GET', sealPath)).json()).toEqual({ seal });
+    // A second device that linked at the same time (it saw no seal) loses: it adopts the stored keyring
+    const late = await agentReq(agent.token, 'PUT', sealPath, { ...seal, keyring: 'ab'.repeat(1952), replaces: null });
+    expect(await late.json()).toEqual({ stored: false, seal: { keyring: seal.keyring, inbox: seal.inbox } });
+    expect(await (await agentReq(agent.token, 'GET', sealPath)).json()).toEqual({ seal });
     // Home fetches it from its own origin with no credentials
     const pageUrl = await inDO(page.id, t => t.barePageUrl());
     const fetched = await req(new URL('_tendril/log/home-seal', pageUrl).href, { anonymous: true, headers: { Origin: pageOrigin } });
@@ -344,7 +351,7 @@ describe('Home Tendril chaos: host-bridge security, provisioning races, lifecycl
     expect(fetched.headers.get('Access-Control-Allow-Origin')).toBe(pageOrigin);
     expect(await fetched.json()).toEqual({ seal });
     // Nobody but the page's owner or agent stores it
-    expect((await req(new URL('_tendril/log/home-seal', pageUrl).href, { anonymous: true, method: 'PUT', headers: { Origin: new URL(pageUrl).origin, 'Content-Type': 'application/json' }, body: JSON.stringify(seal) })).status).toBeGreaterThanOrEqual(400);
+    expect((await req(new URL('_tendril/log/home-seal', pageUrl).href, { anonymous: true, method: 'PUT', headers: { Origin: new URL(pageUrl).origin, 'Content-Type': 'application/json' }, body: JSON.stringify({ ...seal, replaces: seal.keyring }) })).status).toBeGreaterThanOrEqual(400);
   });
 
   it('H7: Home shell queues concurrent enrollments, accepts only owner-signed authority genesis, and preserves pointer CAS', async () => {

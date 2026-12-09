@@ -1006,6 +1006,7 @@ export function logServiceHost(tendril: Tendril): LogServiceHost {
 }
 
 const HOME_SEAL_KEY = 'home_seal';
+const HOME_KEYRING_KEY = /^[0-9a-f]{3904}$/u;
 interface HomeSeal { keyring: string; inbox: string; box: Record<string, unknown> }
 
 /**
@@ -1018,17 +1019,27 @@ function openerHints(tendril: Tendril): { homeSeal: { keyring: string; inbox: st
   return { homeSeal: seal ? { keyring: seal.keyring, inbox: seal.inbox } : null, definitionDigest: statedDefinitionDigest(tendril) };
 }
 
+/**
+ * Replace the page's Home seal. The seal decides the page's one Home keyring, so a device replaces
+ * it only while it still names the keyring the device saw (`replaces`: its keyring, or null for
+ * none); two administrator devices linking at once then agree on one keyring (the loser adopts the
+ * winner's, session/log-home-keyring.mjs). Answers `{ stored, seal }`: whether it was stored, and
+ * the keyring and inbox of the seal the host holds now.
+ */
 async function storeHomeSeal(tendril: Tendril, req: Request): Promise<Response> {
   await requireWritesOpen(tendril.env);
-  const body = await readJson<{ keyring?: unknown; inbox?: unknown; box?: unknown }>(req, 16 * 1024);
-  if (typeof body.keyring !== 'string' || !/^[0-9a-f]{3904}$/u.test(body.keyring)
+  const body = await readJson<{ keyring?: unknown; inbox?: unknown; box?: unknown; replaces?: unknown }>(req, 16 * 1024);
+  if (typeof body.keyring !== 'string' || !HOME_KEYRING_KEY.test(body.keyring)
     || typeof body.inbox !== 'string' || !/^[0-9a-f]{64}$/u.test(body.inbox)
-    || !body.box || typeof body.box !== 'object' || Array.isArray(body.box) || JSON.stringify(body.box).length > 8192) {
-    throw new HttpError(400, 'bad_request', 'keyring (ML-DSA-65 key), inbox (sha256 of the inbox key) and box (a key envelope) are required');
+    || !body.box || typeof body.box !== 'object' || Array.isArray(body.box) || JSON.stringify(body.box).length > 8192
+    || !(body.replaces === null || (typeof body.replaces === 'string' && HOME_KEYRING_KEY.test(body.replaces)))) {
+    throw new HttpError(400, 'bad_request', 'keyring (ML-DSA-65 key), inbox (sha256 of the inbox key), box (a key envelope) and replaces (the keyring it replaces, or null) are required');
   }
+  const current = tendril.db.get<HomeSeal | null>(HOME_SEAL_KEY, null);
+  if ((current?.keyring ?? null) !== body.replaces) return json({ stored: false, seal: current ? { keyring: current.keyring, inbox: current.inbox } : null });
   const seal: HomeSeal = { keyring: body.keyring, inbox: body.inbox, box: body.box as Record<string, unknown> };
   tendril.db.set(HOME_SEAL_KEY, seal);
-  return json({ ok: true });
+  return json({ stored: true, seal: { keyring: seal.keyring, inbox: seal.inbox } });
 }
 
 /** The page owner's Home inbox key, if Home published one. */

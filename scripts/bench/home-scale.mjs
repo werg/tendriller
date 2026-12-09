@@ -47,6 +47,7 @@ import { openLogPage } from '../../session/log-page.mjs';
 import { followHomeDelegation, homeDelegationGrants, watchHomeDelegation } from '../../session/log-home-delegation.mjs';
 import { homeRoster } from '../../session/log-home.mjs';
 import { homeGuardianExtensions } from '../../session/log-home-guardians.mjs';
+import { homeSealSlot } from '../test/helpers/home-seal.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const { values } = parseArgs({
@@ -187,7 +188,8 @@ async function pageOpen() {
   const rosterRoute = createLogServiceHandler({ call: (m, a) => home.api[m](...a) }, { prefix: '/_tendril/log/roster' });
   const central = createLogIdentity({ accountId: 'keyring:central' });
   const inbox = bytesToHex(createLogIdentity().wrapPublicKey);
-  let logId = null, seal = null, definition = null;
+  let logId = null, definition = null;
+  const seal = homeSealSlot();
   const requests = {};
   const fetch = async (input, init = {}) => {
     const request = new Request(input instanceof URL ? input.href : typeof input === 'string' ? input : input.url, init);
@@ -196,10 +198,10 @@ async function pageOpen() {
     if (path === 'page') {
       return Response.json({ logId, sequencerPublicKeyHex: sequencer.publicKeyHex, accountId: owner, role: 'owner', agents: [], hosted: [], homeInbox: inbox,
         homeLogId: homeApp.logId, rosterLogId, centralAccess: { keyring: central.publicKeyHex, wrapKey: bytesToHex(central.wrapPublicKey) },
-        ...(seal ? { homeSeal: { keyring: seal.keyring, inbox: seal.inbox } } : {}),
+        homeSeal: seal.hint(),
         ...(definition ? { definitionDigest: definition } : {}) });
     }
-    if (path === 'home-seal') return Response.json({ seal: request.method === 'PUT' ? ((seal = await request.json()), null) : seal });
+    if (path === 'home-seal') return seal.respond(request);
     // As server/src/log-definition.ts keeps it: the digest of the stated definition's JSON
     if (path === 'definition') { definition = await digest(JSON.stringify((await request.json()).definition)); return Response.json({ stated: true }); }
     if (path === 'attest') return Response.json(service.issueJoinAttestation(logId, { deviceHex: (await request.json()).deviceHex, accountId: owner, issuedAtMs: Date.now() }));

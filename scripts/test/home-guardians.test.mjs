@@ -14,6 +14,7 @@ import { openLogPage } from '../../session/log-page.mjs';
 import { admissionExtensions, pageOwnerExtensions } from '../../session/log-admission.mjs';
 import { homeExtensions, homeGuardianRoutes } from '../../session/log-home.mjs';
 import { HOME_GUARDIAN_ENTRY, guardianIdentity } from '../../session/log-home-guardians.mjs';
+import { homeSealSlot } from './helpers/home-seal.mjs';
 
 const DAY = 24 * 60 * 60 * 1000;
 const PAGE = 'https://notes.test/';
@@ -24,7 +25,8 @@ function pageHost(clock, { owner }) {
   const identity = createLogIdentity({ accountId: 'page-sequencer' });
   const service = new LogService({ identity, store: new MemoryBytesStore(), now: () => clock.now });
   const handler = createLogServiceHandler({ service, call: (method, args) => service[method](...args) }, { prefix: '/_tendril/log' });
-  let logId = null, homeInbox = null, homeSeal = null;
+  let logId = null, homeInbox = null;
+  const homeSeal = homeSealSlot();
   const fetchAs = account => async (input, init = {}) => {
     const url = new URL(input instanceof URL ? input.href : typeof input === 'string' ? input : input.url);
     const request = new Request(url, init);
@@ -32,11 +34,7 @@ function pageHost(clock, { owner }) {
       return Response.json({ logId, sequencerPublicKeyHex: identity.publicKeyHex, accountId: account, role: account === owner ? 'owner' : account ? 'guest' : null,
         ...(account === owner ? { homeInbox } : {}) });
     }
-    if (url.pathname === '/_tendril/log/home-seal') {
-      if (request.method === 'GET') return Response.json({ seal: homeSeal });
-      homeSeal = await request.json();
-      return Response.json({ ok: true });
-    }
+    if (url.pathname === '/_tendril/log/home-seal') return homeSeal.respond(request);
     if (url.pathname === '/_tendril/log/attest') {
       const { deviceHex } = await request.json();
       return Response.json(service.issueJoinAttestation(logId, { deviceHex, accountId: account, issuedAtMs: clock.now }));
@@ -45,7 +43,7 @@ function pageHost(clock, { owner }) {
     if (url.pathname === '/_tendril/log/openLog' && res.ok) logId = JSON.parse(await res.clone().text()).result?.logId ?? logId;
     return res;
   };
-  return { service, handler, fetchAs, setHomeInbox: key => { homeInbox = key; }, get logId() { return logId; }, get homeSeal() { return homeSeal; } };
+  return { service, handler, fetchAs, setHomeInbox: key => { homeInbox = key; }, get logId() { return logId; }, get homeSeal() { return homeSeal.seal; } };
 }
 
 /**

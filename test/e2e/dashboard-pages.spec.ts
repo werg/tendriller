@@ -188,6 +188,9 @@ test('the requested private Tendril links itself to Home at first setup; a new d
     await page.getByRole('menuitem', {name:/Devices/}).click();
     await expect(page.getByText('Opens this page on your new devices')).toBeVisible({timeout:60_000});
     await page.waitForTimeout(3_000);
+    // The agent and this device both linked: the page keeps one Home keyring, the one the host's seal names
+    await expect(page.getByText('Opens this page on your new devices')).toHaveCount(1);
+    await expect(page.getByRole('button', {name:'Disconnect from Home'})).toHaveCount(1);
     // Nothing else runs: the agent stops and the first device closes
     await agent.stop();
     await page.close();
