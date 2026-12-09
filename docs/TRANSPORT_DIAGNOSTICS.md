@@ -1,6 +1,6 @@
 # Inspect application connections
 
-> **Status:** Peer links between page sessions are not on the page log yet. The route and counter rows below come from the previous participation controller (`participateApplication`); on a page log `diagnostics.peers` reports no direct or relayed links. Page data syncs through the page's log service ([Peer connections](PEER_CONNECTIONS.md)).
+> **Status:** Peer links between page sessions are not on the page log yet, so on a page log `diagnostics.peers` reports no direct or relayed links and the route and counter rows below do not appear. Page data syncs through the page's log service ([Peer connections](PEER_CONNECTIONS.md)). The rows describe what a participant that opens peer links reports.
 
 Open **Page options → Application connections** to see who this page is syncing
 with. The panel leads with a plain-language summary (announced politely to
@@ -38,16 +38,14 @@ must not appear as an authenticated connection.
 
 ## Where route and counters come from
 
-`participateApplication` (browser Worker owner and native agent alike) records
-the route it selected for each peer before handing the connection to
-`session.connectPeer`. While it runs, it annotates the owned session's own
-`diagnostics()` — the call every owner attachment reaches through
-`diagnostics.peers` — so each authenticated link row carries `kind`
-(`direct`/`relay`), the relay fallback `reason`, and the session's measured
-counters. The page facade installed with `tendril.transport.install(session)`
-therefore reports the real route. Closing participation restores the session's
-unannotated report, in which `kind` is `unknown`. Links the controller did not
-open also stay `unknown`.
+A participant that opens peer links (a browser Worker owner or a native agent) records the route
+it selected for each peer before handing the connection to `session.connectPeer`. While it runs,
+it annotates the owned session's own `diagnostics()` (the call every owner attachment reaches
+through `diagnostics.peers`), so each authenticated link row carries `kind` (`direct`/`relay`),
+the relay fallback `reason`, and the session's measured counters. The page facade installed with
+`tendril.transport.install(session)` therefore reports the real route. Closing the participant
+restores the session's unannotated report, in which `kind` is `unknown`. Links the participant did
+not open also stay `unknown`. A page log session opens no peer links, so its report lists none.
 
 ## Register the owned participant
 

@@ -1,6 +1,6 @@
 # WebRTC video, audio, custom streams & agent call following
 
-> **Status:** Peer links between page sessions are not on the page log yet, so the calls, media and `app:*` streams below describe the previous participation controller and do not run on a page log. Page data syncs through the page's log service ([Peer connections](PEER_CONNECTIONS.md)).
+> **Status:** Calls, media and `app:*` streams need peer links between page sessions, which are not on the page log yet, so they do not run on a page log. Page data syncs through the page's log service ([Peer connections](PEER_CONNECTIONS.md)). The sections below describe the WebRTC link layer and the call helpers that run over such links.
 
 Tendriller applications share one authenticated Chronolog WebRTC connection per peer (up to 16 peers per page). Beyond durable CRDT replication and ephemeral signals, every direct WebRTC link supports mid-session **RTP audio/video tracks** and custom **`app:*` binary/text DataChannels**, negotiated in-band over Chronolog's encrypted `ApplicationSecureChannel` via W3C Perfect Negotiation.
 
