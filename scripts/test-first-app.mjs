@@ -233,11 +233,11 @@ try {
   if(nativeWorkspace&&!sqlBrowser)await prepareWorkspaceQualification({app,slug,feedback:feedbackQualification,network:networkLab});
   // The browser baseline lets the owner's first browser create the page data; the journal page is agent-first.
   await setup(['init',slug,'--browser-first']);
-  assert.equal((await requestHost('application')).genesis,null,'A browser-first page has no data until its first browser creates it');
+  assert.equal((await requestHost('log/page')).logId,null,'A browser-first page has no log until its first browser creates it');
   const prepared=await jsonFile(join(app,'.tendriller/pages',created.id,'prepared.json')),secondPrepared=await jsonFile(join(app,'.tendriller/pages',journal.id,'prepared.json'));
   assert.equal(prepared.publisherKey,secondPrepared.publisherKey,'Every page uses the SAME registered workspace signer, never per-page signing keys');
   const publication=await setup(['deploy',slug]);assert.match(publication.treeRoot,/^cas:sha256-[a-f0-9]{64}$/);
-  assert.equal((await requestHost('application')).genesis,null,'Publication precedes the first browser-created data key');
+  assert.equal((await requestHost('log/page')).logId,null,'Publication precedes the log the first browser creates');
   assert.equal((await setup(['deploy',slug])).treeRoot,publication.treeRoot,'A repeated deploy of the same build names the same release tree');
   for(const path of await files(join(project,'dist')))assert.doesNotMatch(path,/\.tendriller|device\.sqlite|identity\.sqlite|publisher\.json/);
   report.workspace={agentId:workspaceFile.agent.id,pages:[created.id,journal.id],oneSharedPublisher:true,nativeProcessBeforeBrowser:false};
