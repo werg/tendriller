@@ -289,7 +289,9 @@ try {
     if (returnUrl !== undefined) await target.waitForURL(url => url.href === returnUrl);
   };
   await expect(saveButton(page)).toBeEnabled({ timeout: 60_000 });
-  const firstKey = await page.locator('#public-key').inputValue(); assert.match(firstKey, /^[a-f0-9]{3904}$/);
+  // The device key shows once the admission state reaches the page, which may follow the save button.
+  await expect(page.locator('#public-key')).toHaveValue(/^[a-f0-9]{3904}$/, { timeout: 60_000 });
+  const firstKey = await page.locator('#public-key').inputValue();
   report.owner_route = process.env.FIRST_APP_NO_SHARED_WORKER === '1' || sqlBrowser ? 'elected' : 'shared-or-elected';
   const screenshot = async (target, label) => { const file = `first-app-${sqlBrowser ? 'sql-' : ''}${label}.png`; await target.screenshot({ path: join(dirname(reportPath), file), fullPage: true }); report.screenshots[label] = file; };
   await screenshot(page, 'desktop-before');
