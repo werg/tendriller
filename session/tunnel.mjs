@@ -1,14 +1,13 @@
 /**
- * End-to-end encrypted HTTP + WebSocket local webapp tunnel over Chronolog peer sessions.
+ * End-to-end encrypted HTTP + WebSocket local webapp tunnel over a page log's live signals.
  *
  * Works for ANY Tendril (home-lab dashboards, Jupyter/ComfyUI, local prototypes, OR coding-agent
  * `npm run dev` servers):
  * - Local host (`serveLocalTunnel`) binds ONLY to explicitly configured loopback targets
  *   (`127.0.0.1` / `::1` / `localhost` + port) — zero SSRF, zero open ports, zero third-party relays.
  * - Remote access is authenticated strictly against the page log's authority (the signal's `authorId` must be a writer).
- * - Every payload uses an ML-KEM-768 envelope inside an ML-DSA-65-signed Chronolog signal.
- *   The session selects its authenticated P2P channel or blind relay; application DataChannels
- *   cannot bypass this encryption and authentication.
+ * - Every payload uses an ML-KEM-768 envelope inside a signal the page's log service relays and
+ *   names the authenticated sender of; the service sees only the envelope.
  */
 
 import { sealKeyBytes, openKeyBytes } from '../contract/key-envelope.mjs';
@@ -235,35 +234,26 @@ function sanitizeRequestHeaders(headersInput) {
   return out;
 }
 
+// The page log's authority says who may use a tunnel: writers, and readers where it allows them
 async function isAuthorizedPeer(session, authorId, { allowReaders = false } = {}) {
-  if (typeof authorId !== 'string' || !authorId) return false;
+  if (typeof authorId !== 'string' || !authorId || typeof session.can !== 'function') return false;
   try {
-    if (typeof session.admission?.roster === 'function') {
-      const roster = await session.admission.roster();
-      const entry = roster?.members?.find(member => member.publicKey === authorId);
-      return Boolean(entry && !roster.admission?.removed?.includes(authorId) && !roster.blockedAuthors?.includes(authorId)
-        && (entry.administrator || entry.writer || (allowReaders && entry.reader)));
-    }
-    const admission = await session.topic?.('$admission');
-    // A page log has no `$admission` topic: its authority says who may write (or read)
-    if (!admission && typeof session.can === 'function' && typeof session.isMember === 'function') {
-      if (await session.can('write', authorId)) return true;
-      return allowReaders && await session.can('read', authorId);
-    }
-    const entry = admission?.members?.[authorId];
-    return Boolean(entry && !entry.removed && !admission.admission?.removed?.includes(authorId)
-      && !admission.blockedAuthors?.includes(authorId) && (entry.writer || entry.administrator || (allowReaders && entry.reader)));
+    if (await session.can('write', authorId)) return true;
+    return allowReaders && await session.can('read', authorId);
   } catch {
     return false;
   }
 }
+
+/** This device's signing key: the page session names it `identity.publicKey`, a log session `publicKeyHex`. */
+const selfKey = session => session.identity?.publicKey ?? session.publicKeyHex ?? null;
 
 // Chronolog authenticates each signal. Independent ephemeral ML-KEM-768 endpoint keys
 // keep tunnel traffic private from other admitted application members. Each frame
 // has a fresh encapsulation; endpoint identities, key fingerprints, topic and page
 // are authenticated as HPKE context. There is no classical-only tunnel suite.
 function relayEndpoint(session, tunnelId) {
-  const author = session.identity?.publicKey;
+  const author = selfKey(session);
   let localKeys, closed = false;
   const local = async () => {
     if (closed) throw fail('TUNNEL_CLOSED');
@@ -620,7 +610,7 @@ export function serveLocalTunnel(session, {
   const discoverLoop = (async () => {
     for await (const frame of session.signals.subscribe({ topics: [TUNNEL_DISCOVER_TOPIC], mode: 'latest', signal: lifetime })) {
       if ((!frame.payload?.tid || frame.payload.tid === id)
-        && (!frame.payload?.to || frame.payload.to === session.identity?.publicKey)) void broadcastAnnounce();
+        && (!frame.payload?.to || frame.payload.to === selfKey(session))) void broadcastAnnounce();
     }
   })().catch(() => {});
 

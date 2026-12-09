@@ -3,41 +3,25 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { join } from 'node:path';
-import { tmpdir } from 'node:os';
-import * as p from '@chronolog/peer-session';
-import { openNativeDevice } from '@chronolog/peer-session/native';
+import { defineApplication } from '@chronolog/peer-session';
 import { parseAddressing, shouldAgentRespond, verifiedAgentHandle } from '../../docs/tutorial/shared/helpers/agent-requests.mjs';
 import { createProjectHub, hubAgentAliases, projectHubCommands, projectHubImports, projectHubQueries, projectHubTopics, resolveHubIdentity, shapeHubView } from '../../docs/tutorial/shared/helpers/project-hub.mjs';
 import { branchRouteUrl, formatRouteHash, parseRouteHash } from '../../docs/tutorial/shared/helpers/router.mjs';
+import { pageClient, pageLogHost } from './page-log-fixture.mjs';
 
-const definition = p.defineApplication({
+const definition = defineApplication({
   id: 'project-hub-test',
   version: '1',
   commands: projectHubCommands,
   queries: projectHubQueries,
 });
 
+/** A Hub page log, opened by its owner or (`agentMember`) created by an agent account. */
 async function fixture(t, { agentMember = false } = {}) {
-  const directory = await mkdtemp(join(tmpdir(), 'project-hub-'));
-  const device = await openNativeDevice({ path: join(directory, 'device.sqlite'), create: true });
-  let session;
-  t.after(async () => {
-    try { if (session) await session.close(); else await device.close(); }
-    finally { await rm(directory, { recursive: true, force: true }); }
-  });
-  const creator = {
-    publicKey: device.identity.publicKey,
-    wrapKey: device.wrapKey?.publicKey,
-    reader: true,
-    writer: true,
-    administrator: true,
-    publisher: true,
-    ...(agentMember ? { subject: 'agent' } : {}),
-  };
-  const created = await p.createLogGenesis({ creator, members: [], privateLog: true, imports: projectHubImports, topics: projectHubTopics });
-  session = await p.createApplicationSession({ device, definition, genesis: created.genesisBytes, casNodes: created.casNodes, epochKeys: new Map([[0, created.epoch0Key]]) });
+  const host = pageLogHost();
+  t.after(() => host.close());
+  const page = await host.open({ account: agentMember ? 'agent:hub' : undefined, imports: projectHubImports, topics: projectHubTopics, definition, sql: true });
+  const session = pageClient(page, definition);
   const settle = async operation => operation.materialized({ signal: AbortSignal.timeout(10_000) });
   return { session, settle };
 }
