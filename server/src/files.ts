@@ -97,18 +97,8 @@ export async function deleteUnreferencedContent(t: Tendril, hash: string, olderT
   });
 }
 
-/** Remove orphaned pub_version/pub_receipt meta entries pointing to a pruned host version. */
+/** Remove the boot hints of a pruned host version. */
 function cleanupPrunedVersionMeta(t: Tendril, prunedVersion: number): void {
-  const rows = t.db.all<{ k: string; v: string }>(
-    "SELECT k, v FROM meta WHERE k >= 'pub_version:' AND k < 'pub_version;'",
-  );
-  for (const row of rows) {
-    if (Number(row.v) === prunedVersion) {
-      const opId = row.k.slice('pub_version:'.length);
-      t.db.del(row.k);
-      t.db.del(`pub_receipt:${opId}`);
-    }
-  }
   t.db.del(bootHintsKey(prunedVersion));
 }
 

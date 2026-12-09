@@ -142,9 +142,8 @@ async function tombstoneOf(t: Tendril, archivedAt: number, bytes: number): Promi
 }
 
 /** Meta keys that belong to the freed log, envelope and publication state. */
-const FREED_META_PREFIXES = ['pub_receipt:', 'pub_version:', 'cas_drv:', 'cas_audit:', 'log_release:', 'log_bootstrap:'];
-const FREED_META = ['bootstrap_pub_receipt', 'publications_managed', 'latest', 'current', 'authored_icon', 'authored_theme_color',
-  'log_service_log', 'log_releases_dirty'];
+const FREED_META_PREFIXES = ['log_release:', 'log_bootstrap:'];
+const FREED_META = ['latest', 'current', 'authored_icon', 'authored_theme_color', 'log_service_log', 'log_releases_dirty'];
 const FREED_TABLES = ['mcp_store',
   'version_files', 'versions', 'branch_versions', 'stored_files', 'trusted_versions', 'release_events', 'visitor_signals', 'log_store'];
 

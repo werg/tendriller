@@ -62,8 +62,7 @@ function branchPrincipalOf(t: Tendril, current: Principal, state: LogBranchState
 function bootstrapDefaultBranch(t: Tendril, pub: BranchView, branch: string): boolean {
   return !Object.hasOwn(pub.branches, branch)
     && branch === pub.defaultBranch
-    && !t.db.get<boolean>('publications_managed', false)
-    && (t.db.get<unknown>('bootstrap_pub_receipt', null) !== null || t.db.get<number>('current', 0) > 0);
+    && t.db.get<number>('current', 0) > 0;
 }
 
 /** Whether `principal` (or an anonymous visitor when `principal === null`) may read/load published branch `branch`. */
