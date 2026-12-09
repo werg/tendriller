@@ -1285,11 +1285,6 @@ export async function main(argv, { attach } = {}) {
           const page = await workspace.page(ref);
           return readConversationReport(workspace.root, page.slug, { declared, pageId: page.id });
         },
-        notarizeFrontier: async reqOpts => {
-          const page = await workspace.page(ref);
-          const client = await workspace.client();
-          return client.page(page.id).peers.notarizeFrontier(reqOpts);
-        },
       };
     };
   let completedResult;

@@ -131,8 +131,5 @@ describe('boot hint parsing and WASM type (unit)', () => {
       '</_publications/3/worker.mjs>; rel=prefetch',
       '</_publications/3/chunks/a.mjs>; rel=prefetch',
     ]);
-    // Hints stored before workerModules existed still produce their links.
-    const { workerModules: _, ...stored } = hints;
-    expect(bootLinks(stored as typeof hints, '/_publications/3/')).toHaveLength(2);
   });
 });

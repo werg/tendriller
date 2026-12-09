@@ -106,7 +106,7 @@ export async function accessPage(req: Request, env: Env, account: string, url: U
       try {
         const [path, expiresAt] = JSON.parse(await unsealHostConfigSecret(env, resume, resumeContext(account, flow)));
         if (typeof path === 'string' && Number.isSafeInteger(expiresAt) && expiresAt > Date.now()) next = safeReturn(path);
-      } catch { /* Older in-flight flows can still finish using their service cookie. */ }
+      } catch { /* An unreadable or expired resume link falls back to the flow's service cookie. */ }
     }
     if (next === null && raw) {
       try {

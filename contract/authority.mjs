@@ -1,4 +1,4 @@
-/** Public control records are canonical Chronolog v2 bytes carried as lowercase hex. */
+/** Public control records are canonical Chronolog bytes carried as lowercase hex. */
 export function authorityRecord(bytes) {
   if (!(bytes instanceof Uint8Array)) throw new TypeError('Expected canonical record bytes');
   return { record: Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('') };

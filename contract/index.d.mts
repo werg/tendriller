@@ -363,7 +363,7 @@ export interface RuntimeChatAttachment {
   readonly size?: number;
   /** Optional local object/data URL for immediate thumbnail preview; never persisted to the log. */
   readonly previewUrl?: string;
-  /** Optional Chronolog v2 BlobReference (needed for encrypted private P2P reads). */
+  /** Optional Chronolog BlobReference (needed for encrypted private P2P reads). */
   readonly ref?: unknown;
 }
 export interface RuntimeChatMessage {
