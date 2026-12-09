@@ -5,7 +5,8 @@ import { AGENT_SCOPES, currentPrincipal, localAgentGrant } from './access';
 import { addActivity } from './activity';
 import { brandMark } from './brand';
 import { renderQrSvg } from './qr';
-import { defaultBranch, listVersions, pointers, servedVersion } from './files';
+import { defaultBranchOf } from './branch-delivery';
+import { listVersions, pointers, servedVersion } from './files';
 import { logBranchState } from './log-service';
 import { escapeHtml, iconSvg } from './inject';
 import { pageIconUrl } from './page-icon';
@@ -392,7 +393,7 @@ export async function handleManagement(t: Tendril, req: Request, base: string, p
   const linkRoutes = control ? control.pub.routes : {};
   const shareLinks = owner ? t.listLinks().filter(link => link.role !== 'owner')
     .map(link => ({ ...link, branch: linkRoutes[`link:${link.id}`] ?? null })) : [];
-  const defBranch = control ? control.pub.defaultBranch : defaultBranch(t);
+  const defBranch = defaultBranchOf(control);
   const branches = owner && control
     ? Object.entries(control.pub.branches).map(([name, entry]) => ({
         name,

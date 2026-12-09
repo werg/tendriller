@@ -5,12 +5,12 @@ import { selectedApplication } from "./application";
 import type { Tendril } from "./tendril";
 import { validOptionalEmail } from "./tendril";
 import { tendrilMeta } from "./agent";
-import { defaultBranch, servePageFile, servedVersion, versionFiles, publicationManifest } from "./files";
+import { servePageFile, servedVersion, versionFiles, publicationManifest } from "./files";
 import { errorResponse, HttpError, json, readBody, readJson } from "./http";
 import { emojiIconSvg, iconSvg, maskableEmojiIconSvg, maskableIconSvg } from "./inject";
 import { serviceDescriptor } from "./descriptor";
 import { AGENT_SCOPES, accountActive, allows, authenticateLocalPage, currentPrincipal, type Principal } from "./access";
-import { branchesOf, canReadBranch, isLogAdministrator, resolveBranchDelivery } from "./branch-delivery";
+import { branchesOf, canReadBranch, defaultBranchOf, isLogAdministrator, resolveBranchDelivery } from "./branch-delivery";
 import { logBranchState } from "./log-service";
 import { handleManagement } from "./management";
 import { handlePageForks } from './page-forks';
@@ -518,7 +518,7 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
     }
     const activeBranch = decision.branch;
     const v = servedVersion(t, activeBranch);
-    const defBranch = control ? branchesOf(control).defaultBranch : defaultBranch(t);
+    const defBranch = defaultBranchOf(control);
     const branchMap: Record<string, { version: number; publication: ReturnType<typeof publicationManifest> }> = {};
     const candidateBranches = control ? Object.keys(branchesOf(control).branches) : [activeBranch];
     for (const b of candidateBranches) {
