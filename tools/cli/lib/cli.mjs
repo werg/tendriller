@@ -59,7 +59,7 @@ Workspace (one agent credential and signing key for many pages):
                                         Merge a copy's public changes into another page of its family (its parent),
                                         with their authors' signatures, under that page's rules
   page new [<slug>] --template NAME [--preset PRESET] [--param KEY=VALUE]... [--params JSON] [--agent-session ID] [--no-publish]
-       [--access private|read|write|write-anonymous|--admission-schedule …|--seals …|--signal-policy …|--fuel …|--owner-grant …|--paranoid|--no-paranoid]
+       [--access private|read|write|write-anonymous|--owner-grant …|--paranoid|--no-paranoid]
                                         Create, initialize, build and publish a page from templates/NAME in one call;
                                         pages/<slug>/instance.json records the template, version and params.
                                         --agent-session ID names the page after that agent session (slug and title)
@@ -130,15 +130,12 @@ Workspace (one agent credential and signing key for many pages):
   page retention <slug> [all|auto] [--min-age-days N] [--min-entries N]   How much history the page's service keeps (auto: old bodies a checkpoint covers may go)
   page paranoid <slug> [on|off]         Paranoid mode: approve every device, trust no snapshot, meter all code; no value prints it
   page owner-grant <slug> admin|writer|reader   Rights owner-account devices get on admission (default admin)
-  page agent-grant <slug> admin|writer|reader   Rights the owner's attested agents get on admission (default writer)
   page invite <slug> --email ADDRESS | --open | --public [--max N] [--expires DAYS] [--role reader|writer|admin] [--branch NAME] [--restricted] [--hidden]
                                         Prints the dedicated invite link (service /invite/<page>/<invite>#invite=…); an online member admits the invitee automatically and --branch routes them straight to a prepared UI branch
   page revoke-invite <slug> <invite-id> Stop an invite (signed in page state; the host stops redemptions)
-  page signals <slug> [writers|readers|open]  Who may publish presence/live signals (default writers); no value prints it
   page passkey <slug> [status|account|page|off|remove] [--no-publish]  Passkey unlock for the owner's new devices: account (default,
                                         one passkey for all pages), page (a passkey for this page only), off; account/page/off
                                         rebuild and republish the offer; off and remove also remove the page's passkey keyrings
-  page group <slug> [--add GROUP --role reader|writer|admin] [--remove RULE_ID]  Manage org/team admission rules
   status                                Workspace, agent, grants, active pages/limit, storage and the agent program
   session start --handle H [--bio B] [--template session] [--preset brief|chat|monitor|review] [--title T] [--goal G] [--param K=V] [--no-auto-agent] [--idle-grace S]  Companion page for this agent session
                                         (CLAUDE_CODE_SESSION_ID, CODEX_THREAD_ID, ANTIGRAVITY_CONVERSATION_ID, TENDRIL_SESSION or --agent-session ID); resumes if it exists
@@ -235,7 +232,7 @@ const flagsByCommand = {
   guide: ['server'], probe: ['server', 'check-network', 'project'],
   handoff: ['project'],
   readiness: ['server'], service: ['server'], broadcasts: ['server', 'audience', 'all', 'ack'], changelog: ['server', 'since', 'since-core', 'category', 'limit'],
-  workspace: ['service', 'owner', 'handle', 'bio', 'code', 'kit', 'previous-kit', 'credential', 'check', 'plan', 'force', 'keep-local', 'no-install', 'clear'], page: ['template', 'preset', 'param', 'params', 'agent-session', 'handle', 'bio', 'agent-handle', 'agent-bio', 'repo', 'no-publish', 'force', 'dry-run', 'std-modules', 'follow-parent', 'keep-parent-writers', 'clean', 'announce', 'operations', 'operation', 'authority', 'open-read', 'open-write', 'access', 'admission-schedule', 'seals', 'signal-policy', 'fuel', 'owner-grant', 'paranoid', 'no-paranoid', 'browser-first', 'name', 'icon', 'theme-color', 'subdomain', 'clear', 'reassign', 'swap', 'writer', 'admin', 'inherit', 'start-over', 'email', 'open', 'public', 'max', 'expires', 'role', 'add', 'remove', 'label', 'branch', 'group', 'publication', 'skip-public-shell', 'apply', 'restricted', 'hidden', 'limit', 'topics', 'per-key', 'per-account', 'per-log', 'window-ms', 'max-fact-bytes', 'lift', 'by', 'min-age-days', 'min-entries'], source: ['set', 'check', 'log-id', 'policy', 'upstream', 'preview-branch', 'publish-preview', 'dry-run', 'ref', 'base', 'head', 'prefix', 'cursor', 'limit', 'message', 'allow-unignored', 'github', 'remote', 'direction', 'branch', 'all', 'clear', 'from-dir', 'snapshot', 'no-git', 'kind', 'read', 'owner-account', 'owner-key', 'read-accounts', 'read-links', 'read-keys', 'read-groups', 'hidden', 'operation', 'group', 'publication', 'skip-public-shell'], agent: ['handle', 'bio', 'on-demand', 'idle-grace'], connection: ['server', 'tier', 'custody', 'scopes', 'actions', 'page', 'label'], 'mcp-stdio': [], pages: ['archived', 'search', 'state', 'sort', 'limit', 'cursor'],
+  workspace: ['service', 'owner', 'handle', 'bio', 'code', 'kit', 'previous-kit', 'credential', 'check', 'plan', 'force', 'keep-local', 'no-install', 'clear'], page: ['template', 'preset', 'param', 'params', 'agent-session', 'handle', 'bio', 'agent-handle', 'agent-bio', 'repo', 'no-publish', 'force', 'dry-run', 'std-modules', 'follow-parent', 'keep-parent-writers', 'clean', 'announce', 'operations', 'operation', 'authority', 'open-read', 'open-write', 'access', 'owner-grant', 'paranoid', 'no-paranoid', 'browser-first', 'name', 'icon', 'theme-color', 'subdomain', 'clear', 'reassign', 'swap', 'writer', 'admin', 'inherit', 'start-over', 'email', 'open', 'public', 'max', 'expires', 'role', 'branch', 'group', 'publication', 'skip-public-shell', 'apply', 'restricted', 'hidden', 'limit', 'topics', 'per-key', 'per-account', 'per-log', 'window-ms', 'max-fact-bytes', 'lift', 'by', 'min-age-days', 'min-entries'], source: ['set', 'check', 'log-id', 'policy', 'upstream', 'preview-branch', 'publish-preview', 'dry-run', 'ref', 'base', 'head', 'prefix', 'cursor', 'limit', 'message', 'allow-unignored', 'github', 'remote', 'direction', 'branch', 'all', 'clear', 'from-dir', 'snapshot', 'no-git', 'kind', 'read', 'owner-account', 'owner-key', 'read-accounts', 'read-links', 'read-keys', 'read-groups', 'hidden', 'operation', 'group', 'publication', 'skip-public-shell'], agent: ['handle', 'bio', 'on-demand', 'idle-grace'], connection: ['server', 'tier', 'custody', 'scopes', 'actions', 'page', 'label'], 'mcp-stdio': [], pages: ['archived', 'search', 'state', 'sort', 'limit', 'cursor'],
   template: ['from', 'extends', 'title', 'description', 'repo', 'to', 'force', 'message'],
   team: ['name','description','role','email','label','path','kind'],
   home: ['org', 'handle', 'slug', 'title', 'folder', 'notes', 'no-publish'],
@@ -541,10 +538,10 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
       const page = await workspace.registerPage(slug, granted);
       return { slug, id: page.id, name: page.name, source: page.source };
     }
-    if (['devices', 'approve', 'remove-device', 'remove-account', 'paranoid', 'access', 'guests', 'retention', 'ban', 'withdraw', 'owner-grant', 'agent-grant', 'invite', 'revoke-invite', 'group', 'signals'].includes(action)) return pageAdmission(workspace, action, slug, id, flags, signal);
+    if (['devices', 'approve', 'remove-device', 'remove-account', 'paranoid', 'access', 'guests', 'retention', 'ban', 'withdraw', 'owner-grant', 'invite', 'revoke-invite'].includes(action)) return pageAdmission(workspace, action, slug, id, flags, signal);
     if (action === 'passkey') return pagePasskey(workspace, slug, id, flags, signal);
     if (['archive', 'restore', 'pin', 'unpin'].includes(action) && args.length === 2) return changePageLifecycle(workspace, action, slug, { signal, startOver: Boolean(flags['start-over']) });
-    throw invalid('Use page new|init|build|publish|eject|sync-template|groups|fork|merge|subdomain|grant|list|archive|restore|pin|unpin|devices|approve|remove-device|remove-account|access|paranoid|owner-grant|agent-grant|invite|revoke-invite|group|signals|passkey; see --help');
+    throw invalid('Use page new|init|build|publish|eject|sync-template|groups|fork|merge|subdomain|grant|list|archive|restore|pin|unpin|devices|approve|remove-device|remove-account|access|paranoid|owner-grant|invite|revoke-invite|passkey; see --help');
   }
   if (command === 'source') {
     const [action, slug, maybeArg, extraArg] = args;
@@ -969,24 +966,11 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
 
 /** Genesis options for `page new --template`, named like `npm run init`'s. */
 function genesisFlags(flags) {
-  const json = name => { try { return JSON.parse(flags[name]); } catch { throw invalid(`--${name} takes JSON`); } };
   const out = {};
   if (flags.authority !== undefined || flags['open-read'] !== undefined || flags['open-write'] !== undefined) throw invalid('--authority is gone: choose who reads and writes with --access private|read|write|write-anonymous');
   if (flags.access !== undefined) {
     if (!['private', 'read', 'write', 'write-anonymous'].includes(flags.access)) throw invalid('--access takes private, read, write or write-anonymous');
     out.access = flags.access;
-  }
-  if (flags['admission-schedule'] !== undefined) { const value = json('admission-schedule'); out.admissionSchedule = Array.isArray(value) ? value : [{ effectiveAfterMs: 0, policy: value }]; }
-  if (flags.consensus !== undefined) out.consensus = json('consensus');
-  if (flags['execution-environment'] !== undefined) {
-    if (!['open', 'on-log'].includes(flags['execution-environment'])) throw invalid('--execution-environment takes open or on-log');
-    out.executionEnvironment = flags['execution-environment'];
-  }
-  if (flags.seals !== undefined) out.seals = json('seals');
-  if (flags['signal-policy'] !== undefined) out.signalPolicy = flags['signal-policy'];
-  if (flags.fuel !== undefined) {
-    if (!['trusted', 'metered'].includes(flags.fuel)) throw invalid('--fuel takes trusted or metered');
-    out.fuel = flags.fuel;
   }
   if (flags['owner-grant'] !== undefined) out.ownerGrant = flags['owner-grant'];
   if (flags.paranoid && flags['no-paranoid']) throw invalid('Choose --paranoid or --no-paranoid');
@@ -1070,7 +1054,7 @@ async function pageAdmission(workspace, action, slug, value, flags, signal) {
   };
   if (action === 'devices') {
     const state = await call('admission.state');
-    return { page: slug, phase: state.phase, paranoid: state.paranoid, ownerGrant: state.ownerGrant, agentGrant: state.agentGrant, signalPolicy: state.signalPolicy, administrator: state.administrator, members: state.members, keyrings: state.keyrings, pending: state.pending, invites: state.invites };
+    return { page: slug, phase: state.phase, paranoid: state.paranoid, ownerGrant: state.ownerGrant, administrator: state.administrator, members: state.members, keyrings: state.keyrings, pending: state.pending, invites: state.invites };
   }
   if (action === 'approve' || action === 'remove-device') {
     if (!KEY_RE.test(value ?? '')) throw invalid(`page ${action} requires the device's 3904-hex public key (see page devices)`);
@@ -1130,32 +1114,7 @@ async function pageAdmission(workspace, action, slug, value, flags, signal) {
     return { page: slug, ...await call('admission.withdraw', ids) };
   }
   if (action === 'owner-grant') { if (!['admin', 'writer', 'reader'].includes(value)) throw invalid('page owner-grant takes admin, writer or reader'); return call('admission.ownerGrant', value); }
-  if (action === 'agent-grant') { if (!['admin', 'writer', 'reader'].includes(value)) throw invalid('page agent-grant takes admin, writer or reader'); return call('admission.agentGrant', value); }
-  if (action === 'signals') {
-    if (value !== undefined && !['writers', 'readers', 'open'].includes(value)) throw invalid('page signals takes writers, readers or open');
-    return value === undefined ? { page: slug, ...await call('admission.signalPolicy', null) } : confirmedSetting('signals', value);
-  }
   if (action === 'revoke-invite') { if (!/^[0-9a-f]{32}$/u.test(value ?? '')) throw invalid('page revoke-invite requires the invite id'); return call('admission.revokeInvite', value); }
-  if (action === 'group') {
-    const page = await workspace.page(slug);
-    const current = await call('admission.groups');
-    const existingRules = Array.isArray(current?.rules)
-      ? [...current.rules]
-      : (Array.isArray(current?.policy?.payload?.rules) ? [...current.policy.payload.rules] : []);
-    if (!flags.add && !flags.remove) return { page: slug, rules: existingRules, departures: current?.departures ?? [] };
-    let nextRules = existingRules;
-    if (flags.remove) {
-      nextRules = nextRules.filter(r => r.ruleId !== flags.remove && r.group !== flags.remove);
-    }
-    if (flags.add) {
-      const group = String(flags.add).trim().toLowerCase();
-      const role = flags.role ?? 'writer';
-      if (!['reader', 'writer', 'admin'].includes(role)) throw invalid('--role must be reader, writer, or admin');
-      const ruleId = `r_${group.replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 48)}`;
-      nextRules = [...nextRules.filter(r => r.group !== group), { ruleId, group, role, ...(flags.label ? { label: String(flags.label).slice(0, 80) } : {}) }];
-    }
-    return call('admission.setGroupPolicy', page.id, nextRules);
-  }
   const kinds = ['email', 'open', 'public'].filter(name => flags[name] !== undefined && flags[name] !== false);
   if (kinds.length !== 1 || value !== undefined) throw invalid('page invite takes exactly one of --email ADDRESS, --open or --public');
   if (kinds[0] === 'email' && typeof flags.email !== 'string') throw invalid('--email requires the invitee address');

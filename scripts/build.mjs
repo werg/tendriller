@@ -288,7 +288,6 @@ export async function buildHomeBundle(sdkDir, kitDir, runtimeId) {
     imports: domainMod.imports ?? {},
     topics: domainMod.topics ?? {},
     groups: tendrilManifest.groups ?? {},
-    ...(domainMod.agentGrant ? { agentGrant: domainMod.agentGrant } : {}),
   });
   const staticFiles = filesUnder(homeOut)
     .map(p => relative(homeOut, p).replaceAll("\\", "/"))

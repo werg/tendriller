@@ -47,43 +47,18 @@ function parseAccessOption(values) {
   return values.access;
 }
 /**
- * Optional genesis choices for an agent-created page: `--admission-schedule` takes one history
- * policy (`{"kind":"signed-frontier","signer":"<pk>"}`) or a full `[{effectiveAfterMs,policy}]`
- * schedule; `--seals` takes `{"reducers":[topic,...],"paths":[{topic,path,mode}]}` and is irreversible;
- * `--signal-policy writers|readers|open` says who may publish presence/live signals (default writers);
- * `--fuel metered|trusted` sets the fuel tier (default metered: every binding runs under the genesis
- * fuel budget; trusted is an opt-in that runs std control and the page's own reducers unmetered
- * under a local watchdog);
- * `--paranoid` creates the page in paranoid mode (every admission approved,
- * metered code); without it the owner account's default applies.
+ * Optional genesis choice for an agent-created page: `--paranoid` creates the page in paranoid
+ * mode (every admission approved, trust no snapshot, metered code); without it the owner
+ * account's default applies.
  */
 function parseGenesisOptions(values) {
-  const json = (flag) => { try { return JSON.parse(values[flag]); } catch { throw Error(`--${flag} takes JSON`); } };
   const out = {};
-  if (values['admission-schedule'] !== undefined) {
-    const value = json('admission-schedule');
-    out.admissionSchedule = Array.isArray(value) ? value : [{ effectiveAfterMs: 0, policy: value }];
-  }
-  if (values.consensus !== undefined) out.consensus = json('consensus');
-  if (values['execution-environment'] !== undefined) {
-    if (!['open', 'on-log'].includes(values['execution-environment'])) throw Error('--execution-environment takes open or on-log');
-    out.executionEnvironment = values['execution-environment'];
-  }
-  if (values.seals !== undefined) out.seals = json('seals');
-  if (values['signal-policy'] !== undefined) {
-    if (!['writers', 'readers', 'open'].includes(values['signal-policy'])) throw Error('--signal-policy takes writers, readers or open');
-    out.signalPolicy = values['signal-policy'];
-  }
-  if (values.fuel !== undefined) {
-    if (!['trusted', 'metered'].includes(values.fuel)) throw Error('--fuel takes trusted or metered');
-    out.fuel = values.fuel;
-  }
   if (values.paranoid === true) out.paranoid = true;
-  if (Object.keys(out).length && values['browser-first'] === true) throw Error('--admission-schedule, --consensus, --execution-environment, --seals, --signal-policy, --fuel and --paranoid apply to an agent-created genesis; drop --browser-first');
+  if (Object.keys(out).length && values['browser-first'] === true) throw Error('--paranoid applies to an agent-created genesis; drop --browser-first');
   return out;
 }
 export async function run(action,args) {
- const{values,positionals}=parseArgs({args,allowPositionals:true,strict:true,options:{template:{type:'string'},name:{type:'string'},icon:{type:'string'},'theme-color':{type:'string'},'agent-handle':{type:'string'},'agent-bio':{type:'string'},handle:{type:'string'},bio:{type:'string'},events:{type:'boolean'},'admission-schedule':{type:'string'},consensus:{type:'string'},'execution-environment':{type:'string'},seals:{type:'string'},'signal-policy':{type:'string'},fuel:{type:'string'},paranoid:{type:'boolean'},'browser-first':{type:'boolean'},'owner-grant':{type:'string'},authority:{type:'string'},'open-read':{type:'string'},'open-write':{type:'string'},access:{type:'string'}}});
+ const{values,positionals}=parseArgs({args,allowPositionals:true,strict:true,options:{template:{type:'string'},name:{type:'string'},icon:{type:'string'},'theme-color':{type:'string'},'agent-handle':{type:'string'},'agent-bio':{type:'string'},handle:{type:'string'},bio:{type:'string'},events:{type:'boolean'},paranoid:{type:'boolean'},'browser-first':{type:'boolean'},'owner-grant':{type:'string'},authority:{type:'string'},'open-read':{type:'string'},'open-write':{type:'string'},access:{type:'string'}}});
  const[slug]=positionals;if(action==='new')return createPage(slug,values);
  const selected=await workspace(),context=await selected.pageContext(requireSlug(slug));
  if(action==='demo'){await sourceModule(slug,'demo.mjs');return;}

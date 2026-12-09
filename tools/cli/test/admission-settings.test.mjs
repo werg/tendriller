@@ -8,7 +8,6 @@ const owner = ({ initial, mode }) => {
   const call = async (name, ...input) => {
     calls.push([name, ...input]);
     const field = {
-      'admission.signalPolicy': 'signalPolicy',
       'admission.paranoid': 'paranoid',
     }[name];
     const [value] = input;
@@ -30,9 +29,7 @@ test('removed snapshot trust cannot be configured or invoke an owner extension',
   assert.deepEqual(calls, []);
 });
 
-test('signals and paranoid are confirmed the same way', async () => {
-  const signals = owner({ initial: { signalPolicy: 'writers' }, mode: 'ignores' });
-  await assert.rejects(setAdmissionSetting({ ...common, setting: 'signals', value: 'open', call: signals.call }), { code: 'signal_policy_unsupported' });
+test('a setting the page ignores is reported, and one it takes is confirmed', async () => {
   const paranoid = owner({ initial: { paranoid: false }, mode: 'ignores' });
   await assert.rejects(setAdmissionSetting({ ...common, setting: 'paranoid', value: 'on', call: paranoid.call }), { code: 'paranoid_unsupported' });
   const ok = owner({ initial: { paranoid: false } });
