@@ -11,8 +11,10 @@
 //   state of the domain's encrypted topic `tendriller.releases` (`tendriller.releases.<domain>` for
 //   a declared group's domain), bound to the releases program below: only members of the group
 //   read it, so paths and branch names never reach the host.
-// - `treeRoot` is the release as a `chronolog-tree/v1` of path -> `cas:sha256-<content id>`; the
-//   loader mounts the decrypted files at `/_tendril/private/<treeRoot>/*`.
+// - `treeRoot` names the release: `tree:sha256-<hex>`, the hash of the `chronolog-tree/v1` of
+//   path -> `cas:sha256-<content id>`. It is an identity, never stored as content: the node would
+//   put the paths in clear on the host, and readers rebuild it from the files to check them. The
+//   loader mounts the decrypted files at `/_tendril/private/<hex>/*`.
 //
 // The page Worker (and the agent program) serve `privatePub.*` (privateReleaseExtensions): the
 // loader lists and opens releases through them, and `tendril page publish` publishes through them.
@@ -35,7 +37,7 @@ const fail = (code, message) => Object.assign(new Error(message), { code });
  */
 export const RELEASES_SOURCE = `const BRANCH = /^[a-z0-9][a-z0-9_-]{0,47}$/;
 const HEX = /^[0-9a-f]{64}$/;
-const validRelease = r => r && typeof r === 'object' && typeof r.entry === 'string' && typeof r.treeRoot === 'string'
+const validRelease = r => r && typeof r === 'object' && typeof r.entry === 'string' && /^tree:sha256-[0-9a-f]{64}$/.test(r.treeRoot)
   && Array.isArray(r.files) && r.files.length > 0 && r.files.length <= 4096
   && r.files.every(f => f && typeof f.path === 'string' && HEX.test(f.hash) && Number.isSafeInteger(f.size) && f.content && HEX.test(f.content.id));
 export default {
@@ -79,7 +81,15 @@ function typeOf(path) {
     css: 'text/css', png: 'image/png', webp: 'image/webp', svg: 'image/svg+xml', txt: 'text/plain; charset=utf-8' })[ext] ?? 'application/octet-stream';
 }
 
-/** `chronolog-tree/v1` root of a private release's files (path -> its content manifest). */
+/** The prefix of a private release's identity (`tree:sha256-<hex>`): not a content reference, as no node is stored. */
+export const PRIVATE_TREE_PREFIX = 'tree:sha256-';
+
+/**
+ * A private release's identity: the hash of the `chronolog-tree/v1` of its files (path -> its
+ * content manifest), as `tree:sha256-<hex>`. The node is never stored or published (its entries
+ * are the private paths); a `cas:` spelling would make the sealed record name content that exists
+ * nowhere (`content:undeclared`).
+ */
 export async function privateReleaseTreeRoot(files) {
   const { computeCasHash, encodeTreeNode } = await import('@chronolog/peer-session/kernel');
   const entries = {};
@@ -88,7 +98,7 @@ export async function privateReleaseTreeRoot(files) {
     entries[file.path] = `cas:sha256-${file.content.id}`;
   }
   const node = encodeTreeNode({ format: 'chronolog-tree/v1', entries });
-  return `cas:sha256-${computeCasHash(node.bytes, node.links)}`;
+  return `${PRIVATE_TREE_PREFIX}${computeCasHash(node.bytes, node.links)}`;
 }
 
 /**

@@ -48,6 +48,11 @@ class RecordingStore extends MemoryBytesStore {
     }
     return false;
   }
+  /** Whether the host keeps anything under, or naming, the hash `hex` (a CAS node of it, or a reference to it). */
+  async names(hex) {
+    for (const key of this.seen) if (String(key).includes(hex)) return true;
+    return this.holds(hex);
+  }
 }
 
 function pageHost({ owner = 'acct:owner' } = {}) {
@@ -965,13 +970,20 @@ test('private releases: the owner seals the app as the page group\'s content; me
   const published = await ext.methods['privatePub.publish']({ files: app, entry: 'app.mjs', css: ['style.css'], params: { title: 'PARAM_MARKER_93' } });
   assert.equal(published.group, 'default');
   assert.equal(published.revision, 1);
-  assert.match(published.treeRoot, /^cas:sha256-[0-9a-f]{64}$/u);
+  // The release's identity names no content: the tree node (its entries are the private paths) is never stored
+  assert.match(published.treeRoot, /^tree:sha256-[0-9a-f]{64}$/u);
   // Publishing the same files again changes nothing
   assert.equal((await ext.methods['privatePub.publish']({ files: app, entry: 'app.mjs', css: ['style.css'], params: { title: 'PARAM_MARKER_93' } })).unchanged, true);
   // The host holds ciphertext only: no file, path or param of the release in anything it stores
   assert.ok(owner.app.session.authority.latest().registers.bindings.has(releasesTopic('app')));
   assert.ok(host.serviceStore.seen.size > 0);
-  for (const plain of ['SECRET_UI_MARKER', 'style.css', 'main{color:red}', 'PARAM_MARKER_93']) assert.equal(await host.serviceStore.holds(plain), false, plain);
+  for (const plain of ['SECRET_UI_MARKER', 'style.css', 'large.bin', 'main{color:red}', 'PARAM_MARKER_93']) assert.equal(await host.serviceStore.holds(plain), false, plain);
+  assert.equal(await host.serviceStore.names(published.treeRoot.slice('tree:sha256-'.length)), false, 'the host holds no tree node of the release');
+  // The releases program refuses a record that spells its identity as a content reference
+  const spelled = { ...owner.app.topic(releasesTopic('app')).branches.main.current, treeRoot: `cas:sha256-${published.treeRoot.slice('tree:sha256-'.length)}` };
+  const refused = await (await owner.app.write(releasesTopic('app'), 'publish', { command: 'publish', branch: 'spelled', release: spelled })).finalized();
+  assert.equal(refused.outcome, 'rejected');
+  assert.equal(refused.rejectionCode, 'private_release_invalid');
   // A guest account's device (a writer in the page group) lists and opens the release
   const guest = await open('acct:guest');
   await owner.app.sync();
@@ -990,7 +1002,7 @@ test('private releases: the owner seals the app as the page group\'s content; me
   assert.equal(lazy.bytes.byteLength, big.byteLength);
   // A reader cannot open a forged or malformed release, nor publish
   // A record the device does not hold must still rebuild its treeRoot from its files
-  await assert.rejects(guestExt.methods['privatePub.open']({ release: { ...record, treeRoot: `cas:sha256-${'0'.repeat(64)}` } }), { code: 'private_release_tree_mismatch' });
+  await assert.rejects(guestExt.methods['privatePub.open']({ release: { ...record, treeRoot: `tree:sha256-${'0'.repeat(64)}` } }), { code: 'private_release_tree_mismatch' });
   await assert.rejects(guestExt.methods['privatePub.open']({ release: { treeRoot: 'x', files: [] } }), { code: 'private_release_unknown' });
   await assert.rejects(guestExt.methods['privatePub.publish']({ files: app, entry: 'app.mjs' }), { code: 'private_release_bind_required' });
   // A confidential branch for the owner-only group: the guest never sees it
