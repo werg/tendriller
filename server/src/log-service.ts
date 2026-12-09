@@ -39,7 +39,7 @@ import { requireWritesOpen } from './service-state';
 import { publicBase } from './urls';
 import { deriveKeyringSeeds } from '../../contract/keyring.mjs';
 import type { Tendril } from './tendril';
-import type { LogBranchState } from './branch-delivery';
+import { DEFAULT_BRANCH, type LogBranchState } from './branch-delivery';
 import type { BranchPolicyLike } from '@chronolog/peer-session/kernel';
 import { admitPageTraffic } from './traffic-budget';
 import { accountVerifiedGroups, GROUP_ID_RE, type GroupRole, type PageGroupRule } from './groups/org-groups';
@@ -162,7 +162,7 @@ async function checkRestoreCall(tendril: Tendril, req: Request, method: LogServi
 async function noteRestoredLog(tendril: Tendril, logId: string): Promise<void> {
   tendril.db.set(LOG_KEY, logId);
   const regs = await logServiceHost(tendril).service.authorityRegisters(logId);
-  noteLogAuthorityChange(tendril, new Map(), regs.releases);
+  noteLogAuthorityChange(tendril, { releases: new Map(), routes: new Map() }, regs);
   noteMemberAccounts(tendril, regs);
   noteOpenRoles(tendril, regs.openRoles);
   noteOrgGroupRules(tendril, regs.orgGroupRoles);
@@ -606,7 +606,7 @@ export async function logBranchState(tendril: Tendril): Promise<LogBranchState |
   const members = () => [...new Set([...regs.roles.keys(), ...regs.openJoins.keys(), ...regs.settledJoins.keys(), ...(regs.delegatedJoins?.keys() ?? [])])].filter(isMember);
   return {
     kind: 'log',
-    pub: { defaultBranch: regs.routes.get('default') ?? tendril.db.get<string>('default_branch', 'main'), branches, routes },
+    pub: { defaultBranch: regs.routes.get('default') ?? DEFAULT_BRANCH, branches, routes },
     admission: {
       isAdministrator: key => { const role = roleOf(key); return role === 'owner' || role === 'admin'; },
       member: key => (isMember(key) ? record(key) : undefined),
@@ -882,7 +882,7 @@ export function logServiceHost(tendril: Tendril): LogServiceHost {
     // A settled authority fact that changes a branch's release: served before the call returns
     host.service.authorityListener = (logId, change) => {
       if (logId !== tendril.db.get<string | null>(LOG_KEY, null)) return;
-      noteLogAuthorityChange(tendril, change.before.releases, change.after.releases);
+      noteLogAuthorityChange(tendril, change.before, change.after);
       noteMemberAccounts(tendril, change.after);
       noteOpenRoles(tendril, change.after.openRoles);
       noteOrgGroupRules(tendril, change.after.orgGroupRoles);
@@ -1258,5 +1258,5 @@ export async function serveSettledReleases(tendril: Tendril): Promise<void> {
   const logId = tendril.db.get<string | null>(LOG_KEY, null);
   if (logId === null || !tendril.db.get<boolean>('log_releases_dirty', false)) return;
   const registers = await logServiceHost(tendril).service.authorityRegisters(logId);
-  await servePageLogReleases(tendril, registers.releases);
+  await servePageLogReleases(tendril, registers.releases, registers.routes.get('default') ?? DEFAULT_BRANCH);
 }

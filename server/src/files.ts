@@ -22,7 +22,7 @@ import { broadcastSummary, publicBroadcastKeys, recordPageVersion } from "./broa
 import { cachedAccountEntitlements } from "./billing/entitlements";
 import type { ServerTiming } from "./server-timing";
 import { DEFAULT_VERSION_RETENTION } from "./billing/plans";
-import { branchesOf, canReadBranch, resolveBranchDelivery, type LogBranchState } from "./branch-delivery";
+import { DEFAULT_BRANCH, branchesOf, canReadBranch, defaultBranchOf, resolveBranchDelivery, type LogBranchState } from "./branch-delivery";
 import { logBranchState } from "./log-service";
 
 function scanContent(body: ArrayBuffer): number {
@@ -103,11 +103,6 @@ function cleanupPrunedVersionMeta(t: Tendril, prunedVersion: number): void {
 }
 
 const bootHintsKey = (version: number) => `boot_hints:${version}`;
-
-/** The page's default publication branch (defaults to `main`). */
-export function defaultBranch(t: Tendril): string {
-  return t.db.get<string>('default_branch', 'main') || 'main';
-}
 
 /** All host version numbers currently live on the default branch or any named branch. */
 export function activeBranchVersions(t: Tendril): Set<number> {
@@ -289,11 +284,15 @@ function publicationIndex(t: Tendril, version: number): PublicationIndex | null 
   }, ["versions", "version_files"]);
 }
 
-/** Creates version latest+1 from a complete signed file map and selects it atomically. */
+/**
+ * Creates version latest+1 from a complete signed file map and selects it atomically when its
+ * branch is the page's default (`isDefault`; the `main` branch when the caller does not say, as
+ * before the page has a log: afterwards the log's `default` route names it).
+ */
 export async function createVersion(t: Tendril, files: Map<string, VersionFile>, message: string | null, by: string | null,
-  options: { entry: string; branch?: string; beforeCommit: () => Promise<void>; commit: (version: number) => void }): Promise<number> {
+  options: { entry: string; branch?: string; isDefault?: boolean; beforeCommit: () => Promise<void>; commit: (version: number) => void }): Promise<number> {
   const entry = options.entry;
-  const branch = options.branch ?? defaultBranch(t);
+  const branch = options.branch ?? DEFAULT_BRANCH;
   if (!files.has(entry) || !isHtmlType(files.get(entry)!.type)) throw new HttpError(400, "bad_publication", "The publication requires its declared HTML entry");
   if (files.size > MAX_FILES_PER_VERSION) throw new HttpError(413, "too_many_files", `At most ${MAX_FILES_PER_VERSION} files per version`);
   let riskScore = 0;
@@ -355,7 +354,7 @@ export async function createVersion(t: Tendril, files: Map<string, VersionFile>,
     t.db.run("UPDATE versions SET entry=? WHERE version=?", entry, next);
     if (bootHints) t.db.set(bootHintsKey(next), bootHints);
     t.db.set("latest", next);
-    const isDefaultBranch = branch === defaultBranch(t);
+    const isDefaultBranch = options.isDefault ?? branch === DEFAULT_BRANCH;
     if (isDefaultBranch) {
       t.db.set("current", next);
       if (authoredBranding) {
@@ -399,14 +398,17 @@ export async function createVersion(t: Tendril, files: Map<string, VersionFile>,
   return n;
 }
 
-/** Only a verified signed publication transaction selects the current code version (optionally for a named branch). */
+/**
+ * Only a verified signed publication transaction selects the current code version, the default
+ * branch's (optionally for a named branch: its served release, or the selected version when that
+ * one was published on it before the page had a log).
+ */
 export function servedVersion(t: Tendril, branch?: string): number {
-  if (branch !== undefined) {
-    const row = t.db.one<{ version: number }>('SELECT version FROM branch_versions WHERE branch = ?', branch);
-    if (row && row.version > 0) return row.version;
-    return branch === defaultBranch(t) ? t.db.get<number>('current', 0) : 0;
-  }
-  return t.db.get<number>('current', 0);
+  const current = t.db.get<number>('current', 0);
+  if (branch === undefined) return current;
+  const row = t.db.one<{ version: number }>('SELECT version FROM branch_versions WHERE branch = ?', branch);
+  if (row && row.version > 0) return row.version;
+  return current > 0 && publicationIndex(t, current)?.branch === branch ? current : 0;
 }
 
 /** Who reads a branch (`all`, `members` or `restricted`): `all` when it has no policy. */
@@ -515,7 +517,7 @@ function buildBranchInfo(
   base: string,
   activeBranch: string,
 ): BranchRuntimeInfo {
-  const defBranch = control ? branchesOf(control).defaultBranch : defaultBranch(t);
+  const defBranch = defaultBranchOf(control);
   let readable: string[];
   let isPersonal = false;
   if (control) {
@@ -560,7 +562,7 @@ export async function servePageFile(t: Tendril, req: Request, base: string, rest
 
   const explicitBranch = /^~([a-z0-9][a-z0-9_-]{0,47})\/(.*)$/.exec(rest);
   const pinned = !explicitBranch ? /^_publications\/([1-9][0-9]*)\/(.*)$/.exec(rest) : null;
-  let activeBranch = defaultBranch(t);
+  let activeBranch = defaultBranchOf(control);
   let personalized = false;
   let version = 0;
 
@@ -572,7 +574,7 @@ export async function servePageFile(t: Tendril, req: Request, base: string, rest
       throw new HttpError(decision.status, decision.code, decision.message);
     }
     version = servedVersion(t, activeBranch);
-    if (version === 0 && control && !branchesOf(control).branches[activeBranch] && activeBranch !== defaultBranch(t)) {
+    if (version === 0 && control && !branchesOf(control).branches[activeBranch] && activeBranch !== decision.defaultBranch) {
       return new Response("Not found", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-cache" } });
     }
   } else if (pinned) {

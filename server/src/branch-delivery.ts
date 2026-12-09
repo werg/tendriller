@@ -12,6 +12,9 @@ import {
 import { currentPrincipal, type Principal } from './access';
 import type { Tendril } from './tendril';
 
+/** The default branch of a page whose log names none, and of a page with no log yet. */
+export const DEFAULT_BRANCH = 'main';
+
 /** Branches, routes and the default branch, as branch policy reads them. */
 export interface BranchView {
   readonly defaultBranch: string;
@@ -30,6 +33,9 @@ export interface LogBranchState {
 
 /** A page log's branches, routes and default branch. */
 export const branchesOf = (state: LogBranchState): BranchView => state.pub;
+
+/** The branch served at the plain URL: the log's `default` route (`main` when it names none or the page has no log). */
+export const defaultBranchOf = (state: LogBranchState | null): string => state ? state.pub.defaultBranch : DEFAULT_BRANCH;
 
 /** The log invites an account came through: the invites its approved guest links were made for. */
 function accountInviteIds(t: Tendril, accountId: string): string[] {
@@ -91,7 +97,7 @@ function evaluateBranchDeliveryForPrincipal(
   bp: BranchReadPrincipal,
   requestedBranch?: string | null,
 ): BranchDeliveryDecision {
-  const defBranch = state ? state.pub.defaultBranch : t.db.get<string>('default_branch', 'main');
+  const defBranch = defaultBranchOf(state);
   const deny = (branch: string | null, hidden: boolean): BranchDeliveryDecision => ({
     allowed: false,
     branch,
@@ -138,7 +144,7 @@ export function resolveBranchDelivery(
 ): BranchDeliveryDecision {
   const current = principal ? currentPrincipal(t, principal) : null;
   if (principal && !current) {
-    const defBranch = state ? state.pub.defaultBranch : t.db.get<string>('default_branch', 'main');
+    const defBranch = defaultBranchOf(state);
     return { allowed: false, branch: requestedBranch ?? null, defaultBranch: defBranch, hidden: false, status: 403, code: 'branch_forbidden', message: 'You do not have access to this branch' };
   }
   const bp: BranchReadPrincipal = current ? branchPrincipalOf(t, current, state) : { isAnonymous: true };

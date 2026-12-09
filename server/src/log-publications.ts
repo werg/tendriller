@@ -5,7 +5,8 @@
 // every settled authority fact). Before the page has a log, a granted agent publishes a bootstrap
 // release the host serves until the log names one (a browser-first page's first deploy).
 import { cachedAccountEntitlements } from './billing/entitlements';
-import { createVersion, defaultBranch, storeContent, type VersionFile } from './files';
+import { DEFAULT_BRANCH } from './branch-delivery';
+import { createVersion, storeContent, type VersionFile } from './files';
 import { HttpError, json, readJson } from './http';
 import { sha256Hex } from './ids';
 import { notifyPublicationWatchers } from './publication-watch';
@@ -23,6 +24,12 @@ const RELEASES_DIRTY = 'log_releases_dirty';
 const HASH = /^[0-9a-f]{64}$/u;
 const TREE_ROOT = /^cas:sha256-[0-9a-f]{64}$/u;
 const BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/u;
+
+/** The registers of the page log's authority that decide what the host serves. */
+interface AuthorityView {
+  readonly releases: ReadonlyMap<string, unknown>;
+  readonly routes: ReadonlyMap<string, string>;
+}
 
 interface ReleaseLike {
   readonly treeRoot: string;
@@ -87,13 +94,14 @@ function releaseFiles(t: Tendril, release: ReleaseLike): Map<string, VersionFile
   return files;
 }
 
-async function serveRelease(t: Tendril, branch: string, release: ReleaseLike, by: string | null, key = RELEASE_KEY(branch)): Promise<number | null> {
+async function serveRelease(t: Tendril, branch: string, release: ReleaseLike, by: string | null, isDefault: boolean, key = RELEASE_KEY(branch)): Promise<number | null> {
   const files = releaseFiles(t, release);
   if (files === null) return null;
   let served: number | null = null;
   await createVersion(t, files, null, by, {
     entry: release.entry,
     branch,
+    isDefault,
     beforeCommit: async () => {},
     commit(version) {
       served = version;
@@ -104,31 +112,33 @@ async function serveRelease(t: Tendril, branch: string, release: ReleaseLike, by
          ON CONFLICT(branch) DO UPDATE SET version = excluded.version, op_id = excluded.op_id, finalized = 1`,
         branch, version, release.treeRoot,
       );
-      if (branch === defaultBranch(t)) t.db.set('current', version);
     },
   });
   return served;
 }
 
 /** The log service settled an authority fact: serve what changed in its releases (now, or at the next request). */
-export function noteLogAuthorityChange(t: Tendril, before: ReadonlyMap<string, unknown>, after: ReadonlyMap<string, unknown>): void {
-  if (before.size !== after.size || [...after].some(([branch, r]) => before.get(branch) !== r)) t.db.set(RELEASES_DIRTY, true);
+export function noteLogAuthorityChange(t: Tendril, before: AuthorityView, after: AuthorityView): void {
+  const released = before.releases.size !== after.releases.size || [...after.releases].some(([branch, r]) => before.releases.get(branch) !== r);
+  if (released || before.routes.get('default') !== after.routes.get('default')) t.db.set(RELEASES_DIRTY, true);
 }
 
 /**
  * Serve each branch's current release from the page log's registers: a new tree becomes a version
- * (once its files are stored); a withdrawn release stops being served.
+ * (once its files are stored); a withdrawn release stops being served. The selected version is the
+ * default branch's (`defaultBranch`: the log's `default` route), wherever that route points now.
  */
 export async function servePageLogReleases(
   t: Tendril,
   releases: ReadonlyMap<string, ReleaseLike>,
+  defaultBranch: string,
 ): Promise<{ served: number; waiting: string[] }> {
   if (!t.db.get<boolean>(RELEASES_DIRTY, false)) return { served: 0, waiting: [] };
   let served = 0;
   const waiting: string[] = [];
   for (const [branch, release] of releases) {
     if (t.db.get<{ treeRoot: string } | null>(RELEASE_KEY(branch), null)?.treeRoot === release.treeRoot) continue;
-    const version = await serveRelease(t, branch, release, release.author ? `pk:${release.author.slice(0, 16)}` : null);
+    const version = await serveRelease(t, branch, release, release.author ? `pk:${release.author.slice(0, 16)}` : null, branch === defaultBranch);
     if (version === null) waiting.push(branch);
     else served += 1;
   }
@@ -140,15 +150,19 @@ export async function servePageLogReleases(
     const bootstrap = t.db.get<{ treeRoot: string; version: number } | null>(BOOTSTRAP_KEY(branch), null);
     if (bootstrap) {
       t.db.run('UPDATE branch_versions SET version = ?, op_id = ? WHERE branch = ?', bootstrap.version, bootstrap.treeRoot, branch);
-      if (branch === defaultBranch(t)) t.db.set('current', bootstrap.version);
+      if (branch === defaultBranch) t.db.set('current', bootstrap.version);
     } else {
       t.db.run('DELETE FROM branch_versions WHERE branch = ?', branch);
-      if (branch === defaultBranch(t)) t.db.set('current', 0);
+      if (branch === defaultBranch) t.db.set('current', 0);
     }
     served += 1;
   }
+  // A `default` route that moved selects its branch's served release
+  const selected = t.db.one<{ version: number }>('SELECT version FROM branch_versions WHERE branch = ?', defaultBranch)?.version ?? 0;
+  const moved = selected > 0 && t.db.get<number>('current', 0) !== selected;
+  if (moved) t.db.set('current', selected);
   if (waiting.length === 0) t.db.del(RELEASES_DIRTY);
-  if (served > 0) {
+  if (served > 0 || moved) {
     notifyPublicationWatchers(t);
     notifyDiscoveryWatchers(t, 'c');
   }
@@ -164,7 +178,7 @@ export async function handleBootstrapRelease(t: Tendril, req: Request, by: strin
   if (req.method !== 'POST') throw new HttpError(405, 'method_not_allowed');
   if (hasLog) throw new HttpError(409, 'page_log_exists', 'This page has a log: publish the release on it');
   const body = await readJson<{ branch?: unknown; entry?: unknown; files?: unknown; treeRoot?: unknown }>(req, 4 * 1024 * 1024);
-  const branch = body.branch === undefined ? defaultBranch(t) : body.branch;
+  const branch = body.branch === undefined ? DEFAULT_BRANCH : body.branch;
   if (typeof branch !== 'string' || !BRANCH.test(branch)) throw new HttpError(400, 'release_invalid', 'Bad branch');
   if (typeof body.treeRoot !== 'string' || !TREE_ROOT.test(body.treeRoot)) throw new HttpError(400, 'release_invalid', 'A release names its chronolog-tree/v1 treeRoot');
   if (typeof body.entry !== 'string' || !Array.isArray(body.files) || body.files.length > RESOURCE_LIMITS.files_per_publication) {
@@ -181,7 +195,7 @@ export async function handleBootstrapRelease(t: Tendril, req: Request, by: strin
   const release = { treeRoot: body.treeRoot, entry: body.entry, files };
   const kept = t.db.get<{ treeRoot: string; version: number } | null>(BOOTSTRAP_KEY(branch), null);
   if (kept?.treeRoot === release.treeRoot) return json({ branch, treeRoot: release.treeRoot, version: kept.version, served: true });
-  const version = await serveRelease(t, branch, release, by, BOOTSTRAP_KEY(branch));
+  const version = await serveRelease(t, branch, release, by, branch === DEFAULT_BRANCH, BOOTSTRAP_KEY(branch));
   if (version === null) throw new HttpError(409, 'release_content_missing', 'Upload every file (log/assets) before the release');
   notifyPublicationWatchers(t);
   notifyDiscoveryWatchers(t, 'c');

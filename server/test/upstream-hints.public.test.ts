@@ -7,6 +7,7 @@ import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import {
   LogApplicationSession, MemoryBytesStore, QuickJsSandbox, connectLogService, createLog, createLogIdentity,
 } from '@chronolog/peer-session/log-service';
+import { createVersion, storeContent } from '../src/files';
 import { sha256Hex } from '../src/ids';
 import { createOwnerPage } from '../src/owner-pages';
 import { provisionHomeWithSteward } from '../src/steward';
@@ -25,6 +26,15 @@ async function createAccountSession(email: string, subject = crypto.randomUUID()
       .bind(await sha256Hex(token), accountId, now, now + 3600_000),
   ]);
   return { accountId, subject, email, cookie: `__Host-tendriller=${token}` };
+}
+
+/** Publish one more version of the page's `main` branch (selected, as the default branch's release is). */
+async function publishMain(id: string, body: string) {
+  await inDO(id, async t => {
+    const stored = await storeContent(t, new TextEncoder().encode(body).buffer as ArrayBuffer, 'text/html; charset=utf-8');
+    const files = new Map([['index.html', { path: 'index.html', type: 'text/html; charset=utf-8', ...stored }]]);
+    await createVersion(t, files, null, null, { entry: 'index.html', beforeCommit: async () => {}, commit: () => {} });
+  });
 }
 
 async function openOwnerPageSession(accountCookie: string, openUrl: string) {
@@ -92,10 +102,8 @@ describe('Phase 2: Untrusted upstream watch hints & Paranoid isolation', () => {
     const owner = await createAccountSession('push-hints@example.test');
     const template = await createOwnerPage(env, owner.accountId, { name: 'Live Push Template' });
     const child = await createOwnerPage(env, owner.accountId, { name: 'Watched Child' });
-    await inDO(template.id, t => {
-      t.db.set('open_readers', true);
-      t.db.set('current', 1);
-    });
+    await inDO(template.id, t => { t.db.set('open_readers', true); });
+    await publishMain(template.id, '<!doctype html><title>Template</title>');
 
     const { pageCookie, pageOrigin, pageBase } = await openOwnerPageSession(owner.cookie, child.open_url ?? `/auth/page?tendril=${child.id}&bare=1`);
     const templateUrl = `${new URL(template.page_url).origin}/`;
@@ -107,7 +115,7 @@ describe('Phase 2: Untrusted upstream watch hints & Paranoid isolation', () => {
     expect(addRes.status).toBe(200);
 
     // Simulate template advancing to revision 2 and pushing an untrusted wake-up hint to the child DO.
-    await inDO(template.id, t => { t.db.set('current', 2); });
+    await publishMain(template.id, '<!doctype html><title>Template 2</title>');
     const notifyRes = await env.TENDRIL.get(env.TENDRIL.idFromName(child.id)).fetch(new Request('https://tendril.internal/upstream/notify', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

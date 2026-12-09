@@ -8,6 +8,7 @@ import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import {
   LogApplicationSession, MemoryBytesStore, QuickJsSandbox, connectLogService, createLog, createLogIdentity,
 } from '@chronolog/peer-session/log-service';
+import { servedVersion } from '../src/files';
 import { sha256Hex } from '../src/ids';
 import { create, inDO, req, type Handle } from './helpers';
 
@@ -87,6 +88,46 @@ describe('published branches from the page log', () => {
       // Lifting the policy opens the branch to every participant
       await app.setBranchPolicy('supervisor', null);
       expect((await bob.get('~supervisor/')).status).toBe(200);
+    } finally { await app.close(); }
+  });
+
+  it('serves the branch the log routes `default` to at the plain URL, and the host follows the route', async () => {
+    const { h, app, publish } = await pageWithLog();
+    try {
+      await publish('main', '<!doctype html><title>Main</title><body>Main View</body>');
+      await publish('beta', '<!doctype html><title>Beta</title><body>Beta View</body>');
+      const root = async () => (await req(h.page_url)).text();
+      const info = async () => await (await req(`${h.page_url}_tendril/info`)).json() as { branch: string; defaultBranch: string; version: number };
+      const ready = async () => Number((await req(`${h.page_url}_tendril/publication-ready`, { method: 'HEAD' })).headers.get('Tendril-Publication-Version'));
+      const versions = await inDO(h.id, t => ({ main: servedVersion(t, 'main'), beta: servedVersion(t, 'beta'), current: t.db.get<number>('current', 0) }));
+      expect(versions.main).toBeGreaterThan(0);
+      expect(versions.beta).toBeGreaterThan(0);
+      // The log names no `default` route: `main` is the default branch
+      expect(await root()).toContain('Main View');
+      expect(await info()).toMatchObject({ branch: 'main', defaultBranch: 'main', version: versions.main });
+      expect(versions.current).toBe(versions.main);
+
+      await app.setRoute('default', 'beta');
+      expect(await root()).toContain('Beta View');
+      expect(await info()).toMatchObject({ branch: 'beta', defaultBranch: 'beta', version: versions.beta });
+      // What the host calls the page's selected publication is the new default's release
+      expect(await ready()).toBe(versions.beta);
+      expect(await inDO(h.id, t => t.db.get<number>('current', 0))).toBe(versions.beta);
+      // `main` is an ordinary branch now: still served at its own URL
+      expect(await (await req(`${h.page_url}~main/`)).text()).toContain('Main View');
+
+      // A new release of the default branch becomes the selected one; one of another branch does not
+      await publish('beta', '<!doctype html><title>Beta</title><body>Beta View 2</body>');
+      await publish('main', '<!doctype html><title>Main</title><body>Main View 2</body>');
+      const after = await inDO(h.id, t => ({ beta: servedVersion(t, 'beta'), current: t.db.get<number>('current', 0) }));
+      expect(after.beta).toBeGreaterThan(versions.beta);
+      expect(after.current).toBe(after.beta);
+      expect(await root()).toContain('Beta View 2');
+
+      // Routing `default` back selects `main`'s latest release again
+      await app.setRoute('default', 'main');
+      expect(await root()).toContain('Main View 2');
+      expect(await inDO(h.id, t => t.db.get<number>('current', 0))).toBe(await inDO(h.id, t => servedVersion(t, 'main')));
     } finally { await app.close(); }
   });
 

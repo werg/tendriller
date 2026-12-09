@@ -23,6 +23,7 @@ import { closeAllHubSubscribers } from './hub-streams';
 import { notifyGrantedAgents } from './agent-grants';
 import { reserveActiveSlot } from './page-lifecycle';
 import { keepLocal } from './lifetime';
+import { DEFAULT_BRANCH } from './branch-delivery';
 import { abandonLostLog, evictLogServiceHost, pageLogId, pageLogRegisters } from './log-service';
 
 const ARCHIVED = 'archived_at';
@@ -128,7 +129,7 @@ async function archive(t: Tendril, body: Record<string, unknown>): Promise<Respo
 
 async function tombstoneOf(t: Tendril, archivedAt: number, bytes: number): Promise<Tombstone> {
   const regs = await pageLogRegisters(t).catch(() => null);
-  const release = regs?.releases?.get(regs.routes?.get('default') ?? t.db.get<string>('default_branch', 'main')) ?? null;
+  const release = regs?.releases?.get(regs.routes?.get('default') ?? DEFAULT_BRANCH) ?? null;
   const members = regs ? [...new Set([...regs.roles.keys(), ...regs.openJoins.keys(), ...regs.settledJoins.keys()])].filter(key => !regs.revoked.has(key)) : [];
   return {
     archived_at: archivedAt,
