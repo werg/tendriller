@@ -94,7 +94,7 @@ export const actions = {
   /**
    * Compile Tendriller's live HTML pages (`server/src/*.ts` + `server/src/site-copy.json`) and
    * publish them as one deduplicated encrypted CAS asset tree (`tendril-asset-tree/v1`).
-   * Zero `$publications` rebuild or browser page reload required!
+   * Zero release rebuild or browser page reload required!
    */
   async rebuild_preview({ hub, repoRoot, machine, publishAssetTree, submitTopic, payload = {} }) {
     const { build: esbuild } = await import('esbuild');

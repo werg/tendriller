@@ -75,7 +75,7 @@ export async function readDecryptedPublications(session) {
 }
 
 /**
- * Wait until at least one decrypted publication is available in `chronolog.publications.<group>`
+ * Wait until at least one decrypted publication is available in the group's `tendriller.releases` topic
  * (or until `timeoutMs` elapses). Emits status hints via `onStatus` while waiting for admission/sync.
  */
 export async function waitForEncryptedPublication(session, { timeoutMs = 60_000, onStatus } = {}) {

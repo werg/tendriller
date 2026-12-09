@@ -1,6 +1,6 @@
 /**
  * A release's treeRoot: the `chronolog-tree/v1` of path -> each file's `chronolog-blob/v1` ref
- * (`@tendriller/core/publication` computes the same). Every `$publications` release names one;
+ * (`@tendriller/core/publication` computes the same). Every release on the log names one;
  * the host computes it only for a version it assembles itself (a fork's copied app, whose
  * configuration it rewrites), which the page's first browser then signs on-log.
  */

@@ -284,7 +284,7 @@ route("POST", /^links$/, async (t, req) => {
   const label = typeof b.label === "string" ? b.label.slice(0, 100) : null;
   const email = validOptionalEmail(b.email);
   const view = typeof b.view === "string" ? b.view.trim() || null : null;
-  if (b.branch !== undefined && b.branch !== null) throw new HttpError(400, "branch_route_on_log", "A link's branch is a signed $publications route: create the link, then setRoute link:<id> (tendril source route <slug> link:<id> <branch>)");
+  if (b.branch !== undefined && b.branch !== null) throw new HttpError(400, "branch_route_on_log", "A link's branch is a signed route on the page log: create the link, then route it (tendril source route <slug> link:<id> <branch>)");
   return json(t.renderLink(await t.createLink(b.role, label, expiresIn, true, undefined, email, view)), 201);
 });
 

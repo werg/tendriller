@@ -704,7 +704,7 @@ async function initializePageSource(workspace, slug, { context, resolved, genesi
 }
 
 /**
- * Sign and upload the built pages/<slug>/dist/ as the page's next `$publications` release. A
+ * Sign and upload the built pages/<slug>/dist/ as the page's next `release`. A
  * release built from the page's source passes its `derivation` (and the live `session` that
  * carries the derivation node to peers and the host mirror).
  */
@@ -877,11 +877,11 @@ async function scratchCas() {
 /**
  * Build pages/<slug> from the commit just pushed (`commitFiles`: its regular files) and publish it
  * naming that build's derivation. On private pages (`privateLog !== false`), bundle builds default
- * to two-layer encrypted publication (generic public shell + preloaded shared deps in `$publications`,
- * bespoke app & assets as a key group's private release in `chronolog.publications.<group>`,
- * its ciphertext retained by the host through `$publications` retain).
+ * to two-layer encrypted publication (generic public shell + preloaded shared deps in the page's
+ * public `release`, bespoke app & assets as a key group's private release in its encrypted
+ * `tendriller.releases` topic, the ciphertext kept as private content on the log).
  * Pass `publicationMode: 'public'` (or `publication: 'public'` in `defineStandardBuild`) to publish
- * a classic single-layer public `$publications` release instead.
+ * a classic single-layer public `release` instead.
  */
 export async function publishFromSource(workspace, slug, { session, repo, pageDir, commitSha, commitFiles, branch, group, publicationMode, skipPublicShell = false, signal } = {}) {
   const context = await workspace.pageContext(slug, { signal });
@@ -1088,7 +1088,7 @@ async function syncReducers(slug, template, { attach, declared, stdModules = fal
   try {
     const bindings = await logBindings(owned.session);
     const live = liveReducerState(bindings);
-    // Control topics (`$publications` and the like) are not topics of a page log
+    // Control topics (names that start with `$`) are not topics of a page log
     const declaredTopics = Object.fromEntries(Object.entries(declared.defaultTopics ?? domain.topics ?? {})
       .filter(([topic]) => !topic.startsWith('$')).map(([topic, b]) => [topic, { module: b.module, ...(b.export && b.export !== 'default' ? { export: b.export } : {}) }]));
     const changedImports = Object.keys(local).filter(specifier => live.imports[specifier] !== local[specifier]).sort();

@@ -86,7 +86,7 @@ function inferMimeType(path) {
  * into Chronolog CAS (`session.content.put` with convergent deduplication).
  *
  * Unchanged files deduplicate cleanly; returns one compact `manifestRef` that can be stored in
- * any Chronolog reducer and mounted live in browsers without rebuilding or republishing `$publications`.
+ * any Chronolog reducer and mounted live in browsers without rebuilding or republishing the page's release.
  */
 export async function publishAssetTree(session, files, { visibility, group, deduplicate = true } = {}) {
   if (!session?.content?.put) throw Error('ASSET_TREE_CONTENT_API_REQUIRED');
