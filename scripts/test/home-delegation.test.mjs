@@ -3,11 +3,12 @@
 // join role), a device of a listed account holds the role Home gives it, and loses it on the page's
 // own log once a later cut drops the account (no host stopgap); an account Home does not list asks
 // to join; the host moves pages with central access, members move paranoid pages, whose approvals of
-// listed accounts inherit; a page's own removal wins; an organization Home's team pages and pages
-// an agent opens follow too.
+// listed accounts inherit; a page's own removal wins; pages an agent opens follow too. An
+// organization's Home and its team's pages follow the host's team roster log: a member the roster
+// drops loses its roles with no device online.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { LogService, LogSession, MemoryBytesStore, connectLogService, createLogIdentity, createLogServiceHandler, createSqliteCasDriver, defaultJoinRoleOf, effectiveRole } from '@chronolog/peer-session/log-service';
+import { LogService, LogSession, MemoryBytesStore, connectLogService, createLog, createLogIdentity, createLogServiceHandler, createSqliteCasDriver, defaultJoinRoleOf, effectiveRole } from '@chronolog/peer-session/log-service';
 import { bytesToHex } from '@chronolog/peer-session';
 import { openLogPage } from '../../session/log-page.mjs';
 import { admissionExtensions } from '../../session/log-admission.mjs';
@@ -16,12 +17,20 @@ import { homeFollowing } from '../../session/log-home-delegation.mjs';
 
 const PAGE = 'https://notes.test/', HOME = 'https://home.test/', PAGE_ID = 'abcdefghijkl';
 
-/** A host: the log service under `_tendril/log/*`, sign-in attestations, and (for a page) its route to the owner's Home log. */
-function host({ owner = 'acct:owner', home = null } = {}) {
+/**
+ * A host: the log service under `_tendril/log/*`, sign-in attestations, and (for a page) its route
+ * to the owner's Home log. With `team` (a Home) it keeps the team's roster log next to Home's, as
+ * server/src/team-roster.ts does; a team's page (`home` with a team) reaches it through its host.
+ */
+function host({ owner = 'acct:owner', home = null, team = false } = {}) {
   const identity = createLogIdentity({ accountId: 'sequencer' });
   const service = new LogService({ identity, store: new MemoryBytesStore() });
   const handler = createLogServiceHandler({ service, call: (method, args) => service[method](...args) }, { prefix: '/_tendril/log' });
   let logId = null, homeSeal = null, central = null, homeInbox = null;
+  // The team's roster log: its only member is a keyring the host keeps; the host publishes its view
+  const rosterKeyring = team ? createLogIdentity({ accountId: 'host:team-roster' }) : null;
+  let rosterLogId = null;
+  const rosterOf = () => (home ? home.rosterLogId : rosterLogId);
   const offer = () => (central ? { keyring: central.publicKeyHex, wrapKey: bytesToHex(central.wrapPublicKey) } : null);
   const self = {
     service,
@@ -36,7 +45,7 @@ function host({ owner = 'acct:owner', home = null } = {}) {
       const request = new Request(url, init);
       if (url.pathname === '/_tendril/log/page') {
         return Response.json({ logId, sequencerPublicKeyHex: identity.publicKeyHex, accountId: account, role: account === owner ? 'owner' : account ? 'guest' : null,
-          ...(account === owner ? { centralAccess: offer(), homeInbox, ...(home ? { homeLogId: home.logId } : {}) } : {}) });
+          ...(account === owner ? { centralAccess: offer(), homeInbox, ...(home ? { homeLogId: home.logId } : {}), ...(rosterOf() ? { rosterLogId: rosterOf() } : {}) } : {}) });
       }
       if (url.pathname === '/_tendril/log/home-seal') return Response.json({ seal: request.method === 'GET' ? homeSeal : ((homeSeal = await request.json()), null) });
       if (url.pathname === '/_tendril/log/attest') {
@@ -46,16 +55,31 @@ function host({ owner = 'acct:owner', home = null } = {}) {
       // The owner's Home log, as the page's host forwards it (server/src/home-delegation.ts)
       const homeCall = /^\/_tendril\/log\/home\/([a-zA-Z]+)$/u.exec(url.pathname);
       if (homeCall) return home.handler(new Request(new URL(`/_tendril/log/${homeCall[1]}`, HOME), { method: 'POST', headers: request.headers, body: await request.text() }));
+      // The team's roster log, next to the team Home's own (on a team's page, forwarded to Home's)
+      const rosterCall = /^\/_tendril\/log\/roster\/([a-zA-Z]+)$/u.exec(url.pathname);
+      if (rosterCall) return (home ?? self).handler(new Request(new URL(`/_tendril/log/${rosterCall[1]}`, HOME), { method: 'POST', headers: request.headers, body: await request.text() }));
       const res = await handler(request);
       if (url.pathname === '/_tendril/log/openLog' && res.ok) logId = JSON.parse(await res.clone().text()).result?.logId ?? logId;
       return res;
     },
     handler,
-    /** As the host does after Home publishes: move the page to Home's latest cut, as its central keyring. */
+    get rosterLogId() { return rosterLogId; },
+    /** As the host does after a source publishes: move the log to its latest cut, as its central keyring. */
     async advance(alias = 'home') {
       const session = new LogSession({ logId, identity: central, host: service, domains: [] });
       await session.bootFromHost();
-      return session.importExportedView({ sourceHost: home.service, alias });
+      return session.importExportedView({ sourceHost: (home ?? self).service, alias });
+    },
+    /** As server/src/team-roster.ts does whenever the team's roster changes: publish the roster log's next cut. */
+    async publishRoster(members) {
+      if (rosterLogId === null) {
+        rosterLogId = (await createLog(service, { creator: rosterKeyring, domains: [{ domain: 'roster', label: 'public', isDefaultDomain: true, topics: ['roster'], order: 'arrival' }], defaultSelfAdmitRole: 'reader' })).logId;
+      }
+      const ROLE = { owner: 'admin', admin: 'admin', member: 'writer' };
+      const grants = members.filter(([, role]) => ROLE[role]).map(([accountId, role]) => ({ accountId, role: ROLE[role] }));
+      const session = new LogSession({ logId: rosterLogId, identity: rosterKeyring, host: service, domains: [] });
+      await session.bootFromHost();
+      return session.publishDelegationView(grants, { viewName: 'roster', domain: 'roster' });
     },
     role: async publicKey => effectiveRole(await service.authorityRegisters(logId), await service.genesisOf(logId), publicKey),
   };
@@ -239,46 +263,51 @@ test('a paranoid page follows Home\'s list through its members, with no host mov
   for (const s of [friendPage, reopened, friendHome, homeDevice]) await s.app.close();
 });
 
-test('an organization Home follows the host\'s roster: members hold page roles through it, and lose them when the roster drops them; a team page follows it', { timeout: 300_000 }, async () => {
+test('an organization Home and its team pages follow the host\'s roster log: a member the roster drops loses its roles with no device online', { timeout: 300_000 }, async () => {
   const home = await import('../../docs/tutorial/templates/home/domain.mjs');
   const { homeRoster } = await import('../../session/log-home.mjs');
+  const { delegateToRoster, followRosterDelegation, rosterDelegationOf } = await import('../../session/log-home-delegation.mjs');
   const sqliteDriver = await createSqliteCasDriver();
-  // The team's Home, opened by its steward's device; the host's roster of the organization
-  // (server/src/home-delegation.ts teamRoster): only the co-owner and the member hold a Home device
-  // later, the others are on the roster only
-  const homeHost = host({ owner: 'acct:steward' });
-  const openHome = account => openLogPage({ base: HOME, store: new MemoryBytesStore(), imports: home.imports, topics: home.topics, groups: home.groups,
+  // The team's Home, opened by its steward's device; the host keeps the team's roster log next to
+  // Home's (server/src/team-roster.ts) and publishes it: owners and administrators administer,
+  // members write, billing members get nothing
+  const homeHost = host({ owner: 'acct:steward', team: true });
+  let members = [['acct:steward', 'owner'], ['acct:coowner', 'owner'], ['acct:lead', 'admin'], ['acct:member', 'member'], ['acct:payer', 'billing']];
+  await homeHost.publishRoster(members);
+  homeHost.putCentral();
+  const openHome = (account, store = new MemoryBytesStore()) => openLogPage({ base: HOME, store, imports: home.imports, topics: home.topics, groups: home.groups,
     definition: home.definition, sqliteDriver, syncIntervalMs: 0, fetch: homeHost.fetchAs(account) });
   const homeDevice = await openHome('acct:steward');
-  let members = [['acct:steward', 'owner'], ['acct:coowner', 'owner'], ['acct:lead', 'admin'], ['acct:member', 'member'], ['acct:payer', 'billing']];
-  const rosterReads = [];
-  const homeMethods = homeExtensions(homeDevice.app, { identity: homeDevice.identity, backup: async () => ({}),
-    roster: async () => { rosterReads.push(Date.now()); return { team: 'acme', members: members.map(([accountId, role]) => ({ accountId, role })) }; } }).methods;
-  // The administrator's device follows the roster as Home opens (and every few minutes)
-  const synced = await homeMethods['homeRoster.sync']();
-  assert.equal(rosterReads.length, 2);
-  assert.equal(synced.organization, true);
-  // Roster roles map to Home roles (owners and administrators administer, members write; billing
-  // gets none); the steward's own owner role on Home stays Home's decision
-  assert.deepEqual([...homeDevice.app.session.authority.latest().registers.accountRoles].filter(([a]) => a !== 'acct:steward').sort(),
-    [['acct:coowner', 'admin'], ['acct:lead', 'admin'], ['acct:member', 'writer']]);
-  assert.equal(homeDevice.app.session.authority.latest().registers.accountRoles.get('acct:steward'), 'owner');
-  const status = await homeMethods['homeDelegation.status']();
-  // Members on the roster are listed with no Home device: the host's roster drives page roles
-  assert.deepEqual(status.grants.map(g => [g.accountId, g.role]), [['acct:coowner', 'admin'], ['acct:lead', 'admin'], ['acct:member', 'writer'], ['acct:steward', 'admin']]);
-  assert.deepEqual(homeRoster(homeDevice.app, {}, { organization: true }).accounts.find(a => a.accountId === 'acct:lead')?.devices, []);
-  // Nothing changed: following again signs nothing
-  assert.deepEqual((await homeMethods['homeRoster.sync']()).set, []);
+  // Home's own log follows the roster (the host names it in log/page), up to administrator
+  assert.deepEqual(homeDevice.app.delegations().map(d => [d.alias, d.maxRole, d.sourceLogId]), [['roster', 'admin', homeHost.rosterLogId]]);
+  assert.equal(homeDevice.app.defaultJoinRole, null);
+  const homeMethods = homeExtensions(homeDevice.app, { identity: homeDevice.identity, backup: async () => ({}) }).methods;
+  // Home's sheet lists the roster's members, device or not; Home's own view lists only what Home's
+  // own log decides (its steward): pages follow the roster themselves
+  const sheet = homeRoster(homeDevice.app);
+  assert.equal(sheet.rosterLogId, homeHost.rosterLogId);
+  assert.deepEqual(sheet.accounts.map(a => [a.accountId, a.source, a.pageRole, a.devices.length]),
+    [['acct:coowner', 'roster', 'admin', 0], ['acct:lead', 'roster', 'admin', 0], ['acct:member', 'roster', 'writer', 0], ['acct:steward', 'home', 'admin', 1]]);
+  await homeMethods['homeDelegation.publish']();
+  assert.deepEqual((await homeMethods['homeDelegation.status']()).grants.map(g => [g.accountId, g.role]), [['acct:steward', 'admin']]);
+  // A roster member opens Home and writes there, through the roster
   const memberHome = await openHome('acct:member');
-  assert.equal(memberHome.app.isWriter(), true);
+  assert.equal(await homeHost.role(memberHome.app.publicKeyHex), 'writer');
+  assert.equal(homeRoster(homeDevice.app).accounts.find(a => a.accountId === 'acct:member').devices.length, 0);
+  await homeDevice.app.sync();
+  assert.deepEqual(homeRoster(homeDevice.app).accounts.find(a => a.accountId === 'acct:member').devices, [memberHome.app.publicKeyHex]);
 
-  // A team page: the host names the team's Home to its owner (server/src/home-delegation.ts homeOfPage)
+  // A team page: the host names the team's Home and roster to its owner (server/src/home-delegation.ts homeOfPage)
   const pageHost = host({ owner: 'acct:lead', home: homeHost });
+  pageHost.putCentral();
   const openPage = (account, store = new MemoryBytesStore()) => openLogPage({ base: PAGE, store, imports, topics, sqliteDriver, syncIntervalMs: 0, fetch: pageHost.fetchAs(account) });
-  const creator = await openPage('acct:lead');
-  assert.equal(homeFollowing(creator.app).homeLogId, homeDevice.app.logId);
+  const creatorStore = new MemoryBytesStore();
+  const creator = await openPage('acct:lead', creatorStore);
+  assert.deepEqual(creator.app.delegations().map(d => [d.alias, d.maxRole, d.sourceLogId]).sort(),
+    [['home', 'admin', homeDevice.app.logId], ['roster', 'admin', homeHost.rosterLogId]]);
+  assert.equal(homeFollowing(creator.app).roster.rosterLogId, homeHost.rosterLogId);
   assert.equal(creator.app.defaultJoinRole, null);
-  // Roster members sign in on the team page for the first time and hold Home's role at once
+  // Roster members sign in on the team page for the first time and hold the roster's role at once
   const coowner = await openPage('acct:coowner');
   assert.equal(await pageHost.role(coowner.app.publicKeyHex), 'admin');
   const memberPage = await openPage('acct:member');
@@ -289,45 +318,47 @@ test('an organization Home follows the host\'s roster: members hold page roles t
   await creator.app.sync();
   assert.deepEqual(creator.app.joinRequests().map(r => [r.accountId, r.role]), [['acct:payer', null]]);
 
-  // The roster drops the member and promotes nobody else: Home takes the account role away,
-  // removes its Home device and publishes; the page drops it with the next cut
+  // Every device closes. The roster drops the member: the host publishes the next cut and moves
+  // Home's log and the page (as their central keyrings); nothing else is online
+  for (const x of [payer, memberPage, coowner, creator, memberHome, homeDevice]) await x.app.close();
   members = members.filter(([accountId]) => accountId !== 'acct:member');
-  const before = (await homeMethods['homeDelegation.status']()).height;
-  const dropped = await homeMethods['homeRoster.sync']();
-  assert.deepEqual(dropped.dropped, ['acct:member']);
-  assert.deepEqual(dropped.removedDevices, [memberHome.app.publicKeyHex]);
-  assert.equal(homeDevice.app.session.authority.latest().registers.accountRoles.has('acct:member'), false);
-  const after = await homeMethods['homeDelegation.status']();
-  assert.ok(after.height > before);
-  assert.deepEqual(after.grants.map(g => g.accountId), ['acct:coowner', 'acct:lead', 'acct:steward']);
-  // (a member device moves the page as it opens; with central access on, the host does at once)
-  const { followHomeDelegation } = await import('../../session/log-home-delegation.mjs');
-  await creator.app.sync();
-  assert.equal((await followHomeDelegation(creator.app, homeHost.service)).moved, true);
+  const cut = await homeHost.publishRoster(members);
+  assert.equal((await homeHost.advance('roster')).height, cut.height);
+  assert.equal((await pageHost.advance('roster')).height, cut.height);
   assert.equal(await pageHost.role(memberPage.app.publicKeyHex), null);
+  assert.equal(await homeHost.role(memberHome.app.publicKeyHex), null);
   assert.equal(await pageHost.role(coowner.app.publicKeyHex), 'admin');
 
-  // A page caps what the roster may give: following up to writer, the co-owner writes there
-  await creator.app.sync();
-  const { delegateToHome } = await import('../../session/log-home-delegation.mjs');
-  await delegateToHome(creator.app, { homeLogId: homeDevice.app.logId, source: homeHost.service, maxRole: 'writer', force: true });
+  // Member devices move a log as they open (all that moves a paranoid page): the owner's device,
+  // reopened past a later cut the host did not relay
+  members = members.filter(([accountId]) => accountId !== 'acct:coowner');
+  const later = await homeHost.publishRoster(members);
+  const reopened = await openPage('acct:lead', creatorStore);
+  assert.equal(rosterDelegationOf(reopened.app).height, later.height);
+  assert.equal(await pageHost.role(coowner.app.publicKeyHex), null);
+  assert.deepEqual(await followRosterDelegation(reopened.app, homeHost.service), { height: later.height, moved: false });
+
+  // A page caps what the roster may give: following up to writer, the lead's co-administrator writes there
+  members = [...members, ['acct:coowner', 'admin']];
+  await homeHost.publishRoster(members);
+  await delegateToRoster(reopened.app, { rosterLogId: homeHost.rosterLogId, source: homeHost.service, maxRole: 'writer', force: true });
   assert.equal(await pageHost.role(coowner.app.publicKeyHex), 'writer');
-  for (const x of [payer, memberPage, coowner, creator, memberHome, homeDevice]) await x.app.close();
+  await reopened.app.close();
 });
 
-test('a Personal Home follows no roster: it lists its people as before, and an account role with no device stays off its list', { timeout: 300_000 }, async () => {
+test('a Personal Home follows no roster: it lists its own people, and an account role with no device stays off its list', { timeout: 300_000 }, async () => {
   const home = await import('../../docs/tutorial/templates/home/domain.mjs');
+  const { homeRoster } = await import('../../session/log-home.mjs');
   const sqliteDriver = await createSqliteCasDriver();
   const homeHost = host();
   const homeDevice = await openLogPage({ base: HOME, store: new MemoryBytesStore(), imports: home.imports, topics: home.topics, groups: home.groups,
     definition: home.definition, sqliteDriver, syncIntervalMs: 0, fetch: homeHost.fetchAs('acct:owner') });
-  const homeMethods = homeExtensions(homeDevice.app, { identity: homeDevice.identity, backup: async () => ({}), roster: async () => null }).methods;
+  const homeMethods = homeExtensions(homeDevice.app, { identity: homeDevice.identity, backup: async () => ({}) }).methods;
   assert.equal((await homeDevice.app.session.submitAuthority([{ relation: 'account_role', accountId: 'acct:friend', role: 'writer' }])).ok, true);
-  assert.deepEqual(await homeMethods['homeRoster.sync'](), { organization: false });
+  assert.deepEqual(homeDevice.app.delegations(), []);
+  assert.equal(homeRoster(homeDevice.app).rosterLogId, undefined);
   await homeMethods['homeDelegation.publish']();
   assert.deepEqual((await homeMethods['homeDelegation.status']()).grants.map(g => g.accountId), ['acct:owner']);
-  // Nothing takes the friend's account role away on a Personal Home
-  assert.equal(homeDevice.app.session.authority.latest().registers.accountRoles.get('acct:friend'), 'writer');
   await homeDevice.app.close();
 });
 

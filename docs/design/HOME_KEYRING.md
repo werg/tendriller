@@ -52,11 +52,14 @@ mode keeps none of what follows.
    keys, email-bound through the host when an address is given), and central access. A paranoid page
    has no keyring: Home lists its requests and sends the owner to the page.
 7. **Home's list is the source of truth.** `homeRoster` (`homeDevices.roster`) lists the people's
-   accounts on Home that hold a Home device (and Home's owner accounts, which its log names, with
-   none; on an organization Home every account its roster gives a role), their Home role, the role
-   it maps to on pages and their Home devices, and the pages Home links. A device's key is its own
-   on each page (each page keeps its identity in its own store), so the page side is by account. Home publishes that list as a
-   Chronolog delegation view and each linked page follows it (**Access through Home**, below).
+   accounts on Home that hold a Home device with a role of Home's own (and Home's owner accounts,
+   which its log names, with none), their Home role, the role it maps to on pages and their Home
+   devices, and the pages Home links; on an organization Home also every member the team's roster
+   gives a role, device or not, as Home's log imported the roster (`source: 'roster'`). A device's
+   key is its own on each page (each page keeps its identity in its own store), so the page side is
+   by account. Home publishes the people its own log names as a Chronolog delegation view and each
+   linked page follows it (**Access through Home**, below); a team's pages follow the team's roster
+   directly.
    Removing a device in Home (`admission.removeHomeDevice`) removes it from Home; once its account has
    no device left on Home, Home publishes its list without the account at once, and pages that follow
    Home take its roles away. A page that does not follow Home has the account's devices removed one
@@ -79,53 +82,61 @@ mode keeps none of what follows.
   through Home, and the device that created a page stays its owner. Keyrings, agents and devices
   without an account are not listed. The per-page override is the cap: a page follows Home up to
   `admin` by default, or lower (`homePages.follow(page, true, { maxRole })`).
-- **Who is on the list.** On a Personal Home: every person's account holding a Home device, and
-  Home's owner accounts with no Home device (an `owner` account role on Home's own log, which Home's
-  administrators signed; that is its owner). Another account role with no device stays off the list.
-- **An organization Home follows the host's roster.** A team's Home reads the host's roster of the
-  team (`_tendril/log/roster`, `teamRoster` in `server/src/home-delegation.ts`: active members and
-  their roster roles; any member of the team, or an agent that manages Home, may read it). An
-  administrator's open Home device (`syncHomeRoster`, run as Home opens, every five minutes and on
-  `homeRoster.sync`) sets each member's account role on Home's log from it (`ROSTER_HOME_ROLE`:
-  owner or admin → `admin`, member → `writer`, billing → none; `PAGE_ROLE_OF` then maps them on to
-  pages as for any Home role), and when the roster drops a member it takes the account role away
-  (`account_role` with `role: null`), removes the member's Home devices as `removeHomeDevice` does,
-  and publishes the list. Every account role on an organization Home is listed, device or not, so
-  pages that follow Home give roster members their roles at first sign-in and drop a departed member
-  with the next cut. Home's owner account roles stay Home's own decision. Until the host answers,
-  Home publishes nothing (it cannot tell an organization Home from a Personal one), so an offline
-  device never drops device-less members. A departure takes effect once an administrator's Home
-  device is open (within five minutes while one is); until then the host already refuses the
-  departed account's new sign-ins on team pages.
-- **The trust this adds.** On an organization Home the host's roster, not only an on-log decision,
-  drives page roles: whoever controls the host's team records (the host, or a team owner or
-  administrator through it) can give any account up to administrator on every page that follows the
-  team's Home, at most up to each page's delegation `maxRole`. A page that should not trust that
-  lowers the cap (`homePages.follow(page, true, { maxRole: 'writer' })`) or stops following; a
-  Paranoid page can do either, and its approvals still decide which devices join. Personal Homes add
-  no such trust: nothing the host says lists anyone there.
+- **Who is on the list.** Every person's account holding a Home device with a role Home's own log
+  gives it, and Home's owner accounts with no Home device (an `owner` account role on Home's own
+  log, which Home's administrators signed; that is its owner). Another account role with no device
+  stays off the list, and so does a member whose Home role comes only from the team's roster: Home's
+  view lists only what Home's log itself decides.
+- **An organization Home follows the host's roster.** The host keeps one **team roster log** per
+  team (`server/src/team-roster.ts`), next to Home's own log in the team Home's object (the same
+  sequencer). Its only member is an identity the host derives from a per-team secret it keeps there,
+  as it keeps central access's `keyring:central` secret. Whenever the team's roster changes (a
+  member joins through an invite, leaves or is removed, changes role or expiry, the team or a
+  member's account is deleted: `announceTeamRoster` in `server/src/teams.ts` and
+  `server/src/accounts/data.ts`), the host publishes that log's delegation view (`roster`, entries
+  `account:<id>` → `ROSTER_PAGE_ROLE`: owner or admin → `admin`, member → `writer`, billing → none,
+  each expiring with its membership) and, before the change returns, moves every log that follows
+  it (**The host moves pages**). An organization's Home and each page that follows it import the
+  view under `roster` and delegate to it up to `admin` (`delegateToRoster`, set up by
+  `linkPageToHome` alongside `home`; a page's cap applies as for Home), so a member holds its roster
+  role on Home and on the team's pages at first sign-in, and a member who leaves loses it with the
+  next cut, with no device online. `homeRoster` shows the members as Home's log imported them.
+- **Trust.** Unchanged: the host's roster already drove page roles. Whoever controls the host's team
+  records (the host, or a team owner or administrator through it) can give any account up to
+  administrator on an organization's Home and on every page that follows the team's roster, at most
+  up to each log's delegation `maxRole`. The roster log changes who signs the cut (an identity the
+  host keeps, not an administrator's Home device), not whose word it is. A page that should not
+  trust that lowers the cap (`homePages.follow(page, true, { maxRole: 'writer' })`) or stops
+  following; a Paranoid page can do either, and its approvals still decide which devices join.
+  Personal Homes follow no roster: nothing the host says lists anyone there.
 - **Pages follow.** `linkPageToHome` (run by `openLogPage` on an administrator's device, given
   `homeLogId` in `log/page`) imports Home's view under `home` through the page's own host
   (`_tendril/log/home/*`, which forwards `genesisOf`, `readExportedView` and `takeoversOf` to Home's
-  object) and delegates to it up to `admin`. A paranoid page follows too (no keyring needed). The
-  page's log checks every cut against Home's sequencer signature. Turned off from Home's sheet
-  (`homePages.follow(page, false)`, or unlinking the page), the import stays declared and the page
-  stays off: opening it again does not turn following back on.
-- **Team pages and agents.** A page a team owns follows the team's Home (`homeOfPage`: the team's
-  `home_tendril_id`; Home's object answers its team's pages), as a personal page follows its
-  owner's Personal Home. An agent that manages a page (`host:manage`, an administrator on its log)
-  is told Home's log in its `log/page` and reaches it through its page API (`log/home/<method>`), so
-  a page the agent opens follows Home at once, with no owner device. The host's central-access
+  object) and delegates to it up to `admin`; given `rosterLogId` (a team's page, or the team's Home
+  itself) it imports the roster's view under `roster` the same way (`_tendril/log/roster/*`). A
+  paranoid page follows too (no keyring needed). The page's log checks every cut against the
+  source's sequencer signature. Turned off from Home's sheet (`homePages.follow(page, false)`, or
+  unlinking the page), both imports stay declared and the page stays off: opening it again does not
+  turn following back on.
+- **Team pages and agents.** A page a team owns follows the team's Home and roster (`homeOfPage`:
+  the team's `home_tendril_id`; Home's object answers its team's pages), as a personal page follows
+  its owner's Personal Home. An agent that manages a page (`host:manage`, an administrator on its
+  log) is told Home's log and the roster log in its `log/page` and reaches them through its page API
+  (`log/home/<method>`, `log/roster/<method>`), so a page the agent opens follows both at once, with
+  no owner device. The host's central-access
   keyring does not do this: it is a key courier (it cannot declare an import or a delegation, which
   need `bind` and `admin`), and giving the host those roles would let it grant itself any role.
-- **No staleness bound.** The delegation sets no `maxStalenessMs`. Home publishes only when its list
-  changes and no Home device stays online to republish, so any bound would lapse everyone's roles on
-  a quiet Home. Removals travel by push instead: the host moves pages at once, members as they open.
-- **The host moves pages.** A following page subscribes with its Home's object. After Home
-  publishes, Home's object tells each follower; the page's object reads Home's cut and relays it as
-  its central-access keyring (a member may relay a cut), so a removal reaches the page with no
-  device online. Paranoid pages and pages with central access off are moved by any member device as
-  it opens (`followHomeDelegation`), and by an administrator's `refreshRoles`.
+- **No staleness bound.** The delegations set no `maxStalenessMs`. Home and the roster publish only
+  when their lists change, so any bound would lapse everyone's roles on a quiet Home. Removals travel
+  by push instead: the host moves pages at once, members as they open.
+- **The host moves pages.** A following page subscribes with its Home's object. After a new cut
+  (Home's devices publish Home's; the host publishes the roster's), Home's object tells each
+  follower; the page's object reads the cut and relays it as its central-access keyring (a member
+  may relay a cut), so a removal reaches the page with no device online. For the roster, Home's
+  object first moves Home's own log the same way, and answers the roster change only after every
+  follower was told. Paranoid pages and pages with central access off are moved by any member device
+  as it opens (`followHomeDelegation`, `followRosterDelegation`), and by an administrator's
+  `refreshRoles`.
 - **No default join role.** A page that follows Home sets `default_join_role` to none
   (`setDefaultJoinRole(null)`) in the same step: a signed-in device holds a role only from Home's
   list, its account's role on the page (the owner, agents), an organization group rule, an invite or
@@ -150,11 +161,15 @@ mode keeps none of what follows.
   `proveExportedViewLookup` of the `delegation` view answer only Home's owner and the accounts the
   latest cut lists; pages read it through their host, which answers only pages that Home serves
   (their owner and a managing agent always, others while the page follows that Home, when its log
-  holds the same grants anyway). Other exported views stay public.
-- **Home's sheet.** **Access to connected pages** shows per page whether it follows Home's list, its
-  cap, and as of which cut (and whether Home has published a later one), with **Follow Home's list** /
-  **Stop following** (`homePages.access` `followsHome`, `homePages.follow`), and each join request
-  with whether Home lists its account.
+  holds the same grants anyway). The team roster log is read only through `_tendril/log/roster/*`:
+  on the team's Home its active members and managing agents, on a team's page as Home's view
+  (forwarded to Home's object, which answers only the team's pages); the generic log routes refuse
+  every call that names it. Other exported views stay public.
+- **Home's sheet.** **Access to connected pages** shows per page whether it follows Home's list (and
+  the team's roster, `followsRoster`), its cap, and as of which cut (and whether Home has published a
+  later one), with **Follow Home's list** / **Stop following** (`homePages.access` `followsHome`,
+  `homePages.follow`, which on an organization's Home turns the roster on and off with it), and each
+  join request with whether Home or the roster lists its account.
 
 ## Central access
 

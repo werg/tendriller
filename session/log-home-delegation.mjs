@@ -1,12 +1,18 @@
 // Home as the source of truth for who holds access to its linked pages (docs/design/HOME_KEYRING.md,
 // "Access through Home").
 //
-// Home publishes a Chronolog delegation view (`chronolog-delegation-view/v1`, `delegation`) of its
-// people's accounts: one entry `account:<accountId>` with the role its Home role maps to on pages
-// (`PAGE_ROLE_OF`). Each linked page log imports Home's view under the alias `home` and delegates to
-// it (`delegate`, up to `admin` by default), so a device of a listed account joins the page with the
-// role Home gives it, verified by the page's own log against Home's sequencer signature, and loses it
-// once a later cut leaves the account out. The page's own removals still win (`revoke_device`).
+// Home publishes a Chronolog delegation view (`chronolog-delegation-view/v1`, `delegation`) of the
+// people its own log names: one entry `account:<accountId>` with the role its Home role maps to on
+// pages (`PAGE_ROLE_OF`). Each linked page log imports Home's view under the alias `home` and
+// delegates to it (`delegate`, up to `admin` by default), so a device of a listed account joins the
+// page with the role Home gives it, verified by the page's own log against Home's sequencer
+// signature, and loses it once a later cut leaves the account out. The page's own removals still win
+// (`revoke_device`).
+//
+// An organization's Home and the team's pages also follow the team's roster: a log the host keeps
+// per team (server/src/team-roster.ts), whose view (`roster`) the host publishes whenever the roster
+// changes. They import it under `roster` and delegate to it the same way (`delegateToRoster`), so a
+// member who leaves the team loses its roles with the next cut, which the host relays at once.
 //
 // A following page has no default join role (`default_join_role` null): a signed-in device holds a
 // role only from Home's list, its account's own role on the page (the owner, agents), an
@@ -15,8 +21,8 @@
 // list waits as a join request. Approvals of a listed account's devices inherit (`approveJoin(key,
 // 'inherit')`), so their role keeps following Home's list.
 //
-// Who moves a page to Home's latest cut: the host, as the page's central-access keyring, right after
-// Home publishes (server/src/home-delegation.ts), and any member device of the page as it opens
+// Who moves a page to the latest cut: the host, as the page's central-access keyring, right after a
+// cut is published (server/src/home-delegation.ts), and any member device of the page as it opens
 // (`followHomeDelegation`): on paranoid pages, or with central access off, that is the only way.
 import { connectLogService, parseDelegationViewEntries } from '@chronolog/peer-session/log-service';
 
@@ -24,8 +30,19 @@ import { connectLogService, parseDelegationViewEntries } from '@chronolog/peer-s
 export const HOME_DELEGATION_ALIAS = 'home';
 /** The view Home publishes its people's page roles as. */
 export const HOME_DELEGATION_VIEW = 'delegation';
+/** The alias a team's Home and pages import the team's roster view under (server/src/team-roster.ts). */
+export const ROSTER_DELEGATION_ALIAS = 'roster';
+/** The view the host publishes a team's roster as. */
+export const ROSTER_DELEGATION_VIEW = 'roster';
+/** The highest role a log lets the team's roster give, unless capped lower. */
+export const ROSTER_DELEGATION_MAX_ROLE = 'admin';
 /** The highest role a page lets Home give, unless the owner caps it lower. */
 export const HOME_DELEGATION_MAX_ROLE = 'admin';
+/** The two sources a page follows: Home's own list and its team's roster. */
+const FOLLOWED = Object.freeze({
+  [HOME_DELEGATION_ALIAS]: { view: HOME_DELEGATION_VIEW, maxRole: HOME_DELEGATION_MAX_ROLE },
+  [ROSTER_DELEGATION_ALIAS]: { view: ROSTER_DELEGATION_VIEW, maxRole: ROSTER_DELEGATION_MAX_ROLE },
+});
 /**
  * The role a person holds on each linked page, from their role on Home. A delegation never gives
  * `owner`: the owner's account is an administrator on its pages through Home (its page devices that
@@ -39,13 +56,14 @@ const DELEGABLE = new Set(Object.keys(ROLE_RANK));
 const refused = (code, message) => Object.assign(new Error(message), { code });
 
 /**
- * The grants of Home's view, from Home's roster (`homeRoster`): one per person's account, with the
- * role it maps to on pages. Keyrings, agents and devices without an account are left out (a page
- * device has its own key on each page origin, so an account is what a page can recognize). Beyond
+ * The grants of Home's view, from Home's roster (`homeRoster`): one per person's account that
+ * Home's own log names (not one the team's roster alone gives a role on Home), with the role it
+ * maps to on pages. Keyrings, agents and devices without an account are left out (a page device
+ * has its own key on each page origin, so an account is what a page can recognize). Beyond
  * `MAX_HOME_GRANTS` the strongest roles are kept.
  */
 export function homeDelegationGrants(roster) {
-  const grants = (roster?.accounts ?? []).flatMap(a => (a.accountId && DELEGABLE.has(a.pageRole) ? [{ accountId: a.accountId, role: a.pageRole }] : []));
+  const grants = (roster?.accounts ?? []).flatMap(a => (a.accountId && a.source === 'home' && DELEGABLE.has(a.pageRole) ? [{ accountId: a.accountId, role: a.pageRole }] : []));
   grants.sort((a, b) => (ROLE_RANK[b.role] - ROLE_RANK[a.role]) || (a.accountId < b.accountId ? -1 : a.accountId > b.accountId ? 1 : 0));
   return grants.slice(0, MAX_HOME_GRANTS).sort((a, b) => (a.accountId < b.accountId ? -1 : 1));
 }
@@ -57,7 +75,7 @@ export function cutGrants(cut) {
   try {
     return parseDelegationViewEntries(cut?.entries ?? []);
   } catch (error) {
-    throw refused('HOME_DELEGATION_VIEW_INVALID', `Home's view holds an entry that is not a delegation grant (${String(error?.message ?? error).slice(0, 120)}).`);
+    throw refused('HOME_DELEGATION_VIEW_INVALID', `A delegation view holds an entry that is not a delegation grant (${String(error?.message ?? error).slice(0, 120)}).`);
   }
 }
 
@@ -65,15 +83,20 @@ const grantKey = g => (g.accountId !== undefined ? `account:${g.accountId}` : g.
 const sameGrants = (a, b) => JSON.stringify(a.map(g => [grantKey(g), g.role, g.expiresAtMs ?? null]).sort())
   === JSON.stringify(b.map(g => [grantKey(g), g.role, g.expiresAtMs ?? null]).sort());
 
-/** Home's latest published cut of its view (`{ height, grants, statement }`), or null before its first. */
-export async function readHomeDelegation(host, homeLogId) {
+/** The latest published cut (`{ height, grants, raw }`) of a log's delegation view, or null before its first. */
+async function readCut(host, logId, view) {
   try {
-    const cut = await host.readExportedView(homeLogId, HOME_DELEGATION_VIEW);
+    const cut = await host.readExportedView(logId, view);
     return { height: cut.height, cutTimeMs: cut.statement?.time ?? null, grants: cutGrants(cut), raw: cut };
   } catch (error) {
     if (/EXPORT_VIEW_NOT_FOUND/u.test(String(error?.message ?? error))) return null;
     throw error;
   }
+}
+
+/** Home's latest published cut of its view (`{ height, grants, statement }`), or null before its first. */
+export function readHomeDelegation(host, homeLogId) {
+  return readCut(host, homeLogId, HOME_DELEGATION_VIEW);
 }
 
 // --- Home's side ---
@@ -102,8 +125,6 @@ export function watchHomeDelegation(app, grantsOf, { delayMs = 500, onError = ()
     running = running.then(async () => {
       if (stopped || !app.can('bind')) return null;
       const grants = grantsOf();
-      // null: the list is not known yet (an organization Home before the host's roster answered)
-      if (grants === null) return null;
       const key = JSON.stringify(grants);
       if (key === last) return null;
       const outcome = await publishHomeDelegation(app, grants);
@@ -127,64 +148,90 @@ export function watchHomeDelegation(app, grantsOf, { delayMs = 500, onError = ()
 
 // --- The page's side ---
 
+/** A page's route to a log it follows through its host: `_tendril/log/home/*` (its Home) or `_tendril/log/roster/*` (its team's roster). */
+function delegationSource(base, route, fetcher) {
+  return connectLogService(new URL(`_tendril/log/${route}`, base).href, { fetch: (input, init = {}) => fetcher(input, { credentials: 'same-origin', cache: 'no-store', ...init }), webSocket: false });
+}
 /** A page's route to its owner's Home log (`_tendril/log/home/*` on the page origin): `genesisOf`, `readExportedView`, `takeoversOf`. */
 export function homeDelegationSource(base, fetcher = globalThis.fetch) {
-  return connectLogService(new URL('_tendril/log/home', base).href, { fetch: (input, init = {}) => fetcher(input, { credentials: 'same-origin', cache: 'no-store', ...init }), webSocket: false });
+  return delegationSource(base, 'home', fetcher);
+}
+/** A page's (or a team Home's) route to its team's roster log (`_tendril/log/roster/*`): the same three methods. */
+export function rosterDelegationSource(base, fetcher = globalThis.fetch) {
+  return delegationSource(base, 'roster', fetcher);
 }
 
-/** The page's delegation to Home, as `app.delegations()` lists it, or null. */
+/** The page's delegation under `alias`, as `app.delegations()` lists it, or null. */
+const delegationOf = (app, alias, sourceLogId = null) => {
+  const d = app.delegations?.().find(x => x.alias === alias) ?? null;
+  return d && (sourceLogId === null || d.sourceLogId === sourceLogId) ? d : null;
+};
+/** The page's delegation to Home, or null. */
 export function homeDelegationOf(app, homeLogId = null) {
-  const d = app.delegations?.().find(x => x.alias === HOME_DELEGATION_ALIAS) ?? null;
-  return d && (homeLogId === null || d.sourceLogId === homeLogId) ? d : null;
+  return delegationOf(app, HOME_DELEGATION_ALIAS, homeLogId);
+}
+/** The log's delegation to its team's roster, or null. */
+export function rosterDelegationOf(app, rosterLogId = null) {
+  return delegationOf(app, ROSTER_DELEGATION_ALIAS, rosterLogId);
 }
 
-/** The import the page declared under Home's alias (followed or not), or null. */
-const declaredImport = app => app.session.authority?.latest().registers.imports.get(HOME_DELEGATION_ALIAS) ?? null;
+/** The import the page declared under `alias` (followed or not), or null. */
+const declaredImport = (app, alias) => app.session.authority?.latest().registers.imports.get(alias) ?? null;
 
-/** Whether the page follows Home, and as of which cut: what Home's access sheet shows. */
+/** Whether the page follows Home (and its team's roster), and as of which cut: what Home's access sheet shows. */
 export function homeFollowing(app) {
   const d = homeDelegationOf(app);
-  const declared = declaredImport(app);
+  const r = rosterDelegationOf(app);
+  const roster = r ? { rosterLogId: r.sourceLogId, maxRole: r.maxRole, height: r.height, grants: r.grants.length } : null;
   return d
-    ? { following: true, homeLogId: d.sourceLogId, maxRole: d.maxRole, height: d.height, cutTimeMs: d.cutTimeMs || null, grants: d.grants.length }
-    : { following: false, homeLogId: declared?.sourceLogId ?? null };
+    ? { following: true, homeLogId: d.sourceLogId, maxRole: d.maxRole, height: d.height, cutTimeMs: d.cutTimeMs || null, grants: d.grants.length, roster }
+    : { following: false, homeLogId: declaredImport(app, HOME_DELEGATION_ALIAS)?.sourceLogId ?? null, roster };
 }
 
 /**
- * Let Home's list give roles on this page (an administrator's device, or Home's keyring): import
- * Home's view under `home` (declared once; a replaced Home is imported afresh) and delegate to it
- * up to `maxRole`. A page whose owner turned following off (the import declared, no delegation)
- * stays off unless `force`. `source` reaches Home's log service (`homeDelegationSource`). Returns
- * `{ following, height }`, `{ pending: true }` before Home published its view, or null when this
- * device cannot act.
+ * Let a source's list give roles on this log (an administrator's device, or Home's keyring): import
+ * its view under `alias` (declared once; a replaced source is imported afresh) and delegate to it up
+ * to `maxRole`. A log whose owner turned following off (the import declared, no delegation) stays
+ * off unless `force`. Returns `{ following, height }`, `{ pending: true }` before the source
+ * published its view, or null when this device cannot act.
  */
-export async function delegateToHome(app, { homeLogId, source, maxRole = HOME_DELEGATION_MAX_ROLE, force = false }) {
-  if (typeof homeLogId !== 'string' || !/^[0-9a-f]{64}$/u.test(homeLogId) || !source || homeLogId === app.logId) return null;
+async function delegateTo(app, alias, { sourceLogId, source, maxRole = FOLLOWED[alias].maxRole, force = false }) {
+  if (typeof sourceLogId !== 'string' || !/^[0-9a-f]{64}$/u.test(sourceLogId) || !source || sourceLogId === app.logId) return null;
   if (!app.isMember?.() || !app.can('admin')) return null;
-  const declared = declaredImport(app);
-  const current = homeDelegationOf(app);
-  if (current?.sourceLogId === homeLogId && (current.maxRole === maxRole || !force)) {
-    // A page that followed Home before it lost its default join role loses it now (no pins: an
-    // account it would keep is one Home dropped)
+  const declared = declaredImport(app, alias);
+  const current = delegationOf(app, alias);
+  if (current?.sourceLogId === sourceLogId && (current.maxRole === maxRole || !force)) {
+    // A log that followed before it lost its default join role loses it now (no pins: an account
+    // it would keep is one the source dropped)
     await dropDefaultJoinRole(app, { keep: false });
     return { following: true, height: current.height };
   }
-  if (declared?.sourceLogId === homeLogId && !current && !force) return { following: false, off: true };
-  const cut = await readHomeDelegation(source, homeLogId);
+  if (declared?.sourceLogId === sourceLogId && !current && !force) return { following: false, off: true };
+  const cut = await readCut(source, sourceLogId, FOLLOWED[alias].view);
   if (cut === null) return { pending: true };
-  // Another Home's delegation ends first: an import is never re-pointed while it gives roles
-  if (current && current.sourceLogId !== homeLogId) await app.setDelegation(HOME_DELEGATION_ALIAS, null);
-  const sameSource = declared?.sourceLogId === homeLogId;
+  // Another source's delegation ends first: an import is never re-pointed while it gives roles
+  if (current && current.sourceLogId !== sourceLogId) await app.setDelegation(alias, null);
+  const sameSource = declared?.sourceLogId === sourceLogId;
   const imported = sameSource && declared.height >= cut.height
     ? { height: declared.height }
-    : await app.importView({ alias: HOME_DELEGATION_ALIAS, sourceHost: replay(source, cut.raw), ...(sameSource ? {} : { sourceLogId: homeLogId, viewName: HOME_DELEGATION_VIEW }) });
-  // No staleness bound: Home publishes only when its list changes, so an old cut is a current one
-  await app.setDelegation(HOME_DELEGATION_ALIAS, maxRole);
-  // Home's list decides from now on: a sign-in nothing names waits for approval. Devices already
-  // here through the default keep it as the page's own grant (`keep`), so turning following on
-  // takes nobody's access away; Home's list decides for the accounts it names.
-  await dropDefaultJoinRole(app, { keep: !current || current.sourceLogId !== homeLogId });
+    : await app.importView({ alias, sourceHost: replay(source, cut.raw), ...(sameSource ? {} : { sourceLogId, viewName: FOLLOWED[alias].view }) });
+  // No staleness bound: a source publishes only when its list changes, so an old cut is a current one
+  await app.setDelegation(alias, maxRole);
+  // The source's list decides from now on: a sign-in nothing names waits for approval. Devices
+  // already here through the default keep it as the log's own grant (`keep`), so turning following
+  // on takes nobody's access away; the list decides for the accounts it names.
+  await dropDefaultJoinRole(app, { keep: !current || current.sourceLogId !== sourceLogId });
   return { following: true, height: imported.height };
+}
+
+/** Follow Home's list (`home`): `delegateTo` Home's log (`homeLogId`), read through `source` (`homeDelegationSource`). */
+export function delegateToHome(app, { homeLogId, ...options }) {
+  return delegateTo(app, HOME_DELEGATION_ALIAS, { sourceLogId: homeLogId, ...options });
+}
+
+/** Follow the team's roster (`roster`): `delegateTo` the roster log (`rosterLogId`), read through `source` (`rosterDelegationSource`). */
+export function delegateToRoster(app, { rosterLogId, ...options }) {
+  return delegateTo(app, ROSTER_DELEGATION_ALIAS, { sourceLogId: rosterLogId, ...options });
 }
 
 /** A person's account (not a keyring, an agent or a hosted MCP connection). */
@@ -215,15 +262,16 @@ async function dropDefaultJoinRole(app, { keep }) {
 }
 
 /**
- * Stop letting Home's list give roles here (the import stays declared, so the page stays off).
- * The page's default join role comes back (the genesis's: Tendriller pages set no other), so
- * signed-in devices of accounts the page names no other way hold a role again; devices of accounts
- * Home's list took out while the page followed it are removed first, so what Home took away stays
- * away (their accounts may ask to join again). Then signed-in devices Home's list gave a role keep
- * one through the default.
+ * Stop letting Home's list (and the team's roster, which a page follows through its team's Home)
+ * give roles here (the imports stay declared, so the page stays off). The page's default join role
+ * comes back (the genesis's: Tendriller pages set no other), so signed-in devices of accounts the
+ * page names no other way hold a role again; devices of accounts the lists took out while the page
+ * followed them are removed first, so what they took away stays away (their accounts may ask to
+ * join again). Then signed-in devices the lists gave a role keep one through the default.
  */
 export async function stopFollowingHome(app) {
-  if (!homeDelegationOf(app)) return { following: false };
+  const followed = Object.keys(FOLLOWED).filter(alias => delegationOf(app, alias));
+  if (!followed.length) return { following: false };
   if (app.defaultJoinRole === null && app.genesis.defaultSelfAdmitRole) {
     const regs = app.session.authority?.latest().registers;
     const members = new Set(app.members().map(m => m.principalHex));
@@ -233,21 +281,20 @@ export async function stopFollowingHome(app) {
     }
     await app.setDefaultJoinRole(app.genesis.defaultSelfAdmitRole);
   }
-  await app.setDelegation(HOME_DELEGATION_ALIAS, null);
+  for (const alias of followed) await app.setDelegation(alias, null);
   return { following: false };
 }
 
-/** Whether the page follows Home and Home's current cut lists `accountId`. */
+/** Whether the page follows Home or its team's roster and a current cut lists `accountId`. */
 export function homeListsAccount(app, accountId) {
-  const d = homeDelegationOf(app);
-  return Boolean(d && typeof accountId === 'string' && d.grants.some(g => g.accountId === accountId));
+  return typeof accountId === 'string' && Object.keys(FOLLOWED).some(alias => delegationOf(app, alias)?.grants.some(g => g.accountId === accountId));
 }
 
 /**
- * The role to approve a waiting device with when none is chosen: on a page that follows Home, a
- * device of an account Home lists inherits (`'inherit'`: its role keeps following Home's list);
- * otherwise the role its request names (its invite's or its account's), else `fallback` (a device
- * nothing names would otherwise hold no role at all).
+ * The role to approve a waiting device with when none is chosen: on a page that follows Home (or
+ * its team's roster), a device of an account a list names inherits (`'inherit'`: its role keeps
+ * following the list); otherwise the role its request names (its invite's or its account's), else
+ * `fallback` (a device nothing names would otherwise hold no role at all).
  */
 export function approvalRole(app, request, fallback = 'writer') {
   if (request?.accountId && homeListsAccount(app, request.accountId)) return 'inherit';
@@ -255,17 +302,27 @@ export function approvalRole(app, request, fallback = 'writer') {
 }
 
 /**
- * Move this page's Home delegation to Home's latest cut, as any member device (it only relays what
- * Home's sequencer signed). Nothing is written while the page is already at that cut. Returns
- * `{ height, moved }`, or null when the page does not follow Home.
+ * Move this log's delegation `alias` to its source's latest cut, as any member device (it only
+ * relays what the source's sequencer signed). Nothing is written while the log is already at that
+ * cut. Returns `{ height, moved }`, or null when the log does not follow that source.
  */
-export async function followHomeDelegation(app, source) {
-  const d = homeDelegationOf(app);
+async function followDelegation(app, alias, source) {
+  const d = delegationOf(app, alias);
   if (!d || !app.isMember?.()) return null;
-  const raw = await source.readExportedView(d.sourceLogId, HOME_DELEGATION_VIEW);
+  const raw = await source.readExportedView(d.sourceLogId, FOLLOWED[alias].view);
   if (raw.height <= d.height) return { height: d.height, moved: false };
-  const moved = await app.importView({ alias: HOME_DELEGATION_ALIAS, sourceHost: replay(source, raw) });
+  const moved = await app.importView({ alias, sourceHost: replay(source, raw) });
   return { height: moved.height, moved: true };
+}
+
+/** Move this page's Home delegation to Home's latest cut (`source`: `homeDelegationSource`). */
+export function followHomeDelegation(app, source) {
+  return followDelegation(app, HOME_DELEGATION_ALIAS, source);
+}
+
+/** Move this log's roster delegation to the roster's latest cut (`source`: `rosterDelegationSource`). */
+export function followRosterDelegation(app, source) {
+  return followDelegation(app, ROSTER_DELEGATION_ALIAS, source);
 }
 
 /** A source answering the first unpinned `readExportedView` with `raw` (already read), then going to the host. */

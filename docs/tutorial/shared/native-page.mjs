@@ -43,6 +43,8 @@ function agentPageRoutes(context) {
     // The Home log whose list the page follows (`homeLogId` in log/page): a managing agent sets
     // following up itself, so the page follows Home before the owner's browser opens it
     homeSource: connectLogService(`${host.base}/log/home`, { fetch: (input, init) => host.fetch(input, init), webSocket: false }),
+    // The team's roster log a team's page follows (`rosterLogId` in log/page), set up the same way
+    rosterSource: connectLogService(`${host.base}/log/roster`, { fetch: (input, init) => host.fetch(input, init), webSocket: false }),
     async openLog(param) {
       const response = await host.fetch(`${host.base}/log/openLog`, {
         method: 'POST', headers: { 'content-type': 'application/json' }, body: encodeLogWire([param]),

@@ -6,6 +6,7 @@
 // the page, and which signed-in account a device acts for.
 
 import {
+  createLog,
   createLogIdentity,
   createLogServiceHandler,
   groupAdmits,
@@ -52,7 +53,8 @@ import { homeInboxKey, noteTeamHomeLog } from './home-tendrils';
 import { HOME_SETUP_KEY } from '../../contract/home-setup.mjs';
 import { handleBootstrapRelease, handleLogAssets, noteLogAuthorityChange, servePageLogReleases } from './log-publications';
 import { centralAccessOffer, centralAccessStatus, handleCentralAccess, noteCentralAuthority } from './central-access';
-import { delegatedAccounts, handlePageHomeLog, handleTeamRoster, homeDelegationSummary, homeOfPage, noteHomeDelegation, scheduleHomeDelegationPush, HOME_DELEGATION_VIEW } from './home-delegation';
+import { delegatedAccounts, delegationSummary, handleDelegationSourceLog, homeOfPage, noteHomeDelegation, rosterLogIdOfPage, scheduleHomeDelegationPush, HOME_DELEGATION_VIEW } from './home-delegation';
+import { TEAM_ROSTER_ALIAS, teamRosterLogId } from './team-roster';
 
 /** What this tier runs: every Log Service rule, on the page's own Durable Object. */
 export function logServiceCapabilities() {
@@ -378,14 +380,14 @@ export async function keyringPublicKey(secret: Uint8Array, logId: string): Promi
 }
 
 const hexOf = (bytes: Uint8Array) => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
-async function keyringOf(secretHex: string, logId: string, accountId?: string): Promise<LogPrincipalIdentity> {
+export async function keyringOf(secretHex: string, logId: string, accountId?: string): Promise<LogPrincipalIdentity> {
   const secret = Uint8Array.from(secretHex.match(/../gu) ?? [], b => parseInt(b, 16));
   try {
     const { signingSeed, wrapSeed } = await deriveKeyringSeeds(secret, logId);
     try { return createLogIdentity({ signingSeed, wrapSeed, ...(accountId ? { accountId } : {}) }); } finally { signingSeed.fill(0); wrapSeed.fill(0); }
   } finally { secret.fill(0); }
 }
-const wipeIdentity = (identity: LogPrincipalIdentity) => { identity.signingSeed.fill(0); identity.wrapSecretKey.fill(0); };
+export const wipeIdentity = (identity: LogPrincipalIdentity) => { identity.signingSeed.fill(0); identity.wrapSecretKey.fill(0); };
 
 /** The public keys of the keyring a 64-hex secret derives on a log (contract/keyring.mjs): what an admitter admits. */
 export async function keyringPublicKeys(secretHex: string, logId: string): Promise<{ publicKeyHex: string; wrapKeyHex: string }> {
@@ -481,6 +483,50 @@ export async function advanceDelegationAsKeyring(tendril: Tendril, secretHex: st
   } finally { wipeIdentity(keyring); }
 }
 
+/**
+ * A log on this object's service whose only member is a keyring the host keeps (`secretHex` derives
+ * it over `saltHex`, contract/keyring.mjs): its creator, an owner. One public domain, `domain`; no
+ * one joins (the host issues sign-in attestations only for the page's own log). Returns its id.
+ */
+export async function createKeyringLog(tendril: Tendril, secretHex: string, saltHex: string, accountId: string, domain: string): Promise<string> {
+  const identity = await keyringOf(secretHex, saltHex, accountId);
+  try {
+    const genesis = await createLog(logServiceHost(tendril).service, {
+      creator: identity,
+      domains: [{ domain, label: 'public', isDefaultDomain: true, topics: [domain], order: 'arrival' }],
+      admissionPreset: 'attestedAdmission',
+      defaultSelfAdmitRole: 'reader',
+    });
+    return genesis.logId;
+  } finally { wipeIdentity(identity); }
+}
+
+/**
+ * As the keyring that owns a `createKeyringLog` log: publish its delegation view `viewName` with
+ * `grants`, unless its latest cut lists the same. Returns the cut's height and whether it is new.
+ */
+export async function publishDelegationAsKeyring(
+  tendril: Tendril,
+  log: { logId: string; secretHex: string; saltHex: string; accountId: string; domain: string; viewName: string },
+  grants: readonly { accountId: string; role: 'admin' | 'writer' | 'reader'; expiresAtMs?: number }[],
+): Promise<{ height: number; published: boolean }> {
+  const host = logServiceHost(tendril);
+  let cut: Awaited<ReturnType<typeof host.service.readExportedView>> | null = null;
+  try { cut = await host.service.readExportedView(log.logId, log.viewName); } catch (error) {
+    if (!/EXPORT_VIEW_NOT_FOUND/u.test(String((error as Error)?.message ?? error))) throw error;
+  }
+  const key = (gs: readonly { accountId?: string; deviceHex?: string; role: string; expiresAtMs?: number }[]) =>
+    JSON.stringify(gs.map(g => [g.accountId ?? g.deviceHex, g.role, g.expiresAtMs ?? null]).sort());
+  if (cut && key(parseDelegationViewEntries(cut.entries)) === key(grants)) return { height: cut.height, published: false };
+  const identity = await keyringOf(log.secretHex, log.saltHex, log.accountId);
+  try {
+    const session = new LogSession({ logId: log.logId, identity, host, domains: [], now: () => tendril.now() });
+    await session.bootFromHost();
+    const view = await session.publishDelegationView(grants, { viewName: log.viewName, domain: log.domain });
+    return { height: view.height, published: true };
+  } finally { wipeIdentity(identity); }
+}
+
 /** Whether `accountId` is listed in this log's own delegation view's latest cut (Home's list). */
 async function delegationViewLists(tendril: Tendril, logId: string, accountId: string): Promise<boolean> {
   try {
@@ -506,6 +552,22 @@ async function guardDelegationRead(tendril: Tendril, req: Request): Promise<Requ
     const allowed = principal !== null && principal.accountId !== null && (principal.role === 'owner' || await delegationViewLists(tendril, logId, principal.accountId));
     if (!allowed) return wire(403, { error: "FORBIDDEN: Home's list is for its owner and the people it lists" });
   }
+  return new Request(req.url, { method: 'POST', headers: req.headers, body: text });
+}
+
+/**
+ * On a team's Home: refuse any call of the generic log routes that names the team roster log (its
+ * view is the team's membership; home-delegation.ts serves it to the team's members, the pages
+ * that follow it and managing agents). Returns the request to serve, or a refusal.
+ */
+async function guardRosterLog(tendril: Tendril, req: Request): Promise<Request | Response> {
+  const text = await readBoundedText(req, LOG_SERVICE_MAX_BODY_BYTES);
+  if (text === null) return wire(413, { error: 'LOG_BODY_TOO_LARGE' });
+  let args: unknown;
+  try { args = decodeLogWire(text); } catch { return wire(400, { error: 'LOG_WIRE_MALFORMED: the body is not wire JSON' }); }
+  const first = Array.isArray(args) ? args[0] : undefined;
+  const named = typeof first === 'string' ? first : (first as { logId?: unknown } | null | undefined)?.logId;
+  if (named === teamRosterLogId(tendril)) return wire(403, { error: "FORBIDDEN: the team's roster is read through _tendril/log/roster" });
   return new Request(req.url, { method: 'POST', headers: req.headers, body: text });
 }
 
@@ -730,17 +792,16 @@ export async function handleAgentLog(tendril: Tendril, req: Request, rest: strin
       // The Home log whose list the page follows: an agent that manages the page sets following up
       // (it reaches Home's log through `log/home/<method>`), with no owner device needed
       ...(owner && agent.manage ? { homeLogId: (await homeOfPage(tendril).catch(() => null))?.logId ?? null } : {}),
+      // The team's roster log (team-roster.ts) on a team's page or Home: followed the same way
+      ...(agent.manage ? { rosterLogId: await rosterLogIdOfPage(tendril).catch(() => null) } : {}),
       // The host's central-access keyring, which an administrator admits as a key courier
       ...(agent.manage ? { centralAccess: await centralAccessOffer(tendril) } : {}),
     });
   }
-  if (rest.startsWith('log/home/')) {
+  if (rest.startsWith('log/home/') || rest.startsWith('log/roster/')) {
     await admitPageTraffic(tendril.env, tendril.tid, null);
-    return handlePageHomeLog(tendril, req, rest.slice('log/home/'.length), { role: 'agent', accountId, manage: agent.manage });
-  }
-  if (rest === 'log/roster') {
-    await admitPageTraffic(tendril.env, tendril.tid, null);
-    return handleTeamRoster(tendril, req, { accountId, manage: agent.manage });
+    const [, which, method] = rest.split('/');
+    return handleDelegationSourceLog(tendril, req, which as 'home' | 'roster', method, { role: 'agent', accountId, manage: agent.manage });
   }
   if (rest === 'log/home-seal') {
     if (req.method === 'GET') return json({ seal: tendril.db.get<HomeSeal | null>(HOME_SEAL_KEY, null) });
@@ -945,16 +1006,11 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
       // The Home log whose list of people the page follows (session/log-home-delegation.mjs): the
       // owner's Personal Home, or for a team's page the team's Home
       ...(principal?.role === 'owner' ? { homeLogId: (await homeOfPage(tendril).catch(() => null))?.logId ?? null } : {}),
+      // The team's roster log (team-roster.ts), on a team's page or its Home: followed like Home's list
+      ...(principal?.role === 'owner' ? { rosterLogId: await rosterLogIdOfPage(tendril).catch(() => null) } : {}),
       // The host's central-access keyring (null: off, paranoid or a public page), which the owner's device admits
       ...(principal?.role === 'owner' ? { centralAccess: await centralAccessOffer(tendril) } : {}),
     });
-  }
-
-  // An organization Home's roster (home-delegation.ts), which its administrators' devices follow
-  if (subPath === '/roster') {
-    await admitPageTraffic(tendril.env, tendril.tid, null);
-    const principal = await pagePrincipal(tendril, req);
-    return handleTeamRoster(tendril, req, { accountId: principal.accountId ?? null });
   }
 
   // Central access (central-access.ts): its status, and the owner turning it off or on again
@@ -1025,10 +1081,11 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
     }));
   }
 
-  // The owner's Home log, as the page's devices reach it (home-delegation.ts)
-  if (subPath.startsWith('/home/')) {
+  // The Home log and the team roster log the page follows, as its devices reach them (home-delegation.ts)
+  if (subPath.startsWith('/home/') || subPath.startsWith('/roster/')) {
     await admitPageTraffic(tendril.env, tendril.tid, null);
-    return handlePageHomeLog(tendril, req, subPath.slice('/home/'.length), await pagePrincipal(tendril, req));
+    const [, which, method] = subPath.split('/');
+    return handleDelegationSourceLog(tendril, req, which as 'home' | 'roster', method, await pagePrincipal(tendril, req));
   }
 
   const method = subPath.slice(1) as LogServiceMethod;
@@ -1066,6 +1123,12 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
     const checked = await checkRestoreCall(tendril, req, method);
     if (checked instanceof Response) return checked;
     ({ request, logId: restoring } = checked);
+  }
+  // The team roster log next to a team Home's own log is read only through `/roster/<method>`
+  if (teamRosterLogId(tendril) !== null) {
+    const guarded = await guardRosterLog(tendril, request);
+    if (guarded instanceof Response) return guarded;
+    request = guarded;
   }
   if (method === 'readExportedView' || method === 'proveExportedViewLookup') {
     const guarded = await guardDelegationRead(tendril, request);
@@ -1137,7 +1200,9 @@ export async function pageAccessSummary(tendril: Tendril) {
     /** The page is linked to the owner's Home: Home holds its keyring (an owner) through the seal. */
     homeLinked: seal !== null && members.some(m => m.publicKey === seal.keyring),
     /** The page follows a Home's list of people (`delegate` to its view), as of which cut. */
-    homeDelegation: homeDelegationSummary(regs),
+    homeDelegation: delegationSummary(regs, 'home'),
+    /** The page follows its team's roster (`delegate` to the roster log's view, team-roster.ts), as of which cut. */
+    rosterDelegation: delegationSummary(regs, TEAM_ROSTER_ALIAS),
     central,
   };
 }

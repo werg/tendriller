@@ -21,6 +21,7 @@ import { renderAuthControls } from './accounts/local-auth';
 import { servicePage } from './accounts/ui';
 import { requireWritesOpen } from './service-state';
 import { provisionTeamHomeWithSteward } from './steward';
+import { announceTeamRoster } from './team-roster';
 import { PUBLIC_CORS_HEADERS } from './upstream-hints';
 import { pageOriginForLabel, publicBase } from './urls';
 
@@ -189,6 +190,8 @@ export async function createTeam(
     ).bind(teamId, accountId, creatorHomeLogId, now, accountId),
     env.ACCOUNTS.prepare('UPDATE tendrils SET owner_team_id = ? WHERE id = ?').bind(teamId, home.id),
   ]);
+  // The team's roster log starts with its creator (team-roster.ts)
+  await announceTeamRoster(env, home.id);
 
   const origin = publicBase(env);
   return {
@@ -350,6 +353,8 @@ export async function upsertTeamMember(
      SET role = ?, home_log_id = COALESCE(?, home_log_id), expires_at = ?
      WHERE team_id = ? AND account_id = ?`,
   ).bind(role, homeLogId, expiresAt, team.id, targetAccountId).run().catch(teamMembershipFailure);
+  // Logs that follow the team's roster give the new role (and expiry) at once
+  await announceTeamRoster(env, team.home_tendril_id);
 
   return { updated: true, team_id: team.id, account_id: targetAccountId, role, expires_at: expiresAt, home_log_id: homeLogId };
 }
@@ -388,6 +393,8 @@ export async function removeTeamMember(env: Env, actorAccountId: string, slug: s
       WHERE owner_team_id=? AND owner_account=?`).bind(team.id,targetAccountId,team.id,targetAccountId),
     env.ACCOUNTS.prepare('DELETE FROM team_members WHERE team_id = ? AND account_id = ?').bind(team.id,targetAccountId),
   ]).catch(teamMembershipFailure);
+  // Logs that follow the team's roster (its Home, its pages) take the member's roles away now
+  await announceTeamRoster(env, team.home_tendril_id);
 
   // Immediately revoke ALL host page sessions (owner + guest) for the removed member across team pages.
   const teamPages = await env.ACCOUNTS.prepare('SELECT id FROM tendrils WHERE owner_team_id = ?')
@@ -452,6 +459,8 @@ export async function deleteTeam(env: Env, actorAccountId: string, slug: string)
     env.ACCOUNTS.prepare('DELETE FROM team_invites WHERE team_id = ?').bind(team.id),
     env.ACCOUNTS.prepare('DELETE FROM team_members WHERE team_id = ?').bind(team.id),
   ]);
+  // The roster log's last cut lists nobody: pages that followed it give no role through it
+  await announceTeamRoster(env, team.home_tendril_id);
 
   // Immediately revoke host page sessions for every former teammate who is not the page's personal owner.
   const revocations: Promise<unknown>[] = [];
@@ -599,6 +608,8 @@ export async function acceptTeamInvite(env: Env, accountId: string, accountEmail
   }
   const member = await teamMembership(env, row.team_id, accountId, now);
   if (!member) throw new HttpError(410, 'invite_unavailable', 'Your team access has changed. Ask a team manager for a new invitation.');
+  // The new member holds its roster role on the team's Home and pages at first sign-in
+  await announceTeamRoster(env, row.home_tendril_id);
   const finalRole = member.role;
   return {
     joined: true,

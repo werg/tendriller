@@ -8,7 +8,7 @@
 // of the account on Home's log) or by a passkey (sealed with the passkey's PRF output); both
 // copies belong to one enrollment, the keyring's key hash, so a new code retires them.
 import { bytesToHex, createLogIdentity, createWrapKeyPair, hexToBytes } from '@chronolog/peer-session';
-import { LogApplicationSession, MemoryBytesStore, connectLogService } from '@chronolog/peer-session/log-service';
+import { LogApplicationSession, MemoryBytesStore, connectLogService, effectiveRole } from '@chronolog/peer-session/log-service';
 import { openKeyBytes } from '../contract/key-envelope.mjs';
 import { deriveKeyringSeeds, recoveryEnrollmentId } from '../contract/keyring.mjs';
 import { admissionExtensions } from './log-admission.mjs';
@@ -16,46 +16,71 @@ import { governed } from './log-governance.mjs';
 import { centralAccessRoute, setCentralAccess } from './log-central-access.mjs';
 export { centralAccessRoute };
 import { HOME_KEYRING_ROLE, homeKeyringIdentity, openHomeSeal } from './log-home-keyring.mjs';
-import { PAGE_ROLE_OF, PERSON_ACCOUNT, delegateToHome, homeDelegationGrants, readHomeDelegation, stopFollowingHome, watchHomeDelegation } from './log-home-delegation.mjs';
+import { PAGE_ROLE_OF, PERSON_ACCOUNT, delegateToHome, delegateToRoster, homeDelegationGrants, readHomeDelegation, rosterDelegationOf, rosterDelegationSource, stopFollowingHome, watchHomeDelegation } from './log-home-delegation.mjs';
+export { rosterDelegationSource };
 
 const RECOVERY_ACCOUNT = 'keyring:recovery';
-/** How often an administrator's open Home device follows its organization's roster. */
-const ROSTER_SYNC_MS = 5 * 60_000;
+
+/**
+ * The role a member holds on Home through Home's own log: what its delegations (the team's roster)
+ * do not give it. A delegation-free view of the registers, so `effectiveRole` reads the same rules.
+ */
+function ownRole(app, principalHex) {
+  const regs = app.session.authority?.latest().registers;
+  if (!regs) return null;
+  const own = new Proxy(regs, { get: (target, prop) => (prop === 'delegations' ? new Map() : Reflect.get(target, prop, target)) });
+  return effectiveRole(own, app.genesis, principalHex);
+}
 
 /**
  * Home's one list of who holds access through Home: the people's accounts on Home (keyrings and
- * agents aside) that hold a device there, each with its role on Home, the role it maps to on the
- * pages Home links (`PAGE_ROLE_OF`: an owner or administrator of Home administers the pages), and
- * its Home devices; and the linked pages. Home publishes the accounts and page roles as its
- * delegation view (session/log-home-delegation.mjs); each linked page imports the view and lets it
- * give roles up to a cap, so a page's log, not Home, verifies who holds a role through Home. A
- * device's key is its own on each page (a page keeps its identity in its own store), so the
- * entries are accounts. An account whose last Home device leaves drops out of the view, and with it
- * out of every page that follows Home. Home's owner accounts are listed with no device; on an
- * organization Home (`organization`) every account role is, as its organization's roster sets them.
+ * agents aside), each with its role on Home, the role it maps to on the pages Home links
+ * (`PAGE_ROLE_OF`: an owner or administrator of Home administers the pages), its Home devices and
+ * where its role comes from (`source`); and the linked pages.
+ *
+ * - `source: 'home'`: Home's own log names it: an account holding a Home device with a role of
+ *   Home's own, or one of Home's owner accounts (listed with no device: Home's own log names them,
+ *   so the host's word adds nothing). Home publishes these as its delegation view
+ *   (session/log-home-delegation.mjs); each linked page imports the view and lets it give roles up
+ *   to a cap, so a page's log, not Home, verifies who holds a role through Home. A device's key is
+ *   its own on each page (a page keeps its identity in its own store), so the entries are
+ *   accounts. An account whose last Home device leaves drops out of the view, and with it out of
+ *   every page that follows Home.
+ * - `source: 'roster'`: on an organization's Home, the team's roster (the host's roster log,
+ *   server/src/team-roster.ts, as Home's log imported it) names it, device or not, with the role
+ *   the roster gives on Home and on pages (`rosterRole`). Pages follow the roster themselves, so
+ *   Home's view does not repeat it.
  */
-export function homeRoster(app, links = {}, { organization = false } = {}) {
+export function homeRoster(app, links = {}) {
   const people = m => m.role && (m.accountId === undefined || m.accountId === null || PERSON_ACCOUNT(m.accountId));
   const byAccount = new Map();
   for (const m of app.members().filter(people)) {
     const key = m.accountId ?? `pk:${m.principalHex}`;
-    const entry = byAccount.get(key) ?? { accountId: m.accountId ?? null, homeRole: m.role, devices: [] };
+    const own = ownRole(app, m.principalHex);
+    const entry = byAccount.get(key) ?? { accountId: m.accountId ?? null, homeRole: own ?? m.role, source: own ? 'home' : 'roster', devices: [] };
+    if (own && entry.source !== 'home') Object.assign(entry, { homeRole: own, source: 'home' });
     entry.devices.push(m.principalHex);
     byAccount.set(key, entry);
   }
-  // Home's owner accounts are listed with no Home device too: Home's own log names them (an owner
-  // account role, signed on Home's log by its administrators), so the host's word adds nothing
-  // On an organization Home every account role is listed, device or not: its administrators set
-  // them from the organization's roster (syncHomeRoster) and take them away when it drops someone
   for (const [accountId, role] of app.session.authority?.latest().registers.accountRoles ?? []) {
-    if ((role === 'owner' || (organization && role)) && PERSON_ACCOUNT(accountId) && !byAccount.has(accountId)) byAccount.set(accountId, { accountId, homeRole: role, devices: [] });
+    if (role === 'owner' && PERSON_ACCOUNT(accountId) && !byAccount.has(accountId)) byAccount.set(accountId, { accountId, homeRole: role, source: 'home', devices: [] });
   }
-  const accounts = [...byAccount.values()].map(e => ({ ...e, pageRole: PAGE_ROLE_OF[e.homeRole] ?? null, devices: e.devices.sort() }))
-    .sort((a, b) => (String(a.accountId ?? a.devices[0]) < String(b.accountId ?? b.devices[0]) ? -1 : 1));
+  // The team's roster, as Home's log imported it: its members are on the list with no Home device too
+  const roster = rosterDelegationOf(app);
+  const rosterRole = new Map((roster?.grants ?? []).filter(g => PERSON_ACCOUNT(g.accountId)).map(g => [g.accountId, g.role]));
+  for (const [accountId, role] of rosterRole) if (!byAccount.has(accountId)) byAccount.set(accountId, { accountId, homeRole: role, source: 'roster', devices: [] });
+  const accounts = [...byAccount.values()].map(e => ({
+    ...e,
+    // A roster member holds the roster's role on pages (they follow the roster directly); Home's own
+    // people the role theirs maps to
+    pageRole: e.source === 'roster' ? (rosterRole.get(e.accountId) ?? null) : (PAGE_ROLE_OF[e.homeRole] ?? null),
+    ...(rosterRole.has(e.accountId) ? { rosterRole: rosterRole.get(e.accountId) } : {}),
+    devices: e.devices.sort(),
+  })).sort((a, b) => (String(a.accountId ?? a.devices[0]) < String(b.accountId ?? b.devices[0]) ? -1 : 1));
   const pages = Object.entries(links).filter(([logId, e]) => logId !== HOME_INBOX_ENTRY && e?.pageId)
     .map(([logId, e]) => ({ logId, pageId: e.pageId, origin: e.origin ?? null }))
     .sort((a, b) => (a.logId < b.logId ? -1 : 1));
-  return { format: 'tendriller-home-roster/v1', homeLogId: app.logId, accounts, pages };
+  return { format: 'tendriller-home-roster/v1', homeLogId: app.logId, ...(roster ? { rosterLogId: roster.sourceLogId } : {}), accounts, pages };
 }
 /**
  * Home's inbox key is kept as a reserved entry of its access directory (`homeAccess`): its "secret"
@@ -98,54 +123,16 @@ async function passkeyCipher(prf, logId, enrollment) {
 }
 
 /**
- * An organization member's roster role (the host's team roster, `_tendril/log/roster`) → its
- * account role on the organization's Home, which `PAGE_ROLE_OF` maps on to the pages that follow
- * Home (owners and administrators administer them, members write). Billing members get none.
- */
-export const ROSTER_HOME_ROLE = Object.freeze({ owner: 'admin', admin: 'admin', member: 'writer' });
-
-/**
- * Bring an organization Home's account roles in step with its roster (`{ team, members: [{
- * accountId, role }] }`, as the host lists it): every listed person's account gets its mapped role,
- * and every other person's account role is taken away (`account_role` with `role: null`). Home's
- * owner accounts are Home's own decision and stay as they are. One authority fact (a proposal under
- * a quorum). Returns `{ set, dropped, proposed }`, or null when this device cannot administer Home.
- */
-export async function syncHomeRoster(app, roster) {
-  if (!roster || !Array.isArray(roster.members) || !app.can('admin')) return null;
-  const want = new Map();
-  for (const m of roster.members) {
-    const role = ROSTER_HOME_ROLE[m?.role];
-    if (role && PERSON_ACCOUNT(m.accountId)) want.set(m.accountId, role);
-  }
-  const roles = app.session.authority?.latest().registers.accountRoles ?? new Map();
-  const set = [...want].filter(([accountId, role]) => roles.get(accountId) !== 'owner' && roles.get(accountId) !== role).sort(([a], [b]) => (a < b ? -1 : 1));
-  const dropped = [...roles].filter(([accountId, role]) => role !== 'owner' && PERSON_ACCOUNT(accountId) && !want.has(accountId)).map(([accountId]) => accountId).sort();
-  const assertions = [
-    ...set.map(([accountId, role]) => ({ relation: 'account_role', accountId, role })),
-    ...dropped.map(accountId => ({ relation: 'account_role', accountId, role: null })),
-  ];
-  if (!assertions.length) return { set: [], dropped: [], proposed: null };
-  const outcome = await governed(app, async () => {
-    const res = await app.session.submitAuthority(assertions);
-    // Under a quorum the change goes on as a proposal the approvers endorse
-    if (!res.ok) throw Object.assign(refused(res.code ?? 'HOME_ROSTER_REFUSED', `Home could not follow its organization's roster (${res.code}).`),
-      res.code === 'AUTHORITY_QUORUM_REQUIRED' ? { assertions } : {});
-    return res;
-  });
-  return { set: set.map(([accountId, role]) => ({ accountId, role })), dropped, proposed: outcome.proposed ?? null };
-}
-
-/**
  * Home's owner methods (`homeRecovery.*`, `homeLink.*`, `homeInbox.ensure`, `homeCentral.*`,
  * `homePages.*`). `identity` is this device's log identity (its wrap key opens the account's copy);
  * `backup(input?)` reads (no input) or changes the account's recovery copies
  * (`_tendril/account/recovery-backup`); `pages` (`homePageRoutes(base)`) reaches the account's
  * pages' logs through Home; `central` (`centralAccessRoute(...)`) is Home's own central access;
- * `roster` (`homeRosterRoute(base)`) reads the host's roster of the organization whose Home this is
- * (null on a Personal Home), which an administrator's device follows (`syncHomeRoster`).
+ * `roster` (`rosterDelegationSource(base)`) reaches the team's roster log on an organization's Home
+ * (Home's own log follows it, set up as Home opens, session/log-page.mjs), so Home's sheet turns
+ * following it on for a page along with Home's list.
  */
-export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null, pages = null, central = null, roster: rosterRoute = null, rosterIntervalMs = ROSTER_SYNC_MS }) {
+export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null, pages = null, central = null, roster: rosterSource = null }) {
   /** The active recovery keyring on the log, if any: its key and enrollment id. */
   const active = async () => {
     const found = app.members().filter(m => m.accountId === RECOVERY_ACCOUNT).at(-1);
@@ -223,12 +210,9 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
     await app.sync();
   }
   const links = () => app.topic('homeAccess') ?? {};
-  // Whether this is an organization's Home (its host roster is the list): unknown (null) until the
-  // host answers, and Home publishes nothing until then, so a device-less member never drops out
-  let organization = rosterRoute ? null : false;
-  const roster = (l = {}) => homeRoster(app, l, { organization: organization === true });
-  // Home's delegation view follows its roster: published whenever the list of people changes
-  const delegation = watchHomeDelegation(app, () => (organization === null ? null : homeDelegationGrants(roster())));
+  const roster = (l = {}) => homeRoster(app, l);
+  // Home's delegation view follows its own list: published whenever the people Home names change
+  const delegation = watchHomeDelegation(app, () => homeDelegationGrants(roster()));
   const accessHolder = () => {
     const group = app.groupOfTopic('homeAccess');
     if (group === null || !app.holdsGroup(group) || !app.can('admin')) throw refused('HOME_ACCESS_REQUIRED', 'Open Home on a device that holds its access keys to link or open pages.');
@@ -321,7 +305,10 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
       const d = summary.homeDelegation ?? null;
       const latest = d?.sourceLogId === app.logId ? await readHomeDelegation(app.session.host, app.logId).catch(() => null) : null;
       const followsHome = d?.sourceLogId === app.logId ? { ...d, homeHeight: latest?.height ?? null, current: latest ? d.height >= latest.height : null } : null;
-      return { ...summary, managedByHome: Boolean(summary.homeLinked && summary.admissionMode !== 'approval'), followsHome };
+      // Whether it follows the team's roster too (an organization's Home and its pages)
+      const r = summary.rosterDelegation ?? null;
+      const followsRoster = r && r.sourceLogId === rosterDelegationOf(app)?.sourceLogId ? r : null;
+      return { ...summary, managedByHome: Boolean(summary.homeLinked && summary.admissionMode !== 'approval'), followsHome, followsRoster };
     },
     /** Let a device that asked to join in (with its account's role, or `role`). */
     'homePages.approve': (pageId, publicKey, role) => actOn(pageId, ({ adm }) => adm['admission.approve'](publicKey, role)).then(r => (r?.proposed ? { proposed: r.proposed } : true)),
@@ -345,7 +332,10 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
       await delegation.flush();
       const outcome = await delegateToHome(page, { homeLogId: app.logId, source: app.session.host, ...(maxRole ? { maxRole } : {}), force: true });
       if (outcome?.pending) throw refused('HOME_DELEGATION_UNPUBLISHED', 'Open Home on a device that manages it once, so it can publish its list, then try again.');
-      return outcome;
+      // An organization's Home: the page follows the team's roster too, under the same cap
+      const team = rosterDelegationOf(app);
+      const roster = team && rosterSource ? await delegateToRoster(page, { rosterLogId: team.sourceLogId, source: rosterSource, ...(maxRole ? { maxRole } : {}), force: true }) : null;
+      return { ...outcome, ...(roster ? { roster } : {}) };
     }),
   };
   /**
@@ -365,8 +355,9 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
     const home = await governed(app, () => app.removeMember(publicKey));
     const accountGone = home.applied && accountId && !accountId.startsWith('keyring:') && accountId !== identity?.accountId
       && !app.members().some(m => m.accountId === accountId && m.role)
-      // An owner account of Home stays on its list with no device left (homeRoster)
-      && !roster().accounts.some(a => a.accountId === accountId);
+      // An owner account of Home stays on its list with no device left (homeRoster); a member the
+      // team's roster names keeps what the roster gives (pages follow the roster themselves)
+      && !roster().accounts.some(a => a.accountId === accountId && a.source === 'home');
     const pendingAccess = [];
     const removedFrom = [];
     const followingHome = [];
@@ -397,42 +388,6 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
     }
     return { removed: home.applied, ...(home.applied ? {} : { proposed: home.proposed }), removedFrom, pendingAccess, followingHome };
   }
-  /**
-   * An organization Home follows its host roster: an administrator's device sets its people's
-   * account roles from it and takes a dropped member's away, removes that member's Home devices
-   * (as `removeHomeDevice`, so pages that do not follow Home lose them too), and publishes the list,
-   * so every page that follows Home drops the member with the next cut. On a Personal Home it only
-   * learns that there is no roster.
-   */
-  let following = Promise.resolve(null);
-  function followRoster() {
-    following = following.catch(() => null).then(async () => {
-      if (!rosterRoute) return null;
-      const list = await rosterRoute();
-      organization = Boolean(list);
-      if (!list) { await delegation.flush(); return { organization: false }; }
-      const outcome = await syncHomeRoster(app, list);
-      const removedDevices = [];
-      if (outcome && !outcome.proposed) {
-        for (const accountId of outcome.dropped) {
-          for (const m of app.members().filter(x => x.accountId === accountId && x.role && x.principalHex !== app.genesis.creatorPublicKeyHex)) {
-            await removeHomeDevice(m.principalHex);
-            removedDevices.push(m.principalHex);
-          }
-        }
-      }
-      await delegation.flush();
-      return { organization: true, team: list.team ?? null, ...(outcome ?? { set: [], dropped: [], proposed: null }), removedDevices };
-    });
-    return following;
-  }
-  if (rosterRoute) {
-    const run = () => { void followRoster().catch(() => {}); };
-    run();
-    const timer = setInterval(run, rosterIntervalMs);
-    timer.unref?.();
-    app.signal?.addEventListener('abort', () => clearInterval(timer), { once: true });
-  }
   const removeRecoveryKeyrings = async (except = null) => {
     for (const m of app.members()) if (m.accountId === RECOVERY_ACCOUNT && m.principalHex !== except) await app.removeMember(m.principalHex);
   };
@@ -441,8 +396,6 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
       ...pageMethods,
       /** Home's devices and the role each holds on the pages Home links (the view Home will export to its pages). */
       'homeDevices.roster': () => { accessHolder(); return roster(links()); },
-      /** Follow the organization's roster now (an administrator's device also does on opening Home and every few minutes). */
-      'homeRoster.sync': () => followRoster(),
       /** Publish Home's delegation view now if the roster changed since its last cut (it also does so on its own). */
       'homeDelegation.publish': async () => (await delegation.flush()) ?? { published: false },
       /** Home's latest published cut: its height, source time and grants (null before the first). */
@@ -568,7 +521,7 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
     access: {
       ...Object.fromEntries(Object.keys(pageMethods).map(name => [name, name === 'homePages.access' ? 'read' : 'write'])),
       'homeCentral.status': 'read', 'homeCentral.set': 'write',
-      'homeDevices.roster': 'read', 'admission.removeHomeDevice': 'write', 'homeRoster.sync': 'write',
+      'homeDevices.roster': 'read', 'admission.removeHomeDevice': 'write',
       'homeDelegation.publish': 'write', 'homeDelegation.status': 'read',
       'homeRecovery.methods': 'read', 'homeRecovery.open': 'read', 'homeRecovery.openHosted': 'read', 'homeRecovery.openPasskey': 'read',
       'homeRecovery.enable': 'write', 'homeRecovery.saveMethod': 'write', 'homeRecovery.removeHosted': 'write', 'homeRecovery.disable': 'write',
@@ -614,16 +567,6 @@ export function homePageRoutes(base, fetcher = globalThis.fetch) {
       if (!response.ok) throw Object.assign(Error(data?.error?.message || `The page could not answer (${response.status})`), { code: data?.error?.code ?? 'home_page' });
       return data;
     },
-  };
-}
-
-/** The host's roster of the organization whose Home this is (`_tendril/log/roster`): `{ team, members }`, or null on a Personal Home. */
-export function homeRosterRoute(base, fetcher = globalThis.fetch) {
-  return async () => {
-    const response = await fetcher(new URL('_tendril/log/roster', base), { credentials: 'same-origin', cache: 'no-store' });
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw Object.assign(Error(data?.error?.message || `The organization's roster could not be read (${response.status})`), { code: data?.error?.code ?? 'home_roster' });
-    return data.roster ?? null;
   };
 }
 
