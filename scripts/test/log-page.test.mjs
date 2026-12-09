@@ -22,6 +22,7 @@ import { privateReleaseExtensions, releasesTopic } from '../../session/private-p
 import { branchExtensions } from '../../session/publication.mjs';
 import { rollbackToRelease } from '../../session/upstream.mjs';
 import { sealKeyBytes } from '../../contract/key-envelope.mjs';
+import { homeSealSlot } from './helpers/home-seal.mjs';
 
 const BASE = 'https://page.test/';
 
@@ -63,19 +64,18 @@ function pageHost({ owner = 'acct:owner' } = {}) {
   const emailBindings = new Map();
   const invitedGuests = new Map();
   // The owner's Home inbox key (set by a test) and the page's Home seal the host keeps
-  let homeInbox = null, homeSeal = null;
+  let homeInbox = null;
+  const homeSeal = homeSealSlot();
   const fetchAs = (account, { role } = {}) => async (input, init = {}) => {
     const url = new URL(input instanceof URL ? input.href : typeof input === 'string' ? input : input.url);
     const request = new Request(url, init);
     if (url.pathname === '/_tendril/log/page') {
       return Response.json({ logId, sequencerPublicKeyHex: identity.publicKeyHex, accountId: account, role: role ?? (account === owner ? 'owner' : account ? 'guest' : null),
-        ...(account === owner ? { agents: [...agents].map(accountId => ({ accountId, role: managers.has(accountId) ? 'admin' : 'key-courier' })), homeInbox } : {}), ...(invitedGuests.has(account) ? { invite: invitedGuests.get(account) } : {}) });
+        ...(account === owner ? { agents: [...agents].map(accountId => ({ accountId, role: managers.has(accountId) ? 'admin' : 'key-courier' })), homeInbox, homeSeal: homeSeal.hint() } : {}), ...(invitedGuests.has(account) ? { invite: invitedGuests.get(account) } : {}) });
     }
     if (url.pathname === '/_tendril/log/home-seal') {
-      if (request.method === 'GET') return Response.json({ seal: homeSeal });
-      if (account !== owner) return Response.json({ error: 'forbidden' }, { status: 403 });
-      homeSeal = await request.json();
-      return Response.json({ ok: true });
+      if (request.method !== 'GET' && account !== owner) return Response.json({ error: 'forbidden' }, { status: 403 });
+      return homeSeal.respond(request);
     }
     if (url.pathname === '/_tendril/log/invite-email') {
       if (account !== owner) return Response.json({ error: 'forbidden' }, { status: 403 });
@@ -100,8 +100,8 @@ function pageHost({ owner = 'acct:owner' } = {}) {
   let claimedBy = null;
   const agentRoutes = agentId => ({
     pageInfo: async () => ({ logId, sequencerPublicKeyHex: identity.publicKeyHex, accountId: `agent:${agentId}`, role: 'agent',
-      mayCreate: logId === null, ...(claimedBy ? { owner: claimedBy, homeInbox } : {}) }),
-    homeSeal: async body => { if (body === undefined) return homeSeal; homeSeal = body; return null; },
+      mayCreate: logId === null, ...(claimedBy ? { owner: claimedBy, homeInbox, homeSeal: homeSeal.hint() } : {}) }),
+    homeSeal: homeSeal.route,
     attest: async deviceHex => service.issueJoinAttestation(logId, { deviceHex, accountId: `agent:${agentId}`, issuedAtMs: Date.now() }),
     openLog: async param => {
       if (param.genesis?.creatorAccountId !== `agent:${agentId}`) throw Error('FORBIDDEN');
@@ -111,7 +111,7 @@ function pageHost({ owner = 'acct:owner' } = {}) {
     },
   });
   return { fetchAs, agents, managers, agentRoutes, emailBindings, invitedGuests, service, serviceStore, claim: account => { claimedBy = account; }, get logId() { return logId; },
-    setHomeInbox: key => { homeInbox = key; }, get homeSeal() { return homeSeal; } };
+    setHomeInbox: key => { homeInbox = key; }, get homeSeal() { return homeSeal.seal; } };
 }
 
 const imports = {
@@ -691,6 +691,78 @@ test('Home stands in for a keyring when the owner\'s device links the page right
   assert.equal(unlocked.state.waitingForKeys, false);
   assert.deepEqual(phone.app.topic('notes').map(n => n.text), ['before Home']);
   await phone.app.close();
+});
+
+test('Home has one keyring per page: an agent and the owner\'s browser linking at once agree on the host\'s seal, and opening twice in one session links once', { timeout: 180_000 }, async () => {
+  const sqliteDriver = await createSqliteCasDriver();
+  const { createWrapKeyPair } = await import('@chronolog/peer-session');
+  const host = pageHost();
+  host.claim('acct:owner');
+  host.agents.add('agent:helper');
+  const agent = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, sqliteDriver, syncIntervalMs: 0,
+    fetch: host.fetchAs(null), identity: createLogIdentity(), ...host.agentRoutes('helper') });
+  await (await agent.app.write('notes', 'add', { command: 'add', arguments: { text: 'before Home' } })).finalized();
+  const laptop = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, sqliteDriver, syncIntervalMs: 0, fetch: host.fetchAs('acct:owner') });
+  for (let i = 0; i < 20 && laptop.app.status.awaitingKeys; i++) { await agent.app.sync(); await laptop.app.sync(); }
+  assert.equal(laptop.app.can('admin'), true);
+  assert.equal(laptop.app.status.awaitingKeys, false, 'both devices hold the page keys');
+  // Home appears: both administrators link at the same moment, the browser twice (open and a role refresh)
+  host.setHomeInbox((await createWrapKeyPair()).publicKey);
+  await Promise.all([agent.refreshRoles(), laptop.refreshRoles(), laptop.refreshRoles()]);
+  for (let i = 0; i < 3; i++) { await agent.app.sync(); await laptop.app.sync(); }
+  await Promise.all([agent.refreshRoles(), laptop.refreshRoles()]);
+  await agent.app.sync(); await laptop.app.sync();
+  // Keys by their first 8 hex digits, as the devices view shows them
+  const keyrings = app => app.members().filter(m => m.accountId === 'keyring:home').map(m => m.principalHex.slice(0, 8));
+  const sealed = host.homeSeal.keyring.slice(0, 8);
+  assert.deepEqual(keyrings(agent.app), [sealed], 'one keyring, the one the host\'s seal names');
+  assert.deepEqual(keyrings(laptop.app), [sealed]);
+  assert.equal(laptop.app.members().find(m => m.principalHex === host.homeSeal.keyring).role, 'owner');
+  await agent.app.close();
+  await laptop.app.close();
+});
+
+test('a page with stray Home keyrings keeps only the one the host\'s seal names on its next open, and a removed one is replaced', { timeout: 180_000 }, async () => {
+  const sqliteDriver = await createSqliteCasDriver();
+  const { createWrapKeyPair } = await import('@chronolog/peer-session');
+  const { homeKeyringIdentity } = await import('../../session/log-home-keyring.mjs');
+  const host = pageHost();
+  host.claim('acct:owner');
+  host.agents.add('agent:helper');
+  host.setHomeInbox((await createWrapKeyPair()).publicKey);
+  const agentStore = new MemoryBytesStore(), agentIdentity = createLogIdentity();
+  const openAgent = () => openLogPage({ base: BASE, store: agentStore, imports, topics, sqliteDriver, syncIntervalMs: 0,
+    fetch: host.fetchAs(null), identity: agentIdentity, ...host.agentRoutes('helper') });
+  let agent = await openAgent();
+  await (await agent.app.write('notes', 'add', { command: 'add', arguments: { text: 'linked' } })).finalized();
+  const sealed = host.homeSeal.keyring;
+  const keyrings = app => app.members().filter(m => m.accountId === 'keyring:home').map(m => m.principalHex).sort();
+  assert.deepEqual(keyrings(agent.app), [sealed]);
+  // Two keyrings no seal names, as concurrent links left them before linking converged
+  const strays = [];
+  for (const fill of ['11', '22']) {
+    const stray = await homeKeyringIdentity(hexToBytes(fill.repeat(32)), agent.app.logId);
+    await agent.app.admitMember({ principalHex: stray.publicKeyHex, role: 'owner', accountId: 'keyring:home', wrapKeyHex: bytesToHex(stray.wrapPublicKey) });
+    strays.push(stray.publicKeyHex);
+  }
+  assert.equal(keyrings(agent.app).length, 3);
+  const [group] = [...agent.app.session.authority.latest().registers.groups.keys()];
+  const epoch = () => agent.app.session.authority.latest().registers.groups.get(group).currentEpoch;
+  const before = epoch();
+  await agent.app.close();
+  // The next open removes them, each removal rotating the page keys
+  agent = await openAgent();
+  assert.deepEqual(keyrings(agent.app), [sealed]);
+  assert.equal(host.homeSeal.keyring, sealed, 'the seal stays');
+  assert.equal(epoch(), before + strays.length);
+  const regs = await host.service.authorityRegisters(agent.app.logId);
+  for (const stray of strays) assert.ok(regs.revoked.has(stray), 'the host holds each removal');
+  // Disconnected from Home (its keyring removed): the next link seals and admits a new one in its place
+  await agent.app.removeMember(sealed);
+  await agent.refreshRoles();
+  assert.notEqual(host.homeSeal.keyring, sealed);
+  assert.deepEqual(keyrings(agent.app), [host.homeSeal.keyring]);
+  await agent.app.close();
 });
 
 test('a copy of a page starts its own log with the parent\'s data: JSON and SQLite topics, sealed to the target device, replayed alike on another device', { timeout: 180_000 }, async () => {

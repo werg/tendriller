@@ -9,6 +9,7 @@ import { openLogPage } from '../../session/log-page.mjs';
 import { admissionExtensions } from '../../session/log-admission.mjs';
 import { homeExtensions, homePageRoutes } from '../../session/log-home.mjs';
 import { syncCentralAccess } from '../../session/log-central-access.mjs';
+import { homeSealSlot } from './helpers/home-seal.mjs';
 
 const PAGE = 'https://notes.test/', HOME = 'https://home.test/';
 const PAGE_ID = 'abcdefghijkl';
@@ -18,7 +19,8 @@ function pageHost({ owner = 'acct:owner' } = {}) {
   const identity = createLogIdentity({ accountId: 'page-sequencer' });
   const service = new LogService({ identity, store: new MemoryBytesStore() });
   const handler = createLogServiceHandler({ service, call: (method, args) => service[method](...args) }, { prefix: '/_tendril/log' });
-  let logId = null, homeInbox = null, homeSeal = null, central = null, centralOff = false;
+  let logId = null, homeInbox = null, central = null, centralOff = false;
+  const homeSeal = homeSealSlot();
   const emailBindings = new Map();
   const offer = () => (central && !centralOff ? { keyring: central.publicKeyHex, wrapKey: bytesToHex(central.wrapPublicKey) } : null);
   const owned = async (sub, request) => {
@@ -29,9 +31,9 @@ function pageHost({ owner = 'acct:owner' } = {}) {
         .filter(pk => !regs.revoked.has(pk) && effectiveRole(regs, genesis, pk) !== null)
         .map(publicKey => ({ publicKey, role: effectiveRole(regs, genesis, publicKey), accountId: regs.accounts.get(publicKey) ?? regs.settledJoins.get(publicKey) ?? null,
           ...(publicKey === genesis.creatorPublicKeyHex ? { creator: true } : {}) }));
-      return Response.json({ logId, admissionMode: regs.admissionMode, homeLinked: Boolean(homeSeal && regs.roles.has(homeSeal.keyring)), members });
+      return Response.json({ logId, admissionMode: regs.admissionMode, homeLinked: Boolean(homeSeal.seal && regs.roles.has(homeSeal.seal.keyring)), members });
     }
-    if (sub === 'home-seal') return Response.json({ seal: homeSeal });
+    if (sub === 'home-seal') return Response.json({ seal: homeSeal.seal });
     if (sub === 'invite-email') {
       const { inviteId, email } = await request.json();
       emailBindings.set(inviteId, email);
@@ -51,11 +53,7 @@ function pageHost({ owner = 'acct:owner' } = {}) {
       return Response.json({ logId, sequencerPublicKeyHex: identity.publicKeyHex, accountId: account, role: account === owner ? 'owner' : account ? 'guest' : null,
         ...(account === owner ? { homeInbox, centralAccess: offer() } : {}) });
     }
-    if (url.pathname === '/_tendril/log/home-seal') {
-      if (request.method === 'GET') return Response.json({ seal: homeSeal });
-      homeSeal = await request.json();
-      return Response.json({ ok: true });
-    }
+    if (url.pathname === '/_tendril/log/home-seal') return homeSeal.respond(request);
     if (url.pathname === '/_tendril/log/attest') {
       const { deviceHex } = await request.json();
       return Response.json(service.issueJoinAttestation(logId, { deviceHex, accountId: account, issuedAtMs: Date.now() }));

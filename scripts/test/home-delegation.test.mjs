@@ -14,6 +14,7 @@ import { openLogPage } from '../../session/log-page.mjs';
 import { admissionExtensions } from '../../session/log-admission.mjs';
 import { homeExtensions, homePageRoutes } from '../../session/log-home.mjs';
 import { homeFollowing } from '../../session/log-home-delegation.mjs';
+import { homeSealSlot } from './helpers/home-seal.mjs';
 
 const PAGE = 'https://notes.test/', HOME = 'https://home.test/', PAGE_ID = 'abcdefghijkl';
 
@@ -26,7 +27,8 @@ function host({ owner = 'acct:owner', home = null, team = false } = {}) {
   const identity = createLogIdentity({ accountId: 'sequencer' });
   const service = new LogService({ identity, store: new MemoryBytesStore() });
   const handler = createLogServiceHandler({ service, call: (method, args) => service[method](...args) }, { prefix: '/_tendril/log' });
-  let logId = null, homeSeal = null, central = null, homeInbox = null;
+  let logId = null, central = null, homeInbox = null;
+  const homeSeal = homeSealSlot();
   // The team's roster log: its only member is a keyring the host keeps; the host publishes its view
   const rosterKeyring = team ? createLogIdentity({ accountId: 'host:team-roster' }) : null;
   let rosterLogId = null;
@@ -37,7 +39,7 @@ function host({ owner = 'acct:owner', home = null, team = false } = {}) {
     sequencerPublicKeyHex: identity.publicKeyHex,
     get logId() { return logId; },
     get central() { return central; },
-    get homeSeal() { return homeSeal; },
+    get homeSeal() { return homeSeal.seal; },
     putCentral: () => { central = createLogIdentity({ accountId: 'keyring:central' }); },
     setHomeInbox: key => { homeInbox = key; },
     fetchAs: account => async (input, init = {}) => {
@@ -47,7 +49,7 @@ function host({ owner = 'acct:owner', home = null, team = false } = {}) {
         return Response.json({ logId, sequencerPublicKeyHex: identity.publicKeyHex, accountId: account, role: account === owner ? 'owner' : account ? 'guest' : null,
           ...(account === owner ? { centralAccess: offer(), homeInbox, ...(home ? { homeLogId: home.logId } : {}), ...(rosterOf() ? { rosterLogId: rosterOf() } : {}) } : {}) });
       }
-      if (url.pathname === '/_tendril/log/home-seal') return Response.json({ seal: request.method === 'GET' ? homeSeal : ((homeSeal = await request.json()), null) });
+      if (url.pathname === '/_tendril/log/home-seal') return homeSeal.respond(request);
       if (url.pathname === '/_tendril/log/attest') {
         const { deviceHex } = await request.json();
         return Response.json(service.issueJoinAttestation(logId, { deviceHex, accountId: account, issuedAtMs: Date.now() }));

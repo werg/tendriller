@@ -22,6 +22,16 @@ mode keeps none of what follows.
    the seal at the host (`PUT _tendril/log/home-seal`) and admits the keyring the secret derives
    (`keyring:home`, sealing it the keys in the same step). A device that joined a moment ago retries
    until its own keys arrive. A seal for an earlier inbox (a replaced Home) is replaced.
+   A page has one Home keyring, and the host's seal names it. The host stores a seal only while
+   its seal still names the keyring the writer saw (`replaces`), so when the agent and the owner's
+   browser link at once, one wins and the other adopts its keyring instead of admitting its own.
+   Whenever the log's `keyring:home` members differ from the sealed one, any administrator device
+   removes the others (each removal rotates the page keys, as every removal does). A sealed keyring
+   that is not on the log yet is waited for briefly, since its device admits it right after
+   sealing; one the log removed is replaced at once. Linking runs one call at a time per session.
+   The Chronolog authority does not limit an account alias to one member: the seal, not the log,
+   decides which keyring Home holds, and replacing a keyring admits the new one before removing
+   the old, so the page always has one Home can reach.
 4. **Home opens a page for a device.** A device of the account that holds no key yet shows "Open
    this notebook with your Home" / **Open via Home**. Home (a pop-up) opens itself if needed,
    confirms with the host that the page is the account's at that origin and log, fetches the seal

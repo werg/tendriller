@@ -39,7 +39,7 @@ function agentPageRoutes(context) {
     attest: deviceHex => host.request('/log/attest', { method: 'POST', body: { deviceHex } }),
     stateDefinition: body => host.request('/log/definition', { method: 'PUT', body }),
     inviteEmail: body => host.request('/log/invite-email', { method: 'POST', body }),
-    homeSeal: async body => body === undefined ? (await host.request('/log/home-seal')).seal ?? null : (await host.request('/log/home-seal', { method: 'PUT', body }), null),
+    homeSeal: async body => body === undefined ? (await host.request('/log/home-seal')).seal ?? null : host.request('/log/home-seal', { method: 'PUT', body }),
     // The Home log whose list the page follows (`homeLogId` in log/page): a managing agent sets
     // following up itself, so the page follows Home before the owner's browser opens it
     homeSource: connectLogService(`${host.base}/log/home`, { fetch: (input, init) => host.fetch(input, init), webSocket: false }),

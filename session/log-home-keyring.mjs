@@ -37,12 +37,25 @@ const wipe = keyring => { keyring.signingSeed.fill(0); keyring.wrapSecretKey.fil
 
 /**
  * Link a private page to its owner's Home, if this device administers it and Home has an inbox
- * key. `seal` reads (no argument) and stores (`{ keyring, inbox, box }`) the page's Home seal at the
- * host. A keyring sealed to an earlier inbox (a replaced Home) is replaced, rotating the page keys.
+ * key. `seal` reads (no argument) and replaces (`{ keyring, inbox, box, replaces }`) the page's
+ * Home seal at the host: the host stores it only while its seal still names `replaces` (the keyring
+ * hex, or null for none), and answers `{ stored, seal }` with the seal it holds after the call.
+ * `sealHint` is the host's `log/page` `homeSeal` (`{ keyring, inbox }` or null; undefined when the
+ * host named none): when it names this Home's keyring and that keyring is the only one on the log,
+ * linking costs no request.
+ *
+ * The host's seal decides the page's one Home keyring. Every administrator device converges on it:
+ * it removes every other `keyring:home` member (each removal rotates the page keys), mints a new
+ * keyring only when the seal names none, an earlier inbox (a replaced Home), a keyring the log
+ * removed, or one another device sealed but never admitted, and adopts the winner when another
+ * device's replacement got there first. A keyring sealed but not yet on the log is waited for
+ * (`HOME_SEAL_ADMIT_GRACE_MS`), since its device admits it right after sealing. Calls on one
+ * session run one at a time.
+ *
  * The device links only while it holds the current key of every group it belongs to, so it seals
  * them to the keyring in the same step (a device that leaves at once leaves no keyring without keys).
- * Returns `{ linked: true }` when it linked, `{ pending: true }` when it waits for its own keys,
- * else null.
+ * Returns `{ linked: true, removed }` when it changed the log, `{ pending: true }` when it waits
+ * (for its own keys, or for another device's keyring), else null.
  *
  * This is the one place a page is linked to Home. With `home` (`{ logId, source }`: Home's log id
  * and the page's route to Home's log, session/log-home-delegation.mjs) the page also follows Home's
@@ -55,38 +68,108 @@ const wipe = keyring => { keyring.signingSeed.fill(0); keyring.wrapSecretKey.fil
  * The result carries `delegation` (`delegateToHome`'s) and `roster` (`delegateToRoster`'s) when
  * those were given.
  */
-export async function linkPageToHome(app, { homeInbox, seal, home = null, roster = null }) {
+export function linkPageToHome(app, options) {
+  // One at a time per session: open, `refreshRoles` and the retry loop each link
+  const run = (linking.get(app) ?? Promise.resolve()).catch(() => {}).then(() => linkOnce(app, options));
+  linking.set(app, run);
+  void run.catch(() => {}).finally(() => { if (linking.get(app) === run) linking.delete(app); });
+  return run;
+}
+const linking = new WeakMap();
+
+async function linkOnce(app, { homeInbox, seal, sealHint, home = null, roster = null }) {
   const delegation = home ? await delegateToHome(app, { homeLogId: home.logId, source: home.source }).catch(() => null) : null;
   const followsRoster = roster ? await delegateToRoster(app, { rosterLogId: roster.logId, source: roster.source }).catch(() => null) : null;
-  const linked = await linkKeyring(app, { homeInbox, seal });
+  const linked = await linkKeyring(app, { homeInbox, seal, sealHint });
   const out = { ...(linked ?? {}), ...(delegation ? { delegation } : {}), ...(followsRoster ? { roster: followsRoster } : {}) };
   return Object.keys(out).length ? out : null;
 }
 
-async function linkKeyring(app, { homeInbox, seal }) {
+/** How long a link waits for a keyring another device sealed to appear on the log before replacing it. */
+export const HOME_SEAL_ADMIT_GRACE_MS = 30_000;
+/** The page's Home keyrings on the log (one, once linking settled). */
+export const homeKeyrings = app => app.members().filter(m => m.accountId === HOME_KEYRING_ACCOUNT);
+// Per session: the sealed keyring this device waits to see admitted, and since when
+const awaitedKeyring = new WeakMap();
+
+async function linkKeyring(app, { homeInbox, seal, sealHint }) {
   if (typeof homeInbox !== 'string' || !WRAP_KEY.test(homeInbox) || typeof seal !== 'function') return null;
   const groups = app.session.authority?.latest().registers.groups;
   if (!groups?.size || !app.can('admin') || app.admissionMode === 'approval') return null;
   const holding = [...groups].filter(([group]) => app.holdsGroup(group));
   if (!holding.length || app.status.awaitingKeys || holding.some(([group, g]) => app.session.getGroupKey(group, g.currentEpoch) === null)) return { pending: true };
   const inbox = await homeInboxId(homeInbox);
-  const current = app.members().filter(m => m.accountId === HOME_KEYRING_ACCOUNT);
-  if (current.length) {
-    const stored = await seal().catch(() => undefined);
-    // Unknown (offline) or still sealed to this Home with Home's role: nothing to do
-    if (stored === undefined || (stored && stored.inbox === inbox && current.some(m => m.principalHex === stored.keyring && m.role === HOME_KEYRING_ROLE))) return null;
+  const sealedMember = stored => stored?.inbox === inbox ? homeKeyrings(app).find(m => m.principalHex === stored.keyring) : undefined;
+  // The host's hint names this Home's keyring, and it is the only one: nothing to do
+  if (sealHint && homeKeyrings(app).length === 1 && sealedMember(sealHint)?.role === HOME_KEYRING_ROLE) return null;
+  let stored = await seal().catch(() => undefined);
+  if (stored === undefined) return null; // offline: the next open links
+  let synced = false;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    let sealed = sealedMember(stored);
+    // A keyring another device sealed a moment ago: that device admits it right after sealing
+    if (!sealed && !synced && stored?.inbox === inbox && !removedFromLog(app, stored.keyring)) {
+      synced = true;
+      await app.sync().catch(() => {});
+      sealed = sealedMember(stored);
+    }
+    if (sealed?.role === HOME_KEYRING_ROLE) {
+      awaitedKeyring.delete(app);
+      const removed = await retireOtherKeyrings(app, sealed.principalHex);
+      return removed.length ? { linked: true, removed } : null;
+    }
+    if (stored?.inbox === inbox && !sealed && awaitingAdmission(app, stored.keyring)) return { pending: true };
+    // None sealed, sealed to an earlier inbox, an older (reader) link, removed, or never admitted: replace it
+    const answer = await replaceKeyring(app, { homeInbox, inbox, seal, replaces: stored?.keyring ?? null });
+    if (answer.linked) return answer;
+    stored = answer.seal; // another device's replacement got there first: adopt it
   }
+  return { pending: true };
+}
+
+/** Whether the log removed this member (a keyring that was linked, then removed). */
+const removedFromLog = (app, principalHex) => app.session.authority?.latest().registers.revoked?.has(principalHex) === true;
+
+/** Whether to keep waiting for a keyring the seal names to appear on the log. */
+function awaitingAdmission(app, keyring) {
+  if (removedFromLog(app, keyring)) return false;
+  const seen = awaitedKeyring.get(app);
+  if (seen?.keyring !== keyring) {
+    awaitedKeyring.set(app, { keyring, sinceMs: Date.now() });
+    return true;
+  }
+  return Date.now() - seen.sinceMs < HOME_SEAL_ADMIT_GRACE_MS;
+}
+
+/** Remove every Home keyring but `keep` (each removal rotates the page keys). */
+async function retireOtherKeyrings(app, keep) {
+  const removed = [];
+  for (const m of homeKeyrings(app)) {
+    if (m.principalHex === keep) continue;
+    await app.removeMember(m.principalHex);
+    removed.push(m.principalHex);
+  }
+  return removed;
+}
+
+/**
+ * Mint a keyring and seal its secret to Home in place of `replaces`. When the host still held that
+ * seal, admit the keyring and retire the others: `{ linked: true, removed }`. Else `{ seal }`: the
+ * seal the host holds instead.
+ */
+async function replaceKeyring(app, { homeInbox, inbox, seal, replaces }) {
   const secret = crypto.getRandomValues(new Uint8Array(32));
   let keyring;
   try {
     keyring = await homeKeyringIdentity(secret, app.logId);
     const box = await sealKeyBytes(homeInbox, secret, HOME_SEAL_DOMAIN, sealContext(app.logId, keyring.publicKeyHex));
     // The seal first: a keyring on the log is never left without a way for Home to reach it
-    await seal({ keyring: keyring.publicKeyHex, inbox, box });
+    const answer = await seal({ keyring: keyring.publicKeyHex, inbox, box, replaces });
+    if (!answer?.stored) return { seal: answer?.seal ?? null };
     // An owner, its wrap key in the same fact: members seal it every epoch's keys from now on
     await app.admitMember({ principalHex: keyring.publicKeyHex, role: HOME_KEYRING_ROLE, accountId: HOME_KEYRING_ACCOUNT, wrapKeyHex: bytesToHex(keyring.wrapPublicKey) });
-    for (const m of current) await app.removeMember(m.principalHex);
-    return { linked: true };
+    awaitedKeyring.delete(app);
+    return { linked: true, removed: await retireOtherKeyrings(app, keyring.publicKeyHex) };
   } finally {
     secret.fill(0);
     if (keyring) wipe(keyring);

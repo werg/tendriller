@@ -265,8 +265,9 @@ export function watchAccountRoles(app, refreshRoles, { delayMs = 2_000, onError 
  * - `definition`, `stateDefinition`: the app's commands and queries, which the owner's device (or
  *   an agent that manages the page) states to the host for hosted MCP (default route: the page
  *   origin's `_tendril/log/definition`).
- * - `homeSeal(body?)`: reads (no body) or stores the page's Home seal (session/log-home-keyring.mjs;
- *   default route: the page origin's `_tendril/log/home-seal`). An administrator links a private
+ * - `homeSeal(body?)`: reads (no body) or replaces the page's Home seal (`{ keyring, inbox, box,
+ *   replaces }`, answering `{ stored, seal }`; session/log-home-keyring.mjs; default route: the
+ *   page origin's `_tendril/log/home-seal`). An administrator links a private
  *   page to the owner's Home with it when the host names the Home's inbox key (`homeInbox`).
  * - `homeSource`: the route to the Home log whose list of people the page follows (`homeLogId` in
  *   `log/page`; default: the page origin's `_tendril/log/home/*`; an agent passes its page API's
@@ -484,22 +485,16 @@ export async function openLogPage({
     if (page.agents) await syncAgentRoles(app, page.agents, page.hosted).catch(() => {});
     if (page.owner) await syncOwnerRole(app, page.owner).catch(() => {});
     // Link a private page to the owner's Home, so a new device of the account opens it through Home.
-    // The host's `log/page` answer names the stored seal's keyring and inbox (`homeSeal`), which is
-    // all linking checks: reading it then needs no request of its own
-    let sealKnown;
-    const sealRoute = givenHomeSeal ?? (async body => {
+    // The host's `log/page` answer names the stored seal's keyring and inbox (`homeSeal`): when the
+    // log agrees with it, linking needs no request of its own
+    const homeSeal = givenHomeSeal ?? (async body => {
       const res = await pageFetch(new URL('_tendril/log/home-seal', base), body === undefined ? {} : {
         method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
       });
       if (!res.ok) throw Object.assign(Error(`The page's Home seal failed (${res.status})`), { code: 'PAGE_HOME_SEAL_FAILED' });
-      return body === undefined ? (await res.json()).seal ?? null : null;
+      const answer = await res.json();
+      return body === undefined ? answer.seal ?? null : answer;
     });
-    const homeSeal = async body => {
-      if (body === undefined && sealKnown !== undefined) return sealKnown;
-      const out = await sealRoute(body);
-      if (body !== undefined) sealKnown = { keyring: body.keyring, inbox: body.inbox };
-      return out;
-    };
     // The owner's Home log through the page's host (`_tendril/log/home/*`; an agent's own route to
     // it, `homeSource`): the page follows its list. A team's page and the team's Home follow the
     // team's roster log too (`_tendril/log/roster/*`, `rosterSource`)
@@ -508,11 +503,10 @@ export async function openLogPage({
     // A device that joined a moment ago links once its own keys arrive (it seals them to Home's keyring)
     let linkRetry = null;
     const linkHome = async info => {
-      sealKnown = info && 'homeSeal' in info ? info.homeSeal : undefined;
       if (!info?.homeInbox && !info?.homeLogId && !info?.rosterLogId) return;
       const home = info.homeLogId ? { logId: info.homeLogId, source: homeSource } : null;
       const roster = info.rosterLogId ? { logId: info.rosterLogId, source: rosterSource } : null;
-      const link = () => linkPageToHome(app, { homeInbox: info.homeInbox, seal: homeSeal, home, roster }).catch(() => null);
+      const link = () => linkPageToHome(app, { homeInbox: info.homeInbox, seal: homeSeal, sealHint: info.homeSeal, home, roster }).catch(() => null);
       if ((await link())?.pending !== true || linkRetry) return;
       linkRetry = (async () => {
         for (let tries = 0; tries < 200 && app.status.phase !== 'closed'; tries++) {
