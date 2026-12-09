@@ -302,7 +302,9 @@ const admissionState: unknown = await attached.session.extensions.call('admissio
 void admissionState;
 const inspector=createTransportDiagnostics(attached.session);
 const transportReport:TransportDiagnosticReport=await inspector.refresh();
-const oneShot:TransportDiagnosticReport=await readTransportDiagnostics(app);
+const oneShot:TransportDiagnosticReport=await readTransportDiagnostics(attached.session);
+// @ts-expect-error A bare log session has no owner extensions: links are read from the page's owner session.
+void readTransportDiagnostics(app);
 window.tendril.transport.install(attached.session);
 void transportReport;void oneShot;inspector.close();
 await attached.detach();

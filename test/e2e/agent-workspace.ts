@@ -64,12 +64,19 @@ export async function createAgentWorkspace(prefix = 'tendriller-e2e-ws-'): Promi
   let program: ReturnType<typeof startAgentProgram> | undefined;
 
   const tendrilRaw = async (...args: string[]) => {
-    return execute(process.execPath, ['--import', preload, cli, ...args], {
-      cwd: app,
-      timeout: 120_000,
-      maxBuffer: 16 * 1024 * 1024,
-      env: { ...process.env, TENDRIL_SESSION: '', CLAUDE_CODE_SESSION_ID: '' },
-    });
+    try {
+      return await execute(process.execPath, ['--import', preload, cli, ...args], {
+        cwd: app,
+        timeout: 120_000,
+        maxBuffer: 16 * 1024 * 1024,
+        env: { ...process.env, TENDRIL_SESSION: '', CLAUDE_CODE_SESSION_ID: '' },
+      });
+    } catch (error: any) {
+      // A failed command's message names only the command: carry what it printed and how it ended.
+      const tail = (text: unknown) => String(text ?? '').trim().slice(-4000);
+      error.message += `\n(${error.killed ? `killed by ${error.signal}` : `exit ${error.code}`})\nstdout: ${tail(error.stdout)}\nstderr: ${tail(error.stderr)}`;
+      throw error;
+    }
   };
 
   const tendril = async (...args: string[]) => {
