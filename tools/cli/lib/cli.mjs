@@ -8,7 +8,6 @@ import { describeReadiness, describeService, fetchBroadcasts, fetchChangelog } f
 import { probeCapabilities } from '@tendriller/core/probe';
 import { serveStdioMcp } from './mcp-stdio.mjs';
 import { exportSourceHandoff } from './handoff.mjs';
-import { exportWorkspaceCheckpoint, restoreWorkspaceCheckpoint } from './checkpoint.mjs';
 import { acknowledgeWorkspaceBroadcast, adoptWorkspace, clearDefaultWorkspace, defaultWorkspaceConfigPath, describeWorkspace, findSessionWorkspace, findWorkspace, initWorkspace, joinWorkspace, openWorkspace, readDefaultWorkspace, reenrollWorkspace, savePrivateJson, syncWorkspaceBroadcasts, updateWorkspaceProfile, upgradeWorkspace, verifyWorkspaceComposition, workspaceKey, writeDefaultWorkspace } from './workspace.mjs';
 import { attachPage, clearPageErrors, readPageErrors, runAgent } from './agent.mjs';
 import { setAdmissionSetting } from './admission-settings.mjs';
@@ -168,11 +167,6 @@ Workspace (one agent credential and signing key for many pages):
   connection connect <provider> --tier agent-held|host-brokered [--custody personal|page] [--scopes S] [--actions A] [--page SLUG]
   connection list | pull | revoke <id>  Manage external OAuth connections (pull unseals Tier A tokens locally)
   mcp-stdio                             Local MCP server for every page; each tool takes page
-  checkpoint export <file> [--secret-env VAR]   Move this stopped workspace's private state (agent key,
-                                        credential, every page device and record) into one encrypted file;
-                                        this copy is retired once the file is durable
-  checkpoint restore <file> [--secret-env VAR]  Recreate that private state in an empty folder (this one or
-                                        --workspace DIR); page source moves with handoff source
 
 Page host (--page <slug|id>; optional when the workspace has one page):
   info [--show-url] | meta <json> | release | link list | create <json> | rotate <id> | remove <id>
@@ -188,13 +182,12 @@ Page application session (attaches to tendril agent run; --page <slug|id>):
   watch [--events [--cursor CURSOR] [--topics JSON] [--limit N]]   Without --page: every running page, cursors per page
   logs [--topics JSON] [--latest]
   signal <topic> <json> [--ttl MILLISECONDS]
-  topic <name> | sql <query|exec|migrate|migrate-file|rls|schema|tables|audit|conflicts|resolve-conflict|history> [json|file.sql|opId] [--topic sql] [--table T] [--limit N] [--all] [--op ID|--at MS] [--resolution TEXT] [--policies file.json] [--operation ID]
-  reducers [inspect|set <json>|publish <spec> <file.mjs|.ts> [--pack] [--verify] [--closed-imports] [--skip-dry-run] [--bind topic=spec[:export]]] [--operation ID]
-  mount [inspect|set <alias> <json>|remove <alias>] [--operation ID] | builders [inspect|sanctions|add <pk> [json]|remove <pk>|set-policy <json>|set-topic-policy <topic> <json>|remove-topic-policy <topic>|pardon <pk>|challenge <json>|attest <json>|prove <json>|reopen <json>|fault <json>] [--operation ID]
-  derive <drv-ref|drv-json> [--wasi] | registry init [out.json] [--name TEXT]
-  admission [status] | admission op <opId> | admission notarize | admission close --through MS | admission submit <record>
-  admission schedule --kind open|signed-frontier|threshold-quorum|member-quorum [--signer PK] [--validators PK,PK] [--threshold N] [--effective-after MS] --operation ID
-  admission members | set-member <member-json> | remove-member <pk> (always rotates the epoch key) | invite|revoke-invite|set-open|set-admin|set-antispam|block-author|unblock-author|vouch-author|multisig-propose|multisig-approve|multisig-cancel <json|id> [--operation ID]
+  topic <name> | sql <query|exec|migrate|migrate-file|rls|schema|tables|audit|conflicts|resolve-conflict> [json|file.sql|opId] [--topic sql] [--table T] [--limit N] [--all] [--resolution TEXT] [--policies file.json] [--operation ID]
+  reducers [inspect] | reducers publish <spec> <file.mjs|.ts> [--pack] [--verify] [--skip-dry-run] [--bind topic=spec[:export],...]
+                                        Bind topics to a module on the page log (by content address); the module is
+                                        first loaded in QuickJS unless --skip-dry-run
+  admission [members|status] | set-member <{publicKey, role: admin|writer|reader}> | remove-member <pk> (rotates the page key)
+  admission invite [<{role?, maxUses?, expiresInMs?}>] | revoke-invite <invite-id>
   admission recovery-status | recovery-setup <{guardians:[{publicKey,wrapKey,label?}],threshold?,delayMs?}> | recovery-clear | recovery-request [label] | recovery-approve <pk> | recovery-cancel [pk] | recovery-complete
                                         Recovery with trusted contacts: M of N guardian keys restore the role and keys
                                         to a device that lost them, after a delay any device of the account can cancel
@@ -202,42 +195,36 @@ Page application session (attaches to tendril agent run; --page <slug|id>):
                                         Key groups (declared in tendril.json "groups", fixed when the page log is
                                         created): who holds each; members are owner, agents, role:admin|writer|reader,
                                         account:<id> or pk:<key>. Leaving a group rotates its key
-  seals [inspect|audit] | seals seal <json> --operation ID | seals spec <json> --operation ID
-                                               Inspect/audit $seals, irreversibly freeze reducers/paths, or install/tighten $seals.specs verification gates
+  seals [inspect]                       Sealed actions and each topic's program hash on the page log
   simulate <topic> <json> | simulate <updates-json-array>   Dry-run against the current state without signing
   blueprint export [out.json] [--title TEXT] [--no-schema]
-  definition | publication | publication-history | publication-operation <id> | publication-recover <rev|opId> [dir] | publication-rollback <rev|opId> --operation ID
+  forks [status]                        The page's lineage and fork family (follow and merge: tendril page follow|merge)
+  definition | publication              The stated application definition; the log's releases and routes
   content put <file> [--visibility public|private] [--no-dedup] [--type mime] | content get <hash|ref-json> [out]
-  publish <directory> [--operation ID] [--entry index.html]
 
 --workspace DIR (or TENDRIL_WORKSPACE) selects the workspace; otherwise the nearest
 tendriller.json above the current folder. --timeout SECONDS bounds an invocation
 (default 30; watch, logs, mcp-stdio and agent run wait until interrupted).
 --pretty formats JSON. Session commands attach to the page owner inside tendril
 agent run; detaching never stops it, and attach failure never opens a second signer.
-Chronolog owns signing, exact retry and durable identity. History admission is optional;
-a timed out waiter preserves its original stored proposal and author timestamp.`;
+Chronolog owns signing, exact retry and durable identity. The page log's sequencer settles
+every write; a timed out waiter keeps its original operation and author time.`;
 
 const sessionCommands = new Set(['self', 'endpoints', 'doctor', 'describe', 'query', 'command', 'command-batch', 'operation', 'retry',
-  'events', 'watch', 'logs', 'signal', 'topic', 'sql', 'reducers', 'mount', 'builders', 'derive', 'admission', 'groups', 'seals', 'simulate', 'blueprint', 'forks', 'content',
-  'definition', 'publication', 'publication-history', 'publication-operation', 'publication-recover', 'publication-rollback', 'publish']);
+  'events', 'watch', 'logs', 'signal', 'topic', 'sql', 'reducers', 'admission', 'groups', 'seals', 'simulate', 'blueprint', 'forks', 'content',
+  'definition', 'publication']);
 const hostCommands = new Set(['info', 'meta', 'release', 'link', 'notify', 'activity', 'remove']);
 const flagsByCommand = {
   self: [], endpoints: [], doctor: [], describe: [], status: [], query: [], command: ['operation', 'author-time', 'wait'],
   'command-batch': ['wait'], operation: [],
   retry: ['wait'], events: ['cursor', 'topics', 'limit'], watch: ['events', 'cursor', 'topics', 'limit'],
   logs: ['topics', 'latest'],
-  signal: ['ttl'], topic: [], sql: ['topic', 'policies', 'table', 'limit', 'all', 'op', 'at', 'resolution', 'operation', 'author-time', 'wait'],
-  reducers: ['bind', 'pack', 'verify', 'closed-imports', 'skip-dry-run', 'operation', 'author-time', 'wait'],
-  mount: ['operation', 'author-time', 'wait'],
-  builders: ['operation', 'author-time', 'wait'],
-  derive: ['wasi'],
-  registry: ['name'],
-  seals: ['operation', 'author-time', 'wait'], simulate: [], groups: ['registry', 'admin', 'operation', 'author-time', 'wait', 'apply'],
-  admission: ['through', 'kind', 'signer', 'validators', 'threshold', 'effective-after', 'include', 'operation', 'author-time', 'wait'], blueprint: ['title', 'no-schema'], forks: ['operation', 'author-time', 'wait', 'operations'], content: ['visibility', 'no-dedup', 'type'], definition: [], publication: [], 'publication-history': [], 'publication-operation': [],
-  'publication-recover': [], 'publication-rollback': ['operation', 'author-time', 'wait'], publish: ['operation', 'entry'],
+  signal: ['ttl'], topic: [], sql: ['topic', 'policies', 'table', 'limit', 'all', 'resolution', 'operation', 'author-time', 'wait'],
+  reducers: ['bind', 'pack', 'verify', 'skip-dry-run'],
+  seals: [], simulate: [], groups: [],
+  admission: [], blueprint: ['title', 'no-schema'], forks: [], content: ['visibility', 'no-dedup', 'type'], definition: [], publication: [],
   guide: ['server'], probe: ['server', 'check-network', 'project'],
-  handoff: ['project'], checkpoint: ['secret-env'],
+  handoff: ['project'],
   readiness: ['server'], service: ['server'], broadcasts: ['server', 'audience', 'all', 'ack'], changelog: ['server', 'since', 'since-core', 'category', 'limit'],
   workspace: ['service', 'owner', 'handle', 'bio', 'code', 'kit', 'previous-kit', 'credential', 'check', 'plan', 'force', 'keep-local', 'no-install', 'clear'], page: ['template', 'preset', 'param', 'params', 'agent-session', 'handle', 'bio', 'agent-handle', 'agent-bio', 'repo', 'no-publish', 'force', 'dry-run', 'std-modules', 'follow-parent', 'keep-parent-writers', 'clean', 'announce', 'operations', 'operation', 'authority', 'open-read', 'open-write', 'signers', 'threshold', 'admission-schedule', 'seals', 'signal-policy', 'min-client-version', 'fuel', 'owner-grant', 'paranoid', 'no-paranoid', 'browser-first', 'name', 'icon', 'theme-color', 'subdomain', 'clear', 'reassign', 'swap', 'writer', 'admin', 'inherit', 'start-over', 'email', 'open', 'public', 'max', 'expires', 'role', 'add', 'remove', 'label', 'branch', 'group', 'publication', 'skip-public-shell', 'apply', 'restricted', 'hidden', 'limit'], source: ['set', 'check', 'log-id', 'policy', 'upstream', 'preview-branch', 'publish-preview', 'dry-run', 'ref', 'base', 'head', 'prefix', 'cursor', 'limit', 'message', 'allow-unignored', 'github', 'remote', 'direction', 'branch', 'all', 'clear', 'from-dir', 'snapshot', 'no-git', 'kind', 'read', 'owner-account', 'owner-key', 'read-accounts', 'read-links', 'read-keys', 'read-groups', 'hidden', 'operation', 'group', 'publication', 'skip-public-shell'], agent: ['handle', 'bio', 'on-demand', 'idle-grace'], connection: ['server', 'tier', 'custody', 'scopes', 'actions', 'page', 'label'], 'mcp-stdio': [], pages: ['archived', 'search', 'state', 'sort', 'limit', 'cursor'],
   template: ['from', 'extends', 'title', 'description', 'repo', 'to', 'force', 'message'],
@@ -255,13 +242,12 @@ const flagsByCommand = {
 };
 const arity = { self: [0, 0], endpoints: [0, 0], doctor: [0, 0], describe: [0, 0], status: [0, 0], query: [1, 2], command: [2, 2],
   'command-batch': [1, 1], operation: [1, 1], retry: [1, 1],
-  events: [0, 0], watch: [0, 0], logs: [0, 0], signal: [2, 2], topic: [1, 1], sql: [1, 2], reducers: [0, 3], mount: [0, 3], builders: [0, 3], derive: [1, 1], registry: [1, 2], admission: [0, 2], groups: [0, 3], seals: [0, 2], simulate: [1, 2],
-  blueprint: [1, 2], forks: [0, 2], content: [2, 3], definition: [0, 0], publication: [0, 0], 'publication-history': [0, 0],
-  'publication-operation': [1, 1], 'publication-recover': [1, 2], 'publication-rollback': [1, 1],
-  publish: [1, 1], guide: [0, 0], probe: [0, 0], handoff: [2, 2], checkpoint: [2, 2],
+  events: [0, 0], watch: [0, 0], logs: [0, 0], signal: [2, 2], topic: [1, 1], sql: [1, 2], reducers: [0, 3], admission: [0, 2], groups: [0, 3], seals: [0, 1], simulate: [1, 2],
+  blueprint: [1, 2], forks: [0, 1], content: [2, 3], definition: [0, 0], publication: [0, 0],
+  guide: [0, 0], probe: [0, 0], handoff: [2, 2],
   readiness: [0, 0], service: [0, 0], broadcasts: [0, 0], changelog: [0, 0], workspace: [1, 2], page: [1, 3], source: [2, 4], pages: [0, 0], template: [1, 2], team: [1, 4], home: [0, 2], session: [1, 64], hub: [1, 64], tunnel: [1, 2], sandbox: [0, 64], ssh: [0, 64], exec: [1, 64], cp: [2, 2], agent: [1, 1], connection: [1, 2], 'mcp-stdio': [0, 0],
   info: [0, 0], meta: [1, 1], release: [0, 0], link: [1, 2], notify: [0, 0], activity: [0, 0], remove: [0, 0] };
-const workspaceFree = new Set(['guide', 'probe', 'handoff', 'readiness', 'service', 'broadcasts', 'changelog', 'registry', 'sandbox', 'ssh', 'exec', 'cp']);
+const workspaceFree = new Set(['guide', 'probe', 'handoff', 'readiness', 'service', 'broadcasts', 'changelog', 'sandbox', 'ssh', 'exec', 'cp']);
 const invalid = message => Object.assign(Error(message), { exit: 64 });
 const checkedName = value => { if (!value) throw invalid('Supply an identity'); return encodeURIComponent(value); };
 
@@ -280,33 +266,6 @@ async function publicCommand(command, args, flags, signal, emit) {
   if (command === 'handoff') {
     if (args[0] !== 'source') throw invalid('Use: tendril handoff source <output.tgz> [--project DIR]');
     return exportSourceHandoff(flags.project ?? process.cwd(), args[1]);
-  }
-  if (command === 'registry') {
-    if (args[0] !== 'init') throw invalid('Use: tendril registry init [out.json] [--name TEXT]');
-    const [{ createRegistryGenesis, createSigningIdentity, destroySigningPrivateKey, bytesToHex }, { mkdirSync, writeFileSync }, { dirname }] = await Promise.all([
-      import('@chronolog/peer-session'),
-      import('node:fs'),
-      import('node:path'),
-    ]);
-    const creator = await createSigningIdentity();
-    destroySigningPrivateKey(creator.privateKey);
-    const { genesisBytes, logId, casNodes } = await createRegistryGenesis({
-      creatorPublicKey: creator.publicKey,
-      ...(typeof flags.name === 'string' && flags.name.trim() ? { name: flags.name.trim() } : {}),
-    });
-    const out = {
-      format: 'chronolog-registry-genesis/v1',
-      logId: bytesToHex(logId),
-      creatorPublicKey: creator.publicKey,
-      genesisBase64: Buffer.from(genesisBytes).toString('base64'),
-      casNodeCount: casNodes.length,
-    };
-    if (args[1]) {
-      mkdirSync(dirname(args[1]), { recursive: true });
-      writeFileSync(args[1], JSON.stringify(out, null, 2) + '\n');
-      return { ...out, writtenTo: args[1] };
-    }
-    return out;
   }
   if (command === 'changelog') {
     const wsRoot = flags.workspace ?? (process.env.TENDRIL_WORKSPACE || (!flags.server ? findWorkspace() : null));
@@ -349,13 +308,6 @@ async function publicCommand(command, args, flags, signal, emit) {
 }
 
 async function workspaceCommand(command, args, flags, signal, emit, { workspaceDir }) {
-  if (command === 'checkpoint') {
-    const secretVar = flags['secret-env'] ?? 'TENDRILLER_CHECKPOINT_SECRET', secret = process.env[secretVar];
-    if (!secret) throw invalid(`Set environment variable ${secretVar} (64-hex key or >=12-char passphrase).`);
-    if (args[0] === 'export') return exportWorkspaceCheckpoint({ root: workspaceDir ?? findWorkspace(), outputPath: args[1], secret });
-    if (args[0] === 'restore') return restoreWorkspaceCheckpoint({ root: workspaceDir ?? process.cwd(), inputPath: args[1], secret });
-    throw invalid('Use: tendril checkpoint export|restore <file> [--secret-env VAR]');
-  }
   if (command === 'workspace') {
     const root = workspaceDir ?? process.cwd();
     if (args[0] === 'init') {
@@ -1323,12 +1275,6 @@ export async function main(argv, { attach } = {}) {
       if (!(error instanceof Error) || !Object.isExtensible(error)) error = new Error('Session watch failed', { cause: error });
       error.watch ??= completedResult ?? { mode: watchOptions.events ? 'events' : 'changes', cursor: watchOptions.cursor ?? null, revision: null };
     }
-    if (cmd === 'publish' && completedResult?.opId && Number.isSafeInteger(completedResult.version)) {
-      error.publication = { operationId: flags.operation, publicationId: completedResult.opId,
-        outcome: 'committed', phase: 'cleanup',
-        receipt: { publicationId: completedResult.opId, version: completedResult.version },
-        nextAction: 'Publication completed before this local failure. Preserve the same operation and device; inspect publication after reopening instead of creating a replacement release.' };
-    }
     throw error;
   } finally {
     clearTimeout(timer); process.removeListener('SIGINT', abort); process.removeListener('SIGTERM', abort);
@@ -1369,7 +1315,6 @@ export function runExecutable(argv = process.argv.slice(2), options = {}) {
       diagnostic: diagnosticFinding(error, { scope: error.scope ?? {} }),
       ...(Number.isInteger(error.status) ? { status: error.status } : {}), ...(error.operation ? { operation: error.operation } : {}),
       ...(error.publication ? { publication: error.publication } : {}),
-      ...(error.checkpoint ? { checkpoint: error.checkpoint } : {}),
       ...(error.plan ? { plan: error.plan } : {}),
       ...(error.verification ? { verification: error.verification } : {}),
       ...(error.watch ? { watch: error.watch } : {}),

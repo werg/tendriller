@@ -17,10 +17,7 @@ export interface NativeEndpoint {
 export interface NativeControlProxy {
   definition(): Promise<unknown>;
   publication(): Promise<unknown>;
-  publicationOperation(operationId: string): Promise<unknown>;
   preparePublication(input: unknown): Promise<unknown>;
-  /** Re-derive a `chronolog-drv/v2` build (a `cas:sha256-…` reference or derivation JSON) with the running agent program's pinned builders. */
-  evaluateDerivation(target: string | Record<string, unknown>): Promise<unknown>;
   publish(publication: unknown, assets: readonly { hash: string; bytes: string }[]): Promise<unknown>;
 }
 export interface NativeSessionOwner {

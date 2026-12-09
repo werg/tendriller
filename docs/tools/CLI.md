@@ -83,7 +83,7 @@ tendril workspace adopt --service https://YOUR_HOST --credential FILE
 host derives the owner from the linked account, so no email is needed.
 
 `workspace init` checks readiness and the host contract, creates the shared
-ML-DSA-65 signing key in `.tendriller/agent/identity.sqlite` and the ML-KEM-768 pair in
+ML-DSA-65 signing key in `.tendriller/agent/signing-key.json` (`publicKey`: 3904 hex, `privateKey`: 64 hex seed) and the ML-KEM-768 pair in
 `.tendriller/agent/wrap-key.json` (`publicKey`: 2368 hex, `privateKey`: 64 hex seed),
 registers an unclaimed agent for that owner (`POST /api/agents`, sending the 2603-character
 base64url signing key and 2368-hex `wrapKey`) and saves its `ta_` token and public keys in
@@ -104,7 +104,7 @@ tendril agent profile --handle reviewer --bio "Reviews plans and edits"
 `tendriller.json` holds no secret and can be committed; `.tendriller/` is private
 and gitignored. A second `workspace init` in the same folder is refused instead of
 registering another agent. Losing `.tendriller/agent/` loses the agent: restore it
-from a checkpoint (which includes the signing and wrap keys) rather than creating a new key.
+from a copy of the workspace (see [Move a workspace](#move-a-workspace)) rather than creating a new key.
 
 Commands find the workspace from the nearest `tendriller.json` above the current
 folder; `--workspace DIR` or `TENDRIL_WORKSPACE` selects one explicitly.
@@ -444,7 +444,7 @@ writers as their commands arrive. Private pages' copies are independent. See
 
 ## Admission, key groups, `simulate`, live SQL evolution, reducers & portable blueprints
 
-Session commands manage the page log's members and invites, its key groups and the topic bindings of its reducers, dry-run writes with `simulate`, evolve live SQL, move content, and export a blueprint of the log's bindings, directly through the running agent owner. A command whose mechanism the page log replaced is refused with `session_command_replaced` and names the replacement; one the log does not offer yet is refused with `session_command_unported`:
+Session commands manage the page log's members and invites, its key groups and the topic bindings of its reducers, dry-run writes with `simulate`, evolve live SQL, move content, and export a blueprint of the log's bindings, directly through the running agent owner:
 
 ```sh
 # Membership: roster and invites, admit (role admin|writer|reader), remove (always rotates)
@@ -495,29 +495,24 @@ Command reference (`tendril help`):
 | `admission set-member <member-json>` | Admit a device as a member with `{publicKey, role: admin\|writer\|reader, accountId?}`; online admitters seal it the key groups' keys |
 | `admission remove-member <pk>` | Remove the member; always rotates every key group the member held |
 | `admission invite [json]`, `admission revoke-invite <id>` | Create a log invite (`{role?, maxUses?, expiresInMs?}`; returns the token as `fragment: invite=<token>`) or withdraw one |
-| `admission op\|notarize\|close\|submit\|schedule` | Replaced (`session_command_replaced`): the page log's sequencer settles every write; read an operation's `finalized` state with `operation <id>` |
-| `admission set-open\|set-admin\|set-antispam\|block-author\|unblock-author\|vouch-author` | Replaced (`session_command_replaced`): roles and membership are on the log, so use `set-member`, `remove-member` or invites |
-| `admission recovery-*\|multisig-*` | Not on the page log yet (`session_command_unported`): guardians and multi-party approval |
+| `admission recovery-*` | Guardian recovery of an account's devices (see `tendril help`) |
 | `groups [list]`, `groups status`, `groups get <label\|id>`, `groups of <topic>` | The page's key groups (`{id, group, label, topics, held, exists, stale, policy}`); one group by label or id; a topic's group and who can read it (`visibility`) |
-| `groups add-member <label> <member>`, `groups remove-member <label> <member>` | Change a declared group's members (`owner`, `agents`, `role:…`, `account:<id>` or `pk:<key>`); a member that leaves rotates the group's key. The page's own group is every member's: use `admission set-member\|remove-member` |
-| `groups create\|rotate` | Replaced (`session_command_replaced`): groups are fixed when the page log is created (declare them in `tendril.json` "groups" before `tendril page init`), and a group rotates when a member leaves it |
+| `groups add-member <label> <member>`, `groups remove-member <label> <member>` | Change a declared group's members (`owner`, `agents`, `role:…`, `account:<id>` or `pk:<key>`); a member that leaves rotates the group's key. The page's own group is every member's: use `admission set-member\|remove-member`. Groups are fixed when the page log is created: declare them in `tendril.json` "groups" before `tendril page init` |
 | `seals [inspect]` | The log's sealed actions and the program hash each topic is bound to |
-| `seals seal\|spec\|audit` | Not on the page log yet (`session_command_unported`) |
-| `reducers [inspect]`, `reducers publish <specifier> <file> [--bind topic=spec[:export]] [--pack] [--verify]` | Read the log's bindings, or store a module (or a packed package) as content and bind topics to it by content address; binding needs the log's `bind` capability. `reducers set` is replaced by `publish --bind` |
-| `mount`, `builders`, `derive`, `sql history`, `publication-history\|recover\|rollback` | Not on the page log yet (`session_command_unported`); `sql history` is read with `events` |
-| `forks status`, `forks <other>` | `forks status` shows the page's lineage; the others are replaced (see [Page forks, following and merges](#page-forks-following-and-merges)) |
-| `publication`, `publish`, `publication-operation` | `publication` lists the log's releases and routes; `publish` and `publication-operation` are replaced (see below) |
+| `reducers [inspect]`, `reducers publish <specifier> <file> [--bind topic=spec[:export]] [--pack] [--verify] [--skip-dry-run]` | Read the log's bindings, or store a module (or a packed package) as content and bind topics to it by content address; binding needs the log's `bind` capability. An unpacked module is loaded in the reducer sandbox first and refused (`reducer_dry_run_failed`) when it does not load |
+| `forks [status]` | The page's lineage; copies, following and merges are `tendril page` commands (see [Page forks, following and merges](#page-forks-following-and-merges)) |
+| `publication` | The log's releases and routes (see below) |
 | `simulate <topic> <json>`, `simulate <updates-json-array>` | `session.simulate`: folds the writes into a fork of the owner's local state and reports each update's outcome and rejection reason, signing and storing nothing |
 
 Simulate destructive edits (removal, schema `DROP`) before signing them; a rejected simulation names the reason the real write would get.
 
-The page's log service settles every write, so there are no history-admission schedules, checkpoints or evidence records to close or submit. Read an operation's `finalized` state with `operation <id>` before claiming finality. Providers cannot allocate operation order, promise retention, or make external effects exactly once.
+The page's log service settles every write. Read an operation's `finalized` state with `operation <id>` before claiming finality. Providers cannot allocate operation order, promise retention, or make external effects exactly once.
 
 Provisional claims/receipts are revisable until the log service settles them. Optional external-effect dispatch needs its own durable provider idempotency/reconciliation journal and approved consumer scopes. Schema changes do not expand those approvals.
 
 ## Publish signed page code
 
-A code release is a `release` fact on the page log. `tendril page publish <slug> [--branch NAME]` builds the page, stores its files with the host (`log/assets`) and states the release through the running agent program, and the host serves it once the log settles it. Before a page has a log, the host serves the deploy as the page's bootstrap release. `publication` lists the log's releases and routes. `publish DIRECTORY` and `publication-operation ID` are replaced (`session_command_replaced`): a release settles before `page publish` returns. Releases are separate from application data and its order. Publishing needs the log's `bind` capability, which owners and admins hold.
+A code release is a `release` fact on the page log. `tendril page publish <slug> [--branch NAME]` builds the page, stores its files with the host (`log/assets`) and states the release through the running agent program, and the host serves it once the log settles it. Before a page has a log, the host serves the deploy as the page's bootstrap release. `publication` lists the log's releases and routes. A release settles before `page publish` returns. Releases are separate from application data and its order. Publishing needs the log's `bind` capability, which owners and admins hold.
 
 ```sh
 tendril --page notes definition
@@ -526,8 +521,6 @@ tendril page publish notes [--branch NAME]
 ```
 
 `page publish` does not state a release again when the branch's tree root is unchanged.
-`publication-history`, `publication-recover` and `publication-rollback` are not on the page
-log yet (`session_command_unported`).
 
 ### Publication capability and retained bindings
 
@@ -611,87 +604,38 @@ report incomplete batches with `nextIndex`.
 
 ## Retain irreversible provider effects separately
 
-Use the explicit effects module and a durable store outside recoverable
-application history. The source log must deliberately install the pinned release
-program, a common settlement contract and immutable `executionEnvironment: 'on-log'`
-(not a page log setting yet: `tendril page init` refuses it with `page_setting_unported`).
-Run the facade in the actual native or Worker owner, where its captured source view
-is authenticated. A release request is a normal command;
-its accepted inclusion must also have stable meaning under the qualified pinned
-interpretation. Custom retrospective interpretations return `unsupported`.
-`sink` declares its real durable idempotency or expiry contract and implements
-`dispatch` plus receipt `lookup`.
-
-```js
-import { createSessionEffects, createEffectDispatcher } from '@tendriller/core/collaboration/effects';
-import { NativeBytesStore } from '@chronolog/peer-session/native';
-
-const source = createSessionEffects(session);
-const decision = await source.release(effectId);
-if (decision.kind !== 'released') {
-  console.log(decision.kind, decision.reason); // Keep waiting or explain unsupported semantics.
-} else {
-  const store = await NativeBytesStore.open('/private/my-pages/effects.sqlite');
-  try {
-    const effects = createEffectDispatcher({ store, owner: source.owner, sink });
-    const record = await effects.execute({ release: decision.release });
-    if (record.status === 'outcomeUnknown') {
-      console.log(await effects.inspect(record.effectId));
-    }
-  } finally {
-    await store.close();
-  }
-}
-```
-
-The delivery journal commits its exact source decision and delivery intention before provider
-I/O. Process loss and missing replies never create another identity. With a permanent
-cooperating receiver, retries converge on one business transition and its receipt.
-Without that contract, an uncertain send waits for reconciliation. The optional
-supervisor does no work during ordinary local authoring or projection updates.
+Keep provider effects outside the page log in a durable store of your own, keyed
+by the write's operation id. Wait for `op.finalized()` (the page's log service has
+settled the write) before an irreversible effect, give the provider a stable
+idempotency key, and reconcile an uncertain send instead of redispatching it under
+a new key. Sealed on-log effect release is a Chronolog capability that is not on
+the page log yet.
 
 ## Share source without device state
 
 `tendril handoff source handoff.tgz --project ./my-pages` exports code,
 documentation, static assets and package manifests. It excludes hidden files,
-`.tendriller/`, environment files, device/checkpoint bytes and state directories,
+`.tendriller/`, environment files, page log stores and state directories,
 and rejects recognized credentials (including `ta_` agent tokens) embedded in
 source. The archive transfers no authority: the recipient either sets up its own
-workspace or restores this one's private state with `tendril checkpoint restore`.
+workspace or receives a copy of this one's private state (see below).
 
-## Move a workspace with a checkpoint
+## Move a workspace
 
-A workspace's private state moves as one authenticated, encrypted file: the
-shared agent signing key (`.tendriller/agent/identity.sqlite`), the agent
-credential, `tendriller.json`, and for every page folder under
-`.tendriller/pages/` its device history (as a bounded, verified Chronolog device
-checkpoint) plus its private records (descriptor, setup records, and
-consistent snapshots of other SQLite files such as an effect journal). Stop
-`tendril agent run` and any script that opens a page device, load
-`TENDRILLER_CHECKPOINT_SECRET` from private storage (a 64-hex key or a passphrase
-of at least 12 characters; `--secret-env VAR` names another variable), then:
+A workspace's private state is its `.tendriller/` folder: the shared agent
+signing key (`.tendriller/agent/signing-key.json`), the ML-KEM-768 pair
+(`wrap-key.json`), the agent credential, and every page's log store and private
+records under `.tendriller/pages/<id>/`. To move the workspace, stop
+`tendril agent run` and any script that opens a page, then copy `.tendriller/`
+(keeping its private file modes) and `tendriller.json` into an empty folder in
+the new place. Move page source (`pages/`, `package.json`) with
+`tendril handoff source`, unpack it there, run `npm ci --ignore-scripts` (not
+needed when running the standalone SEA binary), then `tendril agent run`.
 
-```sh
-cd ./my-pages && tendril checkpoint export ../move.clcp
-# in the new place, in an empty folder (it may hold only the checkpoint file):
-cd /new/my-pages && tendril checkpoint restore ./move.clcp
-```
-
-Export is a **move**, not a copy. It refuses while the agent program runs
-(`AGENT_PROGRAM_RUNNING`) or a device is open elsewhere (`BYTES_STORE_IN_USE`)
-and then retires nothing. Never clear original stores or introduce an old-format reader as troubleshooting; see [troubleshooting](../TROUBLESHOOTING.md). Once the file is durably written, the source workspace
-is marked retired (`workspace_retired_by_checkpoint`) and its signer and page
-devices are retired, so two copies of one agent never run. If a failure happens
-after the file is durable, the error carries a `checkpoint` receipt: restore that
-file and do not resume the source.
-
-Restore refuses a non-empty folder and never overwrites. It authenticates the
-whole file, rebuilds `.tendriller/agent/` and `.tendriller/pages/<id>/` in a
-staging folder, reopens every page device with the restored signer, checks that
-the signer is the key registered in the credential, and only then publishes
-`.tendriller/` and `tendriller.json`. The local attach binding and the agent
-program's runtime folder are regenerated. Page source (`pages/`, `package.json`) is not in the checkpoint: move it with `tendril handoff source`,
-unpack it into the restored folder, run `npm ci --ignore-scripts` (not needed when running the standalone SEA binary), then `tendril agent run`.
+This is a move, not a copy: delete the source workspace's `.tendriller/` once
+the new one runs, so two copies of one agent never run. Never clear original
+stores or introduce an old-format reader as troubleshooting; see
+[troubleshooting](../TROUBLESHOOTING.md).
 
 ## Request workers and existing conversations
 

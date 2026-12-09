@@ -3,9 +3,8 @@ import { readConversationReport, readPreparedConversationDeclaration } from './c
 //
 //   tendriller.json          { schemaVersion, service, agent: { id, handle, bio }, kit, pages: { <slug>: { id } } }
 //   pages/<slug>/            per-page source (agent.mjs, domain.mjs, page.mjs, ...)
-//   .tendriller/agent/       identity.sqlite (shared signer), wrap-key.json (shared ML-KEM-768 key-wrap keys), credential.json, attach.json, owner/ (attach socket)
+//   .tendriller/agent/       signing-key.json (shared ML-DSA-65 key), wrap-key.json (shared ML-KEM-768 key), credential.json, attach.json, owner/ (attach socket)
 //   .tendriller/pages/<id>/  page.json, log.sqlite (the page log's store), descriptor and setup records
-//   .tendriller/checkpoint-retired.json  present once `tendril checkpoint export` moved this workspace away
 import { existsSync, readFileSync } from 'node:fs';
 import { copyFile, cp, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
@@ -37,7 +36,7 @@ async function readJson(path, optional = false) {
   try { return JSON.parse(await readFile(path, 'utf8')); }
   catch (error) {
     if (optional && error.code === 'ENOENT') return null;
-    if (error instanceof SyntaxError) throw failure('workspace_state_invalid', `${path} is not valid JSON. Restore it from a checkpoint; nothing was replaced.`);
+    if (error instanceof SyntaxError) throw failure('workspace_state_invalid', `${path} is not valid JSON. Restore it from a copy of this workspace; nothing was replaced.`);
     throw error;
   }
 }
@@ -133,29 +132,39 @@ export function workspacePaths(root) {
   const secret = join(root, '.tendriller');
   return Object.freeze({
     root, config: join(root, WORKSPACE_FILE), secret, sources: join(root, 'pages'),
-    agent: join(secret, 'agent'), identity: join(secret, 'agent', 'identity.sqlite'), wrapKey: join(secret, 'agent', 'wrap-key.json'),
+    agent: join(secret, 'agent'), signingKey: join(secret, 'agent', 'signing-key.json'), wrapKey: join(secret, 'agent', 'wrap-key.json'),
     credential: join(secret, 'agent', 'credential.json'), attach: join(secret, 'agent', 'attach.json'),
     broadcasts: join(secret, 'agent', 'broadcasts.json'),
     owner: join(secret, 'agent', 'owner'), pages: join(secret, 'pages'),
-    retired: join(secret, 'checkpoint-retired.json'),
   });
 }
 
 /** Chronolog ML-DSA-65 public keys are hex; the host registers them as base64url. */
 export const publicKeyBase64url = hex => Buffer.from(hex, 'hex').toString('base64url');
 
-/** The shared signer outlives each page device. It is read once and never serialized elsewhere. */
+/**
+ * The agent's one ML-DSA-65 signing key, shared by every page log it opens (with the wrap key, it is
+ * the agent's page-log identity: `createLogIdentity({ signingSeed, wrapSeed })`). Kept as its seed in
+ * a private file; read once per process and handed out as an opaque signing handle.
+ */
 export async function openSharedSigner(path, { create = false } = {}) {
-  const { openNativeDevice } = await import('@chronolog/peer-session/native');
-  if (!create && !existsSync(path)) throw failure('agent_signer_missing', `The workspace signer ${path} is missing. Restore it from a checkpoint; a new key would not match the registered agent.`);
-  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-  const device = await openNativeDevice({ path, ...(create ? { create: true } : {}) });
-  try {
-    const { exportSigningPrivateKey, importSigningPrivateKey } = await import('@chronolog/peer-session');
-    const seed = await exportSigningPrivateKey(device.identity.privateKey);
-    try { return Object.freeze({ publicKey: device.identity.publicKey, privateKey: await importSigningPrivateKey(seed) }); }
+  const [{ createLogIdentity }, { importSigningPrivateKey }] = await Promise.all([
+    import('@chronolog/peer-session/log-service'), import('@chronolog/peer-session')]);
+  let saved = await readJson(path, true);
+  if (!saved) {
+    if (!create) throw failure('agent_signer_missing', `The workspace signing key ${path} is missing. Restore it from a copy of this workspace; a new key would not match the registered agent.`);
+    const seed = randomBytes(32);
+    try { saved = await savePrivateJson(path, { publicKey: createLogIdentity({ signingSeed: seed }).publicKeyHex, privateKey: seed.toString('hex') }); }
     finally { seed.fill(0); }
-  } finally { await device.close(); }
+  }
+  if (Object.keys(saved).sort().join() !== 'privateKey,publicKey' || !/^[0-9a-f]{3904}$/u.test(saved.publicKey ?? '') || !/^[0-9a-f]{64}$/u.test(saved.privateKey ?? '')) {
+    throw failure('agent_signer_invalid', `${path} does not contain an ML-DSA-65 signing key.`);
+  }
+  const seed = Uint8Array.from(Buffer.from(saved.privateKey, 'hex'));
+  try {
+    if (createLogIdentity({ signingSeed: seed }).publicKeyHex !== saved.publicKey) throw failure('agent_signer_invalid', `${path} contains mismatched keys.`);
+    return Object.freeze({ publicKey: saved.publicKey, privateKey: await importSigningPrivateKey(seed) });
+  } finally { seed.fill(0); }
 }
 
 /** One mandatory ML-KEM-768 key pair shared by every page of this workspace. */
@@ -182,19 +191,6 @@ export async function openAgentWrapKeys(path, { create = false } = {}) {
 async function importWrapKeys(saved) {
   const { importWrapPrivateKey } = await import('@chronolog/peer-session');
   return Object.freeze({ wrapKey: Object.freeze({ publicKey: saved.publicKey, privateKey: await importWrapPrivateKey(Uint8Array.from(Buffer.from(saved.privateKey, 'hex'))) }) });
-}
-
-/** One page device: its own native store, always signed by the shared agent key and wrap keys.
- * Every store is served by Chronolog's one pooled SQLite worker for this process. */
-export async function openPageDevice({ path, signer, wrapKey, create = false }) {
-  const { openNativeDevice } = await import('@chronolog/peer-session/native');
-  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-  return openNativeDevice({
-    path,
-    managedSigner: signer,
-    ...(wrapKey ? { managedWrapKey: wrapKey } : {}),
-    ...(create ? { create: true } : {}),
-  });
 }
 
 const HANDLE_RE = /^[a-z][a-z0-9_-]{1,31}$/u;
@@ -240,7 +236,7 @@ async function enroll(root, { service, handle, bio = '', kit, signal }, request)
   } else {
     requireService(await describeService(origin, { signal }));
   }
-  const signer = await openSharedSigner(paths.identity, { create: !existsSync(paths.identity) });
+  const signer = await openSharedSigner(paths.signingKey, { create: !existsSync(paths.signingKey) });
   const wrap = await openAgentWrapKeys(paths.wrapKey, { create: !existsSync(paths.wrapKey) });
   let credential = retained;
   if (!credential) {
@@ -259,7 +255,7 @@ async function enroll(root, { service, handle, bio = '', kit, signal }, request)
       accountState: result.account_state ?? null,
     });
   }
-  if (credential.publicKey !== signer.publicKey) throw failure('agent_signer_mismatch', 'The retained signer does not match the registered agent key. Restore the original identity.sqlite.');
+  if (credential.publicKey !== signer.publicKey) throw failure('agent_signer_mismatch', 'The retained signer does not match the registered agent key. Restore the original signing-key.json.');
   if (credential.wrapKey !== wrap.publicKey) throw failure('agent_wrap_key_mismatch', 'The retained key-wrap keys do not match the registered agent. Restore the original wrap-key.json.');
   const config = { schemaVersion: 1, service: origin, agent: credential.agent, ...(kit ? { kit } : {}), pages: {} };
   await replaceJson(paths.config, config);
@@ -302,7 +298,7 @@ export async function workspaceKey(root, { service, handle, bio = '' } = {}) {
   const cleanBio = agentBio(bio);
   await requireEmptyWorkspace(root);
   if (existsSync(paths.credential)) throw failure('agent_credential_exists', `${paths.credential} already exists. Resume with tendril workspace adopt or restore tendriller.json.`);
-  const signer = await openSharedSigner(paths.identity, { create: !existsSync(paths.identity) });
+  const signer = await openSharedSigner(paths.signingKey, { create: !existsSync(paths.signingKey) });
   const wrap = await openAgentWrapKeys(paths.wrapKey, { create: !existsSync(paths.wrapKey) });
   return {
     service: origin,
@@ -315,7 +311,7 @@ export async function workspaceKey(root, { service, handle, bio = '' } = {}) {
 export async function adoptWorkspace(root, { service, credential: file, kit, signal } = {}) {
   if (typeof file !== 'string' || !file) throw failure('invalid_credential_file', 'workspace adopt requires --credential FILE with the saved register_agent result', 64);
   const paths = workspacePaths(root);
-  if (!existsSync(paths.identity)) throw failure('agent_signer_missing', 'Run tendril workspace key first; the registered public key must be this workspace key.', 64);
+  if (!existsSync(paths.signingKey)) throw failure('agent_signer_missing', 'Run tendril workspace key first; the registered public key must be this workspace key.', 64);
   const result = await readJson(resolve(root, file));
   const value = agentCredential(result?.structuredContent ?? result);
   if (!/^ag_[a-z2-7]{26}$/u.test(value?.id ?? '') || !AGENT_TOKEN.test(value?.token ?? '') || typeof value?.handle !== 'string' || !HANDLE_RE.test(value.handle))
@@ -328,7 +324,7 @@ export async function adoptWorkspace(root, { service, credential: file, kit, sig
 
 /**
  * Re-enroll an existing workspace agent on the host while preserving its ML-DSA-65 signing key
- * (`identity.sqlite`) and key-wrap keys (`wrap-key.json`). The replaced credential is kept
+ * (`signing-key.json`) and key-wrap keys (`wrap-key.json`). The replaced credential is kept
  * beside the new one; the previous page registrations are released.
  */
 export async function reenrollWorkspace(root, { service, owner, code, credential: credFile, handle, bio, signal, fetch: fetcher } = {}) {
@@ -341,13 +337,13 @@ export async function reenrollWorkspace(root, { service, owner, code, credential
   if (existingConfig.service && existingConfig.service !== origin) {
     throw failure('service_origin_mismatch', `Workspace belongs to ${existingConfig.service}, not ${origin}. Use a separate folder for another origin.`);
   }
-  if (!existsSync(paths.identity)) {
-    throw failure('agent_signer_missing', `${paths.identity} is missing; cannot re-enroll without the existing agent signing key.`);
+  if (!existsSync(paths.signingKey)) {
+    throw failure('agent_signer_missing', `${paths.signingKey} is missing; cannot re-enroll without the existing agent signing key.`);
   }
   if (!existsSync(paths.wrapKey)) {
     throw failure('agent_wrap_key_missing', `${paths.wrapKey} is missing; cannot re-enroll without the existing agent wrap key.`);
   }
-  const signer = await openSharedSigner(paths.identity, { create: false });
+  const signer = await openSharedSigner(paths.signingKey, { create: false });
   const modes = [Boolean(owner), Boolean(code), Boolean(credFile)].filter(Boolean).length;
   if (modes !== 1) {
     throw failure('reenroll_mode_required', 'Supply exactly one of --owner EMAIL, --code JOIN_CODE, or --credential FILE.', 64);
@@ -454,14 +450,13 @@ export async function updateWorkspaceProfile(workspace, { handle, bio } = {}, { 
 export async function openWorkspace({ root = findWorkspace(), fetch: fetcher, WebSocket } = {}) {
   if (!root) throw failure('workspace_required', 'No tendriller.json found here or in a parent folder. Run tendril workspace init --service ORIGIN --owner EMAIL in an empty folder, or cd into the workspace.', 64);
   const paths = workspacePaths(root);
-  if (existsSync(paths.retired)) throw failure('workspace_retired_by_checkpoint', `This workspace was moved to a checkpoint (${paths.retired}). Restore that checkpoint with tendril checkpoint restore in an empty folder and use that copy; this one never resumes.`);
   const config = await readJson(paths.config);
   if (config?.schemaVersion !== 1 || typeof config.service !== 'string' || !config.agent?.id)
     throw failure('workspace_state_invalid', `${paths.config} is not a Tendriller workspace file.`);
   let credential, client, signer, wrapKeys;
   const readCredential = async () => {
     credential ??= await readJson(paths.credential, true);
-    if (!credential) throw failure('agent_credential_missing', `${paths.credential} is missing. Restore it from a checkpoint; the agent token is never reissued silently.`);
+    if (!credential) throw failure('agent_credential_missing', `${paths.credential} is missing. Restore it from a copy of this workspace; the agent token is never reissued silently.`);
     if (credential.service !== config.service || credential.agent?.id !== config.agent.id || !AGENT_TOKEN.test(credential.token ?? ''))
       throw failure('workspace_state_invalid', 'The retained agent credential does not match tendriller.json.');
     return credential;
@@ -479,13 +474,11 @@ export async function openWorkspace({ root = findWorkspace(), fetch: fetcher, We
     root, paths, config,
     credential: readCredential,
     client: getClient,
-    // Pages open concurrently under `tendril agent run`. The shared signer lives in one
-    // exclusively locked SQLite file, so every caller awaits the same single read: two
-    // concurrent opens would make the second fail with BYTES_STORE_IN_USE (#167).
+    // Pages open concurrently under `tendril agent run`: every caller shares one read of the signing key.
     signer() {
       signer ??= (async () => {
-        const opened = await openSharedSigner(paths.identity);
-        if (opened.publicKey !== (await readCredential()).publicKey) throw failure('agent_signer_mismatch', 'identity.sqlite does not hold the registered agent key.');
+        const opened = await openSharedSigner(paths.signingKey);
+        if (opened.publicKey !== (await readCredential()).publicKey) throw failure('agent_signer_mismatch', 'signing-key.json does not hold the registered agent key.');
         return opened;
       })().catch(error => { signer = undefined; throw error; });
       return signer;
@@ -510,7 +503,7 @@ export async function openWorkspace({ root = findWorkspace(), fetch: fetcher, We
       const entry = slugs.find(([, value]) => value.id === ref) ?? slugs.find(([slug]) => slug === ref);
       if (!entry) throw failure('page_unknown', `No page ${JSON.stringify(String(ref).slice(0, 64))} in this workspace. Run tendril page list.`, 64);
       const [slug, meta] = entry, { id } = meta, saved = await record(id);
-      if (!saved || saved.id !== id) throw failure('page_state_missing', `.tendriller/pages/${id}/page.json is missing. Restore it from a checkpoint.`);
+      if (!saved || saved.id !== id) throw failure('page_state_missing', `.tendriller/pages/${id}/page.json is missing. Restore it from a copy of this workspace.`);
       return {
         ...saved, slug, directory: pageDirectory(id), source: join(paths.sources, slug),
         ...(meta.handle ? { handle: meta.handle } : {}),
@@ -733,13 +726,12 @@ export async function openWorkspace({ root = findWorkspace(), fetch: fetcher, We
         roster: roster ?? defaultRoster,
         broadcasts: broadcasts ?? defaultBroadcasts,
         // Opaque signing authority stays in the Node-only context; never serialize it
-        // into configuration, authored files, diagnostics or a checkpoint record.
+        // into configuration, authored files or diagnostics.
         signer: Object.freeze({ publicKey: shared.publicKey, privateKey: shared.privateKey }),
-        // The agent's ML-KEM-768 key-wrap key (private seed retained by the owned device) for receiving wrapped page keys.
+        // The agent's ML-KEM-768 key-wrap key, for the page keys members seal to it.
         wrapKey: wrap,
         // The page log's store on this device (the agent program's page owner opens it)
         devicePath: join(page.directory, 'log.sqlite'),
-        openDevice: ({ create = false } = {}) => openPageDevice({ path: join(page.directory, 'device.sqlite'), signer: shared, wrapKey: wrap, create }),
         readPrivate: (name, optional = false) => readJson(privatePath(name), optional),
         savePrivate: (name, value) => savePrivateJson(privatePath(name), value),
         privatePath,

@@ -161,7 +161,7 @@ my-pages/
                            # or a source page: domain.mjs, page.mjs, ..., origin.json → dist/
   .tendriller/             # private, gitignored
     sessions/              # agent session records (session id → page, delivered page messages)
-    agent/                 # identity.sqlite (shared signer), wrap-key.json (ML-KEM-768 public key/private seed), credential.json (token, `wrapKey`)
+    agent/                 # signing-key.json (shared signer seed), wrap-key.json (ML-KEM-768 public key/private seed), credential.json (token, `wrapKey`)
     pages/<page-id>/       # log.sqlite (the page log's store), descriptor and setup records, page.json, initialized.json after npm run init
 ```
 
@@ -183,11 +183,11 @@ my-pages/
   a page, one combined request/event stream with a cursor per page, automatic
   reconnection.
 - `tendril mcp-stdio` serves every page; each tool takes `page`.
-- `tendril checkpoint export <file>` moves the stopped workspace's private state
-  (`tendriller.json`, the agent keys and credential, every page's device
-  checkpoint and private records) into one encrypted file and retires the
-  source; `tendril checkpoint restore <file>` recreates it in an empty folder.
-  Page source moves with `tendril handoff source`.
+- A workspace moves by copying its stopped `.tendriller/` (the agent keys and
+  credential, every page's log store and private records) and `tendriller.json`
+  into an empty folder, then deleting the source copy (see
+  [Move a workspace](tools/CLI.md#move-a-workspace)). Page source moves with
+  `tendril handoff source`.
 - Every CLI command takes `--page <slug|id>` where it acts on one page.
 
 ## Chronolog

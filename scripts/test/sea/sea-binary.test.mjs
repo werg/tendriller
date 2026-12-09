@@ -67,7 +67,7 @@ test(`the ${platform} single-file executable runs: version, workspace init, a pa
   const service = await fakeHost(t);
   const created = JSON.parse((await tendril(['workspace', 'init', '--service', service, '--owner', 'owner@example.test', '--handle', 'smoke'])).stdout);
   assert.equal(created.agent.handle, 'smoke');
-  assert.ok(existsSync(join(directory, '.tendriller/agent/identity.sqlite')), 'the shared signing key is created inside the executable');
+  assert.ok(existsSync(join(directory, '.tendriller/agent/signing-key.json')), 'the shared signing key is created inside the executable');
   // Built-in starter templates are embedded inside the standalone executable (no separate starter tarball needed).
   const { templates } = JSON.parse((await tendril(['template', 'list'])).stdout);
   const templateNames = templates.map(item => item.name);

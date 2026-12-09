@@ -103,8 +103,8 @@ tendril source publish notes --ref add-tags --branch add-tags --message "Release
 
 > **On the page log** (every new page), a release does not name a derivation yet: `source publish`
 > builds and publishes the commit, and `source_publication` reports the served tree with
-> `reason: 'no_derivation'` and `drift: null`. `tendril derive` and `tendril builders` answer
-> `session_command_unported`. What follows describes the provenance that returns once derivations
+> `reason: 'no_derivation'` and `drift: null`. The CLI has no `tendril derive` or
+> `tendril builders`. What follows describes the provenance that returns once derivations
 > and builder claims are on the log.
 
 `tendril source publish` builds the release from the commit it just pushed and publishes it with

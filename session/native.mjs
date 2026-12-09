@@ -2,8 +2,6 @@ import { lstat, mkdir, open, readFile } from 'node:fs/promises';
 import { resolve, join, dirname } from 'node:path';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { serialize } from 'node:v8';
-import { canonicalJson, decodeSignedOperation, verifySignedOperation } from '@chronolog/peer-session';
-import { authorityRecordBytes } from '../contract/authority.mjs';
 import { RESOURCE_LIMITS } from '../contract/limits.mjs';
 const MAX_PUBLICATION_FILES = RESOURCE_LIMITS.files_per_publication;
 const identifier = value => { if (typeof value !== 'string' || !value.length || value.length > 512 || /[\u0000-\u001f]/u.test(value)) throw Error('INVALID_IDENTIFIER'); return value; };
@@ -19,7 +17,7 @@ const KEY = /^td_n_[a-f0-9]{64}$/u;
 const PUBLICATION_SLICE = 512 * 1024;
 // A whole release staged in the owner process (the contract's publish then pages it to the host).
 const PUBLICATION_STAGE_BYTES = RESOURCE_LIMITS.page_bytes;
-const CONTROL_TIMEOUT_MS = 30_000, DERIVATION_TIMEOUT_MS = 15 * 60_000;
+const CONTROL_TIMEOUT_MS = 30_000;
 const publicationAsset = (hash, bytes) => typeof hash === 'string' && /^[a-f0-9]{64}$/u.test(hash) &&
   typeof bytes === 'string' && bytes.length % 4 === 0 && /^[A-Za-z0-9+/]*={0,2}$/u.test(bytes);
 const failure = (code, message = code) => Object.assign(new Error(message), { code });
@@ -269,35 +267,20 @@ async function supervise({ directory: path, profileId, openOwner, bindings = [],
           const { owner, profile } = client.entry;
           const control = owner.control;
           const { method, args = [] } = frame;
-          if (!control || (method !== 'evaluateDerivation' && typeof control.publish !== 'function'))
+          if (!control || typeof control.publish !== 'function')
             throw failure('CONTROL_PARTICIPANT_UNAVAILABLE', 'This running owner did not expose a control participant for attached publishing.');
           const operation = value => binding.policy.preserveOperationId === true ? value :
             scopedOperationId(profile.applicationId, binding.id, value, true);
+          // A prepared release carries the operation id this binding scoped (`preparePublication`)
           const checkedPublication = async publication => {
-            let operationId;
-            if (typeof publication?.record === 'string') {
-              try {
-                const { core } = await verifySignedOperation(decodeSignedOperation(authorityRecordBytes(publication, 512 * 1024)));
-                operationId = core.operationId;
-              } catch {
-                throw failure('OPERATION_BINDING_MISMATCH');
-              }
-            } else {
-              operationId = publication?.payload?.operationId;
-            }
+            const operationId = publication?.payload?.operationId;
             if (operation(operationId) !== operationId) throw failure('OPERATION_BINDING_MISMATCH');
             return publication;
           };
           let value;
           if (method === 'definition') value = await control.definition();
           else if (method === 'publication') value = await control.publication();
-          else if (method === 'publicationOperation') value = typeof control.publicationOperation === 'function' ? await control.publicationOperation(operation(args[0])) : (() => { throw failure('publication_inspection_unsupported', 'The installed Chronolog package cannot inspect retained publication receipts.'); })();
-          else if (method === 'evaluateDerivation') {
-            const target = args[0];
-            if (!(typeof target === 'string' && target.length <= 256) && !(target && typeof target === 'object' && !Array.isArray(target) && serialize(target).length <= 65_536)) throw failure('SUPERVISOR_PROTOCOL_INVALID');
-            if (typeof control.evaluateDerivation !== 'function') throw failure('SUPERVISOR_CONTROL_METHOD_UNKNOWN', 'This owner has no derivation builders. Start the page with the current tendril agent run.');
-            value = await control.evaluateDerivation(target);
-          } else if (method === 'preparePublication') value = await control.preparePublication({ ...args[0], operationId: operation(args[0]?.operationId) });
+          else if (method === 'preparePublication') value = await control.preparePublication({ ...args[0], operationId: operation(args[0]?.operationId) });
           else if (method === 'publish') {
             const publication = await checkedPublication(args[0]), assets = args[1];
             if (!Array.isArray(assets) || assets.length > MAX_PUBLICATION_FILES ||
@@ -514,10 +497,7 @@ export async function attachNativeSession({ directory: path, token, connect = co
   const control = Object.freeze({
     definition: () => callControl('definition'),
     publication: () => callControl('publication'),
-    publicationOperation: operationId => callControl('publicationOperation', [operationId]),
     preparePublication: input => callControl('preparePublication', [input]),
-    // Re-derive a build with the agent program's pinned builders (the functions that run a derivation cannot cross this connection).
-    evaluateDerivation: target => callControl('evaluateDerivation', [target], DERIVATION_TIMEOUT_MS),
     async publish(publication, assets) {
       if (!Array.isArray(assets) || assets.length > MAX_PUBLICATION_FILES ||
           assets.some(asset => !publicationAsset(asset?.hash, asset?.bytes))) throw failure('SUPERVISOR_PROTOCOL_INVALID');

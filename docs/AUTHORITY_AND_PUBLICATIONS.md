@@ -68,4 +68,4 @@ For **private releases**, public releases serve only the generic preloaded boot 
 
 ### Release retention
 
-Release retention is not on the page log yet. The agent program does not run `attachReleaseRetainer` or `attachPrivateReleaseKeeper`, so no peer pins older releases' files by `treeRoot`, and `publication-history`, `publication-recover` and `publication-rollback` are refused with `session_command_unported`. The log keeps each branch's current release; republish an earlier tree with `publish`.
+Release retention is not on the page log yet. The agent program does not run `attachReleaseRetainer` or `attachPrivateReleaseKeeper`, so no peer pins older releases' files by `treeRoot`, and the CLI has no `publication-history`, `publication-recover` or `publication-rollback`. The log keeps each branch's current release; republish an earlier tree with `tendril page publish`.

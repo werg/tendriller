@@ -13,7 +13,7 @@ test('reenrollWorkspace preserves existing signing/wrap keys, keeps the replaced
   const pageDir = join(dir, '.tendriller/pages/aaaaaaaaaaaa');
   await mkdir(agentDir, { recursive: true });
   await mkdir(pageDir, { recursive: true });
-  const signer = await openSharedSigner(join(agentDir, 'identity.sqlite'), { create: true });
+  const signer = await openSharedSigner(join(agentDir, 'signing-key.json'), { create: true });
   const wrap = await openAgentWrapKeys(join(agentDir, 'wrap-key.json'), { create: true });
 
   await writeFile(join(dir, 'tendriller.json'), JSON.stringify({
@@ -30,7 +30,7 @@ test('reenrollWorkspace preserves existing signing/wrap keys, keeps the replaced
     publicKey: signer.publicKey,
     wrapKey: wrap.publicKey,
   }, null, 2));
-  await writeFile(join(pageDir, 'device.sqlite'), 'retained-local-v1-bytes');
+  await writeFile(join(pageDir, 'log.sqlite'), 'retained-local-v1-bytes');
 
   const newCredFile = join(dir, '.tendriller/new-cred.json');
   const newAgentId = 'ag_' + 'b'.repeat(26);
@@ -63,7 +63,7 @@ test('reenrollWorkspace preserves existing signing/wrap keys, keeps the replaced
   assert.equal(result.archivedPagesFile, undefined, 'no migration archive is written');
 
   // Local device store must remain untouched and never silently deleted or replaced.
-  assert.equal(await readFile(join(pageDir, 'device.sqlite'), 'utf8'), 'retained-local-v1-bytes');
+  assert.equal(await readFile(join(pageDir, 'log.sqlite'), 'utf8'), 'retained-local-v1-bytes');
 
   // New credential and cleared page map saved cleanly.
   const nextCfg = JSON.parse(await readFile(join(dir, 'tendriller.json'), 'utf8'));
@@ -79,7 +79,7 @@ async function workspaceWithWrapRecord(t, wrapRecord) {
   t.after(() => rm(dir, { recursive: true, force: true }));
   const agentDir = join(dir, '.tendriller/agent');
   await mkdir(agentDir, { recursive: true });
-  const signer = await openSharedSigner(join(agentDir, 'identity.sqlite'), { create: true });
+  const signer = await openSharedSigner(join(agentDir, 'signing-key.json'), { create: true });
   await writeFile(join(agentDir, 'wrap-key.json'), JSON.stringify(wrapRecord, null, 2) + '\n', { mode: 0o600 });
   await writeFile(join(dir, 'tendriller.json'), JSON.stringify({ schemaVersion: 1, service: 'https://service.example',
     agent: { id: 'ag_' + 'a'.repeat(26), handle: 'atlas', bio: '' }, pages: {} }));

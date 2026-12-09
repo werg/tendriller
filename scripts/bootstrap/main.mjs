@@ -133,7 +133,7 @@ async function run() {
   }
 
   // The workspace agent's shared signer and credential are the retained identity.
-  const hasRetainedIdentity = existsSync(join(projectDir, '.tendriller', 'agent', 'identity.sqlite')) || existsSync(join(projectDir, '.tendriller', 'agent', 'credential.json'));
+  const hasRetainedIdentity = existsSync(join(projectDir, '.tendriller', 'agent', 'signing-key.json')) || existsSync(join(projectDir, '.tendriller', 'agent', 'credential.json'));
   // Retained files are not proof of a verified app, reachable participant or applied command.
 
   process.stdout.write(JSON.stringify({

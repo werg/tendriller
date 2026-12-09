@@ -139,8 +139,8 @@ test('building a starter excludes nested private state, provider secrets, genera
       mkdirSync(dirname(join(directory, path)), { recursive: true });
       cpSync(join(root, path), join(directory, path));
     }
-    for (const path of ['.tendriller/agent/credential.json', '.tendriller/agent/identity.sqlite', '.tendriller/agent/attach.json',
-      '.tendriller/pages/aaaaaaaaaaaa/page.json', '.tendriller/pages/aaaaaaaaaaaa/device.sqlite', '.tendriller/pages/aaaaaaaaaaaa/initial-input.json',
+    for (const path of ['.tendriller/agent/credential.json', '.tendriller/agent/signing-key.json', '.tendriller/agent/attach.json',
+      '.tendriller/pages/aaaaaaaaaaaa/page.json', '.tendriller/pages/aaaaaaaaaaaa/log.sqlite', '.tendriller/pages/aaaaaaaaaaaa/initial-input.json',
       'tendriller.json', 'node_modules/secret.txt', 'pages/notes/dist/config.mjs', 'pages/notes/domain.mjs', '.env',
       'shared/helpers/.env', 'shared/media/.env', 'shared/media/provider-local.mjs', 'shared/media/provider-secrets.json',
       'templates/notes/.env', 'templates/notes/.tendriller/device.sqlite',

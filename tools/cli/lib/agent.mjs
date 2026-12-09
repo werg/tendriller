@@ -513,11 +513,7 @@ export async function runAgent(workspace, {
       const owner = await module.openPage(context);
       if (pages.get(id) !== entry || stopping) { await owner?.close?.(); return; }
       entry.owner = owner;
-      // `tendril derive` through the attach connection re-derives here, with this program's pinned builders.
-      const supervisorOwner = typeof owner.session?.evaluateDerivation === 'function' && !owner.control?.evaluateDerivation
-        ? { ...owner, control: Object.freeze({ ...(owner.control ?? {}), evaluateDerivation: async target => (await import('./page-derivation.mjs')).evaluatePageDerivation(owner.session, target) }) }
-        : owner;
-      const profile = await supervisor.addPage(id, supervisorOwner);
+      const profile = await supervisor.addPage(id, owner);
       entry.state = 'running'; entry.failures = 0;
       // The host copy was deleted and the page restored: opening the page gave the host its log
       // back from this workspace's copy (`openLogPage` restores it as an administrator holding the
@@ -560,12 +556,6 @@ export async function runAgent(workspace, {
           }
         }
       });
-      // Once per page: a lockbox that exists but does not open is reported with the cause.
-      entry.stopUnsealDiagnosis = owner.session.onStatus(status => {
-        if (status.keyState !== 'pending-unseal' || entry.unsealDiagnosed) return;
-        entry.unsealDiagnosed = true;
-        void diagnoseUnseal(owner.session).then(keyDiagnosis => report({ page: id, slug: entry.slug, keyDiagnosis }));
-      });
       monitorConversationDelivery(owner.session, { root: workspace.root, pageId: id, slug: entry.slug,
         declared: declaresConversation(owner.session.definition), signal: pageSignal,
         report: value => report({ page: id, slug: entry.slug, ...value }) });
@@ -594,7 +584,7 @@ export async function runAgent(workspace, {
     }
     if (entry.owner) changes.remove(entry.owner.session);
     if (stopping || pages.get(id) !== entry || pageSignal.aborted) return;
-    entry.stopParticipation?.(); entry.stopStatus?.(); entry.stopUnsealDiagnosis?.(); entry.contentPinner?.close(); entry.pageErrorCollector?.close();
+    entry.stopParticipation?.(); entry.stopStatus?.(); entry.contentPinner?.close(); entry.pageErrorCollector?.close();
     if (entry.owner) { try { if (!await supervisor.removePage(id)) await entry.owner.close(); } catch {} entry.owner = undefined; }
     const ms = Math.min(PAGE_MAX_RETRY_MS, PAGE_RETRY_MS * 2 ** Math.min(entry.failures++, 6));
     entry.state = 'retrying';
@@ -606,7 +596,7 @@ export async function runAgent(workspace, {
     if (!entry) return;
     pages.delete(id);
     clearTimeout(entry.retryTimer); entry.lifetime?.abort();
-    entry.stopParticipation?.(); entry.stopStatus?.(); entry.stopUnsealDiagnosis?.(); entry.contentPinner?.close(); entry.pageErrorCollector?.close();
+    entry.stopParticipation?.(); entry.stopStatus?.(); entry.contentPinner?.close(); entry.pageErrorCollector?.close();
     if (entry.owner) changes.remove(entry.owner.session);
     try { if (entry.owner && !await supervisor.removePage(id)) await entry.owner.close(); } catch {}
     report({ page: id, slug: entry.slug, state: 'closed', reason });
@@ -775,42 +765,4 @@ export function explainCapabilityDenials(session, paths) {
   };
   try { Object.defineProperty(session, 'request', { value: wrapped, configurable: true, writable: true }); } catch { /* a sealed session keeps the bare code */ }
   return session;
-}
-
-/**
- * A lockbox exists for this agent but does not open: report whether the member roster's wrap
- * keys (what admitters seal to) match the keys this device holds. Chronolog does not surface
- * the unseal error itself.
- */
-async function diagnoseUnseal(session) {
-  try {
-    const self = session.member?.(session.identity.publicKey) ?? null;
-    const device = session.device ?? {};
-    const deviceWrap = device.wrapKey?.publicKey ?? null;
-    const group = session.keysState?.().groups?.default;
-    const epoch = group?.currentEpoch;
-    const entry = group?.epochs?.[String(epoch)];
-    const { keyedMapGet, keyedMapKeys, hpkeOpenEpochKey, epochKeyCommitmentV2, readLockboxFromSet, resolveGrantedBox } = await import('@chronolog/peer-session');
-    // The box may be inline, a CAS grant (`{ ref }`) or in the epoch's CAS lockbox set (`boxesRef`).
-    const getCas = async hash => (await session.cas?.get(hash, 'public'))?.bytes ?? null;
-    const inline = keyedMapGet(entry?.boxes, session.identity.publicKey);
-    const found = inline !== undefined ? await resolveGrantedBox(inline, Number(epoch), getCas)
-      : typeof entry?.boxesRef === 'string' ? await readLockboxFromSet(entry.boxesRef, session.identity.publicKey, getCas) : { box: null };
-    const box = found.box ?? null;
-    return {
-      boxForm: inline !== undefined ? (inline?.ref ? 'grant-ref' : 'inline') : entry?.boxesRef ? 'lockbox-set' : 'none',
-      ...(found.missing ? { boxMissingCas: found.missing } : {}),
-      epoch,
-      rosterWrapKeyMatches: self?.wrapKey ? self.wrapKey === deviceWrap : null,
-      boxSuite: box?.suite ?? 'invalid', epochSuite: entry?.suite ?? 'invalid',
-      encapsulatedKeyBytes: typeof box?.encapsulatedKey === 'string' ? box.encapsulatedKey.length / 2 : null,
-      ciphertextBytes: typeof box?.ciphertext === 'string' ? box.ciphertext.length / 2 : null,
-      boxedMembers: entry?.boxesRef ? (entry.activeMembers ?? []).length : keyedMapKeys(entry?.boxes).length,
-      open: await (async () => {
-        const key = await hpkeOpenEpochKey(device.wrapKey.privateKey, deviceWrap, box, session.logId, epoch);
-        const commitment = entry.keyCommitment;
-        return epochKeyCommitmentV2(key) === commitment ? 'opens' : 'opens-but-commitment-mismatch';
-      })().catch(error => `fails: ${String(error?.message ?? error).slice(0, 120)}`),
-    };
-  } catch (error) { return { error: String(error?.message ?? error).slice(0, 120) }; }
 }

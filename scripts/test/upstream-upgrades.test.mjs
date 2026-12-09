@@ -1,6 +1,6 @@
 // Comprehensive unit & integration verification for Phases 1, 2, and 3:
 // - Phase 1: upstream inspection, security rejections (logId mismatch, downgrade, sanctioned signer,
-//   runtime incompatibility, seals, SHA-256 tamper), and agent-free fast-forward upgrade (public & encrypted)
+//   SHA-256 tamper), and agent-free fast-forward upgrade (public & encrypted)
 // - Phase 2: createUpstreamWatcher (hint-driven non-Paranoid vs poll-only Paranoid with zero host hint fetches)
 // - Phase 3: real Git 3-way merge into preview branch (`upgrade-upstream`), conflict detection,
 //   and multi-hop template propagation (`Official -> Org Template -> Team Page`)
@@ -17,7 +17,6 @@ import {
   createUpstreamWatcher,
   detectActivePreviewBranch,
   discardPreviewBranch,
-  dryRunReducerUpgrade,
   fetchUpstreamDescriptor,
   inspectPreviewBranch,
   inspectUpstream,
@@ -428,37 +427,6 @@ test("rollback targets on a private page are the group's earlier private release
   assert.deepEqual((await listRollbackTargets(session, { encrypted: true })).map(t => t.treeRoot), [second.treeRoot]);
 });
 
-test('Item 5: QuickJS reducer dry-run blocks sealed topics, allows compatible upgrades, and escalates incompatible ones', async () => {
-  const localReducers = {
-    imports: { 'app/todo': 'cas:sha256-' + 'a'.repeat(64) },
-    topics: { todos: { module: 'app/todo', export: 'reducer' } },
-  };
-  const updatedReducers = {
-    imports: { 'app/todo': 'cas:sha256-' + 'b'.repeat(64) },
-    topics: { todos: { module: 'app/todo', export: 'reducer' } },
-  };
-
-  // 1. Sealed reducer topic -> blocked
-  const sealed = await dryRunReducerUpgrade(null, updatedReducers, {
-    localReducers,
-    localSeals: { reducers: { todos: true } },
-  });
-  assert.equal(sealed.status, 'sealed');
-  assert.equal(sealed.compatible, false);
-  assert.deepEqual(sealed.blockedTopics, ['todos']);
-
-  // 2. Compatible simulation -> compatible
-  const compat = await dryRunReducerUpgrade({ simulate: async input => { assert.equal(input.updates[0].topic,'$reducers'); assert.deepEqual(input.updates[0].input.topics,updatedReducers.topics); return {ok:true,outcome:'accepted'}; } }, updatedReducers, { localReducers });
-  assert.equal(compat.status, 'compatible');
-  assert.equal(compat.compatible, true);
-
-  // 3. Failing simulation -> incompatible (escalates to agent)
-  const incompat = await dryRunReducerUpgrade({ simulate: async () => ({ ok: false, outcome:'rejected', rejectionDetail: 'column rename required' }) }, updatedReducers, { localReducers });
-  assert.equal(incompat.status, 'incompatible');
-  assert.equal(incompat.compatible, false);
-  assert.match(incompat.error, /column rename required/);
-});
-
 test('Item 6: live WebSocket upstream_hint extension events wake non-Paranoid watcher immediately and are ignored in Paranoid mode', async () => {
   let requests = 0;
   let rev = 1;
@@ -515,21 +483,6 @@ test('normalizeUpstreamSpec rejects unsafe protocols and strips credentials', ()
   assert.equal(clean?.url, 'https://template.tendriller.site/path');
 });
 
-test('reducer upgrade inspection uses real operation simulation and never changes the live registry',async t=>{
-  const {createApplicationSession,openApplicationDevice,createLogGenesis}=await import('@chronolog/peer-session');
-  const {MemoryBytesStore}=await import('@chronolog/peer-session/kernel');
-  const device=await openApplicationDevice({store:new MemoryBytesStore(),create:true});
-  const created=await createLogGenesis({creator:{publicKey:device.identity.publicKey},privateLog:false});
-  const session=await createApplicationSession({device,genesis:created.genesisBytes,casNodes:created.casNodes});
-  t.after(()=>session.close());
-  const original=session.topic('$reducers');
-  const result=await dryRunReducerUpgrade(session,{topics:{notes:{module:'chronolog/sql'}}},{localReducers:original});
-  assert.equal(result.compatible,true,result.error);
-  assert.deepEqual(session.topic('$reducers'),original);
-  const rejected=await dryRunReducerUpgrade(session,{topics:{notes:{module:'unavailable/module'}}},{localReducers:original});
-  assert.equal(rejected.compatible,false);
-});
-
 test('official publisher uses supported creation options and canonical workspace page records',async()=>{
   const {officialTemplateCreateArgs,readOfficialPageMetadata}=await import('../publish-official-templates.mjs');
   const {parseArgs}=await import('../../tools/cli/lib/args.mjs');
@@ -553,16 +506,6 @@ test('official creation arguments pass the real executable flag gate',()=>{
   try {execFileSync(process.execPath,['tools/cli/bin/tendril.mjs',...args,'--workspace','/nonexistent-official-publisher-test'],{stdio:'pipe'});assert.fail('expected absent workspace');}
   catch(error){assert.doesNotMatch(String(error.stderr),/does not accept|needs a value|Invalid arguments/);}
 });
-
-test('inspection escalates config-only reducer changes and removals instead of silently treating them as unchanged',async()=>{
-  const local={imports:{},topics:{notes:{module:'chronolog/sql',config:{mode:'one'}},extra:{module:'chronolog/sql'}}};
-  const remote={imports:{},topics:{notes:{module:'chronolog/sql',config:{mode:'two'}}}};
-  let input;
-  const result=await dryRunReducerUpgrade({simulate:async op=>{input=op;return {ok:true,outcome:'accepted'};}},remote,{localReducers:local});
-  assert.deepEqual(result.changedTopics,['notes','extra']);
-  assert.equal(input.updates[0].input.topics.extra,null);
-});
-
 
 test('restore states the release on the page log only while the host still holds its files',async()=>{
   const target={treeRoot:'cas:sha256-'+ 'a'.repeat(64),entry:'index.html',files:[{path:'index.html',hash:'c'.repeat(64),size:3,type:'text/html'}]};

@@ -258,7 +258,6 @@ test('sync-template binds changed reducers through the owner\'s log.bind in one 
   const seen = [];
   const attach = async () => ({
     session: {
-      mergeFacts: async () => { throw Object.assign(Error('ENDPOINT_CAPABILITY_FORBIDDEN'), { code: 'ENDPOINT_CAPABILITY_FORBIDDEN' }); },
       submit: async () => { throw Error('bytes and bindings travel in one log.bind call'); },
       extensions: {
         call: async (name, args) => {

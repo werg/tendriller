@@ -1,4 +1,5 @@
-// Source handoff uses the public archive helper. Private workspace state moves with `tendril checkpoint` (checkpoint.mjs).
+// Source handoff uses the public archive helper. Private workspace state (.tendriller/) is never packed:
+// it moves by copying the stopped workspace's .tendriller/ folder privately.
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, extname, join, relative, resolve } from 'node:path';
@@ -47,7 +48,7 @@ function walkSourceFiles(root, current = root, out = []) {
  * Pack non-secret project source files into a deterministic tar.gz handoff archive.
  * Verifies zero private keys, device stores, or agent tokens enter the archive.
  */
-export function exportSourceHandoff(projectDir, outputPath, { nextCommand = 'tendril checkpoint restore FILE in an empty folder, unpack this archive there, npm ci, then tendril agent run' } = {}) {
+export function exportSourceHandoff(projectDir, outputPath, { nextCommand = 'copy the stopped workspace\'s private .tendriller/ folder and tendriller.json into an empty folder, unpack this archive there, npm ci, then tendril agent run' } = {}) {
   const root = resolve(projectDir);
   if (!existsSync(root) || !statSync(root).isDirectory()) throw fail('handoff_source_missing', `Project directory not found: ${root}`);
   const destination = resolve(outputPath);

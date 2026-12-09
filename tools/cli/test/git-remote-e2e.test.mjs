@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { after } from 'node:test';
 import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 const execFileAsync = promisify(execFile);
@@ -7,9 +7,12 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { MessageChannel } from 'node:worker_threads';
 import {
-  createApplicationSession, createLogGenesis, MemoryBytesStore, openApplicationDevice,
-} from '@chronolog/peer-session';
+  LogApplicationSession, LogService, MemoryBytesStore, createLog, createLogIdentity, createSqliteCasDriver, serveLogApplication,
+} from '@chronolog/peer-session/log-service';
+import { pageOwnerExtensions } from '@tendriller/core/log-admission';
+import { connectPageOwner } from '@tendriller/core/native-owner';
 import { createSourceRepo } from '@tendriller/core/source';
 import {
   checkoutSourceToDirectory, formatTendrilRemoteUrl, mirrorSourceWithGitRemote, parseTendrilRemoteUrl,
@@ -19,7 +22,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const TOOLS_ROOT = resolve(HERE, '..');
 const BIN_HELPER = resolve(TOOLS_ROOT, 'bin/git-remote-tendril.mjs');
 const SOURCE_GIT_MODULE = resolve(TOOLS_ROOT, 'lib/source-git.mjs');
-const PEER_SESSION_MODULE = import.meta.resolve('@chronolog/peer-session');
+const PAGE_LOG_MODULE = resolve(HERE, 'fixtures/source-page-log.mjs');
 
 const BASE_GIT_ENV = {
   GIT_AUTHOR_NAME: 'Alice Dev',
@@ -53,59 +56,21 @@ const at = sec => ({ GIT_AUTHOR_DATE: `${sec} +0000`, GIT_COMMITTER_DATE: `${sec
 
 /**
  * Create a real executable `git-remote-tendril` wrapper in `binDir` that runs
- * `runGitRemoteHelper` against a file-persisted Chronolog log in `stateDir`.
- * Every `git clone/fetch/pull/push` spawns this real subprocess!
+ * `runGitRemoteHelper` against a file-backed page log in `stateDir` (its log service, the owner's
+ * store and identity; fixtures/source-page-log.mjs). Every `git clone/fetch/pull/push` spawns
+ * this real subprocess.
  */
 function installLocalHelperBin(binDir, stateDir) {
   mkdirSync(binDir, { recursive: true });
   const helperPath = join(binDir, 'git-remote-tendril');
   const script = `#!/usr/bin/env node
-import { execFile, execFileSync } from 'node:child_process';
-import { promisify } from 'node:util';
-const execFileAsync = promisify(execFile);
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { createApplicationSession, openApplicationDevice, MemoryBytesStore } from ${JSON.stringify(PEER_SESSION_MODULE)};
+import { execFileSync } from 'node:child_process';
+import { withSourcePageLog } from ${JSON.stringify(PAGE_LOG_MODULE)};
 import { runGitRemoteHelper } from ${JSON.stringify(SOURCE_GIT_MODULE)};
 
 const remoteName = process.argv[2] || 'origin';
 const remoteUrl = process.argv[3] || remoteName;
 const stateDir = ${JSON.stringify(stateDir)};
-
-function loadSnapshot() {
-  const file = join(stateDir, 'state.json');
-  const raw = JSON.parse(readFileSync(file, 'utf8'));
-  const toBytes = b64 => new Uint8Array(Buffer.from(b64, 'base64'));
-  return {
-    genesisBytes: toBytes(raw.genesis),
-    deviceStore: raw.deviceStore,
-    epoch0Key: raw.epoch0Key ? toBytes(raw.epoch0Key) : null,
-    facts: {
-      publicOps: (raw.facts.publicOps || []).map(toBytes),
-      encryptedEnvelopes: (raw.facts.encryptedEnvelopes || []).map(toBytes),
-      casNodes: (raw.facts.casNodes || []).map(n => ({ hash: n.hash, bytes: toBytes(n.bytes), partition: n.partition || 'public' })),
-      retentions: (raw.facts.retentions || []).map(toBytes),
-      evidence: (raw.facts.evidence || []).map(toBytes),
-    },
-  };
-}
-
-function saveSnapshot(snap, facts) {
-  const toB64 = u => Buffer.from(u).toString('base64');
-  const out = {
-    genesis: toB64(snap.genesisBytes),
-    deviceStore: snap.deviceStore,
-    epoch0Key: snap.epoch0Key ? toB64(snap.epoch0Key) : null,
-    facts: {
-      publicOps: (facts.publicOps || []).map(toB64),
-      encryptedEnvelopes: (facts.encryptedEnvelopes || []).map(toB64),
-      casNodes: (facts.casNodes || []).map(n => ({ hash: n.hash, bytes: toB64(n.bytes), partition: n.partition || 'public' })),
-      retentions: (facts.retentions || []).map(toB64),
-      evidence: (facts.evidence || []).map(toB64),
-    },
-  };
-  writeFileSync(join(stateDir, 'state.json'), JSON.stringify(out));
-}
 
 await runGitRemoteHelper({
   remoteName,
@@ -117,28 +82,7 @@ await runGitRemoteHelper({
     execFileSync('git', ['config', 'tendril.workspace', stateDir], { stdio: 'ignore' });
     execFileSync('git', ['config', '--add', \`remote.\${remoteName}.fetch\`, \`+refs/conflicts/*:refs/remotes/\${remoteName}/conflicts/*\`], { stdio: 'ignore' });
   },
-  async withTargetSession(_target, fn) {
-    const snap = loadSnapshot();
-    const store = new MemoryBytesStore();
-    for (const [k, v] of Object.entries(snap.deviceStore)) {
-      await store.put(k, new Uint8Array(Buffer.from(v, 'base64')));
-    }
-    const device = await openApplicationDevice({ store });
-    const session = await createApplicationSession({
-      device,
-      genesis: snap.genesisBytes,
-      casNodes: snap.facts.casNodes,
-      ...(snap.epoch0Key ? { epochKeys: new Map([[0, snap.epoch0Key]]) } : {}),
-    });
-    try {
-      await session.mergeFacts(snap.facts);
-      const res = await fn(session, { slug: 'notes', workspaceRoot: stateDir });
-      saveSnapshot(snap, await session.exportFacts());
-      return res;
-    } finally {
-      await session.close();
-    }
-  },
+  withTargetSession: (_target, fn) => withSourcePageLog(stateDir, session => fn(session, { slug: 'notes', workspaceRoot: stateDir })),
 });
 `;
   writeFileSync(helperPath, script, 'utf8');
@@ -146,49 +90,31 @@ await runGitRemoteHelper({
   return helperPath;
 }
 
-async function initPersistedState(stateDir, { privateLog = false } = {}) {
-  const store = new MemoryBytesStore();
-  const device = await openApplicationDevice({ store, create: true });
-  const created = await createLogGenesis({
-    creator: { publicKey: device.identity.publicKey, wrapKey: device.wrapKey.publicKey, reader: true, writer: true, administrator: true, publisher: true },
-    privateLog,
-    topics: { source: { module: 'chronolog/source', export: 'sourceRepo' } },
-  });
-  const session = await createApplicationSession({
-    device,
-    genesis: created.genesisBytes,
-    casNodes: created.casNodes,
-    ...(created.epoch0Key ? { epochKeys: new Map([[0, created.epoch0Key]]) } : {}),
-  });
-  const repo = createSourceRepo(session);
-  const initial = await repo.commit({
+async function initPersistedState(stateDir) {
+  const { withSourcePageLog } = await import(PAGE_LOG_MODULE);
+  const initial = await withSourcePageLog(stateDir, session => createSourceRepo(session).commit({
     files: { 'tendril.json': '{"format":"tendriller-page/v1","name":"notes"}\n', 'page.mjs': 'export const n = 1;\n' },
     message: 'Initial commit',
     operationId: 'init-1',
-  });
-  const facts = await session.exportFacts();
-  await session.close();
+  }), { create: true });
+  return { initial };
+}
 
-  const deviceStore = {};
-  // Persist the same atomic backend contract that the helper restores,
-  // including the CAS retention catalogue and its durable owners.
-  for (const { key, value } of await store.entries()) {
-    deviceStore[key] = Buffer.from(value).toString('base64');
-  }
-  const toB64 = u => Buffer.from(u).toString('base64');
-  writeFileSync(join(stateDir, 'state.json'), JSON.stringify({
-    genesis: toB64(created.genesisBytes),
-    deviceStore,
-    epoch0Key: created.epoch0Key ? toB64(created.epoch0Key) : null,
-    facts: {
-      publicOps: (facts.publicOps || []).map(toB64),
-      encryptedEnvelopes: (facts.encryptedEnvelopes || []).map(toB64),
-      casNodes: (facts.casNodes || []).map(n => ({ hash: n.hash, bytes: toB64(n.bytes), partition: n.partition || 'public' })),
-      retentions: (facts.retentions || []).map(toB64),
-      evidence: (facts.evidence || []).map(toB64),
-    },
-  }));
-  return { initial, created, device };
+const cleanups = [];
+after(async () => { for (const cleanup of cleanups.reverse()) await cleanup().catch(() => {}); });
+
+/** A page log with a `source` topic in memory, and the page owner's port to it. */
+async function sourcePage() {
+  const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
+  const owner = createLogIdentity();
+  const genesis = await createLog(host, { creator: owner, domains: [{ domain: 'app', label: 'public', isDefaultDomain: true, topics: ['source'], order: 'authored' }] });
+  const app = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), sqliteDriver: await createSqliteCasDriver(), syncIntervalMs: 0 });
+  await app.sync();
+  const { port1, port2 } = new MessageChannel();
+  const stop = serveLogApplication(app, port1, { access: 'admin', extensions: pageOwnerExtensions(app) });
+  const session = await connectPageOwner(port2, { applicationId: 'source-app' });
+  cleanups.push(async () => { session.close?.(); stop(); port1.close(); port2.close(); await app.close(); });
+  return session;
 }
 
 test('URL parser and formatter support clean tendril://, tendril::, .git suffix, and legacy forms', () => {
@@ -306,13 +232,7 @@ test('a page URL outside every workspace fails clearly: anonymous public read is
 
 test('checkout creates clean tracking repo and mirror handles --all and divergence cleanly', async () => {
   const root = mkdtempSync(join(tmpdir(), 'tendril-mirror-e2e-'));
-  const device = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
-  const created = await createLogGenesis({
-    creator: { publicKey: device.identity.publicKey, wrapKey: device.wrapKey.publicKey, reader: true, writer: true, administrator: true, publisher: true },
-    privateLog: false,
-    topics: { source: { module: 'chronolog/source', export: 'sourceRepo' } },
-  });
-  const session = await createApplicationSession({ device, genesis: created.genesisBytes, casNodes: created.casNodes });
+  const session = await sourcePage();
   try {
     const repo = createSourceRepo(session);
     const c1 = await repo.commit({ files: { 'a.txt': 'v1\n' }, message: 'v1', operationId: 'c1' });
@@ -344,7 +264,6 @@ test('checkout creates clean tracking repo and mirror handles --all and divergen
       err => err.code === 'non_fast_forward',
     );
   } finally {
-    await session.close();
     rmSync(root, { recursive: true, force: true });
   }
 });

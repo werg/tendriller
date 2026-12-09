@@ -102,14 +102,6 @@ async function observe(operation, options, signal) {
   return operation.inspect();
 }
 
-/** A command the page log does not offer yet: it says so instead of acting on an old mechanism. */
-function unported(what, next) {
-  return Object.assign(Error(`${what} is not on the page log yet (docs/design/CUTOVER.md).${next ? ` ${next}` : ''}`), { code: 'session_command_unported' });
-}
-/** A command whose mechanism the page log replaced: it names the replacement. */
-function replaced(what, instead) {
-  return Object.assign(Error(`${what} is gone with the page log: ${instead}`), { code: 'session_command_replaced' });
-}
 /** The log's roles, from the words the CLI takes. */
 const ROLE = { administrator: 'admin', admin: 'admin', writer: 'writer', reader: 'reader' };
 const roleOf = member => ROLE[member.role] ?? (member.administrator ? 'admin' : member.writer === false ? 'reader' : 'writer');
@@ -197,8 +189,6 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
       const { sealed, topics } = await ownerCall(session, 'log.bindings');
       return { sealed, programs: Object.fromEntries(Object.entries(topics).map(([topic, b]) => [topic, b.programHash])) };
     }
-    if (sub === 'seal' || sub === 'spec') throw unported(`seals ${sub}`, 'Sealing an action on the log is an authority fact a later Chronolog release accepts from the CLI.');
-    if (sub === 'audit') throw unported('seals audit');
     throw Error('Use seals inspect');
   }
   if (command === 'simulate') {
@@ -214,7 +204,7 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
   if (command === 'forks') {
     // The page's lineage and family; following and merging are workspace commands over both pages
     if (args[0] === undefined || args[0] === 'status') return ownerCall(session, 'forks.describe');
-    throw replaced(`forks ${args[0]}`, 'copies follow and merge with tendril page follow COPY and tendril page merge COPY PAGE (docs/PAGE_FORKS.md).');
+    throw Error('Use forks [status]; copies follow and merge with `tendril page follow` and `tendril page merge`');
   }
   if (command === 'blueprint') {
     const sub = required(args[0], 'blueprint subcommand: export');
@@ -236,10 +226,6 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
   }
   if (command === 'definition') return session.describe();
   if (command === 'publication') return { releases: await session.releases(), routes: await session.routes() };
-  if (command === 'publication-operation') throw replaced('publication-operation', 'a release is an authority fact that settles before `publish` returns; read `publication`.');
-  if (command === 'publish') {
-    throw replaced('publish', 'a release is a fact on the page log: run `tendril page publish <slug> [--branch NAME]`, which stores the files with the host and publishes through this owner.');
-  }
   if (command === 'signal') {
     await session.signals.send(required(args[0], 'a live topic'), jsonInput(args[1]),
       options.ttl === undefined ? {} : { ttlMs: Number(options.ttl) });
@@ -262,7 +248,6 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
       if (!input) throw Error('Supply a SQL string or JSON query object');
       return ask('sql', input);
     }
-    if (sub === 'history') throw unported('sql history (time travel)', 'Read the settled commands with `events`.');
     if (sub === 'resolve-conflict') {
       const conflictOpId = required(args[1], 'the conflicting operation ID');
       return observe(await topicCommand(session, topic, 'resolveConflict', { opId: conflictOpId, ...(options.resolution ? { resolution: String(options.resolution) } : {}) }, options), options, signal);
@@ -283,12 +268,11 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
   if (command === 'reducers') {
     const sub = args[0] ?? 'inspect';
     if (sub === 'inspect') return ownerCall(session, 'log.bindings');
-    if (sub === 'set') throw replaced('reducers set', 'each topic is bound on the log to a module by content address: use `reducers publish <specifier> <file> --bind topic=specifier`.');
     if (sub === 'publish') {
       const specifier = required(args[1], 'a module specifier (e.g. @app/custom)');
       const filePath = required(args[2], 'an ES Module or TypeScript reducer file path');
       const usePack = Boolean(options.pack) || Boolean(options.verify) || /\.(?:ts|tsx|mts)$/u.test(filePath);
-      const { computeCasHash, dryRunReducerUpgrade, ContentAddressedStore, MemoryBytesStore } = await import('@chronolog/peer-session/kernel');
+      const { ContentAddressedStore, MemoryBytesStore } = await import('@chronolog/peer-session/log-service');
       let casUri, pkg = null, source = null, packedMeta;
       if (usePack) {
         const { packReducers } = await import('@chronolog/pack');
@@ -306,10 +290,11 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
       } else {
         source = readFileSync(filePath, 'utf8');
         if (!options['skip-dry-run']) {
-          const dry = await dryRunReducerUpgrade({ specifier, source });
-          if (!dry.ok) throw Error(`Reducer dry-run failed for ${specifier}: ${dry.error ?? 'unknown error'}`);
+          const { checkReducerModule } = await import('./reducer-publish.mjs');
+          const dry = await checkReducerModule({ specifier, source });
+          if (!dry.ok) throw Object.assign(Error(`Reducer dry-run failed for ${specifier}: ${dry.error}`), { code: 'reducer_dry_run_failed' });
         }
-        casUri = `cas:sha256-${computeCasHash(new TextEncoder().encode(source), [])}`;
+        casUri = `cas:sha256-${await new ContentAddressedStore({ store: new MemoryBytesStore() }).put(new TextEncoder().encode(source), [], 'public')}`;
       }
       const topics = {};
       if (typeof options.bind === 'string' && options.bind.trim()) {
@@ -324,12 +309,6 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
       return { specifier, casUri, packed: usePack, ...(packedMeta ? { package: packedMeta } : {}), ...bound };
     }
     throw Error('Use reducers inspect, or reducers publish <specifier> <file.mjs|.ts> [--pack] [--verify] [--skip-dry-run] [--bind topic=spec[:export],...]');
-  }
-  if (command === 'mount') throw unported('mount', 'Other logs\' state comes in through foreign imports on the log.');
-  if (command === 'builders') throw unported(`builders ${args[0] ?? 'inspect'}`, 'Builder claims become Datalog relations on the log.');
-  if (command === 'derive') {
-    required(args[0], 'a derivation cas:sha256-... reference or derivation JSON');
-    throw unported('derive', 'Derivations come back with builder claims on the log.');
   }
   if (command === 'admission') {
     const sub = args[0] ?? 'members';
@@ -359,12 +338,6 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
       const inviteId = required(args[1], 'an invite id');
       await session.revokeInvite(inviteId.trim().startsWith('{') ? jsonInput(inviteId).inviteId : inviteId);
       return { revoked: true };
-    }
-    if (['op', 'notarize', 'close', 'submit', 'schedule'].includes(sub)) {
-      throw replaced(`admission ${sub}`, 'the page log\'s sequencer settles every write; read an operation\'s `finalized` state with `operation <id>`.');
-    }
-    if (['set-open', 'set-admin', 'block-author', 'unblock-author', 'vouch-author', 'set-antispam'].includes(sub)) {
-      throw replaced(`admission ${sub}`, 'roles and membership are on the log: use `admission set-member` (role admin|writer|reader), `admission remove-member`, or invites.');
     }
     // Recovery with trusted contacts (session/log-recovery.mjs, the page owner's `recovery.*`)
     if (sub === 'recovery-status') return ownerCall(session, 'recovery.status');
@@ -404,12 +377,7 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
       await ownerCall(session, 'groups.setPolicy', g.group, next);
       return find(g.group);
     }
-    if (sub === 'create') throw replaced('groups create', 'key groups are fixed when the page log is created: declare them in tendril.json "groups" before `tendril page init`.');
-    if (sub === 'rotate') throw replaced('groups rotate', 'a group rotates when a member leaves it (remove-member, or admission remove-member).');
     throw Error('Use groups list|status|get <label>|of <topic>|add-member <label> <member>|remove-member <label> <member>');
-  }
-  if (command === 'publication-history' || command === 'publication-recover' || command === 'publication-rollback') {
-    throw unported(command, 'The log keeps each branch\'s current release; republish an earlier tree with `publish`.');
   }
   if (command === 'content') {
     const sub = required(args[0], 'content subcommand: put or get');
@@ -435,7 +403,6 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
       }
       return { bytes: bytes.byteLength, sha256, base64: Buffer.from(bytes).toString('base64') };
     }
-    if (sub === 'status' || sub === 'release') throw replaced(`content ${sub}`, 'content on the log is kept by the page; pin or unpin it on its device.');
     throw Error('Use content put <file> [--visibility public|private] [--no-dedup] [--type mime] or get <hash|ref-json> [outPath]');
   }
   throw Error(`Unknown application command: ${command}`);

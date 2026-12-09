@@ -260,8 +260,8 @@ in `features.test.mjs`.
 
 Parts of these presets still drive commands the page log has replaced or does not have yet, so they are
 not ported: `release.recover` calls `publication-history` and `publication-recover`, `open.close` calls
-`admission close` and `admission submit`, and `source.publish` calls `derive`. The CLI refuses them with
-`session_command_unported` or `session_command_replaced`, so those actions end as `error` entries. The open page is
+`admission close` and `admission submit`, and `source.publish` calls `derive`. The CLI does not have
+those commands, so those actions end as `error` entries. The open page is
 created with `--authority open` and no admission schedule (history admission is not on the page log yet), and
 `open.close` has weight 0 in the `open`, `hosted` and `forks` presets, so none of them plans it. The `history` and `keys` actions that only save notes and open pages (`history.fill`,
 `history.join`, `history.lateOp`) run on the page log.
