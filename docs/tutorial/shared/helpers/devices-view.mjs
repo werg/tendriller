@@ -182,6 +182,8 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
   const homeUnlockCard = element('div', { className: 'home-unlock', dataset: { homeUnlock: 'none' } });
   const scope = passkeyScope(configuration), serviceOrigin = configuration?.serviceOrigin ?? null;
   let passkeyShown = null, passkeyControl = null, passkeyAllowed = false;
+  // Set while a passkey enrollment is in flight: the card keeps its "Setting up" status until the host holds the keyring and its keys
+  let passkeyEnrolling = false;
   let homeUnlockShown = null, homeUnlockEditing = false, homeSharing;
   void passkeySupported().then(value => { passkeyAllowed = value; if (state) renderPasskey(state); });
   let linkShown = null, invitePanel = null, waitingSince = null, graceTimer;
@@ -540,7 +542,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
       : canPasskeyUnlock ? `unlock:${unlockScope}`
         : value.phase === 'admitted' && value.keyringEnroll && !keyrings.some(k => k.scope === scope) && scope !== 'off' ? `setup:${scope}`
           : value.phase === 'admitted' && has ? 'on' : 'none';
-    if (kind === passkeyShown) return;
+    if (kind === passkeyShown || passkeyEnrolling) return;
     passkeyShown = kind; passkeyCard.dataset.passkey = kind.split(':')[0];
     passkeyCard.classList.toggle('card', kind !== 'none');
     passkeyControl?.close(); passkeyControl = null;
@@ -572,9 +574,19 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
         },
         onNeedCreate: () => { note.textContent = 'No passkey yet. Create one; your password manager or phone keeps it.'; },
         onSecret: async secret => {
+          // Enrollment resolves once the host has accepted the keyring and stored its keys: until then
+          // the page shows it as being set up, not as on, so closing the tab early loses nothing silently
           note.textContent = 'Setting up your passkey…';
-          try { await session.extensions.call('admission.keyring.enroll', [secret, { scope }]); note.textContent = 'Passkey set up. Your new devices open this page instantly.'; }
-          catch (error) { note.textContent = `Could not set up the passkey: ${error.message ?? error}`; }
+          passkeyEnrolling = true;
+          try {
+            await session.extensions.call('admission.keyring.enroll', [secret, { scope }]);
+            passkeyEnrolling = false;
+            note.textContent = 'Passkey set up. Your new devices open this page instantly.';
+            if (state) renderPasskey(state);
+          } catch (error) {
+            passkeyEnrolling = false;
+            note.textContent = `Could not set up the passkey: ${error.message ?? error}`;
+          }
         } });
       passkeyCard.replaceChildren(cardHead('key', 'Open this page instantly on new devices', 'Even when your agent and other devices are offline.'),
         element('p', { textContent: 'Set up a passkey so this page opens instantly on your new devices, even when your agent and your other devices are offline.' }),

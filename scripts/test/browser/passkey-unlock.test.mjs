@@ -138,7 +138,6 @@ test('a new device opens the page with the account passkey while no member is on
   assert.equal(credentials.length, 1);
   assert.equal(credentials[0].rpId, 'service.localhost', 'one account-wide passkey on the service origin');
   await devices(ownerTab).screenshot({ path: join(shots, 'devices-with-passkey-desktop.png') });
-  await ownerTab.waitForTimeout(2_000); // the enrollment op reaches the host (administer syncs it)
   // The laptop goes away: its tab now only holds the authenticator (the "synced passkey").
   await ownerTab.goto(`${w.host.service}/passkey/broker`);
 
