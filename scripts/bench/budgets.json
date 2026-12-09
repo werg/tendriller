@@ -78,46 +78,27 @@
     },
     "fresh-large": {
       "times": {
-        "tendrilReady": 2332,
-        "dataRendered": 2925
+        "tendrilReady": 7790,
+        "dataRendered": 7790,
+        "usable": 7790
       },
       "memory": {
         "jsHeapUsedMiB": 256,
         "hostRssMiB": 1024
       },
       "counters": {
-        "cbor.decode": 170,
-        "cbor.encode": 2513,
-        "mldsa65.sign": 53,
-        "mldsa65.verify": 168,
-        "kernel.materialize": 68,
-        "kernel.publicEvaluation.shared": 65,
-        "reducer.metered.attestedAdmission.calls": 107,
-        "reducer.metered.attestedAdmission.fuel": 419,
-        "reducer.metered.signedReleases.calls": 53,
-        "reducer.metered.signedReleases.fuel": 71,
-        "session.open.cold": 53,
-        "session.open.listed": 53,
-        "session.rematerialize": 56,
-        "sha256Sync": 3239,
-        "vm.admit": 56,
-        "vm.authorize": 65,
-        "vm.authorizeLogTarget": 65,
-        "vm.bridge.host": 56,
-        "vm.bridge.member": 62,
-        "vm.bridge.view": 600,
-        "vm.image.capture": 62,
-        "vm.image.restore": 96,
-        "vm.native.accept": 116,
-        "vm.native.call": 146,
-        "vm.native.phase1_unknown": 62,
-        "vm.newContext": 62,
-        "vm.query": 56,
-        "vm.reduce": 77,
-        "vm.verify": 53,
-        "mldsa65.memo": 98,
-        "reducer.metered.keyGroups.calls": 62,
-        "reducer.metered.keyGroups.fuel": 128
+        "cbor.decode": 659,
+        "cbor.encode": 7949,
+        "mldsa65.memo": 113,
+        "mldsa65.verify": 387,
+        "sha256Sync": 6070,
+        "vm.bridge.host": 1367,
+        "vm.bridge.member": 285,
+        "vm.bridge.view": 555,
+        "vm.image.capture": 17,
+        "vm.image.restore": 284,
+        "vm.newContext": 17,
+        "vm.reduce": 285
       }
     },
     "cold-agent": {
