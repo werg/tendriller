@@ -31,6 +31,12 @@ export const EXACT = Object.freeze({
   PAGE_NAME_CHOICE: "The name line takes one of three choices: 'account' (your name everywhere), 'page' (a name for this page only) or 'anonymous'. Send one of those.",
   DISPLAY_NAME_INVALID: 'A join or guest write carried a name that is empty, longer than 64 characters or has control characters. Fix the name in the name line and join or post again.',
   LOG_RTC_SELF: 'A device cannot open a direct connection to itself. Pick another member of the page to connect to.',
+  // The pinned machine emulator a reducer steps (chronolog:machine)
+  MACHINE_EMULATOR_NOT_GRANTED: 'The program opened a machine with an emulator its machine grant does not list. Open it with one of the granted emulator roots, or ask whoever maintains the page to add that emulator to the topic\'s grant.',
+  MACHINE_9P_NOT_PENDING: 'The program answered a machine 9P request when none was waiting. Answer only after a step stops with kind virtioMmio9p, once per request, then step again.',
+  // A page-log fold that stopped at a fact before committing anything of it (Chronolog's FoldInterruptedError)
+  FOLD_INTERRUPTED: 'This device stopped at a fact it cannot fold yet, because it lacks content the fact reads or hit a fault of its own; nothing was refused, and its later writes wait in order. Keep the page open and online: it fetches the content and tries again on every sync and on the next open. If it stays stuck, reload; if it is still stuck, report the fact id in the message to whoever maintains the page (content a write reads must be published with the write).',
+  LOG_RTC_CLOSED: 'The page closed before the other member answered, so no direct connection was made. Open the page again; the call asks for the connection again by itself.',
   LOG_RTC_NOT_A_MEMBER: 'Direct connections are only between current members of the page. Ask an administrator to let that device in, or connect to someone who is a member.',
   AUTHORITY_RECOVERY_NOT_SET: 'This log names no trusted contacts, so there is nothing to recover with. Use another recovery method, or set trusted contacts from a device that manages the log (Home settings, Recovery).',
   AUTHORITY_RECOVERY_NOT_GUARDIAN: 'This key is not one of the log\'s current trusted contacts, so its answer counts for nothing. The owner may have changed the contacts: refresh, and approve only requests of Homes that still list you.',
