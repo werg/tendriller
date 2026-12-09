@@ -53,7 +53,6 @@ Durable local storage, materialization, and finalized outcomes are separate oper
 | Opt-in hosted MCP participant (`server/src/mcp-participant.ts`) | Tendriller Worker DO (RAM-only per call) | Host-trusted, not blind (refused on Paranoid pages): ML-KEM-768-sealed keys unwrap strictly in RAM from the OAuth Bearer token. The connection is a device of account `mcp:<grant>` on the page log, opened in RAM per call against the page's own `LogService` (`server/src/mcp-log-session.ts`) with static `quickjs-ng` + `sqlite-cas.wasm`; its device state is kept sealed at rest and all plaintext material is zeroed in `finally`. |
 | Browser runtime & standalone tools (`runtime/`, `tools/`) | `@tendriller/runtime`, `@tendriller/tools` | Intentionally zero `@chronolog/*` runtime dependency in `runtime/` so page boot, offline cache, sensors, and voice stay tiny and decoupled. |
 | Owner lifecycle & host glue (`session/`) | `@tendriller/core/{log-page,log-admission,browser-owner,worker-owner,native-owner,ipc,diagnostics}` | Thin browser (dedicated Worker + tab RTC host) and Node (IPC supervisor + `node:sqlite` effect journal) wrappers over `@chronolog/peer-session`. |
-| Multi-participant coordination (`collaboration/`) | `@tendriller/core/collaboration` | Optional ES Module reducer over `chronolog:sqlite` and client for addressed tasks, claims, and fan-in. |
 
 ## Labels, partitions, private releases, and unified forks
 
@@ -66,7 +65,7 @@ On private logs (`privateLog: true`), every fact carries a **label**: `public` o
 
 ## Build boundaries
 
-- `@tendriller/core` — host SDK, the page log opener (`log-page`), session owners, log admission, and collaboration.
+- `@tendriller/core` — host SDK, the page log opener (`log-page`), session owners, and log admission.
 - `@tendriller/runtime` — browser kernel, optional voice module, manifest, and assets.
 - `@tendriller/engine` — bundled Cloudflare Worker (`dist/engine/worker.mjs` + static `authority-jet.wasm` + static `emscripten-module.wasm` + static `sqlite-cas.wasm`, excluding `OpenMLS` and `Automerge`), Durable Objects, D1 migrations, and public Vitest fixture.
 - `@tendriller/tools` — self-contained `tendril` and `tendril-preview` executables consuming built public artifacts.

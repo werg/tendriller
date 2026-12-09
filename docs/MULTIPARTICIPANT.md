@@ -5,24 +5,12 @@ has a dedicated Worker and local attachment, and networks for itself (host sync,
 discovery and peer links) as its own connection ([multi-tab](MULTI_TAB.md)). Independent agents use separate admitted profiles when
 they need independent rights or revocation.
 
-The optional `@tendriller/core/collaboration` package supplies a hash-pinned
-ES Module reducer backed by SQLite-CAS. It enforces addressed requests, frozen
-contribution slots, claim fences, results, cancellation and aggregation. Each
-accepted journal entry records the actual signer and `opId` from the reducer
-transaction context.
-
-Live attachment identity is bound by the owner. In durable application history,
-endpoint, publication and run labels are **signer assertions**: an authorized
-writer can submit raw signed programs without the convenience facade. The public
-queries therefore label historical source metadata `signer-asserted` and replace
-its device ID with the verified execution author. They never promote a stored
-`owner-bound` label into independently verified historical evidence.
-
-Every request, current claim, result, message, cancellation and aggregate also
-exposes an `operation` reference containing application ID, actual author,
-operation ID and stable `opId`. The reducer captures these values from the signed transaction. A
-writer cannot supply another proposal or overwrite that reference with fields in
-JSON.
+Coordination between them (addressed requests, claims, results, fan-in) is
+ordinary application state: write it as a reducer bound to a topic of the page
+log ([State models](STATE_MODELS.md)), so every replica derives the same
+outcome from the same signed writes. A reducer sees the actual signer
+(`tx.author`) and the write's id (`tx.opId`); record those rather than trusting
+author or endpoint labels in the payload, which are only **signer assertions**.
 
 | Identity | Meaning |
 | --- | --- |
@@ -95,77 +83,14 @@ const attachment = await openBrowserOwner({
 });
 ```
 
-Register the Worker with `servePageWorker` at module startup. For a new app,
-use `createCollaborationDefinition` to produce `definition`, `imports`,
-`packages` and `topics`. Register the returned imports or package and topics
-in genesis, and use the same definition on each client. The reducer creates its
-journal within an ordinary operation. Only the configured signer IDs have the
-app's extra collaboration administrator rights.
-
-```js
-import { createCollaborationClient, createViewStore } from '@tendriller/core/collaboration';
-
-const store = createViewStore({ storage: localStorage,
-  applicationId: session.applicationId, profileId, viewId });
-const work = createCollaborationClient({ session, store });
-const request = await work.request({
-  interactionId: 'review-proposal-42', kind: 'review', title: 'Review proposal 42',
-  input: { proposal: immutableProposal },
-  target: { kind: 'workerGroup', groupId: 'reviewers', mode: 'claimOne' },
-  responsePolicy: 'allSlots',
-  slots: [
-    { slotId: 'feasibility', eligibleSigners: [feasibilitySigner] },
-    { slotId: 'risks', eligibleSigners: [riskSigner] },
-  ],
-}, { operationId: 'request-proposal-42' });
-const outcome = await request.materialized();
-if (outcome.outcome !== 'accepted') throw Error('Inspect the rejected request');
-// The result is the current provisional outcome; request.stored was already true.
-```
-
-Each eligible worker uses its own client to `claim` its slot with an expected
-epoch. It reads the accepted claim before executing work, and submits `result`
-with that exact claim epoch, claim `opId`, run and endpoint incarnation. A
-successful command receipt alone is not proof that a result was accepted:
-inspect its domain `disposition`, which can change when earlier operations
-arrive. After review, `finalize` supplies the exact parent version and selected
-result IDs. It is aggregation, not cryptographic finality. Membership changes
-cannot silently alter the frozen denominator. Handoff and cancellation
-acknowledgement have explicit commands and fences.
-
-Use `inspect(interactionId)` after a lost response, `waitForOutcome` for a
-cancellable observation, and the returned full `operation` for exact journal
-inspection (`stored`, `materialized()`, `retained()` and `finalized()` are
-independent; `finalized()` fails as unsupported under the default `open` history schedule). Cancelling the waiter does not call task cancellation. Irreversible work uses the optional `@tendriller/core/collaboration/effects`
-module. An ordinary pinned release command binds one reviewed intention and
-payload. The same source log's settlement path must cover that accepted decision
-under a qualified stable interpretation before the dispatcher receives a release
-handle. Custom retrospective meaning remains unsupported for irreversible release;
-input membership alone is insufficient. The dispatcher retains delivery attempts
-and receipts outside application rollback, reconciles the original idempotency
-key, and preserves unknown outcomes. The provider's explicit deduplication contract
-determines whether retrying an uncertain request is safe.
-
-## Bounded reads
-
-Use `client.tasks({ limit, cursor })` for current task cards, `client.results` for
-full result evidence, and `client.thread({ threadId, limit, cursor })` for a selected
-conversation. Task cards include current claims and complete accepted-result
-summaries, so the visible result page never changes the contribution denominator.
-The legacy `snapshot()` is a bounded preview with explicit continuation metadata.
-
-A continuation belongs to its complete captured revision and query
-filters. If participants continue writing while someone browses several pages,
-use `const reader = await client.capture()` and issue those reads through the one
-reader. Close it when the view leaves or refreshes. Changing scope requires an
-explicit restart; `CURSOR_RESET_REQUIRED` never silently skips changed history.
-Current task versions still count all admitted task facts, including records
-outside the displayed page, and continue to guard cancellation and synthesis.
-
-Captured readers require unrestricted SQL query authority. An attachment limited
-to approved named queries uses `client.tasks`, `client.results`, or `client.thread`
-within its allowlist. An events grant alone does not authorize SQL, and no paging
-helper broadens the attachment's capabilities.
+Register the Worker with `servePageWorker` at module startup and bind the
+coordination reducer's topic on the page log. A worker that claims a slot reads
+its accepted claim before executing work, and a result names the claim it
+answers, so a late earlier claim that wins the slot visibly supersedes it. A
+successful write receipt alone is not proof that a result was accepted: query the
+reducer's state, which can change when earlier operations arrive. Wait for
+`op.finalized()` (the log service has settled the write) before an irreversible
+external effect.
 
 ## Membership, observation and diagnostics
 
@@ -174,9 +99,6 @@ bundle from the owner, without initializing the data engine or making a host
 request. Verify it against the pinned descriptor to build the roster. This
 accessor needs the attachment's diagnostics capability. Combine authenticated
 membership with expiring presence for display; never derive grants from presence.
-`participantModel`, `receiptModel` and `mountParticipantPanel` provide optional
-presentation. Participant updates preserve focused controls and selection while
-revocation disables requests. They do not activate cameras, speech or navigation.
 
 Ordinary UI refresh uses coherent queries and `session.changes`. Pure derived
 state uses Chronolog projections, whose reducers may replay and must have no
@@ -204,18 +126,7 @@ error; it never silently creates another signer.
 
 The default owner admits 32 attachments, with 16 requests, eight streams and
 eight captured views per attachment, subject to owner totals of 512 requests,
-256 streams and 128 views. The SQL definition defaults to 32 frozen slots,
-eight active claims per signer, 64 results per slot and 4,096 requests. These
-limits may be reduced; increasing the domain limits requires a new qualified
-definition. Task lists and historical evidence use bounded pages; a snapshot
-reports incomplete sections and their continuations explicitly.
-
-The independent public consumer measures eight actual signers with 32 simultaneous
-local attachments and records its exact topology, timing samples and memory use.
-This is a local qualification profile, not an Internet latency promise. The
-events browser suite separately exercises actual SharedWorker and elected-owner
-modes. The SQL/WASM browser consumer qualifies dedicated elected ownership and
-explicitly rejects unsupported SharedWorker storage.
+256 streams and 128 views.
 Signal queues, encrypted fallback frames, native IPC and gateway deliveries have
 independent bounds so a slow client cannot turn disposable progress into an
 unbounded durable queue. Named agents share their human owner's admission
@@ -232,8 +143,8 @@ merge the older divergent application stacks.
 
 Facade ABI, application definition version, publication and gateway/export schema
 are independent versions. Incompatible owners reject attachments with an upgrade
-action. Applications adopting the SQL collaboration schema create it through
-ordinary authorized transactions; publishing a UI neither runs DDL nor migrates data.
+action. Publishing a UI neither runs DDL nor migrates data: a reducer changes its
+schema through ordinary authorized writes.
 
 The implementation branch records source and executable qualification separately.
 Local protocol/browser tests cannot establish real mobile suspension, an Internet

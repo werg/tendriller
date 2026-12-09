@@ -1,8 +1,6 @@
 import { openBrowserOwner, createBrowserIdentity } from '../../../session/browser.mjs';
-import { createViewStore } from '../../local.mjs';
-import { verifyParticipantPanel } from './presentation.mjs';
+import { createViewStore } from '@chronolog/peer-session/browser';
 
-window.verifyParticipantPanel = verifyParticipantPanel;
 const query = new URL(location.href).searchParams;
 const profileId = query.get('profile') || 'browser-owner-test';
 window.ownerStage = 'identity';

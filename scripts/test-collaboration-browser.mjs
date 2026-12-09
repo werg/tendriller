@@ -167,8 +167,6 @@ try {
   assert.equal(a.mode, 'dedicated');
   assert.equal(a.status.canAuthor, true);
 
-  await stage('participant-focus', () => one.evaluate(() => window.verifyParticipantPanel()));
-
   await stage('drafts-and-commands', async () => {
     await one.evaluate(() => window.viewStore.writeDraft({ text: 'board draft' }));
     assert.equal(await one.evaluate(() => window.viewStore.readDraft().text), 'board draft');
