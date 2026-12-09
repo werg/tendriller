@@ -21,7 +21,7 @@ import { renderAuthControls } from './accounts/local-auth';
 import { servicePage } from './accounts/ui';
 import { requireWritesOpen } from './service-state';
 import { provisionTeamHomeWithSteward } from './steward';
-import { announceTeamRoster, bumpTeamRoster, retryTeamRosterIfDue } from './team-roster';
+import { announceTeamRoster, bumpTeamRoster, retryTeamRosterIfDue, tombstoneTeamRoster } from './team-roster';
 import { PUBLIC_CORS_HEADERS } from './upstream-hints';
 import { pageOriginForLabel, publicBase } from './urls';
 
@@ -466,9 +466,10 @@ export async function deleteTeam(env: Env, actorAccountId: string, slug: string)
     env.ACCOUNTS.prepare('DELETE FROM team_routes WHERE team_id = ?').bind(team.id),
     env.ACCOUNTS.prepare('DELETE FROM team_invites WHERE team_id = ?').bind(team.id),
     env.ACCOUNTS.prepare('DELETE FROM team_members WHERE team_id = ?').bind(team.id),
+    ...(team.home_tendril_id ? [tombstoneTeamRoster(env, team.id, team.home_tendril_id)] : []),
   ]);
-  // The roster log's last cut lists nobody: pages that followed it give no role through it (the team
-  // row is gone, so this one is not retried; the Home publishes it when it next opens)
+  // The roster log's last cut lists nobody: pages that followed it give no role through it (the
+  // tombstone keeps it retried until it is out)
   await announceTeamRoster(env, { id: team.id, home: team.home_tendril_id });
 
   // Immediately revoke host page sessions for every former teammate who is not the page's personal owner.

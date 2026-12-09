@@ -388,6 +388,24 @@ describe("Home's list of people and the team's roster, followed by the account's
       expect(landed).toMatchObject({ published: landed!.revision, retryAt: null, retries: 0 });
       const moved = await inDO(p.id, async t => (await (await import('../src/log-service')).logServiceHost(t).service.authorityRegisters(pageApp.logId)).imports.get('roster')?.grants?.get(`account:${lead}`)?.role);
       expect(moved).toBe('writer');
+
+      // Deleting the team while Home's object refuses: a tombstone keeps the empty last cut pending
+      await breakHome();
+      const { deleteTeam } = await import('../src/teams');
+      await deleteTeam(env, account, slug);
+      const tombstone = () => db.prepare('SELECT home_tendril_id AS home, retry_at AS retryAt, retries FROM team_roster_tombstones WHERE team_id = ?')
+        .bind(teamId).first<{ home: string; retryAt: number; retries: number }>();
+      expect(await tombstone()).toMatchObject({ home: homeHandle.id, retries: 1 });
+      expect(await roster()).toContainEqual([lead, 'writer']);
+      // The sweep before the retry is due leaves it; once due (Home mended), the empty cut lands
+      await mendHome();
+      await retryTeamRosters(env);
+      expect(await tombstone()).not.toBeNull();
+      await retryTeamRosters(env, Date.now() + 3_600_000);
+      expect(await roster()).toEqual([]);
+      expect(await tombstone()).toBeNull();
+      const gone = await inDO(p.id, async t => (await (await import('../src/log-service')).logServiceHost(t).service.authorityRegisters(pageApp.logId)).imports.get('roster')?.grants?.size ?? 0);
+      expect(gone).toBe(0);
     } finally {
       for (const a of apps) await a.close().catch(() => {});
     }

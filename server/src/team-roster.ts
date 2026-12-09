@@ -16,7 +16,8 @@
 // A change Home's object did not take (unreachable, failed) is retried with backoff
 // (`roster_retry_at`): by the next request that touches the team (teams.ts), when a team page or
 // the team's Home opens (home-delegation.ts `catchUpTeamRoster`), and by the scheduled sweep
-// (`retryTeamRosters`).
+// (`retryTeamRosters`). Deleting a team keeps a tombstone (`team_roster_tombstones`) until its Home
+// publishes the last, empty cut; the sweep retries it the same way.
 //
 // Trust is unchanged: the host's roster already drove page roles. The view is not public: the
 // team's members, the pages that follow it and managing agents read it (home-delegation.ts), and
@@ -133,7 +134,8 @@ async function publishLocked(t: Tendril): Promise<{ logId: string; height: numbe
   const current = record(t);
   if (!current) return null;
   // The revision first: a change that lands while this publishes stays pending for the next run
-  const revision = await t.env.ACCOUNTS.prepare('SELECT roster_revision FROM teams WHERE id = ?').bind(current.teamId).first<number>('roster_revision').catch(() => null);
+  const row = await t.env.ACCOUNTS.prepare('SELECT roster_revision FROM teams WHERE id = ?').bind(current.teamId).first<{ roster_revision: number }>().catch(() => undefined);
+  const revision = row?.roster_revision ?? null;
   const roster = await teamRoster(t);
   // A team that is gone (or a Home that serves another team now) lists nobody
   const grants = rosterGrants(roster && roster.team.id === current.teamId ? roster.members : []);
@@ -145,6 +147,9 @@ async function publishLocked(t: Tendril): Promise<{ logId: string; height: numbe
       roster_retries = CASE WHEN roster_revision <= ?1 THEN 0 ELSE roster_retries END,
       roster_retry_at = CASE WHEN roster_revision <= ?1 THEN NULL ELSE roster_retry_at END WHERE id = ?2`).bind(revision, current.teamId).run();
   }
+  // The team is gone and its empty last cut is out: its tombstone (and any of this Home's older,
+  // logless teams) goes
+  if (row === null) await dropTombstones(t);
   return { logId: current.logId, ...out };
 }
 
@@ -154,7 +159,8 @@ async function publishLocked(t: Tendril): Promise<{ logId: string; height: numbe
  */
 export async function publishTeamRoster(t: Tendril): Promise<{ logId: string; height: number; published: boolean } | null> {
   const before = await ensureTeamRosterLog(t);
-  if (before === null) return null;
+  // No roster log here: a deleted team's tombstone has no cut to wait for
+  if (before === null) { await dropTombstones(t); return null; }
   const prior = publishing.get(t) ?? Promise.resolve();
   const run = prior.catch(() => null).then(() => publishLocked(t));
   publishing.set(t, run);
@@ -190,11 +196,29 @@ export async function announceTeamRoster(env: Env, team: { id: string; home: str
   return ok;
 }
 
-/** Set back a pending roster change's next retry (only while the change is still pending). */
+/** Set back a pending roster change's (or a deleted team's tombstone's) next retry, while it is still pending. */
 export async function noteTeamRosterRetry(env: Env, teamId: string, now = Date.now()): Promise<void> {
-  await env.ACCOUNTS.prepare(`UPDATE teams SET roster_retries = roster_retries + 1,
-    roster_retry_at = ?2 + MIN(?3 * (1 << (2 * MIN(roster_retries, 8))), ?4)
-    WHERE id = ?1 AND roster_published_revision < roster_revision`).bind(teamId, now, ROSTER_RETRY_MS, ROSTER_RETRY_MAX_MS).run();
+  await env.ACCOUNTS.batch([
+    env.ACCOUNTS.prepare(`UPDATE teams SET roster_retries = roster_retries + 1,
+      roster_retry_at = ?2 + MIN(?3 * (1 << (2 * MIN(roster_retries, 8))), ?4)
+      WHERE id = ?1 AND roster_published_revision < roster_revision`).bind(teamId, now, ROSTER_RETRY_MS, ROSTER_RETRY_MAX_MS),
+    env.ACCOUNTS.prepare(`UPDATE team_roster_tombstones SET retries = retries + 1,
+      retry_at = ?2 + MIN(?3 * (1 << (2 * MIN(retries, 8))), ?4) WHERE team_id = ?1`).bind(teamId, now, ROSTER_RETRY_MS, ROSTER_RETRY_MAX_MS),
+  ]);
+}
+
+/**
+ * The statement that keeps a tombstone for team `teamId`, for the batch that deletes it: until its
+ * Home publishes the roster log's last, empty cut, the scheduled sweep retries it.
+ */
+export function tombstoneTeamRoster(env: Env, teamId: string, home: string, now = Date.now()): D1PreparedStatement {
+  return env.ACCOUNTS.prepare('INSERT OR REPLACE INTO team_roster_tombstones (team_id, home_tendril_id, retry_at, retries) VALUES (?, ?, ?, 0)')
+    .bind(teamId, home, now + ROSTER_RETRY_MS);
+}
+
+/** This Home's tombstones whose team is gone: its roster log (if any) carries the empty cut now. */
+async function dropTombstones(t: Tendril): Promise<void> {
+  await t.env.ACCOUNTS?.prepare('DELETE FROM team_roster_tombstones WHERE home_tendril_id = ? AND team_id NOT IN (SELECT id FROM teams)').bind(t.tid).run();
 }
 
 /** Retry team `teamId`'s pending roster change when its retry is due (`retryAt` as read with the team). */
@@ -212,4 +236,7 @@ export async function retryTeamRosters(env: Env, now = Date.now()): Promise<void
     // A team without a Home has no roster log: nothing to retry
     else await env.ACCOUNTS.prepare('UPDATE teams SET roster_retry_at = NULL, roster_retries = 0 WHERE id = ?').bind(team.id).run();
   }
+  const gone = await env.ACCOUNTS.prepare(`SELECT team_id AS id, home_tendril_id AS home FROM team_roster_tombstones
+    WHERE retry_at <= ? ORDER BY retry_at LIMIT 25`).bind(now).all<{ id: string; home: string }>();
+  for (const team of gone.results ?? []) await announceTeamRoster(env, team);
 }
