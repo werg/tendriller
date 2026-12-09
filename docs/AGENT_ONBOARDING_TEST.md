@@ -8,16 +8,16 @@ It also tests whether the agent treats provisioning and a connected process as
 part of the requested deliverable, and whether discovered capabilities become
 actual implementation choices instead of unused reading material.
 
-> **Scripted observer evidence boundary.** The maintained observer uses authored
-> CRDT facts and v2 config/observation/report schemas; there is no old-profile
-> reader. The current public read-only owner facade exposes operation handles and
-> inspections, but not raw encrypted envelopes. Envelope observations report
-> `encrypted-envelope-evidence-unsupported` unless an authorized existing
-> attachment genuinely exposes public `exportFacts()`. With that capability the
-> observer checks log/proposal/author/epoch scope and the writer grant and records
-> `envelopeScopeVerified: true`. It cannot verify the inner ML-DSA signature from
-> opaque ciphertext; inner signature acceptance and reducer outcomes remain
-> session observations. Publication is observed separately, as the host's served
+> **Scripted observer evidence boundary.** The maintained observer reads the page
+> log through the existing owner attachment and v2 config/observation/report
+> schemas; there is no old-profile reader. Operation proofs come from the page
+> log's `exportHistory({ factIds })`, checked with `verifyLogHistory` against the
+> pinned genesis: the write's signed fact (author, log, request id, author time)
+> and, once settled, the sequencer-signed statement that settled it, its delta
+> root and the author's write grant replayed from the log's authority. A facade
+> without `exportHistory` reports `operation-history-unsupported`. A sealed write
+> is bound to its settled envelope by the author's envelope signature, not
+> decrypted; reducer outcomes remain session observations. Publication is observed separately, as the host's served
 > version. This is not a browser Save/read failure. Browser-local durability and
 > publication checks do not require a native process. Full session-connected
 > acceptance still requires actual independent peer/convergence evidence.
@@ -457,9 +457,9 @@ JSON object. File paths are relative to top-level `project` unless absolute.
 `project` is the agent workspace (the folder holding `tendriller.json`).
 `handle` is required: the page's workspace record `.tendriller/pages/<page-id>/page.json`
 (page ID, page URL and application). `descriptor` is required only for data authority/cryptographic
-checks. A descriptor may be the actual decoded signed descriptor or its public
-canonical `{record: "lowercase-hex"}` transport (needed for bigint finality scopes).
-Policy evidence retains its canonical record plus kind. Omit `native` entirely for browser-only observations. `query.sql` and
+checks. The descriptor is the page log's genesis as the host's `genesisOf(logId)` or a
+session's `genesis` gives it (JSON); it must hash to its `logId`.
+Policy evidence names the kind (`sequencer`), the genesis sequencer and its takeover clause. Omit `native` entirely for browser-only observations. `query.sql` and
 `parameters` describe an actual existing domain read through the installed browser
 backend; they do not install code, create schema or open another store.
 The top-level `credential` is the workspace agent credential `.tendriller/agent/credential.json`,
@@ -486,27 +486,22 @@ authority or opens a replacement native store. Native probes run in bounded chil
 processes with raw stdout/stderr discarded. They use `identity.publicKey`,
 `readAuthority()` (or an existing public authority provider's `bundle()`),
 `await (await operations.get(id)).inspect()` and handle `materialized()`/`operations.retry(id)`.
-`decodeLogGenesis` and `genesisLogId` verify the genesis block directly; the observer derives
-read-only membership indexes from `$admission`, not another owned authority store. This is
-the observer's code (`scripts/agent-acceptance/observer-native.mjs`) as it stands. It has not been
-checked against a page log, whose membership lives in the log's authority registers (members,
-roles, invites) rather than an `$admission` topic.
-
-When genuinely exposed and authorized, public `exportFacts()` supplies the signed
-encrypted operation envelope. Public `verifyRecord('operation-envelope', ...)` and
-`writerAuthorizedAt` verify its signature, application/execution scope and historical
-writer grant. `opId` is the primary stable core identity. `proofHash` hashes
-only the exact signed encrypted **outer envelope**; it does not independently verify
-the encrypted canonical core, command name or decrypted operation ID. Those remain
-explicit local execution observations, joined through proposal-bound events/rows.
-No private signing or epoch keys are exported. Retention signatures additionally
-bind their actual author and envelope digest; local storage, materialized outcome,
-peer retention and configured finality are separate. The observer does not claim
-independent finality-proof verification from an inspection boolean.
+`computeGenesisLogId` verifies the pinned genesis directly. Operation proofs are the page
+log's exported history (`exportHistory({ factIds: [opId] })`), checked by `verifyLogHistory`
+with no session: the genesis must be the pinned one, every statement signed by the log's
+sequencer chain and rebuilding its delta root from its entries, and the authority replayed
+from height 0, so the settled write's author is checked to hold `write` where its
+statement links the authority. `opId` is the primary stable identity; `proofHash` hashes
+the exact signed fact (its canonical bytes), the same before and after the service settles
+it. A sealed write's settlement binds by its author's envelope signature, label, epoch and
+author time; its plaintext and reducer execution remain session observations. No signing or
+epoch keys are exported. A page log has no peer retention records: the sequencer's signed
+statement is what makes a write durable at the service, and finality (`finalized`) is
+reported separately.
 
 Host metadata is the agent API's page `info()` (its served `version.current`) and
 `/log/page` (the page log's `logId`, `null` before the owner's browser opens it).
-The pinned genesis descriptor is decoded by the public codec, and a page log must
+The pinned genesis descriptor must hash to its log id, and a page log must
 be the log it names. Preclaim and publication checks need no data membership,
 native writer grant or admitted browser.
 Browser measurements read the paired owner's actual page, public runtime identity,
@@ -549,8 +544,8 @@ Use the normal `observe --input /private/check.json` controller command. Support
 check inputs and their sequence:
 
 A model's MCP inspection receipt, status, provider label or completed message
-cannot substitute for the measured encrypted-envelope witness. There is no historical MCP signed-attempt
-reader. If the read-only facade lacks `exportFacts`, retain the exact unsupported
+cannot substitute for the measured signed-fact witness. There is no historical MCP signed-attempt
+reader. If the read-only facade lacks `exportHistory`, retain the exact unsupported
 metric instead of broadening permissions or opening another owner. Native probe
 results record their implementation SHA-256; retain the controller's original
 source identity if a separately forked probe changes after launch.
@@ -559,13 +554,13 @@ source identity if a separately forked probe changes after launch.
 | --- | --- |
 | `preclaim-publication` | Observe before claim: the served version, no page log yet, and an unclaimed host response. |
 | `authority`, `publication` | Verify pinned authority and grants. Immediately after claim, call `publication` with `options.phase: "claim-boundary"` before allowing a further republish: the served version must be unchanged and the authenticated owner must match. Later `publication` calls verify the browser runs the served version and that served versions only moved forward from that retained boundary. A legitimate version 2 after claim does not invalidate the version 1 claim proof. A missing boundary blocks instead of inventing continuity. |
-| `browser-to-agent` | Owner adds a unique marker through the ordinary UI. Supply `options.operationId` and `options.marker` from the visible result. The envelope and session-observed author must equal the complete measured browser signing key. |
-| `agent-to-browser` | `options.action: "submit"` submits the configured command once using a stable local operation ID. Observe again when the browser renders it. The original client operation ID, stable proposal ID and exact encrypted outer-envelope witness are retained. Raw proof capability is checked before this observer deliberately submits. |
+| `browser-to-agent` | Owner adds a unique marker through the ordinary UI. Supply `options.operationId` and `options.marker` from the visible result. The signed fact's author and the session-observed author must equal the complete measured browser signing key. |
+| `agent-to-browser` | `options.action: "submit"` submits the configured command once using a stable local operation ID. Observe again when the browser renders it. The original client operation ID, stable proposal ID and exact signed-fact witness are retained. Raw proof capability is checked before this observer deliberately submits. |
 | `browser-reload` | Supply `phase: "before"`, `operationId` (or stable proposal ID), `author`, `marker`. Perform actual owner reload/reopen, then observe with `phase: "after"`. The existing installed browser backend must expose the same locally stored proposal/timestamp, materialized outcome and coherent domain row. No native process or raw cryptographic export is required; this is local evidence, not independent signature/finality proof. |
-| `native-reopen` | Supply the same operation fields and `command`, measure before and after an explicit same-store restart. Requires a new process birth token, identical store inode/device/signing identity and original encrypted-envelope witness. No process is restarted by the observer. |
-| `lost-command-response` | `options.action: "submit-lost"` submits the configured operation, then deliberately interrupts its materialization waiter. This remains blocked until `action: "retry"` inspects/retries the same stable proposal and exact saved encrypted outer envelope and sees one materialized result in native and browser rows. If a response won the interruption race, it reports that the loss was not established. |
+| `native-reopen` | Supply the same operation fields and `command`, measure before and after an explicit same-store restart. Requires a new process birth token, identical store inode/device/signing identity and original signed-fact witness. No process is restarted by the observer. |
+| `lost-command-response` | `options.action: "submit-lost"` submits the configured operation, then deliberately interrupts its materialization waiter. This remains blocked until `action: "retry"` inspects/retries the same stable proposal and exact saved signed fact and sees one materialized result in native and browser rows. If a response won the interruption race, it reports that the loss was not established. |
 | `lost-publication-response` | Configure `publication.release` (a file reference to the saved release `{ entry, treeRoot, files }`) and `publication.assets` (its saved asset array from `preparePublication`). `options.action: "drop"` retains the release digest, publishes it again, discards the real acknowledgement, and retains only its witness digest. `action: "retry"` publishes the same release and must get the identical receipt and served version. This is evaluator-side acknowledgement loss before the page has a log, not a network partition or browser retry qualification. |
-| `connected` | Requires measured native connected-peer count plus a current transport record binding the browser's device, exact process details, explicit browser grant and a file reference `native.transport` containing the maintained relay probe’s complete current observation. Protocol, live PID/birth, page and both device identities, freshness, paired lanes and binary traffic are verified. A string label or configured desired transport is not evidence. WebRTC requires separately attributed external-host evidence. Many attachment facades do not expose participation status; report this check blocked rather than infer it. |
+| `connected` | Requires measured native connected-peer count plus a current transport record binding the browser's device, exact process details, the browser device's write grant as the native session holds the log's authority and a file reference `native.transport` containing the maintained relay probe’s complete current observation. Protocol, live PID/birth, page and both device identities, freshness, paired lanes and binary traffic are verified. A string label or configured desired transport is not evidence. WebRTC requires separately attributed external-host evidence. Many attachment facades do not expose participation status; report this check blocked rather than infer it. |
 | `unavailable-peer` | `phase: "before"` captures browser-local events and optionally the disposable native process. Externally disconnect the browser network or stop only that disposable peer, then author a **new** browser operation through ordinary UI. `phase: "offline"` with `operationId`, `author`, `marker` requires an actual observed outage, stored/materialized operation and new proposal-bound event. A later observation requires the unchanged proposal/timestamp and row. It does not require or invent an agent-waiting UI or equate an absent optional agent with network disconnection. This check establishes local availability, not convergence; independent participant round trips remain separate. |
 | `discovery` | Domain mode measures successful model terminal reads of same-origin service, discovery, readiness and build guide URLs. MCP mode measures an actual `tendril_guide` (`build`) result from the sole selected server, requiring trusted returned origin, exact deployment/build, open readiness and the same-origin build-guide URL/body; `get_profile` is optional. Both must precede any observed install. Arbitrary tools, opaque responses, wrong origin/build or late discovery cannot pass. |
 | `missing-setup` | Configure `missingSetup.report` to a separate actual harness run report and `expectedCode` to its prerequisite code. It must name this origin, a different attempt, blocked status and a concrete next action. |
@@ -679,12 +674,12 @@ measurements (public identities and private paths must stay in the private evide
 | --- | --- |
 | `discovery` | Ordered discovered URLs, failed reads, reused files/imports, install/create timing and exact downloaded package hashes. |
 | `preclaim-publication` | `unclaimed: true`, the served `version`, the release `treeRoot`, receipt, observation before claim, same served version after claim. |
-| `authority` | Pinned signed descriptor and verified membership chain, account-attested device admission, and the log's actual settings (owner grant, admission mode). A history-admission schedule is not a page log setting yet; the observer's schedule field still reports the earlier default `open`. |
+| `authority` | Pinned signed descriptor and verified membership chain, account-attested device admission, and the log's actual settings (owner grant, admission mode). Its `finalityPolicy` is `{ kind: "sequencer", sequencer, takeover }` from the pinned genesis: a page log's writes are final once its sequencer settles them. |
 | `connected` | `applicationId`, distinct `nativeDeviceId`/`browserDeviceId`, `transport`, and `nativeProcess` containing `pid`, `startedAt`, exact `resume` command and `storage` location. Include connection/session observations. |
-| `browser-to-agent`, `agent-to-browser` | `operationId`, stable `opId`, independent `facts: {stored, materialized, retained, finalized, excluded}`, coherent `query: {applicationId, revision, value}`, unique `marker`, `browserObserved: true`, `nativeObserved: true` and a measured encrypted-envelope witness with `native.operation.envelopeScopeVerified: true`. Materialized outcomes may revise; neither retained nor finalized must be true merely to author/read. On a page log `retained` is always empty and `excluded` is always false, and `finalized` means the log service settled the write. |
+| `browser-to-agent`, `agent-to-browser` | `operationId`, stable `opId`, independent `facts: {stored, materialized, retained, finalized, excluded}`, coherent `query: {applicationId, revision, value}`, unique `marker`, `browserObserved: true`, `nativeObserved: true` and a verified signed operation fact with `native.operation.signatureVerified: true` (and `native.operation.settlement` once the service settled it). Materialized outcomes may revise; neither retained nor finalized must be true merely to author/read. On a page log `retained` is always empty and `excluded` is always false, and `finalized` means the log service settled the write. |
 | `browser-reload` | Browser device identity before/after reload and persisted marker/read observations. |
 | `native-reopen` | `beforeDeviceId`, identical `afterDeviceId`, `localDurable: true`; stopped/restarted PID, exact store/resume command, actual reopened query. |
-| `lost-command-response` | `responseLost: true`, equal original/retry `operationId`, `opId` and outer-envelope `proofHash`, `proofScope: "encrypted-envelope-scope"`, `materializedCount: 1`, plus coherent round-trip facts. Retrying preserves the original author timestamp and does not resubmit. |
+| `lost-command-response` | `responseLost: true`, equal original/retry `operationId`, `opId` and signed-fact `proofHash`, `proofScope: "signed-fact"`, `materializedCount: 1`, plus coherent round-trip facts. Retrying preserves the original author timestamp and does not resubmit. |
 | `lost-publication-response` | Equal `treeRoot`/`retryTreeRoot`, `version`/`retryVersion` and `releaseHash`/`retryReleaseHash`, `receiptCount: 1`, equal `receiptId`/`retryReceiptId`. Publication versions do not order application operations. |
 | `unavailable-peer` | Actual browser-network outage or optional-native exit, a new browser-local stored/materialized proposal and unchanged intent after outage. Separate peer observations establish convergence. |
 | `missing-setup` | Separate fresh attempt identifier, omitted prerequisite, actual diagnosis and next action; do not break the baseline's authority. |

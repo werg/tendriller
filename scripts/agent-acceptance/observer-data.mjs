@@ -59,12 +59,9 @@ export function loadObserverConfig(path, request) {
   let deviceId;
   const descriptorRef = config.descriptor;
   const descriptor = descriptorRef ? recordFile(project, descriptorRef).value : undefined;
-  if (descriptor?.record !== undefined) {
-    if (Object.keys(descriptor).length !== 1 || typeof descriptor.record !== 'string' || !/^(?:[a-f0-9]{2})+$/.test(descriptor.record))
-      throw new MeasurementError('pinned-descriptor-record', 'failed');
-    // Canonical bytes are decoded and signature/application pinned by the public
-    // authority verifier, not an ad-hoc JSON/bigint compatibility reader here.
-  } else if (descriptor) same(descriptor.payload?.applicationId, applicationId, 'descriptor-application');
+  // The page log's genesis: hashed to its log id and pinned by the authority verifier, not here
+  if (descriptor !== undefined && (!descriptor || typeof descriptor !== 'object' || !/^[a-f0-9]{64}$/u.test(descriptor.logId ?? '')))
+    throw new MeasurementError('pinned-descriptor-genesis', 'failed');
   if (config.native) {
     deviceId = typeof config.native.deviceId === 'string' ? config.native.deviceId : recordFile(project, config.native.deviceId).value;
     if (!isSigningPublicKeyHex(need(deviceId, 'native-device-id'))) throw new MeasurementError('native-device-id-format', 'failed');

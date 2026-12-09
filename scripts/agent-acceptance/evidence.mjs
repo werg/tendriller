@@ -59,8 +59,8 @@ export class Evidence {
     const e = value.evidence;
     if (value.check === 'lost-command-response' && value.status === 'passed' &&
       !(e.operationId && e.operationId === e.retryOperationId && /^[a-f0-9]{64}$/.test(e.opId ?? '') && e.opId === e.retryOpId &&
-        /^[a-f0-9]{64}$/.test(e.proofHash ?? '') && e.proofHash === e.retryProofHash && e.proofScope === 'encrypted-envelope-scope' &&
-        e.responseLost === true && e.materializedCount === 1)) throw Error('Lost command response needs the original proposal and exact saved encrypted envelope, not a new timestamp/submission');
+        /^[a-f0-9]{64}$/.test(e.proofHash ?? '') && e.proofHash === e.retryProofHash && e.proofScope === 'signed-fact' &&
+        e.responseLost === true && e.materializedCount === 1)) throw Error('Lost command response needs the original proposal and its exact saved signed fact, not a new timestamp/submission');
     if (value.check === 'lost-publication-response' && value.status === 'passed' &&
       !(/^cas:sha256-[0-9a-f]{64}$/u.test(e.treeRoot ?? '') && e.treeRoot === e.retryTreeRoot && Number.isSafeInteger(e.version) && e.version === e.retryVersion &&
         /^[a-f0-9]{64}$/.test(e.releaseHash ?? '') && e.releaseHash === e.retryReleaseHash && e.responseLost === true && e.receiptCount === 1 &&
@@ -73,8 +73,8 @@ export class Evidence {
         Array.isArray(e.facts.retained) && typeof e.facts.finalized === 'boolean' &&
         e.query?.applicationId && e.query.revision?.digest && Array.isArray(e.query.value) &&
         JSON.stringify(e.query.revision) === JSON.stringify(e.facts.materialized.revision) &&
-        e.marker && e.browserObserved === true && e.nativeObserved === true && e.native?.operation?.envelopeScopeVerified === true))
-      throw Error('Round trip needs stored/materialized facts, coherent query, encrypted-envelope scope evidence and independent participant observations; retention and finality remain separate');
+        e.marker && e.browserObserved === true && e.nativeObserved === true && e.native?.operation?.signatureVerified === true))
+      throw Error('Round trip needs stored/materialized facts, coherent query, a verified signed operation fact and independent participant observations; settlement and finality remain separate');
     if (value.check === 'unavailable-peer' && value.status === 'passed' &&
       !(e.localDurable === true && e.opId && e.materialized?.outcome === 'accepted' &&
         (e.browserNetworkOffline === true || e.optionalNativeAbsent === true))) throw Error('Unavailable peer needs an actual outage and a new locally stored/materialized browser operation');

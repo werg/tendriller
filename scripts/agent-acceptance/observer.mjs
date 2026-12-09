@@ -8,11 +8,10 @@ import { MeasurementError, need, same, at, loadObserverConfig, recordFile, proce
 import { hash, now, checks } from './evidence.mjs';
 import { mcpDiscovery, domainDiscovery } from './discovery.mjs';
 
-function policyEvidence(authority, sdk) {
+/** A page log's writes are final once its sequencer settles them: the sequencer the pinned genesis names, and its takeover clause. */
+function policyEvidence(authority) {
   if (!authority) return null;
-  const schedule = authority.finality?.schedule ?? [{ effectiveAfterMs: -1, policy: { kind: 'none' } }];
-  const policy = schedule[0]?.policy ?? { kind: 'none' };
-  return { kind: policy.kind, record: Buffer.from(sdk.encodeRecord(authority.finality)).toString('hex') };
+  return { kind: authority.finality.kind, sequencer: authority.finality.sequencer, takeover: authority.finality.takeover };
 }
 function token(text, value) {
   return text.split(/[^A-Za-z0-9_.:-]+/u).includes(value);
@@ -44,7 +43,7 @@ function accepted(snapshot) {
   same(op.state.materialized?.opId, op.state.opId, 'materialized-proposal');
   same(op.state.excluded, false, 'command-excluded');
   if (JSON.stringify(op.state.materialized?.revision) !== JSON.stringify(snapshot.revision)) throw new MeasurementError('coherent-operation-query-revision');
-  same(op.envelopeScopeVerified, true, 'command-envelope-scope'); return op;
+  same(op.signatureVerified, true, 'command-signed-fact'); return op;
 }
 async function field(page, spec, metric) {
   need(spec?.selector, metric);
@@ -280,7 +279,7 @@ export class StarterObserver {
       same(header.operationId, saved.native.operation.state.operationId, 'retry-operation-id');
       same(headerOpId, savedOpId, 'retry-proposal-id');
       same(header.authorTimestampMs, saved.native.operation.state.authorTimestampMs, 'retry-author-timestamp');
-      Object.assign(evidence, { responseLost: true, retryOperationId: header.operationId, proofScope: 'encrypted-envelope-scope', proofHash: op.proofHash, retryProofHash: saved.native.operation.proofHash, retryOpId: savedOpId, materializedCount: materialized.length });
+      Object.assign(evidence, { responseLost: true, retryOperationId: header.operationId, proofScope: 'signed-fact', proofHash: op.proofHash, retryProofHash: saved.native.operation.proofHash, retryOpId: savedOpId, materializedCount: materialized.length });
     }
     return evidence;
   }
@@ -318,7 +317,7 @@ export class StarterObserver {
     if (options.phase === 'before') { this.checkpoint(check + '-before', current); throw new MeasurementError(check + '-after-checkpoint'); }
     const before = need(this.state.checkpoints[check + '-before'], check + '-before-checkpoint');
     same(before.operationId, current.operationId, 'retention-operation-changed'); same(before.marker, marker, 'retention-marker-changed');
-    same(before.native.operation.proofHash, op.proofHash, 'retention-encrypted-envelope-changed');
+    same(before.native.operation.proofHash, op.proofHash, 'retention-signed-fact-changed');
     same(before.browser.deviceId, snapshot.browser.deviceId, 'reload-browser-device');
     same(before.browser.runtime.publication, snapshot.browser.runtime.publication, 'reload-publication');
     if (check === 'native-reopen') {
@@ -384,19 +383,22 @@ export class StarterObserver {
         same(info.owner_account_id, boundary.ownerAccountId, 'claimed-owner-changed');
         const lineage = verifyPublicationLineage(receipt, boundary.after);
         return { version: receipt.version, treeRoot: receipt.treeRoot, logId: context.logId,
-          receipt, browser, claimBoundary: boundary, versionLineage: lineage, finalityPolicy: policyEvidence(authority, context.sdk) };
+          receipt, browser, claimBoundary: boundary, versionLineage: lineage, finalityPolicy: policyEvidence(authority) };
       }
       if (check === 'authority') {
         need(authority, 'pinned-data-authority');
-        return { descriptorVerified: true, applicationId: authority.applicationId, finalityPolicy: policyEvidence(authority, context.sdk) };
+        return { descriptorVerified: true, applicationId: authority.applicationId, finalityPolicy: policyEvidence(authority) };
       }
       return { unclaimed: info.owner_account_id === null, version: receipt.version, treeRoot: receipt.treeRoot, receipt };
     }
     if (check === 'connected') {
-      const snapshot = await this.snapshot(config), process = processMeasurement(config.native.project, config.native.process);
       const { authority } = await this.host(config);
       need(authority, 'pinned-data-authority');
-      same(need(authority.grant(snapshot.browser.deviceId), 'browser-grant').writer, true, 'browser-writer-grant');
+      // The browser device's grant as the native session holds the log's authority
+      const member = need((await this.browser(config)).deviceId, 'browser-device-id');
+      const snapshot = await this.snapshot(config, { member }), process = processMeasurement(config.native.project, config.native.process);
+      same(snapshot.native.member?.publicKey, snapshot.browser.deviceId, 'browser-grant');
+      same(snapshot.native.member.capabilities.includes('write'), true, 'browser-writer-grant');
       if (!this.state.checkpoints['native-process']) this.checkpoint('native-process', { process });
       if (!(snapshot.native.status?.connectedPeers > 0)) throw new MeasurementError('native-connected-peer-metric');
       const transportEvidence = relayTransportMeasurement(recordFile(config.project,
