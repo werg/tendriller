@@ -108,48 +108,22 @@ test('attachments use the one content.put path with the log visibility', async (
   assert.deepEqual(stored, { contentId: 'c-3', ref: { id: 'c-3', visibility: 'public' } });
 });
 
-test('readiness is judged before anyone types: undeclared command or feed, then unbound chat topics of the standard pipe', async () => {
+test('readiness is judged before anyone types: undeclared command or feed, then chat topics the page log lacks', async () => {
   const standard = { commands: [{ name: 'agentMessage' }, { name: 'agentReceipt' }], queries: [{ name: 'agentFeed' }] };
-  const make = (description, reducers) => ({ ...fakeBackend(), genesis: { privateLog: false }, describe: () => description, ...(reducers === undefined ? {} : { topic: async name => name === '$reducers' ? reducers : null }) });
+  let released = 0;
+  // A page log's read view names its active topics
+  const make = (description, topics) => ({ ...fakeBackend(), describe: () => description,
+    ...(topics === undefined ? {} : { readView: async () => ({ topics: [...topics], release: () => { released++; } }) }) });
   assert.deepEqual({ ...await createChatFeed(make({ commands: [{ name: 'putNote' }], queries: [] })).readiness() }, { ready: false, reason: 'command_undeclared', missing: ['agentMessage'] });
   assert.deepEqual({ ...await createChatFeed(make({ commands: [{ name: 'agentMessage' }], queries: [] })).readiness() }, { ready: false, reason: 'feed_undeclared', missing: ['agentFeed'] });
-  const unbound = await createChatFeed(make(standard, { topics: { notes: { module: 'app/notes' } } })).readiness();
+  const unbound = await createChatFeed(make(standard, ['notes'])).readiness();
   assert.deepEqual({ ...unbound }, { ready: false, reason: 'topic_unbound', missing: ['agent/message'] });
-  const half = await createChatFeed(make(standard, { topics: { 'agent/message': {} } })).readiness();
-  assert.equal(half.ready, true);
-  assert.equal((await createChatFeed(make(standard, { topics: { 'agent/message': {} } })).readiness()).ready, true);
-  // Bindings are read fresh: a live `$reducers` publication makes the same feed ready.
-  let reducers = { topics: {} };
-  const live = createChatFeed({ ...fakeBackend(), genesis: { privateLog: false }, describe: () => standard, topic: async name => name === '$reducers' ? reducers : null });
-  assert.equal((await live.readiness()).ready, false);
-  reducers = { topics: { 'agent/message': {} } };
-  assert.equal((await live.readiness()).ready, true);
-  // Unreadable bindings, or a page mapping the chat onto its own topics, are judged by the definition alone.
-  assert.equal((await createChatFeed({ ...fakeBackend(), describe: () => standard, topic: async () => { throw new Error('denied'); } }).readiness()).ready, true);
-  assert.equal((await createChatFeed(make({ commands: [{ name: 'agentMessage' }], queries: [{ name: 'agentFeed' }] }, { topics: { custom_chat_log: {} } })).readiness()).ready, true);
-});
-
-test('readiness sees encrypted chat bindings without publishing them to the public control registry', async () => {
-  const standard = { commands: [{ name: 'agentMessage' }, { name: 'agentReceipt' }], queries: [{ name: 'agentFeed' }] };
-  const group = 'e'.repeat(64);
-  const registry = {
-    '$reducers': { topics: {} },
-    '$keys': { groups: { default: {}, [group]: {} } },
-    'chronolog.reducers.default': { topics: {} },
-    [`chronolog.reducers.${group}`]: { topics: { 'agent/message': {}, [`g.${'f'.repeat(64)}.agent/message`]: {} } },
-  };
-  let released = 0;
-  const feed = createChatFeed({
-    ...fakeBackend(),
-    describe: () => standard,
-    readView: async () => ({ topic: name => registry[name] ?? null, release: () => { released++; } }),
-    topic: () => { assert.fail('Read bindings at the captured revision'); },
-  });
-  assert.deepEqual(await feed.readiness(), { ready: false, reason: 'topic_unbound', missing: ['agent/message'] });
-  registry[`chronolog.reducers.${group}`].topics[`g.${group}.agent/message`] = { module: 'app/session-events' };
-  assert.deepEqual(await feed.readiness(), { ready: true, reason: null, missing: [] });
-  assert.deepEqual(registry.$reducers.topics, {});
-  assert.equal(released, 2);
+  assert.equal((await createChatFeed(make(standard, ['notes', 'agent/message'])).readiness()).ready, true);
+  assert.equal(released, 2, 'each check releases its view');
+  // A backend without views, an unreadable view, or a page mapping the chat onto its own topics is judged by the definition alone.
+  assert.equal((await createChatFeed(make(standard)).readiness()).ready, true);
+  assert.equal((await createChatFeed({ ...fakeBackend(), describe: () => standard, readView: async () => { throw new Error('denied'); } }).readiness()).ready, true);
+  assert.equal((await createChatFeed(make({ commands: [{ name: 'agentMessage' }], queries: [{ name: 'agentFeed' }] }, ['custom_chat_log'])).readiness()).ready, true);
 });
 
 test('readiness does not call an unreadable private registry unbound', async () => {

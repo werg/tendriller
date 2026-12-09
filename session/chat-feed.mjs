@@ -81,10 +81,10 @@ export function createChatFeed(backend, { storage = null, key = null } = {}) {
 
   /**
    * Whether this page can take a chat message at all, judged before anyone types: the definition
-   * declares the `agentMessage` command and the `agentFeed` query, and the public or encrypted
-   * application registry binds the declared state owners for the standard pipe. Bindings are read fresh
-   * (a publication can add them live). A backend that cannot show the bindings is judged by its
-   * definition alone; the application session still authorizes and executes commands.
+   * declares the `agentMessage` command and the `agentFeed` query, and the page's log has the
+   * declared state owners for the standard pipe (read fresh from a view's topics). A backend that
+   * cannot show its topics is judged by its definition alone; the application session still
+   * authorizes and executes commands.
    */
   async function readiness() {
     const { send, feed, standardPipe, requiredTopics } = await declared();
