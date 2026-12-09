@@ -2,7 +2,7 @@
 // - Loopback-only target & path SSRF guards
 // - Real local Node HTTP server proxied over chunked E2EE signals with signed post-quantum framing
 // - Multi-chunk binary payloads (32 KiB), POST JSON, header/CSP stripping, loopback redirect rewriting
-// - Chronolog `$admission` authorization enforcement (writer default, opt-in allowReaders, outsider 403)
+// - Page log authorization (`session.can`) enforcement (writer default, opt-in allowReaders, outsider 403)
 // - Bidirectional WebSocket tunneling
 // - Ephemeral `watchTunnels` honest TTL auto-expiry & immediate clean-shutdown offline status.
 import assert from 'node:assert/strict';
@@ -33,9 +33,11 @@ function createInMemorySignalBus(members) {
     return {
       identity: { publicKey },
       signal: ac.signal,
-      async topic(name) {
-        if (name === '$admission') return { members };
-        return null;
+      // The page log's authority, as `session.can(capability, principal)` answers it
+      can(capability, author) {
+        const entry = members[author];
+        if (!entry || entry.removed) return false;
+        return capability === 'write' ? Boolean(entry.writer || entry.administrator) : capability === 'read' ? Boolean(entry.reader || entry.writer) : false;
       },
       signals: {
         async send(topic, payload, { ttlMs = 20_000 } = {}) {

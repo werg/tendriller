@@ -1,18 +1,16 @@
-// End-to-end encrypted Chronolog tests for Composable Repo Tools (`hub-tools.mjs` +
-// `project-hub.mjs` tools catalog + `.tendriller/tools/copy-editor/reducer.mjs`):
-// - Dynamic encrypted reducer binding onto `tool/copy-editor` (zero edits to hub domain.mjs,
-//   never leaking into public `$reducers`)
+// Composable Repo Tools on a private Hub page log (`hub-tools.mjs` + `project-hub.mjs` tools
+// catalog + `.tendriller/tools/copy-editor/reducer.mjs`):
+// - The tool's reducer on `tool/copy-editor`, a topic of the page's encrypted group (a page log
+//   fixes its topics when it is created, so the Hub declares the tool topic then)
 // - Deduplicated encrypted CAS asset trees (`publishAssetTree` / `mountAssetTree`) + SHA-256 guard
 // - Atomic multi-topic `submitAndNotify` (`tool/copy-editor` + `agent/message`) + selective `@handle` wakeup
-// - Full cold-peer convergence across `hub`, `tool/copy-editor`, `agent/message`, and encrypted CAS trees.
+// - A second device (an agent) reads `hub`, `tool/copy-editor`, `agent/message` and the encrypted CAS trees.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import * as p from '@chronolog/peer-session';
-import { openNativeDevice } from '@chronolog/peer-session/native';
+import { defineApplication } from '@chronolog/peer-session';
 import { shouldAgentRespond } from '../../docs/tutorial/shared/helpers/agent-requests.mjs';
 import {
   createToolSessionBridge,
@@ -26,9 +24,10 @@ import {
   projectHubQueries,
   projectHubTopics,
 } from '../../docs/tutorial/shared/helpers/project-hub.mjs';
+import { pageClient, pageLogHost } from './page-log-fixture.mjs';
 
 const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url));
-const definition = p.defineApplication({
+const definition = defineApplication({
   id: 'project-hub-tools-test',
   version: '1',
   commands: projectHubCommands,
@@ -41,67 +40,19 @@ const settle = async op => {
   return res;
 };
 
-async function syncAll(from, to) {
-  const facts = await from.exportFacts({ afterOperationIds: [] });
-  const cas = await from.exportCas?.();
-  if (cas?.nodes?.length) await to.mergeCas?.(cas.nodes);
-  await to.mergeFacts(facts);
-}
-
-test('encrypted privateLog hub dynamically binds .tendriller/tools/copy-editor reducer, CAS asset trees, atomic submitAndNotify, and converges on a cold peer', { timeout: 60_000 }, async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'hub-tools-'));
-  const devA = await openNativeDevice({ path: join(dir, 'a.sqlite'), create: true });
-  const devB = await openNativeDevice({ path: join(dir, 'b.sqlite'), create: true });
-  let sessA;
-  let sessB;
-  t.after(async () => {
-    try { if (sessA) await sessA.close(); else await devA.close(); } catch {}
-    try { if (sessB) await sessB.close(); else await devB.close(); } catch {}
-    await rm(dir, { recursive: true, force: true });
-  });
-
-  const creator = {
-    publicKey: devA.identity.publicKey,
-    wrapKey: devA.wrapKey?.publicKey,
-    reader: true, writer: true, administrator: true, publisher: true,
-    accountId: 'acct-human',
-  };
-  const memberB = {
-    publicKey: devB.identity.publicKey,
-    wrapKey: devB.wrapKey?.publicKey,
-    reader: true, writer: true, administrator: false, publisher: false,
-    subject: 'agent',
-  };
-  const created = await p.createLogGenesis({
-    creator,
-    members: [memberB],
-    privateLog: true,
-    imports: projectHubImports,
-    topics: projectHubTopics,
-  });
-
-  sessA = await p.createApplicationSession({
-    device: devA,
-    definition,
-    genesis: created.genesisBytes,
-    casNodes: created.casNodes,
-    epochKeys: new Map([[0, created.epoch0Key]]),
-  });
-  const hubA = createProjectHub(sessA);
-
-  // 1. Dynamically bind `.tendriller/tools/copy-editor/reducer.mjs` onto `tool/copy-editor` in the
-  // encrypted reducer partition (a standalone Chronolog session: page logs fix their topics at
-  // creation). It must stay off public `$reducers`.
+test('a private Hub page log runs the copy-editor tool reducer, CAS asset trees, atomic submitAndNotify, and a second device reads it all', { timeout: 120_000 }, async t => {
+  // 1. The Hub's page log, with `tool/copy-editor` bound to `.tendriller/tools/copy-editor/reducer.mjs`
+  // in the page's encrypted group, beside the Hub's own topics
   const reducerSource = await readFile(join(REPO_ROOT, '.tendriller/tools/copy-editor/reducer.mjs'), 'utf8');
-  const pubOp = await sessA.updatePrivateReducers({
-    group: 'default',
-    imports: { 'app/tool/copy-editor': reducerSource },
-    topics: { 'tool/copy-editor': { module: 'app/tool/copy-editor' } },
-  });
-  await settle(pubOp);
-
-  const publicReducers = await sessA.topic('$reducers');
-  assert.equal(Boolean(publicReducers?.topics?.['tool/copy-editor']), false, 'private tool topic must NOT leak into public $reducers');
+  const imports = { ...projectHubImports, 'app/tool/copy-editor': reducerSource };
+  const topics = { ...projectHubTopics, 'tool/copy-editor': { module: 'app/tool/copy-editor' } };
+  const host = pageLogHost();
+  t.after(() => host.close());
+  const pageA = await host.open({ imports, topics, definition, sql: true });
+  const sessA = pageClient(pageA, definition);
+  const hubA = createProjectHub(sessA);
+  assert.equal(pageA.app.groupOfTopic('tool/copy-editor'), pageA.app.groupOfTopic('hub'), 'the tool topic is under the page key');
+  assert.ok(pageA.app.groupOfTopic('tool/copy-editor'));
 
   // 2. Publish a deduplicated encrypted preview asset tree to CAS and mount/verify it.
   const htmlHome = '<!doctype html><html><body><h1 data-copy="hero.title">Build local-first apps</h1></body></html>';
@@ -211,18 +162,14 @@ test('encrypted privateLog hub dynamically binds .tendriller/tools/copy-editor r
   });
   assert.ok(notif, 'atomic tool.submit chat message present in main room');
   assert.deepEqual(notif.toHandles, ['copy-pilot']);
-  assert.equal(shouldAgentRespond(notif, { selfPublicKey: devB.identity.publicKey, selfHandle: 'copy-pilot' }), true);
-  assert.equal(shouldAgentRespond(notif, { selfPublicKey: devB.identity.publicKey, selfHandle: 'codex-review' }), false);
+  const agentKey = 'b'.repeat(3904);
+  assert.equal(shouldAgentRespond(notif, { selfPublicKey: agentKey, selfHandle: 'copy-pilot' }), true);
+  assert.equal(shouldAgentRespond(notif, { selfPublicKey: agentKey, selfHandle: 'codex-review' }), false);
 
-  // 5. Cold peer B adopts all facts + CAS and converges identically on hub, tool/copy-editor, chat & preview tree!
-  sessB = await p.createApplicationSession({
-    device: devB,
-    definition,
-    genesis: created.genesisBytes,
-    casNodes: created.casNodes,
-    epochKeys: new Map([[0, created.epoch0Key]]),
-  });
-  await syncAll(sessA, sessB);
+  // 5. A second device (an agent account) joins and reads hub, tool/copy-editor, chat & preview tree
+  const pageB = await host.open({ account: 'agent:copy', imports, topics, definition, sql: true });
+  const sessB = pageClient(pageB, definition);
+  await host.syncAll();
 
   const hubB = createProjectHub(sessB);
   const viewB = await hubB.view();
@@ -230,7 +177,7 @@ test('encrypted privateLog hub dynamically binds .tendriller/tools/copy-editor r
   assert.equal(viewB.tools[0].id, 'copy-editor');
   const publisherView = await hubA.tools.upsert('copy-editor', { facetModule: 'facets/editor.mjs' });
   assert.equal((await publisherView.materialized()).outcome, 'accepted');
-  await syncAll(sessA, sessB);
+  await host.syncAll();
   assert.equal((await hubB.view()).tools[0].executableApproved, true);
 
   const writerUpdate = await hubB.tools.upsert('copy-editor', { facetModule: 'facets/alternate.mjs' });
@@ -248,17 +195,17 @@ test('encrypted privateLog hub dynamically binds .tendriller/tools/copy-editor r
   assert.equal(toolStateB.batches[0].batchId, 'batch-1');
   assert.equal(toolStateB.preview.pages.length, 2);
 
-  // Cold peer B marks the batch applied via its own agent key -> converges back on peer A!
+  // The agent marks the batch applied with its own key; the owner's device reads it
   const markOp = await sessB.submit({
     updates: [{ topic: 'tool/copy-editor', input: { command: 'markApplied', arguments: { batchId: 'batch-1', keys: ['hero.title']  } } }],
   });
   await settle(markOp);
-  await syncAll(sessB, sessA);
+  await host.syncAll();
 
   const finalStateA = await bridge.query();
   assert.equal(finalStateA.batches[0].applied, true);
 
-  // Cold peer B can also mount and SHA-256-verify the encrypted preview asset tree from CAS!
+  // The agent's device mounts and SHA-256-verifies the encrypted preview asset tree from CAS
   const mountedB = await mountAssetTree(sessB, toolStateB.preview.manifestRef);
   assert.equal(await mountedB.readText('pages/home.html'), htmlHome);
   await mountedB.unmount();

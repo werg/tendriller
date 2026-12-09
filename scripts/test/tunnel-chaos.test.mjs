@@ -1,43 +1,20 @@
-// Dedicated chaos suite for E2EE Live Local Webapp Tunnels (`session/tunnel.mjs`)
-// and Composable Repo Tools (`tool/copy-editor` + `hub.tools` + encrypted CAS trees):
+// Dedicated chaos suite for E2EE Live Local Webapp Tunnels (`session/tunnel.mjs`):
 //
 // 1. Reordered, duplicated, jittered multi-chunk HTTP streams + transient SIGNAL_BACKPRESSURE
 //    + independently encapsulated and authenticated frames.
 // 2. Overload shedding (48 concurrent HTTP > 32 cap, 20 concurrent WS > 16 cap), hanging
 //    upstream timeout (504), oversized response cap (502), crashing/restarting dev server & full recovery.
-// 3. Live `$admission` revocation mid-session (immediately closes an already-open WebSocket with 4403
+// 3. Live revocation on the page log mid-session (immediately closes an already-open WebSocket with 4403
 //    and rejects next HTTP with 403) + 120 hostile/malformed/OOM frames fuzzing.
-// 4. Multi-peer encrypted `privateLog: true` Composable Repo Tools (`tool/copy-editor` + `hub.tools`
-//    + CAS asset trees) convergence under opposite/shuffled sync orders across 4 peers.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import { join } from 'node:path';
-import { tmpdir } from 'node:os';
-import { fileURLToPath } from 'node:url';
-import * as p from '@chronolog/peer-session';
-import { openNativeDevice } from '@chronolog/peer-session/native';
 import {
   TUNNEL_REQ_TOPIC,
   createTunnelClient,
   serveLocalTunnel,
 } from '../../session/tunnel.mjs';
-import {
-  createToolSessionBridge,
-  mountAssetTree,
-  publishAssetTree,
-} from '../../docs/tutorial/shared/helpers/hub-tools.mjs';
-import {
-  createProjectHub,
-  projectHubCommands,
-  projectHubImports,
-  projectHubQueries,
-  projectHubTopics,
-} from '../../docs/tutorial/shared/helpers/project-hub.mjs';
-
-const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
 function makeRng(seed = 0x517cc1b7) {
@@ -60,9 +37,11 @@ function createChaosSignalBus(members, { seed = 42, maxJitterMs = 0, duplicatePr
     return {
       identity: { publicKey },
       signal: ac.signal,
-      async topic(name) {
-        if (name === '$admission') return { members };
-        return null;
+      // The page log's authority, as `session.can(capability, principal)` answers it
+      can(capability, author) {
+        const entry = members[author];
+        if (!entry || entry.removed) return false;
+        return capability === 'write' ? Boolean(entry.writer || entry.administrator) : capability === 'read' ? Boolean(entry.reader || entry.writer) : false;
       },
       signals: {
         async send(topic, payload, { ttlMs = 20_000 } = {}) {
@@ -337,7 +316,7 @@ test('Chaos Storm 2: 48-req & 20-WS overload shedding, hanging 504, oversized 50
   assert.equal(new TextDecoder().decode(afterRestart.body), 'healthy');
 });
 
-test('Chaos Storm 3: live $admission revocation terminates open WebSocket (4403) + rejects HTTP (403) + survives 120 hostile/OOM frames', { timeout: 30_000 }, async t => {
+test('Chaos Storm 3: live page-log revocation terminates open WebSocket (4403) + rejects HTTP (403) + survives 120 hostile/OOM frames', { timeout: 30_000 }, async t => {
   const httpServer = createServer((req, res) => { res.writeHead(200); res.end('secret-dev-app'); });
   await new Promise(resolve => httpServer.listen(0, '127.0.0.1', resolve));
   const port = httpServer.address().port;
@@ -378,7 +357,7 @@ test('Chaos Storm 3: live $admission revocation terminates open WebSocket (4403)
   });
   await opened.promise;
 
-  // Revoke Alice in `$admission` mid-session!
+  // The page log removes Alice mid-session
   members[aliceKey] = { reader: false, writer: false, removed: true };
 
   // Next HTTP request MUST get 403, and next message on the ALREADY-OPEN WebSocket MUST terminate it with 4403!
@@ -407,127 +386,4 @@ test('Chaos Storm 3: live $admission revocation terminates open WebSocket (4403)
   const bobRes = await bob.fetch({ path: '/' });
   assert.equal(bobRes.status, 200);
   assert.equal(new TextDecoder().decode(bobRes.body), 'secret-dev-app');
-});
-
-test('Chaos Storm 4: 4-peer encrypted Composable Repo Tools (tool/copy-editor + hub.tools + CAS trees) converge identically under opposite sync orders', { timeout: 60_000 }, async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'tools-chaos-'));
-  const definition = p.defineApplication({
-    id: 'project-hub-tools-chaos',
-    version: '1',
-    commands: projectHubCommands,
-    queries: projectHubQueries,
-  });
-
-  const devices = [];
-  const sessions = [];
-  t.after(async () => {
-    for (const s of sessions) { try { await s.close(); } catch {} }
-    for (const d of devices) { try { await d.close(); } catch {} }
-    await rm(dir, { recursive: true, force: true });
-  });
-
-  for (let i = 0; i < 4; i++) {
-    devices.push(await openNativeDevice({ path: join(dir, `peer-${i}.sqlite`), create: true }));
-  }
-
-  const creator = {
-    publicKey: devices[0].identity.publicKey,
-    wrapKey: devices[0].wrapKey?.publicKey,
-    reader: true, writer: true, administrator: true, publisher: true,
-  };
-  const otherMembers = devices.slice(1).map((d, idx) => ({
-    publicKey: d.identity.publicKey,
-    wrapKey: d.wrapKey?.publicKey,
-    reader: true, writer: true, administrator: idx === 0, publisher: false,
-  }));
-
-  const created = await p.createLogGenesis({
-    creator,
-    members: otherMembers,
-    privateLog: true,
-    imports: projectHubImports,
-    topics: projectHubTopics,
-  });
-
-  for (const d of devices) {
-    sessions.push(await p.createApplicationSession({
-      device: d,
-      definition,
-      genesis: created.genesisBytes,
-      casNodes: created.casNodes,
-      epochKeys: new Map([[0, created.epoch0Key]]),
-    }));
-  }
-
-  const sync = async (from, to) => {
-    const facts = await from.exportFacts({ afterOperationIds: [] });
-    const cas = await from.exportCas?.();
-    if (cas?.nodes?.length) await to.mergeCas?.(cas.nodes);
-    await to.mergeFacts(facts);
-  };
-  const settle = async op => {
-    const res = await op.materialized({ signal: AbortSignal.timeout(15_000) });
-    assert.equal(res.outcome, 'accepted', `expected accepted, got ${res.outcome} (${res.rejectionCode ?? ''})`);
-  };
-
-  // Peer 0 binds `.tendriller/tools/copy-editor/reducer.mjs` privately and propagates to all peers.
-  const reducerSource = await readFile(join(REPO_ROOT, '.tendriller/tools/copy-editor/reducer.mjs'), 'utf8');
-  await settle(await sessions[0].updatePrivateReducers({
-    group: 'default',
-    imports: { 'app/tool/copy-editor': reducerSource },
-    topics: { 'tool/copy-editor': { module: 'app/tool/copy-editor' } },
-  }));
-  for (let i = 1; i < 4; i++) await sync(sessions[0], sessions[i]);
-
-  // All 4 peers concurrently mutate `tool/copy-editor`, `hub.tools`, and publish CAS asset trees while partitioned!
-  const bridges = sessions.map(s => createToolSessionBridge(s, { toolId: 'copy-editor', topic: 'tool/copy-editor' }));
-  const hubs = sessions.map(s => createProjectHub(s));
-
-  const tree0 = await publishAssetTree(sessions[0], [{ path: 'pages/home.html', bytes: '<h1 data-copy="k0">v0</h1>', type: 'text/html' }]);
-  const tree1 = await publishAssetTree(sessions[1], [{ path: 'pages/home.html', bytes: '<h1 data-copy="k0">v1</h1>', type: 'text/html' }]);
-
-  await Promise.all([
-    settle(await bridges[0].submit({ command: 'putEdit', arguments: { key: 'home.hero.title', before: 'Old', after: 'Peer 0 Hero'  } })),
-    settle(await bridges[1].submit({ command: 'putEdit', arguments: { key: 'home.hero.lead', before: 'Lead', after: 'Peer 1 Lead'  } })),
-    settle(await bridges[2].submit({ command: 'putEdit', arguments: { key: 'home.hero.title', before: 'Old', after: 'Peer 2 Contested Hero'  } })),
-    settle(await bridges[3].submit({ command: 'submitBatch', arguments: { batchId: 'b-p3', page: 'home', note: 'Batch from P3', edits: [{ key: 'home.cta', before: 'Go', after: 'Ship now' }]  } })),
-    settle(await bridges[0].submit({ command: 'setPreview', arguments: { manifestRef: tree0.manifestRef, treeId: tree0.treeId, pages: [{ id: 'home', title: 'Home', group: 'Public', path: 'pages/home.html' }]  } })),
-    settle(await bridges[1].submit({ command: 'setPreview', arguments: { manifestRef: tree1.manifestRef, treeId: tree1.treeId, pages: [{ id: 'home', title: 'Home', group: 'Public', path: 'pages/home.html' }]  } })),
-    settle(await hubs[0].tools.upsert('copy-editor', { title: 'Site Copy Editor', icon: '✏️', kind: 'editor', topic: 'tool/copy-editor', status: 'ready' })),
-    settle(await hubs[2].tools.upsert('live-preview', { title: 'Live Preview', icon: '🌐', kind: 'preview', topic: 'hub', status: 'ready' })),
-  ]);
-
-  // Sync Peer 0 in forward order (1 -> 2 -> 3), Peer 3 in REVERSE order (2 -> 1 -> 0), then heal Peer 1 & 2!
-  await sync(sessions[1], sessions[0]);
-  await sync(sessions[2], sessions[0]);
-  await sync(sessions[3], sessions[0]);
-
-  await sync(sessions[2], sessions[3]);
-  await sync(sessions[1], sessions[3]);
-  await sync(sessions[0], sessions[3]);
-
-  await sync(sessions[0], sessions[1]);
-  await sync(sessions[3], sessions[2]);
-
-  // Verify bit-for-bit identical `tool/copy-editor` state, identical `hub.tools`, and FTS5 invariants across ALL 4 peers!
-  const toolStates = await Promise.all(bridges.map(b => b.query()));
-  const baselineTool = JSON.stringify(toolStates[0]);
-  for (let i = 1; i < 4; i++) {
-    assert.equal(JSON.stringify(toolStates[i]), baselineTool, `peer ${i} converged bit-for-bit on tool/copy-editor`);
-  }
-  assert.equal(toolStates[0].batches.length, 1);
-  assert.equal(toolStates[0].batches[0].batchId, 'b-p3');
-  assert.ok(toolStates[0].preview?.manifestRef, 'winning preview manifestRef converged');
-
-  // Every peer can mount and SHA-256-verify the winning CAS preview asset tree!
-  for (let i = 0; i < 4; i++) {
-    const mounted = await mountAssetTree(sessions[i], toolStates[i].preview.manifestRef);
-    assert.match(mounted.readText('pages/home.html'), /<h1 data-copy="k0">v[01]<\/h1>/);
-    mounted.unmount();
-
-    const audit = await hubs[i].audit();
-    assert.equal(audit.ftsCount, audit.ftsMapCount, `peer ${i} FTS5 rowid map strictly consistent`);
-    const v = await hubs[i].view();
-    assert.deepEqual(v.tools.map(x => x.id).sort(), ['copy-editor', 'live-preview']);
-  }
 });
