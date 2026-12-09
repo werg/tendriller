@@ -1,6 +1,6 @@
-// A Chronolog session with a chronolog:sqlite reducer, bundled exactly as the engine Worker is
+// A page-log session with a chronolog:sqlite reducer, bundled exactly as the engine Worker is
 // (scripts/build.mjs: esbuild, browser platform, workerd conditions, the workerd wasm plugin) and
-// run in workerd with nodejs_compat, as hosted MCP runs it (runEphemeralHostedSession).
+// run in workerd with nodejs_compat, as hosted MCP runs it (server/src/mcp-log-session.ts).
 // workerd reports `process.versions.node` there while a bundled module has no `import.meta.url`,
 // so any Node-only path in the bundle (the sqlite-cas glue once called
 // `createRequire(import.meta.url)`) throws on the first SQL call. The server's vitest pool cannot
@@ -20,8 +20,8 @@ const root = resolve(import.meta.dirname, '../..');
 const ENTRY = `
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
-import { createApplicationSession, createLogGenesis, openApplicationDevice } from '@chronolog/peer-session';
-import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
+import { LogService, MemoryBytesStore, QuickJsSandbox, createLogIdentity, createLogServiceHandler, createSqliteCasDriver } from '@chronolog/peer-session/log-service';
+import { openLogPage } from './session/log-page.mjs';
 
 const REDUCER = \`
 import { openDb } from 'chronolog:sqlite';
@@ -43,18 +43,32 @@ export default {
   async fetch() {
     const environment = { importMetaUrl: import.meta.url ?? null, node: globalThis.process?.versions?.node ?? null };
     try {
-      const device = await openApplicationDevice({ store: new MemoryBytesStore(), create: true });
-      const created = await createLogGenesis({
-        creator: { publicKey: device.identity.publicKey, wrapKey: device.wrapKey.publicKey, reader: true, writer: true, administrator: true, publisher: true },
-        privateLog: true, imports: { 'app/inventory': REDUCER }, topics: { inventory: { module: 'app/inventory', initialState: { dbRoot: null } } },
+      // A page log service in this Worker, as a page's Durable Object serves it
+      const sequencer = createLogIdentity({ accountId: 'page-sequencer' });
+      const service = new LogService({ identity: sequencer, store: new MemoryBytesStore() });
+      const handler = createLogServiceHandler({ service, call: (method, args) => service[method](...args) }, { prefix: '/_tendril/log' });
+      let logId = null;
+      const fetch = async (input, init = {}) => {
+        const request = new Request(typeof input === 'string' ? input : input.url ?? input.href, init);
+        const res = await handler(request);
+        if (new URL(request.url).pathname === '/_tendril/log/openLog' && res.ok) logId = JSON.parse(await res.clone().text()).result?.logId ?? logId;
+        return res;
+      };
+      const sqliteDriver = await createSqliteCasDriver({ wasmModule: sqliteCasWasm });
+      const page = await openLogPage({
+        base: 'https://page.test/', store: new MemoryBytesStore(), fetch, webSocket: false, syncIntervalMs: 0,
+        imports: { 'app/inventory': REDUCER }, topics: { inventory: { module: 'app/inventory' } },
+        sqliteDriver, sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm, sqliteDriver }),
+        pageInfo: async () => ({ logId, sequencerPublicKeyHex: sequencer.publicKeyHex, accountId: 'acct:owner', role: 'owner' }),
+        attest: async deviceHex => service.issueJoinAttestation(logId, { deviceHex, accountId: 'acct:owner', issuedAtMs: Date.now() }),
+        homeSeal: async () => null, inviteEmail: async () => null, stateDefinition: async () => {},
       });
-      const session = await createApplicationSession({ device, genesis: created.genesisBytes, casNodes: created.casNodes,
-        epochKeys: new Map([[0, created.epoch0Key]]), wasmModule: quickJsWasm, sqliteWasmModule: sqliteCasWasm });
+      const session = page.app;
       try {
         const outcomes = [];
         for (const input of [{ action: 'init' }, { action: 'add', id: 'bolt', qty: 3 }])
           outcomes.push((await (await session.submit({ updates: [{ topic: 'inventory', input }] })).materialized()).outcome);
-        return Response.json({ environment, outcomes, items: (await session.query('inventory')).value });
+        return Response.json({ environment, outcomes, items: await session.query('inventory', null) });
       } finally { await session.close(); }
     } catch (error) {
       return Response.json({ environment, error: String(error?.stack ?? error) }, { status: 500 });
@@ -63,7 +77,7 @@ export default {
 };
 `;
 
-test('a SQL reducer session runs in workerd from the engine-style bundle', { timeout: 120_000 }, async t => {
+test('a page-log SQL reducer session runs in workerd from the engine-style bundle', { timeout: 120_000 }, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'workerd-sql-'));
   const entry = join(root, `.workerd-sql-entry-${process.pid}.mjs`), out = join(directory, 'out');
   // The entry sits in the repository so its bare imports resolve from this install.
