@@ -42,7 +42,7 @@ jobs:
         working-directory: core
         env:
           TENDRILLER_EXPECTED_MANIFEST_SHA256: ${{ inputs.manifest_sha256 }}
-      - name: Install the pinned Chronolog v2 session consumer and Chromium
+      - name: Install the pinned Chronolog session consumer and Chromium
         working-directory: core
         run: |
           SESSION_ARCHIVE="$PWD/dist/$(node -p "require('./dist/manifest.json').artifacts.find(a => a.role === 'session').file")"

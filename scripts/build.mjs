@@ -329,7 +329,7 @@ async function buildEngine() {
     const bytes = readFileSync(join(authorityRoot, 'provenance.json'));
     const proof = JSON.parse(bytes.toString('utf8'));
     if (proof.profile !== 'chronolog-interpretation-v1' || proof.format !== 'chronolog-authority-package/v3')
-      throw new Error('Build requires the Chronolog v2 authored-operation authority package');
+      throw new Error('Build requires the Chronolog authority package');
     const files = Object.fromEntries(Object.entries(proof.sha256).map(([name, expected]) => {
       const actual = sha256(readFileSync(join(authorityRoot, name)));
       if (actual !== expected) throw new Error(`Authority package content changed: ${name}`);

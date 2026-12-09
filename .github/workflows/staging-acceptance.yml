@@ -62,7 +62,7 @@ jobs:
           TENDRILLER_EXPECTED_MANIFEST_SHA256: ${{ inputs.manifest_sha256 }}
       - if: inputs.manifest_sha256 == ''
         run: node scripts/download-release.mjs
-      - name: Install the pinned Chronolog v2 session consumer from the verified release graph
+      - name: Install the pinned Chronolog session consumer from the verified release graph
         run: |
           SESSION_ARCHIVE="$PWD/dist/$(node -p "require('./dist/manifest.json').artifacts.find(a => a.role === 'session').file")"
           npm install --prefix "$RUNNER_TEMP/consumer" --ignore-scripts "$SESSION_ARCHIVE"

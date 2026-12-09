@@ -154,7 +154,7 @@ export function verifyBrowserSqlSession(archive, expected) {
       archive.package.os || archive.package.cpu || archive.package.libc ||
       archive.package.dependencies?.['better-sqlite3'] || archive.package.dependencies?.['fs-native-extensions'] ||
       archive.has('engine/index.cjs') || archive.has('engine/build/Release/doltlite.node'))
-    fail('Browser SQL requires a portable Chronolog v2 session archive, without native C/C++ builds.');
+    fail('Browser SQL requires a portable Chronolog session archive, without native C/C++ builds.');
   packageExports(archive, ['.', './browser', './worker', './kernel', './websocket'], 'Browser SQL session');
   return identity;
 }
@@ -350,7 +350,7 @@ export function prepareRelease({ root, version, contract }) {
   const session = cleanIdentity(sessionProof, 'werg/chronolog', 'Chronolog session dependency');
   if (sessionArchive.package.name !== '@chronolog/peer-session' || sessionProof.profile !== 'chronolog-interpretation-v1' ||
       sessionProof.format !== 'chronolog-peer-session-package/v3' || sessionProof.zeroNativeBuild !== true)
-    fail('The first-app composition requires the pinned zero-native-build Chronolog v2 session package.');
+    fail('The first-app composition requires the pinned zero-native-build Chronolog session package.');
   if (session.source !== authority.source || session.sourceTree !== authority.sourceTree)
     fail('Session and embedded authority must come from the same clean Chronolog checkpoint.');
   packageExports(sessionArchive, ['.', './native', './browser', './worker', './kernel', './webrtc', './webrtc-native', './websocket'], 'Chronolog session');

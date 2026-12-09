@@ -187,7 +187,7 @@ export async function renderEditableSitePages({ repoRoot, displayOrigin, bundle 
           {
             kind: 'announcement',
             severity: 'info',
-            title: 'Chronolog v2 live across all pages',
+            title: 'Chronolog live across all pages',
             summary: 'Zero-build SQLite-CAS reducers and peer blob recovery are enabled.',
             docs_url: `${cleanOrigin}/changelog.md`,
           },
