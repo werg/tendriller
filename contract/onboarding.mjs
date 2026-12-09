@@ -34,8 +34,6 @@ export function onboardingDescriptor(base, { templateCatalogUrl = DEFAULT_GLOBAL
       manifest: `${releaseAssets}/manifest.json`,
       archive: starterArchive,
       checksums: `${releaseAssets}/SHA256SUMS`,
-      // Alias kept for backwards compatibility: the single universal kit includes lazy-loaded sqlite-cas.wasm.
-      sqlArchive: starterArchive,
     } },
     capabilities: url('/.well-known/tendriller-capabilities.json'),
     documentation: {

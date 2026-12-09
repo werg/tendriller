@@ -31,7 +31,7 @@ export async function passkeySupported() {
 const hex = bytes => Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, '0')).join('');
 const TEXT = { setup: 'Set up a passkey', unlock: 'Open with passkey', create: 'Create a passkey' };
 
-/** The PRF input of a page-scope passkey (equals `keyringPrfSalt` of `@tendriller/core/admission`). */
+/** The PRF input of a page-scope passkey: SHA-256("tendriller/keyring/v1" ‖ logId) (docs/PASSKEY_UNLOCK.md). */
 async function pageSalt(logId) {
   return new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`tendriller/keyring/v1${logId}`)));
 }

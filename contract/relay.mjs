@@ -80,7 +80,7 @@ export function createPeerRelay(sockets, { peerId, remotePeerId, signal, timeout
         const value = JSON.parse(data);
         assert(value && typeof value === 'object' && !Array.isArray(value), 'Invalid relay control');
         if (value.t === 'ready') {
-          // The host explicitly grants the bounded window; no legacy-host fallback.
+          // The host grants the bounded window explicitly.
           const granted = value.liveWindow;
           assert(Number.isSafeInteger(granted) && granted >= 1 && granted <= PEER_RELAY_LIMITS.livePendingPackets, 'Invalid relay window');
           this.#window = granted;
