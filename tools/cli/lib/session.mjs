@@ -366,8 +366,17 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
     if (['set-open', 'set-admin', 'block-author', 'unblock-author', 'vouch-author', 'set-antispam'].includes(sub)) {
       throw replaced(`admission ${sub}`, 'roles and membership are on the log: use `admission set-member` (role admin|writer|reader), `admission remove-member`, or invites.');
     }
-    if (sub.startsWith('recovery-') || sub.startsWith('multisig-')) throw unported(`admission ${sub}`, 'Guardians and multi-party approvals become Datalog relations on the log.');
-    throw Error('Use admission members|set-member|remove-member|invite|revoke-invite');
+    // Recovery with trusted contacts (session/log-recovery.mjs, the page owner's `recovery.*`)
+    if (sub === 'recovery-status') return ownerCall(session, 'recovery.status');
+    if (sub === 'recovery-setup') {
+      return ownerCall(session, 'recovery.setup', jsonInput(args[1], 'recovery-setup JSON ({ guardians: [{ publicKey, wrapKey, label? }], threshold?, delayMs?, role? })'));
+    }
+    if (sub === 'recovery-clear') return ownerCall(session, 'recovery.clear');
+    if (sub === 'recovery-request') return ownerCall(session, 'recovery.request', args[1] ? { label: args[1] } : {});
+    if (sub === 'recovery-approve') return ownerCall(session, 'recovery.approve', required(args[1], 'the requesting device\'s 3904-hex publicKey (recovery-status lists it)'));
+    if (sub === 'recovery-cancel') return ownerCall(session, 'recovery.cancel', args[1]);
+    if (sub === 'recovery-complete') return ownerCall(session, 'recovery.complete');
+    throw Error('Use admission members|set-member|remove-member|invite|revoke-invite|recovery-status|recovery-setup|recovery-clear|recovery-request|recovery-approve|recovery-cancel|recovery-complete');
   }
   if (command === 'groups') {
     const sub = args[0] ?? 'list';
