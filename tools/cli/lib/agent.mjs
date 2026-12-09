@@ -534,27 +534,9 @@ export async function runAgent(workspace, {
       // for a publisher that can only author control ops, which made agents report ready (and
       // commands fail with EPOCH_KEY_MISSING) before their page keys arrived.
       entry.stopStatus = owner.session.onStatus(status => {
-        const rec = status.clientUpgradeRecommended;
         report({ page: id, slug: entry.slug,
           canAuthor: status.canAuthorData ?? status.canAuthor, ...(status.canAuthorControl !== undefined ? { canAuthorControl: status.canAuthorControl } : {}),
-          ...(status.keyState ? { keyState: status.keyState } : {}), database: status.database,
-          ...(rec ? { clientUpgradeRecommended: rec } : {}) });
-        const upgradeKey = rec ? `${rec.current}->${rec.minimum}` : null;
-        if (upgradeKey !== (entry.lastClientUpgradeKey ?? null)) {
-          entry.lastClientUpgradeKey = upgradeKey;
-          if (!rec) {
-            try { health.observe({ slug: entry.slug, clientUpgradeRecommended: null }); } catch {}
-          } else {
-            void collectUpgradeAdvisories(workspace, {
-              versions,
-              clientUpgrades: [{ page: entry.slug, current: rec.current, minimum: rec.minimum }],
-            }).then(advisories => {
-              if (!stopping && advisories?.hasUpdates) {
-                report({ event: 'upgrade_advisories', page: id, slug: entry.slug, advisories });
-              }
-            }).catch(() => {});
-          }
-        }
+          ...(status.keyState ? { keyState: status.keyState } : {}), database: status.database });
       });
       monitorConversationDelivery(owner.session, { root: workspace.root, pageId: id, slug: entry.slug,
         declared: declaresConversation(owner.session.definition), signal: pageSignal,

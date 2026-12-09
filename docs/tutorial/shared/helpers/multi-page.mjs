@@ -6,6 +6,10 @@
  * Each entry may provide an already-open `{ page, session }` OR a lazy `{ page, open }`
  * opener returning `{ session, detach? }` (matching `withSession`).
  */
+async function isSqlTopic(view, topic) {
+  try { return Array.isArray((await view.query(topic, { query: 'schema', arguments: {} }))?.tables); } catch { return false; }
+}
+
 export async function queryMultipleSessions(entries, {
   query,
   input = null,
@@ -33,17 +37,19 @@ export async function queryMultipleSessions(entries, {
       const session = entry.session ?? (owned = await entry.open({ signal })).session;
       let res;
       if (sql) {
-        const redTopics = session.topic?.('$reducers')?.topics ?? {};
-        let targetTopic = topic;
-        if (!targetTopic) {
-          const sqlTopics = Object.entries(redTopics)
-            .filter(([name, binding]) => !name.startsWith('$') && binding?.module === 'chronolog/sql')
-            .map(([name]) => name);
-          targetTopic = sqlTopics.length === 1 ? sqlTopics[0] : (sqlTopics.includes('sql') ? 'sql' : Object.keys(redTopics).find(n => !n.startsWith('$') && !n.startsWith('agent/')));
-        }
-        if (!targetTopic) throw Object.assign(new Error('No SQL topic found on page'), { code: 'SQL_TOPIC_NOT_FOUND' });
-        res = await session.query(`${targetTopic}:sql`, { sql, params, format });
-        results[idx] = { page: pageName, ok: true, topic: targetTopic, revision: res.revision, value: res.value };
+        // One read of the page log: its topics, the SQL ones (they answer `schema`), and the query
+        const view = await session.readView();
+        try {
+          let targetTopic = topic;
+          if (!targetTopic) {
+            const sqlTopics = [];
+            for (const name of view.topics ?? []) if (await isSqlTopic(view, name)) sqlTopics.push(name);
+            targetTopic = sqlTopics.length === 1 ? sqlTopics[0] : (sqlTopics.includes('sql') ? 'sql' : null);
+          }
+          if (!targetTopic) throw Object.assign(new Error('No single SQL topic found on page; name one with "topic"'), { code: 'SQL_TOPIC_NOT_FOUND' });
+          const value = await view.query(targetTopic, { query: 'sql', arguments: { sql, params, format } });
+          results[idx] = { page: pageName, ok: true, topic: targetTopic, revision: view.revision, value };
+        } finally { await view.release(); }
       } else {
         res = await session.query(query, input);
         results[idx] = { page: pageName, ok: true, revision: res.revision, value: res.value };

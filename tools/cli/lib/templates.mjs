@@ -8,7 +8,7 @@
 //                                    the page has no copied source, only its build output (dist/)
 //
 // An instance is built from its template's source on every build, so changing a template and
-// running `tendril page sync-template` updates every page made from it (UI and `$reducers`).
+// running `tendril page sync-template` updates every page made from it (UI and topic programs).
 // `tendril page eject` copies the source into pages/<slug>/ when one page must diverge.
 import { existsSync } from 'node:fs';
 import { cp, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
@@ -761,13 +761,8 @@ export async function inspectPageBuildPlan(workspace, slug, { context, signal } 
   return pageBuildPlan(workspace, slug, page);
 }
 
+/** Whether the page log is private and paranoid, as the page's owner serves it (`privatePub.meta`). */
 async function readSessionPrivacyMeta(session) {
-  if (typeof session?.genesis?.privateLog === 'boolean') {
-    return {
-      privateLog: Boolean(session.genesis.privateLog),
-      paranoid: Boolean(session.topic?.('$admission')?.paranoid),
-    };
-  }
   if (typeof session?.extensions?.call === 'function') {
     try {
       const meta = await session.extensions.call('privatePub.meta', []);

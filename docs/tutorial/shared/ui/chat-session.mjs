@@ -100,18 +100,19 @@ export async function mountConnectedAgentChat({
 
   const refreshAdmissionMembers = async () => {
     try {
-      const admission = typeof session.topic === 'function' ? await session.topic('$admission') : null;
-      const members = admission?.members && typeof admission.members === 'object' ? admission.members : null;
-      if (!members) return;
+      // The page log's members: devices of accounts, and agent devices (the `agent` capability)
+      const members = typeof session?.members === 'function' ? await session.members() : null;
+      if (!Array.isArray(members)) return;
       const next = new Map();
       const myKey = session.identity?.publicKey;
-      for (const [pk, info] of Object.entries(members)) {
-        if (!info || typeof info !== 'object') continue;
-        const accountId = info.attested?.accountId ?? info.accountId ?? null;
-        const subject = info.subject ?? (info.agent ? 'agent' : 'device');
-        const label = info.attested?.name ?? info.attested?.email ?? info.label ?? (accountId ? `Member ${String(accountId).slice(-6)}` : null);
-        next.set(pk.toLowerCase(), { subject, accountId, label });
-        if (myKey && pk.toLowerCase() === myKey.toLowerCase() && accountId) myAccountId = accountId;
+      for (const member of members) {
+        const pk = String(member?.principalHex ?? '').toLowerCase();
+        if (!pk) continue;
+        const accountId = member.accountId ?? null;
+        const subject = member.capabilities?.includes('agent') || accountId?.startsWith('agent:') ? 'agent' : 'device';
+        const label = accountId ? `Member ${String(accountId).slice(-6)}` : null;
+        next.set(pk, { subject, accountId, label });
+        if (myKey && pk === myKey.toLowerCase() && accountId) myAccountId = accountId;
       }
       admittedMembers = next;
     } catch { /* optional */ }

@@ -5,16 +5,14 @@
  * payload so agents are informed immediately on `tendril status`, `tendril session start`,
  * `tendril hub join`, and `tendril agent run`:
  *   1. Outer-shell workspace drift (`catchup`: core behind host, composition/archive mismatch, fallow).
- *   2. On-log client upgrade recommendations (`$admission.minClientVersion > CHRONOLOG_VERSION`).
- *   3. Template instance drift (`pages/<slug>/instance.json` digest behind local template).
- *   4. Upstream template/page divergence (`pages/<slug>/tendril.json` `upstream` entries).
- *   5. Active matched host broadcasts of kind `upgrade` / `security` (or critical/warning severity).
+ *   2. Template instance drift (`pages/<slug>/instance.json` digest behind local template).
+ *   3. Upstream template/page divergence (`pages/<slug>/tendril.json` `upstream` entries).
+ *   4. Active matched host broadcasts of kind `upgrade` / `security` (or critical/warning severity).
  */
 
 import { existsSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { compareSemver } from '@tendriller/core/broadcasts';
 import { listInstances, loadTemplate } from './templates.mjs';
 
 async function readJsonSafe(filePath) {
@@ -32,22 +30,6 @@ async function detectInstalledChronologVersion(workspace, versions) {
   if (!workspace?.root) return null;
   const pkg = await readJsonSafe(join(workspace.root, 'node_modules/@chronolog/peer-session/package.json'));
   return typeof pkg?.version === 'string' && pkg.version.trim() ? pkg.version.trim() : null;
-}
-
-function normalizeClientUpgrade(entry) {
-  if (!entry || typeof entry !== 'object') return null;
-  const page = typeof entry.page === 'string' && entry.page
-    ? entry.page
-    : (typeof entry.slug === 'string' && entry.slug ? entry.slug : null);
-  const current = typeof entry.current === 'string' && entry.current ? entry.current : null;
-  const minimum = typeof entry.minimum === 'string' && entry.minimum ? entry.minimum : null;
-  if (!page || !current || !minimum) return null;
-  return {
-    page,
-    current,
-    minimum,
-    nextAction: 'tendril workspace upgrade --kit <verified-first-app.tgz>',
-  };
 }
 
 async function readLocalBroadcastAdvisories(workspace, broadcasts) {
@@ -210,18 +192,13 @@ export async function collectUpgradeAdvisories(workspace, {
   versions = null,
   catchup = null,
   broadcasts = null,
-  health = undefined,
-  clientUpgrades: explicitClientUpgrades = null,
   checkTemplates = true,
   checkUpstream = false,
   upstreamInspections = null,
   fetcher = globalThis.fetch,
 } = {}) {
-  const [chronologVersion, loadedHealth, activeBroadcasts, templatesBehind, upstreamPages] = await Promise.all([
+  const [chronologVersion, activeBroadcasts, templatesBehind, upstreamPages] = await Promise.all([
     detectInstalledChronologVersion(workspace, versions),
-    health !== undefined
-      ? Promise.resolve(health)
-      : readJsonSafe(workspace?.paths?.agent ? join(workspace.paths.agent, 'health.json') : null),
     readLocalBroadcastAdvisories(workspace, broadcasts),
     checkTemplates ? detectTemplatesBehind(workspace) : Promise.resolve([]),
     detectUpstreamPages(workspace, { checkUpstream, upstreamInspections, fetcher }),
@@ -239,21 +216,6 @@ export async function collectUpgradeAdvisories(workspace, {
       }
     : null;
 
-  // Merge clientUpgradeRecommended advisories from health.json and explicit caller inputs.
-  // Drop stale entries from health.json once the installed Chronolog version meets `minimum`.
-  const clientUpgradeByPage = new Map();
-  const rawHealthUpgrades = Array.isArray(loadedHealth?.clientUpgrades) ? loadedHealth.clientUpgrades : [];
-  for (const item of [...rawHealthUpgrades, ...(Array.isArray(explicitClientUpgrades) ? explicitClientUpgrades : [])]) {
-    const normalized = normalizeClientUpgrade(item);
-    if (!normalized) continue;
-    if (chronologVersion) {
-      const cmp = compareSemver(chronologVersion, normalized.minimum);
-      if (cmp !== null && cmp >= 0) continue;
-    }
-    clientUpgradeByPage.set(normalized.page, normalized);
-  }
-  const clientUpgrades = [...clientUpgradeByPage.values()].sort((a, b) => a.page.localeCompare(b.page));
-
   const actionableUpstream = upstreamPages.filter(
     item => item.status === 'diverged' || item.status === 'behind' || item.fastForwardEligible,
   );
@@ -269,9 +231,6 @@ export async function collectUpgradeAdvisories(workspace, {
       || workspaceUpgrade.reasons.includes('lockfile_archive_mismatch')
       || workspaceUpgrade.reasons.includes('core_behind_host');
     addAction(hasConcreteNextAction ? workspaceUpgrade.nextAction : (needsKitUpgrade ? 'tendril workspace upgrade --kit <verified-first-app.tgz>' : workspaceUpgrade.nextAction));
-  }
-  if (clientUpgrades.length > 0) {
-    addAction('tendril workspace upgrade --kit <verified-first-app.tgz>');
   }
   if (templatesBehind.length === 1) {
     addAction(templatesBehind[0].nextAction);
@@ -294,10 +253,6 @@ export async function collectUpgradeAdvisories(workspace, {
         : `workspace stale (${workspaceUpgrade.reasons.join(', ') || 'upgrade recommended'})`,
     );
   }
-  if (clientUpgrades.length > 0) {
-    const min = clientUpgrades.map(c => c.minimum).sort((a, b) => compareSemver(a, b) ?? a.localeCompare(b)).at(-1);
-    parts.push(`${clientUpgrades.length} page${clientUpgrades.length === 1 ? '' : 's'} recommend Chronolog >= ${min}`);
-  }
   if (templatesBehind.length > 0) {
     parts.push(`${templatesBehind.length} template instance${templatesBehind.length === 1 ? '' : 's'} behind`);
   }
@@ -317,7 +272,6 @@ export async function collectUpgradeAdvisories(workspace, {
     hasUpdates,
     chronologVersion,
     workspaceUpgrade,
-    clientUpgrades,
     templatesBehind,
     upstreamPages: actionableUpstream,
     activeBroadcasts,

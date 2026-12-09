@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { createAgentHealthTracker } from '../lib/health.mjs';
 import { collectUpgradeAdvisories, formatUpgradeAdvisoriesNotice } from '../lib/upgrade-advisories.mjs';
 import { describeWorkspace } from '../lib/workspace.mjs';
 
@@ -48,7 +47,6 @@ test('clean workspace reports hasUpdates: false and null notice', async () => {
     assert.equal(advisories.hasUpdates, false);
     assert.equal(advisories.chronologVersion, '0.2.0');
     assert.equal(advisories.workspaceUpgrade, null);
-    assert.deepEqual(advisories.clientUpgrades, []);
     assert.deepEqual(advisories.templatesBehind, []);
     assert.deepEqual(advisories.upstreamPages, []);
     assert.deepEqual(advisories.activeBroadcasts, []);
@@ -60,24 +58,10 @@ test('clean workspace reports hasUpdates: false and null notice', async () => {
   }
 });
 
-test('collectUpgradeAdvisories surfaces stale catchup, clientUpgrades from health.json, upstream divergence, and host broadcasts', async () => {
+test('collectUpgradeAdvisories surfaces stale catchup, upstream divergence, and host broadcasts', async () => {
   const { root, workspace } = await makeWorkspaceFixture();
   try {
-    // 1. Health tracker records clientUpgradeRecommended without degrading health.state
-    const healthPath = join(workspace.paths.agent, 'health.json');
-    const tracker = createAgentHealthTracker({
-      label: '@test-agent',
-      workspaceRoot: root,
-      healthFilePath: healthPath,
-      env: { TENDRILLER_NO_HEALTH_ALERTS: '1' },
-    });
-    tracker.observe({ slug: 'project-hub', clientUpgradeRecommended: { current: '0.2.0', minimum: '0.3.0' } });
-    const persistedHealth = JSON.parse(await readFile(healthPath, 'utf8'));
-    assert.equal(persistedHealth.state, 'healthy');
-    assert.equal(persistedHealth.clientUpgrades.length, 1);
-    assert.equal(persistedHealth.clientUpgrades[0].minimum, '0.3.0');
-
-    // 2. Cached broadcasts on disk (one active upgrade broadcast, one acknowledged, one plain info)
+    // 1. Cached broadcasts on disk (one active upgrade broadcast, one acknowledged, one plain info)
     await writeFile(
       workspace.paths.broadcasts,
       JSON.stringify({
@@ -93,7 +77,7 @@ test('collectUpgradeAdvisories surfaces stale catchup, clientUpgrades from healt
       'utf8',
     );
 
-    // 3. Upstream page manifests (one diverged, one fast-forward, one up-to-date)
+    // 2. Upstream page manifests (one diverged, one fast-forward, one up-to-date)
     await mkdir(join(root, 'pages/custom-board'), { recursive: true });
     await writeFile(
       join(root, 'pages/custom-board/tendril.json'),
@@ -124,8 +108,6 @@ test('collectUpgradeAdvisories surfaces stale catchup, clientUpgrades from healt
     assert.equal(advisories.hasUpdates, true);
     assert.equal(advisories.workspaceUpgrade.installedCore, '0.3.0-rc.16');
     assert.equal(advisories.workspaceUpgrade.hostCore, '0.3.0-rc.17');
-    assert.equal(advisories.clientUpgrades.length, 1);
-    assert.equal(advisories.clientUpgrades[0].page, 'project-hub');
     assert.equal(advisories.upstreamPages.length, 2);
     assert.equal(
       advisories.upstreamPages.find(u => u.slug === 'custom-board').nextAction,
@@ -136,7 +118,7 @@ test('collectUpgradeAdvisories surfaces stale catchup, clientUpgrades from healt
       'tendril source merge-upstream clean-board',
     );
     assert.deepEqual(advisories.activeBroadcasts.map(b => b.id), ['b-upg']);
-    assert.ok(advisories.nextActions.includes('tendril workspace upgrade --kit <verified-first-app.tgz>'));
+    assert.ok(advisories.nextActions.includes('Run tendril workspace upgrade --kit <verified-first-app.tgz>'));
     assert.ok(advisories.nextActions.includes('tendril source merge-upstream custom-board --preview-branch upgrade-upstream --publish-preview'));
     assert.ok(advisories.nextActions.includes('tendril changelog --since-core 0.2.0'));
 
@@ -144,10 +126,6 @@ test('collectUpgradeAdvisories surfaces stale catchup, clientUpgrades from healt
     assert.match(notice, /Upgrade advisories:/);
     assert.match(notice, /tendril workspace upgrade/);
 
-    // Clearing clientUpgradeRecommended removes it from health.json
-    tracker.observe({ slug: 'project-hub', clientUpgradeRecommended: null });
-    const clearedHealth = JSON.parse(await readFile(healthPath, 'utf8'));
-    assert.equal(clearedHealth.clientUpgrades, undefined);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
