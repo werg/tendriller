@@ -94,16 +94,10 @@ export interface ServerlessOwnedSession {
     /** Resolves when the signed intent is durable in the owned store. */
     command(name: string, input: unknown, options: {readonly operationId: string}): Promise<ServerlessOperationHandle>;
     readonly operations: {get(operationId: string): ServerlessOperationHandle | null | Promise<ServerlessOperationHandle | null>};
-    /** An open-only schedule without a pinned frontier does not support finalized waits. */
-    readonly admission?: {status(): ServerlessAdmissionStatus | Promise<ServerlessAdmissionStatus>};
     close?(): Promise<void> | void;
   };
   flush?(): Promise<void> | void;
   close?(): Promise<void> | void;
-}
-interface ServerlessAdmissionStatus {
-  readonly schedule: readonly {readonly policy: {readonly kind: string}}[];
-  readonly pinnedFrontier: object | null;
 }
 export interface ServerlessHostAdapterOptions {
   readonly applicationId: string;
