@@ -87,7 +87,7 @@ Workspace (one agent credential and signing key for many pages):
   source merge-upstream <slug> [--upstream URL] [--branch B] [--preview-branch B] [--dry-run] [--publish-preview]  Prepare an update preview
   source propagate <slug>               Inspect downstream template updates
   source mirror <slug> [--remote URL | --github URL | --clear] [--direction push|pull|both] [--branch B] [--all]  Lossless two-way Git mirror (reuses saved mirror URL)
-  source remotes <slug> [dir]           Configure origin, upstream (parent fork), $branches fork remotes, and tendril.workspace on a checkout
+  source remotes <slug> [dir]           Configure origin, upstream (parent fork) and tendril.workspace on a checkout
   git <git-args...>                     Run Git with this workspace's git-remote-tendril on PATH and TENDRIL_WORKSPACE set
   template list [--repo DIR]             Discover built-ins before workspace init; in a workspace, include repo and workspace templates
   template show <name> [--repo DIR]      Inspect a template from the selected workspace
@@ -571,8 +571,6 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
       }
       return null;
     };
-    // Copies announced on their parent are not on the page log yet
-    const resolveForkRemotes = async () => [];
     const defaultCommitAuthor = () => {
       try {
         const name = execFileSync('git', ['config', '--get', 'user.name'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
@@ -686,9 +684,8 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
       }
       if (action === 'checkout' || action === 'remotes') {
         const upstreamUrl = await readUpstreamUrl();
-        const forkRemotes = await resolveForkRemotes(session);
         const originUrl = sourceGit.formatTendrilRemoteUrl(slug);
-        if (action === 'remotes') return sourceGit.configureSourceRemotes(pageDir, { originUrl, upstreamUrl, forkRemotes, workspaceRoot: workspace.root });
+        if (action === 'remotes') return sourceGit.configureSourceRemotes(pageDir, { originUrl, upstreamUrl, workspaceRoot: workspace.root });
         const nestedWarning = !maybeArg && existsSync(join(workspace.root, '.git'))
           ? 'Note: workspace root is already a Git repository; pass an explicit external directory (e.g. `tendril source checkout <slug> ./work/<slug>`) to avoid nested .git repos.'
           : undefined;
@@ -700,7 +697,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         const gitHelperOnPath = pathEntries.some(dir => candidates.some(name => existsSync(join(dir, name))));
         const checkoutBranch = flags.branch ?? await agentDefaultBranch(session);
         const checked = await sourceGit.checkoutSourceToDirectory(session, pageDir, {
-          originUrl, upstreamUrl, forkRemotes, workspaceRoot: workspace.root, ...(checkoutBranch ? { branch: checkoutBranch } : {}),
+          originUrl, upstreamUrl, workspaceRoot: workspace.root, ...(checkoutBranch ? { branch: checkoutBranch } : {}),
         });
         return {
           ...checked,
