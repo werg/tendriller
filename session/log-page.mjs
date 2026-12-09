@@ -133,10 +133,15 @@ export function sameStringMap(a, b) {
   return left.length === right.length && left.every(([k, v], i) => right[i][0] === k && right[i][1] === v);
 }
 
+/** JSON text with object keys sorted: equal configs, equal text. */
+const configText = value => JSON.stringify(value ?? null, (_key, v) => v !== null && typeof v === 'object' && !Array.isArray(v)
+  ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) : v);
+
 /**
  * Bind every app topic whose on-log binding differs from what this build pins (the owner's or an
  * admin's device does this; others read the bindings from the log). A binding with the same
- * module, export, imports and builtins is left alone, so opening the page again writes nothing.
+ * module, export, imports, builtins and config is left alone, so opening the page again writes
+ * nothing. A topic's `config` is signed into its binding and is its program's `ctx.config`.
  */
 export async function bindPageTopics(app, { cas, imports, topics }) {
   const map = await contentImports(cas, imports);
@@ -148,10 +153,12 @@ export async function bindPageTopics(app, { cas, imports, topics }) {
     if (!module) throw Object.assign(Error(`Topic ${topic} names module ${spec.module}, which the page does not import`), { code: 'PAGE_LOG_MODULE_MISSING' });
     const exportName = spec.export ?? 'default';
     const have = current.get(topic);
-    if (have && have.module === module && have.exportName === exportName && sameStringMap(have.imports, map) && sameStringMap(have.builtins, {})) continue;
+    if (have && have.module === module && have.exportName === exportName && sameStringMap(have.imports, map) && sameStringMap(have.builtins, {}) &&
+      configText(have.config) === configText(spec.config)) continue;
     const domain = domainOf(topic);
     if (!domain) throw Object.assign(Error(`Topic ${topic} is in none of the log's domains`), { code: 'PAGE_LOG_TOPIC_UNKNOWN' });
-    const res = await app.session.bindTopic({ domain, topic, module, exportName, imports: map, ...(spec.initialState !== undefined ? { initialState: spec.initialState } : {}) });
+    const res = await app.session.bindTopic({ domain, topic, module, exportName, imports: map,
+      ...(spec.initialState !== undefined ? { initialState: spec.initialState } : {}), ...(spec.config != null ? { config: spec.config } : {}) });
     if (!res.ok) throw Object.assign(Error(`Binding ${topic} was refused: ${res.code}`), { code: res.code });
     bound += 1;
   }

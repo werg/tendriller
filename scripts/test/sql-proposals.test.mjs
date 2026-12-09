@@ -5,7 +5,7 @@ import { pageClient, pageLogHost } from './page-log-fixture.mjs';
 
 // The review drafts a SQL branch (`session.forkSql`), which a page-log session does not offer; its
 // workflow program also reads its topic binding's config, which page-log topics do not carry.
-const PAGE_LOG_GAPS = 'Chronolog page log: no SQL branch (session.forkSql) and no topic config (ctx.config)';
+const PAGE_LOG_GAPS = 'Chronolog page log: no SQL branch (session.forkSql)';
 
 /**
  * A page session that writes and reads `topic:name` commands and queries, as the review helper
