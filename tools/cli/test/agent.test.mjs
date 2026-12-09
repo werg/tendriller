@@ -100,15 +100,15 @@ test('the agent discovers a newly registered page and its later initialization m
 });
 
 // #167: `tendril agent run` opens every initialized page at once. Each page context reads the
-// shared signer from the one exclusively locked identity.sqlite; concurrent first reads used to
-// open that store twice, failing one page with BYTES_STORE_IN_USE until the 1 s retry.
+// shared signing key once, and each page opens its own exclusively locked log store.
 test('two pages start (and restart) under one agent program without a busy shared signer or page store', async t => {
-  const { openWorkspace, openSharedSigner, openAgentWrapKeys, openPageDevice } = await import('../lib/workspace.mjs');
+  const { openWorkspace, openSharedSigner, openAgentWrapKeys } = await import('../lib/workspace.mjs');
+  const { NativeBytesStore } = await import('@chronolog/peer-session/native');
   const root = await mkdtemp(join(tmpdir(), 'agent-two-pages-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const agentDir = join(root, '.tendriller/agent');
   await mkdir(agentDir, { recursive: true });
-  const signer = await openSharedSigner(join(agentDir, 'identity.sqlite'), { create: true });
+  const signer = await openSharedSigner(join(agentDir, 'signing-key.json'), { create: true });
   const wrap = await openAgentWrapKeys(join(agentDir, 'wrap-key.json'), { create: true });
   const agent = { id: 'ag_' + 'a'.repeat(26), handle: 'atlas', bio: '' };
   await writeFile(join(root, 'tendriller.json'), JSON.stringify({ schemaVersion: 1, service: 'https://service.example', agent, pages: {} }));
@@ -126,19 +126,19 @@ test('two pages start (and restart) under one agent program without a busy share
     const workspace = { root, paths: { ...ws.paths, owner: join(root, '.tendriller/agent/owner') }, config: ws.config,
       client: async () => client, attachBinding: async () => ({ id: 'terminal', token: 'td_n_' + 'a'.repeat(64) }),
       pages: async () => ids.map((id, index) => ({ id, slug: `page-${index}`, initialized: true, module: true })),
-      // The real context reads the shared signer and wrap keys, then opens the page's own store.
+      // The real context reads the shared signer and wrap keys; the page opens its own log store.
       async pageContext(slug) {
-        const [shared, keys] = await Promise.all([ws.signer(), ws.wrapKeys()]);
-        const device = await openPageDevice({ path: join(root, '.tendriller/pages', slug, 'device.sqlite'), signer: shared,
-          wrapKey: keys.wrapKey, create: true });
-        devices.push(device);
-        return { device };
+        const [shared] = await Promise.all([ws.signer(), ws.wrapKeys()]);
+        await mkdir(join(root, '.tendriller/pages', slug), { recursive: true });
+        return { signer: shared, devicePath: join(root, '.tendriller/pages', slug, 'log.sqlite') };
       },
-      pageModule: async ({ slug }) => ({ openPage: async ({ device }) => {
+      pageModule: async ({ slug }) => ({ openPage: async ({ signer: shared, devicePath }) => {
+        const store = await NativeBytesStore.open(devicePath);
+        devices.push(store);
         const sessionStop = new AbortController();
-        return { session: { signal: sessionStop.signal, applicationId: device.identity?.publicKey ?? slug, definition: { id: 'fixture', version: '1' }, onStatus: () => () => {},
+        return { session: { signal: sessionStop.signal, applicationId: `${shared.publicKey.slice(0, 8)}-${slug}`, definition: { id: 'fixture', version: '1' }, onStatus: () => () => {},
           async *changes() { await new Promise(resolve => sessionStop.signal.addEventListener('abort', resolve, { once: true })); } },
-        async close() { sessionStop.abort(); await device.close(); } };
+        async close() { sessionStop.abort(); await store.close(); } };
       } }) };
     const running = runAgent(workspace, { signal: stop.signal, report: value => reports.push(value), openOwnerSupervisor: async () => supervisor });
     try {

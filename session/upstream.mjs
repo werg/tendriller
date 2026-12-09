@@ -20,7 +20,6 @@ const GIT_SHA_RE = /^[0-9a-f]{40}$/u;
 const HEX64_RE = /^[0-9a-f]{64}$/u;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
-const canonical=value=>JSON.stringify(value,(_key,v)=>v&&typeof v==='object'&&!Array.isArray(v)?Object.fromEntries(Object.keys(v).sort().map(key=>[key,v[key]])):v);
 
 const fail = (code, message, detail = {}) => Object.assign(new Error(message), { code, ...detail });
 
@@ -188,225 +187,25 @@ async function boundedResponseText(response, maximum) {
 }
 
 /**
- * Safe QuickJS dry-run for backwards-compatible reducer / schema upgrades (Item 5).
- * Compares upstream application reducer bindings against local `$reducers` & `$seals`:
- * - Identical bindings -> `unchanged` (fast-forward safe)
- * - Sealed topic changed -> `sealed` (hard-blocked from agent-free FF)
- * - Additive or updated reducer bindings -> verifies hash-pinned module CAS integrity
- *   and executes a read-only `session.simulate()` dry-run against real local state.
- */
-export async function dryRunReducerUpgrade(session, remoteReducers, {
-  localReducers = null,
-  localSeals = null,
-  upstreamBaseUrl = null,
-} = {}) {
-  const remoteTopics = remoteReducers?.topics && typeof remoteReducers.topics === 'object' ? remoteReducers.topics : null;
-  const localTopics = localReducers?.topics && typeof localReducers.topics === 'object' ? localReducers.topics : null;
-  if (!remoteTopics) {
-    return { status: 'unchanged', compatible: true, changedTopics: [], addedTopics: [], blockedTopics: [], verifiedPackages: {}, error: null };
-  }
-  const changedTopics = [];
-  const addedTopics = [];
-  const remoteImports = remoteReducers?.imports && typeof remoteReducers.imports === 'object' ? remoteReducers.imports : {};
-  const localImports = localReducers?.imports && typeof localReducers.imports === 'object' ? localReducers.imports : {};
-
-  for (const [topic, binding] of Object.entries(remoteTopics)) {
-    if (topic.startsWith('$')) continue;
-    const prev = localTopics?.[topic] ?? null;
-    if (!prev) {
-      addedTopics.push(topic);
-      continue;
-    }
-    const prevMod = prev.module;
-    const nextMod = binding?.module;
-    const prevImp = prevMod ? localImports[prevMod] : null;
-    const nextImp = nextMod ? remoteImports[nextMod] : null;
-    if (canonical(prev)!==canonical(binding) || prevImp !== nextImp) {
-      changedTopics.push(topic);
-    }
-  }
-  for(const topic of Object.keys(localTopics??{}))if(!topic.startsWith('$')&&!Object.hasOwn(remoteTopics,topic))changedTopics.push(topic);
-  // Dependencies can change behavior without changing a topic's direct binding.
-  if(canonical(localImports)!==canonical(remoteImports)||canonical(localReducers?.packages??{})!==canonical(remoteReducers?.packages??{})||canonical(localReducers?.bundle??null)!==canonical(remoteReducers?.bundle??null)){
-    for(const topic of Object.keys(remoteTopics))if(!topic.startsWith('$')&&!addedTopics.includes(topic)&&!changedTopics.includes(topic))changedTopics.push(topic);
-  }
-  if (!changedTopics.length && !addedTopics.length) {
-    return { status: 'unchanged', compatible: true, changedTopics: [], addedTopics: [], blockedTopics: [], verifiedPackages: {}, error: null };
-  }
-
-  // Enforce $seals immutability: never touch a sealed reducer topic in agent-free mode.
-  const sealedMap = localSeals?.reducers && typeof localSeals.reducers === 'object' ? localSeals.reducers : {};
-  const blockedTopics = changedTopics.filter(t => localSeals?.frozenReducers === true || Boolean(sealedMap[t]));
-  if (blockedTopics.length > 0) {
-    return {
-      status: 'sealed',
-      compatible: false,
-      changedTopics,
-      addedTopics,
-      blockedTopics,
-      verifiedPackages: {},
-      error: `Sealed reducer topic(s) cannot be modified automatically: ${blockedTopics.join(', ')}`,
-    };
-  }
-
-  // Verify any newly referenced hash-pinned CAS module packages from upstream.
-  const verifiedPackages = {};
-  for (const topic of [...changedTopics, ...addedTopics]) {
-    const mod = remoteTopics[topic]?.module;
-    const ref = mod ? remoteImports[mod] : null;
-    if (typeof ref === 'string' && ref.startsWith('cas:sha256-')) {
-      const expectedHash = ref.slice('cas:sha256-'.length);
-      if (upstreamBaseUrl) {
-        // An upstream page's content is read from its page log, which is not available anonymously yet
-        throw fail('UPSTREAM_CAS_UNPORTED', `Reducer package ${mod} would be read from the upstream page's content, which is not available yet.`);
-      } else {
-        verifiedPackages[mod] = { ref, hash: expectedHash };
-      }
-    }
-  }
-
-  // Run read-only QuickJS dry-run simulation against real local state when `session.simulate` is available.
-  if (typeof session?.simulate === 'function') {
-    try {
-      for (const candidate of Object.values(verifiedPackages)) {
-        if (candidate.bytes && session.cas?.putRaw) await session.cas.putRaw(candidate.hash,candidate.bytes,'public');
-      }
-      const sim = await session.simulate({
-        visibility: 'public',
-        updates: [{topic:'$reducers',input:{
-          imports: Object.fromEntries([...new Set([...changedTopics,...addedTopics].map(t=>remoteTopics[t]?.module).filter(Boolean))]
-            .filter(module=>Object.hasOwn(remoteImports,module)).map(module=>[module,remoteImports[module]])),
-          topics: Object.fromEntries([...changedTopics,...addedTopics].map(topic=>[topic,remoteTopics[topic]??null])),
-        }}],
-      });
-      if (!sim || sim.ok !== true || sim.outcome !== 'accepted') {
-        return {
-          status: 'incompatible',
-          compatible: false,
-          changedTopics,
-          addedTopics,
-          blockedTopics: [],
-          verifiedPackages,
-          error: String(sim?.rejectionDetail || sim?.rejectionCode || 'Reducer dry-run simulation rejected the upgrade.'),
-        };
-      }
-    } catch (err) {
-      return {
-        status: 'incompatible',
-        compatible: false,
-        changedTopics,
-        addedTopics,
-        blockedTopics: [],
-        verifiedPackages,
-        error: err?.message || String(err || 'Reducer dry-run simulation failed.'),
-      };
-    }
-  } else if (changedTopics.length > 0) {
-    // Existing topics changed without a simulator to prove migration safety -> escalate to agent.
-    return {
-      status: 'incompatible',
-      compatible: false,
-      changedTopics,
-      addedTopics,
-      blockedTopics: [],
-      verifiedPackages,
-      error: `Modified reducer topic(s) (${changedTopics.join(', ')}) require dry-run simulation or agent-assisted migration.`,
-    };
-  }
-
-  return {
-    status: 'compatible',
-    compatible: true,
-    changedTopics,
-    addedTopics,
-    blockedTopics: [],
-    verifiedPackages,
-    error: null,
-  };
-}
-
-/**
  * Inspect upstream vs local page state and classify whether an agent-free fast-forward
  * upgrade is safe, whether the page has diverged (requiring an agent merge), or is blocked.
  */
 export async function inspectUpstream(session, { upstream = null, configuration = null, serviceOrigin = null, fetcher = globalThis.fetch, signal } = {}) {
   const resolved = await resolveConfiguredUpstream(session, { upstream, configuration, serviceOrigin });
   if (!resolved) {
-    return { status: 'none', fastForwardEligible: false, blockedReason: null, upstream: null, remote: null, ahead: 0, behind: 0, changelog: [], verified: false, reducerMigration: null };
+    return { status: 'none', fastForwardEligible: false, blockedReason: null, upstream: null, remote: null, ahead: 0, behind: 0, changelog: [], verified: false };
   }
   const remote = await fetchUpstreamDescriptor(resolved, { fetcher, signal });
 
   if (!remote.verified) return { status: 'blocked', fastForwardEligible: false, blockedReason: 'artifact_pin_required',
-    upstream: resolved, remote, ahead: 0, behind: 0, changelog: remote.changelog, verified: false, reducerMigration: null };
+    upstream: resolved, remote, ahead: 0, behind: 0, changelog: remote.changelog, verified: false };
 
   // Enforce monotonic revision against pinned baseline (no silent downgrades).
   if (resolved.baseReleaseRev !== null && remote.revision !== null && remote.revision < resolved.baseReleaseRev) {
     throw fail('UPSTREAM_DOWNGRADE_REFUSED', `Upstream revision ${remote.revision} is older than baseline ${resolved.baseReleaseRev}.`);
   }
 
-  // Runtime compatibility check (never apply an upgrade requiring a different QuickJS runtime).
-  let localReducers = null;
-  let localSeals = null;
-  try { localReducers = await session?.topic?.('$reducers'); } catch { /* optional */ }
-  try { localSeals = await session?.topic?.('$seals'); } catch { /* optional */ }
-  if (remote.runtime && localReducers?.runtime) {
-    if (remote.runtime.js && localReducers.runtime.js && remote.runtime.js !== localReducers.runtime.js) {
-      return {
-        status: 'blocked',
-        fastForwardEligible: false,
-        blockedReason: 'runtime_incompatible',
-        upstream: resolved,
-        remote,
-        ahead: 0,
-        behind: 1,
-        changelog: remote.changelog,
-        derivation: remote.derivation,
-        verified: remote.verified,
-        reducerMigration: null,
-      };
-    }
-  }
-
-  // Evaluate reducer & schema compatibility via $seals check + safe QuickJS dry-run.
-  const reducerMigration = remote.reducers
-    ? await dryRunReducerUpgrade(session, remote.reducers, {
-        localReducers,
-        localSeals,
-      })
-    : { status: 'unchanged', compatible: true, changedTopics: [], addedTopics: [], blockedTopics: [], verifiedPackages: {}, error: null };
-
-  if ((localSeals?.frozenReducers === true && remote.reducersChanged === true) || reducerMigration.status === 'sealed') {
-    return {
-      status: 'blocked',
-      fastForwardEligible: false,
-      blockedReason: 'blocked_by_seals',
-      upstream: resolved,
-      remote,
-      ahead: 0,
-      behind: 1,
-      changelog: remote.changelog,
-      derivation: remote.derivation,
-      verified: remote.verified,
-      reducerMigration,
-    };
-  }
-  // File-only updates cannot safely change the application reducer graph.
-  if (!reducerMigration.compatible || reducerMigration.status !== 'unchanged') {
-    return {
-      status: 'diverged',
-      fastForwardEligible: false,
-      blockedReason: 'reducer_migration_required',
-      upstream: resolved,
-      remote,
-      ahead: 0,
-      behind: 1,
-      changelog: remote.changelog,
-      derivation: remote.derivation,
-      verified: remote.verified,
-      reducerMigration,
-    };
-  }
-
+  // A home-bundle release carries the app's files only: the page binds its programs on the log itself
   // Determine whether remote is newer than local baseline.
   const sameBundle = Boolean(resolved.bundleHash && remote.bundleHash && resolved.bundleHash === remote.bundleHash);
   const sameTree = Boolean(resolved.baseTreeRoot && remote.treeRoot && resolved.baseTreeRoot === remote.treeRoot);
@@ -466,7 +265,6 @@ export async function inspectUpstream(session, { upstream = null, configuration 
     changelog: remote.changelog,
     derivation: remote.derivation,
     verified: remote.verified,
-    reducerMigration,
   };
 }
 
@@ -492,12 +290,6 @@ export async function applyFastForwardUpgrade(session, inspection, {
     throw fail(code, `Cannot fast-forward upgrade (status: ${inspection?.status ?? 'unknown'}).`);
   }
   const { remote, upstream } = inspection;
-  const assertReducerGraph=async()=>{
-    if(!remote.reducers)return;
-    const result=await dryRunReducerUpgrade(session,remote.reducers,{localReducers:await session.topic('$reducers'),localSeals:await session.topic('$seals')});
-    if(result.status!=='unchanged')throw fail('UPSTREAM_REDUCER_REVIEW_REQUIRED','Application code or schema changed. Prepare and review a complete update preview.');
-  };
-  await assertReducerGraph();
   await assertUpstreamApplicable(session, upstream, remote);
   onProgress({ step: 'fetch', message: `Downloading ${remote.files.length} verified release files…` });
 
@@ -556,7 +348,6 @@ export async function applyFastForwardUpgrade(session, inspection, {
   const previousRelease = current ? { ...current, branch, encrypted, group } : null;
 
   await assertUpstreamApplicable(session, upstream, remote);
-  await assertReducerGraph();
   onProgress({ step: 'publish', message: encrypted ? 'Re-encrypting release for your key group…' : 'Signing and publishing verified release…' });
 
   const appId = configuration?.applicationId || session?.applicationId || null;

@@ -180,8 +180,8 @@ export function callSandboxControl(id, method, params = {}, { workspaceDir = nul
 }
 
 /**
- * Open either a real Tendriller page's live synced `ApplicationSession` (using workspace ML-DSA-65
- * identity + `$admission`), or a durable standalone `NativeBytesStore` Chronolog OS session.
+ * Open either a real Tendriller page's log application session (the agent's page-log identity,
+ * with its roles on the log), or a durable standalone `NativeBytesStore` Chronolog OS session.
  */
 async function openSandboxBackingSession({
   id,
@@ -226,33 +226,22 @@ async function openSandboxBackingSession({
     const owner = await mod.openPage(context);
     const app = owner.app ?? owner.session;
 
-    // Enforce Chronolog `$admission` using the workspace's ML-DSA-65 identity
+    // The agent writes to the page only with a role on its log that writes
     const actor = context.signer?.publicKey ?? null;
-    let canWrite = true;
-    if (typeof app.can === 'function') {
-      try {
-        canWrite = Boolean(await app.can('writer')) || Boolean(await app.can('administrator'));
-      } catch {
-        canWrite = app.isMember?.() ?? true;
-      }
-    }
-    if (!canWrite && app.isMember && !app.isMember()) {
+    const writes = principal => app.can('write', principal) || app.can('admin', principal);
+    if (!writes(app.publicKeyHex)) {
       await owner.close?.();
-      throw fail('admission_denied', `Workspace ML-DSA-65 identity is not admitted as a writer on page '${page.slug}'.`, 1);
+      throw fail('admission_denied', `This workspace's agent is not a writer on page '${page.slug}'s log.`, 1);
     }
 
-    // Verify whether the page has the VFS topic bound; warn cleanly if non-VFS page
+    // Whether the page's log has the VFS topic; a page without one pairs a durable sidecar
     let effectiveApp = app;
     let sidecarSession = null;
     let hasPageVfs = false;
     try {
       const snap = await app.readView();
-      try {
-        const topicNames = typeof app.topicNames === 'function' ? app.topicNames() : [];
-        hasPageVfs = topicNames.includes(vfsTopic) || (await snap.topic?.(vfsTopic)) !== undefined;
-      } finally {
-        snap.release?.();
-      }
+      try { hasPageVfs = snap.topics.includes(vfsTopic); }
+      finally { snap.release(); }
     } catch {
       hasPageVfs = false;
     }
@@ -285,18 +274,7 @@ async function openSandboxBackingSession({
         directory: page.directory,
         hasPageVfs,
       },
-      authorizeActor: async candidateActor => {
-        if (!candidateActor) return false;
-        if (candidateActor === actor) return true;
-        if (typeof app.can === 'function') {
-          try {
-            return Boolean(await app.can('writer', candidateActor)) || Boolean(await app.can('administrator', candidateActor));
-          } catch {
-            return false;
-          }
-        }
-        return false;
-      },
+      authorizeActor: async candidateActor => Boolean(candidateActor) && (candidateActor === actor || writes(candidateActor)),
       close: async () => {
         try { await sidecarSession?.close?.(); } catch {}
         try { await owner.close?.(); } catch {}

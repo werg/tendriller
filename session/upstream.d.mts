@@ -1,4 +1,7 @@
-import type { ApplicationSession } from '@chronolog/peer-session';
+import type { LogApplicationSession, RemoteLogApplication } from '@chronolog/peer-session/log-service';
+
+/** The page's session: its log application session, or the owner port's client of it. */
+type ApplicationSession = LogApplicationSession | RemoteLogApplication;
 
 export interface UpstreamSpec {
   readonly name: string;
@@ -30,21 +33,10 @@ export interface UpstreamDescriptor {
   readonly derivation: string | null;
   readonly signer: string | null;
   readonly runtime: Record<string, unknown> | null;
-  readonly reducers?: Record<string, unknown> | null;
   readonly entry: string;
   readonly files: readonly { readonly path: string; readonly type: string; readonly size: number; readonly hash: string; readonly url: string }[];
   readonly changelog: readonly string[];
   readonly verified: boolean;
-}
-
-export interface ReducerMigrationReport {
-  readonly status: 'unchanged' | 'compatible' | 'sealed' | 'incompatible';
-  readonly compatible: boolean;
-  readonly changedTopics: readonly string[];
-  readonly addedTopics: readonly string[];
-  readonly blockedTopics: readonly string[];
-  readonly verifiedPackages: Record<string, unknown>;
-  readonly error: string | null;
 }
 
 export interface UpstreamInspection {
@@ -58,7 +50,6 @@ export interface UpstreamInspection {
   readonly changelog: readonly string[];
   readonly derivation?: string | null;
   readonly verified: boolean;
-  readonly reducerMigration?: ReducerMigrationReport | null;
 }
 
 export interface RollbackTarget {
@@ -79,7 +70,6 @@ export declare const UPGRADE_WATCHDOG_TTL_MS: number;
 export declare function normalizeUpstreamSpec(raw: unknown): UpstreamSpec | null;
 export declare function resolveConfiguredUpstream(session: ApplicationSession | null, options?: { readonly upstream?: unknown; readonly configuration?: Record<string, unknown> | null; readonly serviceOrigin?: string | null }): Promise<UpstreamSpec | null>;
 export declare function fetchUpstreamDescriptor(upstream: UpstreamSpec, options?: { readonly fetcher?: typeof fetch; readonly signal?: AbortSignal }): Promise<UpstreamDescriptor>;
-export declare function dryRunReducerUpgrade(session: ApplicationSession | null, remoteReducers: Record<string, unknown> | null, options?: { readonly localReducers?: Record<string, unknown> | null; readonly localSeals?: Record<string, unknown> | null; readonly upstreamBaseUrl?: string | null }): Promise<ReducerMigrationReport>;
 export declare function inspectUpstream(session: ApplicationSession | null, options?: { readonly upstream?: unknown; readonly configuration?: Record<string, unknown> | null; readonly serviceOrigin?: string | null; readonly fetcher?: typeof fetch; readonly signal?: AbortSignal }): Promise<UpstreamInspection>;
 export declare function applyFastForwardUpgrade(session: ApplicationSession, inspection: UpstreamInspection, options?: {
   readonly fetcher?: typeof fetch;

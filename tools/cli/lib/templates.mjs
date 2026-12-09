@@ -16,7 +16,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { liveReducerState, logBindings, logTopics, publishReducers } from './reducer-publish.mjs';
+import { checkReducerModule, liveReducerState, logBindings, logTopics, publishReducers } from './reducer-publish.mjs';
 import { readConversationReport, readPreparedConversationDeclaration, recordConversationDeclaration } from './conversation-delivery.mjs';
 
 export const TEMPLATE_FILE = 'template.json';
@@ -1048,8 +1048,8 @@ export async function createPageFromTemplate(workspace, { template: name, preset
 
 /**
  * Bring instances up to date with their templates: rebuild and republish the UI when the
- * template digest changed (or `force`), and upgrade changed `$reducers` imports through the
- * running agent program (`attach`) when the template's domain changed.
+ * template digest changed (or `force`), and rebind the page log's topics to changed reducer
+ * modules through the running agent program (`attach`) when the template's domain changed.
  */
 export async function syncTemplateInstances(workspace, { slug, template: only, force = false, stdModules = false, attach, dryRun = false, signal } = {}) {
   const instances = (await listInstances(workspace.root)).filter(item => (!slug || item.slug === slug) && (!only || item.template === only));
@@ -1078,52 +1078,46 @@ export async function syncTemplateInstances(workspace, { slug, template: only, f
  * Bind every template topic whose module or imports differ from what the page's log binds now
  * (`log.bindings`), through the owner's `log.bind`. A page log's topics are fixed when it is
  * created: a template topic the log does not have is reported in `notOnLog`, never added.
+ * Every binding pins the owner's standard modules (`chronolog/*`), so `stdModules` rebinds the
+ * page's topics to them where the log still pins older ones.
  */
 async function syncReducers(slug, template, { attach, declared, stdModules = false, signal }) {
   const domain = await import(pathToFileURL(join(template.codeDirectory, 'domain.mjs')).href);
   const imports = Object.fromEntries(Object.entries(declared.defaultImports ?? domain.imports ?? {}).filter(([, source]) => typeof source === 'string'));
-  const { dryRunReducerUpgrade, planReducerSync } = await import('@chronolog/peer-session/kernel');
+  const { ContentAddressedStore, MemoryBytesStore, seedStandardModules } = await import('@chronolog/peer-session/log-service');
+  // What each import is by content address, as the log names it
+  const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
+  const standard = await seedStandardModules(cas);
+  const local = {};
+  for (const [specifier, source] of Object.entries(imports)) local[specifier] = `cas:sha256-${await cas.put(new TextEncoder().encode(source), [], 'public')}`;
   const owned = await attach(slug, { signal });
   try {
     const bindings = await logBindings(owned.session);
     const onLog = logTopics(bindings);
     const live = liveReducerState(bindings);
+    const declaredTopics = Object.fromEntries(Object.entries(declared.defaultTopics ?? domain.topics ?? {})
+      .filter(([topic]) => onLog.has(topic)).map(([topic, b]) => [topic, { module: b.module, ...(b.export && b.export !== 'default' ? { export: b.export } : {}) }]));
     // Control topics (`$publications` and the like) are not topics of a page log
-    const declaredTopics = Object.fromEntries(Object.entries(declared.defaultTopics ?? domain.topics ?? {}).filter(([topic]) => !topic.startsWith('$')));
-    const notOnLog = Object.keys(declaredTopics).filter(topic => !onLog.has(topic)).sort();
-    const topicsToSync = Object.fromEntries(Object.entries(declaredTopics).filter(([topic]) => onLog.has(topic)));
-    const plan = await planReducerSync({ current: live, imports, topics: topicsToSync, seals: { reducers: {} } });
-    const refusal = error => ({ action: 'rejected', ...(error?.code ? { code: error.code } : {}), message: String(error?.message ?? error) });
-
-    let stdResult = null;
-    if (stdModules) {
-      const stdPlan = await planReducerSync({ current: live, includeStandardModules: true, seals: { reducers: {} } });
-      if (stdPlan.changedImports.length > 0) {
-        const { STANDARD_MODULE_SOURCES } = await import('@chronolog/peer-session');
-        const stdSources = Object.fromEntries(stdPlan.changedImports.map(spec => [spec, STANDARD_MODULE_SOURCES[spec]]));
-        try {
-          await publishReducers(owned.session, { sources: stdSources });
-          stdResult = { action: 'published', imports: stdPlan.changedImports };
-        } catch (error) { stdResult = { ...refusal(error), imports: stdPlan.changedImports }; }
-      }
-    }
-    const extra = { ...(stdResult ? { standardModules: stdResult } : {}), ...(notOnLog.length ? { notOnLog } : {}) };
-
-    if (plan.input === null) return { action: stdResult ? stdResult.action : 'current', ...extra };
-
-    const sources = Object.fromEntries(plan.changedImports.map(spec => [spec, imports[spec]]));
-    const topics = plan.input.topics ?? {};
-    for (const specifier of plan.changedImports) {
-      const dry = await dryRunReducerUpgrade({ specifier, source: imports[specifier] });
-      if (!dry.ok) throw failure('reducer_dry_run_failed', `Template ${template.name} reducer ${specifier} failed its dry run: ${dry.error ?? 'unknown error'}. Nothing was published.`, 1);
+    const notOnLog = Object.keys(declared.defaultTopics ?? domain.topics ?? {}).filter(topic => !topic.startsWith('$') && !onLog.has(topic)).sort();
+    const changedImports = Object.keys(local).filter(specifier => live.imports[specifier] !== local[specifier]).sort();
+    const sameTopic = (a, b) => a?.module === b?.module && (a?.export ?? 'default') === (b?.export ?? 'default');
+    const changedTopics = Object.keys(declaredTopics).filter(topic => changedImports.length > 0 || !sameTopic(live.topics[topic], declaredTopics[topic])).sort();
+    const staleStandard = stdModules ? Object.keys(standard).filter(specifier => specifier in live.imports && live.imports[specifier] !== standard[specifier]).sort() : [];
+    const extra = { ...(staleStandard.length ? { standardModules: staleStandard } : {}), ...(notOnLog.length ? { notOnLog } : {}) };
+    // Topics the template does not declare keep their module; rebinding them only refreshes the standard modules they pin
+    const topics = staleStandard.length ? { ...live.topics, ...declaredTopics } : Object.fromEntries(changedTopics.map(topic => [topic, declaredTopics[topic]]));
+    if (!Object.keys(topics).length) return { action: 'current', ...extra };
+    for (const specifier of changedImports) {
+      const checked = await checkReducerModule({ specifier, source: imports[specifier] });
+      if (!checked.ok) throw failure('reducer_dry_run_failed', `Template ${template.name} reducer ${specifier} failed its dry run: ${checked.error}. Nothing was published.`, 1);
     }
     // Reducer bytes and bindings travel in one owner call (`commands`), so this works through `tendril agent run`.
     try {
-      await publishReducers(owned.session, { sources, topics });
+      const { bound } = await publishReducers(owned.session, { sources: Object.fromEntries(changedImports.map(specifier => [specifier, imports[specifier]])), topics });
+      return { action: bound > 0 ? 'published' : 'current', imports: changedImports, topics: changedTopics, bound, ...extra };
     } catch (error) {
-      return { ...refusal(error), imports: plan.changedImports, topics: plan.changedTopics, ...extra };
+      return { action: 'rejected', ...(error?.code ? { code: error.code } : {}), message: String(error?.message ?? error), imports: changedImports, topics: changedTopics, ...extra };
     }
-    return { action: 'published', imports: plan.changedImports, topics: plan.changedTopics, ...extra };
   } finally { await owned.detach(); }
 }
 

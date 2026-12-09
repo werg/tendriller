@@ -238,8 +238,6 @@ test('agent run serves an initialized page through one attach socket; CLI comman
   assert(reports.some(value => value.state === 'fixture_opened' && value.hostPage === `${fake.origin}/api/agent/pages/${PAGE}`));
   const self = JSON.parse((await tendril(directory, ['--page', 'notes', 'self'])).stdout);
   assert.equal(self.identity.publicKey, opened.publicKey); assert.equal(self.mode, 'attach'); assert.equal(self.applicationId, opened.applicationId);
-  // The old fork registry's commands name their workspace replacements, by code
-  await assert.rejects(tendril(directory, ['--page', 'notes', 'forks', 'select', 'x']), error => JSON.parse(error.stderr).error.code === 'session_command_replaced');
   const applied = JSON.parse((await tendril(directory, ['--page', PAGE, 'command', 'add', '"from the terminal"', '--operation', 'first', '--wait', 'materialized'])).stdout);
   assert.equal(applied.stored, true); assert.equal(applied.materialized.outcome, 'accepted');
   const notes = JSON.parse((await tendril(directory, ['--page', 'notes', 'query', 'notes', 'null'])).stdout);
@@ -328,7 +326,7 @@ test('agent run waits for explicit initialization and never opens a page device 
   const run = startAgent(t, directory);
   const waiting = await run.waitFor(value => value.state === 'awaiting_initialization' && value.page === PAGE);
   assert.equal(waiting.slug, 'notes');
-  await assert.rejects(access(join(directory, `.tendriller/pages/${PAGE}/device.sqlite`)), { code: 'ENOENT' }, 'no replacement keys or device exist before the page is initialized');
+  await assert.rejects(access(join(directory, `.tendriller/pages/${PAGE}/log.sqlite`)), { code: 'ENOENT' }, 'no page log store exists before the page is initialized');
   await assert.rejects(tendril(directory, ['--page', 'notes', 'self']), error => JSON.parse(error.stderr).error.code === 'OWNER_UNREACHABLE');
   assert.equal(await run.stop(), 0, run.stderr());
   assert.equal(run.reports.some(value => value.state === 'running'), false);
@@ -451,19 +449,3 @@ test('a second live agent program is refused, and a kill -9 leaves nothing that 
   assert.equal(await fourth.stop(), 0, fourth.stderr());
 });
 
-// Chaos: `tendril --page X derive` failed with "Derivation evaluation is unavailable on this session" whenever tendril agent run held
-// the page. The builders that run a derivation are functions and cannot cross the attach connection, so the attached terminal
-// asks the agent program, which evaluates with its pinned builders.
-test('derive says it is not on the page log yet while tendril agent run holds the page', { timeout: 120_000 }, async t => {
-  const fake = await host(t), directory = await workspaceDir(t);
-  await tendril(directory, ['workspace', 'init', '--service', fake.origin, '--owner', 'owner@example.test', '--handle', 'laptop']);
-  await tendril(directory, ['page', 'new', 'notes']);
-  await writeFile(join(directory, 'pages/notes/agent.mjs'), PAGE_MODULE);
-  await writeFile(join(directory, `.tendriller/pages/${PAGE}/initialized.json`), '{}', { mode: 0o600 });
-  const run = startAgent(t, directory);
-  await run.waitFor(value => value.state === 'running' && value.page === PAGE);
-  // Derivations come back with builder claims on the log (docs/design/CUTOVER.md)
-  await assert.rejects(tendril(directory, ['--page', 'notes', 'derive', 'cas:sha256-' + '0'.repeat(64)]),
-    error => JSON.parse(error.stderr).error.code === 'session_command_unported');
-  assert.equal(await run.stop(), 0, run.stderr());
-});

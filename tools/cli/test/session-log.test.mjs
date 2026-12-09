@@ -153,24 +153,10 @@ test('admission recovery-* names trusted contacts on the log, lists requests, an
   assert.equal((await run('admission', ['recovery-clear'])).guardians, null);
 });
 
-test('commands of replaced mechanisms say what replaces them; unported ones say so, by code', async t => {
+test('commands the page log does not have are unknown commands', async t => {
   const { owned } = await page(t);
-  const run = (command, args = [], options = {}) => runSessionCommand(owned, command, args, options);
-  for (const [command, args, code] of [
-    ['admission', ['notarize'], 'session_command_replaced'],
-    ['admission', ['set-open', '{}'], 'session_command_replaced'],
-    ['publish', ['dir'], 'session_command_replaced'],
-    ['reducers', ['set', '{}'], 'session_command_replaced'],
-    ['publication-operation', ['x'], 'session_command_replaced'],
-    ['forks', ['select', 'x'], 'session_command_replaced'],
-    ['groups', ['create', '{}'], 'session_command_replaced'],
-    ['groups', ['rotate', 'x'], 'session_command_replaced'],
-    ['mount', [], 'session_command_unported'],
-    ['builders', [], 'session_command_unported'],
-    ['admission', ['multisig-propose'], 'session_command_unported'],
-    ['sql', ['history', 'select 1'], 'session_command_unported'],
-  ]) {
-    await assert.rejects(run(command, args), error => error.code === code, `${command} ${args.join(' ')}`);
+  for (const command of ['mount', 'builders', 'derive', 'publish', 'publication-operation', 'publication-history']) {
+    await assert.rejects(runSessionCommand(owned, command, ['x'], {}), error => /^Unknown application command/u.test(error.message) && error.code === undefined, command);
   }
 });
 
@@ -195,9 +181,8 @@ test('a removed device reads its removal from the log authority, so the runtime 
   assert.equal(removed.selfRemoved, true);
 });
 
-test('publishReducers binds through the owner on a real page log; a re-plan from log.bindings is current; unknown topics are refused', async t => {
+test('publishReducers binds through the owner on a real page log; the same sources again change nothing; unknown topics are refused', async t => {
   const { publishReducers, logBindings, liveReducerState, logTopics } = await import('../lib/reducer-publish.mjs');
-  const { planReducerSync } = await import('@chronolog/peer-session/kernel');
   const { owned } = await page(t);
   const sources = { 'app/count': COUNTER };
   const topics = { counter: { module: 'app/count' } };
@@ -207,9 +192,10 @@ test('publishReducers binds through the owner on a real page log; a re-plan from
   assert.deepEqual([...logTopics(bindings)].sort(), ['counter', 'notes']);
   const live = liveReducerState(bindings);
   assert.equal(live.topics.counter.module, 'app/count');
-  // Planning the same sources and bindings against the log finds nothing to change
-  const plan = await planReducerSync({ current: live, imports: sources, topics, seals: { reducers: {} } });
-  assert.equal(plan.input, null);
+  // The log names each import by content address, as `page sync-template` compares them
+  const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
+  assert.equal(live.imports['app/count'], `cas:sha256-${await cas.put(new TextEncoder().encode(COUNTER), [], 'public')}`);
+  assert.equal((await publishReducers(owned.session, { sources, topics })).bound, 0, 'binding the same module again changes nothing');
   // A page log's topics are fixed at creation
   await assert.rejects(publishReducers(owned.session, { sources, topics: { 'tool/new': { module: 'app/count' } } }), { code: 'PAGE_LOG_TOPIC_UNKNOWN' });
 });

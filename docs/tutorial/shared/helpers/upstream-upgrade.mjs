@@ -434,11 +434,6 @@ export function mountUpstreamUpdateBanner(container, {
       )
       : null;
 
-    const reducerNote = inspection.reducerMigration?.status === 'compatible'
-      && ((inspection.reducerMigration.addedTopics?.length ?? 0) + (inspection.reducerMigration.changedTopics?.length ?? 0) > 0)
-      ? badge('Data compatibility checked', 'ok')
-      : null;
-
     if (inspection.fastForwardEligible) {
       const statusText = el('span.ds-muted', { style: 'font-size:.84rem' });
       const upgradeBtn = el('button.ds-btn.sm', {
@@ -476,7 +471,6 @@ export function mountUpstreamUpdateBanner(container, {
       renderBanner(
         el('div', { style: 'display:flex;align-items:center;gap:.5rem;flex-wrap:wrap' },
           badge(inspection.verified ? 'Verified update' : 'Page update', 'ok'),
-          reducerNote,
           el('strong', `Update available: ${versionLabel}${commitTag ? ` (${commitTag})` : ''}`),
         ),
         el('p.ds-muted', { style: 'margin:0;font-size:.9rem' },
@@ -513,7 +507,7 @@ export function mountUpstreamUpdateBanner(container, {
 
       renderBanner(
         el('div', { style: 'display:flex;align-items:center;gap:.5rem;flex-wrap:wrap' },
-          badge(inspection.blockedReason === 'reducer_migration_required' ? 'Needs compatibility review' : 'Customized page', 'warn'),
+          badge('Customized page', 'warn'),
           el('strong', `Update ${versionLabel} needs preparation`),
         ),
         el('p.ds-muted', { style: 'margin:0;font-size:.9rem' }, reasonDetail),
@@ -598,12 +592,8 @@ export function mountUpstreamUpdateBanner(container, {
       return;
     }
 
-    // Blocked (e.g., incompatible QuickJS runtime or sealed reducers).
-    const reasonText = inspection.blockedReason === 'runtime_incompatible'
-      ? 'This update needs a newer page engine. Ask the page maintainer to prepare a compatible update.'
-      : inspection.blockedReason === 'blocked_by_seals'
-        ? 'This update would change a protected part of the page. Ask its maintainer to review a compatible version.'
-        : 'The update does not meet this page’s safety settings. Ask its maintainer to review it.';
+    // Blocked: the update does not meet this page's safety settings
+    const reasonText = 'The update does not meet this page’s safety settings. Ask its maintainer to review it.';
     renderBanner(
       el('div', { style: 'display:flex;align-items:center;gap:.5rem;flex-wrap:wrap' },
         badge('Upgrade blocked', 'danger'),

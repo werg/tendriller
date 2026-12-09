@@ -38,8 +38,8 @@ async function kit(t) {
 
 /** The page context `tendril agent run` hands a page module, over a fixture host. */
 async function pageContext(directory, slug, { signal, requests = [] } = {}) {
-  const { openSharedSigner, openPageDevice, savePrivateJson } = await import(pathToFileURL(join(directory, 'node_modules/@tendriller/tools/lib/workspace.mjs')).href);
-  const privateDir = join(directory, '.tendriller/pages', PAGE), identity = join(directory, '.tendriller/agent/identity.sqlite');
+  const { openSharedSigner, savePrivateJson } = await import(pathToFileURL(join(directory, 'node_modules/@tendriller/tools/lib/workspace.mjs')).href);
+  const privateDir = join(directory, '.tendriller/pages', PAGE), identity = join(directory, '.tendriller/agent/signing-key.json');
   await mkdir(privateDir, { recursive: true, mode: 0o700 });
   const signer = await openSharedSigner(identity, { create: true });
   const p = await import('@chronolog/peer-session'), wrap = await p.createWrapKeyPair();
@@ -63,8 +63,7 @@ async function pageContext(directory, slug, { signal, requests = [] } = {}) {
     page: { id: PAGE, slug, name: 'Field notes', applicationId: '74'.repeat(32), pageUrl: `https://${PAGE}.pages.test/s/${'e'.repeat(26)}/`,
       directory: privateDir, source: join(directory, 'pages', slug) },
     host, signal, report: value => reports.push(value), signer: { publicKey: signer.publicKey }, wrapKey,
-    devicePath: join(privateDir, 'device.sqlite'),
-    openDevice: ({ create = false } = {}) => openPageDevice({ path: join(privateDir, 'device.sqlite'), signer, create }),
+    devicePath: join(privateDir, 'log.sqlite'),
     readPrivate: read, savePrivate: (name, value) => savePrivateJson(join(privateDir, name), value), privatePath: name => join(privateDir, name) } };
 }
 
