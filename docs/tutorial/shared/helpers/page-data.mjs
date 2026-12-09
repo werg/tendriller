@@ -6,27 +6,18 @@
 import { setAccess, accessOf } from '@tendriller/core/log-admission';
 import { openNativePage } from '../native-page.mjs';
 
-// Genesis settings of the old page session that the page log does not take yet. A page that
-// names one is refused rather than created without it (see docs/design/CUTOVER.md).
-const UNPORTED = ['agentGrant', 'homeGovernance', 'runtime', 'interpretation',
-  'executionEnvironment', 'consensus', 'admissionSchedule', 'seals', 'signalPolicy', 'fuel'];
 // Log roles for the owner grant (the devices view's words: admin, writer, reader)
 const OWNER_GRANT_ROLES = { admin: 'owner', administrator: 'owner', owner: 'owner', writer: 'writer', reader: 'reader' };
 
-export async function initializePageData(context, { imports, topics, browserFirst = false, privateLog, privateReducers, paranoid = false, ownerGrant, groups: givenGroups, ...settings } = {}) {
+export async function initializePageData(context, { imports, topics, browserFirst = false, privateLog, privateReducers, paranoid = false, ownerGrant, groups: givenGroups, access = null, authority } = {}) {
   // Declared key groups: `tendril.json` "groups" as the CLI reads them, or the declarations themselves
   const groups = givenGroups?.declarations ?? givenGroups ?? null;
   const declaredLabels = Object.keys(groups ?? {});
-  const named = UNPORTED.filter(name => settings[name] !== undefined && settings[name] !== null);
   // `--access`: who reads and writes without an invite (private, read, write = signed-in accounts
   // write, write-anonymous), the same setting `tendril page access` changes later. A page log has
   // no other authority presets: its administrators are its owners and admins
-  const { access = null, authority } = settings;
   if (authority !== undefined && authority !== null) {
     throw Object.assign(Error('--authority is gone: choose who reads and writes with --access private|read|write|write-anonymous.'), { code: 'page_setting_invalid' });
-  }
-  if (named.length) {
-    throw Object.assign(Error(`The page log does not take ${named.join(', ')} yet; initialize without ${named.length === 1 ? 'it' : 'them'}.`), { code: 'page_setting_unported', settings: named });
   }
   const grantRole = ownerGrant === undefined || ownerGrant === null ? null : OWNER_GRANT_ROLES[ownerGrant];
   if (grantRole === undefined) throw Object.assign(Error('--owner-grant takes admin, writer or reader.'), { code: 'page_setting_invalid' });

@@ -147,8 +147,6 @@ test('a browser-first page with declared groups prepares publication and leaves 
   const groups = { declarations: { journal: { label: 'journal', members: ['owner'], topics: ['journal'] } }, imports, bindings: topics };
   const initialized = await initializePageData(context, { imports, topics, groups, browserFirst: true });
   assert.equal(initialized.dataInitialized, false);
-  // Settings the page log does not take yet are still refused
-  await assert.rejects(initializePageData(context, { imports, topics, groups, browserFirst: true, seals: [] }), { code: 'page_setting_unported' });
   await assert.rejects(access(join(context.page.directory, 'log.sqlite')), { code: 'ENOENT' });
 });
 

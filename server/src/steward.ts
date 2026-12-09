@@ -36,7 +36,6 @@ interface HomeBundleDefinition {
   readonly imports: Record<string, string>;
   readonly topics: Record<string, { readonly module: string; readonly export?: string; readonly initialState?: JsonValue }>;
   readonly groups?: Record<string, unknown>;
-  readonly agentGrant?: { readonly reader?: boolean; readonly writer?: boolean; readonly administrator?: boolean; readonly publisher?: boolean };
 }
 
 const encoder = new TextEncoder();

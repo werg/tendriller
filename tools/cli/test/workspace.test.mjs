@@ -173,6 +173,12 @@ test('workspace init registers one agent key; page new creates a granted page an
   const record = JSON.parse(await readFile(join(directory, `.tendriller/pages/${PAGE}/page.json`), 'utf8'));
   assert.equal(record.page_url, fake.pages[0].page_url);
   assert.deepEqual(JSON.parse(await readFile(join(directory, 'tendriller.json'), 'utf8')).pages, { notes: { id: PAGE, handle: 'atlas' } });
+  // Settings and actions the page log does not have are an unknown action, which names the ones it has
+  for (const action of ['signals', 'agent-grant', 'group']) {
+    const error = await tendril(directory, ['page', action, 'notes']).then(() => null, failure => JSON.parse(failure.stderr).error);
+    assert.match(error?.message ?? '', /^Use page new\|/, action);
+    assert.ok(!error.message.split(/[|;\s]/).includes(action), `${action} is not offered`);
+  }
   // Generic handles are refused on workspace init and page handle assignment.
   await assert.rejects(tendril(directory, ['page', 'new', 'second', '--handle', 'personal-agent']), error => JSON.parse(error.stderr).error.code === 'invalid_agent_handle');
   // A second page in the same workspace MUST choose a distinct handle (cannot silently reuse @atlas).

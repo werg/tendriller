@@ -34,6 +34,13 @@ test('public CLI advertises the workspace, one agent program and page-scoped com
   for (const flag of ['--session', '--mode', '--tendril', '--profile'])
     await assert.rejects(run(process.execPath, [cli, 'self', flag, 'x']), error => error.code === 64 && /does not accept/.test(error.stderr));
 });
+test('genesis settings the page log does not take are unknown flags, and help does not list them', async () => {
+  const { stdout } = await run(process.execPath, [cli, '--help']);
+  assert.doesNotMatch(stdout, /--admission-schedule|--signal-policy|--fuel|--consensus|--execution-environment|--seals|page signals|page agent-grant|page group /);
+  for (const flag of ['admission-schedule', 'seals', 'signal-policy', 'fuel', 'consensus', 'execution-environment'])
+    await assert.rejects(run(process.execPath, [cli, 'page', 'new', 'notes', '--template', 'notes', `--${flag}`, '{}']),
+      error => error.code === 64 && error.stderr.includes(`page does not accept --${flag}.`), flag);
+});
 test('session waiter help and invalid session IDs point to the working selectors', async () => {
   const { stdout } = await run(process.execPath, [cli, 'session', 'wait', '--help']);
   assert.match(stdout, /session wait \[--page SLUG\] \[--agent-session ID\]/);
