@@ -1,0 +1,58 @@
+// What a page's `domain.mjs` may say. A page log reads four declarations from it, and the rest of
+// the module is the page's own code. Anything else is a setting no page log reads, and a setting
+// that nothing reads must fail by name, never be ignored.
+//
+//   definition  the application's commands and queries (`defineApplication`)
+//   imports     the pinned reducer sources, by specifier
+//   topics      the topic bindings: `{ module, export?, initialState?, config? }`
+//   groups      the declared key groups: `{ members, agents?, topics?, policy? }`
+//
+// The module's other exports are code the page's own files import (a view, a reducer source, a
+// helper): functions and module-source strings. A value that is data (an object, an array, a
+// number, a boolean) can only be a setting for the host, so it is refused.
+
+/** Declarations a page log reads from `domain.mjs`, with the fields each may carry. */
+export const PAGE_DOMAIN_DECLARATIONS = Object.freeze({
+  definition: Object.freeze(['id', 'version', 'commands', 'queries', 'execution']),
+  imports: null,
+  topics: Object.freeze(['module', 'export', 'initialState', 'config']),
+  groups: Object.freeze(['label', 'members', 'agents', 'topics', 'policy']),
+});
+
+const failure = (code, message, exit = 64) => Object.assign(Error(message), { code, exit });
+const plain = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const quoted = name => `'${name}'`;
+
+const unknownExport = (slug, name) => failure('DOMAIN_EXPORT_UNKNOWN',
+  `${slug ? `pages/${slug}/` : ''}domain.mjs exports ${quoted(name)}, which page logs do not support. A page log reads ${Object.keys(PAGE_DOMAIN_DECLARATIONS).join(', ')} from it; ` +
+  'its other exports must be functions or module source strings that the page\'s own files import.');
+const unknownField = (slug, what, name) => failure('DOMAIN_EXPORT_UNKNOWN',
+  `${slug ? `pages/${slug}/` : ''}domain.mjs ${what} sets ${quoted(name)}, which page logs do not support. Remove it, or move it into the reducer module the page pins.`);
+
+/**
+ * Check a page's imported `domain.mjs` against what a page log supports. Throws
+ * `DOMAIN_EXPORT_UNKNOWN` (exit 64) naming the first export, or field of a declaration, that no
+ * page log reads. Returns the module namespace unchanged when it is fine.
+ */
+export function assertPageDomain(domain, { slug = '' } = {}) {
+  for (const [name, value] of Object.entries(domain ?? {})) {
+    if (name === 'default') throw unknownExport(slug, name);
+    if (!Object.hasOwn(PAGE_DOMAIN_DECLARATIONS, name)) {
+      if (typeof value !== 'function' && typeof value !== 'string') throw unknownExport(slug, name);
+      continue;
+    }
+    const fields = PAGE_DOMAIN_DECLARATIONS[name];
+    if (value === undefined || value === null) continue;
+    if (!plain(value)) throw failure('DOMAIN_EXPORT_UNKNOWN', `${slug ? `pages/${slug}/` : ''}domain.mjs exports ${quoted(name)} as something other than an object.`);
+    if (name === 'definition') {
+      for (const key of Object.keys(value)) if (!fields.includes(key)) throw unknownField(slug, 'definition', key);
+    } else if (fields) {
+      // topics and groups map a name to one declaration each
+      for (const [label, declaration] of Object.entries(value)) {
+        if (!plain(declaration)) continue;
+        for (const key of Object.keys(declaration)) if (!fields.includes(key)) throw unknownField(slug, `${name === 'topics' ? 'topic' : 'group'} ${quoted(label)}`, key);
+      }
+    }
+  }
+  return domain;
+}

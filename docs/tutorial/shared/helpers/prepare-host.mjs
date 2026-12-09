@@ -11,8 +11,7 @@ export async function prepareHost(context, { definition } = {}) {
     publisherKeys: [context.signer.publicKey],
     tools: describeApplication(definition),
   };
-  // A configuration saved before pages ran on the page log also names its execution profile
-  const { executionProfile: _profile, ...previous } = await context.readPrivate('host-configuration.json', true) ?? {};
+  const previous = await context.readPrivate('host-configuration.json', true) ?? {};
   if (Object.keys(previous).length && JSON.stringify(previous) !== JSON.stringify(configuration)) {
     throw Error('Retained preparation differs. Preserve the original workspace signer and application description.');
   }

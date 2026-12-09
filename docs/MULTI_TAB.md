@@ -8,13 +8,13 @@ hiding or freezing any other tab changes nothing for it.
 
 ## Why
 
-The leader design had every failure mode a role handover can have. A follower is paused
-(`PARTICIPATION_PAUSED`) and depends on another tab to resume it, and on the leader to relay what
-the host told it. The chaos runs hit both: a hidden follower never took a free lock after its
-sibling left (so no tab of the profile networked, until a reload), and two tabs of one device
-that networked at once during a handover evicted each other's host sockets (the host kept one
-discovery and one invitation listener per device identity, and a new one replaced the old). With
-no role there is nothing to hand over, so there is no paused state to get stuck in.
+A network leader with followers has every failure mode a role handover can have: a follower waits
+for another tab to resume it and for the leader to relay what the host told it. A hidden
+follower never takes a free lock after its sibling leaves (so no tab of the profile networks until
+a reload), and two tabs of one device that network at once during a handover evict each other's
+host sockets (the host keeps one discovery and one invitation listener per device identity, and a
+new one replaces the old). With no role there is nothing to hand over, so no tab can get stuck
+waiting.
 
 ## Identity: one device key, one instance per tab
 

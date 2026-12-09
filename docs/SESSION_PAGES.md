@@ -372,6 +372,15 @@ pages/<slug>/…, origin.json           a source page copied from a template (np
 @tendriller/kit                       versioned UI, worker, media and build helpers templates import
 ```
 
+A page's `domain.mjs` states what its page log reads: `definition` (the commands and queries),
+`imports` (the pinned reducer sources), `topics` (the topic bindings: `module`, `export`,
+`initialState`, `config`) and `groups` (declared key groups). Its other exports are code the page's
+own files import (a view function, a reducer source string). A page log ignores nothing it is
+given: `tendril page new` and `tendril page init` fail with `DOMAIN_EXPORT_UNKNOWN`, naming the
+export (or the field of a declaration) that no page log reads, such as
+`pages/notes/domain.mjs exports 'seals', which page logs do not support`. A value that is data
+(an object, a number, a flag) is never a helper, so it can only be refused.
+
 An **instance** has no copied source. It always builds from its template, so a template fix
 reaches every page made from it with one command. A **source page** owns its files for an app
 you will keep editing by hand. `tendril page eject <slug>` turns an instance into a source

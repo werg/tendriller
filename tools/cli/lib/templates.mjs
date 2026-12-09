@@ -16,6 +16,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { assertPageDomain } from './page-domain.mjs';
 import { checkReducerModule, liveReducerState, logBindings, logTopics, publishReducers } from './reducer-publish.mjs';
 import { readConversationReport, readPreparedConversationDeclaration, recordConversationDeclaration } from './conversation-delivery.mjs';
 
@@ -660,6 +661,9 @@ export async function initializeWorkspacePage(workspace, slug, { context, source
 
 async function initializePageSource(workspace, slug, { context, resolved, genesis, signal }) {
   const page = context ?? await workspace.pageContext(slug, { signal });
+  // The domain says only what a page log reads; anything else fails here by name
+  const domainScript = join(resolved.directory, 'domain.mjs');
+  const domain = existsSync(domainScript) ? assertPageDomain(await import(pathToFileURL(domainScript).href), { slug }) : null;
   const declared = await import('./page-groups.mjs').then(m => m.pageGroupDeclarations(workspace.root, slug));
   const groupsConfig = Object.keys(declared.groups).length ? { declarations: declared.groups, bindings: declared.bindings, imports: declared.imports } : null;
   const setupScript = join(resolved.directory, 'setup.mjs');
@@ -667,16 +671,14 @@ async function initializePageSource(workspace, slug, { context, resolved, genesi
     const setup = await import(pathToFileURL(setupScript).href);
     return setup.initializePage(page, groupsConfig ? { ...genesis, groups: groupsConfig } : genesis);
   }
-  const domainScript = join(resolved.directory, 'domain.mjs');
-  if (!existsSync(domainScript)) {
+  if (!domain) {
     throw failure('page_init_missing', `pages/${slug} needs setup.mjs or domain.mjs to initialize.`);
   }
-  const [{ prepareHost }, { initializePageData }, domain] = await Promise.all([
+  const [{ prepareHost }, { initializePageData }] = await Promise.all([
     importSharedKitModule(workspace.root, 'helpers/prepare-host.mjs'),
     importSharedKitModule(workspace.root, 'helpers/page-data.mjs'),
-    import(pathToFileURL(domainScript).href),
   ]);
-  const { browserFirst = false, ownerGrant, authority, access, paranoid } = genesis;
+  const { browserFirst = false, ownerGrant, access, paranoid } = genesis;
   const prepared = await prepareHost(page, { definition: domain.definition });
   const initialized = await initializePageData(page, {
     imports: domain.imports,
@@ -684,7 +686,6 @@ async function initializePageSource(workspace, slug, { context, resolved, genesi
     ...(groupsConfig ? { groups: groupsConfig } : {}),
     browserFirst,
     ownerGrant,
-    authority,
     ...(access === undefined ? {} : { access }),
     paranoid,
   });

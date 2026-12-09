@@ -9,16 +9,13 @@ import { openNativePage } from '../native-page.mjs';
 // Log roles for the owner grant (the devices view's words: admin, writer, reader)
 const OWNER_GRANT_ROLES = { admin: 'owner', administrator: 'owner', owner: 'owner', writer: 'writer', reader: 'reader' };
 
-export async function initializePageData(context, { imports, topics, browserFirst = false, privateLog, privateReducers, paranoid = false, ownerGrant, groups: givenGroups, access = null, authority } = {}) {
+export async function initializePageData(context, { imports, topics, browserFirst = false, privateLog, privateReducers, paranoid = false, ownerGrant, groups: givenGroups, access = null } = {}) {
   // Declared key groups: `tendril.json` "groups" as the CLI reads them, or the declarations themselves
   const groups = givenGroups?.declarations ?? givenGroups ?? null;
   const declaredLabels = Object.keys(groups ?? {});
   // `--access`: who reads and writes without an invite (private, read, write = signed-in accounts
-  // write, write-anonymous), the same setting `tendril page access` changes later. A page log has
-  // no other authority presets: its administrators are its owners and admins
-  if (authority !== undefined && authority !== null) {
-    throw Object.assign(Error('--authority is gone: choose who reads and writes with --access private|read|write|write-anonymous.'), { code: 'page_setting_invalid' });
-  }
+  // write, write-anonymous), the same setting `tendril page access` changes later. A page log's
+  // administrators are its owners and admins
   const grantRole = ownerGrant === undefined || ownerGrant === null ? null : OWNER_GRANT_ROLES[ownerGrant];
   if (grantRole === undefined) throw Object.assign(Error('--owner-grant takes admin, writer or reader.'), { code: 'page_setting_invalid' });
   if (access !== null && !['private', 'read', 'write', 'write-anonymous'].includes(access)) {

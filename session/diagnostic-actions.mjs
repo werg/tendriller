@@ -258,6 +258,7 @@ export const EXACT = Object.freeze({
   LOG_OWNER_METHOD_REFUSED: 'The page owner does not offer this method to this attachment, or its access level does not allow it. Attach with a binding that has the needed capability, or run the action on the owner itself.',
   LOG_OWNER_UNREACHABLE: 'The page owner did not answer over its port. Start tendril agent run in this workspace (or reopen the page tab), then retry; retained operations keep their IDs.',
   PAGE_DEFINITION_REFUSED: 'The page host refused the stated application definition. Check that this device is the owner or a managing agent of the page and that the definition is valid, then open the page again.',
+  DOMAIN_EXPORT_UNKNOWN: 'The page’s domain.mjs sets something no page log reads, and a page log never ignores it. Remove the named export or field; a page log reads only definition, imports, topics and groups, and the other exports must be functions or module source strings that the page’s own files import.',
   PAGE_LOG_GROUPS_PUBLIC: 'Declared key groups need a private page: their topics are encrypted to group members. Remove "groups" from tendril.json or make the page private.',
   HOME_PAGE_SILENT: 'The page that asked Home stopped answering. Return to that page, keep it open, and start Connect to Home or Open via Home again.',
   HOME_REFUSED: 'Home declined this request, for example because the page is not linked to it or the device is not on Home. Read Home’s message, then connect the page to Home from an administrator’s device.',

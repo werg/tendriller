@@ -36,8 +36,8 @@ test('public CLI advertises the workspace, one agent program and page-scoped com
 });
 test('genesis settings the page log does not take are unknown flags, and help does not list them', async () => {
   const { stdout } = await run(process.execPath, [cli, '--help']);
-  assert.doesNotMatch(stdout, /--admission-schedule|--signal-policy|--fuel|--consensus|--execution-environment|--seals|page signals|page agent-grant|page group /);
-  for (const flag of ['admission-schedule', 'seals', 'signal-policy', 'fuel', 'consensus', 'execution-environment'])
+  assert.doesNotMatch(stdout, /--admission-schedule|--signal-policy|--fuel|--consensus|--execution-environment|--seals|--authority|--open-read|--open-write|page signals|page agent-grant|page group /);
+  for (const flag of ['admission-schedule', 'seals', 'signal-policy', 'fuel', 'consensus', 'execution-environment', 'authority', 'open-read', 'open-write'])
     await assert.rejects(run(process.execPath, [cli, 'page', 'new', 'notes', '--template', 'notes', `--${flag}`, '{}']),
       error => error.code === 64 && error.stderr.includes(`page does not accept --${flag}.`), flag);
 });

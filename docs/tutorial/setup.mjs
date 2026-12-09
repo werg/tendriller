@@ -39,9 +39,6 @@ export async function createPage(slug,{template='notes',name,icon,'theme-color':
 }
 /** `--access private|read|write|write-anonymous`: who reads and writes without an invite (`tendril page access` changes it later). */
 function parseAccessOption(values) {
-  if (values.authority !== undefined || values['open-read'] !== undefined || values['open-write'] !== undefined) {
-    throw Error('--authority is gone: choose who reads and writes with --access private|read|write|write-anonymous');
-  }
   if (values.access === undefined) return undefined;
   if (!['private', 'read', 'write', 'write-anonymous'].includes(values.access)) throw Error('--access takes private, read, write or write-anonymous');
   return values.access;
@@ -58,7 +55,7 @@ function parseGenesisOptions(values) {
   return out;
 }
 export async function run(action,args) {
- const{values,positionals}=parseArgs({args,allowPositionals:true,strict:true,options:{template:{type:'string'},name:{type:'string'},icon:{type:'string'},'theme-color':{type:'string'},'agent-handle':{type:'string'},'agent-bio':{type:'string'},handle:{type:'string'},bio:{type:'string'},events:{type:'boolean'},paranoid:{type:'boolean'},'browser-first':{type:'boolean'},'owner-grant':{type:'string'},authority:{type:'string'},'open-read':{type:'string'},'open-write':{type:'string'},access:{type:'string'}}});
+ const{values,positionals}=parseArgs({args,allowPositionals:true,strict:true,options:{template:{type:'string'},name:{type:'string'},icon:{type:'string'},'theme-color':{type:'string'},'agent-handle':{type:'string'},'agent-bio':{type:'string'},handle:{type:'string'},bio:{type:'string'},events:{type:'boolean'},paranoid:{type:'boolean'},'browser-first':{type:'boolean'},'owner-grant':{type:'string'},access:{type:'string'}}});
  const[slug]=positionals;if(action==='new')return createPage(slug,values);
  const selected=await workspace(),context=await selected.pageContext(requireSlug(slug));
  if(action==='demo'){await sourceModule(slug,'demo.mjs');return;}
