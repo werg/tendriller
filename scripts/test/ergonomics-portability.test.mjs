@@ -5,7 +5,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
-import { p, createPhysicalSession } from '../../collaboration/test/physical-fixture.mjs';
+import * as p from '@chronolog/peer-session';
+import { pageClient, pageLogHost } from './page-log-fixture.mjs';
 const VALUE_REDUCER = `
 export default {
   reduce(state, tx) {
@@ -260,10 +261,11 @@ test('source handoff blocks secrets and excludes device state', async t => {
 
 });
 
-test('local Stdio MCP batch acknowledges locally stored operations without conflating materialization or peer retention', async () => {
-  const session=await createPhysicalSession({definition,applicationId:'33'.repeat(32),...reducerOpts});
+test('local Stdio MCP batch acknowledges locally stored operations without conflating materialization or peer retention', { timeout: 30_000 }, async t => {
+  const host=pageLogHost();t.after(()=>host.close());
+  const session=pageClient(await host.open({definition,...reducerOpts}),definition);
   const pages={list:async()=>[{slug:'notes'}],open:async page=>{assert.equal(page,'notes');return {session};}};
-  try {
+  {
     const init=await handleStdioMcpMessage(pages,{jsonrpc:'2.0',id:1,method:'initialize',params:{}});
     assert.equal(init.result.serverInfo.name,'tendriller-local-stdio');
     const batch=await handleStdioMcpMessage(pages,{jsonrpc:'2.0',id:2,method:'tools/call',params:{name:'command_submit_batch',arguments:{page:'notes',commands:[
@@ -273,7 +275,7 @@ test('local Stdio MCP batch acknowledges locally stored operations without confl
     for(const result of batch.result.structuredContent.results){assert.equal(result.stored,true);assert.equal(result.finalized,false);assert.deepEqual(result.retained,[]);}
     for(const id of ['stdio-1','stdio-2'])assert.equal((await(await session.operations.get(id)).materialized()).outcome,'accepted');
     assert.equal((await session.query('list',null)).value.count,2);
-  } finally {await session.close();}
+  }
 });
 test('ServerlessHostAdapter acknowledges stored operations with independent facts and reads them back', async () => {
   const ops = new Map(), id = '33'.repeat(32);
