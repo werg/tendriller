@@ -69,7 +69,7 @@ for (const directory of ['server/src', 'runtime/src', 'contract']) for (const pa
       // Explicit key handoffs load the portable HPKE owner only when used.
       (['contract/key-envelope.mjs', 'server/src/mcp-crypto.ts'].includes(rel) && match[1] === '@chronolog/peer-session') ||
       contractCodecImports.get(rel)?.has(match[1]) ||
-      (['server/src/log-service.ts', 'server/src/wasm.d.ts'].includes(rel) && match[1] === '@chronolog/peer-session/log-service') ||
+      (['server/src/log-service.ts', 'server/src/log-edge.ts', 'server/src/wasm.d.ts'].includes(rel) && match[1] === '@chronolog/peer-session/log-service') ||
       (hostedMcpImports.has(rel) && portablePeerSession.has(match[1]));
     assert.ok((allowedChronolog || !application.test(match[1])) && !tooling.test(match[1]), `${rel} imports application/tool implementation ${match[1]}`);
   }

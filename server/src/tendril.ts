@@ -42,7 +42,7 @@ import { getAccountEntitlements, quotaError } from './billing/entitlements';
 import { handlePage, pageAccessDenied } from './page';
 import { handleHomeDelegationInternal, nextFollowerDeadline, retryBehindFollowers } from "./home-delegation";
 import { handleGuardianInternal } from "./home-guardians";
-import { checkLogInvite, logBranchState, pageLogId, pageLogParanoid, closeLogSignalSocket, evictLogServiceHost, handleLogService, handleLogSignalMessage, handleOwnerLogProxy, isLogSignalSocket } from './log-service';
+import { checkLogInvite, logBranchState, pageLogId, pageLogParanoid, sweepPageLogContent, closeLogSignalSocket, evictLogServiceHost, handleLogService, handleLogSignalMessage, handleOwnerLogProxy, isLogSignalSocket } from './log-service';
 import { pageIconUrl, serveIconBlob } from './page-icon';
 import { isEmojiIcon } from './pwa';
 import { enforceOrgDepartureOnPage, matchingPageGroupRule } from './groups/org-groups';
@@ -1513,6 +1513,8 @@ export class Tendril extends DurableObject<Env> {
   async cleanup(): Promise<void> {
     const now = this.now();
     pruneActivity(this);
+    // Page-log content that thinned checkpoints released (log-service.ts)
+    try { await sweepPageLogContent(this); } catch (error) { console.error('Page log sweep remains pending', error); }
     // Signed publication metadata and code are retained together. Their bounded
     // protocol history is never pruned by application recovery or page health.
     await this.pruneOrphanFiles(now);

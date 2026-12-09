@@ -25,7 +25,7 @@ import {
 } from '@chronolog/peer-session/log-service';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import { createAuthorityFact, signHostRequest } from '@chronolog/peer-session';
-import { doLogSqlRunner, isUngrantedAccount } from '../src/log-service';
+import { doLogSqlRunner, isUngrantedAccount, sweepPageLogContent } from '../src/log-service';
 import { api, apiJson, create, dashboard, inDO, req, type Handle } from './helpers';
 
 const notes = {
@@ -352,6 +352,64 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     const pulled = await api.pullAfter(genesis.logId, 'feed', 0);
     expect(pulled.entries).toHaveLength(12);
     expect(new Set(pulled.entries.map(e => e.position)).size).toBe(12);
+  });
+
+  it('answers a public pull from the edge cache, and checks a write at the router without trusting a visitor', async () => {
+    const h = await create();
+    const api = client(h);
+    const owner = createLogIdentity({ accountId: h.account! });
+    const genesis = await createLog(api, {
+      creator: owner,
+      domains: [{ domain: 'feed', label: 'public', isDefaultDomain: true, topics: ['feed'], order: 'arrival' }],
+    });
+    const visitor = client(h, true);
+    const writer = new LogSession({
+      logId: genesis.logId, identity: owner, host: visitor, domains: genesis.domains, programs: [notes],
+      initialBindings: [{ domain: 'feed', topic: 'feed', programHash: notes.hash, initialState: [] }],
+    });
+    const write = async (n: number) => {
+      await writer.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { n }, authorTimeMs: Date.now() + n });
+      expect((await writer.syncWithHost()).pushedCount).toBe(1);
+    };
+    for (let n = 0; n < 3; n++) await write(n);
+    // A forged signature (a settled fact's time changed under its old signature) is refused: the
+    // router gives no receipt for it, and a visitor's own x-tendril-* header never reaches the page
+    const settled = (await visitor.pullAfter(genesis.logId, 'feed', 0)).entries[0]!.publicFact!;
+    const forged = { ...settled, authorTime: (settled.authorTime ?? 0) + 1 };
+    const refused = await visitor.submitEntry(genesis.logId, { domain: 'feed', publicFact: forged }).catch((e: Error) => ({ ok: false as const, code: e.message }));
+    expect(refused.ok).toBe(false);
+
+    const origin = new URL(h.page_url).origin;
+    const get = (search: string) => req(`${logBase(h)}/pullAfter?${search}`, { anonymous: true, headers: { Origin: origin } });
+    const a = `a=${encodeURIComponent(encodeLogWire([genesis.logId, 'feed', 0]))}`;
+    const first = await get(`${a}&s=ring.1.0`);
+    expect(first.headers.get('cache-control')).toBe('public, max-age=30');
+    expect((decodeLogWire(await first.text()) as { result: { entries: unknown[] } }).result.entries).toHaveLength(3);
+    await write(3);
+    // The same pull, after a write: the edge cache answers it without the page object
+    const again = await get(`${a}&s=ring.1.0`);
+    expect((decodeLogWire(await again.text()) as { result: { entries: unknown[] } }).result.entries).toHaveLength(3);
+    // A pull naming a later notice reaches the page and sees the write
+    const later = await get(`${a}&s=ring.2.0`);
+    expect((decodeLogWire(await later.text()) as { result: { entries: unknown[] } }).result.entries).toHaveLength(4);
+    // Without a notice, the last page is not kept
+    expect((await get(a)).headers.get('cache-control')).toBe('no-store');
+    // The client sends public pulls as GETs
+    expect((await visitor.pullAfter(genesis.logId, 'feed', 0)).entries).toHaveLength(4);
+  });
+
+  it('sweeps log content no checkpoint retains only when a checkpoint released some, from the daily cleanup', async () => {
+    const h = await create();
+    const owner = createLogIdentity({ accountId: h.account! });
+    await createLog(client(h), { creator: owner, domains: [{ domain: 'feed', label: 'public', isDefaultDomain: true, topics: ['feed'], order: 'arrival' }] });
+    expect(await inDO(h.id, t => sweepPageLogContent(t))).toBe(0);
+    const swept = await inDO(h.id, async t => {
+      t.db.set('log_sweep_due', true);
+      const n = await sweepPageLogContent(t);
+      return { n, due: t.db.get('log_sweep_due', false) };
+    });
+    expect(swept.due).toBe(false);
+    expect(swept.n).toBeGreaterThanOrEqual(0);
   });
 
   it('hands a page log of several pages to another page after a takeover; the old page stops sequencing it', async () => {

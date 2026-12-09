@@ -1227,5 +1227,10 @@ test('a signed-in visitor of a write page writes as a guest under its account wi
   assert.equal(withdrawn.withdrawn, 2);
   assert.deepEqual(await owner.app.query('book', null), []);
   assert.equal((await admission['admission.withdraw']({ by: 'account:acct:visitor' })).withdrawn, 0);
+  // How much history the service keeps: auto by default, all on request
+  assert.deepEqual((await admission['admission.history'](null)).history, { keep: 'auto', minAgeDays: 30, minEntries: 10_000 });
+  assert.deepEqual((await admission['admission.history']({ keep: 'auto', minAgeDays: 7 })).history, { keep: 'auto', minAgeDays: 7, minEntries: 10_000 });
+  assert.deepEqual((await admission['admission.history']('all')).history.keep, 'all');
+  await assert.rejects(admission['admission.history']({ keep: 'auto', minEntries: 10 }), /HISTORY_INPUT_INVALID|minEntries/u);
   await Promise.all([visitor.app.close(), owner.app.close()]);
 });

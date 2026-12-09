@@ -127,6 +127,7 @@ tendril page guests notes --topics entries --per-account 20       # where guests
 tendril page ban notes account:acct_123 [--lift]                 # stop a guest key or account writing and joining
 tendril page withdraw notes <fact-id>,<fact-id>                  # withdraw facts (spam): they never happened; their content is deleted
 tendril page withdraw notes --by account:acct_123                # withdraw everything an author wrote
+tendril page retention notes [all|auto] [--min-age-days 30]      # how much history the page's service keeps
 tendril page paranoid notes [on|off]             # off only from one of your own signed-in devices
 tendril page owner-grant notes admin|writer|reader   # rights your own signed-in devices get
 tendril page agent-grant notes admin|writer|reader   # not on the page log yet: a granted agent gets the log's admin role

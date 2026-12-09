@@ -408,6 +408,23 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
       return { guests: await setGuestScope(app, input), state: await state() };
     },
     /**
+     * How much settled history the page's log service keeps: `all`, or `auto` (the default: old
+     * facts a checkpoint covers may lose their bodies once the page is large; readers start from
+     * checkpoints). `{ keep, minAgeDays?, minEntries? }` sets it; no input reads it. A Paranoid page
+     * keeps everything.
+     */
+    'admission.history': async input => {
+      const read = () => { const r = app.historyRetention(); return { keep: r.keep, minAgeDays: r.minAgeMs / 86_400_000, minEntries: r.minEntries }; };
+      if (input === undefined || input === null) return { history: read() };
+      const keep = typeof input === 'string' ? input : input?.keep;
+      if (keep !== 'all' && keep !== 'auto') throw refused('HISTORY_INPUT_INVALID', 'History keeps all or auto.');
+      const minAgeDays = input?.minAgeDays, minEntries = input?.minEntries;
+      if (minAgeDays !== undefined && (!Number.isInteger(minAgeDays) || minAgeDays < 1 || minAgeDays > 3650)) throw refused('HISTORY_INPUT_INVALID', 'minAgeDays is 1 to 3650.');
+      if (minEntries !== undefined && (!Number.isInteger(minEntries) || minEntries < 1000)) throw refused('HISTORY_INPUT_INVALID', 'minEntries is at least 1000.');
+      await app.setHistoryRetention(keep === 'all' ? { keep } : { keep, ...(minAgeDays !== undefined ? { minAgeMs: minAgeDays * 86_400_000 } : {}), ...(minEntries !== undefined ? { minEntries } : {}) });
+      return { history: read(), state: await state() };
+    },
+    /**
      * Ban a guest key (its hex) or an account (`account:<id>`) from writing as a guest and from
      * joining, or lift it (`{ subject, banned: false }`); no input lists the bans.
      */
@@ -419,9 +436,9 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
       return { banned: [...app.banned()].sort(), state: await state() };
     },
     /**
-     * Withdraw facts by id: no replica folds them after this, and the service stops serving them.
-     * What they changed already is undone by the next checkpoint the administrator's device
-     * publishes without them.
+     * Withdraw facts by id, or every fact of an author (`{ by }`): they never happened. Every device
+     * folds the page again without them, the administrator's device publishes a checkpoint without
+     * them, and the service deletes their content.
      */
     'admission.withdraw': async input => {
       // { by: '<key hex>' | 'account:<id>' }: every settled fact of that author this device holds
@@ -504,7 +521,7 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
     },
   };
   // A log with a quorum (session/log-governance.mjs) turns these into proposals its approvers endorse
-  for (const name of ['admission.approve', 'admission.remove', 'admission.removeAccount', 'admission.paranoid', 'admission.ownerGrant', 'admission.access', 'admission.guests', 'admission.ban', 'admission.withdraw']) {
+  for (const name of ['admission.approve', 'admission.remove', 'admission.removeAccount', 'admission.paranoid', 'admission.ownerGrant', 'admission.access', 'admission.guests', 'admission.history', 'admission.ban', 'admission.withdraw']) {
     const direct = methods[name];
     methods[name] = async (...args) => {
       const outcome = await governed(app, () => direct(...args));
@@ -514,7 +531,7 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
   const access = {
     'admission.state': 'read', 'admission.refresh': 'read', 'admission.redeem': 'read',
     'admission.invite': 'write', 'admission.revokeInvite': 'write', 'admission.approve': 'write', 'admission.remove': 'write', 'admission.removeAccount': 'write',
-    'admission.paranoid': 'write', 'admission.ownerGrant': 'write', 'admission.access': 'write', 'admission.guests': 'write', 'admission.ban': 'write', 'admission.withdraw': 'write',
+    'admission.paranoid': 'write', 'admission.ownerGrant': 'write', 'admission.access': 'write', 'admission.guests': 'write', 'admission.history': 'write', 'admission.ban': 'write', 'admission.withdraw': 'write',
     'admission.keyring.status': 'read', 'admission.keyring.unlock': 'read',
     'admission.keyring.enroll': 'write', 'admission.keyring.remove': 'write',
   };

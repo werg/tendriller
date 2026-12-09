@@ -307,7 +307,8 @@ export async function openLogPage({
   const inviteEmail = givenInviteEmail ?? (async body => readJson(await pageFetch(new URL('_tendril/log/invite-email', base), {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
   })));
-  const host = connectLogService(new URL('_tendril/log', base).href, { fetch: pageFetch, ...(webSocket !== undefined ? { webSocket } : {}) });
+  // Public pulls go as GETs the page's router answers from its edge cache (server/src/log-edge.ts)
+  const host = connectLogService(new URL('_tendril/log', base).href, { fetch: pageFetch, pullByGet: true, ...(webSocket !== undefined ? { webSocket } : {}) });
   // Offline, the page opens from what its last open kept, and syncs once the host is back
   const retained = async () => {
     const kept = await store.get(PAGE_OPENED_KEY);
