@@ -291,9 +291,9 @@ test('reducers publish rebinds a live page\'s topic through tendril agent run', 
   assert.equal(packed.packed, true);
   const after = JSON.parse((await tendril(directory, ['--page', 'notes', 'reducers', 'inspect'])).stdout);
   assert.equal(after.topics.notes.module, packed.casUri);
-  // A topic the log does not declare is refused by code
-  await assert.rejects(tendril(directory, ['--page', 'notes', 'reducers', 'publish', 'app/counter', 'counter.reducer.mjs', '--bind', 'agent/message=app/counter']),
-    error => JSON.parse(error.stderr).error.code === 'PAGE_LOG_TOPIC_UNKNOWN');
+  // A topic the log does not have yet is bound into its default domain
+  const added = JSON.parse((await tendril(directory, ['--page', 'notes', 'reducers', 'publish', 'app/counter', 'counter.reducer.mjs', '--bind', 'agent/message=app/counter'])).stdout);
+  assert.ok(Object.hasOwn(added.topics, 'agent/message'));
   assert.equal(await run.stop(), 0, run.stderr());
 });
 

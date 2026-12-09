@@ -271,11 +271,12 @@ test('sync-template binds changed reducers through the owner\'s log.bind in one 
   });
   const synced = (await syncTemplateInstances(workspace, { attach })).instances[0];
   assert.equal(synced.action, 'synced');
+  // A template topic the log does not have yet is bound too
   assert.deepEqual({ action: synced.reducers.action, imports: synced.reducers.imports, topics: synced.reducers.topics, notOnLog: synced.reducers.notOnLog },
-    { action: 'published', imports: ['app/pipe'], topics: ['agent/message'], notOnLog: ['later/topic'] });
+    { action: 'published', imports: ['app/pipe'], topics: ['agent/message', 'later/topic'], notOnLog: undefined });
   assert.equal(seen.length, 1);
   assert.deepEqual(seen[0].sources, { 'app/pipe': source });
-  assert.deepEqual(seen[0].topics, { 'agent/message': { module: 'app/pipe' } });
+  assert.deepEqual(seen[0].topics, { 'agent/message': { module: 'app/pipe' }, 'later/topic': { module: 'app/pipe' } });
 });
 
 test('template new scaffolds a manifest-only variant or a source copy', async () => {

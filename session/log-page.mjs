@@ -146,7 +146,9 @@ const configText = value => JSON.stringify(value ?? null, (_key, v) => v !== nul
 export async function bindPageTopics(app, { cas, imports, topics }) {
   const map = await contentImports(cas, imports);
   const current = app.session.authority?.latest().registers.bindings ?? new Map();
-  const domainOf = topic => app.session.domainOfTopic(topic);
+  // A topic the log does not have yet is bound into its default domain (the app's)
+  const fallback = app.genesis.domains.find(d => d.isDefaultDomain)?.domain ?? null;
+  const domainOf = topic => app.session.domainOfTopic(topic) ?? fallback;
   let bound = 0;
   for (const [topic, spec] of Object.entries(topics ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
     const module = map[spec.module];

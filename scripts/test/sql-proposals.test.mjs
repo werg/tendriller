@@ -3,10 +3,6 @@ import test from 'node:test';
 import { approveSqlProposal, proposeSqlBranch, sqlProposals } from '../../docs/tutorial/shared/helpers/proposals.mjs';
 import { pageClient, pageLogHost } from './page-log-fixture.mjs';
 
-// The review drafts a SQL branch (`session.forkSql`), which a page-log session does not offer; its
-// workflow program also reads its topic binding's config, which page-log topics do not carry.
-const PAGE_LOG_GAPS = 'Chronolog page log: no SQL branch (session.forkSql)';
-
 /**
  * A page session that writes and reads `topic:name` commands and queries, as the review helper
  * names them, through the page log's topic writes and queries.
@@ -47,7 +43,7 @@ async function fixture(t, requiredApprovals = 1) {
   return { first, second, proposal, quantity, item, sync: () => host.syncAll() };
 }
 
-test('SQL review records partial votes, then final approval and application share one operation', { todo: PAGE_LOG_GAPS }, async t => {
+test('SQL review records partial votes, then final approval and application share one operation', async t => {
   const f = await fixture(t, 2);
   {
     const proposal = await f.proposal();
@@ -78,7 +74,7 @@ test('SQL review records partial votes, then final approval and application shar
   }
 });
 
-test('a different reviewed payload rolls back its workflow approval and SQL together', { todo: PAGE_LOG_GAPS }, async t => {
+test('a different reviewed payload rolls back its workflow approval and SQL together', async t => {
   const f = await fixture(t);
   {
     const proposal = await f.proposal(), reviewed = await f.item(f.first, proposal.id);
@@ -94,7 +90,7 @@ test('a different reviewed payload rolls back its workflow approval and SQL toge
   }
 });
 
-test('a SQL row conflict is either a fully rejected approval or an explicit accepted alternative', { todo: PAGE_LOG_GAPS }, async t => {
+test('a SQL row conflict is either a fully rejected approval or an explicit accepted alternative', async t => {
   const f = await fixture(t);
   {
     const proposal = await f.proposal();
@@ -117,7 +113,7 @@ test('a SQL row conflict is either a fully rejected approval or an explicit acce
   }
 });
 
-test('the inventory starter composes reviewed SQL with its pinned domain and RLS', { todo: PAGE_LOG_GAPS }, async t => {
+test('the inventory starter composes reviewed SQL with its pinned domain and RLS', async t => {
   const { definition, imports, topics } = await import('../../test/fixtures/templates/inventory/domain.mjs');
   const host = pageLogHost();
   t.after(() => host.close());

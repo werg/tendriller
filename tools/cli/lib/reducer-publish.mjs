@@ -4,8 +4,8 @@
 // binds topics to them by content address in one call, under the attachment's `commands`
 // capability; the log checks `can(bind)` (an admin of the page) whoever asks.
 //
-// A page log's topics are fixed when the log is created: binding can point an existing topic at a
-// new module, never add a topic (`PAGE_LOG_TOPIC_UNKNOWN`).
+// Binding points an existing topic at a new module, or adds a topic: one the log does not have yet
+// is bound into its default domain, and every device folds it from that binding on.
 
 const ownerUnreachable = () => Object.assign(Error('Publishing reducers needs the page owner (tendril agent run).'), { code: 'OWNER_UNREACHABLE' });
 
@@ -39,8 +39,7 @@ export function liveReducerState(bindings) {
 /**
  * Publish reducer sources and/or one packed `chronolog-pkg/v1` (`{ specifier, ref, casNodes }`) and
  * bind topics (`{ topic: { module, export? } }`). Resolves `{ bound, topics }` once the log took
- * the binding; a refusal rejects with the log's code (`LOG_BIND_DENIED`, `LOG_BIND_INVALID`,
- * `PAGE_LOG_TOPIC_UNKNOWN`).
+ * the binding; a refusal rejects with the log's code (`LOG_BIND_DENIED`, `LOG_BIND_INVALID`).
  */
 export async function publishReducers(session, { sources = {}, pkg, topics = {} } = {}) {
   if (typeof session.extensions?.call !== 'function') throw ownerUnreachable();

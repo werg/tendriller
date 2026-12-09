@@ -195,6 +195,7 @@ Page application session (attaches to tendril agent run; --page <slug|id>):
                                         first loaded in QuickJS unless --skip-dry-run
   admission [members|status] | set-member <{publicKey, role: admin|writer|reader}> | remove-member <pk> (rotates the page key)
   admission invite [<{role?, maxUses?, expiresInMs?}>] | revoke-invite <invite-id>
+  admission name [display name]         Name this member for the others (members lists it); no name clears it
   admission recovery-status | recovery-setup <{guardians:[{publicKey,wrapKey,label?}],threshold?,delayMs?}> | recovery-clear | recovery-request [label] | recovery-approve <pk> | recovery-cancel [pk] | recovery-complete
                                         Recovery with trusted contacts: M of N guardian keys restore the role and keys
                                         to a device that lost them, after a delay any device of the account can cancel

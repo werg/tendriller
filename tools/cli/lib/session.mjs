@@ -328,6 +328,12 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
       await session.removeMember(publicKey);
       return { removed: publicKey };
     }
+    // This member's display name for the others (`members()` lists it); without a name, clears it
+    if (sub === 'name') {
+      const name = args.slice(1).join(' ').trim();
+      await session.setDisplayName(name || null);
+      return { displayName: name || null };
+    }
     if (sub === 'invite') {
       const payload = args[1] ? jsonInput(args[1], 'invite JSON ({ role?, maxUses?, expiresInMs? })') : {};
       const invite = await session.createInvite({ role: ROLE[payload.role ?? 'writer'] ?? 'writer', ...(payload.maxUses ? { maxUses: payload.maxUses } : {}),
@@ -349,7 +355,7 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
     if (sub === 'recovery-approve') return ownerCall(session, 'recovery.approve', required(args[1], 'the requesting device\'s 3904-hex publicKey (recovery-status lists it)'));
     if (sub === 'recovery-cancel') return ownerCall(session, 'recovery.cancel', args[1]);
     if (sub === 'recovery-complete') return ownerCall(session, 'recovery.complete');
-    throw Error('Use admission members|set-member|remove-member|invite|revoke-invite|recovery-status|recovery-setup|recovery-clear|recovery-request|recovery-approve|recovery-cancel|recovery-complete');
+    throw Error('Use admission members|name|set-member|remove-member|invite|revoke-invite|recovery-status|recovery-setup|recovery-clear|recovery-request|recovery-approve|recovery-cancel|recovery-complete');
   }
   if (command === 'groups') {
     const sub = args[0] ?? 'list';

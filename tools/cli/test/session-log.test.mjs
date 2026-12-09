@@ -121,19 +121,24 @@ test('reducers inspect and publish bind topics on the log; seals and members rea
   const published = await run('reducers', ['publish', '@app/counter', file], { bind: 'counter=@app/counter' });
   assert.match(published.casUri, /^cas:sha256-[0-9a-f]{64}$/u);
   assert.deepEqual(Object.keys(published.topics).sort(), ['counter', 'notes']);
-  await assert.rejects(run('reducers', ['publish', '@app/counter', file], { bind: 'elsewhere=@app/counter' }), error => error.code === 'PAGE_LOG_TOPIC_UNKNOWN');
+  // A topic the log does not have yet is bound into its default domain
+  const added = await run('reducers', ['publish', '@app/counter', file], { bind: 'elsewhere=@app/counter' });
+  assert.deepEqual(Object.keys(added.topics).sort(), ['counter', 'elsewhere', 'notes']);
 
   const seals = await run('seals', ['inspect']);
-  assert.deepEqual(Object.keys(seals.programs).sort(), ['counter', 'notes']);
+  assert.deepEqual(Object.keys(seals.programs).sort(), ['counter', 'elsewhere', 'notes']);
   assert.ok(Array.isArray(seals.sealed));
 
   const members = await run('admission', ['members']);
   assert.deepEqual(members.members.map(m => m.principalHex), [owner.publicKeyHex]);
+  // A member names itself for the others
+  assert.deepEqual(await run('admission', ['name', 'Ada', 'Lovelace']), { displayName: 'Ada Lovelace' });
+  assert.equal((await run('admission', ['members'])).members[0].displayName, 'Ada Lovelace');
   const invite = await run('admission', ['invite', '{"role":"reader","maxUses":1}']);
   assert.match(invite.fragment, /^invite=/u);
   const blueprint = await run('blueprint', ['export']);
   assert.equal(blueprint.format, 'tendriller-log-blueprint/v1');
-  assert.deepEqual(Object.keys(blueprint.topics).sort(), ['counter', 'notes']);
+  assert.deepEqual(Object.keys(blueprint.topics).sort(), ['counter', 'elsewhere', 'notes']);
 });
 
 test('admission recovery-* names trusted contacts on the log, lists requests, and clears them', async t => {
@@ -181,7 +186,7 @@ test('a removed device reads its removal from the log authority, so the runtime 
   assert.equal(removed.selfRemoved, true);
 });
 
-test('publishReducers binds through the owner on a real page log; the same sources again change nothing; unknown topics are refused', async t => {
+test('publishReducers binds through the owner on a real page log; the same sources again change nothing; new topics are added', async t => {
   const { publishReducers, logBindings, liveReducerState, logTopics } = await import('../lib/reducer-publish.mjs');
   const { owned } = await page(t);
   const sources = { 'app/count': COUNTER };
@@ -196,6 +201,7 @@ test('publishReducers binds through the owner on a real page log; the same sourc
   const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
   assert.equal(live.imports['app/count'], `cas:sha256-${await cas.put(new TextEncoder().encode(COUNTER), [], 'public')}`);
   assert.equal((await publishReducers(owned.session, { sources, topics })).bound, 0, 'binding the same module again changes nothing');
-  // A page log's topics are fixed at creation
-  await assert.rejects(publishReducers(owned.session, { sources, topics: { 'tool/new': { module: 'app/count' } } }), { code: 'PAGE_LOG_TOPIC_UNKNOWN' });
+  // A topic the log does not have yet is bound into its default domain, and listed there
+  assert.equal((await publishReducers(owned.session, { sources, topics: { 'tool/new': { module: 'app/count' } } })).bound, 1);
+  assert.ok(logTopics(await logBindings(owned.session)).has('tool/new'));
 });

@@ -9,8 +9,9 @@ import { StarterObserver, verifyBrowserPublication, verifyPublicationLineage, br
 import { loadObserverConfig, publicationAddress } from '../agent-acceptance/observer-data.mjs';
 import { Evidence } from '../agent-acceptance/evidence.mjs';
 
-// The observer's native proof reads v2 sessions: encrypted operation envelopes and retention records
-// from exportFacts, and operation events from readEvents. Page logs have neither yet; those tests are todo.
+// The observer's native proof reads encrypted operation envelopes and retention records from
+// exportFacts, which page-log sessions do not export (those tests are todo), and operation events
+// from a read view's readEvents, which page-log read views give in the same shape.
 const p = await import(process.env.AGENT_ACCEPTANCE_AUTHORITY_SOURCE ?? '@chronolog/peer-session');
 const revision = { digest: 'ca'.repeat(32), view: 'local', stateRoot: 'ed'.repeat(32), historyDigest: 'fd'.repeat(32) };
 const clone = value => structuredClone(value);
@@ -169,7 +170,7 @@ test('read-only facade without exportFacts precisely blocks crypto evidence, not
   assert.equal(f.stats.inspections, 1);
 });
 
-test('coherent event evidence binds stable proposal, author and operation, releases pinned view on error', { todo: 'page-log views have no readEvents (Chronolog: no operation events on a LogReadView)' }, async t => {
+test('coherent event evidence binds stable proposal, author and operation, releases pinned view on error', async t => {
   const f = await fixture(t); f.loaded.query.operationId = null;
   const measured = await sessionMeasurement(f.session, f.loaded, p, { operationId: f.state.opId, author: f.root.publicKey });
   assert.equal(measured.events[0].opId, f.state.opId); assert.equal(f.stats.releases, 1);
@@ -256,7 +257,7 @@ test('native-optional browser reload checks same local identity/proposal and act
   new Evidence(f.directory, {}).observation(passed, 'unit-observer');
 });
 
-test('offline browser authoring needs a new stored/materialized proposal and does not claim convergence/finality', { todo: 'page-log views have no readEvents (Chronolog: no operation events on a LogReadView)' }, async t => {
+test('offline browser authoring needs a new stored/materialized proposal and does not claim convergence/finality', async t => {
   const f = await fixture(t, { native: false }), options = { operationId: f.state.operationId, author: f.browserSigner.publicKey, marker: 'Observer marker' };
   f.browserLocal.events = [];
   assert.equal((await f.observer.observe({ check: 'unavailable-peer', options: { phase: 'before' } })).status, 'blocked');
@@ -354,7 +355,7 @@ test('peer retention verifies its signature and batched operation IDs independen
   await assert.rejects(sessionMeasurement(f.session, f.loaded, p, options));
 });
 
-test('browser callback actually consumes the installed backend and releases one coherent read view', { todo: 'page-log views have no readEvents (Chronolog: no operation events on a LogReadView)' }, async t => {
+test('browser callback actually consumes the installed backend and releases one coherent read view', async t => {
   const f = await fixture(t, { native: false }), options = { operationId: f.state.operationId, author: f.browserSigner.publicKey, marker: 'Observer marker' };
   const evaluate = f.page.evaluate; let releases = 0;
   const backend = {
