@@ -20,7 +20,7 @@ Every browser tab, Node 22.15+ agent, and opt-in Hosted MCP Worker (host-trusted
 | Multiple independent SQL databases or zero-trust cross-page SQL `JOIN`s | Bind multiple topics to `{ module: 'chronolog/sql' }`; join across separately encrypted local pages with `queryFederatedSql` |
 | Governance and cross-topic invariants | The log's roles (`ctx.can`, owners and admins hold `bind`), invites, approvals and the optional M-of-N quorum ([Membership](MEMBERSHIP.md)); a reducer enforces its own invariants. Custom admission programs and history admission schedules are not on the page log yet |
 | Irreversible rule locks or frozen/append-only JSON subtrees | Not on the page log yet (seals: `chronolog/seals` `monotonicSeals`, `session.seal()`, `--seals`) |
-| Multi-participant tasks, claims, fan-in | Built-in collaboration reducer (`@tendriller/core/collaboration`) |
+| Multi-participant tasks, claims, fan-in | An ordinary reducer on the page log that records `tx.author` and `tx.opId` ([Multi-participant composition](MULTIPARTICIPANT.md)) |
 | Disposable presence, typing, telemetry | Ephemeral [signals](APPLICATION_SIGNALS.md) (relayed by the page's log service to the log's readers) |
 
 ## Declare the interface and pin its meaning

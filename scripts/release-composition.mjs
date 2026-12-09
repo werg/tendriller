@@ -76,7 +76,7 @@ const roles = ['sdk', 'runtime', 'engine', 'tools', 'kit'];
 export const REQUIRED_SDK_EXPORTS = ['.', './contract', './onboarding', './setup', './authority', './application', './signals', './peers',
   './archive', './release-verify', './probe', './serverless',
   './browser-owner', './worker-owner', './log-page', './log-admission', './page-session', './native-owner', './ipc',
-  './transport-diagnostics', './diagnostics', './collaboration', './schema'];
+  './transport-diagnostics', './diagnostics', './schema'];
 /** `@tendriller/kit`: the page helpers the docs tell agents to import (`docs/tutorial/shared/`). */
 export const REQUIRED_KIT_EXPORTS = ['.', './starter-bar', './page-build', './publish', './local', './connection'];
 

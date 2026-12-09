@@ -7,7 +7,6 @@ import { build } from 'esbuild';
 const directory = resolve(import.meta.dirname, '../docs/tutorial/shared/helpers/programs');
 const check = process.argv.includes('--check');
 const sources = (await readdir(directory)).filter(name => name.endsWith('.mjs') && !name.endsWith('.source.mjs') && !name.endsWith('-source.mjs')).sort().map(name => join(directory, name));
-sources.push(resolve(import.meta.dirname, '../collaboration/program.mjs'));
 sources.push(resolve(import.meta.dirname, '../test/e2e/specimens/sql-program.mjs'));
 for (const source of sources) {
   const name = basename(source);

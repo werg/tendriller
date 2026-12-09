@@ -97,7 +97,6 @@ npm run test:browser
 | --- | --- |
 | `contract/` | Host SDK, application/signal contracts, OAuth/assistant clients, browser declarations |
 | `session/` | Page log opener (`log-page.mjs`), browser owner (dedicated Worker + tab RTC host), Node supervisor + `node:sqlite` effect journal, log admission & participation, diagnostics |
-| `collaboration/` | Multi-participant task-coordination ES Module reducer over `chronolog:sqlite` and client (`@tendriller/core/collaboration`) |
 | `server/` | Application-neutral Cloudflare Worker host (the page log service over Chronolog's `LogService` on DO SQLite, static `authority-jet.wasm`/crypto jets, and static `quickjs-ng`/`sqlite-cas.wasm` for opt-in host-trusted `/mcp`) plus the Node 22+ self-hosted Log Service (`server/node-service.mjs`) |
 | `deploy/` | Agent runtime templates (`Dockerfile`, `tendriller.service`, launchd, Windows task) and self-hosted Node 22+ Log Service templates (`Dockerfile.node-service`, `tendriller-node-service.service`) |
 | `runtime/` | Zero-Chronolog browser composition, immutable offline code cache, sensor tracking, optional voice, and kernel/voice declarations |

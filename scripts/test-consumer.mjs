@@ -234,9 +234,9 @@ export default {
 } satisfies typeof worker;
 `);
   run(process.execPath, [join(root,'node_modules/typescript/bin/tsc'),'--noEmit','--strict','--target','es2022','--module','nodenext','--moduleResolution','nodenext','--lib','es2023,dom','consumer.mts','worker.mts']);
-  // Collaboration is an optional SDK surface with an explicit public companion.
-  // Install its exact archive only after proving the basic host needs no hidden
-  // Chronolog dependency; never resolve it through the repository's node_modules.
+  // The owned page session surfaces need the public Chronolog archive. Install its exact
+  // archive only after proving the basic host needs no hidden Chronolog dependency; never
+  // resolve it through the repository's node_modules.
   const packageJson = JSON.parse(readFileSync(join(root, 'package.json')));
   const sessionSource = packageJson.devDependencies['@chronolog/peer-session'];
   assert.ok(sessionSource.startsWith('file:'), 'Pin the qualified public Chronolog archive.');
@@ -250,9 +250,8 @@ export default {
       if (attempt >= 2 || !/ETIMEDOUT|ECONNRESET|EAI_AGAIN/i.test(String(error?.code ?? error?.message ?? ''))) throw error;
     }
   }
-  writeFileSync(join(directory, 'collaboration.mjs'), `
+  writeFileSync(join(directory, 'session.mjs'), `
 import assert from 'node:assert/strict';
-import { createCollaborationDefinition, createCollaborationClient } from '@tendriller/core/collaboration';
 import { openBrowserOwner, createBrowserIdentity } from '@tendriller/core/browser-owner';
 import { serveBrowserOwner } from '@tendriller/core/worker-owner';
 import { createNativeAttachmentKey, createNativeSessionSupervisor, createNativeWorkspaceSupervisor, attachNativeSession } from '@tendriller/core/native-owner';
@@ -260,43 +259,24 @@ import { diagnoseApplicationSession } from '@tendriller/core/diagnostics';
 import { createTransportDiagnostics, readTransportDiagnostics } from '@tendriller/core/transport-diagnostics';
 import { watchApplicationSetup } from '@tendriller/core/setup';
 import { authorityRecord, authorityRecordBytes } from '@tendriller/core/authority';
-import { createApplicationSession, createLiveView, createScopedApplicationTools, createViewStore } from '@chronolog/peer-session';
-import { createApplicationOwner } from '@chronolog/peer-session/worker';
-import { operationReference } from '@tendriller/core/collaboration';
-import { openNativeDevice } from '@chronolog/peer-session/native';
-import { connectApplicationOwner, createLiveView as createBrowserLiveView } from '@chronolog/peer-session/browser';
-for (const api of [createCollaborationDefinition, createCollaborationClient, openBrowserOwner,
-  createBrowserIdentity, serveBrowserOwner, createNativeSessionSupervisor, attachNativeSession,
-  diagnoseApplicationSession, createLiveView, createBrowserLiveView, createScopedApplicationTools,
-  createViewStore, operationReference, createTransportDiagnostics, readTransportDiagnostics, createApplicationSession, createApplicationOwner,
-  openNativeDevice, connectApplicationOwner, watchApplicationSetup, createNativeWorkspaceSupervisor, authorityRecord, authorityRecordBytes]) assert.equal(typeof api, 'function');
-const collaboration = createCollaborationDefinition({id:'consumer', version:'1'});
-assert.equal(collaboration.definition.schema, undefined);
-assert.equal(collaboration.definition.commands['collab.rebind'], undefined);
-assert.equal(typeof collaboration.reducerSource, 'string');
-assert.ok(collaboration.reducerSource.includes('chronolog:sqlite'));
-assert.equal(collaboration.topics.collab.module, 'tendriller/collab');
-const reference = operationReference({applicationId:'a'.repeat(64),identity:{publicKey:'b'.repeat(3904)}},'exact-handle');
-assert.equal(reference.author,'b'.repeat(3904));
-assert.throws(() => operationReference({applicationId:'a'.repeat(64),identity:{publicKey:'b'.repeat(64)}},'exact-handle'));
-assert.equal(reference.proposalId,undefined);
-assert.equal('generation' in reference,false);
+import { bindApplicationSession, createLiveView, createScopedApplicationTools, createViewStore } from '@chronolog/peer-session/browser';
+import { LogApplicationSession, connectLogApplication, serveLogApplication } from '@chronolog/peer-session/log-service';
+for (const api of [openBrowserOwner, createBrowserIdentity, serveBrowserOwner, createNativeSessionSupervisor, attachNativeSession,
+  diagnoseApplicationSession, createLiveView, createScopedApplicationTools, createViewStore, bindApplicationSession,
+  createTransportDiagnostics, readTransportDiagnostics, connectLogApplication, serveLogApplication, LogApplicationSession.open,
+  watchApplicationSetup, createNativeWorkspaceSupervisor, authorityRecord, authorityRecordBytes]) assert.equal(typeof api, 'function');
 assert.match(createNativeAttachmentKey(), /^td_n_[a-f0-9]{64}$/);
 `);
-  run(process.execPath, ['collaboration.mjs']);
-  writeFileSync(join(directory, 'collaboration.mts'), `
+  run(process.execPath, ['session.mjs']);
+  writeFileSync(join(directory, 'session.mts'), `
 import type {} from '@tendriller/core/browser';
-import { createCollaborationDefinition, createCollaborationClient, type VerifiedOperationReference } from '@tendriller/core/collaboration';
 import { openBrowserOwner, type BrowserOwnerOptions } from '@tendriller/core/browser-owner';
 import { serveBrowserOwner, type BrowserOwnerConfiguration } from '@tendriller/core/worker-owner';
 import { createNativeSessionSupervisor, attachNativeSession, type NativeSessionOwner } from '@tendriller/core/native-owner';
 import { diagnoseApplicationSession, type DiagnosticReport } from '@tendriller/core/diagnostics';
 import { createTransportDiagnostics, readTransportDiagnostics, type TransportDiagnosticReport } from '@tendriller/core/transport-diagnostics';
-import { defineApplication, defineQuery, createApplicationSession, createLiveView, createScopedApplicationTools,
-  type LiveView, type ApplicationSession, type MaterializedRevision, type OperationInspection,
-  createWrapKeyPair, importWrapPrivateKey } from '@chronolog/peer-session';
-import type { WorkerApplicationSession } from '@chronolog/peer-session/browser';
-import type { ApplicationDevice } from '@chronolog/peer-session';
+import type { LogApplicationSession } from '@chronolog/peer-session/log-service';
+import type { LogOperationInspection, LogRevision } from '@chronolog/peer-session';
 import { createAgentClient } from '@tendriller/core';
 import { watchApplicationSetup } from '@tendriller/core/setup';
 const agentPage = createAgentClient({service:'https://service.example',token:'ta_'}).page('aaaaaaaaaaaa');
@@ -305,75 +285,35 @@ void setupWatch.close;
 declare const owner: NativeSessionOwner;
 declare const browser: BrowserOwnerOptions;
 declare const worker: BrowserOwnerConfiguration;
-const collaboration = createCollaborationDefinition({id:'consumer',version:'1'});
-declare const nativeSession: ApplicationSession;
-declare const browserSession: WorkerApplicationSession;
-const client = createCollaborationClient({session:nativeSession});
-const browserClient = createCollaborationClient({session:browserSession});
-const report: DiagnosticReport = await diagnoseApplicationSession(nativeSession);
+declare const app: LogApplicationSession;
+const report: DiagnosticReport = await diagnoseApplicationSession(app);
 const attached = await openBrowserOwner(browser);
-const browserView = createLiveView(attached.session, async view => {
-  const rows = await view.query('collab', { kind: 'notes' });
-  return Array.isArray(rows) ? rows.map(String) : [];
-});
-const viewDefinition = defineApplication({id:'views',version:'1',commands:{},queries:{notes:defineQuery({description:'Read notes',input:{type:'null'},topic:'notes',query:'notes'})}});
-declare const device: ApplicationDevice;
-const opened = await createApplicationSession({device,definition:viewDefinition,genesis:new Uint8Array()});
-const initialized = await nativeSession.submit({updates:[{topic:'collab',input:{kind:'note.put',title:'Hello'}}],operationId:'root-initialization',authorTimestampMs:1n});
-const stored: boolean = initialized.stored;
-const inspected: OperationInspection = await initialized.inspect();
-const originalProposal: string = inspected.opId;
-const pendingMaterializer: 'dependency'|'key'|null = inspected.pending;
-const projected = await initialized.materialized();
-const projectionRevision: MaterializedRevision = projected.revision;
-const peerEvidence = await initialized.retained({timeoutMs:1000});
-const finalResult = await initialized.finalized({timeoutMs:1000});
-const localOnly: boolean = stored && !inspected.finalized;
-void originalProposal; void pendingMaterializer; void projectionRevision; void peerEvidence; void finalResult; void localOnly;
-// @ts-expect-error Storage, projection and retention have independent APIs.
-initialized.applied();
-// @ts-expect-error There is no ambiguous shared acknowledgement.
-initialized.shared();
-// @ts-expect-error Schema is ordinary reducer SQL, not immutable setup metadata.
-collaboration.definition.schema;
-const recipientWrap = await createWrapKeyPair();
-void importWrapPrivateKey(recipientWrap.privateKey);
-const admissionState: unknown = await browserSession.extensions.call('admission.state');
+const written = await app.submit({updates:[{topic:'notes',input:{command:'put',arguments:{title:'Hello'}}}],operationId:'first-note',authorTimeMs:1});
+const stored: boolean = written.stored;
+const inspected: LogOperationInspection = await written.inspect();
+const factId: string = inspected.opId;
+const pendingKey: 'key'|null = inspected.pending;
+const local = await written.materialized();
+const revision: LogRevision = local.revision;
+const settled = await written.finalized();
+void stored; void factId; void pendingKey; void revision; void settled;
+// @ts-expect-error Storage, materialization and settlement have independent APIs.
+written.applied();
+const admissionState: unknown = await attached.session.extensions.call('admission.state');
 void admissionState;
-const inspector=createTransportDiagnostics(browserSession);
+const inspector=createTransportDiagnostics(attached.session);
 const transportReport:TransportDiagnosticReport=await inspector.refresh();
-const oneShot:TransportDiagnosticReport=await readTransportDiagnostics(nativeSession);
-window.tendril.transport.install(browserSession);
+const oneShot:TransportDiagnosticReport=await readTransportDiagnostics(app);
+window.tendril.transport.install(attached.session);
 void transportReport;void oneShot;inspector.close();
-const typedView: LiveView<readonly string[]> = createLiveView(opened, async view => {
-  const rows = await view.query('collab', { kind: 'notes' });
-  const applicationId: string = view.applicationId;
-  void applicationId;
-  return Array.isArray(rows) ? rows.map(String) : [];
-});
-const coherent = await typedView.ready({timeoutMs:30000});
-const digest: string = coherent.revision.digest;
-const viewKind: 'local'|'final' = coherent.revision.view;
-const values: readonly string[] = coherent.value;
-// @ts-expect-error Typed derivation does not degrade its values to any.
-const wrongValues: readonly number[] = coherent.value;
-// @ts-expect-error Revisions are operation-set digests, not selected ordering heads.
-coherent.revision.generation;
-const captured = await browserClient.capture();
-const tasks = await captured.tasks({limit:8});
-const provenance: VerifiedOperationReference|undefined = tasks.value.tasks[0]?.operation;
-const signedActor: string|undefined = provenance?.author;
-const stableOperation: string|undefined = provenance?.operationId;
-void digest; void viewKind; void values; void wrongValues; void signedActor; void stableOperation;
-await captured.close(); browserView.close(); typedView.close();
 await attached.detach();
 const serving = serveBrowserOwner(worker);
 const supervisor = await createNativeSessionSupervisor({directory:'/private',profileId:'consumer',openOwner:()=>owner});
 void attachNativeSession;
-void collaboration; void client; void report; void serving; void supervisor;
+void report; void serving; void supervisor;
 `);
-  run(process.execPath, [join(root,'node_modules/typescript/bin/tsc'),'--noEmit','--strict','--target','es2022','--module','nodenext','--moduleResolution','nodenext','--lib','es2023,esnext.disposable,dom','collaboration.mts']);
-  console.log('Independent SDK/runtime/engine/tools and pinned collaboration consumer passed runtime imports and strict declarations using only public artifacts.');
+  run(process.execPath, [join(root,'node_modules/typescript/bin/tsc'),'--noEmit','--strict','--target','es2022','--module','nodenext','--moduleResolution','nodenext','--lib','es2023,esnext.disposable,dom','session.mts']);
+  console.log('Independent SDK/runtime/engine/tools and owned page session consumer passed runtime imports and strict declarations using only public artifacts.');
 } catch(error) {
   if(error.stdout) process.stderr.write(error.stdout);
   if(error.stderr) process.stderr.write(error.stderr);
