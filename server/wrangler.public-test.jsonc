@@ -12,13 +12,12 @@
     "!/_tendril/brand/favicon.ico", "!/favicon.ico"
   ] },
   "durable_objects": { "bindings": [
-    { "name": "TENDRIL", "class_name": "Tendril" },
-    { "name": "ADMISSION", "class_name": "Admission" },
-    { "name": "AGENT_HUB", "class_name": "AgentHub" }
+    { "name": "TENDRIL", "class_name": "TendrilS21" },
+    { "name": "ADMISSION", "class_name": "AdmissionS21" },
+    { "name": "AGENT_HUB", "class_name": "AgentHubS21" }
   ] },
   "migrations": [
-    { "tag": "baseline", "new_sqlite_classes": ["Tendril", "Admission"] },
-    { "tag": "agent-hub", "new_sqlite_classes": ["AgentHub"] }
+    { "tag": "storage-21", "new_sqlite_classes": ["TendrilS21", "AdmissionS21", "AgentHubS21"] }
   ],
   "d1_databases": [{ "binding": "ACCOUNTS", "database_name": "tendriller-public-test",
     "database_id": "00000000-0000-4000-8000-000000000001", "migrations_dir": "migrations" }],

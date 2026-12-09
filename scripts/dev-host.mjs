@@ -9,6 +9,7 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { prepareDevHostRelease } from './dev-host-release.mjs';
+import { durableObjectClasses, requiredStorageSchema } from './storage-schema.mjs';
 import { FIRST_APP_WEBSOCKET_PROXY_WORKER } from './first-app-websocket-host.mjs';
 import { packedEngineModules } from './packed-engine-modules.mjs';
 import { createAttestationKey } from './attestation-key.mjs';
@@ -139,11 +140,9 @@ export async function startDevHost({ release, state, port = 8790, artifacts, sig
           compatibilityDate, serviceBindings: { PACKED_HOST: 'dev-host-packed' } },
         { name: 'dev-host-packed', ...engineModules,
           compatibilityDate, compatibilityFlags: ['nodejs_compat'],
-          durableObjects: {
-            TENDRIL: { className: 'Tendril', useSQLite: true },
-            ADMISSION: { className: 'Admission', useSQLite: true },
-            AGENT_HUB: { className: 'AgentHub', useSQLite: true },
-          },
+          // The release's engine has this checkout's storage revision (prepareDevHostRelease checks it)
+          durableObjects: Object.fromEntries(Object.entries(durableObjectClasses(await requiredStorageSchema()))
+            .map(([binding, className]) => [binding, { className, useSQLite: true }])),
           d1Databases: { ACCOUNTS: 'dev-host-accounts' }, r2Buckets: { FILES: 'dev-host-files' },
           ratelimits: Object.fromEntries(ratelimits.map(({ name, ...value }) => [name, value])),
           assets: { directory: join(selected.directory, 'server/public'), binding: 'ASSETS', run_worker_first: true,
