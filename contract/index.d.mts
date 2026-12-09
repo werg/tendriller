@@ -463,7 +463,7 @@ export interface RuntimeAgents {
   connectMcp(input: HostedMcpConnectInput): Promise<unknown>;
   /** Whether this page registered a disconnector (its app runs here); otherwise disconnecting needs an administrator device. */
   readonly canDisconnectMcp: boolean;
-  /** The page's administrator session removes the hosted identity from `$admission` (rotating the key), then the host forgets it. */
+  /** The page's administrator session removes the hosted identity from the page's roster (rotating the key), then the host forgets it. */
   registerMcpDisconnector(disconnector: (input: { readonly grantId: string }) => Promise<unknown>): () => void;
   disconnectMcp(input: { readonly grantId: string }): Promise<unknown>;
 }

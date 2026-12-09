@@ -387,7 +387,7 @@ export class Tendril extends DurableObject<Env> {
           const label = typeof body.label === "string" ? body.label.trim().slice(0, 100) || null : null;
           const email = validOptionalEmail(body.email);
           const view = typeof body.view === "string" ? body.view.trim() || null : null;
-          if (body.branch !== undefined && body.branch !== null) throw new HttpError(400, "branch_route_on_log", "A link's branch is a signed $publications route: create the link, then setRoute link:<id> (tendril source route <slug> link:<id> <branch>)");
+          if (body.branch !== undefined && body.branch !== null) throw new HttpError(400, "branch_route_on_log", "A link's branch is a signed route on the page log: create the link, then route it (tendril source route <slug> link:<id> <branch>)");
           const link = await this.createLink(body.role, label, parseShareExpiry(body.expires_in), false, () => {
             owns();
             const total = this.db.one<{ n: number }>("SELECT COUNT(*) AS n FROM links")?.n ?? 0;
@@ -1336,7 +1336,7 @@ export class Tendril extends DurableObject<Env> {
 
   /**
    * Redeem an on-log invite for a signed-in account (service-origin `/api/invites/redeem`):
-   * verify it against the signed `$admission` policy, record the use atomically (single use,
+   * verify it against the invite on the page log, record the use atomically (single use,
    * public caps) and admit the account to the page gate through the invite's own guest link.
    */
   private async claimInvite(req: Request): Promise<Response> {

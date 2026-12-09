@@ -12,7 +12,7 @@ export const UNDELIVERED_GRACE_MS = 10_000;
 /**
  * Only a confirmed on-log removal of this device's own key triggers a wipe. The admission
  * controller sets `selfRemoved` when the phase is `removed`, the key is on the verified
- * `$admission.admission.removed` list and two consecutive completed host control syncs
+ * removed list of the page's roster and two consecutive completed host control syncs
  * agreed. A host reply, a transient phase or a missing field never qualifies.
  */
 export function confirmedRemoval(state: unknown): boolean {

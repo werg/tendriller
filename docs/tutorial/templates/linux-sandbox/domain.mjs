@@ -6,7 +6,7 @@ import { agentPipe } from '@tendriller/kit/helpers/agent-pipe';
  * Pure deterministic QuickJS-NG reducer for Linux-on-Chronolog sandbox metadata:
  * tracks machine checkpoints (device state + complete `MerklePageFile` RAM, riscv64 or aarch64),
  * active OCI image overlay,
- * exposed ports, and `$admission`-guarded multiplayer lockstep driver handoff.
+ * exposed ports, and role-guarded multiplayer lockstep driver handoff.
  * Files live directly on the sibling `vfs` topic (`chronolog/vfs`).
  */
 const sandboxProgramSource = `
@@ -124,7 +124,7 @@ export const definition = defineApplication({
       command: 'setImage',
     }),
     setDriver: defineCommand({
-      description: 'Transfer interactive lockstep terminal/desktop control to an authorized actor ($admission writer).',
+      description: 'Transfer interactive lockstep terminal/desktop control to an authorized actor (a page writer).',
       input: {
         type: 'object',
         properties: {

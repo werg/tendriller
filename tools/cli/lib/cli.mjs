@@ -75,10 +75,10 @@ Workspace (one agent credential and signing key for many pages):
   source read <slug> <path> [--ref REF] Read one verified file of the page's Git source
   source branches <slug>                List published UI branches, access policies, participant routes, and source branch heads
   source branch-policy <slug> <branch> [--kind shared|personal] [--read all|members|restricted] [--owner-account ID] [--owner-key PK] [--read-accounts CSV] [--read-links CSV] [--read-keys CSV] [--read-groups CSV] [--hidden] [--clear]
-  source delete-branch <slug> <branch>  Delete a non-default published UI branch from $publications
+  source delete-branch <slug> <branch>  Delete a non-default published UI branch (withdraws its release and read policy)
   source route <slug> <target> [branch | --clear]  Bind or clear a default branch route (account:<id>, pk:<3904-hex>, invite:<32-hex>, or link:<id>)
   source delete-ref <slug> <ref>        Delete a non-default Git ref (e.g. a resolved refs/conflicts/... ref)
-  source default-branch <slug> <branch> Set the default branch of the page's source (and $publications if present)
+  source default-branch <slug> <branch> Set the default branch of the page's source (and of its releases)
   source checkout <slug> [dir] [--branch B] [--no-git]  Checkout self-hosted source into a Git repo (or plain directory with --no-git)
   source export <slug> [dir] [--branch B] [--ref REF]   Materialize self-hosted source into a plain directory without requiring git
   source push <slug> [dir] [--branch B] [--ref REF] [--message MSG] [--allow-unignored] [--snapshot]  Commit a non-Git folder into the Tendril's source topic

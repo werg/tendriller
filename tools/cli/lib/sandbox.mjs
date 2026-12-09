@@ -2,7 +2,7 @@
 // Unifies Linux-on-Chronolog (`TendrilMachine`, `TendrilSshServer`, `ProxyCommand`, Zero-VM SFTP,
 // `mountVfsDirectory`, OCI `linux/riscv64` layers, `devcontainer.json`, `fork`, `rewind`,
 // `hibernate`/`wake`, port exposure, durable SQLite storage, real Tendril page attachment,
-// ML-DSA-65 `$admission` auth, and remote ephemeral SSH over `app.signals`) into `tendril`.
+// ML-DSA-65 page-role auth, and remote ephemeral SSH over `app.signals`) into `tendril`.
 
 import { spawn } from 'node:child_process';
 import {
@@ -462,7 +462,7 @@ export async function runSandboxHostDaemon({
     });
   });
 
-  // Remote ephemeral SSH listener over Chronolog `app.signals` (PQ ML-DSA-65 + `$admission`!)
+  // Remote ephemeral SSH listener over Chronolog `app.signals` (PQ ML-DSA-65 + page roles)
   // Activated when attached to a real networked Tendril page (or explicitly forced).
   let ephemeralSshChannel = null;
   let ephemeralSshBridge = null;

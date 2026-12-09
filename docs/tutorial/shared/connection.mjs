@@ -1,4 +1,4 @@
-// Optional presentation controller for local owner opening, not a peer or history-admission authoring gate.
+// Optional presentation controller for local owner opening, not a peer authoring gate.
 // Loaded when first needed: the connection view stays importable without the runtime (Node tests)
 const homeLink = () => import('@tendriller/core/home-link');
 const pageHome = async configuration => (await homeLink()).pageHome(configuration);
@@ -71,7 +71,7 @@ function describeAccess(status, admission) {
   if (!phase && status?.canAuthor === false && status?.keyState !== 'ready' && status?.keyState !== 'public') {
     return { phase: 'key-required', title: 'Device attached; waiting for admission', detail: 'An online admitted device or agent that holds the page keys admits this device automatically (or an administrator device approves it in paranoid mode). Other admitted devices can keep writing; account access alone cannot decrypt data.' };
   }
-  return { phase: 'connected', ...(phase ? { admissionPhase: phase } : {}), title: 'Local session ready', detail: 'Save can store signed work with zero peers. Network delivery and optional history admission are separate.' };
+  return { phase: 'connected', ...(phase ? { admissionPhase: phase } : {}), title: 'Local session ready', detail: 'Save can store signed work with zero peers. Network delivery is separate.' };
 }
 
 /** Subscribe before reading the initial snapshot so a delayed reply cannot undo a live change. */
