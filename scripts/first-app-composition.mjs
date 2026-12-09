@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { basename } from 'node:path';
-import { packedArchive, FIRST_APP_PROFILES, verifyFirstAppProfiles, verifyBrowserSqlSession } from './release-composition.mjs';
+import { packedArchive, FIRST_APP_PROFILES, verifyFirstAppProfiles } from './release-composition.mjs';
 import { verifyRuntimeManifest } from './runtime-manifest.mjs';
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -61,16 +61,11 @@ export async function verifyFirstAppComposition({ release, composition, coreProo
     assert.equal(digest(bytes), component.sha256, `The actual ${role} archive does not match the first-app composition.`);
     assert.equal(bytes.length, component.size);
     const archive = packedArchive(archives[role]);
-    if (role === 'session-sql-browser') verifyBrowserSqlSession(archive, composition.chronolog.authority);
-    else {
-      const proof = archive.json('provenance.json'), source = composition.chronolog[role];
-      for (const key of ['repository', 'source', 'sourceTree', 'dirty']) assert.equal(proof[key], source[key]);
-      assert.equal(proof.profile, 'chronolog-interpretation-v1');
-      assert.equal(proof.format, role === 'authority' ? 'chronolog-authority-package/v3' : 'chronolog-peer-session-package/v3');
-      if (role === 'session') {
-        assert.equal(proof.zeroNativeBuild, true);
-      }
-    }
+    const proof = archive.json('provenance.json'), source = composition.chronolog[role];
+    for (const key of ['repository', 'source', 'sourceTree', 'dirty']) assert.equal(proof[key], source[key]);
+    assert.equal(proof.profile, 'chronolog-interpretation-v1');
+    assert.equal(proof.format, role === 'authority' ? 'chronolog-authority-package/v3' : 'chronolog-peer-session-package/v3');
+    if (role === 'session') assert.equal(proof.zeroNativeBuild, true);
   }
   const runtime = verifyRuntimeManifest(packedArchive(archives.runtime).json('assets/manifest.json'));
   assert.equal(runtime.id, composition.runtime, 'The packed runtime does not match the first-app runtime identity.');

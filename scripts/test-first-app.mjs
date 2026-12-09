@@ -29,13 +29,13 @@ const { values } = parseArgs({ options: {
   'native-workspace':{type:'boolean'},'native-only':{type:'boolean'},'sql-native-only':{type:'boolean'},'feedback-qualification':{type:'boolean'},'network-lab-profile':{type:'string'},
   report: { type: 'string' }, keep: { type: 'boolean' }, transport: { type: 'string', default: 'direct' },
 } });
-if (!values['session-archive'] && !values['first-app-archive']) throw Error('Use --first-app-archive FILE or explicit --session-archive FILE --authority-archive FILE. Explicit source qualification may select --profile events|sql; exact kits select their own profile.');
+if (!values['session-archive'] && !values['first-app-archive']) throw Error('Use --first-app-archive FILE or explicit --session-archive FILE --authority-archive FILE. Select --profile events|sql for the app to qualify.');
 if (values['session-archive'] && values['first-app-archive']) throw Error('Do not override the session in an immutable first-app kit');
 if (values['session-archive'] && !values['authority-archive']) throw Error('An explicitly selected session also needs its matching public --authority-archive');
 if (!['direct','relay'].includes(values.transport)) throw Error('Choose --transport direct or relay');
 const selectedKitProfile = values['first-app-archive'] ? JSON.parse((await execute('tar', ['-xOf', resolve(values['first-app-archive']), 'first-app-profile.json'], { maxBuffer: 16 * 1024 })).stdout) : null;
-if (selectedKitProfile && selectedKitProfile.profile !== 'universal' && values.profile) throw Error('An immutable kit selects first-app-profile.json; do not override its profile');
-const selectedProfile = selectedKitProfile?.profile === 'universal' ? (values.profile ?? 'events') : (selectedKitProfile?.profile ?? values.profile ?? 'events');
+if (selectedKitProfile && selectedKitProfile.profile !== 'universal') throw Error('The first-app kit must be the universal kit (first-app-profile.json profile universal)');
+const selectedProfile = values.profile ?? 'events';
 const profileSpec = FIRST_APP_PROFILES[selectedProfile];
 assert.ok(profileSpec, 'Select the supported events or sql profile');
 if (selectedKitProfile) assert.deepEqual({ session: selectedKitProfile.session, packages: selectedKitProfile.packages }, profileSpec, 'The kit profile must name the exact selected package roles');
@@ -119,12 +119,10 @@ try {
   if (values['first-app-archive']) {
     const archive = resolve(values['first-app-archive']);
     const release = await jsonFile(join(root, 'dist/manifest.json'));
-    const hasLegacySql = sqlBrowser && release.artifacts.some(item => item.role === 'first-app-sql');
-    const manifestKit = hasLegacySql ? release.first_apps?.sql : release.first_app;
-    const kitRole = hasLegacySql ? 'first-app-sql' : 'first-app';
-    const record = release.artifacts.find(item => item.role === kitRole && item.file === manifestKit?.file);
-    assert.ok(record, 'The release manifest must bind the selected first-app profile archive');
-    assert.ok([selectedProfile, 'universal'].includes(manifestKit.profile)); assert.deepEqual(manifestKit.packages, profileSpec.packages);
+    const manifestKit = release.first_app;
+    const record = release.artifacts.find(item => item.role === 'first-app' && item.file === manifestKit?.file);
+    assert.ok(record, 'The release manifest must bind the first-app archive');
+    assert.equal(manifestKit.profile, 'universal'); assert.deepEqual(manifestKit.packages, profileSpec.packages);
     assert.equal(sha256(await readFile(archive)), record.sha256, 'The selected first-app archive must match the release manifest');
     const composition = JSON.parse(await run('tar', ['-xOf', archive, 'composition.json']));
     assert.deepEqual(composition.profiles?.[selectedProfile], profileSpec);

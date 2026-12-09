@@ -108,7 +108,7 @@ test('universal first-app kit selects its single portable exact graph for both e
   const composition = readJson(join(f.root, 'dist/composition.json'));
   assert.deepEqual(composition.profiles.sql, { session: 'session', packages: ['sdk', 'kit', 'tools', 'authority', 'session'] });
   assert.deepEqual(composition.profiles.events, composition.profiles.sql);
-  assert.equal(manifest.first_apps.sql.file, manifest.first_app.file);
+  assert.equal(manifest.first_apps, undefined);
   const archive = join(f.root, 'dist', manifest.first_app.file);
   const entries = execFileSync('tar', ['-tzf', archive], { encoding: 'utf8' }).trim().split('\n');
   assert.deepEqual(JSON.parse(execFileSync('tar', ['-xOf', archive, 'first-app-profile.json'])), { profile: 'universal', ...composition.profiles.events });

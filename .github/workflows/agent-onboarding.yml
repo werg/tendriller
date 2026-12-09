@@ -63,7 +63,6 @@ jobs:
         with:
           name: sql-starter-qualification
           path: |
-            core/.results/first-app-sql.json
             core/test-results/e2e
           include-hidden-files: true
           if-no-files-found: ignore

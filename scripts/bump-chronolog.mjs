@@ -21,7 +21,7 @@ import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { gunzipSync } from 'node:zlib';
-import { readBrowserSqlPin, readSessionPin, validateSessionProvenance } from './session-pin.mjs';
+import { readLockedSessionArchive, readSessionPin, validateSessionProvenance } from './session-pin.mjs';
 
 const DEFAULT_PACKAGES = ['peer-session', 'authority', 'pack'];
 
@@ -301,8 +301,8 @@ export function bumpChronologPins(options) {
           stdio: 'inherit',
         });
         if (packages.includes('peer-session')) {
-          const browserPin = readBrowserSqlPin(resolvedTarget);
-          log(`Verified lockfile sha512 & archive pin (${browserPin.sha256.slice(0, 12)}...)`);
+          const lockedPin = readLockedSessionArchive(resolvedTarget);
+          log(`Verified lockfile sha512 & archive pin (${lockedPin.sha256.slice(0, 12)}...)`);
           if (!allowDirty) {
             const sessionPin = readSessionPin(resolvedTarget);
             log(`Verified session-pin provenance (source=${sessionPin.source})`);

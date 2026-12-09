@@ -131,19 +131,16 @@ export async function prepareGolden({ root, firstAppArchive, directory, port, pa
   for (const artifact of [...proof.artifacts, ...toolsProof.artifacts])
     assert.equal(sha256(await readFile(join(root, 'dist', artifact.file))), artifact.sha256, `Archive changed: ${artifact.file}`);
   const archive = resolve(firstAppArchive);
-  // One universal kit serves both app profiles (notes over events, inventory over SQL); a legacy
-  // split release ships a kit per profile.
+  // One universal kit serves both app profiles (notes over events, inventory over SQL)
   const kitProfile = JSON.parse(await run('tar', ['-xOf', archive, 'first-app-profile.json']));
-  assert.ok(['universal', profile].includes(kitProfile.profile), `The chaos harness needs the universal or ${profile} first-app kit, not ${kitProfile.profile}.`);
+  assert.equal(kitProfile.profile, 'universal', `The chaos harness needs the universal first-app kit, not ${kitProfile.profile}.`);
   assert.deepEqual({ session: kitProfile.session, packages: kitProfile.packages }, { session: profileSpec.session, packages: profileSpec.packages },
     `The ${kitProfile.profile} first-app kit must select the ${profile} profile's packages.`);
   const release = await jsonFile(join(root, 'dist/manifest.json'));
-  const legacySql = isSql && release.artifacts.some(item => item.role === 'first-app-sql');
-  const kitManifest = legacySql ? release.first_apps?.sql : release.first_app;
-  const role = legacySql ? 'first-app-sql' : 'first-app';
-  const record = release.artifacts.find(item => item.role === role && item.file === kitManifest?.file);
-  assert.ok(record, `The release manifest must bind the ${profile} first-app archive.`);
-  assert.ok(['universal', profile].includes(kitManifest.profile)); assert.deepEqual(kitManifest.packages, profileSpec.packages);
+  const kitManifest = release.first_app;
+  const record = release.artifacts.find(item => item.role === 'first-app' && item.file === kitManifest?.file);
+  assert.ok(record, 'The release manifest must bind the first-app archive.');
+  assert.equal(kitManifest.profile, 'universal'); assert.deepEqual(kitManifest.packages, profileSpec.packages);
   assert.equal(sha256(await readFile(archive)), record.sha256, 'The first-app archive must match the release manifest (rebuild artifacts).');
   const composition = JSON.parse(await run('tar', ['-xOf', archive, 'composition.json']));
   assert.deepEqual(composition.profiles?.[profile], profileSpec);

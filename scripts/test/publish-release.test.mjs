@@ -10,7 +10,6 @@ import { packTarGz } from '../../contract/archive.mjs';
 import { SEA_PLATFORMS, readSeaNodePin } from '../sea-node-pin.mjs';
 import { SEA_SENTINEL, seaFile, seaRole } from '../sea.mjs';
 import { adhocMachO } from './helpers/macho.mjs';
-import { browserSqlArchive } from './helpers/browser-sql-archive.mjs';
 
 const fakeGh = `#!/usr/bin/env node
 import {copyFileSync,existsSync,readFileSync,readdirSync,writeFileSync,appendFileSync} from 'node:fs';
@@ -97,7 +96,7 @@ function fixture(t) {
   const firstApp = { file: 'tendriller-first-app-1.2.3.tgz', profile: 'universal', packages: FIRST_APP_PROFILES.events.packages, build_dependency: 'esbuild@0.28.2' };
   const manifest = { format: 'tendriller-core-release', version: '1.2.3', contract: 3, runtime: composition.runtime,
     source_commit: source, source_tree: sourceTree, composition: { id: composition.id, file: 'composition.json' },
-    first_app: firstApp, first_apps: { sql: firstApp }, artifacts, sea: { node: sea.version, platforms: Object.keys(SEA_PLATFORMS) } };
+    first_app: firstApp, artifacts, sea: { node: sea.version, platforms: Object.keys(SEA_PLATFORMS) } };
   writeFileSync(join(root, 'dist/manifest.json'), JSON.stringify(manifest));
   const commands = () => existsSync(join(root, 'remote/commands.jsonl'))
     ? readFileSync(join(root, 'remote/commands.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : [];
