@@ -11,6 +11,7 @@ import { validateManifest } from '../lib/templates.mjs';
 const CHRONOLOG_OS = process.env.TENDRIL_SANDBOX_ROOT || resolve(import.meta.dirname, '../../../../chronolog-os');
 const TENDRILLER_ROOT = resolve(import.meta.dirname, '../../..');
 const CLI_BIN = resolve(import.meta.dirname, '../bin/tendril.mjs');
+const HAS_RUNTIME = existsSync(join(CHRONOLOG_OS, 'packages/sandbox/src/index.mjs'));
 const HAS_ALPINE = existsSync(join(CHRONOLOG_OS, 'artifacts/linux/alpine-riscv64-initramfs.cpio'));
 const HAS_ARM64 = existsSync(join(CHRONOLOG_OS, 'artifacts/linux/Image-arm64')) && existsSync(join(CHRONOLOG_OS, 'artifacts/linux/alpine-aarch64-initramfs.cpio'));
 
@@ -54,7 +55,7 @@ test('built-in linux-sandbox template validates cleanly and binds chronolog/vfs 
   assert.ok(domainSrc.includes('setDriver'));
 });
 
-test('remote ephemeral SSH over Chronolog app.signals enforces ML-DSA-65 $admission authorization', async () => {
+test('remote ephemeral SSH over Chronolog app.signals enforces ML-DSA-65 $admission authorization', { skip: !HAS_RUNTIME && 'needs a chronolog-os checkout (TENDRIL_SANDBOX_ROOT)' }, async () => {
   const rt = await loadSandboxRuntime();
   const subscribers = new Set();
   const makeSignalsApp = actorId => ({
