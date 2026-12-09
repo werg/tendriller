@@ -18,7 +18,7 @@ import {
 import { declaredGroups, groupDomainName, groupedTopics, logGroupPolicy } from './log-groups.mjs';
 import { forkOrigin, keepFollowPlace, seedForkLog } from './log-forks.mjs';
 import { linkPageToHome } from './log-home-keyring.mjs';
-import { followHomeDelegation, homeDelegationSource } from './log-home-delegation.mjs';
+import { followHomeDelegation, followRosterDelegation, homeDelegationSource, rosterDelegationSource } from './log-home-delegation.mjs';
 import { syncCentralAccess } from './log-central-access.mjs';
 import { retireInviteKeyrings } from './log-invite-keyring.mjs';
 
@@ -261,6 +261,9 @@ export function watchAccountRoles(app, refreshRoles, { delayMs = 2_000, onError 
  * - `homeSource`: the route to the Home log whose list of people the page follows (`homeLogId` in
  *   `log/page`; default: the page origin's `_tendril/log/home/*`; an agent passes its page API's
  *   `log/home/*`). An administrator's device (or a managing agent) sets following up.
+ * - `rosterSource`: the route to the team's roster log a team's page (or the team's Home) follows
+ *   (`rosterLogId` in `log/page`; default: the page origin's `_tendril/log/roster/*`; an agent
+ *   passes its page API's `log/roster/*`), set up the same way.
  *
  * - Central access: when the host offers its keyring (`centralAccess` in `log/page`), an
  *   administrator admits it as a key courier (session/log-central-access.mjs); `null` removes it.
@@ -280,7 +283,7 @@ export function watchAccountRoles(app, refreshRoles, { delayMs = 2_000, onError 
 export async function openLogPage({
   base, store, imports, topics, privateLog = true, sqliteDriver, sandbox, fetch: doFetch = fetch, signal, syncIntervalMs,
   identity: givenIdentity, pageInfo, attest, openLog, webSocket, definition, stateDefinition, inviteEmail: givenInviteEmail, homeSeal: givenHomeSeal,
-  homeSource: givenHomeSource, groups: givenGroups, forkSeed,
+  homeSource: givenHomeSource, rosterSource: givenRosterSource, groups: givenGroups, forkSeed,
 } = {}) {
   // Declared key groups (`tendril.json` "groups"): fixed when the log is created
   const groups = givenGroups ? declaredGroups({ groups: givenGroups }) : {};
@@ -437,14 +440,17 @@ export async function openLogPage({
       return body === undefined ? (await res.json()).seal ?? null : null;
     });
     // The owner's Home log through the page's host (`_tendril/log/home/*`; an agent's own route to
-    // it, `homeSource`): the page follows its list
+    // it, `homeSource`): the page follows its list. A team's page and the team's Home follow the
+    // team's roster log too (`_tendril/log/roster/*`, `rosterSource`)
     const homeSource = givenHomeSource ?? homeDelegationSource(base, pageFetch);
+    const rosterSource = givenRosterSource ?? rosterDelegationSource(base, pageFetch);
     // A device that joined a moment ago links once its own keys arrive (it seals them to Home's keyring)
     let linkRetry = null;
     const linkHome = async info => {
-      if (!info?.homeInbox && !info?.homeLogId) return;
+      if (!info?.homeInbox && !info?.homeLogId && !info?.rosterLogId) return;
       const home = info.homeLogId ? { logId: info.homeLogId, source: homeSource } : null;
-      const link = () => linkPageToHome(app, { homeInbox: info.homeInbox, seal: homeSeal, home }).catch(() => null);
+      const roster = info.rosterLogId ? { logId: info.rosterLogId, source: rosterSource } : null;
+      const link = () => linkPageToHome(app, { homeInbox: info.homeInbox, seal: homeSeal, home, roster }).catch(() => null);
       if ((await link())?.pending !== true || linkRetry) return;
       linkRetry = (async () => {
         for (let tries = 0; tries < 200 && app.status.phase !== 'closed'; tries++) {
@@ -455,9 +461,13 @@ export async function openLogPage({
       })();
     };
     await linkHome(page);
-    // Any member moves the page to Home's latest list (the host does too, as the page's central
-    // access keyring; on a paranoid page, or with central access off, only members do)
-    const followHome = () => followHomeDelegation(app, homeSource).catch(() => null);
+    // Any member moves the page to Home's latest list and its team's latest roster (the host does
+    // too, as the page's central access keyring; on a paranoid page, or with central access off,
+    // only members do)
+    const followHome = async () => {
+      await followHomeDelegation(app, homeSource).catch(() => null);
+      await followRosterDelegation(app, rosterSource).catch(() => null);
+    };
     await followHome();
     // Central access: admit the host's keyring the owner is offered (or remove a withdrawn one)
     await syncCentralAccess(app, page.centralAccess).catch(() => null);

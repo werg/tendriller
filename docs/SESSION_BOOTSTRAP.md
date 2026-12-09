@@ -138,7 +138,8 @@ on the page origin.
 | `PUT log/definition` | page, agent | Owner; agent with `host:manage` | The application's commands and queries, for hosted MCP |
 | `POST log/invite-email` | page, agent | Owner; agent with `host:manage` | `{inviteId, email}`: bind a log invite to an email address; returns the service's invite link |
 | `GET`/`PUT`/`DELETE log/central-access` | page | Page owner | Central access status; turn it on (a new secret) or off (the keyring is removed and the keys rotate) |
-| `POST log/home/<method>` | page | Page devices | The owner's Home log (`genesisOf`, `readExportedView`, `takeoversOf`), for following Home's delegation view |
+| `POST log/home/<method>` | page, agent | Page devices; agent with `host:manage` | The owner's Home log (`genesisOf`, `readExportedView`, `takeoversOf`), for following Home's delegation view |
+| `POST log/roster/<method>` | page, agent | Team members (on the team's Home); page devices; agent with `host:manage` | The team's roster log (the same methods), for following the team's roster view on the team's Home and pages |
 | `GET`/`PUT log/home-seal` | page, agent | Anyone reads; owner or agent with `host:manage` stores | The page's Home keyring secret sealed to the owner's Home inbox key |
 | `POST log/assets` | page, agent | Owner; agent with `publication:write` | `{have}` answers the release files the host is `missing`; `{assets}` stores them |
 | `POST log/bootstrap-release` | agent | Agent with `publication:write` | Before the page has a log: the release the host serves until the log names one |

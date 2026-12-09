@@ -1,31 +1,33 @@
-// Home's list of people as the source of truth for its linked pages (docs/design/HOME_KEYRING.md,
-// "Access through Home").
+// Home's list of people and the team's roster as the source of truth for linked pages
+// (docs/design/HOME_KEYRING.md, "Access through Home").
 //
-// A Home (Personal, or a team's) publishes a Chronolog delegation view (`delegation`, entries `account:<id>`) of the
-// people who hold access through it; each linked page log imports it under `home` and delegates to
-// it (session/log-home-delegation.mjs). Chronolog verifies every cut a page takes against Home's
-// sequencer signature. This file is what the host adds:
+// A Home (Personal, or a team's) publishes a Chronolog delegation view (`delegation`, entries
+// `account:<id>`) of the people its own log names; each linked page log imports it under `home` and
+// delegates to it (session/log-home-delegation.mjs). A team's Home object also keeps the team's
+// roster log (team-roster.ts), whose view the host publishes whenever the roster changes; a team's
+// Home and its pages import it under `roster` and delegate to it too. Chronolog verifies every cut
+// a log takes against the source sequencer's signature. This file is what the host adds:
 //
-// - The page's route to its owner's Home log (`_tendril/log/home/<method>` on the page origin):
-//   `genesisOf`, `readExportedView` of the delegation view and `takeoversOf`, forwarded to Home's
-//   Durable Object, which answers only pages its own account owns.
-// - Push: a page that follows Home subscribes with Home's object; after Home publishes a cut, Home's
-//   object tells each follower, and the page moves to the cut as its central-access keyring (a
-//   member, which may relay a cut), so a removal reaches pages with no device online. Paranoid pages
-//   and pages with central access off are moved by their member devices as they open.
+// - The page's route to those logs (`_tendril/log/home/<method>`, `_tendril/log/roster/<method>` on
+//   the page origin): `genesisOf`, `readExportedView` of the view and `takeoversOf`, forwarded to
+//   Home's Durable Object, which answers only its own pages (a roster: only its team's pages). On a
+//   team's Home the roster route is served there, to the team's members and managing agents.
+// - Push: a page that follows Home or the roster subscribes with Home's object; after a new cut
+//   (Home's devices publish Home's, the host publishes the roster's), Home's object tells each
+//   follower, and the page moves to the cut as its central-access keyring (a member, which may
+//   relay a cut), so a removal reaches pages with no device online. Home's own log moves to each
+//   roster cut the same way. Paranoid pages and pages with central access off are moved by their
+//   member devices as they open.
 // - Privacy: Home's view is served on Home's origin only to Home's owner and to the accounts it
-//   lists (log-service.ts), and through the internal routes only to the owner's own pages.
-// - Host access: an account a page's verified delegation lists may sign in on the page. A page
+//   lists, the roster's only through the roster route (log-service.ts), and both through the
+//   internal routes only to Home's own pages.
+// - Host access: an account a page's verified delegations list may sign in on the page. A page
 //   that follows Home has no default join role (session/log-home-delegation.mjs), so once a later
 //   cut drops an account its devices hold no role on the page's log itself, and the host's mirror
 //   of who may sign in (`member_account_ids`, log-service.ts) follows the log's effective roles:
 //   the host keeps no list of its own and refuses nothing the log would grant.
-// - Team pages: a page a team owns follows the team's (organization) Home, as a personal page
-//   follows its owner's Personal Home (`homeOfPage`).
-// - An organization Home's roster (`_tendril/log/roster` on its origin, `teamRoster`): the team's
-//   active members and their roster roles, which an administrator's Home device sets as account
-//   roles on Home's log and takes away when a member leaves. The host's roster thereby drives page
-//   roles through Home, capped by each page's delegation `maxRole`.
+// - Team pages: a page a team owns follows the team's (organization) Home and roster, as a personal
+//   page follows its owner's Personal Home (`homeOfPage`).
 
 import type { Tendril } from './tendril';
 import { HttpError, json, readJson } from './http';
@@ -33,10 +35,11 @@ import { isCanonicalPersonalHome, personalHomeId } from './home-tendrils';
 import { TENDRIL_ID_RE } from './ids';
 import { advanceDelegationAsKeyring, logServiceHost, logWire, pageLogId, pageLogRegisters, type DelegationSource } from './log-service';
 import { centralKeyringSecret } from './central-access';
+import { TEAM_ROSTER_ALIAS, TEAM_ROSTER_VIEW, ensureTeamRosterLog, isTeamMember, publishTeamRoster } from './team-roster';
 
 /** The view Home publishes (session/log-home-delegation.mjs `HOME_DELEGATION_VIEW`). */
 export const HOME_DELEGATION_VIEW = 'delegation';
-/** The methods a page reaches Home's log with. */
+/** The methods a page reaches Home's log and its team's roster log with. */
 const HOME_LOG_METHODS = new Set(['genesisOf', 'readExportedView', 'takeoversOf']);
 const LOG_ID_RE = /^[0-9a-f]{64}$/u;
 const FOLLOWERS_KEY = 'home_delegation_followers';
@@ -48,7 +51,6 @@ const SUBSCRIBED_KEY = 'home_delegation_subscribed';
 interface DelegationRegisters {
   readonly delegations?: ReadonlyMap<string, { readonly maxRole: string }>;
   readonly imports: ReadonlyMap<string, { readonly sourceLogId: string; readonly height: number; readonly cutTimeMs?: number; readonly grants?: ReadonlyMap<string, { readonly role: string; readonly expiresAtMs?: number }> }>;
-  readonly accountRoles: ReadonlyMap<string, unknown>;
 }
 
 /** The accounts the page log's delegations list now (their grants not lapsed). */
@@ -62,10 +64,15 @@ export function delegatedAccounts(regs: DelegationRegisters, nowMs: number): Set
   return out;
 }
 
-/** The page's delegation to its Home (alias `home`), as Home's access sheet shows it. */
-export function homeDelegationSummary(regs: DelegationRegisters): { sourceLogId: string; maxRole: string; height: number; cutTimeMs: number | null; grants: number } | null {
-  const d = regs.delegations?.get('home');
-  const imp = regs.imports.get('home');
+/** The aliases a page follows its Home and its team's roster under. */
+type FollowedAlias = 'home' | typeof TEAM_ROSTER_ALIAS;
+const FOLLOWED: readonly FollowedAlias[] = ['home', TEAM_ROSTER_ALIAS];
+
+/** The page's delegation under `alias` (Home's list, `home`; the team's roster, `roster`), as Home's access sheet shows it. */
+export function delegationSummary(regs: unknown, alias: FollowedAlias): { sourceLogId: string; maxRole: string; height: number; cutTimeMs: number | null; grants: number } | null {
+  const r = regs as DelegationRegisters;
+  const d = r.delegations?.get(alias);
+  const imp = r.imports.get(alias);
   if (!d || !imp) return null;
   return { sourceLogId: imp.sourceLogId, maxRole: d.maxRole, height: imp.height, cutTimeMs: imp.cutTimeMs ?? null, grants: imp.grants?.size ?? 0 };
 }
@@ -73,12 +80,12 @@ export function homeDelegationSummary(regs: DelegationRegisters): { sourceLogId:
 /**
  * After a settled authority change of the page log: the accounts its delegations list (they may
  * sign in on the page before their first device joins). Subscribes the page with its Home when it
- * follows one.
+ * follows Home's list or the team's roster.
  */
 export function noteHomeDelegation(t: Tendril, regs: DelegationRegisters): Set<string> {
   const listed = delegatedAccounts(regs, t.now());
-  const source = regs.delegations?.has('home') ? regs.imports.get('home')?.sourceLogId : undefined;
-  if (source && t.db.get<string | null>(SUBSCRIBED_KEY, null) !== source) scheduleSubscribe(t, source);
+  const sources = FOLLOWED.flatMap(alias => (regs.delegations?.has(alias) ? [regs.imports.get(alias)?.sourceLogId ?? ''] : [])).filter(Boolean).sort().join(',');
+  if (sources && t.db.get<string | null>(SUBSCRIBED_KEY, null) !== sources) scheduleSubscribe(t, sources);
   return listed;
 }
 
@@ -93,26 +100,39 @@ async function internal<T>(t: Tendril, id: string, path: string, body: unknown):
   return data;
 }
 
+/** The Home a page follows: its object, Home's log (null before it has one) and, on a team's page, the team's roster log. */
+export interface PageHome { readonly tendrilId: string; readonly logId: string | null; readonly rosterLogId: string | null }
+
 /**
- * The Home whose list this page follows (its object and its log), cached for a few minutes; null
- * without one: a team's page follows the team's Home, any other page its owner's Personal Home.
+ * The Home whose list this page follows (its object, its log and its team's roster log), cached
+ * for a few minutes; null without one: a team's page follows the team's Home, any other page its
+ * owner's Personal Home.
  */
-export async function homeOfPage(t: Tendril): Promise<{ tendrilId: string; logId: string } | null> {
+export async function homeOfPage(t: Tendril): Promise<PageHome | null> {
   const owner = t.db.get<string | null>('owner_account', null);
   if (!owner || !t.env.ACCOUNTS) return null;
-  const cached = t.db.get<{ tendrilId: string; logId: string; owner: string; at: number } | null>(HOME_CACHE_KEY, null);
-  if (cached && cached.owner === owner && t.now() - cached.at < HOME_CACHE_MS) return { tendrilId: cached.tendrilId, logId: cached.logId };
+  const cached = t.db.get<(PageHome & { owner: string; at: number }) | null>(HOME_CACHE_KEY, null);
+  if (cached && cached.owner === owner && t.now() - cached.at < HOME_CACHE_MS) {
+    return { tendrilId: cached.tendrilId, logId: cached.logId, rosterLogId: cached.rosterLogId };
+  }
   const team = await t.env.ACCOUNTS.prepare('SELECT tm.home_tendril_id AS home FROM tendrils p JOIN teams tm ON tm.id = p.owner_team_id WHERE p.id = ?')
     .bind(t.tid).first<string | null>('home').catch(() => null);
   const homeId = team ?? await personalHomeId(t.env, owner).catch(() => null);
   if (!homeId || homeId === t.tid) return null;
-  const { logId } = await internal<{ logId: string | null }>(t, homeId, 'info', { pageId: t.tid }).catch(() => ({ logId: null }));
-  if (!logId || !LOG_ID_RE.test(logId)) return null;
-  t.db.set(HOME_CACHE_KEY, { tendrilId: homeId, logId, owner, at: t.now() });
-  return { tendrilId: homeId, logId };
+  const info = await internal<{ logId: string | null; rosterLogId?: string | null }>(t, homeId, 'info', { pageId: t.tid }).catch(() => null);
+  const logId = info?.logId && LOG_ID_RE.test(info.logId) ? info.logId : null;
+  const rosterLogId = info?.rosterLogId && LOG_ID_RE.test(info.rosterLogId) ? info.rosterLogId : null;
+  if (logId === null && rosterLogId === null) return null;
+  t.db.set(HOME_CACHE_KEY, { tendrilId: homeId, logId, rosterLogId, owner, at: t.now() });
+  return { tendrilId: homeId, logId, rosterLogId };
 }
 
-/** Home's log service as this page reaches it (Home's object answers only its account's pages). */
+/** The team roster log this page follows: its own on a team's Home (made on first ask), its team's on a team's page; else null. */
+export async function rosterLogIdOfPage(t: Tendril): Promise<string | null> {
+  return (await ensureTeamRosterLog(t)) ?? (await homeOfPage(t))?.rosterLogId ?? null;
+}
+
+/** A source log as this page reaches it through its Home's object (which answers only its own pages). */
 function homeSource(t: Tendril, home: { tendrilId: string }): DelegationSource {
   const call = async (method: string, args: unknown[]) => {
     const { wire } = await internal<{ wire: string }>(t, home.tendrilId, 'read', { pageId: t.tid, method, args: logWire.encode(args) });
@@ -127,26 +147,57 @@ function homeSource(t: Tendril, home: { tendrilId: string }): DelegationSource {
   } as DelegationSource;
 }
 
+/** This object's own service, for its own log following the roster log next to it (the same three methods). */
+function localSource(t: Tendril): DelegationSource {
+  const service = logServiceHost(t).service;
+  return {
+    genesisOf: logId => service.genesisOf(logId),
+    takeoversOf: logId => service.takeoversOf(logId),
+    readExportedView: (logId, viewName, atHeight) => service.readExportedView(logId, viewName, atHeight),
+  } as DelegationSource;
+}
+
+/** Whether a call `(method, args)` reads only `logId`'s `view` (or its genesis and takeovers). */
+const readsOnly = (method: string, args: unknown, logId: string | null, view: string) =>
+  logId !== null && Array.isArray(args) && args[0] === logId && (method !== 'readExportedView' || args[1] === view);
+
 /**
- * `POST /log/home/<method>` on the page origin, for the page's devices (and `log/home/<method>` of a
- * granted agent's page API): Home's genesis, takeovers and delegation view. The page's owner and an
- * agent that manages the page may always ask (to set following up); anyone else signed in on the
- * page only while the page follows that Home (its log then holds the same grants anyway).
+ * `POST /log/home/<method>` and `/log/roster/<method>` on the page origin, for the page's devices
+ * (and `log/home|roster/<method>` of a granted agent's page API): the genesis, takeovers and
+ * delegation view of the page's Home or of its team's roster. The page's owner and an agent that
+ * manages the page may always ask (to set following up); anyone else signed in on the page only
+ * while the page follows that log (its log then holds the same grants anyway). On a team's Home
+ * the roster log is next to Home's own: its team's active members and managing agents read it.
  */
-export async function handlePageHomeLog(t: Tendril, req: Request, method: string, principal: { role: string; accountId: string | null; manage?: boolean }): Promise<Response> {
-  if (!HOME_LOG_METHODS.has(method)) return logWire.response(404, { error: `LOG_METHOD_UNKNOWN: home/${method}` });
+export async function handleDelegationSourceLog(t: Tendril, req: Request, which: 'home' | 'roster', method: string, principal: { role: string; accountId: string | null; manage?: boolean }): Promise<Response> {
+  if ((which !== 'home' && which !== 'roster') || !HOME_LOG_METHODS.has(method)) return logWire.response(404, { error: `LOG_METHOD_UNKNOWN: ${which}/${method}` });
   if (req.method !== 'POST') return logWire.response(405, { error: 'LOG_METHOD_NOT_ALLOWED: use POST' });
-  if (!principal.accountId) throw new HttpError(401, 'unauthorized', 'Sign in to reach this page\'s Home');
+  if (!principal.accountId) throw new HttpError(401, 'unauthorized', `Sign in to reach this page's ${which === 'home' ? 'Home' : 'team roster'}`);
+  const text = await req.text();
+  if (text.length > 64 * 1024) return logWire.response(413, { error: 'LOG_BODY_TOO_LARGE' });
+  if (which === 'roster') {
+    const own = await ensureTeamRosterLog(t);
+    if (own !== null) {
+      if (principal.manage !== true && !(await isTeamMember(t, principal.accountId))) throw new HttpError(403, 'forbidden', "Only the team's members read its roster");
+      let args: unknown;
+      try { args = logWire.decode(text); } catch { return logWire.response(400, { error: 'LOG_WIRE_MALFORMED: the body is not wire JSON' }); }
+      if (!readsOnly(method, args, own, TEAM_ROSTER_VIEW)) return logWire.response(403, { error: "FORBIDDEN: this route reads only the team's roster" });
+      try {
+        return logWire.response(200, { result: await logServiceHost(t).call(method as never, args as unknown[]) });
+      } catch (error) {
+        return logWire.response(400, { error: error instanceof Error ? error.message : String(error) });
+      }
+    }
+  }
   const home = await homeOfPage(t);
-  if (!home) return logWire.response(404, { error: 'HOME_NOT_FOUND: this page has no Home to follow' });
+  const sourceLogId = which === 'home' ? home?.logId : home?.rosterLogId;
+  if (!home || !sourceLogId) return logWire.response(404, { error: which === 'home' ? 'HOME_NOT_FOUND: this page has no Home to follow' : 'ROSTER_NOT_FOUND: this page has no team roster to follow' });
   // The owner, or an agent that manages the page (it sets following up), may always ask
   if (principal.role !== 'owner' && principal.manage !== true) {
     const regs = await pageLogRegisters(t);
-    const follows = regs !== null && homeDelegationSummary(regs as unknown as DelegationRegisters)?.sourceLogId === home.logId;
-    if (!follows) throw new HttpError(403, 'forbidden', 'This page does not follow its owner\'s Home');
+    const follows = regs !== null && delegationSummary(regs, which)?.sourceLogId === sourceLogId;
+    if (!follows) throw new HttpError(403, 'forbidden', which === 'home' ? "This page does not follow its owner's Home" : "This page does not follow its team's roster");
   }
-  const text = await req.text();
-  if (text.length > 64 * 1024) return logWire.response(413, { error: 'LOG_BODY_TOO_LARGE' });
   const { wire } = await internal<{ wire: string }>(t, home.tendrilId, 'read', { pageId: t.tid, method, args: text });
   return new Response(wire, { status: 200, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
 }
@@ -154,48 +205,52 @@ export async function handlePageHomeLog(t: Tendril, req: Request, method: string
 // --- Home's object ---
 
 /**
- * Whether `pageId` follows this Home: a page of the account whose canonical Personal Home this
- * object is, or a page of the team whose Home this object is.
+ * Whether `pageId` follows this Home: `team`, a page of the team whose Home this object is;
+ * `personal`, a page of the account whose canonical Personal Home this object is; else null.
  */
-async function ownPage(t: Tendril, pageId: unknown): Promise<boolean> {
-  if (typeof pageId !== 'string' || !TENDRIL_ID_RE.test(pageId) || pageId === t.tid || !t.env.ACCOUNTS) return false;
+async function ownPage(t: Tendril, pageId: unknown): Promise<'team' | 'personal' | null> {
+  if (typeof pageId !== 'string' || !TENDRIL_ID_RE.test(pageId) || pageId === t.tid || !t.env.ACCOUNTS) return null;
   const team = await t.env.ACCOUNTS.prepare('SELECT 1 AS ok FROM tendrils p JOIN teams tm ON tm.id = p.owner_team_id WHERE p.id = ? AND tm.home_tendril_id = ?')
     .bind(pageId, t.tid).first();
-  if (team) return true;
+  if (team) return 'team';
   const owner = t.db.get<string | null>('owner_account', null);
-  if (!owner || !(await isCanonicalPersonalHome(t.env, owner, t.tid))) return false;
+  if (!owner || !(await isCanonicalPersonalHome(t.env, owner, t.tid))) return null;
   // A team's page follows its team's Home, not its creator's
   const row = await t.env.ACCOUNTS.prepare('SELECT 1 AS ok FROM tendrils WHERE id = ? AND owner_account = ? AND owner_team_id IS NULL').bind(pageId, owner).first();
-  return Boolean(row);
+  return row ? 'personal' : null;
 }
 
 /**
- * Internal routes between a Home's object and its account's pages' objects (`/home-delegation/*`):
- * `info` and `read` (Home's log id; its genesis, takeovers and delegation view), `subscribe` (a
- * page that follows Home), and on a page `advance` (Home published a cut).
+ * Internal routes between a Home's object and its pages' objects (`/home-delegation/*`): `info`
+ * and `read` (Home's log id and its team's roster log id; their genesis, takeovers and views),
+ * `subscribe` (a page that follows Home or the roster), on a page `advance` (a new cut to move
+ * to), and on a team's Home `roster` (teams.ts: the roster changed).
  */
 export async function handleHomeDelegationInternal(t: Tendril, req: Request, url: URL): Promise<Response> {
   if (req.method !== 'POST') throw new HttpError(405, 'method_not_allowed');
-  const body = await readJson(req, 128 * 1024) as { pageId?: unknown; method?: unknown; args?: unknown; homeLogId?: unknown };
+  const body = await readJson(req, 128 * 1024) as { pageId?: unknown; method?: unknown; args?: unknown; sourceLogId?: unknown };
   const sub = url.pathname.slice('/home-delegation/'.length);
-  if (sub === 'advance') return json(await advanceFromHome(t, body.homeLogId));
-  if (!(await ownPage(t, body.pageId))) throw new HttpError(403, 'forbidden', 'Not a page of this Home\'s account');
+  if (sub === 'advance') return json(await advanceFollowedLog(t, body.sourceLogId));
+  if (sub === 'roster') return json(await teamRosterChanged(t));
+  const kind = await ownPage(t, body.pageId);
+  if (!kind) throw new HttpError(403, 'forbidden', 'Not a page of this Home');
   const logId = pageLogId(t);
-  if (sub === 'info') return json({ logId });
-  if (logId === null) throw new HttpError(404, 'not_found', 'This Home has no log yet');
+  const rosterLogId = kind === 'team' ? await ensureTeamRosterLog(t) : null;
+  if (sub === 'info') return json({ logId, rosterLogId });
+  if (logId === null && rosterLogId === null) throw new HttpError(404, 'not_found', 'This Home has no log yet');
   if (sub === 'subscribe') {
     const now = t.now();
     const followers = t.db.get<{ pageId: string; at: number }[]>(FOLLOWERS_KEY, []).filter(f => f.pageId !== body.pageId);
     followers.push({ pageId: body.pageId as string, at: now });
     t.db.set(FOLLOWERS_KEY, followers.slice(-FOLLOWERS_MAX));
-    return json({ subscribed: true, logId });
+    return json({ subscribed: true, logId, rosterLogId });
   }
   if (sub === 'read') {
     const method = String(body.method);
     if (!HOME_LOG_METHODS.has(method) || typeof body.args !== 'string') throw new HttpError(400, 'bad_request', 'Unknown Home log method');
     const args = logWire.decode(body.args) as unknown[];
-    if (!Array.isArray(args) || args[0] !== logId || (method === 'readExportedView' && args[1] !== HOME_DELEGATION_VIEW)) {
-      return json({ wire: logWire.encode({ error: 'FORBIDDEN: a page reads only its Home\'s delegation view' }) });
+    if (!readsOnly(method, args, logId, HOME_DELEGATION_VIEW) && !readsOnly(method, args, rosterLogId, TEAM_ROSTER_VIEW)) {
+      return json({ wire: logWire.encode({ error: "FORBIDDEN: a page reads only its Home's delegation view and its team's roster" }) });
     }
     try {
       return json({ wire: logWire.encode({ result: await logServiceHost(t).call(method as never, args) }) });
@@ -206,74 +261,71 @@ export async function handleHomeDelegationInternal(t: Tendril, req: Request, url
   throw new HttpError(404, 'not_found');
 }
 
+/** Tell every page that follows this Home about a new cut of `sourceLogId` (Home's log or its roster log). */
+async function pushToFollowers(t: Tendril, sourceLogId: string): Promise<void> {
+  const followers = t.db.get<{ pageId: string; at: number }[]>(FOLLOWERS_KEY, []);
+  if (!followers.length) return;
+  const gone = new Set<string>();
+  await Promise.all(followers.map(async f => {
+    const res = await internal<{ following?: boolean }>(t, f.pageId, 'advance', { sourceLogId }).catch(() => null);
+    if (res && res.following === false) gone.add(f.pageId);
+  }));
+  if (gone.size) t.db.set(FOLLOWERS_KEY, t.db.get<{ pageId: string; at: number }[]>(FOLLOWERS_KEY, []).filter(f => !gone.has(f.pageId)));
+}
+
 /** After Home published a cut of its view: tell every page that follows it (once the call returned). */
 export function scheduleHomeDelegationPush(t: Tendril): void {
-  const followers = t.db.get<{ pageId: string; at: number }[]>(FOLLOWERS_KEY, []);
   const logId = pageLogId(t);
-  if (!followers.length || logId === null) return;
-  t.ctx.waitUntil(new Promise<void>(resolve => setTimeout(resolve, 0)).then(async () => {
-    const gone = new Set<string>();
-    await Promise.all(followers.map(async f => {
-      const res = await internal<{ following?: boolean }>(t, f.pageId, 'advance', { homeLogId: logId }).catch(() => null);
-      if (res && res.following === false) gone.add(f.pageId);
-    }));
-    if (gone.size) t.db.set(FOLLOWERS_KEY, t.db.get<{ pageId: string; at: number }[]>(FOLLOWERS_KEY, []).filter(f => !gone.has(f.pageId)));
-  }).then(() => undefined, () => undefined));
+  if (logId === null) return;
+  t.ctx.waitUntil(new Promise<void>(resolve => setTimeout(resolve, 0)).then(() => pushToFollowers(t, logId)).then(() => undefined, () => undefined));
 }
 
-function scheduleSubscribe(t: Tendril, sourceLogId: string): void {
+/**
+ * On a team's Home, after its roster changed (teams.ts): publish the roster log's next cut, move
+ * Home's own log to it (as Home's central keyring) and every page that follows it, before
+ * answering, so a departure takes effect with no device online.
+ */
+export async function teamRosterChanged(t: Tendril): Promise<{ logId: string | null; height?: number; published: boolean }> {
+  const out = await publishTeamRoster(t);
+  if (!out) return { logId: null, published: false };
+  if (out.published) {
+    await advanceFollowedLog(t, out.logId, localSource(t)).catch(() => null);
+    await pushToFollowers(t, out.logId);
+  }
+  return out;
+}
+
+function scheduleSubscribe(t: Tendril, sources: string): void {
   t.ctx.waitUntil(new Promise<void>(resolve => setTimeout(resolve, 0)).then(async () => {
     const home = await homeOfPage(t);
-    if (!home || home.logId !== sourceLogId) return;
+    if (!home || !sources.split(',').every(id => id === home.logId || id === home.rosterLogId)) return;
     await internal(t, home.tendrilId, 'subscribe', { pageId: t.tid });
-    t.db.set(SUBSCRIBED_KEY, sourceLogId);
+    t.db.set(SUBSCRIBED_KEY, sources);
   }).then(() => undefined, () => undefined));
 }
 
 /**
- * On a page: Home published a cut. Move the page's delegation to it as the page's central-access
- * keyring, when the page follows that Home and keeps central access (never on a paranoid page;
- * its members move it as they open). Answers `{ following }` so Home forgets pages that stopped.
+ * On a page (or a team's Home itself, given `source`): a new cut of `sourceLogId`, which the page
+ * follows as Home's list (`home`) or its team's roster (`roster`). Move the page's delegation to it
+ * as the page's central-access keyring, when the page keeps central access (never on a paranoid
+ * page; its members move it as they open). Answers `{ following }` (whether the page follows
+ * either) so Home forgets pages that stopped.
  */
-export async function advanceFromHome(t: Tendril, homeLogId: unknown): Promise<{ following: boolean; height?: number }> {
-  if (typeof homeLogId !== 'string' || !LOG_ID_RE.test(homeLogId)) throw new HttpError(400, 'bad_request', 'homeLogId');
+export async function advanceFollowedLog(t: Tendril, sourceLogId: unknown, source?: DelegationSource): Promise<{ following: boolean; height?: number }> {
+  if (typeof sourceLogId !== 'string' || !LOG_ID_RE.test(sourceLogId)) throw new HttpError(400, 'bad_request', 'sourceLogId');
   const regs = await pageLogRegisters(t);
-  if (regs === null || homeDelegationSummary(regs as unknown as DelegationRegisters)?.sourceLogId !== homeLogId) return { following: false };
-  if (regs.admissionMode === 'approval') return { following: true };
+  if (regs === null) return { following: false };
+  const following = FOLLOWED.some(alias => delegationSummary(regs, alias) !== null);
+  const alias = FOLLOWED.find(a => delegationSummary(regs, a)?.sourceLogId === sourceLogId);
+  if (!alias || regs.admissionMode === 'approval') return { following };
   const secret = centralKeyringSecret(t, regs);
-  const home = secret ? await homeOfPage(t) : null;
-  if (!secret || !home || home.logId !== homeLogId) return { following: true };
-  const height = await advanceDelegationAsKeyring(t, secret, 'home', homeSource(t, home));
-  return { following: true, ...(height !== null ? { height } : {}) };
-}
-
-/** An organization member's role on the host's roster (`team_members.role`). */
-export type RosterRole = 'owner' | 'admin' | 'member' | 'billing';
-
-/**
- * The roster of the organization whose Home this page is: the team's active members (not expired)
- * with their roster roles, sorted by account. Null for any other page (a Personal Home, any page).
- */
-export async function teamRoster(t: Tendril): Promise<{ team: string; members: { accountId: string; role: RosterRole }[] } | null> {
-  if (!t.env.ACCOUNTS) return null;
-  const team = await t.env.ACCOUNTS.prepare('SELECT id, slug FROM teams WHERE home_tendril_id = ?').bind(t.tid).first<{ id: string; slug: string }>();
-  if (!team) return null;
-  const rows = await t.env.ACCOUNTS.prepare(
-    'SELECT account_id, role FROM team_members WHERE team_id = ? AND (expires_at IS NULL OR expires_at > ?) ORDER BY account_id',
-  ).bind(team.id, t.now()).all<{ account_id: string; role: RosterRole }>();
-  return { team: team.slug, members: (rows.results ?? []).map(r => ({ accountId: r.account_id, role: r.role })) };
-}
-
-/**
- * `GET _tendril/log/roster`: an organization Home's roster, for its devices (any active member of
- * the organization, who may list its members anyway) and an agent that manages Home. `{ roster:
- * null }` on every other page, so a Personal Home's devices learn they follow no roster.
- */
-export async function handleTeamRoster(t: Tendril, req: Request, principal: { accountId: string | null; manage?: boolean }): Promise<Response> {
-  if (req.method !== 'GET') throw new HttpError(405, 'method_not_allowed');
-  const roster = await teamRoster(t);
-  if (roster === null) return json({ roster: null }, 200, { 'Cache-Control': 'no-store' });
-  const member = principal.accountId !== null && roster.members.some(m => m.accountId === principal.accountId);
-  if (!member && !principal.manage) throw new HttpError(403, 'forbidden', "Only the organization's members read its roster");
-  return json({ roster }, 200, { 'Cache-Control': 'no-store' });
+  if (!secret) return { following };
+  let from = source;
+  if (!from) {
+    const home = await homeOfPage(t);
+    if (!home || (alias === 'home' ? home.logId : home.rosterLogId) !== sourceLogId) return { following };
+    from = homeSource(t, home);
+  }
+  const height = await advanceDelegationAsKeyring(t, secret, alias, from);
+  return { following, ...(height !== null ? { height } : {}) };
 }

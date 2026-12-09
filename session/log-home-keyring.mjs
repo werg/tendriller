@@ -13,7 +13,7 @@
 import { bytesToHex, createLogIdentity } from '@chronolog/peer-session';
 import { openKeyBytes, sealKeyBytes } from '../contract/key-envelope.mjs';
 import { deriveKeyringSeeds } from '../contract/keyring.mjs';
-import { delegateToHome } from './log-home-delegation.mjs';
+import { delegateToHome, delegateToRoster } from './log-home-delegation.mjs';
 
 export const HOME_KEYRING_ACCOUNT = 'keyring:home';
 /** Home manages the page's access through its keyring: it is one of the page's owners. */
@@ -51,12 +51,17 @@ const wipe = keyring => { keyring.signingSeed.fill(0); keyring.wrapSecretKey.fil
  * grants and takes back the people's roles on the page, checked by the page's own log. That part
  * needs no keyring, so a paranoid page follows Home too (its listed accounts skip approval). The
  * keyring stays: delegation grants roles, the keyring (and central access) carries the keys.
- * The result carries `delegation` (`delegateToHome`'s) when `home` was given.
+ * With `roster` (`{ logId, source }`: the team's roster log, server/src/team-roster.ts, and the
+ * route to it) a team's page, or a team's Home itself, follows the team's roster the same way.
+ * The result carries `delegation` (`delegateToHome`'s) and `roster` (`delegateToRoster`'s) when
+ * those were given.
  */
-export async function linkPageToHome(app, { homeInbox, seal, home = null }) {
+export async function linkPageToHome(app, { homeInbox, seal, home = null, roster = null }) {
   const delegation = home ? await delegateToHome(app, { homeLogId: home.logId, source: home.source }).catch(() => null) : null;
+  const followsRoster = roster ? await delegateToRoster(app, { rosterLogId: roster.logId, source: roster.source }).catch(() => null) : null;
   const linked = await linkKeyring(app, { homeInbox, seal });
-  return linked ? { ...linked, ...(delegation ? { delegation } : {}) } : delegation ? { delegation } : null;
+  const out = { ...(linked ?? {}), ...(delegation ? { delegation } : {}), ...(followsRoster ? { roster: followsRoster } : {}) };
+  return Object.keys(out).length ? out : null;
 }
 
 async function linkKeyring(app, { homeInbox, seal }) {

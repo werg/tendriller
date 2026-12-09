@@ -145,10 +145,12 @@ test('Home manages a linked private page as its keyring: invites that carry the 
   await homeMethods['homePages.central'](PAGE_ID, false);
   assert.equal((await homeMethods['homePages.access'](PAGE_ID)).members.some(m => m.accountId === 'keyring:central'), false);
 
-  // Home's roster: the people's accounts, their role on Home and the role it maps to on pages
+  // Home's roster: the people's accounts, their role on Home, the role it maps to on pages, and
+  // where it comes from (a Personal Home follows no team roster: every role is Home's own)
   await homeDevice.app.sync();
   const roster = await homeMethods['homeDevices.roster']();
-  assert.deepEqual(roster.accounts.map(a => [a.accountId, a.homeRole, a.pageRole, a.devices.length]), [['acct:owner', 'owner', 'admin', 1], ['acct:partner', 'writer', 'writer', 1]]);
+  assert.deepEqual(roster.accounts.map(a => [a.accountId, a.homeRole, a.pageRole, a.source, a.devices.length]), [['acct:owner', 'owner', 'admin', 'home', 1], ['acct:partner', 'writer', 'writer', 'home', 1]]);
+  assert.equal(roster.rosterLogId, undefined);
   // Removing the partner's device in Home removes the account from a page that does not follow
   // Home's list (its last Home device) by hand (scripts/test/home-delegation.test.mjs: pages that follow)
   const removed = await homeMethods['admission.removeHomeDevice'](partnerHome.app.publicKeyHex);
