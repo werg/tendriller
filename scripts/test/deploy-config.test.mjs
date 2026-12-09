@@ -27,3 +27,25 @@ test('checked-in Wrangler configs carry no runtime ID; the generated deploy conf
   assert.throws(() => deployConfigPath(path), /checked-in/);
   assert.throws(() => assetRouting('not-an-id'), /runtime identity/);
 });
+
+test('staging and production bind only live, exported Durable Object classes; every other migrated class is deleted and unexported', () => {
+  const entry = readFileSync(new URL('../../server/src/index.ts', import.meta.url), 'utf8');
+  const exported = new Set([...entry.matchAll(/^export \{ (\w+)(?: as (\w+))? \}/gm)].map(match => match[2] ?? match[1]));
+  for (const file of ['wrangler.staging.jsonc', 'wrangler.production.jsonc']) {
+    const config = JSON.parse(readFileSync(new URL(`../../server/${file}`, import.meta.url), 'utf8'));
+    const live = new Set(), tags = new Set();
+    for (const step of config.migrations) {
+      assert.ok(!tags.has(step.tag), `${file} repeats migration tag ${step.tag}`);
+      tags.add(step.tag);
+      for (const name of step.new_sqlite_classes ?? []) { assert.ok(!live.has(name), `${file} creates ${name} twice`); live.add(name); }
+      for (const name of step.deleted_classes ?? []) assert.ok(live.delete(name), `${file} deletes ${name}, which no earlier migration created`);
+    }
+    for (const binding of config.durable_objects.bindings) {
+      assert.ok(live.has(binding.class_name), `${file} binds ${binding.class_name}, which no migration keeps alive`);
+      assert.ok(exported.has(binding.class_name), `${file} binds ${binding.class_name}, which server/src/index.ts does not export`);
+    }
+    for (const name of live) assert.ok(exported.has(name), `${file} keeps ${name} alive but server/src/index.ts does not export it (Cloudflare rejects that deploy)`);
+    for (const name of exported)
+      if (/^(Tendril|Admission|AgentHub)S\d+$/.test(name)) assert.ok(live.has(name), `server/src/index.ts still exports ${name}, which ${file} does not keep alive`);
+  }
+});
