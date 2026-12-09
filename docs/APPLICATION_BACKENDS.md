@@ -86,7 +86,7 @@ A read view captures a `local` (or, with finality, `final`) view and a revision 
 
 A late operation with an earlier author time can revise outcomes that were previously reported. Closing signed frontiers are not on the page log yet, so `inspect().excluded` is always `false` there. The operation keeps its original signed intent. Expose the revision change and rederive from a coherent snapshot. There is no reapplication API. If intent is still wanted, the person reviews and submits a new operation, and the old one is never silently retimestamped.
 
-For a complete native `changes()` → `readView()` → `readEvents()` loop with `await view.release()` in `finally`, cancellation and handled checkpoints, see [native event-consumer lifetime](AGENT_RESTART.md#native-event-reads-and-captured-view-lifetime). Read events from the captured view, not `session.readEvents()`, and acquire a new view after invalidation; a captured view is not an updating subscription.
+For a complete native `changes()` → `readView()` → retained `feed` query loop with `await view.release()` in `finally`, cancellation and handled checkpoints, see [native event-consumer lifetime](AGENT_RESTART.md#native-event-reads-and-captured-view-lifetime). Read a topic's retained events from the captured view and acquire a new view after invalidation; a captured view is not an updating subscription.
 
 ## Host authority connection
 

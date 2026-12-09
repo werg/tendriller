@@ -52,7 +52,8 @@ export async function attachPage(workspace, pageId, { signal } = {}) {
   const events = fixture.events[pageId] ?? [];
   const session = { identity: { publicKey: fixture.deviceId }, signal,
     async *changes({ signal: changes }) { await new Promise((_resolve, reject) => changes.addEventListener('abort', () => reject(changes.reason), { once: true })); },
-    async readView() { return { async readEvents({ cursor }) { return { events: cursor ? [] : events, cursor: 'c1', hasMore: false }; }, async release() {} }; },
+    // The retained feed of agent/message: the feed query pages its events
+    async readView() { return { async query(_topic, { arguments: { cursor } }) { const rest = events.slice(Number(cursor)).map((event, i) => ({ id: 'event-' + (Number(cursor) + i), ...event })); return { events: rest, cursor: String(events.length), hasMore: false }; }, async release() {} }; },
     async query(name) { if (name !== 'agentFeed') throw Error('unexpected query'); return { value: { messages: [], activity: [], receipts: {} } }; },
     command() { throw Error('the bridge never answers for the worker'); } };
   return { session, async detach() { appendFileSync(fixture.log, JSON.stringify({ detached: pageId }) + '\\n'); } };

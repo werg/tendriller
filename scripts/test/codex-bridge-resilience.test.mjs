@@ -18,6 +18,7 @@ import {
   signBroadcastPayload,
   verifyBroadcastSignature,
 } from '../../contract/broadcasts.mjs';
+import { feedQuery } from './helpers/feed-view.mjs';
 
 const threadId = '01234567-89ab-4cde-8fab-0123456789ab';
 const deviceId = '11'.repeat(1952);
@@ -53,8 +54,8 @@ function rpcFor({ snapshots = [{ runtime: 'idle', status: 'completed', id: 'turn
 
 function createMockSignalPair(agentPublicKey = deviceId) {
   const subs = { native: new Set(), browser: new Set() };
-  const latest = { native: new Map(), browser: new Map() };
-  let seq = 0;
+  // The log service's relay: recent signals, replayed to a new subscriber
+  const ring = { native: [], browser: [] };
   const statusListeners = { native: new Set(), browser: new Set() };
   const peers = { native: 1, browser: 1 };
 
@@ -66,22 +67,16 @@ function createMockSignalPair(agentPublicKey = deviceId) {
       signal: stop.signal,
       get status() { return { connectedPeers: peers[side], connectionRevision: 1 }; },
       onStatus(fn) { statusListeners[side].add(fn); return () => statusListeners[side].delete(fn); },
-      admission: { roster: () => ({ members: [{ publicKey: agentPublicKey, reader: true, writer: true }] }) },
+      // The page log's members
+      members: () => [{ principalHex: agentPublicKey, role: 'writer', capabilities: ['read', 'write'], wrapKey: true }],
       signals: {
-        async send(topic, payload, options = {}) {
-          const frame = {
-            authorId: side === 'native' ? agentPublicKey : '99'.repeat(1952),
-            sessionId: `${side}-session`,
-            sequence: ++seq,
-            topic,
-            payload,
-            expiresAtMs: Date.now() + (options.ttlMs ?? 30_000),
-          };
-          const key = `${topic}:${frame.authorId}:${options.stream?.streamId ?? ''}`;
-          latest[other].set(key, frame);
+        // Page-log signal frames: `{ topic, payload, authorId, sentAtMs }`
+        async send(topic, payload) {
+          const frame = { topic, payload, authorId: side === 'native' ? agentPublicKey : '99'.repeat(1952), sentAtMs: Date.now() };
+          ring[other].push(frame);
           for (const listener of subs[other]) listener(frame);
         },
-        async *subscribe({ topics, includeLatest = false, signal }) {
+        async *subscribe({ topics, signal }) {
           const combined = AbortSignal.any([stop.signal, signal].filter(Boolean));
           const queue = [];
           let wake = null;
@@ -90,9 +85,7 @@ function createMockSignalPair(agentPublicKey = deviceId) {
             if (wake) { const fn = wake; wake = null; fn(frame); }
             else queue.push(frame);
           };
-          if (includeLatest) {
-            for (const frame of latest[side].values()) push(frame);
-          }
+          for (const frame of ring[side]) push(frame);
           subs[side].add(push);
           try {
             while (!combined.aborted) {
@@ -211,7 +204,7 @@ test('#145 stale-lock recovery after crash mid-uncertain admission still stops w
     identity: { publicKey: deviceId },
     signal: new AbortController().signal,
     async *changes() {},
-    async readView() { return { async readEvents() { return { events: [reqEvent], cursor: 'c1', hasMore: false }; }, async release() {} }; },
+    async readView() { return { query: feedQuery([reqEvent]), async release() {} }; },
     async query() { return { value: { messages: [], activity: [], receipts: {} } }; },
   });
 
@@ -259,7 +252,7 @@ test('#145 runCodexQueueBridge waits for page owner startup (SUPERVISOR_PAGE_UNA
       signal.throwIfAborted();
       await new Promise((_r, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
     },
-    async readView() { return { async readEvents() { return { events: [], cursor: 'c0', hasMore: false }; }, async release() {} }; },
+    async readView() { return { query: feedQuery([]), async release() {} }; },
     async query() { return { value: { messages: [], activity: [], receipts: {} } }; },
   };
   const page = {
@@ -621,7 +614,7 @@ test('#150 supports parent --thread-cwd for subdirectory app workspace (active s
       signal.throwIfAborted();
       await new Promise((_r, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
     },
-    async readView() { return { async readEvents({ cursor }) { return { events: cursor ? [] : events, cursor: 'c-sub', hasMore: false }; }, async release() {} }; },
+    async readView() { return { query: feedQuery(events), async release() {} }; },
     async query() { return { value: { messages: answers, activity: [], receipts: {} } }; },
   });
 

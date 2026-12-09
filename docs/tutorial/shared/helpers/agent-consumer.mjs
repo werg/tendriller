@@ -231,26 +231,58 @@ export async function openConsumerCheckpoint(path, { scope, onRecoveredStaleLock
 }
 
 const staleCursor = error => error?.code === 'EVENT_CURSOR_STALE' || /EVENT_CURSOR_STALE/u.test(error?.message ?? '');
+const stale = () => Object.assign(Error('EVENT_CURSOR_STALE: the feed changed before this cursor'), { code: 'EVENT_CURSOR_STALE' });
+const FEED_BATCH = 64;
 
 /**
+ * One batch of a topic's retained feed (`tendriller/retained-feed`, the topic's `feed` query)
+ * after `cursor`. A cursor is `<position>:<id of the event before it>`; when the event at that
+ * place is no longer the one the cursor saw (a late operation with an earlier author time was
+ * folded in before it), the read fails with `EVENT_CURSOR_STALE`.
+ */
+export async function readFeedEvents(view, topic, cursor) {
+  const read = (from, limit) => view.query(topic, { query: 'feed', arguments: { cursor: String(from), limit } });
+  if (cursor === undefined) {
+    const batch = await read(0, FEED_BATCH);
+    return feedBatch(batch.events, 0, '', batch.hasMore);
+  }
+  const place = /^(0|[1-9][0-9]{0,15}):([^\s]{0,256})$/u.exec(String(cursor));
+  if (!place) throw Object.assign(Error('EVENT_CURSOR_INVALID: not a feed cursor'), { code: 'EVENT_CURSOR_INVALID' });
+  const at = Number(place[1]), last = place[2];
+  if (at === 0) {
+    if (last !== '') throw stale();
+    const batch = await read(0, FEED_BATCH);
+    return feedBatch(batch.events, 0, '', batch.hasMore);
+  }
+  // Read the event before the cursor too: it must still be the one the cursor saw
+  const batch = await read(at - 1, FEED_BATCH + 1);
+  if (batch.events[0]?.id !== last) throw stale();
+  return feedBatch(batch.events.slice(1), at, last, batch.hasMore);
+}
+function feedBatch(events, at, last, hasMore) {
+  const end = events.length ? events[events.length - 1].id : last;
+  return { events, cursor: `${at + events.length}:${end}`, hasMore };
+}
+
+/**
+ * Consume the events a topic's reducer retained (`tendriller/retained-feed`): `topics` names
+ * that one topic (its `feed` query carries every event it emitted, whatever their event topics).
  * The saved cursor advances only after the caller durably handles an entire batch.
- * An event cursor binds to the materialized projection that produced it, so any
- * later revision (a peer's operation, a late earlier operation, or this
- * consumer's own receipt/answer) makes it fail with `EVENT_CURSOR_STALE`. That
- * is not an error to skip over: the consumer derives the events again from the
- * start of the current coherent snapshot and the adapter reconciles by stable
- * request references and its own durable records (`commitBatch` must be idempotent
- * for work it already handled). The old cursor is never translated, and
+ * The page log orders operations by their author time, so a late operation with an earlier
+ * time can land before events already read; the cursor then fails with `EVENT_CURSOR_STALE`.
+ * That is not an error to skip over: the consumer reads the feed again from its start and the
+ * adapter reconciles by stable request references and its own durable records (`commitBatch`
+ * must be idempotent for work it already handled). The old cursor is never translated, and
  * `onCursorReset` lets the adapter retain evidence of the reset.
  */
 export async function consumeNativeEvents(session, {
   topics, loadCursor, commitBatch, signal, onReady, onCursorReset,
 }) {
-  if (!Array.isArray(topics) || !topics.length || topics.some(topic => typeof topic !== 'string' || !topic)
+  if (!Array.isArray(topics) || topics.length !== 1 || typeof topics[0] !== 'string' || !topics[0]
     || typeof loadCursor !== 'function' || typeof commitBatch !== 'function') throw Error('AGENT_CONSUMER_OPTIONS_INVALID');
   const stopped = new AbortController();
   const lifetime = AbortSignal.any([session.signal, stopped.signal, signal].filter(Boolean));
-  const selectedTopics = [...topics];
+  const [feedTopic] = topics;
   // `changes()` sends no initial notification. Subscribe before the first
   // coherent read so a change during or after it wakes the next pass.
   const iterator = session.changes({ signal: lifetime })[Symbol.asyncIterator]();
@@ -266,8 +298,7 @@ export async function consumeNativeEvents(session, {
         let batch, reset = false;
         try {
           lifetime.throwIfAborted();
-          batch = await view.readEvents({ topics: selectedTopics, limit: 64,
-            ...(cursor === undefined ? {} : { cursor }) });
+          batch = await readFeedEvents(view, feedTopic, cursor);
         } catch (error) {
           if (cursor === undefined || !staleCursor(error)) throw error;
           reset = true;

@@ -113,9 +113,9 @@ export async function runSignedWebhook(session, {
           info = await ownerAndRoster({ signal: batchSignal });
           if (info.id !== page) throw fail('WEBHOOK_PAGE_MISMATCH');
           selfHandle = info.agents?.find(agent => self && normalizePublicKeyHex(agent.public_key ?? agent.publicKey) === self)?.handle;
-          const admission = await session.query('$admission', null, { signal: batchSignal });
+          const members = await session.members();
           ownerEvents = eligibleOwnerChat(info, { applicationId: session.applicationId,
-            value: { messages: items.map(({ event }) => ({ author: event.author, operationId: event.operationId, channel: 'chat' })) } }, admission).receipts;
+            value: { messages: items.map(({ event }) => ({ author: event.author, operationId: event.operationId, channel: 'chat' })) } }, members).receipts;
         }
         const candidates = new Set(items.map(({ id }) => id));
         for (const { event, id: deliveryId } of entries) {

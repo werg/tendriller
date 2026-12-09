@@ -86,24 +86,20 @@ test('returns early, replays a discarded result and leaves acknowledgements to t
 test('owner chat receipts reject outsiders and do not contain private content', async () => {
   const { eligibleOwnerChat } = await import('../../docs/tutorial/consumers/owner-chat-receipts.mjs');
   const owner = { owner_account_id: 'owner', id: 'page' };
-  const membership = (publicKey, accountId, attestedKey = publicKey) => ({
-    publicKey, writer: true, subject: 'device',
-    attested: { subject: 'device', accountId, attestation: { payload: { publicKey: attestedKey } } },
-  });
-  const admission = { value: { members: {
-    x: { owner: membership('owner-key', 'owner'), guest: membership('guest-key', 'guest') },
-    y: { forged: membership('forged', 'owner', 'other-key') },
-  } } };
+  // The page log's members: the log joined each device to an account
+  const member = (principalHex, accountId, capabilities = ['read', 'write']) => ({ principalHex, accountId, role: 'writer', capabilities, wrapKey: true });
+  const members = [member('owner-key', 'owner'), member('guest-key', 'guest'), member('reader', 'owner', ['read']),
+    { principalHex: 'forged', role: 'writer', capabilities: ['read', 'write'], wrapKey: true }];
   const chat = (author, operationId, channel = 'chat') => ({ author, operationId, channel, text: 'private' });
   const feed = { applicationId: 'app', value: { messages: [
     chat('owner-key', '1'), chat('owner-key', '1'), chat('owner-key', '2', 'internal'),
-    chat('guest-key', '3'), chat('forged', '4'),
+    chat('guest-key', '3'), chat('forged', '4'), chat('reader', '5'),
   ] } };
-  const result = eligibleOwnerChat(owner, feed, admission);
+  const result = eligibleOwnerChat(owner, feed, members);
   assert.equal(result.receipts.size, 1);
   assert.match([...result.receipts][0], /^[a-f0-9]{64}$/);
-  assert.notEqual(result.identity, eligibleOwnerChat({ ...owner, id: 'another' }, feed, admission).identity);
-  assert.throws(() => eligibleOwnerChat({ ...owner, owner_account_id: 'unverified' }, feed, admission), /No verified owner device/);
+  assert.notEqual(result.identity, eligibleOwnerChat({ ...owner, id: 'another' }, feed, members).identity);
+  assert.throws(() => eligibleOwnerChat({ ...owner, owner_account_id: 'unverified' }, feed, members), /No verified owner device/);
 });
 
 
@@ -112,15 +108,14 @@ const { acknowledge, parseInboxArgs, readOwnerInbox, resolveInbox } = await impo
 function ownerFixture(t) {
   const checkpoint = mkdtempSync(join(tmpdir(), 'tendril-direct-inbox-'));
   t.after(() => rmSync(checkpoint, { force: true, recursive: true }));
-  const admission = { value: { members: { shard: { key: { publicKey: 'key', writer: true, attested: {
-    subject: 'device', accountId: 'owner', attestation: { payload: { publicKey: 'key' } },
-  } } } } } };
+  const members = [{ principalHex: 'key', accountId: 'owner', role: 'writer', capabilities: ['read', 'write'], wrapKey: true }];
   const chat = operationId => ({ channel: 'chat', author: 'key', operationId, text: 'not sent' });
   let messages = [chat('old')], id = 'page', nextChange = null, opens = 0, closes = 0, queries = 0, transport;
   let sync = async () => {};
   const session = {
     sync: () => sync(),
-    async query(topic) { queries++; return topic === 'agentFeed' ? { value: { messages } } : admission; },
+    async query(topic) { queries++; assert.equal(topic, 'agentFeed'); return { value: { messages } }; },
+    async members() { return members; },
     async *changes({ signal }) {
       if (nextChange) { const advance = nextChange; nextChange = null; if (advance()) yield {}; return; }
       await delay(50, null, { signal });

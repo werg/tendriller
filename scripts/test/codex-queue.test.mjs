@@ -8,6 +8,7 @@ import { WebSocketServer } from 'ws';
 import { openCodexRpc } from '../../docs/tutorial/shared/helpers/codex-rpc.mjs';
 import { checkCodexQueueSupport, consumeCodexRequests, runCodexQueueBridge } from '../../docs/tutorial/consumers/codex-queue.mjs';
 import { openConsumerCheckpoint } from '../../docs/tutorial/shared/helpers/agent-consumer.mjs';
+import { feedQuery } from './helpers/feed-view.mjs';
 
 const threadId = '01234567-89ab-4cde-8fab-0123456789ab';
 const deviceId = '11'.repeat(1952), author = '22'.repeat(1952);
@@ -51,7 +52,7 @@ function rpcFor({ snapshots = [{ runtime: 'idle', status: 'completed', id: 'turn
   return { client, calls, get closed() { return closed; } };
 }
 
-function sessionFor(events, { answers = [], wait = false, stale = false } = {}) {
+function sessionFor(events, { answers = [], wait = false } = {}) {
   const owner = new AbortController();
   let releases = 0, detach = 0;
   // `changes()` sends no initial notification; the consumer performs its first coherent read.
@@ -63,12 +64,7 @@ function sessionFor(events, { answers = [], wait = false, stale = false } = {}) 
       });
     },
     async readView() { return {
-      async readEvents({ cursor, topics }) {
-        assert.deepEqual(topics, ['agent/message']);
-        // A cursor from an earlier materialized revision fails; no cursor reads the current snapshot.
-        if (cursor && stale) throw Object.assign(Error('EVENT_CURSOR_STALE'), { code: 'EVENT_CURSOR_STALE' });
-        return { events: cursor ? [] : events, cursor: 'next-cursor', hasMore: false };
-      },
+      query: feedQuery(events),
       async release() { releases++; },
     }; },
     async query(name) { assert.equal(name, 'agentFeed'); return { value: { messages: answers, activity: [], receipts: {} } }; },
@@ -113,7 +109,7 @@ test('bridge sends only addressed selected requests to one exact UUID without sh
   }
   assert.notEqual(notices[0].requestKey, notices[1].requestKey, 'same operation id from distinct authors is distinct work');
   assert.ok(notices.every(value => value.workerReceipt === false && value.wakeVerified === false));
-  assert.equal(state.checkpoint.read().cursor, 'next-cursor'); assert.equal(state.checkpoint.read().pending, null);
+  assert.equal(state.checkpoint.read().cursor, '6:answered'); assert.equal(state.checkpoint.read().pending, null);
   assert.equal(f.releases, 1); assert.equal(f.owner.signal.aborted, false);
 });
 
@@ -153,7 +149,7 @@ test('acknowledged outbox survives a failed cursor commit and skips delivered re
   await state.reopen();
   await assert.rejects(consume(sessionFor([request('first'), request('second')]).session, state.checkpoint, { execute }), /AGENT_CONSUMER_STREAM_ENDED/);
   assert.equal(calls, 2, 'first request was not sent again');
-  assert.equal(state.checkpoint.read().pending, null); assert.equal(state.checkpoint.read().cursor, 'next-cursor');
+  assert.equal(state.checkpoint.read().pending, null); assert.equal(state.checkpoint.read().cursor, '2:second');
 });
 
 test('a stale cursor derives events again without notifying the conversation twice', async t => {
@@ -161,11 +157,12 @@ test('a stale cursor derives events again without notifying the conversation twi
   const execute = async (_binary, argv) => { sent.push(argv[argv.indexOf('--message') + 1]); return ack(`queue-${sent.length}`); };
   await assert.rejects(consume(sessionFor([request('first')]).session, state.checkpoint, { execute }), /AGENT_CONSUMER_STREAM_ENDED/);
   assert.equal(sent.length, 1);
-  assert.equal(state.checkpoint.read().cursor, 'next-cursor');
+  assert.equal(state.checkpoint.read().cursor, '1:first');
   assert.equal(state.checkpoint.read().delivered.length, 1, 'delivered but unanswered work is retained');
-  // A later materialized revision makes the saved cursor stale: the same events plus a new one are re-derived.
+  // A late request with an earlier author time lands before the handled one: the saved cursor is
+  // stale, and the feed is read again from its start.
   await state.reopen();
-  await assert.rejects(consume(sessionFor([request('first'), request('second')], { stale: true }).session,
+  await assert.rejects(consume(sessionFor([request('second'), request('first')]).session,
     state.checkpoint, { execute }), /AGENT_CONSUMER_STREAM_ENDED/);
   assert.equal(sent.length, 2, 'only the new request was sent');
   assert.ok(sent[1].includes('second'));
@@ -173,7 +170,7 @@ test('a stale cursor derives events again without notifying the conversation twi
   // Once the application records an answer, the delivered marker is dropped.
   await state.reopen();
   const answered = [replied('first')];
-  await assert.rejects(consume(sessionFor([request('first'), request('second')], { stale: true, answers: answered }).session,
+  await assert.rejects(consume(sessionFor([request('second'), request('first')], { answers: answered }).session,
     state.checkpoint, { execute }), /AGENT_CONSUMER_STREAM_ENDED/);
   assert.equal(sent.length, 2);
   assert.equal(state.checkpoint.read().delivered.length, 1);
@@ -185,16 +182,17 @@ test('an uncertain notice survives stale-snapshot rescans with its full request 
   await assert.rejects(consume(sessionFor([request('first')]).session, state.checkpoint, { execute: ok }), /AGENT_CONSUMER_STREAM_ENDED/);
   assert.equal(sent.length, 1);
   await state.reopen();
-  // A later revision makes the saved cursor stale; delivering the new request is uncertain.
-  await assert.rejects(consume(sessionFor([request('first'), request('second')], { stale: true }).session, state.checkpoint,
+  // A late request lands before the handled one, so the saved cursor is stale; delivering it is uncertain.
+  await assert.rejects(consume(sessionFor([request('second'), request('first')]).session, state.checkpoint,
     { execute: async () => { throw Error('outcome unknown'); } }), { code: 'CODEX_QUEUE_DELIVERY_UNCERTAIN' });
   const retained = state.checkpoint.read().pending.requests.find(row => row.status === 'uncertain');
   assert.equal(retained.request.messageOperationId, 'second');
   assert.equal(retained.request.messageAuthor, author, 'the full original message reference is retained');
   assert.equal(state.checkpoint.read().delivered.length, 1, 'the earlier delivery stays recorded');
-  for (const stale of [true, false]) {
+  // Read again from the start (the cursor is stale) and after the cursor (it is not)
+  for (const order of [['second', 'first', 'third'], ['first', 'second', 'third']]) {
     await state.reopen();
-    await assert.rejects(consume(sessionFor([request('first'), request('second'), request('third')], { stale }).session, state.checkpoint,
+    await assert.rejects(consume(sessionFor(order.map(id => request(id))).session, state.checkpoint,
       { execute: ok }), { code: 'CODEX_QUEUE_REVIEW_REQUIRED' });
     assert.equal(sent.length, 1, 'no new notice is sent while an uncertain admission is retained');
     assert.deepEqual(state.checkpoint.read().pending.requests.find(row => row.status === 'uncertain').request, retained.request);
@@ -491,9 +489,10 @@ test('general chat message routes to primary agent when host roster uses base64u
   await assert.rejects(consume(sessionFor([generalMsg]).session, state.checkpoint, { roster: hostRoster, execute }), /AGENT_CONSUMER_STREAM_ENDED/);
   assert.equal(sent.length, 1);
   assert.ok(sent[0].includes('general-1'));
-  // Revision rescan with stale cursor must not deliver a duplicate copy.
+  // A rescan after a late earlier message made the cursor stale must not deliver a duplicate copy.
   await state.reopen();
-  await assert.rejects(consume(sessionFor([generalMsg], { stale: true }).session, state.checkpoint, { roster: hostRoster, execute }), /AGENT_CONSUMER_STREAM_ENDED/);
+  const late = request('late-1', { author: deviceId, payload: { channel: 'chat', to: [], text: 'own earlier message' } });
+  await assert.rejects(consume(sessionFor([late, generalMsg]).session, state.checkpoint, { roster: hostRoster, execute }), /AGENT_CONSUMER_STREAM_ENDED/);
   assert.equal(sent.length, 1);
 });
 
