@@ -232,8 +232,9 @@ presets plan what they planned before.
 directory is prepared with one `call` template page beside the notes pages, and every profile is
 launched with Chromium's fake camera, microphone and screen capture. Media actions
 (`media.*`, `viewer.*` in `test/chaos/actions.mjs`) weigh 0 in the registry, so the other presets
-plan exactly what they planned before. `media` makes participants open the call, join under the
-name `chaos-<profile>`, toggle camera, microphone and screen share, reload, close and leave, under
+plan exactly what they planned before. `media` makes participants open the call, join (a tile
+shows the page member's name, shared by one account's devices, and names its device key, which the
+harness matches against the key each call tab recorded), toggle camera, microphone and screen share, reload, close and leave, under
 dropped sockets, offline spells, shaping, agent kills and host restarts. One call tab in five
 cannot create `RTCPeerConnection`s (a strict-NAT stand-in: there is no TURN/SFU locally), so the
 relay path is exercised too. At each heal every call tab is observed (`test/chaos/media.mjs`): a

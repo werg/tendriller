@@ -7,8 +7,8 @@ export { INJECTED_FAULTS };
 import { EXECUTORS, isConnectedAndReady, isLocallyReady, hasConnectedPeers, createRuntime, completeApprovals, entryUrl, watchPage, openTabOn, poll, readAgentRows, readTabRows, readTabState, readExcludedFacts, readLocalData, sample, waitReady } from './driver.mjs';
 import { summarizeRequests } from '../../scripts/harness/front-worker.mjs';
 import { uiMarker } from './environment.mjs';
-import { callPage, readCallView, MEDIA_EXECUTORS } from './media.mjs';
-import { callTabs, joinedParticipants, participantName, profileById } from './model.mjs';
+import { callPage, participantKey, readCallView, MEDIA_EXECUTORS } from './media.mjs';
+import { callTabs, joinedParticipants, profileById } from './model.mjs';
 import { checkCallViews, checkExercised, checkViewerWrites, EXERCISED } from './invariants.mjs';
 import { tokenOf } from './text.mjs';
 import { openHeal, openSweep } from './open.mjs';
@@ -34,7 +34,7 @@ export async function runChaos({ world, config, planner, replay, injectFault, lo
     media: Object.keys(world.golden.media ?? {}), open: Object.keys(world.golden.open ?? {}) });
   const runtime = createRuntime();
   // Media (call page) runtime state: device keys and entry links per profile/slug, removals, departures.
-  Object.assign(runtime, { callDevices: new Map(), callEntry: new Map(), callRemovals: [], departures: [], viewers: new Set() });
+  Object.assign(runtime, { callDevices: new Map(), callKeys: new Map(), callEntry: new Map(), callRemovals: [], departures: [], viewers: new Set() });
   for (const page of [...Object.values(world.golden.media ?? {}), ...Object.values(world.golden.open ?? {})]) {
     runtime.knownDevices.add(page.nativeDeviceId);
     if (page.ownerDeviceId) runtime.knownDevices.add(page.ownerDeviceId);
@@ -341,10 +341,10 @@ export async function runChaos({ world, config, planner, replay, injectFault, lo
     for (const { profile, call } of callTabs(model)) {
       const joined = joinedParticipants(model, call.slug);
       const everyone = model.profiles.filter(item => item.callMember || item.callRevoked);
-      expected[profile.id] = { name: participantName(profile.id), joined: call.joined, revoked: Boolean(profile.callRevoked), rtc: call.rtc,
-        others: joined.filter(item => item.id !== profile.id).map(item => ({ name: participantName(item.id), rtc: item.call.rtc, camera: item.call.camera, mic: item.call.mic, screen: item.call.screen })),
-        gone: everyone.filter(item => item.id !== profile.id && !joined.includes(item)).map(item => participantName(item.id)),
-        removedNames: everyone.filter(item => item.callRevoked).map(item => participantName(item.id)) };
+      expected[profile.id] = { name: participantKey(runtime, profile.id, call.slug), joined: call.joined, revoked: Boolean(profile.callRevoked), rtc: call.rtc,
+        others: joined.filter(item => item.id !== profile.id).map(item => ({ name: participantKey(runtime, item.id, call.slug), rtc: item.call.rtc, camera: item.call.camera, mic: item.call.mic, screen: item.call.screen })),
+        gone: everyone.filter(item => item.id !== profile.id && !joined.includes(item)).map(item => participantKey(runtime, item.id, call.slug)),
+        removedNames: everyone.filter(item => item.callRevoked).map(item => participantKey(runtime, item.id, call.slug)) };
     }
     count('participants-visible'); count('media-flows'); count('call-stays-joined');
     if (Object.values(expected).some(item => item.revoked)) count('removed-cannot-join');

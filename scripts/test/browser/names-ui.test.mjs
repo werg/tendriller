@@ -168,6 +168,10 @@ for (const [variant, viewport, mobile, scheme] of VARIANTS) {
       const labels = await page.locator('.dv .person .who').allInnerTexts();
       for (const label of ['Ada Lovelace', 'Grace Hopper', 'Anonymous · 3f2a', '@coach', 'Anonymous · 9c41']) assert.ok(labels.some(text => text.includes(label)), label);
       assert.match(await own.innerText(), /You’ll appear here as Ada Lovelace/u);
+      // Keep is the first-connect bar's; the row only changes the choice
+      assert.equal(await own.getByRole('button', { name: 'Keep' }).count(), 0);
+      // An anonymous member's avatar shows its alias, not a stray "A·"
+      assert.equal((await page.locator(`[data-key="${ANON}"] .ds-avatar`).innerText()).trim(), '3F');
       await shot(page, `members-${variant}`, page.locator('#devices'));
 
       // Stay anonymous is one click; the line says so and offers the name back
@@ -195,7 +199,7 @@ for (const [variant, viewport, mobile, scheme] of VARIANTS) {
     } finally { await context.close(); }
   });
 
-  test(`${variant}: an invite screen shows how you will appear before the join is signed`, async () => {
+  test(`${variant}: an invite screen for someone without an account: anonymous unless they type a name, before the join is signed`, async () => {
     const fragment = `invite=${'1'.repeat(64)}`;
     const { context, page, errors } = await open(browser, { viewport, mobile, scheme, hash: fragment, admission: waiting, name: visitorName });
     try {
@@ -208,17 +212,42 @@ for (const [variant, viewport, mobile, scheme] of VARIANTS) {
       await banner.getByText('Anonymous · a1b2').waitFor();
       // Nothing is redeemed until the person joins
       assert.equal(await page.evaluate(() => window.calls.some(c => c.method === 'admission.redeem')), false);
-      await shot(page, `invite-${variant}`, page.locator('#devices'));
+      await shot(page, `invite-no-account-${variant}`, page.locator('#devices'));
       await banner.getByRole('button', { name: 'Add your name' }).click();
       const field = banner.getByRole('textbox', { name: 'Your name' });
       await field.fill('Ada');
       await field.press('Enter');
       await banner.getByText('Ada', { exact: true }).waitFor();
-      await shot(page, `invite-named-${variant}`, page.locator('#devices'));
+      await shot(page, `invite-no-account-named-${variant}`, page.locator('#devices'));
       await banner.getByRole('button', { name: 'Join this page' }).click();
       await page.waitForFunction(() => window.calls.some(c => c.method === 'admission.redeem'));
       const order = await page.evaluate(() => window.calls.map(c => c.method).filter(m => m === 'name.choose' || m === 'admission.redeem'));
       assert.deepEqual(order, ['name.choose', 'admission.redeem'], 'the name is chosen before the join');
+      assert.deepEqual(errors, []);
+    } finally { await context.close(); }
+  });
+
+  test(`${variant}: an invite screen for a signed-in person pre-fills their account's name; Stay anonymous is one click`, async () => {
+    const fragment = `invite=${'1'.repeat(64)}`;
+    const signedIn = { ...visitorName, signedIn: true, name: 'Ada Lovelace', suggested: 'Ada Lovelace', confirmed: 'Ada Lovelace' };
+    const { context, page, errors } = await open(browser, { viewport, mobile, scheme, hash: fragment, admission: waiting, name: signedIn });
+    try {
+      await page.evaluate(() => {
+        document.body.append(window.ui.el('section', { id: 'devices', style: 'max-width:44rem;margin:1.5rem auto;padding:0 1rem' }));
+        window.view = window.ui.mountDevices({ root: document.getElementById('devices'), session: { extensions: window.extensions }, pageUrl: 'https://notes.pages.example/', storage: null });
+      });
+      const banner = page.locator('.admission-banner');
+      const line = banner.getByRole('group', { name: 'Your name on this page' });
+      await line.getByText('Ada Lovelace').waitFor();
+      assert.match(await line.innerText(), /You’ll appear here as Ada Lovelace/u);
+      await line.getByRole('button', { name: 'Edit' }).waitFor();
+      assert.equal(await line.getByText(/Anonymous/u).count(), 0);
+      await shot(page, `invite-signed-in-${variant}`, page.locator('#devices'));
+      await line.getByRole('button', { name: 'Stay anonymous' }).click();
+      await line.getByText('Anonymous · a1b2').waitFor();
+      await banner.getByRole('button', { name: 'Join this page' }).click();
+      await page.waitForFunction(() => window.calls.some(c => c.method === 'admission.redeem'));
+      assert.deepEqual(await page.evaluate(() => window.calls.filter(c => c.method === 'name.choose').map(c => c.args[0])), [{ choice: 'anonymous' }]);
       assert.deepEqual(errors, []);
     } finally { await context.close(); }
   });

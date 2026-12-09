@@ -23,6 +23,14 @@ function handleOf(runtime, profileId) {
   return handle;
 }
 /** The open call page of a profile, or null. */
+/**
+ * How a profile's tile is known in every call view: the device key its own tile named when it
+ * joined, or `chaos-<profile>` before it ever joined, which no tile shows.
+ */
+export function participantKey(runtime, profileId, slug) {
+  return runtime.callKeys?.get(`${profileId}/${slug}`) ?? participantName(profileId);
+}
+
 export function callPage(runtime, profileId) {
   const page = runtime.profiles.get(profileId)?.call;
   return page && !page.isClosed() ? page : null;
@@ -76,7 +84,9 @@ export const MEDIA_EXECUTORS = {
     const page = callPage(runtime, params.profile);
     if (!page) throw Error(`No call tab for ${params.profile}`);
     const started = Date.now();
-    // No name to type: the call shows the name this profile's member chose on the page.
+    // No name to type: the call shows the page member's name, and one account's devices share it.
+    // Tiles name their device key, so a participant is known by the key its own tile names
+    // (participantKey)
     await click(page, 'Join call');
     const joined = await poll(async () => (await page.getByRole('button', { name: 'Leave call' }).count()) > 0, Boolean, { timeoutMs: 30_000, intervalMs: 250 });
     if (!joined.ok) {
@@ -84,6 +94,10 @@ export const MEDIA_EXECUTORS = {
       return { joined: false, status, violations: [{ invariant: 'call-join', profile: params.profile, slug: params.slug, detail: status }] };
     }
     sample(runtime, 'media.join', Date.now() - started);
+    // The key its own tile names (data-key): how the other call views know this participant
+    const own = await poll(() => page.evaluate(() => [...document.querySelectorAll('.tr-grid .tr-tile')]
+      .find(tile => /\(You\)/.test(tile.querySelector('.tr-tile-label')?.textContent ?? ''))?.dataset.key ?? null), Boolean, { timeoutMs: 10_000, intervalMs: 250 });
+    if (own.ok) runtime.callKeys.set(`${params.profile}/${params.slug}`, own.value);
     // Back in the call: an unfinished departure watch of this participant no longer applies.
     for (const departure of runtime.departures ?? []) if (departure.profile === params.profile && !departure.goneAt) departure.superseded = true;
     return { joined: true, ms: Date.now() - started };
@@ -247,7 +261,7 @@ Object.assign(EXECUTORS, MEDIA_EXECUTORS);
  * check enforces the bound. Departures are kept on runtime.departures.
  */
 function watchDeparture(runtime, model, params, how) {
-  const name = participantName(params.profile);
+  const name = participantKey(runtime, params.profile, params.slug);
   const observers = (model?.profiles ?? []).filter(profile => profile.id !== params.profile && profile.open && profile.call?.joined)
     .map(profile => ({ id: profile.id, page: callPage(runtime, profile.id) })).filter(item => item.page);
   const departure = { profile: params.profile, slug: params.slug, how, at: Date.now(), step: runtime.step, observers: observers.map(item => item.id) };
@@ -257,7 +271,7 @@ function watchDeparture(runtime, model, params, how) {
     for (const deadline = departure.at + 120_000; Date.now() < deadline;) {
       if (departure.superseded) return;
       const shown = await Promise.all(observers.map(({ page }) => page.isClosed() ? false
-        : page.evaluate(name => [...document.querySelectorAll('.tr-grid .tr-tile-label')].some(item => (item.textContent ?? '').split(' · ')[0] === name), name).catch(() => false)));
+        : page.evaluate(name => [...document.querySelectorAll('.tr-grid .tr-tile')].some(tile => tile.dataset.key === name), name).catch(() => false)));
       if (!shown.some(Boolean)) { departure.goneAt = Date.now(); sample(runtime, `media.departure.${how}`, departure.goneAt - departure.at); return; }
       await sleep(250);
     }
@@ -306,7 +320,8 @@ export async function readCallView(page, { windowMs = 2_500 } = {}) {
       const text = tile.querySelector('.tr-tile-label')?.textContent ?? '';
       const stream = tile.querySelector('video')?.srcObject ?? null;
       const self = /\(You\)/.test(text);
-      const item = { label: text, name: text.split(' · ')[0].replace(/ \(You\)$/, ''), self, muted: / · Muted/.test(text), relay: / · Relay \(no video\)/.test(text) };
+      // A participant is its device key (the label is its member name, shared by an account's devices)
+      const item = { label: text, name: tile.dataset.key || text.split(' · ')[0].replace(/ \(You\)$/, ''), self, muted: / · Muted/.test(text), relay: / · Relay \(no video\)/.test(text) };
       if (stream) {
         const probe = probeFor(stream);
         const ids = new Set(stream.getTracks().map(track => track.id));
