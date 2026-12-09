@@ -95,10 +95,7 @@ const devices = page => page.locator('#devices');
 const canAuthor = page => page.waitForFunction(() => document.getElementById('submit')?.disabled === false, null, { timeout: 120_000 });
 
 let directory, w, browser, agent;
-// Set to a reason to skip the world (an unported feature, docs/design/CUTOVER.md)
-const UNPORTED = false;
 test.before(async () => {
-  if (UNPORTED) return;
   directory = await mkdtemp(join(tmpdir(), 'tpk-'));
   w = await world(directory);
   browser = await chromium.launch(fixtureBrowserOptions({ certificatePin: await localCertificatePin(PORT), port: PORT }));
@@ -112,7 +109,7 @@ test.after(async () => {
   if (directory?.startsWith(join(tmpdir(), 'tpk-'))) await rm(directory, { recursive: true, force: true }).catch(() => {});
 });
 
-test('a new device opens the page with the account passkey while no member is online; without PRF the agent admits it', { timeout: 600_000, skip: UNPORTED }, async () => {
+test('a new device opens the page with the account passkey while no member is online; without PRF the agent admits it', { timeout: 600_000 }, async () => {
   // 1. The owner's first browser creates the page data and sets up the passkey (the agent never ran).
   const owner = await profile(browser);
   const ownerTab = await owner.context.newPage();
