@@ -30,7 +30,7 @@ Construct `createServerlessHostAdapter` with all of:
   the entire physical operation and cleanup. The hook receives an observed,
   settling Promise, so request errors are not duplicated in host error logs.
 - `openSession({store, signal})`, returning `{session, flush?, close?}`. The session
-  is the common Chronolog `ApplicationSession`. Flush persists the original stored
+  is a page's `LogApplicationSession` (`openLogPage`). Flush persists the original stored
   intents even when an optional wait fails. Close releases
   that request's owned resources; it does not rotate the device identity.
 
@@ -74,7 +74,7 @@ the original signed proposal.
 | `stored` (default) | `session.command` resolved, so the exact signed intent is durable in the owned store. No network, materialization or retention wait. |
 | `materialized` | The current accepted or rejected outcome exists at a revision. It remains revisable by earlier operations. |
 | `retained` | Authenticated peer retention evidence exists. A page log session has no peer retention: its `retained()` resolves at once with an empty list. |
-| `finalized` | The session reports the operation final. On a page log that is once the page's log service has settled it. A session that exposes `admission.status()` (the previous session stack, with its `$admission.schedule`) and has no non-`open` schedule or pinned frontier rejects it as `admission_unfinalized` (409) before submission, so no command is stored for it. A page log session exposes no `admission` and is never rejected this way. |
+| `finalized` | The session reports the operation final. On a page log that is once the page's log service has settled it. |
 
 Unknown values are rejected with no aliases.
 

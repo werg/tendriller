@@ -136,16 +136,6 @@ const handleOf = value => {
   return value;
 };
 const waitValid = wait => wait === undefined || FACTS.includes(wait);
-async function supported(session, wait) {
-  if (wait !== 'finalized') return;
-  const st = await session.admission?.status();
-  if (!st) return;
-  // `session.admission.status()`: AdmissionDecision plus the normalized `schedule` and `pinnedFrontier`.
-  const active = Boolean(st.pinnedFrontier) || (Array.isArray(st.schedule) && st.schedule.some(e => e?.policy?.kind && e.policy.kind !== 'open'));
-  if (!active) {
-    throw fail('admission_unfinalized', 'This application schedules only the open history policy; finalized waits are unsupported.', 409);
-  }
-}
 /** Waits for one independent fact. `stored` (the default) performs no network or materialization wait. */
 async function observe(handle, wait, signal, timeoutMs) {
   if (wait === 'materialized') await handle.materialized({signal, timeoutMs});
@@ -257,7 +247,6 @@ export function createServerlessHostAdapter({applicationId,storage,withLock,open
         if(new Set(commands.map(item=>item.operationId)).size!==commands.length)throw fail('invalid_batch','Each batch operationId must be distinct.',400);
         results=commands.map(item=>({operationId:item.operationId,command:item.command,submission:'not_submitted'}));
         await active(scope.signal,async({session},signal)=>{
-          if(commands.some(item=>item.wait==='finalized'))await supported(session,'finalized');
           for(let index=0;index<commands.length;index++){
             signal.throwIfAborted();const item=commands[index];
             // From this boundary onward a failure may hide a durably stored command.
@@ -280,7 +269,6 @@ export function createServerlessHostAdapter({applicationId,storage,withLock,open
         const operation=await active(scope.signal,async({session},signal)=>{
           const handle=await session.operations.get(operationId);
           if(handle===null||handle===undefined)throw fail('operation_not_found','This device has no such operation.',404);
-          await supported(session,wait);
           return observe(handleOf(handle),wait,signal,timeoutMs);
         });
         return {operationId,operation};
