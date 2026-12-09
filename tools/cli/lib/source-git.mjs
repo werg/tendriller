@@ -537,7 +537,7 @@ export async function runGitRemoteHelper({
   });
 }
 
-export function configureSourceRemotes(dir, { originUrl, upstreamUrl = null, forkRemotes = [], workspaceRoot = null } = {}) {
+export function configureSourceRemotes(dir, { originUrl, upstreamUrl = null, workspaceRoot = null } = {}) {
   if (!existsSync(join(dir, '.git'))) throw new Error('Open an existing Git checkout before configuring Tendril remotes.');
   const env = cleanGitEnv();
   const setRemote = (name, url, { useVcs = false, includeConflicts = false } = {}) => {
@@ -554,17 +554,12 @@ export function configureSourceRemotes(dir, { originUrl, upstreamUrl = null, for
   };
   if (originUrl) setRemote('origin', originUrl, { includeConflicts: true });
   if (upstreamUrl) setRemote('upstream', upstreamUrl, { useVcs: true });
-  for (const fork of forkRemotes) {
-    if (/^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/u.test(fork?.name ?? '') && fork?.url) {
-      setRemote(fork.name, fork.url, { useVcs: true });
-    }
-  }
   if (workspaceRoot) git(dir, ['config', 'tendril.workspace', resolve(workspaceRoot)], { env });
-  return { directory: dir, originUrl, upstreamUrl, forkRemotes: forkRemotes.map(f => ({ name: f.name, url: f.url })) };
+  return { directory: dir, originUrl, upstreamUrl };
 }
 
 /** Materialize the page repository into an empty directory with standard Git tracking refs and remotes. */
-export async function checkoutSourceToDirectory(session, targetDir, { originUrl, upstreamUrl = null, forkRemotes = [], workspaceRoot = null, branch = null } = {}) {
+export async function checkoutSourceToDirectory(session, targetDir, { originUrl, upstreamUrl = null, workspaceRoot = null, branch = null } = {}) {
   const dir = resolve(targetDir);
   await mkdir(dir, { recursive: true });
   if ((await readdir(dir)).length > 0) throw new Error('Source checkout needs an empty directory. Use source remotes to configure an existing checkout.');
@@ -574,7 +569,7 @@ export async function checkoutSourceToDirectory(session, targetDir, { originUrl,
   const checkoutBranch = branch || defaultBranch;
   const env = cleanGitEnv();
   git(dir, ['init', '-q', '-b', checkoutBranch], { env });
-  configureSourceRemotes(dir, { originUrl, upstreamUrl, forkRemotes, workspaceRoot });
+  configureSourceRemotes(dir, { originUrl, upstreamUrl, workspaceRoot });
   const objects = await openGitObjects(dir, { env });
   let commits = 0;
   try { commits = await exportToLocal(repo, objects, [...new Set(refs.map(r => r.sha))], dir, { cloning: true, env }); } finally { objects.close(); }
