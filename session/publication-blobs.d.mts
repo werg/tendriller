@@ -5,7 +5,7 @@ export interface PublicationFileDescriptor {
   readonly type: string;
 }
 
-/** A `$publications` release record: files named by SHA-256, `treeRoot` naming their CAS blobs. */
+/** A release record: files named by SHA-256, `treeRoot` naming their CAS blobs. */
 export interface PublicationReleaseLike {
   readonly opId?: string;
   readonly files: readonly PublicationFileDescriptor[];
@@ -35,11 +35,13 @@ export interface BlobCapableSession {
     pin?(target: string | Record<string, unknown>): Promise<void>;
     pruneCache?(options: { readonly maxBytes: number }): Promise<{ readonly evictedCount: number; readonly evictedBytes: number }>;
   };
-  topic?(name: string): unknown;
-  readCasPayload?(hash: string, partition?: 'public' | 'private' | 'any'): Promise<{ readonly payload: Uint8Array } | null>;
-  readEvents?(options?: { readonly limit?: number }): Promise<{ readonly events?: readonly { readonly payload: unknown }[] }>;
-  onChange?(listener: () => void): () => void;
-  onPeerLink?(listener: (event: { readonly type: string }) => void): () => void;
+  /** The page log's CAS (`LogApplicationSession.cas`): where a release's tree node is read. */
+  readonly cas?: { get(hash: string, partition?: 'public' | 'private'): Promise<{ readonly bytes: Uint8Array } | null> };
+  /** One captured view of the page log, released after each scan. */
+  readView?(): Promise<{ readonly topics: readonly string[]; topic(name: string): unknown; release(): void | Promise<void> }>;
+  onChange?(listener: (change: { readonly changedTopics?: readonly string[] }) => void): () => void;
+  readonly status?: { readonly online?: boolean };
+  onStatus?(listener: (status: { readonly online?: boolean }) => void): () => void;
 }
 
 export interface RetainPublicationBlobsResult {
