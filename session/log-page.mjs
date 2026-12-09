@@ -186,10 +186,8 @@ export async function syncAgentRoles(app, agents, hosted = []) {
   if (!Array.isArray(agents) || !app.can('admin')) return { granted: 0, removed: 0 };
   const want = new Map();
   for (const a of agents) {
-    // `{ accountId, role }` from the host; a bare account id (an older host) gets the narrow role
-    const accountId = typeof a === 'string' ? a : a?.accountId;
-    const role = typeof a === 'string' ? 'key-courier' : a?.role;
-    if (typeof accountId === 'string' && AGENT_ACCOUNT.test(accountId) && (role === 'admin' || role === 'key-courier')) want.set(accountId, role);
+    // `{ accountId, role }` from the host
+    if (typeof a?.accountId === 'string' && AGENT_ACCOUNT.test(a.accountId) && (a.role === 'admin' || a.role === 'key-courier')) want.set(a.accountId, a.role);
   }
   for (const h of Array.isArray(hosted) ? hosted : []) {
     if (typeof h?.accountId === 'string' && HOSTED_ACCOUNT.test(h.accountId) && (h.role === 'writer' || h.role === 'reader')) want.set(h.accountId, h.role);
