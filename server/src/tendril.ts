@@ -94,7 +94,7 @@ export class Tendril extends DurableObject<Env> {
       this.afterCommit(() => notifyGrantedAgents(this, 'publication', { version: this.db.get('current', 0) }));
     });
     this.db.init();
-    pruneSocketAttachments(this);
+    ctx.waitUntil(pruneSocketAttachments(this));
     this.transactions = new Transactions(ctx.storage, () => this.db.clearCache(), work => ctx.waitUntil(work));
     this.alarms = new DeadlineAlarm(ctx.storage);
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('{"t":"ping"}', '{"t":"pong"}'));
