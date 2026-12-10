@@ -57,6 +57,46 @@ async function replaceJson(path, value, mode = 0o644) {
   await rename(temporary, path);
 }
 
+/**
+ * Serialize every read-modify-write of `tendriller.json` across callers in this process and across
+ * processes on this machine. Several coding sessions (`tendril session start`, `page new`, `page handle`)
+ * and the running agent program register pages concurrently; each used to re-read the file, change
+ * `pages`, and replace it, so the later replace could silently drop the earlier registration. The lock is
+ * a write transaction on `.tendriller/config.lock.sqlite`: the OS releases it when the holder crashes, so
+ * there is no stale-lock state to clean up. `fn` runs with the lock held; keep it short and never await
+ * the network inside it. A caller already inside the lock must not take it again.
+ */
+const configLockChains = new Map();
+export async function withWorkspaceConfigLock(paths, fn) {
+  const key = resolve(paths.root);
+  const previous = configLockChains.get(key) ?? Promise.resolve();
+  let releaseChain;
+  const current = new Promise(done => { releaseChain = done; });
+  configLockChains.set(key, previous.then(() => current));
+  await previous;
+  let db, held = false;
+  try {
+    await mkdir(paths.secret, { recursive: true, mode: 0o700 });
+    const { DatabaseSync } = await import('node:sqlite');
+    db = new DatabaseSync(join(paths.secret, 'config.lock.sqlite'));
+    // SQLite waits for another process's transaction; within this process the chain above already queued us.
+    db.exec('PRAGMA busy_timeout = 10000; PRAGMA journal_mode = WAL;');
+    db.exec('BEGIN IMMEDIATE');
+    held = true;
+    const result = await fn();
+    db.exec('COMMIT');
+    held = false;
+    return result;
+  } catch (error) {
+    if (held) { try { db.exec('ROLLBACK'); } catch { /* the connection closes below */ } }
+    throw error;
+  } finally {
+    try { db?.close(); } catch { /* released with the process at the latest */ }
+    releaseChain();
+    if (configLockChains.get(key) === current) configLockChains.delete(key);
+  }
+}
+
 export function findWorkspace({ cwd = process.cwd(), env = process.env } = {}) {
   if (env.TENDRIL_WORKSPACE) return resolve(env.TENDRIL_WORKSPACE);
   for (let current = resolve(cwd); ; current = dirname(current)) {
@@ -440,10 +480,16 @@ export async function updateWorkspaceProfile(workspace, { handle, bio } = {}, { 
     handle: updated.handle ?? body.handle ?? workspace.config.agent.handle,
     bio: updated.bio ?? body.bio ?? workspace.config.agent.bio ?? '',
   };
-  workspace.config.agent = nextAgent;
-  await replaceJson(workspace.paths.config, workspace.config);
   const cred = await workspace.credential();
-  await replaceJson(workspace.paths.credential, { ...cred, agent: nextAgent }, 0o600);
+  await withWorkspaceConfigLock(workspace.paths, async () => {
+    // Write over what is on disk now: pages another process registered since this one opened must survive.
+    const current = await readJson(workspace.paths.config);
+    const next = current?.agent?.id === nextAgent.id ? { ...current, agent: nextAgent } : { ...workspace.config, agent: nextAgent };
+    workspace.config.agent = nextAgent;
+    if (next.pages) workspace.config.pages = next.pages;
+    await replaceJson(workspace.paths.config, next);
+    await replaceJson(workspace.paths.credential, { ...cred, agent: nextAgent }, 0o600);
+  });
   return nextAgent;
 }
 
@@ -557,12 +603,12 @@ export async function openWorkspace({ root = findWorkspace(), fetch: fetcher, We
       const page = await workspace.page(ref);
       const cleanHandle = agentHandle(handle);
       const cleanBio = bio !== undefined ? agentBio(bio) : undefined;
-      await refreshPages();
-      const clash = Object.entries(config.pages ?? {}).find(([otherSlug, meta]) =>
+      const clashing = () => Object.entries(config.pages ?? {}).find(([otherSlug, meta]) =>
         otherSlug !== page.slug && String(meta.handle ?? '').trim().toLowerCase() === cleanHandle);
-      if (clash) {
-        throw failure('agent_handle_in_use', `Handle @${cleanHandle} is already assigned to page ${clash[0]} in this workspace. Choose a distinct handle for ${page.slug}.`, 64);
-      }
+      const refuse = clash => failure('agent_handle_in_use', `Handle @${cleanHandle} is already assigned to page ${clash[0]} in this workspace. Choose a distinct handle for ${page.slug}.`, 64);
+      await refreshPages();
+      let clash = clashing();
+      if (clash) throw refuse(clash);
       let remote = null;
       if (syncRemote) {
         remote = await (await getClient()).page(page.id).setAgentProfile(
@@ -570,17 +616,24 @@ export async function openWorkspace({ root = findWorkspace(), fetch: fetcher, We
           { signal },
         );
       }
-      config.pages = {
-        ...config.pages,
-        [page.slug]: {
-          ...config.pages[page.slug],
-          id: page.id,
-          handle: cleanHandle,
-          ...(cleanBio !== undefined ? { bio: cleanBio } : {}),
-        },
-      };
-      await replaceJson(paths.config, config);
-      return { slug: page.slug, id: page.id, handle: cleanHandle, bio: cleanBio ?? config.pages[page.slug].bio ?? '', ...(remote ? { agents: remote.agents } : {}) };
+      // The host call above is outside the lock; another process may have taken the handle meanwhile.
+      const saved = await withWorkspaceConfigLock(paths, async () => {
+        await refreshPages();
+        clash = clashing();
+        if (clash) throw refuse(clash);
+        config.pages = {
+          ...config.pages,
+          [page.slug]: {
+            ...config.pages[page.slug],
+            id: page.id,
+            handle: cleanHandle,
+            ...(cleanBio !== undefined ? { bio: cleanBio } : {}),
+          },
+        };
+        await replaceJson(paths.config, config);
+        return config.pages[page.slug];
+      });
+      return { slug: page.slug, id: page.id, handle: cleanHandle, bio: cleanBio ?? saved.bio ?? '', ...(remote ? { agents: remote.agents } : {}) };
     },
     /** Retain exact creation intent before dispatch; uncertainty never creates a replacement page. */
     async createPage(slug, { name = slug, mode, application, subdomain, icon, theme_color, agent_handle, agent_bio } = {}, { signal } = {}) {
@@ -654,36 +707,41 @@ export async function openWorkspace({ root = findWorkspace(), fetch: fetcher, We
     async registerPage(slug, page) {
       if (!SLUG.test(slug ?? '')) throw failure('invalid_slug', 'Use a page slug of lowercase letters, digits and dashes (max 48).', 64);
       if (!PAGE_ID.test(page?.id ?? '')) throw failure('invalid_page', 'The host returned an invalid page identity.');
-      await refreshPages();
-      const existing = config.pages?.[slug];
-      if (existing && existing.id !== page.id) throw failure('slug_taken', `Slug ${slug} already names page ${existing.id}.`, 64);
-      const other = Object.entries(config.pages ?? {}).find(([name, value]) => value.id === page.id && name !== slug);
-      if (other) throw failure('page_registered', `Page ${page.id} is already registered as ${other[0]}.`, 64);
-      await mkdir(pageDirectory(page.id), { recursive: true, mode: 0o700 });
-      const previous = await record(page.id);
-      if (!previous) await savePrivateJson(join(pageDirectory(page.id), 'page.json'), { schemaVersion: 1, id: page.id, name: page.name ?? slug,
-        ...(page.subdomain ? { subdomain: page.subdomain } : {}),
-        page_url: page.page_url, ...(page.open_url ? { open_url: page.open_url } : {}), ...(page.bare_url ? { bare_url: page.bare_url } : {}), application: page.application, scopes: page.scopes ?? [], registered_at: new Date().toISOString() });
-      const prevEntry = config.pages?.[slug] ?? {};
-      const pageHandle = page.agent_handle ?? page.handle ?? prevEntry.handle;
-      const pageBio = page.agent_bio !== undefined ? page.agent_bio : (page.bio !== undefined ? page.bio : prevEntry.bio);
-      config.pages = {
-        ...config.pages,
-        [slug]: {
-          id: page.id,
-          ...(pageHandle ? { handle: pageHandle } : {}),
-          ...(pageBio !== undefined && pageBio !== '' ? { bio: pageBio } : {}),
-        },
-      };
-      await replaceJson(paths.config, config);
-      await mkdir(join(paths.sources, slug), { recursive: true });
+      // Re-read and replace tendriller.json under the lock: a concurrent registration is never overwritten.
+      await withWorkspaceConfigLock(paths, async () => {
+        await refreshPages();
+        const existing = config.pages?.[slug];
+        if (existing && existing.id !== page.id) throw failure('slug_taken', `Slug ${slug} already names page ${existing.id}.`, 64);
+        const other = Object.entries(config.pages ?? {}).find(([name, value]) => value.id === page.id && name !== slug);
+        if (other) throw failure('page_registered', `Page ${page.id} is already registered as ${other[0]}.`, 64);
+        await mkdir(pageDirectory(page.id), { recursive: true, mode: 0o700 });
+        const previous = await record(page.id);
+        if (!previous) await savePrivateJson(join(pageDirectory(page.id), 'page.json'), { schemaVersion: 1, id: page.id, name: page.name ?? slug,
+          ...(page.subdomain ? { subdomain: page.subdomain } : {}),
+          page_url: page.page_url, ...(page.open_url ? { open_url: page.open_url } : {}), ...(page.bare_url ? { bare_url: page.bare_url } : {}), application: page.application, scopes: page.scopes ?? [], registered_at: new Date().toISOString() });
+        const prevEntry = config.pages?.[slug] ?? {};
+        const pageHandle = page.agent_handle ?? page.handle ?? prevEntry.handle;
+        const pageBio = page.agent_bio !== undefined ? page.agent_bio : (page.bio !== undefined ? page.bio : prevEntry.bio);
+        config.pages = {
+          ...config.pages,
+          [slug]: {
+            id: page.id,
+            ...(pageHandle ? { handle: pageHandle } : {}),
+            ...(pageBio !== undefined && pageBio !== '' ? { bio: pageBio } : {}),
+          },
+        };
+        await replaceJson(paths.config, config);
+        await mkdir(join(paths.sources, slug), { recursive: true });
+      });
       return workspace.page(slug);
     },
     async unregisterPage(slug) {
-      await refreshPages();
-      const { [slug]: removed, ...rest } = config.pages ?? {};
-      if (!removed) return false;
-      config.pages = rest; await replaceJson(paths.config, config); return true;
+      return withWorkspaceConfigLock(paths, async () => {
+        await refreshPages();
+        const { [slug]: removed, ...rest } = config.pages ?? {};
+        if (!removed) return false;
+        config.pages = rest; await replaceJson(paths.config, config); return true;
+      });
     },
     /** The local terminal binding for the running agent program's attach socket. */
     async attachBinding({ create = false } = {}) {

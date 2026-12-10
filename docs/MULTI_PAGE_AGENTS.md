@@ -182,6 +182,17 @@ my-pages/
   store, the shared signer and wrap keys, and the page's log service as its peer), one local socket for attach clients that name
   a page, one combined request/event stream with a cursor per page, automatic
   reconnection.
+- **Trust boundary.** Everything attached with the workspace's `local-terminal` binding (a coding
+  session's `tendril session …` commands and hooks, `tendril mcp-stdio`, hub waiters) acts with the
+  workspace's one agent signer on every page the program serves, and a page's `pages/<slug>/agent.mjs`
+  runs inside the `tendril agent run` process itself: the workspace is one trust domain. One binding
+  holds up to 32 live attachments, so many concurrent sessions share one program (and, with
+  `--on-demand`, one lease-counted daemon). An agent that handles untrusted repositories or sensitive
+  credentials gets its own workspace (`tendril workspace init`: its own credential, signer, page grants
+  and attach socket), not a place in a shared one. Writers of `tendriller.json` (`page new`, `page
+  grant`, `page handle`, `agent profile`, the running program) serialize over a write lock on
+  `.tendriller/config.lock.sqlite`, so concurrent sessions never drop each other's page registrations; the
+  operating system releases the lock if its holder dies.
 - `tendril mcp-stdio` serves every page; each tool takes `page`.
 - A workspace moves by copying its stopped `.tendriller/` (the agent keys and
   credential, every page's log store and private records) and `tendriller.json`

@@ -146,11 +146,14 @@ export async function createNativeWorkspaceSupervisor({ directory, workspaceId, 
   return supervise({ ...options, directory, profileId: workspaceId }, true);
 }
 
-async function supervise({ directory: path, profileId, openOwner, bindings = [], maxClients = 32,
-  maxClientsPerBinding = 4, maxBindings = 32, handshakeTimeoutMs = 3000, preferredTransport = 'auto', signal } = {}, multi) {
+async function supervise({ directory: path, profileId, openOwner, bindings = [], maxClients = 64,
+  maxClientsPerBinding = 32, maxBindings = 64, handshakeTimeoutMs = 3000, preferredTransport = 'auto', signal } = {}, multi) {
   signal?.throwIfAborted(); identity(profileId);
-  maxClients = bounded(maxClients, 32, 128); maxBindings = bounded(maxBindings, 32, 128);
-  maxClientsPerBinding = bounded(maxClientsPerBinding, 4, 8);
+  // One workspace serves many concurrent coding sessions through its one `local-terminal` binding
+  // (each `session wait`, hub waiter, MCP stdio server and CLI command holds an attachment), so a binding
+  // admits 32 live attachments by default, not 4.
+  maxClients = bounded(maxClients, 64, 256); maxBindings = bounded(maxBindings, 64, 256);
+  maxClientsPerBinding = bounded(maxClientsPerBinding, 32, 128);
   handshakeTimeoutMs = bounded(handshakeTimeoutMs, 3000, 30000);
   const root = await directory(path, true), fence = await ownerFence(root);
   const clients = new Set();
