@@ -8,26 +8,29 @@ function setup({ config = 'page:procs:bot', due = 100, now = 50, outcome = 'acce
     pendingContinuation: { incarnation: 1, checkpointRoot: 'root', stepId: 'step-1', reason: 'input', wakeAtMs: due } };
   const rows = [{ ...row, pid: 'other' }, row];
   let listener, syncs = 0;
+  const state = { procs: { bot: { ownerKey: 'local' } }, drive: 'vfs' };
   const app = {
+    publicKeyHex: 'local',
+    async simulate() { return { states: { procs: state }, outcomes: [{ outcome: 'accepted' }] }; },
     onChange(fn) { listener = fn; return () => { listener = undefined; }; },
     async sync() { syncs++; },
     session: {
       serviceNowMs: () => now,
-      domainOfTopic: topic => topic === 'procs' ? 'os' : undefined,
+      domainOfTopic: topic => ['procs', 'vfs'].includes(topic) ? 'os' : undefined,
       async queryFinal(domain, topic, input) {
         assert.deepEqual([domain, topic, input], ['os', 'procs', { query: 'tree', arguments: {} }]);
         return { kind: settled ? 'final' : 'pending', value: rows };
       },
     },
-    async write(...args) {
-      writes.push(args);
+    async submit(submission) {
+      writes.push(submission);
       if (outcome === 'accepted') { row.status = 'exited'; listener?.({ changedTopics: ['procs'] }); }
       return { finalized: async () => ({ outcome }) };
     },
   };
   const watcher = createProcessTimers({ pageId: 'page', config, app, report: r => reports.push(r),
     request: async (path, { method, body }) => calls.push([path, method, body]) });
-  return { watcher, writes, calls, rows, reports, row, advance: at => { now = at; }, syncs: () => syncs, listener: () => listener };
+  return { watcher, writes, calls, rows, reports, row, state, advance: at => { now = at; }, syncs: () => syncs, listener: () => listener };
 }
 
 test('agent registers only a timestamp and wakes a single authorised settled continuation', async () => {
@@ -40,10 +43,12 @@ test('agent registers only a timestamp and wakes a single authorised settled con
   advance(100);
   await Promise.all([watcher.wake(), watcher.wake()]);
   assert.equal(writes.length, 1);
-  assert.deepEqual(writes[0].slice(0, 3), ['procs', 'step', { command: 'step', arguments: {
+  assert.deepEqual(writes[0].updates, [{ topic: 'procs', command: 'step', input: { command: 'step', arguments: {
     pid: 'bot', deadlineMs: 100, fence: { incarnation: 1, expectedCheckpointRoot: 'root', consumedStepId: 'step-1' },
-  } }]);
-  assert.match(writes[0][3].operationId, /^timer\.[0-9a-f]{64}$/u);
+  } } }]);
+  assert.equal(writes[0].target, 'log');
+  assert.equal(writes[0].authorTimeMs, 100);
+  assert.match(writes[0].operationId, /^timer\.[0-9a-f]{64}$/u);
   assert.deepEqual(calls.slice(1), [['/proc-deadline', 'POST', { nextDeadlineMs: null }]]);
   watcher.close();
   await watcher.wake();
@@ -71,7 +76,7 @@ test('reconnect catches up and suppresses repeat rejections until the continuati
   assert.deepEqual(reports, [{ state: 'proc_timer_rejected' }]);
   row.pendingContinuation.stepId = 'step-2';
   await watcher.wake();
-  assert.notEqual(writes[0][3].operationId, writes[1][3].operationId);
+  assert.notEqual(writes[0].operationId, writes[1].operationId);
   watcher.close();
 });
 
@@ -81,5 +86,31 @@ test('a pending read never overrides the existing alarm', async () => {
   assert.deepEqual(reports, [{ state: 'proc_timer_retry' }]);
   assert.deepEqual(writes, []);
   assert.deepEqual(calls, []);
+  watcher.close();
+});
+
+test('a settled inbox requests a wake without injecting a synthetic timer and commits its drive delta', async () => {
+  const { watcher, writes, listener, row, state, calls } = setup({ due: null });
+  await watcher.ready;
+  row.inboxLen = 1;
+  state.driveOutput = { commands: [{ command: 'writeFile' }] };
+  listener()({ changedTopics: ['procs'] });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls.at(-1), ['/proc-deadline', 'POST', { nextDeadlineMs: 0 }]);
+  await watcher.wake();
+  assert.equal(writes.length, 1);
+  assert.equal('deadlineMs' in writes[0].updates[0].input.arguments, false);
+  assert.deepEqual(writes[0].updates[1], { topic: 'vfs', command: 'applyFrom',
+    input: { command: 'applyFrom', arguments: { topic: 'procs' } } });
+  watcher.close();
+});
+
+test('a different process owner cannot use the agent’s VFS rights', async () => {
+  const { watcher, writes, state, reports } = setup({ now: 100 });
+  state.driveOutput = { commands: [{ command: 'writeFile' }] };
+  state.procs.bot.ownerKey = 'different';
+  await watcher.ready;
+  assert.deepEqual(writes, []);
+  assert.deepEqual(reports, [{ state: 'proc_timer_drive_denied' }]);
   watcher.close();
 });
