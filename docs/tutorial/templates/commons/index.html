@@ -18,7 +18,7 @@
     section { display: grid; gap: .6rem; align-content: start; }
     .panel { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); padding: .9rem; display: grid; gap: .6rem; }
     h2 { margin: 0; font-size: .78rem; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
-    input, textarea, button { font: inherit; color: var(--ink); background: #241e15; border: 1px solid var(--line); border-radius: 8px; padding: .45rem .7rem; }
+    input, textarea, select, button { font: inherit; color: var(--ink); background: #241e15; border: 1px solid var(--line); border-radius: 8px; padding: .45rem .7rem; }
     textarea { width: 100%; min-height: 6rem; font-family: var(--mono); font-size: 13px; resize: vertical; }
     button { cursor: pointer; }
     button.primary { background: #b45309; border-color: var(--accent); color: #fff; }
@@ -60,6 +60,10 @@
     #machine-mode button { padding: .2rem .7rem; font-family: var(--mono); font-size: 13px; }
     #machine-mode button.on { border-color: var(--accent); color: var(--accent); }
     #machine-form .prompt { font: 13px var(--mono); color: var(--accent); white-space: nowrap; }
+    .processes { grid-column: 1 / -1; min-width: 0; }
+    .processes ul { list-style: none; padding: 0; margin: 0; font: 13px/1.7 var(--mono); overflow-wrap: anywhere; }
+    .processes strong { color: var(--ok); }
+    .processes select, .processes input { max-width: 100%; min-width: 0; }
     #machine-form input { font-family: var(--mono); }
   </style>
 </head>
@@ -99,6 +103,25 @@
         <iframe id="build-preview-frame" hidden sandbox="allow-scripts allow-same-origin" style="width:100%;height:7rem;border:1px solid var(--line);border-radius:8px;background:#fff"></iframe>
       </div>
     </div>
+    <section class="panel processes" id="processes" hidden>
+      <h2>Processes</h2>
+      <p data-proc="empty" class="empty">No processes running.</p>
+      <ul data-proc="tree" aria-label="Process tree"></ul>
+      <form data-proc="controls" hidden>
+        <select data-proc="pid" aria-label="Target PID" required></select>
+        <select data-proc="action" aria-label="Process action">
+          <option value="deliver">Deliver and resume</option>
+          <option value="signal">Send signal</option>
+          <option value="fork">Fork</option>
+        </select>
+        <input data-proc="value" autocomplete="off" />
+        <select data-proc="signal" aria-label="Signal" hidden>
+          <option>SIGINT</option><option>SIGTERM</option><option>SIGHUP</option><option>SIGUSR1</option><option>SIGUSR2</option>
+        </select>
+        <button data-proc="send" type="submit">Submit</button>
+      </form>
+      <span data-proc="status" role="status"></span>
+    </section>
     <section>
       <div class="panel" id="me-panel">
         <h2>You</h2>

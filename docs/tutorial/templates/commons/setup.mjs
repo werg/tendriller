@@ -65,6 +65,15 @@ async function setUpMachine(context) {
           await installTendrillerSdkPackage(app, { topic, domain: 'os', baseUrl: '/_tendril/sdk' });
         }
       }
+      // Leave approved descriptors to the owner. Reopening Commons must never
+      // replace an existing process binding or its permissions.
+      if (!app.session.authority?.latest().registers.bindings?.has('procs')) {
+        const imports = await seedStandardModules(app.cas);
+        const binding = await app.session.bindTopic({
+          domain: 'os', topic: 'procs', module: imports['chronolog/proc-tree'], imports,
+        });
+        if (!binding.ok) throw Error('COMMONS_PROC_BIND_REFUSED:' + binding.code);
+      }
       // Unlock 3 (Self-Hosting Pages): bind a CAS-native Git source repo (`source/commons`) in
       // domain `os` so users & agents can `git init/commit/push` directly from the browser shell.
       if (!app.session.authority?.latest().registers.bindings?.has(COMMONS_SOURCE)) {
