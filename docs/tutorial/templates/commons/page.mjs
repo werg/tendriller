@@ -408,78 +408,7 @@ async function boot() {
     void runOnMachine(machine, cmd);
   });
   setInterval(render, 30_000);
-  mountLive(session, { user: () => myName, canOpen: () => Boolean(myName) && signedIn() });
   render();
-}
-
-// A live machine in this browser (`live.mjs`, run by this tab's worker): a login shell on the
-// commons image as your own Linux user. Keys go to it; its screen is read back a few times a second.
-const KEYS = { Enter: '\r', Backspace: '\x7f', Tab: '\t', Escape: '\x1b', ArrowUp: '\x1b[A', ArrowDown: '\x1b[B', ArrowRight: '\x1b[C', ArrowLeft: '\x1b[D', Home: '\x1b[H', End: '\x1b[F', Delete: '\x1b[3~', PageUp: '\x1b[5~', PageDown: '\x1b[6~' };
-function keyBytes(e) {
-  if (e.ctrlKey && !e.altKey && e.key.length === 1) {
-    const c = e.key.toUpperCase().charCodeAt(0);
-    return c >= 64 && c <= 95 ? String.fromCharCode(c - 64) : null;
-  }
-  if (KEYS[e.key]) return KEYS[e.key];
-  if (e.key.length === 1 && !e.metaKey) return (e.altKey ? '\x1b' : '') + e.key;
-  return null;
-}
-
-function mountLive(session, { user, canOpen }) {
-  const open = $('live-open'), close = $('live-close'), note = $('live-note'), screen = $('live-screen');
-  const call = (name, ...args) => session.extensions.call(name, args, { timeoutMs: 600_000 });
-  let polling = null, shown = '';
-  const sync = () => {
-    const live = polling !== null;
-    open.hidden = live || !canOpen();
-    close.hidden = !live;
-    screen.hidden = !live;
-    if (!live) note.textContent = canOpen() ? 'Linux in this tab, as you: changes to your home and /shared go to the drive.' : '';
-  };
-  const show = s => {
-    if (s.text !== shown) {
-      const atEnd = screen.scrollTop + screen.clientHeight >= screen.scrollHeight - 4;
-      screen.textContent = shown = s.text;
-      if (atEnd) screen.scrollTop = screen.scrollHeight;
-    }
-    const state = { starting: 'starting…', restoring: 'restoring the image…', running: '', 'logged-out': 'logged out', failed: 'failed', faulted: 'stopped', halted: 'stopped' }[s.state] ?? s.state;
-    note.textContent = [state, s.error, s.usage ? `${s.usage.pagesFetched} pages fetched` : null].filter(Boolean).join(' · ');
-  };
-  const stop = async () => {
-    clearInterval(polling); polling = null;
-    await call('live.close').catch(() => {});
-    sync();
-  };
-  open.addEventListener('click', async () => {
-    open.disabled = true;
-    note.textContent = 'loading Linux into this tab…';
-    try {
-      polling = setInterval(async () => { try { show(await call('live.screen')); } catch {} }, 150);
-      sync();
-      show(await call('live.open', { user: user(), cols: 100, rows: 30 }));
-      screen.focus();
-    } catch (error) {
-      note.textContent = `No live machine: ${error?.message ?? error}`;
-      await stop();
-    } finally {
-      open.disabled = false;
-    }
-  });
-  close.addEventListener('click', () => void stop());
-  screen.addEventListener('keydown', e => {
-    const bytes = keyBytes(e);
-    if (bytes === null) return;
-    e.preventDefault();
-    void call('live.input', bytes).catch(() => {});
-  });
-  screen.addEventListener('paste', e => {
-    e.preventDefault();
-    const text = e.clipboardData?.getData('text') ?? '';
-    if (text) void call('live.input', text.replace(/\n/g, '\r')).catch(() => {});
-  });
-  addEventListener('pagehide', () => { if (polling !== null) void call('live.close').catch(() => {}); });
-  setInterval(sync, 2000);
-  sync();
 }
 
 void boot().catch(error => { $('status').textContent = `Failed to open the commons: ${error?.message ?? error}`; });
