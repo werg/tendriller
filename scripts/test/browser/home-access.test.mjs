@@ -98,3 +98,46 @@ test('Home shows who holds access to each page, removes a device and switches ce
     assert.equal(overflow, false, 'fits a phone screen');
   } finally { await browser.close(); await new Promise(resolve => server.close(resolve)); }
 });
+
+test('central access says it is saving until the host holds the keys, and keeps a failure on screen', async () => {
+  const module = await helperBundle();
+  const server = createServer((req, res) => { res.setHeader('content-type', req.url === '/access.mjs' ? 'text/javascript' : 'text/html'); res.end(req.url === '/access.mjs' ? module : '<!doctype html><title>Home access</title><main></main>'); });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    await page.goto(`http://127.0.0.1:${server.address().port}`);
+    await page.evaluate(async () => {
+      const { mountCentralAccess } = await import('/access.mjs');
+      let central = 'off', attempts = 0;
+      // homeCentral.set resolves once the host holds the keyring's keys: the first attempt waits, then fails
+      window.answer = null;
+      const session = { extensions: { call: async (name, args) => {
+        if (name === 'homeCentral.status') return { state: central, centralOnLog: central === 'on' };
+        if (name === 'homeCentral.set') {
+          attempts += 1;
+          if (attempts === 1) await new Promise(resolve => { window.answer = resolve; });
+          if (attempts === 1) throw Object.assign(Error('The host does not hold the page keys for it yet.'), { code: 'MEMBER_KEYS_NOT_STORED' });
+          central = args[0] ? 'on' : 'off';
+          return {};
+        }
+        throw Error(`unexpected ${name}`);
+      } } };
+      mountCentralAccess(session, { root: document.querySelector('main') });
+    });
+    await page.locator('[data-action="central-on"]').click();
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Turn on', exact: true }).click();
+    await page.getByText('Turning central access on: saving the keys with the host…', { exact: true }).waitFor();
+    assert.equal(await page.locator('.ds-badge').innerText(), 'Turning on…');
+    await page.waitForFunction(() => typeof window.answer === 'function');
+    await page.evaluate(() => window.answer());
+    // The refresh after the failure keeps the error, and the switch to try again
+    await page.getByText('Could not turn central access on', { exact: false }).waitFor();
+    assert.equal(await page.locator('.ds-badge').innerText(), 'Off');
+    await page.locator('[data-action="central-on"]').click();
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Turn on', exact: true }).click();
+    await page.locator('[data-action="central-off"]').waitFor();
+    assert.equal(await page.locator('.ds-badge').innerText(), 'On');
+    assert.equal(await page.getByText('Could not turn central access on', { exact: false }).count(), 0);
+  } finally { await browser.close(); server.close(); }
+});

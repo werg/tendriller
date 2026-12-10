@@ -84,7 +84,7 @@ test('lazy builtins, compressed content, private derivations and refused writes 
   const action = code => diagnosticFinding(Object.assign(Error(code), { code })).nextAction;
   // Raised in template-literal messages (`CODE:detail`) and refusal strings, which the catalog scan does not see
   for (const code of ['DERIVE_PRIVATE_DOMAIN_UNSUPPORTED', 'BUILTIN_FETCH_FAILED', 'BUILTIN_PROVIDER_ID_MISMATCH', 'BUILTIN_PROVIDER_MISSING',
-    'BUILTIN_PROVIDER_DUPLICATE', 'BUILTIN_RUNTIME_CLOSED', 'CAS_BODY_INVALID', 'CAS_TRANSFER_TOO_LARGE', 'PAGE_FORK_SQL_UNAVAILABLE',
+    'BUILTIN_PROVIDER_DUPLICATE', 'BUILTIN_RUNTIME_CLOSED', 'CAS_BODY_INVALID', 'CAS_TRANSFER_TOO_LARGE', 'PAGE_FORK_SQL_UNAVAILABLE', 'MEMBER_KEYS_NOT_STORED',
     // Service refusals a write now finalizes with (`{ outcome: 'rejected', rejectionCode }`)
     'CONTENT_UNAVAILABLE', 'INVALID_SIGNATURE', 'BIND_CONFIG_INVALID', 'UNAUTHORIZED', 'PRINCIPAL_SUSPENDED', 'DUPLICATE_FACT', 'UNKNOWN_DOMAIN']) {
     assert.doesNotMatch(action(code), GENERIC, code);

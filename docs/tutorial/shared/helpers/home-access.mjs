@@ -64,10 +64,12 @@ export function mountCentralAccess(session, { root, document: doc = globalThis.d
   section.append(h('div.ds-section-head', h('strong', `${CENTRAL_ACCESS_COPY.title} for Home`), badge), status, actions);
   root.append(section);
   let closed = false;
-  async function render() {
+  /** `failure`: what went wrong with the last change, kept on screen after the refresh. */
+  async function render(failure = null) {
     let state;
     try { state = await session.extensions.call('homeCentral.status', []); } catch (error) { status.textContent = accessFeedback(error); return; }
     if (closed) return;
+    section.dataset.failed = failure ? 'true' : 'false';
     actions.replaceChildren();
     if (state.state === 'unavailable') {
       badge.textContent = 'Off';
@@ -76,12 +78,17 @@ export function mountCentralAccess(session, { root, document: doc = globalThis.d
     }
     const on = state.state === 'on';
     badge.textContent = on ? (state.centralOnLog ? 'On' : 'Turning on…') : 'Off';
-    status.textContent = `${on ? CENTRAL_ACCESS_COPY.on : CENTRAL_ACCESS_COPY.off} It also lets this Home open your private pages on new devices.`;
+    status.textContent = failure ?? `${on ? CENTRAL_ACCESS_COPY.on : CENTRAL_ACCESS_COPY.off} It also lets this Home open your private pages on new devices.`;
     const toggle = button(h, on ? 'Turn central access off' : 'Turn central access on', async () => {
       if (!(await confirmHere(h, section, on ? CENTRAL_ACCESS_COPY.confirmOff : CENTRAL_ACCESS_COPY.confirmOn, on ? 'Turn off' : 'Turn on'))) return;
       toggle.disabled = true;
-      try { await session.extensions.call('homeCentral.set', [!on]); } catch (error) { status.textContent = accessFeedback(error); }
-      await render();
+      // On only once the host holds the keys (homeCentral.set resolves then); until then it says so
+      badge.textContent = on ? 'Turning off…' : 'Turning on…';
+      status.textContent = on ? 'Turning central access off…' : 'Turning central access on: saving the keys with the host…';
+      let failure = null;
+      try { await session.extensions.call('homeCentral.set', [!on]); }
+      catch (error) { failure = `${on ? 'Could not turn central access off' : 'Could not turn central access on'}: ${accessFeedback(error)}`; }
+      await render(failure);
     }, on ? '.secondary' : '');
     toggle.dataset.action = on ? 'central-off' : 'central-on';
     actions.append(toggle);
