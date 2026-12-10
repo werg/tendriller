@@ -47,9 +47,10 @@ async function bundles() {
           const store = JSON.parse(localStorage.getItem('fixture-store') || '{"ops":[],"version":0,"initialized":false,"stock":{},"transfers":[]}');
           const persist = () => localStorage.setItem('fixture-store', JSON.stringify(store));
           // A device whose history is current: zero bins may then claim an empty inventory.
-          const status = { canAuthor: true, phase: 'ready', database: 'ready', connectedPeers: 0, pendingOperations: 0, materializationError: null, extensions: { history: 'current' } };
+          const status = { canAuthor: true, phase: 'ready', database: 'ready', connectedPeers: 0, pendingOperations: 0, materializationError: null, extensions: { history: sessionStorage.getItem('fixture-history') || 'current' } };
           const statusListeners = new Set(), changeListeners = new Set(), factListeners = new Set(), calls = [];
-          const mode = { beforeSave: false };
+          const mode = { beforeSave: false, hold: false };
+          const held = [];
           const emitStatus = () => { for (const fn of [...statusListeners]) fn({ ...status }); };
           const revision = () => ({ digest: 'revision-' + store.version, basis: { state: 'settled' } });
           const changed = () => { for (const fn of [...changeListeners]) fn({ kind: 'materialized', revision: revision(), changedTopics: [] }); for (const fn of [...factListeners]) fn(); };
@@ -93,6 +94,8 @@ async function bundles() {
                 catalog: ['bin_grants', 'inventory', 'transfers'].map(name => ({ name, type: 'table' })),
                 hasLabel: false,
               } : { stock: [], transfers: [], columns: [], catalog: [], hasLabel: false };
+              // A held read has already captured its coherent revision and value; its reply is still crossing the Worker port.
+              if (mode.hold) await new Promise(resolve => held.push(resolve));
               return { applicationId, revision: viewRevision, release() {},
                 async query(topic, input) {
                   if (topic !== 'inventory' || input?.query !== 'inventory' || input.arguments !== null
@@ -123,6 +126,10 @@ async function bundles() {
           window.fixture = { calls, session: owner, store,
             canAuthor(value) { status.canAuthor = value; emitStatus(); }, peers(count) { status.connectedPeers = count; emitStatus(); },
             beforeSave(value) { mode.beforeSave = value; },
+            history(value) { status.extensions = { history: value }; emitStatus(); },
+            holdReads(value) { mode.hold = value; }, get heldReads() { return held.length; }, releaseHeld(index) { held[index](); }, refresh() { changed(); },
+            // Bins another device already stored, as they arrive in a later round.
+            peerBins() { store.initialized = true; store.stock = { destination: 0, source: 10 }; store.version++; persist(); changed(); },
             // A stored operation this browser has no local intent for, for example authored by another view or profile.
             seed(operationId, input) { const op = { operationId, opId: 'a'.repeat(60) + '0001', name: 'transfer', input }; store.ops.push(op); run(op); store.version++; persist(); changed(); },
           };
@@ -145,10 +152,11 @@ const browser = await chromium.launch({ headless: true, executablePath: process.
 test.after(async () => { await browser.close(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); });
 const url = `http://127.0.0.1:${server.address().port}/`;
 
-async function open(t, context) {
+async function open(t, context, { history = null } = {}) {
   context ??= await browser.newContext({ viewport: { width: 390, height: 844 } });
   t.after(() => context.close());
   const page = await context.newPage(), errors = [];
+  if (history) await page.addInitScript(value => sessionStorage.setItem('fixture-history', value), history);
   page.setDefaultTimeout(8000);
   page.on('pageerror', error => errors.push(error.message));
   const runtimeFixture = () => {
@@ -210,6 +218,30 @@ test('the whole page startup runs: owner attached, diagnostics mounted, live vie
   assert.equal(await page.locator('#view-error').isHidden(), true);
   assert.deepEqual(errors, []);
 });
+
+for (const existing of [false, true]) {
+  test(`a held pre-current empty read never claims zero bins; the post-current ${existing ? 'nonempty' : 'unchanged empty'} view settles`, { timeout: 30000 }, async t => {
+    const { page, errors } = await open(t, undefined, { history: 'catching-up' });
+    await ready(page);
+    await page.waitForFunction(() => document.querySelector('#summary').dataset.bins === '0');
+    assert.doesNotMatch(await page.locator('#summary').textContent(), /0 bins/, 'zero bins while catching up are not an empty inventory');
+    await page.evaluate(() => { fixture.holdReads(true); fixture.refresh(); });
+    await page.waitForFunction(() => fixture.heldReads === 1);
+    await page.evaluate(existing => {
+      // The first read already captured the older empty state. A later host round can be
+      // current while its reply is still crossing the Worker port.
+      if (existing) fixture.peerBins();
+      fixture.history('current');
+      fixture.releaseHeld(0);
+    }, existing);
+    await page.waitForFunction(() => fixture.heldReads === 2);
+    assert.doesNotMatch(await page.locator('#summary').textContent(), /0 bins/, 'the pre-current read cannot claim an empty inventory');
+    await page.evaluate(() => { fixture.holdReads(false); fixture.releaseHeld(1); });
+    if (existing) await page.waitForFunction(() => document.querySelector('#summary').dataset.bins === '2');
+    else await page.waitForFunction(() => /0 bins · 0 total units/.test(document.querySelector('#summary').textContent));
+    assert.deepEqual(errors, []);
+  });
+}
 
 test('a status callback after canAuthor toggles cannot abort startup, and the live view keeps rendering new work', { timeout: 30000 }, async t => {
   const { page, errors } = await open(t);

@@ -12,7 +12,7 @@ import { listUnresolvedConflicts, resolveConflictEntry } from '@tendriller/kit/h
 import { renderProposalCard } from '@tendriller/kit/ui/proposal-card';
 import { mountPageRecovery } from '@tendriller/kit/ui/trusted-contacts';
 import { definition, deriveInventory } from './domain.mjs';
-import { liveViewKey, liveViewStorage, persistedSnapshot, syncState, zeroRecordState } from '@tendriller/kit/helpers/persisted-view';
+import { currentSnapshotReads, liveViewKey, liveViewStorage, persistedSnapshot, syncState, zeroRecordState } from '@tendriller/kit/helpers/persisted-view';
 import { openPageStorage } from '@tendriller/kit/helpers/page-storage';
 import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
 import { pageElement, untilLocalOpen } from '@tendriller/kit/helpers/page-element';
@@ -40,7 +40,7 @@ const read = (key, fallback) => { try { return local.readDraft(key) ?? fallback;
 const save = (key, value) => { try { local.writeDraft(value, key); } catch { toast('Couldn’t keep your draft on this device. Finish this change before leaving.', { tone: 'danger' }); } };
 const intents = read('intents', {});
 const attention = read('attention', {});
-let session, attachment, live, devices, pageForks, stopAdmission, snapshot = null, stale = false;
+let session, attachment, live, reads, devices, pageForks, stopAdmission, snapshot = null, stale = false;
 let operationView, observedOperationId, syncStatus = null, lastStatus = null, admissionState = null, me = null, openError = null, retryNotice = '';
 const MAX_INTENTS = 50;
 
@@ -325,8 +325,15 @@ function render(value) {
 }
 function renderSummary() {
   if (!snapshot || (stale && !snapshot.stale)) return;
-  const rows = snapshot.value.stock, sync = syncState(syncStatus, { stale }), zero = zeroRecordState(syncStatus?.extensions?.history ?? null);
-  // Zero bins claim an empty inventory only once this device is current.
+  const rows = snapshot.value.stock, sync = syncState(syncStatus, { stale }), zero = zeroRecordState(reads?.historyFor(snapshot) ?? null);
+  // Zero bins claim an empty inventory only from a read begun after this device became current.
+  if (rows.length === 0) {
+    collection.setItems([]);
+    if (zero.kind !== 'empty') collection.element.querySelector('.ds-empty')?.replaceWith(emptyState({
+      icon: zero.kind === 'unknown' ? 'offline' : 'cloud',
+      title: zero.kind === 'joining' ? 'Waiting to join' : zero.kind === 'unknown' ? 'Offline for now' : 'Fetching bins…', body: zero.text,
+    }));
+  }
   const total = rows.reduce((sum, row) => sum + row.units, 0);
   const counts = rows.length === 0 && zero.kind !== 'empty' ? zero.text : `${rows.length} ${rows.length === 1 ? 'bin' : 'bins'} · ${total.toLocaleString()} total units`;
   shell.setSubtitle(!stale && sync.text ? `${counts} · ${sync.text}` : stale ? `${counts} · refreshing` : counts);
@@ -504,6 +511,7 @@ try {
   });
   retryNotice = '';
   session = attachment.session; me = session.identity.publicKey;
+  reads = currentSnapshotReads(session);
   setIdentityResolver(key => {
     if (key === me) return { name: 'You' };
     const m = admissionState?.members?.find(x => x.publicKey?.toLowerCase() === key);
@@ -514,7 +522,9 @@ try {
   shell.bindSession(session, { stale: () => stale });
   session.onStatus(status => {
     const syncChanged = syncState(status).kind !== syncState(syncStatus).kind; syncStatus = status; lastStatus = status;
-    if (syncChanged) renderSummary(); submission.application(status);
+    const historyChanged = reads.updateHistory(status.extensions?.history ?? null);
+    if (historyChanged && status.extensions?.history === 'current' && live) void reads.refresh(live).then(renderSummary).catch(() => {});
+    if (syncChanged || historyChanged) renderSummary(); submission.application(status);
     diagnostics.update({ localOwnerStatus: 'open', sessionStatus: { phase: status.phase, canAuthor: status.canAuthor, connectedPeers: status.connectedPeers } });
     renderConnection();
   });
@@ -536,7 +546,7 @@ try {
     shell.setSubtitle(snapshot ? `${snapshot.value.stock.length} bins · not current` : 'Not loaded yet');
     if (!snapshot) collection.setItems([]);
   };
-  live = createLiveView(session, deriveInventory, { watchTopics: ['inventory'], persistKey: viewKey, storage: liveViewStorage(profileId), onError: onViewError });
+  live = createLiveView(reads, deriveInventory, { watchTopics: ['inventory'], persistKey: viewKey, storage: liveViewStorage(profileId), onError: onViewError });
   live.subscribe(render);
   try { await live.ready({ timeoutMs: 30_000 }); } catch (error) { onViewError(error); }
   window.tendril.ready();
