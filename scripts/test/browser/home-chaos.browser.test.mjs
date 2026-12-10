@@ -82,6 +82,8 @@ async function buildChaosHomeBundle() {
             if (name === 'admission.state') {
               return { phase: 'admitted', publicKey: 'a'.repeat(3904), members: [], pending: [], invites: [], notices: [], administrator: true, canAdmit: true };
             }
+            // Trusted contacts: none yet, and no recovery request on this Home.
+            if (name === 'homeGuardians.status') return { contacts: [], incoming: [], guarding: [], recovery: null, helper: null };
             return {};
           },
         },
@@ -265,7 +267,7 @@ test('Home browser UI chaos: survives XSS payloads, 500/429/offline host-bridge 
     const context = await browser.newContext({ viewport });
     const page = await context.newPage();
     const pageErrors = [];
-    page.on('pageerror', err => pageErrors.push(err.message));
+    page.on('pageerror', err => pageErrors.push(err.stack ?? err.message));
     page.on('dialog', dialog => { pageErrors.push(`Unexpected dialog: ${dialog.message()}`); void dialog.dismiss(); });
 
     // 1. Healthy boot with XSS payloads everywhere -> zero XSS execution!
