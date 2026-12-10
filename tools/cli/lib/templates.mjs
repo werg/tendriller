@@ -600,7 +600,7 @@ async function buildExternalPage(workspace, page, plan) {
  * over the files a commit of the page folder would hold, so dist/ is byte-identical to what
  * `tendril source publish` derives; a custom build.mjs runs as written.
  */
-export async function buildWorkspacePage(workspace, slug, { context, plan: suppliedPlan, signal } = {}) {
+export async function buildWorkspacePage(workspace, slug, { context, plan: suppliedPlan, sandbox = false, signal } = {}) {
   const page = context ?? await workspace.pageContext(slug, { signal });
   let plan;
   try { plan = suppliedPlan ?? await pageBuildPlan(workspace, slug, page); }
@@ -612,6 +612,28 @@ export async function buildWorkspacePage(workspace, slug, { context, plan: suppl
   if (plan.mode === 'external') {
     const built = await buildExternalPage(workspace, page, plan);
     return { built, source: plan.source, context: page, build: { mode: 'external', verifiable: false, reason: plan.reason } };
+  }
+  if (sandbox) {
+    const { buildDirectoryWithSandboxWasm } = await import('./sandbox-directory-build.mjs');
+    const res = await buildDirectoryWithSandboxWasm({
+      pageDir: plan.pageDir,
+      output: plan.source.output,
+      workspaceRoot: workspace.root,
+    });
+    return {
+      built: plan.source.output,
+      source: plan.source,
+      context: page,
+      build: {
+        mode: 'sandbox-wasm',
+        verifiable: true,
+        protocol: res.protocol,
+        engine: res.engine,
+        treeRoot: res.treeRoot,
+        totalBytes: res.totalBytes,
+        lint: res.lint,
+      },
+    };
   }
   const target = publicationTarget(plan);
   if (target.encrypted) {
@@ -948,7 +970,7 @@ const timed = async (timings, label, run) => {
 };
 
 export async function buildAndPublishWorkspacePage(workspace, slug, {
-  context, branch, group, mode, derivation, skipPublicShell = false, attach, signal, timings = {},
+  context, branch, group, mode, derivation, skipPublicShell = false, sandbox = false, attach, signal, timings = {},
 } = {}) {
   const page = context ?? await workspace.pageContext(slug, { signal });
   const plan = await pageBuildPlan(workspace, slug, page);
@@ -970,7 +992,7 @@ export async function buildAndPublishWorkspacePage(workspace, slug, {
         plan, context: page, session, branch: target.branch, group: target.group, derivation, skipPublicShell, signal,
       })), { signal });
   }
-  const built = await timed(timings, 'build', () => buildWorkspacePage(workspace, slug, { context: page, plan, signal }));
+  const built = await timed(timings, 'build', () => buildWorkspacePage(workspace, slug, { context: page, plan, sandbox, signal }));
   return timed(timings, 'publish', () => publishWorkspacePage(workspace, slug, {
     context: page, plan, source: built.source, branch, group, publicationMode: mode, signal,
   }));
