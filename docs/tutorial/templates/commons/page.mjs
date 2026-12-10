@@ -83,8 +83,11 @@ async function boot() {
   const runsKey = `commons-runs:${configuration.pageId}`;
   let runs = stored(runsKey, []);
   const keepRuns = () => { runs = runs.slice(-60); localStorage.setItem(runsKey, JSON.stringify(runs)); };
-  // The machine everyone shares, and your directory on it
+  // The machine everyone shares, and your directory on it. `mine`: your own session on it (memory
+  // kept between commands, only you run there); otherwise each command starts from the image.
+  const modeKey = `commons-mode:${configuration.pageId}`;
   const machine = COMMONS;
+  let mode = localStorage.getItem(modeKey) === 'mine' ? 'mine' : 'fresh';
   const cwdKey = name => `commons-cwd:${configuration.pageId}:${name}`;
   const homeDir = () => myName ? `/mnt/home/${myName}` : '/mnt';
   const cwdOf = name => localStorage.getItem(cwdKey(name)) || homeDir();
@@ -157,6 +160,8 @@ async function boot() {
     'vm:invalid_name': 'that name is kept for the system',
     'vm:no_account': 'claim a home first',
     'vm:not_owner': 'only its owner runs commands on that machine',
+    'vm:not_your_session': 'that session is someone else\'s',
+    'vm:admin_only': 'only an administrator changes the machine\'s image',
     'vm:out_of_fuel': 'the command ran too long',
   })[error?.code] ?? error?.message ?? String(error);
 
@@ -232,7 +237,13 @@ async function boot() {
 
   function renderMachines() {
     const state = data.machines?.[machine] ?? null;
-    $('machine-about').textContent = 'One Linux machine for everyone: each person runs as their own user, /mnt is this drive, and everybody sees every command. Your browser runs the commands you send.';
+    $('machine-mode').replaceChildren(...[['fresh', 'commons'], ['mine', 'my session']].map(([m, label]) => node('button', {
+      type: 'button', className: m === mode ? 'on' : '', textContent: label,
+      onclick: () => { mode = m; localStorage.setItem(modeKey, m); render(); },
+    })));
+    $('machine-about').textContent = mode === 'mine'
+      ? 'Your session on the commons machine: processes, /tmp and installed packages stay between your commands, and only you run here. Everyone still sees what ran.'
+      : 'One Linux machine for everyone: each person runs as their own user, /mnt is this drive, and everybody sees every command. Each command starts from the machine\'s image; your browser runs the commands you send.';
     $('machine-state').textContent = state ? `· ${state.commands} command${state.commands === 1 ? '' : 's'} run` : '· not set up';
     $('machine-form').hidden = !signedIn() || !canWrite();
     $('machine-run').disabled = !state;
@@ -280,7 +291,7 @@ async function boot() {
       const op = await session.submit({
         operationId,
         updates: [
-          { topic, command: 'run', input: { command: { argv: ['/bin/sh', '-c', WRAP, 'commons', cmd, cwd] } } },
+          { topic, command: 'run', input: { command: { argv: ['/bin/sh', '-c', WRAP, 'commons', cmd, cwd] }, ...(mode === 'mine' && myName ? { session: myName } : {}) } },
           { topic: 'vfs', command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic } } },
         ],
       });
@@ -300,7 +311,7 @@ async function boot() {
   const live = createLiveView(session, derive, { onError: error => { $('status').textContent = `Not current: ${error.message}`; } });
   // Your home is the one your account claimed, on whichever device
   const recognize = () => {
-    const home = names?.account ? data.homes.find(h => h.account === names.account) : null;
+    const home = names?.account ? data.homes.find(h => h.owner === names.account) : null;
     if (!home || home.name === myName) return;
     myName = home.name;
     localStorage.setItem(homeKey, myName);
