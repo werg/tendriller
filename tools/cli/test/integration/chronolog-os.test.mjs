@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
 import { runComputerTool } from '../../lib/computer-tools.mjs';
+import { bindingExtensions } from '../../../../session/log-bindings.mjs';
 
 // Run against a built Chronolog OS checkout, including its pinned peer-session and reducers.
 // TENDRIL_SANDBOX_ROOT=../chronolog-os node --experimental-import-meta-resolve --test tools/cli/test/integration/chronolog-os.test.mjs
@@ -11,10 +12,10 @@ const load = spec => import(import.meta.resolve(spec, root.href));
 const [
   { createLog, createLogIdentity, LogApplicationSession, LogService },
   { serveLogApplication, connectLogApplication }, { MemoryBytesStore }, { seedStandardModules },
-  { createOs, runOnOs }, { bindProcTree }, { lockEnv }, { default: binaryen },
+  { createOs, runOnOs }, { bindProcTree }, { default: binaryen },
 ] = await Promise.all([
   '@chronolog/peer-session', '@chronolog/peer-session/log-service', '@chronolog/records', '@chronolog/materializer',
-  './packages/wasm-os/src/os.mjs', './packages/wasm-os/src/proc-tree.mjs', './packages/wasm-os/src/env.mjs', 'binaryen',
+  './packages/wasm-os/src/os.mjs', './packages/wasm-os/src/proc-tree.mjs', 'binaryen',
 ].map(load));
 
 test('local computer operations on real owner', async t => {
@@ -40,17 +41,30 @@ test('local computer operations on real owner', async t => {
   const { descriptorRef } = await bindProcTree(app, { wasmBytes: mod.emitBinary(), maxMemoryBytes: 262144 });
   mod.dispose();
   const { port1, port2 } = new MessageChannel();
-  const stop = serveLogApplication(app, port1);
+  const stop = serveLogApplication(app, port1, { extensions: bindingExtensions(app) });
   t.after(() => { stop(); port1.close(); port2.close(); });
   const remote = await connectLogApplication(port2);
   const call = (name, args = {}) => runComputerTool(remote, 'page_' + name, args);
-  const lock = await lockEnv({ format: 'chronolog-env/v1', packages: { jq: 'starter:jq' }, seeds: { '/mnt/work/seed': 'hello' },
-    sql: ['CREATE TABLE setup(v TEXT)'], daemons: { watcher: { descriptorRef } } }, { cas: app.cas });
-  assert.equal((await call('env_apply', { lock })).accepted, true);
+  const { lock } = await call('env_lock', { manifest: { format: 'chronolog-env/v1', packages: { jq: 'starter:jq' },
+    seeds: { '/mnt/work/seed': 'hello' }, sql: ['CREATE TABLE setup(v TEXT)'], daemons: { watcher: { descriptorRef } } } });
+  const root = lock.packages.jq.ref.slice('cas:sha256-'.length);
+  const env = { lock, stageStarters: true };
+  const plan = await call('env_apply', env);
+  assert.equal(plan.accepted, true);
+  assert.deepEqual(plan.plan.transfer, ['jq']);
+  const changed = structuredClone(lock);
+  changed.packages.jq.ref = 'cas:sha256-' + 'a'.repeat(64);
+  await assert.rejects(call('env_apply', { ...env, lock: changed, preview: false, operationId: 'bad.env' }),
+    { code: 'starter_pin_mismatch' });
+  assert.equal(await app.cas.get(root, 'public'), null);
   assert.equal((await call('env_inspect')).revision, 0);
-  assert.equal((await call('env_apply', { lock, preview: false, operationId: 'my.env' })).materialized.outcome, 'accepted');
+  const before = await remote.extensions.call('log.bindings', []);
+  assert.equal((await call('env_apply', { ...env, preview: false, operationId: 'my.env' })).materialized.outcome, 'accepted');
+  assert.deepEqual(await remote.extensions.call('log.bindings', []), before);
+  assert.ok(await app.cas.get(root, 'public'));
+  assert.equal((await runOnOs(app, { name: 'dev', cmd: 'jq -n 42' })).result.stdout, '42\n');
   assert.equal((await call('env_inspect')).revision, 1);
-  assert.equal((await call('env_apply', { lock })).changed, false);
+  assert.equal((await call('env_apply', env)).changed, false);
   assert.equal((await call('proc_list')).processes[0].pid, 'watcher');
   assert.equal((await call('proc_deliver', { pid: 'watcher', data: 'hello' })).accepted, true);
   assert.equal((await call('proc_signal', { pid: 'watcher', signal: 'SIGTERM' })).accepted, true);
