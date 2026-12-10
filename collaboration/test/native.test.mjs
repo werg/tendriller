@@ -233,6 +233,10 @@ test('one workspace socket attaches to pages that share one agent signer but kee
   await second.detach();
   assert.equal(await supervisor.removePage('bbbbbbbbbbbb'), true);
   assert.deepEqual(supervisor.pages().map(entry => entry.page), ['aaaaaaaaaaaa']);
+  // The signer both pages share survives the sibling's removal: the remaining page still authors.
+  assert.equal((await (await first.session.command('add', 'after sibling close', { operationId: 'after-sibling' })).materialized()).outcome, 'accepted',
+    'closing a page does not destroy the signer its sibling shares');
+  assert.deepEqual(await notes(first.session), [{ text: 'first page' }, { text: 'after sibling close' }]);
   await first.detach();
 });
 
