@@ -3,7 +3,6 @@ import { createLiveView } from '@chronolog/peer-session/browser';
 import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
 import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
 import { untilLocalOpen } from '@tendriller/kit/helpers/page-element';
-import { mountTunnelPreview, watchTunnels } from '@tendriller/kit/helpers/tunnel';
 
 const $ = id => document.getElementById(id);
 const node = (tag, props = {}, ...children) => {
@@ -84,22 +83,27 @@ async function boot() {
   const runsKey = `commons-runs:${configuration.pageId}`;
   let runs = stored(runsKey, []);
   const keepRuns = () => { runs = runs.slice(-60); localStorage.setItem(runsKey, JSON.stringify(runs)); };
-  // Which machine you are looking at, and your directory on each
-  const tabKey = `commons-machine:${configuration.pageId}`;
-  let machine = localStorage.getItem(tabKey) || COMMONS;
+  // The machine everyone shares, and your directory on it. `mine`: your own session on it (memory
+  // kept between commands, only you run there); otherwise each command starts from the image.
+  const modeKey = `commons-mode:${configuration.pageId}`;
+  const machine = COMMONS;
+  let mode = localStorage.getItem(modeKey) === 'mine' ? 'mine' : 'fresh';
   const cwdKey = name => `commons-cwd:${configuration.pageId}:${name}`;
   const homeDir = () => myName ? `/mnt/home/${myName}` : '/mnt';
   const cwdOf = name => localStorage.getItem(cwdKey(name)) || homeDir();
   const expanded = new Set();
 
   async function derive(view) {
-    const homes = (await view.query('vfs', { query: 'homes', arguments: {} })) ?? [];
+    const commons = await machineOf(view, COMMONS);
+    // A home's owner is its Linux user on the commons machine (principal -> user there)
+    const ownerOf = Object.fromEntries(Object.entries(commons?.accounts ?? {}).map(([principal, a]) => [a.user, principal]));
+    const homes = ((await view.query('vfs', { query: 'homes', arguments: {} })) ?? []).map(h => ({ ...h, owner: ownerOf[h.name] ?? null }));
     const board = (await view.query('wall', { query: 'wall', arguments: null })) ?? {};
     const wall = board.posts ?? [], seen = board.seen ?? {};
     const shared = await readdir(view, '/shared');
     const own = myName && homes.some(h => h.name === myName) ? myName : null;
     const mine = own ? { plan: await readText(view, `/home/${own}/.plan`), files: await readdir(view, `/home/${own}/public`) } : null;
-    const machines = { [COMMONS]: await machineOf(view, COMMONS), ...(own ? { [own]: await machineOf(view, own) } : {}) };
+    const machines = { [COMMONS]: commons };
     const finger = fingered && homes.some(h => h.name === fingered)
       ? { name: fingered, plan: await readText(view, `/home/${fingered}/.plan`), files: await readdir(view, `/home/${fingered}/public`),
         shown: shown && shown.startsWith(`/home/${fingered}/`) ? { path: shown, text: await readText(view, shown) } : null }
@@ -134,7 +138,7 @@ async function boot() {
   // the same fact (on another device of yours, you have the user already: the home alone)
   async function claim(name) {
     const home = { topic: 'vfs', command: 'claimHome', input: { command: 'claimHome', arguments: { name } } };
-    if (!data.machines?.[COMMONS]) return write('claimHome', { name });
+    if (!data.machines?.[COMMONS]) throw Object.assign(new Error('commons:machine_starting'), { code: 'commons:machine_starting' });
     try {
       await submitAll([{ topic: `vm/${COMMONS}`, command: 'account', input: { name } }, home]);
     } catch (error) {
@@ -147,15 +151,17 @@ async function boot() {
   const explain = error => ({
     'commons:not_yours': 'that is someone else\'s home',
     name_taken: 'that name is taken',
-    already_has_home: 'you already have a home here',
     invalid_name: 'names are 2-31 of a-z, 0-9 and dashes, starting with a letter',
     sign_in_required: 'sign in first',
     too_fast: 'one post every 5 seconds',
     'commons:user_first': 'you have another name on the commons machine: claim that one',
+    'commons:machine_starting': 'the commons machine is still starting: try again in a minute',
     'vm:name_taken': 'someone has that name on the commons machine',
     'vm:invalid_name': 'that name is kept for the system',
     'vm:no_account': 'claim a home first',
     'vm:not_owner': 'only its owner runs commands on that machine',
+    'vm:not_your_session': 'that session is someone else\'s',
+    'vm:admin_only': 'only an administrator changes the machine\'s image',
     'vm:out_of_fuel': 'the command ran too long',
   })[error?.code] ?? error?.message ?? String(error);
 
@@ -230,21 +236,16 @@ async function boot() {
   };
 
   function renderMachines() {
-    const own = data.mine ? data.homes.find(h => h.name === myName) : null;
-    if (machine !== COMMONS && machine !== own?.name) machine = COMMONS;
-    $('machine-tabs').replaceChildren(...[COMMONS, ...(own ? [own.name] : [])].map(name => node('button', {
-      type: 'button', className: name === machine ? 'on' : '', textContent: name === COMMONS ? 'commons' : `${name} (yours)`,
-      onclick: () => { machine = name; localStorage.setItem(tabKey, name); render(); },
-    })));
     const state = data.machines?.[machine] ?? null;
-    const mineTab = machine !== COMMONS;
-    const wantsOwn = mineTab && !own?.machine;
-    $('machine-about').textContent = mineTab
-      ? 'Your own machine: same Linux and the same drive as the commons, but only you run commands here. Everyone can still see what ran.'
-      : 'One Linux machine for everyone: each person runs as their own user, /mnt is this drive, and everybody sees every command.';
-    $('machine-state').textContent = wantsOwn ? '' : state ? `· ${state.commands} command${state.commands === 1 ? '' : 's'} run` : '· starting…';
-    $('machine-own').hidden = !wantsOwn;
-    $('machine-form').hidden = wantsOwn || !signedIn() || !canWrite();
+    $('machine-mode').replaceChildren(...[['fresh', 'commons'], ['mine', 'my session']].map(([m, label]) => node('button', {
+      type: 'button', className: m === mode ? 'on' : '', textContent: label,
+      onclick: () => { mode = m; localStorage.setItem(modeKey, m); render(); },
+    })));
+    $('machine-about').textContent = mode === 'mine'
+      ? 'Your session on the commons machine: processes, /tmp and installed packages stay between your commands, and only you run here. Everyone still sees what ran.'
+      : 'One Linux machine for everyone: each person runs as their own user, /mnt is this drive, and everybody sees every command. Each command starts from the machine\'s image; your browser runs the commands you send.';
+    $('machine-state').textContent = state ? `· ${state.commands} command${state.commands === 1 ? '' : 's'} run` : '· not set up';
+    $('machine-form').hidden = !signedIn() || !canWrite();
     $('machine-run').disabled = !state;
     $('machine-prompt').textContent = `${myName ?? 'you'}@${machine}:${short(cwdOf(machine))}$`;
 
@@ -290,7 +291,7 @@ async function boot() {
       const op = await session.submit({
         operationId,
         updates: [
-          { topic, command: 'run', input: { command: { argv: ['/bin/sh', '-c', WRAP, 'commons', cmd, cwd] } } },
+          { topic, command: 'run', input: { command: { argv: ['/bin/sh', '-c', WRAP, 'commons', cmd, cwd] }, ...(mode === 'mine' && myName ? { session: myName } : {}) } },
           { topic: 'vfs', command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic } } },
         ],
       });
@@ -310,7 +311,7 @@ async function boot() {
   const live = createLiveView(session, derive, { onError: error => { $('status').textContent = `Not current: ${error.message}`; } });
   // Your home is the one your account claimed, on whichever device
   const recognize = () => {
-    const home = names?.account ? data.homes.find(h => h.account === names.account) : null;
+    const home = names?.account ? data.homes.find(h => h.owner === names.account) : null;
     if (!home || home.name === myName) return;
     myName = home.name;
     localStorage.setItem(homeKey, myName);
@@ -383,63 +384,8 @@ async function boot() {
     $('machine-cmd').value = '';
     void runOnMachine(machine, cmd);
   });
-  $('machine-want').addEventListener('click', async () => {
-    $('machine-want').disabled = true;
-    try { await write('wantMachine', { name: myName }); await live.refresh(); }
-    catch (error) { say(`No machine: ${explain(error)}.`); }
-    finally { $('machine-want').disabled = false; }
-  });
-  mountShell(session);
   setInterval(render, 30_000);
   render();
-}
-
-/**
- * The live shell: a real-time terminal on the commons' live machine (the same Linux and drive), as
- * your own account. The commons agent serves it through the page's E2EE tunnel 'shell', which only
- * carries the page's members, so visitors writing as guests see why it is closed to them.
- */
-function mountShell(session) {
-  const button = $('shell-open'), note = $('shell-note'), host = $('shell-host');
-  if (!session.signals?.subscribe) {
-    note.textContent = 'Live shells are for members of this commons.';
-    return;
-  }
-  let tunnels = [], preview = null, watching = null, member = null;
-  const sync = () => {
-    button.disabled = !tunnels.length && !preview;
-    note.textContent = preview ? 'Real time, as your own Linux user, on the same drive. Programs here keep running until you close it.'
-      : tunnels.length ? 'A terminal in real time, for editors, REPLs and anything interactive.'
-      : 'Live shells are off: the commons agent serves them once its machine is up.';
-    preview?.update({ tunnels });
-  };
-  // Watch again when this device's role changes: the commons agent makes people with a home
-  // members, and only then does the tunnel reach them
-  const watch = () => {
-    watching?.abort();
-    watching = new AbortController();
-    watchTunnels(session, { tunnelId: 'shell', signal: watching.signal, onChange: next => { tunnels = next; sync(); } });
-  };
-  session.onStatus(status => {
-    const now = Boolean(status.canAuthor);
-    if (now !== member) { member = now; watch(); }
-  });
-  member = Boolean(session.status?.canAuthor);
-  watch();
-  button.addEventListener('click', () => {
-    if (preview) {
-      preview.unmount();
-      preview = null;
-      host.hidden = true;
-      button.textContent = 'Open a live shell';
-    } else {
-      host.hidden = false;
-      preview = mountTunnelPreview(host, session, { tunnels, emptyCommand: 'TENDRIL_SANDBOX_ROOT=~/chronolog-os tendril agent run' });
-      button.textContent = 'Close the live shell';
-    }
-    sync();
-  });
-  sync();
 }
 
 void boot().catch(error => { $('status').textContent = `Failed to open the commons: ${error?.message ?? error}`; });

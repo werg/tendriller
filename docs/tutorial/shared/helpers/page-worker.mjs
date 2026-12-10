@@ -104,8 +104,8 @@ const workerBuiltins = () => (builtinRuntime ??= createBuiltinRuntime({
  * Start the page's dedicated browser owner Worker: it opens the page's log application session
  * (`openLogPage`) over the profile's IndexedDB store and serves it to the tab. SQL and machine
  * programs load their builtins when they first run; the tab shows that while a fold waits on one.
- * A page with machines passes `derive: 'administrators'`: the tab takes machine runs its page's
- * agent attested and runs none.
+ * A page with machines passes `derive: 'submitters'`: the tab runs the commands it submits and
+ * signs their results, and takes the results others signed for theirs.
  */
 export function servePageWorker({
   definition,

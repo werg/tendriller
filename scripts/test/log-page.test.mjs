@@ -225,22 +225,17 @@ test('a topic that names a domain folds in a domain of its own, with the page\'s
   }
 });
 
-test('pageDerive: an agent attests what it runs; a browser takes only what an administrator attested, as of now', () => {
+test('pageDerive: a submitter runs and signs its own commands; every device takes a claimed result, and runs the unclaimed or disputed', () => {
   assert.equal(pageDerive(undefined), null);
   assert.equal(pageDerive('execute'), null);
-  assert.deepEqual(pageDerive('attest'), { policy: { mode: 'execute' }, attest: true });
-  let admins = new Set(['aa']);
-  const { policy } = pageDerive('administrators', () => ({ isAdministrator: hex => admins.has(hex) }));
-  assert.equal(policy.mode, 'claims-only');
+  const { policy, attest } = pageDerive('submitters');
+  assert.equal(attest, true);
+  assert.equal(policy.mode, 'trust', 'it runs what nobody claimed: it never waits for another device');
   assert.equal(policy.threshold, 1);
-  assert.equal(policy.trustedSigners.has('aa'), true);
-  assert.equal(policy.trustedSigners.has('bb'), false);
-  admins = new Set(['bb']);
-  assert.equal(policy.trustedSigners.has('bb'), true, 'read when the claim is checked');
-  assert.equal(pageDerive('administrators').policy.trustedSigners.has('aa'), false, 'nobody before the app is open');
+  assert.equal(policy.trustedSigners.has('any-signer'), true);
+  for (const gone of ['attest', 'administrators', 'trust-me']) assert.throws(() => pageDerive(gone), { code: 'PAGE_LOG_DERIVE_INVALID' });
   const own = { policy: { mode: 'execute' } };
   assert.equal(pageDerive(own), own);
-  assert.throws(() => pageDerive('trust-me'), { code: 'PAGE_LOG_DERIVE_INVALID' });
 });
 
 test('an email invite from the page: the host binds the address, and the invited account joins with the invite\'s role', { timeout: 120_000 }, async () => {

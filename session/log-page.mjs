@@ -72,22 +72,18 @@ async function readJson(response) {
  * Whom a page device believes about derivations (machine runs, `chronolog:derive`), as
  * `LogApplicationSession.open({ derive })` takes it:
  * - `'execute'` (and when unset): it runs every derivation itself.
- * - `'attest'`: it runs them and signs what it ran for others (an always-on agent).
- * - `'administrators'`: it never runs a machine; it takes the output an owner or administrator
- *   device attested, and waits for one (a browser). It trusts the people who may already change
- *   the log's rules, as checkpoints do; who they are is read when each claim is checked, so an
- *   agent that becomes an administrator later counts from then on.
+ * - `'submitters'`: the device that submits a command runs it and signs the result; every device
+ *   takes a result some signer claimed, and runs it itself when none did or two disagree (a
+ *   dispute). A false claim only stands when a command's own submitter lies about it, so it reaches
+ *   no further than what that person may write anyway: the topics' own rules still check every
+ *   write. Nothing has to stay on: no device runs commands for others.
  * Anything else is passed on as Chronolog's own `{ policy, attest? }`.
  */
-export function pageDerive(derive, currentApp = () => null) {
+export function pageDerive(derive) {
   if (derive === undefined || derive === null || derive === 'execute') return null;
-  if (derive === 'attest') return { policy: { mode: 'execute' }, attest: true };
-  if (derive === 'administrators') {
-    const trustedSigners = { has: hex => currentApp()?.isAdministrator(hex) === true };
-    return { policy: { mode: 'claims-only', trustedSigners, threshold: 1 } };
-  }
+  if (derive === 'submitters') return { policy: { mode: 'trust', trustedSigners: { has: () => true }, threshold: 1 }, attest: true };
   if (typeof derive === 'object' && derive.policy && typeof derive.policy.mode === 'string') return derive;
-  throw Object.assign(Error(`derive must be 'execute', 'attest', 'administrators' or { policy }, not ${JSON.stringify(derive)}`), { code: 'PAGE_LOG_DERIVE_INVALID' });
+  throw Object.assign(Error(`derive must be 'execute', 'submitters' or { policy }, not ${JSON.stringify(derive)}`), { code: 'PAGE_LOG_DERIVE_INVALID' });
 }
 
 /** The page's log as its host knows it, and who the caller is to the page. */
@@ -340,9 +336,8 @@ export async function openLogPage({
   identity: givenIdentity, pageInfo, attest, openLog, webSocket, definition, stateDefinition, inviteEmail: givenInviteEmail, homeSeal: givenHomeSeal,
   homeSource: givenHomeSource, rosterSource: givenRosterSource, groups: givenGroups, forkSeed, fetchName: givenFetchName, derive: givenDerive,
 } = {}) {
-  // Whom this device believes about machine runs (`chronolog:derive`); the administrators' rule reads the app once it is open
-  let opening = null;
-  const derive = pageDerive(givenDerive, () => opening);
+  // Whom this device believes about machine runs (`chronolog:derive`)
+  const derive = pageDerive(givenDerive);
   // Declared key groups (`tendril.json` "groups"): fixed when the log is created
   const groups = givenGroups ? declaredGroups({ groups: givenGroups }) : {};
   const pageFetch = (input, init = {}) => doFetch(input, { credentials: 'same-origin', cache: 'no-store', ...init, ...(signal ? { signal } : {}) });
@@ -442,7 +437,6 @@ export async function openLogPage({
     ...(derive ? { derive } : {}),
     ...(syncIntervalMs !== undefined ? { syncIntervalMs } : {}),
   });
-  opening = app;
   try {
     if (created) {
       const kept = await store.get(`${PAGE_GROUP_KEY}/${genesis.logId}`);
