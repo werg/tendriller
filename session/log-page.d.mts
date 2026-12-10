@@ -91,6 +91,7 @@ export function openLogPage(options: OpenLogPageOptions): Promise<OpenedLogPage>
 export function interfaceOf(definition: unknown): { readonly id: string; readonly version: string; readonly commands: unknown; readonly queries: unknown };
 
 export function readPageBuilderPolicy(app: LogApplicationSession): Promise<{
+  trustedAuditors: ReadonlySet<string>; disputed: ReadonlySet<string>;
   trustedSigners: ReadonlySet<string>; threshold: number; requireAudit: boolean; quorum: number;
 }>;
 export function verifyPageBuilderStep(app: LogApplicationSession, input: { claim: unknown; proof: unknown }): Promise<{ status: string; reason?: string }>;

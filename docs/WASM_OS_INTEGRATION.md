@@ -62,3 +62,27 @@ try {
 ```
 
 For local MCP previews, set `TENDRIL_BUILD_MIRROR` to the trusted HTTPS endpoint in the MCP server’s environment. `page_preview` uses the reviewed tree root and a fresh derivation of the selected source, compiler, configuration and SDK map. It rechecks the live policy and excludes sanctioned keys. A missing quorum, required audit, unavailable mirror or missing pin falls back to local execution. The normal release verification and signature still apply. The MCP reader never publishes build claims or forwards the page signer.
+
+## Verify before signing a public release
+
+The `@tendriller/core/sandbox-build` SDK accepts detached `chronolog-attestation/v1` build claims. Pass the expected derivation and runtime from your own build recipe. Each claim must name that recipe and exactly the tree produced by the build. An independent auditor’s signed approval is required when the page sets `requireAudit`.
+
+```js
+import { auditPageBuild, publishSandboxBuild } from '@tendriller/core/sandbox-build';
+
+const review = await auditPageBuild(app, claims[0]);
+if (review.challenge) {
+  // Inspect the challenge and relay it explicitly through page_builder_decide.
+  throw Error('The local derivation disagrees with the builder');
+}
+await publishSandboxBuild({
+  request, session: app, built, branch: 'review',
+  verification: { drvRef, runtime, claims },
+});
+```
+
+`auditPageBuild` re-executes a verifiable derivation in the participant with memoization off. Put its inputs and runner in place first. The optional third argument accepts the kernel’s `{ runners }` for WASI profiles. The function returns evidence without posting a challenge.
+
+With `verification`, the publisher hashes the supplied assets again, checks distinct eligible signers and open or refuted challenges, and repeats the checks after upload. Bootstrap publication is disabled for this path. This check is opt-in for participants. It does not change a page administrator's release authority. A published output has its own tree hash even when the derivation was computed elsewhere.
+
+A timer with queued input requests an immediate alarm. The agent delivers the inbox instead of adding a timer message. When a process exits with staged VFS writes, the agent applies them in the same fact only for its own processes and the page's `vfs` drive.
