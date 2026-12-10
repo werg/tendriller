@@ -268,6 +268,51 @@ To remove ChatGPT's account access, revoke its authorization at
 which operations are exposed for a particular app, use that app's
 [connection settings](https://tendriller.dev/connections).
 
+## Recover a failed reconnect
+
+If the Android reconnect card says “Couldn't reconnect. Try again.” and
+the toast says the browser does not support the connection, treat that as a
+**browser handoff error**. Those messages do not tell you whether the
+Tendriller authorization endpoint received or rejected the request. Instead of
+retrying the Android card, try **once** in desktop
+[ChatGPT on the web](https://chatgpt.com/) with the same ChatGPT account and workspace. Open
+**Settings → Plugins**, select the existing Tendriller plugin and the intended
+connected account, then use **Reconnect** if available. See [OpenAI's reconnect
+instructions](https://help.openai.com/en/articles/20001494-connecting-and-managing-app-accounts-in-chatgpt).
+If the web attempt fails, stop retrying and identify the first failing step:
+
+| Last step reached | Check next |
+| --- | --- |
+| ChatGPT never opened Tendriller sign-in | Confirm the selected account, workspace and installed plugin. If the reconnect action is absent or still gives a browser error, record that ChatGPT-side error; do not treat it as a Tendriller OAuth error. |
+| Tendriller sign-in, consent or the return to ChatGPT | Record the exact error shown there. For an explicit OAuth error, check the installed custom entry's actual MCP URL and compare its client settings and requested scopes with that endpoint's public resource metadata. |
+| ChatGPT reports that the account is linked | Call `list_tendrils` in the intended Dot. An empty list means no apps are shared with that connection; use [app connections](https://tendriller.dev/connections) on the selected host to approve only the needed reads. If an app is listed, verify one permitted query without writing data. |
+
+For a custom connector, its display name does not identify its server or tool
+version. Check the URL saved for the installed entry. For the canonical
+production server, use `https://tendriller.dev/mcp` and compare against its
+[public resource metadata](https://tendriller.dev/.well-known/oauth-protected-resource/mcp)
+and the [current hosted tool list](#find-and-use-the-app). For staging or
+self-hosted installs, do the equivalent checks on that same origin. For example,
+production does not advertise the retired `events:subscribe` scope. Only an
+explicit scope error, or evidence that the installed entry is requesting scopes
+its own endpoint does not advertise, supports diagnosing a scope mismatch.
+Have an authorized maintainer refresh or replace an outdated custom definition
+and have the owner review permissions before authorizing it. Confirm the new
+connection with a read before removing an older entry that other chats may use.
+Do not add write or publishing access to make a read-only check work.
+
+For a support report, include client (Android app or desktop web), browser and
+version if known, public MCP origin, the last screen reached, and the exact
+error text with secrets redacted. Do not copy complete sign-in or callback
+URLs, OAuth codes or tokens, cookies, passwords, private app identifiers, or
+account details into a support chat or public issue.
+
+If you only need a private app while reconnect is blocked, the
+[native workspace route](BUILD_AN_APP.md) can provision it with an authorized
+owner in a supported runtime. This is separate from linking the ChatGPT plugin:
+a working native workspace does not give the Dot account access or establish
+that events can wake this conversation.
+
 ## Share with a workspace
 
 1. In the intended workspace, have an owner or someone with permission to
@@ -335,6 +380,7 @@ workspace plugin do not create a directory listing.
 | OAuth reports an unregistered client or callback | Copy the public client ID and exact callback from the MCP connection's management page. Compare them with the host's registration. [Callback guidance](https://developers.openai.com/plugins/build/auth#redirect-url) |
 | The account is linked but the app is missing | Verify you linked the owning Tendriller account and connected the page to this grant. [App connections](https://tendriller.dev/connections) |
 | A call returns `wrap_key_required` | The bearer token lacks the key-unwrapping secret. Re-authorize the ChatGPT connection, then reconnect the page if its roster no longer lists the hosted identity. [Hosted participant](CLOUDFLARE_ASSISTANT.md) |
+| The Android reconnect card fails (“Couldn't reconnect. Try again.”) | [Recover a failed reconnect](#recover-a-failed-reconnect): retry once on desktop ChatGPT, then identify the first failing step. |
 | ChatGPT's tool list differs from the server's, or OAuth returns `invalid_scope` | [Verify the current MCP connection](#verify-the-current-mcp-connection) before refreshing the plugin or reconnecting the account. |
 | No chat turn starts after an app event | Hosted MCP does not start chat turns. Call `read_application_events` during a turn, or qualify another [conversation delivery route](CONVERSATION_DELIVERY.md). |
 | Page requests to an agent remain unanswered | Check the actual request worker, its consumer/topic presence filter, retained pending requests and host admission. Stop advertising the assistant when that worker stops; transport connectivity is insufficient. [Worker presence](AGENT_REQUESTS.md) |
