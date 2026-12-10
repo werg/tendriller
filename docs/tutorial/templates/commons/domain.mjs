@@ -312,7 +312,7 @@ export const WALL_REDUCER_SOURCE = pinApplicationInterface(wallProgramSource, { 
 export const imports = Object.freeze({ 'app/wall': WALL_REDUCER_SOURCE, 'app/drive': driveSource });
 export const topics = Object.freeze({
   wall: Object.freeze({ module: 'app/wall' }),
-  // The drive and everyone's machines (`vm/<home>`, bound by the commons agent) fold in their own
+  // The drive and shared machines (`vm/<name>`, bound at setup) fold in their own
   // domain: a machine command one device waits on never holds up the wall
   vfs: Object.freeze({ module: 'app/drive', domain: 'os' }),
 });
