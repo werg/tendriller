@@ -7,8 +7,11 @@ import { defineApplication, defineCommand, defineQuery } from '@chronolog/peer-s
  * - `vfs`: the shared drive (`chronolog/vfs`, the drive every machine of the log mounts at /mnt),
  *   with one rule on top: a person claims a home, `/home/<name>`, and only they write below it.
  *   `/shared` is anyone's; everything else is the administrators'. A home belongs to the account
- *   the claim was signed in as (`tx.guest.account`: a signed-in visitor's write carries it), so it
- *   is theirs on every device; a member device that writes as itself owns its home by its key.
+ *   the claim was signed in as (`tx.account`, a member's or a signed-in visitor's), so it is theirs
+ *   on every device; a member device with no account owns its home by its key. Once the commons
+ *   machine is up (`vm/commons`), a home's name is its owner's Linux user there: the page claims
+ *   both in one fact, and the drive checks that the machine gave this very signer that name, so
+ *   one table says who `ada` is.
  * - `wall`: short messages everyone sees, newest first.
  *
  * - who is around: an open page says so every two minutes (`here`); the wall keeps the last time
@@ -18,6 +21,7 @@ import { defineApplication, defineCommand, defineQuery } from '@chronolog/peer-s
 const driveSource = `
 import { vfsComponent } from 'chronolog/vfs';
 import { componentProgram } from 'chronolog/reducer';
+import { sha256 } from 'chronolog:crypto';
 
 const NAME = /^[a-z][a-z0-9-]{1,30}$/;
 const RESERVED = new Set(['root', 'admin', 'administrator', 'shared', 'home', 'public', 'www', 'nobody',
@@ -31,15 +35,28 @@ function normalizePath(raw) {
   return '/' + parts.join('/');
 }
 
+/** The account a write was signed in as (a member's or a signed-in guest's), or null. */
+function accountOf(tx) {
+  if (typeof tx.account === 'string' && tx.account) return tx.account;
+  return tx.guest && typeof tx.guest.account === 'string' && tx.guest.account ? tx.guest.account : null;
+}
+
 /**
- * Who wrote: the account the write was signed in as (\`tx.account\`: a member's or a signed-in
- * guest's), so every device of one person is the same person; else a member device's key; null
- * for an anonymous guest.
+ * Who wrote, as the machines know them (\`signerPrincipal\` of the vm topic): the account the write
+ * was signed in as, so every device of one person is the same person, else a member device's key;
+ * null for an anonymous guest.
  */
 function identity(tx) {
-  if (typeof tx.account === 'string' && tx.account) return 'account:' + tx.account;
-  if (tx.guest) return typeof tx.guest.account === 'string' && tx.guest.account ? 'account:' + tx.guest.account : null;
-  return 'key:' + tx.author;
+  const id = accountOf(tx) ?? (tx.guest ? null : String(tx.author));
+  if (id === null) return null;
+  return /^[A-Za-z0-9_.-]{1,128}$/.test(id) ? id : 'sha256-' + sha256(id);
+}
+
+/** The commons machine's Linux users (principal -> { user, uid }), or null while it has none. */
+const MACHINE = 'vm/commons';
+function machineUsers(ctx) {
+  const vm = ctx.topic(MACHINE);
+  return vm && typeof vm === 'object' && vm.accounts && typeof vm.accounts === 'object' ? vm.accounts : null;
 }
 
 const isAdmin = (ctx, tx) => ctx.can('administrator', tx.author);
@@ -63,9 +80,11 @@ function admitted(ctx) {
   return view;
 }
 
-function mayWrite(path, who, homes) {
+function mayWrite({ path, action }, who, homes) {
   if (path === null) return false;
   if (path === '/shared' || path.startsWith('/shared/')) return true;
+  // A machine run makes /home (and its user's home) before the command: making it is no change
+  if (path === '/home' && action === 'mkdir') return true;
   const home = /^[/]home[/]([^/]+)(?:[/]|$)/.exec(path);
   if (home) return who !== null && Object.hasOwn(homes, home[1]) && homes[home[1]].owner === who;
   return false;
@@ -91,10 +110,10 @@ function pathsOf(input, tx, ctx) {
     return paths;
   }
   switch (input.action) {
-    case 'move': return [input.from, input.to];
-    case 'resolveConflict': return [input.conflictPath];
+    case 'move': return [{ path: input.from, action: 'move' }, { path: input.to, action: 'move' }];
+    case 'resolveConflict': return [{ path: input.conflictPath, action: 'resolveConflict' }];
     case 'mkdir': case 'writeFile': case 'writeRange': case 'append': case 'truncate':
-    case 'symlink': case 'chmod': case 'delete': return [input.path];
+    case 'symlink': case 'chmod': case 'delete': return [{ path: input.path, action: input.action }];
     default: return null;
   }
 }
@@ -118,10 +137,15 @@ const driveComponent = {
       }
       if (Object.values(homes).some(h => h.owner === who)) return { ok: false, code: 'already_has_home' };
       if (Object.keys(homes).length >= MAX_HOMES) return { ok: false, code: 'commons_full' };
+      // With the commons machine up, the name is the signer's Linux user there (taken in this fact)
+      const users = machineUsers(ctx);
+      if (users !== null && users[who]?.user !== name) return { ok: false, code: 'commons:user_first', detail: name };
       const made = vfsComponent.reduce(state, { ...tx, payload: { action: 'mkdir', path: '/home/' + name } }, admitted(ctx));
       if (!made.ok) return made;
       const displayName = tx.guest && typeof tx.guest.displayName === 'string' ? tx.guest.displayName.slice(0, 80) : null;
-      homes[name] = { name, owner: who, displayName, at: Number(tx.authorTimestampMs || 0) };
+      // Whom the agent names as the owner of a machine of their own: their account, else their key
+      const account = accountOf(tx);
+      homes[name] = { name, owner: who, ...(account ? { account } : { key: String(tx.author) }), displayName, at: Number(tx.authorTimestampMs || 0) };
       return { ok: true, state: { ...made.state, homes }, events: [...(made.events ?? []), { type: 'commons.home', payload: { name } }] };
     }
 
@@ -147,9 +171,9 @@ const driveComponent = {
     if (!isAdmin(ctx, tx)) {
       const paths = pathsOf(input, tx, ctx);
       if (paths === null) return { ok: false, code: 'commons:admin_only', detail: String(input.action) };
-      for (const raw of paths) {
+      for (const { path: raw, action } of paths) {
         const path = normalizePath(raw);
-        if (!mayWrite(path, who, homes)) return { ok: false, code: 'commons:not_yours', detail: String(path ?? raw) };
+        if (!mayWrite({ path, action }, who, homes)) return { ok: false, code: 'commons:not_yours', detail: String(path ?? raw) };
       }
     }
     return keep(vfsComponent.reduce(state, tx, admitted(ctx)), homes);
@@ -158,7 +182,7 @@ const driveComponent = {
   query(state, request, ctx) {
     if (request && typeof request === 'object' && request.query === 'homes') {
       return Object.values(homesOf(state)).sort((a, b) => a.at - b.at)
-        .map(h => ({ name: h.name, displayName: h.displayName, at: h.at, owner: h.owner, machine: h.machine === true }));
+        .map(h => ({ name: h.name, displayName: h.displayName, at: h.at, owner: h.owner, account: h.account ?? null, key: h.key ?? null, machine: h.machine === true }));
     }
     const answer = vfsComponent.query(state, request, ctx);
     return request === null || request === undefined ? { ...answer, homes: homesOf(state) } : answer;
@@ -182,15 +206,20 @@ export default componentProgram(driveComponent);
 `;
 
 const wallProgramSource = `
+import { sha256 } from 'chronolog:crypto';
+
 const MAX_POSTS = 300;
 const MIN_GAP_MS = 5000;
 const HERE_GAP_MS = 60000;
 const MAX_SEEN = 5000;
 
+// Who wrote, as the drive and the machines know them (see the drive's identity)
 function identity(tx) {
-  if (typeof tx.account === 'string' && tx.account) return 'account:' + tx.account;
-  if (tx.guest) return typeof tx.guest.account === 'string' && tx.guest.account ? 'account:' + tx.guest.account : null;
-  return 'key:' + tx.author;
+  const account = typeof tx.account === 'string' && tx.account ? tx.account
+    : tx.guest && typeof tx.guest.account === 'string' && tx.guest.account ? tx.guest.account : null;
+  const id = account ?? (tx.guest ? null : String(tx.author));
+  if (id === null) return null;
+  return /^[A-Za-z0-9_.-]{1,128}$/.test(id) ? id : 'sha256-' + sha256(id);
 }
 
 const implementation = {
