@@ -139,12 +139,30 @@ async function boot() {
   async function claim(name) {
     const home = { topic: 'vfs', command: 'claimHome', input: { command: 'claimHome', arguments: { name } } };
     if (!data.machines?.[COMMONS]) throw Object.assign(new Error('commons:machine_starting'), { code: 'commons:machine_starting' });
+    // The commons' `home-claimed` hook, when it has one, runs in the claim itself, as the new user
+    const hook = await hookParts('home-claimed', [name]);
     try {
-      await submitAll([{ topic: `vm/${COMMONS}`, command: 'account', input: { name } }, home]);
+      await submitAll([{ topic: `vm/${COMMONS}`, command: 'account', input: { name } }, home, ...hook]);
     } catch (error) {
       if (error.code !== 'vm:already_has_account') throw error;
-      await submitAll([home]);
+      await submitAll([home, ...hook]);
     }
+  }
+
+  // Hooks: scripts in /system/hooks/<event> on the drive (administrators' files: a hook runs as
+  // whoever triggers it, so nobody else may plant one), run on the commons machine by the person
+  // whose operation the event is, as their own Linux user, with the event's details as arguments. Their output is in the transcript like any command's. Only an executable hook
+  // costs a run; with none, nothing runs.
+  async function hookParts(event, args) {
+    const view = await session.readView();
+    let entry = null;
+    try { entry = await view.query('vfs', { query: 'stat', arguments: { path: `/system/hooks/${event}` } }); } catch {} finally { view.release?.(); }
+    if (!entry || entry.kind !== 'file' || ((entry.mode ?? 0o644) & 0o111) === 0) return [];
+    const topic = `vm/${COMMONS}`;
+    return [
+      { topic, command: 'run', input: { command: { argv: ['/bin/sh', '-c', 'h=/mnt/system/hooks/$1; shift; [ -x "$h" ] && exec "$h" "$@"', 'hook', event, ...args], name: `hook:${event}` } } },
+      { topic: 'vfs', command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic } } },
+    ];
   }
   const say = text => { $('note').textContent = text; $('note').hidden = !text; };
 
@@ -371,9 +389,14 @@ async function boot() {
     if (!text) return;
     $('post-button').disabled = true;
     try {
-      await session.command('post', { text }, { operationId: `post-${crypto.randomUUID()}` });
+      const operationId = `post-${crypto.randomUUID()}`;
+      await session.command('post', { text }, { operationId });
       $('post-text').value = '';
       say('');
+      // The wall is its own domain (a machine run never holds it up), so the `wall-post` hook is the
+      // poster's next write, once per post however often it is retried
+      const hook = await hookParts('wall-post', [myName ?? '', text]).catch(() => []);
+      if (hook.length > 0) void session.submit({ operationId: `hook-${operationId}`, updates: hook }).then(op => op.materialized()).then(() => live.refresh()).catch(() => {});
     } catch (error) { say(`Not posted: ${explain(error)}.`); }
     finally { $('post-button').disabled = false; }
   });
