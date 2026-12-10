@@ -64,5 +64,21 @@ export async function authorizeReview(context, access, { step = () => {} } = {})
     resource, redirect_uri: callbackUri, code: callback.searchParams.get('code'), code_verifier: verifier } });
   if (!response.ok()) throw Object.assign(Error('PKCE token exchange failed'), { status: response.status() });
   const result = await response.json();
-  return { token: result.access_token, page };
+  return { token: result.access_token, refreshToken: result.refresh_token ?? null, page, clientId, resource };
+}
+
+/**
+ * A fresh access token for the same OAuth grant. Access tokens live minutes (OAUTH_CONFIG_JSON `accessTokenTtlSeconds`,
+ * 60 to 600 s) and a run installs, builds, publishes and admits devices before its first MCP call, so the MCP phase
+ * starts from a new token instead of the aging one. The grant (`sid`) and its key unwrapping are unchanged. A client
+ * the host does not allow to refresh gets no refresh token and keeps the token it has.
+ */
+export async function renewReviewToken(context, access, authorized) {
+  if (!authorized.refreshToken) return authorized.token;
+  const response = await context.request.post(access.origin + '/oauth/token', { form: { grant_type: 'refresh_token',
+    client_id: authorized.clientId, resource: authorized.resource, refresh_token: authorized.refreshToken } });
+  if (!response.ok()) throw Object.assign(Error('OAuth refresh failed'), { status: response.status() });
+  const result = await response.json();
+  if (typeof result.access_token !== 'string') throw Error('OAuth refresh returned no access token');
+  return result.access_token;
 }

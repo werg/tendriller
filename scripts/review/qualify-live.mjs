@@ -11,7 +11,7 @@ import { pathToFileURL } from 'node:url';
 import { importReviewPackages, reviewInstallArguments, verifyInstalledReviewPackages } from './packages.mjs';
 import { chromium } from '@playwright/test';
 import { readWithAdmissionRetry } from './read.mjs';
-import { readReviewAccess, authorizeReview } from './access.mjs';
+import { readReviewAccess, authorizeReview, renewReviewToken } from './access.mjs';
 import { recordReview } from './record.mjs';
 import { preflightReviewDeployment, reviewComposition, reviewProvenance } from './preflight.mjs';
 import { cleanupFixturePage, installReviewFixtureSources, readFixtureHandle } from './fixture.mjs';
@@ -102,9 +102,10 @@ try {
       if (agentKey && states.some(value => value.canAuthor === true)) break;
       await delay();
     }
-    // The signed member list names an agent by its handle, without an '@' (docs/MEMBERSHIP.md, Names), beside its key
-    await page.locator('#devices .admission-members li').filter({ hasText: 'review-fixture' }).filter({ hasText: '· agent' })
-      .filter({ hasText: `key ${agentKey.slice(0, 8)}…${agentKey.slice(-4)}` }).first().waitFor({ timeout: 30000 });
+    // The signed member list keys each row by its member's public key (devices-view `data-key`), whatever name or
+    // label the row shows (docs/MEMBERSHIP.md, Names): the agent is the row of the key it reported running.
+    assert(/^[0-9a-f]{3904}$/.test(agentKey), 'The participant reports its ML-DSA-65 public key as lowercase hex');
+    await page.locator(`#devices .admission-members li[data-key="${agentKey}"]`).waitFor({ timeout: 30000 });
     phase = 'connect hosted MCP';
     // The owner opts this page into hosted MCP for exactly this run's OAuth grant. The hosted participant uses its own
     // enrolled key and wrapped epoch keys; the optional native participant above is not its provider.
@@ -117,7 +118,9 @@ try {
     await diagnostics.capture(page);
   } catch (error) { await diagnostics.capture(page); throw error; }
   phase = 'native MCP qualification';
-  const report = await recordReview({ project, accessPath, output, composition, video: !values['no-video'], browser, context, page, token: authorized.token });
+  // The grant's first access token is minutes old after setup, publication and admission: the MCP phase starts from a new one.
+  const token = await renewReviewToken(context, access, authorized);
+  const report = await recordReview({ project, accessPath, output, composition, video: !values['no-video'], browser, context, page, token });
   report.publishedBeforeBrowserKey = true;
   report.browserWithoutNativeProcess = true;
   report.hostedConnectionSurvivesReload = true;
