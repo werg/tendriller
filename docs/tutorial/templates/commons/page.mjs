@@ -368,7 +368,7 @@ function mountShell(session) {
     note.textContent = 'Live shells are for members of this commons.';
     return;
   }
-  let tunnels = [], preview = null;
+  let tunnels = [], preview = null, watching = null, member = null;
   const sync = () => {
     button.disabled = !tunnels.length && !preview;
     note.textContent = preview ? 'Real time, as your own Linux user, on the same drive. Programs here keep running until you close it.'
@@ -376,7 +376,19 @@ function mountShell(session) {
       : 'Live shells are off: the commons agent serves them once its machine is up.';
     preview?.update({ tunnels });
   };
-  watchTunnels(session, { tunnelId: 'shell', onChange: next => { tunnels = next; sync(); } });
+  // Watch again when this device's role changes: the commons agent makes people with a home
+  // members, and only then does the tunnel reach them
+  const watch = () => {
+    watching?.abort();
+    watching = new AbortController();
+    watchTunnels(session, { tunnelId: 'shell', signal: watching.signal, onChange: next => { tunnels = next; sync(); } });
+  };
+  session.onStatus(status => {
+    const now = Boolean(status.canAuthor);
+    if (now !== member) { member = now; watch(); }
+  });
+  member = Boolean(session.status?.canAuthor);
+  watch();
   button.addEventListener('click', () => {
     if (preview) {
       preview.unmount();

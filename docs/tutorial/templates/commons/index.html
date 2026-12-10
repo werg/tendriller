@@ -62,6 +62,9 @@
     .live { display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; }
     .shell-host { height: 28rem; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: #0b0906; }
     .shell-host iframe { width: 100%; height: 100%; border: 0; }
+    /* A terminal, not a web page: no address bar or device sizes */
+    .shell-host .tp-bar { display: none; }
+    .shell-host .tp-root { min-height: 0; height: 100%; background: #0b0906; }
     #machine-form .prompt { font: 13px var(--mono); color: var(--accent); white-space: nowrap; }
     #machine-form input { font-family: var(--mono); }
   </style>
