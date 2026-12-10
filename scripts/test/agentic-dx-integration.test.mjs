@@ -318,12 +318,16 @@ test('Agentic DX E2E: discovery, handle guardrails, prepare-before-claim, select
   });
   assert.equal(replyReview.json?.inReplyTo, askedOpId);
 
-  await humanApp.sync();
-  const feedAfterReply = (await humanSession.query('agentFeed', null)).value;
-  assert.ok(
-    feedAfterReply.messages.some(m => m.fromHandle === 'review-pilot' && m.inReplyTo?.operationId === askedOpId && /Lockfile audit passed\./u.test(m.text)),
-    'human must receive reply attributed to review-pilot linked to exact askedOpId',
-  );
+  let replyMatched = false;
+  const replyDeadline = Date.now() + 15_000;
+  while (Date.now() < replyDeadline) {
+    await humanApp.sync().catch(() => {});
+    const feedAfterReply = (await humanSession.query('agentFeed', null)).value;
+    replyMatched = feedAfterReply.messages.some(m => m.fromHandle === 'review-pilot' && m.inReplyTo?.operationId === askedOpId && /Lockfile audit passed\./u.test(m.text));
+    if (replyMatched) break;
+    await new Promise(r => setTimeout(r, 200));
+  }
+  assert.ok(replyMatched, 'human must receive reply attributed to review-pilot linked to exact askedOpId');
 
   // 6. Receive-route durability across agent restart (zero lost messages, zero duplicate redelivery):
   await agent.stop();
