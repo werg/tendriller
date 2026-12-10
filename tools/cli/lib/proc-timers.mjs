@@ -15,20 +15,23 @@ function selectedTimers(config, pageId) {
 
 function timer(topic, row) {
   const { pid, pendingContinuation: pending, nextDeadlineMs: deadlineMs } = row;
-  if (row.lifecycle !== 'resident' || !Number.isSafeInteger(deadlineMs) || deadlineMs < 0
+  const inbox = Number.isSafeInteger(row.inboxLen) && row.inboxLen > 0;
+  if (row.lifecycle !== 'resident' || !inbox && (!Number.isSafeInteger(deadlineMs) || deadlineMs < 0)
     || !(row.status === 'waiting' && row.waitReason === 'input' || row.status === 'yielded' && row.waitReason === 'quantum')
-    || pending?.wakeAtMs !== deadlineMs || pending.reason !== row.waitReason
+    || !pending || pending.wakeAtMs !== deadlineMs || pending.reason !== row.waitReason
     || !pending.stepId || !pending.incarnation || !pending.checkpointRoot) return null;
   const fence = { incarnation: pending.incarnation, expectedCheckpointRoot: pending.checkpointRoot, consumedStepId: pending.stepId };
-  const args = { pid, deadlineMs, fence };
+  // A queued message resumes the continuation instead of synthesizing an
+  // additional timer message. The wake still passes through the page alarm.
+  const args = inbox ? { pid, fence } : { pid, deadlineMs, fence };
   const operationId = 'timer.' + createHash('sha256').update(JSON.stringify([topic, args])).digest('hex');
-  return { topic, args, operationId };
+  return { topic, args, operationId, at: inbox ? 0 : deadlineMs };
 }
 
 export function createProcessTimers({ pageId, app, request, report, signal, config = process.env.TENDRIL_PROC_TIMERS ?? '' }) {
   const topics = selectedTimers(config, pageId);
   if (!topics.size || signal?.aborted) return;
-  if (!app?.session?.queryFinal || !app.write) { report({ state: 'proc_timers_unavailable' }); return; }
+  if (!app?.session?.queryFinal || !app.simulate || !app.submit) { report({ state: 'proc_timers_unavailable' }); return; }
 
   const lifetime = new AbortController();
   const active = AbortSignal.any([lifetime.signal, ...(signal ? [signal] : [])]);
@@ -58,10 +61,32 @@ export function createProcessTimers({ pageId, app, request, report, signal, conf
     if (wake) { scheduled = undefined; await app.sync(); }
     let items = await pendingTimers();
     if (wake) {
-      for (const { topic, args, operationId } of items) {
-        if (args.deadlineMs > app.session.serviceNowMs()) continue;
+      for (const { topic, args, operationId, at } of items) {
+        const authorTimeMs = app.session.serviceNowMs();
+        if (at > authorTimeMs) continue;
         active.throwIfAborted();
-        const op = await app.write(topic, 'step', { command: 'step', arguments: args }, { operationId, target: 'log' });
+        const updates = [{ topic, command: 'step', input: { command: 'step', arguments: args } }];
+        // A quantum can exit with a file delta. Only the agent's own process
+        // may apply it with this agent's signing authority, in the same fact.
+        const preview = await app.simulate({ updates, authorTimeMs });
+        const state = preview.states[topic];
+        if (preview.outcomes[0]?.outcome !== 'accepted') {
+          refused.add(operationId);
+          report({ state: 'proc_timer_rejected' });
+          continue;
+        }
+        if (state?.driveOutput?.commands?.length) {
+          if (!app.publicKeyHex || state.procs?.[args.pid]?.ownerKey !== app.publicKeyHex ||
+              state.drive !== 'vfs' || app.session.domainOfTopic(state.drive) !== app.session.domainOfTopic(topic)) {
+            refused.add(operationId);
+            report({ state: 'proc_timer_drive_denied' });
+            continue;
+          }
+          updates.push({ topic: state.drive, command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic } } });
+        }
+        active.throwIfAborted();
+        const op = await app.submit({ updates, authorTimeMs, operationId, target: 'log', attest: true });
+        await app.sync();
         const result = await op.finalized({ signal: AbortSignal.any([active, AbortSignal.timeout(30_000)]) });
         if (result.outcome !== 'accepted') {
           refused.add(operationId);
@@ -70,7 +95,7 @@ export function createProcessTimers({ pageId, app, request, report, signal, conf
       }
       items = await pendingTimers();
     }
-    const nextDeadlineMs = items.length ? Math.min(...items.map(item => item.args.deadlineMs)) : null;
+    const nextDeadlineMs = items.length ? Math.min(...items.map(item => item.at)) : null;
     if (nextDeadlineMs === scheduled || active.aborted) return;
     await request('/proc-deadline', { method: 'POST', body: { nextDeadlineMs }, signal: active });
     scheduled = nextDeadlineMs;
@@ -86,6 +111,7 @@ export function createProcessTimers({ pageId, app, request, report, signal, conf
           const due = wakeRequested;
           dirty = wakeRequested = false;
           await reconcile(due);
+          clearTimeout(retry); retry = undefined;
         }
       } catch {
         if (active.aborted) return;
