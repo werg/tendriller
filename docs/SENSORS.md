@@ -199,9 +199,12 @@ while keeping consent and review strictly local:
 The optional [observation reference](https://github.com/werg/tendriller/tree/main/docs/tutorial/shared/observation)
 combines a simulated source and a location adapter with a browser view, native
 receiver, correlated replies and explicit command retention. The maintained
-[observation reference guide](OBSERVATION_REFERENCE.md) explains the real-session
-Chromium/native checks, including a browser Worker facade, and integration. It is deliberately outside
-the lean first-app archive; copy only the pieces your application needs.
+[observation reference guide](OBSERVATION_REFERENCE.md) explains how to compose it and
+what its tests (`node --test scripts/test/media-*.test.mjs`, over page sessions whose
+signals the page log relays) do and do not qualify: they do not establish a real
+browser, production host delivery, physical GPS accuracy or mobile permission UX.
+It is deliberately outside the lean first-app archive; copy only the pieces your
+application needs.
 
 The five [sensor cookbooks](https://github.com/werg/tendriller-contrib/tree/main/cookbooks)
 `discover-capabilities`, `follow-location-progress`, `interpret-motion`,
