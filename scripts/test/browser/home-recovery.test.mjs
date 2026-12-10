@@ -37,7 +37,7 @@ test('Home recovery makes account storage explicit and keeps a saved code usable
         };
         window.openRecovery('settings',false);
       });
-      const account = page.getByRole('button',{name:'Sign in and it opens'});
+      const account = page.getByRole('button',{name:'Automatic'});
       await account.waitFor();
       assert.deepEqual(await page.evaluate(()=>window.actions),[]);
       assert.equal(await page.getByLabel('Home recovery code').count(),0);

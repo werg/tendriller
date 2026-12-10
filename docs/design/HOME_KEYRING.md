@@ -7,7 +7,7 @@ mode keeps none of what follows.
 ## The chain
 
 1. **Home opens on a new device.** The account's sign-in opens Home through the recovery method the
-   owner chose at first setup: **Sign in and it opens** (the account's copy, kept by the host and
+   owner chose at first setup: **Automatic** (the account's copy, kept by the host and
    released only to a signed-in device of the account on Home's log) or **Only I hold the key** (a
    synced passkey or a recovery code). Each option states its trade-off in one line, with details
    behind a disclosure; setup returns to where the visitor was going (`resume`).
@@ -216,7 +216,7 @@ paranoid ones (`server/src/central-access.ts`).
 
 ## Trusted contacts
 
-A Personal Home's further recovery method, beside **Sign in and it opens** and **Only I hold the
+A Personal Home's further recovery method, beside **Automatic** and **Only I hold the
 key**: other Tendriller accounts the owner trusts, any M of N of whom restore Home on a new device.
 It is Chronolog's guardian recovery on Home's log (`session/log-recovery.mjs`; any page log can use
 it through `tendril admission recovery-*`).

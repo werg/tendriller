@@ -128,8 +128,8 @@ async function choices(env: Env, account: string, next: string, pending: boolean
   const heading = pending
     ? 'Finish setting up access'
     : label
-      ? `One quick step before ${label}`
-      : 'How should your devices open your pages?';
+      ? `Opening ${label}`
+      : 'Choose how your devices unlock';
   const optionCard = (opts: {
     id: string; choice: 'home' | 'separate'; method?: SetupMethod; ico: string; title: string;
     desc: string; badge?: string; primary?: boolean; compact?: boolean; busy: string;
@@ -148,22 +148,21 @@ async function choices(env: Env, account: string, next: string, pending: boolean
   const skipTarget = next === '/dashboard' || next === '/home' ? '/dashboard/pages' : next;
   return servicePage('Set up access', `<section class="access-stage">
     <div class="access-head">
-      <span class="access-eyebrow">${pending ? 'Almost there' : 'One-time setup'}</span>
       <h1>${escapeHtml(heading)}</h1>
-      <p class="access-lead">Pick how your private pages stay unlocked across your devices. You can change this later.</p>
+      <p class="access-lead">Choose how your pages unlock across devices.</p>
     </div>
     ${problem ? `<p class="access-alert" role="alert">${escapeHtml(problem)}</p>` : ''}
     <div class="access-list">
       ${optionCard({
         id: 'opt-hosted', choice: 'home', method: 'hosted', ico: 'sparkles',
-        title: 'Sign in and it opens', badge: 'Recommended', primary: true,
-        desc: 'Easiest. Open your pages from any device you sign into.',
-        busy: 'Setting up automatic sign-in…',
+        title: 'Automatic', badge: 'Recommended', primary: true,
+        desc: 'Your pages unlock whenever you sign in on a device.',
+        busy: 'Setting up automatic unlock…',
       })}
       ${optionCard({
         id: 'opt-private', choice: 'home', method: 'private', ico: 'shield',
         title: 'Only I hold the key',
-        desc: 'Strongest privacy. Unlock new devices with a passkey or code.',
+        desc: 'Unlock new devices with a passkey or recovery code.',
         busy: 'Setting up your private key…',
       })}
     </div>
@@ -186,8 +185,8 @@ async function choices(env: Env, account: string, next: string, pending: boolean
             })}
         <div class="access-notes">
           <h2>How this works</h2>
-          <p><strong>What gets set up:</strong> Choosing one of the options above creates your Personal Home — a private keyring and page list that keeps your pages unlocked across your phone and computer without entering codes for each page.</p>
-          <p><strong>Sign in and it opens:</strong> Tendriller stores an encrypted backup of your keyring and unlocks it automatically whenever you sign in. It’s the smoothest choice, though it means the service itself could theoretically open that backup.</p>
+          <p><strong>What gets set up:</strong> Choosing one of the options above creates your Personal Home — a private keyring and page list that keeps your pages unlocked across your phone and computer without entering codes for each page. You can change your choice anytime in settings.</p>
+          <p><strong>Automatic:</strong> Tendriller stores an encrypted backup of your keyring and unlocks it automatically whenever you sign in. It’s the smoothest choice, though it means the service itself could theoretically open that backup.</p>
           <p><strong>Only I hold the key:</strong> Only your devices hold the key, protected by a synced passkey (such as Face ID, Touch ID, or a password manager) or a written recovery code. Tendriller cannot read your private pages — and cannot recover them if you lose both your devices and your code.</p>
           <p><strong>Trusted contacts:</strong> Pick two or three people you trust who use Tendriller. Together they can approve a new device after a 24-hour waiting period during which any of your devices can cancel. They never see your data.</p>
           <p><strong>Manage each page separately:</strong> Skips Personal Home altogether. Each page manages its own devices and recovery independently; you can turn on Personal Home later in settings.</p>

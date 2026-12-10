@@ -63,7 +63,7 @@ test('/auth/test strips token fragment, signs in, and offers the account access 
     await expect(page).toHaveURL(`${SERVICE}/auth/test`);
     await expect(page.locator('input[name="token"]')).toHaveValue(TEST_ACCESS_TOKEN);
     await page.getByRole('button', { name: 'Open test account' }).click();
-    await expect(page.getByRole('button', {name:'Sign in and it opens'})).toBeVisible();
+    await expect(page.getByRole('button', {name:'Automatic'})).toBeVisible();
   } finally {
     await ctx.close();
   }

@@ -20,9 +20,9 @@ export async function startSetup(flow, destination, resume = null, requestedMeth
   const leaveLink = el('a.home-first-run-skip', {href: flow === 'home' ? homeUrl.href : finish.href}, continueLabel);
   leaveLink.onclick = event => { event.preventDefault(); void leave().catch(failed); };
 
-  const heading = el('h1', initialMethod === 'hosted' ? 'Setting up automatic sign-in' : 'Preparing your access');
+  const heading = el('h1', initialMethod === 'hosted' ? `Opening ${destination}` : 'Preparing your access');
   const status = el('p.ds-muted', {role:'status'},
-    initialMethod === 'hosted' ? `Securing this device before opening ${destination}…` : 'Opening your Personal Home on this device…');
+    initialMethod === 'hosted' ? 'Setting up automatic unlock on this device…' : 'Opening your Personal Home on this device…');
   const progress = el('div.home-setup-progress', {ariaHidden:'true'}, el('span.home-setup-dot'));
   const controls = el('div.home-bounce-actions');
   const card = el('main.ds-card.home-first-run', progress, heading, status, controls, leaveLink);
