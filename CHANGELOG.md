@@ -9,6 +9,14 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
 
 ## Unreleased
 
+- **Concurrent coding sessions share one workspace safely.** Every update of the workspace's
+  `tendriller.json` (`page new`, `page grant`, `page handle`, session starts and the running agent
+  program) is serialized by a cross-process lock, so concurrent registrations no longer drop each
+  other. The local attach supervisor admits 32 concurrent attachments per binding (it was 4), so
+  parallel `session wait`, hub waiters, MCP servers and CLI commands attach to one workspace.
+  [Multi-page agents](docs/MULTI_PAGE_AGENTS.md) states the trust boundary: sessions attached to a
+  workspace share its agent signer, so an agent handling untrusted code or sensitive credentials gets
+  its own workspace.
 - **Breaking: Chronolog v2 Merkle-DAG CAS, QuickJS-NG ES Module `$reducers`, `chronolog/sql` (SQLite-CAS), pluggable `$permissions`, and zero native builds.**
   - Pages created before Chronolog v2 (v1 authority/genesis, DoltLite, `better-sqlite3`, separate `domain.js` bundles) do not open and must be recreated from the new `firstApp.release` kit on Node 22.15+ (`npm ci --ignore-scripts`).
   - Application logic now lives as hash-pinned ES Modules inside `$reducers` (running in fresh deterministic QuickJS-NG WASM sandboxes) or binds directly to the built-in `chronolog/sql` topic reducer over deterministic 4 KiB Merkle-paged `sqlite-cas.wasm` (SQLite + FTS5 + `sqlite-vec`, atomic `preconditions`/`postconditions`, Postgres-style write RLS via `chronolog/rls`, user-owned dynamic tables/views, and `{ query: 'schema' }` introspection).
