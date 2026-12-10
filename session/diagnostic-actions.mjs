@@ -256,6 +256,12 @@ export const EXACT = Object.freeze({
   // The pinned machine emulator a derivation steps (chronolog:machine).
   MACHINE_EMULATOR_NOT_GRANTED: 'The program opened a machine with an emulator other than the one its derivation pins. A machine opens only inside a derivation run, and only with the emulator root that derivation\'s descriptor names: open that one, or pin the emulator you need in a new derivation.',
   MACHINE_9P_NOT_PENDING: 'The program answered a machine 9P request when none was waiting. Answer only after a step stops with kind virtioMmio9p, once per request, then step again.',
+  MACHINE_BOOT_WITH_STATE: 'The program passed both a boot bundle and an existing snapshot or RAM root when opening a machine. Pass boot alone to boot a fresh image, or snapshot and ram without boot to resume one.',
+  MACHINE_NOT_RESUMABLE: 'The program tried to resume a machine after a page fault, but this emulator build does not export cm_resume. Use a resumable machine emulator build or run without resumable page faults.',
+  MACHINE_PAGE_LOST: 'The machine faulted on a missing memory page and could not identify which page to fetch before resuming. Reopen the derivation from its last checkpoint and retry; report the fault if it repeats.',
+  MACHINE_JET_MUST_BE_SYNCHRONOUS: 'A native machine jet returned a Promise instead of a synchronous result. Machine jets run inside synchronous emulator steps and must return plain values without awaiting.',
+  // Live branches (`session.branch({ shared: true })`).
+  BRANCH_SHARED_REQUIRES_HOST: 'A shared live branch needs a connected log service host so it can create and replicate its child log. Open a local branch (`shared: false`), or connect the page to its log service first.',
   // Reducers, VM and WASM.
   REPLAY_REDUCER_STUCK: 'A reducer did not finish during replay (it loops or exceeds fuel). The operation is rejected deterministically on every replica; fix the reducer and publish a new version.',
   VM_CALL_UNBOUND: 'Reducer code called a host function that is not bound for this topic. Check the package\'s builtins attenuation.',

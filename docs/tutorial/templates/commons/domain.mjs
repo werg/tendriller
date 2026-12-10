@@ -79,12 +79,17 @@ function admitted(ctx) {
 }
 
 function mayWrite({ path, action }, who, homes, users) {
-  if (path === null) return false;
-  if (path === '/shared' || path.startsWith('/shared/')) return true;
+  if (path === null || who === null) return false;
+  if (path.startsWith('/shared/')) return true;
+  if (path === '/shared' && action === 'mkdir') return true;
   // A machine run makes /home (and its user's home) before the command: making it is no change
   if (path === '/home' && action === 'mkdir') return true;
-  const home = /^[/]home[/]([^/]+)(?:[/]|$)/.exec(path);
-  if (home) return isOwner(home[1], who, homes, users);
+  const home = /^[/]home[/]([^/]+)(?:([/].*)|$)/.exec(path);
+  if (home) {
+    if (!isOwner(home[1], who, homes, users)) return false;
+    // Direct writes to /home/<name> itself may only mkdir/chmod; releasing a home goes through releaseHome
+    return home[2] !== undefined || action === 'mkdir' || action === 'chmod';
+  }
   return false;
 }
 
@@ -247,7 +252,7 @@ const implementation = {
     if (input.action === 'removePost') {
       const index = posts.findIndex(p => p.id === input.id);
       if (index < 0) return { ok: false, code: 'unknown_post' };
-      if (posts[index].by !== who && !ctx.can('administrator')) return { ok: false, code: 'not_yours' };
+      if (posts[index].by !== who && !ctx.can('administrator', tx.author)) return { ok: false, code: 'not_yours' };
       posts.splice(index, 1);
       return { ok: true, state: { ...cur, posts } };
     }

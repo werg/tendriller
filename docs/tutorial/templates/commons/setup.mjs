@@ -12,7 +12,7 @@ const COMMONS_MACHINE = 'commons';
 export async function initializePage(context, { groups = null, browserFirst = false, ownerGrant, access, paranoid } = {}) {
   const prepared = await prepareHost(context, { definition });
   const data = await initializePageData(context, { imports, topics, groups, browserFirst, ownerGrant, access, paranoid });
-  await setUpMachine(context);
+  if (data.dataInitialized) await setUpMachine(context);
   return { ...prepared, ...data };
 }
 
@@ -28,17 +28,23 @@ async function setUpMachine(context) {
   const osRoot = [process.env.TENDRIL_SANDBOX_ROOT, resolve(process.cwd(), '../chronolog-os'), resolve(homedir(), 'chronolog-os')]
     .filter(Boolean).find(d => existsSync(join(d, 'packages/vm/src/machines.mjs')));
   if (!osRoot) throw Object.assign(Error('The commons boots its Linux image from chronolog-os: set TENDRIL_SANDBOX_ROOT to a chronolog-os checkout.'), { code: 'commons_needs_chronolog_os' });
-  const { createMachine, linuxBootBundle, machineTopic } = await import(pathToFileURL(join(osRoot, 'packages/vm/src/machines.mjs')).href);
+  const { bootMachine, createMachine, linuxBootBundle, machineTopic } = await import(pathToFileURL(join(osRoot, 'packages/vm/src/machines.mjs')).href);
   const owner = await openNativePage(context, { definition, imports, topics, derive: 'submitters' });
   try {
     const app = owner.app;
-    if (app.session.authority?.latest().registers.bindings?.has(machineTopic(COMMONS_MACHINE))) return;
+    const topic = machineTopic(COMMONS_MACHINE);
+    const bound = app.session.authority?.latest().registers.bindings?.has(topic);
+    if (bound) {
+      const existing = await app.query(topic, null).catch(() => null);
+      if (existing?.image) return;
+    }
     // /shared exists from the start, so everyone can cd there
     if (!(await app.query('vfs', { query: 'stat', arguments: { path: '/shared' } }).catch(() => null))) {
       await (await app.write('vfs', 'mkdir', { command: 'mkdir', arguments: { path: '/shared' } })).materialized();
     }
     const boot = linuxBootBundle({ linuxDir: join(osRoot, 'artifacts/linux') });
-    await createMachine(app, { name: COMMONS_MACHINE, boot, domain: 'os', drive: 'vfs', claimedAccounts: true });
+    if (bound) await bootMachine(app, { name: COMMONS_MACHINE, boot });
+    else await createMachine(app, { name: COMMONS_MACHINE, boot, domain: 'os', drive: 'vfs', claimedAccounts: true });
     await app.sync();
   } finally {
     await owner.close();

@@ -115,7 +115,7 @@ export async function openNativePage(context, { definition, imports, topics, pri
       identity,
       ...(privateLog === undefined ? {} : { privateLog }),
       builtins: agentBuiltins(),
-      // `'attest'` for an agent that runs the page's machines for its browsers
+      // `'submitters'` when submitters run and attest their own machine commands (see `pageDerive`)
       ...(derive !== undefined ? { derive } : {}),
       ...(kept?.sealed ? { forkSeed: () => openForkSeed({ ...kept.sealed, ct: hexToBytes(kept.sealed.ct) }, identity, kept.context) } : {}),
       signal: context.signal,
