@@ -106,6 +106,8 @@ export function pageNames({ app, page, store, fetchName, renewGuest }) {
       // member: on the page log; guest: writes without joining; visitor: reads (or joins by invite)
       mode: agent ? 'agent' : member ? 'member' : guest ? 'guest' : 'visitor',
       signedIn,
+      /** The account this device is signed in as here (what its writes carry as `tx.account`), or null. */
+      account: page?.accountId ?? null,
       name,
       suggested: now?.suggested ?? null,
       confirmed: now?.confirmed ?? null,

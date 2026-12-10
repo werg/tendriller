@@ -163,7 +163,7 @@ test('a signed-in guest posts anonymously unless it keeps its name', { timeout: 
   const guest = await host.open('acct:guest');
   assert.equal(guest.app.isMember(), false);
   const names = nameExtensions(guest.names).methods;
-  assert.deepEqual(await names['name.state']().then(s => [s.mode, s.name, s.acknowledged, s.guestWrites]), ['guest', 'Grace Hopper', false, true]);
+  assert.deepEqual(await names['name.state']().then(s => [s.mode, s.account, s.name, s.acknowledged, s.guestWrites]), ['guest', 'acct:guest', 'Grace Hopper', false, true]);
   // The line shows her name, but until she keeps it her notes carry none
   await (await guest.app.write('book', 'sign', { text: 'first' })).finalized();
   await names['name.choose']({ choice: 'account' });
