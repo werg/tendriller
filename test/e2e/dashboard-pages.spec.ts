@@ -79,8 +79,9 @@ for (const choice of ['home', 'home-without-setup-cookie', 'separate', 'passkey'
       await page.goto(entry);
       await page.getByLabel('Local dev email (no password)').fill(email);
       await page.getByRole('button', {name:'Continue locally'}).click();
-      await expect(page.getByRole('heading', {name:'How would you like to access your Tendrils?'})).toBeVisible();
-      await expect(page.getByText('Sign in and it opens')).toHaveCount(0);
+      await expect(page.getByRole('heading', {name:'One quick step before E2E page'})).toBeVisible();
+      await expect(page.getByRole('button', {name:'Sign in and it opens'})).toBeVisible();
+      await expect(page.getByRole('button', {name:'Only I hold the key'})).toBeVisible();
       const dashboardRequests: string[] = [];
       page.on('request', request => {
         const {pathname} = new URL(request.url());
@@ -89,37 +90,42 @@ for (const choice of ['home', 'home-without-setup-cookie', 'separate', 'passkey'
       let saveStart = 0;
       if (choice !== 'separate') {
         const setupStart = Date.now();
-        await page.getByRole('button', {name:'Use one Personal Home'}).click();
-        const account = page.getByRole('button', {name:'Sign in and it opens'});
-        await expect(account).toBeVisible({timeout:45_000});
-        console.info('Home choice to recovery options (ms)', choice, Date.now() - setupStart);
-        expect(dashboardRequests).toEqual([]);
-        await expect(page.getByRole('button', {name:'Continue to E2E page'})).toBeVisible();
-        await expect(page.getByLabel('Home recovery code')).toHaveCount(0);
         if (choice === 'passkey') {
           await page.getByRole('button', {name:'Only I hold the key'}).click();
-          const broker = page.frameLocator('dialog[open] iframe').locator('#passkey');
-          await broker.click();
+          const broker = page.frameLocator('main.home-first-run iframe').locator('#passkey');
+          await broker.click({timeout:45_000});
           await expect(broker).toHaveText('Create a passkey');
           await broker.click();
+          expect(dashboardRequests).toEqual([]);
         } else if (choice === 'code') {
-          const dialog = page.getByRole('dialog');
-          await dialog.getByRole('button', {name:'Only I hold the key'}).click();
-          await saveRecoveryCode(dialog);
+          await page.getByRole('button', {name:'Only I hold the key'}).click();
+          const card = page.locator('main.home-first-run');
+          await expect(card.getByRole('button', {name:'Use a recovery code'})).toBeVisible({timeout:45_000});
+          expect(dashboardRequests).toEqual([]);
+          await expect(page.getByRole('dialog')).toHaveCount(0);
+          await expect(page.getByLabel('Home recovery code')).toHaveCount(0);
+          await saveRecoveryCode(card);
         } else {
-          await page.reload();
-          await expect(account).toBeVisible({timeout:25_000});
           if (choice === 'home-without-setup-cookie') {
+            await page.getByRole('button', {name:'Only I hold the key'}).click();
+            const card = page.locator('main.home-first-run');
+            await expect(card.getByRole('button', {name:'Other options'})).toBeVisible({timeout:45_000});
             const setupCookie = /^(__Host-home-setup-|home_setup_local_)/;
             expect((await page.context().cookies(SERVICE)).some(cookie => setupCookie.test(cookie.name))).toBe(true);
             await page.context().clearCookies({name:setupCookie});
+            await card.getByRole('button', {name:'Other options'}).click();
+            saveStart = Date.now();
+            await card.getByRole('button', {name:'Sign in and it opens'}).click();
+          } else {
+            saveStart = Date.now();
+            await page.getByRole('button', {name:'Sign in and it opens'}).click();
           }
-          saveStart = Date.now();
-          await account.click();
+          console.info('Home choice to recovery options (ms)', choice, Date.now() - setupStart);
         }
       } else {
         await page.goto(entry);
-        await page.getByRole('button', {name:'Manage each Tendril separately'}).click();
+        await page.locator('details.access-more > summary').click();
+        await page.getByRole('button', {name:'Manage each page separately'}).click();
       }
       await expect(page.getByRole('heading', {name:'My requested Tendril'})).toBeVisible({timeout:45_000});
       expect(dashboardRequests).toEqual([]);
@@ -136,10 +142,10 @@ test('website signup opens Home after private recovery setup and remembers the c
   await page.goto(`${SERVICE}/home`);
   await page.getByLabel('Local dev email (no password)').fill('website-home@example.test');
   await page.getByRole('button', {name:'Continue locally'}).click();
-  await page.getByRole('button', {name:'Use one Personal Home'}).click();
-  const dialog = page.getByRole('dialog');
-  await dialog.getByRole('button', {name:'Only I hold the key'}).click({timeout:40_000});
-  await saveRecoveryCode(dialog);
+  await page.getByRole('button', {name:'Only I hold the key'}).click();
+  const card = page.locator('main.home-first-run');
+  await expect(card.getByRole('button', {name:'Use a recovery code'})).toBeVisible({timeout:40_000});
+  await saveRecoveryCode(card);
   await expect(page.getByRole('heading', {name:'My Home',exact:true}).first()).toBeVisible({timeout:45_000});
   await expect.poll(async () => {
     const endpoint = new URL('_tendril/account/overview', page.url());
@@ -172,8 +178,7 @@ test('the requested private Tendril links itself to Home at first setup; a new d
     await page.goto(url);
     await page.getByLabel('Local dev email (no password)').fill(email);
     await page.getByRole('button', {name:'Continue locally'}).click();
-    await page.getByRole('button', {name:'Use one Personal Home'}).click();
-    await page.getByRole('button', {name:'Sign in and it opens'}).click({timeout:60_000});
+    await page.getByRole('button', {name:'Sign in and it opens'}).click();
     // Back on the requested page: its owner's device links it to Home without asking
     await expect(page.locator('#connection-status')).toHaveAttribute('data-ready', 'author', {timeout:90_000});
     await expect.poll(async () => (await (await page.request.get(new URL('_tendril/log/home-seal', url).href)).json()).seal?.keyring ?? null,
@@ -259,9 +264,9 @@ test('Home setup keeps the named destination available when recovery options can
     await page.goto(localPageUrl(target));
     await page.getByLabel('Local dev email (no password)').fill(email);
     await page.getByRole('button', {name:'Continue locally'}).click();
-    await page.getByRole('button', {name:'Use one Personal Home'}).click();
+    await page.getByRole('button', {name:'Sign in and it opens'}).click();
     await expect(page.getByText('Recovery options unavailable')).toBeVisible({timeout:45_000});
-    await page.getByRole('link', {name:'Continue to E2E page'}).click();
+    await page.getByRole('link', {name:'Skip and open E2E page'}).click();
     await expect(page.getByRole('heading', {name:'Deferred setup destination'})).toBeVisible({timeout:30_000});
   } finally { await deletePage(target); }
 });

@@ -2,44 +2,67 @@ import { el, toast, copyButton } from '../ui/design.mjs';
 import { passkeyButton, passkeyScope, passkeySupported } from './passkey.mjs';
 
 /** Set up one recovery method, keeping the seed in this dialog across retries. */
-async function setupHomeRecovery({enabled, configuration, session, logId, onComplete, methods, continueLabel, getDevice}) {
+async function setupHomeRecovery({enabled, configuration, session, logId, onComplete, methods, continueLabel, getDevice, container = null, initialMethod = null, destination = null}) {
   async function readyDevice() {
     if (!session) ({session, configuration, logId} = await getDevice());
   }
   const call = (name, ...args) => session.extensions.call('homeRecovery.' + name, args);
-  const dialog = el('dialog.home-access-setup', {'aria-labelledby':'home-access-title'});
-  const title = el('h2', {id:'home-access-title', tabIndex:-1});
+  const inline = Boolean(container);
+  const dialog = inline ? null : el('dialog.home-access-setup', {'aria-labelledby':'home-access-title'});
+  const eyebrow = el('span.home-access-eyebrow');
+  const title = el(inline ? 'h1' : 'h2', {id:'home-access-title', tabIndex:-1});
+  const head = el('div.home-access-head', eyebrow, title);
   const body = el('div.home-access-body');
-  const status = el('p.ds-muted', {role:'status'});
+  const status = el('p.ds-muted.home-access-status', {role:'status'});
   const action = (label, work, secondary = false) => el('button.ds-btn' + (secondary ? '.secondary' : ''), {type:'button', onclick:work}, label);
-  const close = action(continueLabel || (onComplete ? 'Continue later' : 'Close'), () => dialog.close(), true);
-  dialog.append(title, body, status, close);
-  document.body.append(dialog);
-  dialog.showModal();
-  let seed, broker, busy = false, savedMethod, success = false;
-  const closed = new Promise(resolve => dialog.addEventListener('close', () => {
+  let seed, broker, busy = false, savedMethod, success = false, active = true, resolveClosed;
+  const closed = new Promise(resolve => { resolveClosed = resolve; });
+  function dismiss(ok = success) {
+    if (!active) return;
+    active = false;
     seed = undefined;
     broker?.close();
-    dialog.remove();
-    resolve(success);
-  }, {once:true}));
-  dialog.addEventListener('cancel', event => { if (close.disabled) event.preventDefault(); });
+    broker = undefined;
+    if (dialog) {
+      if (dialog.open) dialog.close();
+      dialog.remove();
+    }
+    resolveClosed(ok);
+  }
+  const close = el(inline ? 'button.home-first-run-skip' : 'button.ds-btn.secondary', {type:'button', onclick:() => dismiss(false)},
+    continueLabel || (onComplete ? 'Skip for now' : 'Close'));
+  const foot = el('div.home-access-foot', close);
+  if (inline) {
+    container.replaceChildren(head, body, status, foot);
+  } else {
+    dialog.append(head, body, status, foot);
+    document.body.append(dialog);
+    dialog.showModal();
+    dialog.addEventListener('close', () => dismiss(success), {once:true});
+    dialog.addEventListener('cancel', event => { if (close.disabled) event.preventDefault(); });
+  }
   function screen(heading, ...children) {
     broker?.close();
     broker = undefined;
+    eyebrow.textContent = '';
+    eyebrow.hidden = true;
     title.textContent = heading;
     body.replaceChildren(...children);
     status.textContent = '';
     title.focus();
   }
+  function setEyebrow(text) {
+    eyebrow.textContent = text || '';
+    eyebrow.hidden = !text;
+  }
   async function save(method, operation) {
-    if (busy || !dialog.open) return;
+    if (busy || !active) return;
     busy = true;
     body.inert = true;
-    status.textContent = session ? 'Saving your choice…' : 'Opening your Home to save this choice…';
+    status.textContent = session ? 'Saving your choice…' : 'Opening your Personal Home to save this choice…';
     try {
       await readyDevice();
-      if (!dialog.open) return;
+      if (!active) return;
       close.disabled = true;
       status.textContent = 'Saving your choice…';
       if (!savedMethod) {
@@ -48,10 +71,20 @@ async function setupHomeRecovery({enabled, configuration, session, logId, onComp
       }
       await onComplete?.(savedMethod);
       success = true;
-      dialog.close();
-      toast('Your Home recovery method is ready.');
+      if (!inline) toast('Your Home recovery method is ready.');
+      dismiss(true);
     } catch (error) {
-      if (savedMethod) screen('Finish setting up Home', action('Try again', () => save(savedMethod)));
+      if (savedMethod) {
+        screen('Finish setting up access',
+          el('p.ds-muted', 'Your choice is saved on this device, but we could not finish syncing yet.'),
+          el('div.home-access-actions', action('Try again', () => save(savedMethod))));
+      } else if (method === 'hosted' && initialMethod === 'hosted') {
+        screen('Could not finish automatic sign-in',
+          el('p.ds-muted', error.message || 'Check your connection and try again, or pick another option.'),
+          el('div.home-access-actions',
+            action('Try again', () => autoHosted()),
+            action('Choose another option', chooseMethod, true)));
+      }
       status.textContent = error.message || 'Could not save your choice. Try again.';
     } finally { busy = false; body.inert = false; close.disabled = false; }
   }
@@ -59,41 +92,58 @@ async function setupHomeRecovery({enabled, configuration, session, logId, onComp
   const enable = (method, options) => save(method, async () => {
     await call('enable', recoverySeed(), {...options, expectedEnrollment:methods.enrollment ?? null});
   });
-  const back = callback => action('Back', callback, true);
+  const back = (callback, label = 'Back') => action(label, callback, true);
   let canPasskey;
+  function autoHosted() {
+    screen(destination ? `Setting up access for ${destination}` : 'Setting up automatic sign-in',
+      el('div.home-setup-progress', {ariaHidden:'true'}, el('span.home-setup-dot')),
+      el('p.ds-muted', 'Securing your Personal Home on this device so you can sign in anywhere…'));
+    setEyebrow('One-time setup');
+    void enable('hosted', {hosted:true});
+  }
   function showCode() {
-    const field = el('input.ds-input', {readOnly:true, ariaLabel:'Home recovery code', value:recoverySeed().match(/.{8}/gu).join('-')});
-    screen('Save your recovery code', el('p', 'Keep this code somewhere you can reach if you lose this device. Anyone with it can manage your Home and open its connected private pages.'),
-      field, copyButton(() => field.value, {label:'Copy code'}), action('I saved my code', () => enable('code', {})), back(privateMethods));
+    const field = el('input.ds-input.home-code-field', {readOnly:true, ariaLabel:'Home recovery code', value:recoverySeed().match(/.{8}/gu).join('-')});
+    screen('Save your recovery code',
+      el('p.ds-muted', 'Store this code somewhere safe (like a password manager or notebook). It unlocks your private pages on a new device.'),
+      field,
+      el('div.home-access-actions',
+        copyButton(() => field.value, {label:'Copy code'}),
+        action('I saved my code', () => enable('code', {})),
+        back(privateMethods)));
+    setEyebrow('Private key');
   }
   function privateMethods() {
-    screen('Keep your recovery key private', el('p', canPasskey
-      ? 'Use a synced passkey on your devices, or keep a recovery code yourself.'
-      : 'Keep a recovery code to open Home on another device.'));
+    screen('Only you hold the key',
+      el('p.ds-muted', canPasskey
+        ? 'Protect your pages with a synced passkey (Face ID, Touch ID, or password manager), or save a recovery code yourself.'
+        : 'Save a recovery code to unlock your private pages on another device.'));
+    setEyebrow('Private key');
+    const buttons = el('div.home-access-actions');
     if (canPasskey) {
       const slot = el('span.ds-muted', {role:'status'}, 'Preparing passkey…');
-      body.append(slot);
+      buttons.append(slot);
       void (async () => {
         await readyDevice();
-        if (!dialog.open || !slot.isConnected) return;
+        if (!active || !slot.isConnected) return;
         broker = passkeyButton({ scope:passkeyScope(configuration), serviceOrigin:configuration.serviceOrigin, logId, mode:'setup',
           onSecret:prf => enable('passkey', {passkey:prf}),
-          onError:() => { status.textContent = 'Passkey setup did not finish. Try again or choose a recovery code.'; },
+          onError:() => { status.textContent = 'Passkey setup did not finish. Try again or use a recovery code.'; },
           onUnsupported:() => { status.textContent = 'Use a recovery code on this browser.'; }
         });
         slot.replaceWith(broker.element);
       })().catch(error => { if (slot.isConnected) slot.textContent = error.message || 'Passkey unavailable.'; });
     }
-    body.append(action('Use a recovery code', showCode, canPasskey));
-    if (methods.accountStorage) body.append(back(chooseMethod));
+    buttons.append(action('Use a recovery code', showCode, canPasskey));
+    if (methods.accountStorage) buttons.append(back(chooseMethod, 'Other options'));
+    body.append(buttons);
   }
   /**
    * Trusted contacts: invite them now (they accept in their own Home); Home's Recovery settings
    * turn them on once enough accepted. Until then a passkey or recovery code keeps Home recoverable.
    */
   function trustedContacts() {
-    const name = el('input.ds-input', {type:'text', placeholder:'Name (Ana)', maxLength:64, ariaLabel:'Contact name'});
-    const email = el('input.ds-input', {type:'email', placeholder:'Their email', ariaLabel:'Contact email'});
+    const name = el('input.ds-input', {type:'text', placeholder:'Name (e.g. Ana)', maxLength:64, ariaLabel:'Contact name'});
+    const email = el('input.ds-input', {type:'email', placeholder:'Their email address', ariaLabel:'Contact email'});
     const sent = el('ul.home-access-invites', {ariaLabel:'Invited contacts'});
     const invite = async () => {
       if (!email.value.trim()) { status.textContent = 'Enter their email address: they accept in their own Home.'; return; }
@@ -102,52 +152,80 @@ async function setupHomeRecovery({enabled, configuration, session, logId, onComp
         await session.extensions.call('homeGuardians.invite', [{email:email.value.trim(), label:name.value.trim()}]);
         sent.append(el('li', `${name.value.trim() || email.value.trim()}: invited`));
         name.value = ''; email.value = '';
-        status.textContent = sent.children.length >= 3 ? 'Three contacts invited. You can choose how many must help once they accept.' : 'Invited. Two or three contacts work well.';
+        status.textContent = sent.children.length >= 3 ? 'Three contacts invited. You can turn them on once they accept.' : 'Invited. Two or three contacts work well.';
       } catch (error) { status.textContent = error.message || 'Could not invite. Try again.'; }
     };
-    screen('Choose your trusted contacts',
-      el('p', 'Invite two or three people you trust who use Tendriller. Each accepts in their own Home; once enough have, turn them on in Home’s Recovery settings.'),
-      el('p.ds-muted', 'Any two of them together can restore your Home after a day’s wait, during which any of your devices can cancel. They never see your data.'),
-      name, email, action('Invite', invite), sent,
-      el('p', 'Until they accept, keep a passkey or a recovery code.'),
-      action('Next: passkey or recovery code', privateMethods), back(chooseMethod));
+    screen('Choose trusted contacts',
+      el('p.ds-muted', 'Invite two or three people you trust. Once they accept, any two of them can help you unlock a new device after a 24-hour waiting period — without ever seeing your data.'),
+      el('div.home-access-fields', name, email),
+      el('div.home-access-actions', action('Send invite', invite)),
+      sent,
+      el('p.ds-muted', 'Until they accept, set up a passkey or recovery code as a fallback.'),
+      el('div.home-access-actions',
+        action('Next: passkey or recovery code', privateMethods),
+        back(chooseMethod, 'Other options')));
+    setEyebrow('Social recovery');
   }
-  // One choice, three options, each with its trade-off in one line; the details wait behind a disclosure
-  const option = (heading, line, work, badge = null) => el('button.home-access-option', {type:'button', onclick:work},
-    el('span.home-access-option-title', heading, ...(badge ? [el('span.home-access-badge', badge)] : [])),
-    el('span.home-access-option-line', line));
+  // Clean two-choice surface; trusted contacts and deeper privacy details live under More options.
+  let optSeq = 0;
+  const option = (heading, line, work, {badge = null, primary = false, compact = false} = {}) => {
+    const descId = `home-opt-desc-${++optSeq}`;
+    return el('button.home-access-option' + (primary ? '.primary' : '') + (compact ? '.compact' : ''),
+      {type:'button', onclick:work, 'aria-label':heading, 'aria-describedby':descId},
+      el('span.home-access-option-copy',
+        el('span.home-access-option-title', heading, ...(badge ? [el('span.home-access-badge', badge)] : [])),
+        el('span.home-access-option-line', {id:descId}, line)),
+      el('span.home-access-option-arrow', {ariaHidden:'true'}, '›'));
+  };
   function chooseMethod() {
     if (!methods.accountStorage) return privateMethods();
-    screen('How should your other devices open Home?',
-      el('p', 'Your Home holds the keys to your private pages. It opens them on any device you sign in on, even when nothing else is running.'),
-      option('Sign in and it opens', 'Easiest. Tendriller keeps a recovery copy, so the service could open your Home.', () => enable('hosted', {hosted:true}), 'Recommended'),
-      option('Only I hold the key', 'Use a passkey or a recovery code. If you lose both, nobody can recover your Home.', privateMethods),
-      option('Trusted contacts', 'People you trust restore your Home together, after a day’s wait any of your devices can cancel. They never see your data.', trustedContacts),
-      el('details.home-access-more', el('summary', 'What’s the difference?'),
-        el('p', 'With a recovery copy, a new device opens Home as soon as you sign in. Tendriller stores the copy encrypted and releases it only to your signed-in devices, but the service itself could use it.'),
-        el('p', 'With a passkey or recovery code, only you can open Home on a new device. Tendriller can’t read your private pages, and can’t help if you lose them.'),
-        el('p', 'With trusted contacts, any two of three people you choose (or the number you pick) can let a new device of yours in. They must use Tendriller and accept in their own Home; the wait gives your devices a day to cancel a request that isn’t yours.'),
-        el('p', 'You can change this later in Home’s settings.')));
+    screen(destination ? `One quick step before ${destination}` : 'How should your devices open your pages?',
+      el('p.ds-muted', 'Pick how your private pages stay unlocked across your devices. You can change this later.'),
+      option('Sign in and it opens', 'Easiest. Open your pages from any device you sign into.', () => enable('hosted', {hosted:true}), {badge:'Recommended', primary:true}),
+      option('Only I hold the key', 'Strongest privacy. Unlock new devices with a passkey or code.', privateMethods),
+      el('details.home-access-more',
+        el('summary', 'More options & how this works'),
+        el('div.home-access-more-body',
+          option('Trusted contacts', 'Let people you trust help you back in if you lose your devices.', trustedContacts, {compact:true}),
+          el('div.home-access-notes',
+            el('p', el('strong', 'Sign in and it opens: '), 'Tendriller stores an encrypted backup of your keyring and unlocks it automatically when you sign in. It’s the smoothest experience, though the service itself could theoretically open that backup.'),
+            el('p', el('strong', 'Only I hold the key: '), 'Only your devices hold the key (passkey or recovery code). Tendriller cannot read your private pages and cannot help if you lose both.'),
+            el('p', el('strong', 'Trusted contacts: '), 'Any two people you choose can approve a new device after a 24-hour cancel window, and never see your data.')))));
+    setEyebrow('One-time setup');
   }
   async function load() {
-    screen('Choose your Home recovery', el('p', 'Checking available methods…'));
+    screen('Preparing access…', el('div.home-setup-progress', {ariaHidden:'true'}, el('span.home-setup-dot')));
     try {
       methods ??= await call('methods');
       canPasskey = methods.passkeyStorage && passkeyScope(configuration) !== 'off' && await passkeySupported();
-      if (!dialog.open) return;
-      if (!enabled && !methods.enrollment) return chooseMethod();
+      if (!active) return;
+      if (!enabled && !methods.enrollment) {
+        if (initialMethod === 'hosted' && methods.accountStorage) return autoHosted();
+        if (initialMethod === 'private') return privateMethods();
+        if (initialMethod === 'contacts') return trustedContacts();
+        return chooseMethod();
+      }
       if (methods.hosted || methods.passkey) {
         const method = methods.hosted ? 'hosted' : 'passkey';
-        screen('Your recovery is ready', el('p', methods.hosted ? 'Your account already has a recovery copy for this Home.' : 'Your passkey is already set up for this Home.'),
-          action('Continue', () => save(method, async () => {})));
+        if (inline) {
+          screen(destination ? `Opening ${destination}` : 'Access is ready',
+            el('div.home-setup-progress', {ariaHidden:'true'}, el('span.home-setup-dot')),
+            el('p.ds-muted', 'Finishing setup…'));
+          void save(method, async () => {});
+          return;
+        }
+        screen('Your access is ready', el('p.ds-muted', methods.hosted ? 'Your account already has automatic sign-in enabled.' : 'Your passkey is already set up.'),
+          el('div.home-access-actions', action('Continue', () => save(method, async () => {}))));
       } else {
-        const code = el('input.ds-input', {type:'password', ariaLabel:'Home recovery code', autocomplete:'off'});
-        screen('Finish your recovery setup', el('p', 'If you saved a recovery code, enter it here. You can also choose a new method from this device.'),
-          code, action('Continue', () => save('code', () => call('saveMethod', code.value.replace(/[-\s]/gu,'').toLowerCase(), {}))),
-          action('Choose a new recovery method', chooseMethod, true));
+        const code = el('input.ds-input', {type:'password', ariaLabel:'Home recovery code', autocomplete:'off', placeholder:'Enter your saved recovery code'});
+        screen('Finish setting up access', el('p.ds-muted', 'If you saved a recovery code, enter it below — or pick a new option on this device.'),
+          code,
+          el('div.home-access-actions',
+            action('Continue', () => save('code', () => call('saveMethod', code.value.replace(/[-\s]/gu,'').toLowerCase(), {}))),
+            action('Choose another option', chooseMethod, true)));
       }
     } catch (error) {
-      if (dialog.open) screen('Could not load recovery options', el('p', error.message || 'Check your connection.'), action('Try again', load));
+      if (active) screen('Could not load options', el('p.ds-muted', error.message || 'Check your connection.'), el('div.home-access-actions', action('Try again', load)));
     }
   }
   void load();

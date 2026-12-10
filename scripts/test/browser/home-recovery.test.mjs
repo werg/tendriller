@@ -69,6 +69,45 @@ test('Home recovery makes account storage explicit and keeps a saved code usable
       await page.waitForFunction(()=>window.actions.length === 5);
       assert.equal(await page.getByRole('dialog').count(),0);
       assert.deepEqual(await page.evaluate(()=>window.actions),['homeRecovery.enable','homeRecovery.open','homeRecovery.enable','homeRecovery.openHosted','homeRecovery.openHosted']);
+
+      // Inline first-run mode renders inside one card (zero modal dialog overlay) and auto-completes hosted setup in 1 click.
+      const inlineAuto = await page.evaluate(async () => {
+        const {openHomeRecoveryDialog} = await import('/recovery.mjs');
+        const container = document.createElement('main');
+        document.body.append(container);
+        const calls = [];
+        const completed = [];
+        const ok = await openHomeRecoveryDialog({
+          mode:'setup', container, initialMethod:'hosted', destination:'Daily Anchor',
+          enabled:false, configuration:{passkey:'off'},
+          methods:{accountStorage:true, passkeyStorage:false, hosted:false, passkey:false, enrollment:null},
+          session:{extensions:{
+            async call(name, args) { calls.push([name, Boolean(args[1]?.hosted)]); },
+          }},
+          onComplete:async m => { completed.push(m); },
+        });
+        const dialogCount = document.querySelectorAll('dialog').length;
+        container.remove();
+        return {ok, calls, completed, dialogCount};
+      });
+      assert.deepEqual(inlineAuto, {ok:true, calls:[['homeRecovery.enable', true]], completed:['hosted'], dialogCount:0});
+
+      // Inline private mode skips the redundant 3-option chooser and lands directly on the private key step.
+      await page.evaluate(() => {
+        const container = document.createElement('main');
+        container.id = 'inline-private';
+        document.body.append(container);
+        void import('/recovery.mjs').then(({openHomeRecoveryDialog}) => openHomeRecoveryDialog({
+          mode:'setup', container, initialMethod:'private', destination:'Daily Anchor',
+          enabled:false, configuration:{passkey:'off'},
+          methods:{accountStorage:true, passkeyStorage:false, hosted:false, passkey:false, enrollment:null},
+          session:{extensions:{ async call() {} }},
+        }));
+      });
+      await page.locator('#inline-private').getByRole('button', {name:'Use a recovery code', exact:true}).waitFor();
+      assert.equal(await page.locator('dialog').count(), 0);
+      await page.locator('#inline-private').getByRole('button', {name:'Close'}).click();
+      await page.evaluate(() => document.getElementById('inline-private')?.remove());
     } finally { await page.close(); }
   }
 });
