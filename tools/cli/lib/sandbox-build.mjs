@@ -70,8 +70,20 @@ export async function buildPublicSnapshot({ commitFiles, runtime, context, sourc
   if (raw.publication != null && raw.publication !== 'public' && raw.publication !== 'auto') {
     throw failure('publication_mode_unsupported', 'Use the workspace CLI for custom publication policies.');
   }
-  if (manifest.html !== 'index.html' || !/^page\.(m?js|jsx|tsx?)$/u.test(manifest.entry)) {
-    throw failure('page_build_unsupported', 'Expected index.html and a page module at the root.');
+  // The SDK bundles arbitrary committed entries to fixed release names. Oxc preserves
+  // source paths, so it still needs the conventional page and Worker names.
+  if (wasm && (!/^page\.(mjs|jsx|tsx?)$/u.test(manifest.entry) || (manifest.worker && manifest.worker !== 'worker.mjs'))) {
+    throw failure('page_build_unsupported', 'Use the SDK engine for custom module names.');
+  }
+  for (const key of ['html', 'entry', 'worker']) {
+    const path = manifest[key];
+    // Oxc synthesizes the default index when no HTML path or file was supplied.
+    if (path == null || (wasm && key === 'html' && raw.html == null)) continue;
+    const supported = key === 'html' ? /\.html$/u : /\.(m?js|jsx|tsx?)$/u;
+    if ((raw[key] != null && raw[key] !== path) || !supported.test(path)) {
+      throw failure('page_build_unsupported', 'Expected a relative ' + key + ' source path with a supported extension.');
+    }
+    if (!commitFiles.has(path)) throw failure('page_build_entry_missing', path + ' is missing from the commit.');
   }
   if (!Array.isArray(raw.copy ?? [])) throw failure('invalid_arguments', 'copy must list files.');
   const copy = (raw.copy ?? []).map(path => {
@@ -89,12 +101,9 @@ export async function buildPublicSnapshot({ commitFiles, runtime, context, sourc
   const params = {
     protocol: RUNTIME_PAGE_PROTOCOL, entry: manifest.entry, root: 'page', copy, configuration,
     workerEntry: manifest.worker ?? (files.has('page/worker.mjs') ? 'worker.mjs' : null),
-    html: { pageName: context.page.name ?? '' },
+    html: { pageName: context.page.name ?? '', ...(manifest.html !== 'index.html' ? { path: manifest.html } : {}) },
   };
   if (wasm) {
-    if (manifest.entry === 'page.js' || (manifest.worker && manifest.worker !== 'worker.mjs')) {
-      throw failure('page_build_unsupported', 'Use the SDK engine for custom output names.');
-    }
     const result = await wasm.build({ files, runtime: sdk, configuration, signal });
     return { ...result, inputs: { files, runtime: sdk, params: { protocol: result.protocol, configuration }, wasm } };
   }
