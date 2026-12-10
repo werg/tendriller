@@ -50,11 +50,17 @@ function identity(tx) {
   return /^[A-Za-z0-9_.-]{1,128}$/.test(id) ? id : 'sha256-' + sha256(id);
 }
 
-/** The commons machine's Linux users (principal -> { user, uid }), or null while it has none. */
-const MACHINE = 'vm/commons';
+/**
+ * The commons runtime's users (principal -> { user, uid }), preferring the svelte Wasm-native
+ * os/commons reducer and falling back to the compatibility RV64 Linux vm/commons reducer.
+ */
+const OS_TOPICS = ['os/commons', 'vm/commons'];
 function machineUsers(ctx) {
-  const vm = ctx.topic(MACHINE);
-  return vm && typeof vm === 'object' && vm.accounts && typeof vm.accounts === 'object' ? vm.accounts : null;
+  for (const name of OS_TOPICS) {
+    const rt = ctx.topic(name);
+    if (rt && typeof rt === 'object' && rt.accounts && typeof rt.accounts === 'object') return rt.accounts;
+  }
+  return null;
 }
 
 const isAdmin = (ctx, tx) => ctx.can('administrator', tx.author);

@@ -17,34 +17,46 @@ export async function initializePage(context, { groups = null, browserFirst = fa
 }
 
 /**
- * The commons machine, set up once with the page: `vm/commons` bound in the drive's domain, its
- * users taken only with a home (`claimedAccounts`), and its image made by the `boot` derivation
- * (Linux booted inside the reducer; this process is the submitter, so it runs it and attests).
- * Nothing runs the machine afterwards: each command's submitter runs it in their own tab
- * (`derive: 'submitters'`). The boot bundle comes from chronolog-os's built artifacts
- * (`TENDRIL_SANDBOX_ROOT`, `../chronolog-os` or `~/chronolog-os`).
+ * The commons runtime, set up once with the page:
+ * - Default (`TENDRIL_COMMONS_RUNTIME !== 'linux'`): binds the svelte Wasm-native `os/commons`
+ *   reducer (`wasi-proc-v3`, 467 KiB `chronolog-shell.wasm`, zero boot, instant cold join,
+ *   demand-paged `/mnt`, CAS-native `git`, and hot `/pkg/<name>` installs).
+ * - Optional compatibility fallback (`TENDRIL_COMMONS_RUNTIME=linux`): binds & boots RV64 Linux
+ *   `vm/commons` for unmodified ELF binaries.
  */
 async function setUpMachine(context) {
+  const useLinux = process.env.TENDRIL_COMMONS_RUNTIME === 'linux';
   const osRoot = [process.env.TENDRIL_SANDBOX_ROOT, resolve(process.cwd(), '../chronolog-os'), resolve(homedir(), 'chronolog-os')]
-    .filter(Boolean).find(d => existsSync(join(d, 'packages/vm/src/machines.mjs')));
-  if (!osRoot) throw Object.assign(Error('The commons boots its Linux image from chronolog-os: set TENDRIL_SANDBOX_ROOT to a chronolog-os checkout.'), { code: 'commons_needs_chronolog_os' });
-  const { bootMachine, createMachine, linuxBootBundle, machineTopic } = await import(pathToFileURL(join(osRoot, 'packages/vm/src/machines.mjs')).href);
+    .filter(Boolean).find(d => existsSync(join(d, useLinux ? 'packages/vm/src/machines.mjs' : 'packages/wasm-os/src/os.mjs')));
+  if (!osRoot) {
+    throw Object.assign(Error('The commons sets up its OS reducer from chronolog-os: set TENDRIL_SANDBOX_ROOT to a chronolog-os checkout.'), { code: 'commons_needs_chronolog_os' });
+  }
   const owner = await openNativePage(context, { definition, imports, topics, derive: 'submitters' });
   try {
     const app = owner.app;
-    const topic = machineTopic(COMMONS_MACHINE);
-    const bound = app.session.authority?.latest().registers.bindings?.has(topic);
-    if (bound) {
-      const existing = await app.query(topic, null).catch(() => null);
-      if (existing?.image) return;
-    }
     // /shared exists from the start, so everyone can cd there
     if (!(await app.query('vfs', { query: 'stat', arguments: { path: '/shared' } }).catch(() => null))) {
       await (await app.write('vfs', 'mkdir', { command: 'mkdir', arguments: { path: '/shared' } })).materialized();
     }
-    const boot = linuxBootBundle({ linuxDir: join(osRoot, 'artifacts/linux') });
-    if (bound) await bootMachine(app, { name: COMMONS_MACHINE, boot });
-    else await createMachine(app, { name: COMMONS_MACHINE, boot, domain: 'os', drive: 'vfs', claimedAccounts: true });
+    if (!useLinux) {
+      const { createOs, osTopic } = await import(pathToFileURL(join(osRoot, 'packages/wasm-os/src/os.mjs')).href);
+      const topic = osTopic(COMMONS_MACHINE);
+      const bound = app.session.authority?.latest().registers.bindings?.has(topic);
+      if (!bound) {
+        await createOs(app, { name: COMMONS_MACHINE, domain: 'os', drive: 'vfs', claimedAccounts: true });
+      }
+    } else {
+      const { bootMachine, createMachine, linuxBootBundle, machineTopic } = await import(pathToFileURL(join(osRoot, 'packages/vm/src/machines.mjs')).href);
+      const topic = machineTopic(COMMONS_MACHINE);
+      const bound = app.session.authority?.latest().registers.bindings?.has(topic);
+      if (bound) {
+        const existing = await app.query(topic, null).catch(() => null);
+        if (existing?.image) return;
+      }
+      const boot = linuxBootBundle({ linuxDir: join(osRoot, 'artifacts/linux') });
+      if (bound) await bootMachine(app, { name: COMMONS_MACHINE, boot });
+      else await createMachine(app, { name: COMMONS_MACHINE, boot, domain: 'os', drive: 'vfs', claimedAccounts: true });
+    }
     await app.sync();
   } finally {
     await owner.close();

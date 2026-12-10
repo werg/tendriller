@@ -73,9 +73,22 @@ async function boot() {
   const canWrite = () => member || Boolean(names?.guestWrites);
   const signedIn = () => member || Boolean(names?.signedIn);
 
-  // A machine (`vm/<name>`, bound at setup): its state, with its recent results
+  // A runtime (`os/<name>` Wasm-native reducer, or `vm/<name>` RV64 Linux fallback): its state and topic
+  const runtimeTopics = {};
+  const topicOf = name => runtimeTopics[name] ?? `os/${name}`;
+  const isWasmOs = name => topicOf(name).startsWith('os/');
   const machineOf = async (view, name) => {
-    try { return await view.query(`vm/${name}`, null); } catch { return null; }
+    for (const prefix of ['os', 'vm']) {
+      const t = `${prefix}/${name}`;
+      try {
+        const state = await view.query(t, null);
+        if (state && typeof state === 'object') {
+          runtimeTopics[name] = t;
+          return state;
+        }
+      } catch {}
+    }
+    return null;
   };
   const stored = (key, fallback) => { try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; } };
   // The commands this browser ran, by operation id: shown while they run, and with their text
@@ -177,10 +190,11 @@ async function boot() {
     if (!data.machines?.[COMMONS]) throw Object.assign(new Error('commons:machine_starting'), { code: 'commons:machine_starting' });
     // The commons' `home-claimed` hook, when it has one, runs in the claim itself, as the new user
     const hook = await hookParts('home-claimed', [name]);
+    const topic = topicOf(COMMONS);
     try {
-      await submitAll([{ topic: `vm/${COMMONS}`, command: 'account', input: { name } }, home, ...hook]);
+      await submitAll([{ topic, command: 'account', input: { name } }, home, ...hook]);
     } catch (error) {
-      if (error.code !== 'vm:already_has_account') throw error;
+      if (error.code !== 'vm:already_has_account' && error.code !== 'os:already_has_account') throw error;
       await submitAll([home, ...hook]);
     }
   }
@@ -194,7 +208,7 @@ async function boot() {
     let entry = null;
     try { entry = await view.query('vfs', { query: 'stat', arguments: { path: `/system/hooks/${event}` } }); } catch {} finally { view.release?.(); }
     if (!entry || entry.kind !== 'file' || ((entry.mode ?? 0o644) & 0o111) === 0) return [];
-    const topic = `vm/${COMMONS}`;
+    const topic = topicOf(COMMONS);
     return [
       { topic, command: 'run', input: { command: { argv: ['/bin/sh', '-c', 'h=/mnt/system/hooks/$1; shift; [ -x "$h" ] && exec "$h" "$@"', 'hook', event, ...args], name: `hook:${event}` } } },
       { topic: 'vfs', command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic } } },
@@ -217,6 +231,12 @@ async function boot() {
     'vm:not_your_session': 'that session is someone else\'s',
     'vm:admin_only': 'only an administrator changes the machine\'s image',
     'vm:out_of_fuel': 'the command ran too long',
+    'os:name_taken': 'someone has that name on the commons OS',
+    'os:invalid_name': 'that name is kept for the system',
+    'os:no_account': 'claim a home first',
+    'os:not_owner': 'only its owner runs commands here',
+    'os:admin_only': 'only an administrator installs packages',
+    'os:wasi:fuel_exhausted': 'the command ran too long',
   })[error?.code] ?? error?.message ?? String(error);
 
   function showStatus() {
@@ -351,8 +371,12 @@ async function boot() {
   }
 
   async function runOnMachine(name, cmd) {
-    const topic = `vm/${name}`, cwd = cwdOf(name);
-    const operationId = `vm.${crypto.randomUUID()}`;
+    const topic = topicOf(name), wasmOs = isWasmOs(name), cwd = cwdOf(name);
+    const operationId = `${wasmOs ? 'os' : 'vm'}.${crypto.randomUUID()}`;
+    const runInput = {
+      command: { argv: ['/bin/sh', '-c', WRAP, 'commons', cmd, cwd] },
+      ...(!wasmOs && (mode === 'local' || mode === 'mine') && myName ? { session: myName } : {}),
+    };
     if (mode === 'local') {
       const entry = { id: operationId, pending: true, error: null, result: null, command: { text: cmd, cwd }, user: myName, at: Date.now(), mine: true };
       localEntries.push(entry); render();
@@ -360,7 +384,7 @@ async function boot() {
         const branch = await ensureLocalBranch();
         const submitted = await branch.submit({
           updates: [
-            { topic, command: 'run', input: { command: { argv: ['/bin/sh', '-c', WRAP, 'commons', cmd, cwd] }, ...(myName ? { session: myName } : {}) } },
+            { topic, command: 'run', input: runInput },
             { topic: 'vfs', command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic } } },
           ],
         });
@@ -389,7 +413,7 @@ async function boot() {
       const op = await session.submit({
         operationId,
         updates: [
-          { topic, command: 'run', input: { command: { argv: ['/bin/sh', '-c', WRAP, 'commons', cmd, cwd] }, ...(mode === 'mine' && myName ? { session: myName } : {}) } },
+          { topic, command: 'run', input: runInput },
           { topic: 'vfs', command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic } } },
         ],
       });

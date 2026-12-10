@@ -1,10 +1,9 @@
 # The commons: one shared computer on a log, with no agents
 
 > **Status:** built across Chronolog, chronolog-os, and Tendriller (`docs/tutorial/templates/commons`):
-> - the shared machine, booted by a reducer, with homes and submitter-run commands;
-> - owned sessions and local ephemeral branches (`app.branch({ domain: 'os' })`, "try locally" mode with optional `publish()`);
-> - hooks;
-> - Git reducer integration (`chronolog/source` `applyFrom` + `/chronolog/source/*` + `git-remote-chronolog`).
+> - **svelte Wasm-native default (`os/commons` on `wasi-proc-v3`)**: 467 KiB `chronolog-shell.wasm` (shell, coreutils, `chronolog` CLI, CAS-native `git`, `/pkg/<name>` hot installs) — zero boot, zero 57 MiB initramfs, ~100–200 ms commands, instant cold join;
+> - optional RV64 Linux compatibility fallback (`TENDRIL_COMMONS_RUNTIME=linux`, `vm/commons`, accelerated by native Cranelift N-API jet) for unmodified ELF binaries;
+> - owned homes, local ephemeral branches (`app.branch({ domain: 'os' })`, "try locally" mode with optional `publish()`), hooks, and atomic `chronolog/source` Git integration.
 >
 > Remaining: a prebuilt published boot bundle (setup currently needs a chronolog-os checkout),
 > per-user `source` branch bindings on home claim, and live browser E2E run. The agent-hosted
