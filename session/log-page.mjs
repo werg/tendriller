@@ -115,9 +115,13 @@ export async function readPageBuilderPolicy(app) {
       !sameStringMap(imports, binding.imports) || !sameStringMap({}, binding.builtins)) throw new Error('PAGE_BUILDERS_BINDING');
   const result = await app.session.queryFinal(app.session.domainOfTopic(topic), topic, {});
   if (result.kind !== 'final') throw new Error('PAGE_BUILDERS_UNSETTLED');
-  const { builders, threshold, distrusted, requireAudit, quorum } = result.value;
-  const trustedSigners = new Set(builders.filter(key => !Object.hasOwn(distrusted, key)));
-  return { trustedSigners, threshold, requireAudit, quorum };
+  if (result.binding.programHash !== binding.programHash) throw new Error('PAGE_BUILDERS_BINDING');
+  const { builders, auditors, threshold, distrusted, challenges, requireAudit, quorum } = result.value;
+  const eligible = key => !Object.hasOwn(distrusted, key);
+  const trustedSigners = new Set(builders.filter(eligible));
+  const trustedAuditors = new Set(auditors.filter(eligible));
+  const disputed = new Set(Object.keys(challenges).filter(id => challenges[id].status !== 'claim-upheld'));
+  return { trustedSigners, trustedAuditors, disputed, threshold, requireAudit, quorum };
 }
 
 /** Run the kernel verifier locally. Participants vote on the independently

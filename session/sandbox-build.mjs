@@ -21,6 +21,7 @@ import {
   shellQuote,
 } from '../contract/sandbox-tools.mjs';
 
+export { auditPageBuild, verifyPageBuild } from './page-compute.mjs';
 export { DEFAULT_SDK_IMPORTMAP_PATH, SANDBOX_BUILD_PROTOCOL };
 
 const encoder = new TextEncoder();
@@ -192,9 +193,13 @@ export async function buildPageOnSandbox(session, options = {}) {
  * Publish an on-sandbox build result (`buildPageOnSandbox`) to a Tendriller page branch (`main`
  * or `preview` -> `P~preview/`) directly from a browser tab, Web Worker, or Node client.
  */
-export async function publishSandboxBuild({ request, session, built, branch = 'main' }) {
+export async function publishSandboxBuild({ request, session, built, branch = 'main', verification }) {
   if (!built?.ok || !built.treeRoot || !Array.isArray(built.files) || !Array.isArray(built.assets)) {
     throw Object.assign(new Error('publishSandboxBuild requires a successful buildPageOnSandbox result.'), { code: 'invalid_sandbox_build' });
+  }
+  if (verification !== undefined) {
+    const { publishVerifiedBuild } = await import('./page-compute.mjs');
+    return publishVerifiedBuild({ request, session, built, branch, verification });
   }
   return publishPageRelease({
     request,
