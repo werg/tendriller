@@ -260,6 +260,11 @@ before uploading, signs a real public release and returns the branch URL.
 It leaves the default route in place.
 
 The first declarative build creates a shared SDK from the installed workspace.
+Its default import map covers the browser and Worker modules used by Commons,
+Notes, Session and Project Hub. The SDK omits native tools and build hooks.
+To choose a smaller set or add another approved browser module, pass the
+complete list of bare imports as `modules` to `buildRuntimeBundle`. Include
+`@tendriller/kit/helpers/page-worker` when generating a Worker.
 For offline reuse, use `buildRuntimeBundle` and `exportRuntimeBundle` from
 `@tendriller/tools/runtime-bundle`. Set `TENDRIL_SDK_DIR` to that mirror and
 `TENDRIL_SDK_TREE` to its independently approved public tree root. The MCP

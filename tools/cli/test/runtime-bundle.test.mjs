@@ -1,6 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildRuntimePage, RUNTIME_PAGE_PROTOCOL, pageRuntimePlugin } from '../lib/runtime-bundle.mjs';
+import { cp, mkdir, mkdtemp, readFile, rm, symlink } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { buildRuntimeBundle, buildRuntimePage, RUNTIME_PAGE_PROTOCOL, pageRuntimePlugin } from '../lib/runtime-bundle.mjs';
 import { runPageBuild, PAGE_BUILD_PROTOCOL, PAGE_LOCK_FORMAT } from '../lib/page-derivation.mjs';
 
 const bytes = s => new TextEncoder().encode(s);
@@ -30,6 +33,40 @@ test('page loader resolves only exact, pinned SDK imports and files within page/
     assert.ok(from(path).errors);
   }
   assert.ok(load({ path: 'page/unknown.mjs' }).errors);
+});
+
+test('one default browser SDK covers the starter page and Worker imports without native kit tools', async t => {
+  const [esbuild, { ContentAddressedStore, MemoryBytesStore }] = await Promise.all([
+    import('esbuild'), import('@chronolog/peer-session/log-service'),
+  ]);
+  const repo = resolve(import.meta.dirname, '../../..');
+  const root = await mkdtemp(join(tmpdir(), 'tendril-browser-sdk-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const sharedDir = join(root, 'shared');
+  await mkdir(join(root, 'node_modules/@tendriller'), { recursive: true });
+  await Promise.all([
+    cp(join(repo, 'dist/kit'), sharedDir, { recursive: true }),
+    symlink(join(repo, 'dist/sdk'), join(root, 'node_modules/@tendriller/core'), 'dir'),
+    symlink(join(repo, 'node_modules/@chronolog'), join(root, 'node_modules/@chronolog'), 'dir'),
+    symlink(join(repo, 'node_modules/@jitl'), join(root, 'node_modules/@jitl'), 'dir'),
+  ]);
+  const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
+  const sdk = await buildRuntimeBundle({ workspaceRoot: root, sharedDir, cas, esbuild });
+  for (const key of ['@tendriller/kit/native-page', '@tendriller/kit/page-build', '@chronolog/peer-session/native']) {
+    assert.equal(Object.hasOwn(sdk.imports, key), false);
+  }
+  for (const name of ['commons', 'notes', 'session', 'project-hub']) {
+    const dir = join(repo, 'docs/tutorial/templates', name);
+    const paths = ['index.html', 'page.mjs', 'worker.mjs', 'domain.mjs'];
+    if (name === 'notes') paths.push('evidence.mjs');
+    const files = new Map(await Promise.all(paths.map(async path => ['page/' + path, await readFile(join(dir, path))])));
+    const built = await buildRuntimePage({ runtime: sdk, params: { ...params, workerEntry: 'worker.mjs' }, files, esbuild });
+    for (const path of ['page.mjs', 'worker.mjs']) {
+      const script = text(built.get(path));
+      assert.match(script, /\.\/runtime\/sdk-\d+\.mjs/u, name + '/' + path);
+      assert.doesNotMatch(script, /from\s*["']@(?:tendriller|chronolog)\//u);
+    }
+  }
 });
 
 test('parallel page and worker builds reuse the SDK and never resolve the Worker via an HTML map', async () => {

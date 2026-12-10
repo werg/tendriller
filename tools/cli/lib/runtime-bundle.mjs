@@ -18,9 +18,21 @@ const loaders = new Map([
   ['.mjs', 'js'], ['.js', 'js'], ['.ts', 'ts'], ['.tsx', 'tsx'], ['.jsx', 'jsx'],
   ['.json', 'json'], ['.css', 'css'], ['.wasm', 'file'], ['.txt', 'text'],
 ]);
+// Browser and Worker imports used by the public starter graphs. Keep this list
+// explicit: page source must never select host modules to add to a shared SDK.
 const defaultModules = [
   '@chronolog/peer-session/browser', '@tendriller/core/browser-owner',
-  '@tendriller/kit', '@tendriller/kit/helpers/page-worker',
+  '@tendriller/kit', '@tendriller/kit/connection',
+  ...[
+    'agent-pipe', 'agent-requests', 'boot-fetch', 'branch-view', 'browser-profile',
+    'dev-telemetry', 'devices-view', 'diagnostics-panel', 'forks-view', 'hub-tools',
+    'lazy-media', 'markdown', 'member-names', 'name-line', 'operation-view', 'page-element',
+    'page-storage', 'page-worker', 'persisted-view', 'pinned-interface', 'project-hub',
+    'retained-feed', 'router', 'session-companion', 'signal-request', 'submission-state',
+    'tunnel', 'upstream-upgrade',
+  ].map(name => '@tendriller/kit/helpers/' + name),
+  '@tendriller/kit/media/panel', '@tendriller/kit/ui/charts', '@tendriller/kit/ui/chat-session',
+  '@tendriller/kit/ui/design', '@tendriller/kit/ui/session-components',
 ];
 
 // Export the public tree for air-gapped builders. Refuse to overwrite any existing directory.
