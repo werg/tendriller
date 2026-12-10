@@ -119,3 +119,19 @@ test('page_access reads and sets who reads and writes without an invite', async 
   assert.deepEqual((await mcp(owned, call('page_access', { access: 'write' }))).result.structuredContent, { page: 'notes', access: 'write', openRoles: ['reader'], defaultJoinRole: 'writer' });
   assert.deepEqual(calls, [['admission.access', [null]], ['admission.access', ['write']]]);
 });
+
+test('page computer tools use the attached session and hide process input by default', async () => {
+  const owned = { session: {
+    async simulate({ updates }) {
+      assert.deepEqual(updates, [{ topic: 'procs', command: 'deliver',
+        input: { command: 'deliver', arguments: { pid: 'watch', data: 'ping' } } }]);
+      return { outcomes: [{ outcome: 'accepted' }], states: { procs: { inbox: ['private'] } } };
+    },
+  } };
+  const response = await mcp(owned, call('page_proc_deliver', { pid: 'watch', data: 'ping' }));
+  assert.equal(response.result.structuredContent.preview, true);
+  assert.equal(response.result.structuredContent.accepted, true);
+  assert.equal(JSON.stringify(response).includes('private'), false);
+  const unsupported = await mcp(owned, call('page_proc_deliver', { pid: 'watch', data: 'ping', preview: false }));
+  assert.equal(unsupported.result.structuredContent.code, 'invalid_arguments');
+});
