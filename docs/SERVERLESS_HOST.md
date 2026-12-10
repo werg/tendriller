@@ -117,6 +117,11 @@ shares the bytes, including another isolate. The owner lock does not replace tha
 transaction or its crash-atomic guarantee. An eventual-consistency KV backend
 cannot implement it with separate `get` and `put` calls.
 
+A conditional batch has at most 128 mutations, including scope bookkeeping, and
+each mutation key must be unique. Invalid batches are refused before reaching the
+backend transaction. Use the maintained native or browser store when possible;
+the public `MemoryBytesStore` supplies the same atomic contract for tests.
+
 The wrapper also preserves backend `compareAndSwap`, `getMany`, atomic `putMany`,
 `delete` and `deleteMany` capabilities. It exposes sorted `keys(prefix)` and
 `entries()` when `keys`, `entries` or `list` is available; otherwise those methods
@@ -129,9 +134,12 @@ raw methods under the lock already held for that session.
 A backend error is propagated unchanged, including a lost acknowledgement after a
 transaction committed. The wrapper never retries a conditional write or turns an
 uncertain storage error into `false`. Recovery must inspect the retained state
-under a new transaction before deciding what to do next. The [storage contract
-regressions](../contract/test/serverless-store.test.mjs) exercise stale comparisons,
+under a new transaction before deciding what to do next. The source regressions in
+`contract/test/serverless-store.test.mjs` exercise stale comparisons,
 SQL rollback, queued-buffer mutation, and a committed write with a lost reply.
+The native storage regressions in `scripts/test/serverless-storage.test.mjs`
+also verify quota rollback and scope isolation after closing and reopening the
+public SQLite backend.
 
 These are generic adapter contracts. Portable unit tests do not qualify a
 particular deployed Durable Object, SQL engine, or post-exit host availability.
