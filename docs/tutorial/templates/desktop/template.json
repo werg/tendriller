@@ -1,0 +1,25 @@
+{
+  "format": "tendriller-template/v1",
+  "name": "desktop",
+  "version": "1.0.0",
+  "title": "Chronolog Desktop",
+  "description": "In-page multiplayer Window Manager over Chronolog: ephemeral local-branch windows, shared interactive ANSI TUI & Canvas2D Wasm apps (chronolog/proc-tree) with O(1) CoW Fork Window, live VFS code editor + Oxc Wasm builder, and real-time cursor/drag signals.",
+  "icon": "🖥️",
+  "choose": [
+    "an in-page multiplayer desktop and window manager backed by Wasm-native Chronolog reducers and resumable proc-tree apps",
+    "interactive ANSI terminal, shared Canvas2D Wasm apps with O(1) fork, and live on-sandbox builds"
+  ],
+  "params": {
+    "title": {
+      "type": "string",
+      "maxLength": 200,
+      "default": "Chronolog Desktop",
+      "description": "Workspace name shown in the top bar"
+    }
+  },
+  "page": {
+    "name": "{{title}}",
+    "icon": "🖥️",
+    "themeColor": "#0f172a"
+  }
+}
