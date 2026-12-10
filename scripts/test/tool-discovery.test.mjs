@@ -1,0 +1,103 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  createLog,
+  createLogIdentity,
+  detectHostJetAbi,
+  JetRegistry,
+  LogApplicationSession,
+  LogService,
+} from '@chronolog/peer-session';
+import { MemoryBytesStore, seedStandardModules } from '@chronolog/peer-session/kernel';
+import { discoverLogTools, invokeLogTool } from '../../session/tool-discovery.mjs';
+import { createOs } from '../../docs/tutorial/templates/commons/wasm-os/src/os.mjs';
+
+test('chronolog-tool/v1 auto-discovery and branch-preview-by-default invocation across os/<name> and chronolog/proc-tree', async () => {
+  const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
+  const alice = createLogIdentity({ accountId: 'alice' });
+  const genesis = await createLog(host, {
+    creator: alice,
+    domains: [{
+      domain: 'os',
+      label: 'public',
+      isDefaultDomain: true,
+      topics: ['vfs', 'procs', 'os/commons'],
+      order: 'arrival',
+    }],
+  });
+  const app = await LogApplicationSession.open({
+    genesis,
+    identity: alice,
+    host,
+    store: new MemoryBytesStore(),
+    syncIntervalMs: 0,
+    derive: { policy: { mode: 'execute' }, attest: true },
+    jetRegistry: new JetRegistry({ auditSampleRate: 0.05 }),
+  });
+  try {
+    await app.sync();
+    const std = await seedStandardModules(app.cas);
+    assert.equal((await app.session.bindTopic({ domain: 'os', topic: 'vfs', module: std['chronolog/vfs'], imports: std })).ok, true);
+    await app.sync();
+
+    // Create standalone bundled Wasm OS (zero sibling chronolog-os checkout required!)
+    const os = await createOs(app, { name: 'commons', domain: 'os', drive: 'vfs' });
+    assert.equal((await app.session.bindTopic({
+      domain: 'os',
+      topic: 'procs',
+      module: std['chronolog/proc-tree'],
+      imports: std,
+      config: { derive: { descriptors: [os.descriptor] } },
+    })).ok, true);
+    await app.sync();
+
+    // 1. Auto-discover every chronolog-tool/v1 topic on the log (os/commons + procs)
+    const tools = await discoverLogTools(app);
+    const osTool = tools.find(t => t.topic === 'os/commons');
+    const procTool = tools.find(t => t.topic === 'procs');
+    assert.ok(osTool, 'expected os/commons to be auto-discovered');
+    assert.equal(osTool.format, 'chronolog-tool/v1');
+    assert.equal(osTool.runtime, 'chronolog-shell/cposix-v1');
+    assert.ok(procTool, 'expected procs (chronolog/proc-tree) to be auto-discovered');
+    assert.equal(procTool.format, 'chronolog-tool/v1');
+    assert.equal(procTool.specFormat, 'chronolog-proc-spec/v1');
+
+    // 2. Invoke os/commons with default preview: true (runs on isolated app.branch()!)
+    const prev = await invokeLogTool(app, {
+      topic: 'os/commons',
+      cmd: 'echo preview-only > /mnt/preview.txt && cat /mnt/preview.txt',
+    });
+    assert.equal(prev.preview, true);
+    assert.equal(prev.accepted, true);
+    assert.equal(prev.result?.exitCode, 0);
+    assert.equal(prev.result?.stdout?.trim(), 'preview-only');
+    // Shared VFS must NOT have /preview.txt!
+    const previewStat = await app.query('vfs', { query: 'stat', arguments: { path: '/preview.txt' } });
+    assert.equal(previewStat, null, 'preview-by-default must not mutate the shared log');
+
+    // 3. Explicit preview: false commits with attestation and atomically updates vfs!
+    const committed = await invokeLogTool(app, {
+      topic: 'os/commons',
+      cmd: 'echo committed-ok > /mnt/committed.txt && cat /mnt/committed.txt',
+      preview: false,
+    });
+    assert.equal(committed.preview, false);
+    assert.equal(committed.accepted, true);
+    assert.equal(committed.result?.exitCode, 0);
+    assert.equal(committed.result?.stdout?.trim(), 'committed-ok');
+    const committedFile = await app.query('vfs', { query: 'readRange', arguments: { path: '/committed.txt', encoding: 'utf8' } });
+    assert.equal(committedFile?.text?.trim(), 'committed-ok');
+
+    // 4. Jet diagnostics API & host ABI detection are exposed directly on @chronolog/peer-session
+    assert.equal(typeof detectHostJetAbi(), 'string');
+    const diag = app.jetDiagnostics();
+    assert.equal(diag.auditMode, false);
+    assert.ok(diag.registry && typeof diag.registry === 'object');
+    assert.equal(diag.registry.auditSampleRate, 0.05);
+    assert.equal(diag.registry.hostAbi, detectHostJetAbi());
+    assert.ok(Array.isArray(diag.registry.registered));
+    assert.ok(Array.isArray(diag.registry.quarantined));
+  } finally {
+    await app.close();
+  }
+});
