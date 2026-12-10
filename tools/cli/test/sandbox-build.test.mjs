@@ -62,3 +62,18 @@ test('refuse an output mismatch, reserved path, custom hook or cancellation befo
   await assert.rejects(runBuildTool('page_preview', args, { ...state, signal: AbortSignal.abort() }));
   assert.equal(state.calls.every(([kind]) => kind === 'read'), true);
 });
+
+test('default public MCP build uses served SDK imports and records a replayable map', async () => {
+  const [{ readRuntimeBundle, servedRuntime }, { ContentAddressedStore, MemoryBytesStore }, { putTreeDag }] = await Promise.all([
+    import('../lib/runtime-bundle.mjs'), import('@chronolog/peer-session/log-service'), import('@chronolog/peer-session/kernel'),
+  ]);
+  const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
+  const runtime = await servedRuntime();
+  const { ref } = await putTreeDag(cas, Object.fromEntries(runtime.files), 'public');
+  assert.equal(ref, runtime.treeRoot);
+  const reloaded = await readRuntimeBundle(cas, ref);
+  assert.equal(reloaded.served, true);
+  assert.equal(reloaded.imports['@tendriller/kit'], '/_tendril/sdk/kit.mjs');
+  const changed = await putTreeDag(cas, { 'importmap.json': Buffer.from('{"imports":{}}') }, 'public');
+  await assert.rejects(readRuntimeBundle(cas, changed.ref), { code: 'runtime_tree_mismatch' });
+});

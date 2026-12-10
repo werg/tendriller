@@ -17,7 +17,8 @@ const require = createRequire(import.meta.url);
 
 function tryInstalledWasmOs() {
   try {
-    return dirname(require.resolve('@chronolog/wasm-os/package.json'));
+    // The package exports its entrypoint, not its package.json.
+    return resolve(dirname(require.resolve('@chronolog/wasm-os')), '..');
   } catch {
     return null;
   }
