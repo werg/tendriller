@@ -286,10 +286,23 @@ const applicationProgram = {
 };
 `;
 
+const pid = { type: 'string', pattern: '^[A-Za-z0-9._-]{1,64}$' };
+const processCommand = (command, description, fields) => defineCommand({
+  topic: 'procs', command, description,
+  input: { type: 'object', properties: { pid, ...fields }, required: ['pid', ...Object.keys(fields)], additionalProperties: false },
+});
+
 export const definition = defineApplication({
   id: 'commons',
   version: '1',
   commands: {
+    proc_fork: processCommand('fork', 'Fork a suspended process into a new PID.', { childPid: pid }),
+    proc_signal: processCommand('signal', 'Send an interrupt to a process.', {
+      signal: { type: 'string', enum: ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGUSR1', 'SIGUSR2'] },
+    }),
+    proc_deliver: processCommand('deliver', 'Deliver a message and optionally advance one quantum.', {
+      data: { type: 'string', maxLength: 4096 }, kind: { type: 'string', enum: ['message', 'stdin'] }, step: { type: 'boolean' },
+    }),
     post: defineCommand({
       description: 'Write on the wall (up to 280 characters; one post every 5 seconds).',
       input: { type: 'object', properties: { text: { type: 'string', minLength: 1, maxLength: 280 } }, required: ['text'], additionalProperties: false },
@@ -310,6 +323,10 @@ export const definition = defineApplication({
     }),
   },
   queries: {
+    proc_list: defineQuery({
+      topic: 'procs', query: 'tree', description: 'Process hierarchy, status, open descriptors and fuel.',
+      input: { type: 'object', properties: {}, additionalProperties: false },
+    }),
     wall: defineQuery({
       description: 'The wall, newest first, and when each person was last around.',
       input: { anyOf: [{ type: 'null' }, { type: 'object', properties: {}, additionalProperties: false }] },

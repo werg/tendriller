@@ -1,3 +1,4 @@
+import { mountProcesses } from './processes.mjs';
 import { openBrowserOwner } from '@tendriller/core/browser-owner';
 import { buildPageOnSandbox, publishSandboxBuild, handleOsPreview } from '@tendriller/core/sandbox-build';
 import { createLiveView } from '@chronolog/peer-session/browser';
@@ -72,6 +73,7 @@ async function boot() {
     onRetry: ({ delayMs }) => { $('status').textContent = `Can't reach the server. Trying again in ${Math.ceil(delayMs / 1000)} s.`; },
   });
   const session = attachment.session;
+  const showProcesses = mountProcesses($('processes'), session);
 
   // Your home is the one this browser claimed (a claim by its owner succeeds again on any device)
   const homeKey = `commons-home:${configuration.pageId}`;
@@ -153,7 +155,10 @@ async function boot() {
   let lastBuild = null, buildBusy = false;
 
   async function derive(view) {
-    const commons = await machineOf(view, COMMONS);
+    const [commons, processes] = await Promise.all([
+      machineOf(view, COMMONS),
+      view.query('procs', { query: 'tree', arguments: {} }).catch(() => null),
+    ]);
     // A home's owner is its Linux user on the commons machine (principal -> user there)
     const ownerOf = Object.fromEntries(Object.entries(commons?.accounts ?? {}).map(([principal, a]) => [a.user, principal]));
     const homes = ((await view.query('vfs', { query: 'homes', arguments: {} })) ?? []).map(h => ({ ...h, owner: ownerOf[h.name] ?? null }));
@@ -169,7 +174,7 @@ async function boot() {
       ? { name: fingered, plan: await readText(view, `/home/${fingered}/.plan`), files: await readdir(view, `/home/${fingered}/public`),
         shown: shown && shown.startsWith(`/home/${fingered}/`) ? { path: shown, text: await readText(view, shown) } : null }
       : null;
-    return { homes, wall, seen, shared, mine, machines, hasSource, finger, sharedShown: shown && shown.startsWith('/shared/') ? { path: shown, text: await readText(view, shown) } : null };
+    return { homes, wall, seen, shared, mine, processes, machines, hasSource, finger, sharedShown: shown && shown.startsWith('/shared/') ? { path: shown, text: await readText(view, shown) } : null };
   }
 
   async function write(command, args) {
@@ -276,6 +281,7 @@ async function boot() {
     : [node('li', { className: 'empty', textContent: 'nothing yet' })];
 
   function render() {
+    showProcesses(data.processes, member);
     showStatus();
     const now = Date.now();
     const online = new Set(data.homes.filter(h => now - (data.seen[h.owner] ?? 0) < AROUND_MS).map(h => h.name));

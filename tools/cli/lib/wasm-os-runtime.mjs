@@ -37,6 +37,9 @@ function candidateWasmOsDirs({ root = process.env.TENDRIL_SANDBOX_ROOT, workspac
       resolve(workspaceRoot, 'node_modules/@tendriller/kit/templates/commons/wasm-os'),
     );
   }
+  try {
+    dirs.push(join(dirname(require.resolve('@tendriller/kit/package.json')), 'templates/commons/wasm-os'));
+  } catch { /* standalone source checkout */ }
   dirs.push(
     resolve(import.meta.dirname, '../../../docs/tutorial/templates/commons/wasm-os'),
     resolve(import.meta.dirname, '../../../../docs/tutorial/templates/commons/wasm-os'),
