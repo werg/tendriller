@@ -69,3 +69,27 @@ test('the v2 protocol still builds with the closed lock and no import map', asyn
     files, lock: { format: PAGE_LOCK_FORMAT, resolutions: {} } }, { esbuild });
   assert.ok(!text(output.get('index.html')).includes('importmap'));
 });
+
+test('the eager Worker closure visits a chain of lazy SDK chunks in linear work', async () => {
+  const count = 500;
+  let reads = 0;
+  const outputs = {};
+  for (let i = 0; i <= count; i++) {
+    outputs[i ? 'dist/' + i + '.mjs' : 'dist/worker.mjs'] = {
+      entryPoint: 'vfs:node_modules/@chronolog/peer-session/module-' + i + '.mjs',
+      get imports() {
+        reads++;
+        return i < count ? [{ kind: 'dynamic-import', path: 'dist/' + (i + 1) + '.mjs' }] : [];
+      },
+    };
+  }
+  const esbuild = { async build({ entryPoints }) {
+    const name = Object.keys(entryPoints)[0];
+    return { outputFiles: [{ path: '/dist/' + name + '.mjs', contents: bytes('') }],
+      metafile: { outputs: name === 'worker' ? outputs : {} } };
+  } };
+  const output = await runPageBuild({ params: { ...params, mode: 'bundle', protocol: PAGE_BUILD_PROTOCOL },
+    files, lock: { format: PAGE_LOCK_FORMAT, resolutions: {} } }, { esbuild });
+  assert.ok(text(output.get('worker.mjs')).includes('import"./500.mjs";'));
+  assert.ok(reads <= 4 * (count + 1), 'excessive graph traversals ' + reads);
+});

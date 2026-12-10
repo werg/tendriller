@@ -104,14 +104,11 @@ function sessionChunks(outputs, entry) {
     return into;
   };
   const initial = closure([entry], new Set()), loaded = new Set(initial);
-  for (let grew = true; grew;) {
-    grew = false;
-    for (const path of [...loaded]) {
-      for (const target of staticEdges(outputs, path, 'dynamic-import')) {
-        if (loaded.has(target) || !SESSION_PACKAGES.test(outputs.get(target).entryPoint ?? '')) continue;
-        closure([target], loaded);
-        grew = true;
-      }
+  // Set iteration visits additions, so each newly reachable module extends the worklist once.
+  for (const path of loaded) {
+    for (const target of staticEdges(outputs, path, 'dynamic-import')) {
+      if (loaded.has(target) || !SESSION_PACKAGES.test(outputs.get(target).entryPoint ?? '')) continue;
+      closure([target], loaded);
     }
   }
   return [...loaded].filter(path => !initial.has(path)).sort();
@@ -377,7 +374,10 @@ export async function collectPageBuild({ esbuild, workspaceRoot, pageDir, rootDi
           if (found.external) { resolutions[key] = null; return { path: args.path, external: true }; }
           abs = found.path;
         }
-        await notePackage(abs);
+        // Only linked packages outside both the workspace and node_modules need a
+        // package.json walk. Ordinary SDK imports already have a canonical virtual path.
+        const rel = relative(root, abs);
+        if ((rel.startsWith('..') || isAbsolute(rel)) && !abs.split(sep).includes('node_modules')) await notePackage(abs);
         const target = toVirtual(abs);
         hostOf.set(target, abs);
         resolutions[key] = target;

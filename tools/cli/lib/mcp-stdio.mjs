@@ -4,7 +4,6 @@ import { once } from 'node:events';
 import { buildTools, runBuildTool } from './sandbox-build.mjs';
 import { computerTools, isComputerTool, runComputerTool } from './computer-tools.mjs';
 import { discoverLogTools, invokeLogTool } from '@tendriller/core/tool-discovery';
-import { callSandboxControl, ensureSandboxRunning, listSandboxes } from './sandbox.mjs';
 
 const PROTOCOL_VERSION = '2025-11-25';
 
@@ -511,6 +510,7 @@ export async function handleStdioMcpMessage(pages, message, { signal } = {}) {
         return toolOk({ ...(self ? { self } : {}), pages: await pages.list() });
       }
       if (name.startsWith('sandbox_')) {
+        const { callSandboxControl, ensureSandboxRunning, listSandboxes } = await import('./sandbox.mjs');
         const workspaceDir = typeof pages.workspaceDir === 'function' ? pages.workspaceDir() : (pages.workspaceDir ?? null);
         if (name === 'sandbox_list') return toolOk({ sandboxes: listSandboxes({ workspaceDir }) });
         const rpc = (method, params = {}) => callSandboxControl(args.sandbox, method, params, { workspaceDir });
