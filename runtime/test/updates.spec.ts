@@ -63,6 +63,44 @@ test('live switches immediately when idle (focus and programmatic values never b
   expect(await page.locator('tendril-utility').evaluate(host => (host.shadowRoot!.querySelector('[aria-label="Publication update"]') as HTMLElement).hidden)).toBe(true);
 });
 
+/** Opens Page options -> Agents & MCP -> Add agent, whose per-agent grant checkboxes are utility inputs. */
+async function openAgentGrants(page: Page) {
+  await page.route('**/t/example/_tendril/agents', route => route.request().method() === 'POST'
+    ? route.fulfill({ json: { ok: true } })
+    : route.fulfill({ json: { can_manage: true, dashboard: 'https://service.test/dashboard#agents', agents: [], account_agents: [
+      { id: 'ag_' + 'a'.repeat(26), handle: 'builder', bio: '', granted: true },
+      { id: 'ag_' + 'b'.repeat(26), handle: 'reviewer', bio: '', granted: false }] } }));
+  await page.getByRole('button', { name: 'Page options', exact: true }).click();
+  await page.getByRole('button', { name: /Agents & MCP/ }).click();
+  await page.getByRole('tab', { name: 'Add agent', exact: true }).click();
+  await expect(page.getByRole('checkbox', { name: '@builder', exact: true })).toBeChecked();
+  await expect(page.getByRole('checkbox', { name: '@reviewer', exact: true })).not.toBeChecked();
+}
+const grantBoxes = (page: Page) => page.locator('tendril-utility').evaluate(host =>
+  [...host.shadowRoot!.querySelectorAll('input[type=checkbox][aria-label^="@"]')].map(input => {
+    const box = input as HTMLInputElement; return [box.getAttribute('aria-label'), box.checked, box.defaultChecked];
+  }));
+
+test('saved agent grants in the Agents & MCP modal do not block an idle publication switch', async ({ page }) => {
+  const notice = await setupUpdates(page);
+  await mountUtility(page); await openAgentGrants(page);
+  // The saved grant is the checkbox's default, so it is never mistaken for an unsent edit.
+  expect(await grantBoxes(page)).toEqual([['@builder', true, true], ['@reviewer', false, false]]);
+  await notice(2);
+  await expect.poll(() => reloads(page)).toBe(1);
+});
+
+test('a grant the owner just saved does not hold the update as an unsent draft', async ({ page }) => {
+  const notice = await setupUpdates(page);
+  await mountUtility(page); await openAgentGrants(page);
+  // A real click is a trusted edit; once the host accepts it, the saved value becomes the default again.
+  await page.getByRole('checkbox', { name: '@reviewer', exact: true }).check();
+  await expect(page.getByText('@reviewer can now maintain this page.', { exact: true })).toBeVisible();
+  expect(await grantBoxes(page)).toEqual([['@builder', true, true], ['@reviewer', true, true]]);
+  await notice(2);
+  await expect.poll(() => reloads(page)).toBe(1);
+});
+
 // A deferred update starts collapsed into Page options (dot + accessible name + menu banner).
 async function expectCollapsedUpdate(page: Page, reason: string) {
   const card = page.locator('tendril-utility').locator('[aria-label="Publication update"]');
