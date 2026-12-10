@@ -107,9 +107,13 @@ export async function recordReview({ project, accessPath, output, composition, v
     await positive(4, async () => {
       const deadline = Date.now() + 20000;
       for (;;) {
-        const result = await call('read_application_events', { ...app, topics: ['completed'] }); assert(!result.isError);
-        const events = result.structuredContent.value.events.filter(event => event.payload?.id === 'check-labels');
-        if (events.length) { assert.equal(events.length, 1); return { retainedEvents: events.map(event => ({ opId: event.opId, operationId: event.operationId, topic: event.topic, payload: event.payload })), duplicateEvents: 0 }; }
+        // The page log's settled commands on the checklist topic: the completion, once, despite the exact retry
+        const result = await call('read_application_events', { ...app, topics: ['checklist'] }); assert(!result.isError);
+        const events = result.structuredContent.value.events.filter(event => event.command === 'completeItem' && event.input?.id === 'check-labels');
+        if (events.length && events.every(event => event.outcome !== 'pending')) {
+          assert.equal(events.length, 1); assert.equal(events[0].outcome, 'accepted');
+          return { retainedEvents: events.map(event => ({ opId: event.opId, topic: event.topic, command: event.command, input: event.input, outcome: event.outcome })), duplicateEvents: 0 };
+        }
         assert(Date.now() < deadline); await new Promise(done => setTimeout(done, 200));
       }
     });
