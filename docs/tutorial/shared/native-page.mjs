@@ -8,7 +8,7 @@ import { describeApplication, exportSigningPrivateKey, hexToBytes } from '@chron
 import { bindApplicationSession } from '@chronolog/peer-session/browser';
 import { NativeBytesStore } from '@chronolog/peer-session/native';
 import { connectLogService, createBuiltinRuntime, createLogIdentity, decodeLogWire, encodeLogWire, machineProvider, serveLogApplication, sqliteProvider } from '@chronolog/peer-session/log-service';
-import { openLogPage, watchAccountRoles } from '@tendriller/core/log-page';
+import { openLogPage, readPageBuilderPolicy, watchAccountRoles } from '@tendriller/core/log-page';
 import { pageOwnerExtensions } from '@tendriller/core/log-admission';
 import { forkExtensions, openForkSeed } from '@tendriller/core/log-forks';
 import { privateReleaseExtensions } from '@tendriller/core/private-publication';
@@ -152,7 +152,12 @@ export async function openNativePage(context, { definition, imports, topics, pri
   const rtc = openNativeLogPeers(app);
   // An attached terminal reads them (`tendril --page <slug> status`); only the agent opens them
   const links = logPeerExtensions(rtc);
-  const served = { ...extensions, methods: { ...extensions.methods, 'rtc.links': links.methods['rtc.links'] }, access: { ...extensions.access, 'rtc.links': 'read' },
+  const builderPolicy = async () => {
+    const policy = await readPageBuilderPolicy(app);
+    return { ...policy, trustedSigners: [...policy.trustedSigners] };
+  };
+  const served = { ...extensions, methods: { ...extensions.methods, 'rtc.links': links.methods['rtc.links'], 'builders.policy': builderPolicy },
+    access: { ...extensions.access, 'rtc.links': 'read', 'builders.policy': 'read' },
     subscribe: emit => { const stopPage = extensions.subscribe(emit), stopLinks = links.subscribe(emit); return () => { stopPage(); stopLinks(); }; } };
   const localExtensions = Object.freeze({
     async call(name, args = []) {

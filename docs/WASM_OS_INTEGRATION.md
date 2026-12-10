@@ -38,3 +38,27 @@ Use `compute: 'worker'` on a participant allowed to execute tasks and publish de
 Inspect the policy with local MCP `page_builders`. Use `page_builder_decide` with `action` set to `challenge`, `attest`, `reopen` or `pardon` and the standard Chronolog builder command in `input`. Inspect the simulated outcomes before setting `preview: false` with a stable `operationId`. The signed claim, derivation and outputs must already be available. The reducer enforces verifier eligibility and admin authority for pardons.
 
 For a build claim with a step commitment, call `verifyPageBuilderStep(app, { claim, proof })` from `@tendriller/core/log-page` with the committed nodes in local CAS. Recompute the output independently before challenging. The page log API does not supply the classic kernel’s verified verdict to a reducer. The page rejects direct `prove` commands and requires independent signed votes to impose sanctions.
+
+## Reuse a reviewed public build
+
+A builder can publish its own Oxc result by calling `buildPureRuntimePage(job, { mirror, readPolicy, signer })` from `@tendriller/tools/runtime-bundle`. Use an operator-provisioned Chronolog CAS mirror client, a dedicated builder key, and a settled policy from `readPageBuilderPolicy(app)`. Supply only public source snapshots and public configuration, since this call explicitly uploads output files. Each builder compiles independently.
+
+```js
+const job = {
+  files, // Map<string, Uint8Array> of public paths rooted at page/
+  runtime: await servedRuntime(),
+  wasm: createWasmPageExecutor(),
+  configuration,
+}
+try {
+  const receipt = await buildPureRuntimePage(job, {
+    mirror, readPolicy: () => readPageBuilderPolicy(app),
+    signer: { publicKey, privateKey },
+  })
+  console.log(receipt.drvRef, receipt.treeRoot)
+} finally {
+  await job.wasm.close()
+}
+```
+
+For local MCP previews, set `TENDRIL_BUILD_MIRROR` to the trusted HTTPS endpoint in the MCP server’s environment. `page_preview` uses the reviewed tree root and a fresh derivation of the selected source, compiler, configuration and SDK map. It rechecks the live policy and excludes sanctioned keys. A missing quorum, required audit, unavailable mirror or missing pin falls back to local execution. The normal release verification and signature still apply. The MCP reader never publishes build claims or forwards the page signer.

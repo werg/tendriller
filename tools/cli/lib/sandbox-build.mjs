@@ -3,7 +3,7 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { pageConfiguration, runPageBuild, PAGE_BUILD_PROTOCOL } from './page-derivation.mjs';
-import { createWasmPageExecutor, servedRuntime, buildRuntimeBundle, buildRuntimePage, loadRuntimeDirectory, recordRuntimeBuild, RUNTIME_PAGE_PROTOCOL } from './runtime-bundle.mjs';
+import { buildPureRuntimePage, createWasmPageExecutor, servedRuntime, buildRuntimeBundle, buildRuntimePage, loadRuntimeDirectory, recordRuntimeBuild, RUNTIME_PAGE_PROTOCOL } from './runtime-bundle.mjs';
 
 const failure = (code, message) => Object.assign(Error(message), { code });
 const decoder = new TextDecoder('utf-8', { fatal: true });
@@ -108,7 +108,7 @@ export async function buildPortablePage({ workspaceRoot, plan, context, commitFi
   }
 }
 
-export async function buildPublicSnapshot({ commitFiles, runtime, context, source, wasm, signal, configuration: prepared }) {
+export async function buildPublicSnapshot({ commitFiles, runtime, context, source, wasm, signal, configuration: prepared, cache }) {
   source.assertPublicSourceSafe(commitFiles.keys());
   for (const path of ['build.mjs', 'publish.mjs', 'instance.json']) {
     if (commitFiles.has(path)) throw failure('page_build_unsupported', 'Use the workspace CLI for ' + path + '.');
@@ -157,7 +157,17 @@ export async function buildPublicSnapshot({ commitFiles, runtime, context, sourc
     html: { pageName: context.page.name ?? '', ...(manifest.html !== 'index.html' ? { path: manifest.html } : {}) },
   };
   if (wasm) {
-    const result = await wasm.build({ files, runtime: sdk, configuration, signal });
+    const job = { files, runtime: sdk, configuration, signal, wasm };
+    let result;
+    if (cache) {
+      try { result = await buildPureRuntimePage(job, cache); }
+      catch (cause) {
+        signal?.throwIfAborted();
+        if (cause?.code === 'preview_tree_mismatch') throw cause;
+        // Unavailable mirror or unsettled policy. Recompute locally.
+      }
+    }
+    result ??= await wasm.build({ files, runtime: sdk, configuration, signal });
     return { ...result, inputs: { files, runtime: sdk, params: { protocol: result.protocol, configuration }, wasm } };
   }
   const built = await buildRuntimePage({ runtime: sdk, files, params });
@@ -172,7 +182,22 @@ async function record(inputs, path) {
   finally { await store.close(); }
 }
 
-/** The preview always rebuilds the named immutable commit and checks the tree before any upload. */
+// Mirror selection belongs to the local agent operator, never the page or MCP arguments.
+async function previewCache(session, expectedTreeRoot, signal) {
+  const url = process.env.TENDRIL_BUILD_MIRROR;
+  if (!url || !session.extensions?.call) return;
+  const { createCasMirrorClient } = await import('@chronolog/peer-session/mirror');
+  const endpoint = new URL(url);
+  if (endpoint.protocol !== 'https:' || endpoint.username || endpoint.password) throw failure('invalid_build_mirror', 'Expected an HTTPS build mirror.');
+  const timeout = AbortSignal.timeout(10_000);
+  const bounded = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  return {
+    expectedTreeRoot, readPolicy: () => session.extensions.call('builders.policy'),
+    mirror: createCasMirrorClient(endpoint.href, { fetch: (url, init) => fetch(url, { ...init, redirect: 'error', signal: bounded }) }),
+  };
+}
+
+/** Check the named immutable commit and tree before any upload. */
 export async function runBuildTool(name, args, { repo, context, runtime, session, signal, source, publication, wasm }) {
   validate(name, args);
   if (name === 'page_os_preview') {
@@ -191,13 +216,14 @@ export async function runBuildTool(name, args, { repo, context, runtime, session
   if (preview && commit.sha !== args.commitSha) throw failure('preview_commit_mismatch', 'Commit changed.');
   if (args.engine === 'wasm' && !wasm) throw failure('page_build_unsupported', 'Missing local Wasm executor.');
   const portable = args.engine !== 'sdk' && wasm;
-  const { built, protocol, runtimeRoot, compilerRef, inputs } = await buildPublicSnapshot({
+  const { built, protocol, runtimeRoot, compilerRef, inputs, cacheHit } = await buildPublicSnapshot({
+    ...(preview && portable ? { cache: await previewCache(session, args.treeRoot, signal) } : {}),
     commitFiles, runtime: portable && !args.engine && !process.env.TENDRIL_SDK_DIR && !process.env.TENDRIL_SDK_TREE ? servedRuntime : runtime,
     context, source, signal, ...(portable ? { wasm } : {}),
   });
   const release = await publication.preparePublication([...built].map(([path, bytes]) => ({ path, bytes })));
   const receipt = {
-    commitSha: commit.sha, treeRoot: release.treeRoot, protocol, ...(compilerRef ? { compilerRef } : {}), ...(runtimeRoot ? { runtimeRoot } : {}),
+    commitSha: commit.sha, treeRoot: release.treeRoot, protocol, ...(cacheHit ? { cacheHit } : {}), ...(compilerRef ? { compilerRef } : {}), ...(runtimeRoot ? { runtimeRoot } : {}),
     files: release.files.length, bytes: release.files.reduce((sum, file) => sum + file.size, 0),
   };
   signal?.throwIfAborted();
