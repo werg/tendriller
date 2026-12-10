@@ -17,6 +17,16 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
   [Multi-page agents](docs/MULTI_PAGE_AGENTS.md) states the trust boundary: sessions attached to a
   workspace share its agent signer, so an agent handling untrusted code or sensitive credentials gets
   its own workspace.
+- **Running a set-up again repairs it.** Chronolog 5219f084 makes `enrollKeyring` idempotent and
+  repairing. A passkey, Connect to Home or Home recovery set-up that stopped part way (a tab closed
+  mid-setup, a host that lost its copy) is finished by running it again. Before, a device that had
+  delivered a keyring's lockboxes earlier in the session never asked the host about them again, so
+  a re-run kept failing with `MEMBER_KEYS_NOT_STORED` until a reload.
+  - `admission.keyring.enroll` answers `{ created, repaired }`. A complete set-up is a no-op.
+  - A slot holding something else is refused and kept (`KEYRING_WRAP_KEY_CONFLICT`,
+    `KEYRING_LOCKBOX_CONFLICT`).
+  - Keys the host did not take are always `MEMBER_KEYS_NOT_STORED`. Its guidance, to run the same
+    set-up again, now holds in every case.
 - **Breaking: Chronolog v2 Merkle-DAG CAS, QuickJS-NG ES Module `$reducers`, `chronolog/sql` (SQLite-CAS), pluggable `$permissions`, and zero native builds.**
   - Pages created before Chronolog v2 (v1 authority/genesis, DoltLite, `better-sqlite3`, separate `domain.js` bundles) do not open and must be recreated from the new `firstApp.release` kit on Node 22.15+ (`npm ci --ignore-scripts`).
   - Application logic now lives as hash-pinned ES Modules inside `$reducers` (running in fresh deterministic QuickJS-NG WASM sandboxes) or binds directly to the built-in `chronolog/sql` topic reducer over deterministic 4 KiB Merkle-paged `sqlite-cas.wasm` (SQLite + FTS5 + `sqlite-vec`, atomic `preconditions`/`postconditions`, Postgres-style write RLS via `chronolog/rls`, user-owned dynamic tables/views, and `{ query: 'schema' }` introspection).

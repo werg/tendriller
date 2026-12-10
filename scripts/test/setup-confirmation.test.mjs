@@ -67,6 +67,7 @@ test('a passkey enrollment that stopped part way is not on; enrolling again fini
   // Once the host takes them, enrolling again delivers the missing lockboxes and only then answers
   const again = await admission.methods['admission.keyring.enroll'](secret, { scope: 'account' });
   assert.equal(again.created, false);
+  assert.equal(again.repaired, true, 'it stored what the host lacked');
   state = await admission.methods['admission.state']();
   assert.deepEqual(state.keyrings, [{ publicKey: again.keyring, scope: 'account' }], 'now it is on');
   await owner.app.close(); // nobody who holds a key is online
@@ -76,6 +77,35 @@ test('a passkey enrollment that stopped part way is not on; enrolling again fini
   const mine = admissionExtensions(phone.app);
   assert.equal((await mine.methods['admission.state']()).waitingForKeys, true);
   const unlocked = await mine.methods['admission.keyring.unlock'](secret);
+  assert.ok(unlocked.keys > 0);
+  assert.deepEqual(phone.app.topic('notes').map(n => n.text), ['before the keyring']);
+  await host.close();
+});
+
+test('a passkey set up in full is a no-op to set up again; one whose lockboxes the host lost is repaired in the same session', { timeout: 120_000 }, async () => {
+  const host = pageLogHost();
+  const owner = await ownerPage(host);
+  const lockboxes = lockboxStore(host.service);
+  const admission = admissionExtensions(owner.app);
+  const secret = '9a'.repeat(32);
+  const done = await admission.methods['admission.keyring.enroll'](secret, { scope: 'account' });
+  assert.equal(done.created, true);
+  const calls = lockboxes.calls;
+  assert.deepEqual(await admission.methods['admission.keyring.enroll'](secret, { scope: 'account' }),
+    { keyring: done.keyring, scope: 'account', created: false, repaired: false });
+  assert.equal(lockboxes.calls, calls, 'nothing was stored again');
+
+  // The host loses its copy. This device delivered those lockboxes itself, in this session, and
+  // still asks the host again instead of answering "already set up"
+  const store = host.service.store;
+  for (const { key } of await store.entries()) if (/\/lbr?\//u.test(key) && key.includes(done.keyring)) await store.delete(key);
+  const repaired = await admission.methods['admission.keyring.enroll'](secret, { scope: 'account' });
+  assert.equal(repaired.created, false);
+  assert.equal(repaired.repaired, true);
+  await owner.app.close(); // nobody who holds a key is online
+
+  const phone = await host.open({ imports, topics });
+  const unlocked = await admissionExtensions(phone.app).methods['admission.keyring.unlock'](secret);
   assert.ok(unlocked.keys > 0);
   assert.deepEqual(phone.app.topic('notes').map(n => n.text), ['before the keyring']);
   await host.close();

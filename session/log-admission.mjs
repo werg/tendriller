@@ -12,7 +12,7 @@ import { governanceExtensions, governed } from './log-governance.mjs';
 import { approvalRole, homeListsAccount } from './log-home-delegation.mjs';
 import { recoveryExtensions } from './log-recovery.mjs';
 import { nameExtensions } from './log-names.mjs';
-import { confirmMemberKeys, keyringsSettingUp, onKeyringSetup, settingUpKeyring } from './log-member-keys.mjs';
+import { keyringsSettingUp, onKeyringSetup, settingUpKeyring } from './log-member-keys.mjs';
 
 const INVITE_FRAGMENT = /^invite=([0-9a-f]{64})$/u;
 // The devices view's words for roles, and the log's
@@ -104,7 +104,6 @@ const KEYRING_ACCOUNT = /^keyring:(account|page|recovery|home|central)$/u;
 const keyringScopeOfAccount = accountId => KEYRING_ACCOUNT.exec(accountId ?? '')?.[1] ?? (inviteOfKeyring(accountId) ? 'invite' : null);
 const KEYRING_LABELS = { recovery: 'Home recovery kit', home: 'Personal Home', invite: 'Invite link', central: 'Central access (host)' };
 const HEX64 = /^[0-9a-f]{64}$/u;
-const hexOf = bytes => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
 
 /** A copy of a keyring secret given as bytes or 64-hex (CLI and Worker RPC); the caller zeroes it. */
 function secretBytes(secret) {
@@ -478,28 +477,22 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
     },
     /**
      * Register a passkey keyring (administrators): derive its keys from the passkey's per-page secret,
-     * admit it as a reader and seal it every epoch's key. Later rotations seal to it like to any member.
+     * admit it as a reader (Home's as an owner) and seal it every epoch's key. Later rotations seal to
+     * it like to any member. Running it again is safe and repairs a set-up that stopped part way:
+     * Chronolog's `enrollKeyring` stores the wrap key or lockboxes the host lacks (`repaired: true`),
+     * answers only once the host holds them all, and refuses a slot holding something else.
      */
     'admission.keyring.enroll': async (secret, { scope } = {}) => {
       const which = keyringScope(scope);
       const keyring = await keyringIdentity(app, secret);
       try {
         const existing = (await app.members()).find(m => m.principalHex === keyring.publicKeyHex);
-        if (existing) {
-          if (keyringScopeOfAccount(existing.accountId) !== which) throw refused('KEYRING_SCOPE_MISMATCH', 'This passkey is already set up for this page with another scope.');
-          // An earlier enrollment may have stopped part way: finish it, and answer only once the
-          // host holds the keyring's wrap key and lockboxes
-          await settingUpKeyring(app, keyring.publicKeyHex, () => confirmMemberKeys(app, keyring.publicKeyHex, { keyring }));
-          return { keyring: keyring.publicKeyHex, scope: which, created: false };
-        }
-        if (!(await state()).keyringEnroll) throw refused('KEYRING_ENROLL_UNAVAILABLE', 'Only an administrator of a private page sets up passkey unlock.');
-        // Resolves once the host has the admission, the wrap key and the lockboxes (the device's key delivery)
-        await settingUpKeyring(app, keyring.publicKeyHex, async () => {
-          // Home's keyring is one of the page's owners: Home manages the page's access through it
-          if (which === 'home') await app.admitMember({ principalHex: keyring.publicKeyHex, role: 'owner', accountId: 'keyring:home', wrapKeyHex: hexOf(keyring.wrapPublicKey) });
-          else await app.enrollKeyring(keyring, `keyring:${which}`);
-        });
-        return { keyring: keyring.publicKeyHex, scope: which, created: true };
+        if (existing && keyringScopeOfAccount(existing.accountId) !== which) throw refused('KEYRING_SCOPE_MISMATCH', 'This passkey is already set up for this page with another scope.');
+        if (!existing && !(await state()).keyringEnroll) throw refused('KEYRING_ENROLL_UNAVAILABLE', 'Only an administrator of a private page sets up passkey unlock.');
+        // Home's keyring is one of the page's owners: Home manages the page's access through it
+        const { created, repaired } = await settingUpKeyring(app, keyring.publicKeyHex,
+          () => app.enrollKeyring(keyring, `keyring:${which}`, which === 'home' ? { role: 'owner' } : {}));
+        return { keyring: keyring.publicKeyHex, scope: which, created, repaired };
       } finally { keyring.signingSeed.fill(0); keyring.wrapSecretKey.fill(0); }
     },
     /**
