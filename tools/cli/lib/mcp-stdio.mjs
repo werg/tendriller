@@ -526,13 +526,13 @@ export async function handleStdioMcpMessage(pages, message, { signal } = {}) {
         args.lintOnly !== undefined ||
         typeof pages.buildContext !== 'function'
       );
-      if ((name === 'page_build' && !useDirectSandboxBuild) || name === 'page_preview') {
+      if ((name === 'page_build' && !useDirectSandboxBuild) || name === 'page_preview' || name === 'page_os_preview') {
         const { page, ...input } = args;
         const [context, source, publication] = await Promise.all([
           pages.buildContext(page, signal), import('@tendriller/core/source'), import('@tendriller/core/publication'),
         ]);
         return toolOk({ page, ...await runBuildTool(name, input, {
-          context, runtime: pages.runtime, wasm: pages.wasm, repo: source.createSourceRepo(session), session, signal, source, publication,
+          context, runtime: pages.runtime, wasm: pages.wasm, repo: name === 'page_os_preview' ? null : source.createSourceRepo(session), session, signal, source, publication,
         }) });
       }
       if (name === 'page_tool_run') {

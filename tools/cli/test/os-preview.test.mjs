@@ -1,0 +1,72 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { readFile } from 'node:fs/promises';
+import { createLog, createLogIdentity, LogApplicationSession, LogService } from '@chronolog/peer-session';
+import { MemoryBytesStore, seedStandardModules } from '@chronolog/peer-session/kernel';
+import { installSandboxBuilder, installTendrillerSdkPackage } from '@tendriller/core/sandbox-build';
+import { createOs, runOnOs } from '../../../docs/tutorial/templates/commons/wasm-os/src/os.mjs';
+import { handleStdioMcpMessage } from '../lib/mcp-stdio.mjs';
+
+test('shell preview through stdio reviews and publishes only an exact, public, non-default tree', async t => {
+  const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
+  const identity = createLogIdentity({ accountId: 'builder' });
+  const genesis = await createLog(host, { creator: identity, domains: [
+    { domain: 'os', label: 'public', isDefaultDomain: true, topics: ['vfs', 'os/dev'], order: 'arrival' },
+  ] });
+  const app = await LogApplicationSession.open({ host, identity, genesis, syncIntervalMs: 0,
+    store: new MemoryBytesStore(), derive: { policy: { mode: 'execute' }, attest: false } });
+  t.after(() => app.close());
+  await app.sync();
+  const imports = await seedStandardModules(app.cas);
+  await app.session.bindTopic({ domain: 'os', topic: 'vfs', module: imports['chronolog/vfs'], imports });
+  await app.sync();
+  await createOs(app, { name: 'dev' });
+  const builder = new URL('../../../docs/tutorial/templates/commons/wasm-os/artifacts/tendril-build.wasm', import.meta.url);
+  await installSandboxBuilder(app, { topic: 'os/dev', wasmBytes: await readFile(builder) });
+  await installTendrillerSdkPackage(app, { topic: 'os/dev' });
+  const run = cmd => runOnOs(app, { name: 'dev', cmd, ephemeral: 'never', attest: false });
+  const staged = await run("mkdir -p /mnt/app; echo 'document.title = 42' > /mnt/app/page.mjs; chronolog preview /mnt/app --branch review");
+  assert.equal(staged.result?.exitCode, 0, JSON.stringify(staged.result ?? staged.code));
+  assert.match(staged.result.stdout, /~review\//u);
+  let privateLog = false;
+  const calls = [];
+  const session = {
+    extensions: { async call(name) {
+      if (name === 'source.meta') return { log: true, privateLog };
+      if (name === 'branches.list') return { defaultBranch: 'stable', branches: [], routes: {} };
+      throw Error(name);
+    } },
+    query: (...args) => app.query(...args),
+    publishRelease: async release => calls.push(['release', release]),
+  };
+  const pages = {
+    open: async () => ({ session }),
+    buildContext: async () => ({
+      page: { pageUrl: 'https://page.example/' },
+      host: { request: async (path, { body }) => { calls.push([path, body]); return { missing: body.have ?? [] }; } },
+    }),
+  };
+  const call = async args => (await handleStdioMcpMessage(pages, {
+    jsonrpc: '2.0', id: 1, method: 'tools/call',
+    params: { name: 'page_os_preview', arguments: { page: 'demo', branch: 'review', ...args } },
+  })).result.structuredContent;
+  const review = await call({});
+  assert.equal(review.published, false, JSON.stringify(review));
+  assert.ok(review.files.some(f => f.path === 'index.html'));
+  assert.ok(!review.assets);
+  assert.equal((await call({ branch: 'stable' })).code, 'preview_branch_required');
+  assert.equal((await call({ treeRoot: 'cas:sha256-' + 'a'.repeat(64) })).code, 'preview_tree_mismatch');
+  privateLog = true;
+  assert.equal((await call({ treeRoot: review.treeRoot })).code, 'private_source');
+  privateLog = false;
+  assert.deepEqual(calls, []);
+  const published = await call({ treeRoot: review.treeRoot });
+  assert.equal(published.url, 'https://page.example/~review/');
+  assert.deepEqual(calls.map(([name]) => name), ['/log/assets', '/log/assets', 'release']);
+  assert.equal(calls.at(-1)[1].treeRoot, review.treeRoot);
+  assert.equal(calls.at(-1)[1].branch, 'review');
+  calls.length = 0;
+  await run('echo changed > /mnt/.chronolog/preview-output/review/index.html');
+  assert.match((await call({ treeRoot: review.treeRoot })).message, /PREVIEW_FILE_CHANGED/);
+  assert.deepEqual(calls, []);
+});

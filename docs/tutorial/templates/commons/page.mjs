@@ -1,5 +1,6 @@
+import { mountProcesses } from './processes.mjs';
 import { openBrowserOwner } from '@tendriller/core/browser-owner';
-import { buildPageOnSandbox, publishSandboxBuild } from '@tendriller/core/sandbox-build';
+import { buildPageOnSandbox, publishSandboxBuild, handleOsPreview } from '@tendriller/core/sandbox-build';
 import { createLiveView } from '@chronolog/peer-session/browser';
 import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
 import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
@@ -72,6 +73,7 @@ async function boot() {
     onRetry: ({ delayMs }) => { $('status').textContent = `Can't reach the server. Trying again in ${Math.ceil(delayMs / 1000)} s.`; },
   });
   const session = attachment.session;
+  const showProcesses = mountProcesses($('processes'), session);
 
   // Your home is the one this browser claimed (a claim by its owner succeeds again on any device)
   const homeKey = `commons-home:${configuration.pageId}`;
@@ -153,7 +155,10 @@ async function boot() {
   let lastBuild = null, buildBusy = false;
 
   async function derive(view) {
-    const commons = await machineOf(view, COMMONS);
+    const [commons, processes] = await Promise.all([
+      machineOf(view, COMMONS),
+      view.query('procs', { query: 'tree', arguments: {} }).catch(() => null),
+    ]);
     // A home's owner is its Linux user on the commons machine (principal -> user there)
     const ownerOf = Object.fromEntries(Object.entries(commons?.accounts ?? {}).map(([principal, a]) => [a.user, principal]));
     const homes = ((await view.query('vfs', { query: 'homes', arguments: {} })) ?? []).map(h => ({ ...h, owner: ownerOf[h.name] ?? null }));
@@ -169,7 +174,7 @@ async function boot() {
       ? { name: fingered, plan: await readText(view, `/home/${fingered}/.plan`), files: await readdir(view, `/home/${fingered}/public`),
         shown: shown && shown.startsWith(`/home/${fingered}/`) ? { path: shown, text: await readText(view, shown) } : null }
       : null;
-    return { homes, wall, seen, shared, mine, machines, hasSource, finger, sharedShown: shown && shown.startsWith('/shared/') ? { path: shown, text: await readText(view, shown) } : null };
+    return { homes, wall, seen, shared, mine, processes, machines, hasSource, finger, sharedShown: shown && shown.startsWith('/shared/') ? { path: shown, text: await readText(view, shown) } : null };
   }
 
   async function write(command, args) {
@@ -276,6 +281,7 @@ async function boot() {
     : [node('li', { className: 'empty', textContent: 'nothing yet' })];
 
   function render() {
+    showProcesses(data.processes, member);
     showStatus();
     const now = Date.now();
     const online = new Set(data.homes.filter(h => now - (data.seen[h.owner] ?? 0) < AROUND_MS).map(h => h.name));
@@ -354,6 +360,8 @@ async function boot() {
     }
     $('scaffold-app').disabled = buildBusy || !myName;
     $('build-app').disabled = buildBusy;
+    $('load-shell-preview').hidden = !member;
+    $('load-shell-preview').disabled = buildBusy;
     $('publish-app').hidden = !member;
     $('publish-app').disabled = buildBusy || !lastBuild?.ok;
 
@@ -724,6 +732,21 @@ async function boot() {
       buildBusy = false; render();
     }
   });
+  $('load-shell-preview').addEventListener('click', async () => {
+    if (buildBusy) return;
+    const branch = ($('build-branch').value || 'preview').trim();
+    buildBusy = true;
+    lastBuild = null;
+    $('build-preview-frame').hidden = true;
+    render();
+    try {
+      const staged = await handleOsPreview(session, { osName: COMMONS, branch });
+      lastBuild = { ...staged, ok: true, shell: true };
+      setBuildNote(`· staged for ~${branch}`, [staged.treeRoot, ...staged.files.map(f => `${f.path} (${f.size} B) ${f.hash}`)].join('\n'));
+    } catch (error) {
+      setBuildNote('· could not load shell preview', explain(error));
+    } finally { buildBusy = false; render(); }
+  });
   $('publish-app').addEventListener('click', async () => {
     if (buildBusy || !lastBuild?.ok) return;
     const branch = ($('build-branch').value || 'preview').trim().toLowerCase();
@@ -735,6 +758,7 @@ async function boot() {
     setBuildNote(`· publishing ~${branch}…`);
     try {
       const base = new URL('./', location.href);
+      base.pathname = base.pathname.replace(/\/~[^/]+\/$/u, '/');
       const request = async (path, { method = 'POST', body } = {}) => {
         const rel = `_tendril${path.startsWith('/') ? path : `/${path}`}`;
         const res = await fetch(new URL(rel, base).href, {
@@ -747,7 +771,12 @@ async function boot() {
         if (!res.ok) throw new Error(data?.error?.message || `HTTP ${res.status}`);
         return data;
       };
-      await publishSandboxBuild({ request, session, built: lastBuild, branch });
+      if (lastBuild.shell) {
+        if (branch !== lastBuild.branch) throw Error('Review the selected branch first.');
+        await handleOsPreview(session, { request, branch, osName: COMMONS, treeRoot: lastBuild.treeRoot });
+      } else {
+        await publishSandboxBuild({ request, session, built: lastBuild, branch });
+      }
       const previewUrl = new URL(`~${branch}/`, base).href;
       $('build-status').replaceChildren('· published ', node('a', { href: previewUrl, target: '_blank', rel: 'noopener', id: 'published-preview-link', textContent: `/~${branch}/` }));
     } catch (error) {

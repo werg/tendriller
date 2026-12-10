@@ -71,8 +71,14 @@ test('build modes matrix: declarative tendril.json public bundle is verifiable',
   });
   const plan = await inspectPageBuildPlan(workspace, 'std-public');
   assert.equal(plan.mode, 'bundle');
+  rmSync(join(workspace.root, 'node_modules/esbuild'));
   const res = await buildWorkspacePage(workspace, 'std-public');
   assert.equal(res.build.mode, 'bundle');
+  assert.equal(res.build.engine, 'tendril-build.wasm');
+  assert.equal(res.build.protocol, 'tendriller-page-build/v3-wasm');
+  assert.match(res.build.compilerRef, /^cas:sha256-[a-f0-9]{64}$/);
+  assert.match(readFileSync(join(pageDir, 'dist/worker.mjs'), 'utf8'), /\/_tendril\/sdk\/kit-page-worker.mjs/u);
+  assert.equal(JSON.parse(readFileSync(join(pageDir, 'dist/configuration.json'), 'utf8')).pageId, 'p12345678901');
   assert.equal(res.build.verifiable, true);
   assert.ok(existsSync(join(pageDir, 'dist/page.mjs')));
   assert.ok(existsSync(join(pageDir, 'dist/configuration.json')));
@@ -91,7 +97,7 @@ test('build modes matrix: declarative tendril.json encrypted build outputs zero-
     'index.html': '<!doctype html><html><head><title>Secret Clinic Board</title></head><body><div id="app">Private body</div><script type="module" src="./page.mjs"></script></body></html>\n',
     'page.mjs': 'document.getElementById("app").textContent = "Top Secret UI";\n',
   });
-  const res = await buildWorkspacePage(workspace, 'std-encrypted');
+  const res = await buildWorkspacePage(workspace, 'std-encrypted', { sandbox: true });
   assert.equal(res.build.mode, 'bundle');
   assert.equal(res.build.encrypted, true);
   assert.ok(existsSync(join(pageDir, 'dist/shell.mjs')), 'encrypted page build writes generic shell.mjs, not unencrypted page.mjs');

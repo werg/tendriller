@@ -11,7 +11,7 @@ import {
   createLogServiceHandler,
   createBuiltinRuntime,
 } from '@chronolog/peer-session/log-service';
-import { openLogPage } from '../../session/log-page.mjs';
+import { openLogPage, readPageBuilderPolicy, verifyPageBuilderStep } from '../../session/log-page.mjs';
 
 const BASE = 'https://page.test/';
 
@@ -187,4 +187,122 @@ test('with no device holding the lost log, the owner starts the page over: a new
   await back.app.sync();
   assert.deepEqual(notesOf(back.app), []);
   for (const s of [fresh, back]) await s.app.close();
+});
+
+test('public pages can seed a builder quorum, audit and re-open as deferred workers', async () => {
+  const host = pageHost(), store = new MemoryBytesStore();
+  const { importSigningPrivateKey } = await import('@chronolog/peer-session');
+  const { claimId, createDerivationChallenge, signClaim } = await import('@chronolog/peer-session/kernel');
+  const identities = [createLogIdentity(), createLogIdentity(), createLogIdentity()];
+  const keys = identities.map(id => id.publicKeyHex);
+  const builders = { builders: keys, threshold: 2 };
+  const opts = { base: BASE, store, imports, topics, fetch: host.fetchAs('acct:owner'), builtins: createBuiltinRuntime(), syncIntervalMs: 0 };
+  await assert.rejects(openLogPage({ ...opts, builders }), { code: 'PAGE_COMPUTE_PRIVATE' });
+  await assert.rejects(openLogPage({ ...opts, builders: { ...builders, builders: [keys[0], keys[0]] } }), { code: 'PAGE_BUILDERS_INVALID' });
+  await assert.rejects(openLogPage({ ...opts, compute: 'worker', derive: 'submitters' }), { code: 'PAGE_COMPUTE_INVALID' });
+  assert.equal(host.logId, null);
+  const { app } = await openLogPage({ ...opts, privateLog: false, builders, compute: 'audit' });
+  try {
+    assert.equal(app.jetDiagnostics().auditMode, true);
+    const policy = await app.query('$builders', {});
+    assert.deepEqual(policy.builders, keys.slice().sort());
+    assert.equal(policy.threshold, 2);
+    assert.deepEqual(await app.query('$builders', { kind: 'distrusted' }), []);
+    const refs = await Promise.all([0, 1, 2].map(n => app.cas.put(new Uint8Array([n]), [], 'public')));
+    await app.session.publishContent(refs);
+    const vote = async (id, i) => signClaim({ kind: 'build', drvRef: 'cas:sha256-' + refs[0],
+      outputRef: 'cas:sha256-' + refs[i], runtime: 'tendril-build' },
+      id.publicKeyHex, await importSigningPrivateKey(id.signingSeed, false));
+    const submit = async input => (await app.submit({ updates: [{ topic: '$builders', input }] })).finalized();
+    assert.equal((await submit({ action: 'prove', verified: { status: 'step-invalid' } })).outcome, 'rejected');
+    const [lie, a, b] = await Promise.all(identities.map((id, i) => vote(id, i ? 1 : 2)));
+    await assert.rejects(verifyPageBuilderStep(app, { claim: lie, proof: {} }), /PAGE_BUILD_PROOF_INVALID/);
+    const challenge = createDerivationChallenge(lie, a.payload.outputRef, app.publicKeyHex);
+    assert.equal((await submit(challenge)).outcome, 'accepted');
+    const attest = claims => submit({ action: 'attest', challenge: claimId(lie), claims });
+    assert.equal((await attest([a])).outcome, 'accepted');
+    assert.deepEqual(await app.query('$builders', { kind: 'distrusted' }), []);
+    assert.equal((await attest([b])).outcome, 'accepted');
+    assert.deepEqual(await app.query('$builders', { kind: 'distrusted' }), [keys[0]]);
+    assert.deepEqual((await readPageBuilderPolicy(app)).trustedSigners, new Set(keys.slice(1)));
+    assert.equal((await submit({ action: 'pardon', signer: keys[0] })).outcome, 'accepted');
+    assert.deepEqual(await app.query('$builders', { kind: 'distrusted' }), []);
+    assert.deepEqual((await readPageBuilderPolicy(app)).trustedSigners, new Set(keys));
+    const change = await app.submit({ updates: [{ topic: '$builders', input: { action: 'configure', quorum: 3 } }] });
+    assert.equal((await change.finalized()).outcome, 'accepted');
+  } finally { await app.close(); }
+  const worker = await openLogPage({ ...opts, compute: 'worker' });
+  try {
+    assert.equal(worker.app.jetDiagnostics().auditMode, false);
+    assert.equal((await worker.app.query('$builders', {})).quorum, 3);
+  } finally { await worker.app.close(); }
+});
+
+test('governed publication checks bytes, independent audits and the latest sanctions before signing', async t => {
+  const { importSigningPrivateKey } = await import('@chronolog/peer-session');
+  const { signClaim, putDerivationNode, putPackageDag } = await import('@chronolog/peer-session/kernel');
+  const { verifyPageBuild, auditPageBuild, publishSandboxBuild } = await import('../../session/sandbox-build.mjs');
+  const { preparePublication } = await import('../../session/publication.mjs');
+  const host = pageHost(), store = new MemoryBytesStore();
+  const [one, two, audit] = [createLogIdentity(), createLogIdentity(), createLogIdentity()];
+  const { app } = await openLogPage({
+    base: BASE, store, imports, topics, fetch: host.fetchAs('acct:owner'), builtins: createBuiltinRuntime(),
+    syncIntervalMs: 0, privateLog: false, builders: { builders: [one.publicKeyHex, two.publicKeyHex],
+      auditors: [audit.publicKeyHex], threshold: 2, requireAudit: true },
+  });
+  t.after(() => app.close());
+  const pub = await preparePublication([{ path: 'index.html', bytes: new TextEncoder().encode('hello') }]);
+  const built = { ok: true, files: pub.files, assets: pub.assets, treeRoot: pub.treeRoot };
+  const { ref: fn } = await putPackageDag(app.cas, { name: 'test/builder',
+    files: { 'index.js': `import { put } from 'chronolog:cas';
+      export default { derive() { return { output: 'cas:sha256-' + put('different', []) }; } };` },
+    builtins: ['chronolog:cas'] });
+  const { ref: drvRef } = await putDerivationNode(app.cas, {
+    format: 'chronolog-drv/v2', profile: 'quickjs-inline', fn, inputs: [], params: {},
+    limits: { maxMemoryBytes: 32 * 1024 * 1024, maxFuel: 50000 }, verifiable: true,
+  });
+  const runtime = 'quickjs-ng', outputRef = built.treeRoot;
+  const sign = async (identity, verdict) => signClaim({ kind: verdict ? 'audit' : 'build', drvRef, outputRef, runtime,
+    ...(verdict ? { verdict } : {}) }, identity.publicKeyHex, await importSigningPrivateKey(identity.signingSeed, false));
+  const [a, b, c] = await Promise.all([sign(one), sign(two), sign(audit, 'approved')]);
+  const check = claims => verifyPageBuild(app, { claims, drvRef, outputRef, runtime });
+  assert.equal((await check([a, b, c])).builders.length, 2);
+  await assert.rejects(check([a, a, c]), /THRESHOLD_UNMET/u);
+  await assert.rejects(check([a, b]), /AUDIT_REQUIRED/u);
+  await assert.rejects(check([a, b, c, await sign(audit, 'revoked')]), /COMPUTE_REVOKED/u);
+  await assert.rejects(check([a, { ...b, signer: a.signer }, c]), /INVALID_CLAIM/u);
+  const { challenge } = await auditPageBuild(app, a);
+  assert.equal(challenge.claimedOutput, outputRef);
+  assert.notEqual(challenge.recomputedOutput, outputRef);
+  const calls = [], signed = [];
+  const session = Object.create(app, { publishRelease: { value: async value => signed.push(value) } });
+  const owner = new Proxy(session, { get(target, key) {
+    if (key === 'publishRelease') return target.publishRelease;
+    const v = app[key];
+    return typeof v === 'function' ? v.bind(app) : v;
+  } });
+  const request = async path => {
+    calls.push(path);
+    return path === '/log/page' ? { logId: app.logId } : { missing: [] };
+  };
+  const publish = (build, send) => publishSandboxBuild({ session: owner, request: send, built: build,
+    verification: { claims: [a, b, c], drvRef, runtime } });
+  await assert.rejects(publish({ ...built, assets: [{ ...pub.assets[0], bytes: btoa('changed') }] }, request),
+    /TREE_MISMATCH/u);
+  assert.deepEqual(calls, []);
+  await publish(built, request);
+  assert.equal(signed.length, 1);
+  assert.equal(signed[0].treeRoot, built.treeRoot);
+  // The challenge reaches the log between upload and authorization to sign.
+  const { putBlobDag } = await import('@chronolog/peer-session/kernel');
+  await putBlobDag(app.cas, pub.blobs[0], 'public');
+  await app.cas.put(pub.tree.bytes, pub.tree.links, 'public');
+  await assert.rejects(publish(built, async path => {
+    if (path === '/log/assets') {
+      const op = await app.submit({ updates: [{ topic: '$builders', input: challenge }] });
+      assert.equal((await op.finalized()).outcome, 'accepted');
+    }
+    return request(path);
+  }), /COMPUTE_DISPUTED/u);
+  assert.equal(signed.length, 1);
 });

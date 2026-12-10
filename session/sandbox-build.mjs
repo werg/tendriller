@@ -21,6 +21,7 @@ import {
   shellQuote,
 } from '../contract/sandbox-tools.mjs';
 
+export { auditPageBuild, verifyPageBuild } from './page-compute.mjs';
 export { DEFAULT_SDK_IMPORTMAP_PATH, SANDBOX_BUILD_PROTOCOL };
 
 const encoder = new TextEncoder();
@@ -192,9 +193,13 @@ export async function buildPageOnSandbox(session, options = {}) {
  * Publish an on-sandbox build result (`buildPageOnSandbox`) to a Tendriller page branch (`main`
  * or `preview` -> `P~preview/`) directly from a browser tab, Web Worker, or Node client.
  */
-export async function publishSandboxBuild({ request, session, built, branch = 'main' }) {
+export async function publishSandboxBuild({ request, session, built, branch = 'main', verification }) {
   if (!built?.ok || !built.treeRoot || !Array.isArray(built.files) || !Array.isArray(built.assets)) {
     throw Object.assign(new Error('publishSandboxBuild requires a successful buildPageOnSandbox result.'), { code: 'invalid_sandbox_build' });
+  }
+  if (verification !== undefined) {
+    const { publishVerifiedBuild } = await import('./page-compute.mjs');
+    return publishVerifiedBuild({ request, session, built, branch, verification });
   }
   return publishPageRelease({
     request,
@@ -205,4 +210,40 @@ export async function publishSandboxBuild({ request, session, built, branch = 'm
     entry: built.html ?? 'index.html',
     branch,
   });
+}
+
+/**
+ * Inspect a staged chronolog preview. Only a second request that pins a reviewed
+ * output tree may upload or sign. Always use the host session's branch policy.
+ */
+export async function handleOsPreview(session, {
+  osName = 'dev', branch = 'preview', treeRoot, request, signal,
+} = {}) {
+  const fail = code => { throw Object.assign(Error(code), { code }); };
+  async function authorize() {
+    signal?.throwIfAborted();
+    const [source, routes] = await Promise.all([
+      session.extensions.call('source.meta', []), session.extensions.call('branches.list', []),
+    ]);
+    if (source?.log !== true || source.privateLog !== false) fail('private_source');
+    if (!routes?.defaultBranch || branch === 'main' || branch === routes.defaultBranch) fail('preview_branch_required');
+  }
+  await authorize();
+  const [{ readPreviewTree }, { releaseFileRecord, uploadReleaseAssets }, { assertPublicSourceSafe }] = await Promise.all([
+    import('./wasm-os-preview.mjs'), import('./publication.mjs'), import('../contract/source.mjs'),
+  ]);
+  const staged = await readPreviewTree(session, { osName, branch });
+  const paths = Object.keys(staged.files);
+  assertPublicSourceSafe(paths);
+  if (paths.some(path => /^(?:_tendril|_publications)(?:\/|$)|^~/u.test(path))) fail('preview_path_invalid');
+  const release = await preparePublication(paths.map(path => ({ path, bytes: staged.files[path] })));
+  if (release.treeRoot !== staged.treeRoot || (treeRoot !== undefined && treeRoot !== release.treeRoot)) fail('preview_tree_mismatch');
+  const summary = { branch, osName, treeRoot: release.treeRoot, files: release.files };
+  if (treeRoot === undefined) return { ...summary, published: false };
+  if (typeof session.publishRelease !== 'function' || typeof request !== 'function') fail('preview_owner_required');
+  await authorize();
+  const uploaded = await uploadReleaseAssets(request, release.files, release.assets);
+  await authorize();
+  await session.publishRelease({ branch, treeRoot, entry: 'index.html', files: releaseFileRecord(release.files) });
+  return { ...summary, uploaded, published: true };
 }

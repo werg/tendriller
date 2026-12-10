@@ -26,6 +26,7 @@ import { requireWritesOpen } from './service-state';
 import { addActivity, pruneActivity } from './activity';
 import { handleAgent } from './agent';
 import { Db } from './db';
+import { nextProcDeadline, wakeProcAgents } from './proc-deadlines';
 import { DeadlineAlarm } from './alarm';
 import { admitPageTraffic, admitReads, assetLaneOf, principalDigest, readBudgetOf } from './traffic-budget';
 import { requestTiming, withServerTiming } from './server-timing';
@@ -1468,6 +1469,8 @@ export class Tendril extends DurableObject<Env> {
     const now = this.now(), times = [this.db.get<number>('next_cleanup', now + DAY)];
     const peerDue = nextPeerDeadline(this), expires = this.expiresAt();
     if (peerDue !== null) times.push(peerDue);
+    const procDue = nextProcDeadline(this);
+    if (procDue !== null) times.push(procDue);
     const relayDue = nextRelayDeadline(this);
     if (relayDue !== null) times.push(relayDue);
     // A Home's following pages a push missed (home-delegation.ts)
@@ -1496,6 +1499,7 @@ export class Tendril extends DurableObject<Env> {
       if (this.db.get<number>('next_cleanup', 0) <= this.now()) await this.cleanup();
       const expires = this.expiresAt();
       if (expires !== null && expires <= this.now() && !lifetimeChangePending(this)) await this.destroy();
+      else wakeProcAgents(this);
       // Only successful work reconciles deadlines. Re-arming failed, overdue
       // maintenance would replace the platform's backoff with a 1ms loop.
       this.handlingAlarm = false;

@@ -10,8 +10,8 @@ const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const enc = new TextEncoder();
 const dec = new TextDecoder('utf-8', { fatal: true });
 
-async function startBuilder(root) {
-  const os = file => importWasmOsModule(file, { root });
+async function startBuilder(root, workspaceRoot) {
+  const os = file => importWasmOsModule(file, { root, workspaceRoot });
   const [
     { LogApplicationSession, LogService, createLog, createLogIdentity, MemoryBytesStore, seedStandardModules },
     { createOs }, { readStarterPackageBytes }, { putBlobDag },
@@ -58,6 +58,12 @@ async function linkModules(built, runtime) {
         const spec = node.source.value;
         if (typeof spec !== 'string') throw error('Dynamic import needs a literal path in ' + path);
         const mapped = Object.hasOwn(runtime.imports, spec) ? runtime.imports[spec] : spec;
+        // Served chunks are absolute URLs from the host's fixed SDK map. A Worker
+        // resolves them without a document import map or a host-side bundler.
+        if (runtime.served && Object.values(runtime.imports).includes(mapped)) {
+          if (spec !== mapped) edits.push([node.source.start, node.source.end, JSON.stringify(mapped)]);
+          continue;
+        }
         const sdk = mapped.startsWith('./runtime/') && runtime.files.has(mapped.slice(2));
         const local = /^\.{1,2}\//u.test(mapped) && built.has(posix.join(dir, mapped));
         if (!sdk && !local) throw error('Missing module ' + spec + ' imported by ' + path);
@@ -132,9 +138,9 @@ async function compile({ app, ref }, { files, runtime, configuration, signal }) 
   }
 }
 
-export function createWasmPageExecutor(root = process.env.TENDRIL_SANDBOX_ROOT) {
+export function createWasmPageExecutor(root = process.env.TENDRIL_SANDBOX_ROOT, workspaceRoot) {
   let builder;
-  const open = () => builder ??= startBuilder(root).catch(cause => { builder = undefined; throw cause; });
+  const open = () => builder ??= startBuilder(root, workspaceRoot).catch(cause => { builder = undefined; throw cause; });
   return {
     async compiler() {
       const { ref, tool } = await open();

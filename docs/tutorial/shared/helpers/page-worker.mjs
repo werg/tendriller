@@ -114,7 +114,7 @@ export function servePageWorker({
   groups,
   extensions: extra = null,
   configUrl = './configuration.json',
-  derive = undefined,
+  derive = undefined, builders, compute,
 } = {}) {
   return serveBrowserOwner({
     async load({ signal, configuration: inlineConfig }) {
@@ -144,7 +144,7 @@ export function servePageWorker({
               imports: definition?.imports ?? imports,
               topics: definition?.topics ?? topics,
               ...(groups ? { groups } : {}),
-              privateLog: configuration.privateLog !== false,
+              privateLog: configuration.privateLog !== false, builders, compute,
               sandbox,
               builtins,
               ...(derive !== undefined ? { derive } : {}),

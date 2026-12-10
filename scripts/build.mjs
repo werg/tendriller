@@ -140,6 +140,33 @@ export async function buildPublicArtifacts() {
     mkdirSync(dirname(destination), { recursive: true });
     copyFileSync(tutorialSource(root, file), destination);
   }
+  // Ship the compiler once with the kit. Do not duplicate these binaries
+  // in the first-app source download or include local page state.
+  for (const file of [
+    'agent.mjs',
+    'build.mjs',
+    'domain.mjs',
+    'index.html',
+    'page.mjs',
+    'processes.mjs',
+    'setup.mjs',
+    'template.json',
+    'wasm-os/artifacts/chronolog-shell.wasm',
+    'wasm-os/artifacts/tendril-build.wasm',
+    'wasm-os/src/converge.mjs',
+    'wasm-os/src/env.mjs',
+    'wasm-os/src/jets.mjs',
+    'wasm-os/src/os-browser.mjs',
+    'wasm-os/src/os-topic.mjs',
+    'wasm-os/src/os.mjs',
+    'wasm-os/src/packages.mjs',
+    'wasm-os/src/registry.mjs',
+    'worker.mjs',
+  ]) {
+    const destination = join(kit, 'templates/commons', file);
+    mkdirSync(dirname(destination), { recursive: true });
+    copyFileSync(join(root, 'docs/tutorial/templates/commons', file), destination);
+  }
   writeJson(join(kit, "package.json"), {
     name: "@tendriller/kit",
     version: CORE_RELEASE,
