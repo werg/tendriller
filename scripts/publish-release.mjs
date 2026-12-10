@@ -73,9 +73,32 @@ try {
       throw new Error(`Published release asset differs from the build: ${file}`);
     }
   }
+  const sleep = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  const uploadAsset = file => {
+    const localPath = join(dist, file);
+    for (let attempt = 1; attempt <= 4; attempt++) {
+      const result = spawnSync('gh', ['release', 'upload', tag, localPath], { cwd: root, encoding: 'utf8' });
+      if (result.stdout) process.stdout.write(result.stdout);
+      if (result.stderr) process.stderr.write(result.stderr);
+      if (result.status === 0) return;
+      // GitHub's uploads.github.com edge can transiently return HTTP 404/5xx right after `gh release create`.
+      const combined = `${result.stdout ?? ''}\n${result.stderr ?? ''}`;
+      const transient = /\bHTTP (?:404|429|5\d\d)\b|already_exists/i.test(combined);
+      if (!transient || attempt === 4) {
+        throw new Error(result.error?.message || combined.trim() || `gh release upload failed for ${file} (exit ${result.status})`);
+      }
+      sleep(3000 * 2 ** (attempt - 1));
+      const refreshed = api(releasePath, true);
+      if (refreshed?.assets?.some(asset => asset.name === file)) {
+        execFileSync('gh', ['release', 'download', tag, '--pattern', file, '--dir', temporary, '--clobber'], { cwd: root, stdio: 'inherit' });
+        if (readFileSync(localPath).equals(readFileSync(join(temporary, file)))) return;
+        throw new Error(`Published release asset differs from the build: ${file}`);
+      }
+    }
+  };
   // Publish the manifest last so discovery follows successful upload of its complete graph.
   for (const file of files.filter(file => !existing.has(file))) {
-    execFileSync('gh', ['release', 'upload', tag, join(dist, file)], { cwd: root, stdio: 'inherit' });
+    uploadAsset(file);
   }
 } finally {
   rmSync(temporary, { recursive: true, force: true });
