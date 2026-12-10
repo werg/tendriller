@@ -32,17 +32,12 @@ test('checked-in Wrangler configs carry no runtime ID; the generated deploy conf
 
 test('every Worker config binds exactly the live, exported Durable Object classes; every other migrated class is deleted and unexported', async () => {
   const entry = readFileSync(new URL('../../server/src/index.ts', import.meta.url), 'utf8');
-  const exports = [...entry.matchAll(/^export \{ (\w+)(?: as (\w+))? \}/gm)].map(match => ({ source: match[1], name: match[2] ?? match[1] }));
-  const exported = new Set(exports.map(e => e.name));
-  // Earlier revisions' classes a deployed Worker still holds, exported as the unbound RetiredStorage until
-  // the migration that deletes them is deployed (Cloudflare deletes no class the live version binds)
-  const retired = new Set(exports.filter(e => e.source === 'RetiredStorage').map(e => e.name));
-  const current = [...exported].filter(name => !retired.has(name));
+  const exported = new Set([...entry.matchAll(/^export \{ (\w+)(?: as (\w+))? \}/gm)].map(match => match[2] ?? match[1]));
   // The Worker exports the classes named for its storage revision, and the engine package declares them
   // (the local dev host and branch previews bind the same names)
-  assert.deepEqual(current.sort(), Object.values(durableObjectClasses(await requiredStorageSchema())).sort());
+  assert.deepEqual([...exported].sort(), Object.values(durableObjectClasses(await requiredStorageSchema())).sort());
   const declared = readFileSync(new URL('../../contract/engine.d.mts', import.meta.url), 'utf8');
-  assert.deepEqual([...declared.matchAll(/^export declare const (\w+): typeof CloudflareWorkersModule\.DurableObject;/gm)].map(match => match[1]).sort(), current.sort());
+  assert.deepEqual([...declared.matchAll(/^export declare const (\w+): typeof CloudflareWorkersModule\.DurableObject;/gm)].map(match => match[1]).sort(), [...exported].sort());
   const configs = ['wrangler.jsonc', 'wrangler.public-test.jsonc', 'wrangler.staging.jsonc', 'wrangler.production.jsonc']
     .map(file => [file, JSON.parse(readFileSync(new URL(`../../server/${file}`, import.meta.url), 'utf8').replace(/^\s*\/\/.*$/gm, ''))]);
   configs.push(['scripts/provision.mjs', deploymentConfig({ worker: 'w', service: 'service.tendriller.dev', pages: 'tendriller.site', database: 'd', bucket: 'b' }, 'id', 'account')]);
@@ -57,11 +52,8 @@ test('every Worker config binds exactly the live, exported Durable Object classe
     for (const binding of config.durable_objects.bindings) {
       assert.ok(live.has(binding.class_name), `${file} binds ${binding.class_name}, which no migration keeps alive`);
       assert.ok(exported.has(binding.class_name), `${file} binds ${binding.class_name}, which server/src/index.ts does not export`);
-      assert.ok(!retired.has(binding.class_name), `${file} binds the retired class ${binding.class_name}`);
     }
-    // Cloudflare rejects a deploy that keeps a class alive without exporting it, or deletes one still exported.
-    // Every class it keeps alive is exported; beyond them, only the retired classes the deployed Workers still hold.
-    for (const name of live) assert.ok(exported.has(name), `${file} keeps ${name} alive, which server/src/index.ts does not export`);
-    for (const name of exported) assert.ok(live.has(name) || retired.has(name), `${file} does not keep ${name} alive, which server/src/index.ts exports`);
+    // Cloudflare rejects a deploy that keeps a class alive without exporting it, or deletes one still exported
+    assert.deepEqual([...live].sort(), [...exported].sort(), `${file} keeps alive exactly the classes server/src/index.ts exports`);
   }
 });
