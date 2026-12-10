@@ -53,7 +53,8 @@ async function bundles() {
           };
           const messages = [];
           const calls = [], changeListeners = new Set(), statusListeners = new Set();
-          let version = 0;
+          let version = 0, holdReads = false;
+          const held = [];
           // \`window.fixtureStatus\` replaces the status (a first visit still catching up); \`fixture.setStatus\` changes it.
           let status = window.fixtureStatus ?? { canAuthor: true, phase: 'ready', database: 'ready', connectedPeers: 1, extensions: { history: 'current' } };
           const revision = () => ({ digest: 'revision-' + version, basis: { state: 'settled' } });
@@ -73,6 +74,8 @@ async function bundles() {
             async readView() {
               if (window.fixtureHang) await new Promise(() => {});
               const capturedRevision = revision(), value = shapeSessionView(structuredClone(raw));
+              // A held read has already captured its coherent revision and value; its reply is still crossing the Worker port.
+              if (holdReads) await new Promise(resolve => held.push(resolve));
               return { applicationId, revision: capturedRevision, release() {}, query(topic, input) {
                 if (topic !== 'session' || input?.query !== 'sessionView' || input.arguments !== null || Object.keys(input).length !== 2) throw Error('unsupported session query');
                 return structuredClone(value);
@@ -88,7 +91,7 @@ async function bundles() {
               return { id: 'op', operationId: options.operationId, stored: true, inspect: () => ({ stored: true }), materialized: async () => ({ outcome: 'accepted' }) };
             },
           };
-          window.fixture = { calls, raw, changed, setStatus(next) { status = next; for (const fn of [...statusListeners]) fn({ ...status }); }, agentSays(text) { messages.push({ author: agent, operationId: 'agent-' + messages.length, atMs: Date.now(), channel: 'chat', to: [], text, inReplyTo: { author: me, operationId: messages.at(-1).operationId } }); changed(); } };
+          window.fixture = { calls, raw, changed, holdReads(value) { holdReads = value; }, get heldReads() { return held.length; }, releaseHeld(index) { held[index](); }, setStatus(next) { status = next; for (const fn of [...statusListeners]) fn({ ...status }); }, agentSays(text) { messages.push({ author: agent, operationId: 'agent-' + messages.length, atMs: Date.now(), channel: 'chat', to: [], text, inReplyTo: { author: me, operationId: messages.at(-1).operationId } }); changed(); } };
           return { session: owner, detach: async () => {}, suspend: async () => {}, resume: async () => {} };
         }
       ` }));
@@ -274,6 +277,38 @@ test('first visit: the first result renders while the device still catches up, m
   assert.equal(await page.locator('#open-status').isVisible(), false);
   assert.deepEqual(errors, []);
 });
+
+for (const existing of [false, true]) {
+  test(`a held pre-current empty read never claims no tasks; the post-current ${existing ? 'nonempty' : 'unchanged empty'} view settles`, { timeout: 30000 }, async t => {
+    const { page, errors } = await open(t, { init: status => {
+      window.fixtureStatus = status;
+      const now = Date.now();
+      window.fixtureRaw = { meta: [['status', JSON.stringify({ text: 'Running the auth tests', phase: 'working' }), 'a'.repeat(64), now]],
+        todos: [], points: [], events: [], charts: [], series: [], artifacts: [], decisions: [] };
+    }, initArg: CATCHING_UP });
+    await page.getByRole('link', { name: 'Tasks' }).click();
+    assert.equal(await page.locator('#todos .sc-empty').textContent(), 'Syncing existing records…');
+    await page.evaluate(() => { fixture.holdReads(true); fixture.changed(); });
+    await page.waitForFunction(() => fixture.heldReads === 1);
+    await page.evaluate(existing => {
+      // The first read already captured the older empty state. A later host round can be
+      // current while its reply is still crossing the Worker port.
+      if (existing) { fixture.raw.todos.push(['t-held', 'Already held by the host', 'pending', 1, null, 0, Date.now(), null, null, Date.now()]); fixture.changed(); }
+      fixture.setStatus({ canAuthor: true, phase: 'ready', database: 'ready', connectedPeers: 1, extensions: { history: 'current' } });
+      fixture.releaseHeld(0);
+    }, existing);
+    await page.waitForFunction(() => fixture.heldReads === 2);
+    assert.equal(await page.locator('#todos .sc-empty').textContent(), 'Syncing existing records…');
+    assert.doesNotMatch(await page.locator('main').innerText(), /No tasks yet|No key points yet|No activity yet/);
+    await page.evaluate(() => { fixture.holdReads(false); fixture.releaseHeld(1); });
+    if (existing) {
+      await page.waitForFunction(() => document.querySelector('#todos')?.textContent.includes('Already held by the host'));
+    } else {
+      await page.waitForFunction(() => document.querySelector('#todos .sc-empty')?.textContent === 'No tasks yet.');
+    }
+    assert.deepEqual(errors, []);
+  });
+}
 
 test('a reload during the first visit paints the saved first snapshot before the session can read', { timeout: 30000 }, async t => {
   const { page, errors } = await open(t, { init: status => {
