@@ -596,7 +596,7 @@ export async function handleStdioMcpMessage(pages, message, { signal } = {}) {
           pages.buildContext(page, signal), import('@tendriller/core/source'), import('@tendriller/core/publication'),
         ]);
         return toolOk({ page, ...await runBuildTool(name, input, {
-          context, runtime: pages.runtime, repo: source.createSourceRepo(session), session, signal, source, publication,
+          context, runtime: pages.runtime, wasm: pages.wasm, repo: source.createSourceRepo(session), session, signal, source, publication,
         }) });
       }
       if (name === 'page_tool_run') {

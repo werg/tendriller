@@ -68,3 +68,75 @@ test('local computer operations on real owner', async t => {
   assert.equal((await runOnOs(app, { name: 'dev', cmd: 'cat /mnt/result' })).result.stdout, 'edit\n');
   assert.equal((await call('proc_list')).processes.length, 2);
 });
+
+test('Oxc builds a fresh TypeScript page and generated Worker per fork with the same SDK', async t => {
+  const [{ createWasmPageExecutor }, { runBuildTool }, source, publication] = await Promise.all([
+    import('../../lib/wasm-page-build.mjs'), import('../../lib/sandbox-build.mjs'),
+    import('@tendriller/core/source'), import('@tendriller/core/publication'),
+  ]);
+  const wasm = createWasmPageExecutor();
+  t.after(() => wasm.close());
+  const imports = {
+    '@tendriller/kit/helpers/page-worker': './runtime/worker.mjs',
+    '@tendriller/kit': './runtime/kit.mjs',
+  };
+  const runtimeFiles = new Map([
+    ['runtime/worker.mjs', Buffer.from('export function servePageWorker() {}')],
+    ['runtime/kit.mjs', Buffer.from('export const name = "Oxc";')],
+    ['importmap.json', Buffer.from(JSON.stringify({ imports }))],
+  ]);
+  const runtime = async () => ({ files: runtimeFiles, imports, treeRoot: (await publication.preparePublication(
+    [...runtimeFiles].map(([path, bytes]) => ({ path, bytes })))).treeRoot });
+  const files = new Map();
+  const put = (path, text) => files.set(path, { bytes: Buffer.from(text) });
+  put('tendril.json', JSON.stringify({ format: 'tendriller-page/v1', name: 'sample', entry: 'page.ts' }));
+  put('index.html', '<head></head><body><script type="module" src="./page.mjs"></script></body>');
+  put('page.ts', 'import { greet } from "./sub/greet.ts"; document.title = greet();');
+  put('domain.mjs', 'export const definition = {};');
+  put('sub/greet.ts', 'import { name } from "@tendriller/kit"; export function greet(): string { return name; }');
+  const commit = { sha: 'a'.repeat(40) };
+  const repo = { isPrivateLog: async () => false, readAllFiles: async () => ({ files, commit }), branches: async () => ({ defaultBranch: 'main' }) };
+  const context = { page: { applicationId: 'abc', name: 'sample', id: 'id', pageUrl: 'https://sample.example/' }, signer: { publicKey: 'key' },
+    readPrivate: async () => ({ applicationId: 'abc', publisherKey: 'key' }), service: 'https://example/' };
+  let output;
+  const run = async () => {
+    const started = performance.now();
+    const receipt = await runBuildTool('page_build', { engine: 'wasm' }, {
+      wasm, source, context, runtime, repo,
+      publication: { preparePublication(items) { output = new Map(items.map(item => [item.path, item.bytes])); return publication.preparePublication(items); } },
+    });
+    t.diagnostic('Wasm build ' + Math.round(performance.now() - started) + ' ms');
+    return receipt;
+  };
+  const first = await run();
+  const second = await run();
+  assert.equal(first.protocol, 'tendriller-page-build/v3-wasm');
+  assert.equal(first.treeRoot, second.treeRoot);
+  assert.match(first.compilerRef, /^cas:sha256-/);
+  assert.match(Buffer.from(output.get('worker.mjs')).toString(), /\.\/runtime\/worker\.mjs/);
+  assert.match(Buffer.from(output.get('sub/greet.mjs')).toString(), /\.\.\/runtime\/kit\.mjs/);
+  files.delete('sub/greet.ts');
+  await assert.rejects(run(), /Missing module/);
+});
+
+test('pin verification survives a CAS round-trip and rejects changed SDK mirror bytes', async t => {
+  const [{ buildRuntimeBundle, readRuntimeBundle, exportRuntimeBundle, loadRuntimeDirectory },
+    { mkdtemp, rm, writeFile }, { tmpdir }, { ContentAddressedStore }] = await Promise.all([
+      import('../../lib/runtime-bundle.mjs'), import('node:fs/promises'), import('node:os'), load('@chronolog/records'),
+    ]);
+  const directory = await mkdtemp(resolve(tmpdir(), 'tendril-runtime-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const mirror = resolve(directory, 'sdk');
+  const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
+  const sdk = await buildRuntimeBundle({
+    workspaceRoot: directory, cas, modules: ['@tendriller/kit'],
+    esbuild: { async build({ outdir }) {
+      return { outputFiles: [{ path: resolve(outdir, 'sdk-0.mjs'), contents: Buffer.from('export const name = "Kit"') }] };
+    } },
+  });
+  const loaded = await readRuntimeBundle(cas, sdk.treeRoot);
+  await exportRuntimeBundle(mirror, loaded);
+  assert.deepEqual((await loadRuntimeDirectory(mirror, sdk.treeRoot)).imports, sdk.imports);
+  await writeFile(resolve(mirror, 'runtime/sdk-0.mjs'), 'changed');
+  await assert.rejects(loadRuntimeDirectory(mirror, sdk.treeRoot), { code: 'runtime_tree_mismatch' });
+});
