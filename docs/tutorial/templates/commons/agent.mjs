@@ -9,15 +9,18 @@ export { definition, imports, topics };
 
 const POLL_MS = 3_000;
 const MACHINE_DOMAIN = 'os';
+// The machine everyone shares (a name no home can take)
+const COMMONS_MACHINE = 'commons';
 
 /**
  * The commons agent: the page's always-on device. It runs every machine command it folds and
  * attests the result (`derive: 'attest'`), so the tabs, which run no machine, take it from there.
  *
  * With chronolog-os next to it (`TENDRIL_SANDBOX_ROOT`, `../chronolog-os` or `~/chronolog-os`) it
- * also gives each home a machine: `vm/<name>` in the drive's domain, started from one headless
- * Linux image it boots once. Its owner runs commands there as their own Linux account, and the
- * files the command writes land on the shared drive under the home rule (`/mnt` is the drive).
+ * also starts the machines: `vm/commons`, which everyone shares, and `vm/<name>` for each home
+ * that asked for one of its own, in the drive's domain, from one headless Linux image it boots
+ * once. A command runs as its signer's own Linux account, and the files it writes land on the
+ * shared drive under the home rule (`/mnt` is the drive).
  */
 export async function openPage(context) {
   const owner = await openNativePage(context, { definition, imports, topics, derive: 'attest' });
@@ -52,24 +55,32 @@ export async function openPage(context) {
 
   const bound = topic => app.session.authority?.latest().registers.bindings?.has(topic) ?? false;
   const failed = new Map();
-  let stopped = false, working = false;
+  let stopped = false, working = false, sharedMade = false;
   const tick = async () => {
     if (stopped || working || !app.isAdministrator()) return;
     working = true;
     try {
+      // /shared exists from the start, so everyone can cd there
+      if (!sharedMade) {
+        const there = await app.query('vfs', { query: 'stat', arguments: { path: '/shared' } }).catch(() => null);
+        if (!there) await (await app.write('vfs', 'mkdir', { command: 'mkdir', arguments: { path: '/shared' } })).materialized();
+        sharedMade = true;
+      }
+      // The commons machine everyone shares, and a machine of their own for each home that asked
       const homes = (await app.query('vfs', { query: 'homes', arguments: {} })) ?? [];
-      for (const home of homes) {
+      const wanted = [COMMONS_MACHINE, ...homes.filter(h => h.machine).map(h => h.name)];
+      for (const name of wanted) {
         if (stopped) break;
-        const topic = machineTopic(home.name);
-        if (bound(topic) || (failed.get(home.name) ?? 0) > Date.now()) continue;
+        const topic = machineTopic(name);
+        if (bound(topic) || (failed.get(name) ?? 0) > Date.now()) continue;
         try {
           const checkpointRoot = await bootImage();
-          await createMachine(app, { name: home.name, checkpointRoot, domain: MACHINE_DOMAIN, drive: 'vfs' });
-          context.report({ machines: 'created', name: home.name });
+          await createMachine(app, { name, checkpointRoot, domain: MACHINE_DOMAIN, drive: 'vfs' });
+          context.report({ machines: 'created', name });
         } catch (error) {
-          // Try this home again in a minute
-          failed.set(home.name, Date.now() + 60_000);
-          context.report({ machines: 'failed', name: home.name, code: String(error?.code ?? error?.message ?? error).slice(0, 200) });
+          // Try this machine again in a minute
+          failed.set(name, Date.now() + 60_000);
+          context.report({ machines: 'failed', name, code: String(error?.code ?? error?.message ?? error).slice(0, 200) });
         }
       }
     } catch (error) {
