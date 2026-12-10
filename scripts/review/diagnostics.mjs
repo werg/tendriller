@@ -12,11 +12,13 @@ export function reviewNativeError(log, exitCode) {
   if (code) return nativeCodes.has(code) ? code : 'REDACTED_NATIVE_ERROR';
   return Number.isInteger(exitCode) ? 'EXIT_' + exitCode : undefined;
 }
-// Structured `/mcp` tool error codes (server/src/mcp-*.ts) a qualification may record; anything else is redacted.
-const mcpCodes = new Set(['rate_limited', 'quota', 'invalid_input', 'invalid_arguments', 'query_not_found', 'command_not_found',
-  'application_not_connected', 'application_uninitialized', 'authorization_revoked', 'insufficient_scope', 'read_not_permitted',
-  'write_not_permitted', 'operation_not_approved', 'operation_id_conflict', 'mcp_not_member', 'mcp_signer_mismatch',
-  'mcp_export_rejected', 'quota_exceeded', 'read_only', 'forbidden', 'not_found']);
+// Structured `/mcp` tool error codes (server/src/mcp-*.ts, `failure()` in mcp-gateway.ts) a qualification may record;
+// anything else is redacted. Keep it in step with the codes the hosted MCP participant raises for a tool call.
+const mcpCodes = new Set(['rate_limited', 'quota', 'quota_exceeded', 'mcp_unavailable', 'invalid_input', 'invalid_arguments', 'invalid_token',
+  'query_not_found', 'command_not_found', 'application_not_connected', 'application_uninitialized', 'authorization_revoked', 'insufficient_scope',
+  'read_not_permitted', 'write_not_permitted', 'operation_not_approved', 'operation_id_conflict', 'definition_invalid', 'execution_failed',
+  'hosted_cpu_budget', 'wrap_key_required', 'mcp_key_unwrap_failed', 'mcp_signer_mismatch', 'mcp_tool_unported', 'paranoid_hosted_mcp',
+  'cursor_invalid', 'unknown_agent_handle', 'sql_read_only', 'sql_topic_required', 'method_not_found', 'unknown_tool', 'read_only', 'forbidden', 'not_found']);
 export const reviewMcpCode = code => typeof code === 'string' ? (mcpCodes.has(code) ? code : 'redacted') : undefined;
 export const reviewError = error => ({ name: names.has(error?.name) ? error.name : 'Error',
   ...(Number.isInteger(error?.status) && error.status >= 100 && error.status <= 599 ? { httpStatus: error.status } : {}),

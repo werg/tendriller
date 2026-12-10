@@ -60,7 +60,8 @@ test('claim quota and rate errors retain allowlisted codes and numeric limits, n
 });
 test('a failed MCP call records only a known structured error code', () => {
   assert.equal(reviewMcpCode('rate_limited'), 'rate_limited');
-  assert.equal(reviewMcpCode('mcp_not_member'), 'mcp_not_member');
+  assert.equal(reviewMcpCode('hosted_cpu_budget'), 'hosted_cpu_budget');
+  assert.equal(reviewMcpCode('mcp_not_member'), 'redacted');
   assert.equal(reviewMcpCode('PRIVATE_CODE https://example.test/PRIVATE'), 'redacted');
   assert.equal(reviewMcpCode(undefined), undefined);
 });
