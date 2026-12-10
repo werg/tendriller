@@ -531,11 +531,20 @@ export async function runAgent(workspace, {
       entry.stopPeerLinks = owner.rtc?.onLinks?.(peerLinkReporter(value => report({ page: id, slug: entry.slug, ...value })));
       // `canAuthor` is data authoring (writer + epoch key). Chronolog's combined flag is also true
       // for a publisher that can only author control ops, which made agents report ready (and
-      // commands fail with EPOCH_KEY_MISSING) before their page keys arrived.
+      // commands fail with EPOCH_KEY_MISSING) before their page keys arrived. Deduplicate identical
+      // status ticks so sync/reconnect cycles never spam stdout/journald.
+      let lastStatusKey = null;
       entry.stopStatus = owner.session.onStatus(status => {
-        report({ page: id, slug: entry.slug,
-          canAuthor: status.canAuthorData ?? status.canAuthor, ...(status.canAuthorControl !== undefined ? { canAuthorControl: status.canAuthorControl } : {}),
-          ...(status.keyState ? { keyState: status.keyState } : {}), database: status.database });
+        const payload = {
+          canAuthor: status.canAuthorData ?? status.canAuthor,
+          ...(status.canAuthorControl !== undefined ? { canAuthorControl: status.canAuthorControl } : {}),
+          ...(status.keyState ? { keyState: status.keyState } : {}),
+          database: status.database,
+        };
+        const statusKey = JSON.stringify(payload);
+        if (statusKey === lastStatusKey) return;
+        lastStatusKey = statusKey;
+        report({ page: id, slug: entry.slug, ...payload });
       });
       monitorConversationDelivery(owner.session, { root: workspace.root, pageId: id, slug: entry.slug,
         declared: declaresConversation(owner.session.definition), signal: pageSignal,

@@ -963,6 +963,18 @@ export async function acknowledgeWorkspaceBroadcast(workspace, id) {
   return { acknowledged: true, id };
 }
 
+/** Sync current broadcasts and acknowledge every currently active matched notice at once. */
+export async function acknowledgeAllWorkspaceBroadcasts(workspace, { signal, now = Date.now() } = {}) {
+  const synced = await syncWorkspaceBroadcasts(workspace, { signal, now });
+  const ids = synced.active.map(item => item.id).filter(id => typeof id === 'string');
+  if (!ids.length) return { acknowledged: 0, ids: [], latest_seq: synced.latest_seq };
+  const state = await readBroadcastState(workspace);
+  const acked = new Set([...state.acknowledged, ...ids]);
+  const items = state.items.map(item => acked.has(item.id) ? { ...item, acknowledged: true } : item);
+  await saveBroadcastState(workspace, { ...state, acknowledged: [...acked], items });
+  return { acknowledged: ids.length, ids, latest_seq: synced.latest_seq };
+}
+
 const FALLOW_WORKSPACE_MS = 14 * 86_400_000;
 const ROLE_TO_PACKAGE = Object.freeze({
   sdk: '@tendriller/core',

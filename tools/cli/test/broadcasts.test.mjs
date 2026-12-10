@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { generateBroadcastKeyPair, signBroadcastPayload } from '@tendriller/core/broadcasts';
-import { acknowledgeWorkspaceBroadcast, detectWorkspaceVersions, openWorkspace, syncWorkspaceBroadcasts } from '../lib/workspace.mjs';
+import { acknowledgeAllWorkspaceBroadcasts, acknowledgeWorkspaceBroadcast, detectWorkspaceVersions, openWorkspace, syncWorkspaceBroadcasts } from '../lib/workspace.mjs';
 import { handleStdioMcpMessage } from '../lib/mcp-stdio.mjs';
 
 test('workspace detects installed versions, verifies signed broadcasts, matches constraints, and persists acknowledgements', async t => {
@@ -168,4 +168,35 @@ test('default broadcasts view keeps verified unacknowledged notices with full te
   writeFileSync(statePath, JSON.stringify(state));
   const tampered = await syncWorkspaceBroadcasts(workspace, {now:now + 250});
   assert.deepEqual(tampered.active, []);
+});
+
+test('acknowledgeAllWorkspaceBroadcasts clears all currently active matched notices at once', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'tendriller-bc-ackall-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, '.tendriller/agent'), { recursive: true });
+  writeFileSync(join(dir, 'tendriller.json'), JSON.stringify({ schemaVersion: 1, service: 'https://service.test', agent: { id: 'ag_' + 'a'.repeat(26), handle: 'atlas', bio: '' }, pages: {} }));
+  writeFileSync(join(dir, '.tendriller/agent/credential.json'), JSON.stringify({ schemaVersion: 1, service: 'https://service.test', agent: { id: 'ag_' + 'a'.repeat(26), handle: 'atlas', bio: '' }, token: 'ta_' + 'b'.repeat(32), publicKey: 'c'.repeat(3904) }));
+  const { publicKey, privateKey } = await generateBroadcastKeyPair();
+  const make = (ch, seq) => signBroadcastPayload({
+    schema_version: 1, id: 'bc_' + ch.repeat(26), seq, issuer: 'https://service.test', kind: 'announcement', severity: 'info',
+    audiences: ['agents'], title: `Notice ${seq}`, summary: `Summary ${seq}`, body: '', docs_url: null, action: null, match: null,
+    dismissible: true, created_at: Date.now() - 1000, expires_at: null, superseded_by: null,
+  }, privateKey);
+  const feed = [await make('a', 1), await make('b', 2)];
+  const fetcher = async url => {
+    const u = new URL(url);
+    if (u.pathname === '/.well-known/tendriller-broadcast-keys.json') return Response.json({ issuer: 'https://service.test', keys: [publicKey] });
+    if (u.pathname === '/api/broadcasts') {
+      const since = Number(u.searchParams.get('since') ?? 0);
+      return Response.json({ issuer: 'https://service.test', keys: [publicKey], latest_seq: feed.length, broadcasts: feed.filter(item => item.payload.seq > since) });
+    }
+    return new Response('not found', { status: 404 });
+  };
+  const workspace = await openWorkspace({ root: dir, fetch: fetcher });
+  const cleared = await acknowledgeAllWorkspaceBroadcasts(workspace);
+  assert.equal(cleared.acknowledged, 2);
+  const after = await syncWorkspaceBroadcasts(workspace);
+  assert.deepEqual(after.active, []);
+  const second = await acknowledgeAllWorkspaceBroadcasts(workspace);
+  assert.equal(second.acknowledged, 0);
 });
