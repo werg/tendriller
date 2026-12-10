@@ -168,7 +168,7 @@ async function boot() {
     } else if (data.mine) {
       status.replaceChildren('You are ', node('code', { textContent: myName }), '. Your home is ', node('code', { textContent: `/home/${myName}` }), '.');
     } else {
-      status.textContent = 'Pick a name to claim your home (or the name you claimed on another device).';
+      status.textContent = 'Pick a name: it is your home here, /home/<name>, and your Linux user on every machine.';
     }
     $('claim').hidden = !signedIn() || !canWrite() || Boolean(data.mine);
     $('home').hidden = !data.mine;
@@ -222,7 +222,12 @@ async function boot() {
     if (data.sharedShown) $('shared').append(node('li', {}, node('pre', { className: 'plan', style: 'width:100%', textContent: data.sharedShown.text ?? '(not text)' })));
   }
 
-  const short = path => myName && path?.startsWith(`/mnt/home/${myName}`) ? `~${path.slice(`/mnt/home/${myName}`.length)}` : (path ?? '');
+  // A directory as a shell prompt shows it to `user`: their home is ~, someone else's ~name
+  const short = (path, user = myName) => {
+    const home = /^[/]mnt[/]home[/]([^/]+)(.*)$/u.exec(path ?? '');
+    if (!home) return path ?? '';
+    return `~${home[1] === user ? '' : home[1]}${home[2]}`;
+  };
 
   function renderMachines() {
     const own = data.mine ? data.homes.find(h => h.name === myName) : null;
@@ -266,7 +271,7 @@ async function boot() {
       const meta = [entry.result && entry.result.exitCode !== 0 ? `exit ${entry.result.exitCode}` : null, entry.at ? ago(entry.at) : null].filter(Boolean).join(' · ');
       return node('div', { className: 'entry' },
         node('div', { className: 'line' },
-          node('span', { className: `who${entry.mine ? ' me' : ''}`, textContent: `${entry.user ?? 'someone'}@${machine}:${short(entry.command?.cwd ?? cwd) || '?'}$` }),
+          node('span', { className: `who${entry.mine ? ' me' : ''}`, textContent: `${entry.user ?? 'someone'}@${machine}:${short(entry.command?.cwd ?? cwd, entry.user) || '?'}$` }),
           node('span', { className: 'cmd', textContent: entry.command?.text ?? '(a command)' }),
           node('span', { className: 'meta', textContent: meta })),
         output,
@@ -303,9 +308,17 @@ async function boot() {
   }
 
   const live = createLiveView(session, derive, { onError: error => { $('status').textContent = `Not current: ${error.message}`; } });
-  live.subscribe(snapshot => { if (snapshot?.value) { data = snapshot.value; render(); } });
+  // Your home is the one your account claimed, on whichever device
+  const recognize = () => {
+    const home = names?.account ? data.homes.find(h => h.account === names.account) : null;
+    if (!home || home.name === myName) return;
+    myName = home.name;
+    localStorage.setItem(homeKey, myName);
+    void live.refresh();
+  };
+  live.subscribe(snapshot => { if (snapshot?.value) { data = snapshot.value; recognize(); render(); } });
   session.onStatus(status => { member = Boolean(status.canAuthor); render(); });
-  session.extensions?.call?.('name.state', [])?.then(state => { names = state; render(); }).catch(() => {});
+  session.extensions?.call?.('name.state', [])?.then(state => { names = state; recognize(); render(); }).catch(() => {});
 
   // Who is around: an open, visible page says so every two minutes (live signals need a role on
   // the log, which a visitor writing as a guest does not have)
