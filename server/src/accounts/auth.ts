@@ -1,6 +1,6 @@
 import { afterSignIn, safeReturn, type AccessMode } from "./access";
 import { servicePage } from "./ui";
-import { copyAttrs, renderCopyText, SITE_COPY } from "../site-copy";
+import { copyAttrs, escapeCopyHtml, renderCopyText, SITE_COPY } from "../site-copy";
 import type { Env } from "../env";
 import { errorResponse, json } from "../http";
 import { safeEqual, sha256Hex } from "../ids";
@@ -60,7 +60,7 @@ function client(env: Env, provider: Provider): { id: string; secret: string } | 
 }
 
 function safeLogoutReturn(value: string | null): string {
-  if (!value || !value.startsWith("/") || value.startsWith("//") || value.includes("\\") || /[\r\n]/.test(value)) return "/";
+  if (!value || !value.startsWith("/") || value.startsWith("//") || value.includes("\\") || /[\t\r\n]/.test(value)) return "/";
   return value;
 }
 
@@ -269,6 +269,13 @@ export async function routeAuth(req: Request, env: Env, url: URL): Promise<Respo
   if (path === "/auth/me" && req.method === "GET") {
     const session = await serviceSession(req, env);
     return session ? json(session) : errorResponse(401, "unauthorized", "Sign in first");
+  }
+  if (path === "/auth/logout" && req.method === "GET") {
+    // A page is a separate origin, and the logout POST needs the service's own Origin. Pages
+    // navigate here, and the person's confirmation submits the form from this origin. A GET
+    // never ends a session.
+    const returnTo = escapeCopyHtml(safeLogoutReturn(url.searchParams.get("return_to")));
+    return servicePage("Sign out", `<section class="card"><span class="eyebrow">Account</span><h1>Sign out of Tendriller?</h1><p class="lead">This signs this browser out of your Tendriller account. Your page data stays on this device.</p><form method="post" action="/auth/logout"><input type="hidden" name="return_to" value="${returnTo}"><div class="actions"><button type="submit">Sign out of Tendriller account</button><a class="button secondary" href="/dashboard">Cancel</a></div></form></section>`);
   }
   if (path === "/auth/logout" && req.method === "POST") {
     if (req.headers.get("Origin") !== new URL(publicBase(env)).origin) return errorResponse(403, "bad_origin", "Invalid logout origin");
