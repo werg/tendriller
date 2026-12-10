@@ -73,7 +73,7 @@ async function boot() {
   const canWrite = () => member || Boolean(names?.guestWrites);
   const signedIn = () => member || Boolean(names?.signedIn);
 
-  // A machine (`vm/<name>`, bound by the commons agent): its state, with its recent results
+  // A machine (`vm/<name>`, bound at setup): its state, with its recent results
   const machineOf = async (view, name) => {
     try { return await view.query(`vm/${name}`, null); } catch { return null; }
   };
@@ -83,11 +83,39 @@ async function boot() {
   const runsKey = `commons-runs:${configuration.pageId}`;
   let runs = stored(runsKey, []);
   const keepRuns = () => { runs = runs.slice(-60); localStorage.setItem(runsKey, JSON.stringify(runs)); };
-  // The machine everyone shares, and your directory on it. `mine`: your own session on it (memory
-  // kept between commands, only you run there); otherwise each command starts from the image.
+  // The machine everyone shares, and your directory on it:
+  // - `fresh`: each command starts from the image and publishes to the shared log
+  // - `mine`: your own durable session on the shared machine (memory kept between commands)
+  // - `local`: a local ephemeral branch (`session.branch({ domain: 'os' })`) kept only in this tab
+  //   until you choose to publish or reset it
   const modeKey = `commons-mode:${configuration.pageId}`;
   const machine = COMMONS;
-  let mode = localStorage.getItem(modeKey) === 'mine' ? 'mine' : 'fresh';
+  const savedMode = localStorage.getItem(modeKey);
+  let mode = savedMode === 'mine' || savedMode === 'local' ? savedMode : 'fresh';
+  let localBranch = null, localEntries = [], localBusy = false;
+  const ensureLocalBranch = async () => {
+    if (!localBranch) localBranch = await session.branch({ domain: 'os' });
+    return localBranch;
+  };
+  const resetLocalBranch = async () => {
+    if (localBranch) { await localBranch.close().catch(() => {}); localBranch = null; }
+    localEntries = [];
+    render();
+  };
+  const publishLocalBranch = async () => {
+    if (!localBranch || localBranch.pending.length === 0 || localBusy) return;
+    localBusy = true; render();
+    try {
+      const ops = await localBranch.publish({ attest: true });
+      for (const op of ops) await op.materialized();
+      localEntries = [];
+      await live.refresh();
+    } catch (error) {
+      say(`Could not publish local runs: ${explain(error)}.`);
+    } finally {
+      localBusy = false; render();
+    }
+  };
   const cwdKey = name => `commons-cwd:${configuration.pageId}:${name}`;
   const homeDir = () => myName ? `/mnt/home/${myName}` : '/mnt';
   const cwdOf = name => localStorage.getItem(cwdKey(name)) || homeDir();
@@ -255,27 +283,41 @@ async function boot() {
 
   function renderMachines() {
     const state = data.machines?.[machine] ?? null;
-    $('machine-mode').replaceChildren(...[['fresh', 'commons'], ['mine', 'my session']].map(([m, label]) => node('button', {
+    const modeButtons = [['fresh', 'commons'], ['mine', 'my session'], ['local', 'try locally']].map(([m, label]) => node('button', {
       type: 'button', className: m === mode ? 'on' : '', textContent: label,
       onclick: () => { mode = m; localStorage.setItem(modeKey, m); render(); },
-    })));
-    $('machine-about').textContent = mode === 'mine'
-      ? 'Your session on the commons machine: processes, /tmp and installed packages stay between your commands, and only you run here. Everyone still sees what ran.'
-      : 'One Linux machine for everyone: each person runs as their own user, /mnt is this drive, and everybody sees every command. Each command starts from the machine\'s image; your browser runs the commands you send.';
-    $('machine-state').textContent = state ? `· ${state.commands} command${state.commands === 1 ? '' : 's'} run` : '· not set up';
+    }));
+    const pendingCount = localBranch?.pending?.length ?? 0;
+    if (mode === 'local' && pendingCount > 0) {
+      modeButtons.push(
+        node('button', { type: 'button', className: 'primary', disabled: localBusy, textContent: localBusy ? 'Publishing…' : `Publish (${pendingCount})`, onclick: () => void publishLocalBranch() }),
+        node('button', { type: 'button', disabled: localBusy, textContent: 'Reset', onclick: () => void resetLocalBranch() }),
+      );
+    }
+    $('machine-mode').replaceChildren(...modeButtons);
+    $('machine-about').textContent = mode === 'local'
+      ? 'Local ephemeral branch in this tab: commands run against the real machine and keep /tmp and drive writes between steps without touching the shared log. Publish them when you want to share, or reset.'
+      : mode === 'mine'
+        ? 'Your session on the commons machine: processes, /tmp and installed packages stay between your commands, and only you run here. Everyone still sees what ran.'
+        : 'One Linux machine for everyone: each person runs as their own user, /mnt is this drive, and everybody sees every command. Each command starts from the machine\'s image; your browser runs the commands you send.';
+    $('machine-state').textContent = mode === 'local'
+      ? `· ${pendingCount} unpublished local command${pendingCount === 1 ? '' : 's'}`
+      : state ? `· ${state.commands} command${state.commands === 1 ? '' : 's'} run` : '· not set up';
     $('machine-form').hidden = !signedIn() || !canWrite();
     $('machine-run').disabled = !state;
-    $('machine-prompt').textContent = `${myName ?? 'you'}@${machine}:${short(cwdOf(machine))}$`;
+    $('machine-prompt').textContent = `${myName ?? 'you'}@${machine}${mode === 'local' ? '[local]' : ''}:${short(cwdOf(machine))}$`;
 
-    // The machine's recent results in log order, then what this browser sent that has none yet
+    // In local mode show local branch entries; otherwise show the shared machine transcript
     const mineById = new Map(runs.filter(r => r.machine === machine).map(r => [r.operationId, r]));
     const results = state?.results ?? [];
     const seen = new Set(results.map(r => r.operationId));
-    const entries = [
-      ...results.map(r => ({ id: r.operationId, result: r.result, command: commandText(r.command) ?? (mineById.has(r.operationId) ? { text: mineById.get(r.operationId).cmd, cwd: mineById.get(r.operationId).cwd } : null),
-        user: r.user ?? r.result?.user ?? null, at: r.timeMs ?? mineById.get(r.operationId)?.at ?? null, mine: mineById.has(r.operationId) })),
-      ...[...mineById.values()].filter(r => !seen.has(r.operationId)).map(r => ({ id: r.operationId, pending: !r.error, error: r.error ?? null, command: { text: r.cmd, cwd: r.cwd }, user: myName, at: r.at, mine: true })),
-    ];
+    const entries = mode === 'local'
+      ? localEntries
+      : [
+          ...results.map(r => ({ id: r.operationId, result: r.result, command: commandText(r.command) ?? (mineById.has(r.operationId) ? { text: mineById.get(r.operationId).cmd, cwd: mineById.get(r.operationId).cwd } : null),
+            user: r.user ?? r.result?.user ?? null, at: r.timeMs ?? mineById.get(r.operationId)?.at ?? null, mine: mineById.has(r.operationId) })),
+          ...[...mineById.values()].filter(r => !seen.has(r.operationId)).map(r => ({ id: r.operationId, pending: !r.error, error: r.error ?? null, command: { text: r.cmd, cwd: r.cwd }, user: myName, at: r.at, mine: true })),
+        ];
     const box = $('transcript');
     const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
     box.replaceChildren(...(entries.length ? entries.map(entry => {
@@ -284,7 +326,7 @@ async function boot() {
       const lines = text.split('\n');
       const long = lines.length > OUTPUT_LINES && !expanded.has(entry.id);
       const output = entry.error ? node('pre', { className: 'err', textContent: entry.error })
-        : entry.pending ? node('pre', { className: 'wait', textContent: entry.at && Date.now() - entry.at > WAIT_NOTE_MS ? 'no answer yet: the commons agent may be away' : 'running…' })
+        : entry.pending ? node('pre', { className: 'wait', textContent: entry.at && Date.now() - entry.at > WAIT_NOTE_MS ? 'still running…' : 'running…' })
         : entry.result ? node('pre', { className: entry.result.exitCode === 0 ? '' : 'err', textContent: long ? lines.slice(0, OUTPUT_LINES).join('\n') : text || '' })
         : null;
       const meta = [entry.result && entry.result.exitCode !== 0 ? `exit ${entry.result.exitCode}` : null, entry.at ? ago(entry.at) : null].filter(Boolean).join(' · ');
@@ -295,13 +337,42 @@ async function boot() {
           node('span', { className: 'meta', textContent: meta })),
         output,
         long ? node('button', { type: 'button', className: 'more', textContent: `show all ${lines.length} lines`, onclick: () => { expanded.add(entry.id); render(); } }) : null);
-    }) : [node('div', { className: 'empty', textContent: state ? 'Nothing has run here yet.' : 'The machine is starting.' })]));
+    }) : [node('div', { className: 'empty', textContent: mode === 'local' ? 'Try a command locally: nothing is sent to the shared log until you publish.' : state ? 'Nothing has run here yet.' : 'The machine is starting.' })]));
     if (atBottom) box.scrollTop = box.scrollHeight;
   }
 
   async function runOnMachine(name, cmd) {
     const topic = `vm/${name}`, cwd = cwdOf(name);
     const operationId = `vm.${crypto.randomUUID()}`;
+    if (mode === 'local') {
+      const entry = { id: operationId, pending: true, error: null, result: null, command: { text: cmd, cwd }, user: myName, at: Date.now(), mine: true };
+      localEntries.push(entry); render();
+      try {
+        const branch = await ensureLocalBranch();
+        const submitted = await branch.submit({
+          updates: [
+            { topic, command: 'run', input: { command: { argv: ['/bin/sh', '-c', WRAP, 'commons', cmd, cwd] }, ...(myName ? { session: myName } : {}) } },
+            { topic: 'vfs', command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic } } },
+          ],
+        });
+        entry.pending = false;
+        if (!submitted.accepted) {
+          const reason = submitted.outcomes.find(o => o.outcome !== 'accepted')?.reason ?? 'refused';
+          entry.error = explain({ code: String(reason).split(': ')[0], message: reason });
+        } else {
+          const vmState = submitted.states?.[topic];
+          const latest = Array.isArray(vmState?.results) ? vmState.results[vmState.results.length - 1] : null;
+          entry.result = latest?.result ?? null;
+          const moved = splitCwd(entry.result?.stdout).cwd;
+          if (moved) localStorage.setItem(cwdKey(name), moved);
+        }
+      } catch (error) {
+        entry.pending = false;
+        entry.error = explain(error);
+      }
+      render();
+      return;
+    }
     const run = { machine: name, cmd, cwd, operationId, at: Date.now() };
     runs.push(run); keepRuns(); render();
     try {

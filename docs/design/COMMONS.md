@@ -1,14 +1,14 @@
 # The commons: one shared computer on a log, with no agents
 
-> **Status:** built but not yet run end to end in a browser. Built: the commons template
-> (`docs/tutorial/templates/commons`) with:
+> **Status:** built across Chronolog, chronolog-os, and Tendriller (`docs/tutorial/templates/commons`):
 > - the shared machine, booted by a reducer, with homes and submitter-run commands;
-> - owned sessions;
-> - hooks.
+> - owned sessions and local ephemeral branches (`app.branch({ domain: 'os' })`, "try locally" mode with optional `publish()`);
+> - hooks;
+> - Git reducer integration (`chronolog/source` `applyFrom` + `/chronolog/source/*` + `git-remote-chronolog`).
 >
-> Not built: ephemeral runs (the live experience); Git reducer integration; a prebuilt boot
-> bundle (setup needs a chronolog-os checkout). The agent-hosted `linux-lobby` and
-> `linux-sandbox` templates were removed. They are to be rebuilt on this model.
+> Remaining: a prebuilt published boot bundle (setup currently needs a chronolog-os checkout),
+> per-user `source` branch bindings on home claim, and live browser E2E run. The agent-hosted
+> `linux-lobby` and `linux-sandbox` templates were removed. They are to be rebuilt on this model.
 
 ## Principles
 
@@ -52,22 +52,22 @@
     `accounts[principal].user === name`.
   - The drive's `homes` keeps only metadata (display name, time).
   - The page reads owners from the machine's users.
-- Inside the guest, a run's machine gets exactly these users (`USERS_SCRIPT`), and `/home` is the
-  drive's `/mnt/home`. The 9P server reports each home as its user's (`driveOwner`), so Linux
-  answers EACCES, not a rejected fact.
+- Inside the guest, `chronolog-execd` installs only the signer's Linux user in `/etc/passwd`
+  in-process (zero shell forks; other users resolve through `chronolog nscd` and are recorded in
+  the run's read set), and `/home` is bind-mounted once from `/mnt/home`. The 9P server reports
+  each home as its user's (`driveOwner`), so Linux answers EACCES, not a rejected fact.
 
-## The live experience: ephemeral runs (not built)
+## The live experience: local ephemeral branches (built)
 
 "Live machine" means the experience of one, not a running VM. Each thing you type is a `run`, a
 reducer over the log-backed machine state:
-- **Local:** the run is folded in your tab and not submitted. Nobody else sees it, and its drive
-  writes are discarded. For trying things.
-- **Shared:** the run is submitted, in your session (`run { session }`), so it keeps memory
-  between commands and others see the transcript.
-
-A terminal over these feels live: commands take about 1-2 s each, and a session continues where
-the last one stopped. Still to find: the Chronolog mechanism for a local fold that is never
-published (a local fork of the log, or a preview fold of an unsigned operation).
+- **Local (`try locally`):** backed by Chronolog's unified `session.branch({ domain: 'os' })`
+  (forwarded over `MessageChannel` from the page Worker). Commands fold locally over the real
+  `DomainFoldEngine`, keeping `/tmp`, memory, and drive writes across commands without touching the
+  shared log. When ready, `Publish` promotes the pending entries atomically back to the shared log
+  (reusing the derivations already computed locally), or `Reset` discards them.
+- **Shared (`my session` / `commons`):** the run is submitted to the log — in your owned session
+  (`run { session }`) or directly from the clean image — and everyone sees the transcript.
 
 ## Sessions as your own machine (built)
 
@@ -87,35 +87,29 @@ published (a local fork of the log, or a preview fold of an unsigned operation).
     because the wall is its own domain.
 - When no executable hook exists, nothing runs.
 
-## Git: reducer integration
+## Git: reducer integration (core built)
 
-What exists:
-- `chronolog/source` (Chronolog `packages/materializer/src/std/programs/source.mjs`): a Git
-  repository on the log, with exact commit objects, refs and per-branch `$publications` policies.
-  Branches can be personal, owned by an account.
+Built:
+- `chronolog/source` (`packages/materializer/src/std/programs/source.mjs`): Git repository on the
+  log with `applyFrom` for atomic multi-topic application alongside a VM command.
+- Source control files in the machine host (`/chronolog/source/{query,blob,put-blob,push}`,
+  `machine-host/log-port.mjs`) backed by `ctx.query` and `chronolog:cas`, with read-set recording
+  and `writes: ['source']` staging.
+- `git-remote-chronolog` in the guest image (`chronolog-cli/src/git_remote.rs`) speaking Git's
+  remote-helper protocol over `/mnt/chronolog/source/*`, verified end-to-end (`vm-git-source.test.mjs`:
+  `git init/commit/push` in ~2.9 s, trusting replica agreement, and fresh `git clone` back out of CAS).
 - `git-remote-tendril` (`tools/cli/lib/source-git.mjs`) and published branch views
-  (`docs/design/SOURCE_REMOTE_AND_BRANCH_VIEWS.md`): a personal branch's published UI is what
-  its owner sees.
+  (`docs/design/SOURCE_REMOTE_AND_BRANCH_VIEWS.md`).
 
-Plan: Git inside a run works the way `chronolog sql` does there.
-- Source control files in the machine host (`/chronolog/source/*`, like `log-port.mjs`'s
-  `db/*`): fetching refs and objects reads `chronolog/source` as the run's fact sees it, and the
-  reads are part of the claim.
-- A push stages source writes (`run { writes: ['source'] }`). A `chronolog/source` `applyFrom`
-  part in the same fact applies them, all or none, so the commit and the command are one fact.
-  This needs `applyFrom` on `chronolog/source` in Chronolog, like `chronolog/sql`'s.
-- `git-remote-chronolog` in the guest image speaks the remote-helper protocol over those files.
-- Each claimed home gets a personal branch `<user>`. A run can name a branch to check out.
-  Pushing to your branch rebuilds your published view of the page's UI. An administrator merges
-  into the default branch.
+Next: bind `source` in the commons template so each claimed home gets a personal branch `<user>`
+that rebuilds its owner's published UI view, with administrators merging into the default branch.
 
 ## Latency notes
 
-- End to end (submit → result in the browser) measured 2.4–3.7 s with the agent executing. Of
-  that, about 1.3–2.4 s was submit → result at the executing device, including the run. An
-  earlier 12 s didn't reproduce.
-- With submitters executing, the run happens before the fact is sent (in-fact claim), so others
-  see the result as soon as the fact syncs.
-- `LogApplicationSession.submit({ attest })` (Chronolog b1371066; default: the session's
-  `derive.attest`) carries the tab's claim in its own fact, not in a later claims-only fact.
-  Tendriller pins it.
+- Measured on Linux x86_64 (`chronolog-os` `f148691`, Chronolog `1fae500c`):
+  - Boot in a derivation: ~8–9.4 s.
+  - Warm sandboxed command: ~0.4 s; full attested round trip (`true`): ~1.0–1.1 s.
+  - Cold replica join taking an attested boot + executing 3 unattested commands: ~7.8 s (down from 28 s).
+  - End-to-end `git init + commit + push` inside Linux derivation: ~2.9 s.
+- With submitters executing, the run happens before the fact is sent (in-fact claim via
+  `LogApplicationSession.submit({ attest })`), so trusting peers see the result as soon as the fact syncs.
