@@ -410,7 +410,7 @@ test('passkey unlock: a keyring the owner set up opens the page on a new device 
   assert.equal((await owner.methods['admission.state']()).keyringEnroll, true);
   const enrolled = await owner.methods['admission.keyring.enroll'](secret, { scope: 'account' });
   assert.equal(enrolled.created, true);
-  assert.equal((await owner.methods['admission.keyring.enroll'](secret, { scope: 'account' })).created, false, 'Enrolling again is a no-op');
+  assert.deepEqual(await owner.methods['admission.keyring.enroll'](secret, { scope: 'account' }), { ...enrolled, created: false, repaired: false }, 'Enrolling again is a no-op');
   const listed = await owner.methods['admission.state']();
   assert.deepEqual(listed.keyrings, [{ publicKey: enrolled.keyring, scope: 'account' }]);
   assert.equal(listed.members.find(m => m.publicKey === enrolled.keyring)?.subject, 'keyring');

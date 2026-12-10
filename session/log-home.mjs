@@ -12,7 +12,7 @@ import { LogApplicationSession, MemoryBytesStore, connectLogService, effectiveRo
 import { openKeyBytes } from '../contract/key-envelope.mjs';
 import { keyringIdentity, recoveryEnrollmentId } from '../contract/keyring.mjs';
 import { admissionExtensions } from './log-admission.mjs';
-import { confirmMemberKeys, keyringsSettingUp, settingUpKeyring } from './log-member-keys.mjs';
+import { keyringsSettingUp, settingUpKeyring } from './log-member-keys.mjs';
 import { governed } from './log-governance.mjs';
 import { centralAccessRoute, setCentralAccess } from './log-central-access.mjs';
 export { centralAccessRoute };
@@ -392,8 +392,11 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
     return { removed: home.applied, ...(home.applied ? {} : { proposed: home.proposed }), removedFrom, pendingAccess, followingHome };
   }
   const contacts = homeGuardianExtensions(app, { links, accessHolder, route: guardianRoute });
+  /** Remove every recovery keyring but `except`; returns how many left (each removal rotates the page keys). */
   const removeRecoveryKeyrings = async (except = null) => {
-    for (const m of app.members()) if (m.accountId === RECOVERY_ACCOUNT && m.principalHex !== except) await app.removeMember(m.principalHex);
+    let removed = 0;
+    for (const m of app.members()) if (m.accountId === RECOVERY_ACCOUNT && m.principalHex !== except) { await app.removeMember(m.principalHex); removed += 1; }
+    return removed;
   };
   return {
     methods: {
@@ -432,18 +435,17 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
           }
           // Recovery counts as on (`homeRecoveryEnabled`) only once all of this has finished
           return settingUpKeyring(app, keyring.publicKeyHex, async () => {
-            if (!app.isMember(keyring.publicKeyHex)) {
-              // On an approval-required Home the code approves its own new device: its keyring is an
-              // owner (only owners admit owner devices), as the code is the owner's alone there
-              if (app.admissionMode === 'approval') {
-                await app.admitMember({ principalHex: keyring.publicKeyHex, role: 'owner', accountId: RECOVERY_ACCOUNT, wrapKeyHex: bytesToHex(keyring.wrapPublicKey) });
-              } else await app.enrollKeyring(keyring, RECOVERY_ACCOUNT);
-            }
+            // On an approval-required Home the code approves its own new device: its keyring is an
+            // owner (only owners admit owner devices), as the code is the owner's alone there.
+            // Enrolling again finishes an earlier attempt that stopped part way (Chronolog repairs it)
+            const enroll = () => app.enrollKeyring(keyring, RECOVERY_ACCOUNT, app.admissionMode === 'approval' ? { role: 'owner' } : {});
+            await enroll();
             // One code at a time: the previous keyring leaves (its groups rotate)
-            await removeRecoveryKeyrings(keyring.publicKeyHex);
-            // The host holds the keyring's wrap key and its lockboxes (an earlier attempt that stopped
-            // part way is finished here), so the code opens Home on a new device
-            await confirmMemberKeys(app, keyring.publicKeyHex, { keyring });
+            if (await removeRecoveryKeyrings(keyring.publicKeyHex) > 0) {
+              // The host holds the keyring's wrap key and the lockboxes of the epochs the removal
+              // started, so the code opens Home on a new device
+              await enroll();
+            }
             const enrollment = await recoveryEnrollmentId(keyring.publicKeyHex);
             await saveCopies(bytes, enrollment, { hosted, passkey });
             return { enrollment };

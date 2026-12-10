@@ -36,7 +36,7 @@ A person has one name, kept with their account: the last one they confirmed anyw
 
 ## Passkey keyrings (self-admission of the owner's devices)
 
-A **keyring** is a reader member (account `keyring:<scope>`, scope `account` or `page`) whose ML-DSA-65 and ML-KEM-768 keys derive from a passkey's WebAuthn PRF output (`contract/keyring.mjs`). `admission.keyring.enroll` admits it once and it publishes its own wrap key, so members seal it every epoch they hold; later rotations seal to its public keys with no passkey prompt. `admission.keyring.unlock` lets a signed-in device of the owner's account take the keys sealed to the keyring with no other member online, and `admission.keyring.remove` removes the keyring and rotates the keys.
+A **keyring** is a reader member (account `keyring:<scope>`, scope `account` or `page`) whose ML-DSA-65 and ML-KEM-768 keys derive from a passkey's WebAuthn PRF output (`contract/keyring.mjs`). `admission.keyring.enroll` admits it once with its wrap key, so members seal it every epoch they hold (enrolling again repairs a set-up that stopped part way); later rotations seal to its public keys with no passkey prompt. `admission.keyring.unlock` lets a signed-in device of the owner's account take the keys sealed to the keyring with no other member online, and `admission.keyring.remove` removes the keyring and rotates the keys.
 
 Keyrings are **off on a Paranoid page** (turning on Paranoid removes them and rotates keys). See [Passkey unlock](PASSKEY_UNLOCK.md) and `tendril page passkey`.
 

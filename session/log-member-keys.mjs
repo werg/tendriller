@@ -2,17 +2,16 @@
 // Home recovery code, central access) is shown as on only once the host has stored its admission,
 // its wrap key and a lockbox of every key group it holds.
 //
-// Chronolog's `admitMember` / `enrollKeyring` already wait for the device's key delivery. Two cases
-// remain, and both are handled here:
-// - an enrollment that failed part way (the admission settled, the wrap key or the lockboxes did
-//   not) leaves a keyring on the log without keys, and enrolling again finds it already a member;
-//   `confirmMemberKeys` then finishes what is missing and checks the host holds it all, instead of
-//   answering "done";
+// A keyring whose secret this device holds (a passkey, Home's keyring, a recovery code) is enrolled
+// with Chronolog's `enrollKeyring`, which is idempotent and repairing: enrolling again stores the
+// wrap key or lockboxes the host lacks (one the host lost included), checks each lockbox opens with
+// the keyring's keys, and answers only once the host holds them all (else `MEMBER_KEYS_NOT_STORED`;
+// a slot holding something else is refused, never replaced). Two cases remain, handled here:
+// - central access, whose keyring's secret is the host's: `confirmMemberKeys` checks, by the
+//   host's lockbox presence, that it holds a lockbox of every group the keyring holds;
 // - while an enrollment runs, and after one failed, the log already names the keyring: the
 //   admission state marks it `settingUp` (`keyringsSettingUp`), so views keep "Setting up…" (or offer
 //   to try again) instead of "on".
-import { bytesToHex } from '@chronolog/peer-session';
-
 const refused = (code, message) => Object.assign(new Error(message), { code });
 
 /** Per session: keyrings this device started enrolling and has not confirmed yet, and who listens. */
@@ -55,17 +54,12 @@ export async function settingUpKeyring(app, principalHex, work) {
 
 /**
  * Wait until the host holds what the member `principalHex` needs to open what it holds: its wrap
- * key on the log (published now with `keyring`, the member's own identity, when it is missing) and a
- * lockbox of the current epoch of every key group it holds that this device can key. A sync
- * delivers any missing lockbox; anything still missing afterwards throws
+ * key on the log and a lockbox of the current epoch of every key group it holds that this device can
+ * key. A sync delivers any missing lockbox; anything still missing afterwards throws
  * `MEMBER_KEYS_NOT_STORED`, so the caller can show the error and let the person try again.
  */
-export async function confirmMemberKeys(app, principalHex, { keyring = null } = {}) {
+export async function confirmMemberKeys(app, principalHex) {
   const registers = () => app.session.authority?.latest().registers;
-  if (!registers()?.wrapKeys.get(principalHex) && keyring?.publicKeyHex === principalHex) {
-    const res = await app.session.submitAuthorityAs(keyring, [{ relation: 'wrap_key', wrapKeyHex: bytesToHex(keyring.wrapPublicKey) }]);
-    if (!res.ok) throw refused(res.code ?? 'MEMBER_KEYS_NOT_STORED', `The host did not take the keyring's key (${res.code ?? 'refused'}). Try again.`);
-  }
   await app.sync();
   const regs = registers();
   if (!regs?.wrapKeys.get(principalHex)) throw refused('MEMBER_KEYS_NOT_STORED', 'The host does not have the keyring\'s key yet. Check your connection and try again.');
