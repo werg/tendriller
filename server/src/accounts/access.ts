@@ -9,13 +9,32 @@ import { listAccountPages, listSharedPages } from '../page-lifecycle';
 import { sealHostConfigSecret, unsealHostConfigSecret } from '../oauth-outbound/crypto';
 import { requireWritesOpen } from '../service-state';
 import { provisionHomeWithSteward, resolvePersonalHome } from '../steward';
-import { servicePage } from './ui';
+import { icon, servicePage } from './ui';
 
 export type AccessMode = 'separate' | 'setting-up' | 'unified';
+type SetupMethod = 'hosted' | 'private' | 'contacts';
 const chooser = '/dashboard/access';
 const setupLifetimeSeconds = 86400;
 const resumeContext = (account: string, flow: string) => JSON.stringify(['home-setup-return/v1', account, flow]);
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
+
+function parseSetupMethod(value: string | null): SetupMethod | null {
+  return value === 'hosted' || value === 'private' || value === 'contacts' ? value : null;
+}
+
+async function destinationLabel(env: Env, account: string, next: string): Promise<string | null> {
+  if (['/home', '/dashboard', '/'].includes(next)) return null;
+  const requested = new URL(next, 'https://service.invalid');
+  if (requested.pathname.startsWith('/invite/')) return 'your invitation';
+  if (requested.pathname === '/auth/page') {
+    const name = await env.ACCOUNTS.prepare(`SELECT t.name FROM tendrils t JOIN accounts a ON a.id = ?
+      WHERE t.id = ? AND (t.owner_account = a.id OR (t.owner_account IS NULL AND lower(t.intended_owner) = lower(a.email)))`)
+      .bind(account, requested.searchParams.get('tendril')).first<string>('name');
+    return name || 'your Tendril';
+  }
+  if (requested.pathname === '/fork') return 'your Tendril';
+  return null;
+}
 
 export function safeReturn(value: string | null): string {
   if (!value?.startsWith('/') || value.startsWith('//') || /[\\\u0000-\u001f\u007f]/u.test(value)) return '/dashboard';
@@ -57,21 +76,127 @@ function redirect(location: string, cookie?: string) {
   return new Response(null, {status:303, headers});
 }
 
-async function choices(env: Env, next: string, pending: boolean, problem = '') {
+const ACCESS_CSS = `
+.access-stage{max-width:31rem;margin:clamp(1.25rem,8vh,5rem) auto;display:grid;gap:1.5rem;padding:clamp(1.5rem,5vw,2.5rem);border-radius:1.35rem;border:1px solid var(--line);background:var(--surface);box-shadow:var(--shadow)}
+.access-head{display:grid;gap:.55rem}
+.access-eyebrow{display:inline-flex;align-items:center;gap:.4rem;width:fit-content;padding:.22rem .65rem;border-radius:999px;font-size:.74rem;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--green);background:var(--green-soft)}
+.access-head h1{font-size:clamp(1.45rem,3.6vw,1.85rem);line-height:1.15;letter-spacing:-.02em;margin:0;text-wrap:balance}
+.access-lead{margin:0;color:var(--muted);font-size:.96rem;line-height:1.5}
+.access-alert{margin:0;padding:.75rem .95rem;border-radius:.8rem;background:var(--danger-soft);border:1px solid var(--danger-border);color:var(--danger);font-size:.92rem}
+.access-list{display:grid;gap:.75rem}
+.access-form{margin:0}
+.access-stage button.access-opt{display:grid;grid-template-columns:2.4rem minmax(0,1fr) auto;align-items:center;gap:.9rem;width:100%;padding:1rem 1.05rem;text-align:left;font:inherit;font-weight:400;white-space:normal;color:var(--ink);background:var(--surface-2);border:1px solid var(--line);border-radius:1rem;cursor:pointer;box-shadow:none;transition:border-color .16s ease,background .16s ease,transform .14s ease,box-shadow .16s ease}
+.access-stage button.access-opt:hover{border-color:var(--green);background:color-mix(in srgb,var(--green) 8%,var(--surface-2));transform:translateY(-1px);box-shadow:var(--shadow-sm)}
+.access-stage button.access-opt:focus-visible{outline:2px solid var(--green);outline-offset:2px}
+.access-stage button.access-opt.primary{border-color:color-mix(in srgb,var(--green) 50%,var(--line));background:color-mix(in srgb,var(--green) 9%,var(--surface))}
+.access-stage button.access-opt.primary:hover{border-color:var(--green);background:color-mix(in srgb,var(--green) 14%,var(--surface))}
+.access-stage button.access-opt.compact{padding:.85rem .95rem;background:transparent}
+.access-stage button.access-opt.compact:hover{background:color-mix(in srgb,var(--green) 7%,var(--surface-2))}
+.access-stage button.access-opt[disabled]{opacity:.68;cursor:progress;transform:none}
+.access-ico{display:grid;place-items:center;width:2.4rem;height:2.4rem;border-radius:.75rem;background:var(--surface);border:1px solid var(--line);color:var(--muted);flex-shrink:0}
+button.access-opt.primary .access-ico{background:var(--green-soft);border-color:color-mix(in srgb,var(--green) 35%,transparent);color:var(--green)}
+.access-ico .icon{width:1.15rem;height:1.15rem}
+.access-copy{display:grid;gap:.24rem;min-width:0}
+.access-title{display:flex;align-items:center;flex-wrap:wrap;gap:.45rem;font-weight:660;font-size:.99rem;line-height:1.25;color:var(--ink)}
+.access-badge{padding:.12rem .54rem;border-radius:999px;font-size:.71rem;font-weight:680;color:var(--on-accent,#fff);background:var(--green);letter-spacing:.01em}
+.access-desc{color:var(--muted);font-size:.87rem;line-height:1.45;white-space:normal;overflow-wrap:anywhere}
+.access-arrow{color:var(--faint);transition:transform .16s ease,color .16s ease;display:grid;place-items:center;flex-shrink:0}
+.access-arrow .icon{width:1.05rem;height:1.05rem;transform:rotate(-90deg)}
+button.access-opt:hover .access-arrow{color:var(--green);transform:translateX(2px)}
+.access-more{border-top:1px solid var(--line);padding-top:1rem}
+.access-more summary{display:flex;align-items:center;justify-content:space-between;gap:.5rem;list-style:none;cursor:pointer;color:var(--muted);font-size:.9rem;font-weight:580;padding:.2rem 0;user-select:none}
+.access-more summary::-webkit-details-marker{display:none}
+.access-more summary:hover{color:var(--ink)}
+.access-more summary .icon{width:1rem;height:1rem;flex-shrink:0;transition:transform .18s ease}
+.access-more[open] summary .icon{transform:rotate(180deg)}
+.access-more-body{display:grid;gap:.7rem;margin-top:.85rem}
+.access-notes{margin:.35rem 0 0;padding:1rem 1.05rem;border-radius:.9rem;background:var(--surface-2);border:1px solid var(--line);display:grid;gap:.75rem;font-size:.84rem;line-height:1.52;color:var(--muted)}
+.access-notes h2{margin:0;font-size:.76rem;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:var(--ink)}
+.access-notes p{margin:0}
+.access-notes strong{color:var(--ink);font-weight:630}
+.access-skip{justify-self:start;font-size:.88rem;color:var(--muted);text-decoration:none;padding:.25rem 0}
+.access-skip:hover{color:var(--ink);text-decoration:underline}
+`;
+
+const ACCESS_SCRIPT = `<script>(()=>{document.querySelectorAll('.access-form').forEach(f=>{f.addEventListener('submit',()=>{const btn=f.querySelector('.access-opt');const desc=btn?.querySelector('.access-desc');if(desc)desc.textContent=btn.dataset.busy||'Opening…';document.querySelectorAll('.access-opt').forEach(b=>{if(b!==btn)b.disabled=true;});});});})();</script>`;
+
+async function choices(env: Env, account: string, next: string, pending: boolean, problem = '') {
   const target = new URL(next, publicBase(env));
   const customHost = target.pathname === '/auth/page' && target.searchParams.get('host')
     ? await isAllowedPageHost(env, target.searchParams.get('host'), target.searchParams.get('tendril') ?? '') : null;
-  const form = (value: string, label: string, secondary = false) => `<form method="post" action="${chooser}">
-    <input type="hidden" name="next" value="${escapeHtml(next)}"><input type="hidden" name="choice" value="${value}">
-    <button class="${secondary ? 'secondary ' : ''}lg" type="submit">${label}</button></form>`;
-  return servicePage('Your Tendril access', `<section class="card access-choice"><h1>${pending ? 'Finish setting up your Home' : 'How would you like to access your Tendrils?'}</h1>
-    ${problem ? `<p role="alert">${escapeHtml(problem)}</p>` : ''}
-    <div><p>${pending ? 'Open your Personal Home to choose how you’ll get back in on a new device.' : 'A Personal Home gives you one place to open your pages and one way to recover access to the Tendrils you connect.'}</p>
-    ${form('home', pending ? 'Continue setup' : 'Use one Personal Home')}</div>
-    <div class="alternative">${pending ? `<a href="${escapeHtml(next === '/dashboard' || next === '/home' ? '/dashboard/pages' : next)}">Continue without finishing setup</a>` :
-    `<p>Prefer to approve devices and manage recovery for each page yourself? You can add a Home later.</p>${form('separate', 'Manage each Tendril separately', true)}`}</div></section>`, '', 200, {
-      footer:'', formAction:authFormAction(env, customHost ? pageOriginForHost(env, customHost) : null), extraCss:'.access-choice{max-width:36rem;margin:clamp(1rem,7vh,5rem) auto;display:grid;gap:1.6rem;padding:clamp(1.35rem,5vw,3rem)}.access-choice h1{line-height:1.1;margin:0;text-wrap:balance}.access-choice p{margin:0 0 1rem}.alternative{border-top:1px solid var(--line);padding-top:1.4rem}.access-choice button{white-space:normal}'
-    });
+  const label = await destinationLabel(env, account, next);
+  const heading = pending
+    ? 'Finish setting up access'
+    : label
+      ? `One quick step before ${label}`
+      : 'How should your devices open your pages?';
+  const optionCard = (opts: {
+    id: string; choice: 'home' | 'separate'; method?: SetupMethod; ico: string; title: string;
+    desc: string; badge?: string; primary?: boolean; compact?: boolean; busy: string;
+  }) => `<form class="access-form" method="post" action="${chooser}">
+    <input type="hidden" name="next" value="${escapeHtml(next)}">
+    <input type="hidden" name="choice" value="${opts.choice}">
+    ${opts.method ? `<input type="hidden" name="method" value="${opts.method}">` : ''}
+    <button class="access-opt${opts.primary ? ' primary' : ''}${opts.compact ? ' compact' : ''}" type="submit" aria-label="${escapeHtml(opts.title)}" aria-describedby="${opts.id}" data-busy="${escapeHtml(opts.busy)}">
+      <span class="access-ico" aria-hidden="true">${icon(opts.ico)}</span>
+      <span class="access-copy">
+        <span class="access-title">${escapeHtml(opts.title)}${opts.badge ? `<span class="access-badge">${escapeHtml(opts.badge)}</span>` : ''}</span>
+        <span class="access-desc" id="${opts.id}">${escapeHtml(opts.desc)}</span>
+      </span>
+      <span class="access-arrow" aria-hidden="true">${icon('chevron')}</span>
+    </button></form>`;
+  const skipTarget = next === '/dashboard' || next === '/home' ? '/dashboard/pages' : next;
+  return servicePage('Set up access', `<section class="access-stage">
+    <div class="access-head">
+      <span class="access-eyebrow">${pending ? 'Almost there' : 'One-time setup'}</span>
+      <h1>${escapeHtml(heading)}</h1>
+      <p class="access-lead">Pick how your private pages stay unlocked across your devices. You can change this later.</p>
+    </div>
+    ${problem ? `<p class="access-alert" role="alert">${escapeHtml(problem)}</p>` : ''}
+    <div class="access-list">
+      ${optionCard({
+        id: 'opt-hosted', choice: 'home', method: 'hosted', ico: 'sparkles',
+        title: 'Sign in and it opens', badge: 'Recommended', primary: true,
+        desc: 'Easiest. Open your pages from any device you sign into.',
+        busy: 'Setting up automatic sign-in…',
+      })}
+      ${optionCard({
+        id: 'opt-private', choice: 'home', method: 'private', ico: 'shield',
+        title: 'Only I hold the key',
+        desc: 'Strongest privacy. Unlock new devices with a passkey or code.',
+        busy: 'Setting up your private key…',
+      })}
+    </div>
+    <details class="access-more">
+      <summary><span>More options &amp; how this works</span>${icon('chevron')}</summary>
+      <div class="access-more-body">
+        ${optionCard({
+          id: 'opt-contacts', choice: 'home', method: 'contacts', ico: 'users', compact: true,
+          title: 'Trusted contacts',
+          desc: 'Let people you trust help you back in if you lose your devices.',
+          busy: 'Opening trusted contacts…',
+        })}
+        ${pending
+          ? `<a class="access-skip" href="${escapeHtml(skipTarget)}">Skip for now and continue${label ? ` to ${escapeHtml(label)}` : ''}</a>`
+          : optionCard({
+              id: 'opt-separate', choice: 'separate', ico: 'layers', compact: true,
+              title: 'Manage each page separately',
+              desc: 'Skip the shared keyring and approve devices page by page.',
+              busy: 'Opening…',
+            })}
+        <div class="access-notes">
+          <h2>How this works</h2>
+          <p><strong>What gets set up:</strong> Choosing one of the options above creates your Personal Home — a private keyring and page list that keeps your pages unlocked across your phone and computer without entering codes for each page.</p>
+          <p><strong>Sign in and it opens:</strong> Tendriller stores an encrypted backup of your keyring and unlocks it automatically whenever you sign in. It’s the smoothest choice, though it means the service itself could theoretically open that backup.</p>
+          <p><strong>Only I hold the key:</strong> Only your devices hold the key, protected by a synced passkey (such as Face ID, Touch ID, or a password manager) or a written recovery code. Tendriller cannot read your private pages — and cannot recover them if you lose both your devices and your code.</p>
+          <p><strong>Trusted contacts:</strong> Pick two or three people you trust who use Tendriller. Together they can approve a new device after a 24-hour waiting period during which any of your devices can cancel. They never see your data.</p>
+          <p><strong>Manage each page separately:</strong> Skips Personal Home altogether. Each page manages its own devices and recovery independently; you can turn on Personal Home later in settings.</p>
+        </div>
+      </div>
+    </details>
+  </section>`, ACCESS_SCRIPT, 200, {
+    nav: '', footer: '', formAction: authFormAction(env, customHost ? pageOriginForHost(env, customHost) : null), extraCss: ACCESS_CSS,
+  });
 }
 
 async function separateDashboard(env: Env, account: string, cursor: string | null) {
@@ -121,7 +246,7 @@ export async function accessPage(req: Request, env: Env, account: string, url: U
   if (req.method === 'GET') {
     if (mode === 'unified') return redirect(url.searchParams.has('next')
       ? safeReturn(url.searchParams.get('next')) : await accountLanding(env, account));
-    return choices(env, safeReturn(url.searchParams.get('next')), mode === 'setting-up');
+    return choices(env, account, safeReturn(url.searchParams.get('next')), mode === 'setting-up');
   }
   if (req.method !== 'POST') throw new HttpError(405, 'method_not_allowed');
   checkOrigin();
@@ -133,6 +258,7 @@ export async function accessPage(req: Request, env: Env, account: string, url: U
     return redirect(next);
   }
   if (form.get('choice') !== 'home') throw new HttpError(400, 'invalid_access_choice');
+  const method = parseSetupMethod(form.get('method'));
   if (mode === 'unified') return redirect(next);
   const saved = encodeURIComponent(JSON.stringify([account, next]));
   if (saved.length > 3800) throw new HttpError(400, 'return_link_too_long');
@@ -144,11 +270,11 @@ export async function accessPage(req: Request, env: Env, account: string, url: U
   if (!home) {
     const now = Date.now(), lease = now + 120_000;
     const lock = await env.ACCOUNTS.prepare('UPDATE accounts SET home_setup_lease = ? WHERE id = ? AND (home_setup_lease IS NULL OR home_setup_lease < ?)').bind(lease, account, now).run();
-    if (!lock.meta.changes) return choices(env, next, true, 'Your Home is being prepared in another tab. Continue setup in a moment.');
+    if (!lock.meta.changes) return choices(env, account, next, true, 'Your Home is being prepared in another tab. Continue setup in a moment.');
     try {
       home = (await provisionHomeWithSteward(env, {accountId:account})).open_url;
     } catch (error) {
-      return choices(env, next, true, error instanceof HttpError ? error.message : 'Your Home could not be prepared. Please try again.');
+      return choices(env, account, next, true, error instanceof HttpError ? error.message : 'Your Home could not be prepared. Please try again.');
     } finally {
       await env.ACCOUNTS.prepare('UPDATE accounts SET home_setup_lease = NULL WHERE id = ? AND home_setup_lease = ?').bind(account, lease).run();
     }
@@ -157,18 +283,14 @@ export async function accessPage(req: Request, env: Env, account: string, url: U
   const flow = crypto.randomUUID();
   const destination = new URL(home, url);
   if (['/home', '/dashboard', '/'].includes(next)) {
-    destination.hash = 'access-setup=home';
+    const homeFragment = new URLSearchParams({'access-setup': 'home'});
+    if (method) homeFragment.set('method', method);
+    destination.hash = homeFragment.toString();
     return redirect(destination.href);
   }
-  const requested = new URL(next, url);
-  let label = requested.pathname.startsWith('/invite/') ? 'your invitation' : 'Home';
-  if (requested.pathname === '/auth/page') {
-    const name = await env.ACCOUNTS.prepare(`SELECT t.name FROM tendrils t JOIN accounts a ON a.id = ?
-      WHERE t.id = ? AND (t.owner_account = a.id OR (t.owner_account IS NULL AND lower(t.intended_owner) = lower(a.email)))`)
-      .bind(account, requested.searchParams.get('tendril')).first<string>('name');
-    label = name || 'your Tendril';
-  } else if (requested.pathname === '/fork') label = 'your Tendril';
+  const label = (await destinationLabel(env, account, next)) ?? 'Home';
   const fragment = new URLSearchParams({'access-setup':flow, to:label.slice(0, 100)});
+  if (method) fragment.set('method', method);
   // A cross-site trip to Home can lose the temporary service cookie. Pass only an
   // encrypted, short-lived continuation; the target may include a private link key.
   // Keep the cookie for currently published Home bundles that don't forward resume.

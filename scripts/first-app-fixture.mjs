@@ -250,7 +250,9 @@ export function startAgentProgram({ cwd, preload, cli, env = {}, events, maxEven
 /** Keep fixture pages independently enrolled for peer and reconnect checks. */
 export async function chooseSeparateAccess(page) {
   if (new URL(page.url()).pathname === '/dashboard/access') {
-    await page.getByRole('button', { name: 'Manage each Tendril separately', exact: true }).click();
+    const more = page.locator('details.access-more > summary');
+    if (await more.count()) await more.click();
+    await page.getByRole('button', { name: 'Manage each page separately', exact: true }).click();
   }
 }
 

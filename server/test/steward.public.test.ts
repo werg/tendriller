@@ -24,11 +24,20 @@ describe('Personal Home', () => {
 
     const firstVisit = await req('/dashboard', { headers: { Cookie: owner.cookie }, redirect: 'manual' });
     expect(firstVisit.headers.get('Location')).toBe('/dashboard/access');
+    const chooserPage = await req('/dashboard/access?next=' + encodeURIComponent('/auth/page?tendril=abcdefghijkl&key=secret'), {
+      headers: { Cookie: owner.cookie },
+    });
+    expect(chooserPage.status).toBe(200);
+    const chooserHtml = await chooserPage.text();
+    expect(chooserHtml).toContain('Sign in and it opens');
+    expect(chooserHtml).toContain('Only I hold the key');
+    expect(chooserHtml).toContain('More options &amp; how this works');
     const target = '/auth/page?tendril=abcdefghijkl&key=secret';
     const consent = await req('/dashboard/access', {method:'POST', headers:{Cookie:owner.cookie,Origin:BASE},
-      body:new URLSearchParams({choice:'home',next:target}).toString(), redirect:'manual'});
+      body:new URLSearchParams({choice:'home',method:'hosted',next:target}).toString(), redirect:'manual'});
     const home = new URL(consent.headers.get('Location')!);
     expect(home.href).not.toContain('secret');
+    expect(new URLSearchParams(home.hash.slice(1)).get('method')).toBe('hosted');
     const finish = '/dashboard/access/finish?flow=' + new URLSearchParams(home.hash.slice(1)).get('access-setup');
     const setupCookie = consent.headers.get('Set-Cookie')!.split(';')[0];
     const returned = await req(finish,{headers:{Cookie:owner.cookie + '; ' + setupCookie}, redirect:'manual'});

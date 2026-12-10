@@ -30,7 +30,9 @@ export async function authorizeReview(context, access, { step = () => {} } = {})
   step('open reviewer account pages');
   await page.waitForURL(url => url.origin === origin && ['/dashboard/pages', '/dashboard/access'].includes(url.pathname));
   if (new URL(page.url()).pathname === '/dashboard/access') {
-    await page.getByRole('button', { name: 'Manage each Tendril separately', exact: true }).click();
+    const more = page.locator('details.access-more > summary');
+    if (await more.count()) await more.click();
+    await page.getByRole('button', { name: 'Manage each page separately', exact: true }).click();
     await page.waitForURL(url => url.origin === origin && url.pathname === '/dashboard/pages');
   }
   step('discover OAuth resource');

@@ -29,7 +29,8 @@ describe("local dev and self-hosted password sign-in", () => {
     expect(choice.searchParams.get("next")).toBe(next);
     const get = (path: string) => route(new Request(new URL(path, origin), {headers:{Cookie:cookie}}), local);
     const body = await (await get(choice.href)).text();
-    expect(body).toContain("Use one Personal Home");
+    expect(body).toContain("Sign in and it opens");
+    expect(body).toContain("Only I hold the key");
     expect(body).not.toContain("Store recovery with my account");
     const submit = (headers: Record<string,string>) => postForm(origin + "/dashboard/access", {choice:"separate",next}, local, {Cookie:cookie,...headers});
     expect((await submit({Origin:"https://another.example"})).status).toBe(403);

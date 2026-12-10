@@ -1,27 +1,34 @@
 import {adoptDesign, el} from '@tendriller/kit/ui/design';
 import {observeAdmission} from '@tendriller/kit/connection';
-import {accountGet, accountNameCall, accountPost} from './account-api.mjs';
-import {mountNameLine} from '@tendriller/kit/helpers/name-line';
+import {accountGet, accountPost} from './account-api.mjs';
 
-export async function startSetup(flow, destination, resume = null) {
+function parseMethod(value) {
+  return value === 'hosted' || value === 'private' || value === 'contacts' ? value : null;
+}
+
+export async function startSetup(flow, destination, resume = null, requestedMethod = null) {
   adoptDesign(document);
-  const continueLabel = 'Continue to ' + destination;
-  const leaveLink = el('a.ds-btn.secondary', continueLabel);
+  const initialMethod = parseMethod(requestedMethod);
+  const continueLabel = flow === 'home' ? 'Skip for now' : `Skip and open ${destination}`;
   const finish = new URL('/dashboard/access/finish', document.querySelector('meta[name="tendriller-service-origin"]').content);
   finish.searchParams.set('flow', flow);
   if (flow !== 'home' && resume?.startsWith('enc:v1:') && resume.length <= 6000) finish.searchParams.set('resume', resume);
   const homeUrl = new URL(location.href);
   homeUrl.hash = '';
-  leaveLink.href = flow === 'home' ? homeUrl.href : finish.href;
   let left = false, setupFailed = false, stopAdmission;
+
+  const leaveLink = el('a.home-first-run-skip', {href: flow === 'home' ? homeUrl.href : finish.href}, continueLabel);
   leaveLink.onclick = event => { event.preventDefault(); void leave().catch(failed); };
-  const status = el('p.ds-muted', {role:'status'}, 'Opening your Home on this device…');
+
+  const heading = el('h1', initialMethod === 'hosted' ? 'Setting up automatic sign-in' : 'Preparing your access');
+  const status = el('p.ds-muted', {role:'status'},
+    initialMethod === 'hosted' ? `Securing this device before opening ${destination}…` : 'Opening your Personal Home on this device…');
+  const progress = el('div.home-setup-progress', {ariaHidden:'true'}, el('span.home-setup-dot'));
   const controls = el('div.home-bounce-actions');
-  // How pages you join will show you; change it here or later (not required)
-  const name = el('div.home-first-run-name');
-  const card = el('main.ds-card.home-first-run', el('h1', 'Set up your Personal Home'), status, name, controls, leaveLink);
-  document.getElementById('boot')?.replaceWith(card);
-  mountNameLine(name, {call: accountNameCall, account: true, keep: true});
+  const card = el('main.ds-card.home-first-run', progress, heading, status, controls, leaveLink);
+  const stage = el('div.home-first-run-stage', card);
+  document.getElementById('boot')?.replaceWith(stage);
+
   async function leave() {
     if (left) return;
     left = true;
@@ -30,20 +37,23 @@ export async function startSetup(flow, destination, resume = null) {
     history.replaceState(history.state, '', homeUrl);
     try { await import('./dashboard.mjs'); }
     catch (error) { left = false; throw error; }
-    card.remove();
+    stage.remove();
   }
   function failed(error) {
     if (left || setupFailed) return;
     setupFailed = true;
     stopAdmission?.();
-    status.textContent = error.message || 'Home could not open.';
+    progress.remove();
+    heading.textContent = 'Could not finish setup';
+    status.textContent = error.message || 'Home could not open on this device.';
     controls.replaceChildren(el('button.ds-btn', {type:'button', onclick:() => location.reload()}, 'Try again'));
+    card.replaceChildren(heading, status, controls, leaveLink);
   }
   try {
     const options = accountGet('./_tendril/account/access/setup');
     const recovery = import('@tendriller/kit/helpers/home-recovery');
     const owner = import('./home-session.mjs').then(({openHome}) => openHome());
-    // Start the local owner while a new account chooses its recovery method.
+    // Start the local owner while a new account finishes its recovery choice.
     // Key operations and passkey ceremonies still await the admitted Home device.
     const device = owner.then(({session, configuration}) => new Promise((resolve, reject) => {
       if (left || setupFailed) return resolve(null);
@@ -53,10 +63,13 @@ export async function startSetup(flow, destination, resume = null) {
           done();
           resolve({session, configuration, logId:state.logId, enabled:state.homeRecoveryEnabled});
         } else if (state) {
-          status.textContent = state.phase === 'removed' ? 'This device was removed from Home.' : 'This device needs access to manage your Home.';
+          progress.remove();
+          heading.textContent = state.phase === 'removed' ? 'Device removed' : 'Unlock your Personal Home';
+          status.textContent = state.phase === 'removed' ? 'This device was removed from Home.' : 'Verify this device to continue.';
           controls.replaceChildren();
           if (state.homeRecoveryEnabled && state.phase !== 'removed') controls.append(el('button.ds-btn', {type:'button',
             onclick:async () => (await recovery).openHomeRecoveryDialog({mode:'open', configuration, session, logId:state.logId})}, 'Recover Home'));
+          card.replaceChildren(heading, status, controls, leaveLink);
         }
       }, error => { done(); reject(error); });
     }));
@@ -66,13 +79,20 @@ export async function startSetup(flow, destination, resume = null) {
     if (methods.accessMode === 'setting-up') {
       const current = methods.initializing ? {} : await device;
       if (left || setupFailed) return;
-      await openHomeRecoveryDialog({mode:'setup', methods, continueLabel, ...current, getDevice:() => device,
+      await openHomeRecoveryDialog({
+        mode:'setup', container:card, initialMethod, destination, methods, continueLabel, ...current,
+        getDevice:() => device,
         configuration:current.configuration || {serviceOrigin:finish.origin},
         onComplete:method => accountPost('./_tendril/account/access/complete', {method}),
       });
+      if (left || setupFailed) return;
       // Publish Home's inbox key before leaving, so the page the visitor came for links to Home on
       // its own. Best effort and bounded: the destination never waits long on it.
-      status.textContent = 'Finishing setup…';
+      card.replaceChildren(
+        el('div.home-setup-progress', {ariaHidden:'true'}, el('span.home-setup-dot')),
+        el('h1', flow === 'home' ? 'Almost ready' : `Opening ${destination}`),
+        el('p.ds-muted', {role:'status'}, 'Finishing setup…'),
+      );
       await Promise.race([
         device.then(admitted => admitted?.session.extensions.call('homeInbox.ensure', [])).catch(() => {}),
         new Promise(resolve => setTimeout(resolve, 8000)),
