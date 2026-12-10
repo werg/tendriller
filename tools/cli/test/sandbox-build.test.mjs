@@ -1,0 +1,64 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { runBuildTool } from '../lib/sandbox-build.mjs';
+
+const commitSha = 'a'.repeat(40), treeRoot = 'cas:sha256-' + 'b'.repeat(64);
+const args = { branch: 'review', commitSha, treeRoot };
+function fixture() {
+  const calls = [];
+  const files = new Map([['index.html', { bytes: Buffer.from('hello') }]]);
+  return {
+    calls, files, source: { assertPublicSourceSafe() {} },
+    repo: { isPrivateLog: async () => false, branches: async () => ({ defaultBranch: 'stable' }),
+      readAllFiles: async ref => { calls.push(['read', ref]); return { commit: { sha: commitSha }, files }; } },
+    context: { host: { request: async () => {} }, page: { pageUrl: 'https://demo.example/' } },
+    session: { publishRelease: async release => calls.push(['sign', release.branch, release.treeRoot]) },
+    publication: {
+      async preparePublication(items) {
+        assert.deepEqual(items, [{ path: 'index.html', bytes: Buffer.from('hello') }]);
+        return { treeRoot, files: [{ path: 'index.html', size: 5 }], assets: [] };
+      },
+      async uploadReleaseAssets() { calls.push(['upload']); return 1; },
+      releaseFileRecord: () => ({}),
+    },
+  };
+}
+
+test('static page build never loads the SDK or signs, preview pins the exact commit and output', async () => {
+  const state = fixture();
+  const receipt = await runBuildTool('page_build', { ref: 'feature' }, state);
+  assert.equal(receipt.published, false);
+  assert.equal(receipt.bytes, 5);
+  assert.equal(receipt.treeRoot, treeRoot);
+  assert.deepEqual(state.calls, [['read', 'feature']]);
+  const preview = await runBuildTool('page_preview', args, state);
+  assert.equal(preview.url, 'https://demo.example/~review/');
+  assert.deepEqual(state.calls.slice(1), [['read', commitSha], ['upload'], ['sign', 'review', treeRoot]]);
+});
+
+test('private or indeterminate visibility, default branches and malformed pins fail before reading source', async () => {
+  for (const privacy of [true, null, undefined]) {
+    const state = fixture();
+    state.repo.isPrivateLog = async () => privacy;
+    await assert.rejects(runBuildTool('page_build', {}, state), { code: 'private_source' });
+    assert.deepEqual(state.calls, []);
+  }
+  for (const override of [{ branch: 'main' }, { branch: 'stable' }, { branch: '../' }, { commitSha: 'head' }, { treeRoot: '' }]) {
+    const state = fixture();
+    await assert.rejects(runBuildTool('page_preview', { ...args, ...override }, state));
+    assert.deepEqual(state.calls, []);
+  }
+});
+
+test('refuse an output mismatch, reserved path, custom hook or cancellation before upload', async () => {
+  const state = fixture();
+  await assert.rejects(runBuildTool('page_preview', { ...args, treeRoot: 'cas:sha256-' + '0'.repeat(64) }, state),
+    { code: 'preview_tree_mismatch' });
+  for (const path of ['build.mjs', 'publish.mjs', 'instance.json', '_tendril/path']) {
+    state.files.set(path, { bytes: Buffer.from('throw Error()') });
+    await assert.rejects(runBuildTool('page_preview', args, state));
+    state.files.delete(path);
+  }
+  await assert.rejects(runBuildTool('page_preview', args, { ...state, signal: AbortSignal.abort() }));
+  assert.equal(state.calls.every(([kind]) => kind === 'read'), true);
+});

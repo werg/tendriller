@@ -1,6 +1,7 @@
 // Local stdio MCP server for coding agents. JSON-RPC 2.0 over newline-delimited
 // stdin/stdout, serving every workspace page; each tool names its `page`.
 import { once } from 'node:events';
+import { buildTools, runBuildTool } from './sandbox-build.mjs';
 import { discoverLogTools, invokeLogTool } from '@tendriller/core/tool-discovery';
 import { callSandboxControl, ensureSandboxRunning, listSandboxes } from './sandbox.mjs';
 
@@ -8,6 +9,7 @@ const PROTOCOL_VERSION = '2025-11-25';
 
 const PAGE = { type: 'string', minLength: 1, maxLength: 64, description: 'Workspace page slug or page id (see pages_list).' };
 const TOOL_SPECS = [
+  ...buildTools,
   {
     name: 'pages_list',
     description: 'List the workspace pages this agent serves, with their slugs, ids and whether the agent program runs them.',
@@ -471,7 +473,8 @@ export async function handleStdioMcpMessage(pages, message, { signal } = {}) {
     return err(-32600, 'Invalid JSON-RPC request');
   }
   if (message.id === undefined) return null;
-  const lifetime = AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(30_000)]);
+  const timeout = buildTools.some(tool => tool.name === message.params?.name) ? 300_000 : 30_000;
+  const lifetime = AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(timeout)]);
   signal = lifetime;
 
   try {
@@ -580,6 +583,15 @@ export async function handleStdioMcpMessage(pages, message, { signal } = {}) {
           definition: await session.describe().catch(() => null),
           tools,
         });
+      }
+      if (name === 'page_build' || name === 'page_preview') {
+        const { page, ...input } = args;
+        const [context, source, publication] = await Promise.all([
+          pages.buildContext(page, signal), import('@tendriller/core/source'), import('@tendriller/core/publication'),
+        ]);
+        return toolOk({ page, ...await runBuildTool(name, input, {
+          context, runtime: pages.runtime, repo: source.createSourceRepo(session), session, signal, source, publication,
+        }) });
       }
       if (name === 'page_tool_run') {
         const out = await invokeLogTool(session, {
