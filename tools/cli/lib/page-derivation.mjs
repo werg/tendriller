@@ -175,6 +175,8 @@ function vfsPlugin(files, lock) {
   };
 }
 
+const isReservedPubPath = p => /^(?:_tendril|_publications)(?:\/|$)/u.test(p) || p.startsWith('~');
+
 function entriesOf(params) {
   return {
     page: `${params.root}/${params.entry}`,
@@ -189,7 +191,6 @@ function entriesOf(params) {
 export async function runPageBuild({ files, lock, params }, { esbuild }) {
   if (params?.protocol !== PAGE_BUILD_PROTOCOL) throw failure('page_build_protocol', `Unsupported page build ${params?.protocol}.`);
   const out = new Map();
-  const isReservedPubPath = p => /^(?:_tendril|_publications)(?:\/|$)/u.test(p) || p.startsWith('~');
   if (params.mode === 'copy') {
     const prefix = params.root ? `${params.root}/` : '';
     for (const [path, bytes] of [...files].sort(([a], [b]) => a < b ? -1 : 1)) {
@@ -203,20 +204,34 @@ export async function runPageBuild({ files, lock, params }, { esbuild }) {
   }
   if (params.mode !== 'bundle') throw failure('page_build_mode', `Unknown page build mode ${params.mode}.`);
   if (lock?.format !== PAGE_LOCK_FORMAT) throw failure('page_build_lock', 'The page build lock is missing or invalid.');
+  return bundlePage(files, params, esbuild, vfs => vfsPlugin(vfs, lock));
+}
+
+// Separate protocol. No changes to the v2 resolver or published v2 bytes.
+export const RUNTIME_PAGE_PROTOCOL = 'tendriller-page-build/v3-sdk';
+export async function runRuntimePageBuild({ files, params, esbuild, plugin, imports }) {
+  if (params.protocol !== RUNTIME_PAGE_PROTOCOL) throw failure('page_build_protocol', 'Expected a pinned SDK page build.');
+  return bundlePage(files, params, esbuild, plugin, imports);
+}
+
+async function bundlePage(files, params, esbuild, plugin, imports) {
+  const out = new Map();
   const vfs = new Map(files);
   if (!params.workerEntry) vfs.set(`${params.root}/${GENERATED_WORKER}`, encoder.encode(generatedWorkerSource));
   const entries = entriesOf(params);
-  const options = { ...BUNDLER, absWorkingDir: '/', outdir: '/dist', splitting: true, plugins: [vfsPlugin(vfs, lock)] };
+  const options = { ...BUNDLER, absWorkingDir: '/', outdir: '/dist', splitting: !imports, plugins: [plugin(vfs)] };
   const add = result => {
     for (const file of result.outputFiles) {
       const path = outPath(file.path);
       const prior = out.get(path);
-      if (prior && Buffer.compare(Buffer.from(prior), Buffer.from(file.contents)) !== 0) throw failure('page_build_collision', `${path} was built twice with different bytes.`);
+      if (prior && Buffer.compare(prior, file.contents) !== 0) throw failure('page_build_collision', `${path} was built twice with different bytes.`);
       out.set(path, file.contents);
     }
   };
-  const page = await esbuild.build({ ...options, entryPoints: { page: entries.page } });
-  const worker = await esbuild.build({ ...options, entryPoints: { worker: entries.worker } });
+  const [page, worker] = await Promise.all([
+    esbuild.build({ ...options, entryPoints: { page: entries.page } }),
+    esbuild.build({ ...options, entryPoints: { worker: entries.worker } }),
+  ]);
   add(page); add(worker);
   // Standalone modules (hot-swappable facets/slots): each bundled alone, never split.
   for (const module of params.modules ?? []) {
@@ -242,7 +257,10 @@ export async function runPageBuild({ files, lock, params }, { esbuild }) {
   const htmlBytes = vfs.get(`${params.root}/index.html`);
   if (!htmlBytes) throw failure('page_build_entry_missing', `${params.root}/index.html is missing.`);
   const html = fillHtml(decoder.decode(htmlBytes), params.html?.params ?? {}, params.html?.pageName ?? '');
-  const hints = ['<link rel="preload" href="./configuration.json" as="fetch" crossorigin>', ...modules.map(p => `<link rel="modulepreload" href="./${attr(p)}">`)].join('');
+  // SDK pages emit two flat entry bundles. Relative externals therefore work in a Dedicated
+  // Worker, which does not inherit the document import map, and under any /~branch/ prefix.
+  const map = imports ? '<script type="importmap">' + JSON.stringify({ imports }).replaceAll('<', '\\u003c') + '</script>' : '';
+  const hints = map + ['<link rel="preload" href="./configuration.json" as="fetch" crossorigin>', ...modules.map(p => `<link rel="modulepreload" href="./${attr(p)}">`)].join('');
   const head = /<head(?:\s[^>]*)?>/i.exec(html), charset = /<meta\s+charset[^>]*>/i.exec(html);
   const at = charset && head && charset.index > head.index ? charset.index + charset[0].length : head ? head.index + head[0].length : 0;
   out.set('index.html', encoder.encode(html.slice(0, at) + hints + html.slice(at)));
@@ -444,7 +462,7 @@ export async function preparePageBuild({ pageFiles, mode, collect, params }) {
   for (const [path, bytes] of collected.files) {
     if (path.startsWith('page/')) {
       const committed = files.get(path);
-      if (!committed || Buffer.compare(Buffer.from(committed), Buffer.from(bytes)) !== 0) {
+      if (!committed || Buffer.compare(committed, bytes) !== 0) {
         throw failure('page_build_uncommitted', `The build reads ${path.slice(5)}, which is not committed as it is on disk.`);
       }
       continue;
