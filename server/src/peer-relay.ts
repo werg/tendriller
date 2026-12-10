@@ -1,10 +1,10 @@
 import { PEER_RELAY_LIMITS as LIMITS, PEER_RELAY_PROTOCOL } from '../../contract/relay.mjs';
 import { accountActive, pageAccessAllowed, participantIdentity, freshPrincipal, type Principal } from './access';
-import { acquireRelayLease, getAccountEntitlements, quotaError, recordAccountUsage, releaseRelayLease } from './billing/entitlements';
+import { acquireRelayLease, getAccountEntitlements, quotaError, recordAccountUsage } from './billing/entitlements';
 import { HttpError } from './http';
 import { requireLease } from './capacity';
 import type { Tendril } from './tendril';
-import { readSocketAttachment, writeSocketAttachment, retainSocketAttachment, deleteSocketAttachment } from './socket-state';
+import { readSocketAttachment, writeSocketAttachment, retainSocketAttachment, deleteSocketAttachment, pruneSocketAttachments, holdRelayLease } from './socket-state';
 
 type Lane = 'reliable' | 'live';
 type Pending = [sequence: number, receipt: string, bytes: number];
@@ -46,10 +46,7 @@ function flushRelayUsage(t: Tendril, session: string, closing: boolean): void {
     map?.delete(session);
     if (map && !map.size) usageTrack.delete(t);
   }
-  if (!entry) {
-    if (closing) t.ctx.waitUntil(releaseRelayLease(t.env, session));
-    return;
-  }
+  if (!entry) return;
   const now = t.now();
   const bytes = entry.pendingBytes;
   const ms = entry.pendingMs;
@@ -58,7 +55,6 @@ function flushRelayUsage(t: Tendril, session: string, closing: boolean): void {
   entry.lastFlushAt = now;
   const work: Promise<void>[] = [];
   if (bytes > 0 || ms > 0) work.push(recordAccountUsage(t.env, entry.accountId, { relayBytes: bytes, relayMs: ms }, now));
-  if (closing) work.push(releaseRelayLease(t.env, session));
   if (work.length) t.ctx.waitUntil(Promise.all(work).then(() => undefined));
 }
 
@@ -124,6 +120,7 @@ function closeSession(t: Tendril, session: string, code: number, reason: string)
     deleteSocketAttachment(t, ws);
     if (ws.readyState === WebSocket.READY_STATE_OPEN) ws.close(code, reason);
   }
+  t.ctx.waitUntil(pruneSocketAttachments(t));
   t.scheduleAlarm();
 }
 function deadline(value: Attachment): number {
@@ -243,6 +240,9 @@ export async function handleRelay(t: Tendril, req: Request, url: URL, principal:
   if (requestedWindow !== null && (!/^[1-9][0-9]?$/.test(requestedWindow) || liveWindow > LIMITS.livePendingPackets))
     throw new HttpError(400, 'bad_request', `liveWindow must be 1-${LIMITS.livePendingPackets}`);
   const authorizedUntil = await authorize(t, principal);
+  // A process restart can lose sockets without their close handlers. Reclaim
+  // only this page's proven-orphan reservations before checking the real cap.
+  if (!await pruneSocketAttachments(t)) throw new HttpError(503, 'relay_recovery_unavailable', 'Peer relay lease cleanup is temporarily unavailable');
   const owned = owner(t, principal), sockets = active(t), existing = sockets.filter(ws => attachment(t, ws)!.channel === channel);
   if (existing.some(ws => {
     const value = attachment(t, ws)!;
@@ -250,42 +250,57 @@ export async function handleRelay(t: Tendril, req: Request, url: URL, principal:
       !(value.peerId === peerId && value.remotePeerId === remotePeerId || value.peerId === remotePeerId && value.remotePeerId === peerId);
   })) throw new HttpError(409, 'peer_channel_full', 'A relay pairs exactly two endpoints with two distinct lanes');
   const first = existing.length ? attachment(t, existing[0])! : null;
+  const checkJoiningSockets = () => {
+    owner(t, principal);
+    const current = active(t).filter(ws => attachment(t, ws)!.channel === channel);
+    if (current.length !== existing.length || current.some(ws => !existing.includes(ws) || attachment(t, ws)!.session !== first?.session))
+      throw new HttpError(409, 'peer_channel_full', 'The relay endpoints changed while joining');
+  };
   // One relay session is one unit, whichever endpoints' sockets hold it.
   await requireLease(t, principal, 'relay', sockets.map(ws => ({ principal: attachment(t, ws)!.principal, unit: attachment(t, ws)!.session })),
     'peer_quota', 'The bounded relay directory is full', first?.session);
+  checkJoiningSockets();
   const now = t.now();
   const sessionId = first?.session ?? crypto.randomUUID();
   let sessionLifetimeMs = LIMITS.lifetimeMs;
   const pageOwner = t.db.get<string | null>('owner_account', null);
   if (existing.length === 3 && pageOwner) {
-    const ent = await getAccountEntitlements(t.env, pageOwner, now);
-    sessionLifetimeMs = ent.quotas.relayLifetimeMs;
-    if (ent.quotas.relayMsPerMonth !== null && ent.usage.relayMs >= ent.quotas.relayMsPerMonth) {
-      throw quotaError({
-        env: t.env,
-        quota: 'relay_duration',
-        plan: ent.plan,
-        used: Math.round(ent.usage.relayMs / 60_000),
-        limit: Math.round(ent.quotas.relayMsPerMonth / 60_000),
-        resetsAt: ent.usage.resetsAt,
-        message: `Monthly host relay allowance reached (${Math.round(ent.quotas.relayMsPerMonth / 3_600_000)} active hrs on ${ent.plan}). Direct peer-to-peer sync stays unlimited.`,
-        localAlternative: 'Check docs/TRANSPORT_DIAGNOSTICS.md to enable direct UDP WebRTC, upgrade for priority relay + TURN, or self-host on Cloudflare.',
-      });
-    }
-    const lease = await acquireRelayLease(t.env, pageOwner, t.tid, sessionId, now + sessionLifetimeMs, ent.quotas.relayConcurrentSessions, now);
-    if (!lease.allowed && ent.quotas.relayConcurrentSessions !== null) {
-      throw quotaError({
-        env: t.env,
-        quota: 'relay_concurrent',
-        plan: ent.plan,
-        used: lease.active,
-        limit: ent.quotas.relayConcurrentSessions,
-        resetsAt: null,
-        message: `Your ${ent.plan} plan allows up to ${ent.quotas.relayConcurrentSessions} concurrent host relay sessions across your account.`,
-        localAlternative: 'Direct WebRTC connections have no relay session limit. Close an idle relayed tab, upgrade for more relay slots, or self-host.',
-      });
-    }
+    const releaseHold = holdRelayLease(t, sessionId);
+    try {
+      const ent = await getAccountEntitlements(t.env, pageOwner, now);
+      checkJoiningSockets();
+      sessionLifetimeMs = ent.quotas.relayLifetimeMs;
+      if (ent.quotas.relayMsPerMonth !== null && ent.usage.relayMs >= ent.quotas.relayMsPerMonth) {
+        throw quotaError({
+          env: t.env,
+          quota: 'relay_duration',
+          plan: ent.plan,
+          used: Math.round(ent.usage.relayMs / 60_000),
+          limit: Math.round(ent.quotas.relayMsPerMonth / 60_000),
+          resetsAt: ent.usage.resetsAt,
+          message: `Monthly host relay allowance reached (${Math.round(ent.quotas.relayMsPerMonth / 3_600_000)} active hrs on ${ent.plan}). Direct peer-to-peer sync stays unlimited.`,
+          localAlternative: 'Check docs/TRANSPORT_DIAGNOSTICS.md to enable direct UDP WebRTC, upgrade for priority relay + TURN, or self-host on Cloudflare.',
+        });
+      }
+      if (!await pruneSocketAttachments(t)) throw new HttpError(503, 'relay_recovery_unavailable', 'Peer relay lease cleanup is temporarily unavailable');
+      checkJoiningSockets();
+      const lease = await acquireRelayLease(t.env, pageOwner, t.tid, sessionId, now + sessionLifetimeMs, ent.quotas.relayConcurrentSessions, now);
+      checkJoiningSockets();
+      if (!lease.allowed && ent.quotas.relayConcurrentSessions !== null) {
+        throw quotaError({
+          env: t.env,
+          quota: 'relay_concurrent',
+          plan: ent.plan,
+          used: lease.active,
+          limit: ent.quotas.relayConcurrentSessions,
+          resetsAt: null,
+          message: `Your ${ent.plan} plan allows up to ${ent.quotas.relayConcurrentSessions} concurrent host relay sessions across your account.`,
+          localAlternative: 'Direct WebRTC connections have no relay session limit. Close an idle relayed tab, upgrade for more relay slots, or self-host.',
+        });
+      }
+    } finally { releaseHold(); }
   }
+  checkJoiningSockets();
   const [client, server] = Object.values(new WebSocketPair());
   const value: Attachment = { kind: 'peer-relay', channel, session: sessionId, peerId, remotePeerId, lane: lane as Lane,
     owner: owned, principal, ready: false, expiresAt: first?.expiresAt ?? now + LIMITS.pairingMs,

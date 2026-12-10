@@ -446,11 +446,14 @@ export async function acquireRelayLease(
   }
 }
 
-export async function releaseRelayLease(env: Env, sessionId: string): Promise<void> {
-  if (!env.ACCOUNTS) return;
+/** Return success so the page can retain durable cleanup intent across a failed release. */
+export async function releaseRelayLease(env: Env, sessionId: string, pageId: string): Promise<boolean> {
+  if (!env.ACCOUNTS) return true;
   try {
-    await env.ACCOUNTS.prepare("DELETE FROM active_relay_leases WHERE session_id = ?").bind(sessionId).run();
-  } catch { /* non-fatal */ }
+    const result = await env.ACCOUNTS.prepare("DELETE FROM active_relay_leases WHERE session_id = ? AND page_id = ?")
+      .bind(sessionId, pageId).run();
+    return result.success === true;
+  } catch { return false; }
 }
 
 export interface QuotaErrorInput {
