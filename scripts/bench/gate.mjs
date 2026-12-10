@@ -109,6 +109,11 @@ export function check(result, budgets, { enforceTimes = false } = {}) {
       const value = scenario.summary[metric]?.max ?? null;
       rows.push({ scenario: name, kind: 'memory', metric, value, budget: limit, ok: value !== null && value <= limit, enforced: true });
     }
+    for (const [endpoint, limit] of Object.entries(budget.hostRoutes ?? {})) {
+      const counts = (scenario.runs ?? []).map(run => (run.hostRoutes ?? []).find(r => r.endpoint === endpoint)?.count ?? 0);
+      const value = counts.length ? Math.max(...counts) : 0;
+      rows.push({ scenario: name, kind: 'route', metric: endpoint, value, budget: limit, ok: value <= limit, enforced: true });
+    }
     const seen = byCounterKey(scenario.counters);
     if (!Object.keys(seen).length) rows.push({ scenario: name, kind: 'counter', metric: 'worker:perf-counters', value: null, budget: null, ok: false, enforced: true });
     for (const [metric, value] of Object.entries(seen)) {

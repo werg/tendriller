@@ -11,6 +11,9 @@
         "jsHeapUsedMiB": 256,
         "hostRssMiB": 1024
       },
+      "hostRoutes": {
+        "GET page /s/:id/_tendril/forks": 0
+      },
       "counters": {
         "cbor.decode": 164,
         "cbor.encode": 2444,
@@ -55,6 +58,9 @@
         "jsHeapUsedMiB": 256,
         "hostRssMiB": 1024
       },
+      "hostRoutes": {
+        "GET page /s/:id/_tendril/forks": 0
+      },
       "counters": {
         "cbor.decode": 242,
         "cbor.encode": 3824,
@@ -86,6 +92,9 @@
         "jsHeapUsedMiB": 256,
         "hostRssMiB": 1024
       },
+      "hostRoutes": {
+        "GET page /s/:id/_tendril/forks": 0
+      },
       "counters": {
         "cbor.decode": 659,
         "cbor.encode": 7949,
@@ -109,6 +118,9 @@
       "memory": {
         "jsHeapUsedMiB": 256,
         "hostRssMiB": 1024
+      },
+      "hostRoutes": {
+        "GET page /s/:id/_tendril/forks": 0
       },
       "counters": {
         "cbor.decode": 248,

@@ -13,6 +13,7 @@ export declare function preparePublication(entries: readonly { readonly path: st
 }>;
 
 export declare const RELEASE_UPLOAD_BYTES: number;
+export declare const RELEASE_UPLOAD_MAX_FILES: number;
 export declare function releaseFileRecord(files: readonly PublicationFile[] | Record<string, { hash: string; size: number; type: string }> | null | undefined): Record<string, { hash: string; size: number; type: string }>;
 /** The page's host route: `'/log/assets'`, `'/log/page'`, `'/log/bootstrap-release'` with `{ method, body }`, answering parsed JSON. */
 export type PageHostRequest = (path: string, init?: { readonly method?: string; readonly body?: unknown }) => Promise<any>;

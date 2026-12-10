@@ -110,3 +110,15 @@ test('reducer counters are budgeted by export, not module hash: a standard-modul
   const hot = result({ 'cbor.encode': 464, 'reducer.metered.53b32974:attestedAdmission.fuel': Math.ceil(312 * 1.35 + 15) + 1, 'reducer.metered.3333cccc:default.calls': 10 });
   assert.deepEqual(check(hot, budgets).filter(row => !row.ok).map(row => row.metric), Array(4).fill('reducer.metered.attestedAdmission.fuel'));
 });
+
+test('hostRoutes ceilings catch endpoint storms (e.g. redundant GET _tendril/forks during page load)', () => {
+  const base = result();
+  base.scenarios.cold.runs = [{ hostRoutes: [{ endpoint: 'GET page /s/:id/_tendril/log/page', count: 1 }] }];
+  const budgets = budgetsFrom(base);
+  budgets.scenarios.cold.hostRoutes = { 'GET page /s/:id/_tendril/forks': 0 };
+  assert.deepEqual(check(base, budgets).filter(row => !row.ok), []);
+  const stormy = result();
+  stormy.scenarios.cold.runs = [{ hostRoutes: [{ endpoint: 'GET page /s/:id/_tendril/forks', count: 7 }] }];
+  const failed = check(stormy, budgets).filter(row => !row.ok && row.enforced);
+  assert.deepEqual(failed.map(row => `${row.scenario} ${row.kind} ${row.metric}`), ['cold route GET page /s/:id/_tendril/forks']);
+});

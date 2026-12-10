@@ -81,7 +81,7 @@ async function readJson(response) {
  */
 export function pageDerive(derive) {
   if (derive === undefined || derive === null || derive === 'execute') return null;
-  if (derive === 'submitters') return { policy: { mode: 'trust', trustedSigners: { has: () => true }, threshold: 1 }, attest: true };
+  if (derive === 'submitters') return { policy: { mode: 'trust', trustedSigners: '*', threshold: 1 }, attest: true };
   if (typeof derive === 'object' && derive.policy && typeof derive.policy.mode === 'string') return derive;
   throw Object.assign(Error(`derive must be 'execute', 'submitters' or { policy }, not ${JSON.stringify(derive)}`), { code: 'PAGE_LOG_DERIVE_INVALID' });
 }
