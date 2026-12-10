@@ -76,6 +76,15 @@ a later creation pause remains a creation failure, without an override or anothe
 origin. If cleanup fails, the private temporary project is retained
 for operator recovery. `--no-video` explicitly skips recording for diagnostics.
 
+Check a change to the product or to the qualifier before it reaches a deployment with
+`npm run test:plugin:local`. From a clean checkpoint it builds this checkout's release
+(without the single-file executables), starts the e2e Worker with that release's
+identity, a test-access account and the ChatGPT OAuth client, and runs the same
+`qualify-live.mjs` against it in about a minute (`--video` records, `--token-ttl` sets
+the OAuth access token lifetime, `--keep` retains the local host state). It needs the Codex
+CLI, Chromium and `openssl`. It does not cover a real deployment's network and limits
+or its OAuth client's metadata document.
+
 [Native MCP live qualification](../.github/workflows/plugin-qualification.yml)
 gates production promotion with a staging run, checks production after successful
 main deployment, and runs on both environments weekly and on demand. Each environment supplies `CLOUDFLARE_API_TOKEN`,
