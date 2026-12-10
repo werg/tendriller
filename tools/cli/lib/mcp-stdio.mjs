@@ -1,6 +1,7 @@
 // Local stdio MCP server for coding agents. JSON-RPC 2.0 over newline-delimited
 // stdin/stdout, serving every workspace page; each tool names its `page`.
 import { once } from 'node:events';
+import { discoverLogTools, invokeLogTool } from '@tendriller/core/tool-discovery';
 import { callSandboxControl, ensureSandboxRunning, listSandboxes } from './sandbox.mjs';
 
 const PROTOCOL_VERSION = '2025-11-25';
@@ -85,6 +86,28 @@ const TOOL_SPECS = [
         label: { type: 'string' },
       },
       required: ['sandbox', 'action'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'page_tool_run',
+    description: 'Invoke a discovered chronolog-tool/v1 topic (os/<name>, procs, proc/<id>, vm/<name>) on a page. Defaults to preview: true on an isolated ephemeral branch before committing.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        page: PAGE,
+        topic: { type: 'string', minLength: 1, maxLength: 128 },
+        domain: { type: 'string', minLength: 1, maxLength: 64 },
+        command: { type: 'string', minLength: 1, maxLength: 64 },
+        cmd: { type: 'string' },
+        argv: { type: 'array', items: { type: 'string' } },
+        cwd: { type: 'string' },
+        stdin: { type: 'string' },
+        input: { type: 'object' },
+        writes: { type: 'array', items: { type: 'string' } },
+        preview: { type: 'boolean' },
+      },
+      required: ['page', 'topic'],
       additionalProperties: false,
     },
   },
@@ -541,6 +564,7 @@ export async function handleStdioMcpMessage(pages, message, { signal } = {}) {
       if (name === 'app_discover') {
         const roster = await getRoster();
         const primary = roster.agents.find(a => a.id === roster.primary_agent_id || a.is_primary);
+        const tools = await discoverLogTools(session).catch(() => []);
         return toolOk({
           page: args.page,
           applicationId: session.applicationId,
@@ -552,7 +576,23 @@ export async function handleStdioMcpMessage(pages, message, { signal } = {}) {
           mode: 'attach',
           status: session.status,
           definition: await session.describe().catch(() => null),
+          tools,
         });
+      }
+      if (name === 'page_tool_run') {
+        const out = await invokeLogTool(session, {
+          topic: args.topic,
+          ...(args.domain !== undefined ? { domain: args.domain } : {}),
+          ...(args.command !== undefined ? { command: args.command } : {}),
+          ...(args.cmd !== undefined ? { cmd: args.cmd } : {}),
+          ...(args.argv !== undefined ? { argv: args.argv } : {}),
+          ...(args.cwd !== undefined ? { cwd: args.cwd } : {}),
+          ...(args.stdin !== undefined ? { stdin: args.stdin } : {}),
+          ...(args.input !== undefined ? { input: args.input } : {}),
+          ...(args.writes !== undefined ? { writes: args.writes } : {}),
+          preview: args.preview !== false,
+        });
+        return toolOk({ page: args.page, ...out });
       }
       if (name === 'agents_list') {
         return toolOk({ page: args.page, ...await getRoster() });
