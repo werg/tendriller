@@ -2,6 +2,7 @@
 // stdin/stdout, serving every workspace page; each tool names its `page`.
 import { once } from 'node:events';
 import { buildTools, runBuildTool } from './sandbox-build.mjs';
+import { computerTools, isComputerTool, runComputerTool } from './computer-tools.mjs';
 import { discoverLogTools, invokeLogTool } from '@tendriller/core/tool-discovery';
 import { callSandboxControl, ensureSandboxRunning, listSandboxes } from './sandbox.mjs';
 
@@ -10,6 +11,7 @@ const PROTOCOL_VERSION = '2025-11-25';
 const PAGE = { type: 'string', minLength: 1, maxLength: 64, description: 'Workspace page slug or page id (see pages_list).' };
 const TOOL_SPECS = [
   ...buildTools,
+  ...computerTools,
   {
     name: 'pages_list',
     description: 'List the workspace pages this agent serves, with their slugs, ids and whether the agent program runs them.',
@@ -583,6 +585,10 @@ export async function handleStdioMcpMessage(pages, message, { signal } = {}) {
           definition: await session.describe().catch(() => null),
           tools,
         });
+      }
+      if (isComputerTool(name)) {
+        const { page, ...input } = args;
+        return toolOk({ page, ...await runComputerTool(session, name, input, { signal }) });
       }
       if (name === 'page_build' || name === 'page_preview') {
         const { page, ...input } = args;
