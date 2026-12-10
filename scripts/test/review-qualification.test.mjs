@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { nativeHost } from '../review/codex-host.mjs';
-import { readReviewAccess } from '../review/access.mjs';
+import { readReviewAccess, renewReviewToken } from '../review/access.mjs';
 
 function hostFixture({ exitEarly = false, toolError = false } = {}) {
   const calls = [], child = new EventEmitter();
@@ -101,4 +101,19 @@ test('review fixture imports import-only consumer exports through ESM resolution
     await assert.rejects(importReviewPackages(project));
     assert(!readdirSync(project).some(name => name.startsWith('.review-imports-')));
   } finally { rmSync(project, { recursive: true, force: true }); }
+});
+
+test('the MCP phase renews the grant\'s access token with its refresh token and keeps the token of a client that cannot refresh', async () => {
+  const posts = [];
+  const context = { request: { async post(url, options) { posts.push({ url, form: options.form });
+    return { ok: () => true, status: () => 200, json: async () => ({ access_token: 'renewed' }) }; } } };
+  const access = { origin: 'https://selected.example' };
+  const authorized = { token: 'first', refreshToken: 'rt_PRIVATE', clientId: 'https://client.example/oauth/client.json', resource: 'https://selected.example/mcp' };
+  assert.equal(await renewReviewToken(context, access, authorized), 'renewed');
+  assert.deepEqual(posts, [{ url: 'https://selected.example/oauth/token', form: { grant_type: 'refresh_token',
+    client_id: authorized.clientId, resource: authorized.resource, refresh_token: 'rt_PRIVATE' } }]);
+  assert.equal(await renewReviewToken(context, access, { ...authorized, refreshToken: null }), 'first');
+  assert.equal(posts.length, 1);
+  const refused = { request: { post: async () => ({ ok: () => false, status: () => 400, json: async () => ({}) }) } };
+  await assert.rejects(renewReviewToken(refused, access, authorized), error => error.status === 400 && !error.message.includes('rt_PRIVATE'));
 });
