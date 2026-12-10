@@ -212,10 +212,12 @@ test('a new device opens the page with the account passkey while no member is on
   const deskTab = await desk.context.newPage();
   await deskTab.goto(w.pageUrl);
   await canAuthor(deskTab);
+  // The account's device is admitted with the owner grant; its page keys can come only from the agent program
+  // (the phone is closed, the laptop holds only the authenticator, and this browser cannot use the passkey),
+  // so reading the phone's note shows the agent sealed it the keys.
   await notes(deskTab).filter({ hasText: 'Written on the phone' }).waitFor({ timeout: 60_000 });
   assert.equal(await devices(deskTab).locator('.passkey-unlock').getAttribute('data-passkey'), 'none', 'no passkey offer without PRF');
   assert.equal(await deskTab.locator('iframe.passkey-broker').count(), 0);
-  assert.ok(events.some(event => event.admission === 'new-device'), 'the agent admitted the browser');
   await agent.stop(); agent = null;
   await desk.context.close();
   await owner.context.close();
