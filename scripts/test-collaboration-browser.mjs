@@ -8,6 +8,7 @@ import { createServer } from 'node:http';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { createNodeLogServiceHandler } from '../server/node-service.mjs';
+import { waitFor } from './harness/wait-for.mjs';
 
 const qualifyLifecycle = process.env.TENDRILLER_BROWSER_LIFECYCLE === '1';
 const root = resolve(import.meta.dirname, '..');
@@ -248,7 +249,7 @@ try {
       await op.materialized();
     });
     assert.equal(await two.evaluate(async () => (await window.session.query('messages', null)).value.events.length), 2);
-    await one.waitForFunction(async () => (await window.session.query('messages', null)).value.events.length === 2, { timeout: 10000 });
+    await waitFor(() => one.evaluate(async () => (await window.session.query('messages', null)).value.events.length === 2), 'the first tab receives the second event', 10_000);
   });
 
   await stage('reload-retains-identity-and-stored-operations', async () => {
