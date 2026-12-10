@@ -113,3 +113,29 @@ it('observes retained alarm state after final deadline persistence fails', async
     }
   });
 });
+
+it('schedules, replaces, cancels and consumes a single opaque proc deadline per agent', async () => {
+  const page = await create({ listener: false });
+  const schedule = (nextDeadlineMs: unknown) => api(page, 'POST', 'proc-deadline', { nextDeadlineMs });
+  for (const bad of [-1, 1.5, '123', undefined]) expect((await schedule(bad)).status).toBe(400);
+  const due = Date.now() + 120_000;
+  expect((await schedule(due + 60000)).status).toBe(200);
+  expect((await schedule(due)).status).toBe(200);
+  await inDO(page.id, async t => {
+    expect(await t.ctx.storage.getAlarm()).toBe(due - t.skew);
+    const rows = t.db.get<{ at: number }[]>('proc_deadlines', []);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].at).toBe(due);
+    expect(Object.keys(rows[0]).sort()).toEqual(['agentId', 'at', 'revision']);
+  });
+  expect((await schedule(null)).status).toBe(200);
+  await inDO(page.id, async t => { expect(t.db.get('proc_deadlines', [])).toEqual([]); });
+  expect((await schedule(due)).status).toBe(200);
+  await advance(page.id, 180_000);
+  await inDO(page.id, async t => {
+    await t.ctx.storage.deleteAlarm();
+    await t.alarm();
+    expect(t.db.get('proc_deadlines', [])).toEqual([]);
+    expect(await t.ctx.storage.getAlarm()).toBeGreaterThan(Date.now());
+  });
+});

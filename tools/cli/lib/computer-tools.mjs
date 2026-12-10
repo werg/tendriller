@@ -11,6 +11,7 @@ const os = { type: 'string', pattern: '^os/[A-Za-z0-9._-]{1,64}$' };
 const ref = { type: 'string', pattern: '^cas:sha256-[a-f0-9]{64}$' };
 const handle = { type: 'string', pattern: '^[a-f0-9-]{36}$' };
 const flag = { type: 'boolean' };
+const wakeAtMs = { type: 'integer', minimum: 0, maximum: 8_640_000_000_000_000 };
 const list = (items, maxItems = 128) => ({ type: 'array', items, maxItems });
 const str = maxLength => ({ type: 'string', maxLength });
 const oneOf = (...values) => ({ type: 'string', enum: values });
@@ -37,12 +38,15 @@ export const computerTools = [
     { manifest: record }, ['manifest']),
   tool('page_env_apply', 'Plan or apply an environment lock. stageStarters:true verifies local starter pins and transfers their public graphs to the owner on a live apply. Other packages must be in the page CAS. prune:true removes unlisted packages.' + mode,
     { ...branch, ...write, topic: os, lock: record, prune: flag, stageStarters: flag }, ['lock']),
+  tool('page_builders', 'Read the page builder policy and sanctions, or one challenge by ID.', { challenge: { type: 'string', pattern: '^[a-f0-9]{64}$' } }),
+  tool('page_builder_decide', 'Relay a signed build challenge, independent votes or new evidence. Only an administrator can pardon a signer. Simulates by default. A live vote requires preview:false and operationId.',
+    { ...write, action: oneOf('challenge', 'attest', 'reopen', 'pardon'), input: record }, ['action', 'input']),
   tool('page_proc_list', 'List process hierarchy and lifecycle state without reading inboxes or guest memory.', { ...branch, topic: name }),
   tool('page_proc_spawn', 'Spawn a process on a bound proc-tree topic (default procs).' + mode,
     { ...proc, descriptorRef: ref, lifecycle: oneOf('ephemeral', 'resident'), argv, cwd: str(4096), stdin: str(262144),
-      halt: record, permissions: record, runFirstQuantum: flag }, ['pid']),
+      halt: record, permissions: record, capabilities: record, parentPid: word, runFirstQuantum: flag, wakeAtMs }, ['pid']),
   tool('page_proc_deliver', 'Deliver a message or stdin to a process. Set step:true to advance a quantum.' + mode,
-    { ...proc, kind: oneOf('message', 'stdin'), data: str(262144), step: flag }, ['pid', 'data']),
+    { ...proc, kind: oneOf('message', 'stdin'), data: str(262144), step: flag, wakeAtMs }, ['pid', 'data']),
   tool('page_proc_signal', 'Signal a process. SIGKILL terminates immediately.' + mode,
     { ...proc, signal: oneOf('SIGHUP', 'SIGINT', 'SIGQUIT', 'SIGKILL', 'SIGUSR1', 'SIGUSR2', 'SIGTERM'), step: flag }, ['pid', 'signal']),
   tool('page_proc_fork', 'Fork a process at its current checkpoint.' + mode, { ...proc, childPid: word }, ['pid', 'childPid']),
@@ -51,6 +55,7 @@ const schemas = new Map(computerTools.map(t => [t.name, t.inputSchema]));
 export const isComputerTool = key => schemas.has(key);
 
 function matches(value, schema) {
+  if (schema.type === 'integer') return Number.isSafeInteger(value) && value >= schema.minimum && value <= schema.maximum;
   if (schema.type === 'object') return plain(value);
   if (schema.type === 'array') return Array.isArray(value) && value.length <= schema.maxItems && value.every(v => matches(v, schema.items));
   return typeof value === schema.type && (!schema.pattern || new RegExp(schema.pattern, 'u').test(value)) &&
@@ -213,6 +218,21 @@ async function run(session, key, args, entry, signal) {
     const state = await target.query(topic, { query: 'environment' });
     if (!Number.isSafeInteger(state?.envRevision)) throw fail('os_unavailable', 'Upgrade the Wasm OS environment binding at ' + topic);
     return { topic, revision: state.envRevision, packages: state.packages ?? {}, policy: state.policy ?? null };
+  }
+  if (key === 'page_builders') {
+    const topic = '$builders';
+    if (input.challenge) return { topic, challenge: await session.query(topic, { kind: 'challenge', id: input.challenge }) };
+    const { builders, auditors, verifiers, threshold, quorum, sanctions, distrusted, challenges } = await session.query(topic, {});
+    return { topic, builders, auditors, verifiers, threshold, quorum, sanctions, distrusted: Object.keys(distrusted),
+      openChallenges: Object.keys(challenges).filter(id => challenges[id].status === 'open') };
+  }
+  if (key === 'page_builder_decide') {
+    const topic = '$builders';
+    const payload = { ...input.input, action: input.action };
+    const updates = [{ topic, command: input.action, input: payload }];
+    if (preview !== false) return { topic, preview: true, outcomes: (await session.simulate({ updates })).outcomes };
+    const op = await session.submit({ updates, operationId, target: 'log' });
+    return { topic, operationId, preview: false, materialized: await op.materialized() };
   }
   if (key === 'page_proc_list') return { topic, processes: await target.query(topic, { query: 'tree', arguments: {} }) };
   let updates, plan, content;

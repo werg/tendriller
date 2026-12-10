@@ -600,7 +600,7 @@ async function buildExternalPage(workspace, page, plan) {
  * over the files a commit of the page folder would hold, so dist/ is byte-identical to what
  * `tendril source publish` derives; a custom build.mjs runs as written.
  */
-export async function buildWorkspacePage(workspace, slug, { context, plan: suppliedPlan, sandbox = false, signal } = {}) {
+export async function buildWorkspacePage(workspace, slug, { context, plan: suppliedPlan, sandbox, signal } = {}) {
   const page = context ?? await workspace.pageContext(slug, { signal });
   let plan;
   try { plan = suppliedPlan ?? await pageBuildPlan(workspace, slug, page); }
@@ -613,7 +613,13 @@ export async function buildWorkspacePage(workspace, slug, { context, plan: suppl
     const built = await buildExternalPage(workspace, page, plan);
     return { built, source: plan.source, context: page, build: { mode: 'external', verifiable: false, reason: plan.reason } };
   }
-  if (sandbox) {
+  const target = publicationTarget(plan);
+  const { usePortableBuild, buildPortablePage } = await import('./sandbox-build.mjs');
+  if (sandbox !== false && !target.encrypted && usePortableBuild(plan)) {
+    const build = await buildPortablePage({ workspaceRoot: workspace.root, plan, context: page, signal });
+    return { built: plan.source.output, source: plan.source, context: page, build };
+  }
+  if (sandbox && !target.encrypted) {
     const { buildDirectoryWithSandboxWasm } = await import('./sandbox-directory-build.mjs');
     const res = await buildDirectoryWithSandboxWasm({
       pageDir: plan.pageDir,
@@ -635,7 +641,6 @@ export async function buildWorkspacePage(workspace, slug, { context, plan: suppl
       },
     };
   }
-  const target = publicationTarget(plan);
   if (target.encrypted) {
     const { buildTwoLayerPrivatePage, writePageOutput } = await import('./page-derivation.mjs');
     const built = await buildTwoLayerPrivatePage({
@@ -916,6 +921,15 @@ export async function publishFromSource(workspace, slug, { session, repo, pageDi
       const { derivation } = await repo.derivation({ ref: commitSha });
       return publishEncryptedPlan(workspace, context, plan, { session, target, privacy, skipPublicShell, derivation });
     }
+    const { usePortableBuild, buildPortablePage } = await import('./sandbox-build.mjs');
+    if (privacy.privateLog === false && usePortableBuild(plan)) {
+      const build = await buildPortablePage({ workspaceRoot: workspace.root, plan, context, commitFiles, signal });
+      const { derivation } = await repo.derivation({ ref: commitSha });
+      const published = await publishWorkspacePage(workspace, slug, { context, plan, source: plan.source, session, derivation,
+        branch, runtime: build.protocol, publicationMode, group, signal });
+      if (published.treeRoot !== build.treeRoot) throw failure('publish_tree_mismatch', 'Published tree differs from the Oxc build.');
+      return { ...published, build };
+    }
     const { pinnedPageBuild, writePageOutput, PAGE_BUILD_PROTOCOL } = await import('./page-derivation.mjs');
     // On a page log a release names no derivation: the build is recorded in a scratch store only
     const buildCas = session?.cas ?? await repo.buildCas() ?? await scratchCas();
@@ -970,7 +984,7 @@ const timed = async (timings, label, run) => {
 };
 
 export async function buildAndPublishWorkspacePage(workspace, slug, {
-  context, branch, group, mode, derivation, skipPublicShell = false, sandbox = false, attach, signal, timings = {},
+  context, branch, group, mode, derivation, skipPublicShell = false, sandbox, attach, signal, timings = {},
 } = {}) {
   const page = context ?? await workspace.pageContext(slug, { signal });
   const plan = await pageBuildPlan(workspace, slug, page);

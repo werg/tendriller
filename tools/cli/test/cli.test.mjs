@@ -182,5 +182,5 @@ test('template list discovers only kit built-ins from a nested directory before 
     cwd, env: { ...process.env, HOME: root, XDG_CONFIG_HOME: join(root, '.config'), TENDRIL_WORKSPACE: '', TENDRIL_SEA_RUNTIME_DIR: '' },
   });
   assert.deepEqual(JSON.parse(result.stdout).templates.map(({ name, scope }) => [name, scope]),
-    ['home', 'notes', 'project-hub', 'session'].map(name => [name, 'builtin']));
+    ['commons', 'home', 'notes', 'project-hub', 'session'].map(name => [name, 'builtin']));
 });

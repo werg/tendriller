@@ -1,0 +1,101 @@
+# Wasm OS integration
+
+The [Wasm OS roadmap](https://github.com/werg/chronolog-os/pull/5) spans Chronolog, the Wasm OS and Tendriller. Tendriller owns the transition from a guest's build to an authorized page publication, inspection of page processes, and scheduled wakeups.
+
+Keep release signing, private page keys, and writes to the page log in the participant that already holds those capabilities. An OS request alone grants no rights to change a branch. A blind page host can schedule a wakeup but cannot read private process state.
+
+## Build a public branch preview
+
+On a public page with the new shell and `tendril-build`, run `chronolog preview /mnt/app --branch review`. In Commons use the shared machine and a user allowed to write the staging directory (`/.chronolog/` on the drive). The printed URL is the proposed route. The live page changes after a publisher approves the staged tree.
+
+- In Commons, set the branch to `review`, select **Review shell preview**, inspect the file list and hashes, then select **Publish preview**.
+- In local MCP, call `page_os_preview` with `page`, `osName` (defaults to `dev`) and `branch`. Pass back the returned `treeRoot` to publish the files you reviewed. Running a shell command through `page_tool_run` requires `preview: false` to persist the intent.
+
+The owner checks the manifest, file sizes, hashes, release tree, visibility and default route before publication. A changed tree requires a fresh review. A release uses the existing log signer and asset route. Private pages use the encrypted workspace workflow.
+
+The bundled preview reader in `session/wasm-os-preview.mjs` comes from `@chronolog/wasm-os/src/preview.mjs` in [the companion pull request](https://github.com/werg/chronolog-os/pull/5). Refresh it with the bundled Commons shell when updating that protocol.
+
+## Inspect processes
+
+The kit includes the Commons template, its Wasm shell and Oxc compiler. New Commons pages bind the `procs` topic to `chronolog/proc-tree` without approving arbitrary programs. Set the descriptor list on that topic with the page owner before spawning processes. Reopening a page preserves any binding already configured.
+
+The live Processes panel and the approved hosted MCP routes `page_proc_list`, `page_proc_fork`, `page_proc_deliver` and `page_proc_signal` use the same application interface. The reducer checks the caller’s per-process permissions. Older bindings show dashes for missing fuel and file descriptor metadata until upgraded to the [companion runtime](https://github.com/werg/chronolog/pull/37).
+
+For hosted MCP, call `describe_application` and select a tool, topic and route from `computerRoutes`. The list reflects the page's declared commands and queries and the caller's grant. An application can also declare `spawn` to enable `page_proc_spawn`. The Commons template leaves spawning to the owner.
+
+For example, try `page_proc_deliver` with the following input on Commons. Inspect the simulated outcome. To commit, repeat with `preview: false` and an `operationId` that stays the same on retries.
+
+```json
+{
+  "applicationId": "commons",
+  "topic": "procs",
+  "route": "proc_deliver",
+  "input": { "pid": "watcher", "kind": "message", "data": "ping", "step": false }
+}
+```
+
+## Wake a resident process
+
+Use a proc-tree binding with continuation fences and timer delivery from [Chronolog #37](https://github.com/werg/chronolog/pull/37). Assign an agent with `host:manage` on this page and compute permission on the target PID. Set `TENDRIL_PROC_TIMERS` to a comma-separated list of exact `pageId:topic:pid` triples when starting `tendril agent run`, for example `TENDRIL_PROC_TIMERS=abcdefghijkl:procs:watcher tendril agent run`. Assign a single running installation per agent ID. Leave unset to disable automatic steps.
+
+The agent registers only its earliest deadline with the Durable Object using `POST /proc-deadline`. The page keeps one timestamp per grant, coalesces deadlines with its maintenance alarm and sends the agent a wake notification. A notification carries no step authority. The connected agent syncs, checks settled state and service time, and signs the step with an incarnation, checkpoint root and consumed step ID. It never wakes an HTTP wait. A rejected step stays paused for inspection. No process polling occurs while idle.
+
+Keep the agent connected for on-time wakes. Notifications use the existing best-effort hub. Startup and reconnection recover overdue work. Clocks, host load and alarm coalescing can delay execution. The host learns the next deadline even for a private page. A host cannot sign a resumption on the agent's behalf.
+
+A timer with queued input requests an immediate alarm. The agent delivers the inbox instead of adding a timer message. When a process exits with staged VFS writes, the agent applies them in the same fact only for its own processes and the page's `vfs` drive.
+
+## Opt into verified compute on a public page
+
+Pass `builders: { builders: [publicKeyA, publicKeyB], threshold: 2 }` to `openNativePage` or `servePageWorker` on an administrator device. Use the builders’ ML-DSA-65 public keys. This binds a dedicated `$builders` topic once. Reopening the page preserves the on-log policy and sanctions. Configure additional verifiers with `verifiers` and independent auditors with `auditors`. The minimum dispute quorum is two.
+
+Use `compute: 'worker'` on a participant allowed to execute tasks and publish deferred claims, or `compute: 'audit'` for independent execution with checkpoint trust and native optimizations disabled. Neither option permits a simultaneous custom `derive` policy. Private pages reject compute pool options. Provision each worker’s identity locally. Page data cannot assign a device to a compute pool.
+
+Inspect the policy with local MCP `page_builders`. Use `page_builder_decide` with `action` set to `challenge`, `attest`, `reopen` or `pardon` and the standard Chronolog builder command in `input`. Inspect the simulated outcomes before setting `preview: false` with a stable `operationId`. The signed claim, derivation and outputs must already be available. The reducer enforces verifier eligibility and admin authority for pardons.
+
+For a build claim with a step commitment, call `verifyPageBuilderStep(app, { claim, proof })` from `@tendriller/core/log-page` with the committed nodes in local CAS. Recompute the output independently before challenging. The page log API does not supply the classic kernel’s verified verdict to a reducer. The page rejects direct `prove` commands and requires independent signed votes to impose sanctions.
+
+## Reuse a reviewed public build
+
+A builder can publish its own Oxc result by calling `buildPureRuntimePage(job, { mirror, readPolicy, signer })` from `@tendriller/tools/runtime-bundle`. Use an operator-provisioned Chronolog CAS mirror client, a dedicated builder key, and a settled policy from `readPageBuilderPolicy(app)`. Supply only public source snapshots and public configuration, since this call explicitly uploads output files. Each builder compiles independently.
+
+```js
+const job = {
+  files, // Map<string, Uint8Array> of public paths rooted at page/
+  runtime: await servedRuntime(),
+  wasm: createWasmPageExecutor(),
+  configuration,
+}
+try {
+  const receipt = await buildPureRuntimePage(job, {
+    mirror, readPolicy: () => readPageBuilderPolicy(app),
+    signer: { publicKey, privateKey },
+  })
+  console.log(receipt.drvRef, receipt.treeRoot)
+} finally {
+  await job.wasm.close()
+}
+```
+
+For local MCP previews, set `TENDRIL_BUILD_MIRROR` to the trusted HTTPS endpoint in the MCP server’s environment. `page_preview` uses the reviewed tree root and a fresh derivation of the selected source, compiler, configuration and SDK map. It rechecks the live policy and excludes sanctioned keys. A missing quorum, required audit, unavailable mirror or missing pin falls back to local execution. The normal release verification and signature still apply. The MCP reader never publishes build claims or forwards the page signer.
+
+## Verify before signing a public release
+
+The `@tendriller/core/sandbox-build` SDK accepts detached `chronolog-attestation/v1` build claims. Pass the expected derivation and runtime from your own build recipe. Each claim must name that recipe and exactly the tree produced by the build. An independent auditor’s signed approval is required when the page sets `requireAudit`.
+
+```js
+import { auditPageBuild, publishSandboxBuild } from '@tendriller/core/sandbox-build';
+
+const review = await auditPageBuild(app, claims[0]);
+if (review.challenge) {
+  // Inspect the challenge and relay it explicitly through page_builder_decide.
+  throw Error('The local derivation disagrees with the builder');
+}
+await publishSandboxBuild({
+  request, session: app, built, branch: 'review',
+  verification: { drvRef, runtime, claims },
+});
+```
+
+`auditPageBuild` re-executes a verifiable derivation in the participant with memoization off. Put its inputs and runner in place first. The optional third argument accepts the kernel’s `{ runners }` for WASI profiles. The function returns evidence without posting a challenge.
+
+With `verification`, the publisher hashes the supplied assets again, checks distinct eligible signers and open or refuted challenges, and repeats the checks after upload. Bootstrap publication is disabled for this path. This check is opt-in for participants. It does not change a page administrator's release authority. A published output has its own tree hash even when the derivation was computed elsewhere.

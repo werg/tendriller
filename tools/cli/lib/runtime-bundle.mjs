@@ -66,6 +66,18 @@ export async function loadRuntimeDirectory(directory, treeRoot) {
   return { ...describeRuntime(files), treeRoot };
 }
 
+// A served-runtime pin covers the import map. The deployed host supplies the
+// corresponding SDK bytes. Air-gapped mirrors continue to pin every file.
+export async function servedRuntime() {
+  const [{ defaultRuntimeImportmap }, { preparePublication }] = await Promise.all([
+    import('@tendriller/core/sandbox-build'), import('@tendriller/core/publication'),
+  ]);
+  const { imports } = defaultRuntimeImportmap();
+  const bytes = encoder.encode(JSON.stringify({ imports }) + '\n');
+  const { treeRoot } = await preparePublication([{ path: MAP, bytes }]);
+  return { imports, files: new Map([[MAP, bytes]]), treeRoot, served: true };
+}
+
 function describeRuntime(files) {
   const { imports } = JSON.parse(decoder.decode(files.get(MAP)));
   if (!imports || typeof imports !== 'object' || Array.isArray(imports) || !Object.keys(imports).length) {
@@ -131,6 +143,11 @@ export async function buildRuntimeBundle({ cas, workspaceRoot, modules = default
 /** Reopen a pinned public SDK tree once per executor. Never fall back to its private CAS. */
 export async function readRuntimeBundle(cas, treeRoot) {
   const files = await publicTree(cas, treeRoot, path => path === MAP || RUNTIME_FILE.test(path));
+  if (files.size === 1) {
+    const served = await servedRuntime();
+    if (served.treeRoot !== treeRoot) throw fail('runtime_tree_mismatch', 'Unrecognized served SDK map.');
+    return served;
+  }
   return { ...describeRuntime(files), treeRoot };
 }
 
@@ -248,4 +265,47 @@ export function createRuntimePageRunner({ wasm } = {}) {
       : await buildRuntimePage({ files, params, runtime });
     return putOutputTree(cas, built, 'public');
   };
+}
+
+/**
+ * An explicit public build pool. The owner supplies readPolicy and the mirror.
+ * A publisher signs only the output it just compiled locally. A consumer needs
+ * a previously reviewed treeRoot as well as the live, unsanctioned quorum.
+ */
+export async function buildPureRuntimePage({ files, runtime, configuration, wasm, signal },
+  { mirror, readPolicy, signer, expectedTreeRoot }) {
+  const [{ createPureBuildCache }, { ContentAddressedStore, MemoryBytesStore }] = await Promise.all([
+    import('@chronolog/peer-session/mirror'), import('@chronolog/peer-session/log-service'),
+  ]);
+  const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
+  const params = { protocol: WASM_PAGE_PROTOCOL, configuration };
+  const { drvRef } = await recordRuntimeBuild(cas, { files, runtime, params, wasm });
+  const pin = outputRef => ({ pure: true, drvRef, outputRef, runtime: WASM_PAGE_PROTOCOL });
+  const policy = await readPolicy();
+  const cache = createPureBuildCache({ mirror, trustedSigners: new Set(policy.trustedSigners), threshold: policy.threshold });
+  signal?.throwIfAborted();
+  // The mirror API returns only a hit flag. Without the exact voter set,
+  // conservatively rebuild any recipe with an open or refuted claim.
+  const reusable = policy => !policy.requireAudit && !new Set(policy.disputedDerivations).has(drvRef);
+  if (!signer && expectedTreeRoot && reusable(policy) && await cache.restore(cas, pin(expectedTreeRoot))) {
+    const current = await readPolicy(), active = new Set(current.trustedSigners);
+    if (reusable(current) && current.threshold <= policy.threshold && [...policy.trustedSigners].every(key => active.has(key))) {
+      const built = await publicTree(cas, expectedTreeRoot, path => !/^(?:_tendril|_publications)(?:\/|$)|^~/u.test(path)
+        && path.split('/').every(part => part && part !== '.' && part !== '..'));
+      const compiler = await wasm.compiler();
+      signal?.throwIfAborted();
+      return { built, protocol: WASM_PAGE_PROTOCOL, compilerRef: compiler.ref, runtimeRoot: runtime.treeRoot,
+        treeRoot: expectedTreeRoot, drvRef, cacheHit: true };
+    }
+  }
+  const result = await wasm.build({ files, runtime, configuration, signal });
+  const treeRoot = await putOutputTree(cas, result.built);
+  if (expectedTreeRoot && treeRoot !== expectedTreeRoot) throw fail('preview_tree_mismatch', 'The reviewed output changed.');
+  signal?.throwIfAborted();
+  if (signer) {
+    const live = await readPolicy();
+    if (!new Set(live.trustedSigners).has(signer.publicKey)) throw fail('builder_untrusted', 'The builder is not eligible.');
+    await cache.publish(cas, pin(treeRoot), signer.publicKey, signer.privateKey);
+  }
+  return { ...result, treeRoot, drvRef, cacheHit: false };
 }

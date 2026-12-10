@@ -64,7 +64,7 @@ Workspace (one agent credential and signing key for many pages):
   page groups <slug> [--apply]          Reconcile tendril.json "groups" (labels, person/role members, topics);
                                         removals (rotations) are planned until --apply; groups an excluded agent
                                         may not hold materialize on the owner's next visit
-  page init|build|publish <slug> [--sandbox]  Initialize genesis (optional --access/--paranoid/…), build dist/ (--sandbox uses zero-esbuild Oxc Wasm + /_tendril/sdk/*), or sign and publish
+  page init|build|publish <slug> [--sandbox]  Initialize genesis (optional --access/--paranoid/…), build dist/ (Oxc Wasm + /_tendril/sdk/* for declarative pages, --sandbox=false for compatibility), or sign and publish
   page eject <slug>                     Copy an instance's template source into pages/<slug>/ so it can diverge
   source init <slug>                    Add the page's Git source repository (administrators; the first commit also adds it)
   source status|refs|tree|log|diff <slug> [--branch B] [--ref REF] [--base B --head H] [--cursor C] [--limit N]  Inspect the page's Git source (paginated); status reports the served release's source and drift
@@ -445,8 +445,8 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
       };
     }
     if (action === 'build' && args.length === 2) {
-      const { built, build } = await buildWorkspacePage(workspace, slug, { sandbox: Boolean(flags.sandbox), signal });
-      return { slug, built, ...(flags.sandbox ? { build } : {}), next: `tendril page publish ${slug}` };
+      const { built, build } = await buildWorkspacePage(workspace, slug, { sandbox: flags.sandbox, signal });
+      return { slug, built, ...(flags.sandbox || build.engine === 'tendril-build.wasm' ? { build } : {}), next: `tendril page publish ${slug}` };
     }
     if (action === 'publish' && args.length === 2) {
       const result = await buildAndPublishWorkspacePage(workspace, slug, {
@@ -454,7 +454,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         group: typeof flags.group === 'string' ? flags.group.trim() : flags.group,
         branch: typeof flags.branch === 'string' ? flags.branch.trim() : flags.branch,
         skipPublicShell: Boolean(flags['skip-public-shell']),
-        sandbox: Boolean(flags.sandbox),
+        sandbox: flags.sandbox,
         signal,
       });
       const page = await workspace.page(slug).catch(() => null);
@@ -888,7 +888,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
       workspaceDir: workspace.paths.root,
       buildContext: (ref, signal) => workspace.pageContext(ref, { signal }),
       runtime: workspaceRuntime(workspace.paths.root),
-      wasm: createWasmPageExecutor(),
+      wasm: createWasmPageExecutor(undefined, workspace.paths.root),
       list: async () => {
         const local = await workspace.pages();
         const remoteById = new Map();

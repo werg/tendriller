@@ -34,6 +34,10 @@ export interface OpenLogPageOptions {
   readonly imports?: Readonly<Record<string, string>>;
   readonly topics?: Readonly<Record<string, PageTopicBinding>>;
   readonly privateLog?: boolean;
+  /** Public logs only. Seeds the builders topic when first bound by an administrator. */
+  readonly builders?: { readonly builders: readonly string[]; readonly threshold?: number;
+    readonly verifiers?: readonly string[]; readonly auditors?: readonly string[]; readonly requireAudit?: boolean };
+  readonly compute?: 'worker' | 'audit';
   /** The device's heavy-builtin runtime (`createBuiltinRuntime`); default: the session's own. */
   readonly builtins?: unknown;
   /** Builtins to prefetch at boot, or `false` to turn prefetch hints off. */
@@ -85,3 +89,10 @@ export function watchAccountRoles(app: LogApplicationSession, refreshRoles: () =
 export function openLogPage(options: OpenLogPageOptions): Promise<OpenedLogPage>;
 /** The serializable interface of an application definition: its id, version, commands and queries. */
 export function interfaceOf(definition: unknown): { readonly id: string; readonly version: string; readonly commands: unknown; readonly queries: unknown };
+
+export function readPageBuilderPolicy(app: LogApplicationSession): Promise<{
+  disputedDerivations: ReadonlySet<string>;
+  trustedAuditors: ReadonlySet<string>; disputed: ReadonlySet<string>;
+  trustedSigners: ReadonlySet<string>; threshold: number; requireAudit: boolean; quorum: number;
+}>;
+export function verifyPageBuilderStep(app: LogApplicationSession, input: { claim: unknown; proof: unknown }): Promise<{ status: string; reason?: string }>;
