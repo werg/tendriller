@@ -91,14 +91,53 @@ export async function fetchPageLog(base, { fetch: doFetch = fetch, signal } = {}
   return readJson(await doFetch(new URL('_tendril/log/page', base), { credentials: 'same-origin', cache: 'no-store', ...(signal ? { signal } : {}) }));
 }
 
+// The log service does not inject a kernel replay verdict. A writer must
+// never supply that verdict. Check proofs locally and resolve disputes
+// through the standard reducer's independently signed verifier quorum.
+const PAGE_BUILDERS_PROGRAM = `import { attestedBuilders } from 'chronolog/builders';
+export default {
+  reduce(state, tx, ctx) {
+    if (tx.payload?.action === 'prove') return { ok: false, code: 'builder_quorum_required' };
+    return attestedBuilders.reduce(state, tx, ctx);
+  },
+  query(state, input) { return attestedBuilders.query(state, input); },
+};`;
+
+// Only a settled policy under the standard governance binding may authorize
+// a public cache hit. Check the live policy again before using a restored tree.
+export async function readPageBuilderPolicy(app) {
+  if (app.genesis.domains.some(domain => domain.label !== 'public')) throw new Error('PAGE_COMPUTE_PRIVATE');
+  await app.sync();
+  const topic = '$builders';
+  const imports = await contentImports(app.cas, { 'page/builders': PAGE_BUILDERS_PROGRAM });
+  const binding = app.session.authority?.latest().registers.bindings.get(topic);
+  if (binding?.module !== imports['page/builders'] || binding.exportName !== 'default' ||
+      !sameStringMap(imports, binding.imports) || !sameStringMap({}, binding.builtins)) throw new Error('PAGE_BUILDERS_BINDING');
+  const result = await app.session.queryFinal(app.session.domainOfTopic(topic), topic, {});
+  if (result.kind !== 'final') throw new Error('PAGE_BUILDERS_UNSETTLED');
+  const { builders, threshold, distrusted, requireAudit, quorum } = result.value;
+  const trustedSigners = new Set(builders.filter(key => !Object.hasOwn(distrusted, key)));
+  return { trustedSigners, threshold, requireAudit, quorum };
+}
+
+/** Run the kernel verifier locally. Participants vote on the independently
+ * recomputed output. Never relay an untrusted verdict as a governance command. */
+export async function verifyPageBuilderStep(app, { claim, proof }) {
+  const { verifyClaim, verifyReplayStep } = await import('@chronolog/peer-session/kernel');
+  if (!verifyClaim(claim, 'build') || !claim.payload.steps || proof?.steps !== claim.payload.steps)
+    throw new Error('PAGE_BUILD_PROOF_INVALID');
+  const { drvRef, outputRef, runtime } = claim.payload;
+  return verifyReplayStep({ cas: app.cas, proof, derivation: { drvRef, outputRef, runtime }, fuelBudget: 10_000_000 });
+}
+
+/** The page log's Git source topic (contract/source.mjs `SOURCE_TOPIC`). */
+export const PAGE_SOURCE_TOPIC = 'source';
+
 /**
  * The domains of a new page log: the app's topics in one domain, encrypted under one key group
  * unless the page is public, and each declared group's topics in a domain of their own
  * (`g-<label>`), encrypted under the group's key group (`groupIds[label]`).
  */
-/** The page log's Git source topic (contract/source.mjs `SOURCE_TOPIC`). */
-export const PAGE_SOURCE_TOPIC = 'source';
-
 export function pageLogDomains({ topics, privateLog, group, groups = {}, groupIds = {} }) {
   const names = Object.keys(topics ?? {}).sort();
   if (names.length === 0) throw Object.assign(Error('A page log needs at least one topic'), { code: 'PAGE_LOG_NO_TOPICS' });
@@ -338,10 +377,23 @@ export function watchAccountRoles(app, refreshRoles, { delayMs = 2_000, onError 
 export async function openLogPage({
   base, store, imports, topics, privateLog = true, builtins, prefetch, sandbox, fetch: doFetch = fetch, signal, syncIntervalMs,
   identity: givenIdentity, pageInfo, attest, openLog, webSocket, definition, stateDefinition, inviteEmail: givenInviteEmail, homeSeal: givenHomeSeal,
-  homeSource: givenHomeSource, rosterSource: givenRosterSource, groups: givenGroups, forkSeed, fetchName: givenFetchName, derive: givenDerive,
+  homeSource: givenHomeSource, rosterSource: givenRosterSource, groups: givenGroups, forkSeed, fetchName: givenFetchName, derive: givenDerive, builders, compute,
 } = {}) {
   // Whom this device believes about machine runs (`chronolog:derive`)
-  const derive = pageDerive(givenDerive);
+  // An opt-in worker executes locally and publishes its own deferred claims.
+  // An auditor recomputes without trusting a checkpoint or native accelerator.
+  if (compute !== undefined && (givenDerive !== undefined || !['worker', 'audit'].includes(compute)))
+    throw Object.assign(Error('Choose compute worker or audit, or an explicit derive policy.'), { code: 'PAGE_COMPUTE_INVALID' });
+  if (builders !== undefined && (!Array.isArray(builders?.builders) || !builders.builders.length ||
+      Object.keys(builders).some(key => !['builders', 'verifiers', 'auditors', 'threshold', 'requireAudit'].includes(key)) ||
+      ![builders.builders, builders.verifiers ?? [], builders.auditors ?? []].every(keys =>
+        Array.isArray(keys) && keys.every(key => typeof key === 'string' && /^[0-9a-f]{3904}$/u.test(key))) ||
+      (builders.requireAudit !== undefined && typeof builders.requireAudit !== 'boolean') ||
+      !Number.isSafeInteger(builders.threshold ?? 1) || (builders.threshold ?? 1) < 1 ||
+      (builders.threshold ?? 1) > new Set(builders.builders).size))
+    throw Object.assign(Error('Choose a quorum of distinct builder signing keys.'), { code: 'PAGE_BUILDERS_INVALID' });
+  const derive = compute === undefined ? pageDerive(givenDerive) :
+    { policy: { mode: 'execute' }, attest: compute === 'worker' ? 'deferred' : false };
   // Declared key groups (`tendril.json` "groups"): fixed when the log is created
   const groups = givenGroups ? declaredGroups({ groups: givenGroups }) : {};
   const pageFetch = (input, init = {}) => doFetch(input, { credentials: 'same-origin', cache: 'no-store', ...init, ...(signal ? { signal } : {}) });
@@ -413,6 +465,7 @@ export async function openLogPage({
       { group, key: generateEpochKey() },
       ...policies.filter(p => creatorHolds(identity, p.policy)).map(p => ({ group: p.group, key: generateEpochKey() })),
     ] : [];
+    if (privateLog && (compute || builders)) throw Object.assign(Error('Compute pools require public domains.'), { code: 'PAGE_COMPUTE_PRIVATE' });
     const opener = openLog ? { info: () => host.info(), openLog } : host;
     genesis = await createLog(opener, {
       creator: identity,
@@ -429,6 +482,8 @@ export async function openLogPage({
     if (seed?.familyPlace) await keepFollowPlace(store, genesis.logId, seed.familyPlace);
     created = true;
   }
+  if ((compute || builders) && genesis.domains.some(domain => domain.label !== 'public'))
+    throw Object.assign(Error('Compute pools require public domains.'), { code: 'PAGE_COMPUTE_PRIVATE' });
   const app = await LogApplicationSession.open({
     genesis, identity, host, store,
     // Public writes target the page's fork family: its copies can follow it and merge back
@@ -439,6 +494,7 @@ export async function openLogPage({
     ...(prefetch !== undefined ? { prefetch } : {}),
     ...(sandbox ? { sandbox } : {}),
     ...(derive ? { derive } : {}),
+    ...(compute === 'audit' ? { auditMode: true, checkpoints: { trust: 'none', publishEvery: 0 } } : {}),
     ...(syncIntervalMs !== undefined ? { syncIntervalMs } : {}),
   });
   try {
@@ -534,7 +590,18 @@ export async function openLogPage({
     }
     // A member whose chosen name changed (here, on another page, in Home) puts it on the log, once per change
     await names.sync().catch(() => {});
-    const bindTopics = async () => { if (app.can('bind')) await bindPageTopics(app, { cas: app.cas, imports, topics }); };
+    const bindTopics = async () => {
+      if (!app.can('bind')) return;
+      if (builders && Object.hasOwn(topics ?? {}, '$builders')) throw new Error('PAGE_BUILDERS_RESERVED');
+      await bindPageTopics(app, { cas: app.cas, imports, topics });
+      // Keep an existing policy and sanctions. Resolve the governance program
+      // exclusively from the shipped standard library, never page imports.
+      if (builders && !app.session.authority?.latest().registers.bindings.has('$builders')) {
+        await bindPageTopics(app, { cas: app.cas, imports: { 'page/builders': PAGE_BUILDERS_PROGRAM }, topics: {
+          $builders: { module: 'page/builders', initialState: builders },
+        } });
+      }
+    };
     // Seed a copy (or finish seeding one) before the app's own programs are bound
     const seeding = app.can('bind') ? await seedForkLog(app, store, seed, { contentImports }) : null;
     await bindTopics();

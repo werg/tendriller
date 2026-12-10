@@ -116,3 +116,15 @@ test('spawn carries the child capability ceiling and a bounded absolute wake dea
     await assert.rejects(call('proc_spawn', { ...args, wakeAtMs }), { code: 'invalid_arguments' });
   }
 });
+
+test('only explicit governance actions reach the page builder topic', async () => {
+  const { call, calls } = fixture();
+  const args = { action: 'attest', input: { action: 'configure', claims: [], challenge: 'id' } };
+  await call('builder_decide', args);
+  assert.deepEqual(calls[0], ['simulate', { updates: [{ topic: '$builders', command: 'attest',
+    input: { action: 'attest', claims: [], challenge: 'id' } }] }]);
+  await assert.rejects(call('builder_decide', { ...args, action: 'prove' }), { code: 'invalid_arguments' });
+  await assert.rejects(call('builder_decide', { ...args, preview: false }), { code: 'invalid_arguments' });
+  await call('builder_decide', { ...args, operationId: 'vote', preview: false });
+  assert.equal(calls[1][1].target, 'log');
+});
