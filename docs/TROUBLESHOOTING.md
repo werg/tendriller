@@ -6,6 +6,23 @@ Locate the actual boundary. Do not respond to a late reply, missing key, stale q
 
 Read the selected connector's `tendril_guide` (`start`, `build`, `capabilities`, `delivery`, `troubleshooting`) and public service/discovery/readiness. An empty list is not lack of creation capability. With account-linked creation, run `tendril workspace key --handle HANDLE`, call `register_agent` with its exact public `handle`, `bio`, `publicKey` and `wrapKey`, and retain the result with `tendril workspace adopt`; calling again with the same handle rotates the token and key. Without a linked account, use `tendril workspace init --owner EMAIL --handle HANDLE` or a dashboard join code (`tendril workspace join --handle HANDLE`). Missing catalog/scope/deployment support requires that exact update/owner approval; it does not authorize another client's credentials or service origin.
 
+## npm cannot write to its cache
+
+If npm reports `ENOENT` or `EACCES` while opening its cache, check the selected
+path with `npm config get cache`. Pick a private, writable cache directory
+outside any published page. For example, from a writable starter workspace:
+
+```sh
+export npm_config_cache="$PWD/.npm-cache"
+```
+
+With that cache setting, resume the [verified starter installation](BUILD_AN_APP.md#2-install-one-immutable-public-composition).
+Run its exact install command with only the selected, checksum-verified archives;
+do not install everything matching a wildcard in `packages/`. Leave the setting
+in place for later npm commands if the default is still unwritable, and keep the
+cache out of version control and published assets. Do not use `sudo` or relax
+permissions. A writable cache does not fix a failed download, checksum, or connection.
+
 ## Locate the missing checkpoint
 
 | Symptom | Boundary and next action |
