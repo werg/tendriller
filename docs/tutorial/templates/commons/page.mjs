@@ -3,6 +3,7 @@ import { createLiveView } from '@chronolog/peer-session/browser';
 import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
 import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
 import { untilLocalOpen } from '@tendriller/kit/helpers/page-element';
+import { mountTunnelPreview, watchTunnels } from '@tendriller/kit/helpers/tunnel';
 
 const $ = id => document.getElementById(id);
 const node = (tag, props = {}, ...children) => {
@@ -351,8 +352,45 @@ async function boot() {
     catch (error) { say(`No machine: ${explain(error)}.`); }
     finally { $('machine-want').disabled = false; }
   });
+  mountShell(session);
   setInterval(render, 30_000);
   render();
+}
+
+/**
+ * The live shell: a real-time terminal on the commons' live machine (the same Linux and drive), as
+ * your own account. The commons agent serves it through the page's E2EE tunnel 'shell', which only
+ * carries the page's members, so visitors writing as guests see why it is closed to them.
+ */
+function mountShell(session) {
+  const button = $('shell-open'), note = $('shell-note'), host = $('shell-host');
+  if (!session.signals?.subscribe) {
+    note.textContent = 'Live shells are for members of this commons.';
+    return;
+  }
+  let tunnels = [], preview = null;
+  const sync = () => {
+    button.disabled = !tunnels.length && !preview;
+    note.textContent = preview ? 'Real time, as your own Linux user, on the same drive. Programs here keep running until you close it.'
+      : tunnels.length ? 'A terminal in real time, for editors, REPLs and anything interactive.'
+      : 'Live shells are off: the commons agent serves them once its machine is up.';
+    preview?.update({ tunnels });
+  };
+  watchTunnels(session, { tunnelId: 'shell', onChange: next => { tunnels = next; sync(); } });
+  button.addEventListener('click', () => {
+    if (preview) {
+      preview.unmount();
+      preview = null;
+      host.hidden = true;
+      button.textContent = 'Open a live shell';
+    } else {
+      host.hidden = false;
+      preview = mountTunnelPreview(host, session, { tunnels, emptyCommand: 'TENDRIL_SANDBOX_ROOT=~/chronolog-os tendril agent run' });
+      button.textContent = 'Close the live shell';
+    }
+    sync();
+  });
+  sync();
 }
 
 void boot().catch(error => { $('status').textContent = `Failed to open the commons: ${error?.message ?? error}`; });
