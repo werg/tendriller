@@ -1,0 +1,25 @@
+{
+  "format": "tendriller-template/v1",
+  "name": "commons",
+  "version": "1.0.0",
+  "title": "Commons",
+  "description": "One public log for everyone: a shared drive where each person's home is theirs alone to write, a wall, and who is here now. Open it with page access write so signed-in visitors take part without joining.",
+  "icon": "🏡",
+  "choose": [
+    "a public commons where people keep a home folder, a .plan and public files, and talk on a wall",
+    "a tilde-club style shared space on one page log"
+  ],
+  "params": {
+    "title": {
+      "type": "string",
+      "maxLength": 200,
+      "default": "Commons",
+      "description": "Name shown in the browser"
+    }
+  },
+  "page": {
+    "name": "{{title}}",
+    "icon": "🏡",
+    "themeColor": "#b45309"
+  }
+}

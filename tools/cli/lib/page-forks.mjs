@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto';
 import { lstat, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { join, relative } from 'node:path';
-import { pageSource, buildAndPublishWorkspacePage, importSharedKitModule, INSTANCE_FORMAT } from './templates.mjs';
+import { pageSource, buildAndPublishWorkspacePage, importSharedKitModule, initializeWorkspacePage, INSTANCE_FORMAT } from './templates.mjs';
 import { savePrivateJson } from './workspace.mjs';
 import { withSession } from './session.mjs';
 
@@ -61,7 +61,7 @@ export async function copyForkSource(workspace, sourceSlug, targetSlug, provenan
  */
 export async function forkWorkspacePage(workspace, sourceRef, targetSlug, {
   name, mode = 'closed', starter = 'state', announce = false, keepParentWriters = false, publish = true, signal,
-  attach,
+  attach, agentHandle,
 } = {}) {
   signal?.throwIfAborted();
   if (!SLUG.test(targetSlug ?? '') || !['closed', 'open'].includes(mode)) throw fail('invalid_fork_request', 'Use page fork SOURCE NEW-SLUG, optionally --clean.');
@@ -82,7 +82,7 @@ export async function forkWorkspacePage(workspace, sourceRef, targetSlug, {
     await savePrivateJson(intentPath, request);
   }
   if (typeof attach !== 'function') throw fail('fork_participant_required', 'Attach the active source page participant to capture its current state.');
-  const page = await workspace.createPage(targetSlug, { name: request.name }, { signal });
+  const page = await workspace.createPage(targetSlug, { name: request.name, ...(agentHandle !== undefined ? { agent_handle: agentHandle } : {}) }, { signal });
   const context = await workspace.pageContext(targetSlug, { signal });
   let kept = await context.readPrivate('fork-seed.json', true);
   if (!kept) {
@@ -104,6 +104,9 @@ export async function forkWorkspacePage(workspace, sourceRef, targetSlug, {
     sourcePageId: sourcePage.id, starter, sourceSlug: sourcePage.slug,
     ...(sourcePage.page_url ? { sourcePageUrl: sourcePage.page_url } : {}),
   });
+  // The copy's genesis and first data (its log opens with the sealed seed): the agent opens, and a
+  // publication signs, only an initialized page
+  if (!await context.readPrivate('initialized.json', true)) await initializeWorkspacePage(workspace, targetSlug, { context, signal, resume: true });
   let publication, announced;
   if (publish) publication = await buildAndPublishWorkspacePage(workspace, targetSlug, { context, attach, signal });
   // Listed on the parent page (its id, name and origin; never the copy's keyed link)

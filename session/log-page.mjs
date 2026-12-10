@@ -68,6 +68,28 @@ async function readJson(response) {
   return body;
 }
 
+/**
+ * Whom a page device believes about derivations (machine runs, `chronolog:derive`), as
+ * `LogApplicationSession.open({ derive })` takes it:
+ * - `'execute'` (and when unset): it runs every derivation itself.
+ * - `'attest'`: it runs them and signs what it ran for others (an always-on agent).
+ * - `'administrators'`: it never runs a machine; it takes the output an owner or administrator
+ *   device attested, and waits for one (a browser). It trusts the people who may already change
+ *   the log's rules, as checkpoints do; who they are is read when each claim is checked, so an
+ *   agent that becomes an administrator later counts from then on.
+ * Anything else is passed on as Chronolog's own `{ policy, attest? }`.
+ */
+export function pageDerive(derive, currentApp = () => null) {
+  if (derive === undefined || derive === null || derive === 'execute') return null;
+  if (derive === 'attest') return { policy: { mode: 'execute' }, attest: true };
+  if (derive === 'administrators') {
+    const trustedSigners = { has: hex => currentApp()?.isAdministrator(hex) === true };
+    return { policy: { mode: 'claims-only', trustedSigners, threshold: 1 } };
+  }
+  if (typeof derive === 'object' && derive.policy && typeof derive.policy.mode === 'string') return derive;
+  throw Object.assign(Error(`derive must be 'execute', 'attest', 'administrators' or { policy }, not ${JSON.stringify(derive)}`), { code: 'PAGE_LOG_DERIVE_INVALID' });
+}
+
 /** The page's log as its host knows it, and who the caller is to the page. */
 export async function fetchPageLog(base, { fetch: doFetch = fetch, signal } = {}) {
   return readJson(await doFetch(new URL('_tendril/log/page', base), { credentials: 'same-origin', cache: 'no-store', ...(signal ? { signal } : {}) }));
@@ -92,14 +114,31 @@ export function pageLogDomains({ topics, privateLog, group, groups = {}, groupId
     }
   }
   const grouped = groupedTopics(groups);
+  // A topic that names a `domain` folds apart from the app's topics: a fact it waits on (content
+  // not fetched yet, a derivation awaiting attestation) stalls only that domain. It has the app
+  // domain's key (none on a public page).
+  const named = new Map();
+  for (const name of names) {
+    const domain = topics[name]?.domain;
+    if (domain === undefined) continue;
+    if (typeof domain !== 'string' || !TOPIC_DOMAIN_RE.test(domain) || domain === 'app') {
+      throw Object.assign(Error(`Topic ${name} names domain ${JSON.stringify(domain)}: a domain is 1–16 lowercase letters and digits, starting with a letter, other than app`), { code: 'PAGE_LOG_DOMAIN_INVALID' });
+    }
+    if (grouped.has(name)) throw Object.assign(Error(`Topic ${name} is in a key group and names a domain: a group's topics fold in the group's domain`), { code: 'PAGE_LOG_DOMAIN_INVALID' });
+    named.set(domain, [...(named.get(domain) ?? []), name]);
+  }
   // Every page log has a `source` topic for its Git repository (contract/source.mjs), bound on
   // first use: public on a public page, under the page's key on a private one
-  const defaults = [...new Set([...names.filter(n => !grouped.has(n)), PAGE_SOURCE_TOPIC])].sort();
+  const defaults = [...new Set([...names.filter(n => !grouped.has(n) && topics[n]?.domain === undefined), PAGE_SOURCE_TOPIC])].sort();
+  const label = privateLog ? group : 'public';
   return [
-    { domain: 'app', label: privateLog ? group : 'public', isDefaultDomain: true, topics: defaults, order: 'authored' },
+    { domain: 'app', label, isDefaultDomain: true, topics: defaults, order: 'authored' },
+    ...[...named].sort(([a], [b]) => (a < b ? -1 : 1)).map(([domain, list]) => ({ domain, label, isDefaultDomain: false, topics: list.sort(), order: 'authored' })),
     ...declared.map(decl => ({ domain: groupDomainName(decl.label), label: groupIds[decl.label], isDefaultDomain: false, topics: decl.topics, order: 'authored' })),
   ];
 }
+
+const TOPIC_DOMAIN_RE = /^[a-z][a-z0-9]{0,15}$/u;
 
 /** Whether a log's creator is one of the members a group policy admits (else it leaves the group unkeyed). */
 function creatorHolds(identity, policy) {
@@ -299,8 +338,11 @@ export function watchAccountRoles(app, refreshRoles, { delayMs = 2_000, onError 
 export async function openLogPage({
   base, store, imports, topics, privateLog = true, builtins, prefetch, sandbox, fetch: doFetch = fetch, signal, syncIntervalMs,
   identity: givenIdentity, pageInfo, attest, openLog, webSocket, definition, stateDefinition, inviteEmail: givenInviteEmail, homeSeal: givenHomeSeal,
-  homeSource: givenHomeSource, rosterSource: givenRosterSource, groups: givenGroups, forkSeed, fetchName: givenFetchName,
+  homeSource: givenHomeSource, rosterSource: givenRosterSource, groups: givenGroups, forkSeed, fetchName: givenFetchName, derive: givenDerive,
 } = {}) {
+  // Whom this device believes about machine runs (`chronolog:derive`); the administrators' rule reads the app once it is open
+  let opening = null;
+  const derive = pageDerive(givenDerive, () => opening);
   // Declared key groups (`tendril.json` "groups"): fixed when the log is created
   const groups = givenGroups ? declaredGroups({ groups: givenGroups }) : {};
   const pageFetch = (input, init = {}) => doFetch(input, { credentials: 'same-origin', cache: 'no-store', ...init, ...(signal ? { signal } : {}) });
@@ -397,8 +439,10 @@ export async function openLogPage({
     ...(builtins ? { builtins } : {}),
     ...(prefetch !== undefined ? { prefetch } : {}),
     ...(sandbox ? { sandbox } : {}),
+    ...(derive ? { derive } : {}),
     ...(syncIntervalMs !== undefined ? { syncIntervalMs } : {}),
   });
+  opening = app;
   try {
     if (created) {
       const kept = await store.get(`${PAGE_GROUP_KEY}/${genesis.logId}`);
@@ -466,6 +510,20 @@ export async function openLogPage({
     if (!app.isMember() && page.accountId && !page.invite) {
       if (writesAsGuest()) {
         await renewGuest();
+        // A guest whose account an administrator gives a role (say, the page's agent, for something
+        // only members reach) joins at once, as its next open would: live signals and tunnels
+        // carry members only
+        let joining = false;
+        const joinOnceNamed = () => {
+          if (joining || app.status.phase === 'closed' || app.isMember() || writesAsGuest()) return;
+          joining = true;
+          void (async () => {
+            const displayName = await names.joinName();
+            await app.join({ accountId: page.accountId, attestation: await signIn(), ...(displayName !== undefined ? { displayName } : {}) });
+          })().catch(() => {}).finally(() => { joining = false; if (app.isMember()) { stopNamed(); clearTimeout(guestRenewal); } });
+        };
+        const stopChange = app.onChange(joinOnceNamed), stopStatus = app.onStatus(joinOnceNamed);
+        const stopNamed = () => { stopChange(); stopStatus(); };
       } else {
         // The join carries the name this person shows here (none when they stay anonymous)
         const displayName = await names.joinName();
