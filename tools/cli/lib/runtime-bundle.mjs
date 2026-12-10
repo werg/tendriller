@@ -82,8 +82,13 @@ function describeRuntime(files) {
   return { imports, files };
 }
 
-/** Only a trusted SDK builder calls this. `modules` is the explicit set of allowed bare imports. */
-export async function buildRuntimeBundle({ cas, workspaceRoot, modules = defaultModules, esbuild, sharedDir } = {}) {
+/**
+ * Only a trusted SDK builder calls this. `modules` is the explicit set of allowed bare imports.
+ * @param {{ cas: import('@chronolog/peer-session/log-service').ContentAddressedStore,
+ *   workspaceRoot: string, modules?: readonly string[], sharedDir?: string,
+ *   esbuild?: Pick<typeof import('esbuild'), 'build'> }} options
+ */
+export async function buildRuntimeBundle({ cas, workspaceRoot, modules = defaultModules, esbuild, sharedDir }) {
   const root = resolve(workspaceRoot);
   const specs = [...new Set(modules)].sort();
   if (!specs.length || specs.some(spec => typeof spec !== 'string' || !SDK.test(spec))) {
@@ -170,10 +175,17 @@ export function pageRuntimePlugin(files, imports) {
   } };
 }
 
-/** Compile only the page graph. Injected SDK files stay byte-identical across page edits. */
+/**
+ * Compile only the page graph. Injected SDK files stay byte-identical across page edits.
+ * @param {{ runtime: { files: Map<string, Uint8Array>, treeRoot?: string, imports?: Record<string, string> },
+ *   files: Map<string, Uint8Array>,
+ *   params: { protocol: string, root: string, entry: string, workerEntry?: string | null, modules?: [],
+ *     configuration: object, copy?: string[], html?: { path?: string, pageName?: string, params?: object } },
+ *   esbuild?: Pick<typeof import('esbuild'), 'build'> }} options
+ */
 export async function buildRuntimePage({ runtime, files, params, esbuild }) {
   if ((params.modules ?? []).length || params.root !== 'page') {
-    throw fail('runtime_page_layout', 'Use a flat page/ mount without standalone modules.');
+    throw fail('runtime_page_layout', 'Use a page/ mount without standalone modules.');
   }
   const { imports } = describeRuntime(runtime.files);
   const built = await runRuntimePageBuild({ files, params, imports,

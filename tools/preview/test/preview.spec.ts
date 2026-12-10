@@ -15,7 +15,9 @@ test('authored pages keep their own interaction and relative assets without a pr
   const server = await startServer(root), requests: string[] = [];
   page.on('request', request => requests.push(request.url()));
   try {
-    await page.goto(`http://127.0.0.1:${server.address().port}`);
+    const address = server.address();
+    if (!address || typeof address === 'string') throw Error('Expected a TCP preview server');
+    await page.goto(`http://127.0.0.1:${address.port}`);
     await page.getByRole('button').click(); await expect(page.locator('output')).toHaveText('1');
     expect(requests.some(path => /\/(?:ws|events|state|streams)(?:\?|$)/.test(path))).toBe(false);
     expect(await page.evaluate(() => typeof (globalThis as any).tendril)).toBe('undefined');
