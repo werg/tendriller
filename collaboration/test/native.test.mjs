@@ -250,3 +250,27 @@ test('an attached read larger than one frame streams under flow control instead 
   const [again, small] = await Promise.all([attached.session.query('allNotes', null), attached.session.describe()]);
   assert.equal(again.value.length, 128); assert.ok(small);
 });
+
+// Many coding sessions attach through the workspace's one `local-terminal` binding at once (each
+// `session wait`, hub waiter, MCP stdio server and CLI command is an attachment).
+test('one binding holds a dozen live attachments by default, and a configured capacity refuses the next one until one detaches', { timeout: 60_000 }, async t => {
+  const f = await fixture(t), token = createNativeAttachmentKey();
+  const supervisor = await createNativeSessionSupervisor({ directory: f.ownerDirectory, profileId: 'retained-main', openOwner: f.openOwner, bindings: [{ id: 'terminal', token }] });
+  t.after(() => supervisor.close());
+  const attached = await Promise.all(Array.from({ length: 12 }, () => f.attach(token)));
+  t.after(() => Promise.allSettled(attached.map(client => client.detach())));
+  await (await attached[0].session.command('add', 'from the first terminal', { operationId: 'cap-0' })).materialized();
+  assert.deepEqual(await notes(attached[11].session), [{ text: 'from the first terminal' }], 'the twelfth attachment reads what the first wrote');
+});
+
+test('a supervisor limit the operator sets is enforced per binding and frees on detach', { timeout: 60_000 }, async t => {
+  const f = await fixture(t), token = createNativeAttachmentKey();
+  const supervisor = await createNativeSessionSupervisor({ directory: f.ownerDirectory, profileId: 'retained-main', openOwner: f.openOwner, maxClientsPerBinding: 2, bindings: [{ id: 'terminal', token }] });
+  t.after(() => supervisor.close());
+  const first = await f.attach(token), second = await f.attach(token);
+  await assert.rejects(f.attach(token), { code: 'SUPERVISOR_BINDING_CAPACITY' });
+  await first.detach();
+  const third = await f.attach(token);
+  await Promise.all([second.detach(), third.detach()]);
+  await assert.rejects(createNativeSessionSupervisor({ directory: `${f.ownerDirectory}-limits`, profileId: 'retained-main', openOwner: f.openOwner, maxClientsPerBinding: 129 }), { code: 'SUPERVISOR_LIMIT_INVALID' });
+});
