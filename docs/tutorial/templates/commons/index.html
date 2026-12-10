@@ -59,6 +59,9 @@
     .entry pre.err { color: var(--warn); }
     .entry pre.wait { color: var(--muted); font-style: italic; }
     .entry button.more { justify-self: start; padding: 0 .5rem; font-size: 11.5px; }
+    .live { display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; }
+    .shell-host { height: 28rem; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: #0b0906; }
+    .shell-host iframe { width: 100%; height: 100%; border: 0; }
     #machine-form .prompt { font: 13px var(--mono); color: var(--accent); white-space: nowrap; }
     #machine-form input { font-family: var(--mono); }
   </style>
@@ -82,6 +85,11 @@
         <input id="machine-cmd" maxlength="4000" autocomplete="off" spellcheck="false" placeholder="ls -la, uname -a, cc hello.c …" required />
         <button class="primary" id="machine-run">Run</button>
       </form>
+      <div class="live">
+        <button id="shell-open" disabled>Open a live shell</button>
+        <span class="muted" id="shell-note"></span>
+      </div>
+      <div id="shell-host" class="shell-host" hidden></div>
       <div id="machine-own" hidden><button class="primary" id="machine-want">Get a machine of my own</button> <span class="muted">Same Linux, same drive, but only you run commands on it.</span></div>
     </div>
     <section>
