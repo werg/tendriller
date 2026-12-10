@@ -19,6 +19,7 @@ test('a domain with the declarations and its own code is accepted as it is', () 
     topics: { x: { module: 'app/x', export: 'default', initialState: {}, config: { n: 1 } } },
     groups: { journal: { members: ['owner'], agents: false, topics: ['x'], policy: { rotateOnRemove: true } } },
     deriveView: () => null, VIEW_REDUCER_SOURCE: 'export default {};',
+    MAX_ITEMS: 100, DEFAULT_TAGS: ['work'], PATTERN_RE: /^[a-z]+$/,
   };
   assert.equal(assertPageDomain(domain, { slug: 'notes' }), domain);
   assert.deepEqual(Object.keys(PAGE_DOMAIN_DECLARATIONS), ['definition', 'imports', 'topics', 'groups']);

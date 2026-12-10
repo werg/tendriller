@@ -102,6 +102,9 @@ test('build modes matrix: declarative tendril.json encrypted build outputs zero-
     html.indexOf('<script type="importmap">') >= 0 && html.indexOf('<script type="importmap">') < html.indexOf('rel="modulepreload"'),
     'importmap must precede modulepreload so Firefox never drops the import map',
   );
+  const shellJs = readFileSync(join(pageDir, 'dist/shell.mjs'), 'utf8');
+  assert.match(shellJs, /invite=\[0-9a-f\]\{64\}/u, 'private shell must match page-log 64-hex invite fragments');
+  assert.doesNotMatch(shellJs, /invite=\[0-9a-f\]\{32\}/u, 'private shell must not use retired 32.64 invite fragments');
 });
 
 test('build modes matrix: custom build.mjs runs as external (trust-only) and cannot mix with encrypted mode', async t => {

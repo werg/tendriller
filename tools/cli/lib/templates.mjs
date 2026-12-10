@@ -750,17 +750,23 @@ export async function inspectPageBuildPlan(workspace, slug, { context, signal } 
   return pageBuildPlan(workspace, slug, page);
 }
 
-/** Whether the page log is private and paranoid, as the page's owner serves it (`privatePub.meta`). */
+/** Whether the page log is private, paranoid, and already has a public boot shell (`privatePub.meta`). */
 async function readSessionPrivacyMeta(session) {
   if (typeof session?.extensions?.call === 'function') {
     try {
       const meta = await session.extensions.call('privatePub.meta', []);
       if (meta && typeof meta === 'object') {
-        if (typeof meta.privateLog === 'boolean') return { privateLog: meta.privateLog, paranoid: Boolean(meta.paranoid) };
+        if (typeof meta.privateLog === 'boolean') {
+          return {
+            privateLog: meta.privateLog,
+            paranoid: Boolean(meta.paranoid),
+            hasPublicShell: typeof meta.hasPublicShell === 'boolean' ? meta.hasPublicShell : null,
+          };
+        }
       }
     } catch { /* fall back */ }
   }
-  return { privateLog: null, paranoid: false };
+  return { privateLog: null, paranoid: false, hasPublicShell: null };
 }
 
 /** Resolve a group id or declared group label (`default`, 64-hex id, or label from `groups.status`), failing closed on unknown labels. */
@@ -836,8 +842,7 @@ async function publishEncryptedPlan(workspace, page, plan, { session, target, pr
     publication: plan.publication ?? {},
     paranoid,
   });
-  const releases = await session.releases().catch(() => ({}));
-  const hasPublicShell = Boolean(releases?.main?.files && Object.hasOwn(releases.main.files, 'shell.mjs'));
+  const hasPublicShell = privacy.hasPublicShell ?? Boolean((await session.releases?.().catch(() => null))?.main?.files?.['shell.mjs']);
   // Confidential branch names stay in the encrypted log. The public shell is always on main.
   const publishPublicShell = !skipPublicShell && (branch === 'main' || !hasPublicShell);
   if (publishPublicShell) await writePageOutput(plan.source.output, built.publicFiles);
@@ -950,7 +955,16 @@ export async function buildAndPublishWorkspacePage(workspace, slug, {
   const target = publicationTarget(plan, { branch, group, mode });
   if (target.encrypted) {
     const { withSession } = await import('./session.mjs');
-    const attachOwner = attach ?? ((ref, options) => import('./agent.mjs').then(({ attachPage }) => attachPage(workspace, ref, options)));
+    const attachOwner = attach ?? (async (ref, options) => {
+      const { attachPage } = await import('./agent.mjs');
+      try { return await attachPage(workspace, ref, options); }
+      catch (error) {
+        if (error?.code !== 'OWNER_UNREACHABLE') throw error;
+        const { openNativePage } = await importSharedKitModule(workspace.root, 'native-page.mjs');
+        const opened = await openNativePage(page, {});
+        return { session: opened.session, detach: () => opened.close() };
+      }
+    });
     return withSession(options => attachOwner(slug, options), ({ session }) =>
       timed(timings, 'publish', () => publishEncryptedWorkspacePage(workspace, slug, {
         plan, context: page, session, branch: target.branch, group: target.group, derivation, skipPublicShell, signal,

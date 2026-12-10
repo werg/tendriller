@@ -455,3 +455,22 @@ test('a second live agent program is refused, and a kill -9 leaves nothing that 
   assert.equal(await fourth.stop(), 0, fourth.stderr());
 });
 
+test('workspace init refuses an existing pages/ directory without --force, and preserves authored page sources with --force', async t => {
+  const fake = await host(t), directory = await workspaceDir(t);
+  await mkdir(join(directory, 'pages/custom'), { recursive: true });
+  await writeFile(join(directory, 'pages/custom/tendril.json'), '{"name":"Custom"}\n');
+
+  await assert.rejects(
+    tendril(directory, ['workspace', 'init', '--service', fake.origin, '--owner', 'owner@example.test', '--handle', 'laptop']),
+    err => /workspace_not_empty|--force/.test(`${err.stdout ?? ''}\n${err.stderr ?? ''}`),
+  );
+
+  const init = JSON.parse((await tendril(directory, [
+    'workspace', 'init', '--service', fake.origin, '--owner', 'owner@example.test', '--handle', 'laptop', '--force',
+  ])).stdout);
+  assert.equal(init.agent.handle, 'laptop');
+  assert.equal(JSON.parse(await readFile(join(directory, 'tendriller.json'), 'utf8')).service, fake.origin);
+  assert.equal(await readFile(join(directory, 'pages/custom/tendril.json'), 'utf8'), '{"name":"Custom"}\n');
+});
+
+

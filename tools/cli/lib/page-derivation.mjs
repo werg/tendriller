@@ -603,9 +603,9 @@ function setShellStatus(heading, detail) {
 }
 
 async function start() {
-  // Capture and strip any #invite=<id>.<secret> fragment before the app mounts so an
+  // Capture and strip any #invite=<64-hex> fragment before the app mounts so an
   // invited guest is auto-admitted and receives their group key to unlock the encrypted UI.
-  const inviteFragment = typeof location !== 'undefined' && /^invite=[0-9a-f]{32}\.[0-9a-f]{64}$/u.test(location.hash.slice(1))
+  const inviteFragment = typeof location !== 'undefined' && /^invite=[0-9a-f]{64}$/u.test(location.hash.slice(1))
     ? location.hash.slice(1)
     : null;
   if (inviteFragment && typeof history !== 'undefined') {
