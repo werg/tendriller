@@ -1,7 +1,9 @@
 // Build the SDK once on a trusted builder, then mount its tree on any number of page builds.
 // No page-supplied specifier ever reaches the host package resolver.
-import { posix, resolve, relative, sep } from 'node:path';
+import { posix, resolve, relative, sep, join } from 'node:path';
 import { existsSync } from 'node:fs';
+import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+export { createWasmPageExecutor } from './wasm-page-build.mjs';
 import { loadPageBuilder, putOutputTree, runRuntimePageBuild, RUNTIME_PAGE_PROTOCOL } from './page-derivation.mjs';
 
 const encoder = new TextEncoder();
@@ -11,12 +13,44 @@ export { RUNTIME_PAGE_PROTOCOL };
 const MAP = 'importmap.json';
 const SDK = /^@(?:tendriller\/(?:core|kit)|chronolog\/peer-session)(?:\/[A-Za-z0-9_-]+)*$/u;
 const RUNTIME_FILE = /^runtime\/[A-Za-z0-9_.-]+\.(?:mjs|wasm|css)$/u;
-const loaders = new Map([['.mjs', 'js'], ['.js', 'js'], ['.ts', 'ts'], ['.tsx', 'tsx'], ['.jsx', 'jsx'],
-  ['.json', 'json'], ['.css', 'css'], ['.wasm', 'file'], ['.txt', 'text']]);
+const loaders = new Map([
+  ['.mjs', 'js'], ['.js', 'js'], ['.ts', 'ts'], ['.tsx', 'tsx'], ['.jsx', 'jsx'],
+  ['.json', 'json'], ['.css', 'css'], ['.wasm', 'file'], ['.txt', 'text'],
+]);
 const defaultModules = [
   '@chronolog/peer-session/browser', '@tendriller/core/browser-owner',
   '@tendriller/kit', '@tendriller/kit/helpers/page-worker',
 ];
+
+// Export the public tree for air-gapped builders. Refuse to overwrite any existing directory.
+export async function exportRuntimeBundle(directory, runtime) {
+  describeRuntime(runtime.files);
+  await mkdir(directory);
+  await mkdir(join(directory, 'runtime'));
+  for (const [path, bytes] of runtime.files) await writeFile(join(directory, path), bytes, { flag: 'wx' });
+  return runtime.treeRoot;
+}
+
+/** An SDK mirror alone is insufficient. Check its complete public CAS tree against a trusted pin. */
+export async function loadRuntimeDirectory(directory, treeRoot) {
+  if (!/^cas:sha256-[a-f0-9]{64}$/u.test(treeRoot)) throw fail('runtime_pin_required', 'Set TENDRIL_SDK_TREE to the approved SDK treeRoot.');
+  const { preparePublication } = await import('@tendriller/core/publication');
+  const entries = await readdir(join(directory, 'runtime'), { withFileTypes: true });
+  const paths = [MAP];
+  for (const entry of entries) {
+    const path = 'runtime/' + entry.name;
+    if (!entry.isFile() || !RUNTIME_FILE.test(path)) throw fail('invalid_runtime_file', path);
+    paths.push(path);
+  }
+  const files = new Map();
+  for (let start = 0; start < paths.length; start += 8) {
+    const loaded = await Promise.all(paths.slice(start, start + 8).map(async path => [path, await readFile(join(directory, path))]));
+    for (const [path, bytes] of loaded) files.set(path, bytes);
+  }
+  const tree = await preparePublication([...files].map(([path, bytes]) => ({ path, bytes })));
+  if (tree.treeRoot !== treeRoot) throw fail('runtime_tree_mismatch', 'SDK files differ from the approved treeRoot.');
+  return { ...describeRuntime(files), treeRoot };
+}
 
 function describeRuntime(files) {
   const { imports } = JSON.parse(decoder.decode(files.get(MAP)));

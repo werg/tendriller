@@ -1,0 +1,139 @@
+// The compiler's log is separate from the page. Its throwaway identity has no page credentials.
+// Each build gets a fresh in-memory fork of the warm OS, including an empty VFS.
+import { createHash } from 'node:crypto';
+import { join, posix } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+export const WASM_PAGE_PROTOCOL = 'tendriller-page-build/v3-wasm';
+const error = message => Object.assign(Error(message), { code: 'wasm_page_build_failed' });
+const sha = bytes => createHash('sha256').update(bytes).digest('hex');
+const enc = new TextEncoder();
+const dec = new TextDecoder('utf-8', { fatal: true });
+
+async function startBuilder(root) {
+  if (!root) throw error('Set TENDRIL_SANDBOX_ROOT to a built chronolog-os checkout.');
+  const os = file => import(pathToFileURL(join(root, 'packages/wasm-os/src', file)).href);
+  const [
+    { LogApplicationSession, LogService, createLog, createLogIdentity, MemoryBytesStore, seedStandardModules },
+    { createOs }, { readStarterPackageBytes }, { putBlobDag },
+  ] = await Promise.all([import('@chronolog/peer-session/log-service'), os('os.mjs'), os('packages.mjs'), import('@chronolog/peer-session/kernel')]);
+  const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
+  const identity = createLogIdentity({ accountId: 'builder' });
+  const genesis = await createLog(host, { creator: identity, domains: [
+    { domain: 'build', label: 'public', isDefaultDomain: true, topics: ['os/build', 'vfs'], order: 'arrival' },
+  ] });
+  const app = await LogApplicationSession.open({ genesis, identity, host, store: new MemoryBytesStore(),
+    syncIntervalMs: 0, derive: { policy: { mode: 'execute' }, attest: false } });
+  try {
+    await app.sync();
+    const imports = await seedStandardModules(app.cas);
+    const binding = await app.session.bindTopic({ domain: 'build', topic: 'vfs', module: imports['chronolog/vfs'], imports });
+    if (!binding.ok) throw error('Could not bind build VFS.');
+    await app.sync();
+    const tool = readStarterPackageBytes('tendril-build');
+    if (!tool) throw error('Missing tendril-build.wasm in the Chronolog OS checkout.');
+    const ref = 'cas:sha256-' + (await putBlobDag(app.cas, tool, 'public')).hash;
+    await createOs(app, { name: 'build', domain: 'build', packages: { 'tendril-build': ref } });
+    return { app, ref };
+  } catch (cause) {
+    await app.close();
+    throw cause;
+  }
+}
+
+// Verify the emitted module graph. The Oxc CLI accepts unresolved imports. Dedicated Workers
+// have no document import map and a module below the root needs a different relative SDK URL.
+async function linkModules(built, runtime) {
+  const { parse } = await import('acorn');
+  for (const [path, bytes] of built) {
+    if (!/\.m?js$/u.test(path)) continue;
+    let code = dec.decode(bytes);
+    const dir = posix.dirname(path);
+    const edits = [];
+    const stack = [parse(code, { ecmaVersion: 'latest', sourceType: 'module' })];
+    while (stack.length) {
+      const node = stack.pop();
+      if (!node || typeof node !== 'object') continue;
+      if (node.type === 'ImportExpression' || node.type === 'ImportDeclaration' ||
+          node.type === 'ExportAllDeclaration' || (node.type === 'ExportNamedDeclaration' && node.source)) {
+        const spec = node.source.value;
+        if (typeof spec !== 'string') throw error('Dynamic import needs a literal path in ' + path);
+        const mapped = Object.hasOwn(runtime.imports, spec) ? runtime.imports[spec] : spec;
+        const sdk = mapped.startsWith('./runtime/') && runtime.files.has(mapped.slice(2));
+        const local = /^\.{1,2}\//u.test(mapped) && built.has(posix.join(dir, mapped));
+        if (!sdk && !local) throw error('Missing module ' + spec + ' imported by ' + path);
+        if (sdk) {
+          const rel = posix.relative(dir, mapped.slice(2));
+          edits.push([node.source.start, node.source.end, JSON.stringify(rel.startsWith('.') ? rel : './' + rel)]);
+        }
+      }
+      for (const value of Object.values(node)) if (value && typeof value === 'object') stack.push(value);
+    }
+    for (const [a, b, replacement] of edits.sort((a, b) => b[0] - a[0])) code = code.slice(0, a) + replacement + code.slice(b);
+    if (edits.length) built.set(path, enc.encode(code));
+  }
+}
+
+async function compile({ app, ref }, { files, runtime, configuration, signal }) {
+  const branch = await app.branch({ domain: 'build', follow: false });
+  try {
+    const inputs = [...files, ['config.json', enc.encode(JSON.stringify(configuration))], ['importmap.json', runtime.files.get('importmap.json')]];
+    for (let start = 0; start < inputs.length; start += 16) {
+      signal?.throwIfAborted();
+      const updates = inputs.slice(start, start + 16).map(([path, bytes]) => ({
+        topic: 'vfs', input: { command: 'writeFile', arguments: {
+          path: '/' + path, base64: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64'),
+        } },
+      }));
+      const staged = await branch.submit({ updates });
+      if (!staged.accepted) throw error('Could not stage build input. ' + staged.outcomes.find(item => item.reason)?.reason);
+    }
+    signal?.throwIfAborted();
+    // Read the compiler's write set directly. No second VFS fold or per-file read RPC.
+    const argv = ['tendril-build', 'page', '/mnt/page', '--out', '/mnt/dist', '--minify',
+      '--config', '/mnt/config.json', '--importmap', '/mnt/importmap.json'];
+    const run = await branch.submit({ updates: [{ topic: 'os/build', command: 'run', input: { command: { argv } } }] });
+    const state = run.states?.['os/build'];
+    const result = state?.results?.at(-1)?.result;
+    if (!run.accepted || result?.exitCode !== 0) throw error(result?.stderr || run.outcomes[0]?.reason || 'Compiler refused the page.');
+    const report = JSON.parse(result.stdout);
+    if (report.ok !== true || report.protocol !== WASM_PAGE_PROTOCOL) throw error('Unexpected compiler report.');
+    const built = new Map();
+    for (const { command, arguments: args } of state.driveOutput.commands) {
+      if (command === 'mkdir') continue;
+      if (command !== 'writeFile' || !args.path.startsWith('/dist/')) throw error('Unexpected compiler write.');
+      const path = args.path.slice(6);
+      if (path.split('/').some(part => !part || part === '.' || part === '..') ||
+          /^(?:_tendril|_publications|runtime)(?:\/|$)|^~/u.test(path) || runtime.files.has(path) || built.has(path)) {
+        throw error('Invalid output path ' + path);
+      }
+      const bytes = Buffer.from(args.base64, 'base64');
+      const file = report.files[path];
+      if (file?.bytes !== bytes.length || file.sha256 !== sha(bytes)) throw error('Invalid compiler output ' + path);
+      built.set(path, bytes);
+    }
+    if (built.size !== Object.keys(report.files).length || !['index.html', 'worker.mjs', 'page.mjs', 'configuration.json'].every(p => built.has(p))) {
+      throw error('Incomplete page or Worker output.');
+    }
+    await linkModules(built, runtime);
+    for (const [path, bytes] of runtime.files) built.set(path, bytes);
+    return { built, protocol: WASM_PAGE_PROTOCOL, runtimeRoot: runtime.treeRoot, compilerRef: ref };
+  } finally {
+    await branch.close();
+  }
+}
+
+export function createWasmPageExecutor(root = process.env.TENDRIL_SANDBOX_ROOT) {
+  let builder;
+  return {
+    async build(inputs) {
+      builder ??= startBuilder(root).catch(cause => { builder = undefined; throw cause; });
+      return compile(await builder, inputs);
+    },
+    async close() {
+      const previous = builder;
+      builder = undefined;
+      if (previous) await (await previous).app.close();
+    },
+  };
+}

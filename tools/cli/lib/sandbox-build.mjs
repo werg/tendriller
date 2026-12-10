@@ -3,23 +3,24 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { pageConfiguration, runPageBuild, PAGE_BUILD_PROTOCOL } from './page-derivation.mjs';
-import { buildRuntimeBundle, buildRuntimePage, RUNTIME_PAGE_PROTOCOL } from './runtime-bundle.mjs';
+import { buildRuntimeBundle, buildRuntimePage, loadRuntimeDirectory, RUNTIME_PAGE_PROTOCOL } from './runtime-bundle.mjs';
 
 const failure = (code, message) => Object.assign(Error(message), { code });
 const decoder = new TextDecoder('utf-8', { fatal: true });
+const engine = { type: 'string', enum: ['sdk', 'wasm'], description: 'sdk uses pinned esbuild. wasm uses the local /pkg/tendril-build Oxc compiler on a fresh fork.' };
 const ref = { type: 'string', minLength: 1, maxLength: 256 };
 
 export const buildTools = [
   {
     name: 'page_build',
     description: 'Build a public static or declarative source commit in memory. Returns the commit SHA and release treeRoot for review. Does not publish.',
-    inputSchema: { type: 'object', properties: { ref }, additionalProperties: false },
+    inputSchema: { type: 'object', properties: { ref, engine }, additionalProperties: false },
   },
   {
     name: 'page_preview',
     description: 'Publish the exact public build reviewed with page_build to a non-default UI branch. This signs a real release. It does not change the page default route.',
     inputSchema: { type: 'object', properties: {
-      commitSha: { type: 'string', pattern: '^[a-f0-9]{40}$' },
+      engine, commitSha: { type: 'string', pattern: '^[a-f0-9]{40}$' },
       treeRoot: { type: 'string', pattern: '^cas:sha256-[a-f0-9]{64}$' },
       branch: { type: 'string', pattern: '^[a-z0-9][a-z0-9_-]{0,47}$' },
     }, required: ['commitSha', 'treeRoot', 'branch'], additionalProperties: false },
@@ -32,7 +33,7 @@ function validate(name, args) {
   for (const [key, value] of Object.entries(args)) {
     const field = schema.properties[key];
     if (!Object.hasOwn(schema.properties, key) || typeof value !== 'string' || !value.trim() || value.length > 256 ||
-        (field.pattern && !new RegExp(field.pattern, 'u').test(value))) throw failure('invalid_arguments', 'Invalid ' + key);
+        (field.enum && !field.enum.includes(value)) || (field.pattern && !new RegExp(field.pattern, 'u').test(value))) throw failure('invalid_arguments', 'Invalid ' + key);
   }
 }
 
@@ -40,6 +41,10 @@ function validate(name, args) {
 export function workspaceRuntime(workspaceRoot) {
   let ready;
   return () => ready ??= (async () => {
+    if (process.env.TENDRIL_SDK_DIR || process.env.TENDRIL_SDK_TREE) {
+      if (!process.env.TENDRIL_SDK_DIR) throw failure('runtime_directory_required', 'Set TENDRIL_SDK_DIR to the SDK mirror.');
+      return loadRuntimeDirectory(process.env.TENDRIL_SDK_DIR, process.env.TENDRIL_SDK_TREE);
+    }
     const { ContentAddressedStore, MemoryBytesStore } = await import('@chronolog/peer-session/log-service');
     const sharedDir = join(workspaceRoot, 'shared');
     return buildRuntimeBundle({
@@ -50,7 +55,7 @@ export function workspaceRuntime(workspaceRoot) {
   })().catch(error => { ready = undefined; throw error; });
 }
 
-export async function buildPublicSnapshot({ commitFiles, runtime, context, source }) {
+export async function buildPublicSnapshot({ commitFiles, runtime, context, source, wasm, signal }) {
   source.assertPublicSourceSafe(commitFiles.keys());
   for (const path of ['build.mjs', 'publish.mjs', 'instance.json']) {
     if (commitFiles.has(path)) throw failure('page_build_unsupported', 'Use the workspace CLI for ' + path + '.');
@@ -86,12 +91,18 @@ export async function buildPublicSnapshot({ commitFiles, runtime, context, sourc
     workerEntry: manifest.worker ?? (files.has('page/worker.mjs') ? 'worker.mjs' : null),
     html: { pageName: context.page.name ?? '' },
   };
+  if (wasm) {
+    if (manifest.entry === 'page.js' || (manifest.worker && manifest.worker !== 'worker.mjs')) {
+      throw failure('page_build_unsupported', 'Use the SDK engine for custom output names.');
+    }
+    return wasm.build({ files, runtime: sdk, configuration, signal });
+  }
   const built = await buildRuntimePage({ runtime: sdk, files, params });
   return { built, protocol: params.protocol, runtimeRoot: sdk.treeRoot };
 }
 
 /** The preview always rebuilds the named immutable commit and checks the tree before any upload. */
-export async function runBuildTool(name, args, { repo, context, runtime, session, signal, source, publication }) {
+export async function runBuildTool(name, args, { repo, context, runtime, session, signal, source, publication, wasm }) {
   validate(name, args);
   if (await repo.isPrivateLog() !== false) throw failure('private_source', 'Use the encrypted workspace publication workflow for private pages.');
   const preview = name === 'page_preview';
@@ -101,10 +112,13 @@ export async function runBuildTool(name, args, { repo, context, runtime, session
   signal?.throwIfAborted();
   const { files: commitFiles, commit } = await repo.readAllFiles(preview ? args.commitSha : args.ref);
   if (preview && commit.sha !== args.commitSha) throw failure('preview_commit_mismatch', 'Commit changed.');
-  const { built, protocol, runtimeRoot } = await buildPublicSnapshot({ commitFiles, runtime, context, source });
+  if (args.engine === 'wasm' && !wasm) throw failure('page_build_unsupported', 'Missing local Wasm executor.');
+  const { built, protocol, runtimeRoot, compilerRef } = await buildPublicSnapshot({
+    commitFiles, runtime, context, source, signal, ...(args.engine === 'wasm' ? { wasm } : {}),
+  });
   const release = await publication.preparePublication([...built].map(([path, bytes]) => ({ path, bytes })));
   const receipt = {
-    commitSha: commit.sha, treeRoot: release.treeRoot, protocol, ...(runtimeRoot ? { runtimeRoot } : {}),
+    commitSha: commit.sha, treeRoot: release.treeRoot, protocol, ...(compilerRef ? { compilerRef } : {}), ...(runtimeRoot ? { runtimeRoot } : {}),
     files: release.files.length, bytes: release.files.reduce((sum, file) => sum + file.size, 0),
   };
   signal?.throwIfAborted();

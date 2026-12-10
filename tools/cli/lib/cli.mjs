@@ -8,6 +8,7 @@ import { describeReadiness, describeService, fetchBroadcasts, fetchChangelog } f
 import { probeCapabilities } from '@tendriller/core/probe';
 import { serveStdioMcp } from './mcp-stdio.mjs';
 import { workspaceRuntime } from './sandbox-build.mjs';
+import { createWasmPageExecutor } from './wasm-page-build.mjs';
 import { exportSourceHandoff } from './handoff.mjs';
 import { acknowledgeWorkspaceBroadcast, adoptWorkspace, clearDefaultWorkspace, defaultWorkspaceConfigPath, describeWorkspace, findSessionWorkspace, findWorkspace, initWorkspace, joinWorkspace, openWorkspace, readDefaultWorkspace, reenrollWorkspace, savePrivateJson, syncWorkspaceBroadcasts, updateWorkspaceProfile, upgradeWorkspace, verifyWorkspaceComposition, workspaceKey, writeDefaultWorkspace } from './workspace.mjs';
 import { attachPage, clearPageErrors, readPageErrors, runAgent } from './agent.mjs';
@@ -897,6 +898,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
       workspaceDir: workspace.paths.root,
       buildContext: (ref, signal) => workspace.pageContext(ref, { signal }),
       runtime: workspaceRuntime(workspace.paths.root),
+      wasm: createWasmPageExecutor(),
       list: async () => {
         const local = await workspace.pages();
         const remoteById = new Map();
@@ -931,7 +933,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
       },
     };
     try { await serveStdioMcp(pages, { signal }); }
-    finally { await Promise.allSettled([...attached.values()].map(entry => entry.detach())); }
+    finally { await Promise.allSettled([pages.wasm.close(), ...[...attached.values()].map(entry => entry.detach())]); }
     return undefined;
   }
   const page = await workspace.page(flags.page);
