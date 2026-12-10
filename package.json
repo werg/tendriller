@@ -64,9 +64,9 @@
     "bump:chronolog": "node scripts/bump-chronolog.mjs"
   },
   "devDependencies": {
-    "@chronolog/authority": "file:test/artifacts/chronolog-authority-48e3708f.tgz",
-    "@chronolog/pack": "file:test/artifacts/chronolog-pack-48e3708f.tgz",
-    "@chronolog/peer-session": "file:test/artifacts/chronolog-peer-session-48e3708f.tgz",
+    "@chronolog/authority": "file:test/artifacts/chronolog-authority-f82657fb.tgz",
+    "@chronolog/pack": "file:test/artifacts/chronolog-pack-f82657fb.tgz",
+    "@chronolog/peer-session": "file:test/artifacts/chronolog-peer-session-f82657fb.tgz",
     "@cloudflare/vitest-plugin": "^1.8.1",
     "@cloudflare/workers-types": "^5.20261113.1",
     "@playwright/test": "^1.65.0",
