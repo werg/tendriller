@@ -13,6 +13,7 @@ import { summarizeSamples, samplesAsScenarios } from './report.mjs';
 import { frontWorkerSource, summarizeRequests, NO_SHAPING } from '../../scripts/harness/front-worker.mjs';
 import { ddmin } from './shrink.mjs';
 import { replayEntries, REPORT_FORMAT } from './report.mjs';
+import { createRuntime, recordDevice } from './driver.mjs';
 
 test('the PRNG is deterministic per seed and differs across seeds', () => {
   const draw = seed => { const rng = createRng(seed); return Array.from({ length: 50 }, () => rng.u32()); };
@@ -192,6 +193,28 @@ test('view safety flags duplicates, unknown authors, cross-page notes and altere
   // Tab rows carry a 12-character author prefix.
   assert.deepEqual(checkViewSafety({ kind: 'tab', id: 'b0/t0', slug: 'notes', rows: [{ text: 'x', author: device.slice(0, 12), operationId: 'o9' }] }, context), []);
   assert.equal(checkViewSafety({ kind: 'tab', id: 'b0/t0', slug: 'notes', rows: [{ text: 'x', author: other.slice(0, 12), operationId: 'o9' }] }, context)[0].invariant, 'known-authors');
+});
+
+test('browser device observation registers the complete signing key for agent-row invariants', async () => {
+  const runtime = createRuntime(), key = 'ab'.repeat(1952);
+  const page = value => ({ locator(selector) {
+    assert.equal(selector, '#public-key');
+    return { async inputValue() { return value; } };
+  } });
+  assert.equal(await recordDevice(runtime, page(key), 'b0', 'journal'), key);
+  assert.equal(runtime.deviceOf.get('b0/journal'), key);
+  assert.deepEqual([...runtime.knownDevices], [key]);
+
+  const view = author => ({ kind: 'agent', id: 'agent/journal', slug: 'journal', rows: [{ text: 'observed browser write', author, operationId: 'original-write' }] });
+  const context = { expected: new Map(), knownDevices: runtime.knownDevices };
+  assert.deepEqual(checkViewSafety(view(key), context), []);
+  const other = key.slice(0, -2) + 'cd';
+  assert.deepEqual(checkViewSafety(view(other), context).map(item => item.invariant), ['known-authors']);
+  for (const invalid of [key.slice(0, 64), key.slice(0, -1), key + '00', key.toUpperCase(), key.slice(0, -1) + 'z']) {
+    await recordDevice(runtime, page(invalid), 'unobserved', 'journal');
+    assert.equal(runtime.deviceOf.has('unobserved/journal'), false);
+    assert.deepEqual([...runtime.knownDevices], [key]);
+  }
 });
 
 test('applied operations may not disappear from the agent query', () => {
