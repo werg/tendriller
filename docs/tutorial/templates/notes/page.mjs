@@ -267,6 +267,7 @@ const system = mountSheet({
     if (!node) { body.append(emptyState({ icon: 'search', title: 'Nothing here', body: 'This link points to a part of the app that doesn’t exist.' })); return; }
     sheet.setSubtitle(SYSTEM[id][1]);
     body.append(node);
+    if (id === 'forks') void pageForks?.refresh().catch(() => {});
     return () => $('#parking')?.append(node);
   },
 });

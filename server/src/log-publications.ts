@@ -69,7 +69,8 @@ export async function handleLogAssets(t: Tendril, req: Request): Promise<Respons
   if (!Array.isArray(body.assets)) throw new HttpError(400, 'release_assets_invalid', 'Send { have } or { assets }');
   const owner = t.db.get<string | null>('owner_account', null);
   const pageLimit = owner ? (await cachedAccountEntitlements(t.env, owner).catch(() => null))?.quotas.pageStorageBytes : undefined;
-  let total = 0, stored = 0;
+  let total = 0;
+  const decoded: Array<{ readonly hash: string; readonly buffer: ArrayBuffer; readonly type: string }> = [];
   for (const raw of body.assets) {
     const asset = raw as { hash?: unknown; bytes?: unknown; type?: unknown } | null;
     if (!asset || typeof asset.hash !== 'string' || !HASH.test(asset.hash) || typeof asset.type !== 'string' || asset.type.length > 256) {
@@ -79,9 +80,30 @@ export async function handleLogAssets(t: Tendril, req: Request): Promise<Respons
     total += bytes.byteLength;
     if (total > LOG_ASSET_REQUEST_BYTES) throw new HttpError(413, 'release_assets_too_large');
     if (await sha256Hex(bytes) !== asset.hash) throw new HttpError(400, 'release_assets_invalid', 'Asset content does not match its hash');
-    await storeContent(t, bytes.slice().buffer, asset.type, { pageLimit });
-    stored += 1;
+    decoded.push({ hash: asset.hash, buffer: bytes.buffer as ArrayBuffer, type: asset.type });
   }
+  // Store with bounded concurrency (Cloudflare Workers' 6-connection outgoing pool) so multi-chunk
+  // releases never stall behind serial R2 HEAD/PUT + quota RPC round-trips.
+  const CONCURRENCY = 6;
+  let stored = 0;
+  let nextIndex = 0;
+  let firstError: unknown = null;
+  const worker = async () => {
+    while (firstError === null) {
+      const idx = nextIndex++;
+      if (idx >= decoded.length) return;
+      const item = decoded[idx]!;
+      try {
+        await storeContent(t, item.buffer, item.type, { pageLimit });
+        stored += 1;
+      } catch (err) {
+        if (firstError === null) firstError = err;
+        return;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, decoded.length) }, () => worker()));
+  if (firstError !== null) throw firstError;
   return json({ stored });
 }
 

@@ -55,6 +55,8 @@ export async function preparePublication(entries) {
 
 /** Raw bytes per release-file upload request (base64 in JSON stays under the host's 8 MiB). */
 export const RELEASE_UPLOAD_BYTES = 5 * 1024 * 1024;
+/** Maximum files per release-file upload request so each DO/R2 round-trip completes well below edge timeouts. */
+export const RELEASE_UPLOAD_MAX_FILES = 20;
 
 /** A release's files as the page log keeps them: keyed by path. */
 export const releaseFileRecord = files => Array.isArray(files)
@@ -80,7 +82,7 @@ export async function uploadReleaseAssets(request, files, assets) {
   for (const asset of assets) {
     if (!wanted.has(asset.hash)) continue;
     const size = Math.floor(asset.bytes.length * 3 / 4);
-    if (bytes + size > RELEASE_UPLOAD_BYTES) await flush();
+    if (batch.length >= RELEASE_UPLOAD_MAX_FILES || (batch.length > 0 && bytes + size > RELEASE_UPLOAD_BYTES)) await flush();
     batch.push({ hash: asset.hash, bytes: asset.bytes, type: types.get(asset.hash) ?? 'application/octet-stream' });
     bytes += size;
   }

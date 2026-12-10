@@ -191,26 +191,32 @@ export function mountPageForks({ root, session, configuration, onFork, onBluepri
       await refresh();
     });
   });
-  async function refresh() {
-    const current = await session.extensions.call('forks.describe', []);
-    if (closed) return;
-    known = current;
-    // The text stays one line for scripts that read it ("Original page · …" / "Copy of …").
-    lineage.dataset.text = current.parentLogId
-      ? `Copy of ${short(current.parentLogId)} · ${current.follows ? 'Follows it' : 'Independent'}`
-      : `Original page · ${short(current.logId)}`;
-    lineageTitle.textContent = current.parentLogId ? 'A copy of another page' : 'The original page';
-    lineageSub.textContent = lineage.dataset.text;
-    followNow.hidden = current.follows !== true;
-    followOption.hidden = followOption.disabled = current.canFollow !== true;
-    if (followOption.disabled && starter.value === 'follow' && !request) { starter.value = 'state'; starterHelp.textContent = STARTER_HELP.state; keepWritersField.hidden = true; }
-    await listCopies();
+  let inFlight = null, copiesLoaded = false;
+  async function refresh({ includeCopies = true } = {}) {
+    if (inFlight) return inFlight;
+    inFlight = (async () => {
+      const current = await session.extensions.call('forks.describe', []);
+      if (closed) return;
+      known = current;
+      // The text stays one line for scripts that read it ("Original page · …" / "Copy of …").
+      lineage.dataset.text = current.parentLogId
+        ? `Copy of ${short(current.parentLogId)} · ${current.follows ? 'Follows it' : 'Independent'}`
+        : `Original page · ${short(current.logId)}`;
+      lineageTitle.textContent = current.parentLogId ? 'A copy of another page' : 'The original page';
+      lineageSub.textContent = lineage.dataset.text;
+      followNow.hidden = current.follows !== true;
+      followOption.hidden = followOption.disabled = current.canFollow !== true;
+      if (followOption.disabled && starter.value === 'follow' && !request) { starter.value = 'state'; starterHelp.textContent = STARTER_HELP.state; keepWritersField.hidden = true; }
+      if (includeCopies || !copiesLoaded) await listCopies();
+    })();
+    try { return await inFlight; } finally { inFlight = null; }
   }
   async function listCopies() {
     if (!configuration?.page_url) return;
     const res = await fetch(new URL('_tendril/forks', configuration.page_url), { credentials: 'same-origin', cache: 'no-store' }).catch(() => null);
     const listed = res?.ok ? (await res.json().catch(() => null))?.forks : null;
     if (closed || !Array.isArray(listed)) return;
+    copiesLoaded = true;
     copiesList.replaceChildren(...listed.map(fork => {
       let href = null;
       try { const url = new URL(fork.origin); if (url.protocol === 'https:' || url.protocol === 'http:') href = url.href; } catch {}
@@ -219,13 +225,23 @@ export function mountPageForks({ root, session, configuration, onFork, onBluepri
     copies.hidden = listed.length === 0;
   }
   const details = root.closest?.('details') ?? null;
-  const visible = () => !details || details.open;
-  const triggerRefresh = () => { if (!busy && !closed && visible()) void refresh().catch(error => {
+  const visible = () => (!details || details.open) && !root.closest?.('[hidden]');
+  const triggerRefresh = (options = undefined) => { if (!busy && !closed && visible()) void refresh(options).catch(error => {
     if (closed) return;
     lineageSub.textContent = 'Where this page came from isn’t available right now.';
     status.textContent = `Couldn’t load this page’s lineage: ${error.message}`;
   }); };
-  const stop = session.onStatus?.(() => { if (!busy && visible()) void refresh().catch(() => {}); }) ?? (() => {});
+  const statusKeyOf = s => s ? `${s.phase ?? ''}|${Boolean(s.canAuthor)}|${Boolean(s.online)}` : '';
+  let lastStatusKey = statusKeyOf(session.status), wasOnline = Boolean(session.status?.online);
+  const stop = session.onStatus?.(next => {
+    const key = statusKeyOf(next), online = Boolean(next?.online);
+    const reconnected = !wasOnline && online;
+    wasOnline = online;
+    if (!busy && visible() && (!known || key !== lastStatusKey)) {
+      lastStatusKey = key;
+      void refresh({ includeCopies: reconnected || !copiesLoaded }).catch(() => {});
+    }
+  }) ?? (() => {});
   const onToggle = () => { if (details?.open) triggerRefresh(); };
   details?.addEventListener('toggle', onToggle);
   if (visible()) triggerRefresh();

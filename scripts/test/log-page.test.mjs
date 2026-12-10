@@ -225,17 +225,21 @@ test('a topic that names a domain folds in a domain of its own, with the page\'s
   }
 });
 
-test('pageDerive: a submitter runs and signs its own commands; every device takes a claimed result, and runs the unclaimed or disputed', () => {
+test('pageDerive: a submitter runs and signs its own commands; every device takes a claimed result, and runs the unclaimed or disputed', async () => {
   assert.equal(pageDerive(undefined), null);
   assert.equal(pageDerive('execute'), null);
   const { policy, attest } = pageDerive('submitters');
   assert.equal(attest, true);
   assert.equal(policy.mode, 'trust', 'it runs what nobody claimed: it never waits for another device');
   assert.equal(policy.threshold, 1);
-  assert.equal(policy.trustedSigners.has('any-signer'), true);
+  assert.equal(policy.trustedSigners, '*');
   for (const gone of ['attest', 'administrators', 'trust-me']) assert.throws(() => pageDerive(gone), { code: 'PAGE_LOG_DERIVE_INVALID' });
   const own = { policy: { mode: 'execute' } };
   assert.equal(pageDerive(own), own);
+  // Actually open a page log with derive: 'submitters' so Chronolog's captureLogDeriveOptions accepts it!
+  const host = pageHost();
+  const opened = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs('acct:owner'), builtins: createBuiltinRuntime(), syncIntervalMs: 0, derive: 'submitters' });
+  await opened.app.close();
 });
 
 test('an email invite from the page: the host binds the address, and the invited account joins with the invite\'s role', { timeout: 120_000 }, async () => {

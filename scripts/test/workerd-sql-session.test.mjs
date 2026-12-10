@@ -28,14 +28,21 @@ import { openDb } from 'chronolog:sqlite';
 export default {
   reduce(state, tx) {
     const input = tx.payload, db = openDb(state?.dbRoot ?? null);
-    if (input?.action === 'init') db.exec('CREATE TABLE IF NOT EXISTS items (id TEXT PRIMARY KEY, qty INTEGER NOT NULL)');
-    else if (input?.action === 'add') db.exec('INSERT OR REPLACE INTO items (id, qty) VALUES (?, ?)', [input.id, input.qty]);
-    else return { ok: false, code: 'unknown_action' };
+    if (input?.action === 'init') {
+      db.exec('CREATE TABLE IF NOT EXISTS items (id TEXT PRIMARY KEY, qty INTEGER NOT NULL, notes TEXT NOT NULL)');
+      db.exec('CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(id, notes)');
+    } else if (input?.action === 'add') {
+      db.exec('INSERT OR REPLACE INTO items (id, qty, notes) VALUES (?, ?, ?)', [input.id, input.qty, input.notes ?? '']);
+      db.exec('DELETE FROM items_fts WHERE id = ?', [input.id]);
+      db.exec('INSERT INTO items_fts (id, notes) VALUES (?, ?)', [input.id, input.notes ?? '']);
+    } else return { ok: false, code: 'unknown_action' };
     return { ok: true, state: { dbRoot: db.commit() } };
   },
-  query(state) {
+  query(state, req) {
     if (!state?.dbRoot) return [];
-    return openDb(state.dbRoot).query('SELECT id, qty FROM items ORDER BY id').rows.map(([id, qty]) => ({ id, qty }));
+    const db = openDb(state.dbRoot);
+    if (req?.search) return db.query('SELECT id FROM items_fts WHERE items_fts MATCH ? ORDER BY id', [req.search]).rows.map(([id]) => id);
+    return db.query('SELECT id, qty, length(notes) FROM items ORDER BY id').rows.map(([id, qty, len]) => ({ id, qty, len }));
   },
 };\`;
 
@@ -67,9 +74,27 @@ export default {
       const session = page.app;
       try {
         const outcomes = [];
-        for (const input of [{ action: 'init' }, { action: 'add', id: 'bolt', qty: 3 }])
+        const bigNote = 'workerd-compressible-cas-payload-'.repeat(4500); // ~148 KiB compressible (>64 KiB workerd zlib cap)
+        for (const input of [
+          { action: 'init' },
+          { action: 'add', id: 'bolt', qty: 3, notes: 'stainless steel bolt' },
+          { action: 'add', id: 'manual', qty: 1, notes: bigNote + ' needle-token' },
+        ])
           outcomes.push((await (await session.submit({ updates: [{ topic: 'inventory', input }] })).materialized()).outcome);
-        return Response.json({ environment, outcomes, items: await session.query('inventory', null) });
+        const ftsHits = await session.query('inventory', { search: 'needle' });
+        // Private encrypted CAS round-trip over a >128 KiB compressible blob in workerd
+        const blobBytes = new TextEncoder().encode('private-cas-blob-'.repeat(8200));
+        const ref = await session.content.put(blobBytes);
+        const got = await session.content.get(ref);
+        const privateCasOk = got !== null && got.byteLength === blobBytes.byteLength && got[0] === blobBytes[0] && got[got.byteLength - 1] === blobBytes[blobBytes.byteLength - 1];
+        // Local ephemeral branch() + publish() inside workerd (must isolate before publish and commit after)
+        const branch = await session.branch();
+        const branched = await branch.submit({ updates: [{ topic: 'inventory', input: { action: 'add', id: 'nut', qty: 9, notes: 'from-branch' } }] });
+        const mainBeforePublish = await session.query('inventory', null);
+        const branchOps = await branch.publish();
+        for (const op of branchOps) await op.materialized();
+        await branch.close();
+        return Response.json({ environment, outcomes, items: await session.query('inventory', null), mainBeforePublishCount: mainBeforePublish.length, ftsHits, privateCasOk, branchedAccepted: branched.accepted, bigNoteLen: bigNote.length });
       } finally { await session.close(); }
     } catch (error) {
       return Response.json({ environment, error: String(error?.stack ?? error) }, { status: 500 });
@@ -105,8 +130,16 @@ test('a page-log SQL reducer session runs in workerd from the engine-style bundl
   // The conditions that broke it: workerd reports Node, and a bundled module has no URL.
   assert.deepEqual({ url: body.environment.importMetaUrl, node: typeof body.environment.node }, { url: null, node: 'string' });
   assert.equal(response.status, 200, body.error);
-  assert.deepEqual(body.outcomes, ['accepted', 'accepted']);
-  assert.deepEqual(body.items, [{ id: 'bolt', qty: 3 }]);
+  assert.deepEqual(body.outcomes, ['accepted', 'accepted', 'accepted']);
+  assert.equal(body.mainBeforePublishCount, 2, 'branch write must stay isolated from main until publish()');
+  assert.deepEqual(body.items, [
+    { id: 'bolt', qty: 3, len: 20 },
+    { id: 'manual', qty: 1, len: body.bigNoteLen + 13 },
+    { id: 'nut', qty: 9, len: 11 },
+  ]);
+  assert.deepEqual(body.ftsHits, ['manual']);
+  assert.equal(body.privateCasOk, true, '139 KiB private encrypted CAS blob round-tripped in workerd');
+  assert.equal(body.branchedAccepted, true, 'local session.branch() + publish() ran in workerd');
   // Nor may any other Node-only path hide in the bundle for a later call to find.
   const bundle = await readFile(join(out, 'worker.mjs'), 'utf8');
   assert.equal(/createRequire\(/.test(bundle), false, 'nothing in a Worker bundle may take a Node createRequire path');

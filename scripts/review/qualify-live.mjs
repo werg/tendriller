@@ -31,7 +31,7 @@ const project = mkdtempSync(join(tmpdir(), 'tendriller-review-fixture-'));
 let installedPackages, child, handle, creationAttempted = false, phase = 'install public packages', diagnostics, fixtureSources, browser, context, page;
 const run = (args, env = {}) => {
   try { return execFileSync(process.execPath, ['review-app.mjs', ...args], { cwd: project, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...env } }); }
-  catch { throw Error('Synthetic fixture step failed: ' + args[0] + '. Private child diagnostics were withheld.'); }
+  catch { throw Object.assign(Error('Synthetic fixture step failed: ' + args[0] + '. Private child diagnostics were withheld.'), { code: 'fixture_step_' + args[0] }); }
 };
 const delay = () => new Promise(done => setTimeout(done, 250));
 mkdirSync(output, { recursive: true, mode: 0o700 });
