@@ -139,12 +139,30 @@ async function boot() {
   async function claim(name) {
     const home = { topic: 'vfs', command: 'claimHome', input: { command: 'claimHome', arguments: { name } } };
     if (!data.machines?.[COMMONS]) throw Object.assign(new Error('commons:machine_starting'), { code: 'commons:machine_starting' });
+    // The commons' `home-claimed` hook, when it has one, runs in the claim itself, as the new user
+    const hook = await hookParts('home-claimed', [name]);
     try {
-      await submitAll([{ topic: `vm/${COMMONS}`, command: 'account', input: { name } }, home]);
+      await submitAll([{ topic: `vm/${COMMONS}`, command: 'account', input: { name } }, home, ...hook]);
     } catch (error) {
       if (error.code !== 'vm:already_has_account') throw error;
-      await submitAll([home]);
+      await submitAll([home, ...hook]);
     }
+  }
+
+  // Hooks: scripts in /system/hooks/<event> on the drive (administrators' files: a hook runs as
+  // whoever triggers it, so nobody else may plant one), run on the commons machine by the person
+  // whose operation the event is, as their own Linux user, with the event's details as arguments. Their output is in the transcript like any command's. Only an executable hook
+  // costs a run; with none, nothing runs.
+  async function hookParts(event, args) {
+    const view = await session.readView();
+    let entry = null;
+    try { entry = await view.query('vfs', { query: 'stat', arguments: { path: `/system/hooks/${event}` } }); } catch {} finally { view.release?.(); }
+    if (!entry || entry.kind !== 'file' || ((entry.mode ?? 0o644) & 0o111) === 0) return [];
+    const topic = `vm/${COMMONS}`;
+    return [
+      { topic, command: 'run', input: { command: { argv: ['/bin/sh', '-c', 'h=/mnt/system/hooks/$1; shift; [ -x "$h" ] && exec "$h" "$@"', 'hook', event, ...args], name: `hook:${event}` } } },
+      { topic: 'vfs', command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic } } },
+    ];
   }
   const say = text => { $('note').textContent = text; $('note').hidden = !text; };
 
@@ -371,9 +389,14 @@ async function boot() {
     if (!text) return;
     $('post-button').disabled = true;
     try {
-      await session.command('post', { text }, { operationId: `post-${crypto.randomUUID()}` });
+      const operationId = `post-${crypto.randomUUID()}`;
+      await session.command('post', { text }, { operationId });
       $('post-text').value = '';
       say('');
+      // The wall is its own domain (a machine run never holds it up), so the `wall-post` hook is the
+      // poster's next write, once per post however often it is retried
+      const hook = await hookParts('wall-post', [myName ?? '', text]).catch(() => []);
+      if (hook.length > 0) void session.submit({ operationId: `hook-${operationId}`, updates: hook }).then(op => op.materialized()).then(() => live.refresh()).catch(() => {});
     } catch (error) { say(`Not posted: ${explain(error)}.`); }
     finally { $('post-button').disabled = false; }
   });
@@ -385,7 +408,78 @@ async function boot() {
     void runOnMachine(machine, cmd);
   });
   setInterval(render, 30_000);
+  mountLive(session, { user: () => myName, canOpen: () => Boolean(myName) && signedIn() });
   render();
+}
+
+// A live machine in this browser (`live.mjs`, run by this tab's worker): a login shell on the
+// commons image as your own Linux user. Keys go to it; its screen is read back a few times a second.
+const KEYS = { Enter: '\r', Backspace: '\x7f', Tab: '\t', Escape: '\x1b', ArrowUp: '\x1b[A', ArrowDown: '\x1b[B', ArrowRight: '\x1b[C', ArrowLeft: '\x1b[D', Home: '\x1b[H', End: '\x1b[F', Delete: '\x1b[3~', PageUp: '\x1b[5~', PageDown: '\x1b[6~' };
+function keyBytes(e) {
+  if (e.ctrlKey && !e.altKey && e.key.length === 1) {
+    const c = e.key.toUpperCase().charCodeAt(0);
+    return c >= 64 && c <= 95 ? String.fromCharCode(c - 64) : null;
+  }
+  if (KEYS[e.key]) return KEYS[e.key];
+  if (e.key.length === 1 && !e.metaKey) return (e.altKey ? '\x1b' : '') + e.key;
+  return null;
+}
+
+function mountLive(session, { user, canOpen }) {
+  const open = $('live-open'), close = $('live-close'), note = $('live-note'), screen = $('live-screen');
+  const call = (name, ...args) => session.extensions.call(name, args, { timeoutMs: 600_000 });
+  let polling = null, shown = '';
+  const sync = () => {
+    const live = polling !== null;
+    open.hidden = live || !canOpen();
+    close.hidden = !live;
+    screen.hidden = !live;
+    if (!live) note.textContent = canOpen() ? 'Linux in this tab, as you: changes to your home and /shared go to the drive.' : '';
+  };
+  const show = s => {
+    if (s.text !== shown) {
+      const atEnd = screen.scrollTop + screen.clientHeight >= screen.scrollHeight - 4;
+      screen.textContent = shown = s.text;
+      if (atEnd) screen.scrollTop = screen.scrollHeight;
+    }
+    const state = { starting: 'starting…', restoring: 'restoring the image…', running: '', 'logged-out': 'logged out', failed: 'failed', faulted: 'stopped', halted: 'stopped' }[s.state] ?? s.state;
+    note.textContent = [state, s.error, s.usage ? `${s.usage.pagesFetched} pages fetched` : null].filter(Boolean).join(' · ');
+  };
+  const stop = async () => {
+    clearInterval(polling); polling = null;
+    await call('live.close').catch(() => {});
+    sync();
+  };
+  open.addEventListener('click', async () => {
+    open.disabled = true;
+    note.textContent = 'loading Linux into this tab…';
+    try {
+      polling = setInterval(async () => { try { show(await call('live.screen')); } catch {} }, 150);
+      sync();
+      show(await call('live.open', { user: user(), cols: 100, rows: 30 }));
+      screen.focus();
+    } catch (error) {
+      note.textContent = `No live machine: ${error?.message ?? error}`;
+      await stop();
+    } finally {
+      open.disabled = false;
+    }
+  });
+  close.addEventListener('click', () => void stop());
+  screen.addEventListener('keydown', e => {
+    const bytes = keyBytes(e);
+    if (bytes === null) return;
+    e.preventDefault();
+    void call('live.input', bytes).catch(() => {});
+  });
+  screen.addEventListener('paste', e => {
+    e.preventDefault();
+    const text = e.clipboardData?.getData('text') ?? '';
+    if (text) void call('live.input', text.replace(/\n/g, '\r')).catch(() => {});
+  });
+  addEventListener('pagehide', () => { if (polling !== null) void call('live.close').catch(() => {}); });
+  setInterval(sync, 2000);
+  sync();
 }
 
 void boot().catch(error => { $('status').textContent = `Failed to open the commons: ${error?.message ?? error}`; });
