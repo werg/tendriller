@@ -409,6 +409,8 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
       assert.equal(leakedAuthorityCount, 0, 'native authority panel stays neatly inside systemSheet, never dumped onto document.body');
       await page.waitForSelector('text=Acme Home');
       await page.waitForSelector('[data-action="account-sign-out"]');
+      assert.match(await page.locator('a[data-action="account-sign-out"]').getAttribute('href'), /^https?:\/\/[^/]+\/auth\/logout$/, 'account sign-out navigates to the service confirmation');
+      assert.equal(await page.locator('form[action$="/auth/logout"]').count(), 0, 'Home never submits account logout across origins');
       assert.equal(await page.locator('a[href$="/dashboard/recovery?reason=locked"]').count(), 1, 'links to /dashboard/recovery');
 
       // 6. Waiting-for-admission lockout state surfaces direct /dashboard/recovery?reason=locked link!
