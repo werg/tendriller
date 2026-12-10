@@ -3,7 +3,8 @@
 import { posix, resolve, relative, sep, join } from 'node:path';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
-export { createWasmPageExecutor } from './wasm-page-build.mjs';
+import { WASM_PAGE_PROTOCOL } from './wasm-page-build.mjs';
+export { createWasmPageExecutor, WASM_PAGE_PROTOCOL } from './wasm-page-build.mjs';
 import { loadPageBuilder, putOutputTree, runRuntimePageBuild, RUNTIME_PAGE_PROTOCOL } from './page-derivation.mjs';
 
 const encoder = new TextEncoder();
@@ -111,6 +112,11 @@ export async function buildRuntimeBundle({ cas, workspaceRoot, modules = default
 
 /** Reopen a pinned public SDK tree once per executor. Never fall back to its private CAS. */
 export async function readRuntimeBundle(cas, treeRoot) {
+  const files = await publicTree(cas, treeRoot, path => path === MAP || RUNTIME_FILE.test(path));
+  return { ...describeRuntime(files), treeRoot };
+}
+
+async function publicTree(cas, treeRoot, validPath) {
   const { computeCasHash, computeBlobDagHash, decodeTreeNode, parseCasRef, readBlobDag } = await import('@chronolog/peer-session/kernel');
   const hash = parseCasRef(treeRoot);
   const node = await cas.get(hash, 'public');
@@ -119,7 +125,7 @@ export async function readRuntimeBundle(cas, treeRoot) {
   const files = new Map();
   for (let start = 0; start < entries.length; start += 8) {
     const batch = await Promise.all(entries.slice(start, start + 8).map(async ([path, ref]) => {
-      if (path !== MAP && !RUNTIME_FILE.test(path)) throw fail('invalid_runtime_file', path);
+      if (!validPath(path)) throw fail('invalid_runtime_file', path);
       const expected = parseCasRef(ref);
       const bytes = await readBlobDag(cas, expected, 'public');
       if (!bytes || computeBlobDagHash(bytes) !== expected) throw fail('runtime_blob_mismatch', path);
@@ -127,7 +133,7 @@ export async function readRuntimeBundle(cas, treeRoot) {
     }));
     for (const [path, bytes] of batch) files.set(path, bytes);
   }
-  return { ...describeRuntime(files), treeRoot };
+  return files;
 }
 
 /** A closed, in-memory loader for the page graph. No filesystem fallback, even on a miss. */
@@ -165,4 +171,56 @@ export async function buildRuntimePage({ runtime, files, params, esbuild }) {
     built.set(path, bytes);
   }
   return built;
+}
+
+// Bind each v3 protocol to its actual compiler. The local executor is chosen by the
+// verifier and must match the descriptor, even when the caller uses a wildcard runner.
+async function builderPin(protocol, wasm, cas) {
+  const { parseCasRef, computeCasHash, putBlobDag } = await import('@chronolog/peer-session/kernel');
+  let compiler;
+  if (protocol === WASM_PAGE_PROTOCOL && wasm) {
+    const { ref, bytes } = await wasm.compiler();
+    compiler = ref;
+    if (cas && (await putBlobDag(cas, bytes, 'public')).hash !== parseCasRef(ref)) throw fail('compiler_pin_mismatch', ref);
+  } else if (protocol === RUNTIME_PAGE_PROTOCOL) {
+    const { ref, descriptor } = await loadPageBuilder();
+    compiler = ref;
+    if (cas) await cas.put(descriptor, [], 'public');
+  } else throw fail('page_build_protocol', 'No approved runner for ' + protocol);
+  const descriptor = encoder.encode(JSON.stringify({ format: 'chronolog-builder/v1', protocol, compiler }));
+  const links = [parseCasRef(compiler)];
+  return 'cas:sha256-' + (cas ? await cas.put(descriptor, links, 'public') : computeCasHash(descriptor, links));
+}
+
+const pagePath = path => path.startsWith('page/') && path.split('/').every(part => part && part !== '.' && part !== '..');
+
+/** Record only public inputs. Never import the page owner's log, credentials or signing authority. */
+export async function recordRuntimeBuild(cas, { files, runtime, params, wasm }) {
+  if (![...files.keys()].every(pagePath)) throw fail('runtime_page_layout', 'Expected a public page/ source mount.');
+  const { putTreeDag, putPublicationDerivation } = await import('@chronolog/peer-session/kernel');
+  const fn = await builderPin(params.protocol, wasm, cas);
+  const sdk = await putTreeDag(cas, Object.fromEntries(runtime.files), 'public');
+  if (sdk.ref !== runtime.treeRoot) throw fail('runtime_tree_mismatch', 'SDK inputs differ from the pin');
+  const source = await putTreeDag(cas, Object.fromEntries(files), 'public');
+  const { ref } = await putPublicationDerivation(cas, {
+    profile: 'wasi-cas-v1', fn, source: source.ref, inputs: { sdk: sdk.ref }, params,
+  });
+  return { drvRef: ref, builderRef: fn, sourceRoot: source.ref };
+}
+
+/** Register under wasiRunners[builderRef]. Load the entire source and SDK from public CAS. */
+export function createRuntimePageRunner({ wasm } = {}) {
+  return async (drv, inputs, cas, partition) => {
+    const { params } = drv;
+    if (partition !== 'public' || drv.fn !== await builderPin(params.protocol, wasm)) {
+      throw fail('compiler_pin_mismatch', 'Unapproved public builder or partition.');
+    }
+    const [files, runtime] = await Promise.all([
+      publicTree(cas, inputs.source, pagePath), readRuntimeBundle(cas, inputs.sdk),
+    ]);
+    const built = params.protocol === WASM_PAGE_PROTOCOL
+      ? (await wasm.build({ files, runtime, configuration: params.configuration })).built
+      : await buildRuntimePage({ files, params, runtime });
+    return putOutputTree(cas, built, 'public');
+  };
 }

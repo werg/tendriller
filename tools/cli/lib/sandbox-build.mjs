@@ -3,7 +3,7 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { pageConfiguration, runPageBuild, PAGE_BUILD_PROTOCOL } from './page-derivation.mjs';
-import { buildRuntimeBundle, buildRuntimePage, loadRuntimeDirectory, RUNTIME_PAGE_PROTOCOL } from './runtime-bundle.mjs';
+import { buildRuntimeBundle, buildRuntimePage, loadRuntimeDirectory, recordRuntimeBuild, RUNTIME_PAGE_PROTOCOL } from './runtime-bundle.mjs';
 
 const failure = (code, message) => Object.assign(Error(message), { code });
 const decoder = new TextDecoder('utf-8', { fatal: true });
@@ -95,10 +95,19 @@ export async function buildPublicSnapshot({ commitFiles, runtime, context, sourc
     if (manifest.entry === 'page.js' || (manifest.worker && manifest.worker !== 'worker.mjs')) {
       throw failure('page_build_unsupported', 'Use the SDK engine for custom output names.');
     }
-    return wasm.build({ files, runtime: sdk, configuration, signal });
+    const result = await wasm.build({ files, runtime: sdk, configuration, signal });
+    return { ...result, inputs: { files, runtime: sdk, params: { protocol: result.protocol, configuration }, wasm } };
   }
   const built = await buildRuntimePage({ runtime: sdk, files, params });
-  return { built, protocol: params.protocol, runtimeRoot: sdk.treeRoot };
+  return { built, protocol: params.protocol, runtimeRoot: sdk.treeRoot, inputs: { files, runtime: sdk, params } };
+}
+
+// This optional public store is owned by the operator, separate from the page's device DB.
+async function record(inputs, path) {
+  const { NativeBytesStore, ContentAddressedStore } = await import('@chronolog/peer-session/native');
+  const store = await NativeBytesStore.open(path);
+  try { return await recordRuntimeBuild(new ContentAddressedStore({ store }), inputs); }
+  finally { await store.close(); }
 }
 
 /** The preview always rebuilds the named immutable commit and checks the tree before any upload. */
@@ -113,7 +122,7 @@ export async function runBuildTool(name, args, { repo, context, runtime, session
   const { files: commitFiles, commit } = await repo.readAllFiles(preview ? args.commitSha : args.ref);
   if (preview && commit.sha !== args.commitSha) throw failure('preview_commit_mismatch', 'Commit changed.');
   if (args.engine === 'wasm' && !wasm) throw failure('page_build_unsupported', 'Missing local Wasm executor.');
-  const { built, protocol, runtimeRoot, compilerRef } = await buildPublicSnapshot({
+  const { built, protocol, runtimeRoot, compilerRef, inputs } = await buildPublicSnapshot({
     commitFiles, runtime, context, source, signal, ...(args.engine === 'wasm' ? { wasm } : {}),
   });
   const release = await publication.preparePublication([...built].map(([path, bytes]) => ({ path, bytes })));
@@ -122,7 +131,10 @@ export async function runBuildTool(name, args, { repo, context, runtime, session
     files: release.files.length, bytes: release.files.reduce((sum, file) => sum + file.size, 0),
   };
   signal?.throwIfAborted();
-  if (!preview) return { ...receipt, published: false };
+  if (!preview) {
+    const derivation = inputs && process.env.TENDRIL_BUILD_STORE ? await record(inputs, process.env.TENDRIL_BUILD_STORE) : {};
+    return { ...receipt, ...derivation, published: false };
+  }
   if (release.treeRoot !== args.treeRoot) throw failure('preview_tree_mismatch', 'Build changed. Review a new page_build result.');
   // The owner signs the release. There is deliberately no fallback to a bootstrap upload.
   const uploaded = await publication.uploadReleaseAssets(

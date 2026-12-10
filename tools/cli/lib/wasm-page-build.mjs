@@ -34,7 +34,7 @@ async function startBuilder(root) {
     if (!tool) throw error('Missing tendril-build.wasm in the Chronolog OS checkout.');
     const ref = 'cas:sha256-' + (await putBlobDag(app.cas, tool, 'public')).hash;
     await createOs(app, { name: 'build', domain: 'build', packages: { 'tendril-build': ref } });
-    return { app, ref };
+    return { app, ref, tool };
   } catch (cause) {
     await app.close();
     throw cause;
@@ -69,15 +69,25 @@ async function linkModules(built, runtime) {
       }
       for (const value of Object.values(node)) if (value && typeof value === 'object') stack.push(value);
     }
-    for (const [a, b, replacement] of edits.sort((a, b) => b[0] - a[0])) code = code.slice(0, a) + replacement + code.slice(b);
-    if (edits.length) built.set(path, enc.encode(code));
+    if (edits.length) {
+      const parts = [];
+      let cursor = 0;
+      for (const [a, b, replacement] of edits.sort((a, b) => a[0] - b[0])) {
+        parts.push(code.slice(cursor, a), replacement);
+        cursor = b;
+      }
+      built.set(path, enc.encode(parts.join('') + code.slice(cursor)));
+    }
   }
 }
 
 async function compile({ app, ref }, { files, runtime, configuration, signal }) {
   const branch = await app.branch({ domain: 'build', follow: false });
   try {
-    const inputs = [...files, ['config.json', enc.encode(JSON.stringify(configuration))], ['importmap.json', runtime.files.get('importmap.json')]];
+    // Canonical CBOR can reorder keys on derivation replay.
+    const config = JSON.stringify(configuration, (_, v) => v && typeof v === 'object' && !Array.isArray(v)
+      ? Object.fromEntries(Object.keys(v).sort().map(key => [key, v[key]])) : v);
+    const inputs = [...files, ['config.json', enc.encode(config)], ['importmap.json', runtime.files.get('importmap.json')]];
     for (let start = 0; start < inputs.length; start += 16) {
       signal?.throwIfAborted();
       const updates = inputs.slice(start, start + 16).map(([path, bytes]) => ({
@@ -125,10 +135,14 @@ async function compile({ app, ref }, { files, runtime, configuration, signal }) 
 
 export function createWasmPageExecutor(root = process.env.TENDRIL_SANDBOX_ROOT) {
   let builder;
+  const open = () => builder ??= startBuilder(root).catch(cause => { builder = undefined; throw cause; });
   return {
+    async compiler() {
+      const { ref, tool } = await open();
+      return { ref, bytes: tool.slice() };
+    },
     async build(inputs) {
-      builder ??= startBuilder(root).catch(cause => { builder = undefined; throw cause; });
-      return compile(await builder, inputs);
+      return compile(await open(), inputs);
     },
     async close() {
       const previous = builder;
