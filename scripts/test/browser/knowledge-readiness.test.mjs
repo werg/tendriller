@@ -20,12 +20,13 @@ const mockOwner = `
     let gate = Promise.resolve(), sealGate = Promise.resolve(), releaseSeal;
     const sealed = { format: 'chronolog-group-box/v1', group: 'fixture-circle', ciphertext: 'opaque-fixture-box' };
     const values = { memory: null, personal: null }, reads = [], commands = [];
-    let sealsStarted = 0, sealsFinished = 0;
+    let sealsStarted = 0, sealsFinished = 0, holdLive = false;
+    const heldLive = [];
     const revision = () => ({ digest: String(version).padStart(64, '0'), view: 'local',
       executionManifestDigest: 'e'.repeat(64), policyDigest: 'f'.repeat(64) });
     const changed = () => { version++; for (const fn of listeners) fn({ kind: 'materialized', revision: revision(), revisedOpIds: [] }); };
     const status = { canAuthor: true, phase: 'ready', database: 'ready', connectedPeers: 0,
-      pendingOperations: 0, extensions: { history: 'current' } };
+      pendingOperations: 0, extensions: { history: sessionStorage.getItem('fixture-history') || 'current' } };
     const session = {
       applicationId, historyId: 'history', identity: { publicKey: key }, status,
       signal: new AbortController().signal,
@@ -48,8 +49,10 @@ const mockOwner = `
         async visibility(topic) { return { canRead: topic !== 'personal' || personal,
           everyone: topic !== 'personal', members: [{ publicKey: key, self: true }] }; },
       },
-      async readView() {
+      async readView(options = {}) {
         const captured = structuredClone(values), rev = revision();
+        // A held live-view read has already captured its coherent revision and value; its reply is still crossing the Worker port.
+        if (holdLive && options.provisional === true) await new Promise(resolve => heldLive.push(resolve));
         return { applicationId, revision: rev, release() {}, async query(topic) {
           reads.push(topic);
           if (topic === 'personal' && held) await gate;
@@ -65,6 +68,8 @@ const mockOwner = `
       holdPersonal() { held = true; gate = new Promise(resolve => { release = resolve; }); },
       releasePersonal() { held = false; release?.(); },
       access(value) { personal = value; changed(); },
+      history(value) { status.extensions = { history: value }; for (const fn of [...statusListeners]) fn({ ...status }); },
+      holdLive(value) { holdLive = value; }, get heldLive() { return heldLive.length; }, releaseLive(index) { heldLive[index](); }, refresh() { changed(); },
       holdSeal() { sealGate = new Promise(resolve => { releaseSeal = resolve; }); },
       releaseSeal() { releaseSeal?.(); },
     };
@@ -102,9 +107,10 @@ await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 const browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined });
 test.after(async () => { await browser.close(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); });
 
-async function open(t) {
+async function open(t, { history = null } = {}) {
   const context = await browser.newContext();
   const page = await context.newPage(), errors = [];
+  if (history) await page.addInitScript(value => sessionStorage.setItem('fixture-history', value), history);
   t.after(async () => {
     if (!t.passed) console.error({ errors, body: await page.locator('body').innerText().catch(() => '') });
     await context.close();
@@ -190,3 +196,28 @@ test('a late seal completion cannot restore cleared plaintext or author into ano
   assert.deepEqual(await page.evaluate(() => window.knowledgeFixture.commands), []);
   assert.deepEqual(errors, []);
 });
+
+for (const existing of [false, true]) {
+  test(`a held pre-current empty read never claims nothing remembered; the post-current ${existing ? 'nonempty' : 'unchanged empty'} view settles`, async t => {
+    const { page, errors } = await open(t, { history: 'catching-up' });
+    const empty = { initialized: true, total: 0, items: [], tags: [] };
+    await setValue(page, 'memory', empty);
+    await page.waitForFunction(() => document.querySelector('#summary')?.dataset.sync === 'syncing');
+    assert.doesNotMatch(await page.locator('main').innerText(), /Nothing remembered yet/, 'nothing claims an empty vault while it syncs');
+    await page.evaluate(() => { window.knowledgeFixture.holdLive(true); window.knowledgeFixture.refresh(); });
+    await page.waitForFunction(() => window.knowledgeFixture.heldLive === 1);
+    await page.evaluate(existing => {
+      // The first read already captured the older empty state. A later host round can be
+      // current while its reply is still crossing the Worker port.
+      if (existing) window.knowledgeFixture.value('memory', { initialized: true, total: 1, items: [{ id: 'held', title: 'Held by the host', body: 'Already there', tags: ['shared'], author: 'a'.repeat(3904), createdAt: '2026-01-01 10:00:00' }], tags: [{ name: 'shared', count: 1 }] });
+      window.knowledgeFixture.history('current');
+      window.knowledgeFixture.releaseLive(0);
+    }, existing);
+    await page.waitForFunction(() => window.knowledgeFixture.heldLive === 2);
+    assert.doesNotMatch(await page.locator('main').innerText(), /Nothing remembered yet/, 'the pre-current read cannot claim an empty vault');
+    await page.evaluate(() => { window.knowledgeFixture.holdLive(false); window.knowledgeFixture.releaseLive(1); });
+    if (existing) await page.waitForFunction(() => document.querySelector('#results')?.innerText.includes('Held by the host'));
+    else await page.waitForFunction(() => /Nothing remembered yet/.test(document.querySelector('main').innerText));
+    assert.deepEqual(errors, []);
+  });
+}

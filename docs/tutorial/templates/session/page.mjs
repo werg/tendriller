@@ -9,7 +9,7 @@ import { createApplicationBackend, createLiveView } from '@chronolog/peer-sessio
 import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
 import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
 import { pageElement, untilLocalOpen } from '@tendriller/kit/helpers/page-element';
-import { liveViewKey, liveViewStorage, persistedSnapshot, syncState, zeroRecordState } from '@tendriller/kit/helpers/persisted-view';
+import { currentSnapshotReads, liveViewKey, liveViewStorage, persistedSnapshot, syncState, zeroRecordState } from '@tendriller/kit/helpers/persisted-view';
 import { openPageStorage } from '@tendriller/kit/helpers/page-storage';
 import { mountDevices } from '@tendriller/kit/helpers/devices-view';
 import { messageDelivery, watchAgentsPresence } from '@tendriller/kit/helpers/agent-requests';
@@ -36,7 +36,7 @@ if (params.title) { $('#page-title').textContent = params.title; document.title 
 $('#page-goal').textContent = params.goal ?? ''; $('#page-goal').hidden = !params.goal;
 if (!layout.includes('chat')) $('#chat-tab').hidden = true;
 
-let session, attachment, live, devices, pageForks, chat, presence, closeTicker;
+let session, attachment, live, reads, devices, pageForks, chat, presence, closeTicker;
 let current = null, sending = Promise.resolve();
 // The latest session status and live snapshot: the first result renders at once (on a first visit,
 // the adopted snapshot), marked "Syncing…" and with no empty claims until this device is current.
@@ -73,7 +73,7 @@ function renderSync() {
   $('#open-status').textContent = shown.stale ? 'Showing the copy saved on this device; refreshing…' : sync.text;
   $('#open-status').hidden = !$('#open-status').textContent;
   $('#open-status').dataset.sync = sync.kind;
-  markZeroRecords($('#main-column'), zeroRecordState(syncStatus?.extensions?.history ?? null));
+  markZeroRecords($('#main-column'), zeroRecordState(reads?.historyFor(shown) ?? null));
 }
 function render(snapshot) {
   current = snapshot.value; shown = snapshot; viewProblem = false;
@@ -172,6 +172,7 @@ async function connect() {
     attachment = await openBrowserOwner({ workerUrl: new URL('./worker.mjs', import.meta.url), profileId, applicationId: configuration.applicationId, configuration, timeoutMs: 30_000,
       onRetry: ({ delayMs }) => { $('#connection').textContent = `Retrying in ${Math.ceil(delayMs / 1000)} s`; } });
     session = attachment.session;
+    reads = currentSnapshotReads(session);
     syncStatus = session.status ?? null;
     window.tendril.application.install(createApplicationBackend(session));
     window.tendril.signals.install(session.signals);
@@ -179,7 +180,9 @@ async function connect() {
     session.onStatus(status => {
       const syncChanged = syncState(status).kind !== syncState(syncStatus).kind || (status.extensions?.history ?? null) !== (syncStatus?.extensions?.history ?? null);
       syncStatus = status;
-      if (syncChanged) renderSync();
+      const historyChanged = reads.updateHistory(status.extensions?.history ?? null);
+      if (historyChanged && status.extensions?.history === 'current' && live) void reads.refresh(live).then(renderSync).catch(() => {});
+      if (syncChanged || historyChanged) renderSync();
       const state = status.canAuthor ? (status.connectedPeers > 0 ? 'online' : 'offline') : 'unknown';
       $('#connection').dataset.state = state;
       $('#connection').textContent = !status.canAuthor ? 'Not admitted yet' : status.connectedPeers > 0 ? 'Synced live' : 'Saved on this device';
@@ -187,7 +190,7 @@ async function connect() {
     });
     devices = mountDevices({ root: $('#devices'), session, pageUrl: configuration.page_url, storage, configuration, onAttention: () => { const box = document.querySelector('#devices')?.closest('details'); if (box) { box.open = true; box.scrollIntoView({ block: 'center', behavior: 'smooth' }); } } });
     pageForks = mountPageForks({ root: $('#forks'), session, configuration });
-    live = createLiveView(session, deriveSessionView, { persistKey: viewKey, storage: liveViewStorage(profileId), onError: error => { viewProblem = true; $('#open-status').hidden = false; $('#open-status').textContent = `View not current: ${error.message}. The last snapshot stays on screen.`; } });
+    live = createLiveView(reads, deriveSessionView, { persistKey: viewKey, storage: liveViewStorage(profileId), onError: error => { viewProblem = true; $('#open-status').hidden = false; $('#open-status').textContent = `View not current: ${error.message}. The last snapshot stays on screen.`; } });
     live.subscribe(render);
     watchPresence();
     await mountChat();

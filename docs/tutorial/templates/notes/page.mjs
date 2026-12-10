@@ -10,7 +10,7 @@ import { openBrowserOwner } from '@tendriller/core/browser-owner';
 import { createLiveView, createViewStore, createApplicationBackend } from '@chronolog/peer-session/browser';
 import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
 import { createSubmissionState } from '@tendriller/kit/helpers/submission-state';
-import { liveViewKey, liveViewStorage, persistedSnapshot, syncState, zeroRecordState } from '@tendriller/kit/helpers/persisted-view';
+import { currentSnapshotReads, liveViewKey, liveViewStorage, persistedSnapshot, syncState, zeroRecordState } from '@tendriller/kit/helpers/persisted-view';
 import { openPageStorage } from '@tendriller/kit/helpers/page-storage';
 import { mountDevices } from '@tendriller/kit/helpers/devices-view';
 import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
@@ -48,8 +48,8 @@ let clearOnStore = new Set(read('clear-on-store', []));
 let attachment, session, live, devices, pageForks, stopAdmission, agent, media, mediaUrls, me = null;
 let notes = [], more = false, stale = false, hasSnapshot = false, lastSnapshot = null, admissionState = null, lastStatus = null, openError = null, retryNotice = '';
 // `session.status.extensions.history`: only `current` may show the empty state (joining, syncing, unknown say why it is empty).
-// Keep showing syncing until a non-stale snapshot has rendered after `history` reached `current`.
-let history = null, syncStatus = null, awaitingCurrentSnapshot = true, autoOpenedDevices = false;
+// Keep showing syncing until a settled snapshot was read after `history` reached `current`.
+let reads, history = null, syncStatus = null, autoOpenedDevices = false;
 // How many of the newest notes the list shows; "Show older notes" grows it a page at a time.
 const NOTES_PAGE = 200;
 let shown = NOTES_PAGE;
@@ -453,7 +453,6 @@ form.addEventListener('submit', event => {
 function renderNotes(snapshot) {
   more = snapshot.value.length > shown; notes = more ? snapshot.value.slice(-shown) : snapshot.value;
   hasSnapshot = true; stale = snapshot.stale === true; lastSnapshot = snapshot; if (!stale) viewError.hidden = true;
-  if (history === 'current' && !stale) awaitingCurrentSnapshot = false;
   collection.setItems(notes);
   renderCount(); renderEmpty(); detail.refresh();
 }
@@ -477,7 +476,7 @@ function renderEmpty() {
       action: { label: admissionState.homeUnlock ? 'Open with Home' : 'Devices & access', icon: 'key', run: () => system.open('devices') } }));
     return;
   }
-  const effectiveHistory = history === 'current' && awaitingCurrentSnapshot ? 'catching-up' : history;
+  const effectiveHistory = reads?.historyFor(lastSnapshot) ?? history;
   const zero = zeroRecordState(effectiveHistory, { empty: 'Your notebook is empty' });
   const none = hasSnapshot && notes.length === 0;
   notesBox.hidden = none; emptyBox.hidden = !none; emptyBox.dataset.state = zero.kind;
@@ -530,6 +529,7 @@ async function connect() {
     });
     retryNotice = '';
     session = attachment.session; me = session.identity.publicKey;
+    reads = currentSnapshotReads(session);
     // People and devices by name where the notebook knows one; "You" for this device.
     setIdentityResolver(key => {
       if (key === me) return { name: 'You' };
@@ -558,16 +558,8 @@ async function connect() {
       const nextHistory = status.extensions?.history ?? null;
       if (nextHistory !== history) {
         history = nextHistory;
-        if (history === 'current') {
-          if (notes.length === 0) {
-            awaitingCurrentSnapshot = true;
-            void live?.refresh?.().catch(() => {});
-          } else {
-            awaitingCurrentSnapshot = false;
-          }
-        } else {
-          awaitingCurrentSnapshot = true;
-        }
+        reads.updateHistory(history);
+        if (history === 'current' && live) void reads.refresh(live).then(renderEmpty).catch(() => {});
         renderEmpty();
       }
       if (syncChanged && !stale) renderCount();
@@ -599,7 +591,7 @@ async function connect() {
     agent.subscribe(() => { for (const fn of agentListeners) fn(); });
     for (const fn of agentListeners) fn();
     // Every current snapshot is persisted for the next launch's first paint.
-    live = createLiveView(session, view => deriveNotes(view, { limit: shown + 1 }), { onError: showViewError, persistKey: viewKey, storage: liveViewStorage(profileId) });
+    live = createLiveView(reads, view => deriveNotes(view, { limit: shown + 1 }), { onError: showViewError, persistKey: viewKey, storage: liveViewStorage(profileId) });
     live.subscribe(renderNotes);
     media = mountReviewedMedia({ container: $('#media-panel'), session, runtime: window.tendril, inferenceParticipantKey: configuration.optionalAnalysisPeer,
       getContext: () => live.snapshot ? { revision: live.snapshot.revision, collection: 'shared-notes' } : { viewCurrent: false },
