@@ -67,6 +67,14 @@ export async function openPage(context) {
     }
   })().catch(error => { image = null; throw error; }));
 
+  // A login shell keeps its caches in /tmp (each user's own), not in its home on the drive, which
+  // is the log: as the machines' commands do
+  const CACHES_SCRIPT = `cat > /etc/profile.d/chronolog-caches.sh <<'EOF'
+c=/tmp/.cache-$(id -un)
+export XDG_CACHE_HOME=$c PIP_CACHE_DIR=$c/pip npm_config_cache=$c/npm YARN_CACHE_FOLDER=$c/yarn GOCACHE=$c/go GOMODCACHE=$c/gomod
+EOF`;
+  let cachesSet = null;
+
   // The Linux users, as the commons machine keeps them: principal -> { user, uid }
   const users = async () => {
     const accounts = (await app.query(machineTopic(COMMONS_MACHINE), null).catch(() => null))?.accounts ?? {};
@@ -89,9 +97,12 @@ export async function openPage(context) {
   const liveLogin = async ({ actor }) => {
     const user = actor ? await userOf(actor) : null;
     if (!user) throw new Error('NO_SHELL_ACCOUNT');
-    const list = Object.entries(await users()).map(([principal, a]) => `${a.user}:${a.uid}:${principal}`);
-    const made = await live.exec({ argv: ['/bin/sh', '-c', USERS_SCRIPT, 'users', user, ...list], timeoutMs: 60_000 });
+    // The login's user, then everyone (`users <me> <user:uid:principal>...`): a live machine has no
+    // lookups on demand, so its /etc/passwd holds every user
+    const entries = Object.entries(await users()).map(([principal, a]) => `${a.user}:${a.uid}:${principal}`);
+    const made = await live.exec({ argv: ['/bin/sh', '-c', USERS_SCRIPT, 'users', user, ...entries], timeoutMs: 60_000 });
     if (made.exitCode !== 0) throw new Error(`USERS_FAILED:${made.stderr || made.exitCode}`);
+    await (cachesSet ??= live.exec({ argv: ['/bin/sh', '-c', CACHES_SCRIPT], timeoutMs: 30_000 }).catch(error => { cachesSet = null; throw error; }));
     return { user, label: user };
   };
 
@@ -120,6 +131,14 @@ export async function openPage(context) {
         const there = await app.query('vfs', { query: 'stat', arguments: { path: '/shared' } }).catch(() => null);
         if (!there) await (await app.write('vfs', 'mkdir', { command: 'mkdir', arguments: { path: '/shared' } })).materialized();
         sharedMade = true;
+      }
+      // The image boots whether or not a machine is still to bind: the live machine, and its
+      // shells, come from it (after a restart, every machine is bound already)
+      if (!live && (failed.get('image') ?? 0) <= Date.now()) {
+        await bootImage().catch(error => {
+          failed.set('image', Date.now() + 60_000);
+          context.report({ machines: 'image_failed', code: String(error?.message ?? error).slice(0, 200) });
+        });
       }
       const claimed = (await app.query('vfs', { query: 'homes', arguments: {} })) ?? [];
       await users();
