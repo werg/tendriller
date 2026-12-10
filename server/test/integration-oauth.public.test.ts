@@ -843,3 +843,54 @@ it('supports Google Antigravity CIMD OAuth and exposes the Tendriller Inbox MCP 
   expect(content.text).toContain('com.google.antigravity/message');
   expect(content._meta).toEqual({ ui: { csp: { connectDomains: [], resourceDomains: [] } } });
 });
+
+it('hosted MCP discovers approved process routes, previews and commits a single delivery', async t => {
+  const f = await hostFixture(), issued = await tokens(f);
+  const restore = await inDO(f.page.id, d => ({ OAUTH_CONFIG_JSON: d.env.OAUTH_CONFIG_JSON, OAUTH_SIGNING_JWK: d.env.OAUTH_SIGNING_JWK }));
+  await inDO(f.page.id, d => { d.env.OAUTH_CONFIG_JSON = f.settings.OAUTH_CONFIG_JSON; d.env.OAUTH_SIGNING_JWK = f.settings.OAUTH_SIGNING_JWK; });
+  t.onTestFinished(() => inDO(f.page.id, d => { Object.assign(d.env, restore); }));
+  const applicationId = f.page.application.id;
+  // This application records the exact command arguments that reached its reducer.
+  const hosted = await hostedOnLog(f, issued, {
+    imports: { 'app/procs': `export default {
+      reduce(state, tx) {
+        if (tx.payload.command !== 'deliver') return { ok: false, code: 'unsupported' };
+        return { ok: true, state: { events: [...state.events, tx.payload.arguments] } };
+      },
+      query(state) { return state.events; }
+    };` },
+    topics: { procs: { module: 'app/procs', initialState: { events: [] } } },
+    definition: defineApplication({
+      id: applicationId, version: '1',
+      queries: { inspect: defineQuery({ topic: 'procs', query: 'tree', description: 'List deliveries', input: { type: 'object', properties: {} } }) },
+      commands: {
+        send: defineCommand({ topic: 'procs', command: 'deliver', description: 'Deliver', input: {
+          type: 'object', properties: { pid: { type: 'string' }, data: { type: 'string' } }, required: ['pid', 'data'],
+        } }),
+        stop: defineCommand({ topic: 'procs', command: 'signal', description: 'Stop', input: { type: 'object', properties: {} } }),
+      },
+    }),
+    capabilities: { read: true, write: true, commands: ['send'], queries: ['inspect'] },
+  });
+  t.onTestFinished(() => hosted.close());
+  const call = (name: string, args: Record<string, unknown> = {}) =>
+    mcpCall(f.settings, issued.access_token, name, { applicationId, ...args });
+  const described = await call('describe_application');
+  expect(described.value.computerRoutes).toEqual([
+    { name: 'page_proc_list', route: 'inspect', topic: 'procs' },
+    { name: 'page_proc_deliver', route: 'send', topic: 'procs' },
+  ]);
+  expect(described.value.builtinTools).not.toContain('page_proc_signal');
+  await hosted.keyHosted();
+  const input = { pid: 'watcher', data: 'ping' };
+  const preview = await call('page_proc_deliver', { input });
+  expect(preview.value, JSON.stringify(preview.body)).toMatchObject({ preview: true, route: 'send', accepted: true });
+  expect((await call('page_proc_list')).value.value).toEqual([]);
+  const denied = await call('page_proc_signal', { input: { pid: 'watcher', signal: 'SIGTERM' } });
+  expect(JSON.stringify(denied.body)).toContain('operation_not_approved');
+  const args = { route: 'send', input, preview: false, operationId: 'delivery-1' };
+  const sent = await call('page_proc_deliver', args);
+  expect(sent.value, JSON.stringify(sent.body)).toMatchObject({ materialized: { outcome: 'accepted' } });
+  expect((await call('page_proc_deliver', args)).value.opId).toBe(sent.value.opId);
+  expect((await call('page_proc_list')).value.value).toEqual([input]);
+});
