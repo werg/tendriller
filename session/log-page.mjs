@@ -121,7 +121,8 @@ export async function readPageBuilderPolicy(app) {
   const trustedSigners = new Set(builders.filter(eligible));
   const trustedAuditors = new Set(auditors.filter(eligible));
   const disputed = new Set(Object.keys(challenges).filter(id => challenges[id].status !== 'claim-upheld'));
-  return { trustedSigners, trustedAuditors, disputed, threshold, requireAudit, quorum };
+  const disputedDerivations = new Set([...disputed].map(id => challenges[id].drvRef));
+  return { trustedSigners, trustedAuditors, disputed, disputedDerivations, threshold, requireAudit, quorum };
 }
 
 /** Run the kernel verifier locally. Participants vote on the independently

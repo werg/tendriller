@@ -32,6 +32,11 @@ test('two public builder signatures and an independently reviewed tree restore a
   assert.equal(hit.cacheHit, true);
   assert.equal(hit.treeRoot, one.treeRoot);
   for (const [name, bytes] of one.built) assert.deepEqual(Buffer.from(hit.built.get(name)), Buffer.from(bytes));
+  let policyReads = 0;
+  await assert.rejects(buildPureRuntimePage(missing, { ...review, readPolicy: async () => ({
+    threshold: 2, trustedSigners, disputedDerivations: ++policyReads === 1 ? [] : [one.drvRef],
+  }) }), /rebuild/);
+  assert.equal(policyReads, 2, 'a dispute arriving during restore forces an independent build');
   const different = { ...missing, configuration: { applicationId: 'another' } };
   await assert.rejects(buildPureRuntimePage(different, review), /rebuild/);
   let reads = 0;

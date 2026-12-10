@@ -284,9 +284,12 @@ export async function buildPureRuntimePage({ files, runtime, configuration, wasm
   const policy = await readPolicy();
   const cache = createPureBuildCache({ mirror, trustedSigners: new Set(policy.trustedSigners), threshold: policy.threshold });
   signal?.throwIfAborted();
-  if (!signer && expectedTreeRoot && !policy.requireAudit && await cache.restore(cas, pin(expectedTreeRoot))) {
+  // The mirror API returns only a hit flag. Without the exact voter set,
+  // conservatively rebuild any recipe with an open or refuted claim.
+  const reusable = policy => !policy.requireAudit && !new Set(policy.disputedDerivations).has(drvRef);
+  if (!signer && expectedTreeRoot && reusable(policy) && await cache.restore(cas, pin(expectedTreeRoot))) {
     const current = await readPolicy(), active = new Set(current.trustedSigners);
-    if (!current.requireAudit && current.threshold <= policy.threshold && [...policy.trustedSigners].every(key => active.has(key))) {
+    if (reusable(current) && current.threshold <= policy.threshold && [...policy.trustedSigners].every(key => active.has(key))) {
       const built = await publicTree(cas, expectedTreeRoot, path => !/^(?:_tendril|_publications)(?:\/|$)|^~/u.test(path)
         && path.split('/').every(part => part && part !== '.' && part !== '..'));
       const compiler = await wasm.compiler();
