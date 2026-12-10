@@ -55,16 +55,7 @@
     { "tag": "storage-16", "new_sqlite_classes": ["TendrilS16", "AdmissionS16", "AgentHubS16"] },
     { "tag": "storage-18", "new_sqlite_classes": ["TendrilS18", "AdmissionS18", "AgentHubS18"] },
     { "tag": "storage-19", "new_sqlite_classes": ["TendrilS19", "AdmissionS19", "AgentHubS19"] },
-    { "tag": "storage-21", "new_sqlite_classes": ["TendrilS21", "AdmissionS21", "AgentHubS21"] },
-    { "tag": "storage-21-drop-old", "deleted_classes": [
-      "Tendril", "Admission", "AgentHub",
-      "TendrilS13", "AdmissionS13", "AgentHubS13",
-      "TendrilS14", "AdmissionS14", "AgentHubS14",
-      "TendrilS15", "AdmissionS15", "AgentHubS15",
-      "TendrilS16", "AdmissionS16", "AgentHubS16",
-      "TendrilS18", "AdmissionS18", "AgentHubS18",
-      "TendrilS19", "AdmissionS19", "AgentHubS19"
-    ] }
+    { "tag": "storage-21", "new_sqlite_classes": ["TendrilS21", "AdmissionS21", "AgentHubS21"] }
   ],
   "d1_databases": [
     {
