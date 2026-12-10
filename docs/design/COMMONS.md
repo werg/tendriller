@@ -1,8 +1,13 @@
 # The commons: one shared computer on a log, with no agents
 
-> **Status:** in progress, not yet run end to end in a browser. Built: the commons template
-> (`docs/tutorial/templates/commons`) with the shared machine, homes, submitter-run commands and
-> owned sessions. Designed, not built: live browser VMs, Git per-user branches and hooks. The agent-hosted `linux-lobby` and `linux-sandbox` templates were removed. They
+> **Status:** built but not yet run end to end in a browser. Built: the commons template
+> (`docs/tutorial/templates/commons`) with:
+> - the shared machine, homes and submitter-run commands;
+> - owned sessions;
+> - a live machine in your own tab;
+> - hooks.
+>
+> Not built: Git per-user branches; a prebuilt image (setup needs a chronolog-os checkout). The agent-hosted `linux-lobby` and `linux-sandbox` templates were removed. They
 > are to be rebuilt on this model.
 
 ## Principles
@@ -50,32 +55,28 @@
 - The live 9P bridge (`TendrilMachine({ driveHomes })`, chronolog-os 1eab33a) reports owners the
   same way. A browser VM's bridge should pass the commons users.
 
-## Live sessions: an ephemeral VM in your own tab
+## Live sessions: a VM in your own tab (built)
 
-- Interactive work is too slow as log operations (2–4 s per command end to end). It runs in a VM
-  in the user's tab, from the commons image: chronolog-os `packages/web-desktop`, a wasm worker
-  that demand-faults pages from IndexedDB.
-- The VM mounts the drive through a 9P bridge backed by the tab's own log session. Every file
-  write is a vfs write signed by the user's device, so the drive's home rule applies, and nobody
-  acts on anyone's behalf.
-- Closing the tab ends the VM, while the drive (home, `/shared`) persists. A user may checkpoint
-  the VM into a session (below) to keep its memory.
-- Shared live sessions use web-desktop's `ephemeral-shared` lockstep. Each participant runs the
-  same machine, and only inputs cross the wire (under 300 B in the test).
-- Measured so far: web-desktop's browser e2e runs a toy RISC-V program, not Linux. Booting or
-  restoring the 8 MiB Alpine image in a browser still needs proving. The same wasm emulator runs
-  machine commands in Node in about 3.4 s each (about 23M guest cycles; nearly all of it is
-  fixed restore and record cost).
-- Not built. The blocker: the live machine host (chronolog-os `packages/sandbox/src/machine.mjs`)
-  is Node-only (`node:net` vsock, `node:fs` kernel and golden cache). The 9P bridge
-  (`packages/virtio-9p/src/bridge.mjs`) needs only an app session and `@chronolog/crypto`, so it
-  can run in a tab. Needed: a browser host that runs the emulator in web-desktop's wasm worker,
-  restores the commons image through the page worker's `machineProvider` (resumable page
-  faults, being built in riscv-core and Chronolog's machine-bridge), and wires virtio-9p and the
-  console to the tab's session and a terminal.
-- The 9P server can tell which Linux user made a request: the guest mounts with the default
-  `access=user`, so each uid attaches separately (`Tattach.nUname`, decoded in
-  `virtio-9p/src/protocol.mjs`).
+- "Open a live machine" runs the commons image in the tab's page worker: chronolog-os
+  `packages/sandbox/src/browser/live-machine.mjs` (`LiveMachine`), run through Commons
+  `live.mjs`.
+  - The reactor emulator runs in WebAssembly. RAM pages fault in from the log's content store
+    (`pageMissing`, then fetch, then `resume`).
+  - `/mnt` is the drive through the live 9P bridge on the tab's own session, so every file write
+    is a vfs write this device signs, and the drive's home rule applies.
+  - The login is a PTY over vsock to the guest's execd, as your Linux user. The users are the
+    machine's (`USERS_SCRIPT`).
+- The machine's code and emulator are on the drive (`/system/live/machine.js`, `reactor.wasm`).
+  Setup writes them, bundling chronolog-os's sources with the install's esbuild
+  (`bundleLiveMachine`). Not served in a browser: `/chronolog/db/*` SQL, host effects, guest
+  services and shared-machine control files.
+- Closing the tab ends the VM, while the drive keeps your files. For memory that persists, use
+  your session on the shared machine.
+- Not built: shared live sessions (web-desktop's `ephemeral-shared` lockstep, where each
+  participant runs the same machine and only inputs cross the wire).
+- Open risks, not yet tried in a browser:
+  - the module loads from a `blob:` URL, which the page's CSP may refuse;
+  - the restore speed of the 8 MiB image.
 
 ## Sessions as your own machine (built)
 
@@ -85,11 +86,15 @@
 - The commons page's "my session" mode runs in the session named after your Linux user, so your
   own machine on the shared computer needs no topic binding (which would need an administrator).
 
-## Hooks (shared scripts woken by other operations)
+## Hooks (built)
 
-- Not built: a script on the shared machine that runs as part of someone else's operation, e.g.
-  on a wall post. It fits the model: the post's fact also carries a `run` part, which the topic's
-  program asks for.
+- `/system/hooks/<event>` on the drive: administrators' files, because a hook runs as whoever
+  triggers it. The person whose operation is the event runs it on the commons machine, as their
+  own user, with the event's details as arguments. Its output is in the transcript.
+  - `home-claimed <name>` runs in the claim's own fact.
+  - `wall-post <user> <text>` runs as the poster's next write (operation id `hook-<post id>`),
+    because the wall is its own domain.
+- When no executable hook exists, nothing runs.
 
 ## Git: per-user branches and builds
 
