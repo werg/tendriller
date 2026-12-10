@@ -95,10 +95,9 @@ async function setupHomeRecovery({enabled, configuration, session, logId, onComp
   const back = (callback, label = 'Back') => action(label, callback, true);
   let canPasskey;
   function autoHosted() {
-    screen(destination ? `Setting up access for ${destination}` : 'Setting up automatic sign-in',
+    screen(destination ? `Opening ${destination}` : 'Setting up automatic unlock',
       el('div.home-setup-progress', {ariaHidden:'true'}, el('span.home-setup-dot')),
-      el('p.ds-muted', 'Securing your Personal Home on this device so you can sign in anywhere…'));
-    setEyebrow('One-time setup');
+      el('p.ds-muted', 'Setting up automatic unlock on this device…'));
     void enable('hosted', {hosted:true});
   }
   function showCode() {
@@ -179,19 +178,18 @@ async function setupHomeRecovery({enabled, configuration, session, logId, onComp
   };
   function chooseMethod() {
     if (!methods.accountStorage) return privateMethods();
-    screen(destination ? `One quick step before ${destination}` : 'How should your devices open your pages?',
-      el('p.ds-muted', 'Pick how your private pages stay unlocked across your devices. You can change this later.'),
-      option('Sign in and it opens', 'Easiest. Open your pages from any device you sign into.', () => enable('hosted', {hosted:true}), {badge:'Recommended', primary:true}),
-      option('Only I hold the key', 'Strongest privacy. Unlock new devices with a passkey or code.', privateMethods),
+    screen(destination ? `Opening ${destination}` : 'Choose how your devices unlock',
+      el('p.ds-muted', 'Choose how your pages unlock across devices.'),
+      option('Automatic', 'Your pages unlock whenever you sign in on a device.', () => enable('hosted', {hosted:true}), {badge:'Recommended', primary:true}),
+      option('Only I hold the key', 'Unlock new devices with a passkey or recovery code.', privateMethods),
       el('details.home-access-more',
         el('summary', 'More options & how this works'),
         el('div.home-access-more-body',
           option('Trusted contacts', 'Let people you trust help you back in if you lose your devices.', trustedContacts, {compact:true}),
           el('div.home-access-notes',
-            el('p', el('strong', 'Sign in and it opens: '), 'Tendriller stores an encrypted backup of your keyring and unlocks it automatically when you sign in. It’s the smoothest experience, though the service itself could theoretically open that backup.'),
+            el('p', el('strong', 'Automatic: '), 'Tendriller stores an encrypted backup of your keyring and unlocks it automatically whenever you sign in. It’s the smoothest choice, though the service itself could theoretically open that backup.'),
             el('p', el('strong', 'Only I hold the key: '), 'Only your devices hold the key (passkey or recovery code). Tendriller cannot read your private pages and cannot help if you lose both.'),
             el('p', el('strong', 'Trusted contacts: '), 'Any two people you choose can approve a new device after a 24-hour cancel window, and never see your data.')))));
-    setEyebrow('One-time setup');
   }
   async function load() {
     screen('Preparing access…', el('div.home-setup-progress', {ariaHidden:'true'}, el('span.home-setup-dot')));

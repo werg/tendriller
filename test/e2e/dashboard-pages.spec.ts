@@ -79,8 +79,8 @@ for (const choice of ['home', 'home-without-setup-cookie', 'separate', 'passkey'
       await page.goto(entry);
       await page.getByLabel('Local dev email (no password)').fill(email);
       await page.getByRole('button', {name:'Continue locally'}).click();
-      await expect(page.getByRole('heading', {name:'One quick step before E2E page'})).toBeVisible();
-      await expect(page.getByRole('button', {name:'Sign in and it opens'})).toBeVisible();
+      await expect(page.getByRole('heading', {name:'Opening E2E page'})).toBeVisible();
+      await expect(page.getByRole('button', {name:'Automatic'})).toBeVisible();
       await expect(page.getByRole('button', {name:'Only I hold the key'})).toBeVisible();
       const dashboardRequests: string[] = [];
       page.on('request', request => {
@@ -115,10 +115,10 @@ for (const choice of ['home', 'home-without-setup-cookie', 'separate', 'passkey'
             await page.context().clearCookies({name:setupCookie});
             await card.getByRole('button', {name:'Other options'}).click();
             saveStart = Date.now();
-            await card.getByRole('button', {name:'Sign in and it opens'}).click();
+            await card.getByRole('button', {name:'Automatic'}).click();
           } else {
             saveStart = Date.now();
-            await page.getByRole('button', {name:'Sign in and it opens'}).click();
+            await page.getByRole('button', {name:'Automatic'}).click();
           }
           console.info('Home choice to recovery options (ms)', choice, Date.now() - setupStart);
         }
@@ -178,7 +178,7 @@ test('the requested private Tendril links itself to Home at first setup; a new d
     await page.goto(url);
     await page.getByLabel('Local dev email (no password)').fill(email);
     await page.getByRole('button', {name:'Continue locally'}).click();
-    await page.getByRole('button', {name:'Sign in and it opens'}).click();
+    await page.getByRole('button', {name:'Automatic'}).click();
     // Back on the requested page: its owner's device links it to Home without asking
     await expect(page.locator('#connection-status')).toHaveAttribute('data-ready', 'author', {timeout:90_000});
     await expect.poll(async () => (await (await page.request.get(new URL('_tendril/log/home-seal', url).href)).json()).seal?.keyring ?? null,
@@ -264,7 +264,7 @@ test('Home setup keeps the named destination available when recovery options can
     await page.goto(localPageUrl(target));
     await page.getByLabel('Local dev email (no password)').fill(email);
     await page.getByRole('button', {name:'Continue locally'}).click();
-    await page.getByRole('button', {name:'Sign in and it opens'}).click();
+    await page.getByRole('button', {name:'Automatic'}).click();
     await expect(page.getByText('Recovery options unavailable')).toBeVisible({timeout:45_000});
     await page.getByRole('link', {name:'Skip and open E2E page'}).click();
     await expect(page.getByRole('heading', {name:'Deferred setup destination'})).toBeVisible({timeout:30_000});

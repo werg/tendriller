@@ -29,7 +29,7 @@ describe('Personal Home', () => {
     });
     expect(chooserPage.status).toBe(200);
     const chooserHtml = await chooserPage.text();
-    expect(chooserHtml).toContain('Sign in and it opens');
+    expect(chooserHtml).toContain('Automatic');
     expect(chooserHtml).toContain('Only I hold the key');
     expect(chooserHtml).toContain('More options &amp; how this works');
     const target = '/auth/page?tendril=abcdefghijkl&key=secret';
