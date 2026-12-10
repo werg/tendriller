@@ -91,7 +91,7 @@ const TOOL_SPECS = [
   },
   {
     name: 'page_tool_run',
-    description: 'Invoke a discovered chronolog-tool/v1 topic (os/<name>, procs, proc/<id>, vm/<name>) on a page. Defaults to preview: true on an isolated ephemeral branch before committing.',
+    description: 'Invoke a discovered chronolog-tool/v1 topic (os/<name>, procs, proc/<id>, vm/<name>) on a page. Defaults to preview: true on an isolated ephemeral branch; when preview: false, auto-detects non-modifying os/<name> commands to run ephemerally and supports attest: "deferred" for the non-blocking shared-VM fast path.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -106,6 +106,8 @@ const TOOL_SPECS = [
         input: { type: 'object' },
         writes: { type: 'array', items: { type: 'string' } },
         preview: { type: 'boolean' },
+        ephemeral: { type: 'string', enum: ['auto', 'always', 'never'] },
+        attest: { anyOf: [{ type: 'boolean' }, { type: 'string', enum: ['deferred'] }] },
       },
       required: ['page', 'topic'],
       additionalProperties: false,
@@ -591,6 +593,8 @@ export async function handleStdioMcpMessage(pages, message, { signal } = {}) {
           ...(args.input !== undefined ? { input: args.input } : {}),
           ...(args.writes !== undefined ? { writes: args.writes } : {}),
           preview: args.preview !== false,
+          ...(args.ephemeral !== undefined ? { ephemeral: args.ephemeral } : {}),
+          ...(args.attest !== undefined ? { attest: args.attest } : {}),
         });
         return toolOk({ page: args.page, ...out });
       }

@@ -75,18 +75,46 @@ test('chronolog-tool/v1 auto-discovery and branch-preview-by-default invocation 
     const previewStat = await app.query('vfs', { query: 'stat', arguments: { path: '/preview.txt' } });
     assert.equal(previewStat, null, 'preview-by-default must not mutate the shared log');
 
-    // 3. Explicit preview: false commits with attestation and atomically updates vfs!
+    // 3. Explicit preview: false commits modifying commands with attestation and atomically updates vfs!
     const committed = await invokeLogTool(app, {
       topic: 'os/commons',
       cmd: 'echo committed-ok > /mnt/committed.txt && cat /mnt/committed.txt',
       preview: false,
     });
     assert.equal(committed.preview, false);
+    assert.equal(committed.ephemeral, false);
+    assert.equal(committed.modified, true);
     assert.equal(committed.accepted, true);
     assert.equal(committed.result?.exitCode, 0);
     assert.equal(committed.result?.stdout?.trim(), 'committed-ok');
     const committedFile = await app.query('vfs', { query: 'readRange', arguments: { path: '/committed.txt', encoding: 'utf8' } });
     assert.equal(committedFile?.text?.trim(), 'committed-ok');
+
+    // 3b. Execution-proven auto-ephemeral read even with preview: false (0 log facts written!)
+    const cmdsBeforeRead = (await app.query('os/commons', null)).commands;
+    const readOnly = await invokeLogTool(app, {
+      topic: 'os/commons',
+      cmd: 'cat /mnt/committed.txt | wc -c',
+      preview: false,
+    });
+    assert.equal(readOnly.ephemeral, true);
+    assert.equal(readOnly.modified, false);
+    assert.equal(readOnly.accepted, true);
+    assert.equal(readOnly.result?.exitCode, 0);
+    assert.equal((await app.query('os/commons', null)).commands, cmdsBeforeRead);
+
+    // 3c. Shared-machine fast path (`attest: 'deferred'`) commits & settles cleanly
+    const deferred = await invokeLogTool(app, {
+      topic: 'os/commons',
+      cmd: 'printf "deferred-ok" > /mnt/deferred.txt && cat /mnt/deferred.txt',
+      preview: false,
+      attest: 'deferred',
+    });
+    assert.equal(deferred.accepted, true);
+    assert.equal(deferred.ephemeral, false);
+    assert.equal(deferred.result?.stdout?.trim(), 'deferred-ok');
+    const deferredFile = await app.query('vfs', { query: 'readRange', arguments: { path: '/deferred.txt', encoding: 'utf8' } });
+    assert.equal(deferredFile?.text?.trim(), 'deferred-ok');
 
     // 4. Jet diagnostics API & host ABI detection are exposed directly on @chronolog/peer-session
     assert.equal(typeof detectHostJetAbi(), 'string');

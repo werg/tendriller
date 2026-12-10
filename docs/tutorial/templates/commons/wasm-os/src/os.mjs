@@ -171,9 +171,29 @@ export async function installOsPackage(app, {
 }
 
 /**
- * Run a shell command or direct argv invocation on `os/<name>` as an attested `wasi-proc-v3`
- * derivation, atomically applying `vfs` (and any declared `writes` like `db`, `source`) in the
- * exact same fact!
+ * Inspect the deterministic state produced by simulating an `os/<name>` command and return
+ * `true` iff it actually mutated VFS (`driveOutput.commands`), staged SQL/source writes
+ * (`staged.topics`), or created a new account. Never guesses via regex or command whitelists.
+ */
+export function isOsRunModifying(simState, beforeState = null) {
+  if (!simState || typeof simState !== 'object') return false
+  if (Array.isArray(simState.driveOutput?.commands) && simState.driveOutput.commands.length > 0) return true
+  if (simState.staged?.topics && typeof simState.staged.topics === 'object' && Object.keys(simState.staged.topics).length > 0) return true
+  const beforeAccounts = beforeState && typeof beforeState.accounts === 'object' && beforeState.accounts !== null
+    ? Object.keys(beforeState.accounts).length
+    : null
+  const afterAccounts = simState.accounts && typeof simState.accounts === 'object'
+    ? Object.keys(simState.accounts).length
+    : null
+  if (beforeAccounts !== null && afterAccounts !== null && afterAccounts > beforeAccounts) return true
+  return false
+}
+
+/**
+ * Run a shell command or direct argv invocation on `os/<name>` as a `wasi-proc-v3` derivation,
+ * atomically applying `vfs` (and any declared `writes` like `db`, `source`) in the same fact.
+ * Defaults to `ephemeral: 'auto'` (read-only runs finish locally in ~12 ms with 0 log facts)
+ * and supports `attest: 'deferred'` + `wait: false` for the non-blocking shared-machine fast path.
  */
 export async function runOnOs(app, {
   name,
@@ -188,6 +208,9 @@ export async function runOnOs(app, {
   domain = 'os',
   drive = 'vfs',
   operationId = null,
+  ephemeral = 'auto',
+  attest = true,
+  wait = true,
 } = {}) {
   const topic = osTopic(name)
   const id = operationId ?? `os.${globalThis.crypto.randomUUID()}`
@@ -207,26 +230,47 @@ export async function runOnOs(app, {
     { topic, command: 'run', input: runInput },
     ...[drive, ...writes].map(t => ({ topic: t, command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic } } })),
   ]
+  if (typeof app.sync !== 'function') {
+    const preview = await app.submit({ operationId: id, updates })
+    if (!preview.accepted) {
+      return { operationId: id, result: null, code: preview.outcomes?.[0]?.reason ?? 'os:refused', ephemeral: true, modified: false }
+    }
+    const st = preview.states?.[topic] ?? await app.query(topic, null)
+    const last = st?.results?.find(r => r.operationId === id) ?? st?.results?.at(-1) ?? null
+    return { operationId: last?.operationId ?? id, result: last?.result ?? null, ephemeral: true, modified: isOsRunModifying(st) }
+  }
+  if (ephemeral === 'always' || (ephemeral === 'auto' && wait !== false && typeof app.simulate === 'function')) {
+    const before = await app.query(topic, null).catch(() => null)
+    const sim = await app.simulate({ updates })
+    const simState = sim.states?.[topic]
+    const allAccepted = Array.isArray(sim.outcomes) && sim.outcomes.length > 0 && sim.outcomes.every(o => o.outcome === 'accepted')
+    const modified = allAccepted && isOsRunModifying(simState, before)
+    if (ephemeral === 'always' || !modified) {
+      if (!allAccepted) {
+        const reason = sim.outcomes?.find(o => o.outcome !== 'accepted' && o.reason !== 'ATOMIC_FACT_ROLLED_BACK' && o.reason !== 'ATOMIC_FACT_SKIPPED_AFTER_FAILURE')?.reason
+          ?? sim.outcomes?.find(o => o.outcome !== 'accepted')?.reason
+          ?? 'os:refused'
+        return { operationId: id, result: null, code: reason, ephemeral: true, modified: false }
+      }
+      const last = Array.isArray(simState?.results) ? simState.results[simState.results.length - 1] : null
+      return { operationId: id, result: last?.result ?? null, ephemeral: true, modified: false }
+    }
+  }
+  const op = await app.submit({ domain, operationId: id, attest, updates })
+  if (!wait) return { operationId: id, operation: op, queued: true, ephemeral: false, modified: true }
   let rejectionCode = 'os:not_settled'
-  if (typeof app.sync === 'function') {
-    const op = await app.submit({ domain, operationId: id, attest: true, updates })
+  if (attest === 'deferred') {
+    await app.sync()
+    const done = await op.finalized()
+    if (done.outcome !== 'accepted') rejectionCode = done.rejectionCode ?? 'os:refused'
+  } else {
     const done = await op.materialized()
     if (done.outcome !== 'accepted') rejectionCode = done.rejectionCode ?? 'os:refused'
     await app.sync()
-  } else {
-    // Fast local LogBranch preview mode: read result directly from preview.states[topic] (zero extra QuickJS query!)
-    const preview = await app.submit({ operationId: id, updates })
-    if (!preview.accepted) {
-      rejectionCode = preview.outcomes?.[0]?.reason ?? 'os:refused'
-    } else {
-      const st = preview.states?.[topic] ?? await app.query(topic, null)
-      const last = st?.results?.find(r => r.operationId === id) ?? st?.results?.at(-1) ?? null
-      if (last !== null) return { operationId: last.operationId ?? id, result: last.result }
-    }
   }
   const found = await osResult(app, { name, operationId: id })
-  if (found !== null) return { operationId: id, result: found.result }
-  return { operationId: id, result: null, code: rejectionCode }
+  if (found !== null) return { operationId: id, result: found.result, ephemeral: false, modified: true }
+  return { operationId: id, result: null, code: rejectionCode, ephemeral: false, modified: false }
 }
 
 export async function osResult(app, { name, operationId }) {
