@@ -10,7 +10,7 @@ import { serveStdioMcp } from './mcp-stdio.mjs';
 import { workspaceRuntime } from './sandbox-build.mjs';
 import { createWasmPageExecutor } from './wasm-page-build.mjs';
 import { exportSourceHandoff } from './handoff.mjs';
-import { acknowledgeWorkspaceBroadcast, adoptWorkspace, clearDefaultWorkspace, defaultWorkspaceConfigPath, describeWorkspace, findSessionWorkspace, findWorkspace, initWorkspace, joinWorkspace, openWorkspace, readDefaultWorkspace, reenrollWorkspace, savePrivateJson, syncWorkspaceBroadcasts, updateWorkspaceProfile, upgradeWorkspace, verifyWorkspaceComposition, workspaceKey, writeDefaultWorkspace } from './workspace.mjs';
+import { acknowledgeAllWorkspaceBroadcasts, acknowledgeWorkspaceBroadcast, adoptWorkspace, clearDefaultWorkspace, defaultWorkspaceConfigPath, describeWorkspace, findSessionWorkspace, findWorkspace, initWorkspace, joinWorkspace, openWorkspace, readDefaultWorkspace, reenrollWorkspace, savePrivateJson, syncWorkspaceBroadcasts, updateWorkspaceProfile, upgradeWorkspace, verifyWorkspaceComposition, workspaceKey, writeDefaultWorkspace } from './workspace.mjs';
 import { attachPage, clearPageErrors, readPageErrors, runAgent } from './agent.mjs';
 import { setAdmissionSetting } from './admission-settings.mjs';
 import { changePageLifecycle, listPages } from './page-lifecycle.mjs';
@@ -28,7 +28,7 @@ Start with a service origin (no workspace required):
   probe [--server URL] [--check-network] [--project DIR]  Inspect local runtime, storage, IPC and network capabilities
   service --server URL                  Read the public host contract and limits
   readiness --server URL                Check current creation availability before setup
-  broadcasts [--server URL] [--audience A] [--all] [--ack ID]  Read & verify signed system broadcasts (dependency upgrades, security advisories)
+  broadcasts [--server URL] [--audience A] [--all] [--ack ID] [--ack-all]  Read & verify signed system broadcasts (dependency upgrades, security advisories)
   changelog [--server URL] [--since YYYY-MM-DD] [--since-core VER] [--category CAT] [--limit N]  Pull notable platform changelog & sunsetting notices (use when returning to a fallow workspace)
   handoff source <out.tgz> [--project DIR]  Pack non-secret source files for another sandbox
 
@@ -227,7 +227,7 @@ const flagsByCommand = {
   admission: [], blueprint: ['title', 'no-schema'], forks: [], content: ['visibility', 'no-dedup', 'type'], definition: [], publication: [],
   guide: ['server'], probe: ['server', 'check-network', 'project'],
   handoff: ['project'],
-  readiness: ['server'], service: ['server'], broadcasts: ['server', 'audience', 'all', 'ack'], changelog: ['server', 'since', 'since-core', 'category', 'limit'],
+  readiness: ['server'], service: ['server'], broadcasts: ['server', 'audience', 'all', 'ack', 'ack-all'], changelog: ['server', 'since', 'since-core', 'category', 'limit'],
   workspace: ['service', 'owner', 'handle', 'bio', 'code', 'kit', 'previous-kit', 'credential', 'check', 'plan', 'force', 'keep-local', 'no-install', 'clear'], page: ['template', 'preset', 'param', 'params', 'agent-session', 'handle', 'bio', 'agent-handle', 'agent-bio', 'repo', 'no-publish', 'force', 'dry-run', 'std-modules', 'follow-parent', 'keep-parent-writers', 'clean', 'announce', 'operations', 'operation', 'access', 'owner-grant', 'paranoid', 'no-paranoid', 'browser-first', 'name', 'icon', 'theme-color', 'subdomain', 'clear', 'reassign', 'swap', 'writer', 'admin', 'inherit', 'start-over', 'email', 'open', 'public', 'max', 'expires', 'role', 'branch', 'group', 'publication', 'skip-public-shell', 'apply', 'restricted', 'hidden', 'limit', 'topics', 'per-key', 'per-account', 'per-log', 'window-ms', 'max-fact-bytes', 'lift', 'by', 'min-age-days', 'min-entries'], source: ['set', 'check', 'log-id', 'policy', 'upstream', 'preview-branch', 'publish-preview', 'dry-run', 'ref', 'base', 'head', 'prefix', 'cursor', 'limit', 'message', 'allow-unignored', 'github', 'remote', 'direction', 'branch', 'all', 'clear', 'from-dir', 'snapshot', 'no-git', 'kind', 'read', 'owner-account', 'owner-key', 'read-accounts', 'read-links', 'read-keys', 'read-groups', 'hidden', 'operation', 'group', 'publication', 'skip-public-shell'], agent: ['handle', 'bio', 'on-demand', 'idle-grace'], connection: ['server', 'tier', 'custody', 'scopes', 'actions', 'page', 'label'], 'mcp-stdio': [], pages: ['archived', 'search', 'state', 'sort', 'limit', 'cursor'],
   template: ['from', 'extends', 'title', 'description', 'repo', 'to', 'force', 'message'],
   team: ['name','description','role','email','label','path','kind'],
@@ -283,6 +283,7 @@ async function publicCommand(command, args, flags, signal, emit) {
     const wsRoot = flags.workspace ?? (process.env.TENDRIL_WORKSPACE || (!flags.server ? findWorkspace() : null));
     if (wsRoot && !flags.server) {
       const workspace = await openWorkspace({ root: wsRoot });
+      if (Boolean(flags['ack-all'])) return acknowledgeAllWorkspaceBroadcasts(workspace, { signal });
       if (typeof flags.ack === 'string') return acknowledgeWorkspaceBroadcast(workspace, flags.ack.trim());
       return syncWorkspaceBroadcasts(workspace, { signal, all: Boolean(flags.all) });
     }

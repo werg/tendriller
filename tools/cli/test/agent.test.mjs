@@ -150,3 +150,58 @@ test('two pages start (and restart) under one agent program without a busy share
   await start();
   await start(); // clean restart of the same workspace
 });
+
+test('runAgent deduplicates identical page status ticks while reporting real state transitions', async t => {
+  const { openWorkspace, openSharedSigner, openAgentWrapKeys } = await import('../lib/workspace.mjs');
+  const root = await mkdtemp(join(tmpdir(), 'tendril-agent-dedup-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const agentDir = join(root, '.tendriller/agent');
+  await mkdir(agentDir, { recursive: true });
+  const signer = await openSharedSigner(join(agentDir, 'signing-key.json'), { create: true });
+  const wrap = await openAgentWrapKeys(join(agentDir, 'wrap-key.json'), { create: true });
+  const agent = { id: 'ag_' + 'a'.repeat(26), handle: 'atlas', bio: '' };
+  await writeFile(join(root, 'tendriller.json'), JSON.stringify({ schemaVersion: 1, service: 'https://service.example', agent, pages: {} }));
+  await writeFile(join(agentDir, 'credential.json'), JSON.stringify({ schemaVersion: 1, service: 'https://service.example', agent,
+    token: 'ta_' + 'a'.repeat(32), publicKey: signer.publicKey, wrapKey: wrap.publicKey }));
+
+  const ws = await openWorkspace({ root });
+  const id = 'dddddddddddd';
+  const reports = [], stop = new AbortController();
+  let emitStatus = null;
+  const supervisor = { socketPath: '/tmp/fixture-dedup.sock', addPage: async () => ({ publicKey: signer.publicKey, applicationId: 'd'.repeat(64) }),
+    removePage: async () => false, close: async () => {} };
+  const client = { hub: { events: () => () => {}, onStatus: () => () => {}, connect() {}, close() {} },
+    pages: { all: async function* () { yield { id }; } }, close() {} };
+  const workspace = { root, paths: { ...ws.paths, owner: join(root, '.tendriller/agent/owner') }, config: ws.config,
+    client: async () => client, attachBinding: async () => ({ id: 'terminal', token: 'td_n_' + 'a'.repeat(64) }),
+    pages: async () => [{ id, slug: 'steady', initialized: true, module: true }],
+    pageContext: async () => ({ signer: await ws.signer(), page: { directory: join(root, '.tendriller/pages', id) } }),
+    pageModule: async () => ({ openPage: async () => {
+      const sessionStop = new AbortController();
+      return {
+        session: {
+          signal: sessionStop.signal, applicationId: 'd'.repeat(64), definition: { id: 'fixture', version: '1' },
+          onStatus: fn => { emitStatus = fn; return () => { emitStatus = null; }; },
+          async *changes() { await new Promise(resolve => sessionStop.signal.addEventListener('abort', resolve, { once: true })); },
+        },
+        async close() { sessionStop.abort(); },
+      };
+    } }) };
+
+  const running = runAgent(workspace, { signal: stop.signal, report: value => reports.push(value), openOwnerSupervisor: async () => supervisor });
+  try {
+    await until(() => typeof emitStatus === 'function', 'status listener attached');
+    emitStatus({ canAuthorData: true, keyState: 'ready', database: 'ready' });
+    emitStatus({ canAuthorData: true, keyState: 'ready', database: 'ready' });
+    emitStatus({ canAuthorData: true, keyState: 'ready', database: 'ready' });
+    emitStatus({ canAuthorData: false, keyState: 'awaiting-keys', database: 'ready' });
+    emitStatus({ canAuthorData: false, keyState: 'awaiting-keys', database: 'ready' });
+    emitStatus({ canAuthorData: true, keyState: 'ready', database: 'ready' });
+    const statusReports = reports.filter(r => r.page === id && 'canAuthor' in r);
+    assert.deepEqual(statusReports.map(r => [r.canAuthor, r.keyState]), [
+      [true, 'ready'],
+      [false, 'awaiting-keys'],
+      [true, 'ready'],
+    ]);
+  } finally { stop.abort(); await running; }
+});
