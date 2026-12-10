@@ -47,7 +47,16 @@ export function createProcessTimers({ pageId, app, request, report, signal, conf
       if (result.kind !== 'final') throw new Error('proc_tree_unsettled');
       for (const row of result.value) {
         if (!pids.has(row.pid)) continue;
-        const item = timer(topic, row);
+        // Some proc-tree versions omit inboxLen from tree summaries. Only
+        // query the assigned PID locally and use the same settled checkpoint.
+        let inboxLen = row.inboxLen;
+        if (inboxLen === undefined && row.pendingContinuation && ['input', 'quantum'].includes(row.waitReason)) {
+          const detail = await app.session.queryFinal(domain, topic, { query: 'get', arguments: { pid: row.pid } });
+          if (detail.kind !== 'final' || detail.value?.pendingContinuation?.stepId !== row.pendingContinuation.stepId)
+            throw new Error('proc_tree_changed');
+          inboxLen = detail.value.inbox?.length ?? 0;
+        }
+        const item = timer(topic, { ...row, inboxLen });
         if (item) items.push(item);
       }
     }

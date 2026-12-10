@@ -18,6 +18,10 @@ function setup({ config = 'page:procs:bot', due = 100, now = 50, outcome = 'acce
       serviceNowMs: () => now,
       domainOfTopic: topic => ['procs', 'vfs'].includes(topic) ? 'os' : undefined,
       async queryFinal(domain, topic, input) {
+        if (input.query === 'get') {
+          assert.deepEqual(input.arguments, { pid: 'bot' });
+          return { kind: 'final', value: { pendingContinuation: row.pendingContinuation, inbox: row.inbox } };
+        }
         assert.deepEqual([domain, topic, input], ['os', 'procs', { query: 'tree', arguments: {} }]);
         return { kind: settled ? 'final' : 'pending', value: rows };
       },
@@ -112,5 +116,14 @@ test('a different process owner cannot use the agent’s VFS rights', async () =
   await watcher.ready;
   assert.deepEqual(writes, []);
   assert.deepEqual(reports, [{ state: 'proc_timer_drive_denied' }]);
+  watcher.close();
+});
+
+test('runtime summaries without inboxLen wake from the assigned process details', async () => {
+  const { watcher, writes, row } = setup({ due: null });
+  row.inbox = [{ kind: 'message', data: 'ready' }];
+  await watcher.ready;
+  assert.equal(writes.length, 1);
+  assert.equal('deadlineMs' in writes[0].updates[0].input.arguments, false);
   watcher.close();
 });
