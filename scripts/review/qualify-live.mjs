@@ -92,13 +92,19 @@ try {
     // creator grant and wraps the page keys to it; the agent reports authoring once it holds them.
     diagnostics.step('admit-agent');
     const deadline = Date.now() + 90000;
+    let agentKey = null;
     for (;;) {
       assert(Date.now() < deadline, 'Agent admission deadline');
       assert(!participantError && child.exitCode === null, 'Optional participant must remain running');
-      if (readFileSync(join(project, 'participant-state-private.log'), 'utf8').split('\n').some(line => { try { const value = JSON.parse(line); return value.page === handle.id && value.canAuthor === true; } catch { return false; } })) break;
+      const states = readFileSync(join(project, 'participant-state-private.log'), 'utf8').split('\n')
+        .flatMap(line => { try { const value = JSON.parse(line); return value?.page === handle.id ? [value] : []; } catch { return []; } });
+      agentKey ??= states.find(value => typeof value.publicKey === 'string')?.publicKey ?? null;
+      if (agentKey && states.some(value => value.canAuthor === true)) break;
       await delay();
     }
-    await page.locator('#devices').getByText('@review-fixture', { exact: false }).first().waitFor({ timeout: 30000 });
+    // The signed member list names an agent by its handle, without an '@' (docs/MEMBERSHIP.md, Names), beside its key
+    await page.locator('#devices .admission-members li').filter({ hasText: 'review-fixture' }).filter({ hasText: '· agent' })
+      .filter({ hasText: `key ${agentKey.slice(0, 8)}…${agentKey.slice(-4)}` }).first().waitFor({ timeout: 30000 });
     phase = 'connect hosted MCP';
     // The owner opts this page into hosted MCP for exactly this run's OAuth grant. The hosted participant uses its own
     // enrolled key and wrapped epoch keys; the optional native participant above is not its provider.
