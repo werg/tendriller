@@ -34,8 +34,10 @@ export const computerTools = [
   tool('page_branch_publish', 'Promote the exact factIds reviewed via page_branch_diff, in order as individual parent writes. Closes the fork.',
     { ...branch, factIds: list(str(128), 64) }, ['branchId', 'factIds']),
   tool('page_env_inspect', 'Inspect installed packages and policy on os/dev or a named OS.', { ...branch, topic: os }),
-  tool('page_env_apply', 'Plan or apply an environment lock against packages already in the page CAS. prune:true removes unlisted packages. Requires TENDRIL_SANDBOX_ROOT.' + mode,
-    { ...branch, ...write, topic: os, lock: record, prune: flag }, ['lock']),
+  tool('page_env_lock', 'Resolve an offline chronolog.env.json manifest using local starter packages and explicit CAS pins. Does not modify the page.',
+    { manifest: record }, ['manifest']),
+  tool('page_env_apply', 'Plan or apply an environment lock. stageStarters:true verifies local starter pins and transfers their public graphs to the owner on a live apply. Other packages must be in the page CAS. prune:true removes unlisted packages. Requires TENDRIL_SANDBOX_ROOT.' + mode,
+    { ...branch, ...write, topic: os, lock: record, prune: flag, stageStarters: flag }, ['lock']),
   tool('page_proc_list', 'List process hierarchy and lifecycle state without reading inboxes or guest memory.', { ...branch, topic: name }),
   tool('page_proc_spawn', 'Spawn a process on a bound proc-tree topic (default procs).' + mode,
     { ...proc, descriptorRef: ref, lifecycle: oneOf('ephemeral', 'resident'), argv, cwd: str(4096), stdin: str(262144),
@@ -125,18 +127,79 @@ async function promote(session, forks, id, entry, factIds) {
   return { branchId: id, synced, operations: operations.map(op => ({ operationId: op.operationId, id: op.id })) };
 }
 
-// Use Chronolog OS's own diff planner so SQL, seed files, daemons, expected revisions
-// and package metadata stay in sync. The checkout is operator-chosen, never a tool argument.
-async function environment(target, topic, { lock, prune }) {
+// The checkout is operator-chosen, never a tool argument.
+function osModule(file) {
   const root = process.env.TENDRIL_SANDBOX_ROOT;
   if (!root) throw fail('sandbox_runtime_missing', 'Set TENDRIL_SANDBOX_ROOT to your chronolog-os checkout.');
-  const url = pathToFileURL(join(root, 'packages/wasm-os/src/converge.mjs'));
-  const { diffEnv } = await import(url.href);
+  return import(pathToFileURL(join(root, 'packages/wasm-os/src', file)).href);
+}
+
+async function offlineLock(manifest) {
+  if (manifest.format !== 'chronolog-env/v1' || manifest.channels || manifest.libraries ||
+      (manifest.presets !== undefined && (!Array.isArray(manifest.presets) || !manifest.presets.every(k => typeof k === 'string'))) ||
+      !plain(manifest.packages ?? {}) || Object.values(manifest.packages ?? {}).some(v =>
+        typeof v !== 'string' || !/^(?:starter:[a-zA-Z0-9._-]{1,64}|cas:sha256-[a-f0-9]{64})$/u.test(v))) {
+    throw invalid('Use an offline manifest with starter: packages or CAS pins. Resolve channels and libraries separately.');
+  }
+  const [{ lockEnv }, { ContentAddressedStore, MemoryBytesStore }] = await Promise.all([
+    osModule('env.mjs'), import('@chronolog/peer-session/log-service'),
+  ]);
+  const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
+  const lock = await lockEnv(manifest, { cas, fetchFn: () => { throw invalid('Network package resolution disabled.'); } });
+  return { lock, cas };
+}
+
+// Reconstruct starters from the local checkout. Only approved hashes can reach the owner.
+// log.bind with empty topics stores public package bytes under can(bind) without changing a binding.
+async function starters(lock, names) {
+  const packages = Object.fromEntries(names.map(name => [name, lock.packages[name].source]));
+  const { lock: local, cas } = await offlineLock({ format: 'chronolog-env/v1', packages });
+  for (const name of names) {
+    if (local.packages[name].ref !== lock.packages[name].ref) {
+      throw fail('starter_pin_mismatch', 'Local package differs from the reviewed lock at ' + name);
+    }
+  }
+  return async (session, signal) => {
+    const seen = new Set(), staged = [];
+    let total = 0;
+    for (const name of names) {
+      const ref = lock.packages[name].ref;
+      const hash = ref.slice('cas:sha256-'.length);
+      const nodes = [];
+      for (const queue = [hash]; queue.length;) {
+        signal?.throwIfAborted();
+        const next = queue.pop();
+        if (seen.has(next)) continue;
+        seen.add(next);
+        const node = await cas.get(next, 'public');
+        const bytes = await cas.getRaw(next, 'public');
+        if (!node || !bytes) throw fail('starter_graph_missing', name);
+        total += bytes.byteLength;
+        if (total > 64 * 1024 * 1024) throw invalid('Apply starter packages in smaller groups.');
+        nodes.push({ hash: next, bytes });
+        queue.push(...node.links);
+      }
+      staged.push({ specifier: '@sandbox/' + hash, ref, nodes });
+    }
+    signal?.throwIfAborted();
+    await session.extensions.call('log.bind', [{ packages: staged, topics: {} }]);
+  };
+}
+
+// Use Chronolog OS's diff planner so SQL, seed files, daemons and expected revisions stay in sync.
+async function environment(target, topic, { lock, prune, stageStarters }) {
+  const { diffEnv } = await osModule('converge.mjs');
   const diff = await diffEnv(target, { lock, osName: topic.slice(3), prune });
   const content = [...new Set(Object.values(diff.packages).map(item => item.ref.slice('cas:sha256-'.length)))];
-  const plan = { installs: Object.keys(diff.packages), remove: diff.remove,
+  const installs = Object.keys(diff.packages);
+  const transfer = stageStarters ? installs.filter(name => {
+    const { source } = lock.packages[name];
+    return typeof source === 'string' && source.startsWith('starter:');
+  }) : [];
+  const stage = transfer.length ? await starters(lock, transfer) : null;
+  const plan = { installs, remove: diff.remove, transfer,
     updates: diff.updates.map(({ topic, command }) => ({ topic, command })) };
-  return { plan, content, updates: diff.updates };
+  return { plan, content, updates: diff.updates, stage };
 }
 
 function withDrive(topic, command, input, drive) {
@@ -148,6 +211,7 @@ function withDrive(topic, command, input, drive) {
 async function run(session, key, args, entry, signal) {
   const { branchId, operationId, preview, drive, topic = key.startsWith('page_proc_') ? 'procs' : 'os/dev', ...input } = args;
   const target = entry?.log ?? session;
+  if (key === 'page_env_lock') return { lock: (await offlineLock(input.manifest)).lock };
   if (key === 'page_env_inspect') {
     const state = await target.query(topic, { query: 'environment' });
     if (!Number.isSafeInteger(state?.envRevision)) throw fail('os_unavailable', 'Upgrade the Wasm OS environment binding at ' + topic);
@@ -161,6 +225,7 @@ async function run(session, key, args, entry, signal) {
     if (!env.updates.length) return { changed: false, plan };
     // Branch submissions cannot declare extra CAS content roots. A live, single-fact apply can.
     if (entry && env.content.length) throw invalid('Use a direct page_env_apply preview for new CAS packages.');
+    if (preview === false && env.stage) await env.stage(session, signal);
     content = env.content;
     updates = env.updates;
   } else if (key === 'page_branch_run') {

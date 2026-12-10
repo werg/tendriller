@@ -70,6 +70,17 @@ test('process operations simulate by default and keep stable IDs on live writes'
   assert.equal(calls.length, 3);
 });
 
+test('offline locking refuses network resolution before loading any runtime', async () => {
+  const { call, calls } = fixture();
+  for (const fields of [
+    { packages: { watch: 'npm:watch@1.0.0' } }, { libraries: { pypi: { x: '1.0.0' } } }, { channels: { example: {} } },
+    { packages: { py: 'starter:../unknown' } }, { presets: 'web' },
+  ]) {
+    await assert.rejects(call('env_lock', { manifest: { format: 'chronolog-env/v1', ...fields } }), { code: 'invalid_arguments' });
+  }
+  assert.deepEqual(calls, []);
+});
+
 test('a lost promotion response retires the handle instead of silently resubmitting', async () => {
   const { call, branch } = fixture();
   const { branchId } = await call('branch_fork');

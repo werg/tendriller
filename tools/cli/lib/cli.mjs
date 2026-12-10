@@ -17,7 +17,6 @@ import { changePageLifecycle, listPages } from './page-lifecycle.mjs';
 import { sessionCommand } from './companion.mjs';
 import { hubCommand } from './hub.mjs';
 import { tunnelCommand } from './tunnel.mjs';
-import { sandboxCommand } from './sandbox.mjs';
 import { homeCommand, teamCommand, templateLibraryCommand } from './home.mjs';
 import { createPageFromTemplate, describeTemplate, detectRepoRoot, ejectInstance, listTemplates, rawParams, scaffoldTemplate, syncTemplateInstances, initializeWorkspacePage, buildWorkspacePage, buildAndPublishWorkspacePage, publishFromSource, publishFromCommit } from './templates.mjs';
 import { connectProvider, listConnections, listProviders, pullAgentConnections, revokeConnection } from './connections.mjs';
@@ -261,6 +260,7 @@ const checkedName = value => { if (!value) throw invalid('Supply an identity'); 
 
 async function publicCommand(command, args, flags, signal, emit) {
   if (command === 'sandbox' || command === 'ssh' || command === 'exec' || command === 'cp') {
+    const { sandboxCommand } = await import('./sandbox.mjs');
     const workspaceDir = flags.workspace ?? (process.env.TENDRIL_WORKSPACE || findWorkspace({ cwd: process.cwd() }) || null);
     const subArgs = command === 'sandbox' ? args : [command, ...args];
     return sandboxCommand(subArgs, flags, { workspaceDir, signal, emit });
