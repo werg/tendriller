@@ -15,11 +15,10 @@ const AROUND_MS = 5 * 60_000;
 const FILE_NAME = /^[A-Za-z0-9._-]{1,120}$/;
 const HOME_NAME = /^[a-z][a-z0-9-]{1,30}$/;
 const COMMONS = 'commons';
+const SOURCE_TOPIC = 'source/commons';
 const OUTPUT_LINES = 14;
 const WAIT_NOTE_MS = 120_000;
-// A command runs in `sh`, from the directory you were in, and reports where it ended up, so `cd`
-// carries over from one command to the next (each command starts on the machine's image). Caches
-// go to /tmp, which no command keeps, rather than into your home on the drive, which is the log.
+// Legacy RV64 Linux `vm/commons` shell wrapper (`os/commons` emits structured `result.cwd` directly!).
 const WRAP = 'export XDG_CACHE_HOME=/tmp/.cache PIP_NO_CACHE_DIR=1 npm_config_cache=/tmp/.npm; cd "$2" 2>/dev/null || cd /mnt; eval "$1"; s=$?; printf "\\036%s" "$PWD"; exit $s';
 const CWD_MARK = '\x1e';
 /** What a person typed and where, from a command as the machine kept it. */
@@ -28,10 +27,19 @@ const commandText = command => {
   if (Array.isArray(command.argv) && command.argv[2] === WRAP) return { text: command.argv[4] ?? '', cwd: command.argv[5] ?? null };
   return { text: command.cmd ?? (command.argv ?? []).join(' '), cwd: command.cwd ?? null };
 };
-/** Output without the directory report, and the directory. */
-const splitCwd = stdout => {
-  const at = typeof stdout === 'string' ? stdout.lastIndexOf(CWD_MARK) : -1;
-  return at < 0 ? { out: stdout ?? '', cwd: null } : { out: stdout.slice(0, at), cwd: stdout.slice(at + 1) || null };
+/** Output without the legacy directory marker, and the structured or parsed directory. */
+const splitCwd = (resultOrStdout) => {
+  if (resultOrStdout && typeof resultOrStdout === 'object') {
+    const raw = typeof resultOrStdout.stdout === 'string' ? resultOrStdout.stdout : '';
+    const at = raw.lastIndexOf(CWD_MARK);
+    const out = at < 0 ? raw : raw.slice(0, at);
+    const cwd = typeof resultOrStdout.cwd === 'string' && resultOrStdout.cwd.startsWith('/')
+      ? resultOrStdout.cwd
+      : (at >= 0 ? (raw.slice(at + 1) || null) : null);
+    return { out, cwd };
+  }
+  const at = typeof resultOrStdout === 'string' ? resultOrStdout.lastIndexOf(CWD_MARK) : -1;
+  return at < 0 ? { out: resultOrStdout ?? '', cwd: null } : { out: resultOrStdout.slice(0, at), cwd: resultOrStdout.slice(at + 1) || null };
 };
 
 const ago = ms => {
@@ -153,11 +161,13 @@ async function boot() {
     const own = myName && homes.some(h => h.name === myName) ? myName : null;
     const mine = own ? { plan: await readText(view, `/home/${own}/.plan`), files: await readdir(view, `/home/${own}/public`) } : null;
     const machines = { [COMMONS]: commons };
+    let hasSource = false;
+    try { hasSource = (await view.query(SOURCE_TOPIC, { kind: 'refs' })) !== null; } catch {}
     const finger = fingered && homes.some(h => h.name === fingered)
       ? { name: fingered, plan: await readText(view, `/home/${fingered}/.plan`), files: await readdir(view, `/home/${fingered}/public`),
         shown: shown && shown.startsWith(`/home/${fingered}/`) ? { path: shown, text: await readText(view, shown) } : null }
       : null;
-    return { homes, wall, seen, shared, mine, machines, finger, sharedShown: shown && shown.startsWith('/shared/') ? { path: shown, text: await readText(view, shown) } : null };
+    return { homes, wall, seen, shared, mine, machines, hasSource, finger, sharedShown: shown && shown.startsWith('/shared/') ? { path: shown, text: await readText(view, shown) } : null };
   }
 
   async function write(command, args) {
@@ -360,7 +370,7 @@ async function boot() {
     const box = $('transcript');
     const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
     box.replaceChildren(...(entries.length ? entries.map(entry => {
-      const { out, cwd } = splitCwd(entry.result?.stdout);
+      const { out, cwd } = splitCwd(entry.result);
       const text = `${out}${entry.result?.stderr ?? ''}`;
       const lines = text.split('\n');
       const long = lines.length > OUTPUT_LINES && !expanded.has(entry.id);
@@ -382,22 +392,28 @@ async function boot() {
 
   async function runOnMachine(name, cmd) {
     const topic = topicOf(name), wasmOs = isWasmOs(name), cwd = cwdOf(name);
+    const useSource = wasmOs && Boolean(data.hasSource);
     const operationId = `${wasmOs ? 'os' : 'vm'}.${crypto.randomUUID()}`;
-    const runInput = {
-      command: { argv: ['/bin/sh', '-c', WRAP, 'commons', cmd, cwd] },
-      ...(!wasmOs && (mode === 'local' || mode === 'mine') && myName ? { session: myName } : {}),
-    };
+    const runInput = wasmOs
+      ? {
+          command: { cmd, cwd },
+          ...(useSource ? { writes: [SOURCE_TOPIC] } : {}),
+        }
+      : {
+          command: { argv: ['/bin/sh', '-c', WRAP, 'commons', cmd, cwd] },
+          ...((mode === 'local' || mode === 'mine') && myName ? { session: myName } : {}),
+        };
+    const updates = [
+      { topic, command: 'run', input: runInput },
+      { topic: 'vfs', command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic } } },
+      ...(useSource ? [{ topic: SOURCE_TOPIC, command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic } } }] : []),
+    ];
     if (mode === 'local') {
       const entry = { id: operationId, pending: true, error: null, result: null, command: { text: cmd, cwd }, user: myName, at: Date.now(), mine: true };
       localEntries.push(entry); render();
       try {
         const branch = await ensureLocalBranch();
-        const submitted = await branch.submit({
-          updates: [
-            { topic, command: 'run', input: runInput },
-            { topic: 'vfs', command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic } } },
-          ],
-        });
+        const submitted = await branch.submit({ updates });
         entry.pending = false;
         if (!submitted.accepted) {
           const reason = submitted.outcomes.find(o => o.outcome !== 'accepted')?.reason ?? 'refused';
@@ -406,7 +422,7 @@ async function boot() {
           const vmState = submitted.states?.[topic];
           const latest = Array.isArray(vmState?.results) ? vmState.results[vmState.results.length - 1] : null;
           entry.result = latest?.result ?? null;
-          const moved = splitCwd(entry.result?.stdout).cwd;
+          const moved = splitCwd(entry.result).cwd;
           if (moved) localStorage.setItem(cwdKey(name), moved);
         }
       } catch (error) {
@@ -416,10 +432,6 @@ async function boot() {
       render();
       return;
     }
-    const updates = [
-      { topic, command: 'run', input: runInput },
-      { topic: 'vfs', command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic } } },
-    ];
     const run = { machine: name, cmd, cwd, operationId, at: Date.now() };
     runs.push(run); keepRuns(); render();
     try {
@@ -444,7 +456,7 @@ async function boot() {
           } else {
             const latest = Array.isArray(simState?.results) ? simState.results[simState.results.length - 1] : null;
             run.ephemeralResult = latest?.result ?? { exitCode: 0, stdout: '', stderr: '' };
-            const moved = splitCwd(run.ephemeralResult?.stdout).cwd;
+            const moved = splitCwd(run.ephemeralResult).cwd;
             if (moved) localStorage.setItem(cwdKey(name), moved);
           }
           keepRuns(); render();
@@ -469,7 +481,7 @@ async function boot() {
     await live.refresh();
     // Where the command left you is where the next one starts
     const result = data.machines?.[name]?.results?.find(r => r.operationId === operationId);
-    const moved = splitCwd(result?.result?.stdout).cwd;
+    const moved = splitCwd(result?.result).cwd;
     if (moved) { localStorage.setItem(cwdKey(name), moved); render(); }
   }
 

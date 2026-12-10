@@ -17,13 +17,11 @@ export const BOOLEAN = new Set([
   "on-demand", "no-auto-agent", "replay-pending", "portable", "local", "done", "once", "with-preview", "allow-readers",
   // source
   "publish-preview", "from-dir", "allow-unignored", "snapshot", "no-git", "skip-public-shell",
-  // sandbox
-  "detach", "foreground", "no-auth", "install", "json", "ephemeral", "follow",
 ]);
 /** Flags that may repeat; their values collect into an array (`--param a=1 --param b=2`). */
 export const REPEATABLE = new Set(["param"]);
 
-const SHORT = { d: "detach", f: "file", h: "help", p: "pretty" };
+const SHORT = { f: "file", h: "help", p: "pretty" };
 
 export function parseArgs(argv) {
   const pos = [];

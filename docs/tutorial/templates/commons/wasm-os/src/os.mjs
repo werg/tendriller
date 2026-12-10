@@ -192,8 +192,23 @@ export function isOsRunModifying(simState, beforeState = null) {
 /**
  * Run a shell command or direct argv invocation on `os/<name>` as a `wasi-proc-v3` derivation,
  * atomically applying `vfs` (and any declared `writes` like `db`, `source`) in the same fact.
- * Defaults to `ephemeral: 'auto'` (read-only runs finish locally in ~12 ms with 0 log facts)
- * and supports `attest: 'deferred'` + `wait: false` for the non-blocking shared-machine fast path.
+ *
+ * Options:
+ * - `ephemeral`:
+ *   - `'auto'` (default on live sessions): runs locally via `app.simulate()` first (~12 ms) and
+ *     checks the actual deterministic outputs (`isOsRunModifying`). Read-only commands return
+ *     immediately with `{ ephemeral: true, modified: false }` (0 log facts, 0 network RTT);
+ *     modifying commands automatically commit to the shared log.
+ *   - `'always'`: always run ephemerally without modifying the shared log.
+ *   - `'never'`: always commit a durable fact to the shared log (e.g. for explicit audit trail).
+ * - `attest`:
+ *   - `true` (default): attach inline execution claim in the same fact.
+ *   - `'deferred'`: shared-computer fast path — enqueue the signed intent immediately without
+ *     blocking on local execution; settled fold executes once in global order (or adopts a faster
+ *     peer's claim) and publishes the claim asynchronously via `publishAttestations()`.
+ *   - `false`: submit without attesting.
+ * - `wait`: when `false` (paired with `attest: 'deferred'`), returns `{ operationId, operation, queued: true }`
+ *   immediately (~2 ms) without waiting for settlement or VM execution.
  */
 export async function runOnOs(app, {
   name,
@@ -205,6 +220,7 @@ export async function runOnOs(app, {
   accountName = null,
   writes = [],
   maxFuel = null,
+  pure = false,
   domain = 'os',
   drive = 'vfs',
   operationId = null,
@@ -225,12 +241,16 @@ export async function runOnOs(app, {
     command,
     ...(writes.length > 0 ? { writes } : {}),
     ...(maxFuel !== null ? { maxFuel } : {}),
+    ...(pure ? { pure: true } : {}),
   }
   const updates = [
     { topic, command: 'run', input: runInput },
     ...[drive, ...writes].map(t => ({ topic: t, command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic } } })),
   ]
-  if (typeof app.sync !== 'function') {
+  const isLiveSession = typeof app.sync === 'function'
+
+  // Fast local LogBranch preview mode: read result directly from preview.states[topic] (zero extra QuickJS query!)
+  if (!isLiveSession) {
     const preview = await app.submit({ operationId: id, updates })
     if (!preview.accepted) {
       return { operationId: id, result: null, code: preview.outcomes?.[0]?.reason ?? 'os:refused', ephemeral: true, modified: false }
@@ -239,7 +259,12 @@ export async function runOnOs(app, {
     const last = st?.results?.find(r => r.operationId === id) ?? st?.results?.at(-1) ?? null
     return { operationId: last?.operationId ?? id, result: last?.result ?? null, ephemeral: true, modified: isOsRunModifying(st) }
   }
-  if (ephemeral === 'always' || (ephemeral === 'auto' && wait !== false && typeof app.simulate === 'function')) {
+
+  // Execution-proven auto-ephemeral path: prove via deterministic local simulation whether any
+  // state was mutated. Non-modifying commands finish locally (~12 ms) with ZERO log writes!
+  // Skipped when caller explicitly requests `wait: false` + `attest: 'deferred'` (zero-latency queue).
+  const runPreflightSim = ephemeral === 'always' || (ephemeral === 'auto' && wait !== false && typeof app.simulate === 'function')
+  if (runPreflightSim) {
     const before = await app.query(topic, null).catch(() => null)
     const sim = await app.simulate({ updates })
     const simState = sim.states?.[topic]
@@ -256,8 +281,11 @@ export async function runOnOs(app, {
       return { operationId: id, result: last?.result ?? null, ephemeral: true, modified: false }
     }
   }
+
   const op = await app.submit({ domain, operationId: id, attest, updates })
-  if (!wait) return { operationId: id, operation: op, queued: true, ephemeral: false, modified: true }
+  if (!wait) {
+    return { operationId: id, operation: op, queued: true, ephemeral: false, modified: true }
+  }
   let rejectionCode = 'os:not_settled'
   if (attest === 'deferred') {
     await app.sync()
