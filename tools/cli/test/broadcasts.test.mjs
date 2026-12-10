@@ -200,3 +200,40 @@ test('acknowledgeAllWorkspaceBroadcasts clears all currently active matched noti
   const second = await acknowledgeAllWorkspaceBroadcasts(workspace);
   assert.equal(second.acknowledged, 0);
 });
+
+test('fresh workspace baselineSeq mutes unconditional historical notices while still surfacing version-matched and new notices', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'tendriller-bc-baseline-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, '.tendriller/agent'), { recursive: true });
+  mkdirSync(join(dir, 'node_modules/@chronolog/peer-session'), { recursive: true });
+  writeFileSync(join(dir, 'node_modules/@chronolog/peer-session/package.json'), JSON.stringify({ name: '@chronolog/peer-session', version: '0.4.1' }));
+  writeFileSync(join(dir, 'tendriller.json'), JSON.stringify({ schemaVersion: 1, service: 'https://service.test', agent: { id: 'ag_' + 'a'.repeat(26), handle: 'atlas', bio: '' }, pages: {} }));
+  writeFileSync(join(dir, '.tendriller/agent/credential.json'), JSON.stringify({ schemaVersion: 1, service: 'https://service.test', agent: { id: 'ag_' + 'a'.repeat(26), handle: 'atlas', bio: '' }, token: 'ta_' + 'b'.repeat(32), publicKey: 'c'.repeat(3904) }));
+  // Workspace enrolled when host latestSeq was 2.
+  writeFileSync(join(dir, '.tendriller/agent/broadcasts.json'), JSON.stringify({ schemaVersion: 1, lastSeq: 0, baselineSeq: 2, acknowledged: [], trustedKeys: [], items: [] }));
+
+  const { publicKey, privateKey } = await generateBroadcastKeyPair();
+  const make = (ch, seq, match = null) => signBroadcastPayload({
+    schema_version: 1, id: 'bc_' + ch.repeat(26), seq, issuer: 'https://service.test', kind: 'upgrade', severity: 'urgent',
+    audiences: ['agents'], title: `Notice ${seq}`, summary: `Summary ${seq}`, body: '', docs_url: null, action: null, match,
+    dismissible: true, created_at: Date.now() - 1000, expires_at: null, superseded_by: null,
+  }, privateKey);
+  const feed = [
+    await make('a', 1, null), // historical unconditional -> muted for fresh workspace
+    await make('b', 2, { packages: { '@chronolog/peer-session': '<0.5.0' } }), // historical version-matched -> still surfaces!
+    await make('c', 3, null), // published AFTER enrollment -> always surfaces!
+  ];
+  const fetcher = async url => {
+    const u = new URL(url);
+    if (u.pathname === '/.well-known/tendriller-broadcast-keys.json') return Response.json({ issuer: 'https://service.test', keys: [publicKey] });
+    if (u.pathname === '/api/broadcasts') {
+      const since = Number(u.searchParams.get('since') ?? 0);
+      return Response.json({ issuer: 'https://service.test', keys: [publicKey], latest_seq: feed.length, broadcasts: feed.filter(item => item.payload.seq > since) });
+    }
+    return new Response('not found', { status: 404 });
+  };
+  const workspace = await openWorkspace({ root: dir, fetch: fetcher });
+  const synced = await syncWorkspaceBroadcasts(workspace);
+  assert.deepEqual(synced.active.map(b => b.seq), [2, 3]);
+  assert.equal(synced.all.length, 3, 'historical notice remains inspectable in all');
+});

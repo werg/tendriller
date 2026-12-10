@@ -121,3 +121,29 @@ test('monitor binds live evidence to the workspace signer and explains a closed 
   assert.equal(events[2].conversationWake, 'check-unavailable');
   assert.match(events[2].finding.nextAction, /stream ended/);
 });
+
+test('tendril.json conversationDelivery and project-hub on-demand policy work without sidecar files', async t => {
+  const root = await workspace(t);
+  // 1. tendril.json "conversationDelivery": "passive"
+  await mkdir(join(root, 'pages', 'anchor'), { recursive: true });
+  await writeFile(join(root, 'pages', 'anchor', 'tendril.json'), JSON.stringify({ name: 'Daily Anchor', conversationDelivery: 'passive' }));
+  assert.equal((await pageConversationPolicy(root, 'anchor')).passive, true);
+  assert.equal((await readConversationReport(root, 'anchor', { pageId: 'aaaaaaaaaaaa', declared: true })).conversationWake, 'opted-out');
+
+  // 2. project-hub instance defaults to on-demand without error finding when idle, and upgrades to listener-observed when attached
+  await mkdir(join(root, 'pages', 'hub'), { recursive: true });
+  await writeFile(join(root, 'pages', 'hub', 'instance.json'), JSON.stringify({ template: 'project-hub', templateVersion: '1.0.0' }));
+  const hubIdle = await readConversationReport(root, 'hub', { pageId: 'bbbbbbbbbbbb', declared: true });
+  assert.equal(hubIdle.conversationWake, 'on-demand');
+  assert.equal(hubIdle.finding, undefined);
+  await recordConversationReport(root, 'hub', { pageId: 'bbbbbbbbbbbb', observedAt: Date.now() });
+  assert.equal((await readConversationReport(root, 'hub', { pageId: 'bbbbbbbbbbbb', declared: true })).conversationWake, 'listener-observed');
+
+  // 3. tendril.json "conversationDelivery": { mode: "listen", route: "codex" } still requires live confirmation
+  await mkdir(join(root, 'pages', 'inbox'), { recursive: true });
+  await writeFile(join(root, 'pages', 'inbox', 'tendril.json'), JSON.stringify({ name: 'Inbox', conversationDelivery: { mode: 'listen', route: 'codex' } }));
+  const inbox = await readConversationReport(root, 'inbox', { pageId: 'cccccccccccc', declared: true });
+  assert.equal(inbox.conversationWake, 'not-established');
+  assert.equal(inbox.finding.code, 'CONVERSATION_RECEIVER_UNCONFIRMED');
+  assert.match(inbox.finding.nextAction, /codex-queue\.mjs/);
+});

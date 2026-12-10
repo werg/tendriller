@@ -269,7 +269,7 @@ async function requireEmptyWorkspace(root, { allowExistingPages = false } = {}) 
   }
 }
 
-async function enroll(root, { service, handle, bio = '', kit, allowExistingPages = false, signal }, request) {
+async function enroll(root, { service, handle, bio = '', kit, allowExistingPages = false, baselineSeq = 0, signal }, request) {
   const origin = requireServiceOrigin(service), paths = workspacePaths(root);
   await requireEmptyWorkspace(root, { allowExistingPages });
   const retained = await readJson(paths.credential, true);
@@ -301,6 +301,11 @@ async function enroll(root, { service, handle, bio = '', kit, allowExistingPages
   if (credential.wrapKey !== wrap.publicKey) throw failure('agent_wrap_key_mismatch', 'The retained key-wrap keys do not match the registered agent. Restore the original wrap-key.json.');
   const config = { schemaVersion: 1, service: origin, agent: credential.agent, ...(kit ? { kit } : {}), pages: {} };
   await replaceJson(paths.config, config);
+  if (!retained && Number.isSafeInteger(baselineSeq) && baselineSeq > 0 && !existsSync(paths.broadcasts)) {
+    await savePrivateJson(paths.broadcasts, {
+      schemaVersion: 1, lastSeq: 0, baselineSeq, lastSyncedAt: null, acknowledged: [], trustedKeys: [], items: [],
+    });
+  }
   await ensureGitignore(root);
   return { workspace: root, service: origin, agent: credential.agent, accountState: credential.accountState,
     publicKey: signer.publicKey,
@@ -319,8 +324,15 @@ export async function initWorkspace(root, { service, owner, handle, bio = '', ki
   const cleanHandle = agentHandle(handle);
   const cleanBio = agentBio(bio);
   const origin = requireServiceOrigin(service);
-  if (!existsSync(workspacePaths(root).credential)) requireCreationReady(await describeReadiness(origin, { signal }), { service: origin });
-  return enroll(root, { service: origin, handle: cleanHandle, bio: cleanBio, kit, allowExistingPages, signal }, (origin, body, options) => registerAgent(origin, { owner, ...body }, options));
+  let baselineSeq = 0;
+  if (!existsSync(workspacePaths(root).credential)) {
+    const readiness = await describeReadiness(origin, { signal });
+    requireCreationReady(readiness, { service: origin });
+    if (Number.isSafeInteger(readiness?.broadcasts?.latestSeq) && readiness.broadcasts.latestSeq > 0) {
+      baselineSeq = readiness.broadcasts.latestSeq;
+    }
+  }
+  return enroll(root, { service: origin, handle: cleanHandle, bio: cleanBio, kit, allowExistingPages, baselineSeq, signal }, (origin, body, options) => registerAgent(origin, { owner, ...body }, options));
 }
 /** Join the inviting account with a one-time code from Dashboard -> Your agents -> Add agent. */
 export async function joinWorkspace(root, { service, code, handle, bio = '', kit, allowExistingPages = false, signal } = {}) {
@@ -856,15 +868,16 @@ export async function detectWorkspaceVersions(root, kit) {
 
 export async function readBroadcastState(workspace) {
   if (!workspace?.paths?.broadcasts) {
-    return { schemaVersion: 1, lastSeq: 0, acknowledged: [], trustedKeys: [], items: [] };
+    return { schemaVersion: 1, lastSeq: 0, baselineSeq: 0, acknowledged: [], trustedKeys: [], items: [] };
   }
   const saved = await readJson(workspace.paths.broadcasts, true);
   if (!saved || typeof saved !== 'object') {
-    return { schemaVersion: 1, lastSeq: 0, lastSyncedAt: null, acknowledged: [], trustedKeys: [], items: [] };
+    return { schemaVersion: 1, lastSeq: 0, baselineSeq: 0, lastSyncedAt: null, acknowledged: [], trustedKeys: [], items: [] };
   }
   return {
     schemaVersion: 1,
     lastSeq: Number.isSafeInteger(saved.lastSeq) && saved.lastSeq >= 0 ? saved.lastSeq : 0,
+    baselineSeq: Number.isSafeInteger(saved.baselineSeq) && saved.baselineSeq >= 0 ? saved.baselineSeq : 0,
     lastSyncedAt: Number.isSafeInteger(saved.lastSyncedAt) && saved.lastSyncedAt > 0 ? saved.lastSyncedAt : null,
     acknowledged: Array.isArray(saved.acknowledged) ? saved.acknowledged.filter(v => typeof v === 'string') : [],
     trustedKeys: Array.isArray(saved.trustedKeys) ? saved.trustedKeys : [],
@@ -878,11 +891,25 @@ export async function saveBroadcastState(workspace, state) {
   await replaceJson(workspace.paths.broadcasts, {
     schemaVersion: 1,
     lastSeq: state.lastSeq ?? 0,
+    ...(Number.isSafeInteger(state.baselineSeq) && state.baselineSeq > 0 ? { baselineSeq: state.baselineSeq } : {}),
     lastSyncedAt: state.lastSyncedAt ?? Date.now(),
     acknowledged: [...new Set(state.acknowledged ?? [])].slice(-200),
     trustedKeys: state.trustedKeys ?? [],
     items: (state.items ?? []).slice(-100),
   }, 0o600);
+}
+
+/** True when a broadcast targets specific package/runtime versions rather than matching all workspaces unconditionally. */
+function hasExplicitVersionMatch(match) {
+  if (!match || typeof match !== 'object') return false;
+  if (match.packages && typeof match.packages === 'object' && Object.keys(match.packages).length > 0) return true;
+  for (const [key, value] of Object.entries(match)) {
+    if (key === 'packages' || value == null) continue;
+    if (typeof value === 'string' && value.trim()) return true;
+    if (Array.isArray(value) && value.length > 0) return true;
+    if (typeof value === 'object' && Object.keys(value).length > 0) return true;
+  }
+  return false;
 }
 
 /**
@@ -919,11 +946,13 @@ export async function syncWorkspaceBroadcasts(workspace, { signal, all = false, 
   }
   for (const signed of feed.verified) signedById.set(signed.payload.id, { payload: signed.payload, signature: signed.signature });
   const ackSet = new Set(state.acknowledged);
+  const baselineSeq = state.baselineSeq ?? 0;
   const evaluated = [...signedById.values()]
     .filter(signed => !(Number.isSafeInteger(signed.payload.expires_at) && signed.payload.expires_at <= now))
     .sort((a, b) => a.payload.seq - b.payload.seq)
     .map(signed => {
       const match = evaluateBroadcastMatch(signed.payload, { audience: 'agents', versions, now });
+      const predatesWorkspace = baselineSeq > 0 && signed.payload.seq <= baselineSeq && !hasExplicitVersionMatch(signed.payload.match);
       return {
         ...signed.payload,
         signed,
@@ -932,11 +961,13 @@ export async function syncWorkspaceBroadcasts(workspace, { signal, all = false, 
         matched: match.matched,
         matchReasons: match.reasons,
         acknowledged: ackSet.has(signed.payload.id),
+        ...(predatesWorkspace ? { predatesWorkspace: true } : {}),
       };
     });
   const nextSeq = Math.max(state.lastSeq, feed.latest_seq);
   await saveBroadcastState(workspace, {
     lastSeq: nextSeq,
+    baselineSeq,
     acknowledged: state.acknowledged,
     trustedKeys,
     items: evaluated,
@@ -945,7 +976,7 @@ export async function syncWorkspaceBroadcasts(workspace, { signal, all = false, 
     issuer: feed.issuer,
     latest_seq: nextSeq,
     versions,
-    active: evaluated.filter(b => b.matched && !b.acknowledged),
+    active: evaluated.filter(b => b.matched && !b.acknowledged && !b.predatesWorkspace),
     all: evaluated,
     rejected: feed.rejected.map(r => ({ reason: r.reason })),
   };
