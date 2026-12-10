@@ -64,3 +64,17 @@ test('administrators write anywhere', async () => {
   const ctx = ctxFor({ admins: ['root-device'] });
   assert.equal(drive.reduce(null, { author: 'root-device', opId: 'o', payload: { action: 'writeFile', path: '/etc/motd', text: 'welcome' } }, ctx).ok, true);
 });
+
+test('a home belongs to an account: claimed as a guest, it is the same person\'s as a member on another device', async () => {
+  const { drive } = await loadDrive();
+  const ctx = ctxFor();
+  const state = drive.reduce(null, guest('ada', { action: 'claimHome', name: 'ada' }), ctx).state;
+  // Ada, now a member on her phone: a member's write carries her account as tx.account
+  const member = (account, payload) => ({ author: `phone-${account}`, opId: 'op-2', authorTimestampMs: 2, account, payload });
+  assert.equal(drive.reduce(state, member('ada', { action: 'writeFile', path: '/home/ada/notes', text: 'from my phone' }), ctx).ok, true);
+  assert.equal(drive.reduce(state, member('bob', { action: 'writeFile', path: '/home/ada/notes', text: 'no' }), ctx).code, 'commons:not_yours');
+  assert.equal(drive.reduce(state, member('ada', { action: 'wantMachine', name: 'ada' }), ctx).ok, true);
+  assert.equal(drive.reduce(state, member('bob', { action: 'wantMachine', name: 'ada' }), ctx).code, 'not_your_home');
+  // A member device with no account is its key
+  assert.equal(drive.reduce(state, { author: 'k1', opId: 'o', payload: { action: 'claimHome', name: 'keyed' } }, ctx).ok, true);
+});

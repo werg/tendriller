@@ -31,8 +31,13 @@ function normalizePath(raw) {
   return '/' + parts.join('/');
 }
 
-/** Who wrote: their account (a signed-in guest), else the member device's key; null for an anonymous guest. */
+/**
+ * Who wrote: the account the write was signed in as (\`tx.account\`: a member's or a signed-in
+ * guest's), so every device of one person is the same person; else a member device's key; null
+ * for an anonymous guest.
+ */
 function identity(tx) {
+  if (typeof tx.account === 'string' && tx.account) return 'account:' + tx.account;
   if (tx.guest) return typeof tx.guest.account === 'string' && tx.guest.account ? 'account:' + tx.guest.account : null;
   return 'key:' + tx.author;
 }
@@ -183,6 +188,7 @@ const HERE_GAP_MS = 60000;
 const MAX_SEEN = 5000;
 
 function identity(tx) {
+  if (typeof tx.account === 'string' && tx.account) return 'account:' + tx.account;
   if (tx.guest) return typeof tx.guest.account === 'string' && tx.guest.account ? 'account:' + tx.guest.account : null;
   return 'key:' + tx.author;
 }
