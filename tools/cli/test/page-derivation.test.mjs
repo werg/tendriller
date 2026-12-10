@@ -140,3 +140,76 @@ test('declared standalone modules and copied files (the call template\'s facets)
     assert.equal(await rederive(cas, build, commitFiles), build.treeRoot);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test('prebuilt SDK reopens from CAS and builds a Worker from source bytes alone after SDK removal', async () => {
+  const { buildRuntimeBundle, readRuntimeBundle, buildRuntimePage, recordRuntimeBuild,
+    createRuntimePageRunner, RUNTIME_PAGE_PROTOCOL } = await import('../lib/runtime-bundle.mjs');
+  const root = mkdtempSync(join(tmpdir(), 'tendril-sdk-'));
+  try {
+    workspace(root);
+    const cas = scratchCas(), spec = '@tendriller/kit/helpers/serve';
+    const sdk = await buildRuntimeBundle({ cas, workspaceRoot: root, sharedDir: join(root, 'shared'), modules: [spec], esbuild: builder.esbuild });
+    rmSync(join(root, 'shared'), { recursive: true });
+    const runtime = await readRuntimeBundle(cas, sdk.treeRoot);
+    const files = new Map([
+      ['page/index.html', Buffer.from('<head></head>')],
+      ['page/page.mjs', Buffer.from('document.title="Hi"')],
+      ['page/worker.mjs', Buffer.from("import {serve} from '@tendriller/kit/helpers/serve'; serve();")],
+    ]);
+    const inputs = { runtime, files, params: { ...params, root: 'page', protocol: RUNTIME_PAGE_PROTOCOL } };
+    const page = await buildRuntimePage({ ...inputs, esbuild: builder.esbuild });
+    assert.match(new TextDecoder().decode(page.get('worker.mjs')), /\.\/runtime\/sdk-0\.mjs/u);
+    assert.deepEqual(page.get('runtime/sdk-0.mjs'), sdk.files.get('runtime/sdk-0.mjs'));
+    const { evaluateDerivation } = await import('@chronolog/peer-session/kernel');
+    const { putOutputTree } = await import('../lib/page-derivation.mjs');
+    const { drvRef, builderRef } = await recordRuntimeBuild(cas, inputs);
+    const replay = await evaluateDerivation({ cas, drvRefOrHash: drvRef, wasiRunners: { [builderRef]: createRuntimePageRunner() } });
+    assert.equal(replay.outputRef, await putOutputTree(scratchCas(), page));
+    await assert.rejects(readRuntimeBundle(scratchCas(), sdk.treeRoot), { code: 'runtime_tree_mismatch' });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('public SDK builds pin nested HTML, TypeScript and Worker inputs with flat output URLs on replay', async () => {
+  const [source, { buildPublicSnapshot }, { createRuntimePageRunner, recordRuntimeBuild },
+    { evaluateDerivation }, { putOutputTree }] = await Promise.all([
+    import('@tendriller/core/source'), import('../lib/sandbox-build.mjs'), import('../lib/runtime-bundle.mjs'),
+    import('@chronolog/peer-session/kernel'), import('../lib/page-derivation.mjs'),
+  ]);
+  const cas = scratchCas();
+  const files = new Map([
+    ['importmap.json', Buffer.from(JSON.stringify({ imports: { '@tendriller/kit': './runtime/sdk.mjs' } }))],
+    ['runtime/sdk.mjs', Buffer.from('export const title = "nested";')],
+  ]);
+  const sdk = { files, treeRoot: await putOutputTree(cas, files) };
+  const manifest = { format: 'tendriller-page/v1', name: 'sample',
+    entry: 'src/main.ts', worker: 'src/worker/start.ts', html: 'views/shell.html' };
+  const commitFiles = new Map();
+  const put = (path, text) => commitFiles.set(path, { bytes: Buffer.from(text) });
+  put('tendril.json', JSON.stringify(manifest));
+  put('index.html', 'unused');
+  put(manifest.html, '<head><title>{{pageName}}</title></head><script type="module" src="./page.mjs"></script>');
+  put(manifest.entry, 'import { title } from "@tendriller/kit"; document.title = title;');
+  put(manifest.worker, 'import { value } from "../data.ts"; import { title } from "@tendriller/kit"; postMessage(title + value);');
+  put('src/data.ts', 'export const value: number = 42;');
+  const context = { page: { applicationId: 'abc', name: 'Nested', id: 'id', pageUrl: 'https://sample.example/' },
+    signer: { publicKey: 'key' }, readPrivate: async () => ({ applicationId: 'abc', publisherKey: 'key' }), service: 'https://example/' };
+  const snapshot = { source, context, commitFiles, runtime: async () => sdk };
+  const { built, inputs } = await buildPublicSnapshot(snapshot);
+  assert.match(Buffer.from(built.get('index.html')).toString(), /<title>Nested<\/title>/u);
+  for (const path of ['page.mjs', 'worker.mjs']) assert.match(Buffer.from(built.get(path)).toString(), /\.\/runtime\/sdk\.mjs/u);
+  assert.equal(built.has(manifest.html), false);
+  assert.equal(inputs.files.get('page/index.html').toString(), 'unused');
+  const { drvRef, builderRef } = await recordRuntimeBuild(cas, inputs);
+  const replay = await evaluateDerivation({ cas, drvRefOrHash: drvRef, wasiRunners: { [builderRef]: createRuntimePageRunner() } });
+  assert.equal(replay.outputRef, await putOutputTree(scratchCas(), built));
+  await assert.rejects(buildPublicSnapshot({ ...snapshot, wasm: {} }), { code: 'page_build_unsupported' });
+  for (const [key, path, code] of [
+    ['entry', '../outside.ts', 'source_path_invalid'], ['worker', '/src/main.ts', 'page_build_unsupported'],
+    ['entry', 'src/data.json', 'page_build_unsupported'], ['html', 'views/missing.html', 'page_build_entry_missing'],
+  ]) {
+    put('tendril.json', JSON.stringify({ ...manifest, [key]: path }));
+    await assert.rejects(buildPublicSnapshot(snapshot), { code });
+  }
+});

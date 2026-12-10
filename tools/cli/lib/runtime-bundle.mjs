@@ -1,0 +1,250 @@
+// Build the SDK once on a trusted builder, then mount its tree on any number of page builds.
+// No page-supplied specifier ever reaches the host package resolver.
+import { posix, resolve, relative, sep, join } from 'node:path';
+import { existsSync } from 'node:fs';
+import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+import { WASM_PAGE_PROTOCOL } from './wasm-page-build.mjs';
+export { createWasmPageExecutor, WASM_PAGE_PROTOCOL } from './wasm-page-build.mjs';
+import { loadPageBuilder, putOutputTree, runRuntimePageBuild, RUNTIME_PAGE_PROTOCOL } from './page-derivation.mjs';
+
+const encoder = new TextEncoder();
+const decoder = new TextDecoder('utf-8', { fatal: true });
+const fail = (code, message) => Object.assign(Error(message), { code });
+export { RUNTIME_PAGE_PROTOCOL };
+const MAP = 'importmap.json';
+const SDK = /^@(?:tendriller\/(?:core|kit)|chronolog\/peer-session)(?:\/[A-Za-z0-9_-]+)*$/u;
+const RUNTIME_FILE = /^runtime\/[A-Za-z0-9_.-]+\.(?:mjs|wasm|css)$/u;
+const loaders = new Map([
+  ['.mjs', 'js'], ['.js', 'js'], ['.ts', 'ts'], ['.tsx', 'tsx'], ['.jsx', 'jsx'],
+  ['.json', 'json'], ['.css', 'css'], ['.wasm', 'file'], ['.txt', 'text'],
+]);
+// Browser and Worker imports used by the public starter graphs. Keep this list
+// explicit: page source must never select host modules to add to a shared SDK.
+const defaultModules = [
+  '@chronolog/peer-session/browser', '@tendriller/core/browser-owner',
+  '@tendriller/kit', '@tendriller/kit/connection',
+  ...[
+    'agent-pipe', 'agent-requests', 'boot-fetch', 'branch-view', 'browser-profile',
+    'dev-telemetry', 'devices-view', 'diagnostics-panel', 'forks-view', 'hub-tools',
+    'lazy-media', 'markdown', 'member-names', 'name-line', 'operation-view', 'page-element',
+    'page-storage', 'page-worker', 'persisted-view', 'pinned-interface', 'project-hub',
+    'retained-feed', 'router', 'session-companion', 'signal-request', 'submission-state',
+    'tunnel', 'upstream-upgrade',
+  ].map(name => '@tendriller/kit/helpers/' + name),
+  '@tendriller/kit/media/panel', '@tendriller/kit/ui/charts', '@tendriller/kit/ui/chat-session',
+  '@tendriller/kit/ui/design', '@tendriller/kit/ui/session-components',
+];
+
+// Export the public tree for air-gapped builders. Refuse to overwrite any existing directory.
+export async function exportRuntimeBundle(directory, runtime) {
+  describeRuntime(runtime.files);
+  await mkdir(directory);
+  await mkdir(join(directory, 'runtime'));
+  for (const [path, bytes] of runtime.files) await writeFile(join(directory, path), bytes, { flag: 'wx' });
+  return runtime.treeRoot;
+}
+
+/** An SDK mirror alone is insufficient. Check its complete public CAS tree against a trusted pin. */
+export async function loadRuntimeDirectory(directory, treeRoot) {
+  if (!/^cas:sha256-[a-f0-9]{64}$/u.test(treeRoot)) throw fail('runtime_pin_required', 'Set TENDRIL_SDK_TREE to the approved SDK treeRoot.');
+  const { preparePublication } = await import('@tendriller/core/publication');
+  const entries = await readdir(join(directory, 'runtime'), { withFileTypes: true });
+  const paths = [MAP];
+  for (const entry of entries) {
+    const path = 'runtime/' + entry.name;
+    if (!entry.isFile() || !RUNTIME_FILE.test(path)) throw fail('invalid_runtime_file', path);
+    paths.push(path);
+  }
+  const files = new Map();
+  for (let start = 0; start < paths.length; start += 8) {
+    const loaded = await Promise.all(paths.slice(start, start + 8).map(async path => [path, await readFile(join(directory, path))]));
+    for (const [path, bytes] of loaded) files.set(path, bytes);
+  }
+  const tree = await preparePublication([...files].map(([path, bytes]) => ({ path, bytes })));
+  if (tree.treeRoot !== treeRoot) throw fail('runtime_tree_mismatch', 'SDK files differ from the approved treeRoot.');
+  return { ...describeRuntime(files), treeRoot };
+}
+
+function describeRuntime(files) {
+  const { imports } = JSON.parse(decoder.decode(files.get(MAP)));
+  if (!imports || typeof imports !== 'object' || Array.isArray(imports) || !Object.keys(imports).length) {
+    throw fail('invalid_runtime_map', 'Expected an SDK import map.');
+  }
+  for (const [spec, target] of Object.entries(imports)) {
+    if (!SDK.test(spec) || typeof target !== 'string' || !target.startsWith('./runtime/') ||
+        !target.endsWith('.mjs') || !files.has(target.slice(2))) {
+      throw fail('invalid_runtime_map', 'Invalid SDK import for ' + spec);
+    }
+  }
+  for (const path of files.keys()) {
+    if (path !== MAP && !RUNTIME_FILE.test(path)) throw fail('invalid_runtime_file', path);
+  }
+  return { imports, files };
+}
+
+/**
+ * Only a trusted SDK builder calls this. `modules` is the explicit set of allowed bare imports.
+ * @param {{ cas: import('@chronolog/peer-session/log-service').ContentAddressedStore,
+ *   workspaceRoot: string, modules?: readonly string[], sharedDir?: string,
+ *   esbuild?: Pick<typeof import('esbuild'), 'build'> }} options
+ */
+export async function buildRuntimeBundle({ cas, workspaceRoot, modules = defaultModules, esbuild, sharedDir }) {
+  const root = resolve(workspaceRoot);
+  const specs = [...new Set(modules)].sort();
+  if (!specs.length || specs.some(spec => typeof spec !== 'string' || !SDK.test(spec))) {
+    throw fail('invalid_runtime_module', 'Supply explicit SDK module names.');
+  }
+  const outdir = resolve(root, 'runtime');
+  const entries = {}, imports = {};
+  for (const [index, spec] of specs.entries()) {
+    const name = 'sdk-' + index;
+    entries[name] = spec;
+    imports[spec] = './runtime/' + name + '.mjs';
+  }
+  const kit = sharedDir && resolve(sharedDir);
+  const engine = esbuild ?? (await loadPageBuilder()).esbuild;
+  const result = await engine.build({
+    absWorkingDir: root, entryPoints: entries, outdir, write: false, logLevel: 'silent',
+    platform: 'browser', target: 'es2022', format: 'esm', bundle: true, splitting: true,
+    minify: true, charset: 'utf8', legalComments: 'none', sourcemap: false,
+    outExtension: { '.js': '.mjs' }, loader: { '.wasm': 'file' },
+    // Flatten so browser and Worker entries share the same relative chunks and asset URLs.
+    chunkNames: 'chunk-[hash]', assetNames: '[name]-[hash]',
+    plugins: [{ name: 'tendriller-runtime', setup(build) {
+      build.onResolve({ filter: /^node:/ }, args => args.kind === 'dynamic-import'
+        ? { path: args.path, external: true } : undefined);
+      if (kit) build.onResolve({ filter: /^@tendriller\/kit(?:\/|$)/ }, args => {
+        const sub = args.path === '@tendriller/kit' ? 'index' : args.path.slice('@tendriller/kit/'.length);
+        const candidates = [sub + '.mjs', sub + '/index.mjs', ...(sub === 'starter-bar' ? ['ui/public-starter-bar.mjs'] : [])];
+        const path = candidates.map(p => resolve(kit, p)).find(existsSync);
+        return path ? { path } : undefined;
+      });
+    } }],
+  });
+  const files = new Map(result.outputFiles.map(({ path, contents }) => [relative(root, path).split(sep).join('/'), contents]));
+  files.set(MAP, encoder.encode(JSON.stringify({ imports }) + '\n'));
+  const runtime = describeRuntime(files);
+  return { ...runtime, treeRoot: await putOutputTree(cas, files) };
+}
+
+/** Reopen a pinned public SDK tree once per executor. Never fall back to its private CAS. */
+export async function readRuntimeBundle(cas, treeRoot) {
+  const files = await publicTree(cas, treeRoot, path => path === MAP || RUNTIME_FILE.test(path));
+  return { ...describeRuntime(files), treeRoot };
+}
+
+async function publicTree(cas, treeRoot, validPath) {
+  const { computeCasHash, computeBlobDagHash, decodeTreeNode, parseCasRef, readBlobDag } = await import('@chronolog/peer-session/kernel');
+  const hash = parseCasRef(treeRoot);
+  const node = await cas.get(hash, 'public');
+  if (!node || computeCasHash(node.bytes, node.links) !== hash) throw fail('runtime_tree_mismatch', treeRoot);
+  const entries = Object.entries(decodeTreeNode(node.bytes).entries);
+  const files = new Map();
+  for (let start = 0; start < entries.length; start += 8) {
+    const batch = await Promise.all(entries.slice(start, start + 8).map(async ([path, ref]) => {
+      if (!validPath(path)) throw fail('invalid_runtime_file', path);
+      const expected = parseCasRef(ref);
+      const bytes = await readBlobDag(cas, expected, 'public');
+      if (!bytes || computeBlobDagHash(bytes) !== expected) throw fail('runtime_blob_mismatch', path);
+      return [path, bytes];
+    }));
+    for (const [path, bytes] of batch) files.set(path, bytes);
+  }
+  return files;
+}
+
+/** A closed, in-memory loader for the page graph. No filesystem fallback, even on a miss. */
+export function pageRuntimePlugin(files, imports) {
+  return { name: 'tendriller-runtime-page', setup(build) {
+    build.onResolve({ filter: /.*/ }, args => {
+      if (args.kind === 'entry-point') return { namespace: 'page', path: args.path };
+      if (Object.hasOwn(imports, args.path)) return { path: imports[args.path], external: true };
+      if (/^\.{1,2}\//u.test(args.path)) {
+        const path = posix.join(posix.dirname(args.importer), args.path);
+        if (path.startsWith('page/') && files.has(path)) return { namespace: 'page', path };
+      }
+      return { errors: [{ text: 'Missing page or pinned SDK module: ' + args.path }] };
+    });
+    build.onLoad({ filter: /.*/, namespace: 'page' }, args => {
+      const contents = files.get(args.path);
+      const ext = posix.extname(args.path);
+      const loader = loaders.get(ext);
+      if (!contents || !loader) return { errors: [{ text: 'Unsupported page input: ' + args.path }] };
+      return { contents, loader };
+    });
+  } };
+}
+
+/**
+ * Compile only the page graph. Injected SDK files stay byte-identical across page edits.
+ * @param {{ runtime: { files: Map<string, Uint8Array>, treeRoot?: string, imports?: Record<string, string> },
+ *   files: Map<string, Uint8Array>,
+ *   params: { protocol: string, root: string, entry: string, workerEntry?: string | null, modules?: [],
+ *     configuration: object, copy?: string[], html?: { path?: string, pageName?: string, params?: object } },
+ *   esbuild?: Pick<typeof import('esbuild'), 'build'> }} options
+ */
+export async function buildRuntimePage({ runtime, files, params, esbuild }) {
+  if ((params.modules ?? []).length || params.root !== 'page') {
+    throw fail('runtime_page_layout', 'Use a page/ mount without standalone modules.');
+  }
+  const { imports } = describeRuntime(runtime.files);
+  const built = await runRuntimePageBuild({ files, params, imports,
+    plugin: vfs => pageRuntimePlugin(vfs, imports), esbuild: esbuild ?? (await loadPageBuilder()).esbuild });
+  for (const [path, bytes] of runtime.files) {
+    if (built.has(path)) throw fail('runtime_collision', path);
+    built.set(path, bytes);
+  }
+  return built;
+}
+
+// Bind each v3 protocol to its actual compiler. The local executor is chosen by the
+// verifier and must match the descriptor, even when the caller uses a wildcard runner.
+async function builderPin(protocol, wasm, cas) {
+  const { parseCasRef, computeCasHash, putBlobDag } = await import('@chronolog/peer-session/kernel');
+  let compiler;
+  if (protocol === WASM_PAGE_PROTOCOL && wasm) {
+    const { ref, bytes } = await wasm.compiler();
+    compiler = ref;
+    if (cas && (await putBlobDag(cas, bytes, 'public')).hash !== parseCasRef(ref)) throw fail('compiler_pin_mismatch', ref);
+  } else if (protocol === RUNTIME_PAGE_PROTOCOL) {
+    const { ref, descriptor } = await loadPageBuilder();
+    compiler = ref;
+    if (cas) await cas.put(descriptor, [], 'public');
+  } else throw fail('page_build_protocol', 'No approved runner for ' + protocol);
+  const descriptor = encoder.encode(JSON.stringify({ format: 'chronolog-builder/v1', protocol, compiler }));
+  const links = [parseCasRef(compiler)];
+  return 'cas:sha256-' + (cas ? await cas.put(descriptor, links, 'public') : computeCasHash(descriptor, links));
+}
+
+const pagePath = path => path.startsWith('page/') && path.split('/').every(part => part && part !== '.' && part !== '..');
+
+/** Record only public inputs. Never import the page owner's log, credentials or signing authority. */
+export async function recordRuntimeBuild(cas, { files, runtime, params, wasm }) {
+  if (![...files.keys()].every(pagePath)) throw fail('runtime_page_layout', 'Expected a public page/ source mount.');
+  const { putTreeDag, putPublicationDerivation } = await import('@chronolog/peer-session/kernel');
+  const fn = await builderPin(params.protocol, wasm, cas);
+  const sdk = await putTreeDag(cas, Object.fromEntries(runtime.files), 'public');
+  if (sdk.ref !== runtime.treeRoot) throw fail('runtime_tree_mismatch', 'SDK inputs differ from the pin');
+  const source = await putTreeDag(cas, Object.fromEntries(files), 'public');
+  const { ref } = await putPublicationDerivation(cas, {
+    profile: 'wasi-cas-v1', fn, source: source.ref, inputs: { sdk: sdk.ref }, params,
+  });
+  return { drvRef: ref, builderRef: fn, sourceRoot: source.ref };
+}
+
+/** Register under wasiRunners[builderRef]. Load the entire source and SDK from public CAS. */
+export function createRuntimePageRunner({ wasm } = {}) {
+  return async (drv, inputs, cas, partition) => {
+    const { params } = drv;
+    if (partition !== 'public' || drv.fn !== await builderPin(params.protocol, wasm)) {
+      throw fail('compiler_pin_mismatch', 'Unapproved public builder or partition.');
+    }
+    const [files, runtime] = await Promise.all([
+      publicTree(cas, inputs.source, pagePath), readRuntimeBundle(cas, inputs.sdk),
+    ]);
+    const built = params.protocol === WASM_PAGE_PROTOCOL
+      ? (await wasm.build({ files, runtime, configuration: params.configuration })).built
+      : await buildRuntimePage({ files, params, runtime });
+    return putOutputTree(cas, built, 'public');
+  };
+}

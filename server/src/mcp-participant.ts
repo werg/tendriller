@@ -11,7 +11,7 @@
  * Commands and queries follow the application definition the owner's device or agent stated
  * (`_tendril/log/definition`). Hosted MCP is host-trusted: the host runs it with your keys.
  */
-import { bindApplicationSession, bytesToHex, normalizeJsonValue, type ApplicationDefinition } from '@chronolog/peer-session';
+import { applicationCommand, bindApplicationSession, bytesToHex, normalizeJsonValue, type ApplicationDefinition } from '@chronolog/peer-session';
 import { computeBlobDagHash, computeCasHash, encodeTreeNode, putBlobDag } from '@chronolog/peer-session/kernel';
 import type { LogApplicationSession, LogOperation } from '@chronolog/peer-session/log-service';
 import type { BytesStore } from '@chronolog/peer-session';
@@ -25,6 +25,7 @@ import { HttpError, isPlainObject, json, readJson } from './http';
 import { sha256Hex } from './ids';
 import { unbase64url } from './mcp-crypto';
 import { deleteHostedDevice, hostedReducerSandbox, withHostedLogSession } from './mcp-log-session';
+import { computerRoute, hostedComputerTools, validProcessInput } from './mcp-computer';
 import { checkReducerModule, runSourceTool, sourceTool } from '../../contract/source-tools.mjs';
 import { createSourceRepo } from '../../contract/source.mjs';
 import {
@@ -519,6 +520,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
 
   const unported = UNPORTED_TOOLS[method];
   if (unported) throw new HttpError(409, 'mcp_tool_unported', `${unported} is not available on the page log yet; run it on a local peer (tendril mcp-stdio).`);
+  const computer = hostedComputerTools.find(tool => tool.name === method);
   const source = sourceTool(method);
   if (source) {
     const write = source.scope === 'write';
@@ -740,18 +742,19 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
       });
     }
 
-    if (method === 'query_application' || method === 'agent_feed') {
+    if (method === 'query_application' || method === 'agent_feed' || computer?.kind === 'query') {
       await checkGrant('applications:read');
       if (!caps.read) throw new HttpError(403, 'read_not_permitted');
       meterCall();
-      const queryName = method === 'agent_feed' ? 'agentFeed' : string(params.query, 128);
-      if (method === 'query_application' && caps.queries && !caps.queries.includes(queryName)) {
+      const queryName = computer ? computerRoute(computer, definition, caps, params)
+        : method === 'agent_feed' ? 'agentFeed' : string(params.query, 128);
+      if (!queryName || (method === 'query_application' && caps.queries && !caps.queries.includes(queryName))) {
         throw new HttpError(403, 'operation_not_approved');
       }
       return hosted(async ({ bound }) => {
         if (!bound || !Object.hasOwn(definition?.queries ?? {}, queryName)) throw new HttpError(404, 'query_not_found', `Unknown query "${queryName}".`);
         try {
-          const result = await bound.query(queryName, (params.input ?? null) as never) as { revision: unknown; value: unknown };
+          const result = await bound.query(queryName, (computer ? {} : params.input ?? null) as never) as { revision: unknown; value: unknown };
           return json({ value: { revision: result.revision, value: result.value } });
         } catch (err) {
           throw mapApplicationError(err, 'query', queryName);
@@ -759,7 +762,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
       });
     }
 
-    if (method === 'call_application_command' || method === 'agent_message') {
+    if (method === 'call_application_command' || method === 'agent_message' || computer?.kind === 'command') {
       await checkGrant('applications:write');
       await requireWritesOpen(t.env);
       if (!caps.write) throw new HttpError(403, 'write_not_permitted');
@@ -777,11 +780,25 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
         });
       }
       meterCall();
-      const operationId = string(params.operationId, 512);
-      const commandName = method === 'call_application_command' ? string(params.command, 128) : 'agentMessage';
-      if (method === 'call_application_command' && caps.commands && !caps.commands.includes(commandName)) {
+      const commandName = computer ? computerRoute(computer, definition, caps, params)
+        : method === 'call_application_command' ? string(params.command, 128) : 'agentMessage';
+      if (!commandName || (method === 'call_application_command' && caps.commands && !caps.commands.includes(commandName))) {
         throw new HttpError(403, 'operation_not_approved');
       }
+      if (computer && (!validProcessInput(computer.operation, params.input) ||
+          (params.preview !== undefined && typeof params.preview !== 'boolean'))) throw new HttpError(400, 'invalid_arguments');
+      if (computer && params.preview !== false) {
+        return hosted(async ({ app, bound }) => {
+          const route = definition?.commands[commandName];
+          if (!route || !bound) throw new HttpError(404, 'command_not_found');
+          try {
+            const { outcomes } = await app.simulate({ updates: [applicationCommand(route, params.input)] });
+            return json({ value: { preview: true, route: commandName, outcomes,
+              accepted: outcomes.length > 0 && outcomes.every(item => item.outcome === 'accepted') } });
+          } catch (error) { throw mapApplicationError(error, 'command', commandName); }
+        });
+      }
+      const operationId = string(params.operationId, 512);
       return hosted(async ({ app, bound, store }) => {
         if (!bound || !Object.hasOwn(definition?.commands ?? {}, commandName)) throw new HttpError(404, 'command_not_found', `Unknown command "${commandName}".`);
         const roster = pageAgents(t);

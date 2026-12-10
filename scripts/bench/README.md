@@ -252,3 +252,31 @@ npm run bench:home-scale -- --no-server --quick # session side only, small scale
   admitted five devices. `cold-agent` also reuses that page before admitting
   five more devices. A single trial measures a smaller membership history.
 - Synthetic owner session with an explicit separate-page access choice before measurement; no OAuth provider or first-run Home setup latency.
+
+## Compare pinned page builds
+
+Run `npm run build`, then `node scripts/bench/page-sdk.mjs` from the repository
+root. Use `--runs 1` for a smoke check. The script uses the browser sources
+and Worker from the public Notes template with a fixed configuration. It
+does not execute the template's custom hooks or contact a page service.
+
+Both compilers use the pinned esbuild-wasm. The v2 compiler bundles the
+prepared dependency graph on each invocation. The v3 compiler uses a shared
+SDK tree and compiles only the page and Worker modules. The harness records
+input collection and SDK preparation separately, alternates the build order
+and discards one warmup per compiler. After each build it checks that the
+compiler reproduced its own output tree. Output sizes include all emitted
+assets, including the SDK for v3.
+
+One local comparison on Node 24.22.3 produced these results across five
+timed runs per compiler.
+
+| Compiler | Preparation | Median warm build | Output bytes |
+| --- | ---: | ---: | ---: |
+| v2 with collected inputs | 6,957 ms | 12,832 ms | 8,998,579 |
+| v3 with shared SDK | 7,727 ms | 68 ms | 6,097,464 |
+
+The SDK accounted for 6,035,040 bytes of the v3 output. The elapsed times
+exclude output hashing, upload, service latency and browser startup.
+Other tests were running on the same machine, so use the raw JSON samples
+to compare repeated local runs before drawing conclusions about latency.

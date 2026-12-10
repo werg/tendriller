@@ -133,7 +133,7 @@ export async function startServer(directory, options = {}) {
   });
   server.on('connection', socket => { sockets.add(socket); socket.on('close', () => sockets.delete(socket)); });
   server.on('upgrade', (_request, socket) => socket.destroy());
-  server.stopPreview = () => {
+  const stopPreview = () => {
     if (stopPromise) return stopPromise;
     stopping = true;
     stopPromise = new Promise((done, reject) => server.close(error => error ? reject(error) : done()));
@@ -141,7 +141,7 @@ export async function startServer(directory, options = {}) {
     return stopPromise;
   };
   await new Promise((done, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', done); });
-  return server;
+  return Object.assign(server, { stopPreview });
 }
 
 export async function preview(directory, options = {}) {
