@@ -1,5 +1,6 @@
 import { servePageWorker } from '@tendriller/kit/helpers/page-worker';
 import { definition, imports, topics } from './domain.mjs';
 
-// A tab runs no machine: it takes the runs the commons agent (an administrator) attested
-servePageWorker({ definition, imports, topics, derive: 'administrators' });
+// The tab runs the commands it submits on the commons machine and signs their results; it takes
+// everyone else's signed results (and runs any nobody signed)
+servePageWorker({ definition, imports, topics, derive: 'submitters' });
