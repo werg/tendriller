@@ -1,3 +1,4 @@
+import { createProcessTimers } from './proc-timers.mjs';
 import { declaresConversation, monitorConversationDelivery } from './conversation-delivery.mjs';
 // The only long-running local program: one hub connection, one Chronolog session per
 // granted and initialized page (own device store, shared signer and wrap key), one attach socket.
@@ -383,7 +384,10 @@ export async function runAgent(workspace, {
   const stopStatus = hub.onStatus(status => {
     report({ hub: status.state, ...(status.retryInMs === undefined ? {} : { retryInMs: status.retryInMs }) });
     if (status.state === 'connected') {
-      if (status.reconnected) scheduleRescan(true);
+      if (status.reconnected) {
+        scheduleRescan(true);
+        for (const page of pages.values()) page.procTimers?.wake();
+      }
       void syncPendingAgentConnections();
     }
     if (status.state === 'revoked') report({ state: 'agent_revoked', next: 'The owner revoked this agent or its token (or the host cut over to a new storage namespace). Export any local page data first, then run tendril workspace reenroll to keep your existing signing/wrap keys; local page stores are never deleted.' });
@@ -515,6 +519,10 @@ export async function runAgent(workspace, {
       entry.owner = owner;
       const profile = await supervisor.addPage(id, owner);
       entry.state = 'running'; entry.failures = 0;
+      entry.procTimers = createProcessTimers({
+        pageId: id, app: owner.app, request: (path, options) => context.host.request(path, options),
+        report: context.report, signal: pageSignal,
+      });
       // The host copy was deleted and the page restored: opening the page gave the host its log
       // back from this workspace's copy (`openLogPage` restores it as an administrator holding the
       // whole history); re-send the current release's files from the build output or retained blobs.
@@ -574,7 +582,7 @@ export async function runAgent(workspace, {
     }
     if (entry.owner) changes.remove(entry.owner.session);
     if (stopping || pages.get(id) !== entry || pageSignal.aborted) return;
-    entry.stopPeerLinks?.(); entry.stopStatus?.(); entry.contentPinner?.close(); entry.pageErrorCollector?.close();
+    entry.procTimers?.close(); entry.stopPeerLinks?.(); entry.stopStatus?.(); entry.contentPinner?.close(); entry.pageErrorCollector?.close();
     if (entry.owner) { try { if (!await supervisor.removePage(id)) await entry.owner.close(); } catch {} entry.owner = undefined; }
     const ms = Math.min(PAGE_MAX_RETRY_MS, PAGE_RETRY_MS * 2 ** Math.min(entry.failures++, 6));
     entry.state = 'retrying';
@@ -586,14 +594,16 @@ export async function runAgent(workspace, {
     if (!entry) return;
     pages.delete(id);
     clearTimeout(entry.retryTimer); entry.lifetime?.abort();
-    entry.stopPeerLinks?.(); entry.stopStatus?.(); entry.contentPinner?.close(); entry.pageErrorCollector?.close();
+    entry.procTimers?.close(); entry.stopPeerLinks?.(); entry.stopStatus?.(); entry.contentPinner?.close(); entry.pageErrorCollector?.close();
     if (entry.owner) changes.remove(entry.owner.session);
     try { if (entry.owner && !await supervisor.removePage(id)) await entry.owner.close(); } catch {}
     report({ page: id, slug: entry.slug, state: 'closed', reason });
   }
   async function onHubEvent(event) {
     report({ event: event.kind, page: event.page });
-    if (event.kind === 'grant') {
+    if (event.kind === 'proc-deadline') {
+      await pages.get(event.page)?.procTimers?.wake();
+    } else if (event.kind === 'grant') {
       granted?.add(event.page);
       const listed = await workspace.pages();
       if (!listed.some(page => page.id === event.page))

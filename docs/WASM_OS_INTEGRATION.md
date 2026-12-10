@@ -20,3 +20,11 @@ The bundled preview reader in `session/wasm-os-preview.mjs` comes from `@chronol
 The kit includes the Commons template, its Wasm shell and Oxc compiler. New Commons pages bind the `procs` topic to `chronolog/proc-tree` without approving arbitrary programs. Set the descriptor list on that topic with the page owner before spawning processes. Reopening a page preserves any binding already configured.
 
 The live Processes panel and the approved hosted MCP routes `page_proc_list`, `page_proc_fork`, `page_proc_deliver` and `page_proc_signal` use the same application interface. The reducer checks the caller’s per-process permissions. Older bindings show dashes for missing fuel and file descriptor metadata until upgraded to the [companion runtime](https://github.com/werg/chronolog/pull/37).
+
+## Wake a resident process
+
+Use a proc-tree binding with continuation fences and timer delivery from [Chronolog #37](https://github.com/werg/chronolog/pull/37). Assign an agent with `host:manage` on this page and compute permission on the target PID. Set `TENDRIL_PROC_TIMERS` to a comma-separated list of exact `pageId:topic:pid` triples when starting `tendril agent run`, for example `TENDRIL_PROC_TIMERS=abcdefghijkl:procs:watcher tendril agent run`. Assign a single running installation per agent ID. Leave unset to disable automatic steps.
+
+The agent registers only its earliest deadline with the Durable Object using `POST /proc-deadline`. The page keeps one timestamp per grant, coalesces deadlines with its maintenance alarm and sends the agent a wake notification. A notification carries no step authority. The connected agent syncs, checks settled state and service time, and signs the step with an incarnation, checkpoint root and consumed step ID. It never wakes an HTTP wait. A rejected step stays paused for inspection. No process polling occurs while idle.
+
+Keep the agent connected for on-time wakes. Notifications use the existing best-effort hub. Startup and reconnection recover overdue work. Clocks, host load and alarm coalescing can delay execution. The host learns the next deadline even for a private page. A host cannot sign a resumption on the agent's behalf.

@@ -105,3 +105,14 @@ test('offline env_lock resolves bundled starter packages without TENDRIL_SANDBOX
     if (prev !== undefined) process.env.TENDRIL_SANDBOX_ROOT = prev;
   }
 });
+
+test('spawn carries the child capability ceiling and a bounded absolute wake deadline', async () => {
+  const { call, calls } = fixture();
+  const args = { pid: 'bot', parentPid: 'watcher', wakeAtMs: 1_900_000_000_000,
+    capabilities: { vfsAllow: ['/mnt/bot'], topicWrites: ['vfs'], fuelBudget: 10000 } };
+  await call('proc_spawn', args);
+  assert.deepEqual(calls[0][1].updates[0].input, { command: 'spawn', arguments: args });
+  for (const wakeAtMs of ['1', 1.5, -1, 9e15]) {
+    await assert.rejects(call('proc_spawn', { ...args, wakeAtMs }), { code: 'invalid_arguments' });
+  }
+});
