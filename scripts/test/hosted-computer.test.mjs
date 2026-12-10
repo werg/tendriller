@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { computerRoute, hostedComputerTools, validProcessInput } from '../../server/src/mcp-computer.ts';
+import { readFile } from 'node:fs/promises';
+import { stripTypeScriptTypes } from 'node:module';
+
+// The minimum Node 22.15 doesn't load .ts by default. The router has no runtime imports.
+const source = await readFile(new URL('../../server/src/mcp-computer.ts', import.meta.url), 'utf8');
+const { computerRoute, hostedComputerTools, validProcessInput } = await import(
+  'data:text/javascript;charset=utf-8,' + encodeURIComponent(stripTypeScriptTypes(source)));
 
 const definition = {
   queries: { env: { topic: 'os/dev', query: 'environment' }, list: { topic: 'procs', query: 'tree' } },
