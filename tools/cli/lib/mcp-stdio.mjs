@@ -4,7 +4,6 @@ import { once } from 'node:events';
 import { buildTools, runBuildTool } from './sandbox-build.mjs';
 import { computerTools, isComputerTool, runComputerTool } from './computer-tools.mjs';
 import { discoverLogTools, invokeLogTool } from '@tendriller/core/tool-discovery';
-import { buildPageOnSandbox, inspectPageAst } from '@tendriller/core/sandbox-build';
 
 const PROTOCOL_VERSION = '2025-11-25';
 
@@ -553,6 +552,7 @@ export async function handleStdioMcpMessage(pages, message, { signal } = {}) {
         return toolOk({ page: args.page, ...out });
       }
       if (name === 'page_build') {
+        const { buildPageOnSandbox, inspectPageAst } = await import('@tendriller/core/sandbox-build');
         if (typeof args.astPath === 'string' && args.astPath.trim()) {
           const astOut = await inspectPageAst(session, {
             ...(args.topic !== undefined ? { topic: args.topic } : {}),

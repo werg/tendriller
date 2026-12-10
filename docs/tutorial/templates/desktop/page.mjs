@@ -1,11 +1,13 @@
 import { openBrowserOwner } from '@tendriller/core/browser-owner';
-import { buildPageOnSandbox } from '@tendriller/core/sandbox-build';
+import { createOsBridge } from '@tendriller/core/os-bridge';
 import { createLiveView } from '@chronolog/peer-session/browser';
 import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
 import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
 import { untilLocalOpen } from '@tendriller/kit/helpers/page-element';
+import { createChronologView } from '@tendriller/kit/helpers/view-renderer';
 import { createTerminalWidget } from './terminal.mjs';
 import { createCanvasAppView } from './canvas-view.mjs';
+import { createAgentStudio } from './agent-studio.mjs';
 
 const $ = id => document.getElementById(id);
 const OS_TOPIC = 'os/desktop';
@@ -30,29 +32,40 @@ const boot = async () => {
   const tabId = crypto.randomUUID().slice(0, 8);
   let names = null;
   let member = Boolean(session.status?.canAuthor);
-  let snapshot = { wm: { layout: 'grid', focusedId: null, windows: {}, list: [], apps: {} }, os: null, procs: {} };
+  let snapshot = {
+    wm: { layout: 'grid', focusedId: null, appRevision: 1, windows: {}, list: [], apps: {}, proposals: {}, proposalList: [] },
+    os: null,
+    procs: {},
+  };
   const canWrite = () => member || Boolean(names?.guestWrites);
+  const shortWho = () => (names?.displayName || names?.account || tabId).slice(0, 14);
+
+  // Unified bidirectional Tendriller <-> chronolog-os bridge
+  const os = createOsBridge(session, {
+    topic: OS_TOPIC,
+    procTopic: PROCS_TOPIC,
+    vfsTopic: 'vfs',
+    domain: 'os',
+    actorId: tabId,
+    actorLabel: shortWho(),
+  });
 
   // Per-client ephemeral windows live strictly in this browser tab (0 log writes!)
   const localWindows = new Map();
   let localFocusedId = null;
-  // Mounted DOM controllers by window id (preserved across live re-renders so inputs/canvases never lose focus!)
   const mounted = new Map();
-  const remotePeers = new Map();
 
   const desktop = $('desktop');
   const winListEl = $('win-list');
   const winCountEl = $('win-count');
   const presenceEl = $('presence-list');
 
-  const shortWho = () => (names?.displayName || names?.account || tabId).slice(0, 14);
-
   async function derive(view) {
     const wm = (await view.query('wm', { query: 'wm', arguments: {} }).catch(() => null))
-      ?? { layout: 'grid', focusedId: null, windows: {}, list: [], apps: {} };
-    const os = await view.query(OS_TOPIC, null).catch(() => null);
+      ?? { layout: 'grid', focusedId: null, appRevision: 1, windows: {}, list: [], apps: {}, proposals: {}, proposalList: [] };
+    const osState = await view.query(OS_TOPIC, null).catch(() => null);
     const procState = await view.query(PROCS_TOPIC, { query: 'list', arguments: {} }).catch(() => null);
-    return { wm, os, procs: procState?.procs ?? {} };
+    return { wm, os: osState, procs: procState?.procs ?? {} };
   }
 
   async function wmCommand(name, args) {
@@ -62,61 +75,35 @@ const boot = async () => {
     await live.refresh();
   }
 
-  async function procSubmit(updates, { attest = 'deferred' } = {}) {
-    const op = await session.submit({
-      operationId: `proc.${crypto.randomUUID()}`,
-      attest,
-      updates,
-    });
-    const done = await op.materialized();
-    if (done.outcome !== 'accepted') throw new Error(done.rejectionCode ?? 'proc_refused');
-    await live.refresh();
-  }
-
   async function forkProcWindow(win) {
     if (!win.pid) return;
     const childPid = `${win.pid.split('-f')[0]}-f${crypto.randomUUID().slice(0, 4)}`;
     const childWinId = `win-${childPid}`;
-    await procSubmit([
-      { topic: PROCS_TOPIC, command: 'fork', input: { command: 'fork', arguments: { pid: win.pid, childPid } } },
-    ], { attest: true });
+    await os.job.fork(win.pid, childPid);
+    await live.refresh();
     await wmCommand('openWindow', {
       id: childWinId,
-      title: `${win.kind}:${childPid} (fork of ${win.pid})`,
+      title: `${win.appName || win.kind}:${childPid} (fork of ${win.pid})`,
       kind: win.kind,
+      appName: win.appName,
       pid: childPid,
     });
   }
 
-  // Ephemeral live peer presence via session.signals (0 log facts)
-  const announcePresence = focusedTitle => {
-    if (session.signals?.available) {
-      void session.signals.send('wm', { kind: 'presence', from: tabId, label: shortWho(), focusedTitle }).catch(() => {});
+  // Live human & agent presence via os.presence (session.signals — 0 log facts!)
+  os.presence.subscribe(peers => {
+    const visible = peers.filter(p => p.from !== tabId || p.kind === 'agent');
+    if (!visible.length) {
+      presenceEl.textContent = 'No remote activity yet';
+      return;
     }
-  };
-  if (session.signals?.available) {
-    void (async () => {
-      try {
-        for await (const sig of session.signals.subscribe({ topics: ['wm'] })) {
-          const msg = sig?.payload;
-          if (!msg || msg.from === tabId) continue;
-          if (msg.kind === 'presence') {
-            remotePeers.set(msg.from, { label: msg.label ?? msg.from, focusedTitle: msg.focusedTitle ?? '', at: Date.now() });
-            renderPresence();
-          }
-        }
-      } catch {}
-    })();
-  }
-  function renderPresence() {
-    const now = Date.now();
-    const lines = [];
-    for (const [id, p] of remotePeers.entries()) {
-      if (now - p.at > 30_000) { remotePeers.delete(id); continue; }
-      lines.push(`${p.label}${p.focusedTitle ? ` · ${p.focusedTitle}` : ''}`);
-    }
-    presenceEl.textContent = lines.length ? lines.join('\n') : 'No remote peers yet';
-  }
+    presenceEl.replaceChildren(...visible.map(p => {
+      const div = document.createElement('div');
+      div.className = `presence-pill${p.kind === 'agent' ? ' agent' : ''}`;
+      div.textContent = `${p.kind === 'agent' ? '🤖' : '👤'} ${p.label}: ${p.phase}${p.summary ? ` · ${p.summary}` : ''}`;
+      return div;
+    }));
+  });
 
   function activeWindowId(all) {
     if (localFocusedId && all.some(w => w.id === localFocusedId)) return localFocusedId;
@@ -126,7 +113,7 @@ const boot = async () => {
 
   function focusAnyWindow(win) {
     localFocusedId = win.id;
-    announcePresence(win.title);
+    os.presence.announce('focused', { label: shortWho(), summary: win.title });
     if (!win.isLocal && canWrite() && snapshot.wm?.focusedId !== win.id) {
       void wmCommand('focusWindow', { id: win.id }).catch(() => {});
     }
@@ -166,20 +153,16 @@ const boot = async () => {
     const term = createTerminalWidget(body, {
       mode: 'shell',
       historyKey: `desktop-shell:${configuration.pageId}:${win.isLocal ? 'local' : 'shared'}`,
-      placeholder: win.isLocal ? 'Local branch shell (0 shared facts)…' : 'Shared os/desktop shell…',
+      placeholder: win.isLocal ? 'Local branch shell (0 shared facts)…' : 'Shared os/desktop shell (auto-ephemeral reads)…',
       prompt: () => `${win.isLocal ? 'local' : 'shared'}:${cwd}$`,
       onComplete: async prefix => {
         const lastSpace = prefix.lastIndexOf(' ');
         const token = prefix.slice(lastSpace + 1);
-        const candidates = new Set(['ls', 'cat', 'echo', 'mkdir', 'pwd', 'cd', 'git', 'chronolog', 'clear', 'help']);
+        const candidates = new Set(['ls', 'cat', 'echo', 'mkdir', 'pwd', 'cd', 'git', 'chronolog', 'jq', 'sqlite3', 'rg', 'fd', 'clear', 'help']);
         for (const name of Object.keys(snapshot.os?.packages ?? {})) candidates.add(name);
         try {
-          const view = await session.readView();
-          try {
-            const vfsPath = cwd.startsWith('/mnt') ? (cwd.slice(4) || '/') : '/';
-            const listed = await view.query('vfs', { query: 'readdir', arguments: { path: vfsPath } }).catch(() => null);
-            for (const entry of listed?.entries ?? []) candidates.add(entry.name);
-          } finally { view.release?.(); }
+          const vfsPath = cwd.startsWith('/mnt') ? (cwd.slice(4) || '/') : '/';
+          for (const entry of await os.tree(vfsPath).list()) candidates.add(entry.name);
         } catch {}
         return [...candidates].filter(c => c.startsWith(token)).sort().slice(0, 12);
       },
@@ -191,76 +174,41 @@ const boot = async () => {
           term.appendBlock({ command: cmd, text: cwd, meta: 'cwd' });
           return;
         }
-        const updates = [
-          { topic: OS_TOPIC, command: 'run', input: { command: { cmd, cwd } } },
-          { topic: 'vfs', command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic: OS_TOPIC } } },
-        ];
         if (win.isLocal) {
           const b = await ensureBranch();
-          const res = await b.submit({ updates });
-          const osState = res.states?.[OS_TOPIC];
-          const latest = Array.isArray(osState?.results) ? osState.results[osState.results.length - 1] : null;
-          const out = latest?.result ?? null;
-          const ok = Boolean(res.accepted);
-          if (out?.cwd) cwd = out.cwd;
+          const res = await os.run(cmd, { cwd, mode: 'ephemeral', branch: b });
+          if (res.cwd) cwd = res.cwd;
           term.appendBlock({
             command: cmd,
-            text: ok ? (`${out?.stdout ?? ''}${out?.stderr ?? ''}` || '(ok)') : (res.outcomes?.find(o => o.outcome !== 'accepted')?.reason ?? 'refused'),
-            error: !ok || out?.exitCode !== 0,
+            text: res.accepted ? (`${res.stdout}${res.stderr}` || '(ok)') : (res.reason ?? 'refused'),
+            error: !res.ok,
             meta: `local branch · pending ${b.pending.length}`,
           });
           updatePublishBadge();
           return;
         }
-        // Shared shell: preview on ephemeral branch first; auto-skip log write if VFS root is unchanged!
-        const probe = await session.branch({ domain: 'os' });
-        try {
-          const beforeVfs = await probe.query('vfs', null).catch(() => null);
-          const res = await probe.submit({ updates });
-          const afterVfs = await probe.query('vfs', null).catch(() => null);
-          const osState = res.states?.[OS_TOPIC];
-          const latest = Array.isArray(osState?.results) ? osState.results[osState.results.length - 1] : null;
-          const out = latest?.result ?? null;
-          if (out?.cwd) cwd = out.cwd;
-          const mutated = beforeVfs?.rootHash !== afterVfs?.rootHash || beforeVfs?.root !== afterVfs?.root;
-          if (!mutated || !res.accepted) {
-            term.appendBlock({
-              command: cmd,
-              text: res.accepted ? (`${out?.stdout ?? ''}${out?.stderr ?? ''}` || '(ok)') : (res.outcomes?.find(o => o.outcome !== 'accepted')?.reason ?? 'refused'),
-              error: !res.accepted || out?.exitCode !== 0,
-              meta: 'ephemeral · 0 facts',
-            });
-            return;
-          }
-        } finally {
-          await probe.close().catch(() => {});
-        }
-        const op = await session.submit({
-          domain: 'os',
-          operationId: `shell.${crypto.randomUUID()}`,
-          attest: 'deferred',
-          updates,
-        });
-        const done = await op.materialized();
-        await live.refresh();
-        const found = (snapshot.os?.results ?? []).at(-1)?.result ?? null;
-        if (found?.cwd) cwd = found.cwd;
+        const res = await os.run(cmd, { cwd, mode: 'auto' });
+        if (res.cwd) cwd = res.cwd;
+        if (!res.ephemeral) await live.refresh();
         term.appendBlock({
           command: cmd,
-          text: done.outcome === 'accepted' ? (`${found?.stdout ?? ''}${found?.stderr ?? ''}` || '(ok)') : (done.rejectionCode ?? 'refused'),
-          error: done.outcome !== 'accepted' || found?.exitCode !== 0,
-          meta: 'shared fact',
+          text: res.accepted ? (`${res.stdout}${res.stderr}` || '(ok)') : (res.reason ?? 'refused'),
+          error: !res.ok,
+          meta: res.ephemeral ? 'ephemeral · 0 facts' : 'shared fact',
         });
       },
     });
     term.appendBlock({
       text: win.isLocal
-        ? '\x1b[36mEphemeral local-branch shell (0 shared log facts until Publish). Try: ls /mnt/shared, chronolog pkg\x1b[0m'
-        : '\x1b[33mShared Wasm OS shell (read-only commands run ephemerally; writes commit atomically).\x1b[0m',
+        ? '\x1b[36mxterm.js local-branch shell (0 shared log facts until Publish). Try: ls /mnt/shared, rg Edge /mnt/shared\x1b[0m'
+        : '\x1b[33mxterm.js shared Wasm OS shell (read-only commands run ephemerally; writes commit atomically).\x1b[0m',
     });
     return {
       update() {},
-      destroy() { if (branch) void branch.close().catch(() => {}); },
+      destroy() {
+        term.destroy();
+        if (branch) void branch.close().catch(() => {});
+      },
     };
   }
 
@@ -268,17 +216,23 @@ const boot = async () => {
     const term = createTerminalWidget(body, {
       mode: 'tui',
       historyKey: `desktop-tui:${configuration.pageId}:${win.pid}`,
-      placeholder: 'Type interactive TUI command (help, set k v, calc 6 * 7, count, theme cyan)…',
+      placeholder: win.appName === 'tui-edit'
+        ? 'Editor command (a <line>, r <n> <text>, d <n>, open /mnt/shared/notes.txt, w)…'
+        : 'TUI command (help, set k v, calc 6 * 7, count, theme cyan)…',
       prompt: () => `${win.pid}>`,
       onInterrupt: async () => {
-        await procSubmit([
-          { topic: PROCS_TOPIC, command: 'signal', input: { command: 'signal', arguments: { pid: win.pid, signal: 'SIGINT', step: true } } },
-        ]).catch(() => {});
+        await os.job.signal(win.pid, 'SIGINT', { step: true }).catch(() => {});
+        await live.refresh();
+      },
+      onResize: ({ cols, rows }) => {
+        if (!canWrite() || localFocusedId !== win.id) return;
+        const cur = snapshot.procs?.[win.pid]?.tty;
+        if (cur && cur.cols === cols && cur.rows === rows) return;
+        void os.job.resize(win.pid, cols, rows, { step: true }).then(() => live.refresh()).catch(() => {});
       },
       onSubmit: async line => {
-        await procSubmit([
-          { topic: PROCS_TOPIC, command: 'deliver', input: { command: 'deliver', arguments: { pid: win.pid, kind: 'stdin', data: `${line}\n`, step: true } } },
-        ]);
+        await os.job.deliver(win.pid, { kind: 'stdin', data: `${line}\n`, step: true });
+        await live.refresh();
       },
     });
     let lastLen = -1;
@@ -292,17 +246,17 @@ const boot = async () => {
           term.setAnsiText(text);
         }
       },
-      destroy() {},
+      destroy() { term.destroy(); },
     };
   }
 
   function mountCanvasBody(win, body) {
     const view = createCanvasAppView(body, {
+      appName: win.appName || 'canvas-paint',
       authorLabel: shortWho(),
       onAction: async action => {
-        await procSubmit([
-          { topic: PROCS_TOPIC, command: 'deliver', input: { command: 'deliver', arguments: { pid: win.pid, kind: 'message', data: JSON.stringify(action), step: true } } },
-        ]);
+        await os.job.deliver(win.pid, { kind: 'message', data: action, step: true });
+        await live.refresh();
       },
     });
     return {
@@ -311,6 +265,37 @@ const boot = async () => {
         if (proc?.frame) view.update(proc.frame, proc);
       },
       destroy() {},
+    };
+  }
+
+  function mountViewBody(win, body) {
+    const pad = document.createElement('div');
+    pad.className = 'pane-pad';
+    const meta = document.createElement('div');
+    meta.className = 'cterm-meta view-meta';
+    const host = document.createElement('div');
+    pad.append(meta, host);
+    body.replaceChildren(pad);
+
+    const renderer = createChronologView(host, {
+      onAction: async ({ action, payload }) => {
+        await os.job.deliver(win.pid, { kind: 'message', data: { action, ...payload }, step: true });
+        await live.refresh();
+      },
+    });
+    let lastSig = '';
+    return {
+      update() {
+        const proc = snapshot.procs?.[win.pid];
+        if (!proc?.frame) return;
+        const sig = `${proc.step ?? 0}:${proc.ramRoot ?? ''}:${proc.frame.count ?? 0}`;
+        if (sig === lastSig) return;
+        lastSig = sig;
+        const ram = typeof proc.ramRoot === 'string' ? proc.ramRoot.slice(11, 19) : '—';
+        meta.textContent = `${proc.frame.count ?? 0} rows · step ${proc.frame.step ?? 0} · ram:${ram}`;
+        renderer.update(proc.frame);
+      },
+      destroy() { renderer.destroy(); },
     };
   }
 
@@ -340,36 +325,21 @@ const boot = async () => {
 
     const status = document.createElement('div');
     status.className = 'cterm-meta';
-    status.textContent = 'Edit TypeScript on /mnt and click Build (Oxc Wasm).';
+    status.textContent = 'Direct VFS editor + in-browser /pkg/tendril-build (Oxc Wasm).';
 
     const preview = document.createElement('iframe');
     preview.hidden = true;
     preview.sandbox = 'allow-scripts allow-same-origin';
     preview.style.cssText = 'width:100%;height:78px;border:1px solid var(--line);border-radius:8px;background:#fff';
 
-    const ensureVfsDirs = async dirPath => {
-      const parts = dirPath.split('/').filter(Boolean);
-      let acc = '';
-      for (const part of parts) {
-        acc += `/${part}`;
-        await (await session.write('vfs', 'mkdir', { command: 'mkdir', arguments: { path: acc } })).materialized().catch(() => {});
-      }
-    };
-
     loadBtn.onclick = async () => {
-      const view = await session.readView();
-      try {
-        const res = await view.query('vfs', { query: 'readRange', arguments: { path: pathIn.value.trim(), encoding: 'utf8' } });
-        area.value = res?.text ?? '';
-        status.textContent = `Loaded ${pathIn.value.trim()}`;
-      } catch (e) { status.textContent = `Load error: ${e?.message ?? e}`; }
-      finally { view.release?.(); }
+      const text = await os.file(pathIn.value.trim()).readText();
+      area.value = text ?? '';
+      status.textContent = `Loaded ${pathIn.value.trim()}`;
     };
     const saveCurrent = async () => {
       const p = pathIn.value.trim();
-      const dir = p.slice(0, p.lastIndexOf('/')) || '/';
-      if (dir !== '/') await ensureVfsDirs(dir);
-      await (await session.write('vfs', 'writeFile', { command: 'writeFile', arguments: { path: p, text: area.value, mediaType: 'text/plain' } })).materialized();
+      await os.file(p).writeText(area.value, { mediaType: 'text/plain' });
       status.textContent = `Saved ${p}`;
     };
     saveBtn.onclick = () => void saveCurrent();
@@ -381,32 +351,20 @@ const boot = async () => {
         const p = pathIn.value.trim();
         const dir = p.slice(0, p.lastIndexOf('/')) || '/shared/app';
         const entry = p.slice(p.lastIndexOf('/') + 1) || 'page.tsx';
-        await (await session.write('vfs', 'writeFile', {
-          command: 'writeFile',
-          arguments: { path: `${dir}/index.html`, text: '<!doctype html><html><body><script type="module" src="./page.mjs"></script></body></html>', mediaType: 'text/html' },
-        })).materialized();
-        await (await session.write('vfs', 'writeFile', {
-          command: 'writeFile',
-          arguments: { path: `${dir}/tendril.json`, text: JSON.stringify({ entry, html: 'index.html' }, null, 2), mediaType: 'application/json' },
-        })).materialized();
-        const built = await buildPageOnSandbox(session, {
-          topic: OS_TOPIC,
-          domain: 'os',
-          pageDir: `/mnt${dir}`,
-          outDir: `/mnt${dir}/dist`,
-          preview: true,
-          minify: true,
-        });
+        await os.file(`${dir}/index.html`).writeText(
+          '<!doctype html><html><body><div id="app"></div><script type="module" src="./page.mjs"></script></body></html>',
+          { mediaType: 'text/html' },
+        );
+        await os.file(`${dir}/tendril.json`).writeText(
+          JSON.stringify({ entry, html: 'index.html' }, null, 2),
+          { mediaType: 'application/json' },
+        );
+        const built = await os.buildPreview({ pageDir: `/mnt${dir}`, minify: true });
         if (!built.ok) {
           status.textContent = `Build failed (${built.stage ?? 'build'}): ${built.stderr || built.stdout}`;
         } else {
           status.textContent = `Built ${built.totalBytes} B · ${built.treeRoot.slice(0, 24)}…`;
-          const dec = new TextDecoder();
-          const byPath = new Map((built.entries ?? []).map(e => [e.path, dec.decode(e.bytes)]));
-          const html = byPath.get('index.html') ?? '';
-          const js = (byPath.get('page.mjs') ?? '').replaceAll('</script>', '<\\/script>');
-          preview.srcdoc = html.replace(/<script\s+type="module"\s+src="\.\/page\.mjs"\s*><\/script>/u, `<script type="module">\n${js}\n</script>`);
-          preview.hidden = false;
+          os.mountPreviewIframe(preview, built);
         }
       } catch (e) { status.textContent = `Build error: ${e?.message ?? e}`; }
       finally { buildBtn.disabled = false; }
@@ -433,15 +391,14 @@ const boot = async () => {
           const tr = document.createElement('tr');
           tr.innerHTML = `<td>${p.pid}</td><td>${p.status}</td><td>${p.step ?? 0}</td><td>${p.waitReason ?? '—'}</td><td></td>`;
           const cell = tr.lastElementChild;
-          if (p.status === 'suspended' || p.status === 'running') {
+          if (p.status === 'waiting' || p.status === 'suspended' || p.status === 'running') {
             const forkBtn = document.createElement('button');
             forkBtn.type = 'button'; forkBtn.textContent = 'Fork';
-            forkBtn.onclick = () => void forkProcWindow({ pid: p.pid, kind: p.frame ? 'canvas' : 'tui' });
+            const kind = p.frame?.format === 'chronolog-view/v1' ? 'view' : p.frame ? 'canvas' : 'tui';
+            forkBtn.onclick = () => void forkProcWindow({ pid: p.pid, kind });
             const killBtn = document.createElement('button');
             killBtn.type = 'button'; killBtn.textContent = 'Kill';
-            killBtn.onclick = () => void procSubmit([
-              { topic: PROCS_TOPIC, command: 'kill', input: { command: 'kill', arguments: { pid: p.pid } } },
-            ]);
+            killBtn.onclick = () => void os.job.kill(p.pid).then(() => live.refresh());
             cell.append(forkBtn, ' ', killBtn);
           }
           return tr;
@@ -464,8 +421,7 @@ const boot = async () => {
     $('empty-hint').hidden = all.length > 0;
     winCountEl.textContent = String(all.length);
 
-    // Render sidebar window switcher list
-    const navNodes = all.map(win => {
+    winListEl.replaceChildren(...all.map(win => {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = `win-nav-item ${win.isLocal ? 'local' : 'shared'}${win.id === focused ? ' active' : ''}`;
@@ -478,8 +434,7 @@ const boot = async () => {
       btn.append(dot, label);
       btn.onclick = () => focusAnyWindow(win);
       return btn;
-    });
-    winListEl.replaceChildren(...navNodes);
+    }));
 
     const activeIds = new Set(all.map(w => w.id));
     for (const [id, entry] of mounted.entries()) {
@@ -497,6 +452,7 @@ const boot = async () => {
         el.className = `wm-window ${win.isLocal ? 'local' : 'shared'}`;
         el.dataset.winId = win.id;
         el.dataset.winKind = win.kind;
+        if (win.appName) el.dataset.appName = win.appName;
         if (win.pid) el.dataset.pid = win.pid;
         el.addEventListener('pointerdown', () => {
           if (localFocusedId !== win.id) focusAnyWindow(win);
@@ -520,7 +476,7 @@ const boot = async () => {
           publishBtn.dataset.action = 'publish';
         }
         let forkBtn = null;
-        if (!win.isLocal && (win.kind === 'tui' || win.kind === 'canvas') && win.pid) {
+        if (!win.isLocal && (win.kind === 'tui' || win.kind === 'canvas' || win.kind === 'view') && win.pid) {
           forkBtn = document.createElement('button');
           forkBtn.type = 'button';
           forkBtn.textContent = 'Fork';
@@ -553,6 +509,14 @@ const boot = async () => {
         if (win.kind === 'terminal') controller = mountShellBody(win, body, publishBtn);
         else if (win.kind === 'tui') controller = mountTuiBody(win, body);
         else if (win.kind === 'canvas') controller = mountCanvasBody(win, body);
+        else if (win.kind === 'view') controller = mountViewBody(win, body);
+        else if (win.kind === 'agent-studio') controller = createAgentStudio(body, {
+          os,
+          wmCommand,
+          getSnapshot: () => snapshot,
+          shortWho,
+          onRefresh: () => live.refresh(),
+        });
         else if (win.kind === 'editor') controller = mountEditorBody(win, body);
         else controller = mountProcsBody(body);
 
@@ -580,14 +544,36 @@ const boot = async () => {
       statusEl.textContent = `${shortWho()} · ${winCount} win · ${procCount} proc${procCount === 1 ? '' : 's'}`;
     }
     const disabled = !canWrite();
+    const apps = snapshot.wm?.apps ?? {};
+    $('open-studio').disabled = disabled;
+    $('open-data').disabled = disabled || !apps['data-explorer'];
     $('open-shared-shell').disabled = disabled;
-    $('open-tui').disabled = disabled || !snapshot.wm?.apps?.['tui-repl'];
-    $('open-canvas').disabled = disabled || !snapshot.wm?.apps?.['canvas-paint'];
+    $('open-tui').disabled = disabled || !apps['tui-repl'];
+    $('open-tui-edit').disabled = disabled || !apps['tui-edit'];
+    $('open-canvas').disabled = disabled || !apps['canvas-paint'];
+    $('open-life').disabled = disabled || !apps['life-sim'];
     $('open-editor').disabled = disabled;
     $('layout-toggle').disabled = disabled;
   }
 
-  // Launcher buttons
+  async function launchProcApp(appName, { kind, tty = null }) {
+    const appSpec = snapshot.wm?.apps?.[appName];
+    if (!appSpec) return;
+    const prefix = appName.split('-')[0];
+    const pid = `${prefix}-${crypto.randomUUID().slice(0, 5)}`;
+    const id = `win-${pid}`;
+    localFocusedId = id;
+    await os.job.spawn({ pid, descriptorRef: appSpec.descriptorRef, tty });
+    await live.refresh();
+    await wmCommand('openWindow', { id, title: `${appName}:${pid}`, kind, appName, pid });
+  }
+
+  $('open-studio').onclick = () => {
+    const id = 'win-agent-studio';
+    localFocusedId = id;
+    void wmCommand('openWindow', { id, title: 'Agent Studio (Live Edits & Preview)', kind: 'agent-studio' });
+  };
+  $('open-data').onclick = () => void launchProcApp('data-explorer', { kind: 'view' });
   $('open-local-shell').onclick = () => {
     const id = `local-sh-${crypto.randomUUID().slice(0, 6)}`;
     localWindows.set(id, { id, title: 'shell (ephemeral local branch)', kind: 'terminal' });
@@ -600,55 +586,10 @@ const boot = async () => {
     localFocusedId = id;
     void wmCommand('openWindow', { id, title: 'shell (os/desktop)', kind: 'terminal' });
   };
-  $('open-tui').onclick = async () => {
-    const appSpec = snapshot.wm?.apps?.['tui-repl'];
-    if (!appSpec) return;
-    const pid = `tui-${crypto.randomUUID().slice(0, 5)}`;
-    const id = `win-${pid}`;
-    localFocusedId = id;
-    await procSubmit([{
-      topic: PROCS_TOPIC,
-      command: 'spawn',
-      input: {
-        command: 'spawn',
-        arguments: {
-          pid,
-          descriptorRef: appSpec.descriptorRef,
-          lifecycle: 'resident',
-          tty: { cols: 80, rows: 24, raw: true },
-          halt: { mode: 'quantum', fuelPolicy: 'per-transition', maxFuel: 2_000_000, quantumFuel: 500_000 },
-          permissions: { compute: 'writers', deliver: 'writers', signal: 'writers', fork: 'writers' },
-          entry: '_start',
-          wasi: true,
-        },
-      },
-    }], { attest: true });
-    await wmCommand('openWindow', { id, title: `tui:${pid}`, kind: 'tui', pid });
-  };
-  $('open-canvas').onclick = async () => {
-    const appSpec = snapshot.wm?.apps?.['canvas-paint'];
-    if (!appSpec) return;
-    const pid = `canvas-${crypto.randomUUID().slice(0, 5)}`;
-    const id = `win-${pid}`;
-    localFocusedId = id;
-    await procSubmit([{
-      topic: PROCS_TOPIC,
-      command: 'spawn',
-      input: {
-        command: 'spawn',
-        arguments: {
-          pid,
-          descriptorRef: appSpec.descriptorRef,
-          lifecycle: 'resident',
-          halt: { mode: 'quantum', fuelPolicy: 'per-transition', maxFuel: 2_000_000, quantumFuel: 500_000 },
-          permissions: { compute: 'writers', deliver: 'writers', signal: 'writers', fork: 'writers' },
-          entry: '_start',
-          wasi: true,
-        },
-      },
-    }], { attest: true });
-    await wmCommand('openWindow', { id, title: `canvas:${pid}`, kind: 'canvas', pid });
-  };
+  $('open-tui').onclick = () => void launchProcApp('tui-repl', { kind: 'tui', tty: { cols: 80, rows: 24, raw: true } });
+  $('open-tui-edit').onclick = () => void launchProcApp('tui-edit', { kind: 'tui', tty: { cols: 80, rows: 24, raw: true } });
+  $('open-canvas').onclick = () => void launchProcApp('canvas-paint', { kind: 'canvas' });
+  $('open-life').onclick = () => void launchProcApp('life-sim', { kind: 'canvas' });
   $('open-editor').onclick = () => {
     const id = `ed-${crypto.randomUUID().slice(0, 6)}`;
     localFocusedId = id;

@@ -1,103 +1,91 @@
 /**
- * Retina Canvas2D display-list renderer & coalesced semantic input handler for
- * `chronolog-canvas/v1` Wasm apps (`canvas-paint.wasm` on `chronolog/proc-tree`).
+ * Retina Canvas2D display-list renderer & coalesced semantic input dispatcher
+ * for `chronolog-canvas/v1` Wasm apps (`canvas-paint`, `life-sim`, etc.).
  */
 
-const PALETTE = ['#f59e0b', '#34d399', '#38bdf8', '#f43f5e', '#a78bfa', '#f8fafc'];
+const PALETTE = ['#f59e0b', '#22d3ee', '#34d399', '#fb7185', '#a78bfa', '#f8fafc'];
 
 export function drawDisplayList(canvas, frame, ghost = null) {
-  const width = frame?.width || 640;
-  const height = frame?.height || 360;
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  if (canvas.width !== Math.round(width * dpr) || canvas.height !== Math.round(height * dpr)) {
-    canvas.width = Math.round(width * dpr);
-    canvas.height = Math.round(height * dpr);
-  }
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
+  const w = frame?.width || 640;
+  const h = frame?.height || 360;
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
+    canvas.width = w * dpr;
+    canvas.height = h * dpr;
+  }
   ctx.save();
   ctx.scale(dpr, dpr);
   ctx.fillStyle = frame?.bg || '#0d1017';
-  ctx.fillRect(0, 0, width, height);
+  ctx.fillRect(0, 0, w, h);
 
-  const ops = Array.isArray(frame?.ops) ? frame.ops : [];
-  for (const op of ops) {
-    if (!op || typeof op !== 'object') continue;
-    if (op.op === 'grid') {
-      const step = Math.max(8, Number(op.step) || 24);
-      ctx.strokeStyle = op.color || 'rgba(255,255,255,0.05)';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      for (let x = step; x < width; x += step) { ctx.moveTo(x, 0); ctx.lineTo(x, height); }
-      for (let y = step; y < height; y += step) { ctx.moveTo(0, y); ctx.lineTo(width, y); }
-      ctx.stroke();
-    } else if (op.op === 'line') {
+  ctx.strokeStyle = 'rgba(255,255,255,0.04)';
+  ctx.lineWidth = 1;
+  for (let x = 20; x < w; x += 20) {
+    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke();
+  }
+  for (let y = 20; y < h; y += 20) {
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
+  }
+
+  for (const op of frame?.ops ?? []) {
+    if (op.op === 'line') {
       ctx.strokeStyle = op.color || '#f59e0b';
-      ctx.lineWidth = Number(op.width) || 3;
+      ctx.lineWidth = op.width || 3;
       ctx.lineCap = 'round';
       ctx.beginPath();
       ctx.moveTo(op.x1, op.y1);
       ctx.lineTo(op.x2, op.y2);
       ctx.stroke();
     } else if (op.op === 'circle') {
-      ctx.fillStyle = op.fill || '#34d399';
       ctx.beginPath();
-      ctx.arc(op.x, op.y, Math.max(2, Number(op.r) || 14), 0, Math.PI * 2);
+      ctx.arc(op.x, op.y, op.r || 12, 0, Math.PI * 2);
+      ctx.fillStyle = `${op.color || '#34d399'}33`;
       ctx.fill();
+      ctx.strokeStyle = op.color || '#34d399';
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
       if (op.label) {
-        ctx.fillStyle = '#0b0e14';
-        ctx.font = '600 11px ui-monospace, monospace';
+        ctx.fillStyle = '#f8fafc';
+        ctx.font = '11px ui-monospace, monospace';
         ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(String(op.label), op.x, op.y);
-        ctx.textAlign = 'start';
-        ctx.textBaseline = 'alphabetic';
+        ctx.fillText(op.label, op.x, op.y + 4);
       }
     } else if (op.op === 'rect') {
-      ctx.fillStyle = op.fill || '#38bdf8';
+      ctx.fillStyle = op.fill || `${op.color || '#22d3ee'}26`;
       ctx.fillRect(op.x, op.y, op.w, op.h);
+      ctx.strokeStyle = op.stroke || op.color || '#22d3ee';
+      ctx.lineWidth = op.width || 2;
+      ctx.strokeRect(op.x, op.y, op.w, op.h);
     } else if (op.op === 'text') {
       ctx.fillStyle = op.color || '#e2e8f0';
-      ctx.font = '12px ui-monospace, SFMono-Regular, Menlo, monospace';
-      ctx.fillText(String(op.text ?? ''), op.x, op.y);
+      ctx.font = `${op.size || 13}px ui-monospace, monospace`;
+      ctx.textAlign = 'left';
+      ctx.fillText(op.text || '', op.x, op.y);
     }
   }
 
-  // Local 60fps ghost preview while dragging (0 log facts until pointer-up!)
   if (ghost) {
     ctx.save();
-    ctx.globalAlpha = 0.65;
+    ctx.setLineDash([5, 4]);
+    ctx.strokeStyle = ghost.color || '#f59e0b';
+    ctx.lineWidth = 2;
     if (ghost.type === 'line') {
-      ctx.strokeStyle = ghost.color;
-      ctx.lineWidth = 3;
-      ctx.setLineDash([5, 4]);
-      ctx.beginPath();
-      ctx.moveTo(ghost.x1, ghost.y1);
-      ctx.lineTo(ghost.x2, ghost.y2);
-      ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(ghost.x1, ghost.y1); ctx.lineTo(ghost.x2, ghost.y2); ctx.stroke();
     } else if (ghost.type === 'rect') {
-      ctx.strokeStyle = ghost.color;
-      ctx.lineWidth = 2;
-      ctx.setLineDash([5, 4]);
       ctx.strokeRect(ghost.x, ghost.y, ghost.w, ghost.h);
     } else if (ghost.type === 'circle') {
-      ctx.strokeStyle = ghost.color;
-      ctx.lineWidth = 2;
-      ctx.setLineDash([5, 4]);
-      ctx.beginPath();
-      ctx.arc(ghost.x, ghost.y, ghost.r, 0, Math.PI * 2);
-      ctx.stroke();
+      ctx.beginPath(); ctx.arc(ghost.x, ghost.y, ghost.r, 0, Math.PI * 2); ctx.stroke();
     }
     ctx.restore();
   }
   ctx.restore();
 }
 
-/**
- * Mount a multiplayer Canvas2D Wasm App view inside `container`.
- */
-export function createCanvasAppView(container, { onAction, authorLabel = '' }) {
-  let tool = 'line';
+export function createCanvasAppView(container, { appName = 'canvas-paint', onAction, authorLabel = 'peer' } = {}) {
+  const isLife = appName === 'life-sim';
+  let tool = isLife ? 'toggle' : 'line';
   let color = PALETTE[0];
   let currentFrame = null;
   let dragStart = null;
@@ -109,50 +97,55 @@ export function createCanvasAppView(container, { onAction, authorLabel = '' }) {
   const bar = document.createElement('div');
   bar.className = 'canvas-toolbar';
 
-  const toolBtns = {};
-  for (const [id, label] of [['line', 'Line'], ['circle', 'Circle'], ['rect', 'Rect']]) {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.textContent = label;
-    b.className = id === tool ? 'on' : '';
-    b.onclick = () => {
-      tool = id;
-      for (const [k, btn] of Object.entries(toolBtns)) btn.className = k === tool ? 'on' : '';
-    };
-    toolBtns[id] = b;
-    bar.append(b);
-  }
-
-  const swatches = [];
-  for (const hex of PALETTE) {
-    const s = document.createElement('button');
-    s.type = 'button';
-    s.className = 'swatch' + (hex === color ? ' on' : '');
-    s.style.background = hex;
-    s.title = hex;
-    s.onclick = () => {
-      color = hex;
-      for (const el of swatches) el.className = 'swatch' + (el.title === color ? ' on' : '');
-    };
-    swatches.push(s);
-    bar.append(s);
-  }
-
-  const undoBtn = document.createElement('button');
-  undoBtn.type = 'button';
-  undoBtn.textContent = 'Undo';
-  undoBtn.onclick = () => void onAction({ type: 'undo' });
-
-  const clearBtn = document.createElement('button');
-  clearBtn.type = 'button';
-  clearBtn.textContent = 'Clear';
-  clearBtn.onclick = () => void onAction({ type: 'clear' });
-
   const metaEl = document.createElement('span');
   metaEl.className = 'canvas-meta';
-  metaEl.textContent = '0 shapes';
+  metaEl.textContent = isLife ? 'gen 0' : '0 shapes';
 
-  bar.append(undoBtn, clearBtn, metaEl);
+  if (isLife) {
+    for (const [label, type] of [['Step', 'step'], ['Step ×10', 'step10'], ['+ Glider', 'glider'], ['Clear', 'clear']]) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      if (type === 'step') btn.className = 'primary';
+      btn.dataset.lifeAction = type;
+      btn.textContent = label;
+      btn.onclick = () => void onAction({ type });
+      bar.appendChild(btn);
+    }
+    bar.appendChild(metaEl);
+  } else {
+    const toolBtns = ['line', 'rect', 'circle'].map(t => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = t;
+      btn.className = t === tool ? 'on' : '';
+      btn.onclick = () => {
+        tool = t;
+        toolBtns.forEach(b => b.classList.toggle('on', b.textContent === t));
+      };
+      return btn;
+    });
+    const swatches = PALETTE.map(c => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `swatch${c === color ? ' on' : ''}`;
+      btn.style.background = c;
+      btn.title = c;
+      btn.onclick = () => {
+        color = c;
+        swatches.forEach(s => s.classList.toggle('on', s === btn));
+      };
+      return btn;
+    });
+    const undoBtn = document.createElement('button');
+    undoBtn.type = 'button';
+    undoBtn.textContent = 'Undo';
+    undoBtn.onclick = () => void onAction({ type: 'undo' });
+    const clearBtn = document.createElement('button');
+    clearBtn.type = 'button';
+    clearBtn.textContent = 'Clear';
+    clearBtn.onclick = () => void onAction({ type: 'clear' });
+    bar.append(...toolBtns, ...swatches, undoBtn, clearBtn, metaEl);
+  }
 
   const canvas = document.createElement('canvas');
   canvas.className = 'canvas-surface';
@@ -176,7 +169,7 @@ export function createCanvasAppView(container, { onAction, authorLabel = '' }) {
   });
 
   canvas.addEventListener('pointermove', event => {
-    if (!dragStart) return;
+    if (!dragStart || isLife) return;
     const p = toCoords(event);
     if (tool === 'line') {
       ghost = { type: 'line', x1: dragStart.x, y1: dragStart.y, x2: p.x, y2: p.y, color };
@@ -203,7 +196,9 @@ export function createCanvasAppView(container, { onAction, authorLabel = '' }) {
     dragStart = null;
     ghost = null;
     let action;
-    if (tool === 'line') {
+    if (isLife) {
+      action = { type: 'toggle', x: p.x, y: p.y };
+    } else if (tool === 'line') {
       const moved = Math.hypot(p.x - start.x, p.y - start.y);
       action = moved < 4
         ? { type: 'circle', x: start.x, y: start.y, r: 16, color, label: authorLabel.slice(0, 6) }
@@ -236,7 +231,9 @@ export function createCanvasAppView(container, { onAction, authorLabel = '' }) {
       const count = frame?.count ?? 0;
       const step = frame?.step ?? proc?.step ?? 0;
       const ram = typeof proc?.ramRoot === 'string' ? proc.ramRoot.slice(11, 19) : '—';
-      metaEl.textContent = `${count} shape${count === 1 ? '' : 's'} · step ${step} · ram:${ram}`;
+      metaEl.textContent = isLife
+        ? `gen ${step} · ${count} alive · ram:${ram}`
+        : `${count} shape${count === 1 ? '' : 's'} · step ${step} · ram:${ram}`;
     },
   };
 }

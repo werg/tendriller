@@ -82,6 +82,8 @@
   "dependencies": {
     "@jitl/quickjs-ng-wasmfile-release-sync": "0.32.0",
     "@noble/post-quantum": "0.7.1",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
     "ipaddr.js": "^2.5.0",
     "phonon-tts": "0.7.1",
     "quickjs-emscripten-core": "0.32.0"

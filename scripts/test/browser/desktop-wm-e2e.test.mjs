@@ -136,17 +136,23 @@ test('Desktop WM E2E: ephemeral local shell, multiplayer Asyncify TUI, multiplay
       await tab.locator('#status a', { hasText: 'Sign in' }).waitFor({ timeout: 60_000 });
       await tab.locator('#status a', { hasText: 'Sign in' }).click();
       await chooseSeparateAccess(tab);
-      await tab.waitForFunction(() => document.getElementById('open-tui')?.disabled === false && document.getElementById('open-canvas')?.disabled === false, null, { timeout: 90_000 });
+      await tab.waitForFunction(() => (
+        document.getElementById('open-tui')?.disabled === false &&
+        document.getElementById('open-canvas')?.disabled === false &&
+        document.getElementById('open-data')?.disabled === false &&
+        document.getElementById('open-studio')?.disabled === false
+      ), null, { timeout: 90_000 });
       return tab;
     };
 
     const tabA = await openUser('ada', FIXTURE_OWNER.token, w.pageUrl);
     const tabB = await openUser('bob', BOB.token, w.publicUrl);
 
-    // 1. Per-client ephemeral Local Shell window (0 shared log facts until Publish!)
+    // 1. Per-client ephemeral Local Shell window rendered via `@xterm/xterm` (0 shared log facts until Publish!)
     await tabA.locator('#open-local-shell').click();
     const localWin = tabA.locator('.wm-window.local[data-win-kind="terminal"]').first();
     await localWin.waitFor({ timeout: 15_000 });
+    await localWin.locator('.xterm').waitFor({ timeout: 15_000 });
     await localWin.locator('.cterm-input').fill('printf "draft-42" > /mnt/shared/draft.txt && cat /mnt/shared/draft.txt');
     await localWin.locator('.cterm-input').press('Enter');
     await localWin.locator('.cterm-screen', { hasText: 'draft-42' }).waitFor({ timeout: 60_000 });
@@ -212,16 +218,61 @@ test('Desktop WM E2E: ephemeral local shell, multiplayer Asyncify TUI, multiplay
       { timeout: 30_000 },
     );
 
-    // 5. Live in-window Code & Oxc Wasm Build preview!
-    await tabA.locator('#open-editor').click();
-    const editorWin = tabA.locator('.wm-window.shared[data-win-kind="editor"]').first();
-    await editorWin.waitFor({ timeout: 30_000 });
-    await editorWin.locator('button', { hasText: 'Build (Oxc Wasm)' }).click();
-    const previewFrame = editorWin.frameLocator('iframe');
-    await previewFrame.locator('h2', { hasText: 'Hello from Desktop Oxc Wasm! (liveView=function)' }).waitFor({ timeout: 60_000 });
+    // 5. Native HTML `chronolog-view/v1` Data Explorer (`data-explorer.wasm`) + SVG chart + interactive form + O(1) CoW Fork!
+    await tabA.locator('#open-data').click();
+    const dataWinA = tabA.locator('.wm-window.shared[data-win-kind="view"]').first();
+    await dataWinA.waitFor({ timeout: 60_000 });
+    await dataWinA.locator('.view-meta', { hasText: '6 rows' }).waitFor({ timeout: 60_000 });
+    await dataWinA.locator('.cview-svg svg').waitFor({ timeout: 30_000 });
+    const dataPid = await dataWinA.getAttribute('data-pid');
 
-    console.log('# Desktop WM E2E PASSED: ephemeral local shell, multiplayer Asyncify TUI, multiplayer Canvas2D + O(1) Fork Window, tiling & Oxc Wasm builder!');
+    // Tab B sees the exact same native HTML view + clicks Add Row -> both tabs converge to 7 rows!
+    const dataWinB = tabB.locator(`.wm-window.shared[data-pid="${dataPid}"]`);
+    await dataWinB.locator('.view-meta', { hasText: '6 rows' }).waitFor({ timeout: 60_000 });
+    await dataWinB.locator('form.cview-form button[type="submit"]').click();
+    await dataWinA.locator('.view-meta', { hasText: '7 rows' }).waitFor({ timeout: 60_000 });
+
+    // 6. Live Branch-Previewed Agentic Editing + Self-Hosting Hot-Publish + CAS blobUrl Asset!
+    await tabA.locator('#open-studio').click();
+    const studioA = tabA.locator('.wm-window.shared[data-win-kind="agent-studio"]').first();
+    const studioB = tabB.locator('.wm-window.shared[data-win-kind="agent-studio"]').first();
+    await studioA.waitFor({ timeout: 30_000 });
+    await studioB.waitFor({ timeout: 30_000 });
+
+    // Tab A triggers live agent edit -> stages isolated proposal, compiles via /pkg/tendril-build, emits diff + preview!
+    await studioA.locator('button[data-agent-action="upgrade-widget"]').click();
+    await studioA.locator('.proposal-card[data-proposal-status="open"]').first().waitFor({ timeout: 45_000 });
+    const propCardB = studioB.locator('.proposal-card[data-proposal-status="open"]').first();
+    await propCardB.waitFor({ timeout: 45_000 });
+    await propCardB.locator('.cview-diff').waitFor({ timeout: 30_000 });
+    await propCardB.frameLocator('iframe.proposal-preview-frame').locator('#upgraded-title', { hasText: 'Chronolog Live Self-Hosted Widget v2' }).waitFor({ timeout: 60_000 });
+
+    // Tab B clicks Accept & Hot-Publish -> BOTH Tab A and Tab B hot-update to app rev 2!
+    await propCardB.locator('button[data-proposal-action="accept"]').click();
+    await studioA.locator('.proposal-card[data-proposal-status="accepted"]').first().waitFor({ timeout: 60_000 });
+    await studioA.locator('button[data-studio-tab="preview"]').click();
+    await studioA.locator('[data-live-rev="2"]').waitFor({ timeout: 60_000 });
+    await studioA.frameLocator('iframe.studio-live-frame').locator('#upgraded-title', { hasText: 'Chronolog Live Self-Hosted Widget v2' }).waitFor({ timeout: 60_000 });
+
+    // Direct VFS + CAS blobUrl asset import (zero server!)
+    await studioA.locator('button[data-studio-tab="files"]').click();
+    await studioA.locator('button[data-asset-action="import-svg"]').click();
+    await studioA.locator('img[data-asset-path="/shared/assets/cas-badge.svg"]').waitFor({ timeout: 30_000 });
+
+    console.log('# Desktop WM E2E PASSED: xterm.js shell & TUI, multiplayer Canvas2D + Fork, chronolog-view/v1 Data Explorer, Live Agentic Editing + Hot-Publish, and CAS blobUrl!');
   } catch (error) {
+    for (const ctx of contexts) {
+      for (const p of ctx.pages()) {
+        const diag = await p.evaluate(() => ({
+          status: document.getElementById('status')?.textContent ?? null,
+          studioStatus: document.querySelector('.studio-status')?.textContent ?? null,
+          cards: document.querySelectorAll('.proposal-card').length,
+          studioProposalsHtml: document.querySelector('.studio-proposals')?.innerHTML?.slice(0, 400) ?? null,
+          studioBox: document.querySelector('[data-win-kind="agent-studio"]')?.getBoundingClientRect?.()?.toJSON?.() ?? null,
+        })).catch(() => null);
+        if (diag) logs.push(`[diag] ${JSON.stringify(diag)}`);
+      }
+    }
     console.error('browser logs:', logs.slice(-60).join('\n'));
     console.error('agent events:', events.slice(-20).map(e => JSON.stringify(e)).join('\n'));
     if (agent?.stderr?.()) console.error('agent stderr:', agent.stderr());
