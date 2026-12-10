@@ -1,11 +1,13 @@
 import { existsSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { prepareHost } from '@tendriller/kit/helpers/prepare-host';
 import { initializePageData } from '@tendriller/kit/helpers/page-data';
 import { openNativePage } from '@tendriller/kit/native-page';
 import { definition, imports, topics } from './domain.mjs';
+import { LIVE_DIR } from './live.mjs';
 
 const COMMONS_MACHINE = 'commons';
 
@@ -32,6 +34,7 @@ async function setUpMachine(context) {
   const owner = await openNativePage(context, { definition, imports, topics, derive: 'submitters' });
   try {
     const app = owner.app;
+    await installLiveMachine(app, load, osRoot);
     if (app.session.authority?.latest().registers.bindings?.has(machineTopic(COMMONS_MACHINE))) return;
     // /shared exists from the start, so everyone can cd there
     if (!(await app.query('vfs', { query: 'stat', arguments: { path: '/shared' } }).catch(() => null))) {
@@ -49,5 +52,36 @@ async function setUpMachine(context) {
     await app.sync();
   } finally {
     await owner.close();
+  }
+}
+
+const CHUNK_BYTES = 192 * 1024;
+
+/**
+ * The live machine's code and emulator, on the drive under /system/live (administrators' files):
+ * each tab loads them from there to run the commons image itself (`live.mjs`). Bundled here with
+ * this install's esbuild from chronolog-os's sources.
+ */
+async function installLiveMachine(app, load, osRoot) {
+  const require = createRequire(import.meta.url);
+  const esbuild = await import('esbuild');
+  const nodeModules = dirname(dirname(require.resolve('esbuild/package.json')));
+  const { bundleLiveMachine } = await load('packages/sandbox/src/browser/bundle.mjs');
+  const { js, wasm } = await bundleLiveMachine({ esbuild: esbuild.default ?? esbuild, nodePaths: [nodeModules, join(osRoot, 'node_modules')] });
+  const write = async (command, args) => {
+    const op = await app.write('vfs', command, { command, arguments: args });
+    const done = await op.materialized();
+    if (done.outcome !== 'accepted') throw Object.assign(Error(`${command} ${args.path}: ${done.rejectionCode}`), { code: 'commons_live_install_failed' });
+  };
+  for (const dir of ['/system', LIVE_DIR]) {
+    if (!(await app.query('vfs', { query: 'stat', arguments: { path: dir } }).catch(() => null))) await write('mkdir', { path: dir });
+  }
+  for (const [name, bytes] of [['machine.js', new TextEncoder().encode(js)], ['reactor.wasm', wasm]]) {
+    const path = `${LIVE_DIR}/${name}`;
+    for (let offset = 0; offset < bytes.byteLength || offset === 0; offset += CHUNK_BYTES) {
+      const base64 = Buffer.from(bytes.subarray(offset, offset + CHUNK_BYTES)).toString('base64');
+      await write(offset === 0 ? 'writeFile' : 'append', { path, base64, ...(offset === 0 ? { mode: 0o644 } : {}) });
+      if (bytes.byteLength === 0) break;
+    }
   }
 }

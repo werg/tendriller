@@ -44,6 +44,9 @@
     .bad { color: var(--warn); }
     .machines { grid-column: 1 / -1; }
     .machine-head { display: flex; gap: .8rem; align-items: center; flex-wrap: wrap; }
+    .live { display: flex; gap: .5rem; align-items: center; margin-top: .6rem; }
+    .live-screen { background: #0b0906; color: #e8e0d0; border-radius: 10px; padding: .6rem .8rem; height: 28rem; overflow: auto; margin: .4rem 0 0; font: 12.5px/1.35 var(--mono); white-space: pre; outline: none; }
+    .live-screen:focus { box-shadow: 0 0 0 2px var(--accent); }
     .transcript { background: #0b0906; border-radius: 10px; padding: .6rem .8rem; max-height: 26rem; overflow: auto; display: grid; gap: .55rem; font: 12.5px/1.45 var(--mono); }
     .transcript .empty { font-family: inherit; }
     .entry { display: grid; gap: .1rem; }
@@ -83,6 +86,12 @@
         <input id="machine-cmd" maxlength="4000" autocomplete="off" spellcheck="false" placeholder="ls -la, uname -a, cc hello.c …" required />
         <button class="primary" id="machine-run">Run</button>
       </form>
+      <div class="live">
+        <button id="live-open" hidden>Open a live machine</button>
+        <button id="live-close" hidden>Close it</button>
+        <span class="muted" id="live-note"></span>
+      </div>
+      <pre id="live-screen" class="live-screen" tabindex="0" hidden></pre>
     </div>
     <section>
       <div class="panel" id="me-panel">
