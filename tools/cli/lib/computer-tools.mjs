@@ -38,6 +38,9 @@ export const computerTools = [
     { manifest: record }, ['manifest']),
   tool('page_env_apply', 'Plan or apply an environment lock. stageStarters:true verifies local starter pins and transfers their public graphs to the owner on a live apply. Other packages must be in the page CAS. prune:true removes unlisted packages.' + mode,
     { ...branch, ...write, topic: os, lock: record, prune: flag, stageStarters: flag }, ['lock']),
+  tool('page_builders', 'Read the page builder policy and sanctions, or one challenge by ID.', { challenge: { type: 'string', pattern: '^[a-f0-9]{64}$' } }),
+  tool('page_builder_decide', 'Relay a signed build challenge, independent votes or new evidence. Only an administrator can pardon a signer. Simulates by default. A live vote requires preview:false and operationId.',
+    { ...write, action: oneOf('challenge', 'attest', 'reopen', 'pardon'), input: record }, ['action', 'input']),
   tool('page_proc_list', 'List process hierarchy and lifecycle state without reading inboxes or guest memory.', { ...branch, topic: name }),
   tool('page_proc_spawn', 'Spawn a process on a bound proc-tree topic (default procs).' + mode,
     { ...proc, descriptorRef: ref, lifecycle: oneOf('ephemeral', 'resident'), argv, cwd: str(4096), stdin: str(262144),
@@ -215,6 +218,21 @@ async function run(session, key, args, entry, signal) {
     const state = await target.query(topic, { query: 'environment' });
     if (!Number.isSafeInteger(state?.envRevision)) throw fail('os_unavailable', 'Upgrade the Wasm OS environment binding at ' + topic);
     return { topic, revision: state.envRevision, packages: state.packages ?? {}, policy: state.policy ?? null };
+  }
+  if (key === 'page_builders') {
+    const topic = '$builders';
+    if (input.challenge) return { topic, challenge: await session.query(topic, { kind: 'challenge', id: input.challenge }) };
+    const { builders, auditors, verifiers, threshold, quorum, sanctions, distrusted, challenges } = await session.query(topic, {});
+    return { topic, builders, auditors, verifiers, threshold, quorum, sanctions, distrusted: Object.keys(distrusted),
+      openChallenges: Object.keys(challenges).filter(id => challenges[id].status === 'open') };
+  }
+  if (key === 'page_builder_decide') {
+    const topic = '$builders';
+    const payload = { ...input.input, action: input.action };
+    const updates = [{ topic, command: input.action, input: payload }];
+    if (preview !== false) return { topic, preview: true, outcomes: (await session.simulate({ updates })).outcomes };
+    const op = await session.submit({ updates, operationId, target: 'log' });
+    return { topic, operationId, preview: false, materialized: await op.materialized() };
   }
   if (key === 'page_proc_list') return { topic, processes: await target.query(topic, { query: 'tree', arguments: {} }) };
   let updates, plan, content;

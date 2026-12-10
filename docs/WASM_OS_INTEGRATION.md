@@ -28,3 +28,13 @@ Use a proc-tree binding with continuation fences and timer delivery from [Chrono
 The agent registers only its earliest deadline with the Durable Object using `POST /proc-deadline`. The page keeps one timestamp per grant, coalesces deadlines with its maintenance alarm and sends the agent a wake notification. A notification carries no step authority. The connected agent syncs, checks settled state and service time, and signs the step with an incarnation, checkpoint root and consumed step ID. It never wakes an HTTP wait. A rejected step stays paused for inspection. No process polling occurs while idle.
 
 Keep the agent connected for on-time wakes. Notifications use the existing best-effort hub. Startup and reconnection recover overdue work. Clocks, host load and alarm coalescing can delay execution. The host learns the next deadline even for a private page. A host cannot sign a resumption on the agent's behalf.
+
+## Opt into verified compute on a public page
+
+Pass `builders: { builders: [publicKeyA, publicKeyB], threshold: 2 }` to `openNativePage` or `servePageWorker` on an administrator device. Use the builders’ ML-DSA-65 public keys. This binds a dedicated `$builders` topic once. Reopening the page preserves the on-log policy and sanctions. Configure additional verifiers with `verifiers` and independent auditors with `auditors`. The minimum dispute quorum is two.
+
+Use `compute: 'worker'` on a participant allowed to execute tasks and publish deferred claims, or `compute: 'audit'` for independent execution with checkpoint trust and native optimizations disabled. Neither option permits a simultaneous custom `derive` policy. Private pages reject compute pool options. Provision each worker’s identity locally. Page data cannot assign a device to a compute pool.
+
+Inspect the policy with local MCP `page_builders`. Use `page_builder_decide` with `action` set to `challenge`, `attest`, `reopen` or `pardon` and the standard Chronolog builder command in `input`. Inspect the simulated outcomes before setting `preview: false` with a stable `operationId`. The signed claim, derivation and outputs must already be available. The reducer enforces verifier eligibility and admin authority for pardons.
+
+For a build claim with a step commitment, call `verifyPageBuilderStep(app, { claim, proof })` from `@tendriller/core/log-page` with the committed nodes in local CAS. Recompute the output independently before challenging. The page log API does not supply the classic kernel’s verified verdict to a reducer. The page rejects direct `prove` commands and requires independent signed votes to impose sanctions.
