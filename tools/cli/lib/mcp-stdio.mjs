@@ -2,6 +2,7 @@
 // stdin/stdout, serving every workspace page; each tool names its `page`.
 import { once } from 'node:events';
 import { discoverLogTools, invokeLogTool } from '@tendriller/core/tool-discovery';
+import { buildPageOnSandbox, inspectPageAst } from '@tendriller/core/sandbox-build';
 
 const PROTOCOL_VERSION = '2025-11-25';
 
@@ -33,6 +34,29 @@ const TOOL_SPECS = [
         attest: { anyOf: [{ type: 'boolean' }, { type: 'string', enum: ['deferred'] }] },
       },
       required: ['page', 'topic'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'page_build',
+    description: 'Build, lint, or AST-inspect a Tendriller page 100% on-sandbox inside an os/<name> Wasm OS reducer via /pkg/tendril-build (Oxc Wasm) with zero local esbuild or node_modules. Defaults to preview: true on an isolated ephemeral branch; returns canonical chronolog-tree/v1 treeRoot, files, and reducer lint diagnostics.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        page: PAGE,
+        topic: { type: 'string', minLength: 1, maxLength: 128 },
+        domain: { type: 'string', minLength: 1, maxLength: 64 },
+        pageDir: { type: 'string', minLength: 1, maxLength: 256 },
+        outDir: { type: 'string', minLength: 1, maxLength: 256 },
+        importmapPath: { type: 'string', maxLength: 256 },
+        minify: { type: 'boolean' },
+        lint: { type: 'boolean' },
+        lintOnly: { type: 'boolean' },
+        astPath: { type: 'string', minLength: 1, maxLength: 256 },
+        preview: { type: 'boolean' },
+        sourceFiles: { type: 'object', additionalProperties: { type: 'string' } },
+      },
+      required: ['page'],
       additionalProperties: false,
     },
   },
@@ -497,6 +521,30 @@ export async function handleStdioMcpMessage(pages, message, { signal } = {}) {
           ...(args.attest !== undefined ? { attest: args.attest } : {}),
         });
         return toolOk({ page: args.page, ...out });
+      }
+      if (name === 'page_build') {
+        if (typeof args.astPath === 'string' && args.astPath.trim()) {
+          const astOut = await inspectPageAst(session, {
+            ...(args.topic !== undefined ? { topic: args.topic } : {}),
+            ...(args.domain !== undefined ? { domain: args.domain } : {}),
+            path: args.astPath,
+          });
+          return toolOk({ page: args.page, ...astOut });
+        }
+        const built = await buildPageOnSandbox(session, {
+          ...(args.topic !== undefined ? { topic: args.topic } : {}),
+          ...(args.domain !== undefined ? { domain: args.domain } : {}),
+          ...(args.pageDir !== undefined ? { pageDir: args.pageDir } : {}),
+          ...(args.outDir !== undefined ? { outDir: args.outDir } : {}),
+          ...(args.importmapPath !== undefined ? { importmapPath: args.importmapPath } : {}),
+          ...(args.minify !== undefined ? { minify: args.minify } : {}),
+          ...(args.lint !== undefined ? { lint: args.lint } : {}),
+          ...(args.lintOnly !== undefined ? { lintOnly: args.lintOnly } : {}),
+          ...(args.sourceFiles !== undefined ? { sourceFiles: args.sourceFiles } : {}),
+          preview: args.preview !== false,
+        });
+        const { assets: _omitAssets, ...summary } = built;
+        return toolOk({ page: args.page, ...summary });
       }
       if (name === 'agents_list') {
         return toolOk({ page: args.page, ...await getRoster() });
