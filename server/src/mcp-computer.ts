@@ -1,6 +1,9 @@
 // Hosted connections are short-lived. Only declared routes on the currently authorized
 // application are addressable. Never turn a caller-provided topic into a raw submission.
-import type { ApplicationDefinition } from '@chronolog/peer-session';
+type Routes = {
+  commands: Readonly<Record<string, { topic: string; command: string }>>;
+  queries: Readonly<Record<string, { topic: string; query: string }>>;
+};
 
 export const hostedComputerTools = [
   { name: 'page_env_inspect', kind: 'query', operation: 'environment', description: 'Read the approved environment view on os/dev or a named OS.' },
@@ -17,7 +20,7 @@ type Access = { commands: string[] | null; queries: string[] | null };
 /** Match exactly one approved route, optionally selecting it by its public application name. */
 export function computerRoute(
   tool: ComputerTool,
-  definition: ApplicationDefinition | null,
+  definition: Routes | null,
   access: Access,
   params: Record<string, unknown>,
 ): string | null {
