@@ -37,7 +37,10 @@ export async function pageGroupDeclarations(root, slug) {
   for (const decl of Object.values(groups)) {
     for (const topic of decl.topics) {
       const binding = domain.topics?.[topic];
-      if (!binding) throw failure('group_topic_unknown', `groups.${decl.label} names topic ${topic}, which pages/${slug}'s domain does not define.`);
+      if (!binding) {
+        if (topic === 'source') continue;
+        throw failure('group_topic_unknown', `groups.${decl.label} names topic ${topic}, which pages/${slug}'s domain does not define.`);
+      }
       bindings[topic] = binding;
     }
   }

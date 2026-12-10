@@ -322,7 +322,11 @@ export const isPrivatePage = app => privateDomains(app).some(d => d.key === 'def
 export function privateReleaseExtensions(app) {
   return {
     methods: {
-      'privatePub.meta': () => ({ privateLog: isPrivatePage(app), paranoid: app.admissionMode === 'approval' }),
+      'privatePub.meta': () => ({
+        privateLog: isPrivatePage(app),
+        paranoid: app.admissionMode === 'approval',
+        hasPublicShell: Boolean(app.releases()?.main?.files && Object.hasOwn(app.releases().main.files, 'shell.mjs')),
+      }),
       'privatePub.publish': options => publishPrivateRelease(app, options ?? {}),
       'privatePub.list': () => ({ publicationsByGroup: readPrivateReleases(app) }),
       'privatePub.history': options => privateReleaseHistory(app, options ?? {}),

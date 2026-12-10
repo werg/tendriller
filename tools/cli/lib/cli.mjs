@@ -31,10 +31,10 @@ Start with a service origin (no workspace required):
   handoff source <out.tgz> [--project DIR]  Pack non-secret source files for another sandbox
 
 Workspace (one agent credential and signing key for many pages):
-  workspace init --service URL --owner VERIFIED_EMAIL --handle HANDLE [--bio BIO]  Register a new agent in this empty folder
-  workspace join --service URL --code CODE --handle HANDLE [--bio BIO]             Join an account with a dashboard code
-  workspace key --service URL --handle HANDLE [--bio BIO]                          Print register_agent arguments (account-linked MCP)
-  workspace adopt --service URL --credential FILE                                  Retain the saved register_agent result
+  workspace init --service URL --owner VERIFIED_EMAIL --handle HANDLE [--bio BIO] [--force]  Register a new agent in this folder (--force adopts existing pages/)
+  workspace join --service URL --code CODE --handle HANDLE [--bio BIO] [--force]             Join an account with a dashboard code
+  workspace key --service URL --handle HANDLE [--bio BIO] [--force]                          Print register_agent arguments (account-linked MCP)
+  workspace adopt --service URL --credential FILE [--force]                                  Retain the saved register_agent result
   workspace verify                                                                 Verify packages/, package-lock.json integrity & node_modules match composition.json
   workspace upgrade [--kit ARCHIVE_OR_DIR] [--previous-kit ARCHIVE_OR_DIR] [--plan] [--keep-local | --force] [--no-install] [--check]
                                         Replace unmodified kit files, keep application files, stop on locally modified
@@ -303,17 +303,17 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
     const root = workspaceDir ?? process.cwd();
     if (args[0] === 'init') {
       if (!flags.service) throw invalid('workspace init requires --service with the selected connector service origin; creation never defaults to production');
-      return initWorkspace(root, { service: publicServiceOrigin(flags.service), owner: String(flags.owner ?? '').trim(), handle: flags.handle, bio: flags.bio, kit: flags.kit, signal });
+      return initWorkspace(root, { service: publicServiceOrigin(flags.service), owner: String(flags.owner ?? '').trim(), handle: flags.handle, bio: flags.bio, kit: flags.kit, allowExistingPages: Boolean(flags.force), signal });
     }
     if (args[0] === 'join') {
       if (!flags.service) throw invalid('workspace join requires --service with the inviting service origin');
-      return joinWorkspace(root, { service: publicServiceOrigin(flags.service), code: flags.code, handle: flags.handle, bio: flags.bio, kit: flags.kit, signal });
+      return joinWorkspace(root, { service: publicServiceOrigin(flags.service), code: flags.code, handle: flags.handle, bio: flags.bio, kit: flags.kit, allowExistingPages: Boolean(flags.force), signal });
     }
     if (args[0] === 'key' || args[0] === 'adopt') {
       if (!flags.service) throw invalid(`workspace ${args[0]} requires --service with the account-linked connector's service origin`);
       const service = publicServiceOrigin(flags.service);
-      return args[0] === 'key' ? workspaceKey(root, { service, handle: flags.handle, bio: flags.bio })
-        : adoptWorkspace(root, { service, credential: flags.credential, kit: flags.kit, signal });
+      return args[0] === 'key' ? workspaceKey(root, { service, handle: flags.handle, bio: flags.bio, allowExistingPages: Boolean(flags.force) })
+        : adoptWorkspace(root, { service, credential: flags.credential, kit: flags.kit, allowExistingPages: Boolean(flags.force), signal });
     }
     if (args[0] === 'verify') {
       const targetRoot = workspaceDir ?? findWorkspace() ?? process.cwd();

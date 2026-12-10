@@ -7,9 +7,12 @@
 //   topics      the topic bindings: `{ module, export?, initialState?, config?, domain? }`
 //   groups      the declared key groups: `{ members, agents?, topics?, policy? }`
 //
-// The module's other exports are code the page's own files import (a view, a reducer source, a
-// helper): functions and module-source strings. A value that is data (an object, an array, a
-// number, a boolean) can only be a setting for the host, so it is refused.
+// The module's other exports are code or constants the page's own files import (a view, a reducer
+// source, a helper, or an UPPER_SNAKE_CASE constant like `MAX_LENGTH`): functions, strings, and
+// UPPER_SNAKE_CASE constants. Any lowercase/camelCase data export (an object, array, number, or
+// boolean) could be a setting intended for the host, so it is refused by name.
+
+const APP_CONSTANT = /^[A-Z][A-Z0-9_]+$/u;
 
 /** Declarations a page log reads from `domain.mjs`, with the fields each may carry. */
 export const PAGE_DOMAIN_DECLARATIONS = Object.freeze({
@@ -25,7 +28,7 @@ const quoted = name => `'${name}'`;
 
 const unknownExport = (slug, name) => failure('DOMAIN_EXPORT_UNKNOWN',
   `${slug ? `pages/${slug}/` : ''}domain.mjs exports ${quoted(name)}, which page logs do not support. A page log reads ${Object.keys(PAGE_DOMAIN_DECLARATIONS).join(', ')} from it; ` +
-  'its other exports must be functions or module source strings that the page\'s own files import.');
+  'its other exports must be functions, strings, or UPPER_SNAKE_CASE constants that the page\'s own files import.');
 const unknownField = (slug, what, name) => failure('DOMAIN_EXPORT_UNKNOWN',
   `${slug ? `pages/${slug}/` : ''}domain.mjs ${what} sets ${quoted(name)}, which page logs do not support. Remove it, or move it into the reducer module the page pins.`);
 
@@ -38,7 +41,7 @@ export function assertPageDomain(domain, { slug = '' } = {}) {
   for (const [name, value] of Object.entries(domain ?? {})) {
     if (name === 'default') throw unknownExport(slug, name);
     if (!Object.hasOwn(PAGE_DOMAIN_DECLARATIONS, name)) {
-      if (typeof value !== 'function' && typeof value !== 'string') throw unknownExport(slug, name);
+      if (typeof value !== 'function' && typeof value !== 'string' && !APP_CONSTANT.test(name)) throw unknownExport(slug, name);
       continue;
     }
     const fields = PAGE_DOMAIN_DECLARATIONS[name];

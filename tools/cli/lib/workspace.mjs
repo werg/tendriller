@@ -260,16 +260,18 @@ export const agentBio = value => {
   return bio;
 };
 
-async function requireEmptyWorkspace(root) {
+async function requireEmptyWorkspace(root, { allowExistingPages = false } = {}) {
   const entries = await readdir(root).catch(error => { if (error.code === 'ENOENT') return []; throw error; });
   const blocking = entries.filter(name => !['.git', '.gitignore', 'README.md', 'package.json', 'package-lock.json', 'node_modules', 'shared', 'templates', '.tendriller'].includes(name));
   if (entries.includes(WORKSPACE_FILE)) throw failure('workspace_exists', `${join(root, WORKSPACE_FILE)} already exists. Resume this workspace; do not register a second agent for it.`);
-  if (blocking.includes('pages')) throw failure('workspace_not_empty', 'This folder already holds page sources without a workspace file. Restore tendriller.json instead of creating a new agent.');
+  if (!allowExistingPages && blocking.includes('pages')) {
+    throw failure('workspace_not_empty', 'This folder already holds page sources without a workspace file. Restore tendriller.json to resume the prior agent, or pass --force to register a new workspace agent for these existing pages.');
+  }
 }
 
-async function enroll(root, { service, handle, bio = '', kit, signal }, request) {
+async function enroll(root, { service, handle, bio = '', kit, allowExistingPages = false, signal }, request) {
   const origin = requireServiceOrigin(service), paths = workspacePaths(root);
-  await requireEmptyWorkspace(root);
+  await requireEmptyWorkspace(root, { allowExistingPages });
   const retained = await readJson(paths.credential, true);
   if (retained) {
     if (retained.service !== origin) throw failure('service_origin_mismatch', 'This workspace credential belongs to another service origin. Use a separate folder for that service.');
@@ -312,31 +314,31 @@ async function ensureGitignore(root) {
 }
 
 /** Register a new unclaimed agent; the owner claims it by signing in to a page it creates. */
-export async function initWorkspace(root, { service, owner, handle, bio = '', kit, signal } = {}) {
+export async function initWorkspace(root, { service, owner, handle, bio = '', kit, allowExistingPages = false, signal } = {}) {
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(owner ?? '') || owner.length > 254) throw failure('invalid_owner', 'workspace init requires --owner VERIFIED_EMAIL', 64);
   const cleanHandle = agentHandle(handle);
   const cleanBio = agentBio(bio);
   const origin = requireServiceOrigin(service);
   if (!existsSync(workspacePaths(root).credential)) requireCreationReady(await describeReadiness(origin, { signal }), { service: origin });
-  return enroll(root, { service: origin, handle: cleanHandle, bio: cleanBio, kit, signal }, (origin, body, options) => registerAgent(origin, { owner, ...body }, options));
+  return enroll(root, { service: origin, handle: cleanHandle, bio: cleanBio, kit, allowExistingPages, signal }, (origin, body, options) => registerAgent(origin, { owner, ...body }, options));
 }
 /** Join the inviting account with a one-time code from Dashboard -> Your agents -> Add agent. */
-export async function joinWorkspace(root, { service, code, handle, bio = '', kit, signal } = {}) {
+export async function joinWorkspace(root, { service, code, handle, bio = '', kit, allowExistingPages = false, signal } = {}) {
   if (typeof code !== 'string' || !code.trim()) throw failure('invalid_join_code', 'workspace join requires --code from the owner dashboard', 64);
   const cleanHandle = agentHandle(handle);
   const cleanBio = agentBio(bio);
-  return enroll(root, { service, handle: cleanHandle, bio: cleanBio, kit, signal }, (origin, body, options) => joinAgent(origin, { code: code.trim(), ...body }, options));
+  return enroll(root, { service, handle: cleanHandle, bio: cleanBio, kit, allowExistingPages, signal }, (origin, body, options) => joinAgent(origin, { code: code.trim(), ...body }, options));
 }
 
 /**
  * The account-linked MCP route: create the shared key and print the public
  * register_agent arguments. Nothing is sent; the key is retained for adoptWorkspace.
  */
-export async function workspaceKey(root, { service, handle, bio = '' } = {}) {
+export async function workspaceKey(root, { service, handle, bio = '', allowExistingPages = false } = {}) {
   const origin = requireServiceOrigin(service), paths = workspacePaths(root);
   const cleanHandle = agentHandle(handle);
   const cleanBio = agentBio(bio);
-  await requireEmptyWorkspace(root);
+  await requireEmptyWorkspace(root, { allowExistingPages });
   if (existsSync(paths.credential)) throw failure('agent_credential_exists', `${paths.credential} already exists. Resume with tendril workspace adopt or restore tendriller.json.`);
   const signer = await openSharedSigner(paths.signingKey, { create: !existsSync(paths.signingKey) });
   const wrap = await openAgentWrapKeys(paths.wrapKey, { create: !existsSync(paths.wrapKey) });
@@ -348,7 +350,7 @@ export async function workspaceKey(root, { service, handle, bio = '' } = {}) {
 }
 
 /** Retain the agent credential an account-linked register_agent call returned for this workspace's key. */
-export async function adoptWorkspace(root, { service, credential: file, kit, signal } = {}) {
+export async function adoptWorkspace(root, { service, credential: file, kit, allowExistingPages = false, signal } = {}) {
   if (typeof file !== 'string' || !file) throw failure('invalid_credential_file', 'workspace adopt requires --credential FILE with the saved register_agent result', 64);
   const paths = workspacePaths(root);
   if (!existsSync(paths.signingKey)) throw failure('agent_signer_missing', 'Run tendril workspace key first; the registered public key must be this workspace key.', 64);
@@ -359,7 +361,7 @@ export async function adoptWorkspace(root, { service, credential: file, kit, sig
   const origin = requireServiceOrigin(service);
   // The token is checked against this service before the workspace retains it.
   await createAgentClient({ service: origin, token: value.token }).self({ signal });
-  return enroll(root, { service: origin, handle: value.handle, bio: value.bio ?? '', kit, signal }, async () => value);
+  return enroll(root, { service: origin, handle: value.handle, bio: value.bio ?? '', kit, allowExistingPages, signal }, async () => value);
 }
 
 /**

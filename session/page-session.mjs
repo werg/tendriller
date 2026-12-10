@@ -88,7 +88,7 @@ export function describeDefinition(definition) {
  * is the page's configured application identity (the runtime selects the backend by it); it
  * defaults to the log's id. `definition` (the app's commands and queries) answers `describe()`.
  */
-export function pageSession(session, { applicationId = session.applicationId, definition = null } = {}) {
+export function pageSession(session, { applicationId = session.applicationId, definition = null, extensions = session.extensions ?? null } = {}) {
   const identity = Object.freeze({ publicKey: session.publicKeyHex });
   const describe = async () => {
     if (definition === null) throw Object.assign(Error('This page has no application definition: its commands and queries are not declared'), { code: 'APPLICATION_DEFINITION_MISSING' });
@@ -106,9 +106,9 @@ export function pageSession(session, { applicationId = session.applicationId, de
   }) : unavailableSignals(session);
   const methods = new Map();
   // The page's key groups, as its owner serves them (`groups.*`): who reads a topic, and whether this device does
-  const groups = session.extensions?.call ? Object.freeze({
-    status: () => session.extensions.call('groups.status', []),
-    visibility: target => session.extensions.call('groups.visibility', [typeof target === 'object' && target?.group ? { group: target.group } : target]),
+  const groups = extensions?.call ? Object.freeze({
+    status: () => extensions.call('groups.status', []),
+    visibility: target => extensions.call('groups.visibility', [typeof target === 'object' && target?.group ? { group: target.group } : target]),
   }) : undefined;
   // A write's inspection names the page's application identity, as the session does (the log
   // reports its own id): page helpers check that a write belongs to the session they read
@@ -138,6 +138,7 @@ export function pageSession(session, { applicationId = session.applicationId, de
       if (property === 'applicationId') return applicationId;
       if (property === 'operations') return operations;
       if (property === 'signals') return signals;
+      if (property === 'extensions' && extensions) return extensions;
       if (property === 'groups' && groups) return groups;
       if (property === 'changes') return (options = {}) => changeStream(target, options);
       if (property === 'status') return pageStatus(target);

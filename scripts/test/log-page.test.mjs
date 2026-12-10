@@ -1001,7 +1001,7 @@ test('private releases: the owner seals the app as the page group\'s content; me
   const open = account => openLogPage({ base: BASE, store: new MemoryBytesStore(), imports: groupImports, topics: groupTopics, groups, builtins, syncIntervalMs: 0, fetch: host.fetchAs(account) });
   const owner = await open('acct:owner');
   const ext = privateReleaseExtensions(owner.app);
-  assert.deepEqual(ext.methods['privatePub.meta'](), { privateLog: true, paranoid: false });
+  assert.deepEqual(ext.methods['privatePub.meta'](), { privateLog: true, paranoid: false, hasPublicShell: false });
   const text = value => new TextEncoder().encode(value);
   const big = new Uint8Array(700 * 1024).fill(7);
   const app = [
@@ -1065,6 +1065,23 @@ test('private releases: the owner seals the app as the page group\'s content; me
   const read = await privateReleaseExtensions(again.app).methods['privatePub.open']({ release: supervisor });
   assert.equal(new TextDecoder().decode(read.files[0].bytes), 'ONLY_THE_OWNER');
   for (const s of [again, guest, owner]) await s.app.close();
+});
+
+test('declared groups: placing source in a declared group keeps it out of app and private from guests', { timeout: 60_000 }, async () => {
+  const host = pageHost();
+  const builtins = createBuiltinRuntime();
+  const groupImports = { ...imports, 'app/settings': imports['app/notes'] };
+  const groupTopics = { ...topics, settings: { module: 'app/settings', initialState: [] } };
+  const groups = { owner: { members: ['owner'], topics: ['settings', 'source'] } };
+  const open = account => openLogPage({ base: BASE, store: new MemoryBytesStore(), imports: groupImports, topics: groupTopics, groups, builtins, syncIntervalMs: 0, fetch: host.fetchAs(account) });
+  const owner = await open('acct:owner');
+  const appDomain = owner.app.genesis.domains.find(d => d.domain === 'app');
+  const ownerDomain = owner.app.genesis.domains.find(d => d.domain === 'g-owner');
+  assert.equal(appDomain.topics.includes('source'), false, 'source is not duplicated in default app domain');
+  assert.equal(ownerDomain.topics.includes('source'), true, 'source lives exclusively in g-owner');
+  assert.equal(owner.app.groupOfTopic('source'), owner.app.groupOfTopic('settings'));
+  assert.notEqual(owner.app.groupOfTopic('source'), owner.app.groupOfTopic('notes'));
+  await owner.app.close();
 });
 
 test('a private page rolls back to an earlier private release through the owner extensions, keeping its bytes', { timeout: 120_000 }, async () => {

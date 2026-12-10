@@ -262,9 +262,16 @@ test('Agentic DX E2E: discovery, handle guardrails, prepare-before-claim, select
     cwd: app, preload, cli,
     args: ['hub', 'join', '--page', 'hub', '--repo', repoDir, '--agent-session', 's-build', '--handle', 'build-captain', '--harness', 'antigravity', '--title', 'Release build', '--channel', 'main'],
   });
-  await humanApp.sync();
-  const initialView = await humanHub.view();
-  const activeHandles = initialView.activeSessions.map(s => s.handle).sort();
+  // Wait for both hub-join commands to sync from the daemon to the log service and materialize in humanApp.
+  let activeHandles = [];
+  const joinDeadline = Date.now() + 15_000;
+  while (Date.now() < joinDeadline) {
+    await humanApp.sync().catch(() => {});
+    const view = await humanHub.view();
+    activeHandles = view.activeSessions.map(s => s.handle).sort();
+    if (activeHandles.length === 2 && activeHandles[0] === 'build-captain' && activeHandles[1] === 'review-pilot') break;
+    await new Promise(r => setTimeout(r, 200));
+  }
   assert.deepEqual(activeHandles, ['build-captain', 'review-pilot'], 'both distinct agent sessions must be active in hub');
 
   // 5. Selective `@handle` wakeup & routine-update silence:

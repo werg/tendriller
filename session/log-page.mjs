@@ -106,7 +106,7 @@ export function pageLogDomains({ topics, privateLog, group, groups = {}, groupId
   if (declared.length && !privateLog) throw Object.assign(Error('A public page has no key groups: declare groups on a private page'), { code: 'PAGE_LOG_GROUPS_PUBLIC' });
   for (const decl of declared) {
     for (const topic of decl.topics) {
-      if (!Object.hasOwn(topics, topic)) throw Object.assign(Error(`groups.${decl.label} names topic ${topic}, which the page does not define`), { code: 'PAGE_LOG_GROUP_TOPIC_UNKNOWN' });
+      if (topic !== PAGE_SOURCE_TOPIC && !Object.hasOwn(topics, topic)) throw Object.assign(Error(`groups.${decl.label} names topic ${topic}, which the page does not define`), { code: 'PAGE_LOG_GROUP_TOPIC_UNKNOWN' });
     }
   }
   const grouped = groupedTopics(groups);
@@ -124,8 +124,12 @@ export function pageLogDomains({ topics, privateLog, group, groups = {}, groupId
     named.set(domain, [...(named.get(domain) ?? []), name]);
   }
   // Every page log has a `source` topic for its Git repository (contract/source.mjs), bound on
-  // first use: public on a public page, under the page's key on a private one
-  const defaults = [...new Set([...names.filter(n => !grouped.has(n) && topics[n]?.domain === undefined), PAGE_SOURCE_TOPIC])].sort();
+  // first use: public on a public page, under the page's key on a private one — unless a declared
+  // group explicitly owns `source`, in which case it folds in that group's domain only.
+  const defaults = [...new Set([
+    ...names.filter(n => !grouped.has(n) && topics[n]?.domain === undefined),
+    ...(grouped.has(PAGE_SOURCE_TOPIC) ? [] : [PAGE_SOURCE_TOPIC]),
+  ])].sort();
   const label = privateLog ? group : 'public';
   return [
     { domain: 'app', label, isDefaultDomain: true, topics: defaults, order: 'authored' },

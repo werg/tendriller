@@ -154,7 +154,15 @@ export async function openNativePage(context, { definition, imports, topics, pri
   const links = logPeerExtensions(rtc);
   const served = { ...extensions, methods: { ...extensions.methods, 'rtc.links': links.methods['rtc.links'] }, access: { ...extensions.access, 'rtc.links': 'read' },
     subscribe: emit => { const stopPage = extensions.subscribe(emit), stopLinks = links.subscribe(emit); return () => { stopPage(); stopLinks(); }; } };
-  const paged = pageSession(app, { applicationId: context.page.applicationId, definition: definition ?? null });
+  const localExtensions = Object.freeze({
+    async call(name, args = []) {
+      const fn = served.methods[name];
+      if (typeof fn !== 'function') throw Object.assign(Error(`Unknown extension method: ${name}`), { code: 'EXTENSION_UNKNOWN' });
+      return fn(...(Array.isArray(args) ? args : []));
+    },
+    subscribe: listener => served.subscribe(listener),
+  });
+  const paged = pageSession(app, { applicationId: context.page.applicationId, definition: definition ?? null, extensions: localExtensions });
   const session = definition ? bindApplicationSession(paged, definition) : paged;
   let closing;
   return {
