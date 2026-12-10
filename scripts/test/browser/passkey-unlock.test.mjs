@@ -117,6 +117,16 @@ test('a new device opens the page with the account passkey while no member is on
   await ownerTab.goto(w.pageUrl);
   await chooseSeparateAccess(ownerTab);
   await canAuthor(ownerTab);
+  // Central access is on by default: the host would seal the page keys to the phone itself, and whether
+  // it does before the phone renders its passkey offer is a race. This test is about the passkey, so the
+  // owner turns central access off first (the host forgets its keyring secret and delivers nothing).
+  const central = await ownerTab.evaluate(async () => {
+    const url = new URL('_tendril/log/central-access', location.href);
+    const off = await fetch(url, { method: 'DELETE', credentials: 'same-origin' });
+    if (!off.ok) return { error: off.status };
+    return (await fetch(url, { credentials: 'same-origin', cache: 'no-store' })).json();
+  });
+  assert.equal(central.state, 'off', `central access is off: ${JSON.stringify(central)}`);
   await ownerTab.locator('#note').fill('Written on the laptop');
   await ownerTab.locator('#submit').click();
   await notes(ownerTab).filter({ hasText: 'Written on the laptop' }).waitFor({ timeout: 60_000 });
@@ -159,7 +169,17 @@ test('a new device opens the page with the account passkey while no member is on
   await phoneTab.goto(w.pageUrl);
   await phoneTab.evaluate(() => { location.hash = '#/system/devices'; });
   const unlock = devices(phoneTab).locator('.passkey-unlock[data-passkey="unlock"]');
-  await unlock.waitFor({ timeout: 90_000 });
+  await unlock.waitFor({ timeout: 90_000 }).catch(async error => {
+    await phoneTab.screenshot({ path: join(shots, 'phone-unlock-failure.png'), fullPage: true }).catch(() => {});
+    const seen = await phoneTab.evaluate(async () => {
+      const s = window.tendril?.application?.backend;
+      const a = await s?.extensions?.call('admission.state', []).catch(e => String(e));
+      return { status: s?.status, phase: a?.phase, member: a?.members?.some(m => m.self), waiting: a?.waitingForKeys, awaiting: a?.awaitingKeys,
+        epochs: a?.keyEpochs, keyrings: a?.keyrings, passkeyUnlock: a?.passkeyUnlock, keyringUnlock: a?.keyringUnlock,
+        card: document.querySelector('.passkey-unlock')?.dataset.passkey };
+    }).catch(e => String(e));
+    throw Object.assign(error, { message: `${error.message}\n${JSON.stringify(seen)}` });
+  });
   assert.match(await devices(phoneTab).locator('.admission-banner').innerText(), /With a passkey, your new devices open this page instantly\./u);
   const phoneBroker = phoneTab.frameLocator('.passkey-unlock iframe.passkey-broker');
   await phoneBroker.locator('#passkey', { hasText: 'Open with passkey' }).waitFor();
