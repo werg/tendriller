@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+  <meta name="theme-color" content="#0f172a" />
+  <title>Chronolog Workspace</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #080b12;
+      --surface: #111827;
+      --surface-2: #1a2335;
+      --line: #27344a;
+      --ink: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #f59e0b;
+      --cyan: #22d3ee;
+      --ok: #34d399;
+      --warn: #fb7185;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--ink); font: 13.5px/1.45 ui-sans-serif, system-ui, -apple-system, sans-serif; }
+    body { display: grid; grid-template-rows: auto 1fr; }
+
+    #topbar {
+      display: flex; align-items: center; gap: .45rem; flex-wrap: wrap;
+      padding: .5rem .8rem; background: rgba(15, 23, 42, .94); border-bottom: 1px solid var(--line);
+    }
+    #topbar h1 { margin: 0 .4rem 0 0; font-size: .95rem; font-weight: 700; display: flex; align-items: center; gap: .35rem; }
+    #topbar .spacer { flex: 1; }
+    #status { color: var(--muted); font-size: 12px; font-family: var(--mono); }
+    button, input, textarea, select {
+      font: inherit; color: var(--ink); background: var(--surface-2);
+      border: 1px solid var(--line); border-radius: 7px; padding: .3rem .6rem;
+    }
+    button { cursor: pointer; transition: border-color .12s, background .12s; }
+    button:hover:not(:disabled) { border-color: var(--accent); }
+    button.primary { background: #b45309; border-color: var(--accent); color: #fff; }
+    button.on { border-color: var(--cyan); color: var(--cyan); }
+    button:disabled { opacity: .45; cursor: not-allowed; }
+
+    #shell-layout {
+      display: grid; grid-template-columns: 232px 1fr; height: 100%; min-height: 0;
+    }
+
+    /* Sidebar window navigator */
+    #sidebar {
+      display: flex; flex-direction: column; gap: .6rem; padding: .65rem;
+      background: rgba(15, 23, 42, .72); border-right: 1px solid var(--line); overflow: auto;
+    }
+    .side-head {
+      display: flex; align-items: center; justify-content: space-between;
+      font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--muted);
+    }
+    #win-list { display: flex; flex-direction: column; gap: .3rem; }
+    .win-nav-item {
+      display: flex; align-items: center; gap: .35rem; width: 100%; text-align: left;
+      padding: .38rem .5rem; border-radius: 8px; background: var(--surface); border: 1px solid var(--line);
+      font-family: var(--mono); font-size: 12px;
+    }
+    .win-nav-item.active { border-color: var(--accent); background: rgba(245, 158, 11, .12); }
+    .win-nav-item.local.active { border-color: var(--cyan); background: rgba(34, 211, 238, .12); }
+    .win-nav-label { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .win-nav-dot { width: 7px; height: 7px; border-radius: 999px; flex: none; }
+    .win-nav-dot.local { background: var(--cyan); }
+    .win-nav-dot.shared { background: var(--accent); }
+
+    /* Non-overlapping side-by-side / focus workspace */
+    #desktop {
+      display: grid; gap: .65rem; padding: .65rem; height: 100%; min-height: 0; overflow: auto;
+      grid-template-columns: repeat(auto-fit, minmax(430px, 1fr));
+      grid-auto-rows: minmax(340px, 1fr);
+      background:
+        radial-gradient(circle at 20% 20%, rgba(245, 158, 11, .05), transparent 44%),
+        radial-gradient(circle at 80% 80%, rgba(34, 211, 238, .05), transparent 46%);
+    }
+    #desktop.layout-focus {
+      grid-template-columns: 1fr;
+      grid-auto-rows: 1fr;
+    }
+
+    #empty-hint {
+      grid-column: 1 / -1; display: grid; place-items: center; color: var(--muted); text-align: center; padding: 2rem;
+    }
+    #empty-hint p { max-width: 34rem; background: rgba(17, 24, 39, .84); border: 1px solid var(--line); border-radius: 12px; padding: 1rem 1.25rem; }
+
+    .wm-window {
+      display: grid; grid-template-rows: auto 1fr; min-height: 0; min-width: 0;
+      background: rgba(17, 24, 39, .96); border: 1px solid var(--line); border-radius: 10px;
+      overflow: hidden;
+    }
+    .wm-window.local { border-color: rgba(34, 211, 238, .48); }
+    .wm-window.shared { border-color: rgba(245, 158, 11, .36); }
+    .wm-window.focused { box-shadow: 0 0 0 1px var(--accent); }
+    .wm-window.local.focused { box-shadow: 0 0 0 1px var(--cyan); }
+    .wm-titlebar {
+      display: flex; align-items: center; gap: .4rem; padding: .38rem .55rem;
+      background: rgba(26, 35, 53, .92); border-bottom: 1px solid var(--line); user-select: none;
+    }
+    .wm-title { font-weight: 600; font-size: 12.5px; font-family: var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; }
+    .wm-badge {
+      font-size: 10.5px; font-family: var(--mono); padding: .08rem .38rem; border-radius: 999px;
+      border: 1px solid var(--line); color: var(--muted);
+    }
+    .wm-badge.local { border-color: var(--cyan); color: var(--cyan); }
+    .wm-badge.shared { border-color: var(--accent); color: var(--accent); }
+    .wm-titlebar button { padding: .12rem .42rem; font-size: 11.5px; border-radius: 6px; }
+    .wm-body { position: relative; overflow: hidden; display: flex; flex-direction: column; min-height: 0; }
+
+    /* Terminal widget */
+    .cterm { display: grid; grid-template-rows: 1fr auto auto; height: 100%; background: #070a10; font-family: var(--mono); font-size: 12.5px; }
+    .cterm-screen { overflow: auto; padding: .55rem .7rem; display: flex; flex-direction: column; gap: .35rem; }
+    .cterm-block { display: grid; gap: .12rem; }
+    .cterm-line-head { display: flex; justify-content: space-between; gap: .5rem; }
+    .cterm-cmd { color: var(--accent); }
+    .cterm-meta { color: var(--muted); font-size: 11px; }
+    .cterm-pre { margin: 0; white-space: pre-wrap; word-break: break-word; color: #e2e8f0; line-height: 1.42; }
+    .cterm-pre.err { color: var(--warn); }
+    .cterm-hint { padding: .2rem .7rem; font-size: 11.5px; color: var(--cyan); background: #0f172a; border-top: 1px solid var(--line); }
+    .cterm-input-row { display: flex; align-items: center; gap: .4rem; padding: .35rem .55rem; border-top: 1px solid var(--line); background: #0c111b; }
+    .cterm-prompt { color: var(--ok); white-space: nowrap; font-weight: 600; }
+    .cterm-input { flex: 1; border: none; background: transparent; padding: .15rem .2rem; outline: none; font-family: var(--mono); font-size: 12.5px; }
+
+    /* Canvas app */
+    .canvas-app { display: grid; grid-template-rows: auto 1fr; height: 100%; background: #0d1017; }
+    .canvas-toolbar { display: flex; align-items: center; gap: .35rem; flex-wrap: wrap; padding: .35rem .5rem; border-bottom: 1px solid var(--line); background: #131926; }
+    .canvas-toolbar button { padding: .16rem .45rem; font-size: 11.5px; }
+    .canvas-toolbar .swatch { width: 18px; height: 18px; padding: 0; border-radius: 999px; border: 2px solid transparent; }
+    .canvas-toolbar .swatch.on { border-color: #fff; transform: scale(1.12); }
+    .canvas-meta { margin-left: auto; color: var(--muted); font-family: var(--mono); font-size: 11px; }
+    .canvas-surface { display: block; width: 100%; height: 100%; cursor: crosshair; touch-action: none; }
+
+    /* Editor + Preview + Procs */
+    .pane-pad { padding: .6rem; display: grid; gap: .45rem; height: 100%; overflow: auto; align-content: start; }
+    .pane-row { display: flex; gap: .4rem; align-items: center; flex-wrap: wrap; }
+    .code-area { width: 100%; min-height: 9.5rem; flex: 1; font-family: var(--mono); font-size: 12.5px; background: #070a10; resize: none; }
+    .proc-table { width: 100%; border-collapse: collapse; font-family: var(--mono); font-size: 12px; }
+    .proc-table th, .proc-table td { text-align: left; padding: .3rem .4rem; border-bottom: 1px solid var(--line); }
+    .proc-table th { color: var(--muted); font-weight: 600; }
+  </style>
+</head>
+<body>
+  <header id="topbar">
+    <h1><span>🖥️</span><span id="title">Chronolog Workspace</span></h1>
+    <button type="button" id="open-local-shell">+ Shell (Local)</button>
+    <button type="button" id="open-shared-shell" disabled>+ Shell (Shared)</button>
+    <button type="button" id="open-tui" class="primary" disabled>+ Interactive TUI</button>
+    <button type="button" id="open-canvas" class="primary" disabled>+ Canvas App</button>
+    <button type="button" id="open-editor" disabled>+ Code &amp; Build</button>
+    <button type="button" id="open-procs">+ Procs</button>
+    <button type="button" id="layout-toggle" disabled>Layout: Split</button>
+    <span class="spacer"></span>
+    <span id="status">Opening…</span>
+  </header>
+  <div id="shell-layout">
+    <aside id="sidebar">
+      <div class="side-head"><span>Windows</span><span id="win-count">0</span></div>
+      <div id="win-list"></div>
+      <div class="side-head" style="margin-top:.5rem"><span>Presence</span></div>
+      <div id="presence-list" class="cterm-meta">No remote peers yet</div>
+    </aside>
+    <main id="desktop">
+      <div id="empty-hint">
+        <p>Launch windows side-by-side or switch between them from the sidebar — <strong>Local Shell</strong> (ephemeral <code>session.branch()</code>, 0 log writes), <strong>Interactive TUI</strong> (Asyncify WASI), <strong>Canvas App</strong> (Canvas2D display-list Wasm + O(1) CoW <strong>Fork</strong>), or <strong>Code &amp; Build</strong> (in-browser Oxc Wasm).</p>
+      </div>
+    </main>
+  </div>
+  <script type="module" src="./page.mjs"></script>
+</body>
+</html>
