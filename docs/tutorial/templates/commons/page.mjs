@@ -597,10 +597,48 @@ async function boot() {
     } catch (error) { say(`Not posted: ${explain(error)}.`); }
     finally { $('post-button').disabled = false; }
   });
+  const cmdHistKey = `commons-cmd-hist:${configuration.pageId}`;
+  let cmdHist = stored(cmdHistKey, []);
+  let cmdHistIdx = cmdHist.length;
+  $('machine-cmd').addEventListener('keydown', async event => {
+    const input = $('machine-cmd');
+    if (event.key === 'ArrowUp' && cmdHist.length > 0) {
+      event.preventDefault();
+      cmdHistIdx = Math.max(0, cmdHistIdx - 1);
+      input.value = cmdHist[cmdHistIdx] ?? '';
+    } else if (event.key === 'ArrowDown' && cmdHist.length > 0) {
+      event.preventDefault();
+      cmdHistIdx = Math.min(cmdHist.length, cmdHistIdx + 1);
+      input.value = cmdHist[cmdHistIdx] ?? '';
+    } else if (event.key === 'Tab') {
+      event.preventDefault();
+      const text = input.value;
+      const parts = text.split(/\s+/u);
+      const token = parts[parts.length - 1] ?? '';
+      const slash = token.lastIndexOf('/');
+      const dirPart = slash >= 0 ? token.slice(0, slash + 1) : '';
+      const prefix = slash >= 0 ? token.slice(slash + 1) : token;
+      const baseMnt = dirPart.startsWith('/mnt') ? dirPart : (dirPart.startsWith('/') ? `/mnt${dirPart}` : `${cwdOf(machine).replace(/\/+$/u, '')}/${dirPart}`);
+      const vfsDir = baseMnt.replace(/^\/mnt/u, '').replace(/\/+$/u, '') || '/';
+      const view = await session.readView();
+      try {
+        const list = await readdir(view, vfsDir).catch(() => []);
+        const hits = list.map(e => (e.kind === 'dir' ? `${e.name}/` : e.name)).filter(n => n.startsWith(prefix));
+        if (hits.length === 1) input.value = `${text.slice(0, text.length - token.length)}${dirPart}${hits[0]}`;
+        else if (hits.length > 1) say(`Tab matches: ${hits.slice(0, 10).join('  ')}`);
+      } finally { view.release?.(); }
+    }
+  });
   $('machine-form').addEventListener('submit', event => {
     event.preventDefault();
     const cmd = $('machine-cmd').value.trim();
     if (!cmd) return;
+    if (cmdHist[cmdHist.length - 1] !== cmd) {
+      cmdHist.push(cmd);
+      cmdHist = cmdHist.slice(-100);
+      localStorage.setItem(cmdHistKey, JSON.stringify(cmdHist));
+    }
+    cmdHistIdx = cmdHist.length;
     $('machine-cmd').value = '';
     void runOnMachine(machine, cmd);
   });

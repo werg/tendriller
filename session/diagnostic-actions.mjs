@@ -125,6 +125,7 @@ export const EXACT = Object.freeze({
   PRIVATE_OP_MUST_BE_ENCRYPTED: 'On a private log an application operation must be encrypted. Submit it with the default (encrypted) visibility; only control topics are public.',
   CONTROL_OP_MUST_BE_PUBLIC: 'Control topics ($reducers, $admission, $seals, ...) are public control operations. Submit this one with public visibility.',
   CONTROL_OP_TOO_LARGE: 'The control operation exceeds the size limit. Put large payloads in CAS and submit only their hashes.',
+  PKG_TOOL_SCHEMA_RESERVED_FLOAT: 'A package tool schema contains a singleton {"$f": "..."} object, which is reserved by the CAS JSON/CBOR codec for fractional numbers. Rename or restructure that schema property and repack the package.',
   CONTROL_PARTICIPANT_UNAVAILABLE: 'The running owner did not expose a control participant, so attached publishing cannot run. Start the owner with its publisher control port, or publish from the agent program.',
   CONTROL_REQUEST_TIMEOUT: 'The publisher control call did not finish in time. Inspect the publication state before repeating it.',
   APPLICATION_ATTACHMENT_CAPABILITY_REQUIRED: 'This attachment was not granted publish capability. Retained bindings are never elevated: create a scoped publication binding or start the owner with one.',
