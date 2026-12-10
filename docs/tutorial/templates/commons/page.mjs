@@ -14,7 +14,25 @@ const HERE_EVERY_MS = 120_000;
 const AROUND_MS = 5 * 60_000;
 const FILE_NAME = /^[A-Za-z0-9._-]{1,120}$/;
 const HOME_NAME = /^[a-z][a-z0-9-]{1,30}$/;
-const RUNS_SHOWN = 6;
+const COMMONS = 'commons';
+const OUTPUT_LINES = 14;
+const WAIT_NOTE_MS = 120_000;
+// A command runs in `sh`, from the directory you were in, and reports where it ended up, so `cd`
+// carries over from one command to the next (each command starts on the machine's image). Caches
+// go to /tmp, which no command keeps, rather than into your home on the drive, which is the log.
+const WRAP = 'export XDG_CACHE_HOME=/tmp/.cache PIP_NO_CACHE_DIR=1 npm_config_cache=/tmp/.npm; cd "$2" 2>/dev/null || cd /mnt; eval "$1"; s=$?; printf "\\036%s" "$PWD"; exit $s';
+const CWD_MARK = '\x1e';
+/** What a person typed and where, from a command as the machine kept it. */
+const commandText = command => {
+  if (!command) return null;
+  if (Array.isArray(command.argv) && command.argv[2] === WRAP) return { text: command.argv[4] ?? '', cwd: command.argv[5] ?? null };
+  return { text: command.cmd ?? (command.argv ?? []).join(' '), cwd: command.cwd ?? null };
+};
+/** Output without the directory report, and the directory. */
+const splitCwd = stdout => {
+  const at = typeof stdout === 'string' ? stdout.lastIndexOf(CWD_MARK) : -1;
+  return at < 0 ? { out: stdout ?? '', cwd: null } : { out: stdout.slice(0, at), cwd: stdout.slice(at + 1) || null };
+};
 
 const ago = ms => {
   const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
@@ -50,19 +68,28 @@ async function boot() {
   const homeKey = `commons-home:${configuration.pageId}`;
   let myName = localStorage.getItem(homeKey);
   let member = Boolean(session.status?.canAuthor), names = null, fingered = null, shown = null;
-  let data = { homes: [], wall: [], seen: {}, shared: [], mine: null, finger: null };
+  let data = { homes: [], wall: [], seen: {}, shared: [], mine: null, machines: {}, finger: null };
 
   const canWrite = () => member || Boolean(names?.guestWrites);
   const signedIn = () => member || Boolean(names?.signedIn);
 
-  // Your machine (`vm/<name>`, which the commons agent binds once you have a home): its recent results
+  // A machine (`vm/<name>`, bound by the commons agent): its state, with its recent results
   const machineOf = async (view, name) => {
     try { return await view.query(`vm/${name}`, null); } catch { return null; }
   };
-  // The commands this browser ran, by operation id (the machine keeps results, not command lines)
+  const stored = (key, fallback) => { try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; } };
+  // The commands this browser ran, by operation id: shown while they run, and with their text
+  // where the machine keeps only results
   const runsKey = `commons-runs:${configuration.pageId}`;
-  let runs = (() => { try { return JSON.parse(localStorage.getItem(runsKey)) ?? []; } catch { return []; } })();
-  const keepRuns = () => { runs = runs.slice(-RUNS_SHOWN * 3); localStorage.setItem(runsKey, JSON.stringify(runs)); };
+  let runs = stored(runsKey, []);
+  const keepRuns = () => { runs = runs.slice(-60); localStorage.setItem(runsKey, JSON.stringify(runs)); };
+  // Which machine you are looking at, and your directory on each
+  const tabKey = `commons-machine:${configuration.pageId}`;
+  let machine = localStorage.getItem(tabKey) || COMMONS;
+  const cwdKey = name => `commons-cwd:${configuration.pageId}:${name}`;
+  const homeDir = () => myName ? `/mnt/home/${myName}` : '/mnt';
+  const cwdOf = name => localStorage.getItem(cwdKey(name)) || homeDir();
+  const expanded = new Set();
 
   async function derive(view) {
     const homes = (await view.query('vfs', { query: 'homes', arguments: {} })) ?? [];
@@ -70,12 +97,13 @@ async function boot() {
     const wall = board.posts ?? [], seen = board.seen ?? {};
     const shared = await readdir(view, '/shared');
     const own = myName && homes.some(h => h.name === myName) ? myName : null;
-    const mine = own ? { plan: await readText(view, `/home/${own}/.plan`), files: await readdir(view, `/home/${own}/public`), machine: await machineOf(view, own) } : null;
+    const mine = own ? { plan: await readText(view, `/home/${own}/.plan`), files: await readdir(view, `/home/${own}/public`) } : null;
+    const machines = { [COMMONS]: await machineOf(view, COMMONS), ...(own ? { [own]: await machineOf(view, own) } : {}) };
     const finger = fingered && homes.some(h => h.name === fingered)
       ? { name: fingered, plan: await readText(view, `/home/${fingered}/.plan`), files: await readdir(view, `/home/${fingered}/public`),
         shown: shown && shown.startsWith(`/home/${fingered}/`) ? { path: shown, text: await readText(view, shown) } : null }
       : null;
-    return { homes, wall, seen, shared, mine, finger, sharedShown: shown && shown.startsWith('/shared/') ? { path: shown, text: await readText(view, shown) } : null };
+    return { homes, wall, seen, shared, mine, machines, finger, sharedShown: shown && shown.startsWith('/shared/') ? { path: shown, text: await readText(view, shown) } : null };
   }
 
   async function write(command, args) {
@@ -158,7 +186,7 @@ async function boot() {
       }));
     }
 
-    if (data.mine) renderMachine(data.mine.machine);
+    renderMachines();
 
     $('wall').replaceChildren(...(data.wall.length ? data.wall.map(p => {
       const home = data.homes.find(h => h.owner === p.by);
@@ -169,34 +197,70 @@ async function boot() {
     if (data.sharedShown) $('shared').append(node('li', {}, node('pre', { className: 'plan', style: 'width:100%', textContent: data.sharedShown.text ?? '(not text)' })));
   }
 
-  function renderMachine(machine) {
-    $('machine-home').textContent = `/mnt/home/${myName}/`;
-    $('machine-state').textContent = machine ? `· ${machine.commands} command${machine.commands === 1 ? '' : 's'} run` : '· being set up';
-    $('machine-run').disabled = !machine || !canWrite();
-    const results = new Map((machine?.results ?? []).map(r => [r.operationId, r]));
-    const shown = runs.filter(r => r.name === myName).slice(-RUNS_SHOWN).reverse();
-    $('machine-runs').replaceChildren(...shown.map(run => {
-      const done = results.get(run.operationId);
-      const out = done?.result;
-      return node('div', { className: 'run' },
-        node('div', { className: 'cmd', textContent: run.cmd }),
-        run.error ? node('pre', { className: 'err', textContent: run.error })
-          : !done ? node('pre', { className: 'muted', textContent: run.at && Date.now() - run.at > 120_000 ? 'no result yet (the commons agent may be away)' : 'running…' })
-          : node('pre', { className: out.exitCode === 0 ? '' : 'err', textContent: `${out.stdout ?? ''}${out.stderr ?? ''}` || `(exit ${out.exitCode})` }));
-    }));
+  const short = path => myName && path?.startsWith(`/mnt/home/${myName}`) ? `~${path.slice(`/mnt/home/${myName}`.length)}` : (path ?? '');
+
+  function renderMachines() {
+    const own = data.mine ? data.homes.find(h => h.name === myName) : null;
+    if (machine !== COMMONS && machine !== own?.name) machine = COMMONS;
+    $('machine-tabs').replaceChildren(...[COMMONS, ...(own ? [own.name] : [])].map(name => node('button', {
+      type: 'button', className: name === machine ? 'on' : '', textContent: name === COMMONS ? 'commons' : `${name} (yours)`,
+      onclick: () => { machine = name; localStorage.setItem(tabKey, name); render(); },
+    })));
+    const state = data.machines?.[machine] ?? null;
+    const mineTab = machine !== COMMONS;
+    const wantsOwn = mineTab && !own?.machine;
+    $('machine-about').textContent = mineTab
+      ? 'Your own machine: same Linux and the same drive as the commons, but only you run commands here. Everyone can still see what ran.'
+      : 'One Linux machine for everyone: each person runs as their own user, /mnt is this drive, and everybody sees every command.';
+    $('machine-state').textContent = wantsOwn ? '' : state ? `· ${state.commands} command${state.commands === 1 ? '' : 's'} run` : '· starting…';
+    $('machine-own').hidden = !wantsOwn;
+    $('machine-form').hidden = wantsOwn || !signedIn() || !canWrite();
+    $('machine-run').disabled = !state;
+    $('machine-prompt').textContent = `${myName ?? 'you'}@${machine}:${short(cwdOf(machine))}$`;
+
+    // The machine's recent results in log order, then what this browser sent that has none yet
+    const mineById = new Map(runs.filter(r => r.machine === machine).map(r => [r.operationId, r]));
+    const results = state?.results ?? [];
+    const seen = new Set(results.map(r => r.operationId));
+    const entries = [
+      ...results.map(r => ({ id: r.operationId, result: r.result, command: commandText(r.command) ?? (mineById.has(r.operationId) ? { text: mineById.get(r.operationId).cmd, cwd: mineById.get(r.operationId).cwd } : null),
+        user: r.result?.user ?? null, at: r.at ?? mineById.get(r.operationId)?.at ?? null, mine: mineById.has(r.operationId) })),
+      ...[...mineById.values()].filter(r => !seen.has(r.operationId)).map(r => ({ id: r.operationId, pending: !r.error, error: r.error ?? null, command: { text: r.cmd, cwd: r.cwd }, user: myName, at: r.at, mine: true })),
+    ];
+    const box = $('transcript');
+    const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+    box.replaceChildren(...(entries.length ? entries.map(entry => {
+      const { out, cwd } = splitCwd(entry.result?.stdout);
+      const text = `${out}${entry.result?.stderr ?? ''}`;
+      const lines = text.split('\n');
+      const long = lines.length > OUTPUT_LINES && !expanded.has(entry.id);
+      const output = entry.error ? node('pre', { className: 'err', textContent: entry.error })
+        : entry.pending ? node('pre', { className: 'wait', textContent: entry.at && Date.now() - entry.at > WAIT_NOTE_MS ? 'no answer yet: the commons agent may be away' : 'running…' })
+        : entry.result ? node('pre', { className: entry.result.exitCode === 0 ? '' : 'err', textContent: long ? lines.slice(0, OUTPUT_LINES).join('\n') : text || '' })
+        : null;
+      const meta = [entry.result && entry.result.exitCode !== 0 ? `exit ${entry.result.exitCode}` : null, entry.at ? ago(entry.at) : null].filter(Boolean).join(' · ');
+      return node('div', { className: 'entry' },
+        node('div', { className: 'line' },
+          node('span', { className: `who${entry.mine ? ' me' : ''}`, textContent: `${entry.user ?? 'someone'}@${machine}:${short(entry.command?.cwd ?? cwd) || '?'}$` }),
+          node('span', { className: 'cmd', textContent: entry.command?.text ?? '(a command)' }),
+          node('span', { className: 'meta', textContent: meta })),
+        output,
+        long ? node('button', { type: 'button', className: 'more', textContent: `show all ${lines.length} lines`, onclick: () => { expanded.add(entry.id); render(); } }) : null);
+    }) : [node('div', { className: 'empty', textContent: state ? 'Nothing has run here yet.' : 'The machine is starting.' })]));
+    if (atBottom) box.scrollTop = box.scrollHeight;
   }
 
-  async function runOnMachine(cmd) {
-    const name = myName, topic = `vm/${name}`;
+  async function runOnMachine(name, cmd) {
+    const topic = `vm/${name}`, cwd = cwdOf(name);
     const operationId = `vm.${crypto.randomUUID()}`;
-    const run = { name, cmd, operationId, at: Date.now() };
+    const run = { machine: name, cmd, cwd, operationId, at: Date.now() };
     runs.push(run); keepRuns(); render();
     try {
       // One fact: the command, and the drive writes it makes (the home rule checks them)
       const op = await session.submit({
         operationId,
         updates: [
-          { topic, command: 'run', input: { command: { cmd, name, cwd: `/mnt/home/${name}` } } },
+          { topic, command: 'run', input: { command: { argv: ['/bin/sh', '-c', WRAP, 'commons', cmd, cwd], ...(myName ? { name: myName } : {}) } } },
           { topic: 'vfs', command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic } } },
         ],
       });
@@ -207,6 +271,10 @@ async function boot() {
     }
     keepRuns();
     await live.refresh();
+    // Where the command left you is where the next one starts
+    const result = data.machines?.[name]?.results?.find(r => r.operationId === operationId);
+    const moved = splitCwd(result?.result?.stdout).cwd;
+    if (moved) { localStorage.setItem(cwdKey(name), moved); render(); }
   }
 
   const live = createLiveView(session, derive, { onError: error => { $('status').textContent = `Not current: ${error.message}`; } });
@@ -273,9 +341,15 @@ async function boot() {
   $('machine-form').addEventListener('submit', event => {
     event.preventDefault();
     const cmd = $('machine-cmd').value.trim();
-    if (!cmd || !myName) return;
+    if (!cmd) return;
     $('machine-cmd').value = '';
-    void runOnMachine(cmd);
+    void runOnMachine(machine, cmd);
+  });
+  $('machine-want').addEventListener('click', async () => {
+    $('machine-want').disabled = true;
+    try { await write('wantMachine', { name: myName }); await live.refresh(); }
+    catch (error) { say(`No machine: ${explain(error)}.`); }
+    finally { $('machine-want').disabled = false; }
   });
   setInterval(render, 30_000);
   render();

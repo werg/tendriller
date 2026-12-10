@@ -120,6 +120,16 @@ const driveComponent = {
       return { ok: true, state: { ...made.state, homes }, events: [...(made.events ?? []), { type: 'commons.home', payload: { name } }] };
     }
 
+    // Ask for (or give up) a machine of your own, \`vm/<name>\`, beside the commons machine: the
+    // commons agent binds it, starting from the same image, on the same drive
+    if (input.action === 'wantMachine') {
+      const name = typeof input.name === 'string' ? input.name : '';
+      if (!Object.hasOwn(homes, name)) return { ok: false, code: 'unknown_home' };
+      if (homes[name].owner !== who) return { ok: false, code: 'not_your_home' };
+      homes[name] = { ...homes[name], machine: input.want !== false };
+      return { ok: true, state: { ...state, homes } };
+    }
+
     if (input.action === 'releaseHome') {
       const name = typeof input.name === 'string' ? input.name : '';
       if (!Object.hasOwn(homes, name)) return { ok: false, code: 'unknown_home' };
@@ -143,7 +153,7 @@ const driveComponent = {
   query(state, request, ctx) {
     if (request && typeof request === 'object' && request.query === 'homes') {
       return Object.values(homesOf(state)).sort((a, b) => a.at - b.at)
-        .map(h => ({ name: h.name, displayName: h.displayName, at: h.at, owner: h.owner }));
+        .map(h => ({ name: h.name, displayName: h.displayName, at: h.at, owner: h.owner, machine: h.machine === true }));
     }
     const answer = vfsComponent.query(state, request, ctx);
     return request === null || request === undefined ? { ...answer, homes: homesOf(state) } : answer;
@@ -155,6 +165,7 @@ const driveComponent = {
     return {
       commands: [...vfs.commands,
         { name: 'claimHome', description: 'Claim /home/<name> (a-z, 0-9, dash; 2-31): only you write below it', input: anyObj },
+        { name: 'wantMachine', description: 'Ask for a machine of your own (want: false gives it up); the commons agent starts it', input: anyObj },
         { name: 'releaseHome', description: 'Give up a home (its owner or an administrator); its files go with it', input: anyObj }],
       queries: [...vfs.queries,
         { name: 'homes', description: 'Every claimed home: name, display name, when, owner', input: anyObj }],
