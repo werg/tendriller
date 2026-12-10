@@ -127,3 +127,48 @@ test('runtime summaries without inboxLen wake from the assigned process details'
   assert.equal('deadlineMs' in writes[0].updates[0].input.arguments, false);
   watcher.close();
 });
+
+// Fixture from Binaryen + compileResumableWasm({ maxMemoryBytes: 262144, stackMemoryBytes: 65536 }).
+// (module (import "chronolog_proc" "await_input" (func $await (param i32) (result i32)))
+//   (memory (export "memory") 1 4) (func (export "_start")
+//     (loop $wait (br_if $wait (i32.eqz (call $await (i32.const 1)))))))
+test('real signed log replays a resident Asyncify wait, then a single agent wake to exit', async t => {
+  const [{ readFile }, { LogApplicationSession, LogService, createLog, createLogIdentity, MemoryBytesStore },
+    { putWasiProcV3Descriptor, putWasmContinuationProgram, seedStandardModules, WASI_PROC_V3_DESCRIPTOR_FORMAT, WASI_PROC_V3_PROFILE }] =
+    await Promise.all([import('node:fs/promises'), import('@chronolog/peer-session/log-service'), import('@chronolog/peer-session/kernel')]);
+  const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
+  const identity = createLogIdentity({ accountId: 'worker' });
+  const genesis = await createLog(host, { creator: identity, domains: [
+    { domain: 'os', label: 'public', isDefaultDomain: true, topics: ['procs'], order: 'arrival' },
+  ] });
+  const app = await LogApplicationSession.open({ host, identity, genesis, syncIntervalMs: 0,
+    store: new MemoryBytesStore(), derive: { policy: { mode: 'execute' }, attest: true } });
+  t.after(() => app.close());
+  await app.sync();
+  const imports = await seedStandardModules(app.cas);
+  const program = JSON.parse(await readFile(new URL('fixtures/await-input.json', import.meta.url)));
+  program.bytes = new Uint8Array(Buffer.from(program.bytes, 'base64'));
+  const ref = await putWasiProcV3Descriptor(app.cas, {
+    format: WASI_PROC_V3_DESCRIPTOR_FORMAT, profile: WASI_PROC_V3_PROFILE,
+    program: await putWasmContinuationProgram(app.cas, program), maxMemoryBytes: 262144, maxFuel: 100000,
+  });
+  const topic = 'procs';
+  assert.equal((await app.session.bindTopic({ domain: 'os', topic, module: imports['chronolog/proc-tree'],
+    imports, config: { derive: { descriptors: [ref] } } })).ok, true);
+  await app.sync();
+  const started = await app.submit({ updates: [{ topic, input: { command: 'spawn', arguments: { pid: 'bot' } } }] });
+  await app.sync();
+  assert.equal((await started.finalized()).outcome, 'accepted');
+  const get = () => app.query(topic, { query: 'get', arguments: { pid: 'bot' } });
+  assert.equal((await get()).status, 'waiting');
+  const reports = [], alarms = [];
+  const timers = createProcessTimers({ app, config: 'page:procs:bot', pageId: 'page',
+    report: r => reports.push(r), request: async (_path, { body }) => alarms.push(body.nextDeadlineMs) });
+  try {
+    await timers.ready;
+    await timers.wake();
+    assert.deepEqual(reports, []);
+    assert.equal((await get()).status, 'exited');
+    assert.equal(alarms.at(-1), null);
+  } finally { timers.close(); }
+});

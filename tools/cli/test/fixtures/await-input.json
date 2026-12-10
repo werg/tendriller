@@ -1,0 +1,40 @@
+{
+  "format": "chronolog-asyncify-secondary-memory-prototype/v1",
+  "sourceHash": "b28984a6577124cee1c95a0f322bac16d83acb5b1757bded631b6818edce115c",
+  "moduleHash": "79361e2113b366c2af7c6c5777beaf416e1bf8b97cde442608fec10c5bf47c75",
+  "bytes": "AGFzbQEAAAABEQRgAABgAX8AYAF/AX9gAAF/AjwCDmNocm9ub2xvZ19wcm9jC2F3YWl0X2lucHV0AAIWY2hyb25vbG9nX2NvbnRpbnVhdGlvbgRwb2xsAAADBwYAAQABAAMFBwIBAQQBAQEGGgV+AUIAC38BQQALfwFBAAt/AUEAC38BQQALB78DEQZtZW1vcnkCAAZfc3RhcnQAAhBfX2Nocm9ub2xvZ19mdWVsAwARX19jaHJvbm9sb2dfZGVwdGgDARhfX2Nocm9ub2xvZ19ncm93X3JlZnVzZWQDAh9fX2Nocm9ub2xvZ19jb250aW51YXRpb25fbWVtb3J5AgAVYXN5bmNpZnlfc3RhcnRfdW53aW5kAAMUYXN5bmNpZnlfc3RvcF91bndpbmQABBVhc3luY2lmeV9zdGFydF9yZXdpbmQABRRhc3luY2lmeV9zdG9wX3Jld2luZAAGEmFzeW5jaWZ5X2dldF9zdGF0ZQAHHl9fY2hyb25vbG9nX2NvbnRpbnVhdGlvbl9zdGFjawIBIV9fY2hyb25vbG9nX2NvbnRpbnVhdGlvbl9nbG9iYWxfMAMAIV9fY2hyb25vbG9nX2NvbnRpbnVhdGlvbl9nbG9iYWxfMQMBIV9fY2hyb25vbG9nX2NvbnRpbnVhdGlvbl9nbG9iYWxfMgMCIV9fY2hyb25vbG9nX2NvbnRpbnVhdGlvbl9nbG9iYWxfMwMDIV9fY2hyb25vbG9nX2NvbnRpbnVhdGlvbl9nbG9iYWxfNAMECpoEBqoDBA9/AX0BfAl+IwNBAkYEQAELAn8CQAJAIwNBAkYEQCMEIwQoQgEAQXxqNkIBACMEKEIBAChCAQAhDgsjA0EARgRAIwEhAiACQQFqIQMgAyQBIwEhBCAEQYAISyEFIAUEQAALCwEBASMDQQBGBEAjACERIBFCAX0hEiASJAALAQEjA0EARgRAIwAhEyATQgBTIQYgBgRAAAsLIwNBAEYgDkEARnIEQBABIwNBAUYEQEEADAQLCwNAIwNBAEYEQCMAIRQgFEIFfSEVIBUkAAsBASMDQQBGBEAjACEWIBZCAFMhByAHBEAACwsjA0EARiAOQQFGcgRAEAEjA0EBRgRAQQEMBQsLIwNBAEYEQEEBEAAhCCAIRSEJIAkNAQsBAQsjA0EARgRAIwAhFyAXQgF9IRggGCQACwEBIwNBAEYEQCMAIRkgGUIAUyEKIAoEQAALCyMDQQBGIA5BAkZyBEAQASMDQQFGBEBBAgwECwsjA0EARgRAIwEhCyALQQFrIQwgDCQBCwEBCw8LAAshDSMEKEIBACANNkIBACMEIwQoQgEAQQRqNkIBAAELGwBBASQDIAAkBCMEKEIBACMEKEIBBEsEQAALCxcAQQAkAyMEKEIBACMEKEIBBEsEQAALCxsAQQIkAyAAJAQjBChCAQAjBChCAQRLBEAACwsXAEEAJAMjBChCAQAjBChCAQRLBEAACwsEACMDCw==",
+  "maxMemoryBytes": 262144,
+  "stackMemoryBytes": 65536,
+  "globals": [
+    {
+      "exportName": "__chronolog_continuation_global_0",
+      "type": "i64"
+    },
+    {
+      "exportName": "__chronolog_continuation_global_1",
+      "type": "i32"
+    },
+    {
+      "exportName": "__chronolog_continuation_global_2",
+      "type": "i32"
+    },
+    {
+      "exportName": "__chronolog_continuation_global_3",
+      "type": "i32"
+    },
+    {
+      "exportName": "__chronolog_continuation_global_4",
+      "type": "i32"
+    }
+  ],
+  "entries": [
+    {
+      "name": "_start",
+      "params": [],
+      "results": []
+    }
+  ],
+  "maxStaticFuelDebit": 5,
+  "maxFuelDebit": 5,
+  "maxCounterBytes": 32
+}
