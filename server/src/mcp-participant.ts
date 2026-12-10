@@ -12,6 +12,7 @@
  * (`_tendril/log/definition`). Hosted MCP is host-trusted: the host runs it with your keys.
  */
 import { bindApplicationSession, bytesToHex, normalizeJsonValue, type ApplicationDefinition } from '@chronolog/peer-session';
+import { computeBlobDagHash, computeCasHash, encodeTreeNode, putBlobDag } from '@chronolog/peer-session/kernel';
 import type { LogApplicationSession, LogOperation } from '@chronolog/peer-session/log-service';
 import type { BytesStore } from '@chronolog/peer-session';
 import { activeGrant } from './accounts/oauth-data';
@@ -19,11 +20,20 @@ import { allows, type PagePrincipal } from './access';
 import { addActivity } from './activity';
 import { notifyRosterChanged, pageAgents, reconcilePrimaryAgent, validAgentBio, validAgentHandle } from './agent-grants';
 import { selectedApplication } from './application';
+import { storeContent } from './files';
 import { HttpError, isPlainObject, json, readJson } from './http';
+import { sha256Hex } from './ids';
 import { unbase64url } from './mcp-crypto';
 import { deleteHostedDevice, hostedReducerSandbox, withHostedLogSession } from './mcp-log-session';
 import { checkReducerModule, runSourceTool, sourceTool } from '../../contract/source-tools.mjs';
 import { createSourceRepo } from '../../contract/source.mjs';
+import {
+  discoverLogTools,
+  encodeBase64Bytes,
+  inspectPageAstOnSandbox,
+  invokeLogTool,
+  runSandboxPageBuild,
+} from '../../contract/sandbox-tools.mjs';
 import { mcpOAuth, REQUEST_LIMIT, requireScope, string, UNPORTED_TOOLS, type McpPrincipal } from './mcp-shared';
 import { pageLogId, pageLogParanoid } from './log-service';
 import { pageDefinition } from './log-definition';
@@ -442,6 +452,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
     await checkGrant('applications:read');
     meterCall();
     let topics: Record<string, unknown> = {};
+    let discoveredTools: Array<Record<string, unknown>> = [];
     const sqlSchemas: Record<string, unknown> = {};
     let membership: { memberCount: number; role: string | null; selfAdmitRole: string | null; canRead: boolean } | null = null;
     if (principal.wrapPrivateKey && pageLogId(t) !== null) {
@@ -451,9 +462,11 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
           const schema = await sqlSchema(app, topic);
           if (schema) sqlSchemas[topic] = { schemaVersion: schema.schemaVersion ?? 0, allowUserDdl: schema.allowUserDdl !== false, tables: schema.tables ?? [], policies: schema.policies ?? {} };
         }
+        const tools = caps.read ? await discoverLogTools(app).catch(() => []) : [];
         const members = app.members();
         return {
           topics: bound,
+          tools,
           membership: {
             memberCount: members.length,
             role: members.find(m => m.principalHex === app.publicKeyHex)?.role ?? null,
@@ -464,7 +477,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
           },
         };
       })).catch(() => null);
-      if (inspected) { topics = inspected.topics; membership = inspected.membership; }
+      if (inspected) { topics = inspected.topics; discoveredTools = inspected.tools; membership = inspected.membership; }
     }
     const describe = (entries: Record<string, { description?: string; input?: unknown }> | undefined) =>
       Object.keys(entries ?? {}).sort().map(name => ({ name, description: entries![name]!.description ?? '', input: entries![name]!.input ?? {} }));
@@ -489,12 +502,13 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
         },
         roster,
         topics,
+        tools: discoveredTools,
         sqlSchemas,
         ...(membership ? { membership } : {}),
         ...(definition ? {} : { definitionMissing: 'The page has not stated its commands and queries yet: open it once in the owner\'s browser, or run its agent.' }),
         queries,
         commands,
-        builtinTools: ['agents_list', 'agent_message', 'agent_feed', 'read_application_events', 'query_sql', 'list_conflicts', 'inspect_application_operation', 'inspect_seals'],
+        builtinTools: ['agents_list', 'agent_message', 'agent_feed', 'read_application_events', 'query_sql', 'list_conflicts', 'inspect_application_operation', 'inspect_seals', 'page_tool_run', 'page_build'],
       },
     });
   }
@@ -591,6 +605,115 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
       return hosted(async ({ app }) => {
         const registers = app.session.authority?.latest().registers;
         return json({ value: { applicationId, sealed: [...(registers?.seals ?? [])].sort(), bindings: boundTopics(app) } });
+      });
+    }
+
+    if (method === 'page_tool_run') {
+      const preview = params.preview !== false;
+      await checkGrant(preview ? 'applications:read' : 'applications:write');
+      if (!preview) await requireWritesOpen(t.env);
+      if (!(preview ? caps.read : caps.write)) throw new HttpError(403, preview ? 'read_not_permitted' : 'write_not_permitted');
+      meterCall();
+      const topic = string(params.topic, 128);
+      return hosted(async ({ app }) => {
+        const out = await invokeLogTool(app, {
+          topic,
+          ...(typeof params.domain === 'string' ? { domain: params.domain } : {}),
+          ...(typeof params.command === 'string' ? { command: params.command } : {}),
+          ...(typeof params.cmd === 'string' ? { cmd: params.cmd } : {}),
+          ...(Array.isArray(params.argv) ? { argv: params.argv } : {}),
+          ...(typeof params.cwd === 'string' ? { cwd: params.cwd } : {}),
+          ...(typeof params.stdin === 'string' ? { stdin: params.stdin } : {}),
+          ...(isPlainObject(params.input) ? { input: params.input } : {}),
+          ...(Array.isArray(params.writes) ? { writes: params.writes } : {}),
+          preview,
+          ...(typeof params.ephemeral === 'string' ? { ephemeral: params.ephemeral } : {}),
+          ...(params.attest !== undefined ? { attest: params.attest } : {}),
+        });
+        return json({ value: { applicationId, ...out } });
+      });
+    }
+
+    if (method === 'page_build') {
+      const publishBranch = typeof params.publishBranch === 'string' && params.publishBranch.trim() ? string(params.publishBranch, 128, /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/u) : null;
+      const preview = params.preview !== false;
+      const needsWrite = !preview || publishBranch !== null;
+      await checkGrant(needsWrite ? 'applications:write' : 'applications:read');
+      if (needsWrite) await requireWritesOpen(t.env);
+      if (!(needsWrite ? caps.write : caps.read)) throw new HttpError(403, needsWrite ? 'write_not_permitted' : 'read_not_permitted');
+      meterCall();
+      return hosted(async ({ app }) => {
+        if (typeof params.astPath === 'string' && params.astPath.trim()) {
+          const astOut = await inspectPageAstOnSandbox(app, {
+            ...(typeof params.topic === 'string' ? { topic: params.topic } : {}),
+            ...(typeof params.domain === 'string' ? { domain: params.domain } : {}),
+            path: string(params.astPath, 256),
+          });
+          return json({ value: { applicationId, ...astOut } });
+        }
+        const prepareEntries = async (entries: Array<{ path: string; bytes: Uint8Array; type: string }>) => {
+          const sorted = [...entries].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+          const files: Array<{ path: string; hash: string; size: number; type: string }> = [];
+          const assets = new Map<string, { hash: string; bytes: string }>();
+          const tree: Record<string, string> = {};
+          for (const { path, bytes, type } of sorted) {
+            const hash = await sha256Hex(bytes);
+            files.push({ path, hash, size: bytes.byteLength, type });
+            if (!assets.has(hash)) assets.set(hash, { hash, bytes: encodeBase64Bytes(bytes) });
+            tree[path] = `cas:sha256-${computeBlobDagHash(bytes)}`;
+          }
+          const node = encodeTreeNode({ format: 'chronolog-tree/v1', entries: tree });
+          return {
+            files,
+            assets: [...assets.values()],
+            tree: node,
+            blobs: sorted.map(e => e.bytes),
+            treeRoot: `cas:sha256-${computeCasHash(node.bytes, node.links)}`,
+          };
+        };
+        const built = await runSandboxPageBuild(app, {
+          ...(typeof params.topic === 'string' ? { topic: params.topic } : {}),
+          ...(typeof params.domain === 'string' ? { domain: params.domain } : {}),
+          ...(typeof params.pageDir === 'string' ? { pageDir: params.pageDir } : {}),
+          ...(typeof params.outDir === 'string' ? { outDir: params.outDir } : {}),
+          ...(typeof params.importmapPath === 'string' ? { importmapPath: params.importmapPath } : {}),
+          ...(typeof params.minify === 'boolean' ? { minify: params.minify } : {}),
+          ...(typeof params.lint === 'boolean' ? { lint: params.lint } : {}),
+          ...(typeof params.lintOnly === 'boolean' ? { lintOnly: params.lintOnly } : {}),
+          ...(isPlainObject(params.sourceFiles) ? { sourceFiles: params.sourceFiles } : {}),
+          preview,
+        }, {
+          prepareEntries,
+          persistCas: async (pub) => {
+            const p = pub as { blobs: Uint8Array[]; tree: { bytes: Uint8Array; links: string[] } };
+            for (const blob of p.blobs) await putBlobDag(app.cas, blob, 'public');
+            await app.cas.put(p.tree.bytes, p.tree.links, 'public');
+          },
+        });
+        let published: { branch: string; stored: number; treeRoot: string } | null = null;
+        if (publishBranch !== null && built.ok === true && Array.isArray(built.entries) && typeof built.treeRoot === 'string') {
+          if (!app.can('bind')) {
+            throw new HttpError(403, 'bind_required', 'Publishing a release requires bind capability on this page.');
+          }
+          const pageLimit = ent.quotas.pageStorageBytes ?? undefined;
+          let stored = 0;
+          for (const entry of built.entries as Array<{ path: string; bytes: Uint8Array; type: string }>) {
+            await storeContent(t, entry.bytes.slice().buffer, entry.type, { pageLimit });
+            stored += 1;
+          }
+          const fileRecord = Object.fromEntries(
+            (built.files as Array<{ path: string; hash: string; size: number; type: string }>).map(f => [f.path, { hash: f.hash, size: f.size, type: f.type }]),
+          );
+          await app.publishRelease({
+            branch: publishBranch,
+            treeRoot: built.treeRoot,
+            entry: typeof built.html === 'string' ? built.html : 'index.html',
+            files: fileRecord,
+          });
+          published = { branch: publishBranch, stored, treeRoot: built.treeRoot };
+        }
+        const { assets: _omitAssets, entries: _omitEntries, ...summary } = built;
+        return json({ value: { applicationId, ...summary, ...(published ? { published } : {}) } });
       });
     }
 

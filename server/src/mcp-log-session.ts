@@ -127,6 +127,7 @@ export async function withHostedLogSession<T>(
     store,
     builtins: isolateBuiltins(),
     sandbox: hostedReducerSandbox(),
+    derive: { policy: { mode: 'execute' }, attest: true },
     prefetch: false,
     syncIntervalMs: 0,
     // As the page's devices write: public commands to the page's fork family

@@ -195,6 +195,10 @@ export async function buildPublicArtifacts() {
   // sharing immutable runtime WASM chunks (`/_tendril/runtime/<id>/wasm/*`) so provisioned Homes
   // carry zero duplicated WASM bytes and zero docs/tutorial/ imports enter server/src/.
   await buildHomeBundle(sdk, kit, id);
+  // Pre-bundle the shared browser Tendriller SDK ESM modules once per release into
+  // server/public/_tendril/runtime/<id>/sdk/ (also aliased at /_tendril/sdk/*) so on-sandbox
+  // `tendril-build.wasm` builds only compile user code (~1–10 KB) with zero local esbuild!
+  await buildSharedSdkBundle(sdk, kit, id);
   rmSync(join(out, '_tendril/starters'), { recursive: true, force: true });
   for (const name of ["agent.md", "AGENTS.md", "llms.txt"]) copyFileSync(join(root, name), join(out, name));
   rmSync(join(out, 'application-inbox.html'), { force: true });
@@ -308,6 +312,108 @@ export async function buildHomeBundle(sdkDir, kitDir, runtimeId) {
     files: staticFiles,
     definition: "definition.json",
   });
+}
+
+/**
+ * Pre-bundle the shared Tendriller browser SDK (`@tendriller/core/*`, `@tendriller/kit/*`,
+ * `@chronolog/peer-session/*`) once per release into `/_tendril/runtime/<id>/sdk/` with
+ * code-splitting and shared `/_tendril/runtime/<id>/wasm/*.wasm` URLs.
+ */
+export async function buildSharedSdkBundle(sdkDir, kitDir, runtimeId) {
+  const sdkOut = join(out, "_tendril/runtime", runtimeId, "sdk");
+  rmSync(sdkOut, { recursive: true, force: true });
+  mkdirSync(sdkOut, { recursive: true });
+  const sdkPkg = JSON.parse(readFileSync(join(sdkDir, "package.json"), "utf8"));
+  const kitPkg = JSON.parse(readFileSync(join(kitDir, "package.json"), "utf8"));
+  const resolvePkgExport = (dir, pkg, subpath) => {
+    const key = subpath ? `./${subpath}` : ".";
+    const direct = pkg.exports?.[key];
+    const target = typeof direct === "string" ? direct : direct?.import;
+    if (target) return join(dir, target);
+    for (const [pattern, val] of Object.entries(pkg.exports ?? {})) {
+      if (!pattern.includes("*")) continue;
+      const [prefix, suffix] = pattern.split("*");
+      if (key.startsWith(prefix) && key.endsWith(suffix)) {
+        const match = key.slice(prefix.length, suffix ? -suffix.length : undefined);
+        const mapped = (typeof val === "string" ? val : val?.import)?.replace("*", match);
+        if (mapped) return join(dir, mapped);
+      }
+    }
+    return null;
+  };
+  const sharedRuntimePlugin = {
+    name: "tendriller-shared-sdk",
+    setup(builder) {
+      builder.onResolve({ filter: /^@chronolog\/peer-session\/sqlite-cas\.wasm$/ }, () => ({ path: "shared-sqlite-wasm", namespace: "runtime-wasm" }));
+      builder.onResolve({ filter: /^@jitl\/quickjs-ng-wasmfile-release-sync\/wasm$/ }, () => ({ path: "shared-qjs-wasm", namespace: "runtime-wasm" }));
+      builder.onLoad({ filter: /^shared-sqlite-wasm$/, namespace: "runtime-wasm" }, () => ({
+        contents: `export default ${JSON.stringify(`/_tendril/runtime/${runtimeId}/wasm/sqlite-cas.wasm`)};`,
+        loader: "js",
+      }));
+      builder.onLoad({ filter: /^shared-qjs-wasm$/, namespace: "runtime-wasm" }, () => ({
+        contents: `export default ${JSON.stringify(`/_tendril/runtime/${runtimeId}/wasm/quickjs-ng.wasm`)};`,
+        loader: "js",
+      }));
+      builder.onResolve({ filter: /^@tendriller\/(core|kit)(\/.*)?$/ }, args => {
+        const isCore = args.path.startsWith("@tendriller/core");
+        const rest = args.path.slice(isCore ? "@tendriller/core".length : "@tendriller/kit".length).replace(/^\//, "");
+        const resolved = resolvePkgExport(isCore ? sdkDir : kitDir, isCore ? sdkPkg : kitPkg, rest);
+        return resolved ? { path: resolved } : undefined;
+      });
+      // Browser-only bundle: stub optional guarded `node:*` imports (e.g. Chronolog's Node worker fallback).
+      builder.onResolve({ filter: /^node:/ }, args => ({ path: args.path, namespace: "browser-node-stub" }));
+      builder.onLoad({ filter: /.*/, namespace: "browser-node-stub" }, args => ({
+        contents: `export default undefined; export const Worker = undefined; export const createRequire = () => { throw new Error(${JSON.stringify(`${args.path} is unavailable in the browser`)}); };`,
+        loader: "js",
+      }));
+    },
+  };
+  const peerSessionDir = join(root, "node_modules/@chronolog/peer-session");
+  const entryMap = {
+    "core": resolvePkgExport(sdkDir, sdkPkg, ""),
+    "core-browser-owner": resolvePkgExport(sdkDir, sdkPkg, "browser-owner"),
+    "core-worker-owner": resolvePkgExport(sdkDir, sdkPkg, "worker-owner"),
+    "core-tool-discovery": resolvePkgExport(sdkDir, sdkPkg, "tool-discovery"),
+    "core-sandbox-build": resolvePkgExport(sdkDir, sdkPkg, "sandbox-build"),
+    "core-publication": resolvePkgExport(sdkDir, sdkPkg, "publication"),
+    "kit": resolvePkgExport(kitDir, kitPkg, ""),
+    "kit-page-worker": resolvePkgExport(kitDir, kitPkg, "helpers/page-worker"),
+    "kit-starter-bar": resolvePkgExport(kitDir, kitPkg, "starter-bar"),
+    "chronolog-browser": join(peerSessionDir, "browser.mjs"),
+    "chronolog-kernel": join(peerSessionDir, "kernel.mjs"),
+  };
+  await build({
+    entryPoints: entryMap,
+    outdir: sdkOut,
+    bundle: true,
+    format: "esm",
+    platform: "browser",
+    splitting: true,
+    minify: !watching && !process.env.NO_MINIFY,
+    target: "es2022",
+    entryNames: "[name]",
+    chunkNames: "chunks/[name]-[hash]",
+    outExtension: { ".js": ".mjs" },
+    plugins: [sharedRuntimePlugin],
+    logLevel: "warning",
+  });
+  const importmap = {
+    imports: {
+      "@tendriller/core": "/_tendril/sdk/core.mjs",
+      "@tendriller/core/browser-owner": "/_tendril/sdk/core-browser-owner.mjs",
+      "@tendriller/core/worker-owner": "/_tendril/sdk/core-worker-owner.mjs",
+      "@tendriller/core/tool-discovery": "/_tendril/sdk/core-tool-discovery.mjs",
+      "@tendriller/core/sandbox-build": "/_tendril/sdk/core-sandbox-build.mjs",
+      "@tendriller/core/publication": "/_tendril/sdk/core-publication.mjs",
+      "@tendriller/kit": "/_tendril/sdk/kit.mjs",
+      "@tendriller/kit/helpers/page-worker": "/_tendril/sdk/kit-page-worker.mjs",
+      "@tendriller/kit/starter-bar": "/_tendril/sdk/kit-starter-bar.mjs",
+      "@chronolog/peer-session": "/_tendril/sdk/chronolog-browser.mjs",
+      "@chronolog/peer-session/browser": "/_tendril/sdk/chronolog-browser.mjs",
+      "@chronolog/peer-session/kernel": "/_tendril/sdk/chronolog-kernel.mjs",
+    },
+  };
+  writeJson(join(sdkOut, "importmap.json"), importmap);
 }
 
 // The Worker has no Node built-ins. A dependency's guarded dynamic `import("node:…")` (Chronolog's

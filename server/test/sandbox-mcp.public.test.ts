@@ -1,0 +1,45 @@
+import { env } from 'cloudflare:workers';
+import { describe, expect, it } from 'vitest';
+import { hostedMcpTools } from '../src/mcp-gateway';
+import { route } from '../src/router';
+
+describe('hosted cloud MCP sandbox tools & /_tendril/sdk/* runtime bundle', () => {
+  it('advertises page_tool_run and page_build (with publishBranch) in hostedMcpTools', () => {
+    const toolRun = hostedMcpTools.find(t => t.name === 'page_tool_run');
+    const pageBuild = hostedMcpTools.find(t => t.name === 'page_build');
+    expect(toolRun).toBeDefined();
+    expect(toolRun!.inputSchema.required).toEqual(['applicationId', 'topic']);
+    expect(pageBuild).toBeDefined();
+    expect(pageBuild!.inputSchema.required).toEqual(['applicationId']);
+    expect(Object.keys(pageBuild!.inputSchema.properties)).toContain('publishBranch');
+    expect(Object.keys(pageBuild!.inputSchema.properties)).toContain('sourceFiles');
+    expect(Object.keys(pageBuild!.inputSchema.properties)).toContain('astPath');
+  });
+
+  it('serves pre-bundled /_tendril/sdk/importmap.json, ESM entrypoints, and immutable chunks on service and page origins', async () => {
+    const origin = env.PUBLIC_BASE ?? 'https://tendriller.dev';
+    const imRes = await route(new Request(`${origin}/_tendril/sdk/importmap.json`), env);
+    expect(imRes.status).toBe(200);
+    expect(imRes.headers.get('cache-control')).toContain('public');
+    const im = await imRes.json() as { imports: Record<string, string> };
+    expect(im.imports['@tendriller/core/browser-owner']).toBe('/_tendril/sdk/core-browser-owner.mjs');
+    expect(im.imports['@tendriller/kit/helpers/page-worker']).toBe('/_tendril/sdk/kit-page-worker.mjs');
+    expect(im.imports['@tendriller/core/sandbox-build']).toBe('/_tendril/sdk/core-sandbox-build.mjs');
+
+    const workerRes = await route(new Request(`${origin}/_tendril/sdk/kit-page-worker.mjs`), env);
+    expect(workerRes.status).toBe(200);
+    const workerCode = await workerRes.text();
+    expect(workerCode).toContain('servePageWorker');
+
+    // Follow a code-split chunk reference and verify immutable cache headers on a page origin
+    const chunkMatch = /chunks\/[A-Za-z0-9._-]+\.mjs/.exec(workerCode);
+    expect(chunkMatch).not.toBeNull();
+    const pageChunkRes = await route(
+      new Request(`https://abcdefghijkl.tendriller.site/s/${'a'.repeat(26)}/_tendril/sdk/${chunkMatch![0]}`),
+      env,
+    );
+    expect(pageChunkRes.status).toBe(200);
+    expect(pageChunkRes.headers.get('cache-control')).toContain('immutable');
+    await pageChunkRes.body?.cancel();
+  });
+});

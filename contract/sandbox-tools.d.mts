@@ -1,0 +1,25 @@
+export declare const CHRONOLOG_TOOL_FORMAT = 'chronolog-tool/v1';
+export declare const SANDBOX_BUILD_PROTOCOL = 'tendriller-page-build/v3-wasm';
+export declare const DEFAULT_SDK_IMPORTMAP_PATH = '/pkg/tendriller-sdk/lib/importmap.json';
+export declare function publicationMediaType(path: string): string;
+export declare function decodeBase64Bytes(b64: string): Uint8Array;
+export declare function encodeBase64Bytes(bytes: Uint8Array): string;
+export declare function toVfsPath(osPath: string): string;
+export declare function shellQuote(arg: string): string;
+export declare function discoverLogTools(session: unknown): Promise<Array<Record<string, unknown>>>;
+export declare function invokeLogTool(session: unknown, options?: Record<string, unknown>): Promise<Record<string, unknown>>;
+export declare function inspectPageAstOnSandbox(session: unknown, options: { topic?: string; domain?: string; path: string }): Promise<Record<string, unknown>>;
+export declare function runSandboxPageBuild(
+  session: unknown,
+  options?: Record<string, unknown>,
+  hooks?: {
+    prepareEntries: (entries: Array<{ path: string; bytes: Uint8Array; type: string }>) => Promise<{
+      files: Array<{ path: string; hash: string; size: number; type: string }>;
+      assets: Array<{ hash: string; bytes: string }>;
+      treeRoot: string;
+      tree: { readonly bytes: Uint8Array; readonly links: readonly string[] };
+      blobs: Uint8Array[];
+    }>;
+    persistCas?: ((pub: unknown) => Promise<void>) | null;
+  },
+): Promise<Record<string, unknown>>;

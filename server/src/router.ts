@@ -1,5 +1,6 @@
 import { routeMcp, routeMcpHttpGateway } from './mcp-gateway';
 import { runtimeAsset, immutableAsset } from "./runtime-assets";
+import runtimeRelease from "./runtime-release.json";
 import { renderErrorPage, renderShell, servicePage } from "./accounts/ui";
 import { copyAttrs, renderCopyText, SITE_COPY } from "./site-copy";
 import { schemaDocument } from "../../contract/index.mjs";
@@ -273,6 +274,7 @@ async function routeInner(
   const path = url.pathname;
 
   const rootRuntime = /^\/_tendril\/runtime\/([a-f0-9]{64})\/([A-Za-z0-9_./-]+)$/.exec(path);
+  const rootSdk = /^\/_tendril\/sdk\/([A-Za-z0-9_./-]+)$/.exec(path);
   const rootBrand = path === '/favicon.ico' || /^\/_tendril\/brand\/(logo\.(png|webp)|icon-(64|180|192|512)\.png|favicon\.ico)$/.test(path);
   const rootIconBlob = /^\/_tendril\/icon-blob\/([a-z2-7]{12})\/([A-Za-z0-9_-]{1,64})\/([a-f0-9]{32})\/(icon\.svg|icon-maskable\.svg|any-192\.png|any-512\.png|maskable-512\.png|authored)$/.exec(path);
   const publicRead = (req.method === 'GET' || req.method === 'HEAD') && req.headers.get('Upgrade')?.toLowerCase() !== 'websocket';
@@ -303,6 +305,15 @@ async function routeInner(
   }
 
   if (publicRead && rootRuntime) return runtimeAsset(env, req, rootRuntime[1], rootRuntime[2], context);
+  if (publicRead && rootSdk && !rootSdk[1].split("/").includes("..")) {
+    const res = await runtimeAsset(env, req, runtimeRelease.id, `sdk/${rootSdk[1]}`, context);
+    if (res.ok) {
+      const out = new Response(res.body, res);
+      out.headers.set("Cache-Control", rootSdk[1].startsWith("chunks/") ? "public, max-age=31536000, immutable" : "public, max-age=300");
+      return out;
+    }
+    return res;
+  }
   if (publicRead && rootIconBlob) {
     const [, tid, tag, sig, file] = rootIconBlob;
     if (!await verifyIconToken(env, tid!, tag!, sig!)) return errorResponse(404, "not_found", "Not found");
@@ -413,9 +424,19 @@ async function routeInner(
     // These platform bytes are already public on the service origin. Fetching
     // them on a valid page origin must not wake that page or query its account.
     const runtime = /^_tendril\/runtime\/([a-f0-9]{64})\/([A-Za-z0-9_./-]+)$/.exec(rest);
+    const sdkAsset = /^_tendril\/sdk\/([A-Za-z0-9_./-]+)$/.exec(rest);
     const brand = /^_tendril\/brand\/(icon-(64|180|192|512)\.png|favicon\.ico)$/.test(rest);
     if ((req.method === "GET" || req.method === "HEAD") && req.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
       if (runtime && !runtime[2].split("/").includes("..")) return runtimeAsset(env, req, runtime[1], runtime[2], context);
+      if (sdkAsset && !sdkAsset[1].split("/").includes("..")) {
+        const res = await runtimeAsset(env, req, runtimeRelease.id, `sdk/${sdkAsset[1]}`, context);
+        if (res.ok) {
+          const out = new Response(res.body, res);
+          out.headers.set("Cache-Control", sdkAsset[1].startsWith("chunks/") ? "public, max-age=31536000, immutable" : "public, max-age=300");
+          return out;
+        }
+        return res;
+      }
       if (brand) return asset(env, url, `/${rest}`, undefined, req);
     }
     const resource = /^_tendril\/assets\/([a-f0-9]{64})\/([A-Za-z0-9_-][A-Za-z0-9_.-]{0,199})$/.exec(rest);

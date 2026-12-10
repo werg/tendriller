@@ -123,7 +123,7 @@ test('on-sandbox Tendriller page build (Oxc Wasm + CAS importmap + reducer lint 
     const htmlAsset = built.assets.find(a => a.hash === built.files.find(f => f.path === 'index.html').hash);
     const htmlText = Buffer.from(htmlAsset.bytes, 'base64').toString('utf8');
     assert.ok(htmlText.includes('<script type="importmap">'));
-    assert.ok(htmlText.includes('/_runtime/v0.3/tendriller-core-browser-owner.mjs'));
+    assert.ok(htmlText.includes('/_runtime/v0.3/core-browser-owner.mjs'));
 
     const pageAsset = built.assets.find(a => a.hash === built.files.find(f => f.path === 'page.mjs').hash);
     const pageText = Buffer.from(pageAsset.bytes, 'base64').toString('utf8');
