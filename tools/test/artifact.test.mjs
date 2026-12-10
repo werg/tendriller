@@ -21,7 +21,11 @@ test('the core tools archive serves public libraries and commands without a chec
   const pkg = JSON.parse(readFileSync(join(installed, 'package.json')));
   assert.equal(pkg.name, '@tendriller/tools');
   assert.equal(pkg.tendriller.runtime, manifest.runtime);
-  assert.deepEqual(Object.keys(pkg.exports).sort(), ['./pack', './preview', './session', './source-git', './templates', './workspace']);
+  assert.deepEqual(Object.keys(pkg.exports).sort(), ['./pack', './preview', './runtime-bundle', './session', './source-git', './templates', './workspace']);
+  const sdk = await import(pathToFileURL(join(installed, pkg.exports['./runtime-bundle'])).href);
+  for (const name of ['buildRuntimeBundle', 'buildRuntimePage', 'exportRuntimeBundle', 'loadRuntimeDirectory', 'createRuntimePageRunner', 'createWasmPageExecutor']) {
+    assert.equal(typeof sdk[name], 'function', name);
+  }
   assert.deepEqual(Object.keys(pkg.peerDependencies).sort(), ['@chronolog/peer-session', '@tendriller/core']);
   // Operational dependencies are bundled; only the pinned esbuild-wasm (a WASM binary the page
   // build hash-checks) installs beside the package.
