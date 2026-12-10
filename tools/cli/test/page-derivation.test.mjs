@@ -140,3 +140,26 @@ test('declared standalone modules and copied files (the call template\'s facets)
     assert.equal(await rederive(cas, build, commitFiles), build.treeRoot);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test('prebuilt SDK reopens from CAS and builds a Worker from source bytes alone after SDK removal', async () => {
+  const { buildRuntimeBundle, readRuntimeBundle, buildRuntimePage, RUNTIME_PAGE_PROTOCOL } = await import('../lib/runtime-bundle.mjs');
+  const root = mkdtempSync(join(tmpdir(), 'tendril-sdk-'));
+  try {
+    workspace(root);
+    const cas = scratchCas(), spec = '@tendriller/kit/helpers/serve';
+    const sdk = await buildRuntimeBundle({ cas, workspaceRoot: root, sharedDir: join(root, 'shared'), modules: [spec], esbuild: builder.esbuild });
+    rmSync(join(root, 'shared'), { recursive: true });
+    const runtime = await readRuntimeBundle(cas, sdk.treeRoot);
+    const files = new Map([
+      ['page/index.html', Buffer.from('<head></head>')],
+      ['page/page.mjs', Buffer.from('document.title="Hi"')],
+      ['page/worker.mjs', Buffer.from("import {serve} from '@tendriller/kit/helpers/serve'; serve();")],
+    ]);
+    const page = await buildRuntimePage({ runtime, files, params: { ...params, root: 'page', protocol: RUNTIME_PAGE_PROTOCOL }, esbuild: builder.esbuild });
+    assert.match(new TextDecoder().decode(page.get('worker.mjs')), /\.\/runtime\/sdk-0\.mjs/u);
+    assert.deepEqual(page.get('runtime/sdk-0.mjs'), sdk.files.get('runtime/sdk-0.mjs'));
+    await assert.rejects(readRuntimeBundle(scratchCas(), sdk.treeRoot), { code: 'runtime_tree_mismatch' });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
