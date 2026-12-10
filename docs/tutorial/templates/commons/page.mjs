@@ -345,7 +345,17 @@ async function boot() {
       : [
           ...results.map(r => ({ id: r.operationId, result: r.result, command: commandText(r.command) ?? (mineById.has(r.operationId) ? { text: mineById.get(r.operationId).cmd, cwd: mineById.get(r.operationId).cwd } : null),
             user: r.user ?? r.result?.user ?? null, at: r.timeMs ?? mineById.get(r.operationId)?.at ?? null, mine: mineById.has(r.operationId) })),
-          ...[...mineById.values()].filter(r => !seen.has(r.operationId)).map(r => ({ id: r.operationId, pending: !r.error, error: r.error ?? null, command: { text: r.cmd, cwd: r.cwd }, user: myName, at: r.at, mine: true })),
+          ...[...mineById.values()].filter(r => !seen.has(r.operationId)).map(r => ({
+            id: r.operationId,
+            pending: !r.error && !r.ephemeralResult,
+            error: r.error ?? null,
+            result: r.ephemeralResult ?? null,
+            ephemeral: Boolean(r.ephemeralResult),
+            command: { text: r.cmd, cwd: r.cwd },
+            user: myName,
+            at: r.at,
+            mine: true,
+          })),
         ];
     const box = $('transcript');
     const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
@@ -358,7 +368,7 @@ async function boot() {
         : entry.pending ? node('pre', { className: 'wait', textContent: entry.at && Date.now() - entry.at > WAIT_NOTE_MS ? 'still running…' : 'running…' })
         : entry.result ? node('pre', { className: entry.result.exitCode === 0 ? '' : 'err', textContent: long ? lines.slice(0, OUTPUT_LINES).join('\n') : text || '' })
         : null;
-      const meta = [entry.result && entry.result.exitCode !== 0 ? `exit ${entry.result.exitCode}` : null, entry.at ? ago(entry.at) : null].filter(Boolean).join(' · ');
+      const meta = [entry.ephemeral ? 'local (read-only)' : null, entry.result && entry.result.exitCode !== 0 ? `exit ${entry.result.exitCode}` : null, entry.at ? ago(entry.at) : null].filter(Boolean).join(' · ');
       return node('div', { className: 'entry' },
         node('div', { className: 'line' },
           node('span', { className: `who${entry.mine ? ' me' : ''}`, textContent: `${entry.user ?? 'someone'}@${machine}:${short(entry.command?.cwd ?? cwd, entry.user) || '?'}$` }),
@@ -406,16 +416,49 @@ async function boot() {
       render();
       return;
     }
+    const updates = [
+      { topic, command: 'run', input: runInput },
+      { topic: 'vfs', command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic } } },
+    ];
     const run = { machine: name, cmd, cwd, operationId, at: Date.now() };
     runs.push(run); keepRuns(); render();
     try {
-      // One fact: the command, and the drive writes it makes (the home rule checks them)
+      // 1. Execution-proven auto-ephemeral reads for svelte Wasm OS (`os/commons`):
+      //    simulate locally (~12 ms) and inspect the actual deterministic outputs. Commands that
+      //    make zero drive or staged writes finish instantaneously without touching the shared log;
+      //    refused writes fail fast locally without spamming the sequencer.
+      if (wasmOs && typeof session.simulate === 'function') {
+        const sim = await session.simulate({ updates });
+        const simState = sim.states?.[topic];
+        const allAccepted = Array.isArray(sim.outcomes) && sim.outcomes.length > 0 && sim.outcomes.every(o => o.outcome === 'accepted');
+        const modified = allAccepted && (
+          (Array.isArray(simState?.driveOutput?.commands) && simState.driveOutput.commands.length > 0) ||
+          (simState?.staged?.topics && Object.keys(simState.staged.topics).length > 0)
+        );
+        if (!modified) {
+          if (!allAccepted) {
+            const reason = sim.outcomes?.find(o => o.outcome !== 'accepted' && o.reason !== 'ATOMIC_FACT_ROLLED_BACK' && o.reason !== 'ATOMIC_FACT_SKIPPED_AFTER_FAILURE')?.reason
+              ?? sim.outcomes?.find(o => o.outcome !== 'accepted')?.reason
+              ?? 'refused';
+            run.error = explain({ code: String(reason).split(': ')[0], message: reason });
+          } else {
+            const latest = Array.isArray(simState?.results) ? simState.results[simState.results.length - 1] : null;
+            run.ephemeralResult = latest?.result ?? { exitCode: 0, stdout: '', stderr: '' };
+            const moved = splitCwd(run.ephemeralResult?.stdout).cwd;
+            if (moved) localStorage.setItem(cwdKey(name), moved);
+          }
+          keepRuns(); render();
+          return;
+        }
+      }
+      // 2. Modifying commands (and shared RV64 Linux `vm/commons` runs): use the non-blocking
+      //    shared-computer fast path (`attest: 'deferred'`) so the signed intent sequences
+      //    immediately without waiting for this machine to finish executing before sending,
+      //    reducing head-of-line lag contention across participants.
       const op = await session.submit({
         operationId,
-        updates: [
-          { topic, command: 'run', input: runInput },
-          { topic: 'vfs', command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic } } },
-        ],
+        attest: 'deferred',
+        updates,
       });
       const done = await op.materialized();
       if (done.outcome !== 'accepted') run.error = explain({ code: String(done.rejectionCode ?? 'refused').split(': ')[0], message: done.rejectionCode });

@@ -54,8 +54,13 @@ export async function discoverLogTools(session) {
 /**
  * Invoke any `chronolog-tool/v1` topic (`os/<name>`, `procs`, `proc/<id>`, `vm/<name>`).
  *
- * Defaults to `preview: true` (executes on an isolated ephemeral `session.branch({ domain })`
- * without mutating the shared log). Pass `preview: false` to commit with attestation.
+ * - `preview`: defaults to `true` (executes on an isolated ephemeral `session.branch({ domain })`
+ *   without mutating the shared log). Pass `preview: false` to commit modifying operations.
+ * - `ephemeral`: when `preview: false` on `os/<name>` (`'auto'` by default), runs an execution-proven
+ *   local `session.simulate()` first and skips committing if zero VFS/SQL/source mutations occurred.
+ *   Pass `ephemeral: 'never'` to force committing even read-only runs.
+ * - `attest`: `true` (inline claim), `'deferred'` (shared-machine fast path: enqueue intent
+ *   immediately without blocking on local computation; default for `vm/<name>`), or `false`.
  */
 export async function invokeLogTool(session, {
   topic,
@@ -69,8 +74,12 @@ export async function invokeLogTool(session, {
   writes = [],
   drive = 'vfs',
   preview = true,
+  ephemeral = 'auto',
+  attest = undefined,
 } = {}) {
-  const isOsOrVm = topic.startsWith('os/') || topic.startsWith('vm/');
+  const isOs = topic.startsWith('os/');
+  const isVm = topic.startsWith('vm/');
+  const isOsOrVm = isOs || isVm;
   const isProcTree = !isOsOrVm && (command === 'spawn' || command === 'step' || command === 'deliver' || command === 'signal' || command === 'fork');
   const opId = `tool.${globalThis.crypto.randomUUID()}`;
 
@@ -111,6 +120,7 @@ export async function invokeLogTool(session, {
         : null;
       return {
         preview: true,
+        ephemeral: true,
         accepted: res.accepted,
         topic,
         operationId: opId,
@@ -123,9 +133,46 @@ export async function invokeLogTool(session, {
     }
   }
 
-  const op = await session.submit({ domain, operationId: opId, attest: true, updates });
-  const done = await op.materialized();
-  if (typeof session.sync === 'function') await session.sync();
+  // Execution-proven auto-ephemeral path for non-modifying `os/<name>` commands even when `preview: false`
+  if (isOs && command === 'run' && (ephemeral === 'auto' || ephemeral === 'always') && typeof session.simulate === 'function') {
+    const sim = await session.simulate({ updates });
+    const topicState = sim.states?.[topic];
+    const allAccepted = Array.isArray(sim.outcomes) && sim.outcomes.length > 0 && sim.outcomes.every(o => o.outcome === 'accepted');
+    const modified = allAccepted && (
+      (Array.isArray(topicState?.driveOutput?.commands) && topicState.driveOutput.commands.length > 0) ||
+      (topicState?.staged?.topics && Object.keys(topicState.staged.topics).length > 0)
+    );
+    if (ephemeral === 'always' || !modified) {
+      const latestResult = Array.isArray(topicState?.results)
+        ? topicState.results[topicState.results.length - 1]?.result ?? null
+        : null;
+      return {
+        preview: false,
+        ephemeral: true,
+        modified: false,
+        accepted: allAccepted,
+        rejectionCode: allAccepted ? null : (
+          sim.outcomes?.find(o => o.outcome !== 'accepted' && o.reason !== 'ATOMIC_FACT_ROLLED_BACK' && o.reason !== 'ATOMIC_FACT_SKIPPED_AFTER_FAILURE')?.reason
+          ?? sim.outcomes?.find(o => o.outcome !== 'accepted')?.reason
+          ?? 'refused'
+        ),
+        topic,
+        operationId: opId,
+        result: allAccepted ? latestResult : null,
+      };
+    }
+  }
+
+  const effectiveAttest = attest ?? (isVm ? 'deferred' : true);
+  const op = await session.submit({ domain, operationId: opId, attest: effectiveAttest, updates });
+  let done;
+  if (effectiveAttest === 'deferred') {
+    if (typeof session.sync === 'function') await session.sync();
+    done = await op.finalized();
+  } else {
+    done = await op.materialized();
+    if (typeof session.sync === 'function') await session.sync();
+  }
   let result = null;
   if (isOsOrVm && command === 'run') {
     const found = await session.query(topic, { query: 'result', operationId: opId }).catch(() => null);
@@ -133,6 +180,8 @@ export async function invokeLogTool(session, {
   }
   return {
     preview: false,
+    ephemeral: false,
+    modified: true,
     accepted: done.outcome === 'accepted',
     rejectionCode: done.rejectionCode ?? null,
     topic,

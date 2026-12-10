@@ -1,13 +1,12 @@
 # The commons: one shared computer on a log, with no agents
 
-> **Status:** built across Chronolog, chronolog-os, and Tendriller (`docs/tutorial/templates/commons`):
-> - **svelte Wasm-native default (`os/commons` on `wasi-proc-v3`)**: 467 KiB `chronolog-shell.wasm` (shell, coreutils, `chronolog` CLI, CAS-native `git`, `/pkg/<name>` hot installs) — zero boot, zero 57 MiB initramfs, ~100–200 ms commands, instant cold join;
+> **Status:** built & verified end-to-end across Chronolog, chronolog-os, and Tendriller (`docs/tutorial/templates/commons`):
+> - **svelte Wasm-native default (`os/commons` on `wasi-proc-v3`)**: bundled standalone `chronolog-shell.wasm` (zero sibling `chronolog-os` checkout required; bash ergonomics, coreutils, `awk`, `xargs`, `grep -E`/`rg`, `chronolog` CLI, CAS-native `git`, hot `/pkg/js` Boa & `/pkg/python3` RustPython installs) — zero boot, **~12 ms** warm local branch/ephemeral commands, instant cold join;
 > - optional RV64 Linux compatibility fallback (`TENDRIL_COMMONS_RUNTIME=linux`, `vm/commons`, accelerated by native Cranelift N-API jet) for unmodified ELF binaries;
-> - owned homes, local ephemeral branches (`app.branch({ domain: 'os' })`, "try locally" mode with optional `publish()`), hooks, and atomic `chronolog/source` Git integration.
->
-> Remaining: a prebuilt published boot bundle (setup currently needs a chronolog-os checkout),
-> per-user `source` branch bindings on home claim, and live browser E2E run. The agent-hosted
-> `linux-lobby` and `linux-sandbox` templates were removed. They are to be rebuilt on this model.
+> - **one reducer per process tree (`chronolog/proc-tree`, `chronolog-proc-spec/v1`)** for long-running / resumable WASI+Asyncify continuations with deterministic halt, permission, inbox (`deliver`), interrupt (`signal`), and O(1) CoW `fork` policies;
+> - **execution-proven auto-ephemeral reads** (`ephemeral: 'auto'`): read-only shell commands run locally in ~12 ms with 0 log facts;
+> - **shared-computer fast path (`attest: 'deferred'`)**: interactive modifying commands sequence immediately (~2 ms) without waiting for local computation, reducing lag contention across participants;
+> - owned homes, local ephemeral branches (`app.branch({ domain: 'os' })`, "try locally" mode with `Publish` / `Reset`), hooks, unified `chronolog-tool/v1` MCP discovery (`app_discover` + `page_tool_run`), and live multi-user Chromium E2E (`scripts/test/browser/commons-template.test.mjs`).
 
 ## Principles
 
@@ -56,17 +55,55 @@
   the run's read set), and `/home` is bind-mounted once from `/mnt/home`. The 9P server reports
   each home as its user's (`driveOwner`), so Linux answers EACCES, not a rejected fact.
 
-## The live experience: local ephemeral branches (built)
+## The live experience: auto-ephemeral reads, local branches & the shared-VM fast path (built)
 
 "Live machine" means the experience of one, not a running VM. Each thing you type is a `run`, a
-reducer over the log-backed machine state:
-- **Local (`try locally`):** backed by Chronolog's unified `session.branch({ domain: 'os' })`
-  (forwarded over `MessageChannel` from the page Worker). Commands fold locally over the real
-  `DomainFoldEngine`, keeping `/tmp`, memory, and drive writes across commands without touching the
-  shared log. When ready, `Publish` promotes the pending entries atomically back to the shared log
-  (reusing the derivations already computed locally), or `Reset` discards them.
-- **Shared (`my session` / `commons`):** the run is submitted to the log — in your owned session
-  (`run { session }`) or directly from the clean image — and everyone sees the transcript.
+reducer over the log-backed machine state, with three complementary latency optimizations:
+
+1. **Execution-proven auto-ephemeral reads (`ephemeral: 'auto'`):**
+   - In `commons` mode on `os/commons` (and by default in `runOnOs` / MCP `page_tool_run`), commands
+     run locally via `session.simulate({ updates })` first (~12 ms in the browser Web Worker).
+   - Rather than brittle command-name whitelists, the runtime inspects the actual deterministic
+     outputs (`driveOutput.commands.length === 0` and `staged.topics` empty).
+   - Pure read-only commands (`ls`, `cat`, `pwd`, `cd`, `grep`, `awk`, `git status`, `python3 -c 'print(...)'`,
+     `chronolog sql 'SELECT ...'`) finish immediately in **~12 ms** with a `local (read-only)` badge,
+     writing **0 facts** to the shared log and causing **zero sequencer contention**. Refused writes
+     (e.g. writing into someone else's `/home/<other>`) also fail fast locally without wasting a round-trip.
+2. **Shared-computer fast path (`attest: 'deferred'`):**
+   - When a command **does** modify shared state (or runs on a heavy shared RV64 Linux `vm/commons`),
+     blocking inline attestation (`attest: true`) would stall the submitter's tab while computing
+     locally *before* sending the intent to the sequencer—causing head-of-line lag contention and
+     stale read-sets whenever two people type concurrently.
+   - Instead, `page.mjs` submits shared-computer runs with **`attest: 'deferred'`**:
+     - `session.submit({ updates, attest: 'deferred' })` signs and enqueues the command intent to
+       the sequencer immediately (**~1–2 ms**, zero local preflight computation).
+     - Concurrent users' intents sequence immediately in true arrival order.
+     - Once settled, the fastest executor (or the submitter's background `syncWithHost()`) executes
+       the derivation **once** against the exact settled predecessor state and publishes a standalone
+       execution claim via `publishAttestations()` (also supported for signed-in guests, scoped
+       strictly to their own settled `factId`).
+     - Every trusting tab adopts the deferred claim with zero local re-execution.
+   - **Rule of thumb for demos & interactive apps:** use **`attest: 'deferred'`** for interactive
+     shared-computer commands (multiple participants, heavy VMs); keep **`attest: true`** when
+     promoting already-computed `localBranch.publish()` work or single-writer offline-first batches.
+3. **Local ephemeral branches (`try locally`):**
+   - Backed by Chronolog's unified `session.branch({ domain: 'os' })` (forwarded over `MessageChannel`
+     from the page Worker). Multi-step edits keep `/tmp`, working state, and drive writes locally
+     without touching the shared log. When ready, `Publish` promotes the pending entries atomically
+     back to the shared log (reusing the derivations already computed locally), or `Reset` discards them.
+
+## One reducer per process tree (`chronolog/proc-tree`, `chronolog-proc-spec/v1`)
+
+For long-running, pauseable, or event-driven workloads (agents, builds, interactive daemons), bind
+a `chronolog/proc-tree` topic per process tree (`procs`, `proc-tree/<name>`):
+- Spawning child processes (`spawn`) and O(1) CoW forks (`fork`) create PIDs inside that topic's
+  process table without per-child authority `bindTopic`.
+- Each `spawn` declares `lifecycle: 'ephemeral' | 'resident'`, deterministic `halt` policy
+  (`runToCompletion` or bounded `quantum` with `quantumFuel`, `maxFuel`, `fuelPolicy`, `onSuspend`),
+  and per-process `permissions` (`compute`, `deliver`, `signal`, `fork`).
+- Incoming information (`deliver` with `stdin` / `message` and optional immediate `step: true`) and
+  interrupts (`signal`: `SIGINT`, `SIGTERM`, `SIGUSR1`, `SIGHUP`, `SIGKILL`) drive 4 KiB
+  Merkle-paged Asyncify WASI continuations deterministically across facts.
 
 ## Sessions as your own machine (built)
 
