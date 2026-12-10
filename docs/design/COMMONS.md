@@ -66,6 +66,13 @@
   restoring the 8 MiB Alpine image in a browser still needs proving. The same wasm emulator runs
   machine commands in Node in about 3.4 s each (about 23M guest cycles; nearly all of it is
   fixed restore and record cost).
+- Not built. The blocker: the live machine host (chronolog-os `packages/sandbox/src/machine.mjs`)
+  is Node-only (`node:net` vsock, `node:fs` kernel and golden cache). The 9P bridge
+  (`packages/virtio-9p/src/bridge.mjs`) needs only an app session and `@chronolog/crypto`, so it
+  can run in a tab. Needed: a browser host that runs the emulator in web-desktop's wasm worker,
+  restores the commons image through the page worker's `machineProvider` (resumable page
+  faults, being built in riscv-core and Chronolog's machine-bridge), and wires virtio-9p and the
+  console to the tab's session and a terminal.
 - The 9P server can tell which Linux user made a request: the guest mounts with the default
   `access=user`, so each uid attaches separately (`Tattach.nUname`, decoded in
   `virtio-9p/src/protocol.mjs`).
