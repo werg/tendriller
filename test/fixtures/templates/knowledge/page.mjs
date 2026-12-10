@@ -29,7 +29,8 @@ const profileId = browserProfileId(configuration.applicationId);
 // Drafts; every write is a no-op once a removal wipe starts.
 const { storage, viewId } = openPageStorage({ profileId });
 const local = createViewStore({ storage, applicationId: configuration.applicationId, profileId, viewId });
-const viewKey = liveViewKey('knowledge');
+// Persist only the Shared view. Personal queries never enter this snapshot cache.
+const viewKey = liveViewKey('knowledge-shared');
 const readDraft = (k, fb) => { try { return local.readDraft(k) ?? fb; } catch { return fb; } };
 const writeDraft = (k, v) => { try { local.writeDraft(v, k); } catch { /* storage closed */ } };
 
@@ -41,6 +42,7 @@ const opened = new Map();
 let circles = [];
 const params = { topic: 'memory', query: '', mode: 'hybrid', tag: '' };
 let data = { initialized: false, items: [], tags: [], total: 0 };
+let viewReady = false, scopeRevision = 0, searchRevision = 0, accessRevision = 0;
 
 // ───────────────────────────────────────── words
 const MODES = [
@@ -110,7 +112,11 @@ const viewError = el('div.banner', { id: 'view-error', hidden: true, dataset: { 
 
 // Scope: shared with the page, or just for the owner (encrypted to the owner's devices; agents excluded).
 const scopeWho = el('span.who', { id: 'scope-visibility', 'aria-live': 'polite' });
-const scope = segmented('scope', [{ id: 'memory', label: 'Shared' }, { id: 'personal', label: '🔒 Just me' }], params.topic, value => { params.topic = value; params.tag = ''; renderScope(); void refreshSearch(); });
+const scope = segmented('scope', [{ id: 'memory', label: 'Shared' }, { id: 'personal', label: '🔒 Just me' }], params.topic, value => {
+  params.topic = value; params.tag = '';
+  clearView();
+  renderScope(); void refreshSearch();
+});
 const scopeRow = el('div.kn-scope', scope, scopeWho);
 const modes = segmented('mode', MODES, params.mode, value => { params.mode = value; void refreshSearch(); });
 for (const label of modes.querySelectorAll('label')) label.title = MODES.find(m => m.id === label.querySelector('input').value)?.hint ?? '';
@@ -151,6 +157,7 @@ const detail = mountSheet({
   render(id, body, sheet) {
     let related = 0;
     const paint = () => {
+      const ticket = ++related;
       body.replaceChildren(); sheet.footer.replaceChildren();
       const item = byId(id);
       if (!item) {
@@ -190,7 +197,6 @@ const detail = mountSheet({
       const relatedBox = el('ul.related', { 'aria-label': 'Related memories' });
       const relatedSection = el('div.sheet-section', { hidden: true }, el('h3', 'Related'), relatedBox);
       body.append(relatedSection);
-      const ticket = ++related;
       void findRelated(item).then(rows => {
         if (ticket !== related || !rows.length) return;
         relatedBox.replaceChildren(...rows.map(r => el('li', el('a', { href: detail.href(r.id) }, el('span', { 'aria-hidden': 'true' }, memoryIcon(r)), el('span.t', r.title), el('span.why', closeness(r.vectorDistance ?? 1))))));
@@ -230,18 +236,20 @@ function addToCircle(circle, outsiders) {
   return el('details', el('summary', { style: 'cursor:pointer;font-weight:600' }, 'Add someone'), box);
 }
 async function findRelated(item) {
-  if (!session) return [];
+  if (!session || !viewReady) return [];
+  const topic = params.topic, scopeAtRead = scopeRevision;
   const text = plainBody(item);
   const query = `${item.title} ${typeof text === 'string' ? text.slice(0, 400) : ''} ${item.tags.join(' ')}`.trim();
   const view = await session.readView().catch(() => null);
   if (!view) return [];
   try {
-    const value = await deriveKnowledge(view, { topic: params.topic, query, mode: 'semantic', limit: 5 });
+    const value = await deriveKnowledge(view, { topic, query, mode: 'semantic', limit: 5 });
+    if (scopeAtRead !== scopeRevision || !viewReady || !value) return [];
     return value.items.filter(r => r.id !== item.id && r.vectorDistance != null && r.vectorDistance < 1.1).slice(0, 3);
   } catch { return []; } finally { await view.release(); }
 }
-const byId = id => data.items.find(item => item.id === id) ?? allItems.get(id) ?? null;
-// Every memory seen this session, so a deep link keeps working while a search hides it from the list.
+const byId = id => viewReady ? data.items.find(item => item.id === id) ?? allItems.get(id) ?? null : null;
+// Memories seen in the current scope, so search can hide a row without breaking its deep link.
 const allItems = new Map();
 
 // ───────────────────────────────────────── add or edit
@@ -249,6 +257,12 @@ const editor = mountSheet({
   path: '/edit',
   title: id => (id === 'new' ? 'Remember something' : 'Edit memory'),
   render(id, body, sheet) {
+    if (!viewReady || (params.topic === 'personal' && !canReadPersonal)) {
+      body.append(emptyState({ icon: 'shield', title: 'This memory is not ready to edit',
+        body: 'Wait for this scope to open on your device. Your saved drafts stay here.' }));
+      return;
+    }
+    const topic = params.topic, scopeAtOpen = scopeRevision;
     const existing = id === 'new' ? null : byId(id);
     if (id !== 'new' && !existing) { body.append(emptyState({ icon: 'search', title: 'This memory isn’t here right now', body: 'It may have been deleted on another device.' })); return; }
     if (!canWrite) body.append(el('div.banner', { dataset: { tone: 'warn' } }, icon('alert'), el('p', 'This browser can read this memory but can’t add to it yet. Ask the owner for access under Devices & access.')));
@@ -271,17 +285,25 @@ const editor = mountSheet({
         ...(params.topic === 'memory' ? [{ name: 'who', label: 'Who can read the details', type: 'choice', options: whoOptions(), agent: false, help: 'Titles and tags are visible to everyone on the page. Details shared with a private circle are sealed so only its people can open them.' }] : []),
       ],
       async onSubmit(values) {
+        const requireCurrentScope = () => {
+          if (!viewReady || scopeAtOpen !== scopeRevision || topic !== params.topic || (topic === 'personal' && !canReadPersonal)) {
+            throw Object.assign(Error('scope unavailable'), { userMessage: 'This scope changed or is no longer available. Your draft is still saved here.' });
+          }
+        };
+        requireCurrentScope();
         if (!canWrite) throw Object.assign(Error('read-only'), { userMessage: 'This browser can’t add memories yet. Ask the owner for access.' });
         const title = values.title.trim(), text = values.body.trim(), tags = (values.tags ?? []).map(t => String(t).trim().toLowerCase().replace(/^#/, '')).filter(Boolean);
         const memoryId = existing?.id ?? `${slug(title)}-${crypto.randomUUID().slice(0, 6)}`;
         let stored = text;
         if (values.who) {
-          try { stored = await sealForGroup(session, values.who, text); opened.set(stored, text); }
+          try { stored = await sealForGroup(session, values.who, text); }
           catch (error) { throw Object.assign(error, { userMessage: 'Couldn’t seal it to that circle. Your text is still here.' }); }
         }
-        const topic = params.topic;
+        requireCurrentScope();
+        if (values.who) opened.set(stored, text);
         // The first memory sets up the search index (full-text and vector tables) in the same breath.
         if (!data.initialized) await run('initialize', topic === 'personal' ? { topic } : null, { quiet: true });
+        requireCurrentScope();
         const ok = await run('upsertMemory', { topic, id: memoryId, title, body: stored, tags });
         if (!ok) throw Object.assign(Error('not saved'), { userMessage: 'Couldn’t save that. Your text is still here; try again.' });
         writeDraft(draftKey, null);
@@ -351,7 +373,28 @@ const system = mountSheet({
 });
 
 // ───────────────────────────────────────── rendering
+function clearView({ denied = false } = {}) {
+  // Invalidates delayed queries/unsealing and removes prior-scope plaintext from
+  // lists, deep-link caches and open sheets. Saved drafts remain scope-specific.
+  scopeRevision++; searchRevision++;
+  viewReady = false; lastSnapshot = null; pendingStarter = null;
+  data = { initialized: false, items: [], tags: [], total: 0 };
+  allItems.clear(); opened.clear(); renderTags();
+  shell.setSubtitle(denied ? 'Not shared with this device' : 'Opening memories…');
+  collection.setItems([]);
+  if (denied) {
+    collection.element.querySelector('.ds-empty')?.replaceWith(emptyState({ icon: 'shield', title: 'Just-me memories stay on the owner’s devices',
+      body: 'They’re encrypted for the page owner only. Agents and other people can’t read them, and neither can this browser.' }));
+  } else collection.setLoading(true);
+  newButton.disabled = true;
+  detail.refresh?.(); editor.refresh?.();
+  renderScope();
+}
 function render(snapshot) {
+  if (!snapshot.value) { clearView(); return; }
+  if (params.topic === 'personal' && !canReadPersonal) { clearView({ denied: true }); return; }
+  const becameReady = !viewReady;
+  viewReady = true;
   lastSnapshot = snapshot;
   data = snapshot.value;
   for (const item of data.items) allItems.set(item.id, item);
@@ -367,7 +410,9 @@ function render(snapshot) {
     collection.setItems([]);
     collection.element.querySelector('.ds-empty')?.replaceWith(emptyState({ icon: zero.kind === 'unknown' ? 'offline' : 'cloud', title: zero.kind === 'joining' ? 'Waiting to join' : zero.kind === 'unknown' ? 'Offline for now' : 'Fetching memories…', body: zero.text }));
   } else collection.setItems(data.items);
+  renderScope();
   detail.refresh?.();
+  if (becameReady) editor.refresh?.();
 }
 function renderTags() {
   tagRow.replaceChildren(...(data.tags.length ? [chip('All tags', { pressed: !params.tag, onClick: () => setTag('') }),
@@ -377,12 +422,16 @@ function renderTags() {
 function setTag(tag) { params.tag = tag; renderTags(); void refreshSearch(); }
 function renderScope() {
   for (const input of scope.querySelectorAll('input')) input.checked = input.value === params.topic;
+  newButton.disabled = !viewReady || !canWrite || (params.topic === 'personal' && !canReadPersonal);
   if (!session) { scopeWho.replaceChildren(); return; }
+  const topic = params.topic, scopeAtRead = scopeRevision, accessAtRead = accessRevision;
   try {
-    const vis = session.groups?.visibility?.(params.topic === 'personal' ? 'personal' : 'memory');
-    void Promise.resolve(vis).then(value => { scopeWho.replaceChildren(icon(params.topic === 'personal' ? 'shield' : 'user'), el('span', value ? `${visibilityLabel(value)} can read these` : params.topic === 'personal' ? 'Only you can read these' : 'Everyone on this page can read these')); }).catch(() => {});
+    const vis = session.groups?.visibility?.(topic);
+    void Promise.resolve(vis).then(value => {
+      if (topic !== params.topic || scopeAtRead !== scopeRevision || accessAtRead !== accessRevision) return;
+      scopeWho.replaceChildren(icon(topic === 'personal' ? 'shield' : 'user'), el('span', value ? `${visibilityLabel(value)} can read these` : topic === 'personal' ? 'Only you can read these' : 'Everyone on this page can read these'));
+    }).catch(() => {});
   } catch { /* visibility unavailable */ }
-  newButton.disabled = !canWrite || (params.topic === 'personal' && !canReadPersonal);
 }
 function renderConnection() {
   let text = '', tone = null;
@@ -396,9 +445,11 @@ function renderConnection() {
 
 // ───────────────────────────────────────── data
 async function openSealed(bodies) {
+  const scopeAtRead = scopeRevision;
   const pending = [...new Set(bodies)].filter(body => isSealedCell(body) && !opened.has(body));
   if (!pending.length || !session) return false;
   const rows = await unsealRows(session, pending.map(body => ({ body }))).catch(() => pending.map(() => ({ body: null })));
+  if (scopeAtRead !== scopeRevision || !viewReady) return false;
   pending.forEach((body, i) => opened.set(body, typeof rows[i]?.body === 'string' ? rows[i].body : null));
   return true;
 }
@@ -412,26 +463,34 @@ async function refreshCircles() {
 }
 async function refreshAccess() {
   if (!session) return;
+  const ticket = ++accessRevision;
   const adm = await session.extensions.call('admission.state', []).catch(() => null);
+  const vis = await Promise.resolve(session.groups?.visibility?.('personal')).catch(() => null);
+  if (ticket !== accessRevision) return;
+  const previouslyPersonal = canReadPersonal;
   canWrite = adm ? adm.canWrite !== false : true;
   members = Array.isArray(adm?.members) ? adm.members : members;
-  const vis = await Promise.resolve(session.groups?.visibility?.('personal')).catch(() => null);
   canReadPersonal = vis?.canRead === true;
+  if (params.topic === 'personal' && previouslyPersonal !== canReadPersonal) {
+    clearView({ denied: !canReadPersonal });
+    if (canReadPersonal) void refreshSearch();
+  }
   renderScope(); renderConnection();
 }
 async function refreshSearch() {
   if (!session) return;
   if (params.topic === 'personal' && !canReadPersonal) {
-    viewError.hidden = true; data = { initialized: true, items: [], tags: [], total: 0 }; renderTags();
-    collection.setItems([]);
-    collection.element.querySelector('.ds-empty')?.replaceWith(emptyState({ icon: 'shield', title: 'Just-me memories stay on the owner’s devices',
-      body: 'They’re encrypted for the page owner only. Agents and other people can’t read them, and neither can this browser.' }));
+    viewError.hidden = true; clearView({ denied: true });
     return;
   }
-  const view = await session.readView();
-  try { render({ revision: view.revision, value: await deriveKnowledge(view, { ...params, limit: 60 }) }); }
-  catch (error) { showViewError(error); }
-  finally { await view.release(); }
+  const ticket = ++searchRevision, scopeAtRead = scopeRevision, queryParams = { ...params, limit: 60 };
+  let view;
+  try {
+    view = await session.readView();
+    const value = await deriveKnowledge(view, queryParams);
+    if (ticket === searchRevision && scopeAtRead === scopeRevision) render({ revision: view.revision, value });
+  } catch (error) { if (ticket === searchRevision && scopeAtRead === scopeRevision) showViewError(error); }
+  finally { await view?.release(); }
 }
 function showViewError(error) {
   viewError.hidden = false;
@@ -457,7 +516,7 @@ async function run(name, input, { quiet = false } = {}) {
 }
 
 // Stale-while-revalidate first paint: this device's last snapshot, before the Worker opens.
-void persistedSnapshot(viewKey, profileId).then(saved => { if (saved && !live?.snapshot) try { render(saved); } catch { /* repainted by the live view */ } });
+void persistedSnapshot(viewKey, profileId).then(saved => { if (saved && !live?.snapshot && params.topic === 'memory') try { render(saved); } catch { /* repainted by the live view */ } });
 
 try {
   attachment = await openBrowserOwner({
@@ -490,7 +549,7 @@ try {
     if (changed && lastSnapshot) render(lastSnapshot);
   });
   // The first result renders as soon as the session can read it; nothing here waits for admission.
-  live = createLiveView(session, view => deriveKnowledge(view, { ...params, limit: 60 }), {
+  live = createLiveView(session, view => deriveKnowledge(view, { topic: 'memory', query: '', tag: '', mode: 'hybrid', limit: 60 }), {
     persistKey: viewKey, storage: liveViewStorage(profileId), onError: showViewError,
   });
   live.subscribe(snapshot => { if (params.topic === 'memory' && !params.query && !params.tag && params.mode === 'hybrid') render(snapshot); else void refreshSearch(); });
