@@ -44,9 +44,6 @@
     .bad { color: var(--warn); }
     .machines { grid-column: 1 / -1; }
     .machine-head { display: flex; gap: .8rem; align-items: center; flex-wrap: wrap; }
-    #machine-tabs { display: flex; gap: .3rem; }
-    #machine-tabs button { padding: .2rem .7rem; font-family: var(--mono); font-size: 13px; }
-    #machine-tabs button.on { border-color: var(--accent); color: var(--accent); }
     .transcript { background: #0b0906; border-radius: 10px; padding: .6rem .8rem; max-height: 26rem; overflow: auto; display: grid; gap: .55rem; font: 12.5px/1.45 var(--mono); }
     .transcript .empty { font-family: inherit; }
     .entry { display: grid; gap: .1rem; }
@@ -60,11 +57,9 @@
     .entry pre.wait { color: var(--muted); font-style: italic; }
     .entry button.more { justify-self: start; padding: 0 .5rem; font-size: 11.5px; }
     .live { display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; }
-    .shell-host { height: 28rem; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: #0b0906; }
-    .shell-host iframe { width: 100%; height: 100%; border: 0; }
-    /* A terminal, not a web page: no address bar or device sizes */
-    .shell-host .tp-bar { display: none; }
-    .shell-host .tp-root { min-height: 0; height: 100%; background: #0b0906; }
+    #machine-mode { display: flex; gap: .3rem; }
+    #machine-mode button { padding: .2rem .7rem; font-family: var(--mono); font-size: 13px; }
+    #machine-mode button.on { border-color: var(--accent); color: var(--accent); }
     #machine-form .prompt { font: 13px var(--mono); color: var(--accent); white-space: nowrap; }
     #machine-form input { font-family: var(--mono); }
   </style>
@@ -78,9 +73,9 @@
     <div class="panel machines" id="machines">
       <div class="machine-head">
         <h2>Machines</h2>
-        <nav id="machine-tabs"></nav>
         <span class="muted" id="machine-state"></span>
       </div>
+      <nav id="machine-mode"></nav>
       <div class="muted" id="machine-about"></div>
       <div id="transcript" class="transcript"></div>
       <form id="machine-form" hidden>
@@ -88,12 +83,6 @@
         <input id="machine-cmd" maxlength="4000" autocomplete="off" spellcheck="false" placeholder="ls -la, uname -a, cc hello.c …" required />
         <button class="primary" id="machine-run">Run</button>
       </form>
-      <div class="live">
-        <button id="shell-open" disabled>Open a live shell</button>
-        <span class="muted" id="shell-note"></span>
-      </div>
-      <div id="shell-host" class="shell-host" hidden></div>
-      <div id="machine-own" hidden><button class="primary" id="machine-want">Get a machine of my own</button> <span class="muted">Same Linux, same drive, but only you run commands on it.</span></div>
     </div>
     <section>
       <div class="panel" id="me-panel">

@@ -6,12 +6,10 @@ import { defineApplication, defineCommand, defineQuery } from '@chronolog/peer-s
  *
  * - `vfs`: the shared drive (`chronolog/vfs`, the drive every machine of the log mounts at /mnt),
  *   with one rule on top: a person claims a home, `/home/<name>`, and only they write below it.
- *   `/shared` is anyone's; everything else is the administrators'. A home belongs to the account
- *   the claim was signed in as (`tx.account`, a member's or a signed-in visitor's), so it is theirs
- *   on every device; a member device with no account owns its home by its key. Once the commons
- *   machine is up (`vm/commons`), a home's name is its owner's Linux user there: the page claims
- *   both in one fact, and the drive checks that the machine gave this very signer that name, so
- *   one table says who `ada` is.
+ *   `/shared` is anyone's; everything else is the administrators'. Who someone is lives in one
+ *   place, the commons machine's users (`vm/commons`: principal -> Linux user, a person's account
+ *   on every device): `/home/ada` is the home of whoever is the user `ada` there. Claiming a home
+ *   takes that user in the same fact; the drive keeps only what a home has besides its owner.
  * - `wall`: short messages everyone sees, newest first.
  *
  * - who is around: an open page says so every two minutes (`here`); the wall keeps the last time
@@ -80,13 +78,13 @@ function admitted(ctx) {
   return view;
 }
 
-function mayWrite({ path, action }, who, homes) {
+function mayWrite({ path, action }, who, homes, users) {
   if (path === null) return false;
   if (path === '/shared' || path.startsWith('/shared/')) return true;
   // A machine run makes /home (and its user's home) before the command: making it is no change
   if (path === '/home' && action === 'mkdir') return true;
   const home = /^[/]home[/]([^/]+)(?:[/]|$)/.exec(path);
-  if (home) return who !== null && Object.hasOwn(homes, home[1]) && homes[home[1]].owner === who;
+  if (home) return isOwner(home[1], who, homes, users);
   return false;
 }
 
@@ -118,6 +116,8 @@ function pathsOf(input, tx, ctx) {
   }
 }
 
+/** Whether \`who\` owns the home \`name\`: it is claimed, and they are its Linux user. */
+const isOwner = (name, who, homes, users) => who !== null && users !== null && Object.hasOwn(homes, name) && users[who]?.user === name;
 const homesOf = state => (state && typeof state === 'object' && state.homes && typeof state.homes === 'object') ? state.homes : {};
 const keep = (outcome, homes) => outcome.ok ? { ...outcome, state: { ...outcome.state, homes } } : outcome;
 
@@ -127,42 +127,31 @@ const driveComponent = {
     if (!input || typeof input !== 'object') return { ok: false, code: 'invalid_input' };
     const homes = { ...homesOf(state) };
     const who = identity(tx);
+    const users = machineUsers(ctx);
 
     if (input.action === 'claimHome') {
       const name = typeof input.name === 'string' ? input.name : '';
       if (who === null) return { ok: false, code: 'sign_in_required' };
       if (!NAME.test(name) || RESERVED.has(name)) return { ok: false, code: 'invalid_name', detail: name };
-      if (Object.hasOwn(homes, name)) {
-        return homes[name].owner === who ? { ok: true, state } : { ok: false, code: 'name_taken', detail: name };
+      // Homes come with the commons machine's users: the name is the signer's user there (taken
+      // in this same fact), and someone else's user is someone else's home
+      if (users === null) return { ok: false, code: 'commons:machine_starting' };
+      if (users[who]?.user !== name) {
+        return Object.values(users).some(u => u.user === name) ? { ok: false, code: 'name_taken', detail: name } : { ok: false, code: 'commons:user_first', detail: name };
       }
-      if (Object.values(homes).some(h => h.owner === who)) return { ok: false, code: 'already_has_home' };
+      if (Object.hasOwn(homes, name)) return { ok: true, state };
       if (Object.keys(homes).length >= MAX_HOMES) return { ok: false, code: 'commons_full' };
-      // With the commons machine up, the name is the signer's Linux user there (taken in this fact)
-      const users = machineUsers(ctx);
-      if (users !== null && users[who]?.user !== name) return { ok: false, code: 'commons:user_first', detail: name };
       const made = vfsComponent.reduce(state, { ...tx, payload: { action: 'mkdir', path: '/home/' + name } }, admitted(ctx));
       if (!made.ok) return made;
       const displayName = tx.guest && typeof tx.guest.displayName === 'string' ? tx.guest.displayName.slice(0, 80) : null;
-      // Whom the agent names as the owner of a machine of their own: their account, else their key
-      const account = accountOf(tx);
-      homes[name] = { name, owner: who, ...(account ? { account } : { key: String(tx.author) }), displayName, at: Number(tx.authorTimestampMs || 0) };
+      homes[name] = { name, displayName, at: Number(tx.authorTimestampMs || 0) };
       return { ok: true, state: { ...made.state, homes }, events: [...(made.events ?? []), { type: 'commons.home', payload: { name } }] };
-    }
-
-    // Ask for (or give up) a machine of your own, \`vm/<name>\`, beside the commons machine: the
-    // commons agent binds it, starting from the same image, on the same drive
-    if (input.action === 'wantMachine') {
-      const name = typeof input.name === 'string' ? input.name : '';
-      if (!Object.hasOwn(homes, name)) return { ok: false, code: 'unknown_home' };
-      if (homes[name].owner !== who) return { ok: false, code: 'not_your_home' };
-      homes[name] = { ...homes[name], machine: input.want !== false };
-      return { ok: true, state: { ...state, homes } };
     }
 
     if (input.action === 'releaseHome') {
       const name = typeof input.name === 'string' ? input.name : '';
       if (!Object.hasOwn(homes, name)) return { ok: false, code: 'unknown_home' };
-      if (homes[name].owner !== who && !isAdmin(ctx, tx)) return { ok: false, code: 'not_your_home' };
+      if (!isOwner(name, who, homes, users) && !isAdmin(ctx, tx)) return { ok: false, code: 'not_your_home' };
       delete homes[name];
       const gone = vfsComponent.reduce(state, { ...tx, payload: { action: 'delete', path: '/home/' + name } }, admitted(ctx));
       return gone.ok ? keep(gone, homes) : { ok: true, state: { ...state, homes } };
@@ -173,7 +162,7 @@ const driveComponent = {
       if (paths === null) return { ok: false, code: 'commons:admin_only', detail: String(input.action) };
       for (const { path: raw, action } of paths) {
         const path = normalizePath(raw);
-        if (!mayWrite({ path, action }, who, homes)) return { ok: false, code: 'commons:not_yours', detail: String(path ?? raw) };
+        if (!mayWrite({ path, action }, who, homes, users)) return { ok: false, code: 'commons:not_yours', detail: String(path ?? raw) };
       }
     }
     return keep(vfsComponent.reduce(state, tx, admitted(ctx)), homes);
@@ -182,7 +171,7 @@ const driveComponent = {
   query(state, request, ctx) {
     if (request && typeof request === 'object' && request.query === 'homes') {
       return Object.values(homesOf(state)).sort((a, b) => a.at - b.at)
-        .map(h => ({ name: h.name, displayName: h.displayName, at: h.at, owner: h.owner, account: h.account ?? null, key: h.key ?? null, machine: h.machine === true }));
+        .map(h => ({ name: h.name, displayName: h.displayName, at: h.at }));
     }
     const answer = vfsComponent.query(state, request, ctx);
     return request === null || request === undefined ? { ...answer, homes: homesOf(state) } : answer;
@@ -194,10 +183,9 @@ const driveComponent = {
     return {
       commands: [...vfs.commands,
         { name: 'claimHome', description: 'Claim /home/<name> (a-z, 0-9, dash; 2-31): only you write below it', input: anyObj },
-        { name: 'wantMachine', description: 'Ask for a machine of your own (want: false gives it up); the commons agent starts it', input: anyObj },
         { name: 'releaseHome', description: 'Give up a home (its owner or an administrator); its files go with it', input: anyObj }],
       queries: [...vfs.queries,
-        { name: 'homes', description: 'Every claimed home: name, display name, when, owner', input: anyObj }],
+        { name: 'homes', description: 'Every claimed home: name, display name, when', input: anyObj }],
     };
   },
 };
