@@ -208,10 +208,10 @@ export async function runPageBuild({ files, lock, params }, { esbuild }) {
 export const RUNTIME_PAGE_PROTOCOL = 'tendriller-page-build/v3-sdk';
 export async function runRuntimePageBuild({ files, params, esbuild, plugin, imports }) {
   if (params.protocol !== RUNTIME_PAGE_PROTOCOL) throw failure('page_build_protocol', 'Expected a pinned SDK page build.');
-  return bundlePage(files, params, esbuild, plugin, imports);
+  return bundlePage(files, params, esbuild, plugin, imports, params.html?.path);
 }
 
-async function bundlePage(files, params, esbuild, plugin, imports) {
+async function bundlePage(files, params, esbuild, plugin, imports, htmlEntry = 'index.html') {
   const out = new Map();
   const vfs = new Map(files);
   if (!params.workerEntry) vfs.set(`${params.root}/${GENERATED_WORKER}`, encoder.encode(generatedWorkerSource));
@@ -251,8 +251,9 @@ async function bundlePage(files, params, esbuild, plugin, imports) {
   }) + '\n'));
   // Key order is canonical: params round-trip through the drv node's canonical CBOR.
   out.set('configuration.json', encoder.encode(JSON.stringify(sortKeys(params.configuration), null, 2) + '\n'));
-  const htmlBytes = vfs.get(`${params.root}/index.html`);
-  if (!htmlBytes) throw failure('page_build_entry_missing', `${params.root}/index.html is missing.`);
+  const htmlPath = `${params.root}/${htmlEntry}`;
+  const htmlBytes = vfs.get(htmlPath);
+  if (!htmlBytes) throw failure('page_build_entry_missing', `${htmlPath} is missing.`);
   const html = fillHtml(decoder.decode(htmlBytes), params.html?.params ?? {}, params.html?.pageName ?? '');
   // SDK pages emit two flat entry bundles. Relative externals therefore work in a Dedicated
   // Worker, which does not inherit the document import map, and under any /~branch/ prefix.

@@ -244,8 +244,12 @@ checkout with the current environment reducer and starter binaries.
 Use `source_commit` to record the files, then call `page_build` with `page`,
 an optional source `ref` and `engine` set to `sdk` (pinned esbuild, the default)
 or `wasm` (Oxc in a fresh memory fork). Static pages copy files directly.
-Declarative pages need a flat `tendril.json`, `index.html` referencing
-`./page.mjs` and a supported page module. For Oxc use `page.mjs`, `page.ts`,
+Declarative pages use a root `tendril.json`. The SDK accepts committed paths
+such as `"html": "views/shell.html"`, `"entry": "src/main.ts"` and
+`"worker": "src/worker/start.ts"`. Write the HTML for the release root.
+It becomes `index.html` and should load `./page.mjs`. The Worker is always
+`./worker.mjs`. If no Worker is supplied, provide a root `domain.mjs` exporting
+`definition` for the generated Worker. For Oxc use `page.mjs`, `page.ts`,
 `page.jsx` or `page.tsx` and the standard `worker.mjs` layout. Use the regular
 workspace publication flow for private logs and custom hooks.
 
