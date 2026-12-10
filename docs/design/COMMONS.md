@@ -1,12 +1,13 @@
 # The commons: one shared computer on a log, with no agents
 
 > **Status:** built & verified end-to-end across Chronolog, chronolog-os, and Tendriller (`docs/tutorial/templates/commons`):
-> - **svelte Wasm-native default (`os/commons` on `wasi-proc-v3`)**: bundled standalone `chronolog-shell.wasm` (zero sibling `chronolog-os` checkout required; bash ergonomics, coreutils, `awk`, `xargs`, `grep -E`/`rg`, `chronolog` CLI, CAS-native `git`, hot `/pkg/js` Boa & `/pkg/python3` RustPython installs) — zero boot, **~12 ms** warm local branch/ephemeral commands, instant cold join;
+> - **svelte Wasm-native default (`os/commons` on `wasi-proc-v3`)**: bundled standalone `chronolog-shell.wasm` (zero sibling `chronolog-os` checkout required; bash ergonomics, coreutils, `awk`, `xargs`, `grep -E`/`rg`, `chronolog` CLI, CAS-native `git`, structured `result.cwd` with zero `WRAP` hack, hot `/pkg/js` Boa & `/pkg/python3` RustPython installs) — zero boot, **~12 ms** warm local branch/ephemeral commands, instant cold join;
+> - **self-hosting Git source (`source/commons`)**: `chronolog/source:sourceRepo` bound in domain `os` alongside `os/commons` so users and agents can edit, commit, and `git push origin <branch>` directly from the browser Wasm shell atomically in one fact;
 > - optional RV64 Linux compatibility fallback (`TENDRIL_COMMONS_RUNTIME=linux`, `vm/commons`, accelerated by native Cranelift N-API jet) for unmodified ELF binaries;
 > - **one reducer per process tree (`chronolog/proc-tree`, `chronolog-proc-spec/v1`)** for long-running / resumable WASI+Asyncify continuations with deterministic halt, permission, inbox (`deliver`), interrupt (`signal`), and O(1) CoW `fork` policies;
 > - **execution-proven auto-ephemeral reads** (`ephemeral: 'auto'`): read-only shell commands run locally in ~12 ms with 0 log facts;
 > - **shared-computer fast path (`attest: 'deferred'`)**: interactive modifying commands sequence immediately (~2 ms) without waiting for local computation, reducing lag contention across participants;
-> - owned homes, local ephemeral branches (`app.branch({ domain: 'os' })`, "try locally" mode with `Publish` / `Reset`), hooks, unified `chronolog-tool/v1` MCP discovery (`app_discover` + `page_tool_run`), and live multi-user Chromium E2E (`scripts/test/browser/commons-template.test.mjs`).
+> - owned homes, local ephemeral branches (`app.branch({ domain: 'os' })`, "try locally" mode with `Publish` / `Reset`), hooks, unified `chronolog-tool/v1` MCP discovery (`app_discover` + `page_tool_run`, legacy external AF_VSOCK `sandbox.mjs` retired), and live multi-user Chromium E2E (`scripts/test/browser/commons-template.test.mjs`).
 
 ## Principles
 

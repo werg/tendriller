@@ -5,10 +5,12 @@ import { pathToFileURL } from 'node:url';
 import { prepareHost } from '@tendriller/kit/helpers/prepare-host';
 import { initializePageData } from '@tendriller/kit/helpers/page-data';
 import { openNativePage } from '@tendriller/kit/native-page';
+import { seedStandardModules } from '@chronolog/peer-session/kernel';
 import { definition, imports, topics } from './domain.mjs';
 import { createOs, osTopic } from './wasm-os/src/os.mjs';
 
 const COMMONS_MACHINE = 'commons';
+const COMMONS_SOURCE = 'source/commons';
 
 export async function initializePage(context, { groups = null, browserFirst = false, ownerGrant, access, paranoid } = {}) {
   const prepared = await prepareHost(context, { definition });
@@ -47,6 +49,20 @@ async function setUpMachine(context) {
       const bound = app.session.authority?.latest().registers.bindings?.has(topic);
       if (!bound) {
         await createOs(app, { name: COMMONS_MACHINE, domain: 'os', drive: 'vfs', claimedAccounts: true });
+      }
+      // Unlock 3 (Self-Hosting Pages): bind a CAS-native Git source repo (`source/commons`) in
+      // domain `os` so users & agents can `git init/commit/push` directly from the browser shell.
+      if (!app.session.authority?.latest().registers.bindings?.has(COMMONS_SOURCE)) {
+        const std = await seedStandardModules(app.cas);
+        const boundSource = await app.session.bindTopic({
+          domain: 'os',
+          topic: COMMONS_SOURCE,
+          module: std['chronolog/source'],
+          exportName: 'sourceRepo',
+          imports: std,
+          config: { allowPublicPush: true },
+        });
+        if (!boundSource.ok) throw new Error(`COMMONS_SOURCE_BIND_REFUSED:${boundSource.code ?? 'refused'}`);
       }
     } else {
       const { bootMachine, createMachine, linuxBootBundle, machineTopic } = await import(pathToFileURL(join(osRoot, 'packages/vm/src/machines.mjs')).href);

@@ -74,7 +74,6 @@ test('every page tool requires a page and global tools need none', async () => {
     else if (tool.name === 'system_broadcasts') assert.deepEqual(Object.keys(tool.inputSchema.properties), ['acknowledgeId']);
     else if (tool.name === 'platform_changelog') assert.deepEqual(Object.keys(tool.inputSchema.properties), ['since', 'sinceCore', 'category', 'limit']);
     else if (tool.name === 'pages_search') assert.deepEqual(Object.keys(tool.inputSchema.properties), ['search', 'state', 'sort', 'limit', 'cursor']);
-    else if (tool.name.startsWith('sandbox_')) assert.equal(tool.inputSchema.properties.page, undefined);
     else assert(tool.inputSchema.required.includes('page'), tool.name);
   }
   const listed = await handleStdioMcpMessage(pagesOf({}), { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'pages_list', arguments: {} } });

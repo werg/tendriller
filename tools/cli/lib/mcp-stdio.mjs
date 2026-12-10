@@ -2,7 +2,6 @@
 // stdin/stdout, serving every workspace page; each tool names its `page`.
 import { once } from 'node:events';
 import { discoverLogTools, invokeLogTool } from '@tendriller/core/tool-discovery';
-import { callSandboxControl, ensureSandboxRunning, listSandboxes } from './sandbox.mjs';
 
 const PROTOCOL_VERSION = '2025-11-25';
 
@@ -12,82 +11,6 @@ const TOOL_SPECS = [
     name: 'pages_list',
     description: 'List the workspace pages this agent serves, with their slugs, ids and whether the agent program runs them.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
-  },
-  {
-    name: 'sandbox_list',
-    description: 'List active or hibernated Linux-on-Chronolog sandboxes with their SSH ports, exposed ports, checkpoints and forks.',
-    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
-  },
-  {
-    name: 'sandbox_exec',
-    description: 'Run a command inside a Linux-on-Chronolog sandbox over AF_VSOCK (starts or wakes it first; returns exitCode, stdout, stderr).',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        sandbox: { type: 'string', minLength: 1, maxLength: 64 },
-        cmd: { type: 'string', minLength: 1 },
-        cwd: { type: 'string' },
-        timeoutMs: { type: 'integer', minimum: 100, maximum: 300000 },
-      },
-      required: ['sandbox', 'cmd'],
-      additionalProperties: false,
-    },
-  },
-  {
-    name: 'sandbox_fork',
-    description: 'Clone a live running Linux sandbox (RAM + open FDs + VFS) into an isolated speculative branch with rotated vmgenid.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        sandbox: { type: 'string', minLength: 1, maxLength: 64 },
-        newId: { type: 'string', minLength: 1, maxLength: 64 },
-        branchId: { type: 'string', minLength: 1, maxLength: 64 },
-      },
-      required: ['sandbox', 'newId'],
-      additionalProperties: false,
-    },
-  },
-  {
-    name: 'sandbox_rewind',
-    description: 'Time-travel rewind a Linux sandbox (RAM + open FDs + VFS) back to an earlier CAS checkpointRoot.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        sandbox: { type: 'string', minLength: 1, maxLength: 64 },
-        checkpointRoot: { type: 'string', minLength: 64, maxLength: 64 },
-      },
-      required: ['sandbox', 'checkpointRoot'],
-      additionalProperties: false,
-    },
-  },
-  {
-    name: 'sandbox_ports',
-    description: 'List or expose TCP ports from a Linux sandbox (guest 127.0.0.1:<guestPort> -> host loopback over AF_VSOCK).',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        sandbox: { type: 'string', minLength: 1, maxLength: 64 },
-        action: { type: 'string', enum: ['list', 'expose'] },
-        guestPort: { type: 'integer', minimum: 1, maximum: 65535 },
-        hostPort: { type: 'integer', minimum: 0, maximum: 65535 },
-      },
-      required: ['sandbox', 'action'],
-      additionalProperties: false,
-    },
-  },
-  {
-    name: 'sandbox_lifecycle',
-    description: 'Manage Linux sandbox lifecycle: checkpoint, hibernate (scale-to-zero), wake, or inspect status.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        sandbox: { type: 'string', minLength: 1, maxLength: 64 },
-        action: { type: 'string', enum: ['status', 'checkpoint', 'hibernate', 'wake'] },
-        label: { type: 'string' },
-      },
-      required: ['sandbox', 'action'],
-      additionalProperties: false,
-    },
   },
   {
     name: 'page_tool_run',
@@ -366,7 +289,6 @@ const TOOL_SPECS = [
 const GLOBAL_TOOLS = new Set([
   'pages_list', 'pages_search', 'page_archive', 'page_restore', 'page_pin',
   'system_broadcasts', 'platform_changelog',
-  'sandbox_list', 'sandbox_exec', 'sandbox_fork', 'sandbox_rewind', 'sandbox_ports', 'sandbox_lifecycle',
 ]);
 // Source tools come from the shared contract table (`@tendriller/core/source-tools`), loaded lazily
 // so the standalone CLI has no top-level core import.
@@ -504,28 +426,6 @@ export async function handleStdioMcpMessage(pages, message, { signal } = {}) {
       if (name === 'pages_list') {
         const self = typeof pages.self === 'function' ? pages.self() : null;
         return toolOk({ ...(self ? { self } : {}), pages: await pages.list() });
-      }
-      if (name.startsWith('sandbox_')) {
-        const workspaceDir = typeof pages.workspaceDir === 'function' ? pages.workspaceDir() : (pages.workspaceDir ?? null);
-        if (name === 'sandbox_list') return toolOk({ sandboxes: listSandboxes({ workspaceDir }) });
-        const rpc = (method, params = {}) => callSandboxControl(args.sandbox, method, params, { workspaceDir });
-        // Like `tendril exec`: a stopped sandbox starts (from its last checkpoint) before the call
-        if (!(name === 'sandbox_lifecycle' && args.action === 'status')) await ensureSandboxRunning(args.sandbox, {}, { workspaceDir });
-        if (name === 'sandbox_exec') {
-          return toolOk(await rpc('exec', {
-            cmd: args.cmd,
-            ...(args.cwd ? { cwd: args.cwd } : {}),
-            ...(args.timeoutMs !== undefined ? { timeoutMs: args.timeoutMs } : {}),
-          }));
-        }
-        if (name === 'sandbox_fork') return toolOk(await rpc('fork', { newId: args.newId, ...(args.branchId ? { branchId: args.branchId } : {}) }));
-        if (name === 'sandbox_rewind') return toolOk(await rpc('rewind', { checkpointRoot: args.checkpointRoot }));
-        if (name === 'sandbox_ports') {
-          if (args.action !== 'expose') return toolOk(await rpc('ports.list'));
-          if (args.guestPort === undefined) return toolErr('guest_port_required', 'sandbox_ports expose needs guestPort');
-          return toolOk(await rpc('ports.expose', { guestPort: args.guestPort, hostPort: args.hostPort ?? 0 }));
-        }
-        if (name === 'sandbox_lifecycle') return toolOk(await rpc(args.action, args.label ? { label: args.label } : {}));
       }
       if (name === 'pages_search') {
         if (typeof pages.search !== 'function') return toolErr('pages_search_unavailable', 'Page search is not available in this context');

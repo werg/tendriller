@@ -1,0 +1,174 @@
+//! Browser- & Workers-safe Chronolog-native Wasm OS helpers (ZERO `node:*` imports!).
+//!
+//! Use this entry point from browser pages, Web Workers, or Cloudflare Workers where
+//! `chronolog-shell.wasm` and `os-topic.mjs` source text are loaded via `fetch()` or bundled assets.
+
+import {
+  casRef,
+  putBlobDag,
+  putPackageDag,
+  putWasiProcV3Descriptor,
+  seedStandardModules,
+  WASI_PROC_V3_DESCRIPTOR_FORMAT,
+  WASI_PROC_V3_PROFILE,
+} from '@chronolog/peer-session/kernel'
+
+function bytesToBase64(bytes) {
+  let bin = ''
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+  }
+  return globalThis.btoa(bin)
+}
+
+const NAME_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/u
+const DEFAULT_MAX_MEMORY = 64 * 1024 * 1024
+const DEFAULT_MAX_FUEL = 500_000_000
+
+export function osTopic(name) {
+  if (typeof name !== 'string' || !NAME_RE.test(name)) throw new Error(`OS_NAME_INVALID:${name}`)
+  return `os/${name}`
+}
+
+export function osTopicState({ drive = 'vfs', packages = {} } = {}) {
+  return {
+    format: 'chronolog-os/v1',
+    drive,
+    accounts: {},
+    nextUid: 1001,
+    packages,
+    commands: 0,
+    results: [],
+    driveOutput: null,
+    staged: null,
+  }
+}
+
+export function osTopicConfig(descriptor, { owners = null, claimedAccounts = false } = {}) {
+  return {
+    derive: { descriptors: [descriptor] },
+    ...(owners !== null ? { owners: owners.map(o => o.key !== undefined ? { key: o.key.toLowerCase() } : { account: o.account }) } : {}),
+    ...(claimedAccounts ? { accounts: 'claimed' } : {}),
+  }
+}
+
+export async function installOsHostFromBytes(cas, { shellWasmBytes, osTopicSource, packages = null }) {
+  const { hash: shellHash } = await putBlobDag(cas, shellWasmBytes, 'public')
+  const shellRef = casRef(shellHash)
+  const descriptor = await putWasiProcV3Descriptor(cas, {
+    format: WASI_PROC_V3_DESCRIPTOR_FORMAT,
+    profile: WASI_PROC_V3_PROFILE,
+    program: shellRef,
+    ...(packages !== null && Object.keys(packages).length > 0 ? { packages } : {}),
+    queriesLog: true,
+    maxMemoryBytes: DEFAULT_MAX_MEMORY,
+    maxFuel: DEFAULT_MAX_FUEL,
+  })
+  const topicPkg = await putPackageDag(cas, {
+    name: 'chronolog-os/os-topic',
+    version: '1.0.0',
+    runtime: 'esm-quickjs',
+    files: { 'index.mjs': osTopicSource },
+    exports: { '.': 'index.mjs' },
+    builtins: ['chronolog:derive', 'chronolog:crypto'],
+  }, 'public')
+  return { descriptor, module: topicPkg.ref, imports: await seedStandardModules(cas), shellRef, shellHash }
+}
+
+/**
+ * Return `true` iff a simulated `os/<name>` run actually mutated VFS, staged writes, or accounts.
+ */
+export function isOsRunModifying(simState, beforeState = null) {
+  if (!simState || typeof simState !== 'object') return false
+  if (Array.isArray(simState.driveOutput?.commands) && simState.driveOutput.commands.length > 0) return true
+  if (simState.staged?.topics && typeof simState.staged.topics === 'object' && Object.keys(simState.staged.topics).length > 0) return true
+  const beforeAccounts = beforeState && typeof beforeState.accounts === 'object' && beforeState.accounts !== null
+    ? Object.keys(beforeState.accounts).length
+    : null
+  const afterAccounts = simState.accounts && typeof simState.accounts === 'object'
+    ? Object.keys(simState.accounts).length
+    : null
+  if (beforeAccounts !== null && afterAccounts !== null && afterAccounts > beforeAccounts) return true
+  return false
+}
+
+/** Browser-safe `runOnOs` supporting execution-proven auto-ephemeral reads, `attest: 'deferred'` fast path, and `LogBranch`. */
+export async function runOnOs(app, {
+  name,
+  cmd = null,
+  argv = null,
+  stdin = null,
+  cwd = null,
+  env = null,
+  accountName = null,
+  writes = [],
+  maxFuel = null,
+  pure = false,
+  domain = 'os',
+  drive = 'vfs',
+  operationId = null,
+  ephemeral = 'auto',
+  attest = true,
+  wait = true,
+} = {}) {
+  const topic = osTopic(name)
+  const id = operationId ?? `os.${globalThis.crypto.randomUUID()}`
+  const command = {
+    ...(argv !== null ? { argv: argv.map(String) } : { cmd: String(cmd ?? '') }),
+    ...(stdin !== null ? (typeof stdin === 'string' ? { stdin } : { stdinBase64: bytesToBase64(stdin) }) : {}),
+    ...(cwd !== null ? { cwd } : {}),
+    ...(env !== null ? { env } : {}),
+    ...(accountName !== null ? { name: accountName } : {}),
+  }
+  const runInput = {
+    command,
+    ...(writes.length > 0 ? { writes } : {}),
+    ...(maxFuel !== null ? { maxFuel } : {}),
+    ...(pure ? { pure: true } : {}),
+  }
+  const updates = [
+    { topic, command: 'run', input: runInput },
+    ...[drive, ...writes].map(t => ({ topic: t, command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic } } })),
+  ]
+  if (typeof app.sync !== 'function') {
+    const preview = await app.submit({ operationId: id, updates })
+    if (!preview.accepted) {
+      return { operationId: id, result: null, code: preview.outcomes?.[0]?.reason ?? 'os:refused', ephemeral: true, modified: false }
+    }
+    const st = preview.states?.[topic] ?? await app.query(topic, null)
+    const last = st?.results?.find(r => r.operationId === id) ?? st?.results?.at(-1) ?? null
+    return { operationId: last?.operationId ?? id, result: last?.result ?? null, ephemeral: true, modified: isOsRunModifying(st) }
+  }
+  if (ephemeral === 'always' || (ephemeral === 'auto' && wait !== false && typeof app.simulate === 'function')) {
+    const before = await app.query(topic, null).catch(() => null)
+    const sim = await app.simulate({ updates })
+    const simState = sim.states?.[topic]
+    const allAccepted = Array.isArray(sim.outcomes) && sim.outcomes.length > 0 && sim.outcomes.every(o => o.outcome === 'accepted')
+    const modified = allAccepted && isOsRunModifying(simState, before)
+    if (ephemeral === 'always' || !modified) {
+      if (!allAccepted) {
+        const reason = sim.outcomes?.find(o => o.outcome !== 'accepted' && o.reason !== 'ATOMIC_FACT_ROLLED_BACK' && o.reason !== 'ATOMIC_FACT_SKIPPED_AFTER_FAILURE')?.reason
+          ?? sim.outcomes?.find(o => o.outcome !== 'accepted')?.reason
+          ?? 'os:refused'
+        return { operationId: id, result: null, code: reason, ephemeral: true, modified: false }
+      }
+      const last = Array.isArray(simState?.results) ? simState.results[simState.results.length - 1] : null
+      return { operationId: id, result: last?.result ?? null, ephemeral: true, modified: false }
+    }
+  }
+  const op = await app.submit({ domain, operationId: id, attest, updates })
+  if (!wait) return { operationId: id, operation: op, queued: true, ephemeral: false, modified: true }
+  let rejectionCode = 'os:not_settled'
+  if (attest === 'deferred') {
+    await app.sync()
+    const done = await op.finalized()
+    if (done.outcome !== 'accepted') rejectionCode = done.rejectionCode ?? 'os:refused'
+  } else {
+    const done = await op.materialized()
+    if (done.outcome !== 'accepted') rejectionCode = done.rejectionCode ?? 'os:refused'
+    await app.sync()
+  }
+  const found = await app.query(topic, { query: 'result', operationId: id })
+  if (found !== null) return { operationId: id, result: found.result, ephemeral: false, modified: true }
+  return { operationId: id, result: null, code: rejectionCode, ephemeral: false, modified: false }
+}

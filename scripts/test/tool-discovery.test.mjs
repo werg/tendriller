@@ -21,7 +21,7 @@ test('chronolog-tool/v1 auto-discovery and branch-preview-by-default invocation 
       domain: 'os',
       label: 'public',
       isDefaultDomain: true,
-      topics: ['vfs', 'procs', 'os/commons'],
+      topics: ['vfs', 'procs', 'os/commons', 'source/commons'],
       order: 'arrival',
     }],
   });
@@ -42,6 +42,14 @@ test('chronolog-tool/v1 auto-discovery and branch-preview-by-default invocation 
 
     // Create standalone bundled Wasm OS (zero sibling chronolog-os checkout required!)
     const os = await createOs(app, { name: 'commons', domain: 'os', drive: 'vfs' });
+    assert.equal((await app.session.bindTopic({
+      domain: 'os',
+      topic: 'source/commons',
+      module: std['chronolog/source'],
+      exportName: 'sourceRepo',
+      imports: std,
+      config: { allowPublicPush: true },
+    })).ok, true);
     assert.equal((await app.session.bindTopic({
       domain: 'os',
       topic: 'procs',
@@ -115,6 +123,33 @@ test('chronolog-tool/v1 auto-discovery and branch-preview-by-default invocation 
     assert.equal(deferred.result?.stdout?.trim(), 'deferred-ok');
     const deferredFile = await app.query('vfs', { query: 'readRange', arguments: { path: '/deferred.txt', encoding: 'utf8' } });
     assert.equal(deferredFile?.text?.trim(), 'deferred-ok');
+
+    // 3d. Unlock 3 (Self-Hosting Pages) & structured cwd: git commit + push from inside os/commons
+    //     atomically updates `source/commons` AND emits structured `result.cwd` with zero WRAP hack!
+    const selfHost = await invokeLogTool(app, {
+      topic: 'os/commons',
+      cmd: [
+        'set -e',
+        'mkdir -p /mnt/selfhost && cd /mnt/selfhost',
+        'git init -b ada >/dev/null',
+        'git config user.name Ada && git config user.email ada@example.test',
+        'printf "export const theme = \'sun\';\\n" > theme.mjs',
+        'git add theme.mjs',
+        'GIT_AUTHOR_DATE="1700000000 +0000" GIT_COMMITTER_DATE="1700000000 +0000" git commit -m "self-host edit" >/dev/null',
+        'git remote add origin chronolog::source/commons',
+        'git push origin ada >/dev/null',
+        'git rev-parse HEAD',
+      ].join(' && '),
+      writes: ['source/commons'],
+      preview: false,
+    });
+    assert.equal(selfHost.accepted, true);
+    assert.equal(selfHost.result?.exitCode, 0, selfHost.result?.stderr);
+    assert.equal(selfHost.result?.cwd, '/mnt/selfhost', 'chronolog-shell emits structured cwd directly (no WRAP hack)');
+    const pushedSha = selfHost.result.stdout.trim();
+    assert.match(pushedSha, /^[0-9a-f]{40}$/u);
+    const resolved = await app.query('source/commons', { kind: 'resolve', ref: 'ada' });
+    assert.equal(resolved?.sha, pushedSha, 'source/commons must hold the pushed self-hosting commit atomically');
 
     // 4. Jet diagnostics API & host ABI detection are exposed directly on @chronolog/peer-session
     assert.equal(typeof detectHostJetAbi(), 'string');
