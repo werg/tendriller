@@ -3,11 +3,11 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { pageConfiguration, runPageBuild, PAGE_BUILD_PROTOCOL } from './page-derivation.mjs';
-import { buildRuntimeBundle, buildRuntimePage, loadRuntimeDirectory, recordRuntimeBuild, RUNTIME_PAGE_PROTOCOL } from './runtime-bundle.mjs';
+import { createWasmPageExecutor, servedRuntime, buildRuntimeBundle, buildRuntimePage, loadRuntimeDirectory, recordRuntimeBuild, RUNTIME_PAGE_PROTOCOL } from './runtime-bundle.mjs';
 
 const failure = (code, message) => Object.assign(Error(message), { code });
 const decoder = new TextDecoder('utf-8', { fatal: true });
-const engine = { type: 'string', enum: ['sdk', 'wasm'], description: 'sdk uses pinned esbuild. wasm uses the local /pkg/tendril-build Oxc compiler on a fresh fork.' };
+const engine = { type: 'string', enum: ['sdk', 'wasm'], description: 'wasm (default) uses the local /pkg/tendril-build Oxc compiler on a fresh fork. Use sdk for pinned esbuild.' };
 const ref = { type: 'string', minLength: 1, maxLength: 256 };
 
 export const buildTools = [
@@ -55,7 +55,51 @@ export function workspaceRuntime(workspaceRoot) {
   })().catch(error => { ready = undefined; throw error; });
 }
 
-export async function buildPublicSnapshot({ commitFiles, runtime, context, source, wasm, signal }) {
+// Workspace builds and public commit builds use the same Oxc inputs.
+export function usePortableBuild(plan) {
+  const { source, mode } = plan;
+  return mode === 'bundle' && source.kind === 'declarative' && !source.origin &&
+    !existsSync(join(source.directory, 'build.mjs')) && !existsSync(join(source.directory, 'publish.mjs')) &&
+    /^page\.(mjs|jsx|tsx?)$/u.test(source.manifest.entry ?? 'page.mjs') &&
+    (!source.manifest.worker || source.manifest.worker === 'worker.mjs') &&
+    (existsSync(join(source.directory, 'worker.mjs')) || existsSync(join(source.directory, 'domain.mjs'))) &&
+    [undefined, null, 'public', 'auto'].includes(source.manifest.publication);
+}
+
+export async function buildPortablePage({ workspaceRoot, plan, context, commitFiles, signal }) {
+  const { writePageOutput } = await import('./page-derivation.mjs');
+  const source = await import('@tendriller/core/source');
+  const wasm = createWasmPageExecutor(undefined, workspaceRoot);
+  try {
+    if (!commitFiles) {
+      const { collectDirectorySourceFiles } = await import('./source-git.mjs');
+      const { files, fileModes } = await collectDirectorySourceFiles(plan.pageDir);
+      commitFiles = new Map(Object.entries(files).filter(([path]) => fileModes[path] !== '120000'));
+    }
+    const manifestBytes = commitFiles.get('tendril.json');
+    if (!manifestBytes || JSON.stringify(JSON.parse(decoder.decode(manifestBytes))) !== JSON.stringify(plan.source.manifest)) {
+      throw failure('page_build_uncommitted', 'The build manifest differs from the selected source snapshot.');
+    }
+    const result = await buildPublicSnapshot({
+      commitFiles: new Map([...commitFiles].map(([path, bytes]) => [path, { bytes }])),
+      runtime: servedRuntime, context, source, wasm, signal, configuration: plan.params.configuration,
+    });
+    const { preparePublication } = await import('@tendriller/core/publication');
+    const { treeRoot } = await preparePublication([...result.built].map(([path, bytes]) => ({ path, bytes })));
+    signal?.throwIfAborted();
+    await writePageOutput(plan.source.output, result.built);
+    return { mode: plan.mode, verifiable: true, protocol: result.protocol, engine: 'tendril-build.wasm',
+      treeRoot, runtimeRoot: result.runtimeRoot, compilerRef: result.compilerRef };
+  } catch (cause) {
+    const { rm } = await import('node:fs/promises');
+    await rm(plan.source.output, { recursive: true, force: true });
+    throw cause;
+  } finally {
+    await wasm.close();
+  }
+}
+
+export async function buildPublicSnapshot({ commitFiles, runtime, context, source, wasm, signal, configuration: prepared }) {
   source.assertPublicSourceSafe(commitFiles.keys());
   for (const path of ['build.mjs', 'publish.mjs', 'instance.json']) {
     if (commitFiles.has(path)) throw failure('page_build_unsupported', 'Use the workspace CLI for ' + path + '.');
@@ -93,7 +137,7 @@ export async function buildPublicSnapshot({ commitFiles, runtime, context, sourc
     }
     return path;
   });
-  const configuration = await pageConfiguration(context, { configuration: {
+  const configuration = prepared ?? await pageConfiguration(context, { configuration: {
     ...(manifest.starter ? { starter: manifest.starter } : {}),
     ...(manifest.upstreamUrl ? { upstreamUrl: manifest.upstreamUrl } : {}),
   } });
@@ -131,8 +175,10 @@ export async function runBuildTool(name, args, { repo, context, runtime, session
   const { files: commitFiles, commit } = await repo.readAllFiles(preview ? args.commitSha : args.ref);
   if (preview && commit.sha !== args.commitSha) throw failure('preview_commit_mismatch', 'Commit changed.');
   if (args.engine === 'wasm' && !wasm) throw failure('page_build_unsupported', 'Missing local Wasm executor.');
+  const portable = args.engine !== 'sdk' && wasm;
   const { built, protocol, runtimeRoot, compilerRef, inputs } = await buildPublicSnapshot({
-    commitFiles, runtime, context, source, signal, ...(args.engine === 'wasm' ? { wasm } : {}),
+    commitFiles, runtime: portable && !args.engine && !process.env.TENDRIL_SDK_DIR && !process.env.TENDRIL_SDK_TREE ? servedRuntime : runtime,
+    context, source, signal, ...(portable ? { wasm } : {}),
   });
   const release = await publication.preparePublication([...built].map(([path, bytes]) => ({ path, bytes })));
   const receipt = {

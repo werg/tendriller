@@ -66,6 +66,18 @@ export async function loadRuntimeDirectory(directory, treeRoot) {
   return { ...describeRuntime(files), treeRoot };
 }
 
+// A served-runtime pin covers the import map. The deployed host supplies the
+// corresponding SDK bytes. Air-gapped mirrors continue to pin every file.
+export async function servedRuntime() {
+  const [{ defaultRuntimeImportmap }, { preparePublication }] = await Promise.all([
+    import('@tendriller/core/sandbox-build'), import('@tendriller/core/publication'),
+  ]);
+  const { imports } = defaultRuntimeImportmap();
+  const bytes = encoder.encode(JSON.stringify({ imports }) + '\n');
+  const { treeRoot } = await preparePublication([{ path: MAP, bytes }]);
+  return { imports, files: new Map([[MAP, bytes]]), treeRoot, served: true };
+}
+
 function describeRuntime(files) {
   const { imports } = JSON.parse(decoder.decode(files.get(MAP)));
   if (!imports || typeof imports !== 'object' || Array.isArray(imports) || !Object.keys(imports).length) {
@@ -131,6 +143,11 @@ export async function buildRuntimeBundle({ cas, workspaceRoot, modules = default
 /** Reopen a pinned public SDK tree once per executor. Never fall back to its private CAS. */
 export async function readRuntimeBundle(cas, treeRoot) {
   const files = await publicTree(cas, treeRoot, path => path === MAP || RUNTIME_FILE.test(path));
+  if (files.size === 1) {
+    const served = await servedRuntime();
+    if (served.treeRoot !== treeRoot) throw fail('runtime_tree_mismatch', 'Unrecognized served SDK map.');
+    return served;
+  }
   return { ...describeRuntime(files), treeRoot };
 }
 

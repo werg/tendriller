@@ -100,6 +100,12 @@ tendril source publish notes --ref add-tags --branch add-tags --message "Release
 - **Commit-based publishing:** `tendril source publish <slug>` builds directly from the verified Git commit in `source` (and refuses dirty checkouts unless `--from-dir` is explicitly passed), ensuring the published `treeRoot` matches a committed SHA.
 - **Conflict recovery:** If another device's push to the same branch is ordered first, your commits stay under `refs/conflicts/<branch>/<opId>`. Clones and checkouts automatically configure `+refs/conflicts/*:refs/remotes/origin/conflicts/*`, so `git fetch` brings conflict refs right into `origin/conflicts/<branch>/<opId>` for `git merge` or `git cherry-pick`.
 
+### Portable builds
+
+For a declarative page with a conventional `page.mjs`, `page.ts`, `page.tsx` or `page.jsx` entry, a `worker.mjs` or `domain.mjs`, and no custom build or publish script, `tendril page build` defaults to Oxc Wasm on an isolated computer. Public `source publish` and local MCP `page_build` use the same compiler. Both the page and its Worker import the host SDK from `/_tendril/sdk/`. The output pins the import map. The host supplies the referenced modules.
+
+Use `--sandbox=false` for a compatibility build, or MCP `engine: "sdk"` for bundled dependencies. Templates, custom hooks and encrypted releases keep their existing builders. Configure both `TENDRIL_SDK_DIR` and `TENDRIL_SDK_TREE` to build against a pinned local mirror with MCP. Oxc refuses missing modules instead of retrying a failed build with host tooling.
+
 ### Release provenance and drift
 
 > **On the page log** (every new page), a release does not name a derivation yet: `source publish`
@@ -121,10 +127,7 @@ that build's derivation and this agent's signed `publication` claim (a release's
   (entries and the page's public `configuration.json`). The same commit builds to the same
   `treeRoot` and `drvRef` on any machine, and anyone re-derives it from CAS alone
   (`tendril --page <slug> derive <drvRef>` registers the runner). A page file the build reads
-  must be committed as it is on disk (`page_build_uncommitted`). It is the only build of such a
-  page: `tendril page build` runs it too (with the workspace's native esbuild of the same
-  version, which writes byte-identical output), so the local `dist/` is the release
-  `source publish` derives. Standalone hot-swappable modules and copied files are declared
+  must be committed as it is on disk (`page_build_uncommitted`). The compatibility builder uses the corresponding workspace esbuild when available. Standalone hot-swappable modules and copied files are declared
   (`defineStandardBuild({ modules: ['facets', 'slots'], copy: ['facets.json'] })`), not coded.
 - **External builds** (`verifiable: false`, `tendriller/page-build@1`). A custom `build.mjs`
   exporting `buildPage` (no shipped template has one) is trusted on its claim only. `source publish` reports
