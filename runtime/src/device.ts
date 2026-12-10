@@ -200,15 +200,12 @@ export function createDevice(cfg: TendrilConfig, { bus, installation }: { bus: B
       try {
         const serviceOrigin = new URL(signInUrl, location.href).origin;
         if (serviceOrigin && serviceOrigin !== location.origin) {
-          const form = document.createElement("form");
-          form.method = "post";
-          form.action = `${serviceOrigin}/auth/logout`;
-          const acctOut = document.createElement("button");
-          acctOut.type = "submit";
+          // The service confirms before it signs out; it refuses a logout POST from this page's origin.
+          const acctOut = document.createElement("a");
+          acctOut.href = `${serviceOrigin}/auth/logout`;
           acctOut.className = "btn";
           acctOut.textContent = "Sign out of Tendriller account too";
-          form.append(acctOut);
-          actions.append(form);
+          actions.append(acctOut);
         }
       } catch { /* ignore */ }
     }
