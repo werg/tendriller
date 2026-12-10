@@ -85,8 +85,17 @@ const implementation = {
   },
 };
 
-export const reduce = (state, tx, ctx) => implementation.reduce(state, tx, ctx);
-export const query = (state, input, ctx) => implementation.query(state, input, ctx);
+// Commands arrive as { command, arguments }; queries as { query, arguments }.
+const applicationProgram = {
+  reduce(state, tx, ctx) {
+    const request = tx.payload;
+    if (!request || typeof request.command !== 'string' || !Object.hasOwn(request, 'arguments')) return { ok: false, code: 'invalid_command' };
+    return implementation.reduce(state, { ...tx, payload: { ...request.arguments, action: request.command } }, ctx);
+  },
+  query(state, request, ctx) {
+    return implementation.query(state, request && typeof request === 'object' ? { query: request.query, ...(request.arguments ?? {}) } : null, ctx);
+  },
+};
 `;
 
 const pipe = agentPipe({ appId: 'linux-sandbox' });

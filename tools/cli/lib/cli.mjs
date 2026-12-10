@@ -50,7 +50,7 @@ Workspace (one agent credential and signing key for many pages):
   workspace reenroll [--service URL] (--owner EMAIL | --code CODE | --credential FILE) [--handle H] [--bio B]  Re-enroll an existing workspace agent preserving signing/wrap keys and local data
   workspace default [DIR] [--clear]                                                Get, set or clear the user-level default workspace used by per-repo tendril session commands
   page new <slug> [--name TITLE] [--icon EMOJI|URL] [--theme-color COLOR] [--subdomain NAME]  Create a page (granted to this agent) and its pages/<slug>/ folder
-  page fork <source> <new-slug> [--name TITLE] [--clean] [--follow-parent [--keep-parent-writers]] [--no-publish]
+  page fork <source> <new-slug> [--name TITLE] [--agent-handle H] [--clean] [--follow-parent [--keep-parent-writers]] [--no-publish]
       Copy the app and the data the source page's owner can read (or none, --clean) into a new page;
       --follow-parent lets the copy take the source's later public changes (tendril page follow)
   page follow <copy> [--dry-run]        Take the parent's later public changes into a copy made with --follow-parent,
@@ -430,6 +430,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
     }
     if (action === 'fork' && args.length === 3) return (await import('./page-forks.mjs')).forkWorkspacePage(workspace, slug, id, {
       name: flags.name, mode: flags['follow-parent'] ? 'open' : 'closed', ...(flags.clean ? { starter: 'clean' } : {}),
+      ...((flags['agent-handle'] ?? flags.handle) !== undefined ? { agentHandle: flags['agent-handle'] ?? flags.handle } : {}),
       announce: Boolean(flags.announce), keepParentWriters: Boolean(flags['keep-parent-writers']),
       publish: !flags['no-publish'], attach: (ref, options) => attachPage(workspace, ref, options), signal,
     });

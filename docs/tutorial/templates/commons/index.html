@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+  <meta name="theme-color" content="#b45309" />
+  <title>Commons</title>
+  <style>
+    :root { color-scheme: dark; --bg: #100d09; --panel: #1a1610; --line: #342b1e; --ink: #f3ede4; --muted: #a89a86; --accent: #f59e0b; --ok: #34d399; --warn: #fbbf24; --mono: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body { margin: 0; font: 14px/1.5 ui-sans-serif, system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--ink); }
+    header { padding: 1.25rem 1.25rem .25rem; max-width: 1100px; margin: 0 auto; }
+    header h1 { margin: 0 0 .2rem; font-size: 1.4rem; }
+    header p { margin: 0; color: var(--muted); }
+    main { max-width: 1100px; margin: 0 auto; padding: 1rem 1.25rem 3rem; display: grid; gap: 1.25rem; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); }
+    @media (max-width: 820px) { main { grid-template-columns: 1fr; } }
+    section { display: grid; gap: .6rem; align-content: start; }
+    .panel { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); padding: .9rem; display: grid; gap: .6rem; }
+    h2 { margin: 0; font-size: .78rem; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
+    input, textarea, button { font: inherit; color: var(--ink); background: #241e15; border: 1px solid var(--line); border-radius: 8px; padding: .45rem .7rem; }
+    textarea { width: 100%; min-height: 6rem; font-family: var(--mono); font-size: 13px; resize: vertical; }
+    button { cursor: pointer; }
+    button.primary { background: #b45309; border-color: var(--accent); color: #fff; }
+    button:disabled { opacity: .45; cursor: not-allowed; }
+    form { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; margin: 0; }
+    form input { flex: 1 1 10rem; }
+    #people { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: .5rem; }
+    .person { text-align: left; display: grid; gap: .1rem; }
+    .person b { display: flex; align-items: center; gap: .4rem; font-family: var(--mono); }
+    .person span { color: var(--muted); font-size: 12px; }
+    .person.me { border-color: var(--accent); }
+    .dot { width: .5rem; height: .5rem; border-radius: 50%; background: #4b4236; flex: none; }
+    .dot.on { background: var(--ok); }
+    pre.plan { margin: 0; padding: .6rem; background: #0b0906; border-radius: 8px; white-space: pre-wrap; font: 13px/1.45 var(--mono); max-height: 18rem; overflow: auto; }
+    ul.files, ul.wall { list-style: none; margin: 0; padding: 0; display: grid; gap: .3rem; }
+    ul.files li { display: flex; justify-content: space-between; gap: .5rem; font-family: var(--mono); font-size: 13px; }
+    ul.files a { color: var(--ink); }
+    ul.wall li { padding: .45rem .6rem; border-radius: 8px; background: #241e15; }
+    ul.wall .who { color: var(--accent); font-family: var(--mono); margin-right: .4rem; }
+    ul.wall time { color: var(--muted); font-size: 12px; margin-left: .4rem; }
+    .muted, .empty { color: var(--muted); }
+    #status { color: var(--muted); font-size: 12.5px; }
+    .bad { color: var(--warn); }
+    .machines { grid-column: 1 / -1; }
+    .machine-head { display: flex; gap: .8rem; align-items: center; flex-wrap: wrap; }
+    #machine-tabs { display: flex; gap: .3rem; }
+    #machine-tabs button { padding: .2rem .7rem; font-family: var(--mono); font-size: 13px; }
+    #machine-tabs button.on { border-color: var(--accent); color: var(--accent); }
+    .transcript { background: #0b0906; border-radius: 10px; padding: .6rem .8rem; max-height: 26rem; overflow: auto; display: grid; gap: .55rem; font: 12.5px/1.45 var(--mono); }
+    .transcript .empty { font-family: inherit; }
+    .entry { display: grid; gap: .1rem; }
+    .entry .line { display: flex; gap: .5rem; align-items: baseline; }
+    .entry .who { color: var(--ok); }
+    .entry .who.me { color: var(--accent); }
+    .entry .cmd { color: var(--ink); white-space: pre-wrap; word-break: break-word; flex: 1; }
+    .entry .meta { color: var(--muted); font-size: 11.5px; white-space: nowrap; }
+    .entry pre { margin: 0; white-space: pre-wrap; word-break: break-word; color: #d6cfc4; }
+    .entry pre.err { color: var(--warn); }
+    .entry pre.wait { color: var(--muted); font-style: italic; }
+    .entry button.more { justify-self: start; padding: 0 .5rem; font-size: 11.5px; }
+    .live { display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; }
+    .shell-host { height: 28rem; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: #0b0906; }
+    .shell-host iframe { width: 100%; height: 100%; border: 0; }
+    /* A terminal, not a web page: no address bar or device sizes */
+    .shell-host .tp-bar { display: none; }
+    .shell-host .tp-root { min-height: 0; height: 100%; background: #0b0906; }
+    #machine-form .prompt { font: 13px var(--mono); color: var(--accent); white-space: nowrap; }
+    #machine-form input { font-family: var(--mono); }
+  </style>
+</head>
+<body>
+  <header>
+    <h1 id="title">Commons</h1>
+    <p>One shared place: everyone keeps a home here that only they can write, a <code>.plan</code> others can <code>finger</code>, files in <code>public/</code>, and the wall. <code>/shared</code> is everyone's.</p>
+  </header>
+  <main>
+    <div class="panel machines" id="machines">
+      <div class="machine-head">
+        <h2>Machines</h2>
+        <nav id="machine-tabs"></nav>
+        <span class="muted" id="machine-state"></span>
+      </div>
+      <div class="muted" id="machine-about"></div>
+      <div id="transcript" class="transcript"></div>
+      <form id="machine-form" hidden>
+        <label for="machine-cmd" id="machine-prompt" class="prompt"></label>
+        <input id="machine-cmd" maxlength="4000" autocomplete="off" spellcheck="false" placeholder="ls -la, uname -a, cc hello.c …" required />
+        <button class="primary" id="machine-run">Run</button>
+      </form>
+      <div class="live">
+        <button id="shell-open" disabled>Open a live shell</button>
+        <span class="muted" id="shell-note"></span>
+      </div>
+      <div id="shell-host" class="shell-host" hidden></div>
+      <div id="machine-own" hidden><button class="primary" id="machine-want">Get a machine of my own</button> <span class="muted">Same Linux, same drive, but only you run commands on it.</span></div>
+    </div>
+    <section>
+      <div class="panel" id="me-panel">
+        <h2>You</h2>
+        <div id="status">Opening…</div>
+        <div id="note" class="bad" hidden></div>
+        <form id="claim" hidden>
+          <input id="claim-name" placeholder="your name here, e.g. ada" pattern="[a-z][a-z0-9\-]{1,30}" maxlength="31" autocomplete="off" required />
+          <button class="primary" id="claim-button">Claim my home</button>
+        </form>
+        <div id="home" hidden>
+          <div class="muted">Your <code>.plan</code>: what people see when they finger you.</div>
+          <textarea id="plan" placeholder="Working on…"></textarea>
+          <form id="plan-form"><button class="primary">Save .plan</button><span class="muted" id="plan-note"></span></form>
+          <div class="muted">Publish a file in <code id="public-path">public/</code>:</div>
+          <form id="file-form">
+            <input id="file-name" placeholder="hello.txt" maxlength="120" required />
+            <input id="file-text" placeholder="its text" maxlength="4000" required />
+            <button>Publish</button>
+          </form>
+          <ul class="files" id="my-files"></ul>
+        </div>
+      </div>
+      <div class="panel">
+        <h2>People <span class="muted" id="online-count"></span></h2>
+        <div id="people"></div>
+      </div>
+      <div class="panel" id="finger" hidden>
+        <h2 id="finger-title">finger</h2>
+        <pre class="plan" id="finger-plan"></pre>
+        <ul class="files" id="finger-files"></ul>
+      </div>
+    </section>
+    <section>
+      <div class="panel">
+        <h2>Wall</h2>
+        <form id="post-form">
+          <input id="post-text" maxlength="280" placeholder="Say something to everyone" autocomplete="off" required />
+          <button class="primary" id="post-button">Post</button>
+        </form>
+        <ul class="wall" id="wall"></ul>
+      </div>
+      <div class="panel">
+        <h2>/shared</h2>
+        <ul class="files" id="shared"></ul>
+        <form id="shared-form">
+          <input id="shared-name" placeholder="notes.md" maxlength="120" required />
+          <input id="shared-text" placeholder="its text" maxlength="4000" required />
+          <button>Add</button>
+        </form>
+      </div>
+    </section>
+  </main>
+  <script type="module" src="./page.mjs"></script>
+</body>
+</html>

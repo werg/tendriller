@@ -163,7 +163,7 @@ test('a signed-in guest posts anonymously unless it keeps its name', { timeout: 
   const guest = await host.open('acct:guest');
   assert.equal(guest.app.isMember(), false);
   const names = nameExtensions(guest.names).methods;
-  assert.deepEqual(await names['name.state']().then(s => [s.mode, s.name, s.acknowledged, s.guestWrites]), ['guest', 'Grace Hopper', false, true]);
+  assert.deepEqual(await names['name.state']().then(s => [s.mode, s.account, s.name, s.acknowledged, s.guestWrites]), ['guest', 'acct:guest', 'Grace Hopper', false, true]);
   // The line shows her name, but until she keeps it her notes carry none
   await (await guest.app.write('book', 'sign', { text: 'first' })).finalized();
   await names['name.choose']({ choice: 'account' });
@@ -178,6 +178,28 @@ test('a signed-in guest posts anonymously unless it keeps its name', { timeout: 
   ]);
   // A guest never joins: no member record names it
   assert.equal((await owner.app.members()).some(m => m.principalHex === guest.app.publicKeyHex), false);
+  await Promise.all([guest.app.close(), owner.app.close()]);
+});
+
+test('a guest whose account an administrator makes a writer joins while the page is open', { timeout: 120_000 }, async () => {
+  const host = namesHost();
+  const owner = await host.open('acct:owner');
+  await admissionExtensions(owner.app).methods['admission.access']('write');
+  const guest = await host.open('acct:guest');
+  assert.equal(guest.app.isMember(), false);
+  await (await guest.app.write('book', 'sign', { text: 'as a guest' })).finalized();
+  const res = await owner.app.session.submitAuthority([{ relation: 'account_role', accountId: 'acct:guest', role: 'writer' }]);
+  assert.equal(res.ok, true);
+  const deadline = Date.now() + 30_000;
+  while (!guest.app.isMember() && Date.now() < deadline) {
+    await guest.app.sync().catch(() => {});
+    await new Promise(r => setTimeout(r, 200));
+  }
+  assert.equal(guest.app.isMember(), true, 'joined without reopening');
+  assert.ok(guest.app.isWriter());
+  await (await guest.app.write('book', 'sign', { text: 'as a member' })).finalized();
+  await owner.app.sync();
+  assert.deepEqual((await owner.app.query('book', null)).map(e => e.by), ['acct:guest', 'member']);
   await Promise.all([guest.app.close(), owner.app.close()]);
 });
 

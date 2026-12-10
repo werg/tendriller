@@ -98,7 +98,7 @@ export function publicationControl(context, definition, app) {
 let nativeBuiltins = null;
 const agentBuiltins = () => (nativeBuiltins ??= createBuiltinRuntime({ providers: [sqliteProvider(), machineProvider()] }));
 
-export async function openNativePage(context, { definition, imports, topics, privateLog, groups } = {}) {
+export async function openNativePage(context, { definition, imports, topics, privateLog, groups, derive } = {}) {
   context.signal?.throwIfAborted();
   const store = await NativeBytesStore.open(context.devicePath ?? join(context.page.directory, 'log.sqlite'));
   let opened;
@@ -115,6 +115,8 @@ export async function openNativePage(context, { definition, imports, topics, pri
       identity,
       ...(privateLog === undefined ? {} : { privateLog }),
       builtins: agentBuiltins(),
+      // `'attest'` for an agent that runs the page's machines for its browsers
+      ...(derive !== undefined ? { derive } : {}),
       ...(kept?.sealed ? { forkSeed: () => openForkSeed({ ...kept.sealed, ct: hexToBytes(kept.sealed.ct) }, identity, kept.context) } : {}),
       signal: context.signal,
       ...(definition ? { definition } : {}),

@@ -11,7 +11,7 @@ import {
   createBuiltinRuntime,
 } from '@chronolog/peer-session/log-service';
 import { bytesToHex, hexToBytes, keyFingerprint as chronologKeyFingerprint } from '@chronolog/peer-session';
-import { bindPageTopics, deviceLogIdentity, openLogPage, sameStringMap, watchAccountRoles } from '../../session/log-page.mjs';
+import { bindPageTopics, deviceLogIdentity, openLogPage, pageDerive, pageLogDomains, sameStringMap, watchAccountRoles } from '../../session/log-page.mjs';
 import { forkExtensions, openForkSeed } from '../../session/log-forks.mjs';
 import { openPublicLog } from '../../session/log-public-reader.mjs';
 import { admissionExtensions, groupExtensions } from '../../session/log-admission.mjs';
@@ -197,6 +197,50 @@ test('the owner creates the page log, a second device of the account joins, a vi
   assert.equal(again.joined, false);
   assert.deepEqual(again.app.topic('notes').map(n => n.text), ['hello', 'from guest']);
   for (const s of [again, second, guest]) await s.app.close();
+});
+
+test('a topic that names a domain folds in a domain of its own, with the page\'s key', { timeout: 120_000 }, async () => {
+  const split = { notes: topics.notes, board: { ...topics.notes, domain: 'side' } };
+  assert.deepEqual(pageLogDomains({ topics: split, privateLog: false }).map(d => [d.domain, d.label, d.isDefaultDomain, d.topics]),
+    [['app', 'public', true, ['notes', 'source']], ['side', 'public', false, ['board']]]);
+  assert.deepEqual(pageLogDomains({ topics: split, privateLog: true, group: 'k'.repeat(32) }).map(d => d.label), ['k'.repeat(32), 'k'.repeat(32)]);
+  for (const domain of ['app', 'g-x', 'Side', '', 7]) {
+    assert.throws(() => pageLogDomains({ topics: { ...split, board: { ...split.board, domain } }, privateLog: false }), { code: 'PAGE_LOG_DOMAIN_INVALID' });
+  }
+
+  for (const privateLog of [false, true]) {
+    const host = pageHost();
+    const builtins = createBuiltinRuntime();
+    const owner = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics: split, privateLog, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0 });
+    assert.equal(owner.app.session.domainOfTopic('board'), 'side');
+    assert.equal(owner.app.session.domainOfTopic('notes'), 'app');
+    await (await owner.app.write('board', 'add', { command: 'add', arguments: { text: 'pinned' } })).finalized();
+    await (await owner.app.write('notes', 'add', { command: 'add', arguments: { text: 'hello' } })).finalized();
+    const other = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics: split, privateLog, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0 });
+    await owner.app.sync();
+    await other.app.sync();
+    assert.deepEqual(other.app.topic('board').map(n => n.text), ['pinned'], `privateLog ${privateLog}`);
+    assert.deepEqual(other.app.topic('notes').map(n => n.text), ['hello']);
+    for (const s of [owner, other]) await s.app.close();
+  }
+});
+
+test('pageDerive: an agent attests what it runs; a browser takes only what an administrator attested, as of now', () => {
+  assert.equal(pageDerive(undefined), null);
+  assert.equal(pageDerive('execute'), null);
+  assert.deepEqual(pageDerive('attest'), { policy: { mode: 'execute' }, attest: true });
+  let admins = new Set(['aa']);
+  const { policy } = pageDerive('administrators', () => ({ isAdministrator: hex => admins.has(hex) }));
+  assert.equal(policy.mode, 'claims-only');
+  assert.equal(policy.threshold, 1);
+  assert.equal(policy.trustedSigners.has('aa'), true);
+  assert.equal(policy.trustedSigners.has('bb'), false);
+  admins = new Set(['bb']);
+  assert.equal(policy.trustedSigners.has('bb'), true, 'read when the claim is checked');
+  assert.equal(pageDerive('administrators').policy.trustedSigners.has('aa'), false, 'nobody before the app is open');
+  const own = { policy: { mode: 'execute' } };
+  assert.equal(pageDerive(own), own);
+  assert.throws(() => pageDerive('trust-me'), { code: 'PAGE_LOG_DERIVE_INVALID' });
 });
 
 test('an email invite from the page: the host binds the address, and the invited account joins with the invite\'s role', { timeout: 120_000 }, async () => {
