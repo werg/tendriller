@@ -38,6 +38,11 @@ export async function connectHostedReview({ page, grantId, handle, step = () => 
     await card.getByRole('button', { name: 'Connect to this page', exact: true }).click();
   }
   step('wait-hosted-connection');
-  await card.getByText('Connected as @' + handle, { exact: true }).waitFor({ timeout: timeoutMs });
+  // The host's record of the connection decides, not the card's wording: this grant is connected under this handle.
+  const deadline = Date.now() + timeoutMs;
+  while (!(await readHostedGrants(page)).connections.some(row => row.grant === grantId && row.handle === handle)) {
+    if (Date.now() >= deadline) throw Error('REVIEW_HOSTED_CONNECTION_TIMEOUT');
+    await new Promise(done => setTimeout(done, 250));
+  }
   await page.keyboard.press('Escape');
 }
