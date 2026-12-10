@@ -4,7 +4,7 @@
 //
 //   definition  the application's commands and queries (`defineApplication`)
 //   imports     the pinned reducer sources, by specifier
-//   topics      the topic bindings: `{ module, export?, initialState?, config? }`
+//   topics      the topic bindings: `{ module, export?, initialState?, config?, domain? }`
 //   groups      the declared key groups: `{ members, agents?, topics?, policy? }`
 //
 // The module's other exports are code the page's own files import (a view, a reducer source, a
@@ -15,7 +15,7 @@
 export const PAGE_DOMAIN_DECLARATIONS = Object.freeze({
   definition: Object.freeze(['id', 'version', 'commands', 'queries', 'execution']),
   imports: null,
-  topics: Object.freeze(['module', 'export', 'initialState', 'config']),
+  topics: Object.freeze(['module', 'export', 'initialState', 'config', 'domain']),
   groups: Object.freeze(['label', 'members', 'agents', 'topics', 'policy']),
 });
 
