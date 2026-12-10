@@ -27,20 +27,51 @@ export function declaresConversation(definition) {
   return names(definition.commands).includes('agentMessage') || names(definition.queries).includes('agentFeed');
 }
 
+function parsePolicyValue(value, hint) {
+  if (value === 'passive') return { route: null, passive: true, onDemand: false };
+  if (value === 'on-demand') return { route: hint, passive: false, onDemand: true };
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    const keys = Object.keys(value);
+    if (value.mode === 'passive' && keys.length === 1) return { route: null, passive: true, onDemand: false };
+    if (value.mode === 'on-demand' && (keys.length === 1 || (keys.length === 2 && known(value.route)))) {
+      return { route: known(value.route) ? value.route : hint, passive: false, onDemand: true };
+    }
+    if (value.mode === 'listen' && known(value.route) && keys.length === 2) return { route: value.route, passive: false, onDemand: false };
+  }
+  return { route: hint, passive: false, onDemand: false, invalid: true };
+}
+
 export async function pageConversationPolicy(root, slug, env = process.env) {
   const hint = known(env.TENDRILLER_CONVERSATION_HARNESS) ? env.TENDRILLER_CONVERSATION_HARNESS : null;
-  if (!safeSlug.test(slug ?? '')) return { route: hint, passive: false };
+  if (!safeSlug.test(slug ?? '')) return { route: hint, passive: false, onDemand: false };
+  const pageDir = join(root, 'pages', slug);
   try {
-    const file = join(root, 'pages', slug, 'conversation-delivery.json');
+    const file = join(pageDir, 'conversation-delivery.json');
     const info = await lstat(file);
-    if (!info.isFile() || info.size > 4096) return { route: hint, passive: false, invalid: true };
-    const value = JSON.parse(await readFile(file, 'utf8'));
-    if (value?.mode === 'passive' && Object.keys(value).length === 1) return { route: null, passive: true };
-    if (value?.mode === 'listen' && known(value.route) && Object.keys(value).length === 2) return { route: value.route, passive: false };
-    return { route: hint, passive: false, invalid: true };
+    if (!info.isFile() || info.size > 4096) return { route: hint, passive: false, onDemand: false, invalid: true };
+    return parsePolicyValue(JSON.parse(await readFile(file, 'utf8')), hint);
   } catch (error) {
-    return { route: hint, passive: false, ...(error.code === 'ENOENT' ? {} : { invalid: true }) };
+    if (error.code !== 'ENOENT') return { route: hint, passive: false, onDemand: false, invalid: true };
   }
+  // Declarative fallback in pages/<slug>/tendril.json ("conversationDelivery": "passive" | "on-demand" | {...})
+  try {
+    const manifest = join(pageDir, 'tendril.json');
+    const info = await lstat(manifest);
+    if (info.isFile() && info.size <= 64 * 1024) {
+      const value = JSON.parse(await readFile(manifest, 'utf8'));
+      if (value?.conversationDelivery !== undefined) return parsePolicyValue(value.conversationDelivery, hint);
+    }
+  } catch { /* ignore unreadable or absent tendril.json */ }
+  // Project Command Center instances (`project-hub`) are intentionally on-demand multi-session hubs.
+  try {
+    const instance = join(pageDir, 'instance.json');
+    const info = await lstat(instance);
+    if (info.isFile() && info.size <= 64 * 1024) {
+      const value = JSON.parse(await readFile(instance, 'utf8'));
+      if (value?.template === 'project-hub') return { route: hint, passive: false, onDemand: true };
+    }
+  } catch { /* ignore absent instance.json */ }
+  return { route: hint, passive: false, onDemand: false };
 }
 
 /** Configuration or a connected peer is not evidence that a worker takes messages. */
@@ -57,11 +88,15 @@ export function assessConversationDelivery({ declared, policy = {}, observedAt =
     return { conversationWake: 'listener-observed', route, observedAt,
       note: 'An authenticated listener is live. This does not prove a future idle wake or reply.' };
   }
+  if (policy.onDemand === true && !policy.invalid) {
+    return { conversationWake: 'on-demand', route,
+      note: 'On-demand hub: addressed messages reach agents when a session attaches (for example tendril hub join + wait).' };
+  }
   if (declared !== true && !route && !policy.invalid) return { conversationWake: 'unknown', route: null };
   return { conversationWake: 'not-established', route, finding: {
     code: 'CONVERSATION_RECEIVER_UNCONFIRMED', severity: 'error',
     message: 'No conversation receiver is confirmed. Owner chat can be stored without anyone answering.',
-    nextAction: policy.invalid ? 'Fix pages/<slug>/conversation-delivery.json: use {"mode":"passive"} or {"mode":"listen","route":"<harness>"}.'
+    nextAction: policy.invalid ? 'Fix pages/<slug>/conversation-delivery.json or tendril.json conversationDelivery: use {"mode":"passive"}, {"mode":"on-demand"}, or {"mode":"listen","route":"<harness>"}.'
       : recipes[route] ?? 'Identify your harness using docs/CONVERSATION_DELIVERY.md#qualify-the-host-during-setup, attach its receiver, and verify an actual addressed request and reply.',
   } };
 }
