@@ -12,6 +12,15 @@ const ref = { type: 'string', minLength: 1, maxLength: 256 };
 
 export const buildTools = [
   {
+    name: 'page_os_preview',
+    description: 'Inspect outputs staged by chronolog preview on a public page. Supply the reviewed treeRoot to sign that exact branch release.',
+    inputSchema: { type: 'object', properties: {
+      osName: { type: 'string', pattern: '^[a-z0-9][a-z0-9._-]{0,63}$' },
+      branch: { type: 'string', pattern: '^[a-z0-9][a-z0-9_-]{0,47}$' },
+      treeRoot: { type: 'string', pattern: '^cas:sha256-[a-f0-9]{64}$' },
+    }, required: ['branch'], additionalProperties: false },
+  },
+  {
     name: 'page_build',
     description: 'Build a public static or declarative source commit in memory. Returns the commit SHA and release treeRoot for review. Does not publish.',
     inputSchema: { type: 'object', properties: { ref, engine }, additionalProperties: false },
@@ -166,6 +175,12 @@ async function record(inputs, path) {
 /** The preview always rebuilds the named immutable commit and checks the tree before any upload. */
 export async function runBuildTool(name, args, { repo, context, runtime, session, signal, source, publication, wasm }) {
   validate(name, args);
+  if (name === 'page_os_preview') {
+    const { handleOsPreview } = await import('@tendriller/core/sandbox-build');
+    const result = await handleOsPreview(session, { ...args, signal,
+      request: (path, init) => context.host.request(path, { ...init, signal }) });
+    return { ...result, ...(result.published ? { url: new URL('~' + result.branch + '/', context.page.pageUrl).href } : {}) };
+  }
   if (await repo.isPrivateLog() !== false) throw failure('private_source', 'Use the encrypted workspace publication workflow for private pages.');
   const preview = name === 'page_preview';
   if (preview && (args.branch === 'main' || args.branch === (await repo.branches()).defaultBranch)) {

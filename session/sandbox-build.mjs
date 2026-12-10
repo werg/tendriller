@@ -206,3 +206,39 @@ export async function publishSandboxBuild({ request, session, built, branch = 'm
     branch,
   });
 }
+
+/**
+ * Inspect a staged chronolog preview. Only a second request that pins a reviewed
+ * output tree may upload or sign. Always use the host session's branch policy.
+ */
+export async function handleOsPreview(session, {
+  osName = 'dev', branch = 'preview', treeRoot, request, signal,
+} = {}) {
+  const fail = code => { throw Object.assign(Error(code), { code }); };
+  async function authorize() {
+    signal?.throwIfAborted();
+    const [source, routes] = await Promise.all([
+      session.extensions.call('source.meta', []), session.extensions.call('branches.list', []),
+    ]);
+    if (source?.log !== true || source.privateLog !== false) fail('private_source');
+    if (!routes?.defaultBranch || branch === 'main' || branch === routes.defaultBranch) fail('preview_branch_required');
+  }
+  await authorize();
+  const [{ readPreviewTree }, { releaseFileRecord, uploadReleaseAssets }, { assertPublicSourceSafe }] = await Promise.all([
+    import('./wasm-os-preview.mjs'), import('./publication.mjs'), import('../contract/source.mjs'),
+  ]);
+  const staged = await readPreviewTree(session, { osName, branch });
+  const paths = Object.keys(staged.files);
+  assertPublicSourceSafe(paths);
+  if (paths.some(path => /^(?:_tendril|_publications)(?:\/|$)|^~/u.test(path))) fail('preview_path_invalid');
+  const release = await preparePublication(paths.map(path => ({ path, bytes: staged.files[path] })));
+  if (release.treeRoot !== staged.treeRoot || (treeRoot !== undefined && treeRoot !== release.treeRoot)) fail('preview_tree_mismatch');
+  const summary = { branch, osName, treeRoot: release.treeRoot, files: release.files };
+  if (treeRoot === undefined) return { ...summary, published: false };
+  if (typeof session.publishRelease !== 'function' || typeof request !== 'function') fail('preview_owner_required');
+  await authorize();
+  const uploaded = await uploadReleaseAssets(request, release.files, release.assets);
+  await authorize();
+  await session.publishRelease({ branch, treeRoot, entry: 'index.html', files: releaseFileRecord(release.files) });
+  return { ...summary, uploaded, published: true };
+}
