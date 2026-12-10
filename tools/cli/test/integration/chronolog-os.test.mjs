@@ -129,8 +129,36 @@ test('Oxc builds a fresh TypeScript page and generated Worker per fork with the 
   assert.match(first.compilerRef, /^cas:sha256-/);
   assert.match(Buffer.from(output.get('worker.mjs')).toString(), /\.\/runtime\/worker\.mjs/);
   assert.match(Buffer.from(output.get('sub/greet.mjs')).toString(), /\.\.\/runtime\/kit\.mjs/);
+  const [{ createRuntimePageRunner }, { evaluateDerivation }, { ContentAddressedStore, NativeBytesStore },
+    { mkdtemp, rm }, { tmpdir }] = await Promise.all([
+    import('../../lib/runtime-bundle.mjs'), import('@chronolog/peer-session/kernel'),
+    import('@chronolog/peer-session/native'), import('node:fs/promises'), import('node:os'),
+  ]);
+  const directory = await mkdtemp(resolve(tmpdir(), 'tendril-drv-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const path = resolve(directory, 'public.sqlite');
+  const previous = process.env.TENDRIL_BUILD_STORE;
+  process.env.TENDRIL_BUILD_STORE = path;
+  let recorded;
+  try { recorded = await run(); }
+  finally {
+    if (previous === undefined) delete process.env.TENDRIL_BUILD_STORE;
+    else process.env.TENDRIL_BUILD_STORE = previous;
+  }
   files.delete('sub/greet.ts');
   await assert.rejects(run(), /Missing module/);
+  const store = await NativeBytesStore.open(path);
+  try {
+    const cas = new ContentAddressedStore({ store });
+    const evaluate = runner => evaluateDerivation({ cas, drvRefOrHash: recorded.drvRef,
+      wasiRunners: { [recorded.builderRef]: runner } });
+    await assert.rejects(evaluate(createRuntimePageRunner({ wasm: {
+      compiler: async () => ({ ref: 'cas:sha256-' + '0'.repeat(64) }),
+    } })), { code: 'compiler_pin_mismatch' });
+    const replay = await evaluate(createRuntimePageRunner({ wasm }));
+    assert.equal(replay.outputRef, first.treeRoot);
+    assert.equal(replay.fromCache, false);
+  } finally { await store.close(); }
 });
 
 test('pin verification survives a CAS round-trip and rejects changed SDK mirror bytes', async t => {

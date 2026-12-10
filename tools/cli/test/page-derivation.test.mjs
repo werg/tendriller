@@ -142,7 +142,8 @@ test('declared standalone modules and copied files (the call template\'s facets)
 });
 
 test('prebuilt SDK reopens from CAS and builds a Worker from source bytes alone after SDK removal', async () => {
-  const { buildRuntimeBundle, readRuntimeBundle, buildRuntimePage, RUNTIME_PAGE_PROTOCOL } = await import('../lib/runtime-bundle.mjs');
+  const { buildRuntimeBundle, readRuntimeBundle, buildRuntimePage, recordRuntimeBuild,
+    createRuntimePageRunner, RUNTIME_PAGE_PROTOCOL } = await import('../lib/runtime-bundle.mjs');
   const root = mkdtempSync(join(tmpdir(), 'tendril-sdk-'));
   try {
     workspace(root);
@@ -155,9 +156,15 @@ test('prebuilt SDK reopens from CAS and builds a Worker from source bytes alone 
       ['page/page.mjs', Buffer.from('document.title="Hi"')],
       ['page/worker.mjs', Buffer.from("import {serve} from '@tendriller/kit/helpers/serve'; serve();")],
     ]);
-    const page = await buildRuntimePage({ runtime, files, params: { ...params, root: 'page', protocol: RUNTIME_PAGE_PROTOCOL }, esbuild: builder.esbuild });
+    const inputs = { runtime, files, params: { ...params, root: 'page', protocol: RUNTIME_PAGE_PROTOCOL } };
+    const page = await buildRuntimePage({ ...inputs, esbuild: builder.esbuild });
     assert.match(new TextDecoder().decode(page.get('worker.mjs')), /\.\/runtime\/sdk-0\.mjs/u);
     assert.deepEqual(page.get('runtime/sdk-0.mjs'), sdk.files.get('runtime/sdk-0.mjs'));
+    const { evaluateDerivation } = await import('@chronolog/peer-session/kernel');
+    const { putOutputTree } = await import('../lib/page-derivation.mjs');
+    const { drvRef, builderRef } = await recordRuntimeBuild(cas, inputs);
+    const replay = await evaluateDerivation({ cas, drvRefOrHash: drvRef, wasiRunners: { [builderRef]: createRuntimePageRunner() } });
+    assert.equal(replay.outputRef, await putOutputTree(scratchCas(), page));
     await assert.rejects(readRuntimeBundle(scratchCas(), sdk.treeRoot), { code: 'runtime_tree_mismatch' });
   } finally {
     rmSync(root, { recursive: true, force: true });
