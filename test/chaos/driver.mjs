@@ -202,7 +202,7 @@ export async function waitReady(page, timeoutMs = 60_000) {
   if (!result.ok) throw Error(`Tab not ready: ${JSON.stringify(result.value)}`);
 }
 
-async function recordDevice(runtime, page, profileId, slug) {
+export async function recordDevice(runtime, page, profileId, slug) {
   const key = await page.locator('#public-key').inputValue({ timeout: 5_000 }).catch(() => '');
   if (/^[a-f0-9]{3904}$/.test(key)) {
     runtime.knownDevices.add(key);
