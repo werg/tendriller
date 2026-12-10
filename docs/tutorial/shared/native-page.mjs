@@ -154,7 +154,10 @@ export async function openNativePage(context, { definition, imports, topics, pri
   const links = logPeerExtensions(rtc);
   const builderPolicy = async () => {
     const policy = await readPageBuilderPolicy(app);
-    return { ...policy, trustedSigners: [...policy.trustedSigners] };
+    return {
+      ...policy, trustedSigners: [...policy.trustedSigners], trustedAuditors: [...policy.trustedAuditors],
+      disputed: [...policy.disputed], disputedDerivations: [...policy.disputedDerivations],
+    };
   };
   const served = { ...extensions, methods: { ...extensions.methods, 'rtc.links': links.methods['rtc.links'], 'builders.policy': builderPolicy },
     access: { ...extensions.access, 'rtc.links': 'read', 'builders.policy': 'read' },
