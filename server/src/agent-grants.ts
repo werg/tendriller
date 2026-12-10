@@ -10,7 +10,7 @@ import { closeDiscoveryHubStream, type DiscoveryState } from './discovery';
 import { closePeerHubStream, type PeerState } from './peers';
 import type { Tendril } from './tendril';
 
-export type AgentEventKind = 'grant' | 'revoked' | 'page-deleted' | 'page-lifecycle' | 'publication' | 'agents-changed';
+export type AgentEventKind = 'grant' | 'revoked' | 'page-deleted' | 'page-lifecycle' | 'publication' | 'agents-changed' | 'proc-deadline';
 export const AGENT_PUBLIC_KEY_RE = /^[A-Za-z0-9_-]{2602}[AEIMQUYcgkosw048]$/;
 /** ML-KEM-768 key-wrap public key, 2368 lowercase hex (Chronolog encoding). */
 export const AGENT_WRAP_KEY_RE = /^[0-9a-f]{2368}$/;

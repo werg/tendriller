@@ -1,4 +1,5 @@
 /** Explicit page-host lifecycle and the filtered Chronolog participant transport. */
+import { setProcDeadline } from './proc-deadlines';
 import { announceFork, announcedForks } from './page-forks';
 import { lifecycleSummary } from './page-archive';
 import { upgradeSetupWatch } from './setup-watch';
@@ -120,6 +121,10 @@ export function tendrilMeta(t: Tendril) {
 
 route('GET', /^$/, async (t, _req, _url, _by, _params, principal) => json({ ...await tendrilInfo(t, principal.agentId), scopes: principal.scopes }));
 route('GET', /^service$/, t => json(serviceDescriptor(t.env)));
+route('POST', /^proc-deadline$/, async (t, req, _url, _by, _params, principal) => {
+  const body = await readJson<{ nextDeadlineMs?: unknown }>(req, 256);
+  return json(setProcDeadline(t, principal, body?.nextDeadlineMs));
+});
 // A workspace copy of this page announced on it (`tendril page fork --announce`): the agent manages this page
 route('POST', /^forks\/announce$/, async (t, req) => {
   const body = await readJson(req, 4096) as { id?: unknown; name?: unknown };
