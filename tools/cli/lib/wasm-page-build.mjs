@@ -1,8 +1,8 @@
 // The compiler's log is separate from the page. Its throwaway identity has no page credentials.
 // Each build gets a fresh in-memory fork of the warm OS, including an empty VFS.
 import { createHash } from 'node:crypto';
-import { join, posix } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { posix } from 'node:path';
+import { importWasmOsModule } from './wasm-os-runtime.mjs';
 
 export const WASM_PAGE_PROTOCOL = 'tendriller-page-build/v3-wasm';
 const error = message => Object.assign(Error(message), { code: 'wasm_page_build_failed' });
@@ -11,8 +11,7 @@ const enc = new TextEncoder();
 const dec = new TextDecoder('utf-8', { fatal: true });
 
 async function startBuilder(root) {
-  if (!root) throw error('Set TENDRIL_SANDBOX_ROOT to a built chronolog-os checkout.');
-  const os = file => import(pathToFileURL(join(root, 'packages/wasm-os/src', file)).href);
+  const os = file => importWasmOsModule(file, { root });
   const [
     { LogApplicationSession, LogService, createLog, createLogIdentity, MemoryBytesStore, seedStandardModules },
     { createOs }, { readStarterPackageBytes }, { putBlobDag },
@@ -31,7 +30,7 @@ async function startBuilder(root) {
     if (!binding.ok) throw error('Could not bind build VFS.');
     await app.sync();
     const tool = readStarterPackageBytes('tendril-build');
-    if (!tool) throw error('Missing tendril-build.wasm in the Chronolog OS checkout.');
+    if (!tool) throw error('Missing tendril-build.wasm in the bundled @chronolog/wasm-os runtime.');
     const ref = 'cas:sha256-' + (await putBlobDag(app.cas, tool, 'public')).hash;
     await createOs(app, { name: 'build', domain: 'build', packages: { 'tendril-build': ref } });
     return { app, ref, tool };

@@ -7,9 +7,10 @@ import { defineApplication, defineCommand, defineQuery } from '@chronolog/peer-s
  * - `vfs`: the shared drive (`chronolog/vfs`, the drive every machine of the log mounts at /mnt),
  *   with one rule on top: a person claims a home, `/home/<name>`, and only they write below it.
  *   `/shared` is anyone's; everything else is the administrators'. Who someone is lives in one
- *   place, the commons machine's users (`vm/commons`: principal -> Linux user, a person's account
- *   on every device): `/home/ada` is the home of whoever is the user `ada` there. Claiming a home
- *   takes that user in the same fact; the drive keeps only what a home has besides its owner.
+ *   place, the commons machine's users (`os/commons` Wasm-native OS, or fallback `vm/commons`:
+ *   principal -> user, a person's account on every device): `/home/ada` is the home of whoever is
+ *   the user `ada` there. Claiming a home takes that user in the same fact; the drive keeps only
+ *   what a home has besides its owner.
  * - `wall`: short messages everyone sees, newest first.
  *
  * - who is around: an open page says so every two minutes (`here`); the wall keeps the last time
@@ -323,7 +324,7 @@ export const WALL_REDUCER_SOURCE = pinApplicationInterface(wallProgramSource, { 
 export const imports = Object.freeze({ 'app/wall': WALL_REDUCER_SOURCE, 'app/drive': driveSource });
 export const topics = Object.freeze({
   wall: Object.freeze({ module: 'app/wall' }),
-  // The drive and shared machines (`vm/<name>`, bound at setup) fold in their own
+  // The drive and shared machines (`os/<name>` Wasm-native OS, bound at setup) fold in their own
   // domain: a machine command one device waits on never holds up the wall
   vfs: Object.freeze({ module: 'app/drive', domain: 'os' }),
 });

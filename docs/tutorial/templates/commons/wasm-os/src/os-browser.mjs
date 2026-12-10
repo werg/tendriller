@@ -45,6 +45,11 @@ export function osTopicState({ drive = 'vfs', packages = {} } = {}) {
 }
 
 export function osTopicConfig(descriptor, { owners = null, claimedAccounts = false } = {}) {
+  if (owners !== null) {
+    const ok = Array.isArray(owners) && owners.every(o => o && typeof o === 'object' && Object.keys(o).length === 1 &&
+      ((typeof o.account === 'string' && o.account !== '') || (typeof o.key === 'string' && /^[0-9a-fA-F]{64}$/u.test(o.key))))
+    if (!ok) throw new Error('OS_OWNERS_INVALID')
+  }
   return {
     derive: { descriptors: [descriptor] },
     ...(owners !== null ? { owners: owners.map(o => o.key !== undefined ? { key: o.key.toLowerCase() } : { account: o.account }) } : {}),

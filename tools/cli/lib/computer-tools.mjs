@@ -1,7 +1,6 @@
 // Local page-log tools. Branch handles belong to one authenticated attachment, never a slug
 // or global daemon. A branch is an in-memory log fork, distinct from a published UI branch.
-import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { importWasmOsModule } from './wasm-os-runtime.mjs';
 
 const invalid = message => Object.assign(Error(message), { code: 'invalid_arguments' });
 const fail = (code, message) => Object.assign(Error(message), { code });
@@ -36,7 +35,7 @@ export const computerTools = [
   tool('page_env_inspect', 'Inspect installed packages and policy on os/dev or a named OS.', { ...branch, topic: os }),
   tool('page_env_lock', 'Resolve an offline chronolog.env.json manifest using local starter packages and explicit CAS pins. Does not modify the page.',
     { manifest: record }, ['manifest']),
-  tool('page_env_apply', 'Plan or apply an environment lock. stageStarters:true verifies local starter pins and transfers their public graphs to the owner on a live apply. Other packages must be in the page CAS. prune:true removes unlisted packages. Requires TENDRIL_SANDBOX_ROOT.' + mode,
+  tool('page_env_apply', 'Plan or apply an environment lock. stageStarters:true verifies local starter pins and transfers their public graphs to the owner on a live apply. Other packages must be in the page CAS. prune:true removes unlisted packages.' + mode,
     { ...branch, ...write, topic: os, lock: record, prune: flag, stageStarters: flag }, ['lock']),
   tool('page_proc_list', 'List process hierarchy and lifecycle state without reading inboxes or guest memory.', { ...branch, topic: name }),
   tool('page_proc_spawn', 'Spawn a process on a bound proc-tree topic (default procs).' + mode,
@@ -127,11 +126,9 @@ async function promote(session, forks, id, entry, factIds) {
   return { branchId: id, synced, operations: operations.map(op => ({ operationId: op.operationId, id: op.id })) };
 }
 
-// The checkout is operator-chosen, never a tool argument.
+// Resolve @chronolog/wasm-os from TENDRIL_SANDBOX_ROOT, an installed package, or bundled wasm-os.
 function osModule(file) {
-  const root = process.env.TENDRIL_SANDBOX_ROOT;
-  if (!root) throw fail('sandbox_runtime_missing', 'Set TENDRIL_SANDBOX_ROOT to your chronolog-os checkout.');
-  return import(pathToFileURL(join(root, 'packages/wasm-os/src', file)).href);
+  return importWasmOsModule(file);
 }
 
 async function offlineLock(manifest) {

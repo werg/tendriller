@@ -22,6 +22,7 @@ const loaders = new Map([
 // explicit: page source must never select host modules to add to a shared SDK.
 const defaultModules = [
   '@chronolog/peer-session/browser', '@tendriller/core/browser-owner',
+  '@tendriller/core/sandbox-build', '@tendriller/core/tool-discovery', '@tendriller/core/publication',
   '@tendriller/kit', '@tendriller/kit/connection',
   ...[
     'agent-pipe', 'agent-requests', 'boot-fetch', 'branch-view', 'browser-profile',

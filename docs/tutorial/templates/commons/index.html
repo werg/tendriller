@@ -79,9 +79,24 @@
       <div id="transcript" class="transcript"></div>
       <form id="machine-form" hidden>
         <label for="machine-cmd" id="machine-prompt" class="prompt"></label>
-        <input id="machine-cmd" maxlength="4000" autocomplete="off" spellcheck="false" placeholder="ls -la, uname -a, cc hello.c …" required />
+        <input id="machine-cmd" maxlength="4000" autocomplete="off" spellcheck="false" placeholder="ls -la, chronolog pkg, tendril-build …" required />
         <button class="primary" id="machine-run">Run</button>
       </form>
+      <div id="builder-panel" hidden style="border-top:1px solid var(--line);padding-top:.6rem;display:grid;gap:.45rem">
+        <div class="machine-head">
+          <h2>App Builder (On-Sandbox Oxc Wasm)</h2>
+          <span class="muted" id="build-status"></span>
+        </div>
+        <form id="build-form">
+          <input id="build-dir" placeholder="/mnt/home/you/app" autocomplete="off" spellcheck="false" />
+          <input id="build-branch" value="preview" pattern="[a-z0-9][a-z0-9_-]{0,47}" maxlength="48" style="flex:0 1 9rem" placeholder="preview" />
+          <button type="button" id="scaffold-app">Scaffold starter</button>
+          <button type="submit" class="primary" id="build-app">Build (Oxc Wasm)</button>
+          <button type="button" id="publish-app" disabled hidden>Publish preview</button>
+        </form>
+        <pre class="plan" id="build-output" hidden></pre>
+        <iframe id="build-preview-frame" hidden sandbox="allow-scripts allow-same-origin" style="width:100%;height:7rem;border:1px solid var(--line);border-radius:8px;background:#fff"></iframe>
+      </div>
     </div>
     <section>
       <div class="panel" id="me-panel">
