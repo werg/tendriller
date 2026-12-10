@@ -289,6 +289,10 @@ No model turns or OpenAI model credentials are used. The test verifies prepared
 publication before claim, real OAuth/PKCE, reads, a write, retry, retained events,
 rejections and reload, then deletes only its own fixture. It leaves the stable
 reviewer sample untouched. It does not establish ChatGPT web or model behavior.
+`npm run test:plugin:local` runs the same qualifier in about a minute against a local
+Worker built from this clean checkout (no account or deployment access; see
+`plugin/REVIEW.md`). Run it after changing the product, the review fixture or the
+qualifier, because a stale step otherwise shows only on the deployment.
 
 The [qualification workflow](../.github/workflows/plugin-qualification.yml)
 gates production promotion on staging, verifies production after successful
