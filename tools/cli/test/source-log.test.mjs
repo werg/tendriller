@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { MessageChannel } from 'node:worker_threads';
 import {
-  LogApplicationSession, LogService, MemoryBytesStore, createLog, createLogIdentity, createSqliteCasDriver, serveLogApplication,
+  LogApplicationSession, LogService, MemoryBytesStore, createLog, createLogIdentity, serveLogApplication,
 } from '@chronolog/peer-session/log-service';
 import { pageOwnerExtensions } from '@tendriller/core/log-admission';
 import { connectPageOwner } from '@tendriller/core/native-owner';
@@ -17,7 +17,7 @@ async function page(t, { topics = ['notes', 'source'], label = 'public' } = {}) 
   const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
   const owner = createLogIdentity();
   const genesis = await createLog(host, { creator: owner, domains: [{ domain: 'app', label, isDefaultDomain: true, topics, order: 'authored' }] });
-  const app = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), sqliteDriver: await createSqliteCasDriver(), syncIntervalMs: 0 });
+  const app = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0 });
   await app.sync();
   const { port1, port2 } = new MessageChannel();
   // As the page Worker and the agent program compose them

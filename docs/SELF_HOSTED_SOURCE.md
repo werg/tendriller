@@ -115,7 +115,7 @@ that build's derivation and this agent's signed `publication` claim (a release's
   `tendril.json` page, a template whose `build.mjs` exports `pageBuild = defineStandardBuild(...)` (the kit's
   standard build), or a page with no build step (a committed `index.html`: the release is a copy
   of the committed files). The build (`tools/cli/lib/page-derivation.mjs`, protocol
-  `tendriller-page-build/v1`) runs the pinned esbuild-wasm from `@chronolog/pack` over a virtual
+  `tendriller-page-build/v2`) runs the pinned esbuild-wasm from `@chronolog/pack` over a virtual
   file system holding only its inputs: `source` (the commit's tree), `deps` (every other file the
   bundler read: template, kit, `node_modules/…`), `lock` (each import's resolution) and `params`
   (entries and the page's public `configuration.json`). The same commit builds to the same

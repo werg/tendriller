@@ -191,15 +191,16 @@ export async function runSourceTool(name, repo, args, context = {}) {
  * Load one reducer module the way the page log's programs run it (QuickJS with the standard
  * library and `chronolog:sqlite`), without binding anything: a syntax error, a missing import or a
  * missing export fails here instead of on every later write. `sandbox`: the reducer sandbox to load
- * it in (a Worker passes one over its static QuickJS and SQLite modules; it stays the caller's);
- * default, an in-process QuickJS with SQLite. Resolves `{ ok: true }` or `{ ok: false, code, error }`.
+ * it in (a Worker passes one over its static QuickJS module and builtin runtime; it stays the
+ * caller's); default, an in-process QuickJS that loads SQLite when the module imports it. Resolves `{ ok: true }` or `{ ok: false, code, error }`.
  */
 export async function checkReducerModule({ specifier, source, exportName = 'default', sandbox }) {
-  const { ContentAddressedStore, DEFAULT_PROGRAM_BUILTINS, MemoryBytesStore, QuickJsSandbox, createSqliteCasDriver, seedStandardModules } =
+  const { ContentAddressedStore, DEFAULT_PROGRAM_BUILTINS, MemoryBytesStore, QuickJsSandbox, createBuiltinRuntime, seedStandardModules } =
     await import('@chronolog/peer-session/log-service');
   const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
   const imports = { ...(await seedStandardModules(cas)), [specifier]: `cas:sha256-${await cas.put(new TextEncoder().encode(source), [], 'public')}` };
-  const own = sandbox ?? new QuickJsSandbox({ sqliteDriver: await createSqliteCasDriver() });
+  // SQLite-CAS loads only if the module imports it (the installed package's file)
+  const own = sandbox ?? new QuickJsSandbox({ builtins: createBuiltinRuntime() });
   let res;
   try {
     // `describe` is optional: a module that loads and lacks it reports only the missing method

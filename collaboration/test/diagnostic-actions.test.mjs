@@ -80,6 +80,22 @@ test('a fold that waits says it waits and retries on its own; refused content an
   assert.match(action('vm:no_such_outcome'), GENERIC);
 });
 
+test('lazy builtins, compressed content, private derivations and refused writes say what happened and what to do', () => {
+  const action = code => diagnosticFinding(Object.assign(Error(code), { code })).nextAction;
+  // Raised in template-literal messages (`CODE:detail`) and refusal strings, which the catalog scan does not see
+  for (const code of ['DERIVE_PRIVATE_DOMAIN_UNSUPPORTED', 'BUILTIN_FETCH_FAILED', 'BUILTIN_PROVIDER_ID_MISMATCH', 'BUILTIN_PROVIDER_MISSING',
+    'BUILTIN_PROVIDER_DUPLICATE', 'BUILTIN_RUNTIME_CLOSED', 'CAS_BODY_INVALID', 'CAS_TRANSFER_TOO_LARGE', 'PAGE_FORK_SQL_UNAVAILABLE',
+    // Service refusals a write now finalizes with (`{ outcome: 'rejected', rejectionCode }`)
+    'CONTENT_UNAVAILABLE', 'INVALID_SIGNATURE', 'BIND_CONFIG_INVALID', 'UNAUTHORIZED', 'PRINCIPAL_SUSPENDED', 'DUPLICATE_FACT', 'UNKNOWN_DOMAIN']) {
+    assert.doesNotMatch(action(code), GENERIC, code);
+    assert.equal(diagnosticFinding(Error(`${code}: detail`)).nextAction, action(code), code);
+  }
+  assert.match(action('DERIVE_PRIVATE_DOMAIN_UNSUPPORTED'), /^Machine runs aren't available on private pages yet/u);
+  assert.match(action('BUILTIN_FETCH_FAILED'), /Nothing was refused/u); assert.match(action('BUILTIN_FETCH_FAILED'), /Try again/u);
+  assert.match(action('INVALID_SIGNATURE'), /finalizes as rejected/u);
+  assert.match(action('CAS_BODY_INVALID'), /Do not clear the profile/u);
+});
+
 test('no table names a code twice: a repeated key would silently replace the earlier entry', () => {
   for (const file of ['session/diagnostic-actions.mjs', 'session/diagnostics.mjs']) {
     const repeated = [];

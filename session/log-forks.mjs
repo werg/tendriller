@@ -86,8 +86,11 @@ function resourceRefs(value) {
 }
 
 /** A SQLite topic's database as its schema and rows (virtual tables' shadow tables are rebuilt, not copied). */
-async function dumpDatabase(app, sqliteDriver, dbRoot, rootHash, partition) {
-  if (!sqliteDriver) throw refused('PAGE_FORK_SQL_UNAVAILABLE', 'This page cannot read its databases here.');
+async function dumpDatabase(app, dbRoot, rootHash, partition) {
+  // SQLite-CAS loads on demand (the device's builtin runtime): a copy may be its first use here
+  let sqliteDriver;
+  try { sqliteDriver = await app.builtins.load('chronolog:sqlite'); }
+  catch (error) { throw refused('PAGE_FORK_SQL_UNAVAILABLE', `This device could not load SQL to read the page's databases (${error?.message ?? error}). Check your connection and try again.`); }
   const cas = app.cas;
   const release = cas.retainReads?.() ?? (() => {});
   try {
@@ -118,7 +121,7 @@ async function dumpDatabase(app, sqliteDriver, dbRoot, rootHash, partition) {
  * What this device can copy of the page (`starter: 'state'`), or nothing (`'clean'`): each topic
  * it can read, as a seed command. Topics of key groups it does not hold start empty in the copy.
  */
-export async function captureForkSeed(app, { starter = 'state', sqliteDriver } = {}) {
+export async function captureForkSeed(app, { starter = 'state' } = {}) {
   if (!['state', 'clean'].includes(starter)) throw refused('PAGE_FORK_STARTER_INVALID', 'Start a copy from the current data or clean.');
   const seeds = {}, skipped = [];
   let total = 0;
@@ -134,7 +137,7 @@ export async function captureForkSeed(app, { starter = 'state', sqliteDriver } =
       if (root) {
         const { dbRoot, ...rest } = state;
         if (resourceRefs(rest)) throw refused('PAGE_FORK_RESOURCES_UNPORTED', `Topic ${topic} has attachments, which a copy cannot carry yet. Start a clean copy instead.`);
-        seed = { command: 'seed', kind: 'sql', ...(await dumpDatabase(app, sqliteDriver, dbRoot, root, group === null ? 'public' : 'private')), rest };
+        seed = { command: 'seed', kind: 'sql', ...(await dumpDatabase(app, dbRoot, root, group === null ? 'public' : 'private')), rest };
       } else {
         if (resourceRefs(state)) throw refused('PAGE_FORK_RESOURCES_UNPORTED', `Topic ${topic} has attachments, which a copy cannot carry yet. Start a clean copy instead.`);
         seed = { command: 'seed', kind: 'json', state };
@@ -243,7 +246,7 @@ export async function seedForkLog(app, store, seed, { contentImports } = {}) {
  * The fork methods of a page's owner (`forks.describe`, `page.branch.prepare`): this page's
  * lineage (from its fork handoff) and sealing a copy of it to a target device.
  */
-export function forkExtensions(app, { configuration = null, sqliteDriver, store, fetch: doFetch } = {}) {
+export function forkExtensions(app, { configuration = null, store, fetch: doFetch } = {}) {
   const prepared = new Map();
   const follower = store && configuration?.forkHandoff?.mode === 'open' && configuration.forkHandoff.parentUrl
     ? parentFollower(app, { handoff: configuration.forkHandoff, store, ...(doFetch ? { fetch: doFetch } : {}) }) : null;
@@ -296,7 +299,7 @@ export function forkExtensions(app, { configuration = null, sqliteDriver, store,
         const key = `${request.requestId}/${request.publicKey}/${starter}`;
         if (!prepared.has(key)) {
           prepared.set(key, (async () => {
-            const seed = await captureForkSeed(app, { starter, sqliteDriver });
+            const seed = await captureForkSeed(app, { starter });
             // The family place is no secret (heights and positions): a following copy starts after it
             return { sealed: await sealForkSeed(seed, request.wrapKey, `${request.requestId}/${request.publicKey}`), skipped: seed.skipped,
               parentLogId: seed.parentLogId, familyPlace: seed.familyPlace };

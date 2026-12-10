@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { MessageChannel } from 'node:worker_threads';
 import {
-  LogApplicationSession, LogService, MemoryBytesStore, createLog, createLogIdentity, createSqliteCasDriver, serveLogApplication,
+  LogApplicationSession, LogService, MemoryBytesStore, createLog, createLogIdentity, createBuiltinRuntime, serveLogApplication,
 } from '@chronolog/peer-session/log-service';
 import { pageOwnerExtensions } from '@tendriller/core/log-admission';
 import { connectPageOwner } from '@tendriller/core/native-owner';
@@ -41,9 +41,9 @@ async function openSourceLog({ privateLog = false } = {}) {
   const owner = createLogIdentity();
   const label = privateLog ? Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, '0')).join('') : 'public';
   const genesis = await createLog(host, { creator: owner, domains: [{ domain: 'app', label, isDefaultDomain: true, topics: ['notes', 'source'], order: 'authored' }] });
-  const sqliteDriver = await createSqliteCasDriver();
+  const builtins = createBuiltinRuntime();
   const openApp = async identity => {
-    const app = await LogApplicationSession.open({ genesis, identity, host, store: new MemoryBytesStore(), sqliteDriver, syncIntervalMs: 0 });
+    const app = await LogApplicationSession.open({ genesis, identity, host, store: new MemoryBytesStore(), builtins, syncIntervalMs: 0 });
     cleanups.push(() => app.close());
     await app.sync();
     return app;

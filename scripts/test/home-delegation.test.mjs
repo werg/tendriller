@@ -8,7 +8,7 @@
 // drops loses its roles with no device online.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { LogService, LogSession, MemoryBytesStore, connectLogService, createLog, createLogIdentity, createLogServiceHandler, createSqliteCasDriver, defaultJoinRoleOf, effectiveRole } from '@chronolog/peer-session/log-service';
+import { LogService, LogSession, MemoryBytesStore, connectLogService, createLog, createLogIdentity, createLogServiceHandler, createBuiltinRuntime, defaultJoinRoleOf, effectiveRole } from '@chronolog/peer-session/log-service';
 import { bytesToHex } from '@chronolog/peer-session';
 import { openLogPage } from '../../session/log-page.mjs';
 import { admissionExtensions } from '../../session/log-admission.mjs';
@@ -98,10 +98,10 @@ const topics = { notes: { module: 'app/notes', initialState: [] } };
 
 test('a linked page follows Home\'s list: listed accounts join with Home\'s role, a dropped account loses it, a page removal wins', { timeout: 300_000 }, async () => {
   const home = await import('../../docs/tutorial/templates/home/domain.mjs');
-  const sqliteDriver = await createSqliteCasDriver();
+  const builtins = createBuiltinRuntime();
   const homeHost = host();
   const openHome = account => openLogPage({ base: HOME, store: new MemoryBytesStore(), imports: home.imports, topics: home.topics, groups: home.groups,
-    definition: home.definition, sqliteDriver, syncIntervalMs: 0, fetch: homeHost.fetchAs(account) });
+    definition: home.definition, builtins, syncIntervalMs: 0, fetch: homeHost.fetchAs(account) });
   const homeDevice = await openHome('acct:owner');
   const pageHost = host({ home: homeHost });
   let inboxKey = null;
@@ -147,7 +147,7 @@ test('a linked page follows Home\'s list: listed accounts join with Home\'s role
   // The owner's laptop creates a private page with central access; linking to Home follows Home's list
   pageHost.setHomeInbox((await homeMethods['homeInbox.ensure']()).inbox);
   pageHost.putCentral();
-  const openPage = (account, store = new MemoryBytesStore()) => openLogPage({ base: PAGE, store, imports, topics, sqliteDriver, syncIntervalMs: 0, fetch: pageHost.fetchAs(account) });
+  const openPage = (account, store = new MemoryBytesStore()) => openLogPage({ base: PAGE, store, imports, topics, builtins, syncIntervalMs: 0, fetch: pageHost.fetchAs(account) });
   const laptop = await openPage('acct:owner');
   assert.deepEqual(laptop.app.delegations().map(d => [d.alias, d.maxRole, d.sourceLogId, d.grants.length]), [['home', 'admin', homeDevice.app.logId, 3]]);
   assert.equal(homeFollowing(laptop.app).following, true);
@@ -219,10 +219,10 @@ test('a linked page follows Home\'s list: listed accounts join with Home\'s role
 
 test('a paranoid page follows Home\'s list through its members, with no host moving it', { timeout: 300_000 }, async () => {
   const home = await import('../../docs/tutorial/templates/home/domain.mjs');
-  const sqliteDriver = await createSqliteCasDriver();
+  const builtins = createBuiltinRuntime();
   const homeHost = host();
   const openHome = account => openLogPage({ base: HOME, store: new MemoryBytesStore(), imports: home.imports, topics: home.topics, groups: home.groups,
-    definition: home.definition, sqliteDriver, syncIntervalMs: 0, fetch: homeHost.fetchAs(account) });
+    definition: home.definition, builtins, syncIntervalMs: 0, fetch: homeHost.fetchAs(account) });
   const homeDevice = await openHome('acct:owner');
   const homeMethods = homeExtensions(homeDevice.app, { identity: homeDevice.identity, backup: async () => ({}) }).methods;
   assert.equal((await homeDevice.app.session.submitAuthority([{ relation: 'account_role', accountId: 'acct:friend', role: 'writer' }])).ok, true);
@@ -232,7 +232,7 @@ test('a paranoid page follows Home\'s list through its members, with no host mov
 
   // A paranoid page (approval for every new device): it follows Home too, without any keyring
   const pageHost = host({ home: homeHost });
-  const openPage = (account, store = new MemoryBytesStore()) => openLogPage({ base: PAGE, store, imports, topics, sqliteDriver, syncIntervalMs: 0, fetch: pageHost.fetchAs(account) });
+  const openPage = (account, store = new MemoryBytesStore()) => openLogPage({ base: PAGE, store, imports, topics, builtins, syncIntervalMs: 0, fetch: pageHost.fetchAs(account) });
   const laptopStore = new MemoryBytesStore();
   const laptop = await openPage('acct:owner', laptopStore);
   const admission = admissionExtensions(laptop.app).methods;
@@ -269,7 +269,7 @@ test('an organization Home and its team pages follow the host\'s roster log: a m
   const home = await import('../../docs/tutorial/templates/home/domain.mjs');
   const { homeRoster } = await import('../../session/log-home.mjs');
   const { delegateToRoster, followRosterDelegation, rosterDelegationOf } = await import('../../session/log-home-delegation.mjs');
-  const sqliteDriver = await createSqliteCasDriver();
+  const builtins = createBuiltinRuntime();
   // The team's Home, opened by its steward's device; the host keeps the team's roster log next to
   // Home's (server/src/team-roster.ts) and publishes it: owners and administrators administer,
   // members write, billing members get nothing
@@ -278,7 +278,7 @@ test('an organization Home and its team pages follow the host\'s roster log: a m
   await homeHost.publishRoster(members);
   homeHost.putCentral();
   const openHome = (account, store = new MemoryBytesStore()) => openLogPage({ base: HOME, store, imports: home.imports, topics: home.topics, groups: home.groups,
-    definition: home.definition, sqliteDriver, syncIntervalMs: 0, fetch: homeHost.fetchAs(account) });
+    definition: home.definition, builtins, syncIntervalMs: 0, fetch: homeHost.fetchAs(account) });
   const homeDevice = await openHome('acct:steward');
   // Home's own log follows the roster (the host names it in log/page), up to administrator
   assert.deepEqual(homeDevice.app.delegations().map(d => [d.alias, d.maxRole, d.sourceLogId]), [['roster', 'admin', homeHost.rosterLogId]]);
@@ -302,7 +302,7 @@ test('an organization Home and its team pages follow the host\'s roster log: a m
   // A team page: the host names the team's Home and roster to its owner (server/src/home-delegation.ts homeOfPage)
   const pageHost = host({ owner: 'acct:lead', home: homeHost });
   pageHost.putCentral();
-  const openPage = (account, store = new MemoryBytesStore()) => openLogPage({ base: PAGE, store, imports, topics, sqliteDriver, syncIntervalMs: 0, fetch: pageHost.fetchAs(account) });
+  const openPage = (account, store = new MemoryBytesStore()) => openLogPage({ base: PAGE, store, imports, topics, builtins, syncIntervalMs: 0, fetch: pageHost.fetchAs(account) });
   const creatorStore = new MemoryBytesStore();
   const creator = await openPage('acct:lead', creatorStore);
   assert.deepEqual(creator.app.delegations().map(d => [d.alias, d.maxRole, d.sourceLogId]).sort(),
@@ -351,10 +351,10 @@ test('an organization Home and its team pages follow the host\'s roster log: a m
 test('a Personal Home follows no roster: it lists its own people, and an account role with no device stays off its list', { timeout: 300_000 }, async () => {
   const home = await import('../../docs/tutorial/templates/home/domain.mjs');
   const { homeRoster } = await import('../../session/log-home.mjs');
-  const sqliteDriver = await createSqliteCasDriver();
+  const builtins = createBuiltinRuntime();
   const homeHost = host();
   const homeDevice = await openLogPage({ base: HOME, store: new MemoryBytesStore(), imports: home.imports, topics: home.topics, groups: home.groups,
-    definition: home.definition, sqliteDriver, syncIntervalMs: 0, fetch: homeHost.fetchAs('acct:owner') });
+    definition: home.definition, builtins, syncIntervalMs: 0, fetch: homeHost.fetchAs('acct:owner') });
   const homeMethods = homeExtensions(homeDevice.app, { identity: homeDevice.identity, backup: async () => ({}) }).methods;
   assert.equal((await homeDevice.app.session.submitAuthority([{ relation: 'account_role', accountId: 'acct:friend', role: 'writer' }])).ok, true);
   assert.deepEqual(homeDevice.app.delegations(), []);
@@ -366,10 +366,10 @@ test('a Personal Home follows no roster: it lists its own people, and an account
 
 test('a page an agent opens follows Home before the owner\'s browser opens it', { timeout: 300_000 }, async () => {
   const home = await import('../../docs/tutorial/templates/home/domain.mjs');
-  const sqliteDriver = await createSqliteCasDriver();
+  const builtins = createBuiltinRuntime();
   const homeHost = host();
   const openHome = account => openLogPage({ base: HOME, store: new MemoryBytesStore(), imports: home.imports, topics: home.topics, groups: home.groups,
-    definition: home.definition, sqliteDriver, syncIntervalMs: 0, fetch: homeHost.fetchAs(account) });
+    definition: home.definition, builtins, syncIntervalMs: 0, fetch: homeHost.fetchAs(account) });
   const homeDevice = await openHome('acct:owner');
   const homeMethods = homeExtensions(homeDevice.app, { identity: homeDevice.identity, backup: async () => ({}) }).methods;
   assert.equal((await homeDevice.app.session.submitAuthority([{ relation: 'account_role', accountId: 'acct:friend', role: 'writer' }])).ok, true);
@@ -381,7 +381,7 @@ test('a page an agent opens follows Home before the owner\'s browser opens it', 
   // and reaches it (`log/home/*`, server/src/log-service.ts handleAgentLog)
   const pageHost = host({ home: homeHost });
   const agentFetch = pageHost.fetchAs('agent:a1');
-  const agent = await openLogPage({ base: PAGE, store: new MemoryBytesStore(), imports, topics, sqliteDriver, syncIntervalMs: 0, fetch: agentFetch,
+  const agent = await openLogPage({ base: PAGE, store: new MemoryBytesStore(), imports, topics, builtins, syncIntervalMs: 0, fetch: agentFetch,
     identity: createLogIdentity({ accountId: 'agent:a1' }),
     pageInfo: async () => ({ logId: pageHost.logId, sequencerPublicKeyHex: pageHost.sequencerPublicKeyHex, accountId: 'agent:a1', role: 'agent',
       mayCreate: pageHost.logId === null, owner: 'acct:owner', agents: [{ accountId: 'agent:a1', role: 'admin' }], homeLogId: homeDevice.app.logId }),
@@ -390,7 +390,7 @@ test('a page an agent opens follows Home before the owner\'s browser opens it', 
   assert.equal(homeFollowing(agent.app).following, true);
   assert.equal(agent.app.defaultJoinRole, null);
   // Home's people hold their roles at once; others ask
-  const openPage = account => openLogPage({ base: PAGE, store: new MemoryBytesStore(), imports, topics, sqliteDriver, syncIntervalMs: 0, fetch: pageHost.fetchAs(account) });
+  const openPage = account => openLogPage({ base: PAGE, store: new MemoryBytesStore(), imports, topics, builtins, syncIntervalMs: 0, fetch: pageHost.fetchAs(account) });
   const friend = await openPage('acct:friend');
   assert.equal(await pageHost.role(friend.app.publicKeyHex), 'writer');
   const owner = await openPage('acct:owner');

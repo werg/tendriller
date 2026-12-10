@@ -35,6 +35,7 @@ import {
   type LogSqlValue,
 } from '@chronolog/peer-session/log-service';
 import { LOG_RECEIPTS_HEADER } from './log-edge';
+import { knownPageBuiltins, pageBuiltins } from './log-builtins';
 import { accountActive, authenticateLocalPage, currentPrincipal } from './access';
 import { chargesOwner } from './capacity';
 import type { Db } from './db';
@@ -984,6 +985,8 @@ export function logServiceHost(tendril: Tendril): LogServiceHost {
       // refused at once, before an owner device removes its keys on the log. (An account Home's list
       // dropped needs nothing here: on a page that follows Home it holds no role on the log itself.)
       suspendedAccount: (_logId, accountId) => isUngrantedAccount(tendril, accountId),
+      // The heavy builtins the page's programs use (log-builtins.ts): devices load them beside the boot
+      prefetch: () => [...knownPageBuiltins(tendril)],
     });
     // Relayed signals go straight to the page's hibernating signal sockets
     const pushTo = host;
@@ -1261,6 +1264,8 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
     if (method !== 'deleteLog') checkLogStorageBudget(tendril);
   }
   const host = logServiceHost(tendril);
+  // The boot answer names the builtins the page's current bindings use (scanned once per change)
+  if (method === 'boot') await pageBuiltins(tendril).catch(() => {});
   const handler = createLogServiceHandler(host, {
     prefix: '/log',
     methods: LOG_SERVICE_METHODS.filter(m => !OWNER_METHODS.has(m)),

@@ -9,7 +9,7 @@ import {
   MemoryBytesStore,
   createLogIdentity,
   createLogServiceHandler,
-  createSqliteCasDriver,
+  createBuiltinRuntime,
 } from '@chronolog/peer-session/log-service';
 import { openLogPage } from '../../session/log-page.mjs';
 
@@ -76,8 +76,8 @@ const notesOf = app => app.topic('notes').map(n => n.text);
 
 test('a page whose host copy was deleted is restored by the owner\'s device that kept it; others wait, none starts a new log', { timeout: 180_000 }, async () => {
   const host = pageHost();
-  const sqliteDriver = await createSqliteCasDriver();
-  const open = (account, store) => openLogPage({ base: BASE, store, imports, topics, fetch: host.fetchAs(account), sqliteDriver, syncIntervalMs: 0 });
+  const builtins = createBuiltinRuntime();
+  const open = (account, store) => openLogPage({ base: BASE, store, imports, topics, fetch: host.fetchAs(account), builtins, syncIntervalMs: 0 });
   const ownerStore = new MemoryBytesStore(), guestStore = new MemoryBytesStore();
   const first = await open('acct:owner', ownerStore);
   assert.equal(first.created, true);
@@ -136,8 +136,8 @@ test('a page whose host copy was deleted is restored by the owner\'s device that
 
 test('a host whose store lost the page log while its record kept the log id is restored the same way', { timeout: 120_000 }, async () => {
   const host = pageHost();
-  const sqliteDriver = await createSqliteCasDriver();
-  const open = (account, store) => openLogPage({ base: BASE, store, imports, topics, fetch: host.fetchAs(account), sqliteDriver, syncIntervalMs: 0 });
+  const builtins = createBuiltinRuntime();
+  const open = (account, store) => openLogPage({ base: BASE, store, imports, topics, fetch: host.fetchAs(account), builtins, syncIntervalMs: 0 });
   const ownerStore = new MemoryBytesStore();
   const first = await open('acct:owner', ownerStore);
   await (await first.app.write('notes', 'add', { command: 'add', arguments: { text: 'one' } })).finalized();
@@ -157,8 +157,8 @@ test('a host whose store lost the page log while its record kept the log id is r
 
 test('with no device holding the lost log, the owner starts the page over: a new log, and the old one is not brought back', { timeout: 180_000 }, async () => {
   const host = pageHost();
-  const sqliteDriver = await createSqliteCasDriver();
-  const open = (account, store) => openLogPage({ base: BASE, store, imports, topics, fetch: host.fetchAs(account), sqliteDriver, syncIntervalMs: 0 });
+  const builtins = createBuiltinRuntime();
+  const open = (account, store) => openLogPage({ base: BASE, store, imports, topics, fetch: host.fetchAs(account), builtins, syncIntervalMs: 0 });
   const ownerStore = new MemoryBytesStore(), guestStore = new MemoryBytesStore();
   const first = await open('acct:owner', ownerStore);
   const lost = host.logId;

@@ -6,7 +6,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { MessageChannel } from 'node:worker_threads';
 import {
-  LogApplicationSession, LogService, createLog, createLogIdentity, createSqliteCasDriver, decodeLogWire, encodeLogWire, serveLogApplication,
+  LogApplicationSession, LogService, createLog, createLogIdentity, decodeLogWire, encodeLogWire, serveLogApplication,
 } from '@chronolog/peer-session/log-service';
 import { NativeBytesStore } from '@chronolog/peer-session/native';
 import { pageOwnerExtensions } from '@tendriller/core/log-admission';
@@ -29,7 +29,7 @@ export async function withSourcePageLog(stateDir, fn, { create = false } = {}) {
     const genesis = existsSync(genesisFile) ? decodeLogWire(readFileSync(genesisFile, 'utf8'))
       : await createLog(host, { creator: identity, domains: [{ domain: 'app', label: 'public', isDefaultDomain: true, topics: ['source'], order: 'authored' }] });
     writeFileSync(genesisFile, encodeLogWire(genesis), { mode: 0o600 });
-    app = await LogApplicationSession.open({ genesis, identity, host, store, sqliteDriver: await createSqliteCasDriver(), syncIntervalMs: 0 });
+    app = await LogApplicationSession.open({ genesis, identity, host, store, syncIntervalMs: 0 });
     await app.sync();
     ({ port1, port2 } = new MessageChannel());
     stop = serveLogApplication(app, port1, { access: 'admin', extensions: pageOwnerExtensions(app) });

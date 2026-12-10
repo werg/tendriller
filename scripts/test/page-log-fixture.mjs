@@ -5,16 +5,16 @@
 // the log's default role, writer). `pageClient()` is the session a page's code sees: the page
 // session with the app's definition bound, so `command(name, input)` and `query(name, input)`
 // follow its routes.
-import { LogService, MemoryBytesStore, createLogIdentity, createLogServiceHandler, createSqliteCasDriver } from '@chronolog/peer-session/log-service';
+import { LogService, MemoryBytesStore, createLogIdentity, createBuiltinRuntime, createLogServiceHandler } from '@chronolog/peer-session/log-service';
 import { bindApplicationSession } from '@chronolog/peer-session/browser';
 import { openLogPage } from '../../session/log-page.mjs';
 import { pageSession } from '../../session/page-session.mjs';
 
 export const PAGE_BASE = 'https://page.test/';
 
-let sqlite = null;
-/** The SQLite-CAS driver `chronolog:sqlite` reducers need, made once per process. */
-export const sqliteDriver = () => (sqlite ??= createSqliteCasDriver());
+let runtime = null;
+/** The process's heavy builtins (SQLite-CAS from the installed file), shared by every device a test opens. */
+export const testBuiltins = () => (runtime ??= createBuiltinRuntime());
 
 export function pageLogHost({ owner = 'acct:owner' } = {}) {
   const identity = createLogIdentity({ accountId: 'page-sequencer' });
@@ -36,12 +36,12 @@ export function pageLogHost({ owner = 'acct:owner' } = {}) {
      * the log with `imports`, `topics` and `groups`, private unless `privateLog: false`. A device
      * syncs when told to (`syncAll`, `app.sync()`), or every `syncIntervalMs`.
      */
-    async open({ account = owner, imports = {}, topics = {}, groups, definition, privateLog = true, store = new MemoryBytesStore(), sql = true, syncIntervalMs = 0 } = {}) {
+    async open({ account = owner, imports = {}, topics = {}, groups, definition, privateLog = true, store = new MemoryBytesStore(), syncIntervalMs = 0 } = {}) {
       const page = await openLogPage({
         base: PAGE_BASE, store, imports, topics, privateLog, fetch, webSocket: false, syncIntervalMs,
         ...(groups ? { groups } : {}),
         ...(definition ? { definition } : {}),
-        ...(sql ? { sqliteDriver: await sqliteDriver() } : {}),
+        builtins: testBuiltins(),
         // An agent account (`agent:<id>`) may create the log before an owner claims the page; its
         // devices hold the `agent` capability
         pageInfo: async () => {

@@ -8,7 +8,7 @@ import {
   MemoryBytesStore,
   createLogIdentity,
   createLogServiceHandler,
-  createSqliteCasDriver,
+  createBuiltinRuntime,
 } from '@chronolog/peer-session/log-service';
 import { bytesToHex, hexToBytes, keyFingerprint as chronologKeyFingerprint } from '@chronolog/peer-session';
 import { bindPageTopics, deviceLogIdentity, openLogPage, sameStringMap, watchAccountRoles } from '../../session/log-page.mjs';
@@ -134,9 +134,9 @@ const topics = { notes: { module: 'app/notes', initialState: [] } };
 
 test('the owner creates the page log, a second device of the account joins, a visitor cannot', { timeout: 120_000 }, async () => {
   const host = pageHost();
-  const sqliteDriver = await createSqliteCasDriver();
+  const builtins = createBuiltinRuntime();
   const ownerStore = new MemoryBytesStore();
-  const first = await openLogPage({ base: BASE, store: ownerStore, imports, topics, fetch: host.fetchAs('acct:owner'), sqliteDriver, syncIntervalMs: 0 });
+  const first = await openLogPage({ base: BASE, store: ownerStore, imports, topics, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0 });
   assert.equal(first.created, true);
   assert.ok(host.logId);
   assert.ok(first.app.isAdministrator());
@@ -146,7 +146,7 @@ test('the owner creates the page log, a second device of the account joins, a vi
   assert.equal((await op.finalized()).outcome, 'accepted');
 
   // The same account on another device: joins with the host's sign-in attestation as owner
-  const second = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs('acct:owner'), sqliteDriver, syncIntervalMs: 0 });
+  const second = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0 });
   assert.equal(second.created, false);
   assert.equal(second.joined, true);
   await first.app.sync(); // delivers the page's group key to the new device
@@ -155,7 +155,7 @@ test('the owner creates the page log, a second device of the account joins, a vi
   assert.equal(await second.app.query('notes', { query: 'count' }), 1);
 
   // Another signed-in account joins with the log's default role (writer)
-  const guest = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs('acct:guest'), sqliteDriver, syncIntervalMs: 0 });
+  const guest = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs('acct:guest'), builtins, syncIntervalMs: 0 });
   assert.equal(guest.joined, true);
   assert.ok(guest.app.isWriter());
   assert.ok(!guest.app.isAdministrator());
@@ -166,7 +166,7 @@ test('the owner creates the page log, a second device of the account joins, a vi
   assert.deepEqual(first.app.topic('notes').map(n => n.text), ['hello', 'from guest']);
 
   // A visitor without an account opens outside the log and joins with an invite link
-  const visitor = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs(null), sqliteDriver, syncIntervalMs: 0 });
+  const visitor = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs(null), builtins, syncIntervalMs: 0 });
   assert.equal(visitor.app.isMember(), false);
   const ownerAdmission = admissionExtensions(first.app);
   const visitorAdmission = admissionExtensions(visitor.app, { onJoined: visitor.bindTopics });
@@ -192,7 +192,7 @@ test('the owner creates the page log, a second device of the account joins, a vi
 
   // The owner's device reopens from its store
   await first.app.close();
-  const again = await openLogPage({ base: BASE, store: ownerStore, imports, topics, fetch: host.fetchAs('acct:owner'), sqliteDriver, syncIntervalMs: 0 });
+  const again = await openLogPage({ base: BASE, store: ownerStore, imports, topics, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0 });
   assert.equal(again.created, false);
   assert.equal(again.joined, false);
   assert.deepEqual(again.app.topic('notes').map(n => n.text), ['hello', 'from guest']);
@@ -201,8 +201,8 @@ test('the owner creates the page log, a second device of the account joins, a vi
 
 test('an email invite from the page: the host binds the address, and the invited account joins with the invite\'s role', { timeout: 120_000 }, async () => {
   const host = pageHost();
-  const sqliteDriver = await createSqliteCasDriver();
-  const owner = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs('acct:owner'), sqliteDriver, syncIntervalMs: 0 });
+  const builtins = createBuiltinRuntime();
+  const owner = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0 });
   const ownerAdmission = admissionExtensions(owner.app, { inviteEmail: owner.inviteEmail });
   await assert.rejects(ownerAdmission.methods['admission.invite']({ role: 'reader', binding: { kind: 'email', email: 'nope' } }), { code: 'ADMISSION_EMAIL_INVALID' });
   await assert.rejects(admissionExtensions(owner.app).methods['admission.invite']({ binding: { kind: 'email', email: 'boss@acme.test' } }), { code: 'ADMISSION_EMAIL_UNAVAILABLE' });
@@ -214,7 +214,7 @@ test('an email invite from the page: the host binds the address, and the invited
 
   // The account came through the invite route: its device redeems the invite, not the sign-in attestation
   host.invitedGuests.set('acct:boss', invite.inviteId);
-  const boss = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs('acct:boss'), sqliteDriver, syncIntervalMs: 0 });
+  const boss = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs('acct:boss'), builtins, syncIntervalMs: 0 });
   assert.equal(boss.joined, false);
   assert.equal(boss.app.isMember(), false);
   const joined = await admissionExtensions(boss.app, { onJoined: boss.bindTopics }).methods['admission.redeem'](invite.fragment);
@@ -225,11 +225,11 @@ test('an email invite from the page: the host binds the address, and the invited
 
 test('declared groups: an owner-only journal an agent-created log leaves to the owner, beside the shared notes', { timeout: 120_000 }, async () => {
   const host = pageHost();
-  const sqliteDriver = await createSqliteCasDriver();
+  const builtins = createBuiltinRuntime();
   const groupImports = { ...imports, 'app/journal': imports['app/notes'] };
   const groupTopics = { ...topics, journal: { module: 'app/journal', initialState: [] } };
   const groups = { journal: { members: ['owner'], agents: false, topics: ['journal'] } };
-  const open = (fetchAs, extra = {}) => openLogPage({ base: BASE, store: new MemoryBytesStore(), imports: groupImports, topics: groupTopics, groups, sqliteDriver, syncIntervalMs: 0, ...fetchAs, ...extra });
+  const open = (fetchAs, extra = {}) => openLogPage({ base: BASE, store: new MemoryBytesStore(), imports: groupImports, topics: groupTopics, groups, builtins, syncIntervalMs: 0, ...fetchAs, ...extra });
   // The agent creates the log: it may not key the owner-only group
   host.agents.add('agent:maker');
   const agent = await open({ fetch: host.fetchAs(null) }, { identity: createLogIdentity(), ...host.agentRoutes('maker') });
@@ -293,20 +293,20 @@ test('declared groups: an owner-only journal an agent-created log leaves to the 
 
 test('an agent granted host:manage is an admin on the log and delivers the page key while the owner is away', { timeout: 120_000 }, async () => {
   const host = pageHost();
-  const sqliteDriver = await createSqliteCasDriver();
+  const builtins = createBuiltinRuntime();
   host.agents.add('agent:a1');
   host.managers.add('agent:a1');
-  const owner = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs('acct:owner'), sqliteDriver, syncIntervalMs: 0 });
+  const owner = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0 });
   await (await owner.app.write('notes', 'add', { command: 'add', arguments: { text: 'before the agent' } })).finalized();
   // The agent joins with its own identity, attested as its agent account
   const agentIdentity = createLogIdentity();
-  const agent = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs(null), sqliteDriver, syncIntervalMs: 0,
+  const agent = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs(null), builtins, syncIntervalMs: 0,
     identity: agentIdentity, ...host.agentRoutes('a1') });
   assert.equal(agent.joined, true);
   assert.equal(agent.app.publicKeyHex, agentIdentity.publicKeyHex);
   // The owner's device gives it the admin role and delivers it the key
   await owner.app.sync();
-  const roles = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs('acct:owner'), sqliteDriver, syncIntervalMs: 0 });
+  const roles = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0 });
   await roles.app.sync();
   await owner.app.sync();
   await agent.app.sync();
@@ -315,22 +315,22 @@ test('an agent granted host:manage is an admin on the log and delivers the page 
   // The owner's devices go away; a guest's new device joins and gets the key from the agent
   await owner.app.close();
   await roles.app.close();
-  const guest = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs('acct:guest'), sqliteDriver, syncIntervalMs: 0 });
+  const guest = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs('acct:guest'), builtins, syncIntervalMs: 0 });
   await agent.app.sync();
   await guest.app.sync();
   assert.deepEqual(guest.app.topic('notes').map(n => n.text), ['before the agent']);
   // The grant is withdrawn: the owner's next open removes the agent's device
   host.agents.delete('agent:a1');
-  const later = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs('acct:owner'), sqliteDriver, syncIntervalMs: 0 });
+  const later = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0 });
   assert.equal((await later.app.members()).some(m => m.principalHex === agentIdentity.publicKeyHex), false);
   for (const s of [agent, guest, later]) await s.app.close();
 });
 
 test('an agent prepares the page log before anyone claims it, and gives the claiming owner the owner role', { timeout: 120_000 }, async () => {
   const host = pageHost({ owner: 'nobody-yet' });
-  const sqliteDriver = await createSqliteCasDriver();
+  const builtins = createBuiltinRuntime();
   const agentIdentity = createLogIdentity();
-  const agent = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs(null), sqliteDriver, syncIntervalMs: 0,
+  const agent = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs(null), builtins, syncIntervalMs: 0,
     identity: agentIdentity, ...host.agentRoutes('a1') });
   assert.equal(agent.created, true);
   await (await agent.app.write('notes', 'add', { command: 'add', arguments: { text: 'prepared by the agent' } })).finalized();
@@ -338,7 +338,7 @@ test('an agent prepares the page log before anyone claims it, and gives the clai
   // A person claims the page and opens it: joined as the log's default role, then the agent gives
   // the owner's account the owner role and the page key
   host.claim('acct:claimer');
-  const owner = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs('acct:claimer', { role: 'owner' }), sqliteDriver, syncIntervalMs: 0 });
+  const owner = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs('acct:claimer', { role: 'owner' }), builtins, syncIntervalMs: 0 });
   assert.equal(owner.joined, true);
   await agent.app.sync();
   for (let i = 0; i < 50 && !(agent.session ?? agent.app).session.authority?.latest().registers.accountRoles.get('acct:claimer'); i++) {
@@ -352,7 +352,7 @@ test('an agent prepares the page log before anyone claims it, and gives the clai
   // Withdrawing the grant of the agent that created the log never keeps the owner's page from
   // opening (only the creator may remove the creator)
   host.agents.delete('agent:a1');
-  const reopened = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs('acct:claimer', { role: 'owner' }), sqliteDriver, syncIntervalMs: 0 });
+  const reopened = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs('acct:claimer', { role: 'owner' }), builtins, syncIntervalMs: 0 });
   // The owner's other device keys the new one
   await owner.app.sync();
   await reopened.app.sync();
@@ -362,8 +362,8 @@ test('an agent prepares the page log before anyone claims it, and gives the clai
 
 test('passkey unlock: a keyring the owner set up opens the page on a new device of the account with nobody online', { timeout: 120_000 }, async () => {
   const host = pageHost();
-  const sqliteDriver = await createSqliteCasDriver();
-  const open = (account = 'acct:owner') => openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs(account), sqliteDriver, syncIntervalMs: 0 });
+  const builtins = createBuiltinRuntime();
+  const open = (account = 'acct:owner') => openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs(account), builtins, syncIntervalMs: 0 });
   const first = await open();
   const owner = admissionExtensions(first.app);
   await (await first.app.write('notes', 'add', { command: 'add', arguments: { text: 'before the passkey' } })).finalized();
@@ -406,8 +406,8 @@ test('passkey unlock: a keyring the owner set up opens the page on a new device 
 
 test('an invite link carries the page keys: a visitor opens a private page with nobody else online; the keyring retires with the invite', { timeout: 180_000 }, async () => {
   const host = pageHost();
-  const sqliteDriver = await createSqliteCasDriver();
-  const open = (account, store = new MemoryBytesStore()) => openLogPage({ base: BASE, store, imports, topics, fetch: host.fetchAs(account), sqliteDriver, syncIntervalMs: 0 });
+  const builtins = createBuiltinRuntime();
+  const open = (account, store = new MemoryBytesStore()) => openLogPage({ base: BASE, store, imports, topics, fetch: host.fetchAs(account), builtins, syncIntervalMs: 0 });
   const ownerStore = new MemoryBytesStore();
   const first = await open('acct:owner', ownerStore);
   const owner = admissionExtensions(first.app);
@@ -470,11 +470,11 @@ test('an invite link carries the page keys: a visitor opens a private page with 
 
 test('Home recovery: a code kept with the account opens Home and its owner-only group on a new device with nobody online', { timeout: 120_000 }, async () => {
   const host = pageHost();
-  const sqliteDriver = await createSqliteCasDriver();
+  const builtins = createBuiltinRuntime();
   const homeImports = { ...imports, 'app/vault': imports['app/notes'] };
   const homeTopics = { ...topics, vault: { module: 'app/vault', initialState: [] } };
   const groups = { access: { members: ['owner', 'home-recovery'], agents: false, topics: ['vault'] } };
-  const open = (account = 'acct:owner') => openLogPage({ base: BASE, store: new MemoryBytesStore(), imports: homeImports, topics: homeTopics, groups, fetch: host.fetchAs(account), sqliteDriver, syncIntervalMs: 0 });
+  const open = (account = 'acct:owner') => openLogPage({ base: BASE, store: new MemoryBytesStore(), imports: homeImports, topics: homeTopics, groups, fetch: host.fetchAs(account), builtins, syncIntervalMs: 0 });
   // The account's copies, as the host keeps them: sealed to a device of the account on Home's log
   const copies = new Map();
   let devices = null;
@@ -520,11 +520,11 @@ test('Home recovery: a code kept with the account opens Home and its owner-only 
 
 test('Home recovery on an approval-required Home: the private code approves its own new device and opens Home with nobody online', { timeout: 120_000 }, async () => {
   const host = pageHost();
-  const sqliteDriver = await createSqliteCasDriver();
+  const builtins = createBuiltinRuntime();
   const homeImports = { ...imports, 'app/vault': imports['app/notes'] };
   const homeTopics = { ...topics, vault: { module: 'app/vault', initialState: [] } };
   const groups = { access: { members: ['owner', 'home-recovery'], agents: false, topics: ['vault'] } };
-  const open = (account = 'acct:owner') => openLogPage({ base: BASE, store: new MemoryBytesStore(), imports: homeImports, topics: homeTopics, groups, fetch: host.fetchAs(account), sqliteDriver, syncIntervalMs: 0 });
+  const open = (account = 'acct:owner') => openLogPage({ base: BASE, store: new MemoryBytesStore(), imports: homeImports, topics: homeTopics, groups, fetch: host.fetchAs(account), builtins, syncIntervalMs: 0 });
   const backup = async input => { if (!input) return { accountStorage: false, passkeyStorage: false }; throw Error(`unexpected ${input.action}`); };
   const first = await open();
   const admission = admissionExtensions(first.app);
@@ -561,9 +561,9 @@ test('Home recovery on an approval-required Home: the private code approves its 
 test('the Home template on the log: the owner links a page and prepares its access entry; an agent reads the directory, never the access group', { timeout: 120_000 }, async () => {
   const home = await import('../../docs/tutorial/templates/home/domain.mjs');
   const host = pageHost();
-  const sqliteDriver = await createSqliteCasDriver();
+  const builtins = createBuiltinRuntime();
   const open = (fetchAs, extra = {}) => openLogPage({ base: BASE, store: new MemoryBytesStore(), imports: home.imports, topics: home.topics, groups: home.groups,
-    definition: home.definition, sqliteDriver, syncIntervalMs: 0, ...fetchAs, ...extra });
+    definition: home.definition, builtins, syncIntervalMs: 0, ...fetchAs, ...extra });
   const owner = await open({ fetch: host.fetchAs('acct:owner') });
   assert.deepEqual(owner.app.genesis.domains.map(d => d.domain), ['app', 'g-access']);
   const target = { id: 'notes', title: 'Notes', url: 'https://notes.example.test/', origin: 'https://notes.example.test', logId: 'ab'.repeat(32) };
@@ -593,10 +593,10 @@ test('the Home template on the log: the owner links a page and prepares its acce
 
 test('a page linked to Home: Home\'s secret enrolls keyring:home, and opens the page on a new device of the account with nobody online', { timeout: 120_000 }, async () => {
   const host = pageHost();
-  const sqliteDriver = await createSqliteCasDriver();
+  const builtins = createBuiltinRuntime();
   const groups = { journal: { members: ['owner'], agents: false, topics: ['journal'] } };
   const open = () => openLogPage({ base: BASE, store: new MemoryBytesStore(), imports: { ...imports, 'app/journal': imports['app/notes'] },
-    topics: { ...topics, journal: { module: 'app/journal', initialState: [] } }, groups, fetch: host.fetchAs('acct:owner'), sqliteDriver, syncIntervalMs: 0 });
+    topics: { ...topics, journal: { module: 'app/journal', initialState: [] } }, groups, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0 });
   const first = await open();
   const page = admissionExtensions(first.app).methods;
   await (await first.app.write('journal', 'add', { command: 'add', arguments: { text: 'owner only' } })).finalized();
@@ -624,11 +624,11 @@ test('a page linked to Home: Home\'s secret enrolls keyring:home, and opens the 
 
 test('Home stands in for a keyring: an agent-created private page links itself to the owner\'s Home while Home is closed; Home later opens it on a new device with nobody online', { timeout: 180_000 }, async () => {
   const home = await import('../../docs/tutorial/templates/home/domain.mjs');
-  const sqliteDriver = await createSqliteCasDriver();
+  const builtins = createBuiltinRuntime();
   // The owner's Home makes and publishes its inbox key
   const homeHost = pageHost();
   const homeDevice = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports: home.imports, topics: home.topics, groups: home.groups,
-    definition: home.definition, sqliteDriver, syncIntervalMs: 0, fetch: homeHost.fetchAs('acct:owner') });
+    definition: home.definition, builtins, syncIntervalMs: 0, fetch: homeHost.fetchAs('acct:owner') });
   let published = null;
   const homeMethods = homeExtensions(homeDevice.app, { identity: homeDevice.identity, backup: async () => ({}),
     inbox: async input => { if (input) published = input.wrapKeyHex; return { wrapKeyHex: published }; } }).methods;
@@ -642,7 +642,7 @@ test('Home stands in for a keyring: an agent-created private page links itself t
   host.claim('acct:owner');
   host.agents.add('agent:helper');
   host.setHomeInbox(inbox);
-  const agent = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, sqliteDriver, syncIntervalMs: 0,
+  const agent = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, builtins, syncIntervalMs: 0,
     fetch: host.fetchAs(null), identity: createLogIdentity(), ...host.agentRoutes('helper') });
   await (await agent.app.write('notes', 'add', { command: 'add', arguments: { text: 'written by the agent' } })).finalized();
   assert.ok(host.homeSeal, 'the agent sealed the page\'s Home keyring secret to Home');
@@ -654,7 +654,7 @@ test('Home stands in for a keyring: an agent-created private page links itself t
   await agent.app.close();
 
   // A new device of the owner's account: nobody else online
-  const phone = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, sqliteDriver, syncIntervalMs: 0, fetch: host.fetchAs('acct:owner') });
+  const phone = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, builtins, syncIntervalMs: 0, fetch: host.fetchAs('acct:owner') });
   const mine = admissionExtensions(phone.app).methods;
   const waiting = await mine['admission.state']();
   assert.equal(waiting.waitingForKeys, true);
@@ -671,25 +671,25 @@ test('Home stands in for a keyring: an agent-created private page links itself t
 });
 
 test('Home stands in for a keyring when the owner\'s device links the page right after joining, before it holds the page keys', { timeout: 180_000 }, async () => {
-  const sqliteDriver = await createSqliteCasDriver();
+  const builtins = createBuiltinRuntime();
   const { createWrapKeyPair } = await import('@chronolog/peer-session');
   const inbox = await createWrapKeyPair();
   const host = pageHost();
   host.claim('acct:owner');
   host.agents.add('agent:helper');
-  const agent = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, sqliteDriver, syncIntervalMs: 0,
+  const agent = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, builtins, syncIntervalMs: 0,
     fetch: host.fetchAs(null), identity: createLogIdentity(), ...host.agentRoutes('helper') });
   await (await agent.app.write('notes', 'add', { command: 'add', arguments: { text: 'before Home' } })).finalized();
   assert.equal(host.homeSeal, null, 'no Home yet');
   // Home now exists; the owner's first device opens the page while the agent runs
   host.setHomeInbox(inbox.publicKey);
-  const laptop = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, sqliteDriver, syncIntervalMs: 0, fetch: host.fetchAs('acct:owner') });
+  const laptop = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, builtins, syncIntervalMs: 0, fetch: host.fetchAs('acct:owner') });
   assert.equal(host.homeSeal, null, 'the laptop waits for its own keys before linking');
   for (let i = 0; i < 20 && !host.homeSeal; i++) { await agent.app.sync(); await laptop.app.sync(); await new Promise(r => setTimeout(r, 1000)); }
   assert.ok(host.homeSeal, 'the page linked itself to Home once the laptop held the keys');
   await agent.app.close();
   await laptop.app.close();
-  const phone = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, sqliteDriver, syncIntervalMs: 0, fetch: host.fetchAs('acct:owner') });
+  const phone = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, builtins, syncIntervalMs: 0, fetch: host.fetchAs('acct:owner') });
   const { openHomeSeal } = await import('../../session/log-home-keyring.mjs');
   const secret = await openHomeSeal({ logId: host.logId, seal: host.homeSeal, inbox });
   const unlocked = await admissionExtensions(phone.app).methods['admission.keyring.unlock'](bytesToHex(secret));
@@ -699,15 +699,15 @@ test('Home stands in for a keyring when the owner\'s device links the page right
 });
 
 test('Home has one keyring per page: an agent and the owner\'s browser linking at once agree on the host\'s seal, and opening twice in one session links once', { timeout: 180_000 }, async () => {
-  const sqliteDriver = await createSqliteCasDriver();
+  const builtins = createBuiltinRuntime();
   const { createWrapKeyPair } = await import('@chronolog/peer-session');
   const host = pageHost();
   host.claim('acct:owner');
   host.agents.add('agent:helper');
-  const agent = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, sqliteDriver, syncIntervalMs: 0,
+  const agent = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, builtins, syncIntervalMs: 0,
     fetch: host.fetchAs(null), identity: createLogIdentity(), ...host.agentRoutes('helper') });
   await (await agent.app.write('notes', 'add', { command: 'add', arguments: { text: 'before Home' } })).finalized();
-  const laptop = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, sqliteDriver, syncIntervalMs: 0, fetch: host.fetchAs('acct:owner') });
+  const laptop = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, builtins, syncIntervalMs: 0, fetch: host.fetchAs('acct:owner') });
   for (let i = 0; i < 20 && laptop.app.status.awaitingKeys; i++) { await agent.app.sync(); await laptop.app.sync(); }
   assert.equal(laptop.app.can('admin'), true);
   assert.equal(laptop.app.status.awaitingKeys, false, 'both devices hold the page keys');
@@ -728,7 +728,7 @@ test('Home has one keyring per page: an agent and the owner\'s browser linking a
 });
 
 test('a page with stray Home keyrings keeps only the one the host\'s seal names on its next open, and a removed one is replaced', { timeout: 180_000 }, async () => {
-  const sqliteDriver = await createSqliteCasDriver();
+  const builtins = createBuiltinRuntime();
   const { createWrapKeyPair } = await import('@chronolog/peer-session');
   const { homeKeyringIdentity } = await import('../../session/log-home-keyring.mjs');
   const host = pageHost();
@@ -736,7 +736,7 @@ test('a page with stray Home keyrings keeps only the one the host\'s seal names 
   host.agents.add('agent:helper');
   host.setHomeInbox((await createWrapKeyPair()).publicKey);
   const agentStore = new MemoryBytesStore(), agentIdentity = createLogIdentity();
-  const openAgent = () => openLogPage({ base: BASE, store: agentStore, imports, topics, sqliteDriver, syncIntervalMs: 0,
+  const openAgent = () => openLogPage({ base: BASE, store: agentStore, imports, topics, builtins, syncIntervalMs: 0,
     fetch: host.fetchAs(null), identity: agentIdentity, ...host.agentRoutes('helper') });
   let agent = await openAgent();
   await (await agent.app.write('notes', 'add', { command: 'add', arguments: { text: 'linked' } })).finalized();
@@ -771,7 +771,7 @@ test('a page with stray Home keyrings keeps only the one the host\'s seal names 
 });
 
 test('a copy of a page starts its own log with the parent\'s data: JSON and SQLite topics, sealed to the target device, replayed alike on another device', { timeout: 180_000 }, async () => {
-  const sqliteDriver = await createSqliteCasDriver();
+  const builtins = createBuiltinRuntime();
   const forkImports = { ...imports, 'app/table': `import { withDb } from 'chronolog/sqlite-helpers';
 export default {
   reduce(state, tx, ctx) {
@@ -786,12 +786,12 @@ export default {
   query(state) { return state && state.dbRoot ? withDb(state.dbRoot, db => db.query('SELECT name FROM items ORDER BY id', []).rows.map(r => r[0])) : []; },
 };` };
   const forkTopics = { ...topics, table: { module: 'app/table', initialState: {} } };
-  const open = (host, store, extra = {}) => openLogPage({ base: BASE, store, imports: forkImports, topics: forkTopics, fetch: host.fetchAs('acct:owner'), sqliteDriver, syncIntervalMs: 0, ...extra });
+  const open = (host, store, extra = {}) => openLogPage({ base: BASE, store, imports: forkImports, topics: forkTopics, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0, ...extra });
   const parentHost = pageHost(), childHost = pageHost();
   const parent = await open(parentHost, new MemoryBytesStore());
   await (await parent.app.write('notes', 'add', { command: 'add', arguments: { text: 'kept in the copy' } })).finalized();
   for (const name of ['first', 'second']) await (await parent.app.write('table', 'add', { command: 'add', arguments: { name } })).finalized();
-  const forks = forkExtensions(parent.app, { sqliteDriver }).methods;
+  const forks = forkExtensions(parent.app).methods;
 
   const childStore = new MemoryBytesStore();
   const target = await deviceLogIdentity(childStore, { accountId: 'acct:owner' });
@@ -826,19 +826,19 @@ export default {
 });
 
 test('a copy of a public page follows its parent and merges back with the original signed commands; each page decides by its own rules', { timeout: 180_000 }, async () => {
-  const sqliteDriver = await createSqliteCasDriver();
-  const open = (host, store, account = 'acct:owner', extra = {}) => openLogPage({ base: BASE, store, imports, topics, privateLog: false, fetch: host.fetchAs(account), sqliteDriver, syncIntervalMs: 0, ...extra });
+  const builtins = createBuiltinRuntime();
+  const open = (host, store, account = 'acct:owner', extra = {}) => openLogPage({ base: BASE, store, imports, topics, privateLog: false, fetch: host.fetchAs(account), builtins, syncIntervalMs: 0, ...extra });
   const parentHost = pageHost(), childHost = pageHost();
   const parent = await open(parentHost, new MemoryBytesStore());
   await (await parent.app.write('notes', 'add', { command: 'add', arguments: { text: 'before the copy' } })).finalized();
-  const parentForks = forkExtensions(parent.app, { sqliteDriver }).methods;
+  const parentForks = forkExtensions(parent.app).methods;
 
   const childStore = new MemoryBytesStore();
   const target = await deviceLogIdentity(childStore, { accountId: 'acct:owner' });
   const request = { requestId: 'page-fork-follow-1', publicKey: target.publicKeyHex, wrapKey: bytesToHex(target.wrapPublicKey), starter: 'state', mode: 'open' };
   const { sealed } = await parentForks['page.branch.prepare'](request);
   const child = await open(childHost, childStore, 'acct:owner', { forkSeed: () => openForkSeed(sealed, target, `${request.requestId}/${target.publicKeyHex}`) });
-  const childForks = forkExtensions(child.app, { sqliteDriver }).methods;
+  const childForks = forkExtensions(child.app).methods;
   const lineage = childForks['forks.describe']();
   assert.equal(lineage.parentLogId, parent.app.logId);
   assert.equal(lineage.familyRootLogId, parent.app.logId);
@@ -848,8 +848,8 @@ test('a copy of a public page follows its parent and merges back with the origin
   // Where the parent stood when copied: following takes only what comes after
   const seed = await openForkSeed(sealed, target, `${request.requestId}/${target.publicKeyHex}`);
   const follow = async (from, to, after, options = {}) => {
-    const page = await forkExtensions(from.app, { sqliteDriver }).methods['forks.familyFacts']({ after });
-    const { results } = await forkExtensions(to.app, { sqliteDriver }).methods['forks.importFamily']({ facts: page.facts.map(f => f.fact), ...options });
+    const page = await forkExtensions(from.app).methods['forks.familyFacts']({ after });
+    const { results } = await forkExtensions(to.app).methods['forks.importFamily']({ facts: page.facts.map(f => f.fact), ...options });
     await to.app.sync();
     return { results, next: page.next };
   };
@@ -888,29 +888,29 @@ test('a copy of a public page follows its parent and merges back with the origin
   assert.deepEqual(parent.app.topic('notes').map(n => n.text).sort(), ['before the copy', 'guest, later', 'made in the copy', 'owner, later']);
 
   // A reader of the parent cannot import into it
-  await assert.rejects(Promise.resolve().then(() => forkExtensions(guest.app, { sqliteDriver }).methods['forks.importFamily']({ facts: [], admitAuthors: true })), { code: 'PAGE_FORK_ADMIT_REQUIRED' });
+  await assert.rejects(Promise.resolve().then(() => forkExtensions(guest.app).methods['forks.importFamily']({ facts: [], admitAuthors: true })), { code: 'PAGE_FORK_ADMIT_REQUIRED' });
   await guest.app.close();
   await child.app.close();
   await parent.app.close();
 });
 
 test('a browser copy of a public page follows it from the parent\'s page log, read without signing in', { timeout: 180_000 }, async () => {
-  const sqliteDriver = await createSqliteCasDriver();
-  const open = (host, store, account = 'acct:owner', extra = {}) => openLogPage({ base: BASE, store, imports, topics, privateLog: false, fetch: host.fetchAs(account), sqliteDriver, syncIntervalMs: 0, ...extra });
+  const builtins = createBuiltinRuntime();
+  const open = (host, store, account = 'acct:owner', extra = {}) => openLogPage({ base: BASE, store, imports, topics, privateLog: false, fetch: host.fetchAs(account), builtins, syncIntervalMs: 0, ...extra });
   const parentHost = pageHost(), childHost = pageHost();
   const parent = await open(parentHost, new MemoryBytesStore());
   await (await parent.app.write('notes', 'add', { command: 'add', arguments: { text: 'before the copy' } })).finalized();
   const childStore = new MemoryBytesStore();
   const target = await deviceLogIdentity(childStore, { accountId: 'acct:owner' });
   const request = { requestId: 'page-fork-browser-follow', publicKey: target.publicKeyHex, wrapKey: bytesToHex(target.wrapPublicKey), starter: 'follow', mode: 'open' };
-  const { sealed } = await forkExtensions(parent.app, { sqliteDriver }).methods['page.branch.prepare'](request);
+  const { sealed } = await forkExtensions(parent.app).methods['page.branch.prepare'](request);
   const child = await open(childHost, childStore, 'acct:owner', { forkSeed: () => openForkSeed(sealed, target, `${request.requestId}/${target.publicKeyHex}`) });
   // The copy reads the parent's page log as anyone may on a public page: no account, no cookie
   const handoff = { requestId: request.requestId, mode: 'open', starter: 'follow', parentLogId: parent.app.logId, parentUrl: BASE, keepParentWriters: false };
   const anyone = parentHost.fetchAs(null);
   const reads = [];
   const fetchParent = (input, init) => { reads.push(init?.credentials); return anyone(input, init); };
-  const copyOf = (store, keepParentWriters = false) => forkExtensions(child.app, { sqliteDriver, store, fetch: fetchParent,
+  const copyOf = (store, keepParentWriters = false) => forkExtensions(child.app, { store, fetch: fetchParent,
     configuration: { privateLog: false, forkHandoff: { ...handoff, keepParentWriters } } });
   const forks = copyOf(childStore);
   assert.equal(forks.methods['forks.describe']().follows, true);
@@ -943,7 +943,7 @@ test('a browser copy of a public page follows it from the parent\'s page log, re
   // Another device of the copy has no place in the parent: it does not follow
   assert.equal((await copyOf(new MemoryBytesStore()).methods['forks.followParent']()).following, false);
   // A page that is not a following copy refuses
-  await assert.rejects(Promise.resolve().then(() => forkExtensions(parent.app, { sqliteDriver, store: new MemoryBytesStore() }).methods['forks.followParent']()), { code: 'PAGE_FORK_NOT_FOLLOWING' });
+  await assert.rejects(Promise.resolve().then(() => forkExtensions(parent.app, { store: new MemoryBytesStore() }).methods['forks.followParent']()), { code: 'PAGE_FORK_NOT_FOLLOWING' });
   await guest.app.close();
   await child.app.close();
   await parent.app.close();
@@ -951,11 +951,11 @@ test('a browser copy of a public page follows it from the parent\'s page log, re
 
 test('private releases: the owner seals the app as the page group\'s content; members open it, a declared group\'s release stays with its members', { timeout: 180_000 }, async () => {
   const host = pageHost();
-  const sqliteDriver = await createSqliteCasDriver();
+  const builtins = createBuiltinRuntime();
   const groupImports = { ...imports, 'app/journal': imports['app/notes'] };
   const groupTopics = { ...topics, journal: { module: 'app/journal', initialState: [] } };
   const groups = { journal: { members: ['owner'], agents: false, topics: ['journal'] } };
-  const open = account => openLogPage({ base: BASE, store: new MemoryBytesStore(), imports: groupImports, topics: groupTopics, groups, sqliteDriver, syncIntervalMs: 0, fetch: host.fetchAs(account) });
+  const open = account => openLogPage({ base: BASE, store: new MemoryBytesStore(), imports: groupImports, topics: groupTopics, groups, builtins, syncIntervalMs: 0, fetch: host.fetchAs(account) });
   const owner = await open('acct:owner');
   const ext = privateReleaseExtensions(owner.app);
   assert.deepEqual(ext.methods['privatePub.meta'](), { privateLog: true, paranoid: false });
@@ -1075,8 +1075,8 @@ test('branch rules on the log: an administrator restricts a branch to an invite 
 
 test('paranoid mode: a signed-in device waits until an administrator approves it; the owner grant sets what owner devices get', { timeout: 120_000 }, async () => {
   const host = pageHost();
-  const sqliteDriver = await createSqliteCasDriver();
-  const open = (account = 'acct:owner') => openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs(account), sqliteDriver, syncIntervalMs: 0 });
+  const builtins = createBuiltinRuntime();
+  const open = (account = 'acct:owner') => openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs(account), builtins, syncIntervalMs: 0 });
   const first = await open();
   const owner = admissionExtensions(first.app);
   assert.equal((await owner.methods['admission.paranoid'](null)).paranoid, false);
@@ -1122,12 +1122,12 @@ test('paranoid mode: a signed-in device waits until an administrator approves it
 
 test('an agent granted without host:manage is a key courier: it writes and delivers keys, never admits or binds', { timeout: 120_000 }, async () => {
   const host = pageHost();
-  const sqliteDriver = await createSqliteCasDriver();
+  const builtins = createBuiltinRuntime();
   host.agents.add('agent:courier');
-  const owner = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs('acct:owner'), sqliteDriver, syncIntervalMs: 0 });
-  const agent = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs(null), sqliteDriver, syncIntervalMs: 0,
+  const owner = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0 });
+  const agent = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs(null), builtins, syncIntervalMs: 0,
     identity: createLogIdentity(), ...host.agentRoutes('courier') });
-  const roles = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs('acct:owner'), sqliteDriver, syncIntervalMs: 0 });
+  const roles = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0 });
   await roles.app.sync();
   await agent.app.sync();
   assert.equal(owner.app.session.authority?.latest().registers.accountRoles.get('agent:courier') ?? roles.app.session.authority?.latest().registers.accountRoles.get('agent:courier'), 'key-courier');
@@ -1141,9 +1141,9 @@ test('binding the same sources again writes nothing: the comparison ignores the 
   assert.equal(sameStringMap({ a: '1' }, { a: '1', b: '2' }), false);
   assert.equal(sameStringMap({ a: '1', b: '3' }, { a: '1', b: '2' }), false);
   const host = pageHost();
-  const sqliteDriver = await createSqliteCasDriver();
+  const builtins = createBuiltinRuntime();
   const ownerStore = new MemoryBytesStore();
-  const first = await openLogPage({ base: BASE, store: ownerStore, imports, topics, fetch: host.fetchAs('acct:owner'), sqliteDriver, syncIntervalMs: 0 });
+  const first = await openLogPage({ base: BASE, store: ownerStore, imports, topics, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0 });
   const bound = first.app.session.authority.latest().registers.bindings.get('notes');
   assert.ok(bound, 'the open bound the topic');
   // Count every authority fact the device signs from here on
@@ -1160,7 +1160,7 @@ test('binding the same sources again writes nothing: the comparison ignores the 
   assert.deepEqual(facts, []);
   await first.app.close();
   // Reopening from the store binds nothing either; changed sources do bind
-  const again = await openLogPage({ base: BASE, store: ownerStore, imports, topics, fetch: host.fetchAs('acct:owner'), sqliteDriver, syncIntervalMs: 0 });
+  const again = await openLogPage({ base: BASE, store: ownerStore, imports, topics, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0 });
   assert.equal(again.app.session.authority.latest().registers.bindings.get('notes').programHash, bound.programHash);
   const later = counting(again.app);
   assert.equal(await bindPageTopics(again.app, { cas: again.app.cas, imports, topics }), 0);
@@ -1173,9 +1173,9 @@ test('binding the same sources again writes nothing: the comparison ignores the 
 // Readers start from checkpoints (docs/VERIFIED_CHECKPOINTS.md): never let opening a page go back to
 // replaying it from the genesis.
 test('a signed-out reader of a public page starts from the owner device\'s checkpoint and fetches only what came after', { timeout: 300_000 }, async () => {
-  const sqliteDriver = await createSqliteCasDriver();
+  const builtins = createBuiltinRuntime();
   const host = pageHost();
-  const owner = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, privateLog: false, fetch: host.fetchAs('acct:owner'), sqliteDriver, syncIntervalMs: 0 });
+  const owner = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, privateLog: false, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0 });
   const N = 300;
   for (let i = 0; i < N; i++) {
     await owner.app.write('notes', 'add', { command: 'add', arguments: { text: `note ${i}` } });
@@ -1185,7 +1185,7 @@ test('a signed-out reader of a public page starts from the owner device\'s check
   await owner.app.sync();
   assert.deepEqual([...owner.app.checkpointNotes], [], 'The owner device published its checkpoint');
 
-  const reader = await openPublicLog(BASE, owner.app.logId, { fetch: host.fetchAs(null), sqliteDriver });
+  const reader = await openPublicLog(BASE, owner.app.logId, { fetch: host.fetchAs(null), builtins });
   assert.deepEqual([...reader.app.checkpointNotes], []);
   const base = reader.app.session.checkpointBaseOf('notes') ?? reader.app.session.checkpointBaseOf(reader.app.genesis.domains[0].domain);
   assert.ok(base, 'The reader started from a checkpoint');
@@ -1196,7 +1196,7 @@ test('a signed-out reader of a public page starts from the owner device\'s check
   await reader.close();
 
   // A reader that opts out replays, and agrees
-  const replay = await openPublicLog(BASE, owner.app.logId, { fetch: host.fetchAs(null), sqliteDriver, checkpoints: { trust: 'none' } });
+  const replay = await openPublicLog(BASE, owner.app.logId, { fetch: host.fetchAs(null), builtins, checkpoints: { trust: 'none' } });
   assert.equal(replay.app.session.checkpointBaseOf(replay.app.genesis.domains[0].domain), undefined);
   assert.deepEqual(replay.app.topic('notes'), owner.app.topic('notes'));
   await replay.close();
@@ -1204,9 +1204,9 @@ test('a signed-out reader of a public page starts from the owner device\'s check
 });
 
 test('page access: the owner opens a public page to readers, to signed-in guests, to anyone, and closes it again; a private page refuses', { timeout: 180_000 }, async () => {
-  const sqliteDriver = await createSqliteCasDriver();
+  const builtins = createBuiltinRuntime();
   const host = pageHost();
-  const page = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, privateLog: false, fetch: host.fetchAs('acct:owner'), sqliteDriver, syncIntervalMs: 0 });
+  const page = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, privateLog: false, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0 });
   const access = admissionExtensions(page.app).methods['admission.access'];
   assert.equal((await access(null)).access, 'private');
   for (const [level, openRoles, defaultJoinRole, guests] of [['read', ['reader'], 'reader', null], ['write', ['reader'], 'reader', 'signed-in'], ['write-anonymous', ['reader'], 'reader', 'anyone'], ['private', [], 'writer', null]]) {
@@ -1225,7 +1225,7 @@ test('page access: the owner opens a public page to readers, to signed-in guests
   await page.app.close();
 
   const privateHost = pageHost();
-  const secret = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, privateLog: true, fetch: privateHost.fetchAs('acct:owner'), sqliteDriver, syncIntervalMs: 0 });
+  const secret = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, privateLog: true, fetch: privateHost.fetchAs('acct:owner'), builtins, syncIntervalMs: 0 });
   await assert.rejects(admissionExtensions(secret.app).methods['admission.access']('read'), { code: 'ACCESS_PRIVATE_LOG' });
   assert.equal((await admissionExtensions(secret.app).methods['admission.access']('private')).access, 'private');
   await secret.app.close();
@@ -1234,9 +1234,9 @@ test('page access: the owner opens a public page to readers, to signed-in guests
 test('a public page is another page\'s upstream: its release is read from its page log without signing in, its files checked by hash', { timeout: 180_000 }, async () => {
   const { fetchUpstreamDescriptor, normalizeUpstreamSpec } = await import('../../session/upstream.mjs');
   const { preparePublication, releaseFileRecord } = await import('../../session/publication.mjs');
-  const sqliteDriver = await createSqliteCasDriver();
+  const builtins = createBuiltinRuntime();
   const host = pageHost();
-  const page = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, privateLog: false, fetch: host.fetchAs('acct:owner'), sqliteDriver, syncIntervalMs: 0 });
+  const page = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, privateLog: false, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0 });
   await admissionExtensions(page.app).methods['admission.access']('read');
   const prepared = await preparePublication([{ path: 'index.html', bytes: new TextEncoder().encode('<!doctype html><p>v1') }, { path: 'app.mjs', bytes: new TextEncoder().encode('export {}') }]);
   await page.app.publishRelease({ branch: 'main', treeRoot: prepared.treeRoot, entry: 'index.html', files: releaseFileRecord(prepared.files) });
@@ -1256,11 +1256,11 @@ test('a public page is another page\'s upstream: its release is read from its pa
 test('a public page\'s Git source is read without signing in (git clone tendril::https://…); writes are refused', { timeout: 180_000 }, async () => {
   const { openPublicSource } = await import('../../session/log-public-source.mjs');
   const { createSourceRepo } = await import('../../contract/source.mjs');
-  const sqliteDriver = await createSqliteCasDriver();
+  const builtins = createBuiltinRuntime();
   const host = pageHost();
-  const page = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, privateLog: false, fetch: host.fetchAs('acct:owner'), sqliteDriver, syncIntervalMs: 0 });
+  const page = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, privateLog: false, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0 });
   await admissionExtensions(page.app).methods['admission.access']('read');
-  const opened = await openPublicSource(BASE, { fetch: host.fetchAs(null), sqliteDriver });
+  const opened = await openPublicSource(BASE, { fetch: host.fetchAs(null), builtins });
   assert.equal(opened.logId, page.app.logId);
   const meta = await opened.session.extensions.call('source.meta');
   assert.equal(meta.privateLog, false);
@@ -1282,14 +1282,14 @@ test('a signed-in visitor of a write page writes as a guest under its account wi
     query(state) { return state; },
   };` };
   const guestTopics = { book: { module: 'app/book', initialState: [] } };
-  const sqliteDriver = await createSqliteCasDriver();
+  const builtins = createBuiltinRuntime();
   const host = pageHost();
-  const owner = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports: guestImports, topics: guestTopics, privateLog: false, fetch: host.fetchAs('acct:owner'), sqliteDriver, syncIntervalMs: 0 });
+  const owner = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports: guestImports, topics: guestTopics, privateLog: false, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0 });
   const admission = admissionExtensions(owner.app).methods;
   await admission['admission.access']('write');
   await admission['admission.guests']({ limits: { perAccount: 2 } });
 
-  const visitor = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports: guestImports, topics: guestTopics, privateLog: false, fetch: host.fetchAs('acct:visitor'), sqliteDriver, syncIntervalMs: 0 });
+  const visitor = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports: guestImports, topics: guestTopics, privateLog: false, fetch: host.fetchAs('acct:visitor'), builtins, syncIntervalMs: 0 });
   assert.equal(visitor.joined, false);
   assert.equal(visitor.app.isMember(), false);
   await (await visitor.app.write('book', 'sign', { text: 'hello' })).finalized();

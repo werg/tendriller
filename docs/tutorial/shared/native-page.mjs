@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { describeApplication, exportSigningPrivateKey, hexToBytes } from '@chronolog/peer-session';
 import { bindApplicationSession } from '@chronolog/peer-session/browser';
 import { NativeBytesStore } from '@chronolog/peer-session/native';
-import { connectLogService, createLogIdentity, createSqliteCasDriver, decodeLogWire, encodeLogWire, serveLogApplication } from '@chronolog/peer-session/log-service';
+import { connectLogService, createBuiltinRuntime, createLogIdentity, decodeLogWire, encodeLogWire, machineProvider, serveLogApplication, sqliteProvider } from '@chronolog/peer-session/log-service';
 import { openLogPage, watchAccountRoles } from '@tendriller/core/log-page';
 import { pageOwnerExtensions } from '@tendriller/core/log-admission';
 import { forkExtensions, openForkSeed } from '@tendriller/core/log-forks';
@@ -91,13 +91,19 @@ export function publicationControl(context, definition, app) {
   });
 }
 
+/**
+ * The agent process's heavy builtins, shared by every page it opens: SQLite-CAS from the installed
+ * package's file and the machine bridge, each loaded the first time a page's program needs it.
+ */
+let nativeBuiltins = null;
+const agentBuiltins = () => (nativeBuiltins ??= createBuiltinRuntime({ providers: [sqliteProvider(), machineProvider()] }));
+
 export async function openNativePage(context, { definition, imports, topics, privateLog, groups } = {}) {
   context.signal?.throwIfAborted();
   const store = await NativeBytesStore.open(context.devicePath ?? join(context.page.directory, 'log.sqlite'));
-  let opened, sqliteDriver;
+  let opened;
   try {
     const identity = await agentLogIdentity(context);
-    sqliteDriver = await createSqliteCasDriver();
     // A copy of another page (`tendril page fork`): the source sealed its data to this agent
     const kept = context.readPrivate ? await context.readPrivate('fork-seed.json', true).catch(() => null) : null;
     opened = await openLogPage({
@@ -108,7 +114,7 @@ export async function openNativePage(context, { definition, imports, topics, pri
       ...(groups ? { groups } : {}),
       identity,
       ...(privateLog === undefined ? {} : { privateLog }),
-      sqliteDriver,
+      builtins: agentBuiltins(),
       ...(kept?.sealed ? { forkSeed: () => openForkSeed({ ...kept.sealed, ct: hexToBytes(kept.sealed.ct) }, identity, kept.context) } : {}),
       signal: context.signal,
       ...(definition ? { definition } : {}),
@@ -128,7 +134,7 @@ export async function openNativePage(context, { definition, imports, topics, pri
     onError: error => context.report({ admission: 'roles_failed', code: error?.code ?? 'roles_failed' }),
   });
   const owned = pageOwnerExtensions(app, { definition, onJoined: opened.bindTopics, inviteEmail: opened.inviteEmail });
-  const forks = forkExtensions(app, { sqliteDriver }), releases = privateReleaseExtensions(app), branches = branchExtensions(app);
+  const forks = forkExtensions(app), releases = privateReleaseExtensions(app), branches = branchExtensions(app);
   const extensions = { ...owned, methods: { ...owned.methods, ...forks.methods, ...releases.methods, ...branches.methods }, access: { ...owned.access, ...forks.access, ...releases.access, ...branches.access } };
   // Report each device (or passkey) that joins while the agent runs; it seals them the page keys
   const reported = new Set();

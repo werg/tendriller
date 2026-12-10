@@ -3,7 +3,7 @@
 // devices keep the host's central-access keyring in step (session/log-central-access.mjs).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { LogService, MemoryBytesStore, createLogIdentity, createLogServiceHandler, createSqliteCasDriver, effectiveRole } from '@chronolog/peer-session/log-service';
+import { LogService, MemoryBytesStore, createLogIdentity, createLogServiceHandler, createBuiltinRuntime, effectiveRole } from '@chronolog/peer-session/log-service';
 import { bytesToHex } from '@chronolog/peer-session';
 import { openLogPage } from '../../session/log-page.mjs';
 import { admissionExtensions } from '../../session/log-admission.mjs';
@@ -87,11 +87,11 @@ const topics = { notes: { module: 'app/notes', initialState: [] } };
 
 test('Home manages a linked private page as its keyring: invites that carry the keys, removing a device, central access', { timeout: 240_000 }, async () => {
   const home = await import('../../docs/tutorial/templates/home/domain.mjs');
-  const sqliteDriver = await createSqliteCasDriver();
+  const builtins = createBuiltinRuntime();
   // The owner's Home, with its inbox key published
   const homeHost = pageHost();
   const homeDevice = await openLogPage({ base: HOME, store: new MemoryBytesStore(), imports: home.imports, topics: home.topics, groups: home.groups,
-    definition: home.definition, sqliteDriver, syncIntervalMs: 0, fetch: homeHost.fetchAs('acct:owner') });
+    definition: home.definition, builtins, syncIntervalMs: 0, fetch: homeHost.fetchAs('acct:owner') });
   const host = pageHost();
   let published = null;
   const homeMethods = homeExtensions(homeDevice.app, { identity: homeDevice.identity, backup: async () => ({}),
@@ -100,15 +100,15 @@ test('Home manages a linked private page as its keyring: invites that carry the 
   host.setHomeInbox((await homeMethods['homeInbox.ensure']()).inbox);
 
   // The owner's laptop creates the private page; it links itself to Home with an owner keyring
-  const laptop = await openLogPage({ base: PAGE, store: new MemoryBytesStore(), imports, topics, sqliteDriver, syncIntervalMs: 0, fetch: host.fetchAs('acct:owner') });
+  const laptop = await openLogPage({ base: PAGE, store: new MemoryBytesStore(), imports, topics, builtins, syncIntervalMs: 0, fetch: host.fetchAs('acct:owner') });
   await (await laptop.app.write('notes', 'add', { command: 'add', arguments: { text: 'private' } })).finalized();
   assert.equal(laptop.app.members().find(m => m.accountId === 'keyring:home')?.role, 'owner');
   // A partner's account writes on the page and on Home (each of its devices has its own key per log)
   assert.equal((await laptop.app.session.submitAuthority([{ relation: 'account_role', accountId: 'acct:partner', role: 'writer' }])).ok, true);
   assert.equal((await homeDevice.app.session.submitAuthority([{ relation: 'account_role', accountId: 'acct:partner', role: 'writer' }])).ok, true);
-  const partnerPage = await openLogPage({ base: PAGE, store: new MemoryBytesStore(), imports, topics, sqliteDriver, syncIntervalMs: 0, fetch: host.fetchAs('acct:partner') });
+  const partnerPage = await openLogPage({ base: PAGE, store: new MemoryBytesStore(), imports, topics, builtins, syncIntervalMs: 0, fetch: host.fetchAs('acct:partner') });
   const partnerHome = await openLogPage({ base: HOME, store: new MemoryBytesStore(), imports: home.imports, topics: home.topics, groups: home.groups,
-    definition: home.definition, sqliteDriver, syncIntervalMs: 0, fetch: homeHost.fetchAs('acct:partner') });
+    definition: home.definition, builtins, syncIntervalMs: 0, fetch: homeHost.fetchAs('acct:partner') });
   assert.equal(partnerPage.app.isMember(partnerPage.app.publicKeyHex), true);
   await partnerPage.app.sync();
   await partnerPage.app.close();
@@ -125,7 +125,7 @@ test('Home manages a linked private page as its keyring: invites that carry the 
   assert.match(bound.link, new RegExp(`/invite/${PAGE_ID}/${bound.inviteId}#invite=[0-9a-f]{64}$`, 'u'));
 
   // The invitee's device opens the page with nobody else online
-  const visitor = await openLogPage({ base: PAGE, store: new MemoryBytesStore(), imports, topics, sqliteDriver, syncIntervalMs: 0, fetch: host.fetchAs(null) });
+  const visitor = await openLogPage({ base: PAGE, store: new MemoryBytesStore(), imports, topics, builtins, syncIntervalMs: 0, fetch: host.fetchAs(null) });
   const redeemed = await admissionExtensions(visitor.app, { onJoined: visitor.bindTopics }).methods['admission.redeem'](invite.fragment);
   assert.equal(redeemed.waitingForKeys, false);
   assert.deepEqual(visitor.app.topic('notes').map(n => n.text), ['private']);
@@ -159,12 +159,12 @@ test('Home manages a linked private page as its keyring: invites that carry the 
 });
 
 test('a page\'s administrator device keeps the host\'s central-access keyring in step with what the host offers', { timeout: 120_000 }, async () => {
-  const sqliteDriver = await createSqliteCasDriver();
+  const builtins = createBuiltinRuntime();
   const host = pageHost();
   // The host offers its keyring from the start: the owner's device admits it as it opens the page
   host.putCentral();
   const first = host.central.publicKeyHex;
-  const laptop = await openLogPage({ base: PAGE, store: new MemoryBytesStore(), imports, topics, sqliteDriver, syncIntervalMs: 0, fetch: host.fetchAs('acct:owner') });
+  const laptop = await openLogPage({ base: PAGE, store: new MemoryBytesStore(), imports, topics, builtins, syncIntervalMs: 0, fetch: host.fetchAs('acct:owner') });
   const central = () => laptop.app.members().filter(m => m.accountId === 'keyring:central').map(m => m.principalHex);
   assert.deepEqual(central(), [first]);
   assert.equal(await syncCentralAccess(laptop.app, undefined), null, 'the host said nothing');
@@ -186,9 +186,9 @@ test('a page\'s administrator device keeps the host\'s central-access keyring in
 });
 
 test('governance by roles, or by an M-of-N quorum: a gated change becomes a proposal another approver endorses', { timeout: 180_000 }, async () => {
-  const sqliteDriver = await createSqliteCasDriver();
+  const builtins = createBuiltinRuntime();
   const host = pageHost();
-  const open = account => openLogPage({ base: PAGE, store: new MemoryBytesStore(), imports, topics, sqliteDriver, syncIntervalMs: 0, fetch: host.fetchAs(account) });
+  const open = account => openLogPage({ base: PAGE, store: new MemoryBytesStore(), imports, topics, builtins, syncIntervalMs: 0, fetch: host.fetchAs(account) });
   const { pageOwnerExtensions } = await import('../../session/log-admission.mjs');
   const owner = await open('acct:owner');
   const res = await owner.app.session.submitAuthority([{ relation: 'account_role', accountId: 'acct:partner', role: 'owner' }]);

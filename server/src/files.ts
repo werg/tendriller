@@ -13,6 +13,7 @@ import { allPageBases, extractAuthoredBranding } from "./page-icon";
 import { MAX_FILES_PER_VERSION } from "./limits";
 import { isHtmlType, servedFileType } from "./mime";
 import { BOOT_HINTS_PATH, bootLinks, parseBootHints, runtimeBoot, type BootHints } from "./boot-hints";
+import { pageBuiltins } from "./log-builtins";
 import { viewerParanoiaNotice } from "./paranoid";
 import { assetResponse, etagMatches, immutableObject, type CacheContext } from "./immutable-cache";
 import type { Env } from "./env";
@@ -681,7 +682,9 @@ export async function servePageFile(t: Tendril, req: Request, base: string, rest
   const pubManifest = publicationManifest(t, version, base);
   // The build's boot hints apply to the document they were computed for (the entry).
   const boot = index?.boot && index.boot.document === path ? index.boot : null;
-  const runtimeBootHints = boot ? runtimeBoot(boot) : undefined;
+  // A page whose programs use SQL (or run a machine) compiles SQLite-CAS from the document too
+  const usedBuiltins = boot && Object.keys(boot.builtins ?? {}).length ? await pageBuiltins(t).catch(() => []) : [];
+  const runtimeBootHints = boot ? runtimeBoot(boot, usedBuiltins) : undefined;
   const rasterIcon = rasterFavicon(t, base);
   const brand = branding();
   const rasterReq = iconRasterRequest(t, role);
@@ -719,7 +722,7 @@ export async function servePageFile(t: Tendril, req: Request, base: string, rest
       cssPreloads++;
     }
   }
-  if (boot) preloadLinks.push(...bootLinks(boot, pubManifest.base));
+  if (boot) preloadLinks.push(...bootLinks(boot, pubManifest.base, usedBuiltins));
   headers.set("Link", preloadLinks.join(", "));
   if (!paranoia && etagMatches(req.headers.get("If-None-Match"), htmlTag)) return new Response(null, { status: 304, headers });
   const remembered = paranoia ? undefined : injectedHtml.get(t)?.get(htmlTag);

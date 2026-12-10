@@ -2,7 +2,8 @@
 // hints, boot-hints.ts) as Link headers, and passes the page Worker to the runtime; .wasm files
 // are always served as application/wasm with immutable caching (compileStreaming needs it).
 import { describe, expect, it } from 'vitest';
-import { BOOT_HINTS_PATH, bootLinks, parseBootHints } from '../src/boot-hints';
+import { BOOT_HINTS_PATH, bootLinks, parseBootHints, runtimeBoot } from '../src/boot-hints';
+import { bindingsBuiltins, type BindingLike } from '../src/log-builtins';
 import { createVersion, storeContent } from '../src/files';
 import { servedFileType } from '../src/mime';
 import { create, inDO, req, type Handle } from './helpers';
@@ -105,7 +106,7 @@ describe('boot hint parsing and WASM type (unit)', () => {
     expect(parseBootHints(JSON.stringify({ format: 'tendriller-boot/v1', document: 'other.html', modules: ['page.mjs'] }), files, 'index.html')).toBeNull();
     // No Worker: no WASM is compiled from the document.
     expect(parseBootHints(JSON.stringify({ format: 'tendriller-boot/v1', modules: ['page.mjs'], wasm: ['x.wasm'], configuration: 'page.mjs' }), files, 'index.html'))
-      .toEqual({ document: 'index.html', modules: ['page.mjs'], wasm: [], workerModules: [] });
+      .toEqual({ document: 'index.html', modules: ['page.mjs'], wasm: [], builtins: {}, workerModules: [] });
     const hints = parseBootHints(JSON.stringify({ format: 'tendriller-boot/v1', configuration: 'configuration.json', modules: ['page.mjs'], worker: 'page.mjs', wasm: ['x.wasm'] }), files, 'index.html')!;
     expect(bootLinks(hints, '/_publications/2/')).toEqual([
       '</_publications/2/configuration.json>; rel=preload; as=fetch; crossorigin',
@@ -131,5 +132,77 @@ describe('boot hint parsing and WASM type (unit)', () => {
       '</_publications/3/worker.mjs>; rel=prefetch',
       '</_publications/3/chunks/a.mjs>; rel=prefetch',
     ]);
+  });
+
+  it('preloads and compiles a lazy builtin\'s WASM from the document only for a page whose programs use it', () => {
+    const files = new Map([
+      ['index.html', { path: 'index.html', type: 'text/html', size: 1 }],
+      ['worker.mjs', { path: 'worker.mjs', type: 'text/javascript', size: 1 }],
+      ['quickjs.wasm', { path: 'quickjs.wasm', type: 'application/wasm', size: 1 }],
+      ['assets/sqlite-cas-1a2b.wasm', { path: 'assets/sqlite-cas-1a2b.wasm', type: 'application/octet-stream', size: 1 }],
+      ['page.mjs', { path: 'page.mjs', type: 'text/javascript', size: 1 }],
+    ]);
+    const hints = parseBootHints(JSON.stringify({ format: 'tendriller-boot/v1', worker: 'worker.mjs', wasm: ['quickjs.wasm'],
+      // Unknown builtins, missing files and non-WASM files are dropped
+      builtins: { 'chronolog:sqlite': 'assets/sqlite-cas-1a2b.wasm', 'chronolog:machine': 'quickjs.wasm', other: 'page.mjs' } }), files, 'index.html')!;
+    expect(hints.builtins).toEqual({ 'chronolog:sqlite': 'assets/sqlite-cas-1a2b.wasm' });
+    // A page whose programs do not use SQL: nothing of SQLite at boot
+    expect(bootLinks(hints, '/_publications/4/')).toEqual(['</_publications/4/quickjs.wasm>; rel=preload; as=fetch; crossorigin']);
+    expect(runtimeBoot(hints)).toEqual({ worker: 'worker.mjs', wasm: ['quickjs.wasm'] });
+    expect(runtimeBoot(hints, ['chronolog:machine'])).toEqual({ worker: 'worker.mjs', wasm: ['quickjs.wasm'] });
+    // A SQL page: the document preloads SQLite-CAS and hands the compiled module to the Worker
+    expect(bootLinks(hints, '/_publications/4/', ['chronolog:sqlite'])).toEqual([
+      '</_publications/4/quickjs.wasm>; rel=preload; as=fetch; crossorigin',
+      '</_publications/4/assets/sqlite-cas-1a2b.wasm>; rel=preload; as=fetch; crossorigin',
+    ]);
+    expect(runtimeBoot(hints, ['chronolog:sqlite'])).toEqual({ worker: 'worker.mjs', wasm: ['quickjs.wasm', 'assets/sqlite-cas-1a2b.wasm'] });
+    // No Worker: no builtin either
+    expect(parseBootHints(JSON.stringify({ format: 'tendriller-boot/v1', modules: ['page.mjs'], builtins: { 'chronolog:sqlite': 'assets/sqlite-cas-1a2b.wasm' } }), files, 'index.html')!.builtins).toEqual({});
+  });
+});
+
+describe('the builtins a page\'s programs use (log-builtins.ts)', () => {
+  const ref = (source: string) => {
+    let h = 0;
+    for (const c of source) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+    return `cas:sha256-${h.toString(16).padStart(64, '0')}`;
+  };
+  const modules = new Map<string, string>();
+  const put = (source: string) => { const r = ref(source); modules.set(r.slice('cas:sha256-'.length), source); return r; };
+  const reads: string[] = [];
+  const read = async (hash: string) => { reads.push(hash); const s = modules.get(hash); return s === undefined ? null : new TextEncoder().encode(s); };
+  const binding = (topic: string, module: string, imports: Record<string, string> = {}, config?: unknown): BindingLike =>
+    ({ topic, module, imports, config, programHash: module.slice(-8) });
+
+  it('finds SQL through the module graph: a direct import, a standard SQL module, a helper module or a dynamic import', async () => {
+    const sqlStd = put('export const sql = 1;');
+    const direct = put("import { open } from 'chronolog:sqlite';\nexport function reduce() {}");
+    const viaStd = put("import { sql } from 'chronolog/sql';\nexport const reduce = () => sql;");
+    const helper = put("import 'chronolog/sqlite-helpers';");
+    const viaHelper = put("import { x } from './helper.mjs';\nexport const reduce = () => x;");
+    const dynamic = put("export async function reduce() { await import('chronolog:sqlite'); }");
+    const plain = put("import { crdt } from 'chronolog/crdt';\nexport const reduce = () => crdt;");
+    const crdt = put('export const crdt = 1;');
+    for (const b of [binding('a', direct), binding('a', viaStd, { 'chronolog/sql': sqlStd }), binding('a', viaHelper, { './helper.mjs': helper }), binding('a', dynamic)]) {
+      expect(await bindingsBuiltins([b], read)).toEqual(['chronolog:sqlite']);
+    }
+    expect(await bindingsBuiltins([binding('notes', plain, { 'chronolog/crdt': crdt })], read)).toEqual([]);
+  });
+
+  it('counts derivations as the machine (and SQL), and never control topics or the source topic', async () => {
+    const plain = put('export const reduce = () => 0;');
+    expect(await bindingsBuiltins([binding('build', plain, {}, { derive: { descriptors: {} } })], read)).toEqual(['chronolog:machine', 'chronolog:sqlite']);
+    const sql = put("import 'chronolog:sqlite';");
+    reads.length = 0;
+    expect(await bindingsBuiltins([binding('$admission', sql), binding('source', sql), binding('notes', plain)], read)).toEqual([]);
+    expect(reads).toEqual([plain.slice('cas:sha256-'.length)]);
+  });
+
+  it('ends on a module the host does not hold, an import cycle or a module that is too large', async () => {
+    const a = put("import './b.mjs';"), b = put("import './a.mjs';");
+    expect(await bindingsBuiltins([binding('x', a, { './a.mjs': a, './b.mjs': b })], read)).toEqual([]);
+    expect(await bindingsBuiltins([binding('x', `cas:sha256-${'f'.repeat(64)}`)], read)).toEqual([]);
+    const big = `import 'chronolog:sqlite';${' '.repeat(1024 * 1024)}`;
+    expect(await bindingsBuiltins([binding('x', put(big))], read)).toEqual([]);
   });
 });

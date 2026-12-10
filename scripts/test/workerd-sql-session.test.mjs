@@ -20,7 +20,7 @@ const root = resolve(import.meta.dirname, '../..');
 const ENTRY = `
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
-import { LogService, MemoryBytesStore, QuickJsSandbox, createLogIdentity, createLogServiceHandler, createSqliteCasDriver } from '@chronolog/peer-session/log-service';
+import { LogService, MemoryBytesStore, QuickJsSandbox, createBuiltinRuntime, createLogIdentity, createLogServiceHandler, machineProvider, sqliteProvider } from '@chronolog/peer-session/log-service';
 import { openLogPage } from './session/log-page.mjs';
 
 const REDUCER = \`
@@ -54,11 +54,12 @@ export default {
         if (new URL(request.url).pathname === '/_tendril/log/openLog' && res.ok) logId = JSON.parse(await res.clone().text()).result?.logId ?? logId;
         return res;
       };
-      const sqliteDriver = await createSqliteCasDriver({ wasmModule: sqliteCasWasm });
+      // As hosted sessions do: SQLite-CAS from the statically injected module, loaded on first use
+      const builtins = createBuiltinRuntime({ providers: [sqliteProvider({ module: sqliteCasWasm }), machineProvider()], prefetch: false });
       const page = await openLogPage({
         base: 'https://page.test/', store: new MemoryBytesStore(), fetch, webSocket: false, syncIntervalMs: 0,
         imports: { 'app/inventory': REDUCER }, topics: { inventory: { module: 'app/inventory' } },
-        sqliteDriver, sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm, sqliteDriver }),
+        builtins, sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm, builtins }),
         pageInfo: async () => ({ logId, sequencerPublicKeyHex: sequencer.publicKeyHex, accountId: 'acct:owner', role: 'owner' }),
         attest: async deviceHex => service.issueJoinAttestation(logId, { deviceHex, accountId: 'acct:owner', issuedAtMs: Date.now() }),
         homeSeal: async () => null, inviteEmail: async () => null, stateDefinition: async () => {},

@@ -109,8 +109,11 @@ test('the notes starter runs on the page log: save, reload, phone width', { time
     await tab.locator('#note').fill('Saved on the log');
     await tab.locator('#submit').click();
     await tab.locator('#notes li', { hasText: 'Saved on the log' }).waitFor({ timeout: 60_000 });
-    await tab.reload();
+    const reloaded = await tab.reload();
     await tab.locator('#notes li', { hasText: 'Saved on the log' }).waitFor({ timeout: 60_000 });
+    // The notes program uses SQL, so once its bindings are on the log the entry document preloads
+    // SQLite-CAS for the Worker (server/src/log-builtins.ts); a page without SQL never fetches it
+    assert.match(reloaded.headers().link ?? '', /sqlite-cas[^>]*\.wasm>; rel=preload; as=fetch; crossorigin/u);
     // The owner's device stated the app's commands and queries for hosted MCP
     const stated = await tab.evaluate(() => fetch(new URL('_tendril/log/definition', location.href), { credentials: 'same-origin' }).then(r => r.json()));
     assert.ok(Object.keys(stated.definition?.commands ?? {}).length > 0, JSON.stringify(stated));

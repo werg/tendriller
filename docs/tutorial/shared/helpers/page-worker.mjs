@@ -1,11 +1,13 @@
 // Shared browser Worker composition helper for Tendriller pages.
 // Uses WebAssembly.compileStreaming (or the modules the document compiled for a Worker it
-// started early), eager QuickJS and SQLite compiles at Worker start, inline boot configuration
-// (zero configuration.json round-trip when provided), the profile's IndexedDB store shared by its
-// tabs, and the page's log service (`/_tendril/log/*`) for every read and write it syncs.
+// started early), an eager QuickJS compile at Worker start, heavy builtins loaded on demand
+// (SQLite-CAS and the machine bridge, through one BuiltinRuntime per Worker), inline boot
+// configuration (zero configuration.json round-trip when provided), the profile's IndexedDB store
+// shared by its tabs, and the page's log service (`/_tendril/log/*`) for every read and write it syncs.
 import quickJsWasmUrl from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
+import sqliteWasmUrl from '@chronolog/peer-session/sqlite-cas.wasm';
 import { isReducerWorkerScope } from '@chronolog/peer-session/worker';
-import { IndexedDbBytesStore, QuickJsSandbox, createSqliteCasDriver, perfCounters } from '@chronolog/peer-session/log-service';
+import { IndexedDbBytesStore, QuickJsSandbox, createBuiltinRuntime, fetchWasmModule, machineProvider, perfCounters, sqliteProvider } from '@chronolog/peer-session/log-service';
 import { serveBrowserOwner } from '@tendriller/core/worker-owner';
 import { deviceLogIdentity, openLogPage, watchAccountRoles } from '@tendriller/core/log-page';
 import { forkExtensions } from '@tendriller/core/log-forks';
@@ -13,6 +15,7 @@ import { privateReleaseExtensions } from '@tendriller/core/private-publication';
 import { branchExtensions } from '@tendriller/core/publication';
 import { receiveForkSeed } from '@tendriller/core/browser-forks';
 import { pageOwnerExtensions } from '@tendriller/core/log-admission';
+import { builtinExtensions } from '@tendriller/core/log-builtins';
 import { createLogPeerLinks, logPeerExtensions } from '@tendriller/core/log-peers';
 import { mark, span } from '@tendriller/core/timeline';
 import { browserProfileId } from './browser-profile.mjs';
@@ -74,11 +77,33 @@ const REDUCER_WORKER = isReducerWorkerScope(self);
 // re-exports `servePageWorker` on the main Window thread).
 const IN_WORKER_SCOPE = typeof self !== 'undefined' && typeof document === 'undefined';
 let quickJsWasmPromise = (REDUCER_WORKER || !IN_WORKER_SCOPE) ? null : span('worker:quickjs-compile', () => compileWasm(quickJsWasmUrl));
+
+/**
+ * The SQLite-CAS module, when a program first needs it or a hint asks: the module the document
+ * compiled for this Worker (the host preloads it for a page whose programs use SQL), else fetched
+ * here with byte progress (the tab shows it while a fold waits on it).
+ */
+async function loadSqliteWasm(context) {
+  const href = new URL(sqliteWasmUrl, self.location.href).href;
+  const compiled = await documentWasm?.(href);
+  if (compiled) { mark('worker:wasm-from-document', { url: href }); return compiled; }
+  return span('worker:sqlite-fetch', () => fetchWasmModule(href, context));
+}
+
+/**
+ * The Worker's heavy builtins, shared by every session it opens: SQLite-CAS and the machine bridge
+ * load the first time a program needs them (or a hint asks), so every page can run SQL once a
+ * binding needs it (the `source` topic binds on the first push) without opting in.
+ */
+let builtinRuntime = null;
+const workerBuiltins = () => (builtinRuntime ??= createBuiltinRuntime({
+  providers: [sqliteProvider({ load: loadSqliteWasm }), machineProvider()],
+}));
+
 /**
  * Start the page's dedicated browser owner Worker: it opens the page's log application session
- * (`openLogPage`) over the profile's IndexedDB store and serves it to the tab.
- * Pass `sqliteWasmUrl` (imported from `@chronolog/peer-session/sqlite-cas.wasm`) when the
- * page uses `chronolog/sql` or `chronolog:sqlite`.
+ * (`openLogPage`) over the profile's IndexedDB store and serves it to the tab. SQL and machine
+ * programs load their builtins when they first run; the tab shows that while a fold waits on one.
  */
 export function servePageWorker({
   definition,
@@ -86,17 +111,8 @@ export function servePageWorker({
   topics,
   groups,
   extensions: extra = null,
-  sqliteWasmUrl = null,
   configUrl = './configuration.json',
 } = {}) {
-  let sqliteWasmPromise = null;
-  const sqliteWasmLoader = sqliteWasmUrl
-    ? () => (sqliteWasmPromise ??= span('worker:sqlite-compile', () => compileWasm(sqliteWasmUrl)))
-    : undefined;
-  // A page that passes the SQLite module uses it while its session opens (reducers open their
-  // database during the first replay). Fetch and compile it alongside the log's boot instead of then.
-  if (!REDUCER_WORKER) sqliteWasmLoader?.().catch(() => { sqliteWasmPromise = null; });
-
   return serveBrowserOwner({
     async load({ signal, configuration: inlineConfig }) {
       let configuration = inlineConfig;
@@ -117,9 +133,8 @@ export function servePageWorker({
           const store = await openStore();
           try {
             quickJsWasmPromise ??= span('worker:quickjs-compile', () => compileWasm(quickJsWasmUrl));
-            const [quickJs, sqliteWasm] = await Promise.all([quickJsWasmPromise, sqliteWasmLoader?.() ?? null]);
-            const sqliteDriver = sqliteWasm ? await createSqliteCasDriver({ wasmModule: sqliteWasm }) : undefined;
-            const sandbox = new QuickJsSandbox({ wasmModule: quickJs, ...(sqliteDriver ? { sqliteDriver } : {}) });
+            const builtins = workerBuiltins();
+            const sandbox = new QuickJsSandbox({ wasmModule: await quickJsWasmPromise, builtins });
             const opened = await span('worker:log-open', () => openLogPage({
               base: pageApiBase(configuration),
               store,
@@ -128,6 +143,7 @@ export function servePageWorker({
               ...(groups ? { groups } : {}),
               privateLog: configuration.privateLog !== false,
               sandbox,
+              builtins,
               ...(definition ? { definition } : {}),
               // A copy of another page: its data arrives from the source page's tab
               ...(configuration.forkHandoff ? { forkSeed: ({ identity }) => receiveForkSeed({ configuration, identity, signal: openSignal }) } : {}),
@@ -143,7 +159,9 @@ export function servePageWorker({
             // A copy that follows its parent takes the parent's later commands while it is open
             let stopFollowing = () => {};
             const page = pageOwnerExtensions(opened.app, { definition, onJoined: opened.bindTopics, inviteEmail: opened.inviteEmail, signIn: opened.signIn, names: opened.names });
-            const forks = forkExtensions(opened.app, { configuration, sqliteDriver, store }), releases = privateReleaseExtensions(opened.app), branches = branchExtensions(opened.app);
+            const forks = forkExtensions(opened.app, { configuration, store }), releases = privateReleaseExtensions(opened.app), branches = branchExtensions(opened.app);
+            // Which heavy builtin a fold waits on, for the tab's loading line
+            const loading = builtinExtensions(opened.app);
             if (forks.follower && opened.app.can('admin')) {
               const follow = () => void forks.follower.follow().catch(error => mark('worker:follow-failed', { error: error?.code ?? 'follow_failed' }));
               follow();
@@ -153,15 +171,15 @@ export function servePageWorker({
             // Direct links to other members (a call's media): signed and signalled here, connected by the tab
             const peers = createLogPeerLinks(opened.app, { open: (peer, options) => connectLogPeer(opened.app, { peer, ...options }) });
             const rtc = logPeerExtensions(peers);
-            const owned = { methods: { ...page.methods, ...forks.methods, ...releases.methods, ...branches.methods, ...rtc.methods }, access: { ...page.access, ...forks.access, ...releases.access, ...branches.access, ...rtc.access },
-              subscribe: emit => { const stopPage = page.subscribe(emit), stopRtc = rtc.subscribe(emit); return () => { stopPage(); stopRtc(); }; } };
+            const owned = { methods: { ...page.methods, ...forks.methods, ...releases.methods, ...branches.methods, ...rtc.methods, ...loading.methods }, access: { ...page.access, ...forks.access, ...releases.access, ...branches.access, ...rtc.access, ...loading.access },
+              subscribe: emit => { const stopPage = page.subscribe(emit), stopRtc = rtc.subscribe(emit), stopLoading = loading.subscribe(emit); return () => { stopPage(); stopRtc(); stopLoading(); }; } };
             // A template's own owner methods (Home's recovery), beside the page's
             const more = extra ? extra({ app: opened.app, identity: opened.identity, base: pageApiBase(configuration), configuration }) : null;
             return {
               session: opened.app,
               extensions: more ? { ...owned, methods: { ...owned.methods, ...more.methods }, access: { ...owned.access, ...more.access } } : owned,
               onWake() { void opened.app.sync().catch(() => {}); if (forks.follower && opened.app.can('admin')) void forks.follower.follow().catch(() => {}); },
-              async close() { stopRoles(); stopFollowing(); await peers.close(); await forks.follower?.close().catch(() => {}); store.close?.(); },
+              async close() { stopRoles(); stopFollowing(); loading.close(); await peers.close(); await forks.follower?.close().catch(() => {}); store.close?.(); },
             };
           } catch (error) {
             store.close?.();
