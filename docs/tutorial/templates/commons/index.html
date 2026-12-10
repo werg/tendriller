@@ -42,6 +42,13 @@
     .muted, .empty { color: var(--muted); }
     #status { color: var(--muted); font-size: 12.5px; }
     .bad { color: var(--warn); }
+    #machine { display: grid; gap: .5rem; border-top: 1px solid var(--line); padding-top: .6rem; }
+    #machine-form input { font-family: var(--mono); }
+    .run { display: grid; gap: .2rem; }
+    .run .cmd { font: 13px/1.4 var(--mono); color: var(--accent); }
+    .run .cmd::before { content: '$ '; color: var(--muted); }
+    .run pre { margin: 0; padding: .5rem .6rem; background: #0b0906; border-radius: 8px; white-space: pre-wrap; font: 12.5px/1.4 var(--mono); max-height: 16rem; overflow: auto; }
+    .run pre.err { color: var(--warn); }
   </style>
 </head>
 <body>
@@ -70,6 +77,15 @@
             <button>Publish</button>
           </form>
           <ul class="files" id="my-files"></ul>
+          <div id="machine">
+            <h2>Your machine <span class="muted" id="machine-state"></span></h2>
+            <div class="muted">Linux, as your own account. <code>/mnt</code> is this drive: what you write under <code id="machine-home">/mnt/home/</code> stays.</div>
+            <form id="machine-form">
+              <input id="machine-cmd" placeholder="uname -a; ls -la" maxlength="4000" autocomplete="off" spellcheck="false" required />
+              <button class="primary" id="machine-run">Run</button>
+            </form>
+            <div id="machine-runs"></div>
+          </div>
         </div>
       </div>
       <div class="panel">
