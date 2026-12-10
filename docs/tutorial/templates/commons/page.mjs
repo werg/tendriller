@@ -1,5 +1,5 @@
 import { openBrowserOwner } from '@tendriller/core/browser-owner';
-import { buildPageOnSandbox, publishSandboxBuild } from '@tendriller/core/sandbox-build';
+import { buildPageOnSandbox, publishSandboxBuild, handleOsPreview } from '@tendriller/core/sandbox-build';
 import { createLiveView } from '@chronolog/peer-session/browser';
 import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
 import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
@@ -354,6 +354,8 @@ async function boot() {
     }
     $('scaffold-app').disabled = buildBusy || !myName;
     $('build-app').disabled = buildBusy;
+    $('load-shell-preview').hidden = !member;
+    $('load-shell-preview').disabled = buildBusy;
     $('publish-app').hidden = !member;
     $('publish-app').disabled = buildBusy || !lastBuild?.ok;
 
@@ -686,6 +688,21 @@ async function boot() {
       buildBusy = false; render();
     }
   });
+  $('load-shell-preview').addEventListener('click', async () => {
+    if (buildBusy) return;
+    const branch = ($('build-branch').value || 'preview').trim();
+    buildBusy = true;
+    lastBuild = null;
+    $('build-preview-frame').hidden = true;
+    render();
+    try {
+      const staged = await handleOsPreview(session, { osName: COMMONS, branch });
+      lastBuild = { ...staged, ok: true, shell: true };
+      setBuildNote(`· staged for ~${branch}`, [staged.treeRoot, ...staged.files.map(f => `${f.path} (${f.size} B) ${f.hash}`)].join('\n'));
+    } catch (error) {
+      setBuildNote('· could not load shell preview', explain(error));
+    } finally { buildBusy = false; render(); }
+  });
   $('publish-app').addEventListener('click', async () => {
     if (buildBusy || !lastBuild?.ok) return;
     const branch = ($('build-branch').value || 'preview').trim().toLowerCase();
@@ -697,6 +714,7 @@ async function boot() {
     setBuildNote(`· publishing ~${branch}…`);
     try {
       const base = new URL('./', location.href);
+      base.pathname = base.pathname.replace(/\/~[^/]+\/$/u, '/');
       const request = async (path, { method = 'POST', body } = {}) => {
         const rel = `_tendril${path.startsWith('/') ? path : `/${path}`}`;
         const res = await fetch(new URL(rel, base).href, {
@@ -709,7 +727,12 @@ async function boot() {
         if (!res.ok) throw new Error(data?.error?.message || `HTTP ${res.status}`);
         return data;
       };
-      await publishSandboxBuild({ request, session, built: lastBuild, branch });
+      if (lastBuild.shell) {
+        if (branch !== lastBuild.branch) throw Error('Review the selected branch first.');
+        await handleOsPreview(session, { request, branch, osName: COMMONS, treeRoot: lastBuild.treeRoot });
+      } else {
+        await publishSandboxBuild({ request, session, built: lastBuild, branch });
+      }
       const previewUrl = new URL(`~${branch}/`, base).href;
       $('build-status').replaceChildren('· published ', node('a', { href: previewUrl, target: '_blank', rel: 'noopener', id: 'published-preview-link', textContent: `/~${branch}/` }));
     } catch (error) {
