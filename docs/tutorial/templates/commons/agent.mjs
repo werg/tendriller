@@ -20,8 +20,13 @@ const STRONGER = new Set(['owner', 'admin', 'writer']);
  * With chronolog-os next to it (`TENDRIL_SANDBOX_ROOT`, `../chronolog-os` or `~/chronolog-os`) it
  * also starts the machines: `vm/commons`, which everyone shares, and `vm/<name>` for each home
  * that asked for one of its own, in the drive's domain, from one headless Linux image it boots
- * once. A command runs as its signer's own Linux account, and the files it writes land on the
- * shared drive under the home rule (`/mnt` is the drive).
+ * once. The commons machine keeps the Linux users (one per person, taken with their home, which
+ * is `/home/<user>` on the drive); every other machine has the same users (`accountsFrom`), and only
+ * its owner runs there. A command runs as its signer's own user, and the files it writes land on
+ * the shared drive under the home rule (`/mnt` is the drive).
+ *
+ * The booted image keeps running as the live machine: live shells, through the page's tunnel,
+ * for people with a home (made members so the tunnel reaches them), as the same users.
  */
 export async function openPage(context) {
   const owner = await openNativePage(context, { definition, imports, topics, derive: 'attest' });
@@ -33,9 +38,10 @@ export async function openPage(context) {
   }
   const app = owner.app;
   const load = path => import(pathToFileURL(join(osRoot, path)).href);
-  let createMachine, machineTopic, rt;
+  let createMachine, machineTopic, rt, USERS_SCRIPT;
   try {
-    [{ createMachine, machineTopic }, rt] = await Promise.all([load('packages/vm/src/machines.mjs'), load('packages/sandbox/src/index.mjs')]);
+    [{ createMachine, machineTopic }, rt, { USERS_SCRIPT }] = await Promise.all([
+      load('packages/vm/src/machines.mjs'), load('packages/sandbox/src/index.mjs'), load('packages/vm/src/machine-host/run.mjs')]);
   } catch (error) {
     // The page works without machines: say why there are none
     context.report({ machines: 'off', reason: String(error?.message ?? error).slice(0, 300) });
@@ -44,9 +50,10 @@ export async function openPage(context) {
 
   // One image for every machine: Linux booted once, headless (a checkpoint with no framebuffer).
   // The booted machine keeps running as the commons' live machine: people's live shells.
-  let image = null, live = null, shells = null, shellTunnel = null;
+  // The homes on the drive that are their users' (user name -> uid), as the live machine shows them
+  let image = null, live = null, shells = null, shellTunnel = null, homes = new Map();
   const bootImage = () => (image ??= (async () => {
-    const vm = new rt.TendrilMachine({ id: 'commons-image', app, vfsTopic: 'vfs', display: false });
+    const vm = new rt.TendrilMachine({ id: 'commons-image', app, vfsTopic: 'vfs', display: false, driveHomes: () => homes });
     try {
       await vm.start({ captureGolden: true });
       const { checkpointRoot } = await vm.checkpoint({ label: 'commons-image' });
@@ -60,20 +67,32 @@ export async function openPage(context) {
     }
   })().catch(error => { image = null; throw error; }));
 
-  // Who a tunnel's device is: its member's account (all of a person's devices are one Linux user)
-  // and their home's name as the Linux login. A device this agent has not seen join yet is looked
-  // for again after a sync; someone with no home gets no shell.
-  const personOf = async actor => {
+  // The Linux users, as the commons machine keeps them: principal -> { user, uid }
+  const users = async () => {
+    const accounts = (await app.query(machineTopic(COMMONS_MACHINE), null).catch(() => null))?.accounts ?? {};
+    homes = new Map(Object.values(accounts).map(a => [a.user, a.uid]));
+    return accounts;
+  };
+  // Who a tunnel's device is: its member's account (else its key), and that person's user on the
+  // commons machine. A device this agent has not seen join yet is looked for again after a sync;
+  // someone with no user gets no shell.
+  const userOf = async actor => {
     const find = async () => {
       const member = (await app.members()).find(m => m.principalHex === actor);
-      const account = member?.accountId ?? null;
-      const homes = account ? (await app.query('vfs', { query: 'homes', arguments: {} })) ?? [] : [];
-      const home = homes.find(h => h.owner === `account:${account}`);
-      return account && home ? { accountId: account, displayName: home.name } : null;
+      if (!member) return null;
+      return (await users())[rt.guestPrincipal(member.accountId ?? actor)]?.user ?? null;
     };
-    const found = (await find()) ?? (await app.sync().catch(() => {}), await find());
-    if (!found) throw new Error('NO_HOME');
-    return found;
+    return (await find()) ?? (await app.sync().catch(() => {}), await find());
+  };
+  // The live machine gets exactly the commons machine's users, as a run does, and /home is the
+  // drive's: a live shell is the same user, with the same home, as that person's commands
+  const liveLogin = async ({ actor }) => {
+    const user = actor ? await userOf(actor) : null;
+    if (!user) throw new Error('NO_SHELL_ACCOUNT');
+    const list = Object.entries(await users()).map(([principal, a]) => `${a.user}:${a.uid}:${principal}`);
+    const made = await live.exec({ argv: ['/bin/sh', '-c', USERS_SCRIPT, 'users', user, ...list], timeoutMs: 60_000 });
+    if (made.exitCode !== 0) throw new Error(`USERS_FAILED:${made.stderr || made.exitCode}`);
+    return { user, label: user };
   };
 
   // Live shells on the live machine, through the page's E2EE tunnel 'shell': the tunnel names each
@@ -82,7 +101,7 @@ export async function openPage(context) {
     const { serveLocalTunnel } = await import('@tendriller/core/tunnel');
     shells = await rt.serveTerminalsOverHttp({
       machine: live,
-      guestUser: rt.participantGuestUser({ machine: live, describe: personOf }),
+      guestUser: liveLogin,
       onSession: ({ user }) => context.report({ machines: 'shell', user }),
     });
     shellTunnel = serveLocalTunnel(owner.session, { tunnelId: 'shell', port: shells.port, title: 'Live shell', authorHeader: 'x-tendril-author', signal: context.signal });
@@ -102,26 +121,32 @@ export async function openPage(context) {
         if (!there) await (await app.write('vfs', 'mkdir', { command: 'mkdir', arguments: { path: '/shared' } })).materialized();
         sharedMade = true;
       }
-      const homes = (await app.query('vfs', { query: 'homes', arguments: {} })) ?? [];
+      const claimed = (await app.query('vfs', { query: 'homes', arguments: {} })) ?? [];
+      await users();
       // Everyone with a home writes as a member: live signals and the live shell's tunnel carry only
       // members, where a visitor writing as a guest has no role. Their home stays theirs, since the
       // drive knows people by account.
       const roles = app.session.authority?.latest().registers.accountRoles ?? new Map();
-      const promote = homes.map(h => /^account:(.+)$/u.exec(h.owner)?.[1]).filter(account => account && !STRONGER.has(roles.get(account)));
+      const promote = [...new Set(claimed.map(h => h.account).filter(account => account && !STRONGER.has(roles.get(account))))];
       if (promote.length && Date.now() >= promoteAfter) {
         const res = await app.session.submitAuthority(promote.map(accountId => ({ relation: 'account_role', accountId, role: 'writer' })));
         if (!res.ok) promoteAfter = Date.now() + 60_000;
         context.report(res.ok ? { machines: 'members', accounts: promote.length } : { machines: 'members_refused', code: res.code });
       }
       // The commons machine everyone shares, and a machine of their own for each home that asked
-      const wanted = [COMMONS_MACHINE, ...homes.filter(h => h.machine).map(h => h.name)];
-      for (const name of wanted) {
+      // (its users are the commons machine's, and only its owner writes to it)
+      const wanted = [
+        { name: COMMONS_MACHINE, claimedAccounts: true },
+        ...claimed.filter(h => h.machine && (h.account || h.key)).map(h => ({
+          name: h.name, owners: [h.account ? { account: h.account } : { key: h.key }], accountsFrom: machineTopic(COMMONS_MACHINE) })),
+      ];
+      for (const { name, ...options } of wanted) {
         if (stopped) break;
         const topic = machineTopic(name);
         if (bound(topic) || (failed.get(name) ?? 0) > Date.now()) continue;
         try {
           const checkpointRoot = await bootImage();
-          await createMachine(app, { name, checkpointRoot, domain: MACHINE_DOMAIN, drive: 'vfs' });
+          await createMachine(app, { name, checkpointRoot, domain: MACHINE_DOMAIN, drive: 'vfs', ...options });
           context.report({ machines: 'created', name });
         } catch (error) {
           // Try this machine again in a minute

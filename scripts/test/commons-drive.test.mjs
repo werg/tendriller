@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { imports } from '../../docs/tutorial/templates/commons/domain.mjs';
+
+globalThis.__commonsSha256 = text => createHash('sha256').update(text).digest('hex');
 
 // The commons drive module, with chronolog/vfs stubbed: the stub records what reaches it and
 // refuses writers its context does not admit, like the real drive.
@@ -18,7 +21,8 @@ async function loadDrive() {
   };
   const source = imports['app/drive']
     .replace("import { vfsComponent } from 'chronolog/vfs';", 'const vfsComponent = globalThis.__commonsVfs;')
-    .replace("import { componentProgram } from 'chronolog/reducer';", 'const componentProgram = c => c;');
+    .replace("import { componentProgram } from 'chronolog/reducer';", 'const componentProgram = c => c;')
+    .replace("import { sha256 } from 'chronolog:crypto';", 'const sha256 = globalThis.__commonsSha256;');
   // A fresh module each time (imports of one URL are cached)
   const mod = await import(`data:text/javascript,${encodeURIComponent(`${source}\n// load ${++loads}`)}`);
   return { drive: mod.default, reached };
@@ -77,4 +81,29 @@ test('a home belongs to an account: claimed as a guest, it is the same person\'s
   assert.equal(drive.reduce(state, member('bob', { action: 'wantMachine', name: 'ada' }), ctx).code, 'not_your_home');
   // A member device with no account is its key
   assert.equal(drive.reduce(state, { author: 'k1', opId: 'o', payload: { action: 'claimHome', name: 'keyed' } }, ctx).ok, true);
+});
+
+test('with the commons machine up, a home is its owner\'s Linux user there, taken in the same fact', async () => {
+  const { drive } = await loadDrive();
+  // The machine's users, as the vm topic keeps them: principal -> { user, uid }
+  const withUsers = accounts => ctxFor({ topics: { 'vm/commons': { format: 'chronolog-vm/v2', accounts } } });
+  assert.equal(drive.reduce(null, guest('ada', { action: 'claimHome', name: 'ada' }), withUsers({})).code, 'commons:user_first');
+  assert.equal(drive.reduce(null, guest('ada', { action: 'claimHome', name: 'ada' }), withUsers({ bob: { user: 'ada', uid: 1001 } })).code, 'commons:user_first');
+  const claimed = drive.reduce(null, guest('ada', { action: 'claimHome', name: 'ada' }), withUsers({ ada: { user: 'ada', uid: 1001 } }));
+  assert.equal(claimed.ok, true);
+  assert.deepEqual(drive.query(claimed.state, { query: 'homes' }, {}).map(h => [h.name, h.owner, h.account]), [['ada', 'ada', 'ada']]);
+  // An account id that is no plain name is hashed, as the machine hashes it
+  const odd = 'acct:grace hopper';
+  const principal = `sha256-${createHash('sha256').update(odd).digest('hex')}`;
+  assert.equal(drive.reduce(claimed.state, guest(odd, { action: 'claimHome', name: 'grace' }), withUsers({ [principal]: { user: 'grace', uid: 1002 } })).ok, true);
+});
+
+test('a run may make /home, and its own home, but nothing in another', async () => {
+  const { drive } = await loadDrive();
+  const state = drive.reduce(null, guest('ada', { action: 'claimHome', name: 'ada' }), ctxFor()).state;
+  const staged = commands => ctxFor({ topics: { 'vm/commons': { driveOutput: { opId: 'op-9', commands } } } });
+  const made = [{ command: 'mkdir', arguments: { path: '/home' } }, { command: 'mkdir', arguments: { path: '/home/ada' } }];
+  assert.equal(drive.reduce(state, guest('ada', { action: 'applyFrom', topic: 'vm/commons' }, 'op-9'), staged(made)).ok, true);
+  assert.equal(drive.reduce(state, guest('ada', { action: 'applyFrom', topic: 'vm/commons' }, 'op-9'), staged([{ command: 'delete', arguments: { path: '/home' } }])).code, 'commons:not_yours');
+  assert.equal(drive.reduce(state, guest('ada', { action: 'applyFrom', topic: 'vm/commons' }, 'op-9'), staged([{ command: 'mkdir', arguments: { path: '/home/bob' } }])).code, 'commons:not_yours');
 });

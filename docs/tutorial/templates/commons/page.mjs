@@ -122,6 +122,26 @@ async function boot() {
     }
     throw error;
   }
+  // Several topics in one fact: all of it happens, or none
+  async function submitAll(updates) {
+    const op = await session.submit({ operationId: `commons.${crypto.randomUUID()}`, updates });
+    const done = await op.materialized();
+    if (done.outcome === 'accepted') return;
+    const [code, detail = null] = String(done.rejectionCode ?? 'refused').split(/: (.*)/s);
+    throw Object.assign(new Error(detail ? `${code}: ${detail}` : code), { code, detail });
+  }
+  // Claim a home: with the commons machine up, the home's name is your Linux user there, taken in
+  // the same fact (on another device of yours, you have the user already: the home alone)
+  async function claim(name) {
+    const home = { topic: 'vfs', command: 'claimHome', input: { command: 'claimHome', arguments: { name } } };
+    if (!data.machines?.[COMMONS]) return write('claimHome', { name });
+    try {
+      await submitAll([{ topic: `vm/${COMMONS}`, command: 'account', input: { name } }, home]);
+    } catch (error) {
+      if (error.code !== 'vm:already_has_account') throw error;
+      await submitAll([home]);
+    }
+  }
   const say = text => { $('note').textContent = text; $('note').hidden = !text; };
 
   const explain = error => ({
@@ -131,8 +151,12 @@ async function boot() {
     invalid_name: 'names are 2-31 of a-z, 0-9 and dashes, starting with a letter',
     sign_in_required: 'sign in first',
     too_fast: 'one post every 5 seconds',
+    'commons:user_first': 'you have another name on the commons machine: claim that one',
+    'vm:name_taken': 'someone has that name on the commons machine',
+    'vm:invalid_name': 'that name is kept for the system',
+    'vm:no_account': 'claim a home first',
+    'vm:not_owner': 'only its owner runs commands on that machine',
     'vm:out_of_fuel': 'the command ran too long',
-    'vm:not_initialized': 'your machine is still being set up',
   })[error?.code] ?? error?.message ?? String(error);
 
   function showStatus() {
@@ -225,7 +249,7 @@ async function boot() {
     const seen = new Set(results.map(r => r.operationId));
     const entries = [
       ...results.map(r => ({ id: r.operationId, result: r.result, command: commandText(r.command) ?? (mineById.has(r.operationId) ? { text: mineById.get(r.operationId).cmd, cwd: mineById.get(r.operationId).cwd } : null),
-        user: r.result?.user ?? null, at: r.at ?? mineById.get(r.operationId)?.at ?? null, mine: mineById.has(r.operationId) })),
+        user: r.user ?? r.result?.user ?? null, at: r.timeMs ?? mineById.get(r.operationId)?.at ?? null, mine: mineById.has(r.operationId) })),
       ...[...mineById.values()].filter(r => !seen.has(r.operationId)).map(r => ({ id: r.operationId, pending: !r.error, error: r.error ?? null, command: { text: r.cmd, cwd: r.cwd }, user: myName, at: r.at, mine: true })),
     ];
     const box = $('transcript');
@@ -261,7 +285,7 @@ async function boot() {
       const op = await session.submit({
         operationId,
         updates: [
-          { topic, command: 'run', input: { command: { argv: ['/bin/sh', '-c', WRAP, 'commons', cmd, cwd], ...(myName ? { name: myName } : {}) } } },
+          { topic, command: 'run', input: { command: { argv: ['/bin/sh', '-c', WRAP, 'commons', cmd, cwd] } } },
           { topic: 'vfs', command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic } } },
         ],
       });
@@ -296,7 +320,7 @@ async function boot() {
     const name = $('claim-name').value.trim().toLowerCase();
     $('claim-button').disabled = true;
     try {
-      await write('claimHome', { name });
+      await claim(name);
       myName = name;
       localStorage.setItem(homeKey, name);
       await write('writeFile', { path: `/home/${name}/.plan`, text: '' }).catch(() => {});
