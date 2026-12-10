@@ -94,3 +94,20 @@ test('administrators write anywhere', async () => {
   const ctx = ctxFor({ admins: ['root-device'] });
   assert.equal(drive.reduce(null, { author: 'root-device', opId: 'o', payload: { action: 'writeFile', path: '/etc/motd', text: 'welcome' } }, ctx).ok, true);
 });
+
+test('non-admins cannot delete/move /shared or /home/<name> directly, and anonymous visitors cannot write /shared', async () => {
+  const { drive } = await loadDrive();
+  const ctx = ctxFor();
+  const state = claimed(drive, 'ada');
+  // /shared: mkdir and writes inside /shared/ are allowed for signed-in users; deleting or moving /shared itself is refused
+  assert.equal(drive.reduce(state, guest('bob', { action: 'mkdir', path: '/shared' }), ctx).ok, true);
+  assert.equal(drive.reduce(state, guest('bob', { action: 'delete', path: '/shared' }), ctx).code, 'commons:not_yours');
+  assert.equal(drive.reduce(state, guest('bob', { action: 'move', from: '/shared', to: '/shared/gone' }), ctx).code, 'commons:not_yours');
+  assert.equal(drive.reduce(state, { author: 'anon-1', opId: 'o', guest: { account: null }, payload: { action: 'writeFile', path: '/shared/spam', text: 'no' } }, ctx).code, 'commons:not_yours');
+  // /home/<name>: owner may mkdir/chmod /home/ada or write inside it, but deleting or moving /home/ada must go through releaseHome
+  assert.equal(drive.reduce(state, guest('ada', { action: 'mkdir', path: '/home/ada' }), ctx).ok, true);
+  assert.equal(drive.reduce(state, guest('ada', { action: 'chmod', path: '/home/ada', mode: 0o755 }), ctx).ok, true);
+  assert.equal(drive.reduce(state, guest('ada', { action: 'delete', path: '/home/ada' }), ctx).code, 'commons:not_yours');
+  assert.equal(drive.reduce(state, guest('ada', { action: 'move', from: '/home/ada', to: '/shared/ada' }), ctx).code, 'commons:not_yours');
+  assert.equal(drive.reduce(state, guest('ada', { action: 'releaseHome', name: 'ada' }), ctx).ok, true);
+});

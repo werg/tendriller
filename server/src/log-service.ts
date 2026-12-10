@@ -82,7 +82,11 @@ export function logServiceCapabilities() {
  */
 export function doLogSqlRunner(db: Db): LogSqlRunner {
   const bind = (params: readonly LogSqlValue[]) =>
-    params.map(p => (p instanceof Uint8Array ? p.buffer.slice(p.byteOffset, p.byteOffset + p.byteLength) : p));
+    params.map(p => (p instanceof Uint8Array
+      ? (p.byteOffset === 0 && p.byteLength === p.buffer.byteLength && p.buffer instanceof ArrayBuffer
+        ? p.buffer
+        : p.buffer.slice(p.byteOffset, p.byteOffset + p.byteLength))
+      : p));
   return {
     run: (sql, params) => db.run(sql, ...bind(params)),
     all: (sql, params) => db.all(sql, ...bind(params)),

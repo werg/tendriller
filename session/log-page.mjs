@@ -508,16 +508,18 @@ export async function openLogPage({
         // only members reach) joins at once, as its next open would: live signals and tunnels
         // carry members only
         let joining = false;
+        let stopNamed = () => {};
         const joinOnceNamed = () => {
-          if (joining || app.status.phase === 'closed' || app.isMember() || writesAsGuest()) return;
+          if (app.status.phase === 'closed') { stopNamed(); clearTimeout(guestRenewal); return; }
+          if (joining || app.isMember() || writesAsGuest()) return;
           joining = true;
           void (async () => {
             const displayName = await names.joinName();
             await app.join({ accountId: page.accountId, attestation: await signIn(), ...(displayName !== undefined ? { displayName } : {}) });
-          })().catch(() => {}).finally(() => { joining = false; if (app.isMember()) { stopNamed(); clearTimeout(guestRenewal); } });
+          })().catch(() => {}).finally(() => { joining = false; if (app.isMember() || app.status.phase === 'closed') { stopNamed(); clearTimeout(guestRenewal); } });
         };
         const stopChange = app.onChange(joinOnceNamed), stopStatus = app.onStatus(joinOnceNamed);
-        const stopNamed = () => { stopChange(); stopStatus(); };
+        stopNamed = () => { stopChange(); stopStatus(); };
       } else {
         // The join carries the name this person shows here (none when they stay anonymous)
         const displayName = await names.joinName();

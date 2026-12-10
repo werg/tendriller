@@ -107,9 +107,17 @@ async function boot() {
     localBusy = true; render();
     try {
       const ops = await localBranch.publish({ attest: true });
-      for (const op of ops) await op.materialized();
-      localEntries = [];
+      const refused = [];
+      for (const op of ops) {
+        const done = await op.materialized();
+        if (done.outcome !== 'accepted') {
+          const [code, detail = null] = String(done.rejectionCode ?? 'refused').split(/: (.*)/s);
+          refused.push(explain({ code, message: detail ? `${code}: ${detail}` : code }));
+        }
+      }
+      if (localBranch.pending.length === 0) localEntries = [];
       await live.refresh();
+      say(refused.length ? `Published with refusals: ${refused.join('; ')}.` : '');
     } catch (error) {
       say(`Could not publish local runs: ${explain(error)}.`);
     } finally {
@@ -225,6 +233,7 @@ async function boot() {
     $('claim').hidden = !signedIn() || !canWrite() || Boolean(data.mine);
     $('home').hidden = !data.mine;
     $('post-button').disabled = !signedIn() || !canWrite();
+    $('shared-form').hidden = !signedIn() || !canWrite();
   }
 
   const fileList = (files, { onOpen, onDelete } = {}) => files.length
@@ -304,7 +313,7 @@ async function boot() {
       ? `· ${pendingCount} unpublished local command${pendingCount === 1 ? '' : 's'}`
       : state ? `· ${state.commands} command${state.commands === 1 ? '' : 's'} run` : '· not set up';
     $('machine-form').hidden = !signedIn() || !canWrite();
-    $('machine-run').disabled = !state;
+    $('machine-run').disabled = !state || (mode === 'local' && localBusy);
     $('machine-prompt').textContent = `${myName ?? 'you'}@${machine}${mode === 'local' ? '[local]' : ''}:${short(cwdOf(machine))}$`;
 
     // In local mode show local branch entries; otherwise show the shared machine transcript
@@ -398,9 +407,18 @@ async function boot() {
   }
 
   const live = createLiveView(session, derive, { onError: error => { $('status').textContent = `Not current: ${error.message}`; } });
+  // Account id -> principal key, matching domain.mjs's identity() and vm/commons's signerPrincipal
+  let myPrincipal = null;
+  const principalOf = async id => {
+    if (typeof id !== 'string' || !id) return null;
+    if (/^[A-Za-z0-9_.-]{1,128}$/.test(id)) return id;
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(id));
+    return 'sha256-' + [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('');
+  };
   // Your home is the one your account claimed, on whichever device
   const recognize = () => {
-    const home = names?.account ? data.homes.find(h => h.owner === names.account) : null;
+    const key = myPrincipal ?? names?.account ?? null;
+    const home = key ? data.homes.find(h => h.owner === key) : null;
     if (!home || home.name === myName) return;
     myName = home.name;
     localStorage.setItem(homeKey, myName);
@@ -408,7 +426,12 @@ async function boot() {
   };
   live.subscribe(snapshot => { if (snapshot?.value) { data = snapshot.value; recognize(); render(); } });
   session.onStatus(status => { member = Boolean(status.canAuthor); render(); });
-  session.extensions?.call?.('name.state', [])?.then(state => { names = state; recognize(); render(); }).catch(() => {});
+  session.extensions?.call?.('name.state', [])?.then(async state => {
+    names = state;
+    myPrincipal = await principalOf(state?.account);
+    recognize();
+    render();
+  }).catch(() => {});
 
   // Who is around: an open, visible page says so every two minutes (live signals need a role on
   // the log, which a visitor writing as a guest does not have)
@@ -461,7 +484,12 @@ async function boot() {
     $('post-button').disabled = true;
     try {
       const operationId = `post-${crypto.randomUUID()}`;
-      await session.command('post', { text }, { operationId });
+      const op = await session.command('post', { text }, { operationId });
+      const done = await op.materialized();
+      if (done.outcome !== 'accepted') {
+        const [code, detail = null] = String(done.rejectionCode ?? 'refused').split(/: (.*)/s);
+        throw Object.assign(new Error(detail ? `${code}: ${detail}` : code), { code, detail });
+      }
       $('post-text').value = '';
       say('');
       // The wall is its own domain (a machine run never holds it up), so the `wall-post` hook is the
