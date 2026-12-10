@@ -1,4 +1,5 @@
 import { openBrowserOwner } from '@tendriller/core/browser-owner';
+import { buildPageOnSandbox, publishSandboxBuild } from '@tendriller/core/sandbox-build';
 import { createLiveView } from '@chronolog/peer-session/browser';
 import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
 import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
@@ -149,6 +150,7 @@ async function boot() {
   const homeDir = () => myName ? `/mnt/home/${myName}` : '/mnt';
   const cwdOf = name => localStorage.getItem(cwdKey(name)) || homeDir();
   const expanded = new Set();
+  let lastBuild = null, buildBusy = false;
 
   async function derive(view) {
     const commons = await machineOf(view, COMMONS);
@@ -338,13 +340,22 @@ async function boot() {
       ? 'Local ephemeral branch in this tab: commands run against the real machine and keep /tmp and drive writes between steps without touching the shared log. Publish them when you want to share, or reset.'
       : mode === 'mine'
         ? 'Your session on the commons machine: processes, /tmp and installed packages stay between your commands, and only you run here. Everyone still sees what ran.'
-        : 'One Linux machine for everyone: each person runs as their own user, /mnt is this drive, and everybody sees every command. Each command starts from the machine\'s image; your browser runs the commands you send.';
+        : 'One shared Wasm-native machine (os/commons) for everyone: each person runs as their own user, /mnt is this drive, and read-only commands run ephemerally (~15 ms) without touching the shared log.';
     $('machine-state').textContent = mode === 'local'
       ? `· ${pendingCount} unpublished local command${pendingCount === 1 ? '' : 's'}`
       : state ? `· ${state.commands} command${state.commands === 1 ? '' : 's'} run` : '· not set up';
     $('machine-form').hidden = !signedIn() || !canWrite();
     $('machine-run').disabled = !state || (mode === 'local' && localBusy);
     $('machine-prompt').textContent = `${myName ?? 'you'}@${machine}${mode === 'local' ? '[local]' : ''}:${short(cwdOf(machine))}$`;
+    const hasBuilder = Boolean(state?.packages?.['tendril-build']) && isWasmOs(machine);
+    $('builder-panel').hidden = !signedIn() || !canWrite() || !hasBuilder;
+    if (hasBuilder && !$('build-dir').value) {
+      $('build-dir').value = myName ? `/mnt/home/${myName}/app` : '/mnt/shared/app';
+    }
+    $('scaffold-app').disabled = buildBusy || !myName;
+    $('build-app').disabled = buildBusy;
+    $('publish-app').hidden = !member;
+    $('publish-app').disabled = buildBusy || !lastBuild?.ok;
 
     // In local mode show local branch entries; otherwise show the shared machine transcript
     const mineById = new Map(runs.filter(r => r.machine === machine).map(r => [r.operationId, r]));
@@ -584,6 +595,128 @@ async function boot() {
     if (!cmd) return;
     $('machine-cmd').value = '';
     void runOnMachine(machine, cmd);
+  });
+
+  // In-browser live-edit -> on-sandbox Oxc Wasm build -> publish ~branch flow
+  const setBuildNote = (statusText, outputText = null) => {
+    $('build-status').textContent = statusText;
+    $('build-output').hidden = !outputText;
+    if (outputText !== null) $('build-output').textContent = outputText;
+  };
+  const vfsPathFromMnt = p => {
+    const clean = String(p ?? '').trim().replace(/\/+$/u, '');
+    if (clean === '/mnt') return '/';
+    return clean.startsWith('/mnt/') ? clean.slice(4) : (clean.startsWith('/') ? clean : `/${clean}`);
+  };
+  $('scaffold-app').addEventListener('click', async () => {
+    if (buildBusy) return;
+    const rawDir = ($('build-dir').value || (myName ? `/mnt/home/${myName}/app` : '/mnt/shared/app')).trim();
+    $('build-dir').value = rawDir;
+    const vfsDir = vfsPathFromMnt(rawDir);
+    buildBusy = true; render();
+    setBuildNote('· scaffolding starter…');
+    try {
+      const starterIndex = [
+        '<!doctype html><html lang="en"><head><meta charset="utf-8" /><title>Commons Built App</title></head>',
+        '<body><main><h1 id="app-title">Loading…</h1><p id="app-meta"></p></main>',
+        '<script type="module" src="./page.mjs"></script></body></html>',
+      ].join('\n');
+      const starterPage = [
+        ['import { createLiveView }', 'from', "'@chronolog/peer-session/browser';"].join(' '),
+        'const author: string = ' + JSON.stringify(myName ?? 'commons') + ';',
+        'const titleEl = document.getElementById("app-title");',
+        'const metaEl = document.getElementById("app-meta");',
+        'if (titleEl) titleEl.textContent = `Built in-browser by ${author} (Oxc Wasm)`;',
+        'if (metaEl) metaEl.textContent = `liveView=${typeof createLiveView}`;',
+      ].join('\n');
+      const starterManifest = JSON.stringify({ entry: 'page.tsx', html: 'index.html' }, null, 2);
+      await write('mkdir', { path: vfsDir });
+      await write('writeFile', { path: `${vfsDir}/index.html`, text: starterIndex, mediaType: 'text/html' });
+      await write('writeFile', { path: `${vfsDir}/page.tsx`, text: starterPage, mediaType: 'text/plain' });
+      await write('writeFile', { path: `${vfsDir}/tendril.json`, text: starterManifest, mediaType: 'application/json' });
+      lastBuild = null;
+      setBuildNote('· starter written', `Scaffolded ${rawDir}/{index.html,page.tsx,tendril.json}`);
+    } catch (error) {
+      setBuildNote('· scaffold failed', explain(error));
+    } finally {
+      buildBusy = false; render();
+    }
+  });
+  $('build-form').addEventListener('submit', async event => {
+    event.preventDefault();
+    if (buildBusy) return;
+    const pageDir = ($('build-dir').value || (myName ? `/mnt/home/${myName}/app` : '/mnt/shared/app')).trim();
+    $('build-dir').value = pageDir;
+    buildBusy = true; lastBuild = null; render();
+    setBuildNote('· compiling with /pkg/tendril-build (Oxc Wasm)…');
+    try {
+      const built = await buildPageOnSandbox(session, {
+        topic: topicOf(COMMONS),
+        domain: 'os',
+        pageDir,
+        outDir: `${pageDir}/dist`,
+        preview: true,
+        minify: true,
+        lint: true,
+      });
+      if (!built.ok) {
+        $('build-preview-frame').hidden = true;
+        setBuildNote(`· build failed (${built.stage})`, built.stderr || built.stdout || JSON.stringify(built.lint ?? built, null, 2));
+      } else {
+        lastBuild = built;
+        const list = built.files.map(f => `  ${f.path} (${f.size} B)`).join('\n');
+        setBuildNote(`· built ${built.totalBytes} B`, `treeRoot: ${built.treeRoot}\nfiles:\n${list}`);
+        // Render an instant live same-origin preview of the Oxc-Wasm-compiled bundle (imports
+        // resolve directly against served `/_tendril/sdk/*`). Admitted owners can also publish to ~branch.
+        const dec = new TextDecoder();
+        const byPath = new Map((built.entries ?? []).map(e => [e.path, dec.decode(e.bytes)]));
+        const html = byPath.get('index.html') ?? '';
+        const js = byPath.get('page.mjs') ?? '';
+        if (html && js) {
+          const safeJs = js.replaceAll('</script>', '<\\/script>');
+          const srcdoc = html.replace(/<script\s+type="module"\s+src="\.\/page\.mjs"\s*><\/script>/u, `<script type="module">\n${safeJs}\n</script>`);
+          const frame = $('build-preview-frame');
+          frame.srcdoc = srcdoc;
+          frame.hidden = false;
+        }
+      }
+    } catch (error) {
+      setBuildNote('· build error', explain(error));
+    } finally {
+      buildBusy = false; render();
+    }
+  });
+  $('publish-app').addEventListener('click', async () => {
+    if (buildBusy || !lastBuild?.ok) return;
+    const branch = ($('build-branch').value || 'preview').trim().toLowerCase();
+    if (!/^[a-z0-9][a-z0-9_-]{0,47}$/u.test(branch) || branch === 'main') {
+      setBuildNote('· invalid branch', 'Choose a non-main branch name (lowercase letters, digits, -, _).');
+      return;
+    }
+    buildBusy = true; render();
+    setBuildNote(`· publishing ~${branch}…`);
+    try {
+      const base = new URL('./', location.href);
+      const request = async (path, { method = 'POST', body } = {}) => {
+        const rel = `_tendril${path.startsWith('/') ? path : `/${path}`}`;
+        const res = await fetch(new URL(rel, base).href, {
+          method,
+          credentials: 'same-origin',
+          headers: { 'content-type': 'application/json', accept: 'application/json' },
+          body: body !== undefined ? JSON.stringify(body) : undefined,
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data?.error?.message || `HTTP ${res.status}`);
+        return data;
+      };
+      await publishSandboxBuild({ request, session, built: lastBuild, branch });
+      const previewUrl = new URL(`~${branch}/`, base).href;
+      $('build-status').replaceChildren('· published ', node('a', { href: previewUrl, target: '_blank', rel: 'noopener', id: 'published-preview-link', textContent: `/~${branch}/` }));
+    } catch (error) {
+      setBuildNote('· publish failed', explain(error));
+    } finally {
+      buildBusy = false; render();
+    }
   });
   setInterval(render, 30_000);
   render();

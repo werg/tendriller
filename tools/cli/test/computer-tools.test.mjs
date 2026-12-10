@@ -90,3 +90,18 @@ test('a lost promotion response retires the handle instead of silently resubmitt
   await assert.rejects(call('branch_publish', { branchId, factIds }), { code: 'branch_publish_uncertain' });
   await assert.rejects(call('branch_publish', { branchId, factIds }), { code: 'branch_missing' });
 });
+
+test('offline env_lock resolves bundled starter packages without TENDRIL_SANDBOX_ROOT', async () => {
+  const prev = process.env.TENDRIL_SANDBOX_ROOT;
+  delete process.env.TENDRIL_SANDBOX_ROOT;
+  try {
+    const { call } = fixture();
+    const { lock } = await call('env_lock', {
+      manifest: { format: 'chronolog-env/v1', packages: { 'tendril-build': 'starter:tendril-build' } },
+    });
+    assert.equal(lock.format, 'chronolog-env-lock/v1');
+    assert.match(lock.packages['tendril-build']?.ref ?? '', /^cas:sha256-[a-f0-9]{64}$/u);
+  } finally {
+    if (prev !== undefined) process.env.TENDRIL_SANDBOX_ROOT = prev;
+  }
+});

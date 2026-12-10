@@ -1,7 +1,8 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { installSandboxBuilder, installTendrillerSdkPackage } from '@tendriller/core/sandbox-build';
 import { prepareHost } from '@tendriller/kit/helpers/prepare-host';
 import { initializePageData } from '@tendriller/kit/helpers/page-data';
 import { openNativePage } from '@tendriller/kit/native-page';
@@ -11,6 +12,7 @@ import { createOs, osTopic } from './wasm-os/src/os.mjs';
 
 const COMMONS_MACHINE = 'commons';
 const COMMONS_SOURCE = 'source/commons';
+const TENDRIL_BUILD_WASM_PATH = resolve(import.meta.dirname, 'wasm-os/artifacts/tendril-build.wasm');
 
 export async function initializePage(context, { groups = null, browserFirst = false, ownerGrant, access, paranoid } = {}) {
   const prepared = await prepareHost(context, { definition });
@@ -49,6 +51,19 @@ async function setUpMachine(context) {
       const bound = app.session.authority?.latest().registers.bindings?.has(topic);
       if (!bound) {
         await createOs(app, { name: COMMONS_MACHINE, domain: 'os', drive: 'vfs', claimedAccounts: true });
+      }
+      // Pre-install `/pkg/tendril-build` (Oxc Wasm) and `/pkg/tendriller-sdk` (shared `/_tendril/sdk/*`
+      // importmap) so any user or agent in Commons can compile and publish pages right from the browser!
+      if (existsSync(TENDRIL_BUILD_WASM_PATH)) {
+        await installSandboxBuilder(app, {
+          topic,
+          domain: 'os',
+          wasmBytes: new Uint8Array(readFileSync(TENDRIL_BUILD_WASM_PATH)),
+        });
+        const osState = await app.query(topic, null).catch(() => null);
+        if (!osState?.packages?.['tendriller-sdk']) {
+          await installTendrillerSdkPackage(app, { topic, domain: 'os', baseUrl: '/_tendril/sdk' });
+        }
       }
       // Unlock 3 (Self-Hosting Pages): bind a CAS-native Git source repo (`source/commons`) in
       // domain `os` so users & agents can `git init/commit/push` directly from the browser shell.

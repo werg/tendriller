@@ -227,6 +227,19 @@ test('Commons multi-user E2E: signed-out gating, owner home/wall/local-branch, g
     await ownerTab.waitForFunction(() => /0 unpublished local commands/u.test(document.getElementById('machine-state')?.textContent ?? ''), null, { timeout: 30_000 });
     assert.equal(await ownerTab.locator('#transcript .entry', { hasText: 'discard-local-only' }).count(), 0);
 
+    // In-browser self-hosting flow: scaffold a TypeScript app on /mnt, compile it inside the
+    // browser's own `os/commons` Wasm OS via `/pkg/tendril-build` (Oxc Wasm), and verify the
+    // freshly compiled bundle boots live in-browser against served `/_tendril/sdk/*`!
+    await ownerTab.locator('#builder-panel').waitFor({ state: 'visible', timeout: 30_000 });
+    await ownerTab.locator('#scaffold-app').click();
+    await ownerTab.waitForFunction(() => /starter written/u.test(document.getElementById('build-status')?.textContent ?? ''), null, { timeout: 60_000 });
+    await ownerTab.locator('#build-app').click();
+    await ownerTab.waitForFunction(() => /treeRoot:\s*cas:sha256-[a-f0-9]{64}/u.test(document.getElementById('build-output')?.textContent ?? ''), null, { timeout: 60_000 });
+    await ownerTab.locator('#build-preview-frame').waitFor({ state: 'visible', timeout: 30_000 });
+    const previewFrame = ownerTab.frameLocator('#build-preview-frame');
+    await previewFrame.locator('#app-title', { hasText: 'Built in-browser by ada (Oxc Wasm)' }).waitFor({ timeout: 60_000 });
+    await previewFrame.locator('#app-meta', { hasText: 'liveView=function' }).waitFor({ timeout: 30_000 });
+
     // 3. Signed-in Guest Visitor (`acct:bob@example.test`, non-plain account ID):
     //    finger ada, claim /home/bob, run real Wasm-OS command writing /shared/bob.txt, verify convergence
     //    to Ada's tab, and verify refusal when trying to write into /home/ada.
