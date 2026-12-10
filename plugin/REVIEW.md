@@ -126,7 +126,7 @@ explicit item ID. There is no deletion or reset command.
 
 Extract the plugin ZIP's `review/` directory into a private directory. It
 contains the review app (`review-app.mjs`, `review-domain.mjs`,
-`review-assistant.mjs`, `review-local.mjs`, `review-setup.mjs`, `review-agent.mjs`), the signed page sources
+`review-local.mjs`, `review-setup.mjs`, `review-agent.mjs`), the signed page sources
 (`review-page.mjs`, `review-worker.mjs`, `review-index.html`) and `support/`,
 the canonical public starter helpers copied byte-for-byte. For a source checkout,
 `installReviewFixtureSources` in `scripts/review/fixture.mjs` prepares the same
@@ -153,8 +153,9 @@ checkpoint, then install `esbuild` for the one-time page build
    `node review-app.mjs publish` to prepare publication with the shared key and
    publish the complete signed page **before** the owner browser key exists. The
    page is browser-first: `init` creates no agent device, root, membership or
-   data key. The build also emits the signed `domain.js` bundle from which hosted
-   MCP runs the declared `checklist` query and `completeItem` command.
+   data key. Hosted MCP runs the declared `checklist` query and `completeItem`
+   command from the application definition the owner's browser (or agent) states
+   for the page (`_tendril/log/definition`) once it opens the page.
 3. The owner signs in with the static test-account form and opens the page. Its
    browser creates the page's signed descriptor, genesis membership and data key
    locally; the checklist works with no native process. Later owner-account
