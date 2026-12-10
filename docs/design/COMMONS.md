@@ -1,8 +1,8 @@
 # The commons: one shared computer on a log, with no agents
 
-> **Status:** in progress. The commons template (`docs/tutorial/templates/commons`) has the shared
-> machine and homes. Live sessions in the browser, owned sessions, Git and hooks below are designed,
-> not built. The agent-hosted `linux-lobby` and `linux-sandbox` templates were removed. They
+> **Status:** in progress, not yet run end to end in a browser. Built: the commons template
+> (`docs/tutorial/templates/commons`) with the shared machine, homes, submitter-run commands and
+> owned sessions. Designed, not built: live browser VMs, Git per-user branches and hooks. The agent-hosted `linux-lobby` and `linux-sandbox` templates were removed. They
 > are to be rebuilt on this model.
 
 ## Principles
@@ -70,19 +70,13 @@
   `access=user`, so each uid attaches separately (`Tattach.nUname`, decoded in
   `virtio-9p/src/protocol.mjs`).
 
-## Sessions as your own machine (vm topic change needed)
+## Sessions as your own machine (built)
 
-- `run { session }` keeps a machine's memory between operations; `promote` makes a session the
-  image.
-- Today any writer may continue, end or promote any session, and `promote`/`image` replace the
-  image for everyone. Needed in chronolog-os `packages/vm/src/machine-host/vm-topic.mjs`:
-  - a session is owned by its creator's principal; only they continue or end it;
-  - `promote` and `image` need an administrator.
-
-  Then "your own machine" is your session on the shared computer, and no new topic binding (which
-  needs an administrator) is required.
-- The commons page should offer "keep my machine" (a session named after the user) next to fresh
-  runs.
+- `run { session }` keeps a machine's memory between operations. A session is its creator's
+  (chronolog-os 5e78a02): only they run in it or end it (`vm:not_your_session`). `promote` and
+  `image` need an administrator (`vm:admin_only`).
+- The commons page's "my session" mode runs in the session named after your Linux user, so your
+  own machine on the shared computer needs no topic binding (which would need an administrator).
 
 ## Hooks (shared scripts woken by other operations)
 
@@ -121,6 +115,6 @@ Plan:
   earlier 12 s didn't reproduce.
 - With submitters executing, the run happens before the fact is sent (in-fact claim), so others
   see the result as soon as the fact syncs.
-- Chronolog's `LogApplicationSession.submit` needs to pass `attest` through to
-  `authorCommand({ attest })`, so a tab's claim rides in its own fact, not a later claims-only
-  fact.
+- `LogApplicationSession.submit({ attest })` (Chronolog b1371066; default: the session's
+  `derive.attest`) carries the tab's claim in its own fact, not in a later claims-only fact.
+  Tendriller pins it.
