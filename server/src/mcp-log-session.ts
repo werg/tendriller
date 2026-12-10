@@ -12,8 +12,10 @@ import {
   LogApplicationSession,
   MemoryBytesStore,
   QuickJsSandbox,
+  createBuiltinRuntime,
   createLogIdentity,
-  createSqliteCasDriver,
+  machineProvider,
+  sqliteProvider,
 } from '@chronolog/peer-session/log-service';
 import { HttpError } from './http';
 import { asBytes } from './bytes';
@@ -58,13 +60,20 @@ async function enterHostedRun(t: Tendril, inputs: string): Promise<void> {
   await t.ctx.storage.sync();
 }
 
-let sqliteDriver: ReturnType<typeof createSqliteCasDriver> | undefined;
+/**
+ * The isolate's heavy builtins, shared by every hosted session it runs: SQLite-CAS from the Worker's
+ * statically injected module (no fetch), set up only when a page's program first imports it.
+ */
+let hostedBuiltins: ReturnType<typeof createBuiltinRuntime> | undefined;
+const isolateBuiltins = () => (hostedBuiltins ??= createBuiltinRuntime({
+  providers: [sqliteProvider({ module: sqliteCasWasm }), machineProvider()],
+  // Nothing to prefetch in a request's isolate: a hosted call loads what its programs need
+  prefetch: false,
+}));
 
-/** A reducer sandbox over the Worker's static QuickJS and SQLite modules, as hosted sessions run programs. */
-export async function hostedReducerSandbox(): Promise<QuickJsSandbox> {
-  sqliteDriver ??= createSqliteCasDriver({ wasmModule: sqliteCasWasm });
-  const driver = await sqliteDriver.catch(error => { sqliteDriver = undefined; throw error; });
-  return new QuickJsSandbox({ wasmModule: quickJsWasm, sqliteDriver: driver });
+/** A reducer sandbox over the Worker's static QuickJS module and its builtins, as hosted sessions run programs. */
+export function hostedReducerSandbox(): QuickJsSandbox {
+  return new QuickJsSandbox({ wasmModule: quickJsWasm, builtins: isolateBuiltins() });
 }
 
 function prefixUpperBound(prefix: string): string {
@@ -111,15 +120,14 @@ export async function withHostedLogSession<T>(
 
   const service = logServiceHost(t).service;
   await enterHostedRun(t, `${logId}:${row.grant_id}:${[...saved.values()].sort().join('').length}:${await digestHex(new TextEncoder().encode([...saved].sort().join()))}`);
-  sqliteDriver ??= createSqliteCasDriver({ wasmModule: sqliteCasWasm });
-  const driver = await sqliteDriver.catch(error => { sqliteDriver = undefined; t.db.del(HOSTED_RUN_KEY); throw error; });
   const app = await LogApplicationSession.open({
     genesis: await service.genesisOf(logId),
     identity,
     host: service,
     store,
-    sqliteDriver: driver,
-    sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm, sqliteDriver: driver }),
+    builtins: isolateBuiltins(),
+    sandbox: hostedReducerSandbox(),
+    prefetch: false,
     syncIntervalMs: 0,
     // As the page's devices write: public commands to the page's fork family
     writeTarget: 'family',

@@ -12,6 +12,8 @@
 //   (runtime/src/prestart.ts).
 // Only resources the document itself consumes are preloaded. The Worker graph is not: a document
 // preload never satisfies a Worker's own module fetch, so it would be "preloaded but not used".
+// A heavy builtin's WASM (`builtins`: SQLite-CAS) is loaded on demand: the document preloads and
+// compiles it only for a page whose programs use it (log-builtins.ts), never for every page.
 
 /** Published path of the build's boot hints (`tendriller-boot/v1`). */
 export const BOOT_HINTS_PATH = "tendriller-boot.json";
@@ -34,6 +36,11 @@ export interface BootHints {
   /** WASM the Worker compiles at start; the runtime compiles these from the document. */
   wasm: string[];
   /**
+   * WASM of heavy builtins the Worker loads when a program first needs one, by builtin
+   * (`chronolog:sqlite`). Preloaded and compiled from the document only for a page that uses it.
+   */
+  builtins: Partial<Record<LazyBuiltin, string>>;
+  /**
    * The Worker's first module wave (worker.mjs and its static imports), sent as `rel=prefetch`:
    * the fetch fills the HTTP cache that the Worker's own module fetches then hit (these files are
    * immutable), so the wave downloads beside the document's instead of after worker.mjs. Not
@@ -44,6 +51,10 @@ export interface BootHints {
 }
 
 type FileInfo = { path: string; type: string; size: number };
+
+/** Builtins whose WASM a page's Worker loads on demand. */
+export type LazyBuiltin = "chronolog:sqlite";
+const LAZY_BUILTINS: readonly LazyBuiltin[] = ["chronolog:sqlite"];
 
 const javascript = (type: string) => /^(?:text|application)\/javascript\b/i.test(type);
 const isJson = (type: string) => /^application\/(?:[\w.+-]+\+)?json\b/i.test(type);
@@ -71,9 +82,28 @@ export function parseBootHints(text: string, files: ReadonlyMap<string, FileInfo
     ...(worker ? { worker } : {}),
     // WASM is compiled from the document only for a page that has a Worker to hand it to.
     wasm: worker ? list(value.wasm, info => /\.wasm$/i.test(info.path), MAX_WASM) : [],
+    builtins: worker ? lazyBuiltins(value.builtins, path => file(path, info => /\.wasm$/i.test(info.path))) : {},
     workerModules: worker ? list(value.workerModules, info => javascript(info.type), MAX_WORKER_MODULES) : [],
   };
   return hints.configuration || hints.modules.length || hints.worker ? hints : null;
+}
+
+function lazyBuiltins(raw: unknown, wasmFile: (path: unknown) => string | undefined): Partial<Record<LazyBuiltin, string>> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out: Partial<Record<LazyBuiltin, string>> = {};
+  for (const name of LAZY_BUILTINS) {
+    const path = Object.hasOwn(raw, name) ? wasmFile((raw as Record<string, unknown>)[name]) : undefined;
+    if (path) out[name] = path;
+  }
+  return out;
+}
+
+/** The lazy builtins' WASM a page whose programs use `used` builtins compiles from the document. */
+function usedBuiltinWasm(hints: BootHints, used: readonly string[]): string[] {
+  // Hints a version stored before `builtins` existed have none
+  const builtins = hints.builtins ?? {};
+  return LAZY_BUILTINS.filter(name => used.includes(name) && builtins[name]).map(name => builtins[name]!)
+    .filter(path => !hints.wasm.includes(path));
 }
 
 const encodePath = (path: string) => path.split("/").map(encodeURIComponent).join("/");
@@ -86,17 +116,20 @@ const encodePath = (path: string) => path.split("/").map(encodeURIComponent).joi
  * scripts, which a `<script type=module>` consumes and which Cloudflare's 103 Early Hints carry
  * (it drops `modulepreload`).
  */
-export function bootLinks(hints: BootHints, publicationBase: string): string[] {
+export function bootLinks(hints: BootHints, publicationBase: string, usedBuiltins: readonly string[] = []): string[] {
   const url = (path: string) => `<${publicationBase}${encodePath(path)}>`;
   return [
     ...(hints.configuration ? [`${url(hints.configuration)}; rel=preload; as=fetch; crossorigin`] : []),
     ...hints.modules.map(path => `${url(path)}; rel=preload; as=script; crossorigin`),
-    ...hints.wasm.map(path => `${url(path)}; rel=preload; as=fetch; crossorigin`),
+    ...[...hints.wasm, ...usedBuiltinWasm(hints, usedBuiltins)].map(path => `${url(path)}; rel=preload; as=fetch; crossorigin`),
     ...hints.workerModules.filter(path => !hints.modules.includes(path)).map(path => `${url(path)}; rel=prefetch`),
   ];
 }
 
-/** What the page runtime needs to start the Worker early (`__TENDRIL__.boot`). */
-export function runtimeBoot(hints: BootHints): { worker: string; wasm: string[] } | undefined {
-  return hints.worker ? { worker: hints.worker, wasm: hints.wasm } : undefined;
+/**
+ * What the page runtime needs to start the Worker early (`__TENDRIL__.boot`): the Worker and the
+ * WASM it compiles from the document, including a lazy builtin's when the page's programs use it.
+ */
+export function runtimeBoot(hints: BootHints, usedBuiltins: readonly string[] = []): { worker: string; wasm: string[] } | undefined {
+  return hints.worker ? { worker: hints.worker, wasm: [...hints.wasm, ...usedBuiltinWasm(hints, usedBuiltins)] } : undefined;
 }

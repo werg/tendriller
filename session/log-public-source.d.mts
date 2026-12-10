@@ -11,6 +11,6 @@ export declare function openPublicSource(pageUrl: string, options?: {
   readonly fetch?: typeof fetch;
   readonly store?: unknown;
   readonly sandbox?: unknown;
-  readonly sqliteDriver?: unknown;
+  readonly builtins?: unknown;
   readonly checkpoints?: { readonly trust?: 'admins' | 'none' };
 }): Promise<{ readonly logId: string; readonly app: LogApplicationSession; readonly session: PublicSourceSession; sync(): Promise<void>; close(): Promise<void> }>;

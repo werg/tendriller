@@ -59,7 +59,10 @@ const endpointOf = value => value ? { ...pick(value,['ownerInstanceId','endpoint
 /** Preserve the exact underlying code while mapping it to a concrete safe action. */
 export function diagnosticFinding(error, { scope = {}, state = {}, severity = 'error' } = {}) {
   const known = value => Object.hasOwn(actions, value) || Object.hasOwn(aliases, value) || specificNextAction(value) !== null;
-  const candidate = typeof error === 'string' ? error : error?.code ?? (typeof error?.message === 'string' && known(error.message) ? error.message : undefined);
+  // Chronolog often raises `Error('CODE')` or `Error('CODE: detail')` (`CODE:detail`) with no `code`
+  const leading = typeof error?.message === 'string' ? /^([A-Z][A-Z0-9_]{3,95}):/u.exec(error.message)?.[1] : undefined;
+  const candidate = typeof error === 'string' ? error : error?.code ??
+    (typeof error?.message === 'string' && known(error.message) ? error.message : leading !== undefined && known(leading) ? leading : undefined);
   const code = typeof candidate === 'string' && (/^[A-Za-z][A-Za-z0-9_]{0,95}$/u.test(candidate) || OUTCOME_CODE.test(candidate)) ? candidate : 'DIAGNOSTIC_UNAVAILABLE';
   const mapped = aliases[code] ?? code;
   const transportCauses = transportCauseSummary(error);

@@ -520,7 +520,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
           author: { name: conn.handle || 'Tendriller MCP', email: `${handle}@tendriller.local`, timestampSec: Math.floor(Date.now() / 1000), tzOffset: '+0000' },
           // Loaded as the page log runs programs, in a sandbox over the Worker's static modules
           dryRunReducer: async (path: string, code: string) => {
-            const sandbox = await hostedReducerSandbox();
+            const sandbox = hostedReducerSandbox();
             try {
               const dry = await checkReducerModule({ specifier: `@app/${path}`, source: code, sandbox });
               if (!dry.ok) throw Object.assign(new Error(`Reducer dry-run failed for ${path}: ${dry.error}`), { code: 'reducer_dry_run_failed' });

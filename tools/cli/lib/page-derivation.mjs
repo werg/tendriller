@@ -32,7 +32,7 @@ let chronolog;
 const kernel = () => chronolog ??= Promise.all([import('@chronolog/peer-session/kernel'), import('@tendriller/core/source')])
   .then(([k, source]) => ({ ...k, readPublicSourceTree: source.readPublicSourceTree }));
 
-export const PAGE_BUILD_PROTOCOL = 'tendriller-page-build/v1';
+export const PAGE_BUILD_PROTOCOL = 'tendriller-page-build/v2';
 export const PAGE_LOCK_FORMAT = 'tendriller-page-lock/v1';
 
 const encoder = new TextEncoder();
@@ -116,8 +116,16 @@ function sessionChunks(outputs, entry) {
   }
   return [...loaded].filter(path => !initial.has(path)).sort();
 }
+/** WASM of a heavy builtin the Worker loads only when a program needs it (never compiled at start). */
+const LAZY_BUILTIN_WASM = Object.freeze({ 'chronolog:sqlite': /(?:^|\/)sqlite-cas-[^/]*\.wasm$/u });
+
+/**
+ * The Worker's static module graph from `entry`: its modules, the WASM it compiles at start
+ * (`wasm`), and the WASM of builtins it loads on demand (`builtins`, by builtin name). The host
+ * preloads a builtin's WASM only for a page whose programs use it (server/src/log-builtins.ts).
+ */
 function staticGraph(outputs, entry, eager) {
-  const seen = new Set(), wasm = new Set();
+  const seen = new Set(), wasm = new Set(), builtins = {};
   for (const stack = [entry, ...eager]; stack.length;) {
     const path = stack.pop();
     if (seen.has(path) || !outputs.has(path)) continue;
@@ -125,11 +133,15 @@ function staticGraph(outputs, entry, eager) {
     for (const item of outputs.get(path).imports ?? []) {
       if (item.external) continue;
       if (item.kind === 'import-statement') stack.push(outPath(item.path));
-      else if (item.kind === 'file-loader' && item.path.endsWith('.wasm')) wasm.add(outPath(item.path));
+      else if (item.kind === 'file-loader' && item.path.endsWith('.wasm')) {
+        const file = outPath(item.path), lazy = Object.keys(LAZY_BUILTIN_WASM).find(name => LAZY_BUILTIN_WASM[name].test(file));
+        if (lazy) builtins[lazy] = file;
+        else wasm.add(file);
+      }
     }
   }
   const modules = [...seen].filter(p => p.endsWith('.mjs'));
-  return { modules: [entry, ...modules.filter(p => p !== entry).sort()], wasm: [...wasm].sort() };
+  return { modules: [entry, ...modules.filter(p => p !== entry).sort()], wasm: [...wasm].sort(), builtins: sortKeys(builtins) };
 }
 
 const escapeHtml = value => String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -223,7 +235,7 @@ export async function runPageBuild({ files, lock, params }, { esbuild }) {
   const graph = staticGraph(workerOutputs, 'worker.mjs', eager);
   out.set(BOOT_HINTS_FILE, encoder.encode(JSON.stringify({
     format: 'tendriller-boot/v1', document: 'index.html', configuration: 'configuration.json', modules,
-    worker: 'worker.mjs', wasm: graph.wasm, workerModules: graph.modules,
+    worker: 'worker.mjs', wasm: graph.wasm, builtins: graph.builtins, workerModules: graph.modules,
   }) + '\n'));
   // Key order is canonical: params round-trip through the drv node's canonical CBOR.
   out.set('configuration.json', encoder.encode(JSON.stringify(sortKeys(params.configuration), null, 2) + '\n'));
@@ -562,9 +574,8 @@ ${themeTag}${iconTag}${appleIconTag}${mapTag}${preloadTags}
 `;
 }
 
-const PRIVATE_GENERIC_WORKER_SOURCE = `import sqliteCasWasmUrl from '@chronolog/peer-session/sqlite-cas.wasm';
-import { servePageWorker } from '@tendriller/kit/helpers/page-worker';
-servePageWorker({ sqliteWasmUrl: sqliteCasWasmUrl });
+const PRIVATE_GENERIC_WORKER_SOURCE = `import { servePageWorker } from '@tendriller/kit/helpers/page-worker';
+servePageWorker();
 `;
 
 const PRIVATE_SHELL_SOURCE = `import { openBrowserOwner } from '@tendriller/core/browser-owner';
@@ -831,6 +842,7 @@ export async function buildTwoLayerPrivatePage({
     modules: allPreloads,
     worker: 'worker.mjs',
     wasm: graph.wasm,
+    builtins: graph.builtins,
     workerModules: graph.modules,
   }) + '\n'));
 

@@ -34,7 +34,10 @@ export interface OpenLogPageOptions {
   readonly imports?: Readonly<Record<string, string>>;
   readonly topics?: Readonly<Record<string, PageTopicBinding>>;
   readonly privateLog?: boolean;
-  readonly sqliteDriver?: unknown;
+  /** The device's heavy-builtin runtime (`createBuiltinRuntime`); default: the session's own. */
+  readonly builtins?: unknown;
+  /** Builtins to prefetch at boot, or `false` to turn prefetch hints off. */
+  readonly prefetch?: readonly string[] | false;
   readonly sandbox?: unknown;
   readonly fetch?: typeof fetch;
   readonly signal?: AbortSignal;

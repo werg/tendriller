@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { MessageChannel } from 'node:worker_threads';
 import {
-  LogApplicationSession, LogService, MemoryBytesStore, createLog, createLogIdentity, createSqliteCasDriver, serveLogApplication,
+  LogApplicationSession, LogService, MemoryBytesStore, createLog, createLogIdentity, serveLogApplication,
 } from '@chronolog/peer-session/log-service';
 import { connectPageOwner } from '../../session/native.mjs';
 import { sourceExtensions } from '../../session/log-source.mjs';
@@ -43,7 +43,7 @@ async function privatePage(t) {
   const owner = createLogIdentity();
   const group = Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, '0')).join('');
   const genesis = await createLog(host, { creator: owner, domains: [{ domain: 'app', label: group, isDefaultDomain: true, topics: ['notes', PAGE_SOURCE_TOPIC], order: 'authored' }] });
-  const app = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), sqliteDriver: await createSqliteCasDriver(), syncIntervalMs: 0 });
+  const app = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0 });
   await app.sync();
   const { port1, port2 } = new MessageChannel();
   const source = sourceExtensions(app);

@@ -29,8 +29,8 @@ const until = async (check, label, timeoutMs = 30_000) => {
 /** A page with its owner's device and a second member's (an agent account), both synced. */
 async function twoMembers(t) {
   const host = pageLogHost();
-  const owner = await host.open({ ...PAGE, sql: false });
-  const agent = await host.open({ ...PAGE, account: 'agent:scribe', sql: false });
+  const owner = await host.open({ ...PAGE });
+  const agent = await host.open({ ...PAGE, account: 'agent:scribe' });
   await host.syncAll();
   await until(() => owner.app.isReader(agent.app.publicKeyHex) && agent.app.isReader(owner.app.publicKeyHex), 'both members');
   t.after(() => host.close());

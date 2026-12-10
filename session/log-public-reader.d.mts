@@ -24,7 +24,7 @@ export declare function openPublicLog(pageUrl: string | URL, logId: string, opti
   /** Where the reader keeps its verified state (default in memory). */
   readonly store?: unknown;
   readonly sandbox?: unknown;
-  readonly sqliteDriver?: unknown;
+  readonly builtins?: unknown;
   /** As for `LogApplicationSession.open`: `{ trust: 'none' }` replays from the genesis instead of starting from a checkpoint. */
   readonly checkpoints?: { readonly trust?: 'admins' | 'none'; readonly publishEvery?: number };
 }): Promise<PublicLogReader>;

@@ -5,7 +5,7 @@
 // (server/src/page-names.ts) are kept in memory here.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { LogService, MemoryBytesStore, createLogIdentity, createLogServiceHandler, createSqliteCasDriver } from '@chronolog/peer-session/log-service';
+import { LogService, MemoryBytesStore, createLogIdentity, createBuiltinRuntime, createLogServiceHandler } from '@chronolog/peer-session/log-service';
 import { openLogPage } from '../../session/log-page.mjs';
 import { admissionExtensions, pageOwnerExtensions } from '../../session/log-admission.mjs';
 import { guestDisplayName, joinDisplayName, nameExtensions, pageNameTarget } from '../../session/log-names.mjs';
@@ -56,13 +56,13 @@ function namesHost({ owner = 'acct:owner' } = {}) {
     if (new URL(request.url).pathname === '/_tendril/log/openLog' && res.ok) logId = JSON.parse(await res.clone().text()).result?.logId ?? logId;
     return res;
   };
-  let sqlite = null;
+  const builtins = createBuiltinRuntime();
   return {
     accounts, choices,
     async open(account, { store = new MemoryBytesStore(), privateLog = false } = {}) {
       return openLogPage({
         base: BASE, store, imports: book, topics, privateLog, fetch, webSocket: false, syncIntervalMs: 0,
-        sqliteDriver: await (sqlite ??= createSqliteCasDriver()),
+        builtins,
         pageInfo: async () => ({ logId, sequencerPublicKeyHex: identity.publicKeyHex, accountId: account,
           role: account === owner ? 'owner' : account ? 'guest' : null, ...(account ? { name: info(account) } : {}) }),
         attest: async deviceHex => service.issueJoinAttestation(logId, { deviceHex, accountId: account, issuedAtMs: Date.now() }),

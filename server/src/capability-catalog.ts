@@ -70,7 +70,7 @@ const capabilities = [
     owner: 'Chronolog chronolog:sqlite (sqlite-cas.wasm) + chronolog/rls', availability: 'provided',
     imports: ['@chronolog/peer-session'],
     api: ['chronolog:sqlite', 'chronolog/sql', 'chronolog/rls', 'applyRls'], guide: '/docs/STATE_MODELS.md', example: 'templates/inventory/; templates/knowledge/',
-    boundary: 'Portable sqlite-cas.wasm (stock SQLite + FTS5 + sqlite-vec over 4 KiB Merkle-paged CAS) with kernel-bound actor()/op_id()/op_time()/chronolog_can()/chronolog_topic_query(), UTC timestamps, a 3-mode authorizer, dynamic user tables and write-time RLS. A page passes sqliteWasmUrl to its Worker; the agent program and hosted MCP load the engine themselves. Row-level private groups are not on the page log.' },
+    boundary: 'Portable sqlite-cas.wasm (stock SQLite + FTS5 + sqlite-vec over 4 KiB Merkle-paged CAS) with kernel-bound actor()/op_id()/op_time()/chronolog_can()/chronolog_topic_query(), UTC timestamps, a 3-mode authorizer, dynamic user tables and write-time RLS. Every page Worker, the agent program and hosted MCP load it the first time a program needs it (lazy builtins); the host preloads it only for pages whose programs use SQL. Row-level private groups are not on the page log.' },
   { id: 'reactive-view', title: 'Coherent reactive application views',
     keywords: ['refresh', 'SSE', 'state fetching', 'subscription', 'render', 'stale read'],
     owner: 'Session plus application-owned starter helper', availability: 'provided-with-example',

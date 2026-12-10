@@ -297,7 +297,7 @@ export function watchAccountRoles(app, refreshRoles, { delayMs = 2_000, onError 
  *   (and `restoreError` when its restore failed); one that did not throws `PAGE_LOG_AWAITING_RESTORE`.
  */
 export async function openLogPage({
-  base, store, imports, topics, privateLog = true, sqliteDriver, sandbox, fetch: doFetch = fetch, signal, syncIntervalMs,
+  base, store, imports, topics, privateLog = true, builtins, prefetch, sandbox, fetch: doFetch = fetch, signal, syncIntervalMs,
   identity: givenIdentity, pageInfo, attest, openLog, webSocket, definition, stateDefinition, inviteEmail: givenInviteEmail, homeSeal: givenHomeSeal,
   homeSource: givenHomeSource, rosterSource: givenRosterSource, groups: givenGroups, forkSeed, fetchName: givenFetchName,
 } = {}) {
@@ -394,7 +394,8 @@ export async function openLogPage({
     writeTarget: 'family',
     // A page whose log was handed to another service follows it there (the takeover names it)
     resolveService: endpoint => connectLogService(endpoint, { fetch: pageFetch, ...(webSocket !== undefined ? { webSocket } : {}) }),
-    ...(sqliteDriver ? { sqliteDriver } : {}),
+    ...(builtins ? { builtins } : {}),
+    ...(prefetch !== undefined ? { prefetch } : {}),
     ...(sandbox ? { sandbox } : {}),
     ...(syncIntervalMs !== undefined ? { syncIntervalMs } : {}),
   });

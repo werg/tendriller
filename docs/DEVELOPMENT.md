@@ -41,8 +41,9 @@ the log state it kept; materialization then warms independently of the first com
 query and folds facts received from the log service. The fold is therefore not guaranteed
 to stay idle until the page asks for data, and `session.status` reports its actual phase.
 The public `/browser` import contains the page facade; `/worker` contains the protocol
-owner. Pass the optional SQL engine (`sqlite-cas.wasm`) to `servePageWorker` as `sqliteWasmUrl`
-only when the page uses it, and keep it out of a page's eager import graph.
+owner. Heavy builtins (SQLite-CAS, the Linux machine) load the first time a program needs one
+(Chronolog's `createBuiltinRuntime`); the host announces them for pages whose programs use them
+(`server/src/log-builtins.ts`), and no page imports their WASM eagerly.
 
 `@tendriller/core` publishes host/participant and browser contracts. The runtime archive contains exact code/assets plus kernel and voice declarations. The engine exports the generic Worker, its Durable Object classes (`TendrilS21`, `AdmissionS21`, `AgentHubS21`), account schema and public test fixture. Tools are a separate self-contained Node archive with `tendril` and `tendril-preview` executables and preview/pack/session exports.
 

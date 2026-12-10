@@ -22,7 +22,7 @@ const HEX64 = /^[0-9a-f]{64}$/u;
  * `https://<id>.<pages>/`) and verify it up to the host's latest statement.
  *
  * Options: `fetch` (credentials are always omitted), `store` (a bytes store the reader keeps its
- * verified state in; default in memory), `sandbox` / `sqliteDriver` (to fold the log's programs,
+ * verified state in; default in memory), `sandbox` / `builtins` (to fold the log's programs,
  * as for `LogApplicationSession.open`), `checkpoints` (as for `LogApplicationSession.open`).
  *
  * Returns `{ logId, genesis, app, sync(), familyFacts(after, limit), releases(), close() }`:
@@ -32,7 +32,7 @@ const HEX64 = /^[0-9a-f]{64}$/u;
  *   `app.fetchFamilyFacts` (async; reaches before the reader's checkpoint by fetching).
  * - `releases()`: the page's settled releases (the authority's `releases` register), or `null`.
  */
-export async function openPublicLog(pageUrl, logId, { fetch: doFetch = globalThis.fetch, store, sandbox, sqliteDriver, checkpoints } = {}) {
+export async function openPublicLog(pageUrl, logId, { fetch: doFetch = globalThis.fetch, store, sandbox, builtins, checkpoints } = {}) {
   if (!HEX64.test(logId ?? '')) throw refused('PUBLIC_LOG_ID_INVALID', 'A public log is named by its 64-hex log id.');
   const host = connectLogService(new URL('_tendril/log', pageUrl).href, {
     fetch: (input, init = {}) => doFetch(input, { ...init, credentials: 'omit', cache: 'no-store' }),
@@ -52,7 +52,7 @@ export async function openPublicLog(pageUrl, logId, { fetch: doFetch = globalThi
     identity: createLogIdentity({}),
     syncIntervalMs: 0,
     ...(sandbox ? { sandbox } : {}),
-    ...(sqliteDriver ? { sqliteDriver } : {}),
+    ...(builtins ? { builtins } : {}),
     ...(checkpoints ? { checkpoints } : {}),
   });
   const sync = () => app.sync();

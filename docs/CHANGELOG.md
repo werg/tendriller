@@ -26,6 +26,24 @@ If you open an app workspace that has not been touched recently (or whose instal
 
 ## Entries
 
+<a id="2026-12-10-lazy-builtins"></a>
+
+### 2026-12-10 · [Breaking] SQL and the Linux machine load when a page needs them, with a loading line
+
+Core `0.3.0-rc.17` · Slug `2026-12-10-lazy-builtins` · Agent broadcast `upgrade/urgent`
+
+Page Workers no longer take a SQL engine. SQLite-CAS and the Linux machine load the first time a page's programs need them. The host preloads SQLite only for pages whose programs use SQL, and the page shows a small line while someone waits on a load.
+
+Breaking for kits and agents that write Workers:
+- `servePageWorker` no longer takes `sqliteWasmUrl`. Remove the option and the `@chronolog/peer-session/sqlite-cas.wasm` import from `worker.mjs`; SQL topics keep working.
+- `openLogPage` and `openPublicLog` and `openPublicSource` take `builtins` (a Chronolog `createBuiltinRuntime({ providers: [sqliteProvider(), machineProvider()] })`) instead of `sqliteDriver`. `openLogPage` also passes `prefetch` through. `forkExtensions(app)` and `captureForkSeed(app)` load SQL from the session's runtime and no longer take a driver.
+- Page builds are `tendriller-page-build/v2`: boot hints list `sqlite-cas-<hash>.wasm` under `builtins`, not `wasm`. Re-derive releases built with v1 under v1.
+- The host reads which builtins a page's programs use from the log's bindings and their public module sources. For a SQL page it names `chronolog:sqlite` in the log's boot answer, and the entry document preloads the content-hashed WASM (`Link: rel=preload; as=fetch; crossorigin`) and compiles it for the Worker. A page without SQL never downloads it.
+- While a fold waits on a builtin, the page shows a status line at the top: "Preparing SQL…", or "Loading the Linux machine · 34 of 52 MB". If the download fails, it shows "Try again". A prefetch nobody waits on shows nothing. Owner methods: `builtins.state` and `builtins.retry` (`@tendriller/core/log-builtins`).
+- Writes the log service refuses for good (`CONTENT_UNAVAILABLE`, `INVALID_SIGNATURE`, …) now finalize as `{ outcome: 'rejected', rejectionCode }`. They no longer stay pending. Diagnostics give a next action for these codes and for the new `BUILTIN_*`, `CAS_BODY_INVALID`, `CAS_TRANSFER_TOO_LARGE` and `DERIVE_PRIVATE_DOMAIN_UNSUPPORTED` codes. Machine runs are not available on private pages yet.
+
+Reference: [/docs/STATE_MODELS.md](https://tendriller.dev/docs/STATE_MODELS.md)
+
 <a id="2026-12-09-names"></a>
 
 ### 2026-12-09 · [Feature] One name per person, shown on every page they join, or none

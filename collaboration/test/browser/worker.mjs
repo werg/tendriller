@@ -1,5 +1,5 @@
 import { defineApplication, defineCommand, defineQuery } from '@chronolog/peer-session';
-import { IndexedDbBytesStore, QuickJsSandbox, createSqliteCasDriver } from '@chronolog/peer-session/log-service';
+import { IndexedDbBytesStore, QuickJsSandbox, createBuiltinRuntime, fetchWasmModule, machineProvider, sqliteProvider } from '@chronolog/peer-session/log-service';
 import quickjsWasmUrl from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import sqliteWasmUrl from '@chronolog/peer-session/sqlite-cas.wasm';
 import { serveBrowserOwner } from '../../../session/worker.mjs';
@@ -15,7 +15,8 @@ function wasmLoader(url) {
   }).then(bytes => WebAssembly.compile(bytes)));
 }
 const loadQuickJsWasm = wasmLoader(quickjsWasmUrl);
-const loadSqliteWasm = wasmLoader(sqliteWasmUrl);
+// SQLite-CAS loads when a program first needs it, as a page Worker loads it
+const builtins = createBuiltinRuntime({ providers: [sqliteProvider({ load: context => fetchWasmModule(new URL(sqliteWasmUrl, import.meta.url), context) }), machineProvider()] });
 
 const profileId = new URL(import.meta.url).searchParams.get('profile') || 'browser-owner-test';
 const MSG_REDUCER = `
@@ -70,14 +71,12 @@ serveBrowserOwner({
       async openSession({ signal }) {
         const store = await openStore();
         try {
-          const [quickJs, sqliteWasm] = await Promise.all([loadQuickJsWasm(), loadSqliteWasm()]);
-          const sqliteDriver = await createSqliteCasDriver({ wasmModule: sqliteWasm });
-          const sandbox = new QuickJsSandbox({ wasmModule: quickJs, sqliteDriver });
+          const sandbox = new QuickJsSandbox({ wasmModule: await loadQuickJsWasm(), builtins });
           const kept = await store.get(LOG_ID_KEY);
           const { sequencerPublicKeyHex } = await (await fetch(new URL('/fixture/sequencer', self.location.href), { signal })).json();
           const opened = await openLogPage({
             base: new URL('/', self.location.href).href,
-            store, imports: IMPORTS, topics: TOPICS, sandbox, signal, definition,
+            store, imports: IMPORTS, topics: TOPICS, sandbox, builtins, signal, definition,
             // The page's owner device; the first open creates its log
             pageInfo: async () => ({ role: 'owner', logId: kept ? new TextDecoder().decode(kept) : null, accountId: null, sequencerPublicKeyHex }),
             stateDefinition: async () => {},

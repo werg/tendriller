@@ -1,5 +1,5 @@
 // A page's build declaration. Every standard page builds with Tendriller's one pinned page build
-// (`tendriller-page-build/v1`, run by `tendril page build` and `tendril source publish`): the page
+// (`tendriller-page-build/v2`, run by `tendril page build` and `tendril source publish`): the page
 // and Worker bundles, boot hints, configuration.json and index.html, byte-identical on every
 // machine and re-derivable from the published source. A template (or page) declares only what
 // differs: its label, extra public configuration, standalone modules and copied files.

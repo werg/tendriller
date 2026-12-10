@@ -2,6 +2,7 @@ import type { InstallationStatus, RuntimeLocalCopy, RuntimeInstallation } from "
 import type { Bus, TendrilConfig } from "./types";
 import { runtimeMark } from "./perf";
 import { watchNameNotice } from "./name-notice";
+import { watchBuiltinLoading } from "./builtin-loading";
 
 /** Query parameter of a navigation that must reach the host (the service worker never answers it from a saved copy). */
 export const SIGN_IN_PARAM = "_tendril_signin";
@@ -487,6 +488,8 @@ export function createDevice(cfg: TendrilConfig, { bus, installation }: { bus: B
       } catch { /* An owner without admission has no removal to observe. */ }
       // The first time this person is a member here: how others see them, editably (name-notice.ts)
       try { watchNameNotice(extensions); } catch { /* No notice. */ }
+      // While the page waits on SQL or the Linux machine to load: a small line saying so (builtin-loading.ts)
+      try { watchBuiltinLoading(extensions); } catch { /* No line. */ }
     },
   };
 }

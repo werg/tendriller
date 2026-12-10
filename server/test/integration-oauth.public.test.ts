@@ -12,7 +12,7 @@ import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import {
   createSigningIdentity, defineApplication, defineCommand, defineQuery, exportSigningIdentity, hexToBytes,
 } from '@chronolog/peer-session';
-import { MemoryBytesStore as LogMemoryStore, QuickJsSandbox, createSqliteCasDriver } from '@chronolog/peer-session/log-service';
+import { MemoryBytesStore as LogMemoryStore, QuickJsSandbox, createBuiltinRuntime, sqliteProvider } from '@chronolog/peer-session/log-service';
 import { openLogPage } from '../../session/log-page.mjs';
 import { pageOwnerExtensions } from '../../session/log-admission.mjs';
 import { branchExtensions } from '../../session/publication.mjs';
@@ -92,7 +92,7 @@ async function hostedOnLog(f: Awaited<ReturnType<typeof hostFixture>>, issued: {
   const pageOwner = ownerHeaders(f.page.page_url);
   const ownerFetch = (input: RequestInfo | URL, init: RequestInit = {}) =>
     request(String(input instanceof Request ? input.url : input), f.settings, { ...init, headers: { ...pageOwner, ...Object.fromEntries(new Headers(init.headers)) } });
-  const sqliteDriver = await createSqliteCasDriver({ wasmModule: sqliteCasWasm });
+  const builtins = createBuiltinRuntime({ providers: [sqliteProvider({ module: sqliteCasWasm })] });
   const owner = await openLogPage({
     base: f.page.page_url,
     store: new LogMemoryStore(),
@@ -100,8 +100,8 @@ async function hostedOnLog(f: Awaited<ReturnType<typeof hostFixture>>, issued: {
     topics: options.topics,
     definition: options.definition,
     privateLog: options.privateLog ?? true,
-    sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm, sqliteDriver }),
-    sqliteDriver,
+    sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm, builtins }),
+    builtins,
     fetch: ownerFetch,
     syncIntervalMs: 0,
   });
