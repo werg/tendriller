@@ -72,7 +72,7 @@ The tab's `session.status.extensions.history` says whether this device holds the
 
 Starter helpers:
 
-- `zeroRecordState(history, { empty })` in `shared/helpers/persisted-view.mjs` returns what a zero-record view shows: "Joining — waiting for approval", "Syncing existing records…", an offline note for `unknown`, and the page's own empty state only when `current`.
+- `zeroRecordState(history, { empty })` in `shared/helpers/persisted-view.mjs` returns what a zero-record view shows: "Joining — waiting for approval", "Syncing existing records…", an offline note for `unknown`, and the page's own empty state only when `current`. Pass it `currentSnapshotReads(session).historyFor(snapshot)`, not the raw status: a read that began before the host round became current, a copy saved on this device and a provisional presentation of an unverified snapshot can still be painted, but none of them may claim the page is empty. `reads.updateHistory(history)` on each status change and `reads.refresh(live)` on the transition to `current` obtain a read begun after it, also for a page that is genuinely empty.
 - `describeAdmissionStatus` in `shared/connection.mjs` adds `history`, and `syncing: true` with "Syncing existing records…" while a connected device catches up; the connection card stays visible meanwhile.
 
 Local authoring is never blocked by any of these: Save works in every state.
