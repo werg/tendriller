@@ -1,13 +1,39 @@
 // Local stdio MCP server for coding agents. JSON-RPC 2.0 over newline-delimited
 // stdin/stdout, serving every workspace page; each tool names its `page`.
 import { once } from 'node:events';
+import { buildTools, runBuildTool } from './sandbox-build.mjs';
+import { computerTools, isComputerTool, runComputerTool } from './computer-tools.mjs';
 import { discoverLogTools, invokeLogTool } from '@tendriller/core/tool-discovery';
 import { buildPageOnSandbox, inspectPageAst } from '@tendriller/core/sandbox-build';
 
 const PROTOCOL_VERSION = '2025-11-25';
 
 const PAGE = { type: 'string', minLength: 1, maxLength: 64, description: 'Workspace page slug or page id (see pages_list).' };
+const unifiedBuildTools = buildTools.map(tool => tool.name !== 'page_build' ? tool : {
+  name: 'page_build',
+  description: 'Build, lint, or AST-inspect a Tendriller page either from a public Git source commit (ref/engine for page_preview) or directly on-sandbox inside an os/<name> Wasm OS reducer via /pkg/tendril-build (Oxc Wasm). Defaults to preview: true; never publishes.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      ...tool.inputSchema.properties,
+      topic: { type: 'string', minLength: 1, maxLength: 128 },
+      domain: { type: 'string', minLength: 1, maxLength: 64 },
+      pageDir: { type: 'string', minLength: 1, maxLength: 256 },
+      outDir: { type: 'string', minLength: 1, maxLength: 256 },
+      importmapPath: { type: 'string', maxLength: 256 },
+      minify: { type: 'boolean' },
+      lint: { type: 'boolean' },
+      lintOnly: { type: 'boolean' },
+      astPath: { type: 'string', minLength: 1, maxLength: 256 },
+      preview: { type: 'boolean' },
+      sourceFiles: { type: 'object', additionalProperties: { type: 'string' } },
+    },
+    additionalProperties: false,
+  },
+});
 const TOOL_SPECS = [
+  ...unifiedBuildTools,
+  ...computerTools,
   {
     name: 'pages_list',
     description: 'List the workspace pages this agent serves, with their slugs, ids and whether the agent program runs them.',
@@ -34,29 +60,6 @@ const TOOL_SPECS = [
         attest: { anyOf: [{ type: 'boolean' }, { type: 'string', enum: ['deferred'] }] },
       },
       required: ['page', 'topic'],
-      additionalProperties: false,
-    },
-  },
-  {
-    name: 'page_build',
-    description: 'Build, lint, or AST-inspect a Tendriller page 100% on-sandbox inside an os/<name> Wasm OS reducer via /pkg/tendril-build (Oxc Wasm) with zero local esbuild or node_modules. Defaults to preview: true on an isolated ephemeral branch; returns canonical chronolog-tree/v1 treeRoot, files, and reducer lint diagnostics.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        page: PAGE,
-        topic: { type: 'string', minLength: 1, maxLength: 128 },
-        domain: { type: 'string', minLength: 1, maxLength: 64 },
-        pageDir: { type: 'string', minLength: 1, maxLength: 256 },
-        outDir: { type: 'string', minLength: 1, maxLength: 256 },
-        importmapPath: { type: 'string', maxLength: 256 },
-        minify: { type: 'boolean' },
-        lint: { type: 'boolean' },
-        lintOnly: { type: 'boolean' },
-        astPath: { type: 'string', minLength: 1, maxLength: 256 },
-        preview: { type: 'boolean' },
-        sourceFiles: { type: 'object', additionalProperties: { type: 'string' } },
-      },
-      required: ['page'],
       additionalProperties: false,
     },
   },
@@ -417,7 +420,8 @@ export async function handleStdioMcpMessage(pages, message, { signal } = {}) {
     return err(-32600, 'Invalid JSON-RPC request');
   }
   if (message.id === undefined) return null;
-  const lifetime = AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(30_000)]);
+  const timeout = buildTools.some(tool => tool.name === message.params?.name) ? 300_000 : 30_000;
+  const lifetime = AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(timeout)]);
   signal = lifetime;
 
   try {
@@ -504,6 +508,28 @@ export async function handleStdioMcpMessage(pages, message, { signal } = {}) {
           definition: await session.describe().catch(() => null),
           tools,
         });
+      }
+      if (isComputerTool(name)) {
+        const { page, ...input } = args;
+        return toolOk({ page, ...await runComputerTool(session, name, input, { signal }) });
+      }
+      const useDirectSandboxBuild = name === 'page_build' && (
+        typeof args.astPath === 'string' ||
+        args.pageDir !== undefined ||
+        args.outDir !== undefined ||
+        args.sourceFiles !== undefined ||
+        args.topic !== undefined ||
+        args.lintOnly !== undefined ||
+        typeof pages.buildContext !== 'function'
+      );
+      if ((name === 'page_build' && !useDirectSandboxBuild) || name === 'page_preview') {
+        const { page, ...input } = args;
+        const [context, source, publication] = await Promise.all([
+          pages.buildContext(page, signal), import('@tendriller/core/source'), import('@tendriller/core/publication'),
+        ]);
+        return toolOk({ page, ...await runBuildTool(name, input, {
+          context, runtime: pages.runtime, wasm: pages.wasm, repo: source.createSourceRepo(session), session, signal, source, publication,
+        }) });
       }
       if (name === 'page_tool_run') {
         const out = await invokeLogTool(session, {

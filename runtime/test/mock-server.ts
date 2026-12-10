@@ -13,6 +13,7 @@ const runtimeManifest = JSON.parse(asset('manifest.json').toString());
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 export interface MockTendril {
   id: string; version: number; html: string; noSw: boolean;
+  branch?: string;
   /**
    * How the runtime is injected: `sync` (default) a parser-blocking tag; `host` like the host
    * does, a deferred tag followed by the removal gate (server/src/inject.ts); `deferred` the
@@ -33,7 +34,7 @@ export class MockServer {
   /** Page-relative path -> milliseconds its responses are held (a slow download). */
   readonly delays = new Map<string, number>();
   get origin() { return `http://127.0.0.1:${this.port}`; }
-  create(options: Partial<Pick<MockTendril, 'html' | 'noSw' | 'injection'>> = {}): MockTendril {
+  create(options: Partial<Pick<MockTendril, 'html' | 'noSw' | 'injection' | 'branch'>> = {}): MockTendril {
     const page = { id: `page-${this.pages.size + 1}`, version: 1, html: '<main>Owned application</main>', noSw: true,
       files: {}, publications: new Map(), ...options };
     this.pages.set(page.id, page); return page;
@@ -49,6 +50,7 @@ export class MockServer {
       assets: [{ path: 'index.html', sha256: hash(page.html), type: 'text/html' },
         ...Object.entries(files).map(([path, file]) => ({ path, sha256: hash(file.body), type: file.type }))] };
     const cfg = { id: page.id, base, version, documentPath: 'index.html', publication: manifest,
+      ...(page.branch ? { branch: { id: page.branch, base: `${base}~${page.branch}/`, defaultBranch: 'main', readable: ['main', page.branch], isPersonal: false } } : {}),
       application: { id: hash(page.id) }, features: { speech: null, shared_by: 'Fixture' } };
     const html = `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><base href="${publicationBase}"><script>window.__TENDRIL__=${JSON.stringify(cfg)};</script>` +
       (page.noSw ? '<script>window.__TENDRIL_NO_SW__=true</script>' : '') +
@@ -100,7 +102,9 @@ export class MockServer {
       const answer = () => res.writeHead(status, { 'Content-Type': type, 'Cache-Control': 'no-cache', ...headers }).end(body);
       if (delay > 0) setTimeout(answer, delay); else answer();
     };
-    if (!rel || rel === 'index.html') return send(200, 'text/html', this.publication(page).html, { 'X-Tendril-Publication': String(page.version) });
+    if (!rel || rel === 'index.html' || (page.branch && rel === `~${page.branch}/`)) {
+      return send(200, 'text/html', this.publication(page).html, { 'X-Tendril-Publication': String(page.version) });
+    }
     const runtime = `_tendril/runtime/${runtimeManifest.id}/`;
     if (rel.startsWith(runtime)) {
       const path = rel.slice(runtime.length), entry = runtimeManifest.assets.find((item: any) => item.path === path);

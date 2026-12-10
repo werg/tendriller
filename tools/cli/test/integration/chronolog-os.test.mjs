@@ -1,0 +1,184 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+import { resolve } from 'node:path';
+import { runComputerTool } from '../../lib/computer-tools.mjs';
+import { bindingExtensions } from '../../../../session/log-bindings.mjs';
+
+// Run against a built Chronolog OS checkout, including its pinned peer-session and reducers.
+// TENDRIL_SANDBOX_ROOT=../chronolog-os node --experimental-import-meta-resolve --test tools/cli/test/integration/chronolog-os.test.mjs
+const root = pathToFileURL(resolve(process.env.TENDRIL_SANDBOX_ROOT, 'package.json'));
+const load = spec => import(import.meta.resolve(spec, root.href));
+const [
+  { createLog, createLogIdentity, LogApplicationSession, LogService },
+  { serveLogApplication, connectLogApplication }, { MemoryBytesStore }, { seedStandardModules },
+  { createOs, runOnOs }, { bindProcTree }, { default: binaryen },
+] = await Promise.all([
+  '@chronolog/peer-session', '@chronolog/peer-session/log-service', '@chronolog/records', '@chronolog/materializer',
+  './packages/wasm-os/src/os.mjs', './packages/wasm-os/src/proc-tree.mjs', 'binaryen',
+].map(load));
+
+test('local computer operations on real owner', async t => {
+  const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
+  const identity = createLogIdentity({ accountId: 'alice' });
+  const genesis = await createLog(host, {
+    creator: identity,
+    domains: [{ domain: 'os', label: 'public', isDefaultDomain: true, topics: ['os/dev', 'vfs', 'db', 'procs'], order: 'arrival' }],
+  });
+  const app = await LogApplicationSession.open({
+    genesis, host, identity, store: new MemoryBytesStore(), syncIntervalMs: 0,
+    derive: { policy: { mode: 'execute' }, attest: false },
+  });
+  t.after(() => app.close());
+  await app.sync();
+  const imports = await seedStandardModules(app.cas);
+  for (const [topic, module] of [['vfs', 'chronolog/vfs'], ['db', 'chronolog/sql']]) {
+    assert.equal((await app.session.bindTopic({ domain: 'os', topic, module: imports[module], imports })).ok, true);
+  }
+  await app.sync();
+  await createOs(app, { name: 'dev' });
+  const mod = binaryen.parseText('(module (memory (export "memory") 1 4) (func (export "_start") (nop)))');
+  const { descriptorRef } = await bindProcTree(app, { wasmBytes: mod.emitBinary(), maxMemoryBytes: 262144 });
+  mod.dispose();
+  const { port1, port2 } = new MessageChannel();
+  const stop = serveLogApplication(app, port1, { extensions: bindingExtensions(app) });
+  t.after(() => { stop(); port1.close(); port2.close(); });
+  const remote = await connectLogApplication(port2);
+  const call = (name, args = {}) => runComputerTool(remote, 'page_' + name, args);
+  const { lock } = await call('env_lock', { manifest: { format: 'chronolog-env/v1', packages: { jq: 'starter:jq' },
+    seeds: { '/mnt/work/seed': 'hello' }, sql: ['CREATE TABLE setup(v TEXT)'], daemons: { watcher: { descriptorRef } } } });
+  const root = lock.packages.jq.ref.slice('cas:sha256-'.length);
+  const env = { lock, stageStarters: true };
+  const plan = await call('env_apply', env);
+  assert.equal(plan.accepted, true);
+  assert.deepEqual(plan.plan.transfer, ['jq']);
+  const changed = structuredClone(lock);
+  changed.packages.jq.ref = 'cas:sha256-' + 'a'.repeat(64);
+  await assert.rejects(call('env_apply', { ...env, lock: changed, preview: false, operationId: 'bad.env' }),
+    { code: 'starter_pin_mismatch' });
+  assert.equal(await app.cas.get(root, 'public'), null);
+  assert.equal((await call('env_inspect')).revision, 0);
+  const before = await remote.extensions.call('log.bindings', []);
+  assert.equal((await call('env_apply', { ...env, preview: false, operationId: 'my.env' })).materialized.outcome, 'accepted');
+  assert.deepEqual(await remote.extensions.call('log.bindings', []), before);
+  assert.ok(await app.cas.get(root, 'public'));
+  assert.equal((await runOnOs(app, { name: 'dev', cmd: 'jq -n 42' })).result.stdout, '42\n');
+  assert.equal((await call('env_inspect')).revision, 1);
+  assert.equal((await call('env_apply', env)).changed, false);
+  assert.equal((await call('proc_list')).processes[0].pid, 'watcher');
+  assert.equal((await call('proc_deliver', { pid: 'watcher', data: 'hello' })).accepted, true);
+  assert.equal((await call('proc_signal', { pid: 'watcher', signal: 'SIGTERM' })).accepted, true);
+  const fork = await call('branch_fork');
+  const branch = { branchId: fork.branchId };
+  const ran = await call('branch_run', { ...branch, cmd: 'cat /mnt/work/seed; echo edit > /mnt/result' });
+  assert.deepEqual(ran.writes, [{ command: 'writeFile', path: '/result' }]);
+  assert.equal(ran.result.stdout, 'hello');
+  assert.equal(await app.query('vfs', { query: 'stat', arguments: { path: '/result' } }), null);
+  assert.equal((await call('proc_spawn', { ...branch, pid: 'test', descriptorRef, runFirstQuantum: false })).accepted, true);
+  const diff = await call('branch_diff', branch);
+  assert.equal(diff.factIds.length, 2);
+  const promoted = await call('branch_publish', { ...branch, factIds: diff.factIds });
+  assert.equal(promoted.operations.length, 2);
+  assert.equal((await runOnOs(app, { name: 'dev', cmd: 'cat /mnt/result' })).result.stdout, 'edit\n');
+  assert.equal((await call('proc_list')).processes.length, 2);
+});
+
+test('Oxc builds a fresh TypeScript page and generated Worker per fork with the same SDK', async t => {
+  const [{ createWasmPageExecutor }, { runBuildTool }, source, publication] = await Promise.all([
+    import('../../lib/wasm-page-build.mjs'), import('../../lib/sandbox-build.mjs'),
+    import('@tendriller/core/source'), import('@tendriller/core/publication'),
+  ]);
+  const wasm = createWasmPageExecutor();
+  t.after(() => wasm.close());
+  const imports = {
+    '@tendriller/kit/helpers/page-worker': './runtime/worker.mjs',
+    '@tendriller/kit': './runtime/kit.mjs',
+  };
+  const runtimeFiles = new Map([
+    ['runtime/worker.mjs', Buffer.from('export function servePageWorker() {}')],
+    ['runtime/kit.mjs', Buffer.from('export const name = "Oxc";')],
+    ['importmap.json', Buffer.from(JSON.stringify({ imports }))],
+  ]);
+  const runtime = async () => ({ files: runtimeFiles, imports, treeRoot: (await publication.preparePublication(
+    [...runtimeFiles].map(([path, bytes]) => ({ path, bytes })))).treeRoot });
+  const files = new Map();
+  const put = (path, text) => files.set(path, { bytes: Buffer.from(text) });
+  put('tendril.json', JSON.stringify({ format: 'tendriller-page/v1', name: 'sample', entry: 'page.ts' }));
+  put('index.html', '<head></head><body><script type="module" src="./page.mjs"></script></body>');
+  put('page.ts', 'import { greet } from "./sub/greet.ts"; document.title = greet();');
+  put('domain.mjs', 'export const definition = {};');
+  put('sub/greet.ts', 'import { name } from "@tendriller/kit"; export function greet(): string { return name; }');
+  const commit = { sha: 'a'.repeat(40) };
+  const repo = { isPrivateLog: async () => false, readAllFiles: async () => ({ files, commit }), branches: async () => ({ defaultBranch: 'main' }) };
+  const context = { page: { applicationId: 'abc', name: 'sample', id: 'id', pageUrl: 'https://sample.example/' }, signer: { publicKey: 'key' },
+    readPrivate: async () => ({ applicationId: 'abc', publisherKey: 'key' }), service: 'https://example/' };
+  let output;
+  const run = async () => {
+    const started = performance.now();
+    const receipt = await runBuildTool('page_build', { engine: 'wasm' }, {
+      wasm, source, context, runtime, repo,
+      publication: { preparePublication(items) { output = new Map(items.map(item => [item.path, item.bytes])); return publication.preparePublication(items); } },
+    });
+    t.diagnostic('Wasm build ' + Math.round(performance.now() - started) + ' ms');
+    return receipt;
+  };
+  const first = await run();
+  const second = await run();
+  assert.equal(first.protocol, 'tendriller-page-build/v3-wasm');
+  assert.equal(first.treeRoot, second.treeRoot);
+  assert.match(first.compilerRef, /^cas:sha256-/);
+  assert.match(Buffer.from(output.get('worker.mjs')).toString(), /\.\/runtime\/worker\.mjs/);
+  assert.match(Buffer.from(output.get('sub/greet.mjs')).toString(), /\.\.\/runtime\/kit\.mjs/);
+  const [{ createRuntimePageRunner }, { evaluateDerivation }, { ContentAddressedStore, NativeBytesStore },
+    { mkdtemp, rm }, { tmpdir }] = await Promise.all([
+    import('../../lib/runtime-bundle.mjs'), import('@chronolog/peer-session/kernel'),
+    import('@chronolog/peer-session/native'), import('node:fs/promises'), import('node:os'),
+  ]);
+  const directory = await mkdtemp(resolve(tmpdir(), 'tendril-drv-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const path = resolve(directory, 'public.sqlite');
+  const previous = process.env.TENDRIL_BUILD_STORE;
+  process.env.TENDRIL_BUILD_STORE = path;
+  let recorded;
+  try { recorded = await run(); }
+  finally {
+    if (previous === undefined) delete process.env.TENDRIL_BUILD_STORE;
+    else process.env.TENDRIL_BUILD_STORE = previous;
+  }
+  files.delete('sub/greet.ts');
+  await assert.rejects(run(), /Missing module/);
+  const store = await NativeBytesStore.open(path);
+  try {
+    const cas = new ContentAddressedStore({ store });
+    const evaluate = runner => evaluateDerivation({ cas, drvRefOrHash: recorded.drvRef,
+      wasiRunners: { [recorded.builderRef]: runner } });
+    await assert.rejects(evaluate(createRuntimePageRunner({ wasm: {
+      compiler: async () => ({ ref: 'cas:sha256-' + '0'.repeat(64) }),
+    } })), { code: 'compiler_pin_mismatch' });
+    const replay = await evaluate(createRuntimePageRunner({ wasm }));
+    assert.equal(replay.outputRef, first.treeRoot);
+    assert.equal(replay.fromCache, false);
+  } finally { await store.close(); }
+});
+
+test('pin verification survives a CAS round-trip and rejects changed SDK mirror bytes', async t => {
+  const [{ buildRuntimeBundle, readRuntimeBundle, exportRuntimeBundle, loadRuntimeDirectory },
+    { mkdtemp, rm, writeFile }, { tmpdir }, { ContentAddressedStore }] = await Promise.all([
+      import('../../lib/runtime-bundle.mjs'), import('node:fs/promises'), import('node:os'), load('@chronolog/records'),
+    ]);
+  const directory = await mkdtemp(resolve(tmpdir(), 'tendril-runtime-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const mirror = resolve(directory, 'sdk');
+  const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
+  const sdk = await buildRuntimeBundle({
+    workspaceRoot: directory, cas, modules: ['@tendriller/kit'],
+    esbuild: { async build({ outdir }) {
+      return { outputFiles: [{ path: resolve(outdir, 'sdk-0.mjs'), contents: Buffer.from('export const name = "Kit"') }] };
+    } },
+  });
+  const loaded = await readRuntimeBundle(cas, sdk.treeRoot);
+  await exportRuntimeBundle(mirror, loaded);
+  assert.deepEqual((await loadRuntimeDirectory(mirror, sdk.treeRoot)).imports, sdk.imports);
+  await writeFile(resolve(mirror, 'runtime/sdk-0.mjs'), 'changed');
+  await assert.rejects(loadRuntimeDirectory(mirror, sdk.treeRoot), { code: 'runtime_tree_mismatch' });
+});

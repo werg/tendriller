@@ -28,6 +28,7 @@ import {
   type ExternalConnectionsView,
 } from './oauth-outbound/routes';
 import { HttpError, isPlainObject, json, readBody } from './http';
+import { hostedComputerTools } from './mcp-computer';
 import { sourceTool, sourceToolDescriptors } from '../../contract/source-tools.mjs';
 import { sha256Hex } from './ids';
 import { APP_ID, REQUEST_LIMIT, REQUEST_READ_MS, mcpOAuth, fields, listConnected, requireScope, resolveConnection, string, type McpPrincipal, type Rpc, UNPORTED_TOOLS } from './mcp-shared';
@@ -251,6 +252,14 @@ const tools = [
   tool('call_application_command', 'Execute a declared application command directly as this hosted Chronolog participant. Keep operationId and input unchanged on retry.',
     'applications:write', { ...app, command: schemaString, input: {}, operationId: schemaString },
     ['applicationId', 'command', 'input', 'operationId'], false),
+  ...hostedComputerTools.map(({ name, description, kind }) => {
+    const selector = { ...app, topic: schemaString, route: { type: 'string', description: 'Approved route from describe_application. Required if ambiguous.' } };
+    if (kind === 'query') return tool(name, description, 'applications:read', selector, ['applicationId']);
+    return tool(name, description + ' Simulates by default. Supply preview:false and a stable operationId to write.',
+      'applications:write', { ...selector, input: { type: 'object', description: 'Declared application input, including pid.' },
+        preview: { type: 'boolean', default: true }, operationId: schemaString },
+      ['applicationId', 'input'], false);
+  }),
   ...sourceToolDescriptors(app).map(({ name, description, inputSchema }) => {
     const write = sourceTool(name)!.scope === 'write';
     return tool(name, description, write ? 'applications:write' : 'applications:read', inputSchema.properties, [...(inputSchema.required ?? [])], !write);

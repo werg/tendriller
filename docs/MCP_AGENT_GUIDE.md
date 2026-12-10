@@ -201,3 +201,99 @@ its worker-owned ephemeral presence and request/receipt/answer flow only through
 report unsupported evidence. For other apps, verify an ordinary domain command/read
 and reload. The [request lifecycle pattern](AGENT_REQUESTS.md) keeps materialized
 commands distinct from work an agent has seen or answered.
+
+## Run a page computer
+
+Check the current MCP tool list and page bindings first. A page computer needs an
+OS topic such as `os/dev`, its `vfs` drive and, for process commands, a bound
+`procs` topic. See the [Chronolog OS sandbox guide](https://github.com/werg/chronolog-os/blob/main/docs/AGENTIC_SANDBOX_GUIDE.md).
+A computer fork isolates writes to one log domain. A published UI branch shares
+the page's live application state.
+
+### Local MCP
+
+Start `tendril agent run`, then attach with `tendril mcp-stdio`. Pass the same
+`page` slug on every call. For environment planning and Wasm builds, set
+`TENDRIL_SANDBOX_ROOT` in the MCP process to a trusted built Chronolog OS
+checkout with the current environment reducer and starter binaries.
+
+1. Inspect `page_env_inspect`. Call `page_env_lock` with
+   `{"page":"demo","manifest":{"format":"chronolog-env/v1","packages":{"jq":"starter:jq"}}}`.
+   This resolves local starters and explicit CAS pins offline. Pass the returned
+   `lock` and `stageStarters:true` to `page_env_apply`. Review its plan and
+   simulation first. To apply, add `preview:false` and a stable `operationId`.
+   The owner needs bind authority to stage public starter packages. Other package
+   graphs must already be in the owner CAS. Only `prune:true` removes unlisted
+   package mounts.
+2. Call `page_branch_fork` with the OS domain (default `os`). Use its
+   `branchId` with `page_branch_run` and either `argv` or `cmd`, such as
+   `jq -n 42 > /mnt/result`. Inspect `page_branch_diff`. Pass its ordered
+   `factIds` to `page_branch_publish` to replay each fact against the parent,
+   or close the fork with `page_branch_discard`. Promotion can partially
+   succeed. Inspect the parent before retrying a lost reply. Handles are local
+   to this attachment, expire after 15 idle minutes and hold at most 64 facts.
+3. Read `page_proc_list`. The tools `page_proc_spawn`, `page_proc_deliver`,
+   `page_proc_signal` and `page_proc_fork` simulate by default. For example,
+   `{"page":"demo","pid":"watcher","data":"refresh","step":true}` delivers
+   a message. To stage it, add `branchId` alone. For a live write, add
+   `preview:false` and `operationId`. Include `drive:"vfs"` to apply file
+   writes in the same fact. Use a direct environment apply for new packages.
+
+### Build a public preview locally
+
+Use `source_commit` to record the files, then call `page_build` with `page`,
+an optional source `ref` and `engine` set to `sdk` (pinned esbuild, the default)
+or `wasm` (Oxc in a fresh memory fork). Static pages copy files directly.
+Declarative pages use a root `tendril.json`. The SDK accepts committed paths
+such as `"html": "views/shell.html"`, `"entry": "src/main.ts"` and
+`"worker": "src/worker/start.ts"`. Write the HTML for the release root.
+It becomes `index.html` and should load `./page.mjs`. The Worker is always
+`./worker.mjs`. If no Worker is supplied, provide a root `domain.mjs` exporting
+`definition` for the generated Worker. For Oxc use `page.mjs`, `page.ts`,
+`page.jsx` or `page.tsx` and the standard `worker.mjs` layout. Use the regular
+workspace publication flow for private logs and custom hooks.
+
+Review the returned `commitSha`, `treeRoot`, protocol and any SDK/compiler
+pins. To publish, pass the same engine, SHA and tree root to `page_preview`
+with the page and a non-default `branch` such as `review-42`. This rebuilds
+before uploading, signs a real public release and returns the branch URL.
+It leaves the default route in place.
+
+The first declarative build creates a shared SDK from the installed workspace.
+Its default import map covers the browser and Worker modules used by Commons,
+Notes, Session and Project Hub. The SDK omits native tools and build hooks.
+To choose a smaller set or add another approved browser module, pass the
+complete list of bare imports as `modules` to `buildRuntimeBundle`. Include
+`@tendriller/kit/helpers/page-worker` when generating a Worker.
+For offline reuse, use `buildRuntimeBundle` and `exportRuntimeBundle` from
+`@tendriller/tools/runtime-bundle`. Set `TENDRIL_SDK_DIR` to that mirror and
+`TENDRIL_SDK_TREE` to its independently approved public tree root. The MCP
+process verifies the tree once and reuses it for subsequent builds.
+
+### Hosted MCP
+
+Use `describe_application` to check approved commands and queries.
+`page_env_inspect` and `page_proc_list` require the declared `environment` and
+`tree` queries. Process commands use `applicationId` and the declared `input`,
+for example `{"applicationId":"…","input":{"pid":"watcher","data":"refresh"}}`.
+Pass `topic` if it differs from the default, and the public `route` name if
+multiple approved routes match. Writes simulate until you add `preview:false`
+and a stable `operationId`. Fork handles, environment installation and page
+builds require the local attachment.
+
+### Replay a local declarative build
+
+For a durable public build record, set `TENDRIL_BUILD_STORE` to a dedicated
+SQLite path before starting local MCP. Leave it unset for an in-memory build.
+A declarative `page_build` then returns a `drvRef`, `sourceRoot` and `builderRef`.
+The store holds public source, SDK and builder inputs. Keep it separate from
+page devices and open it from one process at a time.
+
+To verify, reopen it with `NativeBytesStore.open` and `ContentAddressedStore`
+from `@chronolog/peer-session/native`. Call `evaluateDerivation` from
+`@chronolog/peer-session/kernel` with that `cas`, `drvRefOrHash: drvRef` and
+`wasiRunners: { [builderRef]: createRuntimePageRunner({ wasm }) }`. For Oxc,
+use an approved `createWasmPageExecutor()` from `@tendriller/tools/runtime-bundle`
+and close it after replay. Omit `wasm` for the pinned SDK runner. Compare
+`outputRef` to the reviewed `treeRoot`. The page log currently signs the release
+tree alone. These local derivations carry no remote execution claim.

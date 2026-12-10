@@ -65,6 +65,7 @@ async function bundle(source, target, plugins = []) {
 
 await bundle('tools/preview/lib/preview.mjs', 'lib/preview.mjs');
 await bundle('tools/cli/lib/pack.mjs', 'lib/pack.mjs');
+await bundle('tools/cli/lib/runtime-bundle.mjs', 'lib/runtime-bundle.mjs');
 await bundle('tools/cli/lib/session.mjs', 'lib/session.mjs');
 await bundle('tools/cli/lib/workspace.mjs', 'lib/workspace.mjs');
 await bundle('tools/cli/lib/templates.mjs', 'lib/templates.mjs');
@@ -84,7 +85,7 @@ const dirty = execFileSync('git', ['status', '--porcelain', '--untracked-files=n
 writeJson(join(out, 'package.json'), { name: '@tendriller/tools', version: pkg.version, type: 'module',
   description: 'Application session, signed publication and browser preview tools for Tendriller', engines: pkg.engines,
   bin: Object.fromEntries(Object.keys(entries).map(name => [name, `bin/${name}.mjs`])),
-  exports: { './preview': './lib/preview.mjs', './session': './lib/session.mjs', './pack': './lib/pack.mjs', './workspace': './lib/workspace.mjs', './templates': './lib/templates.mjs', './source-git': './lib/source-git.mjs' },
+  exports: { './runtime-bundle': './lib/runtime-bundle.mjs', './preview': './lib/preview.mjs', './session': './lib/session.mjs', './pack': './lib/pack.mjs', './workspace': './lib/workspace.mjs', './templates': './lib/templates.mjs', './source-git': './lib/source-git.mjs' },
   // The pinned esbuild-wasm every page build and verifier runs (the exact version @chronolog/pack pins).
   dependencies: { 'esbuild-wasm': packManifest.dependencies['esbuild-wasm'] },
   // The same version natively, when the platform has a binary: `npm install` adds it (no install script is needed), and page builds

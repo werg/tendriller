@@ -1,0 +1,156 @@
+// Local MCP builds a verified source snapshot in memory. SDK selection, configuration and
+// publication are owner-side decisions. Source code cannot opt itself into a host build hook.
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { pageConfiguration, runPageBuild, PAGE_BUILD_PROTOCOL } from './page-derivation.mjs';
+import { buildRuntimeBundle, buildRuntimePage, loadRuntimeDirectory, recordRuntimeBuild, RUNTIME_PAGE_PROTOCOL } from './runtime-bundle.mjs';
+
+const failure = (code, message) => Object.assign(Error(message), { code });
+const decoder = new TextDecoder('utf-8', { fatal: true });
+const engine = { type: 'string', enum: ['sdk', 'wasm'], description: 'sdk uses pinned esbuild. wasm uses the local /pkg/tendril-build Oxc compiler on a fresh fork.' };
+const ref = { type: 'string', minLength: 1, maxLength: 256 };
+
+export const buildTools = [
+  {
+    name: 'page_build',
+    description: 'Build a public static or declarative source commit in memory. Returns the commit SHA and release treeRoot for review. Does not publish.',
+    inputSchema: { type: 'object', properties: { ref, engine }, additionalProperties: false },
+  },
+  {
+    name: 'page_preview',
+    description: 'Publish the exact public build reviewed with page_build to a non-default UI branch. This signs a real release. It does not change the page default route.',
+    inputSchema: { type: 'object', properties: {
+      engine, commitSha: { type: 'string', pattern: '^[a-f0-9]{40}$' },
+      treeRoot: { type: 'string', pattern: '^cas:sha256-[a-f0-9]{64}$' },
+      branch: { type: 'string', pattern: '^[a-z0-9][a-z0-9_-]{0,47}$' },
+    }, required: ['commitSha', 'treeRoot', 'branch'], additionalProperties: false },
+  },
+];
+
+function validate(name, args) {
+  const schema = buildTools.find(tool => tool.name === name)?.inputSchema;
+  if (!schema || (schema.required ?? []).some(key => !Object.hasOwn(args, key))) throw failure('invalid_arguments', 'Missing build arguments.');
+  for (const [key, value] of Object.entries(args)) {
+    const field = schema.properties[key];
+    if (!Object.hasOwn(schema.properties, key) || typeof value !== 'string' || !value.trim() || value.length > 256 ||
+        (field.enum && !field.enum.includes(value)) || (field.pattern && !new RegExp(field.pattern, 'u').test(value))) throw failure('invalid_arguments', 'Invalid ' + key);
+  }
+}
+
+/** Reuse the same SDK, including concurrent cold requests. Never cache page inputs or releases. */
+export function workspaceRuntime(workspaceRoot) {
+  let ready;
+  return () => ready ??= (async () => {
+    if (process.env.TENDRIL_SDK_DIR || process.env.TENDRIL_SDK_TREE) {
+      if (!process.env.TENDRIL_SDK_DIR) throw failure('runtime_directory_required', 'Set TENDRIL_SDK_DIR to the SDK mirror.');
+      return loadRuntimeDirectory(process.env.TENDRIL_SDK_DIR, process.env.TENDRIL_SDK_TREE);
+    }
+    const { ContentAddressedStore, MemoryBytesStore } = await import('@chronolog/peer-session/log-service');
+    const sharedDir = join(workspaceRoot, 'shared');
+    return buildRuntimeBundle({
+      workspaceRoot,
+      sharedDir: existsSync(sharedDir) ? sharedDir : undefined,
+      cas: new ContentAddressedStore({ store: new MemoryBytesStore() }),
+    });
+  })().catch(error => { ready = undefined; throw error; });
+}
+
+export async function buildPublicSnapshot({ commitFiles, runtime, context, source, wasm, signal }) {
+  source.assertPublicSourceSafe(commitFiles.keys());
+  for (const path of ['build.mjs', 'publish.mjs', 'instance.json']) {
+    if (commitFiles.has(path)) throw failure('page_build_unsupported', 'Use the workspace CLI for ' + path + '.');
+  }
+  const files = new Map([...commitFiles].map(([path, { bytes }]) => ['page/' + path, bytes]));
+  if (!files.has('page/tendril.json')) {
+    const params = { mode: 'copy', root: 'page', protocol: PAGE_BUILD_PROTOCOL };
+    return { built: await runPageBuild({ files, params }, {}), protocol: params.protocol };
+  }
+  const raw = JSON.parse(decoder.decode(files.get('page/tendril.json')));
+  const manifest = source.validatePageManifest(raw);
+  if (raw.publication != null && raw.publication !== 'public' && raw.publication !== 'auto') {
+    throw failure('publication_mode_unsupported', 'Use the workspace CLI for custom publication policies.');
+  }
+  // The SDK bundles arbitrary committed entries to fixed release names. Oxc preserves
+  // source paths, so it still needs the conventional page and Worker names.
+  if (wasm && (!/^page\.(mjs|jsx|tsx?)$/u.test(manifest.entry) || (manifest.worker && manifest.worker !== 'worker.mjs'))) {
+    throw failure('page_build_unsupported', 'Use the SDK engine for custom module names.');
+  }
+  for (const key of ['html', 'entry', 'worker']) {
+    const path = manifest[key];
+    // Oxc synthesizes the default index when no HTML path or file was supplied.
+    if (path == null || (wasm && key === 'html' && raw.html == null)) continue;
+    const supported = key === 'html' ? /\.html$/u : /\.(m?js|jsx|tsx?)$/u;
+    if ((raw[key] != null && raw[key] !== path) || !supported.test(path)) {
+      throw failure('page_build_unsupported', 'Expected a relative ' + key + ' source path with a supported extension.');
+    }
+    if (!commitFiles.has(path)) throw failure('page_build_entry_missing', path + ' is missing from the commit.');
+  }
+  if (!Array.isArray(raw.copy ?? [])) throw failure('invalid_arguments', 'copy must list files.');
+  const copy = (raw.copy ?? []).map(path => {
+    if (typeof path !== 'string' || path !== source.normalizeSourcePath(path) ||
+        /^(?:index\.html|page\.mjs|worker\.mjs|configuration\.json|tendriller-boot\.json|importmap\.json|(?:runtime|assets)\/.*)$/u.test(path)) {
+      throw failure('page_build_collision', 'Invalid copy target.');
+    }
+    return path;
+  });
+  const configuration = await pageConfiguration(context, { configuration: {
+    ...(manifest.starter ? { starter: manifest.starter } : {}),
+    ...(manifest.upstreamUrl ? { upstreamUrl: manifest.upstreamUrl } : {}),
+  } });
+  const sdk = await runtime();
+  const params = {
+    protocol: RUNTIME_PAGE_PROTOCOL, entry: manifest.entry, root: 'page', copy, configuration,
+    workerEntry: manifest.worker ?? (files.has('page/worker.mjs') ? 'worker.mjs' : null),
+    html: { pageName: context.page.name ?? '', ...(manifest.html !== 'index.html' ? { path: manifest.html } : {}) },
+  };
+  if (wasm) {
+    const result = await wasm.build({ files, runtime: sdk, configuration, signal });
+    return { ...result, inputs: { files, runtime: sdk, params: { protocol: result.protocol, configuration }, wasm } };
+  }
+  const built = await buildRuntimePage({ runtime: sdk, files, params });
+  return { built, protocol: params.protocol, runtimeRoot: sdk.treeRoot, inputs: { files, runtime: sdk, params } };
+}
+
+// This optional public store is owned by the operator, separate from the page's device DB.
+async function record(inputs, path) {
+  const { NativeBytesStore, ContentAddressedStore } = await import('@chronolog/peer-session/native');
+  const store = await NativeBytesStore.open(path);
+  try { return await recordRuntimeBuild(new ContentAddressedStore({ store }), inputs); }
+  finally { await store.close(); }
+}
+
+/** The preview always rebuilds the named immutable commit and checks the tree before any upload. */
+export async function runBuildTool(name, args, { repo, context, runtime, session, signal, source, publication, wasm }) {
+  validate(name, args);
+  if (await repo.isPrivateLog() !== false) throw failure('private_source', 'Use the encrypted workspace publication workflow for private pages.');
+  const preview = name === 'page_preview';
+  if (preview && (args.branch === 'main' || args.branch === (await repo.branches()).defaultBranch)) {
+    throw failure('preview_branch_required', 'Select a non-default preview branch.');
+  }
+  signal?.throwIfAborted();
+  const { files: commitFiles, commit } = await repo.readAllFiles(preview ? args.commitSha : args.ref);
+  if (preview && commit.sha !== args.commitSha) throw failure('preview_commit_mismatch', 'Commit changed.');
+  if (args.engine === 'wasm' && !wasm) throw failure('page_build_unsupported', 'Missing local Wasm executor.');
+  const { built, protocol, runtimeRoot, compilerRef, inputs } = await buildPublicSnapshot({
+    commitFiles, runtime, context, source, signal, ...(args.engine === 'wasm' ? { wasm } : {}),
+  });
+  const release = await publication.preparePublication([...built].map(([path, bytes]) => ({ path, bytes })));
+  const receipt = {
+    commitSha: commit.sha, treeRoot: release.treeRoot, protocol, ...(compilerRef ? { compilerRef } : {}), ...(runtimeRoot ? { runtimeRoot } : {}),
+    files: release.files.length, bytes: release.files.reduce((sum, file) => sum + file.size, 0),
+  };
+  signal?.throwIfAborted();
+  if (!preview) {
+    const derivation = inputs && process.env.TENDRIL_BUILD_STORE ? await record(inputs, process.env.TENDRIL_BUILD_STORE) : {};
+    return { ...receipt, ...derivation, published: false };
+  }
+  if (release.treeRoot !== args.treeRoot) throw failure('preview_tree_mismatch', 'Build changed. Review a new page_build result.');
+  // The owner signs the release. There is deliberately no fallback to a bootstrap upload.
+  const uploaded = await publication.uploadReleaseAssets(
+    (path, init) => context.host.request(path, { ...init, signal }), release.files, release.assets);
+  signal?.throwIfAborted();
+  await session.publishRelease({ branch: args.branch, treeRoot: release.treeRoot, entry: 'index.html',
+    files: publication.releaseFileRecord(release.files) });
+  return { ...receipt, uploaded, published: true, branch: args.branch,
+    url: context.page.pageUrl.replace(/\/+$/u, '') + '/~' + args.branch + '/' };
+}
