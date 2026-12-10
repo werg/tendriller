@@ -111,3 +111,26 @@ test('non-admins cannot delete/move /shared or /home/<name> directly, and anonym
   assert.equal(drive.reduce(state, guest('ada', { action: 'move', from: '/home/ada', to: '/shared/ada' }), ctx).code, 'commons:not_yours');
   assert.equal(drive.reduce(state, guest('ada', { action: 'releaseHome', name: 'ada' }), ctx).ok, true);
 });
+
+test('svelte Wasm-native os/commons topic governs home ownership and staged applyFrom writes identically', async () => {
+  const { drive, reached } = await loadDrive();
+  const osCtx = (commands = []) => ({
+    can: () => false,
+    topic: name => name === 'os/commons' ? { format: 'chronolog-os/v1', accounts: USERS, driveOutput: { opId: 'op-os', commands } } : undefined,
+  });
+  const claim = drive.reduce(null, guest('ada', { action: 'claimHome', name: 'ada' }), osCtx());
+  assert.equal(claim.ok, true);
+  const stagedOk = drive.reduce(
+    claim.state,
+    guest('ada', { action: 'applyFrom', topic: 'os/commons' }, 'op-os'),
+    osCtx([{ command: 'writeFile', arguments: { path: '/home/ada/hello.txt', text: 'wasm-os' } }]),
+  );
+  assert.equal(stagedOk.ok, true);
+  assert.equal(reached.at(-1).action, 'applyFrom');
+  const stagedBlocked = drive.reduce(
+    claim.state,
+    guest('ada', { action: 'applyFrom', topic: 'os/commons' }, 'op-os'),
+    osCtx([{ command: 'writeFile', arguments: { path: '/home/bob/hijack.txt', text: 'no' } }]),
+  );
+  assert.equal(stagedBlocked.code, 'commons:not_yours');
+});
