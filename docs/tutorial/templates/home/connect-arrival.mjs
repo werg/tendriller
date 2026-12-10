@@ -33,6 +33,19 @@ async function holdHome(session, configuration, status) {
 }
 
 /**
+ * Keep the connected page in Home's list, and say "You can close this window" only once the host
+ * holds it: a write still waiting on this device would stay behind with the closed window until
+ * Home opens here again.
+ */
+export async function saveHomeConnection(session, request, item, status) {
+  status.textContent = 'Saving the connection in your Home…';
+  const bookmark = await session.command('connectLink', {id:request.pageId, title:item.title, url:item.url, origin:request.origin, logId:item.logId});
+  const result = await bookmark.finalized();
+  if (result?.outcome && result.outcome !== 'accepted') throw Error(result.rejectionCode || 'Home could not save the connected page.');
+  status.textContent = 'Connected to Home. You can close this window.';
+}
+
+/**
  * A page opened Home in a pop-up to connect itself to Home (`connect`) or to open itself on this
  * device (`unlock`). Home answers only the page origin it confirmed for that page log.
  */
@@ -54,10 +67,7 @@ export async function connectArrival(request) {
       title.textContent = 'Connect ' + item.title;
       status.textContent = 'Confirm the connection in your Tendril.';
       await answerHomeLink(window, request, () => call('homeLink.prepare', {logId:item.logId, origin:request.origin, pageId:request.pageId}));
-      const bookmark = await session.command('connectLink', {id:request.pageId, title:item.title, url:item.url, origin:request.origin, logId:item.logId});
-      const result = await bookmark.materialized();
-      if (result.outcome && result.outcome !== 'accepted') throw Error(result.rejectionCode || 'Home could not save the connected page.');
-      status.textContent = 'Connected to Home. You can close this window.';
+      await saveHomeConnection(session, request, item, status);
     } else {
       status.textContent = 'Opening the page on this device…';
       await answerHomeLink(window, request, async () => {

@@ -12,6 +12,7 @@ import { LogApplicationSession, MemoryBytesStore, connectLogService, effectiveRo
 import { openKeyBytes } from '../contract/key-envelope.mjs';
 import { keyringIdentity, recoveryEnrollmentId } from '../contract/keyring.mjs';
 import { admissionExtensions } from './log-admission.mjs';
+import { confirmMemberKeys, keyringsSettingUp, settingUpKeyring } from './log-member-keys.mjs';
 import { governed } from './log-governance.mjs';
 import { centralAccessRoute, setCentralAccess } from './log-central-access.mjs';
 export { centralAccessRoute };
@@ -411,7 +412,9 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
       /** Home's own central access: the host keeps Home's keys and opens Home on new devices of the account. */
       'homeCentral.status': async () => {
         if (!central) throw refused('HOME_CENTRAL_UNAVAILABLE', 'Central access is not available here.');
-        return { ...(await central()), centralOnLog: app.members().some(m => m.accountId === 'keyring:central') };
+        // On the log, and its keys stored with the host (a keyring this device is still setting up does not count)
+        const settingUp = keyringsSettingUp(app);
+        return { ...(await central()), centralOnLog: app.members().some(m => m.accountId === 'keyring:central' && !settingUp.has(m.principalHex)) };
       },
       'homeCentral.set': async on => {
         if (!central) throw refused('HOME_CENTRAL_UNAVAILABLE', 'Central access is not available here.');
@@ -427,19 +430,24 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
           if (expectedEnrollment !== undefined && before?.publicKey !== keyring.publicKeyHex && (before?.enrollment ?? null) !== expectedEnrollment) {
             throw refused('HOME_RECOVERY_CHANGED', 'Recovery changed on another device. Reopen setup to use the current method.');
           }
-          if (!app.isMember(keyring.publicKeyHex)) {
-            // On an approval-required Home the code approves its own new device: its keyring is an
-            // owner (only owners admit owner devices), as the code is the owner's alone there
-            if (app.admissionMode === 'approval') {
-              await app.admitMember({ principalHex: keyring.publicKeyHex, role: 'owner', accountId: RECOVERY_ACCOUNT, wrapKeyHex: bytesToHex(keyring.wrapPublicKey) });
-            } else await app.enrollKeyring(keyring, RECOVERY_ACCOUNT);
-          }
-          // One code at a time: the previous keyring leaves (its groups rotate)
-          await removeRecoveryKeyrings(keyring.publicKeyHex);
-          await app.sync();
-          const enrollment = await recoveryEnrollmentId(keyring.publicKeyHex);
-          await saveCopies(bytes, enrollment, { hosted, passkey });
-          return { enrollment };
+          // Recovery counts as on (`homeRecoveryEnabled`) only once all of this has finished
+          return settingUpKeyring(app, keyring.publicKeyHex, async () => {
+            if (!app.isMember(keyring.publicKeyHex)) {
+              // On an approval-required Home the code approves its own new device: its keyring is an
+              // owner (only owners admit owner devices), as the code is the owner's alone there
+              if (app.admissionMode === 'approval') {
+                await app.admitMember({ principalHex: keyring.publicKeyHex, role: 'owner', accountId: RECOVERY_ACCOUNT, wrapKeyHex: bytesToHex(keyring.wrapPublicKey) });
+              } else await app.enrollKeyring(keyring, RECOVERY_ACCOUNT);
+            }
+            // One code at a time: the previous keyring leaves (its groups rotate)
+            await removeRecoveryKeyrings(keyring.publicKeyHex);
+            // The host holds the keyring's wrap key and its lockboxes (an earlier attempt that stopped
+            // part way is finished here), so the code opens Home on a new device
+            await confirmMemberKeys(app, keyring.publicKeyHex, { keyring });
+            const enrollment = await recoveryEnrollmentId(keyring.publicKeyHex);
+            await saveCopies(bytes, enrollment, { hosted, passkey });
+            return { enrollment };
+          });
         });
       },
       /** Keep the active code with the account or a passkey too (the code, or a copy, proves it). */

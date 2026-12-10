@@ -8,6 +8,8 @@
 // keep no keyrings. Turning it off removes the keyring (rotating the page keys) and makes the host
 // forget the secret.
 
+import { confirmMemberKeys, settingUpKeyring } from './log-member-keys.mjs';
+
 export const CENTRAL_KEYRING_ACCOUNT = 'keyring:central';
 export const CENTRAL_KEYRING_ROLE = 'key-courier';
 const KEY = /^[0-9a-f]{3904}$/u;
@@ -64,7 +66,15 @@ export function centralAccessRoute(url, fetcher = globalThis.fetch) {
 export async function setCentralAccess(app, route, on) {
   if (on) {
     const { offer } = await route('PUT');
-    await syncCentralAccess(app, offer ?? null);
+    const keyring = offer?.keyring;
+    if (KEY.test(keyring ?? '') && app.can('admit') && app.admissionMode !== 'approval') {
+      // On only once the host holds the keyring's keys: admitted (or already on the log from an
+      // earlier attempt that stopped part way), its lockboxes delivered and checked
+      await settingUpKeyring(app, keyring, async () => {
+        await syncCentralAccess(app, offer);
+        if (centralKeyrings(app).some(m => m.principalHex === keyring)) await confirmMemberKeys(app, keyring);
+      });
+    } else await syncCentralAccess(app, offer ?? null);
   } else {
     await route('DELETE');
     await syncCentralAccess(app, null);

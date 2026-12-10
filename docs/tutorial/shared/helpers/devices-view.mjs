@@ -456,8 +456,10 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
       void pageHome(configuration).then(home => { knownHome = home; if (home) { homeUnlockShown = null; renderHomeUnlock(state); } }, () => {});
     }
     const savedHome = readSavedHomeUrl();
+    // Home's keyring is on the log but the host does not hold its keys yet (the connection is still saving, or it failed)
+    const connecting = !hasHome && (value.keyrings ?? []).some(k => k.scope === 'home' && k.settingUp);
     const kind = waiting ? `unlock:${savedHome && !homeUnlockEditing ? 'saved' : 'input'}`
-      : value.phase === 'admitted' && hasHome ? 'on' : 'none';
+      : value.phase === 'admitted' && hasHome ? 'on' : value.phase === 'admitted' && connecting ? 'connecting' : 'none';
     if (kind === homeUnlockShown) return;
     // Bring the view forward once: this is how this device opens the page
     if (kind.startsWith('unlock:') && !homeUnlockShown?.startsWith('unlock:')) attention();
@@ -511,6 +513,8 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
       }
     } else if (kind === 'on') {
       homeUnlockCard.replaceChildren(cardHead('key', 'Home Tendril unlock is on', 'Use Home to open this page on another device or remove its access.'));
+    } else if (kind === 'connecting') {
+      homeUnlockCard.replaceChildren(cardHead('key', 'Connecting this page to your Home…', 'Saving its keys with the host. If this does not finish, connect to Home again.'));
     } else {
       homeUnlockCard.replaceChildren();
     }
@@ -533,7 +537,8 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
           () => { void Promise.resolve(onHomeRecovery()).catch(error => toast(error.message)); }, {className:'ds-btn secondary sm'}));
       return;
     }
-    const keyrings = (value.keyrings ?? []).filter(k => k.scope !== 'recovery');
+    // A keyring still being set up (or whose setup failed) is not on yet: the setup card stays, to finish or try again
+    const keyrings = (value.keyrings ?? []).filter(k => k.scope !== 'recovery' && !k.settingUp);
     const has = keyrings.length > 0;
     // A waiting device unlocks with the scope of a passkey keyring the page holds (the configured one first).
     const unlockScope = keyrings.some(k => k.scope === scope) ? scope : keyrings[0]?.scope ?? scope;

@@ -123,6 +123,19 @@ test('a configured Home bridge exposes device authorization without any passkey 
   }finally{await context.close();}
 });
 
+test('connecting to Home shows as saving until the host holds the keyring\'s keys, then as on', async () => {
+  const { context, page } = await mount(browser, { phase: 'admitted', viewport: { width: 1280, height: 800 } });
+  try {
+    // The log names Home's keyring, but the enrollment has not confirmed its keys yet
+    await page.evaluate(() => window.setAdmission({ homeSharing: false, keyrings: [{ publicKey: 'c'.repeat(64), scope: 'home', settingUp: true }] }));
+    await page.getByText('Connecting this page to your Home…', { exact: true }).waitFor();
+    assert.equal(await page.getByText('Home Tendril unlock is on', { exact: true }).count(), 0);
+    assert.equal(await page.locator('[data-home-unlock="connecting"]').count(), 1);
+    await page.evaluate(() => window.setAdmission({ homeSharing: true, keyrings: [{ publicKey: 'c'.repeat(64), scope: 'home' }] }));
+    await page.getByText('Home Tendril unlock is on', { exact: true }).waitFor();
+  } finally { await context.close(); }
+});
+
 test('a member device shows a single-use invite QR on "Add a device" (keyboard operable)', async () => {
   const { context, page } = await mount(browser, { phase: 'admitted', viewport: { width: 1280, height: 800 } });
   try {

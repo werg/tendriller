@@ -12,6 +12,7 @@ import { governanceExtensions, governed } from './log-governance.mjs';
 import { approvalRole, homeListsAccount } from './log-home-delegation.mjs';
 import { recoveryExtensions } from './log-recovery.mjs';
 import { nameExtensions } from './log-names.mjs';
+import { confirmMemberKeys, keyringsSettingUp, onKeyringSetup, settingUpKeyring } from './log-member-keys.mjs';
 
 const INVITE_FRAGMENT = /^invite=([0-9a-f]{64})$/u;
 // The devices view's words for roles, and the log's
@@ -150,8 +151,12 @@ export async function admissionState(app, { now = Date.now() } = {}) {
   const privateLog = (app.session.authority?.latest().registers.groups.size ?? 0) > 0;
   // The trusted contacts' recovery keyring (session/log-recovery.mjs): a reader with no account
   const contactsKeyring = app.guardians?.keyringHex ?? null;
-  const keyrings = members.filter(m => keyringScopeOfAccount(m.accountId) !== null)
-    .map(m => ({ publicKey: m.principalHex, scope: keyringScopeOfAccount(m.accountId) }));
+  // A keyring this device is still enrolling (or whose enrollment failed) is listed as `settingUp`
+  // and counts for nothing below: it is on only once the host holds its keys (log-member-keys.mjs)
+  const settingUp = keyringsSettingUp(app);
+  const allKeyrings = members.filter(m => keyringScopeOfAccount(m.accountId) !== null)
+    .map(m => ({ publicKey: m.principalHex, scope: keyringScopeOfAccount(m.accountId), ...(settingUp.has(m.principalHex) ? { settingUp: true } : {}) }));
+  const keyrings = allKeyrings.filter(k => !k.settingUp);
   const waitingForKeys = member && needsKeys(app);
   // Approval mode (paranoid): signed-in devices wait as requests until an admitter lets them in
   const paranoid = app.admissionMode === 'approval';
@@ -235,7 +240,7 @@ export async function admissionState(app, { now = Date.now() } = {}) {
     stuck: null,
     denied: false,
     notices: [],
-    keyrings,
+    keyrings: allKeyrings,
     /** A Home recovery code (a keyring `keyring:recovery`) can open this page on a device of the owner's account. */
     homeRecoveryEnabled: keyrings.some(k => k.scope === 'recovery'),
     /**
@@ -482,12 +487,18 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
         const existing = (await app.members()).find(m => m.principalHex === keyring.publicKeyHex);
         if (existing) {
           if (keyringScopeOfAccount(existing.accountId) !== which) throw refused('KEYRING_SCOPE_MISMATCH', 'This passkey is already set up for this page with another scope.');
+          // An earlier enrollment may have stopped part way: finish it, and answer only once the
+          // host holds the keyring's wrap key and lockboxes
+          await settingUpKeyring(app, keyring.publicKeyHex, () => confirmMemberKeys(app, keyring.publicKeyHex, { keyring }));
           return { keyring: keyring.publicKeyHex, scope: which, created: false };
         }
         if (!(await state()).keyringEnroll) throw refused('KEYRING_ENROLL_UNAVAILABLE', 'Only an administrator of a private page sets up passkey unlock.');
-        // Home's keyring is one of the page's owners: Home manages the page's access through it
-        if (which === 'home') await app.admitMember({ principalHex: keyring.publicKeyHex, role: 'owner', accountId: 'keyring:home', wrapKeyHex: hexOf(keyring.wrapPublicKey) });
-        else await app.enrollKeyring(keyring, `keyring:${which}`);
+        // Resolves once the host has the admission, the wrap key and the lockboxes (the device's key delivery)
+        await settingUpKeyring(app, keyring.publicKeyHex, async () => {
+          // Home's keyring is one of the page's owners: Home manages the page's access through it
+          if (which === 'home') await app.admitMember({ principalHex: keyring.publicKeyHex, role: 'owner', accountId: 'keyring:home', wrapKeyHex: hexOf(keyring.wrapPublicKey) });
+          else await app.enrollKeyring(keyring, `keyring:${which}`);
+        });
         return { keyring: keyring.publicKeyHex, scope: which, created: true };
       } finally { keyring.signingSeed.fill(0); keyring.wrapSecretKey.fill(0); }
     },
@@ -553,7 +564,9 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
       };
       const stopChange = app.onChange(push);
       const stopStatus = app.onStatus(push);
-      return () => { stopChange(); stopStatus(); };
+      // A keyring this device set up is confirmed (or failed) without a change on the log
+      const stopSetup = onKeyringSetup(app, push);
+      return () => { stopChange(); stopStatus(); stopSetup(); };
     },
   };
 }

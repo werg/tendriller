@@ -1,0 +1,205 @@
+// "Set up" means the host holds it (session/log-member-keys.mjs): a passkey keyring, Home's
+// keyring, a Home recovery code and central access count as on only once the host has stored the
+// keyring's admission, wrap key and lockboxes. While an enrollment runs, and after one that stopped
+// part way, the admission state lists the keyring as `settingUp` and counts it for nothing; enrolling
+// again finishes what is missing instead of answering "done" for a keyring the host holds no keys
+// for.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { bytesToHex } from '@chronolog/peer-session';
+import { createLogIdentity } from '@chronolog/peer-session/log-service';
+import { admissionExtensions } from '../../session/log-admission.mjs';
+import { homeExtensions } from '../../session/log-home.mjs';
+import { setCentralAccess } from '../../session/log-central-access.mjs';
+import { pageLogHost } from './page-log-fixture.mjs';
+
+const notes = `
+export default {
+  reduce(state, tx) { return { ok: true, state: [...(state ?? []), tx.payload.arguments] }; },
+  query(state) { return state ?? []; },
+};
+`;
+const imports = { 'app/notes': notes };
+const topics = { notes: { module: 'app/notes', initialState: [] } };
+
+/**
+ * The host's lockbox store, made to fail (`down = n`: the next n calls) or to wait (`hold()`
+ * returns a release function), as a dropped connection or a slow host would.
+ */
+function lockboxStore(service) {
+  const store = service.storeLockboxes.bind(service);
+  const control = { down: 0, held: null, calls: 0 };
+  service.storeLockboxes = async (...args) => {
+    control.calls += 1;
+    if (control.held) await control.held;
+    if (control.down > 0) { control.down -= 1; throw Object.assign(Error('HOST_UNAVAILABLE: the lockbox store is down'), { code: 'HOST_UNAVAILABLE' }); }
+    return store(...args);
+  };
+  control.hold = () => { let release; control.held = new Promise(resolve => { release = resolve; }); return () => { control.held = null; release(); }; };
+  return control;
+}
+
+async function ownerPage(host) {
+  const page = await host.open({ imports, topics });
+  await (await page.app.write('notes', 'add', { command: 'add', arguments: { text: 'before the keyring' } })).finalized();
+  return page;
+}
+
+test('a passkey enrollment that stopped part way is not on; enrolling again finishes it once the host holds the keys', { timeout: 120_000 }, async () => {
+  const host = pageLogHost();
+  const owner = await ownerPage(host);
+  const lockboxes = lockboxStore(host.service);
+  const admission = admissionExtensions(owner.app);
+  const secret = 'ab'.repeat(32);
+
+  // The keyring is admitted, but its lockboxes never reach the host
+  lockboxes.down = 1;
+  await assert.rejects(admission.methods['admission.keyring.enroll'](secret, { scope: 'account' }), /HOST_UNAVAILABLE/u);
+  let state = await admission.methods['admission.state']();
+  assert.equal(state.keyrings.length, 1, 'the log names the keyring');
+  assert.equal(state.keyrings[0].settingUp, true, 'but it is still being set up: no view shows it as on');
+
+  // Trying again while the host still refuses fails visibly, not with "already set up"
+  lockboxes.down = 1;
+  await assert.rejects(admission.methods['admission.keyring.enroll'](secret, { scope: 'account' }), { code: 'MEMBER_KEYS_NOT_STORED' });
+  assert.equal((await admission.methods['admission.state']()).keyrings[0].settingUp, true);
+
+  // Once the host takes them, enrolling again delivers the missing lockboxes and only then answers
+  const again = await admission.methods['admission.keyring.enroll'](secret, { scope: 'account' });
+  assert.equal(again.created, false);
+  state = await admission.methods['admission.state']();
+  assert.deepEqual(state.keyrings, [{ publicKey: again.keyring, scope: 'account' }], 'now it is on');
+  await owner.app.close(); // nobody who holds a key is online
+
+  // The passkey opens the page on a new device of the account: the host really holds the keys
+  const phone = await host.open({ imports, topics });
+  const mine = admissionExtensions(phone.app);
+  assert.equal((await mine.methods['admission.state']()).waitingForKeys, true);
+  const unlocked = await mine.methods['admission.keyring.unlock'](secret);
+  assert.ok(unlocked.keys > 0);
+  assert.deepEqual(phone.app.topic('notes').map(n => n.text), ['before the keyring']);
+  await host.close();
+});
+
+test('connecting to Home: Home\'s keyring counts (homeSharing) only once its keys are stored, and the state says so when that happens', { timeout: 120_000 }, async () => {
+  const host = pageLogHost();
+  const owner = await ownerPage(host);
+  const lockboxes = lockboxStore(host.service);
+  const admission = admissionExtensions(owner.app);
+  const pushed = [];
+  const stop = admission.subscribe(message => pushed.push(message.state));
+  const release = lockboxes.hold();
+  const enrolling = admission.methods['admission.keyring.enroll']('cd'.repeat(32), { scope: 'home' });
+  // The admission settles while the lockboxes wait at the host
+  for (let i = 0; i < 200 && lockboxes.calls === 0; i++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.ok(lockboxes.calls > 0, 'the delivery reached the host');
+  const during = await admission.methods['admission.state']();
+  assert.equal(during.homeSharing, false, 'not connected while the keys are being saved');
+  assert.deepEqual(during.keyrings.map(k => [k.scope, k.settingUp]), [['home', true]]);
+  release();
+  const done = await enrolling;
+  assert.equal(done.created, true);
+  const after = await admission.methods['admission.state']();
+  assert.equal(after.homeSharing, true);
+  // The view hears about it without any other change on the log
+  for (let i = 0; i < 200 && !pushed.some(s => s.homeSharing); i++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.ok(pushed.some(s => s.keyrings?.some(k => k.scope === 'home' && k.settingUp)), 'a pushed state showed it being set up');
+  assert.ok(pushed.at(-1).homeSharing, 'the last pushed state shows it connected');
+  stop();
+  await host.close();
+});
+
+test('Home recovery that stopped part way is not on; enabling again finishes it, and the code opens Home on a new device', { timeout: 120_000 }, async () => {
+  const host = pageLogHost();
+  const groups = { access: { members: ['owner', 'home-recovery'], agents: false, topics: ['notes'] } };
+  const open = () => host.open({ imports, topics, groups });
+  const first = await open();
+  await (await first.app.write('notes', 'add', { command: 'add', arguments: { text: 'bank login' } })).finalized();
+  const copies = new Map();
+  const backup = async input => {
+    if (!input) return { accountStorage: true, passkeyStorage: false, hosted: copies.has('hosted'), passkey: false };
+    if (input.action === 'save-hosted') { copies.set('hosted', input); return { saved: true }; }
+    throw Error(`unexpected ${input.action}`);
+  };
+  const home = homeExtensions(first.app, { identity: first.identity, backup });
+  const admission = admissionExtensions(first.app);
+  const lockboxes = lockboxStore(host.service);
+  const code = 'ef'.repeat(32);
+  lockboxes.down = 1;
+  await assert.rejects(home.methods['homeRecovery.enable'](code, { hosted: true }), /HOST_UNAVAILABLE/u);
+  assert.equal((await admission.methods['admission.state']()).homeRecoveryEnabled, false, 'recovery is not on: the host holds no keys for the code');
+  assert.equal(copies.size, 0, 'and no copy of a code that opens nothing was kept');
+  lockboxes.down = 1;
+  await assert.rejects(home.methods['homeRecovery.enable'](code, { hosted: true }), { code: 'MEMBER_KEYS_NOT_STORED' });
+  assert.equal((await admission.methods['admission.state']()).homeRecoveryEnabled, false);
+  await home.methods['homeRecovery.enable'](code, { hosted: true });
+  assert.equal((await admission.methods['admission.state']()).homeRecoveryEnabled, true);
+  assert.equal(copies.size, 1);
+  await first.app.close();
+
+  const phone = await open();
+  const recovered = await homeExtensions(phone.app, { identity: phone.identity, backup }).methods['homeRecovery.open'](code);
+  assert.equal(recovered.recovered, true);
+  assert.deepEqual(phone.app.topic('notes').map(n => n.text), ['bank login']);
+  await host.close();
+});
+
+test('central access is on only once the host holds its keyring\'s keys; a failed attempt can be finished', { timeout: 120_000 }, async () => {
+  const host = pageLogHost();
+  const owner = await ownerPage(host);
+  const lockboxes = lockboxStore(host.service);
+  const courier = createLogIdentity({ accountId: 'keyring:central' });
+  const offer = { keyring: courier.publicKeyHex, wrapKey: bytesToHex(courier.wrapPublicKey) };
+  const route = async method => (method === 'PUT' ? { offer } : method === 'DELETE' ? {} : { state: 'on' });
+  const central = () => admissionExtensions(owner.app).methods['admission.state']().then(s => s.centralAccess);
+  lockboxes.down = 1;
+  await assert.rejects(setCentralAccess(owner.app, route, true), /HOST_UNAVAILABLE/u);
+  assert.equal(await central(), false, 'admitted, but its keys are not with the host');
+  await setCentralAccess(owner.app, route, true);
+  assert.equal(await central(), true);
+  // The host's keyring opens the current keys sealed to it
+  const regs = owner.app.session.authority.latest().registers;
+  const wanted = [...regs.groups].map(([group, g]) => ({ group, epoch: g.currentEpoch, recipientHex: courier.publicKeyHex }));
+  const held = await owner.app.session.lockboxPresence(wanted);
+  assert.equal(held.size, wanted.length);
+  await host.close();
+});
+
+// Home's side of "Connect to Home" (docs/tutorial/templates/home/connect-arrival.mjs), its imports stubbed
+async function connectArrivalModule() {
+  const { build } = await import('esbuild');
+  const entry = new URL('../../docs/tutorial/templates/home/connect-arrival.mjs', import.meta.url).pathname;
+  const out = await build({ entryPoints: [entry], bundle: true, format: 'esm', platform: 'neutral', write: false, plugins: [{
+    name: 'stub-imports',
+    setup(b) {
+      b.onResolve({ filter: /^(@tendriller\/|\.\/(account-api|home-session)\.mjs$)/ }, args => ({ path: args.path, namespace: 'stub' }));
+      b.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({ contents: 'export const answerHomeLink = () => {}, adoptDesign = () => {}, el = () => ({}), observeAdmission = () => {}, accountGet = () => {}, openHome = () => {};', loader: 'js' }));
+    },
+  }] });
+  return import(`data:text/javascript;base64,${Buffer.from(out.outputFiles[0].text).toString('base64')}`);
+}
+
+test('Connect to Home says "You can close this window" only once the host holds the connection, and says so when it refuses it', async () => {
+  const { saveHomeConnection } = await connectArrivalModule();
+  const request = { pageId: 'abcdefghijkl', origin: 'https://notes.test' };
+  const item = { title: 'Notes', url: 'https://notes.test/', logId: 'f'.repeat(64) };
+  let settle;
+  const session = { command: async (name, input) => {
+    assert.equal(name, 'connectLink');
+    assert.equal(input.logId, item.logId);
+    // Applied on this device at once; the host settles it later
+    return { materialized: async () => ({ outcome: 'accepted' }), finalized: () => new Promise(resolve => { settle = resolve; }) };
+  } };
+  const status = { textContent: '' };
+  const saving = saveHomeConnection(session, request, item, status);
+  for (let i = 0; i < 100 && !settle; i++) await new Promise(resolve => setTimeout(resolve, 1));
+  assert.equal(status.textContent, 'Saving the connection in your Home…');
+  settle({ outcome: 'accepted' });
+  await saving;
+  assert.equal(status.textContent, 'Connected to Home. You can close this window.');
+
+  const refusing = { command: async () => ({ finalized: async () => ({ outcome: 'rejected', rejectionCode: 'CONTENT_UNAVAILABLE' }) }) };
+  const refused = { textContent: '' };
+  await assert.rejects(saveHomeConnection(refusing, request, item, refused), /CONTENT_UNAVAILABLE/u);
+  assert.equal(refused.textContent, 'Saving the connection in your Home…');
+});
