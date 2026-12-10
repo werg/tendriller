@@ -616,8 +616,12 @@ export async function buildWorkspacePage(workspace, slug, { context, plan: suppl
   const target = publicationTarget(plan);
   const { usePortableBuild, buildPortablePage } = await import('./sandbox-build.mjs');
   if (sandbox !== false && !target.encrypted && usePortableBuild(plan)) {
-    const build = await buildPortablePage({ workspaceRoot: workspace.root, plan, context: page, signal });
-    return { built: plan.source.output, source: plan.source, context: page, build };
+    try {
+      const build = await buildPortablePage({ workspaceRoot: workspace.root, plan, context: page, signal });
+      return { built: plan.source.output, source: plan.source, context: page, build };
+    } catch (err) {
+      if (sandbox === true || !['sandbox_runtime_missing', 'sandbox_wasm_artifacts_missing'].includes(err?.code)) throw err;
+    }
   }
   if (sandbox && !target.encrypted) {
     const { buildDirectoryWithSandboxWasm } = await import('./sandbox-directory-build.mjs');

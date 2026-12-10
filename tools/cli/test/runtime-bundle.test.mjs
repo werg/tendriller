@@ -58,6 +58,7 @@ test('one default browser SDK covers the starter page and Worker imports without
   for (const name of ['commons', 'notes', 'session', 'project-hub']) {
     const dir = join(repo, 'docs/tutorial/templates', name);
     const paths = ['index.html', 'page.mjs', 'worker.mjs', 'domain.mjs'];
+    if (name === 'commons') paths.push('processes.mjs');
     if (name === 'notes') paths.push('evidence.mjs');
     const files = new Map(await Promise.all(paths.map(async path => ['page/' + path, await readFile(join(dir, path))])));
     const built = await buildRuntimePage({ runtime: sdk, params: { ...params, workerEntry: 'worker.mjs' }, files, esbuild });

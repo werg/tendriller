@@ -9,11 +9,6 @@
 
 import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
-import {
-  buildPageOnSandbox,
-  installSandboxBuilder,
-  installTendrillerSdkPackage,
-} from '@tendriller/core/sandbox-build';
 import { importWasmOsModule, resolveWasmArtifactsDir } from './wasm-os-runtime.mjs';
 
 const SKIP_DIRS = new Set(['dist', 'node_modules', '.git', '.tendriller']);
@@ -49,10 +44,11 @@ export async function buildDirectoryWithSandboxWasm({
   const shellWasmBytes = new Uint8Array(await readFile(join(artifactsDir, 'chronolog-shell.wasm')));
   const builderWasmBytes = new Uint8Array(await readFile(join(artifactsDir, 'tendril-build.wasm')));
 
-  const [peerSession, kernel, { createOs }] = await Promise.all([
+  const [peerSession, kernel, { createOs }, { buildPageOnSandbox, installSandboxBuilder, installTendrillerSdkPackage }] = await Promise.all([
     import('@chronolog/peer-session'),
     import('@chronolog/peer-session/kernel'),
     importWasmOsModule('os.mjs', { workspaceRoot }),
+    import('@tendriller/core/sandbox-build'),
   ]);
   const { createLog, createLogIdentity, JetRegistry, LogApplicationSession, LogService } = peerSession;
   const { MemoryBytesStore, seedStandardModules } = kernel;

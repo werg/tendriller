@@ -22,7 +22,8 @@ const loaders = new Map([
 // explicit: page source must never select host modules to add to a shared SDK.
 const defaultModules = [
   '@chronolog/peer-session/browser', '@tendriller/core/browser-owner',
-  '@tendriller/core/sandbox-build', '@tendriller/core/tool-discovery', '@tendriller/core/publication',
+  '@tendriller/core/sandbox-build', '@tendriller/core/os-bridge', '@tendriller/core/view-protocol',
+  '@tendriller/core/tool-discovery', '@tendriller/core/publication',
   '@tendriller/kit', '@tendriller/kit/connection',
   ...[
     'agent-pipe', 'agent-requests', 'boot-fetch', 'branch-view', 'browser-profile',
@@ -30,7 +31,7 @@ const defaultModules = [
     'lazy-media', 'markdown', 'member-names', 'name-line', 'operation-view', 'page-element',
     'page-storage', 'page-worker', 'persisted-view', 'pinned-interface', 'project-hub',
     'retained-feed', 'router', 'session-companion', 'signal-request', 'submission-state',
-    'tunnel', 'upstream-upgrade',
+    'tunnel', 'upstream-upgrade', 'view-renderer', 'xterm-terminal',
   ].map(name => '@tendriller/kit/helpers/' + name),
   '@tendriller/kit/media/panel', '@tendriller/kit/ui/charts', '@tendriller/kit/ui/chat-session',
   '@tendriller/kit/ui/design', '@tendriller/kit/ui/session-components',

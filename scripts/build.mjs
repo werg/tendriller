@@ -129,11 +129,24 @@ export async function buildPublicArtifacts() {
       writeFileSync(join(sdk, folder, file), source);
     }
   }
-  writeJson(join(sdk, "package.json"), { name: "@tendriller/core", version: CORE_RELEASE, type: "module", description: "Tendriller page-host client and owned application session contract", exports: { ".": { types: "./client.d.mts", import: "./client.mjs" }, "./setup": { types: "./setup.d.mts", import: "./setup.mjs" }, "./authority": { types: "./authority.d.mts", import: "./authority.mjs" }, "./browser-forks": { types: "./session/browser-forks.d.mts", import: "./session/browser-forks.mjs" }, "./source": { types: "./source.d.mts", import: "./source.mjs" }, "./upstream": { types: "./session/upstream.d.mts", import: "./session/upstream.mjs" }, "./source-tools": { types: "./source-tools.d.mts", import: "./source-tools.mjs" }, "./publication": { types: "./session/publication.d.mts", import: "./session/publication.mjs" }, "./private-publication": { types: "./session/private-publication.d.mts", import: "./session/private-publication.mjs" }, "./broadcasts": { types: "./broadcasts.d.mts", import: "./broadcasts.mjs" }, "./key-envelope": { types: "./key-envelope.d.mts", import: "./key-envelope.mjs" }, "./connections": { types: "./connections.d.mts", import: "./connections.mjs" }, "./contract": { types: "./index.d.mts", import: "./index.mjs" }, "./onboarding": { types: "./onboarding.d.mts", import: "./onboarding.mjs" }, "./browser": { types: "./browser.d.mts" }, "./voice": { types: "./voice.d.mts" }, "./limits": { types: "./limits.d.mts", import: "./limits.mjs" }, "./application": { types: "./application.d.mts", import: "./application.mjs" }, "./signals": { types: "./signals.d.mts", import: "./signals.mjs" }, "./peers": { types: "./peers.d.mts", import: "./peers.mjs" }, "./archive": { types: "./archive.d.mts", import: "./archive.mjs" }, "./release-verify": { types: "./release-verify.d.mts", import: "./release-verify.mjs" }, "./probe": { types: "./transport-probe.d.mts", import: "./transport-probe.mjs" }, "./serverless": { types: "./serverless.d.mts", import: "./serverless.mjs" }, "./browser-owner": { types: "./session/browser.d.mts", import: "./session/browser.mjs" }, "./worker-owner": { types: "./session/worker.d.mts", import: "./session/worker.mjs" }, "./log-page": "./session/log-page.mjs", "./log-forks": { types: "./session/log-forks.d.mts", import: "./session/log-forks.mjs" }, "./log-builtins": { types: "./session/log-builtins.d.mts", import: "./session/log-builtins.mjs" }, "./log-public-reader": { types: "./session/log-public-reader.d.mts", import: "./session/log-public-reader.mjs" }, "./log-public-source": { types: "./session/log-public-source.d.mts", import: "./session/log-public-source.mjs" }, "./log-admission": { types: "./session/log-admission.d.mts", import: "./session/log-admission.mjs" }, "./log-groups": "./session/log-groups.mjs", "./log-peers": { types: "./session/log-peers.d.mts", import: "./session/log-peers.mjs" }, "./log-peers/native": { types: "./session/log-peers-native.d.mts", import: "./session/log-peers-native.mjs" }, "./log-home": "./session/log-home.mjs", "./home-link": "./session/home-link.mjs", "./page-session": "./session/page-session.mjs", "./tool-discovery": "./session/tool-discovery.mjs", "./sandbox-build": "./session/sandbox-build.mjs", "./native-owner": { types: "./session/native.d.mts", import: "./session/native.mjs" }, "./ipc": { types: "./session/ipc.d.mts", import: "./session/ipc.mjs" }, "./transport-diagnostics": { types: "./session/transport-diagnostics.d.mts", import: "./session/transport-diagnostics.mjs" }, "./diagnostics": { types: "./session/diagnostics.d.mts", import: "./session/diagnostics.mjs" }, "./timeline": { types: "./session/timeline.d.mts", import: "./session/timeline.mjs" }, "./tunnel": { types: "./session/tunnel.d.mts", import: "./session/tunnel.mjs" }, "./publication-blobs": { types: "./session/publication-blobs.d.mts", import: "./session/publication-blobs.mjs" }, "./schema": "./v3.json" }, peerDependencies: { "@chronolog/peer-session": "*" }, peerDependenciesMeta: { "@chronolog/peer-session": { optional: true } }, tendriller: { contract: CONTRACT_VERSION, sourceCommit: releaseSource } });
+  writeJson(join(sdk, "package.json"), { name: "@tendriller/core", version: CORE_RELEASE, type: "module", description: "Tendriller page-host client and owned application session contract", exports: { ".": { types: "./client.d.mts", import: "./client.mjs" }, "./setup": { types: "./setup.d.mts", import: "./setup.mjs" }, "./authority": { types: "./authority.d.mts", import: "./authority.mjs" }, "./browser-forks": { types: "./session/browser-forks.d.mts", import: "./session/browser-forks.mjs" }, "./source": { types: "./source.d.mts", import: "./source.mjs" }, "./upstream": { types: "./session/upstream.d.mts", import: "./session/upstream.mjs" }, "./source-tools": { types: "./source-tools.d.mts", import: "./source-tools.mjs" }, "./publication": { types: "./session/publication.d.mts", import: "./session/publication.mjs" }, "./private-publication": { types: "./session/private-publication.d.mts", import: "./session/private-publication.mjs" }, "./broadcasts": { types: "./broadcasts.d.mts", import: "./broadcasts.mjs" }, "./key-envelope": { types: "./key-envelope.d.mts", import: "./key-envelope.mjs" }, "./connections": { types: "./connections.d.mts", import: "./connections.mjs" }, "./contract": { types: "./index.d.mts", import: "./index.mjs" }, "./onboarding": { types: "./onboarding.d.mts", import: "./onboarding.mjs" }, "./browser": { types: "./browser.d.mts" }, "./voice": { types: "./voice.d.mts" }, "./limits": { types: "./limits.d.mts", import: "./limits.mjs" }, "./application": { types: "./application.d.mts", import: "./application.mjs" }, "./signals": { types: "./signals.d.mts", import: "./signals.mjs" }, "./peers": { types: "./peers.d.mts", import: "./peers.mjs" }, "./archive": { types: "./archive.d.mts", import: "./archive.mjs" }, "./release-verify": { types: "./release-verify.d.mts", import: "./release-verify.mjs" }, "./probe": { types: "./transport-probe.d.mts", import: "./transport-probe.mjs" }, "./serverless": { types: "./serverless.d.mts", import: "./serverless.mjs" }, "./browser-owner": { types: "./session/browser.d.mts", import: "./session/browser.mjs" }, "./worker-owner": { types: "./session/worker.d.mts", import: "./session/worker.mjs" }, "./log-page": "./session/log-page.mjs", "./log-forks": { types: "./session/log-forks.d.mts", import: "./session/log-forks.mjs" }, "./log-builtins": { types: "./session/log-builtins.d.mts", import: "./session/log-builtins.mjs" }, "./log-public-reader": { types: "./session/log-public-reader.d.mts", import: "./session/log-public-reader.mjs" }, "./log-public-source": { types: "./session/log-public-source.d.mts", import: "./session/log-public-source.mjs" }, "./log-admission": { types: "./session/log-admission.d.mts", import: "./session/log-admission.mjs" }, "./log-groups": "./session/log-groups.mjs", "./log-peers": { types: "./session/log-peers.d.mts", import: "./session/log-peers.mjs" }, "./log-peers/native": { types: "./session/log-peers-native.d.mts", import: "./session/log-peers-native.mjs" }, "./log-home": "./session/log-home.mjs", "./home-link": "./session/home-link.mjs", "./page-session": "./session/page-session.mjs", "./tool-discovery": "./session/tool-discovery.mjs", "./sandbox-build": "./session/sandbox-build.mjs", "./os-bridge": "./session/os-bridge.mjs", "./view-protocol": "./view-protocol.mjs", "./native-owner": { types: "./session/native.d.mts", import: "./session/native.mjs" }, "./ipc": { types: "./session/ipc.d.mts", import: "./session/ipc.mjs" }, "./transport-diagnostics": { types: "./session/transport-diagnostics.d.mts", import: "./session/transport-diagnostics.mjs" }, "./diagnostics": { types: "./session/diagnostics.d.mts", import: "./session/diagnostics.mjs" }, "./timeline": { types: "./session/timeline.d.mts", import: "./session/timeline.mjs" }, "./tunnel": { types: "./session/tunnel.d.mts", import: "./session/tunnel.mjs" }, "./publication-blobs": { types: "./session/publication-blobs.d.mts", import: "./session/publication-blobs.mjs" }, "./schema": "./v3.json" }, peerDependencies: { "@chronolog/peer-session": "*" }, peerDependenciesMeta: { "@chronolog/peer-session": { optional: true } }, tendriller: { contract: CONTRACT_VERSION, sourceCommit: releaseSource } });
   // Build standalone @tendriller/kit package from docs/tutorial/shared/ + built-in starter templates
   // (never imported by server/ or runtime/). Including templates/ makes the standalone SEA binary
   // and npm workspaces without copied templates/ fully self-contained.
   cpSync(join(root, "docs/tutorial/shared"), kit, { recursive: true });
+  // Pre-bundle xterm-terminal (inlining @xterm/xterm, @xterm/addon-fit, and xterm.css) into a
+  // self-contained zero-dependency ESM module so workspaces and on-sandbox builds need no xterm install.
+  await build({
+    entryPoints: [join(root, "docs/tutorial/shared/helpers/xterm-terminal.mjs")],
+    outfile: join(kit, "helpers/xterm-terminal.mjs"),
+    bundle: true,
+    format: "esm",
+    platform: "browser",
+    target: "es2022",
+    minify: !watching && !process.env.NO_MINIFY,
+    loader: { ".css": "text" },
+    logLevel: "warning",
+  });
   for (const file of TUTORIAL_FILES) {
     if (!file.startsWith("templates/")) continue;
     const destination = join(kit, file);
@@ -153,20 +166,13 @@ export async function buildPublicArtifacts() {
     'template.json',
     'wasm-os/artifacts/chronolog-shell.wasm',
     'wasm-os/artifacts/tendril-build.wasm',
-    'wasm-os/src/converge.mjs',
-    'wasm-os/src/env.mjs',
-    'wasm-os/src/jets.mjs',
-    'wasm-os/src/os-browser.mjs',
-    'wasm-os/src/os-topic.mjs',
-    'wasm-os/src/os.mjs',
-    'wasm-os/src/packages.mjs',
-    'wasm-os/src/registry.mjs',
     'worker.mjs',
   ]) {
     const destination = join(kit, 'templates/commons', file);
     mkdirSync(dirname(destination), { recursive: true });
     copyFileSync(join(root, 'docs/tutorial/templates/commons', file), destination);
   }
+  cpSync(join(root, 'docs/tutorial/templates/commons/wasm-os/src'), join(kit, 'templates/commons/wasm-os/src'), { recursive: true });
   writeJson(join(kit, "package.json"), {
     name: "@tendriller/kit",
     version: CORE_RELEASE,
@@ -402,9 +408,13 @@ export async function buildSharedSdkBundle(sdkDir, kitDir, runtimeId) {
     "core-worker-owner": resolvePkgExport(sdkDir, sdkPkg, "worker-owner"),
     "core-tool-discovery": resolvePkgExport(sdkDir, sdkPkg, "tool-discovery"),
     "core-sandbox-build": resolvePkgExport(sdkDir, sdkPkg, "sandbox-build"),
+    "core-os-bridge": resolvePkgExport(sdkDir, sdkPkg, "os-bridge"),
+    "core-view-protocol": resolvePkgExport(sdkDir, sdkPkg, "view-protocol"),
     "core-publication": resolvePkgExport(sdkDir, sdkPkg, "publication"),
     "kit": resolvePkgExport(kitDir, kitPkg, ""),
     "kit-page-worker": resolvePkgExport(kitDir, kitPkg, "helpers/page-worker"),
+    "kit-view-renderer": resolvePkgExport(kitDir, kitPkg, "helpers/view-renderer"),
+    "kit-xterm-terminal": resolvePkgExport(kitDir, kitPkg, "helpers/xterm-terminal"),
     "kit-starter-bar": resolvePkgExport(kitDir, kitPkg, "starter-bar"),
     "chronolog-browser": join(peerSessionDir, "browser.mjs"),
     "chronolog-kernel": join(peerSessionDir, "kernel.mjs"),
@@ -431,9 +441,13 @@ export async function buildSharedSdkBundle(sdkDir, kitDir, runtimeId) {
       "@tendriller/core/worker-owner": "/_tendril/sdk/core-worker-owner.mjs",
       "@tendriller/core/tool-discovery": "/_tendril/sdk/core-tool-discovery.mjs",
       "@tendriller/core/sandbox-build": "/_tendril/sdk/core-sandbox-build.mjs",
+      "@tendriller/core/os-bridge": "/_tendril/sdk/core-os-bridge.mjs",
+      "@tendriller/core/view-protocol": "/_tendril/sdk/core-view-protocol.mjs",
       "@tendriller/core/publication": "/_tendril/sdk/core-publication.mjs",
       "@tendriller/kit": "/_tendril/sdk/kit.mjs",
       "@tendriller/kit/helpers/page-worker": "/_tendril/sdk/kit-page-worker.mjs",
+      "@tendriller/kit/helpers/view-renderer": "/_tendril/sdk/kit-view-renderer.mjs",
+      "@tendriller/kit/helpers/xterm-terminal": "/_tendril/sdk/kit-xterm-terminal.mjs",
       "@tendriller/kit/starter-bar": "/_tendril/sdk/kit-starter-bar.mjs",
       "@chronolog/peer-session": "/_tendril/sdk/chronolog-browser.mjs",
       "@chronolog/peer-session/browser": "/_tendril/sdk/chronolog-browser.mjs",

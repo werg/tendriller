@@ -7,6 +7,9 @@ import { prepareHost } from '@tendriller/kit/helpers/prepare-host';
 import { initializePageData } from '@tendriller/kit/helpers/page-data';
 import { openNativePage } from '@tendriller/kit/native-page';
 import {
+  casRef,
+  putBlobDag,
+  putPackageDag,
   putWasiProcV3Descriptor,
   putWasmContinuationProgram,
   seedStandardModules,
@@ -15,32 +18,62 @@ import {
 } from '@chronolog/peer-session/kernel';
 import { definition, imports, topics } from './domain.mjs';
 
-const OS_NAME = 'desktop';
 const require = createRequire(import.meta.url);
 
 function resolveWasmOsDir() {
   const candidates = [
-    resolve(import.meta.dirname, 'wasm-os'),
-    resolve(import.meta.dirname, '../../templates/commons/wasm-os'),
-    resolve(import.meta.dirname, '../commons/wasm-os'),
-    resolve(import.meta.dirname, '../../node_modules/@tendriller/kit/templates/commons/wasm-os'),
-    process.env.TENDRIL_SANDBOX_ROOT ? resolve(process.env.TENDRIL_SANDBOX_ROOT, 'packages/wasm-os') : null,
+    join(import.meta.dirname, 'wasm-os'),
+    join(import.meta.dirname, '../commons/wasm-os'),
+    join(import.meta.dirname, '../../templates/commons/wasm-os'),
+    process.env.TENDRIL_SANDBOX_ROOT ? join(process.env.TENDRIL_SANDBOX_ROOT, 'packages/wasm-os') : null,
   ].filter(Boolean);
-  try {
-    candidates.push(dirname(require.resolve('@chronolog/wasm-os/package.json')));
-  } catch {}
-  for (const dir of candidates) {
-    if (existsSync(join(dir, 'src/os.mjs'))) return dir;
+  for (const pkg of ['@tendriller/kit/package.json', '@chronolog/wasm-os/package.json']) {
+    try {
+      const p = dirname(require.resolve(pkg));
+      candidates.push(pkg.includes('kit') ? join(p, 'templates/commons/wasm-os') : p);
+    } catch {}
   }
-  throw Object.assign(new Error('Could not locate @chronolog/wasm-os runtime for Desktop setup.'), { code: 'desktop_wasm_os_missing' });
+  candidates.push(resolve(import.meta.dirname, '../../../../../chronolog-os/packages/wasm-os'));
+  for (const dir of candidates) {
+    if (existsSync(join(dir, 'artifacts/chronolog-shell.wasm')) && existsSync(join(dir, 'src/os.mjs'))) {
+      return dir;
+    }
+  }
+  throw new Error('Could not locate chronolog-os/packages/wasm-os artifacts.');
 }
 
 function readInteractiveBundle(artifactsDir, name) {
-  const wasmPath = resolve(artifactsDir, `${name}.continuation.wasm`);
-  const jsonPath = resolve(artifactsDir, `${name}.continuation.json`);
+  const wasmPath = join(artifactsDir, `${name}.continuation.wasm`);
+  const jsonPath = join(artifactsDir, `${name}.continuation.json`);
   if (!existsSync(wasmPath) || !existsSync(jsonPath)) return null;
   const manifest = JSON.parse(readFileSync(jsonPath, 'utf8'));
-  return { ...manifest, bytes: new Uint8Array(readFileSync(wasmPath)) };
+  const bytes = new Uint8Array(readFileSync(wasmPath));
+  return { ...manifest, bytes };
+}
+
+async function installWasiToolPkg(app, { topic, pkgName, wasmPath, description }) {
+  if (!existsSync(wasmPath)) return;
+  const state = await app.query(topic, null).catch(() => null);
+  if (state?.packages?.[pkgName]) return;
+  const bytes = new Uint8Array(readFileSync(wasmPath));
+  const entry = `${pkgName}.wasm`;
+  const { hash } = await putBlobDag(app.cas, bytes, 'public');
+  const pkg = await putPackageDag(app.cas, {
+    name: `@chronolog/${pkgName}`,
+    version: '0.2.0',
+    runtime: 'wasi-proc-v3',
+    exports: { '.': entry },
+    fileRefs: { [entry]: casRef(hash) },
+    wasm: { entry, abi: 'wasi-proc-v3' },
+    tool: { bin: { [pkgName]: entry }, description },
+  }, 'public');
+  const op = await app.submit({
+    domain: 'os',
+    operationId: `pkg.${pkgName}.${globalThis.crypto.randomUUID()}`,
+    attest: true,
+    updates: [{ topic, command: 'installPackage', input: { name: pkgName, ref: pkg.ref } }],
+  });
+  await op.materialized();
 }
 
 export async function initializePage(context, { groups = null, browserFirst = false, ownerGrant, access, paranoid } = {}) {
@@ -51,50 +84,87 @@ export async function initializePage(context, { groups = null, browserFirst = fa
 }
 
 async function setUpDesktop(context) {
-  const wasmOsDir = resolveWasmOsDir();
-  const artifactsDir = join(wasmOsDir, 'artifacts');
-  const { createOs, osTopic } = await import(pathToFileURL(join(wasmOsDir, 'src/os.mjs')).href);
   const owner = await openNativePage(context, { definition, imports, topics, derive: 'submitters' });
   try {
     const app = owner.app;
-    // Seed /shared & starter workspace files
-    if (!(await app.query('vfs', { query: 'stat', arguments: { path: '/shared' } }).catch(() => null))) {
-      await (await app.write('vfs', 'mkdir', { command: 'mkdir', arguments: { path: '/shared' } })).materialized();
-    }
-    if (!(await app.query('vfs', { query: 'stat', arguments: { path: '/shared/README.md' } }).catch(() => null))) {
-      await (await app.write('vfs', 'writeFile', {
-        command: 'writeFile',
-        arguments: {
-          path: '/shared/README.md',
-          text: '# Chronolog Desktop\n\nWelcome! Try opening a Shell, Interactive TUI, or Multiplayer Canvas window.\nEvery shared window can be O(1) CoW forked into its own live process!\n',
-          mediaType: 'text/markdown',
-        },
-      })).materialized();
-    }
+    const wasmOsDir = resolveWasmOsDir();
+    const artifactsDir = join(wasmOsDir, 'artifacts');
+    const { createOs, osTopic } = await import(pathToFileURL(join(wasmOsDir, 'src/os.mjs')).href);
 
-    // 1. Bind svelte Wasm OS (`os/desktop`) + pre-install `/pkg/tendril-build` & `/pkg/tendriller-sdk`
-    const topic = osTopic(OS_NAME);
-    if (!app.session.authority?.latest().registers.bindings?.has(topic)) {
-      await createOs(app, { name: OS_NAME, domain: 'os', drive: 'vfs' });
+    // 1. Seed starter workspace directories and files on `/mnt` (`vfs`)
+    for (const dir of ['/shared', '/shared/app', '/shared/assets']) {
+      if (!(await app.query('vfs', { query: 'stat', arguments: { path: dir } }).catch(() => null))) {
+        await (await app.write('vfs', 'mkdir', { command: 'mkdir', arguments: { path: dir } })).materialized().catch(() => {});
+      }
     }
-    const builderPath = resolve(artifactsDir, 'tendril-build.wasm');
-    if (existsSync(builderPath)) {
-      await installSandboxBuilder(app, {
-        topic,
-        domain: 'os',
-        wasmBytes: new Uint8Array(readFileSync(builderPath)),
-      });
-      const st = await app.query(topic, null).catch(() => null);
-      if (!st?.packages?.['tendriller-sdk']) {
-        await installTendrillerSdkPackage(app, { topic, domain: 'os', baseUrl: '/_tendril/sdk' });
+    const starterIndex = '<!doctype html><html><body style="margin:0;padding:12px;background:#ffffff;color:#0f172a;font-family:system-ui,sans-serif"><div id="app">Loading…</div><script type="module" src="./page.mjs"></script></body></html>';
+    const starterPage = [
+      ['import { createLiveView }', 'from', "'@chronolog/peer-session/browser';"].join(' '),
+      'const label: string = "Hello from Desktop Oxc Wasm!";',
+      'const el = document.getElementById("app") ?? document.body;',
+      'el.innerHTML = `<h2 style="margin:0;font-family:sans-serif;color:#0f172a">${label} (liveView=${typeof createLiveView})</h2><p style="margin:6px 0 0;color:#475569;font-size:13px">Version 1 · editable live by humans and agents.</p>`;',
+    ].join('\n');
+    const starterManifest = JSON.stringify({ entry: 'page.tsx', html: 'index.html' }, null, 2);
+    const starterCsv = [
+      'region,product,revenue,units',
+      'NA,Wasm Edge,4200,35',
+      'EU,Wasm Edge,3600,30',
+      'APAC,Sync Log,5100,51',
+      'NA,Sync Log,2900,29',
+      'EU,CAS Vault,4700,19',
+      'APAC,CAS Vault,3100,14',
+    ].join('\n') + '\n';
+    const starterNotes = '# Chronolog Workspace Notes\nEdit collaboratively in tui-edit or Agent Studio.\n';
+    for (const [path, text, mediaType] of [
+      ['/shared/app/index.html', starterIndex, 'text/html'],
+      ['/shared/app/page.tsx', starterPage, 'text/plain'],
+      ['/shared/app/tendril.json', starterManifest, 'application/json'],
+      ['/shared/sales.csv', starterCsv, 'text/csv'],
+      ['/shared/notes.txt', starterNotes, 'text/plain'],
+    ]) {
+      const existing = await app.query('vfs', { query: 'stat', arguments: { path } }).catch(() => null);
+      if (!existing) {
+        await (await app.write('vfs', 'writeFile', { command: 'writeFile', arguments: { path, text, mediaType } })).materialized();
       }
     }
 
-    // 2. Bind `procs` (`chronolog/proc-tree`) with pre-compiled interactive Wasm apps (`tui-repl`, `canvas-paint`)
+    // 2. Bind `os/desktop` (`@chronolog/wasm-os`) + core `/pkg/*` Wasm tools
+    const topic = osTopic('desktop');
+    if (!app.session.authority?.latest().registers.bindings?.has(topic)) {
+      await createOs(app, { name: 'desktop', domain: 'os', drive: 'vfs', claimedAccounts: false });
+    }
+    const tendrilBuildPath = join(artifactsDir, 'tendril-build.wasm');
+    if (existsSync(tendrilBuildPath)) {
+      await installSandboxBuilder(app, {
+        topic,
+        domain: 'os',
+        wasmBytes: new Uint8Array(readFileSync(tendrilBuildPath)),
+      });
+      const osState = await app.query(topic, null).catch(() => null);
+      if (!osState?.packages?.['tendriller-sdk']) {
+        await installTendrillerSdkPackage(app, { topic, domain: 'os', baseUrl: '/_tendril/sdk' });
+      }
+    }
+    for (const [pkgName, description] of [
+      ['jq', 'jaq JSON processor (wasm32-wasip1)'],
+      ['sqlite3', 'SQLite 3 CLI over /mnt VFS (wasm32-wasip1)'],
+      ['rg', 'ripgrep fast recursive search (wasm32-wasip1)'],
+      ['fd', 'fd fast file finder (wasm32-wasip1)'],
+    ]) {
+      await installWasiToolPkg(app, { topic, pkgName, wasmPath: join(artifactsDir, `${pkgName}.wasm`), description });
+    }
+
+    // 3. Bind `procs` (`chronolog/proc-tree`) with all 5 pre-compiled interactive Wasm apps
     const std = await seedStandardModules(app.cas);
     const descriptors = [];
     const registeredApps = [];
-    for (const [name, kind] of [['tui-repl', 'tui'], ['canvas-paint', 'canvas']]) {
+    for (const [name, kind] of [
+      ['tui-repl', 'tui'],
+      ['tui-edit', 'tui'],
+      ['canvas-paint', 'canvas'],
+      ['data-explorer', 'view'],
+      ['life-sim', 'canvas'],
+    ]) {
       const prog = readInteractiveBundle(artifactsDir, name);
       if (!prog) continue;
       const progRef = await putWasmContinuationProgram(app.cas, prog, 'public');
