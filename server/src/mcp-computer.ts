@@ -17,6 +17,21 @@ export const hostedComputerTools = [
 type ComputerTool = (typeof hostedComputerTools)[number];
 type Access = { commands: string[] | null; queries: string[] | null };
 
+/** Let describe_application identify each shortcut and its approved route, including
+ * named sandboxes and applications with multiple names for the same operation. */
+export function computerRoutes(definition: Routes | null, access: Access & { read: boolean; write: boolean }) {
+  if (!definition) return [];
+  return hostedComputerTools.flatMap(tool => {
+    if (!(tool.kind === 'command' ? access.write : access.read)) return [];
+    const entries = tool.kind === 'command' ? definition.commands : definition.queries;
+    return Object.keys(entries).sort().flatMap(route => {
+      const { topic } = entries[route]!;
+      return computerRoute(tool, definition, access, { route, topic }) === route
+        ? [{ name: tool.name, route, topic }] : [];
+    });
+  });
+}
+
 /** Match exactly one approved route, optionally selecting it by its public application name. */
 export function computerRoute(
   tool: ComputerTool,
@@ -30,11 +45,12 @@ export function computerRoute(
   if (typeof topic !== 'string' || !(os ? /^os\/[a-z0-9][a-z0-9._-]{0,63}$/u : /^procs?(?:\/[a-zA-Z0-9._-]{1,64})?$/u).test(topic)) return null;
   const allowed = tool.kind === 'command' ? access.commands : access.queries;
   const entries = tool.kind === 'command' ? definition.commands : definition.queries;
-  const matches = Object.keys(entries).filter(name => {
+  const names = params.route === undefined ? Object.keys(entries)
+    : typeof params.route === 'string' && Object.hasOwn(entries, params.route) ? [params.route] : [];
+  const matches = names.filter(name => {
     const target = entries[name]!;
     const op = 'command' in target ? target.command : target.query;
-    return target.topic === topic && tool.operation === op && (!allowed || allowed.includes(name)) &&
-      (params.route === undefined || params.route === name);
+    return target.topic === topic && tool.operation === op && (!allowed || allowed.includes(name));
   });
   return matches.length === 1 ? matches[0]! : null;
 }

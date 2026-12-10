@@ -21,6 +21,19 @@ The kit includes the Commons template, its Wasm shell and Oxc compiler. New Comm
 
 The live Processes panel and the approved hosted MCP routes `page_proc_list`, `page_proc_fork`, `page_proc_deliver` and `page_proc_signal` use the same application interface. The reducer checks the caller’s per-process permissions. Older bindings show dashes for missing fuel and file descriptor metadata until upgraded to the [companion runtime](https://github.com/werg/chronolog/pull/37).
 
+For hosted MCP, call `describe_application` and select a tool, topic and route from `computerRoutes`. The list reflects the page's declared commands and queries and the caller's grant. An application can also declare `spawn` to enable `page_proc_spawn`. The Commons template leaves spawning to the owner.
+
+For example, try `page_proc_deliver` with the following input on Commons. Inspect the simulated outcome. To commit, repeat with `preview: false` and an `operationId` that stays the same on retries.
+
+```json
+{
+  "applicationId": "commons",
+  "topic": "procs",
+  "route": "proc_deliver",
+  "input": { "pid": "watcher", "kind": "message", "data": "ping", "step": false }
+}
+```
+
 ## Wake a resident process
 
 Use a proc-tree binding with continuation fences and timer delivery from [Chronolog #37](https://github.com/werg/chronolog/pull/37). Assign an agent with `host:manage` on this page and compute permission on the target PID. Set `TENDRIL_PROC_TIMERS` to a comma-separated list of exact `pageId:topic:pid` triples when starting `tendril agent run`, for example `TENDRIL_PROC_TIMERS=abcdefghijkl:procs:watcher tendril agent run`. Assign a single running installation per agent ID. Leave unset to disable automatic steps.
@@ -28,6 +41,8 @@ Use a proc-tree binding with continuation fences and timer delivery from [Chrono
 The agent registers only its earliest deadline with the Durable Object using `POST /proc-deadline`. The page keeps one timestamp per grant, coalesces deadlines with its maintenance alarm and sends the agent a wake notification. A notification carries no step authority. The connected agent syncs, checks settled state and service time, and signs the step with an incarnation, checkpoint root and consumed step ID. It never wakes an HTTP wait. A rejected step stays paused for inspection. No process polling occurs while idle.
 
 Keep the agent connected for on-time wakes. Notifications use the existing best-effort hub. Startup and reconnection recover overdue work. Clocks, host load and alarm coalescing can delay execution. The host learns the next deadline even for a private page. A host cannot sign a resumption on the agent's behalf.
+
+A timer with queued input requests an immediate alarm. The agent delivers the inbox instead of adding a timer message. When a process exits with staged VFS writes, the agent applies them in the same fact only for its own processes and the page's `vfs` drive.
 
 ## Opt into verified compute on a public page
 
@@ -84,5 +99,3 @@ await publishSandboxBuild({
 `auditPageBuild` re-executes a verifiable derivation in the participant with memoization off. Put its inputs and runner in place first. The optional third argument accepts the kernel’s `{ runners }` for WASI profiles. The function returns evidence without posting a challenge.
 
 With `verification`, the publisher hashes the supplied assets again, checks distinct eligible signers and open or refuted challenges, and repeats the checks after upload. Bootstrap publication is disabled for this path. This check is opt-in for participants. It does not change a page administrator's release authority. A published output has its own tree hash even when the derivation was computed elsewhere.
-
-A timer with queued input requests an immediate alarm. The agent delivers the inbox instead of adding a timer message. When a process exits with staged VFS writes, the agent applies them in the same fact only for its own processes and the page's `vfs` drive.

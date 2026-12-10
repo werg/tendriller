@@ -25,7 +25,7 @@ import { HttpError, isPlainObject, json, readJson } from './http';
 import { sha256Hex } from './ids';
 import { unbase64url } from './mcp-crypto';
 import { deleteHostedDevice, hostedReducerSandbox, withHostedLogSession } from './mcp-log-session';
-import { computerRoute, hostedComputerTools, validProcessInput } from './mcp-computer';
+import { computerRoute, computerRoutes, hostedComputerTools, validProcessInput } from './mcp-computer';
 import { checkReducerModule, runSourceTool, sourceTool } from '../../contract/source-tools.mjs';
 import { createSourceRepo } from '../../contract/source.mjs';
 import {
@@ -486,6 +486,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
     const rawCommands = describe(definition?.commands as never);
     const queries = caps.read ? rawQueries.filter(q => !caps.queries || caps.queries.includes(q.name)) : [];
     const commands = caps.write ? rawCommands.filter(c => !caps.commands || caps.commands.includes(c.name)) : [];
+    const computer = computerRoutes(definition, caps);
     const roster = pageAgents(t);
     return json({
       value: {
@@ -509,7 +510,9 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
         ...(definition ? {} : { definitionMissing: 'The page has not stated its commands and queries yet: open it once in the owner\'s browser, or run its agent.' }),
         queries,
         commands,
-        builtinTools: ['agents_list', 'agent_message', 'agent_feed', 'read_application_events', 'query_sql', 'list_conflicts', 'inspect_application_operation', 'inspect_seals', 'page_tool_run', 'page_build'],
+        computerRoutes: computer,
+        builtinTools: ['agents_list', 'agent_message', 'agent_feed', 'read_application_events', 'query_sql', 'list_conflicts', 'inspect_application_operation', 'inspect_seals', 'page_tool_run', 'page_build',
+          ...new Set(computer.map(({ name }) => name))],
       },
     });
   }
