@@ -2,6 +2,7 @@ import type { Env } from '../env';
 import { errorResponse, readBody } from '../http';
 import { safeEqual, sha256Hex } from '../ids';
 import { publicBase } from '../urls';
+import { authFormAction } from './local-auth';
 import { servicePage } from './ui';
 
 export function testAccess(env: Env): { accountId: string; tokenSha256: string; expiresAt: number } | null {
@@ -29,7 +30,8 @@ export async function routeTestAccess(req: Request, env: Env): Promise<Response>
       const token = new URLSearchParams(location.hash.slice(1)).get('token');
       history.replaceState(null, '', location.pathname);
       if (token) document.querySelector('input[name="token"]').value = token;
-      </script>`);
+      </script>`, 200, { formAction: authFormAction(env) });
+    // The form's redirect lands on /dashboard, which sends an account with a Home to its page origin.
     response.headers.set('Referrer-Policy', 'no-referrer');
     return response;
   }

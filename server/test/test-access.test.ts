@@ -3,6 +3,7 @@ import { env } from 'cloudflare:workers';
 import { route } from '../src/router';
 import { sha256Hex } from '../src/ids';
 import { activeAccount } from '../src/accounts/oauth-data';
+import { authFormAction } from '../src/accounts/local-auth';
 import type { Env } from '../src/env';
 
 it('test links create ordinary isolated sessions and revoke on disable or expiry', async () => {
@@ -21,6 +22,9 @@ it('test links create ordinary isolated sessions and revoke on disable or expiry
   const loginPage = await request('/auth/test');
   expect(loginPage.headers.get('Referrer-Policy')).toBe('no-referrer');
   expect(loginPage.headers.get('Cache-Control')).toBe('no-store');
+  // The sign-in redirect may continue to the account's Home on its page origin.
+  expect(loginPage.headers.get('Content-Security-Policy')).toContain(`form-action ${authFormAction(settings)};`);
+  expect(authFormAction(settings)).toContain(`https://*.${settings.PAGE_BASE_DOMAIN}`);
   expect(await loginPage.text()).not.toContain(token);
   expect((await post()).status).toBe(403);
   await env.ACCOUNTS.batch([
