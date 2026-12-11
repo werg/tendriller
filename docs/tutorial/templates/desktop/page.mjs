@@ -34,9 +34,11 @@ const boot = async () => {
   let names = null;
   let member = Boolean(session.status?.canAuthor);
   let snapshot = {
-    wm: { layout: 'grid', focusedId: null, appRevision: 1, windows: {}, list: [], apps: {}, proposals: {}, proposalList: [] },
+    wm: { appRevision: 1, windows: {}, list: [], apps: {}, proposals: {}, proposalList: [] },
     os: null,
     procs: {},
+    mail: [],
+    sudo: [],
   };
   const canWrite = () => member || Boolean(names?.guestWrites);
   const shortWho = () => (names?.displayName || names?.account || tabId).slice(0, 14);
@@ -60,13 +62,145 @@ const boot = async () => {
   const winListEl = $('win-list');
   const winCountEl = $('win-count');
   const presenceEl = $('presence-list');
+  const inboxEl = $('inbox-list');
+  const inboxCountEl = $('inbox-count');
 
   async function derive(view) {
     const wm = (await view.query('wm', { query: 'wm', arguments: {} }).catch(() => null))
-      ?? { layout: 'grid', focusedId: null, appRevision: 1, windows: {}, list: [], apps: {}, proposals: {}, proposalList: [] };
+      ?? { appRevision: 1, windows: {}, list: [], apps: {}, proposals: {}, proposalList: [] };
     const osState = await view.query(OS_TOPIC, null).catch(() => null);
     const procState = await view.query(PROCS_TOPIC, { query: 'list', arguments: {} }).catch(() => null);
-    return { wm, os: osState, procs: procState?.procs ?? {} };
+    const mailEntries = await view.query('vfs', { query: 'readdir', arguments: { path: '/var/mail' } }).catch(() => null);
+    const mail = (Array.isArray(mailEntries) ? mailEntries : [])
+      .filter(e => e?.kind === 'file' && typeof e.path === 'string' && e.path.endsWith('.mbox'))
+      .map(e => ({ path: e.path, name: e.path.slice(e.path.lastIndexOf('/') + 1), size: e.size ?? 0 }));
+    const sudoEntries = await view.query('vfs', { query: 'readdir', arguments: { path: '/var/spool/sudo' } }).catch(() => null);
+    const sudo = [];
+    for (const e of (Array.isArray(sudoEntries) ? sudoEntries : []).slice(0, 16)) {
+      if (e?.kind !== 'file' || typeof e.path !== 'string' || !e.path.endsWith('.json')) continue;
+      const raw = await view.query('vfs', { query: 'readRange', arguments: { path: e.path, offset: 0, length: 4096, encoding: 'utf8' } }).catch(() => null);
+      if (!raw?.text) continue;
+      try {
+        const req = JSON.parse(raw.text);
+        if (req?.format === 'chronolog-sudo/v1' && req.status === 'pending') {
+          sudo.push({ ...req, path: e.path });
+        }
+      } catch {}
+    }
+    return { wm, os: osState, procs: procState?.procs ?? {}, mail, sudo };
+  }
+
+  function renderInbox() {
+    if (!inboxEl || !inboxCountEl) return;
+    const mail = snapshot.mail ?? [];
+    const sudo = snapshot.sudo ?? [];
+    const total = mail.length + sudo.length;
+    inboxCountEl.textContent = String(total);
+    if (total === 0) {
+      inboxEl.textContent = 'No mail or sudo requests';
+      return;
+    }
+    const items = [];
+    for (const req of sudo) {
+      const card = document.createElement('div');
+      card.className = 'inbox-card sudo';
+      const title = document.createElement('div');
+      title.textContent = `🔐 sudo (${req.user || 'user'}): ${req.cmd || ''}`;
+      const actions = document.createElement('div');
+      actions.className = 'inbox-actions';
+      const approve = document.createElement('button');
+      approve.type = 'button'; approve.className = 'primary'; approve.textContent = 'Approve & Run';
+      approve.disabled = !canWrite();
+      approve.onclick = async () => {
+        approve.disabled = true;
+        try {
+          const res = await os.run(String(req.cmd || ''), { cwd: '/mnt/shared', mode: 'shared' });
+          await os.file(req.path).writeText(JSON.stringify({
+            ...req, status: 'approved', approvedBy: shortWho(), exitCode: res.exitCode ?? 0,
+          }, null, 2), { mediaType: 'application/json' });
+          await live.refresh();
+        } catch {} finally { approve.disabled = false; }
+      };
+      const dismiss = document.createElement('button');
+      dismiss.type = 'button'; dismiss.textContent = 'Dismiss';
+      dismiss.disabled = !canWrite();
+      dismiss.onclick = async () => {
+        await os.file(req.path).writeText(JSON.stringify({
+          ...req, status: 'dismissed', dismissedBy: shortWho(),
+        }, null, 2), { mediaType: 'application/json' });
+        await live.refresh();
+      };
+      actions.append(approve, dismiss);
+      card.append(title, actions);
+      items.push(card);
+    }
+    for (const m of mail) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'win-nav-item';
+      btn.textContent = `📬 ${m.name} (${m.size} B)`;
+      btn.onclick = () => void openFileInWorkspace(m.path);
+      items.push(btn);
+    }
+    inboxEl.replaceChildren(...items);
+  }
+
+  function createHistoryScrubber(parent, onSelect) {
+    const bar = document.createElement('div');
+    bar.className = 'scrubber-bar';
+    bar.hidden = true;
+    const label = document.createElement('span');
+    const range = document.createElement('input');
+    range.type = 'range'; range.min = '0'; range.max = '0'; range.value = '0';
+    const liveBtn = document.createElement('button');
+    liveBtn.type = 'button'; liveBtn.textContent = 'Live';
+    bar.append(label, range, liveBtn);
+    parent.append(bar);
+
+    const history = [];
+    let pinnedIdx = null;
+    const renderBar = () => {
+      bar.hidden = history.length < 2;
+      if (history.length < 2) return;
+      range.max = String(history.length - 1);
+      const idx = pinnedIdx === null ? history.length - 1 : Math.min(pinnedIdx, history.length - 1);
+      range.value = String(idx);
+      const entry = history[idx];
+      const ram = typeof entry.ramRoot === 'string' ? entry.ramRoot.slice(11, 19) : '—';
+      const isHist = pinnedIdx !== null && idx < history.length - 1;
+      bar.classList.toggle('historical', isHist);
+      label.textContent = `${isHist ? '⏪ ' : ''}step ${entry.step} (${idx + 1}/${history.length}) · ${ram}`;
+      liveBtn.hidden = !isHist;
+    };
+    range.oninput = () => {
+      const idx = Number(range.value);
+      pinnedIdx = idx >= history.length - 1 ? null : idx;
+      renderBar();
+      const entry = history[idx];
+      if (entry) onSelect(entry.frame, entry.proc);
+    };
+    liveBtn.onclick = () => {
+      pinnedIdx = null;
+      renderBar();
+      const latest = history[history.length - 1];
+      if (latest) onSelect(latest.frame, latest.proc);
+    };
+    return {
+      record(frame, proc) {
+        const step = Number(proc?.step ?? frame?.step ?? history.length);
+        const ramRoot = proc?.ramRoot ?? '';
+        const prev = history[history.length - 1];
+        if (!prev || prev.step !== step || prev.ramRoot !== ramRoot) {
+          history.push({ step, ramRoot, frame, proc });
+          if (history.length > 60) {
+            history.shift();
+            if (pinnedIdx !== null) pinnedIdx = Math.max(0, pinnedIdx - 1);
+          }
+        }
+        renderBar();
+        return pinnedIdx === null;
+      },
+    };
   }
 
   async function wmCommand(name, args) {
@@ -131,7 +265,6 @@ const boot = async () => {
 
   function activeWindowId(all) {
     if (localFocusedId && all.some(w => w.id === localFocusedId)) return localFocusedId;
-    if (snapshot.wm?.focusedId && all.some(w => w.id === snapshot.wm.focusedId)) return snapshot.wm.focusedId;
     return all.length ? all[all.length - 1].id : null;
   }
 
@@ -312,8 +445,13 @@ const boot = async () => {
   function mountCanvasBody(win, body) {
     const cursorTopic = `os-canvas-cursor:${win.pid}`;
     let lastCursorSent = 0;
+    let playTimer = null;
+    let lastPlayKey = '';
     const cursorAc = new AbortController();
-    const view = createCanvasAppView(body, {
+    const host = document.createElement('div');
+    host.style.cssText = 'flex:1;min-height:0;display:flex;flex-direction:column';
+    body.replaceChildren(host);
+    const view = createCanvasAppView(host, {
       appName: win.appName || 'canvas-paint',
       authorLabel: shortWho(),
       onCursor: cursor => {
@@ -328,6 +466,7 @@ const boot = async () => {
         await live.refresh();
       },
     });
+    const scrubber = createHistoryScrubber(body, (frame, proc) => view.update(frame, proc));
     if (session.signals?.available) {
       void (async () => {
         try {
@@ -342,9 +481,32 @@ const boot = async () => {
     return {
       update() {
         const proc = snapshot.procs?.[win.pid];
-        if (proc?.frame) view.update(proc.frame, proc);
+        if (proc?.frame && scrubber.record(proc.frame, proc)) {
+          view.update(proc.frame, proc);
+        }
+        // Fallback browser timer for autonomous life-sim Play mode when no background agent is running.
+        if (win.appName === 'life-sim' && proc?.status === 'waiting' && Number(proc.nextDeadlineMs) > 0 && canWrite()) {
+          const playKey = `${proc.step}:${proc.nextDeadlineMs}`;
+          if (playKey !== lastPlayKey) {
+            lastPlayKey = playKey;
+            clearTimeout(playTimer);
+            const expectedStep = proc.step;
+            const delay = Math.max(950, Number(proc.nextDeadlineMs) - Date.now() + 450);
+            playTimer = setTimeout(async () => {
+              const cur = snapshot.procs?.[win.pid];
+              if (document.visibilityState !== 'visible' || !cur || cur.step !== expectedStep || cur.status !== 'waiting' || !cur.nextDeadlineMs) return;
+              await os.job.deliver(win.pid, { kind: 'message', data: { action: 'tick' }, step: true }).catch(() => {});
+              await live.refresh();
+            }, delay);
+          }
+        } else if (playTimer) {
+          clearTimeout(playTimer);
+          playTimer = null;
+          lastPlayKey = '';
+        }
       },
       destroy() {
+        clearTimeout(playTimer);
         cursorAc.abort();
         view.destroy?.();
       },
@@ -354,6 +516,7 @@ const boot = async () => {
   function mountViewBody(win, body) {
     const pad = document.createElement('div');
     pad.className = 'pane-pad';
+    pad.style.flex = '1';
     const meta = document.createElement('div');
     meta.className = 'cterm-meta view-meta';
     const host = document.createElement('div');
@@ -366,6 +529,12 @@ const boot = async () => {
         await live.refresh();
       },
     });
+    const showFrame = (frame, proc) => {
+      const ram = typeof proc?.ramRoot === 'string' ? proc.ramRoot.slice(11, 19) : '—';
+      meta.textContent = `${frame.count ?? 0} rows · step ${frame.step ?? 0} · ram:${ram}`;
+      renderer.update(frame);
+    };
+    const scrubber = createHistoryScrubber(body, showFrame);
     let lastSig = '';
     return {
       update() {
@@ -374,9 +543,7 @@ const boot = async () => {
         const sig = `${proc.step ?? 0}:${proc.ramRoot ?? ''}:${proc.frame.count ?? 0}`;
         if (sig === lastSig) return;
         lastSig = sig;
-        const ram = typeof proc.ramRoot === 'string' ? proc.ramRoot.slice(11, 19) : '—';
-        meta.textContent = `${proc.frame.count ?? 0} rows · step ${proc.frame.step ?? 0} · ram:${ram}`;
-        renderer.update(proc.frame);
+        if (scrubber.record(proc.frame, proc)) showFrame(proc.frame, proc);
       },
       destroy() { renderer.destroy(); },
     };
@@ -853,6 +1020,7 @@ const boot = async () => {
     if (snap?.value) {
       snapshot = snap.value;
       syncWindows();
+      renderInbox();
       renderStatus();
     }
   });
@@ -869,6 +1037,7 @@ const boot = async () => {
     }).catch(() => {});
   }
   syncWindows();
+  renderInbox();
   renderStatus();
   await live.refresh();
 };

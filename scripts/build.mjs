@@ -153,12 +153,11 @@ export async function buildPublicArtifacts() {
     mkdirSync(dirname(destination), { recursive: true });
     copyFileSync(tutorialSource(root, file), destination);
   }
-  // Ship the compiler & Wasm OS runtime once with the kit (resolved from `@chronolog/wasm-os`
-  // or explicit `TENDRIL_SANDBOX_ROOT` / sibling checkout, with legacy template dir fallback).
+  // Ship the compiler & Wasm OS runtime once with the kit from `@chronolog/wasm-os`
+  // (with explicit `TENDRIL_SANDBOX_ROOT` or sibling checkout override for local dev).
   const wasmOsSource = [
     process.env.TENDRIL_SANDBOX_ROOT ? join(process.env.TENDRIL_SANDBOX_ROOT, 'packages/wasm-os') : null,
     join(root, 'node_modules/@chronolog/wasm-os'),
-    join(root, 'docs/tutorial/templates/commons/wasm-os'),
     join(root, '../chronolog-os/packages/wasm-os'),
   ].filter(Boolean).find(dir => existsSync(join(dir, 'artifacts/chronolog-shell.wasm')) && existsSync(join(dir, 'src/os.mjs')));
   if (!wasmOsSource) throw new Error('Missing @chronolog/wasm-os runtime/artifacts for @tendriller/kit build.');
@@ -182,7 +181,6 @@ export async function buildPublicArtifacts() {
     'agent.mjs',
     'agent-studio.mjs',
     'build.mjs',
-    'canvas-view.mjs',
     'domain.mjs',
     'index.html',
     'page.mjs',
@@ -215,11 +213,11 @@ export async function buildPublicArtifacts() {
   ]) {
     const src = join(wasmOsSource, 'artifacts', artifact);
     if (!existsSync(src)) continue;
-    const destination = join(kit, 'templates/commons/wasm-os/artifacts', artifact);
+    const destination = join(kit, 'wasm-os/artifacts', artifact);
     mkdirSync(dirname(destination), { recursive: true });
     copyFileSync(src, destination);
   }
-  cpSync(join(wasmOsSource, 'src'), join(kit, 'templates/commons/wasm-os/src'), { recursive: true });
+  cpSync(join(wasmOsSource, 'src'), join(kit, 'wasm-os/src'), { recursive: true });
   writeJson(join(kit, "package.json"), {
     name: "@tendriller/kit",
     version: CORE_RELEASE,

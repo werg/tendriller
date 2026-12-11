@@ -15,7 +15,6 @@ const node = (tag, props = {}, ...children) => {
 };
 const PRESENCE_EVERY_MS = 20_000;
 const PRESENCE_TTL_MS = 60_000;
-const AROUND_MS = 5 * 60_000;
 const FILE_NAME = /^[A-Za-z0-9._-]{1,120}$/;
 const HOME_NAME = /^[a-z][a-z0-9-]{1,30}$/;
 const COMMONS = 'commons';
@@ -72,7 +71,7 @@ async function boot() {
   const homeKey = `commons-home:${configuration.pageId}`;
   let myName = localStorage.getItem(homeKey);
   let member = Boolean(session.status?.canAuthor), names = null, fingered = null, shown = null;
-  let data = { homes: [], wall: [], seen: {}, shared: [], mine: null, machines: {}, finger: null };
+  let data = { homes: [], wall: [], shared: [], mine: null, machines: {}, finger: null };
 
   const canWrite = () => member || Boolean(names?.guestWrites);
   const signedIn = () => member || Boolean(names?.signedIn);
@@ -94,15 +93,14 @@ async function boot() {
   const runsKey = `commons-runs:${configuration.pageId}`;
   let runs = stored(runsKey, []);
   const keepRuns = () => { runs = runs.slice(-60); localStorage.setItem(runsKey, JSON.stringify(runs)); };
-  // The machine everyone shares, and your directory on it:
-  // - `fresh`: each command starts from the image and publishes to the shared log
-  // - `mine`: your own durable session on the shared machine (memory kept between commands)
+  // The shared Wasm OS (`os/commons`):
+  // - `fresh`: shared machine (read-only commands auto-run ephemerally; writes commit atomically)
   // - `local`: a local ephemeral branch (`session.branch({ domain: 'os' })`) kept only in this tab
   //   until you choose to publish or reset it
   const modeKey = `commons-mode:${configuration.pageId}`;
   const machine = COMMONS;
   const savedMode = localStorage.getItem(modeKey);
-  let mode = savedMode === 'mine' || savedMode === 'local' ? savedMode : 'fresh';
+  let mode = savedMode === 'local' ? 'local' : 'fresh';
   let localBranch = null, localEntries = [], localBusy = false;
   const ensureLocalBranch = async () => {
     if (!localBranch) localBranch = await session.branch({ domain: 'os' });
@@ -150,7 +148,7 @@ async function boot() {
     const ownerOf = Object.fromEntries(Object.entries(commons?.accounts ?? {}).map(([principal, a]) => [a.user, principal]));
     const homes = ((await view.query('vfs', { query: 'homes', arguments: {} })) ?? []).map(h => ({ ...h, owner: ownerOf[h.name] ?? null }));
     const board = (await view.query('wall', { query: 'wall', arguments: null })) ?? {};
-    const wall = board.posts ?? [], seen = board.seen ?? {};
+    const wall = board.posts ?? [];
     const shared = await readdir(view, '/shared');
     const own = myName && homes.some(h => h.name === myName) ? myName : null;
     const mine = own ? { plan: await readText(view, `/home/${own}/.plan`), files: await readdir(view, `/home/${own}/public`) } : null;
@@ -161,7 +159,7 @@ async function boot() {
       ? { name: fingered, plan: await readText(view, `/home/${fingered}/.plan`), files: await readdir(view, `/home/${fingered}/public`),
         shown: shown && shown.startsWith(`/home/${fingered}/`) ? { path: shown, text: await readText(view, shown) } : null }
       : null;
-    return { homes, wall, seen, shared, mine, processes, machines, hasSource, finger, sharedShown: shown && shown.startsWith('/shared/') ? { path: shown, text: await readText(view, shown) } : null };
+    return { homes, wall, shared, mine, processes, machines, hasSource, finger, sharedShown: shown && shown.startsWith('/shared/') ? { path: shown, text: await readText(view, shown) } : null };
   }
 
   async function write(command, args) {
@@ -267,14 +265,14 @@ async function boot() {
     for (const [k, at] of livePresence) {
       if (now - at > PRESENCE_TTL_MS) livePresence.delete(k);
     }
-    const online = new Set(data.homes.filter(h => livePresence.has(h.name) || now - (data.seen[h.owner] ?? 0) < AROUND_MS).map(h => h.name));
+    const online = new Set(data.homes.filter(h => livePresence.has(h.name)).map(h => h.name));
     $('online-count').textContent = `· ${online.size} around now`;
     const people = data.homes.slice().sort((a, b) => Number(online.has(b.name)) - Number(online.has(a.name)) || a.name.localeCompare(b.name));
     $('people').replaceChildren(...(people.length ? people.map(h => node('button', {
       type: 'button', className: `person${h.name === myName ? ' me' : ''}`, title: `finger ${h.name}`,
       onclick: () => { fingered = h.name; shown = null; void live.refresh(); },
     }, node('b', {}, node('span', { className: `dot${online.has(h.name) ? ' on' : ''}` }), h.name),
-    node('span', { textContent: [h.displayName, online.has(h.name) ? 'around now' : data.seen[h.owner] ? `last seen ${ago(data.seen[h.owner])}` : `since ${ago(h.at)}`].filter(Boolean).join(' · ') }))) : [node('p', { className: 'empty', textContent: 'Nobody has claimed a home yet.' })]));
+    node('span', { textContent: [h.displayName, online.has(h.name) ? 'around now' : `since ${ago(h.at)}`].filter(Boolean).join(' · ') }))) : [node('p', { className: 'empty', textContent: 'Nobody has claimed a home yet.' })]));
 
     const finger = data.finger;
     $('finger').hidden = !finger;
@@ -313,7 +311,7 @@ async function boot() {
 
   function renderMachines() {
     const state = data.machines?.[machine] ?? null;
-    const modeButtons = [['fresh', 'commons'], ['mine', 'my session'], ['local', 'try locally']].map(([m, label]) => node('button', {
+    const modeButtons = [['fresh', 'commons'], ['local', 'try locally']].map(([m, label]) => node('button', {
       type: 'button', className: m === mode ? 'on' : '', textContent: label,
       onclick: () => { mode = m; localStorage.setItem(modeKey, m); render(); },
     }));
@@ -327,9 +325,7 @@ async function boot() {
     $('machine-mode').replaceChildren(...modeButtons);
     $('machine-about').textContent = mode === 'local'
       ? 'Local ephemeral branch in this tab: commands run against the real machine and keep /tmp and drive writes between steps without touching the shared log. Publish them when you want to share, or reset.'
-      : mode === 'mine'
-        ? 'Your session on the commons machine: processes, /tmp and installed packages stay between your commands, and only you run here. Everyone still sees what ran.'
-        : 'One shared Wasm-native machine (os/commons) for everyone: each person runs as their own user, /mnt is this drive, and read-only commands run ephemerally (~15 ms) without touching the shared log.';
+      : 'One shared Wasm-native machine (os/commons) for everyone: each person runs as their own user, /mnt is this drive, and read-only commands run ephemerally (~15 ms) without touching the shared log.';
     $('machine-state').textContent = mode === 'local'
       ? `· ${pendingCount} unpublished local command${pendingCount === 1 ? '' : 's'}`
       : state ? `· ${state.commands} command${state.commands === 1 ? '' : 's'} run` : '· not set up';
@@ -460,10 +456,8 @@ async function boot() {
           return;
         }
       }
-      // 2. Modifying commands (and shared RV64 Linux `vm/commons` runs): use the non-blocking
-      //    shared-computer fast path (`attest: 'deferred'`) so the signed intent sequences
-      //    immediately without waiting for this machine to finish executing before sending,
-      //    reducing head-of-line lag contention across participants.
+      // 2. Modifying commands: use the non-blocking shared-computer fast path (`attest: 'deferred'`)
+      //    so the signed intent sequences immediately without head-of-line lag contention.
       const op = await session.submit({
         operationId,
         attest: 'deferred',
@@ -483,7 +477,7 @@ async function boot() {
   }
 
   const live = createLiveView(session, derive, { onError: error => { $('status').textContent = `Not current: ${error.message}`; } });
-  // Account id -> principal key, matching domain.mjs's identity() and vm/commons's signerPrincipal
+  // Account id -> principal key, matching domain.mjs's identity() and os/commons's signerPrincipal
   let myPrincipal = null;
   const principalOf = async id => {
     if (typeof id !== 'string' || !id) return null;

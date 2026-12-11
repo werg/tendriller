@@ -28,11 +28,11 @@ async function loadDrive() {
   return { drive: mod.default, reached };
 }
 
-// The commons machine's users (principal -> Linux user), as `vm/commons` keeps them
+// The commons OS's users (principal -> { user, uid }), as `os/commons` keeps them
 const USERS = { ada: { user: 'ada', uid: 1001 }, bob: { user: 'bob', uid: 1002 }, k1: { user: 'keyed', uid: 1003 } };
 const ctxFor = ({ admins = [], topics = {}, users = USERS } = {}) => ({
   can: (capability, actor) => capability === 'administrator' && admins.includes(actor),
-  topic: name => name === 'vm/commons' ? { format: 'chronolog-vm/v2', ...(users ? { accounts: users } : {}), ...(topics[name] ?? {}) } : topics[name],
+  topic: name => name === 'os/commons' ? { format: 'chronolog-os/v1', ...(users ? { accounts: users } : {}), ...(topics[name] ?? {}) } : topics[name],
 });
 const guest = (account, payload, opId = 'op-1') => ({ author: `device-${account}`, opId, authorTimestampMs: 1, guest: { account }, payload });
 const member = (account, payload, opId = 'op-2') => ({ author: `phone-${account}`, opId, authorTimestampMs: 2, account, payload });
@@ -75,17 +75,17 @@ test('a person is their account on every device, as a guest or as a member', asy
   assert.equal(drive.reduce(state, guest(odd, { action: 'claimHome', name: 'grace' }), ctxFor({ users: { ...USERS, [principal]: { user: 'grace', uid: 1004 } } })).ok, true);
 });
 
-test('a machine command\'s staged drive writes pass the home rule all or none, and may make /home', async () => {
+test('an os/commons command\'s staged drive writes pass the home rule all or none, and may make /home', async () => {
   const { drive, reached } = await loadDrive();
   const state = claimed(drive, 'ada');
-  const staged = commands => ctxFor({ topics: { 'vm/commons': { driveOutput: { opId: 'op-9', commands } } } });
-  const run = commands => drive.reduce(state, guest('ada', { action: 'applyFrom', topic: 'vm/commons' }, 'op-9'), staged(commands));
+  const staged = commands => ctxFor({ topics: { 'os/commons': { driveOutput: { opId: 'op-9', commands } } } });
+  const run = commands => drive.reduce(state, guest('ada', { action: 'applyFrom', topic: 'os/commons' }, 'op-9'), staged(commands));
   const own = [{ command: 'mkdir', arguments: { path: '/home' } }, { command: 'mkdir', arguments: { path: '/home/ada/build' } }, { command: 'writeFile', arguments: { path: '/home/ada/build/out', text: '1' } }];
   assert.equal(run(own).ok, true);
   assert.equal(reached.at(-1).action, 'applyFrom');
   assert.equal(run([...own, { command: 'delete', arguments: { path: '/home/bob/notes' } }]).code, 'commons:not_yours');
   assert.equal(run([{ command: 'delete', arguments: { path: '/home' } }]).code, 'commons:not_yours');
-  assert.equal(drive.reduce(state, guest('ada', { action: 'applyFrom', topic: 'vm/commons' }, 'op-other'), staged(own)).code, 'commons:admin_only', 'another fact\'s staging is not this one\'s');
+  assert.equal(drive.reduce(state, guest('ada', { action: 'applyFrom', topic: 'os/commons' }, 'op-other'), staged(own)).code, 'commons:admin_only', 'another fact\'s staging is not this one\'s');
   assert.equal(run([{ command: 'mystery', arguments: {} }]).code, 'commons:admin_only');
 });
 
