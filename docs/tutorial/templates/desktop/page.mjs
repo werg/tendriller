@@ -43,6 +43,7 @@ const boot = async () => {
   let names = null;
   let administrator = false;
   let publicWorkspace = false;
+  let anonymousWrite = false;
   let member = Boolean(session.status?.canAuthor);
   let snapshot = {
     wm: { appRevision: 1, windows: {}, list: [], apps: {}, proposals: {}, proposalList: [] },
@@ -52,8 +53,8 @@ const boot = async () => {
     sudo: [],
   };
   const signedIn = () => member || Boolean(names?.signedIn);
-  const canWrite = () => signedIn() && (member || names?.mode === 'guest');
-  const shortWho = () => (names?.name || names?.account || tabId).slice(0, 14);
+  const canWrite = () => signedIn() ? (member || names?.mode === 'guest' || anonymousWrite) : anonymousWrite;
+  const shortWho = () => (names?.name || names?.account || (anonymousWrite ? `guest-${tabId.slice(0, 4)}` : tabId)).slice(0, 14);
 
   // Unified bidirectional Tendriller <-> chronolog-os bridge
   const os = createOsBridge(session, {
@@ -779,7 +780,9 @@ const boot = async () => {
     if (roomPill) {
       if (canWrite()) {
         roomPill.className = '';
-        roomPill.textContent = `● Shared Room · ${remotePeerCount + 1} online`;
+        roomPill.textContent = anonymousWrite && !signedIn()
+          ? `● Open Shared Room · ${remotePeerCount + 1} online`
+          : `● Shared Room · ${remotePeerCount + 1} online`;
       } else if (signInUrl) {
         roomPill.className = 'local';
         const a = document.createElement('a');
@@ -797,10 +800,16 @@ const boot = async () => {
     const signed = signedIn();
     const sandboxPill = $('sandbox-pill');
     if (sandboxPill) sandboxPill.hidden = canWrite();
-    if (!signed && signInUrl) {
+    if (!canWrite() && !signed && signInUrl) {
       const a = document.createElement('a');
       a.href = signInUrl; a.textContent = 'Sign in'; a.style.color = 'var(--accent)';
       statusEl.replaceChildren(a, ' to join the Shared Workspace');
+    } else if (!signed && anonymousWrite && signInUrl) {
+      const procCount = Object.keys(snapshot.procs ?? {}).length + Object.keys(localProcs).length;
+      const winCount = (snapshot.wm?.list?.length ?? 0) + localWindows.size;
+      const a = document.createElement('a');
+      a.href = signInUrl; a.textContent = 'Sign in'; a.style.color = 'var(--accent)';
+      statusEl.replaceChildren(`Open Guest · ${winCount} win · ${procCount} proc${procCount === 1 ? '' : 's'} · `, a);
     } else {
       const procCount = Object.keys(snapshot.procs ?? {}).length + Object.keys(localProcs).length;
       const winCount = (snapshot.wm?.list?.length ?? 0) + localWindows.size;
@@ -1013,6 +1022,7 @@ const boot = async () => {
     names = pageName;
     administrator = Boolean(admission?.administrator);
     publicWorkspace = Boolean(admission?.canOpenAccess);
+    anonymousWrite = admission?.access === 'write-anonymous' || admission?.guests?.who === 'anyone';
     syncWindows();
     renderInbox();
     renderStatus();
