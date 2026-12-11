@@ -177,3 +177,59 @@ test('pageForkRequest schema and captureForkSeed carry public CAS OS state while
     { code: 'PAGE_FORK_RESOURCES_UNPORTED' },
   );
 });
+
+test('per-log derivation_deciders defaults to writer+ only and supports signed-in, public demo opt-in, and reset', async t => {
+  const { LogApplicationSession } = await import('@chronolog/peer-session');
+  const { LogService, canDecideDerivation, createLog, createLogIdentity } = await import('@chronolog/peer-session/log-service');
+  const { MemoryBytesStore } = await import('@chronolog/peer-session/kernel');
+
+  const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
+  const owner = createLogIdentity({ accountId: 'acct:owner' });
+  const anon = createLogIdentity();
+  const genesis = await createLog(host, {
+    creator: owner,
+    domains: [{ domain: 'os', label: 'public', isDefaultDomain: true, topics: ['vfs', 'os/sandbox'], order: 'arrival' }],
+  });
+  const app = await LogApplicationSession.open({
+    genesis,
+    identity: owner,
+    host,
+    store: new MemoryBytesStore(),
+    syncIntervalMs: 0,
+    derive: { policy: { mode: 'execute' }, attest: true },
+  });
+  t.after(() => app.close());
+  await app.sync();
+
+  const authGenesis = {
+    logId: genesis.logId,
+    trustedIssuers: [],
+    creatorPublicKeyHex: owner.publicKeyHex,
+    defaultSelfAdmitRole: 'reader',
+  };
+
+  // Default per-log derivation_deciders excludes guests even after guest_writes is opened
+  assert.deepEqual(app.derivationDeciders(), { roles: ['writer'], guests: 'none' });
+  await app.setGuestWrites({ who: 'anyone', topics: null });
+  await app.sync();
+  assert.equal(canDecideDerivation(authGenesis, app.session.authority.latest().registers.toRecord(), owner.publicKeyHex), true);
+  assert.equal(canDecideDerivation(authGenesis, app.session.authority.latest().registers.toRecord(), anon.publicKeyHex), false);
+
+  // Signed-in guest opt-in keeps anonymous visitors excluded
+  await app.setDerivationDeciders({ roles: ['writer'], guests: 'signed-in' });
+  await app.sync();
+  assert.deepEqual(app.derivationDeciders(), { roles: ['writer'], guests: 'signed-in' });
+  assert.equal(canDecideDerivation(authGenesis, app.session.authority.latest().registers.toRecord(), anon.publicKeyHex), false);
+
+  // Public free-for-all demo opt-in permits anonymous visitors
+  await app.setDerivationDeciders({ roles: ['writer'], guests: 'anyone' });
+  await app.sync();
+  assert.deepEqual(app.derivationDeciders(), { roles: ['writer'], guests: 'anyone' });
+  assert.equal(canDecideDerivation(authGenesis, app.session.authority.latest().registers.toRecord(), anon.publicKeyHex), true);
+
+  // Resetting via null restores default writer+ policy
+  await app.setDerivationDeciders(null);
+  await app.sync();
+  assert.deepEqual(app.derivationDeciders(), { roles: ['writer'], guests: 'none' });
+  assert.equal(canDecideDerivation(authGenesis, app.session.authority.latest().registers.toRecord(), anon.publicKeyHex), false);
+});

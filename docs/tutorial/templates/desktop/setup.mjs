@@ -86,8 +86,9 @@ async function setUpDesktop(context) {
     const { registeredApps } = await provisionDeclarativeSandbox(app, DESKTOP_SANDBOX, {
       callerDir: import.meta.dirname,
     });
-    if (app.guestWrites?.()?.who === 'anyone' && typeof app.setDerivationDeciders === 'function') {
-      await app.setDerivationDeciders({ roles: ['writer'], guests: 'anyone' });
+    const guestWho = app.guestWrites?.()?.who ?? null;
+    if ((guestWho === 'anyone' || guestWho === 'signed-in') && typeof app.setDerivationDeciders === 'function') {
+      await app.setDerivationDeciders({ roles: ['writer'], guests: guestWho });
     }
     for (const reg of registeredApps) {
       await (await app.write('wm', 'registerApp', {

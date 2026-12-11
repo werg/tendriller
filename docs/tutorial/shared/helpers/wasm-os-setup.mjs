@@ -342,6 +342,14 @@ export async function provisionDeclarativeSandbox(app, spec, { callerDir = null 
     });
   }
 
+  // 7. Apply optional declarative per-log derivation deciders (`derivation_deciders`) if declared.
+  if (spec.derivationDeciders !== undefined && typeof app.setDerivationDeciders === 'function') {
+    const current = typeof app.derivationDeciders === 'function' ? app.derivationDeciders() : null;
+    if (JSON.stringify(current) !== JSON.stringify(spec.derivationDeciders)) {
+      await app.setDerivationDeciders(spec.derivationDeciders);
+    }
+  }
+
   await app.sync();
   return { topic, drive, domain, registeredApps };
 }
