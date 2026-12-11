@@ -30,7 +30,7 @@
       --stage-glow-2: rgba(223, 95, 50, .14);
       --stage-glow-3: rgba(22, 92, 67, .16);
 
-      /* Futuristic Tendriller-botanical computer deck (always sleek dark obsidian-forest) */
+      /* Futuristic Tendriller-botanical computer deck */
       --deck-bg: #0b1310;
       --deck-surface: #111c17;
       --deck-surface-2: #17251f;
@@ -89,11 +89,7 @@
     }
     body.deck-expanded { overflow: hidden; }
 
-    /* Shared controls */
-    button, input, textarea, select {
-      font: inherit; color: inherit;
-      border-radius: 10px;
-    }
+    button, input, textarea, select { font: inherit; color: inherit; border-radius: 10px; }
     button {
       cursor: pointer; font-weight: 600;
       transition: background .15s ease, border-color .15s ease, color .15s ease, transform .1s ease, box-shadow .15s ease;
@@ -107,8 +103,8 @@
     #site-nav {
       position: sticky; top: 0; z-index: 60;
       display: flex; align-items: center; gap: .75rem; flex-wrap: wrap;
-      padding: .7rem clamp(1rem, 3vw, 2.2rem);
-      background: color-mix(in srgb, var(--paper) 86%, transparent);
+      padding: .65rem clamp(1rem, 3vw, 2.2rem);
+      background: color-mix(in srgb, var(--paper) 88%, transparent);
       backdrop-filter: blur(12px);
       border-bottom: 1px solid var(--line);
     }
@@ -128,9 +124,7 @@
       background: var(--green-soft); color: var(--green);
       border: 1px solid color-mix(in srgb, var(--green) 24%, transparent);
     }
-    .nav-links {
-      display: inline-flex; align-items: center; gap: .25rem; margin-left: .6rem;
-    }
+    .nav-links { display: inline-flex; align-items: center; gap: .2rem; margin-left: .5rem; }
     .nav-links a {
       text-decoration: none; color: var(--muted); font-size: .88rem; font-weight: 600;
       padding: .34rem .68rem; border-radius: 8px;
@@ -149,14 +143,14 @@
     #status a:hover { text-decoration: underline; }
 
     /* Editorial project hero section */
-    .page-wrap { max-width: 1240px; margin: 0 auto; padding: clamp(1.2rem, 3vw, 2.4rem) clamp(1rem, 3vw, 2rem) 0; }
+    .page-wrap { max-width: 1280px; margin: 0 auto; padding: clamp(1rem, 2.4vw, 1.8rem) clamp(1rem, 3vw, 2rem) 0; }
     .project-hero {
       position: relative; overflow: hidden;
       border-radius: 24px;
       background: var(--stage);
       border: 1px solid var(--stage-border);
-      padding: clamp(2rem, 5vw, 3.8rem) clamp(1.5rem, 4.5vw, 3.6rem);
-      box-shadow: 0 24px 60px -28px rgba(15, 28, 22, .24);
+      padding: clamp(1.6rem, 3.8vw, 2.8rem) clamp(1.4rem, 4vw, 3rem);
+      box-shadow: 0 24px 60px -28px rgba(15, 28, 22, .22);
     }
     .project-hero::before {
       content: ""; position: absolute; inset: 0; pointer-events: none;
@@ -167,34 +161,34 @@
     }
     .tour-hero {
       position: relative; z-index: 1;
-      display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, .85fr);
-      gap: clamp(1.5rem, 4vw, 3.2rem); align-items: center;
+      display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, .9fr);
+      gap: clamp(1.5rem, 3.6vw, 2.8rem); align-items: center;
     }
-    .hero-copy { display: flex; flex-direction: column; gap: 1.15rem; }
+    .hero-copy { display: flex; flex-direction: column; gap: 1rem; }
     .hero-pill {
       display: inline-flex; align-items: center; gap: .5rem; width: fit-content;
-      padding: .34rem .82rem; border-radius: 999px;
+      padding: .32rem .8rem; border-radius: 999px;
       background: var(--green-soft);
       border: 1px solid color-mix(in srgb, var(--green) 26%, transparent);
-      color: var(--green); font: 680 .78rem/1 var(--mono); letter-spacing: .04em; text-transform: uppercase;
+      color: var(--green); font: 680 .75rem/1 var(--mono); letter-spacing: .04em; text-transform: uppercase;
     }
     .live-dot {
       width: 7px; height: 7px; border-radius: 999px; background: var(--green);
       box-shadow: 0 0 0 4px color-mix(in srgb, var(--green) 25%, transparent);
     }
     .tour-hero h2 {
-      margin: 0; font-size: clamp(2.05rem, 4.1vw, 3.3rem); font-weight: 820;
-      letter-spacing: -.04em; line-height: 1.05; color: var(--ink);
+      margin: 0; font-size: clamp(1.95rem, 3.8vw, 3.05rem); font-weight: 820;
+      letter-spacing: -.04em; line-height: 1.06; color: var(--ink);
     }
     .tour-lead {
-      margin: 0; font-size: clamp(1rem, 1.3vw, 1.12rem); line-height: 1.58;
-      color: var(--muted); max-width: 54ch;
+      margin: 0; font-size: clamp(.98rem, 1.2vw, 1.08rem); line-height: 1.56;
+      color: var(--muted); max-width: 52ch;
     }
-    .tour-actions { display: flex; gap: .65rem; align-items: center; flex-wrap: wrap; margin-top: .25rem; }
+    .tour-actions { display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; margin-top: .15rem; }
     .btn-hero-primary {
       display: inline-flex; align-items: center; gap: .5rem;
-      padding: .78rem 1.45rem; border-radius: 12px; border: 1px solid transparent;
-      background: var(--green); color: #fff; font-size: .96rem; font-weight: 720;
+      padding: .75rem 1.4rem; border-radius: 12px; border: 1px solid transparent;
+      background: var(--green); color: #fff; font-size: .95rem; font-weight: 720;
       box-shadow: 0 10px 24px -10px color-mix(in srgb, var(--green) 70%, transparent);
     }
     .btn-hero-primary:hover:not(:disabled) { background: var(--green-2); transform: translateY(-1px); }
@@ -203,96 +197,98 @@
     }
     .btn-hero-sec {
       display: inline-flex; align-items: center; gap: .45rem;
-      padding: .76rem 1.2rem; border-radius: 12px;
-      background: color-mix(in srgb, var(--surface) 75%, transparent);
-      border: 1px solid var(--line-strong); color: var(--ink); font-size: .92rem; font-weight: 640;
+      padding: .73rem 1.15rem; border-radius: 12px;
+      background: color-mix(in srgb, var(--surface) 78%, transparent);
+      border: 1px solid var(--line-strong); color: var(--ink); font-size: .9rem; font-weight: 640;
       text-decoration: none;
     }
     .btn-hero-sec:hover:not(:disabled) { border-color: var(--green); background: var(--surface); }
 
-    /* Futuristic mini live telemetry card on right of hero */
-    .hero-visual {
+    /* Interactive Shared Experience Launcher Card in Hero */
+    .hero-launcher {
       background: var(--deck-bg); color: var(--deck-ink);
       border: 1px solid var(--deck-line-strong); border-radius: 18px;
-      padding: 1.15rem 1.25rem;
-      box-shadow: 0 24px 50px -18px rgba(6, 15, 11, .55), 0 0 0 1px rgba(110, 211, 159, .08) inset;
-      font-family: var(--mono); font-size: 12px;
-      display: flex; flex-direction: column; gap: .85rem;
+      padding: 1.05rem 1.15rem;
+      box-shadow: 0 24px 50px -18px rgba(6, 15, 11, .52), 0 0 0 1px rgba(110, 211, 159, .08) inset;
+      display: flex; flex-direction: column; gap: .75rem;
     }
-    .hero-visual-bar {
-      display: flex; align-items: center; gap: .45rem; padding-bottom: .65rem;
-      border-bottom: 1px solid var(--deck-line); color: var(--deck-muted); font-size: 11px;
+    .hero-launcher-head {
+      display: flex; align-items: center; gap: .45rem; padding-bottom: .6rem;
+      border-bottom: 1px solid var(--deck-line); font: 11px/1 var(--mono); color: var(--deck-muted);
     }
     .led { width: 8px; height: 8px; border-radius: 999px; }
     .led.g { background: var(--mint); box-shadow: 0 0 8px var(--mint); }
     .led.a { background: var(--accent); }
     .led.c { background: var(--coral); }
-    .hero-visual-bar span:last-child { margin-left: auto; color: var(--mint); }
-    .spec-rows { display: grid; gap: .5rem; }
-    .spec-row {
-      display: flex; align-items: baseline; justify-content: space-between; gap: .75rem;
-      padding: .36rem .5rem; border-radius: 8px; background: rgba(255, 255, 255, .03);
+    #hero-room-badge { margin-left: auto; color: var(--mint); }
+    .exp-grid { display: grid; grid-template-columns: 1fr 1fr; gap: .55rem; }
+    .exp-card {
+      display: flex; flex-direction: column; align-items: flex-start; gap: .2rem;
+      padding: .72rem .8rem; border-radius: 12px; text-align: left;
+      background: rgba(255, 255, 255, .035); border: 1px solid var(--deck-line);
+      color: var(--deck-ink);
     }
-    .spec-row b { color: var(--deck-muted); font-weight: 500; }
-    .spec-row em { font-style: normal; color: var(--mint); text-align: right; }
-    .spec-row em.warm { color: var(--accent); }
-    .spec-prompt {
-      padding: .55rem .7rem; border-radius: 9px; background: #070d0a;
-      border: 1px solid var(--deck-line); color: var(--deck-ink); line-height: 1.5;
+    .exp-card:hover:not(:disabled) {
+      background: rgba(110, 211, 159, .1); border-color: var(--mint); transform: translateY(-1px);
     }
-    .spec-prompt .p-dir { color: var(--mint); }
-    .spec-prompt .p-dim { color: var(--deck-subtle); }
+    .exp-card .exp-kicker {
+      font: 650 10px/1 var(--mono); letter-spacing: .06em; text-transform: uppercase; color: var(--mint);
+    }
+    .exp-card.warm .exp-kicker { color: var(--accent); }
+    .exp-card strong { font-size: .88rem; font-weight: 700; color: var(--deck-ink); }
+    .exp-card span:last-child { font-size: 11.5px; line-height: 1.35; color: var(--deck-muted); font-weight: 450; }
+    .hero-launcher-foot {
+      display: flex; align-items: center; justify-content: space-between; gap: .6rem;
+      padding-top: .45rem; border-top: 1px solid var(--deck-line);
+      font: 11.2px/1.3 var(--mono); color: var(--deck-subtle);
+    }
+    .hero-launcher-foot b { color: var(--accent); font-weight: 600; }
 
-    /* Clean 3-column story strip */
+    /* Compact 3-pillar story strip */
     .story-strip {
       display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: 1.25rem; margin: 1.4rem 0 2.4rem;
+      gap: 1rem; margin: 1.15rem 0 1.8rem;
     }
     .story-item {
-      padding: 1.25rem 1.35rem; border-radius: 16px;
+      padding: 1rem 1.2rem; border-radius: 15px;
       background: var(--surface); border: 1px solid var(--line);
-      display: flex; flex-direction: column; gap: .4rem;
+      display: flex; flex-direction: column; gap: .3rem;
     }
-    .story-num {
-      font: 700 11px/1 var(--mono); letter-spacing: .08em; text-transform: uppercase;
-      color: var(--orange);
-    }
-    .story-item strong { font-size: 1rem; font-weight: 740; letter-spacing: -.015em; color: var(--ink); }
-    .story-item span { font-size: .9rem; line-height: 1.52; color: var(--muted); }
+    .story-num { font: 700 10.5px/1 var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--orange); }
+    .story-item strong { font-size: .95rem; font-weight: 740; letter-spacing: -.015em; color: var(--ink); }
+    .story-item span { font-size: .86rem; line-height: 1.48; color: var(--muted); }
 
-    /* Futuristic Computer Section */
+    /* Futuristic Computer Deck Section */
     #computer-section {
-      max-width: 1480px; margin: 0 auto;
-      padding: 0 clamp(.75rem, 2.2vw, 1.6rem) 3rem;
-      scroll-margin-top: 4.2rem;
+      max-width: 1520px; margin: 0 auto;
+      padding: 0 clamp(.75rem, 2.2vw, 1.5rem) 2.6rem;
+      scroll-margin-top: 4rem;
     }
     .deck-intro {
       display: flex; align-items: flex-end; justify-content: space-between; gap: 1rem; flex-wrap: wrap;
-      margin-bottom: .9rem; padding: 0 .25rem;
+      margin-bottom: .75rem; padding: 0 .25rem;
     }
     .deck-intro h3 {
-      margin: 0; font-size: 1.3rem; font-weight: 780; letter-spacing: -.025em;
+      margin: 0; font-size: 1.25rem; font-weight: 780; letter-spacing: -.025em;
       display: inline-flex; align-items: center; gap: .55rem;
     }
-    .deck-intro p { margin: .15rem 0 0; font-size: .92rem; color: var(--muted); }
+    .deck-intro p { margin: .12rem 0 0; font-size: .88rem; color: var(--muted); }
     .deck-shortcuts {
-      display: inline-flex; align-items: center; gap: .45rem; font: 12px/1 var(--mono); color: var(--faint);
+      display: inline-flex; align-items: center; gap: .45rem; font: 11.5px/1 var(--mono); color: var(--faint);
     }
     .deck-shortcuts kbd {
-      padding: .18rem .4rem; border-radius: 5px; background: var(--surface); border: 1px solid var(--line-strong);
+      padding: .16rem .38rem; border-radius: 5px; background: var(--surface); border: 1px solid var(--line-strong);
       color: var(--ink); font: inherit;
     }
 
-    /* The Futuristic Computer Chassis */
+    /* Futuristic Computer Chassis */
     #computer-chassis {
-      display: grid; grid-template-rows: auto 1fr;
-      height: min(calc(100vh - 84px), 840px); min-height: 540px;
+      display: grid; grid-template-rows: auto auto 1fr;
+      height: min(calc(100vh - 80px), 880px); min-height: 580px;
       border-radius: 20px; overflow: hidden;
       background: var(--deck-bg); color: var(--deck-ink);
       border: 1px solid var(--deck-line-strong);
-      box-shadow:
-        0 32px 80px -24px rgba(6, 15, 11, .55),
-        0 0 0 1px rgba(110, 211, 159, .1) inset;
+      box-shadow: 0 32px 80px -24px rgba(6, 15, 11, .55), 0 0 0 1px rgba(110, 211, 159, .1) inset;
       font-size: 13.5px;
     }
     body.deck-expanded #computer-chassis {
@@ -329,41 +325,78 @@
 
     /* Deck Top Bezel */
     #topbar {
-      display: flex; align-items: center; gap: .32rem; flex-wrap: wrap;
-      min-height: 46px; padding: .42rem .85rem;
+      display: flex; align-items: center; gap: .3rem; flex-wrap: wrap;
+      min-height: 46px; padding: .4rem .85rem;
       background: linear-gradient(180deg, #16241e, var(--deck-surface));
       border-bottom: 1px solid var(--deck-line);
     }
     #topbar h1 {
-      margin: 0 .5rem 0 0; font-size: .88rem; font-weight: 700; font-family: var(--mono);
-      letter-spacing: -.01em; display: inline-flex; align-items: center; gap: .48rem; color: var(--deck-ink);
+      margin: 0 .45rem 0 0; font-size: .86rem; font-weight: 700; font-family: var(--mono);
+      letter-spacing: -.01em; display: inline-flex; align-items: center; gap: .46rem; color: var(--deck-ink);
     }
-    .power-led {
-      width: 8px; height: 8px; border-radius: 999px; background: var(--mint);
-      box-shadow: 0 0 10px var(--mint);
-    }
+    .power-led { width: 8px; height: 8px; border-radius: 999px; background: var(--mint); box-shadow: 0 0 10px var(--mint); }
     #topbar .spacer { flex: 1; }
     #open-palette {
       background: rgba(7, 13, 10, .7) !important; border-color: var(--deck-line-strong) !important;
       color: var(--deck-muted) !important; font-size: 12px !important;
-      display: inline-flex; align-items: center; gap: .48rem; padding: .28rem .65rem !important;
+      display: inline-flex; align-items: center; gap: .48rem; padding: .26rem .62rem !important;
     }
     #open-palette:hover { color: var(--deck-ink) !important; border-color: var(--mint) !important; }
     #open-palette kbd {
       font: 10.5px/1 var(--mono); padding: .14rem .34rem; border-radius: 4px;
       background: rgba(110, 211, 159, .14); color: var(--mint);
     }
-
-    #shell-layout {
-      display: grid; grid-template-columns: 236px 1fr; height: 100%; min-height: 0;
+    #room-pill {
+      display: inline-flex; align-items: center; gap: .4rem;
+      font: 600 11px/1 var(--mono); padding: .24rem .62rem; border-radius: 999px;
+      background: var(--accent-soft); border: 1px solid rgba(243, 181, 68, .35); color: var(--accent);
     }
+    #room-pill.local { background: var(--mint-soft); border-color: rgba(110, 211, 159, .32); color: var(--mint); }
+    #room-pill a { color: inherit; text-decoration: underline; }
+
+    /* Live Window Tab Strip */
+    #window-tabs {
+      display: flex; align-items: center; gap: .32rem; overflow-x: auto;
+      padding: .34rem .75rem; background: #0d1713; border-bottom: 1px solid var(--deck-line);
+      min-height: 38px;
+    }
+    .wtab-empty { font: 11.5px/1 var(--mono); color: var(--deck-subtle); padding: .2rem .3rem; }
+    .wtab {
+      display: inline-flex; align-items: center; gap: .42rem; flex: none;
+      padding: .24rem .62rem !important; border-radius: 999px !important;
+      background: rgba(255, 255, 255, .04) !important; border: 1px solid transparent !important;
+      font: 560 11.8px/1.2 var(--mono) !important; color: var(--deck-muted) !important;
+    }
+    .wtab:hover { background: rgba(255, 255, 255, .08) !important; color: var(--deck-ink) !important; }
+    .wtab.active.shared { background: var(--accent-soft) !important; border-color: rgba(243, 181, 68, .4) !important; color: var(--deck-ink) !important; }
+    .wtab.active.local { background: var(--mint-soft) !important; border-color: rgba(110, 211, 159, .4) !important; color: var(--deck-ink) !important; }
+    .wtab-dot { width: 6px; height: 6px; border-radius: 999px; }
+    .wtab-dot.shared { background: var(--accent); }
+    .wtab-dot.local { background: var(--mint); }
+
+    #shell-layout { display: grid; grid-template-columns: 230px 1fr; height: 100%; min-height: 0; }
 
     /* Command Rail Sidebar */
     #sidebar {
-      display: flex; flex-direction: column; gap: .8rem; padding: .8rem .7rem;
+      display: flex; flex-direction: column; gap: .75rem; padding: .75rem .65rem;
       background: var(--deck-surface); border-right: 1px solid var(--deck-line); overflow: auto;
     }
-    .dock-group { display: flex; flex-direction: column; gap: .2rem; }
+    .scope-wrap { display: flex; flex-direction: column; gap: .32rem; }
+    .scope-segmented {
+      display: grid; grid-template-columns: 1fr 1fr; gap: 3px; padding: 3px;
+      border-radius: 9px; background: var(--deck-bg); border: 1px solid var(--deck-line);
+    }
+    .scope-seg {
+      padding: .3rem .4rem !important; font: 640 11.5px/1 var(--sans) !important;
+      border-radius: 6px !important; border: 0 !important; background: transparent !important;
+      color: var(--deck-muted) !important; text-align: center;
+    }
+    .scope-seg.active[data-scope="shared"] { background: var(--accent-soft) !important; color: var(--accent) !important; }
+    .scope-seg.active[data-scope="private"] { background: var(--mint-soft) !important; color: var(--mint) !important; }
+    .scope-select-sr {
+      position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); pointer-events: none;
+    }
+    .dock-group { display: flex; flex-direction: column; gap: .18rem; }
     .dock-group label, .dock-group summary {
       font: 650 10.5px/1.2 var(--mono); letter-spacing: .07em; text-transform: uppercase;
       color: var(--deck-subtle); padding: .14rem .36rem; user-select: none;
@@ -372,17 +405,13 @@
     .dock-group summary::-webkit-details-marker { display: none; }
     .dock-group summary::after { content: "+"; font-family: var(--mono); font-size: 12px; color: var(--deck-subtle); }
     .dock-group[open] summary::after { content: "−"; color: var(--mint); }
-    .dock-group select {
-      width: 100%; margin-bottom: .32rem; padding: .34rem .5rem; font-size: 12px;
-      background: var(--deck-bg) !important; border-color: var(--deck-line-strong) !important;
-    }
     #inspector-data {
-      margin: .32rem 0 0; padding: .5rem; border-radius: 8px; background: var(--deck-bg);
+      margin: .3rem 0 0; padding: .48rem; border-radius: 8px; background: var(--deck-bg);
       white-space: pre-wrap; overflow-wrap: anywhere; font: 11px/1.45 var(--mono); color: var(--deck-muted);
     }
     .dock-list { display: flex; flex-direction: column; gap: 2px; }
     .dock-list button {
-      width: 100%; padding: .38rem .55rem; font-size: 12.5px; text-align: left;
+      width: 100%; padding: .38rem .52rem; font-size: 12.5px; text-align: left;
       background: transparent !important; border-color: transparent !important; color: var(--deck-ink);
       border-radius: 8px; display: flex; align-items: center; justify-content: space-between; gap: .4rem;
       white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
@@ -390,9 +419,9 @@
     .dock-list button:hover:not(:disabled) { background: rgba(110, 211, 159, .09) !important; }
     .app-tag {
       font: 10px/1 var(--mono); color: var(--deck-subtle);
-      padding: .12rem .34rem; border-radius: 4px; background: rgba(255, 255, 255, .04);
+      padding: .12rem .34rem; border-radius: 4px; background: rgba(255, 255, 255, .045);
     }
-    .side-section { display: flex; flex-direction: column; gap: .3rem; padding-top: .6rem; border-top: 1px solid var(--deck-line); }
+    .side-section { display: flex; flex-direction: column; gap: .28rem; padding-top: .55rem; border-top: 1px solid var(--deck-line); }
     .side-head {
       display: flex; align-items: center; justify-content: space-between; padding: 0 .36rem;
       font: 650 10.5px/1.2 var(--mono); letter-spacing: .07em; text-transform: uppercase; color: var(--deck-subtle);
@@ -400,8 +429,8 @@
     #win-list { display: flex; flex-direction: column; gap: 2px; }
     .win-nav-item {
       display: flex; align-items: center; gap: .45rem; width: 100%; text-align: left;
-      padding: .34rem .5rem; border-radius: 7px; background: transparent !important; border: 1px solid transparent !important;
-      font-family: var(--mono); font-size: 11.8px; color: var(--deck-muted) !important;
+      padding: .32rem .48rem; border-radius: 7px; background: transparent !important; border: 1px solid transparent !important;
+      font-family: var(--mono); font-size: 11.5px; color: var(--deck-muted) !important;
     }
     .win-nav-item:hover { background: rgba(255, 255, 255, .05) !important; color: var(--deck-ink) !important; }
     .win-nav-item.active { background: var(--accent-soft) !important; color: var(--deck-ink) !important; border-color: rgba(243, 181, 68, .35) !important; }
@@ -411,28 +440,28 @@
     .win-nav-dot.local { background: var(--mint); box-shadow: 0 0 6px var(--mint); }
     .win-nav-dot.shared { background: var(--accent); box-shadow: 0 0 6px var(--accent); }
     #presence-list, #inbox-list {
-      display: flex; flex-direction: column; gap: .3rem; padding: 0 .36rem;
-      font-size: 11.8px; color: var(--deck-subtle);
+      display: flex; flex-direction: column; gap: .28rem; padding: 0 .36rem;
+      font-size: 11.5px; color: var(--deck-subtle);
     }
     .presence-pill {
-      padding: .26rem .46rem; border-radius: 7px; background: rgba(255, 255, 255, .04);
-      font-family: var(--mono); font-size: 11.2px; color: var(--deck-muted);
+      padding: .24rem .44rem; border-radius: 7px; background: rgba(255, 255, 255, .04);
+      font-family: var(--mono); font-size: 11px; color: var(--deck-muted);
     }
     .presence-pill.agent { background: var(--mint-soft); color: var(--mint); }
     .inbox-card {
-      padding: .42rem .52rem; border-radius: 8px; border: 1px solid var(--deck-line);
-      background: var(--deck-bg); display: flex; flex-direction: column; gap: .3rem;
-      font-family: var(--mono); font-size: 11.2px; color: var(--deck-ink);
+      padding: .42rem .5rem; border-radius: 8px; border: 1px solid var(--deck-line);
+      background: var(--deck-bg); display: flex; flex-direction: column; gap: .28rem;
+      font-family: var(--mono); font-size: 11px; color: var(--deck-ink);
     }
     .inbox-card.sudo { border-color: rgba(243, 181, 68, .48); }
     .inbox-card .inbox-actions { display: flex; gap: .3rem; }
     .inbox-card button { padding: .16rem .46rem !important; font-size: 11px !important; }
 
-    /* Futuristic Dot-Matrix Workspace Surface */
+    /* Futuristic Dot-Matrix Workspace Surface (spacious 2-up max or Focus) */
     #desktop {
       display: grid; gap: .75rem; padding: .85rem; height: 100%; min-height: 0; overflow: auto;
-      grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
-      grid-auto-rows: minmax(340px, 1fr);
+      grid-template-columns: repeat(auto-fit, minmax(460px, 1fr));
+      grid-auto-rows: minmax(380px, 1fr);
       background:
         radial-gradient(520px circle at 18% 12%, rgba(110, 211, 159, .08), transparent 65%),
         radial-gradient(540px circle at 84% 88%, rgba(243, 181, 68, .07), transparent 65%),
@@ -442,14 +471,11 @@
     }
     #desktop.layout-focus { grid-template-columns: 1fr; grid-auto-rows: 1fr; }
 
-    /* Holographic standby screen inside computer when 0 windows open */
-    #empty-hint {
-      grid-column: 1 / -1; display: grid; place-items: center; padding: 2rem; text-align: center;
-    }
+    #empty-hint { grid-column: 1 / -1; display: grid; place-items: center; padding: 2rem; text-align: center; }
     .deck-standby {
-      max-width: 460px; display: flex; flex-direction: column; align-items: center; gap: .85rem;
+      max-width: 480px; display: flex; flex-direction: column; align-items: center; gap: .85rem;
       padding: 1.8rem 2rem; border-radius: 18px;
-      background: rgba(17, 28, 23, .78); backdrop-filter: blur(8px);
+      background: rgba(17, 28, 23, .82); backdrop-filter: blur(8px);
       border: 1px solid var(--deck-line-strong);
     }
     .standby-glyph {
@@ -460,6 +486,19 @@
     .deck-standby h4 { margin: 0; font-size: 1.05rem; font-weight: 700; color: var(--deck-ink); }
     .deck-standby p { margin: 0; font-size: .88rem; color: var(--deck-muted); line-height: 1.5; }
     .standby-actions { display: flex; gap: .5rem; flex-wrap: wrap; justify-content: center; margin-top: .2rem; }
+
+    /* Shell quick-command starter bar */
+    .shell-quickbar {
+      display: flex; align-items: center; gap: .32rem; flex-wrap: wrap;
+      padding: .34rem .55rem; background: #0c1612; border-bottom: 1px solid var(--deck-line);
+      font: 11px/1 var(--mono); color: var(--deck-subtle);
+    }
+    .shell-quickbar button {
+      padding: .18rem .46rem !important; font: 11px/1.1 var(--mono) !important;
+      border-radius: 6px !important; background: rgba(110, 211, 159, .08) !important;
+      border: 1px solid rgba(110, 211, 159, .22) !important; color: var(--mint) !important;
+    }
+    .shell-quickbar button:hover { background: rgba(110, 211, 159, .18) !important; }
 
     /* Window Chrome */
     .scrubber-bar {
@@ -550,9 +589,8 @@
     .palette-item .palette-cat { font-size: 10px; font-family: var(--mono); color: var(--deck-subtle); text-transform: uppercase; min-width: 58px; }
     .palette-item .palette-hint { margin-left: auto; font-size: 11px; font-family: var(--mono); color: var(--mint); }
 
-    /* Footer */
     footer.site-foot {
-      max-width: 1240px; margin: 0 auto; padding: 1.4rem clamp(1rem, 3vw, 2rem) 2.5rem;
+      max-width: 1280px; margin: 0 auto; padding: 1.2rem clamp(1rem, 3vw, 2rem) 2.4rem;
       border-top: 1px solid var(--line); color: var(--faint); font-size: .85rem;
       display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap;
     }
@@ -564,6 +602,7 @@
     }
     @media (max-width: 820px) {
       .nav-links { display: none; }
+      .exp-grid { grid-template-columns: 1fr; }
       #topbar { padding: .4rem .6rem; gap: .25rem; }
       #topbar h1 { margin-right: auto; }
       #open-palette span, #layout-toggle, #follow-toggle, #expand-deck { display: none; }
@@ -601,31 +640,46 @@
     <section class="project-hero">
       <div class="tour-hero">
         <div class="hero-copy">
-          <span class="hero-pill"><span class="live-dot" aria-hidden="true"></span>Zero-server browser computer</span>
+          <span class="hero-pill"><span class="live-dot" aria-hidden="true"></span>Shared browser computer · zero backend compute</span>
           <h2>A shared computer, right in your browser tab.</h2>
-          <p class="tour-lead">Real WebAssembly apps, a POSIX shell, SQLite, and a TypeScript compiler running locally in a Web Worker over a replicated log — no cloud VM, no video stream. Scroll down to play immediately.</p>
+          <p class="tour-lead">Real WebAssembly apps, a POSIX shell, SQLite, and a TypeScript compiler running locally in a Web Worker over a replicated log — no cloud VM, no video stream. Jump straight into a live shared experience below.</p>
           <div class="tour-actions">
-            <button type="button" id="launch-demo" class="btn-hero-primary">Boot Demo Computer ↓</button>
-            <a href="#computer-section" class="btn-hero-sec">Jump to Computer</a>
-            <button type="button" id="tour-palette" class="btn-hero-sec">Browse Apps · ⌘K</button>
+            <button type="button" id="launch-demo" class="btn-hero-primary">Enter Live Computer ↓</button>
+            <button type="button" id="tour-palette" class="btn-hero-sec">Browse All Apps · ⌘K</button>
             <button type="button" id="close-tour" class="btn-hero-sec" hidden>Back to Windows</button>
           </div>
         </div>
-        <div class="hero-visual" aria-hidden="true">
-          <div class="hero-visual-bar">
+        <div class="hero-launcher" aria-label="Quick launch shared experiences">
+          <div class="hero-launcher-head">
             <span class="led g"></span><span class="led a"></span><span class="led c"></span>
-            <span>chronolog-os // local worker</span>
-            <span>READY</span>
+            <span>chronolog-os // live experiences</span>
+            <span id="hero-room-badge">BOOTING…</span>
           </div>
-          <div class="spec-rows">
-            <div class="spec-row"><b>runtime</b><em>wasm32-wasip1 · 4 KiB paged RAM</em></div>
-            <div class="spec-row"><b>replication</b><em class="warm">signed CRDT log · zero-exec sync</em></div>
-            <div class="spec-row"><b>packages</b><em>shell · sqlite3 · jq · rg · js · py · oxc</em></div>
-            <div class="spec-row"><b>time-travel</b><em>O(1) CoW fork + step scrubber</em></div>
+          <div class="exp-grid">
+            <button type="button" class="exp-card warm" data-quick-exp="canvas">
+              <span class="exp-kicker">Multiplayer · O(1) Fork</span>
+              <strong>Draw Together</strong>
+              <span>Live Wasm canvas with shared cursors &amp; time-travel slider.</span>
+            </button>
+            <button type="button" class="exp-card" data-quick-exp="life">
+              <span class="exp-kicker">Deterministic Wasm</span>
+              <strong>Game of Life</strong>
+              <span>Stamp a Pulsar, hit Play, watch every tab step in lockstep.</span>
+            </button>
+            <button type="button" class="exp-card" data-quick-exp="shell">
+              <span class="exp-kicker">POSIX · ~15 ms local</span>
+              <strong>Wasm Shell</strong>
+              <span>Run ls, rg, jq, sqlite3 &amp; CAS git directly in your tab.</span>
+            </button>
+            <button type="button" class="exp-card warm" data-quick-exp="studio">
+              <span class="exp-kicker">Self-Hosting · Oxc</span>
+              <strong>Edit &amp; Compile Live</strong>
+              <span>Modify TSX files and compile in-browser with Wasm.</span>
+            </button>
           </div>
-          <div class="spec-prompt">
-            <div><span class="p-dir">local:/mnt/shared$</span> rg -n "Tendriller" .</div>
-            <div class="p-dim">→ runs locally in ~15 ms · 0 server round-trips</div>
+          <div class="hero-launcher-foot">
+            <span>Runs locally in <b>wasm32-wasip1</b> · 4 KiB paged RAM</span>
+            <span>0 backend compute</span>
           </div>
         </div>
       </div>
@@ -633,19 +687,19 @@
 
     <section class="story-strip" aria-label="Highlights">
       <div class="story-item">
-        <span class="story-num">01 · Instant Sandbox</span>
-        <strong>Play signed out, share when ready</strong>
-        <span>Visitors start in a Private Sandbox branch inside this tab with zero log writes. Sign in to sync live windows, cursors, and files with everyone here.</span>
+        <span class="story-num">01 · Shared Front &amp; Center</span>
+        <strong>One live room, zero video streaming</strong>
+        <span>Peers sync signed inputs and Merkle memory roots — never pixels. Sign in to draw, code, and run shared apps together; visitors can also play instantly in a Private Sandbox.</span>
       </div>
       <div class="story-item">
-        <span class="story-num">02 · Time-Travel &amp; Fork</span>
-        <strong>Split any running app in O(1)</strong>
-        <span>Every Wasm app checkpoints Merkle-hashed memory pages. Drag the slider back in time or click Split App to branch a parallel universe of a live process.</span>
+        <span class="story-num">02 · Time-Travel &amp; Split</span>
+        <strong>Rewind or fork any live process in O(1)</strong>
+        <span>Drag the history slider under any running app to scrub backward, or click <strong>Split App</strong> to branch a parallel universe of its live Wasm memory without interrupting anyone.</span>
       </div>
       <div class="story-item">
-        <span class="story-num">03 · Self-Hosting</span>
-        <strong>Edit, compile, and remix in-browser</strong>
-        <span>Open Agent Studio or Code Editor to compile TypeScript via Wasm, query shared SQLite, inspect CAS Git history, or Remix the whole workspace into a new page.</span>
+        <span class="story-num">03 · Remixable OS</span>
+        <strong>Real tools, SQLite, Git, and 1-click Remix</strong>
+        <span>Query shared SQLite, inspect CAS Git commits, edit code with Oxc Wasm, or click <strong>Remix</strong> to fork the entire computer into your own public Tendriller page.</span>
       </div>
     </section>
   </div>
@@ -654,7 +708,7 @@
     <div class="deck-intro">
       <div>
         <h3>Live Computer Deck</h3>
-        <p>Launch WebAssembly apps on the left, open a shell, or press <kbd>⌘K</kbd> to jump anywhere.</p>
+        <p>Switch between live windows using the tab bar, launch new apps on the left, or press <kbd>⌘K</kbd>.</p>
       </div>
       <div class="deck-shortcuts">
         <span><kbd>⌘K</kbd> palette</span>
@@ -668,7 +722,7 @@
         <button type="button" id="dock-toggle" class="ghost" aria-label="Toggle app dock" aria-controls="sidebar" aria-expanded="false">☰ Apps</button>
         <h1><span class="power-led" aria-hidden="true"></span><span id="title">Chronolog Workspace</span></h1>
         <button type="button" id="open-palette" title="Quick Command Palette (Ctrl+K / Cmd+K)"><span>Search apps…</span><kbd>⌘K</kbd></button>
-        <button type="button" id="layout-toggle" class="ghost" title="Toggle local Split/Focus layout">Layout: Split</button>
+        <button type="button" id="layout-toggle" class="ghost" title="Toggle Split/Focus layout">Layout: Split</button>
         <button type="button" id="follow-toggle" class="ghost" title="Follow remote peer focus signals">Follow: Off</button>
         <button type="button" id="open-forks" class="ghost" title="Remix this workspace into a new page or browse forks">Remix</button>
         <button type="button" id="open-tour" class="ghost" title="Scroll to project overview">Overview</button>
@@ -676,21 +730,32 @@
         <button type="button" id="demo-lock-toggle" class="ghost" hidden title="Admin: lock live app promotion & /shared/app writes">Demo Unlocked</button>
         <button type="button" id="demo-reset" class="ghost" hidden title="Admin: close unpinned windows & clear pending proposals">Reset</button>
         <span class="spacer"></span>
+        <span id="room-pill" class="local">Connecting…</span>
       </header>
+      <div id="window-tabs" aria-label="Open windows">
+        <span class="wtab-empty">No windows open yet — pick an app or click Enter Live Computer</span>
+      </div>
       <div id="shell-layout">
         <aside id="sidebar">
+          <div class="scope-wrap">
+            <label for="app-scope" style="font:650 10.5px/1.2 var(--mono);letter-spacing:.07em;text-transform:uppercase;color:var(--deck-subtle);padding:0 .36rem">New apps open in</label>
+            <div class="scope-segmented" role="group" aria-label="Scope for new apps">
+              <button type="button" class="scope-seg active" data-scope="private" id="scope-btn-private">Private</button>
+              <button type="button" class="scope-seg" data-scope="shared" id="scope-btn-shared" disabled>Shared</button>
+            </div>
+            <select id="app-scope" class="scope-select-sr"><option value="private">Private Sandbox</option><option value="shared" disabled>Shared Workspace</option></select>
+          </div>
           <div class="dock-group">
-            <label for="app-scope">Mode for new apps</label>
-            <select id="app-scope"><option value="private">Private Sandbox (this tab)</option><option value="shared" disabled>Shared Workspace (everyone)</option></select>
+            <label>Featured</label>
             <div class="dock-list">
-              <button type="button" id="open-canvas" disabled><span>Canvas Paint</span><span class="app-tag">wasm</span></button>
-              <button type="button" id="open-life" disabled><span>Game of Life</span><span class="app-tag">wasm</span></button>
+              <button type="button" id="open-canvas" disabled><span>Canvas Paint</span><span class="app-tag">draw</span></button>
+              <button type="button" id="open-life" disabled><span>Game of Life</span><span class="app-tag">sim</span></button>
               <button type="button" id="open-local-shell"><span>Private Shell</span><span class="app-tag">sh</span></button>
               <button type="button" id="open-shared-shell" disabled><span>Shared Shell</span><span class="app-tag">sh</span></button>
             </div>
           </div>
           <details class="dock-group">
-            <summary>More apps</summary>
+            <summary>More Wasm apps</summary>
             <div class="dock-list">
               <button type="button" id="open-data" disabled><span>Data Explorer</span><span class="app-tag">view</span></button>
               <button type="button" id="open-tui" disabled><span>Terminal REPL</span><span class="app-tag">tui</span></button>
@@ -737,10 +802,10 @@
           <div id="empty-hint">
             <div class="deck-standby">
               <div class="standby-glyph" aria-hidden="true">▸_</div>
-              <h4>Computer deck on standby</h4>
-              <p>Pick any WebAssembly app from the left rail, open a shell, or boot the 3-window demo workspace.</p>
+              <h4>Computer deck ready</h4>
+              <p>Pick a WebAssembly app on the left, open a shell, or launch the shared workspace demo.</p>
               <div class="standby-actions">
-                <button type="button" id="deck-launch-demo" class="primary">Boot Demo Apps</button>
+                <button type="button" id="deck-launch-demo" class="primary">Launch Demo Apps</button>
                 <button type="button" id="deck-open-shell">Open Shell</button>
               </div>
             </div>
@@ -752,7 +817,7 @@
 
   <footer class="site-foot">
     <span>Chronolog OS · Deterministic WebAssembly computer running on Tendriller</span>
-    <span>Private Sandbox runs locally with zero server writes · Sign in to share live state</span>
+    <span>Shared experiences sync live over a cryptographic log · Private Sandbox runs locally in your tab</span>
   </footer>
 
   <div id="cmd-palette" hidden role="dialog" aria-label="Quick Command Palette">

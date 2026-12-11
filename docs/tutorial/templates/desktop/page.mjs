@@ -268,6 +268,8 @@ const boot = async () => {
   // Live human & agent presence via os.presence (session.signals — 0 log facts!)
   os.presence.subscribe(peers => {
     const visible = peers.filter(p => p.from !== tabId || p.kind === 'agent');
+    remotePeerCount = visible.length;
+    updateRoomPills();
     if (followPeers) {
       const latestFocus = [...visible]
         .filter(p => p.phase === 'focused' && p.path)
@@ -311,7 +313,15 @@ const boot = async () => {
   function mountShellBody(win, body) {
     let cwd = '/mnt/shared';
     const branch = win.isLocal ? ensureLocalSandboxBranch() : null;
-    const term = createTerminalWidget(body, {
+    const quickBar = document.createElement('div');
+    quickBar.className = 'shell-quickbar';
+    const quickLabel = document.createElement('span');
+    quickLabel.textContent = 'Try:';
+    quickBar.append(quickLabel);
+    const termHost = document.createElement('div');
+    termHost.style.cssText = 'flex:1;min-height:0;display:flex;flex-direction:column';
+    body.replaceChildren(quickBar, termHost);
+    const term = createTerminalWidget(termHost, {
       mode: 'shell',
       historyKey: `desktop-shell:${configuration.pageId}:${win.isLocal ? 'local' : 'shared'}`,
       placeholder: win.isLocal ? 'Private Sandbox shell…' : 'Shared Workspace shell…',
@@ -375,12 +385,31 @@ const boot = async () => {
         });
       },
     });
+    const starterCmds = win.title.includes('QuickJS')
+      ? ['js -e "console.log(6 * 7)"', 'js -e "console.log([1,2,3].map(x=>x*x))"']
+      : win.title.includes('Python')
+        ? ['py -c "print([x*x for x in range(6)])"', 'py -c "import sys; print(sys.version)"']
+        : ['ls /mnt/shared', 'cat /mnt/shared/notes.txt', 'rg Wasm /mnt/shared', 'sqlite3 --version', 'uname -a'];
+    for (const cmd of starterCmds) {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.textContent = cmd;
+      chip.onclick = () => {
+        const input = termHost.querySelector('.xt-input');
+        const form = termHost.querySelector('form.xt-input-row');
+        if (input && form && !input.disabled) {
+          input.value = cmd;
+          form.requestSubmit();
+        }
+      };
+      quickBar.append(chip);
+    }
     term.appendBlock({
       text: win.banner
         ? win.banner
         : win.isLocal
-          ? '\x1b[36mPrivate Sandbox. Commands and file changes stay in this tab. Try: ls /mnt/shared\x1b[0m'
-          : '\x1b[33mShared Workspace. File changes are visible to everyone with access.\x1b[0m',
+          ? '\x1b[36mPrivate Sandbox · runs locally in Wasm (~15 ms). Click a starter command above or type below.\x1b[0m'
+          : '\x1b[33mShared Workspace · file edits sync live to everyone here. Click a starter command or type below.\x1b[0m',
     });
     return {
       update() {},
@@ -530,13 +559,36 @@ const boot = async () => {
     $('layout-toggle').textContent = layout === 'focus' ? 'Layout: Focus' : 'Layout: Split';
     if ($('follow-toggle')) $('follow-toggle').textContent = followPeers ? 'Follow: On' : 'Follow: Off';
     $('empty-hint').hidden = all.length > 0 && !forceTour;
-    if ($('close-tour')) $('close-tour').hidden = all.length === 0;
+    if ($('close-tour')) $('close-tour').hidden = true;
     winCountEl.textContent = String(all.length);
     if ($('workspace-inspector').open) renderInspector(all.find(w => w.id === focused));
 
     const navSig = `${focused ?? ''}|${all.map(w => `${w.id}:${w.isLocal ? 'L' : 'S'}:${w.title}`).join('\n')}`;
     if (navSig !== lastNavSig) {
       lastNavSig = navSig;
+      const tabBar = $('window-tabs');
+      if (tabBar) {
+        if (!all.length) {
+          const empty = document.createElement('span');
+          empty.className = 'wtab-empty';
+          empty.textContent = 'No windows open yet — pick an app on the left or click Enter Live Computer';
+          tabBar.replaceChildren(empty);
+        } else {
+          tabBar.replaceChildren(...all.map(win => {
+            const tab = document.createElement('button');
+            tab.type = 'button';
+            tab.className = `wtab ${win.isLocal ? 'local' : 'shared'}${win.id === focused ? ' active' : ''}`;
+            tab.dataset.tabWinId = win.id;
+            const dot = document.createElement('span');
+            dot.className = `wtab-dot ${win.isLocal ? 'local' : 'shared'}`;
+            const label = document.createElement('span');
+            label.textContent = win.title;
+            tab.append(dot, label);
+            tab.onclick = () => focusAnyWindow(win);
+            return tab;
+          }));
+        }
+      }
       winListEl.replaceChildren(...all.map(win => {
         const btn = document.createElement('button');
         btn.type = 'button';
@@ -619,7 +671,7 @@ const boot = async () => {
             syncWindows();
             renderStatus();
           } else {
-            void wmCommand('closeWindow', { id: win.id }).catch(() => {});
+            void wmCommand('closeWindow', { id: win.id }).catch(reportError);
           }
         };
 
@@ -693,7 +745,52 @@ const boot = async () => {
     if ($('workspace-inspector').open) renderInspector(allWindows().find(w => w.id === localFocusedId));
   };
   let scopeChosen = false;
-  $('app-scope').onchange = () => { scopeChosen = true; };
+  const syncScopeButtons = () => {
+    const scope = $('app-scope');
+    const isShared = scope.value === 'shared';
+    const privBtn = $('scope-btn-private');
+    const sharedBtn = $('scope-btn-shared');
+    if (privBtn) privBtn.classList.toggle('active', !isShared);
+    if (sharedBtn) {
+      sharedBtn.disabled = !canWrite();
+      sharedBtn.classList.toggle('active', isShared);
+    }
+  };
+  $('app-scope').onchange = () => { scopeChosen = true; syncScopeButtons(); };
+  if ($('scope-btn-private')) $('scope-btn-private').onclick = () => {
+    scopeChosen = true; $('app-scope').value = 'private'; syncScopeButtons();
+  };
+  if ($('scope-btn-shared')) $('scope-btn-shared').onclick = () => {
+    if (!canWrite()) return;
+    scopeChosen = true; $('app-scope').value = 'shared'; syncScopeButtons();
+  };
+
+  let remotePeerCount = 0;
+  function updateRoomPills() {
+    const sharedCount = snapshot.wm?.list?.length ?? 0;
+    const heroBadge = $('hero-room-badge');
+    if (heroBadge) {
+      const online = remotePeerCount + 1;
+      heroBadge.textContent = sharedCount > 0
+        ? `${sharedCount} SHARED LIVE · ${online} ONLINE`
+        : `${online} ONLINE · READY`;
+    }
+    const roomPill = $('room-pill');
+    if (roomPill) {
+      if (canWrite()) {
+        roomPill.className = '';
+        roomPill.textContent = `● Shared Room · ${remotePeerCount + 1} online`;
+      } else if (signInUrl) {
+        roomPill.className = 'local';
+        const a = document.createElement('a');
+        a.href = signInUrl; a.textContent = 'Sign in';
+        roomPill.replaceChildren('● Private Sandbox · ', a, ' to share');
+      } else {
+        roomPill.className = 'local';
+        roomPill.textContent = '● Private Sandbox';
+      }
+    }
+  }
 
   function renderStatus() {
     const statusEl = $('status');
@@ -733,6 +830,8 @@ const boot = async () => {
     const scope = $('app-scope');
     scope.querySelector('[value=shared]').disabled = !canWrite();
     if (!scopeChosen || !canWrite()) scope.value = canWrite() ? 'shared' : 'private';
+    syncScopeButtons();
+    updateRoomPills();
     $('open-editor').disabled = !canWrite();
     $('layout-toggle').disabled = false;
 

@@ -44,7 +44,7 @@ export function mountDesktopDock({ configuration, os, canWrite, launchProcApp, l
     setTour(false);
     const id = `ed-${crypto.randomUUID().slice(0, 6)}`;
     setFocused(id);
-    void wmCommand('openWindow', { id, title: 'Code & Build (Oxc Wasm)', kind: 'editor', path: '/shared/app/page.tsx' });
+    void wmCommand('openWindow', { id, title: 'Code & Build (Oxc Wasm)', kind: 'editor', path: '/shared/app/page.tsx' }).catch(reportError);
   };
   const openForksGallery = () => {
     setTour(false);
@@ -119,11 +119,32 @@ export function mountDesktopDock({ configuration, os, canWrite, launchProcApp, l
   if ($('deck-launch-demo')) $('deck-launch-demo').onclick = triggerDemo;
   if ($('deck-open-shell')) $('deck-open-shell').onclick = () => $('open-local-shell')?.click();
   if ($('tour-palette')) $('tour-palette').onclick = () => void openPalette();
+  for (const card of document.querySelectorAll('[data-quick-exp]')) {
+    card.addEventListener('click', () => {
+      const target = card.getAttribute('data-quick-exp');
+      $('computer-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      const wins = getWindows();
+      if (target === 'canvas') {
+        const existing = wins.find(w => w.appName === 'canvas-paint');
+        if (existing) focusAnyWindow(existing);
+        else $('open-canvas')?.click();
+      } else if (target === 'life') {
+        const existing = wins.find(w => w.appName === 'life-sim');
+        if (existing) focusAnyWindow(existing);
+        else $('open-life')?.click();
+      } else if (target === 'shell') {
+        if (canWrite() && $('app-scope')?.value === 'shared') $('open-shared-shell')?.click();
+        else $('open-local-shell')?.click();
+      } else if (target === 'studio') {
+        $('open-studio')?.click();
+      }
+    });
+  }
   if ($('demo-lock-toggle')) {
-    $('demo-lock-toggle').onclick = () => void wmCommand('setDemoLock', { lockLiveApp: !getSnapshot().wm?.demoLock }).catch(() => {});
+    $('demo-lock-toggle').onclick = () => void wmCommand('setDemoLock', { lockLiveApp: !getSnapshot().wm?.demoLock }).catch(reportError);
   }
   if ($('demo-reset')) {
-    $('demo-reset').onclick = () => void wmCommand('resetDemo', {}).catch(() => {});
+    $('demo-reset').onclick = () => void wmCommand('resetDemo', {}).catch(reportError);
   }
 
   // --- Quick Command Palette (Ctrl+K / Cmd+K) & Ctrl/Cmd+1..9 window switcher ---
@@ -138,7 +159,12 @@ export function mountDesktopDock({ configuration, os, canWrite, launchProcApp, l
   function buildStaticPaletteItems() {
     const items = [...document.querySelectorAll('#sidebar button[id^="open-"], #open-forks, #launch-demo, #layout-toggle, #follow-toggle')]
       .filter(button => !button.hidden && !button.disabled)
-      .map(button => ({ cat: 'App', label: button.textContent, hint: '', run: () => button.click() }));
+      .map(button => ({
+        cat: 'App',
+        label: button.querySelector('span:first-child')?.textContent?.trim() || button.textContent.trim(),
+        hint: button.querySelector('.app-tag')?.textContent?.trim() || '',
+        run: () => button.click(),
+      }));
     const allWins = getWindows();
     allWins.forEach((w, idx) => {
       items.push({ cat: 'Window', label: w.title, hint: idx < 9 ? `Alt+${idx + 1}` : w.kind, run: () => focusAnyWindow(w) });
