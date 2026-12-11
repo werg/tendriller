@@ -655,7 +655,7 @@ const boot = async () => {
         titleSpan.textContent = win.title;
         const badge = document.createElement('span');
         badge.className = `wm-badge ${win.isLocal ? 'local' : 'shared'}`;
-        badge.textContent = win.isLocal && !['sqlite-studio', 'agent-studio', 'markdown-studio', 'git-viewer', 'forks-gallery', 'procs'].includes(win.kind) ? 'Private Sandbox' : 'Shared Workspace';
+        badge.textContent = win.isLocal && !['sqlite-studio', 'agent-studio', 'markdown-studio', 'git-viewer', 'file-explorer', 'forks-gallery', 'procs'].includes(win.kind) ? 'Private Sandbox' : 'Shared Workspace';
 
         let shareBtn = null;
         let forkBtn = null;
@@ -681,6 +681,35 @@ const boot = async () => {
             };
           }
         }
+        const wideBtn = document.createElement('button');
+        wideBtn.type = 'button';
+        wideBtn.textContent = '↔';
+        wideBtn.dataset.action = 'wide';
+        wideBtn.title = 'Expand window across full width (or restore)';
+        wideBtn.onclick = () => {
+          if (localLayout === 'focus') {
+            localLayout = 'grid';
+            el.classList.add('wide');
+            syncWindows();
+          } else {
+            el.classList.toggle('wide');
+          }
+        };
+        const maxBtn = document.createElement('button');
+        maxBtn.type = 'button';
+        maxBtn.textContent = '⤢';
+        maxBtn.dataset.action = 'maximize';
+        maxBtn.title = 'Maximize window to fill the computer deck (or restore split view)';
+        const toggleMaximize = () => {
+          localFocusedId = win.id;
+          localLayout = localLayout === 'focus' ? 'grid' : 'focus';
+          syncWindows();
+        };
+        maxBtn.onclick = toggleMaximize;
+        titlebar.ondblclick = ev => {
+          if (ev.target.closest('button')) return;
+          toggleMaximize();
+        };
         const closeBtn = document.createElement('button');
         closeBtn.type = 'button';
         closeBtn.textContent = '×';
@@ -696,7 +725,7 @@ const boot = async () => {
           }
         };
 
-        titlebar.append(titleSpan, badge, ...(shareBtn ? [shareBtn] : []), ...(forkBtn ? [forkBtn] : []), closeBtn);
+        titlebar.append(titleSpan, badge, ...(shareBtn ? [shareBtn] : []), ...(forkBtn ? [forkBtn] : []), wideBtn, maxBtn, closeBtn);
         const body = document.createElement('div');
         body.className = 'wm-body';
         el.append(titlebar, body);
@@ -734,7 +763,7 @@ const boot = async () => {
           onOpenInKilo: snapshot.wm?.apps?.kilo
             ? async filePath => {
               const clean = filePath.startsWith('/mnt/') ? filePath : `/mnt${filePath.startsWith('/') ? '' : '/'}${filePath}`;
-              await launchProcApp('kilo', { kind: 'tui', tty: { cols: 80, rows: 24, raw: true }, args: ['kilo', clean] });
+              await launchProcApp('kilo', { kind: 'tui', tty: { cols: 72, rows: 15, raw: true }, args: ['kilo', clean] });
             }
             : null,
         });
@@ -751,12 +780,17 @@ const boot = async () => {
         else if (win.kind === 'editor') controller = mountEditorBody(win, body);
         else controller = mountProcsBody(body);
 
-        entry = { el, titleSpan, controller, shareBtn, forkBtn };
+        entry = { el, titleSpan, controller, shareBtn, forkBtn, wideBtn, maxBtn };
         mounted.set(win.id, entry);
       }
 
       entry.el.classList.toggle('focused', win.id === focused);
       entry.el.hidden = layout === 'focus' && win.id !== focused;
+      if (entry.maxBtn) {
+        entry.maxBtn.textContent = layout === 'focus' ? '⤡' : '⤢';
+        entry.maxBtn.title = layout === 'focus' ? 'Restore split layout' : 'Maximize window to fill the computer deck';
+      }
+      if (entry.wideBtn) entry.wideBtn.hidden = layout === 'focus';
       entry.titleSpan.textContent = win.title;
       const proc = procOf(win);
       if (entry.shareBtn) entry.shareBtn.hidden = !publicWorkspace || !canWrite() || !proc?.checkpointRoot || Boolean(proc.httpRequest);

@@ -510,14 +510,17 @@
     .scrubber-bar.historical { border-top-color: rgba(243, 181, 68, .55); color: var(--accent); }
 
     .wm-window {
-      display: grid; grid-template-rows: auto 1fr; min-height: 0; min-width: 0;
+      display: grid; grid-template-rows: auto 1fr; min-height: 360px; min-width: 0;
       background: var(--deck-surface); border: 1px solid var(--deck-line); border-radius: 13px;
       overflow: hidden; box-shadow: 0 14px 36px rgba(0, 0, 0, .42);
+      resize: vertical;
     }
+    .wm-window.wide { grid-column: 1 / -1; min-height: 540px; }
+    #desktop.layout-focus .wm-window { resize: none; min-height: 0; height: 100%; }
     .wm-window.focused { border-color: rgba(243, 181, 68, .52); box-shadow: 0 0 0 1px rgba(243, 181, 68, .22), 0 16px 38px rgba(0, 0, 0, .48); }
     .wm-window.local.focused { border-color: rgba(110, 211, 159, .52); box-shadow: 0 0 0 1px rgba(110, 211, 159, .22), 0 16px 38px rgba(0, 0, 0, .48); }
     .wm-titlebar {
-      display: flex; align-items: center; gap: .42rem; padding: .42rem .68rem;
+      display: flex; align-items: center; gap: .42rem; padding: .42rem .68rem; user-select: none;
       background: rgba(255, 255, 255, .025); border-bottom: 1px solid var(--deck-line); user-select: none;
     }
     .wm-title {
