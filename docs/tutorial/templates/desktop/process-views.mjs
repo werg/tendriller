@@ -61,12 +61,20 @@ export function desktopProcessViews({ session, pageId, tabId, shortWho, canWrite
       },
     });
     let lastText = null;
+    let lastProcSig = '';
     scrubber = scrubberFor(win, body, proc => {
       const text = proc.stdout ?? '';
       if (text !== lastText) { lastText = text; term.setAnsiText(text); }
     });
     return {
-      update() { scrubber.update(procOf(win)); },
+      update() {
+        const proc = procOf(win);
+        if (!proc) return;
+        const sig = `${proc.step}:${proc.checkpointRoot ?? ''}:${proc.status ?? ''}:${proc.stdout?.length ?? 0}:${proc.stepHistory?.length ?? 0}`;
+        if (sig === lastProcSig) return;
+        lastProcSig = sig;
+        scrubber.update(proc);
+      },
       destroy() {
         clearTimeout(keyTimer);
         term.destroy();
@@ -103,6 +111,7 @@ export function desktopProcessViews({ session, pageId, tabId, shortWho, canWrite
         }
       },
     });
+    let lastCanvasSig = '';
     const scrubber = scrubberFor(win, body, proc => view.update(proc.frame, proc));
     if (!win.isLocal && session.signals?.available) {
       void (async () => {
@@ -118,7 +127,12 @@ export function desktopProcessViews({ session, pageId, tabId, shortWho, canWrite
     return {
       update() {
         const proc = procOf(win);
-        scrubber.update(proc);
+        if (!proc) return;
+        const sig = `${proc.step}:${proc.checkpointRoot ?? ''}:${proc.status ?? ''}:${proc.nextDeadlineMs ?? ''}:${proc.stepHistory?.length ?? 0}:${proc.frame?.count ?? 0}`;
+        if (sig !== lastCanvasSig) {
+          lastCanvasSig = sig;
+          scrubber.update(proc);
+        }
         // Fallback browser timer for autonomous life-sim Play mode (local sandbox or browser-only without agent).
         if (win.appName === 'life-sim' && proc?.status === 'waiting' && Number(proc.nextDeadlineMs) > 0 && (win.isLocal || canWrite())) {
           const playKey = `${proc.step}:${proc.nextDeadlineMs}`;

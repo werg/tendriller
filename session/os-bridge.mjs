@@ -109,6 +109,9 @@ export function createOsBridge(session, {
   const blobCache = new Map(); // key: `${path}:${size}:${hash}` -> objectUrl
   const activeUrls = new Set();
   const knownDirs = new Set(['/']);
+  let activeWriteTopics = typeof session.session?.domainOfTopic === 'function'
+    ? writeTopics.filter(t => session.session.domainOfTopic(t) === domain)
+    : [...writeTopics];
 
   const queryWithView = async (targetTopic, input) => {
     const view = await session.readView();
@@ -307,67 +310,86 @@ export function createOsBridge(session, {
   } = {}) => {
     if (!['auto', 'ephemeral', 'commit'].includes(mode)) throw new Error(`Unknown OS run mode: ${mode}`);
     const operationId = `os.run.${crypto.randomUUID()}`;
-    const updates = [
-      { topic, command: 'run', input: { command: { cmd: String(cmd), cwd }, ...(writeTopics.length ? { writes: writeTopics } : {}) } },
-      ...[vfsTopic, ...writeTopics].map(target => ({ topic: target, command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic } } })),
+    const buildUpdates = topics => [
+      { topic, command: 'run', input: { command: { cmd: String(cmd), cwd }, ...(topics.length ? { writes: topics } : {}) } },
+      ...[vfsTopic, ...topics].map(target => ({ topic: target, command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic } } })),
     ];
-    const submission = { domain, operationId, authorTimeMs, updates };
-    const formatResult = (ok, out, reason, ephemeral) => {
-      const stdout = out?.stdout ?? '';
-      const stderr = out?.stderr ?? '';
-      let parsed = null;
-      if (json && ok && stdout.trim()) {
-        try { parsed = JSON.parse(stdout); } catch {}
-      }
-      return {
-        ok: Boolean(ok) && (out?.exitCode ?? 0) === 0,
-        accepted: Boolean(ok),
-        exitCode: out?.exitCode ?? (ok ? 0 : 1),
-        stdout,
-        stderr,
-        cwd: out?.cwd ?? cwd,
-        reason: reason ?? null,
-        ephemeral,
-        json: parsed,
-        view: parseChronologViewFromOutput(stdout),
-      };
+    const isCrossDomainOrUnknown = err => /CROSS_DOMAIN_WRITE|UNKNOWN_TOPIC/u.test(String(err?.message ?? err));
+    const dropIncompatibleWriteTopics = err => {
+      const msg = String(err?.message ?? err);
+      const filtered = activeWriteTopics.filter(t => !msg.includes(t));
+      activeWriteTopics = filtered.length < activeWriteTopics.length ? filtered : [];
     };
-
-    const isModifying = (state, before) => {
-      if (isOsRunModifying(state, before)) return true;
-      if (typeof before?.count === 'number' && state?.accounts && typeof state.accounts === 'object') {
-        return Object.keys(state.accounts).length > before.count;
-      }
-      return false;
-    };
-
-    if (mode !== 'commit') {
-      const simulate = !branch && typeof session.simulate === 'function';
-      const ownedBranch = simulate ? null : branch ?? await session.branch({ domain, follow: false });
-      try {
-        const before = mode === 'auto'
-          ? await (ownedBranch ? ownedBranch.query(topic, { query: 'accountCount' }) : queryWithView(topic, { query: 'accountCount' })).catch(() => null)
-          : null;
-        const res = simulate ? await session.simulate(submission) : await ownedBranch.submit({ updates, authorTimeMs });
-        const outcomes = res.outcomes ?? [];
-        const accepted = res.accepted ?? (outcomes.length > 0 && outcomes.every(o => o.outcome === 'accepted'));
-        const state = res.states?.[topic];
-        const reason = outcomes.find(o => o.outcome !== 'accepted' && !String(o.reason).startsWith('ATOMIC_FACT_'))?.reason
-          ?? outcomes.find(o => o.outcome !== 'accepted')?.reason;
-        if (mode === 'ephemeral' || !accepted || !isModifying(state, before)) {
-          return formatResult(accepted, accepted ? state?.results?.at(-1)?.result : null, reason, true);
+    const execute = async () => {
+      const updates = buildUpdates(activeWriteTopics);
+      const submission = { domain, operationId, authorTimeMs, updates };
+      const formatResult = (ok, out, reason, ephemeral) => {
+        const stdout = out?.stdout ?? '';
+        const stderr = out?.stderr ?? '';
+        let parsed = null;
+        if (json && ok && stdout.trim()) {
+          try { parsed = JSON.parse(stdout); } catch {}
         }
-      } finally {
-        if (!branch) await ownedBranch?.close().catch(() => {});
+        return {
+          ok: Boolean(ok) && (out?.exitCode ?? 0) === 0,
+          accepted: Boolean(ok),
+          exitCode: out?.exitCode ?? (ok ? 0 : 1),
+          stdout,
+          stderr,
+          cwd: out?.cwd ?? cwd,
+          reason: reason ?? null,
+          ephemeral,
+          json: parsed,
+          view: parseChronologViewFromOutput(stdout),
+        };
+      };
+
+      const isModifying = (state, before) => {
+        if (isOsRunModifying(state, before)) return true;
+        if (typeof before?.count === 'number' && state?.accounts && typeof state.accounts === 'object') {
+          return Object.keys(state.accounts).length > before.count;
+        }
+        return false;
+      };
+
+      if (mode !== 'commit') {
+        const simulate = !branch && typeof session.simulate === 'function';
+        const ownedBranch = simulate ? null : branch ?? await session.branch({ domain, follow: false });
+        try {
+          const before = mode === 'auto'
+            ? await (ownedBranch ? ownedBranch.query(topic, { query: 'accountCount' }) : queryWithView(topic, { query: 'accountCount' })).catch(() => null)
+            : null;
+          const res = simulate ? await session.simulate(submission) : await ownedBranch.submit({ updates, authorTimeMs });
+          const outcomes = res.outcomes ?? [];
+          const accepted = res.accepted ?? (outcomes.length > 0 && outcomes.every(o => o.outcome === 'accepted'));
+          const state = res.states?.[topic];
+          const reason = outcomes.find(o => o.outcome !== 'accepted' && !String(o.reason).startsWith('ATOMIC_FACT_'))?.reason
+            ?? outcomes.find(o => o.outcome !== 'accepted')?.reason;
+          if (mode === 'ephemeral' || !accepted || !isModifying(state, before)) {
+            return formatResult(accepted, accepted ? state?.results?.at(-1)?.result : null, reason, true);
+          }
+        } finally {
+          if (!branch) await ownedBranch?.close().catch(() => {});
+        }
+      }
+
+      const op = await session.submit({ ...submission, attest });
+      const done = await op.materialized();
+      const matched = done.outcome === 'accepted'
+        ? await queryWithView(topic, { query: 'result', operationId }).catch(() => null)
+        : null;
+      return formatResult(done.outcome === 'accepted', matched?.result, done.rejectionCode, false);
+    };
+
+    for (let attempt = 0; attempt <= writeTopics.length; attempt++) {
+      try {
+        return await execute();
+      } catch (err) {
+        if (activeWriteTopics.length === 0 || !isCrossDomainOrUnknown(err)) throw err;
+        dropIncompatibleWriteTopics(err);
       }
     }
-
-    const op = await session.submit({ ...submission, attest });
-    const done = await op.materialized();
-    const matched = done.outcome === 'accepted'
-      ? await queryWithView(topic, { query: 'result', operationId }).catch(() => null)
-      : null;
-    return formatResult(done.outcome === 'accepted', matched?.result, done.rejectionCode, false);
+    return execute();
   };
 
   /** Direct structured `/pkg/<bin>` invocation without manual shell quoting. */

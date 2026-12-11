@@ -340,3 +340,45 @@ for (const writeTarget of ['log', 'family']) {
     assert.equal(await signed.file('/must-not-run').stat(), null);
   });
 }
+
+test('createOsBridge drops cross-domain writeTopics gracefully on legacy split-domain logs', async () => {
+  const seen = [];
+  const mockSession = {
+    async readView() {
+      return {
+        async query() { return { count: 1 }; },
+        async close() {},
+      };
+    },
+    async simulate({ updates }) {
+      const topics = updates.map(u => u.topic);
+      seen.push(topics);
+      if (topics.includes('mail')) throw new Error('CROSS_DOMAIN_WRITE:os,mail');
+      if (topics.includes('sudo')) throw new Error('CROSS_DOMAIN_WRITE:os,sudo');
+      return {
+        accepted: true,
+        outcomes: updates.map(() => ({ outcome: 'accepted' })),
+        states: {
+          'os/desktop': {
+            accounts: { ada: {} },
+            results: [{ result: { stdout: 'hello\n', stderr: '', exitCode: 0, cwd: '/mnt/shared' } }],
+          },
+        },
+      };
+    },
+  };
+  const os = createOsBridge(mockSession, { topic: 'os/desktop', writeTopics: ['mail', 'sudo'], domain: 'os' });
+  const first = await os.run('echo hello', { mode: 'auto' });
+  assert.equal(first.ok, true);
+  assert.equal(first.stdout, 'hello\n');
+  assert.deepEqual(seen, [
+    ['os/desktop', 'vfs', 'mail', 'sudo'],
+    ['os/desktop', 'vfs', 'sudo'],
+    ['os/desktop', 'vfs'],
+  ]);
+  // Subsequent runs remember the compatible writeTopics and never hit CROSS_DOMAIN_WRITE again.
+  const second = await os.run('echo again', { mode: 'auto' });
+  assert.equal(second.ok, true);
+  assert.equal(seen.length, 4);
+  assert.deepEqual(seen[3], ['os/desktop', 'vfs']);
+});

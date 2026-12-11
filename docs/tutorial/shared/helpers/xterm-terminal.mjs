@@ -68,7 +68,9 @@ export function createXtermTerminal(container, {
   let histIdx = history.length;
   let draft = '';
   let plainLog = '';
+  let plainMirror = '';
   let lastTuiText = '';
+  const MAX_SR_CHARS = 16_384;
 
   const wrap = doc.createElement('div');
   wrap.className = 'xt-wrap cterm';
@@ -226,7 +228,7 @@ export function createXtermTerminal(container, {
           lastCols = nextCols;
           lastRows = nextRows;
           onResize({ cols: nextCols, rows: nextRows });
-        }, 450);
+        }, 120);
       }
     } catch {}
   };
@@ -237,9 +239,20 @@ export function createXtermTerminal(container, {
   const syncPrompt = () => { promptEl.textContent = prompt(); };
   syncPrompt();
 
-  const syncPlain = text => {
+  const setPlainFull = text => {
     plainLog = text;
-    srScreen.textContent = stripAnsi(plainLog);
+    const tail = text.length > MAX_SR_CHARS * 2 ? text.slice(-MAX_SR_CHARS * 2) : text;
+    plainMirror = stripAnsi(tail);
+    if (plainMirror.length > MAX_SR_CHARS) plainMirror = plainMirror.slice(-MAX_SR_CHARS);
+    srScreen.textContent = plainMirror;
+  };
+
+  const appendPlainDelta = delta => {
+    if (!delta) return;
+    plainLog += delta;
+    plainMirror += stripAnsi(delta);
+    if (plainMirror.length > MAX_SR_CHARS) plainMirror = plainMirror.slice(-MAX_SR_CHARS);
+    srScreen.textContent = plainMirror;
   };
 
   // Forward direct typing into the xterm surface
@@ -265,18 +278,19 @@ export function createXtermTerminal(container, {
   });
 
   const appendBlock = ({ command, text, error = false, meta = '', promptLabel = null } = {}) => {
+    let added = '';
     if (command) {
       const pfx = promptLabel ?? prompt();
       const head = `\x1b[33m${pfx} ${command}\x1b[0m${meta ? `  \x1b[90m(${meta})\x1b[0m` : ''}\r\n`;
       term.write(head);
-      plainLog += `${pfx} ${command}${meta ? ` (${meta})` : ''}\n`;
+      added += `${pfx} ${command}${meta ? ` (${meta})` : ''}\n`;
     }
     if (text !== undefined && text !== null && text !== '') {
       const body = error ? `\x1b[31m${text}\x1b[0m\r\n` : `${text}\r\n`;
       term.write(body);
-      plainLog += `${text}\n`;
+      added += `${text}\n`;
     }
-    syncPlain(plainLog);
+    appendPlainDelta(added);
   };
 
   const setAnsiText = text => {
@@ -284,20 +298,23 @@ export function createXtermTerminal(container, {
     if (next === lastTuiText) return;
     if (lastTuiText && next.startsWith(lastTuiText)) {
       const delta = next.slice(lastTuiText.length);
-      if (delta) term.write(delta);
+      if (delta) {
+        term.write(delta);
+        appendPlainDelta(delta);
+      }
     } else {
       term.reset();
       if (next) term.write(next);
+      setPlainFull(next);
     }
     lastTuiText = next;
-    syncPlain(next);
   };
 
   const clear = () => {
     term.clear();
     term.reset();
     lastTuiText = '';
-    syncPlain('');
+    setPlainFull('');
     hintEl.hidden = true;
   };
 
@@ -318,6 +335,8 @@ export function createXtermTerminal(container, {
     input.disabled = true;
     try {
       await onSubmit?.(line);
+    } catch (err) {
+      appendBlock({ command: line, text: err?.message ?? String(err), error: true, meta: 'error' });
     } finally {
       input.disabled = false;
       syncPrompt();
@@ -370,7 +389,7 @@ export function createXtermTerminal(container, {
     screen: srScreen,
     appendBlock,
     setAnsiText,
-    write: data => { term.write(data); syncPlain(plainLog + data); },
+    write: data => { term.write(data); appendPlainDelta(String(data ?? '')); },
     clear,
     syncPrompt,
     fit: doFit,

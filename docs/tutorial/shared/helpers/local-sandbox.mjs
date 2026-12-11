@@ -21,6 +21,17 @@ export function localSandboxExtensions({ app, names }) {
     await branch?.close();
   };
   const methods = {
+    'sandbox.warm': async ({ domain = 'os', casRefs = [] } = {}) => {
+      await get(domain);
+      if (Array.isArray(casRefs) && casRefs.length && typeof app.cas?.get === 'function') {
+        const hashes = casRefs
+          .filter(ref => typeof ref === 'string' && ref.startsWith('cas:sha256-'))
+          .map(ref => ref.slice('cas:sha256-'.length))
+          .slice(0, 8);
+        await Promise.all(hashes.map(hash => app.cas.get(hash).catch(() => null)));
+      }
+      return { ok: true };
+    },
     'sandbox.submit': async ({ domain = 'os', updates = [], authorTimeMs, assumes } = {}) =>
       (await get(domain)).submit({ updates, authorTimeMs, assumes }),
     'sandbox.query': async ({ domain = 'os', topic, input } = {}) => (await get(domain)).query(topic, input),
@@ -38,7 +49,8 @@ export function localSandboxExtensions({ app, names }) {
       if (app.genesis.domains.find(d => d.domain === domain)?.label !== 'public') {
         throw new Error('Checkpoint sharing is only available on a public workspace.');
       }
-      if (app.session.domainOfTopic('wm') !== domain || app.session.domainOfTopic('procs') !== domain ||
+      const wmDomain = app.session.domainOfTopic('wm');
+      if (!wmDomain || app.session.domainOfTopic('procs') !== domain ||
           !/^[A-Za-z0-9._-]{1,60}$/u.test(window?.pid ?? '') || !['canvas', 'view', 'tui'].includes(window?.kind)) {
         throw new Error('Invalid shared app window.');
       }
@@ -51,18 +63,26 @@ export function localSandboxExtensions({ app, names }) {
       const nodes = await branch.exportCas(roots, { maxNodes: 4096, maxBytes: 32 * 1024 * 1024 });
       await app.cas.putManyVerified(nodes);
       await app.session.publishContent(roots);
-      const operation = await app.submit({ domain, attest: true, updates: [
-        command('procs', 'spawn', {
-          pid: window.pid, descriptorRef: proc.descriptorRef, lifecycle: 'resident', halt: proc.halt,
-          tty: proc.tty, args: proc.args, argv: proc.argv, env: proc.env, entry: proc.entry, wasi: proc.wasi,
-          permissions: proc.permissions, runFirstQuantum: false,
-          initialCheckpointRoot: proc.checkpointRoot, initialRamRoot: proc.ramRoot, initialFrame: proc.frame,
-          initialStdout: String(proc.stdout ?? '').slice(-8192),
-        }),
-        command('wm', 'openWindow', { id: `win-${window.pid}`, pid: window.pid, appName: window.appName, kind: window.kind, title: window.title }),
-      ] });
-      const result = await operation.materialized();
-      if (result.outcome !== 'accepted') throw new Error(result.rejectionCode ?? 'Shared app creation was refused.');
+      const spawnCmd = command('procs', 'spawn', {
+        pid: window.pid, descriptorRef: proc.descriptorRef, lifecycle: 'resident', halt: proc.halt,
+        tty: proc.tty, args: proc.args, argv: proc.argv, env: proc.env, entry: proc.entry, wasi: proc.wasi,
+        permissions: proc.permissions, runFirstQuantum: false,
+        initialCheckpointRoot: proc.checkpointRoot, initialRamRoot: proc.ramRoot, initialFrame: proc.frame,
+        initialStdout: String(proc.stdout ?? '').slice(-8192),
+      });
+      const openCmd = command('wm', 'openWindow', { id: `win-${window.pid}`, pid: window.pid, appName: window.appName, kind: window.kind, title: window.title });
+      if (wmDomain === domain) {
+        const operation = await app.submit({ domain, attest: true, updates: [spawnCmd, openCmd] });
+        const result = await operation.materialized();
+        if (result.outcome !== 'accepted') throw new Error(result.rejectionCode ?? 'Shared app creation was refused.');
+      } else {
+        const spawnOp = await app.submit({ domain, attest: true, updates: [spawnCmd] });
+        const spawnRes = await spawnOp.materialized();
+        if (spawnRes.outcome !== 'accepted') throw new Error(spawnRes.rejectionCode ?? 'Shared app creation was refused.');
+        const wmOp = await app.submit({ domain: wmDomain, updates: [openCmd] });
+        const wmRes = await wmOp.materialized();
+        if (wmRes.outcome !== 'accepted') throw new Error(wmRes.rejectionCode ?? 'Shared window creation was refused.');
+      }
       return { pid: window.pid };
     },
   };

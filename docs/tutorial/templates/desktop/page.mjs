@@ -89,12 +89,10 @@ const boot = async () => {
     return localSandboxBranch ??= openWorkerSandboxBranch();
   }
 
-  async function submitLocalProc(command, args) {
+  async function submitLocalProcBatch(updates, pid = null, allowStep = true) {
     const branch = await ensureLocalSandboxBranch();
-    const runOne = async (cmd, cmdArgs) => {
-      const res = await branch.submit({
-        updates: [{ topic: PROCS_TOPIC, command: cmd, input: { command: cmd, arguments: cmdArgs } }],
-      });
+    const runBatch = async batch => {
+      const res = await branch.submit({ updates: batch });
       if (!res.accepted) {
         const reason = res.outcomes?.find(o => o.outcome !== 'accepted')?.reason ?? 'local_proc_refused';
         throw new Error(reason);
@@ -104,16 +102,23 @@ const boot = async () => {
       if (nextProcs) localProcs = nextProcs;
       return res;
     };
-    const res = await runOne(command, args);
-    const pid = args?.pid;
-    if (pid && command !== 'fork') {
+    const res = await runBatch(updates);
+    if (pid && allowStep) {
       for (let i = 0; i < 8 && localProcs[pid]?.status === 'yielded'; i++) {
-        await runOne('step', { pid });
+        await runBatch([{ topic: PROCS_TOPIC, command: 'step', input: { command: 'step', arguments: { pid } } }]);
       }
     }
     syncWindows();
     renderStatus();
     return res;
+  }
+
+  async function submitLocalProc(command, args) {
+    return submitLocalProcBatch(
+      [{ topic: PROCS_TOPIC, command, input: { command, arguments: args } }],
+      args?.pid ?? null,
+      command !== 'fork',
+    );
   }
 
   const localJob = {
@@ -135,6 +140,15 @@ const boot = async () => {
       data: typeof data === 'string' ? data : JSON.stringify(data),
       step,
     }),
+    deliverBatch: (pid, items) => submitLocalProcBatch(
+      items.map(({ kind = 'message', data, step = true }) => ({
+        topic: PROCS_TOPIC,
+        command: 'deliver',
+        input: { command: 'deliver', arguments: { pid, kind, data: typeof data === 'string' ? data : JSON.stringify(data), step } },
+      })),
+      pid,
+      true,
+    ),
     signal: (pid, signal = 'SIGINT', { step = true } = {}) => submitLocalProc('signal', { pid, signal, step }),
     resize: (pid, cols, rows, { step = true } = {}) => submitLocalProc('resize', { pid, cols, rows, step }),
     kill: pid => submitLocalProc('signal', { pid, signal: 'SIGKILL', step: true }),
@@ -154,7 +168,7 @@ const boot = async () => {
   async function derive(view) {
     const [wmRaw, osState, procState, mail, sudo, db] = await Promise.all([
       view.query('wm', { query: 'wm', arguments: {} }).catch(() => null),
-      view.query(OS_TOPIC, null).catch(() => null),
+      view.query(OS_TOPIC, { query: 'environment' }).catch(() => null),
       view.query(PROCS_TOPIC, { query: 'list', arguments: {} }).catch(() => null),
       view.query('mail', null).catch(() => null),
       view.query('sudo', null).catch(() => null),
@@ -185,6 +199,16 @@ const boot = async () => {
     await live.refresh();
   }
 
+  async function submitProcAndWindow(procCmd, windowArgs) {
+    try {
+      await submitShared([procCmd, command('wm', 'openWindow', windowArgs)]);
+    } catch (err) {
+      if (!String(err?.message ?? err).includes('CROSS_DOMAIN_WRITE')) throw err;
+      await submitShared([procCmd]);
+      await wmCommand('openWindow', windowArgs);
+    }
+  }
+
   async function wmCommand(name, args) {
     const op = await session.command(name, args, { operationId: `wm.${name}.${crypto.randomUUID()}` });
     const done = await op.materialized();
@@ -206,7 +230,7 @@ const boot = async () => {
       openLocalWorkspaceApp(window.id, window.title, win.kind, window);
     } else {
       localFocusedId = window.id;
-      await submitShared([command('procs', 'fork', args), command('wm', 'openWindow', window)]);
+      await submitProcAndWindow(command('procs', 'fork', args), window);
     }
   }
 
@@ -270,10 +294,18 @@ const boot = async () => {
     return all.length ? all[all.length - 1].id : null;
   }
 
+  function revealWindow(id, { focusInput = false } = {}) {
+    const entry = mounted.get(id);
+    if (!entry?.el) return;
+    entry.el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    if (focusInput) entry.el.querySelector('.xt-input')?.focus();
+  }
+
   function focusAnyWindow(win) {
     localFocusedId = win.id;
     os.presence.announce('focused', { label: shortWho(), path: win.id, summary: win.title });
     syncWindows();
+    revealWindow(win.id, { focusInput: win.kind === 'terminal' });
   }
 
   function mountShellBody(win, body) {
@@ -737,7 +769,7 @@ const boot = async () => {
     const id = `win-${pid}`;
     localFocusedId = id;
     try {
-      await submitShared([
+      await submitProcAndWindow(
         command(PROCS_TOPIC, 'spawn', {
           pid,
           descriptorRef: appSpec.descriptorRef,
@@ -748,8 +780,8 @@ const boot = async () => {
           entry: '_start',
           wasi: true,
         }),
-        command('wm', 'openWindow', { id, title: appName, kind, appName, pid }),
-      ]);
+        { id, title: appName, kind, appName, pid },
+      );
       return { pid, isLocal: false };
     } catch (err) {
       console.error('[shared launch failed]', appName, err);
@@ -780,10 +812,17 @@ const boot = async () => {
         tasks.push((async () => {
           const launched = await launchProcApp('canvas-paint', { kind: 'canvas' });
           if (launched?.pid) {
-            const job = launched.isLocal ? localJob : os.job;
-            await job.deliver(launched.pid, { kind: 'message', data: { type: 'circle', x: 180, y: 150, r: 46, color: '#f59e0b', label: 'Chronolog' }, step: true }).catch(() => {});
-            await job.deliver(launched.pid, { kind: 'message', data: { type: 'line', x1: 230, y1: 150, x2: 430, y2: 150, color: '#22d3ee', width: 3 }, step: true }).catch(() => {});
-            if (!launched.isLocal) needsRefresh = true;
+            const seedShapes = [
+              { kind: 'message', data: { type: 'circle', x: 180, y: 150, r: 46, color: '#f59e0b', label: 'Chronolog' }, step: false },
+              { kind: 'message', data: { type: 'line', x1: 230, y1: 150, x2: 430, y2: 150, color: '#22d3ee', width: 3 }, step: true },
+            ];
+            if (launched.isLocal) {
+              await localJob.deliverBatch(launched.pid, seedShapes).catch(() => {});
+            } else {
+              await submitShared(seedShapes.map(({ kind, data, step }) => command(PROCS_TOPIC, 'deliver', {
+                pid: launched.pid, kind, data: JSON.stringify(data), step,
+              }))).catch(() => {});
+            }
           }
         })());
       }
@@ -813,6 +852,7 @@ const boot = async () => {
     localFocusedId = id;
     syncWindows();
     renderStatus();
+    revealWindow(id, { focusInput: kind === 'terminal' });
   }
 
   async function openFileInWorkspace(filePath) {
@@ -835,12 +875,20 @@ const boot = async () => {
     toggleFollow: () => { followPeers = !followPeers; syncWindows(); },
   });
 
+  let sandboxWarmed = false;
   const live = createLiveView(session, derive, {
     onError(err) { $('status').textContent = `Sync error: ${err?.message ?? err}`; },
   });
   live.subscribe(snap => {
     if (snap?.value) {
       snapshot = snap.value;
+      if (!sandboxWarmed && Object.keys(snapshot.wm?.apps ?? {}).length > 0) {
+        sandboxWarmed = true;
+        const casRefs = ['canvas-paint', 'life-sim']
+          .map(name => snapshot.wm?.apps?.[name]?.descriptorRef)
+          .filter(Boolean);
+        void session.extensions.call('sandbox.warm', [{ domain: 'os', casRefs }]).catch(() => {});
+      }
       if (resolveInitialSnapshot && Object.keys(snapshot.wm?.apps ?? {}).length > 0) {
         resolveInitialSnapshot();
         resolveInitialSnapshot = null;
