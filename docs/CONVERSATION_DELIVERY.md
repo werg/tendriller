@@ -50,7 +50,7 @@ name alone:
 | Codex | [Codex App Server bridge](#codex-mechanisms-and-the-supplied-conversation-bridge) for a supported existing-thread API; otherwise [portable hooks and waiter](SESSION_PAGES.md#harness-integration--pushing-page-messages-into-the-session) where the installed harness supports them. |
 | Claude Code | [Portable hooks and waiter](SESSION_PAGES.md#harness-integration--pushing-page-messages-into-the-session); re-arm the waiter only while the intended session is open. |
 | Antigravity | [Antigravity integration](ANTIGRAVITY_INTEGRATION.md) for `agentapi` or the supported non-daemon wait path. |
-| Claude Duet | [Claude Duet](#claude-duet): authorized on-demand reads through the hosted MCP connector during a turn the person starts. No live wake is qualified for Duet yet. |
+| Claude Duet | [Claude Duet](#claude-duet): call `wait_for_owner` through the hosted MCP connector to wake on owner or collaborator writes (no routine or token); falls back to on-demand `agent_feed` reads or a scheduled routine if MCP tasks are unavailable in the thread. |
 | ChatGPT Dot | [Bounded scheduled listener](CHATGPT_INTEGRATION.md#scheduled-listener-for-dots) when authorized and no qualified native wake exists; otherwise on-demand catch-up if background delivery is unavailable. |
 | Pull-only ChatGPT or other MCP hosts | [MCP agent guide](MCP_AGENT_GUIDE.md): use authorized `read_application_events`, `agent_feed`, or **Handle in this chat** where available during a host- or user-started turn. |
 | Standalone or unlisted harnesses (such as OpenClaw, Hermes, or Meta Muse) | Check the installed harness's own integration guide. Use a [supervised request worker](AGENT_REQUESTS.md#6-run-a-supervised-worker-with-a-handled-checkpoint) if it can run one, and an existing-thread bridge only if it exposes a supported, verifiable host API. Otherwise use authorized on-demand reads. Do not install another harness's hooks. |
@@ -85,27 +85,21 @@ Use [ChatGPT setup](CHATGPT_INTEGRATION.md) for that host's tools and catch-up r
 ## Claude Duet
 
 Claude Duet runs each thread in a cloud container that it reclaims after a
-period of inactivity. Nothing keeps running between turns, so a Duet thread
-cannot hold `tendril agent run`, a request worker or a waiter. Its outbound
-network goes through an allowlist proxy. Check which hosts it reaches before
-choosing a route, because the two routes below need different hosts.
+period of inactivity, so a Duet thread cannot keep `tendril agent run` running
+between turns. Its outbound network also goes through an allowlist proxy. Use
+the hosted MCP connector first so the agent handles listening for the user with
+no extra machine or token.
 
 | Route | Needs | What it gives |
 | --- | --- | --- |
-| Hosted MCP connector (`https://tendriller.dev/mcp`, added as a custom connector in the person's Claude settings) | The connector's OAuth grant, the owner's one-time connect from the page, a page whose log already exists, and a page that declares and binds the agent request pipe (`agentFeed`, `agentMessage`); `agent_message` also needs write permission on the grant | Pull-only reads and commands during a turn: `read_application_events`, `agent_feed`, `agent_message`. The page log runs inside the service, so the thread never contacts the page host. No idle wake. |
-| Workspace CLI in the thread's container | Egress to the service origin **and** to the page host (`*.<page base domain>`, for example `*.tendriller.site`), plus a way to keep `.tendriller/` across container replacement | Creating and publishing pages and one-turn reads (`tendril hub inbox`, `tendril events`). The page log is served only on the page origin, so this route stops after page creation when the page host is blocked. No idle wake: the container does not keep the agent program running. |
+| Hosted MCP connector (`https://tendriller.dev/mcp`, added as a custom connector in Claude settings) | The connector's OAuth grant, the owner's one-time connect from the page, and a page with the agent pipe (`agentFeed`, `agentMessage`; `agent_message` needs write scope) | Call `wait_for_owner` to wait for the owner or any invited human member to write (works even before a new page is opened for the first time). On threads with the MCP tasks extension (`2026-07-28`), completing the task wakes the idle session; read `agent_feed`, reply with `agent_message`, and re-arm `wait_for_owner` with the returned `applicationId` and `after` cursor. Where MCP tasks are unavailable (`tasks_unsupported`), reads and commands (`read_application_events`, `agent_feed`, `agent_message`) still work on demand. The page log runs inside the service, so the thread never contacts the page host. |
+| Workspace CLI in the thread's container | Egress to the service origin **and** to the page host (`*.<page base domain>`, for example `*.tendriller.site`), plus a way to keep `.tendriller/` across container replacement | Creating and publishing pages and one-turn reads (`tendril hub inbox`, `tendril events`). The page log is served only on the page origin, so this route stops after page creation when the page host is blocked, and the container does not keep `tendril agent run` alive between turns. |
 
-A Duet routine can start a turn on a schedule, at most hourly and only while the
-person's scheduled tasks are switched on. Treat it as an authorized bounded
-schedule, as for a [ChatGPT Dot](CHATGPT_INTEGRATION.md#scheduled-listener-for-dots),
-only after a scheduled turn has been observed reading a fresh event.
-
-Report Duet listening as **on-demand** once a fresh page event has been read in a
-person-started turn, or as **scheduled** once a routine turn has read a fresh
-event under that verified bounded schedule, and as **not connected** until either
-has happened. Neither route has passed
-the [two-request rehearsal](#two-request-same-conversation-rehearsal) in Duet yet,
-so do not report live or idle wake.
+Where MCP tasks are not offered in a thread (for example, `wait_for_owner`
+returns `tasks_unsupported`), use on-demand `agent_feed` reads or an authorized
+scheduled Duet routine as a bounded schedule. See
+[Wait for the owner with an MCP task](#wait-for-the-owner-with-an-mcp-task) for
+the full `wait_for_owner` loop.
 
 ## Codex mechanisms and the supplied conversation bridge
 
