@@ -358,7 +358,7 @@ test('Desktop WM E2E: ephemeral local shell, multiplayer Asyncify TUI, multiplay
     await dataWinA.locator('.view-meta', { hasText: '7 rows' }).waitFor({ timeout: 60_000 });
 
     // Promote an actual local checkpoint into the shared workspace, without replaying the drawing.
-    await tabA.selectOption('#app-scope', 'private');
+    await tabA.click('#scope-btn-private');
     await tabA.click('#open-canvas');
     const privateCanvas = tabA.locator('.wm-window.local[data-win-kind="canvas"]').first();
     await privateCanvas.locator('.canvas-meta', { hasText: '0 shapes' }).waitFor({ timeout: 60_000 });
@@ -369,7 +369,7 @@ test('Desktop WM E2E: ephemeral local shell, multiplayer Asyncify TUI, multiplay
     await privateCanvas.locator('[data-action="share"]').click();
     const sharedCopy = tabB.locator('.wm-window.shared[data-win-kind="canvas"]').filter({ hasText: 'shared copy' });
     await sharedCopy.locator('.canvas-meta', { hasText: '1 shape' }).waitFor({ timeout: 45_000 });
-    await tabA.selectOption('#app-scope', 'shared');
+    await tabA.click('#scope-btn-shared');
 
     // 6. Live Branch-Previewed Agentic Editing + Self-Hosting Hot-Publish + CAS blobUrl Asset!
     await tabA.locator('#open-studio').click();
