@@ -10,7 +10,7 @@ import {
   parseChronologViewFromOutput,
   validateChronologView,
 } from '../../contract/view-protocol.mjs';
-import { createOsBridge } from '../../session/os-bridge.mjs';
+import { createOsBridge, previewSandbox } from '../../session/os-bridge.mjs';
 
 test('chronolog-view/v1 protocol validation, parsing, unified diff, and presence signals', () => {
   const doc = {
@@ -197,4 +197,31 @@ test('createOsBridge uses warm session.simulate() fast path for read-only comman
   assert.equal(simulateCalls, 2);
   assert.equal(branchesOpened, 0);
   assert.equal(sharedSubmits, 1);
+});
+
+test('mountPreviewIframe runs a staged build in an opaque-origin sandbox, never the page origin', () => {
+  const os = createOsBridge({}, { topic: 'os/desktop' });
+  const order = [];
+  const frame = {
+    attrs: new Map([['sandbox', 'allow-scripts allow-same-origin allow-top-navigation allow-forms']]),
+    hidden: true,
+    getAttribute(name) { return this.attrs.get(name) ?? null; },
+    setAttribute(name, value) { order.push(`attr:${name}`); this.attrs.set(name, String(value)); },
+    set srcdoc(value) { order.push('srcdoc'); this._srcdoc = value; },
+    get srcdoc() { return this._srcdoc; },
+  };
+  assert.equal(os.mountPreviewIframe(frame, { srcdoc: '<script>parent.document.title = 1</script>' }), true);
+  // The sandbox is set before srcdoc navigates, and drops the tokens that would lend it this origin or let it leave
+  assert.deepEqual(order, ['attr:sandbox', 'srcdoc']);
+  assert.equal(frame.attrs.get('sandbox'), 'allow-scripts allow-forms');
+  assert.equal(frame.hidden, false);
+
+  // An iframe with no sandbox attribute still gets one
+  const bare = { attrs: new Map(), getAttribute(n) { return this.attrs.get(n) ?? null; }, setAttribute(n, v) { this.attrs.set(n, v); }, srcdoc: '' };
+  os.mountPreviewIframe(bare, { srcdoc: '<p>x</p>' });
+  assert.equal(bare.attrs.get('sandbox'), 'allow-scripts');
+
+  assert.equal(previewSandbox('ALLOW-SAME-ORIGIN allow-popups-to-escape-sandbox allow-modals'), 'allow-scripts allow-modals');
+  assert.equal(previewSandbox(null), 'allow-scripts');
+  assert.equal(os.mountPreviewIframe(frame, {}), false);
 });

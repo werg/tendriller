@@ -62,6 +62,18 @@ export function buildSelfContainedPreviewHtml(built) {
   );
 }
 
+/** Sandbox tokens a preview may keep; anything that lends it this page's origin or leaves the sandbox goes. */
+const PREVIEW_SANDBOX_ALLOWED = new Set(['allow-scripts', 'allow-forms', 'allow-modals', 'allow-pointer-lock', 'allow-popups', 'allow-downloads']);
+
+/** The `sandbox` attribute for a preview iframe: the caller's allowed tokens, `allow-scripts` at least. */
+export function previewSandbox(requested = '') {
+  const tokens = new Set(['allow-scripts']);
+  for (const token of String(requested ?? '').toLowerCase().split(/\s+/u)) {
+    if (PREVIEW_SANDBOX_ALLOWED.has(token)) tokens.add(token);
+  }
+  return [...tokens].join(' ');
+}
+
 /**
  * Create a bidirectional `chronolog-os` bridge bound to a Tendriller page `session`.
  */
@@ -424,8 +436,15 @@ export function createOsBridge(session, {
     return { ...built, html, js, srcdoc };
   };
 
+  /**
+   * Show a build in `iframe` as an opaque-origin sandbox. The built code is whatever a VFS writer
+   * staged (an agent's proposal included), so it must never run in this page's origin, where it could
+   * reach the viewer's session, keys and storage: `allow-same-origin` (and top navigation or popups
+   * that leave the sandbox) is removed from any `sandbox` the caller set, before `srcdoc` navigates.
+   */
   const mountPreviewIframe = (iframe, built) => {
     if (!iframe || !built?.srcdoc) return false;
+    iframe.setAttribute('sandbox', previewSandbox(iframe.getAttribute?.('sandbox')));
     iframe.srcdoc = built.srcdoc;
     iframe.hidden = false;
     return true;
