@@ -98,43 +98,59 @@ export function parseChronologViewFromOutput(raw) {
   return null;
 }
 
-/** Deterministic pure-JS unified diff generator (LCS-based, bounded for browser/reducer safety). */
+/**
+ * Deterministic pure-JS unified diff generator (LCS-based, bounded for browser/reducer safety).
+ * Common leading and trailing lines are matched first, so the LCS table covers only the changed
+ * middle. A middle too large for the table is shown whole (every old line removed, every new line
+ * added): the diff is longer than a minimal one but never leaves out a change.
+ */
 export function computeUnifiedDiff(beforeText = '', afterText = '', { path = 'file', context = 3 } = {}) {
   const a = String(beforeText).replace(/\r\n/gu, '\n').split('\n');
   const b = String(afterText).replace(/\r\n/gu, '\n').split('\n');
   if (a.length === 1 && a[0] === '' && b.length === 1 && b[0] === '') return '';
   const n = a.length;
   const m = b.length;
-  // Cap DP table for huge files to stay fast in browser main thread
-  if (n * m > 400_000) {
-    const out = [`--- a/${path}`, `+++ b/${path}`, `@@ -1,${n} +1,${m} @@`];
-    for (const line of a.slice(0, 80)) out.push(`-${line}`);
-    for (const line of b.slice(0, 80)) out.push(`+${line}`);
-    return out.join('\n');
-  }
-  const dp = Array.from({ length: n + 1 }, () => new Uint32Array(m + 1));
-  for (let i = n - 1; i >= 0; i -= 1) {
-    for (let j = m - 1; j >= 0; j -= 1) {
-      dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
-    }
-  }
+  let prefix = 0;
+  while (prefix < n && prefix < m && a[prefix] === b[prefix]) prefix += 1;
+  let suffix = 0;
+  while (suffix < n - prefix && suffix < m - prefix && a[n - 1 - suffix] === b[m - 1 - suffix]) suffix += 1;
   const ops = [];
-  let i = 0;
-  let j = 0;
-  while (i < n && j < m) {
-    if (a[i] === b[j]) {
-      ops.push({ kind: ' ', line: a[i], aLine: i + 1, bLine: j + 1 });
-      i += 1; j += 1;
-    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
-      ops.push({ kind: '-', line: a[i], aLine: i + 1, bLine: j + 1 });
-      i += 1;
-    } else {
-      ops.push({ kind: '+', line: b[j], aLine: i + 1, bLine: j + 1 });
-      j += 1;
+  for (let k = 0; k < prefix; k += 1) ops.push({ kind: ' ', line: a[k], aLine: k + 1, bLine: k + 1 });
+  const aEnd = n - suffix;
+  const bEnd = m - suffix;
+  let i = prefix;
+  let j = prefix;
+  // Cap the DP table so huge rewrites stay fast on a browser main thread
+  if ((aEnd - prefix) * (bEnd - prefix) > 400_000) {
+    while (i < aEnd) { ops.push({ kind: '-', line: a[i], aLine: i + 1, bLine: j + 1 }); i += 1; }
+    while (j < bEnd) { ops.push({ kind: '+', line: b[j], aLine: i + 1, bLine: j + 1 }); j += 1; }
+  } else {
+    const rows = aEnd - prefix;
+    const cols = bEnd - prefix;
+    const dp = Array.from({ length: rows + 1 }, () => new Uint32Array(cols + 1));
+    for (let r = rows - 1; r >= 0; r -= 1) {
+      for (let c = cols - 1; c >= 0; c -= 1) {
+        dp[r][c] = a[prefix + r] === b[prefix + c] ? dp[r + 1][c + 1] + 1 : Math.max(dp[r + 1][c], dp[r][c + 1]);
+      }
     }
+    while (i < aEnd && j < bEnd) {
+      const r = i - prefix;
+      const c = j - prefix;
+      if (a[i] === b[j]) {
+        ops.push({ kind: ' ', line: a[i], aLine: i + 1, bLine: j + 1 });
+        i += 1; j += 1;
+      } else if (dp[r + 1][c] >= dp[r][c + 1]) {
+        ops.push({ kind: '-', line: a[i], aLine: i + 1, bLine: j + 1 });
+        i += 1;
+      } else {
+        ops.push({ kind: '+', line: b[j], aLine: i + 1, bLine: j + 1 });
+        j += 1;
+      }
+    }
+    while (i < aEnd) { ops.push({ kind: '-', line: a[i], aLine: i + 1, bLine: j + 1 }); i += 1; }
+    while (j < bEnd) { ops.push({ kind: '+', line: b[j], aLine: i + 1, bLine: j + 1 }); j += 1; }
   }
-  while (i < n) { ops.push({ kind: '-', line: a[i], aLine: i + 1, bLine: j + 1 }); i += 1; }
-  while (j < m) { ops.push({ kind: '+', line: b[j], aLine: i + 1, bLine: j + 1 }); j += 1; }
+  for (let k = 0; k < suffix; k += 1) ops.push({ kind: ' ', line: a[aEnd + k], aLine: aEnd + k + 1, bLine: bEnd + k + 1 });
 
   const changedIdx = [];
   ops.forEach((op, idx) => { if (op.kind !== ' ') changedIdx.push(idx); });
