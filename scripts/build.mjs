@@ -155,6 +155,18 @@ export async function buildPublicArtifacts() {
     loader: { ".css": "text" },
     logLevel: "warning",
   });
+  // Pre-bundle code-editor (CodeMirror 6 + JS/TS/JSX, Markdown, SQL) into a self-contained
+  // zero-dependency ESM module so workspaces and on-sandbox builds get SOTA syntax editing.
+  await build({
+    entryPoints: [join(root, "docs/tutorial/shared/helpers/code-editor.mjs")],
+    outfile: join(kit, "helpers/code-editor.mjs"),
+    bundle: true,
+    format: "esm",
+    platform: "browser",
+    target: "es2022",
+    minify: !watching && !process.env.NO_MINIFY,
+    logLevel: "warning",
+  });
   for (const file of TUTORIAL_FILES) {
     if (!file.startsWith("templates/")) continue;
     const destination = join(kit, file);
@@ -494,6 +506,7 @@ export async function buildSharedSdkBundle(sdkDir, kitDir, runtimeId) {
     "kit-page-worker": resolvePkgExport(kitDir, kitPkg, "helpers/page-worker"),
     "kit-view-renderer": resolvePkgExport(kitDir, kitPkg, "helpers/view-renderer"),
     "kit-xterm-terminal": resolvePkgExport(kitDir, kitPkg, "helpers/xterm-terminal"),
+    "kit-code-editor": resolvePkgExport(kitDir, kitPkg, "helpers/code-editor"),
     "kit-canvas-view": resolvePkgExport(kitDir, kitPkg, "helpers/canvas-view"),
     "kit-vfs-bridge": resolvePkgExport(kitDir, kitPkg, "helpers/vfs-bridge"),
     "kit-boot-fetch": resolvePkgExport(kitDir, kitPkg, "helpers/boot-fetch"),
@@ -549,6 +562,7 @@ export async function buildSharedSdkBundle(sdkDir, kitDir, runtimeId) {
       "@tendriller/kit/helpers/page-worker": "/_tendril/sdk/kit-page-worker.mjs",
       "@tendriller/kit/helpers/view-renderer": "/_tendril/sdk/kit-view-renderer.mjs",
       "@tendriller/kit/helpers/xterm-terminal": "/_tendril/sdk/kit-xterm-terminal.mjs",
+      "@tendriller/kit/helpers/code-editor": "/_tendril/sdk/kit-code-editor.mjs",
       "@tendriller/kit/helpers/canvas-view": "/_tendril/sdk/kit-canvas-view.mjs",
       "@tendriller/kit/helpers/vfs-bridge": "/_tendril/sdk/kit-vfs-bridge.mjs",
       "@tendriller/kit/helpers/boot-fetch": "/_tendril/sdk/kit-boot-fetch.mjs",

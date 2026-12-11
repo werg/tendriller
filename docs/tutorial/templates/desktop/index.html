@@ -564,6 +564,98 @@
     .studio-pane { padding: .75rem; display: flex; flex-direction: column; gap: .6rem; overflow: auto; min-height: 0; }
     .studio-proposals, .studio-file-list { display: flex; flex-direction: column; gap: .55rem; }
 
+    /* Dedicated File Explorer */
+    .fe-wrap { display: flex; flex-direction: column; height: 100%; min-height: 0; background: #08100d; }
+    .fe-wrap.fe-drop-active { outline: 2px dashed var(--mint); outline-offset: -3px; }
+    .fe-toolbar {
+      display: flex; align-items: center; justify-content: space-between; gap: .5rem; flex-wrap: wrap;
+      padding: .42rem .6rem; background: #0c1612; border-bottom: 1px solid var(--deck-line);
+    }
+    .fe-crumbs { display: flex; align-items: center; gap: 2px; min-width: 0; overflow-x: auto; }
+    .fe-crumb {
+      background: transparent !important; border: 0 !important; padding: .15rem .34rem !important;
+      font: 12px/1.2 var(--mono); color: var(--deck-muted) !important; border-radius: 5px;
+    }
+    .fe-crumb:hover { background: var(--deck-hover) !important; color: var(--deck-ink) !important; }
+    .fe-crumb.active { color: var(--mint) !important; font-weight: 650; }
+    .fe-crumb-sep { color: var(--deck-subtle); font-size: 11px; user-select: none; }
+    .fe-actions { display: flex; align-items: center; gap: .32rem; flex-shrink: 0; }
+    .fe-actions button { padding: .22rem .5rem !important; font-size: 11.5px !important; }
+    .fe-create-bar {
+      display: flex; align-items: center; gap: .45rem; padding: .42rem .65rem;
+      background: rgba(110, 211, 159, .08); border-bottom: 1px solid rgba(110, 211, 159, .24);
+    }
+    .fe-create-bar[hidden] { display: none; }
+    .fe-create-label { font: 11.5px/1.2 var(--mono); color: var(--mint); white-space: nowrap; }
+    .fe-create-bar input { flex: 1; min-width: 0; font: 12px/1.2 var(--mono); padding: .24rem .48rem !important; }
+    .fe-split {
+      flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(200px, 248px) minmax(0, 1fr);
+    }
+    .fe-left {
+      display: flex; flex-direction: column; min-height: 0;
+      background: #0b1410; border-right: 1px solid var(--deck-line);
+    }
+    .fe-filter {
+      margin: .45rem .5rem .35rem; padding: .28rem .52rem !important; font-size: 12px;
+      background: #08100d !important; border-color: var(--deck-line) !important;
+    }
+    .fe-tree { flex: 1; overflow: auto; padding: .15rem .35rem .4rem; display: flex; flex-direction: column; gap: 1px; }
+    .fe-node {
+      display: flex; align-items: center; gap: .36rem; width: 100%; text-align: left;
+      padding: .28rem .45rem !important; border-radius: 7px !important;
+      background: transparent !important; border: 1px solid transparent !important;
+      font-size: 12px !important; color: var(--deck-ink) !important;
+    }
+    .fe-node:hover { background: var(--deck-hover) !important; }
+    .fe-node.active-dir { border-color: rgba(110, 211, 159, .2) !important; }
+    .fe-node.selected {
+      background: rgba(110, 211, 159, .14) !important; border-color: rgba(110, 211, 159, .38) !important;
+    }
+    .fe-twist { width: 10px; font-size: 10px; color: var(--deck-subtle); text-align: center; flex-shrink: 0; }
+    .fe-pill {
+      font: 700 9px/1 var(--mono); padding: 2px 4px; border-radius: 4px; letter-spacing: .04em; flex-shrink: 0;
+    }
+    .fe-pill.tone-dir { background: rgba(110, 211, 159, .15); color: var(--mint); }
+    .fe-pill.tone-code { background: rgba(96, 165, 250, .18); color: #93c5fd; }
+    .fe-pill.tone-doc { background: rgba(243, 181, 68, .15); color: var(--accent); }
+    .fe-pill.tone-data { background: rgba(192, 132, 252, .16); color: #d8b4fe; }
+    .fe-pill.tone-media { background: rgba(240, 123, 77, .18); color: #fca5a5; }
+    .fe-pill.tone-bin { background: rgba(148, 163, 184, .18); color: #cbd5e1; }
+    .fe-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .fe-size { font: 10.5px/1 var(--mono); color: var(--deck-subtle); flex-shrink: 0; }
+    .fe-tree-foot {
+      padding: .34rem .55rem; border-top: 1px solid var(--deck-line);
+      font: 10.5px/1.2 var(--mono); color: var(--deck-subtle);
+    }
+    .fe-empty-tree { padding: 1.2rem .7rem; color: var(--deck-subtle); font-size: 12px; text-align: center; }
+    .fe-right { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+    .fe-file-head {
+      display: flex; align-items: center; justify-content: space-between; gap: .5rem; flex-wrap: wrap;
+      padding: .42rem .65rem; background: #0d1713; border-bottom: 1px solid var(--deck-line);
+    }
+    .fe-file-meta { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+    .fe-file-path { font: 600 12px/1.25 var(--mono); color: var(--deck-ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .fe-file-sub { font: 11px/1.2 var(--mono); color: var(--deck-muted); }
+    .fe-file-btns { display: flex; align-items: center; gap: .32rem; flex-wrap: wrap; }
+    .fe-file-btns button { padding: .22rem .5rem !important; font-size: 11.5px !important; }
+    .fe-viewer { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+    .fe-editor-host { flex: 1; min-height: 0; height: 100%; overflow: hidden; }
+    .fe-media {
+      flex: 1; display: grid; place-items: center; padding: 1.2rem; overflow: auto;
+      background-image: radial-gradient(rgba(110, 211, 159, .09) 1px, transparent 1px);
+      background-size: 16px 16px;
+    }
+    .fe-media img { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 10px; box-shadow: 0 12px 32px rgba(0, 0, 0, .45); }
+    .fe-binary { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .75rem; color: var(--deck-muted); }
+    .fe-download {
+      padding: .45rem .9rem; border-radius: 8px; background: var(--mint); color: #071911;
+      text-decoration: none; font-weight: 700; font-size: 12.5px;
+    }
+    @media (max-width: 720px) {
+      .fe-split { grid-template-columns: 1fr; grid-template-rows: 190px 1fr; }
+      .fe-left { border-right: 0; border-bottom: 1px solid var(--deck-line); }
+    }
+
     /* Cmd/Ctrl+K Quick Command Palette */
     #cmd-palette[hidden] { display: none; }
     #cmd-palette {
@@ -640,9 +732,9 @@
     <section class="project-hero">
       <div class="tour-hero">
         <div class="hero-copy">
-          <span class="hero-pill"><span class="live-dot" aria-hidden="true"></span>Shared browser computer · zero backend compute</span>
-          <h2>A shared computer, right in your browser tab.</h2>
-          <p class="tour-lead">Real WebAssembly apps, a POSIX shell, SQLite, and a TypeScript compiler running locally in a Web Worker over a replicated log — no cloud VM, no video stream. Jump straight into a live shared experience below.</p>
+          <span class="hero-pill"><span class="live-dot" aria-hidden="true"></span>Multiplayer POSIX computer · zero CPU emulation</span>
+          <h2>A shared Linux-style computer, right in your browser.</h2>
+          <p class="tour-lead">Real POSIX processes — shell, filesystem, SQLite, Git, Kilo, and a TypeScript compiler — compiled natively to Wasm instead of emulating a slow CPU. Every process's 4 KiB memory pages and files live in a deterministic multiplayer log that anyone can inspect, rewind, or fork.</p>
           <div class="tour-actions">
             <button type="button" id="launch-demo" class="btn-hero-primary">Enter Live Computer ↓</button>
             <button type="button" id="tour-palette" class="btn-hero-sec">Browse All Apps · ⌘K</button>
@@ -652,34 +744,34 @@
         <div class="hero-launcher" aria-label="Quick launch shared experiences">
           <div class="hero-launcher-head">
             <span class="led g"></span><span class="led a"></span><span class="led c"></span>
-            <span>chronolog-os // live experiences</span>
+            <span>chronolog-os // live processes</span>
             <span id="hero-room-badge">BOOTING…</span>
           </div>
           <div class="exp-grid">
             <button type="button" class="exp-card warm" data-quick-exp="canvas">
               <span class="exp-kicker">Multiplayer · O(1) Fork</span>
               <strong>Draw Together</strong>
-              <span>Live Wasm canvas with shared cursors &amp; time-travel slider.</span>
+              <span>Shared process with live cursors &amp; a time-travel slider.</span>
             </button>
             <button type="button" class="exp-card" data-quick-exp="life">
-              <span class="exp-kicker">Deterministic Wasm</span>
+              <span class="exp-kicker">Lockstep Process</span>
               <strong>Game of Life</strong>
               <span>Stamp a Pulsar, hit Play, watch every tab step in lockstep.</span>
             </button>
             <button type="button" class="exp-card" data-quick-exp="shell">
               <span class="exp-kicker">POSIX · ~15 ms local</span>
-              <strong>Wasm Shell</strong>
-              <span>Run ls, rg, jq, sqlite3 &amp; CAS git directly in your tab.</span>
+              <strong>POSIX Shell</strong>
+              <span>Run ls, rg, jq, sqlite3 &amp; CAS git on the shared filesystem.</span>
             </button>
             <button type="button" class="exp-card warm" data-quick-exp="studio">
               <span class="exp-kicker">Self-Hosting · Oxc</span>
               <strong>Edit &amp; Compile Live</strong>
-              <span>Modify TSX files and compile in-browser with Wasm.</span>
+              <span>Edit TSX files on /shared/app and hot-compile inside the OS.</span>
             </button>
           </div>
           <div class="hero-launcher-foot">
-            <span>Runs locally in <b>wasm32-wasip1</b> · 4 KiB paged RAM</span>
-            <span>0 backend compute</span>
+            <span>Linux/POSIX processes compiled natively to <b>wasm32</b> · 4 KiB paged RAM</span>
+            <span>0 cloud VM</span>
           </div>
         </div>
       </div>
@@ -687,19 +779,19 @@
 
     <section class="story-strip" aria-label="Highlights">
       <div class="story-item">
-        <span class="story-num">01 · Shared Front &amp; Center</span>
-        <strong>One live room, zero video streaming</strong>
-        <span>Peers sync signed inputs and Merkle memory roots — never pixels. Sign in to draw, code, and run shared apps together; visitors can also play instantly in a Private Sandbox.</span>
+        <span class="story-num">01 · Native Processes, Not a VM</span>
+        <strong>Real POSIX processes without CPU emulation</strong>
+        <span>Instead of booting a slow emulated x86 or RISC-V VM, each program runs as a deterministic POSIX process compiled straight to Wasm. Peers sync signed inputs and Merkle memory roots — never video pixels.</span>
       </div>
       <div class="story-item">
         <span class="story-num">02 · Time-Travel &amp; Split</span>
         <strong>Rewind or fork any live process in O(1)</strong>
-        <span>Drag the history slider under any running app to scrub backward, or click <strong>Split App</strong> to branch a parallel universe of its live Wasm memory without interrupting anyone.</span>
+        <span>Every running process checkpoints its 4 KiB memory pages into a Merkle tree. Drag the history slider to scrub backward, or click <strong>Split App</strong> to fork a live process into a parallel universe without interrupting anyone.</span>
       </div>
       <div class="story-item">
-        <span class="story-num">03 · Remixable OS</span>
-        <strong>Real tools, SQLite, Git, and 1-click Remix</strong>
-        <span>Query shared SQLite, inspect CAS Git commits, edit code with Oxc Wasm, or click <strong>Remix</strong> to fork the entire computer into your own public Tendriller page.</span>
+        <span class="story-num">03 · Remixable Computer</span>
+        <strong>Files, SQLite, Git, and 1-click Remix</strong>
+        <span>Browse the shared filesystem, query SQLite, commit with CAS Git, edit code in CodeMirror or Kilo, or click <strong>Remix</strong> to fork the entire computer into your own public Tendriller page.</span>
       </div>
     </section>
   </div>
@@ -750,12 +842,13 @@
             <div class="dock-list">
               <button type="button" id="open-canvas" disabled><span>Canvas Paint</span><span class="app-tag">draw</span></button>
               <button type="button" id="open-life" disabled><span>Game of Life</span><span class="app-tag">sim</span></button>
+              <button type="button" id="open-files"><span>File Explorer</span><span class="app-tag">vfs</span></button>
               <button type="button" id="open-local-shell"><span>Private Shell</span><span class="app-tag">sh</span></button>
               <button type="button" id="open-shared-shell" disabled><span>Shared Shell</span><span class="app-tag">sh</span></button>
             </div>
           </div>
           <details class="dock-group">
-            <summary>More Wasm apps</summary>
+            <summary>More OS apps</summary>
             <div class="dock-list">
               <button type="button" id="open-data" disabled><span>Data Explorer</span><span class="app-tag">view</span></button>
               <button type="button" id="open-tui" disabled><span>Terminal REPL</span><span class="app-tag">tui</span></button>
@@ -803,7 +896,7 @@
             <div class="deck-standby">
               <div class="standby-glyph" aria-hidden="true">▸_</div>
               <h4>Computer deck ready</h4>
-              <p>Pick a WebAssembly app on the left, open a shell, or launch the shared workspace demo.</p>
+              <p>Pick a POSIX app on the left, browse files, open a shell, or launch the shared workspace demo.</p>
               <div class="standby-actions">
                 <button type="button" id="deck-launch-demo" class="primary">Launch Demo Apps</button>
                 <button type="button" id="deck-open-shell">Open Shell</button>
@@ -816,7 +909,7 @@
   </section>
 
   <footer class="site-foot">
-    <span>Chronolog OS · Deterministic WebAssembly computer running on Tendriller</span>
+    <span>Chronolog OS · Multiplayer POSIX processes compiled natively to Wasm · zero CPU emulation</span>
     <span>Shared experiences sync live over a cryptographic log · Private Sandbox runs locally in your tab</span>
   </footer>
 

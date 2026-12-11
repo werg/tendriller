@@ -296,6 +296,10 @@ export function createOsBridge(session, {
           view.release?.();
         }
       },
+      async mkdir() {
+        await ensureParentDirs(`${dir}/_`);
+        return dir;
+      },
     };
   };
 
@@ -400,8 +404,11 @@ export function createOsBridge(session, {
     return run(parts.join(' '), opts);
   };
 
-  /** Resumable Asyncify WASI `proc-tree` job controls. */
-  const procSubmit = async (updates, { attest = 'deferred' } = {}) => {
+  /** Resumable Asyncify WASI `proc-tree` job controls.
+   * Defaults to `attest: true` so interactive inputs (`deliver`, `resize`, `signal`) fold
+   * provisionally locally in ~25ms and carry a signed claim for zero-exec sync to peers, rather
+   * than blocking every keystroke on a remote sequencer roundtrip (`attest: 'deferred'`). */
+  const procSubmit = async (updates, { attest = true } = {}) => {
     const op = await session.submit({
       domain,
       operationId: `proc.${crypto.randomUUID()}`,
@@ -418,7 +425,7 @@ export function createOsBridge(session, {
       const res = await queryWithView(procTopic, { query: 'list', arguments: {} }).catch(() => null);
       return res?.procs ?? {};
     },
-    async spawn({ pid, descriptorRef, tty = null, maxFuel = 4_000_000, quantumFuel = 2_000_000, args = [], env = {} }) {
+    async spawn({ pid, descriptorRef, tty = null, maxFuel = 4_000_000, quantumFuel = 2_000_000, args = [], env = {}, attest = true }) {
       await procSubmit([{
         topic: procTopic,
         command: 'spawn',
@@ -437,37 +444,37 @@ export function createOsBridge(session, {
             wasi: true,
           },
         },
-      }], { attest: true });
+      }], { attest });
       return pid;
     },
-    deliver: (pid, { kind = 'message', data, step = true } = {}) => procSubmit([{
+    deliver: (pid, { kind = 'message', data, step = true, attest = true } = {}) => procSubmit([{
       topic: procTopic,
       command: 'deliver',
       input: {
         command: 'deliver',
         arguments: { pid, kind, data: typeof data === 'string' ? data : JSON.stringify(data), step },
       },
-    }]),
-    resize: (pid, cols, rows, { step = true } = {}) => procSubmit([{
+    }], { attest }),
+    resize: (pid, cols, rows, { step = true, attest = true } = {}) => procSubmit([{
       topic: procTopic,
       command: 'resize',
       input: { command: 'resize', arguments: { pid, cols, rows, step } },
-    }]),
-    signal: (pid, sig = 'SIGINT', { step = true } = {}) => procSubmit([{
+    }], { attest }),
+    signal: (pid, sig = 'SIGINT', { step = true, attest = true } = {}) => procSubmit([{
       topic: procTopic,
       command: 'signal',
       input: { command: 'signal', arguments: { pid, signal: sig, step } },
-    }]),
-    fork: (pid, childPid, { fromStep, fromCheckpointRoot } = {}) => procSubmit([{
+    }], { attest }),
+    fork: (pid, childPid, { fromStep, fromCheckpointRoot, attest = true } = {}) => procSubmit([{
       topic: procTopic,
       command: 'fork',
       input: { command: 'fork', arguments: { pid, childPid, ...(fromStep !== undefined ? { fromStep } : {}), ...(fromCheckpointRoot !== undefined ? { fromCheckpointRoot } : {}) } },
-    }], { attest: true }),
-    kill: pid => procSubmit([{
+    }], { attest }),
+    kill: (pid, { attest = true } = {}) => procSubmit([{
       topic: procTopic,
       command: 'signal',
       input: { command: 'signal', arguments: { pid, signal: 'SIGKILL' } },
-    }]),
+    }], { attest }),
   };
 
   /** Import a browser `File` or `Uint8Array` straight into CAS VFS. */

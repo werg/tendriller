@@ -1,0 +1,224 @@
+// SPDX-License-Identifier: MIT
+/**
+ * Lean SOTA browser code editor built on CodeMirror 6.
+ *
+ * Pre-bundled into `@tendriller/kit/helpers/code-editor` as a self-contained zero-dependency
+ * ESM module (no Web Workers, ~60 KiB gzipped) with TypeScript/JSX, Markdown, and SQL syntax
+ * highlighting, line numbers, active-line highlight, bracket matching, auto-indent, undo/redo,
+ * built-in Cmd/Ctrl+F search, and Cmd/Ctrl+S save callback.
+ */
+
+import { Compartment, EditorState } from '@codemirror/state';
+import {
+  EditorView,
+  drawSelection,
+  dropCursor,
+  highlightActiveLine,
+  highlightActiveLineGutter,
+  highlightSpecialChars,
+  keymap,
+  lineNumbers,
+  rectangularSelection,
+} from '@codemirror/view';
+import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
+import {
+  HighlightStyle,
+  bracketMatching,
+  defaultHighlightStyle,
+  foldGutter,
+  foldKeymap,
+  indentOnInput,
+  syntaxHighlighting,
+} from '@codemirror/language';
+import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete';
+import { highlightSelectionMatches, searchKeymap } from '@codemirror/search';
+import { javascript } from '@codemirror/lang-javascript';
+import { markdown } from '@codemirror/lang-markdown';
+import { sql } from '@codemirror/lang-sql';
+import { tags as t } from '@lezer/highlight';
+
+const tendrillerTheme = EditorView.theme({
+  '&': {
+    color: '#f3efe4',
+    backgroundColor: '#08100d',
+    fontSize: '12.5px',
+    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+    height: '100%',
+    minHeight: '140px',
+    borderRadius: '8px',
+    border: '1px solid rgba(110, 211, 159, 0.16)',
+    overflow: 'hidden',
+  },
+  '&.cm-focused': {
+    outline: 'none',
+    borderColor: 'rgba(110, 211, 159, 0.48)',
+  },
+  '.cm-scroller': {
+    overflow: 'auto',
+    lineHeight: '1.52',
+    fontFamily: 'inherit',
+  },
+  '.cm-content': {
+    caretColor: '#6ed39f',
+    padding: '8px 0',
+  },
+  '.cm-cursor, .cm-dropCursor': {
+    borderLeftColor: '#6ed39f',
+    borderLeftWidth: '2px',
+  },
+  '&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection': {
+    backgroundColor: 'rgba(110, 211, 159, 0.22)',
+  },
+  '.cm-panels': {
+    backgroundColor: '#111c17',
+    color: '#f3efe4',
+    borderColor: 'rgba(110, 211, 159, 0.16)',
+  },
+  '.cm-panels.cm-panels-top': { borderBottom: '1px solid rgba(110, 211, 159, 0.16)' },
+  '.cm-panels.cm-panels-bottom': { borderTop: '1px solid rgba(110, 211, 159, 0.16)' },
+  '.cm-searchMatch': {
+    backgroundColor: 'rgba(243, 181, 68, 0.25)',
+    outline: '1px solid rgba(243, 181, 68, 0.5)',
+  },
+  '.cm-searchMatch.cm-searchMatch-selected': {
+    backgroundColor: 'rgba(243, 181, 68, 0.42)',
+  },
+  '.cm-activeLine': {
+    backgroundColor: 'rgba(110, 211, 159, 0.06)',
+  },
+  '.cm-activeLineGutter': {
+    backgroundColor: 'rgba(110, 211, 159, 0.1)',
+    color: '#6ed39f',
+  },
+  '.cm-gutters': {
+    backgroundColor: '#0c1612',
+    color: '#5a7266',
+    border: 'none',
+    borderRight: '1px solid rgba(110, 211, 159, 0.12)',
+    userSelect: 'none',
+  },
+  '.cm-lineNumbers .cm-gutterElement': {
+    padding: '0 8px 0 10px',
+    minWidth: '30px',
+  },
+  '.cm-foldGutter .cm-gutterElement': {
+    padding: '0 4px 0 0',
+  },
+  '.cm-matchingBracket, .cm-nonmatchingBracket': {
+    backgroundColor: 'rgba(110, 211, 159, 0.22)',
+    outline: '1px solid rgba(110, 211, 159, 0.45)',
+    borderRadius: '2px',
+  },
+}, { dark: true });
+
+const tendrillerHighlight = HighlightStyle.define([
+  { tag: [t.keyword, t.modifier, t.operatorKeyword], color: '#f07b4d', fontWeight: '600' },
+  { tag: [t.name, t.deleted, t.character, t.macroName], color: '#f3efe4' },
+  { tag: [t.function(t.variableName), t.function(t.propertyName), t.labelName], color: '#f3b544' },
+  { tag: [t.color, t.constant(t.name), t.standard(t.name)], color: '#38bdf8' },
+  { tag: [t.definition(t.name), t.separator], color: '#e2e8f0' },
+  { tag: [t.typeName, t.className, t.changed, t.annotation, t.self, t.namespace], color: '#fbbf24' },
+  { tag: [t.number, t.bool, t.null, t.atom], color: '#c084fc' },
+  { tag: [t.operator, t.punctuation, t.bracket], color: '#9eb5aa' },
+  { tag: [t.meta, t.comment], color: '#6e867a', fontStyle: 'italic' },
+  { tag: t.strong, fontWeight: '700', color: '#fff' },
+  { tag: t.emphasis, fontStyle: 'italic' },
+  { tag: t.heading, fontWeight: '700', color: '#6ed39f' },
+  { tag: [t.link, t.url], color: '#38bdf8', textDecoration: 'underline' },
+  { tag: [t.string, t.special(t.string), t.regexp], color: '#6ed39f' },
+  { tag: [t.propertyName, t.attributeName], color: '#7dd3fc' },
+  { tag: [t.tagName], color: '#f07b4d' },
+  { tag: t.invalid, color: '#fb7185' },
+]);
+
+export function languageFromPath(pathOrLang = 'tsx') {
+  const s = String(pathOrLang ?? '').toLowerCase();
+  const ext = s.includes('.') ? s.slice(s.lastIndexOf('.') + 1) : s;
+  if (ext === 'ts') return javascript({ typescript: true, jsx: false });
+  if (ext === 'tsx') return javascript({ typescript: true, jsx: true });
+  if (ext === 'jsx') return javascript({ typescript: false, jsx: true });
+  if (ext === 'js' || ext === 'mjs' || ext === 'cjs' || ext === 'json') return javascript({ typescript: false, jsx: false });
+  if (ext === 'md' || ext === 'markdown' || ext === 'txt') return markdown();
+  if (ext === 'sql') return sql();
+  return [];
+}
+
+/**
+ * Mount a CodeMirror 6 editor inside `container`.
+ */
+export function createCodeEditor(container, {
+  value = '',
+  language = 'tsx',
+  readOnly = false,
+  onChange = null,
+  onSave = null,
+} = {}) {
+  const langCompartment = new Compartment();
+  const readOnlyCompartment = new Compartment();
+
+  const saveBinding = onSave
+    ? [{
+        key: 'Mod-s',
+        preventDefault: true,
+        run: () => { void onSave(view.state.doc.toString()); return true; },
+      }]
+    : [];
+
+  const extensions = [
+    lineNumbers(),
+    highlightActiveLineGutter(),
+    highlightSpecialChars(),
+    history(),
+    foldGutter(),
+    drawSelection(),
+    dropCursor(),
+    EditorState.allowMultipleSelections.of(true),
+    indentOnInput(),
+    syntaxHighlighting(tendrillerHighlight, { fallback: true }),
+    syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
+    bracketMatching(),
+    closeBrackets(),
+    rectangularSelection(),
+    highlightActiveLine(),
+    highlightSelectionMatches(),
+    tendrillerTheme,
+    langCompartment.of(languageFromPath(language)),
+    readOnlyCompartment.of(EditorState.readOnly.of(Boolean(readOnly))),
+    keymap.of([
+      ...saveBinding,
+      ...closeBracketsKeymap,
+      ...defaultKeymap,
+      ...searchKeymap,
+      ...historyKeymap,
+      ...foldKeymap,
+      indentWithTab,
+    ]),
+    EditorView.updateListener.of(update => {
+      if (update.docChanged && onChange) onChange(update.state.doc.toString());
+    }),
+  ];
+
+  container.replaceChildren();
+  const view = new EditorView({
+    state: EditorState.create({ doc: String(value ?? ''), extensions }),
+    parent: container,
+  });
+
+  return {
+    view,
+    getValue: () => view.state.doc.toString(),
+    setValue(next) {
+      const str = String(next ?? '');
+      if (str === view.state.doc.toString()) return;
+      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: str } });
+    },
+    setLanguage(nextLang) {
+      view.dispatch({ effects: langCompartment.reconfigure(languageFromPath(nextLang)) });
+    },
+    setReadOnly(flag) {
+      view.dispatch({ effects: readOnlyCompartment.reconfigure(EditorState.readOnly.of(Boolean(flag))) });
+    },
+    focus: () => view.focus(),
+    destroy: () => view.destroy(),
+  };
+}

@@ -228,13 +228,20 @@ test('Desktop WM E2E: ephemeral local shell, multiplayer Asyncify TUI, multiplay
     const tabA = await openUser('ada', FIXTURE_OWNER.token, w.pageUrl);
     const tabB = await openUser('bob', BOB.token, w.publicUrl);
 
+    const typeInTerm = async (page, win, line) => {
+      const xterm = win.locator('.xterm');
+      await xterm.scrollIntoViewIfNeeded();
+      await xterm.click();
+      await page.keyboard.type(line);
+      await page.keyboard.press('Enter');
+    };
+
     // 1. Private Shell using the same scratchpad as local apps.
     await tabA.locator('#open-local-shell').click();
     const localWin = tabA.locator('.wm-window.local[data-win-kind="terminal"]').first();
     await localWin.waitFor({ timeout: 15_000 });
     await localWin.locator('.xterm').waitFor({ timeout: 15_000 });
-    await localWin.locator('.cterm-input').fill('printf "draft-42" > /mnt/shared/draft.txt && cat /mnt/shared/draft.txt');
-    await localWin.locator('.cterm-input').press('Enter');
+    await typeInTerm(tabA, localWin, 'printf "draft-42" > /mnt/shared/draft.txt && cat /mnt/shared/draft.txt');
     await tabA.waitForFunction(() => document.querySelector('.wm-window.local .cterm-screen')?.textContent.includes('\ndraft-42\n'), null, { timeout: 60_000 });
     assert.equal(await localWin.locator('[data-action="publish"]').count(), 0);
     // Tab B must NOT see Tab A's private local ephemeral window!
@@ -246,13 +253,11 @@ test('Desktop WM E2E: ephemeral local shell, multiplayer Asyncify TUI, multiplay
     // Area 2's signed shell entries reach the shared inbox; approval never executes the request.
     await tabB.click('#open-shared-shell');
     const sharedShell = tabB.locator('.wm-window.shared[data-win-kind="terminal"]').first();
-    const shellLine = sharedShell.locator('.cterm-input');
-    await shellLine.fill('chronolog mail send admin signed-desktop-mail');
-    await shellLine.press('Enter');
+    await sharedShell.locator('.xterm').waitFor({ timeout: 15_000 });
+    await typeInTerm(tabB, sharedShell, 'chronolog mail send admin signed-desktop-mail');
     await tabA.locator('#inbox-list summary', { hasText: 'Mail from' }).click({ timeout: 45_000 });
     await tabA.locator('#inbox-list p', { hasText: 'signed-desktop-mail' }).waitFor({ timeout: 10_000 });
-    await shellLine.fill('chronolog sudo request touch /mnt/shared/must-not-run');
-    await shellLine.press('Enter');
+    await typeInTerm(tabB, sharedShell, 'chronolog sudo request touch /mnt/shared/must-not-run');
     await sharedShell.locator('.cterm-screen', { hasText: 'sudo approval requested (staged)' }).waitFor({ timeout: 45_000 });
     const request = tabA.locator('.inbox-card.sudo', { hasText: 'must-not-run' });
     await request.waitFor({ timeout: 45_000 });
@@ -260,8 +265,7 @@ test('Desktop WM E2E: ephemeral local shell, multiplayer Asyncify TUI, multiplay
     await request.locator('[data-sudo-action="approve"]').click({ timeout: 45_000 });
     await request.getByText('Approved · not executed').waitFor({ timeout: 30_000 });
     assert.equal(await tabB.locator('[data-sudo-action="approve"]').count(), 0);
-    await shellLine.fill('test ! -e /mnt/shared/must-not-run && echo approved-not-run');
-    await shellLine.press('Enter');
+    await typeInTerm(tabB, sharedShell, 'test ! -e /mnt/shared/must-not-run && echo approved-not-run');
     await tabB.waitForFunction(() => document.querySelector('.wm-window.shared[data-win-kind="terminal"] .cterm-screen')?.textContent.includes('\napproved-not-run\n'), null, { timeout: 25_000 });
 
     // 2. Shared Interactive ANSI TUI window (`tui-repl.wasm` blocking on WASI fd_read(0))
@@ -269,11 +273,9 @@ test('Desktop WM E2E: ephemeral local shell, multiplayer Asyncify TUI, multiplay
     const tuiWinA = tabA.locator('.wm-window.shared[data-win-kind="tui"]').first();
     await tuiWinA.waitFor({ timeout: 60_000 });
     await tuiWinA.locator('.cterm-screen', { hasText: 'Chronolog Interactive TUI' }).waitFor({ timeout: 60_000 });
-    await tuiWinA.locator('.cterm-input').fill('set city Paris');
-    await tuiWinA.locator('.cterm-input').press('Enter');
+    await typeInTerm(tabA, tuiWinA, 'set city Paris');
     await tuiWinA.locator('.cterm-screen', { hasText: 'city = Paris' }).waitFor({ timeout: 60_000 });
-    await tuiWinA.locator('.cterm-input').fill('calc 6 * 7');
-    await tuiWinA.locator('.cterm-input').press('Enter');
+    await typeInTerm(tabA, tuiWinA, 'calc 6 * 7');
     await tuiWinA.locator('.cterm-screen', { hasText: '= 42' }).waitFor({ timeout: 60_000 });
     // Tab B automatically converges the exact shared TUI window and output!
     const tuiWinB = tabB.locator('.wm-window.shared[data-win-kind="tui"]').first();
@@ -425,11 +427,25 @@ test('Desktop WM E2E: ephemeral local shell, multiplayer Asyncify TUI, multiplay
     await gitWin.locator('button[data-git-action="commit"]').click();
     await gitWin.locator('.cview-table td', { hasText: 'Snapshot /shared/app' }).first().waitFor({ timeout: 45_000 });
 
-    // Live Markdown Split Preview
+    // Live Markdown Split Preview (CodeMirror 6 editor + live markdown view)
     await tabA.click('#open-markdown');
     const mdWin = tabA.locator('[data-win-kind="markdown-studio"]').first();
     await mdWin.waitFor({ timeout: 15_000 });
+    await mdWin.locator('.cm-editor').waitFor({ timeout: 15_000 });
     await mdWin.locator('h1, .cview-heading', { hasText: 'Chronolog Workspace Notes' }).first().waitFor({ timeout: 15_000 });
+
+    // Dedicated VFS File Explorer (tree + CodeMirror 6 + CAS media preview + create file)
+    await tabA.click('#open-files');
+    const feWin = tabA.locator('[data-win-kind="file-explorer"]').first();
+    await feWin.waitFor({ timeout: 15_000 });
+    await feWin.locator('.fe-node[data-fe-path="/shared/app/page.tsx"]').waitFor({ timeout: 15_000 });
+    await feWin.locator('.cm-editor').waitFor({ timeout: 15_000 });
+    await feWin.locator('.fe-node[data-fe-path="/shared/assets/cas-badge.svg"]').click();
+    await feWin.locator('.fe-media img').waitFor({ timeout: 15_000 });
+    await feWin.locator('button[data-fe-action="new-file"]').click();
+    await feWin.locator('.fe-create-bar input').fill('explorer-test.md');
+    await feWin.locator('button[data-fe-action="create-confirm"]').click();
+    await feWin.locator('.fe-node[data-fe-path="/shared/assets/explorer-test.md"]').waitFor({ timeout: 20_000 });
 
     // 8. Forks & Community Gallery (named fork + description + public link option)
     await tabA.click('#open-forks');

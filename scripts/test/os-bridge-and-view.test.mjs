@@ -382,3 +382,25 @@ test('createOsBridge drops cross-domain writeTopics gracefully on legacy split-d
   assert.equal(seen.length, 4);
   assert.deepEqual(seen[3], ['os/desktop', 'vfs']);
 });
+
+test('os.job.deliver defaults to attest: true for instant local provisional fold and supports explicit override', async () => {
+  const submissions = [];
+  const mockSession = {
+    async readView() { return { async query() { return null; }, release() {} }; },
+    async submit(sub) {
+      submissions.push(sub);
+      return { async materialized() { return { outcome: 'accepted' }; } };
+    },
+    async write(topic, command, input) {
+      submissions.push({ topic, command, input });
+      return { async materialized() { return { outcome: 'accepted' }; } };
+    },
+  };
+  const os = createOsBridge(mockSession);
+  await os.job.deliver('kilo-1', { kind: 'stdin', data: 'hi', step: true });
+  await os.job.deliver('kilo-1', { kind: 'stdin', data: 'bg', step: true, attest: 'deferred' });
+  await os.tree('/shared/demo-folder').mkdir();
+  assert.equal(submissions[0].attest, true);
+  assert.equal(submissions[1].attest, 'deferred');
+  assert.equal(submissions[2].updates.some(u => u.command === 'mkdir' && u.input.arguments.path === '/shared/demo-folder'), true);
+});

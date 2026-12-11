@@ -23,6 +23,7 @@ export { createToolSessionBridge, loadToolModule, mountAssetTree, publishAssetTr
 export { createTunnelClient, mountTunnelPreview, previewOriginForTunnel, watchTunnels } from './helpers/tunnel.mjs';
 export { createChronologView } from './helpers/view-renderer.mjs';
 export { createXtermTerminal, createXtermTerminal as createTerminalWidget } from './helpers/xterm-terminal.mjs';
+export { createCodeEditor, languageFromPath } from './helpers/code-editor.mjs';
 export { createCanvasAppView, drawDisplayList } from './helpers/canvas-view.mjs';
 export { createVfsBridge } from './helpers/vfs-bridge.mjs';
 export { observeAdmission } from './connection.mjs';
