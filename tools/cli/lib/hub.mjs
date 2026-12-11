@@ -160,8 +160,15 @@ export function listGitWorktrees(repoDir) {
   return entries;
 }
 
+/** Collision-free deterministic worktree ID (fits under the 128-char Hub limit even with 104-char runner IDs). */
+export function worktreeIdFor(repoId, machineId, wtPath) {
+  const m = machineId ? sha(String(machineId)).slice(0, 12) : 'local';
+  const h = sha(`${repoId}\0${machineId ?? 'local'}\0${wtPath}`).slice(0, 16);
+  return `${String(repoId).slice(0, 32)}:${m}:${h}`;
+}
+
 /** Scan worktrees and report dirty and ahead/behind status for one repository. */
-export function scanRepoWorktrees(repoDir, { activeSessions = [] } = {}) {
+export function scanRepoWorktrees(repoDir, { activeSessions = [], repoId = null, machineId = null } = {}) {
   const resolved = resolve(repoDir);
   const out = [];
   for (const wt of listGitWorktrees(resolved)) {
@@ -184,6 +191,7 @@ export function scanRepoWorktrees(repoDir, { activeSessions = [] } = {}) {
     const isPrimaryCheckout = resolve(wt.path) === resolved;
     const orphaned = !owner && !isPrimaryCheckout && (dirty || ahead > 0);
     out.push({
+      ...(repoId ? { id: worktreeIdFor(repoId, machineId, wt.path) } : {}),
       path: wt.path,
       branch: wt.branch,
       headSha: wt.headSha,
@@ -242,9 +250,12 @@ export function collectMachineMetrics(runnerId) {
   };
 }
 
-async function withHub(workspace, slug, run, { signal, timeoutMs = 15_000 } = {}) {
+async function withHub(workspace, slug, run, { signal, timeoutMs } = {}) {
   const { createProjectHub } = await import(kitModule(workspace, 'shared/helpers/project-hub.mjs'));
-  const owned = await attachPage(workspace, slug, { signal: AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(signal ? [signal] : [])]) });
+  const attachSignal = timeoutMs !== undefined
+    ? AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(signal ? [signal] : [])])
+    : (signal ?? AbortSignal.timeout(120_000));
+  const owned = await attachPage(workspace, slug, { signal: attachSignal });
   try { return await run(createProjectHub(owned.session), owned.session); }
   finally { await owned.detach().catch(() => {}); }
 }
@@ -287,6 +298,73 @@ async function prepareHubClient(workspace, slug, flags, signal) {
   }
 }
 
+async function writeLocalHubPointer(targetRepoDir, baseConfig) {
+  if (!existsSync(targetRepoDir)) return { linked: false, reason: 'missing' };
+  if (!await ensureGitExclude(targetRepoDir)) return { linked: false, reason: 'git_exclude_failed' };
+  const targetGit = currentGitInfo(targetRepoDir);
+  const targetFingerprint = normalizeRemoteFingerprint(targetGit.remoteUrl);
+  const siblingRepos = (baseConfig.repos ?? []).map(r => ({
+    ...r,
+    path: relative(targetRepoDir, resolve(baseConfig.baseDir, r.path)) || '.',
+  }));
+  const pointerPath = join(targetRepoDir, '.tendriller', 'hub.local.json');
+  await mkdir(join(targetRepoDir, '.tendriller'), { recursive: true });
+  const payload = {
+    format: 'tendriller-project-hub/v1',
+    slug: baseConfig.slug,
+    pageId: baseConfig.pageId,
+    name: baseConfig.name,
+    ...(targetFingerprint ? { repoFingerprint: targetFingerprint } : {}),
+    repos: siblingRepos,
+    actionsModule: '.tendriller/hub-actions.mjs',
+  };
+  const tmp = `${pointerPath}.${randomBytes(4).toString('hex')}.tmp`;
+  await writeFile(tmp, JSON.stringify(payload, null, 2) + '\n');
+  await rename(tmp, pointerPath);
+  return { linked: true, hubConfig: pointerPath };
+}
+
+async function linkConfiguredSiblingRepos(repoDir, hubConfig) {
+  const linked = [];
+  const skipped = [];
+  for (const r of hubConfig.repos ?? []) {
+    const abs = resolve(repoDir, r.path);
+    if (abs === resolve(repoDir)) continue;
+    const res = await writeLocalHubPointer(abs, { ...hubConfig, baseDir: repoDir });
+    if (res.linked) linked.push({ id: r.id, path: abs, hubConfig: res.hubConfig });
+    else skipped.push({ id: r.id, path: abs, reason: res.reason });
+  }
+  return { linked, skipped };
+}
+
+async function seedHubBootstrap(workspace, hub, session, { repoDir, title, description, hubConfig, onlyMissingProject = false, signal } = {}) {
+  const view = await hub.view();
+  if (!onlyMissingProject || !view.project) {
+    await hub.project({ name: title, description, primaryRepo: hubConfig.repos[0]?.id });
+  }
+  for (const r of hubConfig.repos) {
+    const abs = resolve(repoDir, r.path);
+    if (existsSync(abs)) await hub.repos.upsert(r.id, describeHubRepo(abs, r));
+  }
+  const machine = collectMachineMetrics((await runnerFor(workspace)).id);
+  const priorMachine = view.machines.find(item => item.id === machine.id);
+  await hub.machines.report(machine.id, { ...machine, runnerOnline: priorMachine?.runnerOnline ?? false });
+  for (const r of hubConfig.repos) {
+    const abs = resolve(repoDir, r.path);
+    if (!existsSync(abs)) continue;
+    const wts = scanRepoWorktrees(abs, { activeSessions: view.activeSessions, repoId: r.id, machineId: machine.id });
+    if (wts.length) await hub.worktrees.sync(r.id, wts, { machineId: machine.id, prune: true });
+  }
+  let syncedTools = [];
+  try {
+    const localTools = await discoverRepoTools(repoDir);
+    if (localTools.length) {
+      const { publishAssetTree } = await import(kitModule(workspace, 'shared/helpers/hub-tools.mjs'));
+      syncedTools = await syncRepoTools(workspace, hub, session, { repoRoot: repoDir, publishAssetTree, signal });
+    }
+  } catch { /* best-effort tool sync during init/connect */ }
+  return { syncedTools: syncedTools.map(t => t.id) };
+}
 const mimeFromPath = file => {
   const ext = extname(file).toLowerCase();
   if (ext === '.png') return 'image/png';
@@ -361,19 +439,12 @@ async function initHub(workspace, flags, signal) {
 
   const daemon = await prepareHubClient(workspace, created.slug, flags, signal);
   let seeded = false;
+  let syncedTools = [];
   let seedWarning;
   try {
-    await attachHubSoon(workspace, created.slug, async hub => {
-      await hub.project({ name: title, description, primaryRepo: repos[0].id });
-      for (const r of hubConfig.repos) {
-        await hub.repos.upsert(r.id, describeHubRepo(resolve(repoDir, r.path), r));
-      }
-      const machine = collectMachineMetrics((await runnerFor(workspace)).id);
-      await hub.machines.report(machine.id, { ...machine, runnerOnline: false });
-      for (const r of hubConfig.repos) {
-        const wts = scanRepoWorktrees(resolve(repoDir, r.path));
-        if (wts.length) await hub.worktrees.sync(r.id, wts, { machineId: machine.id, prune: true });
-      }
+    await attachHubSoon(workspace, created.slug, async (hub, session) => {
+      const boot = await seedHubBootstrap(workspace, hub, session, { repoDir, title, description, hubConfig, signal });
+      syncedTools = boot.syncedTools;
       seeded = true;
     }, { signal, waitMs: daemon?.running ? 8000 : 0 });
   } catch (error) {
@@ -382,12 +453,15 @@ async function initHub(workspace, flags, signal) {
       ? 'Repository and worktree details will appear when a coding session joins or a runner starts.'
       : `Project details could not be saved yet: ${error.message}`;
   }
+  const linkedSiblings = flags['link-repos'] ? await linkConfiguredSiblingRepos(repoDir, hubConfig) : null;
 
   return {
     ...created,
     hubConfig: hubConfigPath,
     local: isLocal,
     seeded,
+    ...(syncedTools.length ? { syncedTools } : {}),
+    ...(linkedSiblings ? { linkedRepos: linkedSiblings.linked, ...(linkedSiblings.skipped.length ? { skippedRepos: linkedSiblings.skipped } : {}) } : {}),
     daemon,
     ...(seedWarning ? { seedWarning } : {}),
     next: `Open ${created.bare_url ?? created.open_url ?? created.page_url}. ${daemon?.running ? '' : 'Start tendril agent run to admit new browsers. '}Connect another machine with \`tendril hub connect ${created.id}\` or join a session with \`tendril hub join --handle <name>\`.`,
@@ -481,6 +555,29 @@ async function connectHub(workspace, targetRef, flags, signal) {
   await writeFile(tmp, JSON.stringify(hubConfig, null, 2) + '\n');
   await rename(tmp, hubConfigPath);
   const daemon = await prepareHubClient(workspace, page.slug, flags, signal);
+  let synced = false;
+  let syncedTools = [];
+  let syncWarning;
+  try {
+    await attachHubSoon(workspace, page.slug, async (hub, session) => {
+      const boot = await seedHubBootstrap(workspace, hub, session, {
+        repoDir,
+        title: page.name ?? defaultSlug,
+        description: `Shared multi-agent hub for ${page.name ?? git.name}`,
+        hubConfig,
+        onlyMissingProject: true,
+        signal,
+      });
+      syncedTools = boot.syncedTools;
+      synced = true;
+    }, { signal, waitMs: daemon?.running ? 6000 : 0 });
+  } catch (error) {
+    signal?.throwIfAborted();
+    syncWarning = error.code === 'OWNER_UNREACHABLE'
+      ? 'Repository and worktree details will sync once tendril agent run is active.'
+      : `Could not sync hub metadata yet: ${error.message}`;
+  }
+  const linkedSiblings = flags['link-repos'] ? await linkConfiguredSiblingRepos(repoDir, hubConfig) : null;
   return {
     connected: true,
     id: page.id,
@@ -489,6 +586,10 @@ async function connectHub(workspace, targetRef, flags, signal) {
     open_url: page.open_url ?? page.page_url ?? null,
     hubConfig: hubConfigPath,
     local: true,
+    synced,
+    ...(syncedTools.length ? { syncedTools } : {}),
+    ...(syncWarning ? { syncWarning } : {}),
+    ...(linkedSiblings ? { linkedRepos: linkedSiblings.linked, ...(linkedSiblings.skipped.length ? { skippedRepos: linkedSiblings.skipped } : {}) } : {}),
     daemon,
     next: `Connected this checkout to Project Hub "${page.slug}" (${page.id}) via git-excluded ${hubConfigPath}. Join a session with \`tendril hub join --handle <name>\`.`,
   };
@@ -565,7 +666,7 @@ async function joinHub(workspace, flags, signal) {
     });
     await requireAccepted(operation, 'Could not join the Project Hub', signal);
     if (git.root) {
-      const wts = scanRepoWorktrees(git.root, { activeSessions: [{ id: sid, handle: cleanHandle, worktreePath: git.root, gitBranch: git.branch }] });
+      const wts = scanRepoWorktrees(git.root, { activeSessions: [{ id: sid, handle: cleanHandle, worktreePath: git.root, gitBranch: git.branch }], repoId, machineId: machine.id });
       if (wts.length) await hub.worktrees.sync(repoId, wts, { machineId: machine.id });
     }
     await hub.event(`@${cleanHandle} (${harness} on ${machine.hostname}) joined #${channel}`, { kind: 'session', repoId, sessionId: sid, handle: cleanHandle });
@@ -717,7 +818,7 @@ async function runHubRunner(workspace, slug, flags, signal, leaseId) {
     }
     const registered = new Set(view.repos.map(repo => repo.id));
     for (const [repoId, repoPath] of repoPaths) {
-      const wts = scanRepoWorktrees(repoPath, { activeSessions: view.activeSessions });
+      const wts = scanRepoWorktrees(repoPath, { activeSessions: view.activeSessions, repoId, machineId: m.id });
       if (wts.length && !registered.has(repoId)) {
         await hub.repos.upsert(repoId, describeHubRepo(repoPath, { ...findLocalRepo(found, repoPath), id: repoId }));
         durableOps++;
@@ -938,7 +1039,7 @@ export async function hubCommand(workspace, args, flags, { signal } = {}) {
           }
           const synced = {};
           for (const [repoId, repoPath] of targets) {
-            const wts = scanRepoWorktrees(repoPath, { activeSessions: view.activeSessions });
+            const wts = scanRepoWorktrees(repoPath, { activeSessions: view.activeSessions, repoId, machineId: machine.id });
             await hub.worktrees.sync(repoId, wts, { machineId: machine.id, prune: true });
             synced[repoId] = { count: wts.length, orphaned: wts.filter(w => w.orphaned).length };
           }

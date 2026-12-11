@@ -111,3 +111,22 @@ test('hub health and another page\'s recovery do not clear a fault on a page', (
   } finally { tracker.stop(); }
 });
 
+test('createAgentHealthTracker refreshes health.json updatedAt on healthy heartbeats after 60s', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tendril-health-hb-'));
+  const healthFile = join(dir, 'health.json');
+  let clock = 1_700_000_000_000;
+  const tracker = createAgentHealthTracker({ healthFilePath: healthFile, now: () => clock });
+  try {
+    const initial = JSON.parse(readFileSync(healthFile, 'utf8')).updatedAt;
+    clock += 10_000;
+    tracker.observe({ hub: 'connected' });
+    assert.equal(JSON.parse(readFileSync(healthFile, 'utf8')).updatedAt, initial, 'debounced under 60s');
+    clock += 60_000;
+    tracker.observe({ hub: 'connected' });
+    assert.notEqual(JSON.parse(readFileSync(healthFile, 'utf8')).updatedAt, initial, 'refreshed after 60s');
+  } finally {
+    tracker.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+

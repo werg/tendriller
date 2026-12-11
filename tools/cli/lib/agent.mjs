@@ -420,11 +420,11 @@ export async function runAgent(workspace, {
       try { await refreshGrants(); }
       catch (error) { report({ state: 'grants_unavailable', code: safeCode(error), status: error.status ?? null }); }
     }
-    for (const page of listed) {
-      if (granted && !granted.has(page.id)) { await closePage(page.id, 'grant_missing'); continue; }
+    await Promise.all(listed.map(async page => {
+      if (granted && !granted.has(page.id)) { await closePage(page.id, 'grant_missing'); return; }
       if (archived.has(page.id)) {
         if (pages.has(page.id)) await closePage(page.id, 'archived');
-        continue;
+        return;
       }
       if (typeof workspace.resolvePageHandle === 'function') {
         const resolved = await workspace.resolvePageHandle(page.slug, { ignoredPageIds: archived });
@@ -439,7 +439,7 @@ export async function runAgent(workspace, {
             ...(resolved.conflictWith ? { conflictWith: resolved.conflictWith } : {}),
             next: `Choose a distinct, descriptive @handle for this page: tendril page handle ${page.slug} --handle <name>`,
           });
-          continue;
+          return;
         }
         const runningEntry = pages.get(page.id);
         const pageClient = client.page?.(page.id);
@@ -457,8 +457,8 @@ export async function runAgent(workspace, {
       }
       if (page.initialized && page.module && !pages.has(page.id)) openPage(page);
       else if (!pages.has(page.id) && !page.initialized) report({ page: page.id, slug: page.slug, state: 'awaiting_initialization' });
-    }
-    for (const id of [...pages.keys()]) if (!listed.some(page => page.id === id)) await closePage(id, 'unregistered');
+    }));
+    await Promise.all([...pages.keys()].filter(id => !listed.some(page => page.id === id)).map(id => closePage(id, 'unregistered')));
   }
   function openPage(page) {
     const entry = { slug: page.slug, state: 'opening', failures: 0 };

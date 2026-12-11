@@ -11,10 +11,10 @@ export const BOOLEAN = new Set([
   "pretty", "help", "yes", "headed", "headless", "desktop", "show-url", "events",
   "check-network", "all", "ack-all", "check", "clear", "reassign", "swap", "writer", "admin", "inherit", "start-over",
   "open", "public", "latest", "pack", "verify", "closed-imports", "skip-dry-run", "wasi", "no-schema", "include-private-programs", "no-dedup",
-  "plan", "force", "keep-local", "no-install", "no-publish", "keep", "dry-run", "std-modules", "eager", "follow-parent", "keep-parent-writers", "announce", "clean",
+  "plan", "force", "keep-local", "no-install", "no-publish", "republish", "no-export", "from-host", "all-branches", "keep", "dry-run", "std-modules", "eager", "follow-parent", "keep-parent-writers", "announce", "clean",
   "paranoid", "no-paranoid", "hidden", "restricted", "archived", "apply", "lift",
   // session, hub, tunnel & on-demand daemon
-  "on-demand", "no-auto-agent", "replay-pending", "portable", "local", "done", "once", "with-preview", "allow-readers",
+  "on-demand", "no-auto-agent", "replay-pending", "portable", "local", "link-repos", "done", "once", "with-preview", "allow-readers",
   // source
   "publish-preview", "from-dir", "allow-unignored", "snapshot", "no-git", "skip-public-shell", "sandbox",
 ]);

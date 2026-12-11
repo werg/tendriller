@@ -125,7 +125,7 @@ export async function runToolAction(tool, actionName, { workspace, hub, session,
       updates: [{ topic: tool.topic, input }],
       ...(operationId ? { operationId } : {}),
     });
-    const res = await op.materialized({ signal: AbortSignal.any([AbortSignal.timeout(15_000), ...(signal ? [signal] : [])]) });
+    const res = await op.materialized({ signal: AbortSignal.any([AbortSignal.timeout(60_000), ...(signal ? [signal] : [])]) });
     if (res.outcome !== 'accepted') {
       throw fail(res.rejectionCode ?? 'tool_op_rejected', `Tool op rejected (${res.rejectionCode ?? res.outcome}).`, 1);
     }
@@ -165,7 +165,7 @@ export async function syncRepoTools(workspace, hub, session, { repoRoot, toolIds
   const visibility = session.genesis?.privateLog === false ? 'public' : 'private';
   const requireAccepted = async (op, step) => {
     if (!op) throw fail('tool_sync_failed', step + ' returned no operation.', 1);
-    const outcome = await op.materialized({ signal: AbortSignal.any([AbortSignal.timeout(15_000), ...(signal ? [signal] : [])]) });
+    const outcome = await op.materialized({ signal: AbortSignal.any([AbortSignal.timeout(60_000), ...(signal ? [signal] : [])]) });
     if (outcome.outcome !== 'accepted') throw fail(outcome.rejectionCode ?? 'tool_sync_failed', step + ' failed (' + (outcome.rejectionCode ?? outcome.outcome) + ').', 1);
   };
   const existingView = await hub.view();

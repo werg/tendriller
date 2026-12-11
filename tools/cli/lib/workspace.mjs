@@ -12,7 +12,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { homedir, tmpdir } from 'node:os';
 import { promisify } from 'node:util';
 import { assertValid } from '@tendriller/core/contract';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createWorkspacePage } from './page-creation.mjs';
 import { hasPageModule, pageSource } from './templates.mjs';
@@ -1312,16 +1312,68 @@ async function writeAtomically(source, target) {
  * A workspace whose installed CLI predates `workspace upgrade` runs this from the new kit's own
  * tools archive (`node <tools>/bin/tendril.mjs workspace upgrade --workspace <dir> --kit <kit>`).
  */
+const MANAGED_ARCHIVE_RE = /^(?:chronolog-(?:authority|peer-session|pack)-|tendriller-(?:sdk|kit|tools)-).+\.tgz$/u;
+
+async function fetchVerifiedKitFromService(serviceOrigin, { fetcher = globalThis.fetch, signal } = {}) {
+  const origin = new URL(serviceOrigin).origin;
+  const wellKnownUrl = `${origin}/.well-known/tendriller.json`;
+  const wkRes = await fetcher(wellKnownUrl, { headers: { accept: 'application/json' }, signal });
+  if (!wkRes.ok) {
+    throw failure('upgrade_kit_fetch_failed', `Could not read ${wellKnownUrl} (HTTP ${wkRes.status}). Pass --kit <archive-or-dir> to upgrade offline.`, 1);
+  }
+  const wk = await wkRes.json();
+  const rel = wk?.firstApp?.release;
+  if (!rel || typeof rel.archive !== 'string' || typeof rel.checksums !== 'string') {
+    throw failure('upgrade_kit_unavailable', `${wellKnownUrl} did not advertise firstApp.release archive and checksums URLs. Pass --kit <archive-or-dir>.`, 1);
+  }
+  const [sumsRes, arcRes] = await Promise.all([
+    fetcher(rel.checksums, { signal }),
+    fetcher(rel.archive, { signal }),
+  ]);
+  if (!sumsRes.ok) throw failure('upgrade_kit_fetch_failed', `Could not download release checksums from ${rel.checksums} (HTTP ${sumsRes.status}).`, 1);
+  if (!arcRes.ok) throw failure('upgrade_kit_fetch_failed', `Could not download release kit from ${rel.archive} (HTTP ${arcRes.status}).`, 1);
+  const sumsText = await sumsRes.text();
+  const archiveBytes = Buffer.from(await arcRes.arrayBuffer());
+  const archiveName = basename(new URL(rel.archive).pathname);
+  let expectedSha = null;
+  for (const line of sumsText.split(/\r?\n/u)) {
+    const m = /^([a-f0-9]{64})\s+\*?(.+)$/iu.exec(line.trim());
+    if (m && basename(m[2].trim()) === archiveName) { expectedSha = m[1].toLowerCase(); break; }
+  }
+  if (!expectedSha) {
+    throw failure('upgrade_kit_checksum_missing', `Release SHA256SUMS does not contain a checksum for ${archiveName}.`, 1);
+  }
+  const actualSha = sha256Hex(archiveBytes);
+  if (actualSha !== expectedSha) {
+    throw failure('upgrade_kit_checksum_mismatch', `Downloaded ${archiveName} SHA-256 (${actualSha}) does not match SHA256SUMS (${expectedSha}).`, 1);
+  }
+  const tempDir = await mkdtemp(join(tmpdir(), 'tendril-upgrade-download-'));
+  const archivePath = join(tempDir, archiveName);
+  await writeFile(archivePath, archiveBytes);
+  return { archivePath, cleanupDir: tempDir, archiveUrl: rel.archive, sha256: actualSha };
+}
+
+async function detectInstalledPackageBuild(dir) {
+  let sourceCommit = null;
+  let runtimeId = null;
+  const corePkg = await readJson(join(dir, 'node_modules/@tendriller/core/package.json'), true);
+  if (corePkg?.tendriller?.sourceCommit) sourceCommit = corePkg.tendriller.sourceCommit;
+  const toolsPkg = await readJson(join(dir, 'node_modules/@tendriller/tools/package.json'), true);
+  if (!sourceCommit && toolsPkg?.tendriller?.sourceCommit) sourceCommit = toolsPkg.tendriller.sourceCommit;
+  if (toolsPkg?.tendriller?.runtime) runtimeId = toolsPkg.tendriller.runtime;
+  return { sourceCommit, runtimeId };
+}
+
 export async function upgradeWorkspace(root, {
   kit, previousKit, checkOnly = false, planOnly = false, force = false, keepLocal = false,
-  noInstall = false,
+  noInstall = false, fromHost = false, noFetch = false, fetcher = globalThis.fetch, signal,
   npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm', exec = execFileAsync,
 } = {}) {
   const dir = resolve(root);
   if (checkOnly) {
     const check = await verifyWorkspaceComposition(dir, { requireInstalled: true });
     if (!check.present) {
-      throw failure('composition_missing', `No composition.json found in ${dir}.`, 1);
+      throw failure('composition_missing', `No composition.json found in ${dir}. Run \`tendril workspace upgrade\` to install the verified host kit.`, 1);
     }
     if (!check.ok) {
       throw Object.assign(
@@ -1332,13 +1384,22 @@ export async function upgradeWorkspace(root, {
     return check;
   }
   if (force && keepLocal) throw failure('invalid_upgrade_options', 'Choose either --force or --keep-local, not both.', 64);
-  if (previousKit && !kit) throw failure('invalid_upgrade_options', '--previous-kit describes the installed kit; also pass --kit with the new verified kit.', 64);
+  if (previousKit && !kit && !fromHost) throw failure('invalid_upgrade_options', '--previous-kit describes the installed kit; also pass --kit with the new verified kit.', 64);
 
   const staged = [];
+  let downloadedKit = null;
   try {
+    let effectiveKit = kit;
+    if (!effectiveKit && !noFetch) {
+      const wsConfig = await readJson(join(dir, 'tendriller.json'), true);
+      if (wsConfig?.service) {
+        downloadedKit = await fetchVerifiedKitFromService(wsConfig.service, { fetcher, signal });
+        effectiveKit = downloadedKit.archivePath;
+      }
+    }
     let plan = null, backup = null, kitPkg = null;
-    if (kit) {
-      const nextStage = await stageKit(dir, kit, 'Upgrade kit'); staged.push(nextStage);
+    if (effectiveKit) {
+      const nextStage = await stageKit(dir, effectiveKit, 'Upgrade kit'); staged.push(nextStage);
       kitPkg = await readJson(join(nextStage.dir, 'package.json'), true);
       const next = await verifiedKit(nextStage.dir, 'Upgrade kit');
       const installed = await readJson(join(dir, 'composition.json'), true);
@@ -1391,11 +1452,19 @@ export async function upgradeWorkspace(root, {
       }
       for (const path of plan.remove) await rm(join(dir, path), { force: true });
 
-      // Release archives: drop only the ones the installed composition named; keep anything else.
+      // Release archives: drop archives named by the installed composition plus any stale managed
+      // chronolog/tendriller tarballs not shipped by the new kit; keep custom vendor archives.
+      const nextPackageEntries = await readdir(join(nextStage.dir, 'packages'), { withFileTypes: true }).catch(() => []);
+      const nextPackageNames = new Set(nextPackageEntries.filter(e => e.isFile()).map(e => e.name));
       const owned = new Set(['SHA256SUMS', ...(installed?.components ?? []).map(item => item?.file).filter(file => typeof file === 'string' && KIT_PATH.test(file))]);
+      for (const existing of await readdir(join(dir, 'packages'), { withFileTypes: true }).catch(() => [])) {
+        if (existing.isFile() && MANAGED_ARCHIVE_RE.test(existing.name) && !nextPackageNames.has(existing.name)) {
+          owned.add(existing.name);
+        }
+      }
       for (const file of owned) await rm(join(dir, 'packages', file), { force: true });
       await mkdir(join(dir, 'packages'), { recursive: true });
-      for (const entry of await readdir(join(nextStage.dir, 'packages'), { withFileTypes: true }).catch(() => [])) {
+      for (const entry of nextPackageEntries) {
         if (entry.isFile()) await writeAtomically(join(nextStage.dir, 'packages', entry.name), join(dir, 'packages', entry.name));
       }
       for (const name of ['composition.json', 'first-app-profile.json']) {
@@ -1483,10 +1552,12 @@ export async function upgradeWorkspace(root, {
       version: postCheck.version,
       verified: true,
       ...(endpointActive ? { restartNotice: 'A standing tendril agent run process is active for this workspace; restart it (e.g. systemctl --user restart tendriller-agent.service) so it picks up the upgraded kit.' } : {}),
+      ...(downloadedKit ? { downloadedKit: { url: downloadedKit.archiveUrl, sha256: downloadedKit.sha256 } } : {}),
       ...(plan ? { files: plan } : {}),
       ...(backup ? { backup } : {}),
     };
   } finally {
+    if (downloadedKit?.cleanupDir) await rm(downloadedKit.cleanupDir, { recursive: true, force: true });
     for (const item of staged) if (item.cleanup) await rm(item.dir, { recursive: true, force: true });
   }
 }
@@ -1518,6 +1589,8 @@ export async function describeWorkspace(workspace, { signal, remote = true } = {
       broadcasts = await syncWorkspaceBroadcasts(workspace, { signal }).then(res => ({
         latestSeq: res.latest_seq,
         activeCount: res.active.length,
+        unacknowledgedCount: res.active.length,
+        ...(typeof selfRes?.broadcasts?.activeCount === 'number' ? { hostActiveCount: selfRes.broadcasts.activeCount } : {}),
         active: res.active.map(({ id, seq, kind, severity, title, summary, docs_url, action, matchReasons }) => ({
           id, seq, kind, severity, title, summary, docs_url, action, matchReasons,
         })),
@@ -1528,15 +1601,20 @@ export async function describeWorkspace(workspace, { signal, remote = true } = {
       const coreBehind = Boolean(installedCore && hostCore && compareSemver(installedCore, hostCore) === -1);
       const installedCompositionId = compositionCheck.compositionId;
       const hostCompositionId = readinessInfo?.build?.compositionId ?? null;
-      const installedSourceCommit = compositionCheck.sourceCommit;
+      const fallbackBuild = !compositionCheck.present ? await detectInstalledPackageBuild(workspace.root) : null;
+      const installedSourceCommit = compositionCheck.sourceCommit ?? fallbackBuild?.sourceCommit ?? null;
+      const installedRuntimeId = compositionCheck.runtimeId ?? fallbackBuild?.runtimeId ?? null;
       const hostSourceCommit = readinessInfo?.build?.sourceCommit ?? null;
+      const hostRuntimeId = readinessInfo?.build?.runtimeId ?? null;
+      const compositionMissing = !compositionCheck.present && Boolean(hostCompositionId || hostSourceCommit);
       const compositionBehind = Boolean(
         (installedCompositionId && hostCompositionId && installedCompositionId !== hostCompositionId) ||
-        (installedSourceCommit && hostSourceCommit && installedSourceCommit !== hostSourceCommit),
+        (installedSourceCommit && hostSourceCommit && installedSourceCommit !== hostSourceCommit) ||
+        (installedRuntimeId && hostRuntimeId && installedRuntimeId !== hostRuntimeId),
       );
       const archiveMismatch = compositionCheck.present && !compositionCheck.ok;
       const fallow = Boolean(priorBroadcastState.lastSyncedAt && (Date.now() - priorBroadcastState.lastSyncedAt) > FALLOW_WORKSPACE_MS);
-      if (coreBehind || compositionBehind || archiveMismatch || fallow) {
+      if (coreBehind || compositionBehind || compositionMissing || archiveMismatch || fallow) {
         const sinceDate = priorBroadcastState.lastSyncedAt ? new Date(priorBroadcastState.lastSyncedAt).toISOString().slice(0, 10) : undefined;
         const changelog = await fetchChangelog(workspace.config.service, {
           ...(sinceDate ? { since: sinceDate } : {}),
@@ -1548,8 +1626,8 @@ export async function describeWorkspace(workspace, { signal, remote = true } = {
           if (Object.hasOwn(counts, item.category)) counts[item.category]++;
         }
         const origin = new URL(workspace.config.service).origin;
-        const cmdHint = (compositionBehind || archiveMismatch)
-          ? 'tendril workspace upgrade --kit <verified-first-app.tgz>'
+        const cmdHint = (compositionBehind || compositionMissing || archiveMismatch)
+          ? 'tendril workspace upgrade'
           : sinceDate
             ? `tendril changelog --since ${sinceDate}`
             : installedCore ? `tendril changelog --since-core ${installedCore}` : 'tendril changelog';
@@ -1558,6 +1636,7 @@ export async function describeWorkspace(workspace, { signal, remote = true } = {
           reasons: [
             ...(coreBehind ? ['core_behind_host'] : []),
             ...(compositionBehind ? ['composition_behind_host'] : []),
+            ...(compositionMissing ? ['composition_missing'] : []),
             ...(archiveMismatch ? ['lockfile_archive_mismatch'] : []),
             ...(fallow ? ['fallow_workspace'] : []),
           ],
@@ -1571,8 +1650,8 @@ export async function describeWorkspace(workspace, { signal, remote = true } = {
           lastSyncedAt: priorBroadcastState.lastSyncedAt ? new Date(priorBroadcastState.lastSyncedAt).toISOString() : null,
           counts,
           changelogUrl: `${origin}/changelog.md`,
-          nextAction: (compositionBehind || archiveMismatch)
-            ? `Workspace composition or installed archives do not match the host release. Run ${cmdHint} (regenerates package-lock.json cleanly and verifies installed archives) and review ${origin}/changelog.md.`
+          nextAction: (compositionBehind || compositionMissing || archiveMismatch)
+            ? `Workspace composition or installed archives do not match the host release. Run ${cmdHint} (fetches and verifies the host kit, regenerates package-lock.json, and verifies installed archives) and review ${origin}/changelog.md.`
             : `Run ${cmdHint} or read ${origin}/changelog.md before modifying or redeploying this workspace.`,
         };
       }

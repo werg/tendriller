@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { diagnosePageSession } from '@tendriller/core/diagnostics';
 import { logGroupPolicy, normalizeSelector } from '@tendriller/core/log-groups';
+import { describeQueries, defaultQueryInput } from './page-export.mjs';
 
 function invocationFailure(error, signal) {
   // A watch classifies intentional cancellation itself; its remaining failures
@@ -140,7 +141,23 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
       findings: [...diagnosis.findings, finding],
     } : {}) };
   }
-  if (command === 'query') return session.query(required(args[0], 'a query name'), jsonInput(args[1] ?? '{}'));
+  if (command === 'query') {
+    const queryName = required(args[0], 'a query name');
+    if (args[1] !== undefined) return session.query(queryName, jsonInput(args[1]));
+    const desc = await Promise.resolve(session.describe?.() ?? null).catch(() => null);
+    const meta = describeQueries(desc).find(q => q.name === queryName);
+    const inferred = meta ? defaultQueryInput(meta.inputSchema) : undefined;
+    const primary = inferred === undefined ? {} : inferred;
+    try {
+      return await session.query(queryName, primary);
+    } catch (error) {
+      const msg = String(error?.message ?? '');
+      if (primary !== null && /expected null/iu.test(msg)) {
+        return session.query(queryName, null);
+      }
+      throw error;
+    }
+  }
   if (command === 'operation') return inspection(session, required(args[0], 'an operation identity'));
   if (command === 'command') {
     const metadata = writeOptions(options);
