@@ -42,6 +42,7 @@ import { requireWritesOpen } from './service-state';
 import { notifySetupChanged } from './setup-watch';
 import type { Tendril } from './tendril';
 import { canConsumeMcpCall, getAccountEntitlements, quotaError, recordAccountUsage } from './billing/entitlements';
+import { checkOwnerWait, startOwnerWait, WAIT_CHECK_METHOD, WAIT_TOOL } from './mcp-wait';
 
 interface McpConnectionRow {
   grant_id: string;
@@ -390,6 +391,14 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
     }
   };
 
+  // A wait task's poll (`tasks/get`, mcp-wait.ts): envelope reads only, not metered (a client
+  // polls every few seconds for up to a week; the wait_for_owner call that made the task was)
+  if (method === WAIT_CHECK_METHOD) {
+    await checkGrant('applications:read');
+    if (!caps.read) throw new HttpError(403, 'read_not_permitted');
+    return json({ value: await checkOwnerWait(t, params) });
+  }
+
   // Preserve the trusted admission decision across OAuth checks and serialized work.
   // A grant that expires or is revoked while this call waits must not turn an
   // already-admitted complimentary call into billable usage.
@@ -515,6 +524,13 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
           ...new Set(computer.map(({ name }) => name))],
       },
     });
+  }
+
+  if (method === WAIT_TOOL) {
+    await checkGrant('applications:read');
+    if (!caps.read) throw new HttpError(403, 'read_not_permitted');
+    meterCall();
+    return json({ value: await startOwnerWait(t, params) });
   }
 
   if (!principal.wrapPrivateKey) {

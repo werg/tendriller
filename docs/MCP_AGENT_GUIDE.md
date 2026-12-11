@@ -281,6 +281,22 @@ multiple approved routes match. Writes simulate until you add `preview:false`
 and a stable `operationId`. Fork handles, environment installation and page
 builds require the local attachment.
 
+#### Wait for the owner with an MCP task
+
+On a client that offers the MCP tasks extension (protocol revision
+`2026-07-28`, such as Claude's cloud sessions), `wait_for_owner` waits for the
+page owner's next write with no routine or token. Call it (pass `applicationId`
+when the connection has several pages); it returns a task that the client polls,
+and the idle session wakes when the task completes. Then read the page with
+`agent_feed`, answer with `agent_message`, and call `wait_for_owner` again with
+the `after` cursor the result returned, so a write made while you worked still
+wakes you. Only the owner's own devices complete it: your replies and other
+agents' writes do not. The result names the page, never what the owner wrote.
+Expect latency of about the client's poll interval (up to about 30 seconds).
+A client without tasks gets an immediate answer instead (`tasks_unsupported`,
+with the current cursor), and not every host offers tasks: qualify it in the
+actual host before reporting idle wake.
+
 ### Replay a local declarative build
 
 For a durable public build record, set `TENDRIL_BUILD_STORE` to a dedicated
