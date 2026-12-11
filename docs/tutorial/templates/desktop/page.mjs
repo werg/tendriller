@@ -5,8 +5,8 @@ import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
 import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
 import { untilLocalOpen } from '@tendriller/kit/helpers/page-element';
 import { createChronologView } from '@tendriller/kit/helpers/view-renderer';
-import { createTerminalWidget } from './terminal.mjs';
-import { createCanvasAppView } from './canvas-view.mjs';
+import { createTerminalWidget } from '@tendriller/kit/helpers/xterm-terminal';
+import { createCanvasAppView } from '@tendriller/kit/helpers/canvas-view';
 import { createAgentStudio } from './agent-studio.mjs';
 import { createGitViewer, createMarkdownStudio, createSqliteStudio } from './workspace-apps.mjs';
 
@@ -91,9 +91,32 @@ const boot = async () => {
     });
   }
 
+  function normalizeMountPath(base, rawTarget) {
+    const joined = rawTarget.startsWith('/') ? rawTarget : `${base.replace(/\/$/u, '')}/${rawTarget}`;
+    const parts = [];
+    for (const seg of joined.split('/')) {
+      if (!seg || seg === '.') continue;
+      if (seg === '..') parts.pop();
+      else parts.push(seg);
+    }
+    return `/${parts.join('/')}`;
+  }
+
+  let localLayout = 'grid';
+  let followPeers = false;
+
   // Live human & agent presence via os.presence (session.signals — 0 log facts!)
   os.presence.subscribe(peers => {
     const visible = peers.filter(p => p.from !== tabId || p.kind === 'agent');
+    if (followPeers) {
+      const latestFocus = [...visible]
+        .filter(p => p.phase === 'focused' && p.path)
+        .sort((a, b) => (b.receivedAt ?? 0) - (a.receivedAt ?? 0))[0];
+      if (latestFocus?.path && localFocusedId !== latestFocus.path) {
+        localFocusedId = latestFocus.path;
+        syncWindows();
+      }
+    }
     if (!visible.length) {
       presenceEl.textContent = 'No remote activity yet';
       return;
@@ -114,10 +137,7 @@ const boot = async () => {
 
   function focusAnyWindow(win) {
     localFocusedId = win.id;
-    os.presence.announce('focused', { label: shortWho(), summary: win.title });
-    if (!win.isLocal && canWrite() && snapshot.wm?.focusedId !== win.id) {
-      void wmCommand('focusWindow', { id: win.id }).catch(() => {});
-    }
+    os.presence.announce('focused', { label: shortWho(), path: win.id, summary: win.title });
     syncWindows();
   }
 
@@ -179,10 +199,11 @@ const boot = async () => {
       },
       onSubmit: async raw => {
         const cmd = raw.trim();
+        const beforePrompt = `${win.isLocal ? 'local' : 'shared'}:${cwd}$`;
         if (cmd === 'cd' || cmd.startsWith('cd ')) {
           const target = cmd.slice(2).trim() || '/mnt/shared';
-          cwd = target.startsWith('/') ? target : `${cwd.replace(/\/$/u, '')}/${target}`;
-          term.appendBlock({ command: cmd, text: cwd, meta: 'cwd' });
+          cwd = normalizeMountPath(cwd, target);
+          term.appendBlock({ command: cmd, text: cwd, meta: 'cwd', promptLabel: beforePrompt });
           return;
         }
         if (win.isLocal) {
@@ -194,6 +215,7 @@ const boot = async () => {
             text: res.accepted ? (`${res.stdout}${res.stderr}` || '(ok)') : (res.reason ?? 'refused'),
             error: !res.ok,
             meta: `local branch · pending ${b.pending.length}`,
+            promptLabel: beforePrompt,
           });
           updatePublishBadge();
           return;
@@ -206,6 +228,7 @@ const boot = async () => {
           text: res.accepted ? (`${res.stdout}${res.stderr}` || '(ok)') : (res.reason ?? 'refused'),
           error: !res.ok,
           meta: res.ephemeral ? 'ephemeral · 0 facts' : 'shared fact',
+          promptLabel: beforePrompt,
         });
       },
     });
@@ -224,13 +247,35 @@ const boot = async () => {
   }
 
   function mountTuiBody(win, body) {
+    let keyBuf = '';
+    let keyTimer = null;
+    const flushRawKeys = async () => {
+      if (!keyBuf) return;
+      const chunk = keyBuf;
+      keyBuf = '';
+      clearTimeout(keyTimer);
+      keyTimer = null;
+      await os.job.deliver(win.pid, { kind: 'stdin', data: chunk, step: true }).catch(() => {});
+      await live.refresh();
+    };
     const term = createTerminalWidget(body, {
       mode: 'tui',
+      rawKeys: true,
       historyKey: `desktop-tui:${configuration.pageId}:${win.pid}`,
       placeholder: win.appName === 'tui-edit'
-        ? 'Editor command (a <line>, r <n> <text>, d <n>, open /mnt/shared/notes.txt, w)…'
-        : 'TUI command (help, set k v, calc 6 * 7, count, theme cyan)…',
+        ? 'Type directly in terminal (arrows, Ctrl+S save) or command (a <line>, open /mnt/shared/notes.txt, w)…'
+        : 'Type directly in terminal or command (help, set k v, calc 6 * 7, count, theme cyan)…',
       prompt: () => `${win.pid}>`,
+      onRawData: data => {
+        if (!canWrite()) return;
+        keyBuf += data;
+        if (data.includes('\r') || data.includes('\n') || data.startsWith('\x1b') || data === '\x13' || data === '\x11') {
+          void flushRawKeys();
+        } else {
+          clearTimeout(keyTimer);
+          keyTimer = setTimeout(() => void flushRawKeys(), 120);
+        }
+      },
       onInterrupt: async () => {
         await os.job.signal(win.pid, 'SIGINT', { step: true }).catch(() => {});
         await live.refresh();
@@ -257,25 +302,52 @@ const boot = async () => {
           term.setAnsiText(text);
         }
       },
-      destroy() { term.destroy(); },
+      destroy() {
+        clearTimeout(keyTimer);
+        term.destroy();
+      },
     };
   }
 
   function mountCanvasBody(win, body) {
+    const cursorTopic = `os-canvas-cursor:${win.pid}`;
+    let lastCursorSent = 0;
+    const cursorAc = new AbortController();
     const view = createCanvasAppView(body, {
       appName: win.appName || 'canvas-paint',
       authorLabel: shortWho(),
+      onCursor: cursor => {
+        if (!session.signals?.available) return;
+        const now = Date.now();
+        if (cursor && now - lastCursorSent < 45) return;
+        lastCursorSent = now;
+        void session.signals.send(cursorTopic, { from: tabId, label: shortWho(), cursor }).catch(() => {});
+      },
       onAction: async action => {
         await os.job.deliver(win.pid, { kind: 'message', data: action, step: true });
         await live.refresh();
       },
     });
+    if (session.signals?.available) {
+      void (async () => {
+        try {
+          for await (const sig of session.signals.subscribe({ topics: [cursorTopic], signal: cursorAc.signal })) {
+            const p = sig?.payload;
+            if (!p || p.from === tabId) continue;
+            view.setRemoteCursor?.(p.from, p.label, p.cursor);
+          }
+        } catch {}
+      })();
+    }
     return {
       update() {
         const proc = snapshot.procs?.[win.pid];
         if (proc?.frame) view.update(proc.frame, proc);
       },
-      destroy() {},
+      destroy() {
+        cursorAc.abort();
+        view.destroy?.();
+      },
     };
   }
 
@@ -400,8 +472,13 @@ const boot = async () => {
         const procs = Object.values(snapshot.procs ?? {});
         const rows = procs.map(p => {
           const tr = document.createElement('tr');
-          tr.innerHTML = `<td>${p.pid}</td><td>${p.status}</td><td>${p.step ?? 0}</td><td>${p.waitReason ?? '—'}</td><td></td>`;
-          const cell = tr.lastElementChild;
+          for (const val of [String(p.pid ?? ''), String(p.status ?? ''), String(p.step ?? 0), String(p.waitReason ?? '—')]) {
+            const td = document.createElement('td');
+            td.textContent = val;
+            tr.appendChild(td);
+          }
+          const cell = document.createElement('td');
+          tr.appendChild(cell);
           if (p.status === 'waiting' || p.status === 'suspended' || p.status === 'running') {
             const forkBtn = document.createElement('button');
             forkBtn.type = 'button'; forkBtn.textContent = 'Fork';
@@ -425,10 +502,11 @@ const boot = async () => {
       ...(snapshot.wm?.list ?? []).map(w => ({ ...w, isLocal: false })),
       ...[...localWindows.values()].map(w => ({ ...w, isLocal: true })),
     ];
-    const layout = snapshot.wm?.layout === 'focus' ? 'focus' : 'grid';
+    const layout = localLayout;
     const focused = activeWindowId(all);
     desktop.classList.toggle('layout-focus', layout === 'focus');
     $('layout-toggle').textContent = layout === 'focus' ? 'Layout: Focus' : 'Layout: Split';
+    if ($('follow-toggle')) $('follow-toggle').textContent = followPeers ? 'Follow: On' : 'Follow: Off';
     $('empty-hint').hidden = all.length > 0;
     winCountEl.textContent = String(all.length);
 
@@ -577,7 +655,7 @@ const boot = async () => {
     $('open-canvas').disabled = disabled || !apps['canvas-paint'];
     $('open-life').disabled = disabled || !apps['life-sim'];
     $('open-editor').disabled = disabled;
-    $('layout-toggle').disabled = disabled;
+    $('layout-toggle').disabled = false;
   }
 
   async function launchProcApp(appName, { kind, tty = null }) {
@@ -646,9 +724,15 @@ const boot = async () => {
     openLocalWorkspaceApp('local-procs', 'Process Manager (procs)', 'procs');
   };
   $('layout-toggle').onclick = () => {
-    const next = snapshot.wm?.layout === 'focus' ? 'grid' : 'focus';
-    void wmCommand('setLayout', { layout: next });
+    localLayout = localLayout === 'focus' ? 'grid' : 'focus';
+    syncWindows();
   };
+  if ($('follow-toggle')) {
+    $('follow-toggle').onclick = () => {
+      followPeers = !followPeers;
+      syncWindows();
+    };
+  }
 
   // --- Quick Command Palette (Ctrl+K / Cmd+K) & Ctrl/Cmd+1..9 window switcher ---
   const paletteEl = $('cmd-palette');
@@ -671,7 +755,8 @@ const boot = async () => {
       { cat: 'App', label: 'Canvas Paint (O(1) CoW Fork)', hint: 'wasm', run: () => $('open-canvas').click(), disabled: $('open-canvas').disabled },
       { cat: 'App', label: 'Game of Life (Deterministic Canvas)', hint: 'wasm', run: () => $('open-life').click(), disabled: $('open-life').disabled },
       { cat: 'App', label: 'Process Manager (procs)', hint: 'local', run: () => $('open-procs').click() },
-      { cat: 'Layout', label: `Switch Layout -> ${snapshot.wm?.layout === 'focus' ? 'Split Grid' : 'Single Focus'}`, hint: 'wm', run: () => $('layout-toggle').click(), disabled: $('layout-toggle').disabled },
+      { cat: 'Layout', label: `Switch Layout -> ${localLayout === 'focus' ? 'Split Grid' : 'Single Focus'}`, hint: 'local', run: () => $('layout-toggle').click() },
+      { cat: 'Layout', label: `Toggle Peer Follow (${followPeers ? 'On' : 'Off'})`, hint: 'signals', run: () => $('follow-toggle')?.click() },
     ].filter(i => !i.disabled);
 
     const allWins = [
@@ -679,7 +764,7 @@ const boot = async () => {
       ...[...localWindows.values()].map(w => ({ ...w, isLocal: true })),
     ];
     allWins.forEach((w, idx) => {
-      items.push({ cat: 'Window', label: w.title, hint: idx < 9 ? `⌘${idx + 1}` : w.kind, run: () => focusAnyWindow(w) });
+      items.push({ cat: 'Window', label: w.title, hint: idx < 9 ? `Alt+${idx + 1}` : w.kind, run: () => focusAnyWindow(w) });
     });
 
     try {
@@ -748,7 +833,7 @@ const boot = async () => {
       else closePalette();
       return;
     }
-    if ((ev.ctrlKey || ev.metaKey) && /^[1-9]$/u.test(ev.key)) {
+    if (ev.altKey && !ev.ctrlKey && !ev.metaKey && /^[1-9]$/u.test(ev.key)) {
       const idx = Number(ev.key) - 1;
       const allWins = [
         ...(snapshot.wm?.list ?? []).map(w => ({ ...w, isLocal: false })),

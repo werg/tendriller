@@ -261,11 +261,16 @@ const tools = [
   tool('call_application_command', 'Execute a declared application command directly as this hosted Chronolog participant. Keep operationId and input unchanged on retry.',
     'applications:write', { ...app, command: schemaString, input: {}, operationId: schemaString },
     ['applicationId', 'command', 'input', 'operationId'], false),
-  ...hostedComputerTools.map(({ name, description, kind }) => {
+  ...hostedComputerTools.map(({ name, description, kind, topicKind }) => {
     const selector = { ...app, topic: schemaString, route: { type: 'string', description: 'Approved route from describe_application. Required if ambiguous.' } };
-    if (kind === 'query') return tool(name, description, 'applications:read', selector, ['applicationId']);
+    if (kind === 'query') {
+      const props = topicKind === 'vfs'
+        ? { ...selector, input: { type: 'object', description: 'Query input (e.g. { path: "/shared" } or { path: "/shared/app/page.tsx", encoding: "utf8" }).' } }
+        : selector;
+      return tool(name, description, 'applications:read', props, topicKind === 'vfs' ? ['applicationId', 'input'] : ['applicationId']);
+    }
     return tool(name, description + ' Simulates by default. Supply preview:false and a stable operationId to write.',
-      'applications:write', { ...selector, input: { type: 'object', description: 'Declared application input, including pid.' },
+      'applications:write', { ...selector, input: { type: 'object', description: 'Declared application input for the approved route.' },
         preview: { type: 'boolean', default: true }, operationId: schemaString },
       ['applicationId', 'input'], false);
   }),

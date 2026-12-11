@@ -629,6 +629,7 @@ export async function buildWorkspacePage(workspace, slug, { context, plan: suppl
       pageDir: plan.pageDir,
       output: plan.source.output,
       workspaceRoot: workspace.root,
+      configuration: plan.params?.configuration ?? null,
     });
     return {
       built: plan.source.output,
@@ -720,6 +721,27 @@ async function initializePageSource(workspace, slug, { context, resolved, genesi
     ...(access === undefined ? {} : { access }),
     paranoid,
   });
+  const manifestPath = join(resolved.directory, 'tendril.json');
+  if (initialized.dataInitialized && existsSync(manifestPath)) {
+    const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
+    if (manifest?.sandbox && typeof manifest.sandbox === 'object' && !Array.isArray(manifest.sandbox)) {
+      const [{ openNativePage }, { provisionDeclarativeSandbox }] = await Promise.all([
+        importSharedKitModule(workspace.root, 'native-page.mjs'),
+        importSharedKitModule(workspace.root, 'helpers/wasm-os-setup.mjs'),
+      ]);
+      const owner = await openNativePage(page, {
+        definition: domain.definition,
+        imports: domain.imports,
+        topics: domain.topics,
+        derive: 'submitters',
+      });
+      try {
+        await provisionDeclarativeSandbox(owner.app, manifest.sandbox, { callerDir: resolved.directory });
+      } finally {
+        await owner.close();
+      }
+    }
+  }
   return { ...prepared, ...initialized };
 }
 

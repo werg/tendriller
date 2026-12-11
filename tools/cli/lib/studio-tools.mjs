@@ -128,12 +128,29 @@ function toMountPath(raw) {
 
 async function readVfsText(session, path, vfsTopic = 'vfs') {
   const norm = normalizeVfsPath(path);
-  const res = await session.query(vfsTopic, { query: 'readFile', arguments: { path: norm } }).catch(() => null);
-  if (!res) return null;
-  if (typeof res.text === 'string') return res.text;
-  if (typeof res.content === 'string') return res.content;
-  if (typeof res.base64 === 'string') return Buffer.from(res.base64, 'base64').toString('utf8');
-  return null;
+  const chunks = [];
+  let offset = 0;
+  const pageSize = 65_536;
+  while (true) {
+    const res = await session.query(vfsTopic, {
+      query: 'readRange',
+      arguments: { path: norm, offset, length: pageSize, encoding: 'base64' },
+    }).catch(() => null);
+    if (!res || typeof res !== 'object') return offset === 0 ? null : Buffer.concat(chunks).toString('utf8');
+    if (typeof res.base64 === 'string') {
+      const buf = Buffer.from(res.base64, 'base64');
+      chunks.push(buf);
+      offset += buf.length;
+      if (buf.length < pageSize || (typeof res.totalSize === 'number' && offset >= res.totalSize)) break;
+    } else if (typeof res.text === 'string') {
+      return res.text;
+    } else if (typeof res.content === 'string') {
+      return res.content;
+    } else {
+      return offset === 0 ? null : Buffer.concat(chunks).toString('utf8');
+    }
+  }
+  return Buffer.concat(chunks).toString('utf8');
 }
 
 async function listVfsTree(session, rootPath = '/shared', { vfsTopic = 'vfs', maxEntries = 200 } = {}) {
@@ -141,16 +158,17 @@ async function listVfsTree(session, rootPath = '/shared', { vfsTopic = 'vfs', ma
   const entries = [];
   const walk = async dir => {
     if (entries.length >= maxEntries) return;
-    const listed = await session.query(vfsTopic, { query: 'ls', arguments: { path: dir } }).catch(() => null)
-      ?? await session.query(vfsTopic, { query: 'readdir', arguments: { path: dir } }).catch(() => null);
+    const listed = await session.query(vfsTopic, { query: 'readdir', arguments: { path: dir } }).catch(() => null);
     const items = Array.isArray(listed?.entries) ? listed.entries : (Array.isArray(listed) ? listed : []);
     for (const item of items) {
       if (entries.length >= maxEntries) break;
-      const itemName = typeof item === 'string' ? item : item?.name;
+      const rawPath = typeof item === 'string' ? item : (item?.path ?? item?.name);
+      if (!rawPath || rawPath === '.' || rawPath === '..') continue;
+      const itemName = rawPath.includes('/') ? rawPath.slice(rawPath.lastIndexOf('/') + 1) : rawPath;
       if (!itemName || itemName === '.' || itemName === '..') continue;
-      const childPath = dir === '/' ? `/${itemName}` : `${dir}/${itemName}`;
+      const childPath = rawPath.startsWith('/') ? rawPath : (dir === '/' ? `/${itemName}` : `${dir}/${itemName}`);
       const isDir = item?.type === 'dir' || item?.kind === 'dir' || item?.kind === 'directory' || item?.isDirectory === true;
-      entries.push({ path: childPath, name: itemName, kind: isDir ? 'dir' : 'file', size: item?.size ?? null });
+      entries.push({ path: childPath, name: itemName, kind: isDir ? 'dir' : 'file', type: isDir ? 'dir' : 'file', size: item?.size ?? null });
       if (isDir) await walk(childPath);
     }
   };
@@ -211,20 +229,6 @@ async function resolveOsTopic(session, requestedTopic) {
     if (state && typeof state === 'object') return candidate;
   }
   return 'os/desktop';
-}
-
-function buildSelfContainedPreviewHtml(built) {
-  const dec = new TextDecoder();
-  const byPath = new Map((built?.entries ?? []).map(e => [e.path, dec.decode(e.bytes)]));
-  const html = byPath.get('index.html') ?? '';
-  const js = byPath.get('page.mjs') ?? '';
-  if (!html) return '';
-  if (!js) return html;
-  const safeJs = js.replaceAll('</script>', '<\\/script>');
-  return html.replace(
-    /<script\s+type="module"\s+src="\.\/page\.mjs"\s*><\/script>/u,
-    `<script type="module">\n${safeJs}\n</script>`,
-  );
 }
 
 async function runWmCommand(session, wmTopic, command, args, operationId) {
@@ -345,9 +349,10 @@ export async function runStudioTool(session, key, args, { signal } = {}) {
 
   await sendPresence(session, { phase: 'editing', label, summary: args.title, targetPath });
 
-  const [{ computeUnifiedDiff }, { buildPageOnSandbox }] = await Promise.all([
+  const [{ computeUnifiedDiff }, { buildPageOnSandbox }, { buildSelfContainedPreviewHtml }] = await Promise.all([
     import('@tendriller/core/view-protocol'),
     import('@tendriller/core/sandbox-build'),
+    import('@tendriller/core/os-bridge'),
   ]);
 
   const beforeText = (await readVfsText(session, targetPath, vfsTopic)) ?? '';

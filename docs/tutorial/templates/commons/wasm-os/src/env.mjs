@@ -14,11 +14,6 @@ export { diffEnv, applyEnv } from './converge.mjs'
 import { readStarterPackageBytes, STARTER_PACKAGES } from './packages.mjs'
 import { putWasiToolPackage } from './registry.mjs'
 
-export async function importNpmTarballToCas(...args) {
-  const { importNpmTarballToCas: fn } = await import('./imports.mjs')
-  return fn(...args)
-}
-
 function validZipMember(name) {
   return name.length <= 512 && !/[\\\0]/u.test(name) &&
     name.split('/').every(part => part && part !== '.' && part !== '..' && part !== '__proto__')
@@ -437,6 +432,7 @@ export async function lockEnv(manifest, {
     format: ENV_LOCK_FORMAT,
     runtime: manifest.runtime ?? 'wasm-os',
     packages: lockedPackages,
+    ...(Array.isArray(manifest.topics) && manifest.topics.length ? { topics: [...manifest.topics] } : {}),
     ...(manifest.seeds !== undefined ? { seeds: manifest.seeds } : {}),
     ...(manifest.sql !== undefined ? { sql: manifest.sql } : {}),
     ...(manifest.daemons !== undefined ? { daemons: manifest.daemons } : {}),

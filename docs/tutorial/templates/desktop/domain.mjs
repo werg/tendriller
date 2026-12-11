@@ -142,25 +142,6 @@ const implementation = {
       return { ok: true, state: cur };
     }
 
-    if (input.action === 'attachProposalBuild') {
-      const id = typeof input.id === 'string' ? input.id : '';
-      const existing = cur.proposals[id];
-      if (!existing) return { ok: false, code: 'unknown_proposal' };
-      cur.proposals[id] = {
-        ...existing,
-        build: {
-          ok: Boolean(input.ok),
-          totalBytes: Number.isFinite(Number(input.totalBytes)) ? Number(input.totalBytes) : 0,
-          treeRoot: typeof input.treeRoot === 'string' ? input.treeRoot.slice(0, 128) : '',
-          diagnostics: typeof input.diagnostics === 'string' ? input.diagnostics.slice(0, 4000) : '',
-          srcdoc: typeof input.srcdoc === 'string' ? input.srcdoc.slice(0, 96000) : '',
-          view: input.view && typeof input.view === 'object' ? input.view : null,
-        },
-        updatedAtMs: at,
-      };
-      return { ok: true, state: cur };
-    }
-
     if (input.action === 'acceptProposal') {
       const id = typeof input.id === 'string' ? input.id : '';
       const existing = cur.proposals[id];
@@ -254,12 +235,17 @@ export const definition = defineApplication({
     setLayout: defineCommand({ description: 'Switch workspace layout between side-by-side grid and single-window focus.', input: anyObj, topic: 'wm', command: 'setLayout' }),
     closeWindow: defineCommand({ description: 'Close a shared window.', input: anyObj, topic: 'wm', command: 'closeWindow' }),
     openProposal: defineCommand({ description: 'Open a branch-previewed agentic edit proposal with unified diff.', input: anyObj, topic: 'wm', command: 'openProposal' }),
-    attachProposalBuild: defineCommand({ description: 'Attach Oxc Wasm build diagnostics, chronolog-view/v1 card, and live preview srcdoc to a proposal.', input: anyObj, topic: 'wm', command: 'attachProposalBuild' }),
     acceptProposal: defineCommand({ description: 'Accept a proposal and bump live appRevision across all connected peers.', input: anyObj, topic: 'wm', command: 'acceptProposal' }),
     rejectProposal: defineCommand({ description: 'Reject a proposal without modifying shared app files.', input: anyObj, topic: 'wm', command: 'rejectProposal' }),
+    vfsWrite: defineCommand({ description: 'Write a UTF-8 file directly to the shared VFS.', input: anyObj, topic: 'vfs', command: 'writeFile' }),
+    vfsMkdir: defineCommand({ description: 'Create a directory in the shared VFS.', input: anyObj, topic: 'vfs', command: 'mkdir' }),
+    vfsDelete: defineCommand({ description: 'Delete a file or directory in the shared VFS.', input: anyObj, topic: 'vfs', command: 'delete' }),
   },
   queries: {
     wm: defineQuery({ description: 'All shared windows, active focus, layout, registered Wasm apps, and live edit proposals.', input: { anyOf: [{ type: 'null' }, anyObj] }, topic: 'wm', query: 'wm' }),
+    vfsRead: defineQuery({ description: 'Read a range of bytes/text from the shared VFS.', input: anyObj, topic: 'vfs', query: 'readRange' }),
+    vfsList: defineQuery({ description: 'List entries in a shared VFS directory.', input: anyObj, topic: 'vfs', query: 'readdir' }),
+    vfsStat: defineQuery({ description: 'Stat a path in the shared VFS.', input: anyObj, topic: 'vfs', query: 'stat' }),
   },
 });
 
