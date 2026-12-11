@@ -31,8 +31,20 @@ export interface ShareAgentsSharedState {
   mcpGrants: {
     configured: boolean;
     grants: Array<{ id: string; client_id: string; client_name: string; wrap_public_key: string }>;
-    connections: Array<{ grant_id: string; handle: string; label: string }>;
+    connections: Array<{ grant_id: string; handle: string; label: string; routine_wake?: RoutineWakeStatus }>;
   } | null;
+}
+
+/** A hosted MCP connection's Claude routine wake, as the page reports it (never its token). */
+interface RoutineWakeStatus {
+  configured: boolean;
+  enabled: boolean;
+  fireUrl: string | null;
+  lastFiredAt: number | null;
+  lastError: string | null;
+  firesLastHour: number;
+  maxFiresPerHour?: number;
+  pending: { dueAt: number } | null;
 }
 
 const canNativeShare = () => typeof navigator !== "undefined" && typeof navigator.share === "function";
@@ -548,6 +560,8 @@ export function createAgentsModal(
   // flight, live here so a rebuild between typing and clicking never resets the handle.
   const mcpHandleDrafts = new Map<string, string>();
   const mcpConnecting = new Set<string>();
+  const wakeUrlDrafts = new Map<string, string>();
+  const wakeOpen = new Set<string>();
   let joinViewMode: "prompt" | "cli" = "prompt";
   let countdownTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -840,6 +854,9 @@ export function createAgentsModal(
           } finally { if (!disposed) discBtn.disabled = false; }
         });
         actions.append(discBtn);
+        li.append(actions, routineWakeSection(grant.id, conn.routine_wake));
+        mcpList.append(li);
+        continue;
       } else if (api.agents?.canConnectMcp) {
         const defaultHandle = (grant.client_id || "assistant").toLowerCase().replace(/[^a-z0-9_-]/g, "").replace(/^[^a-z]+/, "") || "assistant";
         const handleInput = el("input", undefined, "input");
@@ -886,6 +903,65 @@ export function createAgentsModal(
       li.append(actions);
       mcpList.append(li);
     }
+  };
+
+  /**
+   * Wake a Claude routine when the owner writes on this page: the page sends the routine's API
+   * trigger a notice with no page content, and the routine reads the page through this connection.
+   */
+  const routineWakeSection = (grantId: string, wake: RoutineWakeStatus | undefined): HTMLElement => {
+    const box = el("details", undefined, "routine-wake");
+    box.open = wakeOpen.has(grantId);
+    box.addEventListener("toggle", () => { if (box.open) wakeOpen.add(grantId); else wakeOpen.delete(grantId); });
+    box.append(el("summary", "Wake a Claude routine"));
+    box.append(el("p", "When you write on this page, Tendriller fires the routine's API trigger with a notice that names the page, never what you wrote. At most 20 wakes an hour.", "muted"));
+    const status = wake?.configured
+      ? [wake.enabled ? "On" : "Off",
+        wake.lastFiredAt ? `last wake ${new Date(wake.lastFiredAt).toLocaleString()}` : "no wake yet",
+        wake.lastError ? `last error: ${wake.lastError}` : "",
+        wake.pending ? "a wake is waiting" : "",
+        `${wake.firesLastHour}/${wake.maxFiresPerHour ?? 20} this hour`].filter(Boolean).join(" · ")
+      : "Not set up.";
+    box.append(el("p", status, "muted"));
+    const url = el("input", undefined, "input");
+    url.type = "url"; url.placeholder = "https://api.anthropic.com/v1/claude_code/routines/trig_…/fire";
+    url.value = wakeUrlDrafts.get(grantId) ?? wake?.fireUrl ?? "";
+    url.setAttribute("aria-label", "Routine fire URL");
+    url.addEventListener("input", () => { wakeUrlDrafts.set(grantId, url.value); });
+    const token = el("input", undefined, "input");
+    token.type = "password"; token.autocomplete = "off"; token.placeholder = wake?.configured ? "Routine token (enter again to change)" : "Routine token";
+    token.setAttribute("aria-label", "Routine token");
+    url.style.width = token.style.width = "100%";
+    const row = el("div", undefined, "row");
+    const save = btn("Save", "btn sm primary"), test = btn("Send test wake", "btn sm"), remove = btn("Remove", "btn sm danger");
+    test.disabled = remove.disabled = !wake?.configured;
+    const call = async (method: string, suffix: string, body: unknown, done: string, busy: HTMLButtonElement) => {
+      busy.disabled = true;
+      try {
+        const res = await fetch(`${api.identity.base}_tendril/mcp/${encodeURIComponent(grantId)}/wake${suffix}`, {
+          method, credentials: "same-origin", cache: "no-store",
+          ...(body === undefined ? {} : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
+        });
+        const data = await res.json().catch(() => null) as { outcome?: string; error?: { message?: string } } | null;
+        if (!res.ok) throw Error(data?.error?.message || "Could not change the routine wake.");
+        if (suffix === "/test" && data?.outcome !== "fired") throw Error(`The routine did not take the test wake (${data?.outcome ?? "unknown"}).`);
+        if (method === "PUT" || method === "DELETE") { wakeUrlDrafts.delete(grantId); token.value = ""; }
+        if (!disposed) setStatus(done);
+        await refreshMcpGrants();
+      } catch (err) {
+        if (!disposed) setStatus(err instanceof Error ? err.message : "Could not change the routine wake.", true);
+        await refreshMcpGrants();
+      } finally { if (!disposed) busy.disabled = false; }
+    };
+    save.addEventListener("click", () => {
+      if (!url.value.trim() || !token.value) { setStatus("Enter the routine's fire URL and token.", true); return; }
+      void call("PUT", "", { fireUrl: url.value.trim(), token: token.value }, "Routine wake saved.", save);
+    });
+    test.addEventListener("click", () => { void call("POST", "/test", undefined, "Test wake sent.", test); });
+    remove.addEventListener("click", () => { void call("DELETE", "", undefined, "Routine wake removed.", remove); });
+    row.append(save, test, remove);
+    box.append(url, token, row);
+    return box;
   };
 
   const refreshMcpGrants = async () => {

@@ -43,6 +43,7 @@ import { getAccountEntitlements, quotaError } from './billing/entitlements';
 import { handlePage, pageAccessDenied } from './page';
 import { handleHomeDelegationInternal, nextFollowerDeadline, retryBehindFollowers } from "./home-delegation";
 import { handleGuardianInternal } from "./home-guardians";
+import { deliverRoutineWakes, nextRoutineWakeDeadline } from "./routine-wake";
 import { checkLogInvite, logBranchState, pageLogId, pageLogParanoid, sweepPageLogContent, closeLogSignalSocket, evictLogServiceHost, handleLogService, handleLogSignalMessage, handleOwnerLogProxy, isLogSignalSocket } from './log-service';
 import { pageIconUrl, serveIconBlob } from './page-icon';
 import { isEmojiIcon } from './pwa';
@@ -1476,6 +1477,9 @@ export class Tendril extends DurableObject<Env> {
     // A Home's following pages a push missed (home-delegation.ts)
     const followersDue = nextFollowerDeadline(this);
     if (followersDue !== null) times.push(followersDue);
+    // A hosted MCP connection's pending Claude routine wake (routine-wake.ts)
+    const wakeDue = nextRoutineWakeDeadline(this);
+    if (wakeDue !== null) times.push(wakeDue);
     if (lifetimeChangePending(this)) times.push(now + 5000);
     else if (expires !== null) times.push(expires);
     return this.alarms.ensure(Math.max(Math.min(...times) - this.skew, Date.now() + 1));
@@ -1496,6 +1500,8 @@ export class Tendril extends DurableObject<Env> {
       await expireRelays(this);
       try { await retryBehindFollowers(this); }
       catch (error) { console.error('Moving following pages remains pending', error); }
+      try { await deliverRoutineWakes(this); }
+      catch (error) { console.error('Routine wake delivery remains pending', error); }
       if (this.db.get<number>('next_cleanup', 0) <= this.now()) await this.cleanup();
       const expires = this.expiresAt();
       if (expires !== null && expires <= this.now() && !lifetimeChangePending(this)) await this.destroy();

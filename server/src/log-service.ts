@@ -63,6 +63,7 @@ import { centralAccessOffer, centralAccessStatus, handleCentralAccess, noteCentr
 import { catchUpTeamRoster, delegatedAccounts, delegationSummary, handleDelegationSourceLog, homeOfPage, noteHomeDelegation, rosterLogIdOfPage, scheduleHomeDelegationPush, HOME_DELEGATION_VIEW } from './home-delegation';
 import { TEAM_ROSTER_ALIAS, teamRosterLogId } from './team-roster';
 import { noteGuardianRequests } from './home-guardians';
+import { noteLogChanged } from './routine-wake';
 
 /** What this tier runs: every Log Service rule, on the page's own Durable Object. */
 export function logServiceCapabilities() {
@@ -994,7 +995,11 @@ export function logServiceHost(tendril: Tendril): LogServiceHost {
     });
     // Relayed signals go straight to the page's hibernating signal sockets
     const pushTo = host;
-    host.service.signalListener = (logId, signal) => { void pushSignal(tendril, pushTo, logId, signal); };
+    host.service.signalListener = (logId, signal) => {
+      void pushSignal(tendril, pushTo, logId, signal);
+      // The page log settled new facts: a routine wake checks them for owner writes (routine-wake.ts)
+      noteLogChanged(tendril, logId, signal);
+    };
     // A settled authority fact that changes a branch's release: served before the call returns
     host.service.authorityListener = (logId, change) => {
       if (logId !== tendril.db.get<string | null>(LOG_KEY, null)) return;

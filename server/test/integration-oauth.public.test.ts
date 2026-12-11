@@ -1,5 +1,5 @@
 import { agentPipe } from '../../docs/tutorial/shared/helpers/agent-pipe.mjs';
-import { beforeAll, expect, it } from 'vitest';
+import { beforeAll, expect, it, vi } from 'vitest';
 import { evictDurableObject } from 'cloudflare:test';
 import { env } from 'cloudflare:workers';
 import type { Env } from '../src/env';
@@ -893,4 +893,279 @@ it('hosted MCP discovers approved process routes, previews and commits a single 
   expect(sent.value, JSON.stringify(sent.body)).toMatchObject({ materialized: { outcome: 'accepted' } });
   expect((await call('page_proc_deliver', args)).value.opId).toBe(sent.value.opId);
   expect((await call('page_proc_list')).value.value).toEqual([input]);
+});
+
+// ── Server-sent Claude routine wake (server/src/routine-wake.ts) ──
+
+const FIRE_URL = 'https://api.anthropic.com/v1/claude_code/routines/trig_01ABCdefGHij/fire';
+const ROUTINE_TOKEN = 'sk-ant-oat01-' + 'Q'.repeat(48);
+const NOTES_MODULE = `export default {
+  reduce(state, tx, ctx) {
+    if (!ctx.can('writer', tx.author)) return { ok: false, code: 'writer_required' };
+    const notes = Array.isArray(state?.notes) ? state.notes : [];
+    if (tx.payload?.command !== 'putNote') return { ok: false, code: 'unknown_command' };
+    const note = tx.payload.arguments;
+    return { ok: true, state: { notes: [...notes.filter(n => n.id !== note.id), { id: note.id, text: String(note.text) }] } };
+  },
+  query(state) { return Array.isArray(state?.notes) ? state.notes : []; },
+};`;
+
+/** A page with a hosted MCP connection on its log (as the hosted MCP test above), and a mocked routine endpoint. */
+async function routineWakeFixture(t: { onTestFinished(fn: () => unknown): void }) {
+  const f = await hostFixture(), issued = await tokens(f);
+  const restore = await inDO(f.page.id, d => ({ OAUTH_CONFIG_JSON: d.env.OAUTH_CONFIG_JSON, OAUTH_SIGNING_JWK: d.env.OAUTH_SIGNING_JWK }));
+  await inDO(f.page.id, d => { d.env.OAUTH_CONFIG_JSON = f.settings.OAUTH_CONFIG_JSON; d.env.OAUTH_SIGNING_JWK = f.settings.OAUTH_SIGNING_JWK; });
+  t.onTestFinished(() => inDO(f.page.id, d => { Object.assign(d.env, restore); }));
+  const applicationId = f.page.application.id;
+  const hosted = await hostedOnLog(f, issued, {
+    imports: { 'app/notes': NOTES_MODULE },
+    topics: { notes: { module: 'app/notes', initialState: { notes: [] } } },
+    definition: defineApplication({
+      id: applicationId, version: '1',
+      commands: { putNote: defineCommand({ description: 'Save a note', topic: 'notes', command: 'putNote',
+        input: { type: 'object', properties: { id: { type: 'string' }, text: { type: 'string' } }, required: ['id', 'text'], additionalProperties: false } }) },
+      queries: { notes: defineQuery({ description: 'List notes', input: { type: 'null' }, topic: 'notes', query: 'notes' }) },
+    }),
+  });
+  t.onTestFinished(() => hosted.close());
+  const call = (name: string, args: Record<string, unknown> = {}) => mcpCall(f.settings, issued.access_token, name, { applicationId, ...args });
+  expect((await call('describe_application')).result.isError).not.toBe(true);
+  await hosted.keyHosted();
+
+  // Every request to the routine API answers from this queue; nothing reaches the network
+  const fires: { url: string; init: RequestInit }[] = [];
+  const replies: (() => Response)[] = [];
+  const original = globalThis.fetch;
+  const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input instanceof Request ? input.url : input);
+    if (url.startsWith('https://api.anthropic.com/')) {
+      fires.push({ url, init: init ?? {} });
+      const reply = replies.shift();
+      return reply ? reply() : new Response('{"error":"unexpected"}', { status: 418 });
+    }
+    return original(input, init);
+  });
+  t.onTestFinished(() => spy.mockRestore());
+
+  const wakePath = (suffix = '') => f.page.page_url + `_tendril/mcp/${issued.grantId}/wake${suffix}`;
+  const wake = (method: string, body?: unknown, suffix = '', headers: Record<string, string> = hosted.pageOwner) => request(wakePath(suffix), f.settings, {
+    method, headers: { ...headers, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  let n = 0;
+  /** The owner's device writes `count` notes (as the owner's account) and pushes them to the page log. */
+  const ownerWrites = async (count = 1) => {
+    for (let i = 0; i < count; i++) {
+      n++;
+      await hosted.owner.app.submit({ operationId: `owner-note-${n}`, updates: [{ topic: 'notes', command: 'putNote', input: { command: 'putNote', arguments: { id: `o${n}`, text: `secret owner text ${n}` } } }] });
+    }
+    await hosted.owner.app.sync();
+  };
+  const config = () => inDO(f.page.id, d => d.db.get<any>(`routine_wake:${issued.grantId}`, null));
+  const cursor = () => inDO(f.page.id, d => JSON.stringify(d.db.get('routine_wake_cursor', null)));
+  const until = async (what: () => Promise<boolean>, label: string) => {
+    for (let i = 0; i < 250; i++) { if (await what()) return; await new Promise(r => setTimeout(r, 20)); }
+    throw new Error(`timed out waiting for ${label}`);
+  };
+  /** Past the coalescing window, run the page's alarm. */
+  const alarm = async (ms = 2_500) => { await advance(f.page.id, ms); await inDO(f.page.id, d => d.alarm()); };
+  return { f, issued, hosted, call, fires, replies, wake, ownerWrites, config, cursor, until, alarm };
+}
+
+const fired = (session = 'session_01abc') => () => Response.json({ type: 'routine_fire', claude_code_session_id: session, claude_code_session_url: 'https://claude.ai/code/' + session });
+
+it('routine wake config is owner-only, validated, sealed at rest, never returned, refused on paranoid pages, and goes with its connection', async t => {
+  const w = await routineWakeFixture(t);
+  expect(await (await w.wake('GET')).json()).toMatchObject({ configured: false, enabled: false, fireUrl: null });
+  for (const fireUrl of [
+    'http://api.anthropic.com/v1/claude_code/routines/trig_01ABCdefGHij/fire',
+    'https://api.anthropic.com/v1/claude_code/routines/trig_01ABCdefGHij/fire?x=1',
+    'https://api.anthropic.com/v1/claude_code/routines/trig_01ABCdefGHij/fire#x',
+    'https://user:pw@api.anthropic.com/v1/claude_code/routines/trig_01ABCdefGHij/fire',
+    'https://api.anthropic.com.evil.test/v1/claude_code/routines/trig_01ABCdefGHij/fire',
+    'https://api.anthropic.com/v1/claude_code/routines/trig_short/fire',
+    'https://api.anthropic.com/v1/claude_code/routines/trig_01ABCdefGHij/fire/',
+    'https://api.anthropic.com/v1/claude_code/routines/trig_01ABC%2FdefGHij/fire',
+    42,
+  ]) {
+    const res = await w.wake('PUT', { fireUrl, token: ROUTINE_TOKEN });
+    expect(res.status, String(fireUrl)).toBe(400);
+    expect(await res.json()).toMatchObject({ error: { code: 'routine_fire_url_invalid' } });
+  }
+  for (const token of ['short-token', 'sk-ant-oat01-' + 'Q'.repeat(20) + ' ' + 'Q'.repeat(20), 'x'.repeat(513), 'sk-ant-oat01-' + 'Q'.repeat(40) + '\n', null]) {
+    const res = await w.wake('PUT', { fireUrl: FIRE_URL, token });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ error: { code: 'routine_token_invalid' } });
+  }
+  // Not the owner: refused
+  const stranger = await w.wake('PUT', { fireUrl: FIRE_URL, token: ROUTINE_TOKEN }, '', {});
+  expect(stranger.status).toBeGreaterThanOrEqual(400);
+  expect(stranger.status).not.toBe(200);
+  // A grant this page has no connection for
+  const unknown = await request(w.f.page.page_url + '_tendril/mcp/nosuchgrant/wake', w.f.settings, {
+    method: 'PUT', headers: { ...w.hosted.pageOwner, 'Content-Type': 'application/json' }, body: JSON.stringify({ fireUrl: FIRE_URL, token: ROUTINE_TOKEN }) });
+  expect(unknown.status).toBe(404);
+  expect(await w.config()).toBeNull();
+
+  const put = await w.wake('PUT', { fireUrl: FIRE_URL, token: ROUTINE_TOKEN });
+  expect(put.status, await put.clone().text()).toBe(200);
+  const shown = await put.text();
+  expect(shown).not.toContain(ROUTINE_TOKEN);
+  expect(JSON.parse(shown)).toMatchObject({ configured: true, enabled: true, fireUrl: FIRE_URL, lastError: null, firesLastHour: 0, pending: null });
+  const status = await (await w.wake('GET')).text();
+  expect(status).not.toContain(ROUTINE_TOKEN);
+  expect(status).not.toContain('sealedToken');
+  const listed = await (await request(w.f.page.page_url + '_tendril/mcp/grants', w.f.settings, { headers: w.hosted.pageOwner })).text();
+  expect(listed).not.toContain(ROUTINE_TOKEN);
+  expect(JSON.parse(listed).connections[0].routine_wake).toMatchObject({ configured: true, enabled: true });
+  // At rest only sealed
+  const stored = await inDO(w.f.page.id, d => d.db.all<{ k: string; v: string }>('SELECT k, v FROM meta').filter(row => row.v.includes(ROUTINE_TOKEN)).map(row => row.k));
+  expect(stored).toEqual([]);
+  expect((await w.config()).sealedToken).toMatch(/^enc:v1:/u);
+
+  // An owner-started test fire, with the routine API's headers and no page content
+  w.replies.push(fired('session_test'));
+  const tested = await w.wake('POST', undefined, '/test');
+  expect(tested.status, await tested.clone().text()).toBe(200);
+  expect(await tested.json()).toMatchObject({ outcome: 'fired', lastSessionId: 'session_test', firesLastHour: 1 });
+  expect(w.fires).toHaveLength(1);
+  const headers = new Headers(w.fires[0]!.init.headers);
+  expect(w.fires[0]!.url).toBe(FIRE_URL);
+  expect(headers.get('authorization')).toBe('Bearer ' + ROUTINE_TOKEN);
+  expect(headers.get('anthropic-version')).toBe('2023-06-01');
+  expect(w.fires[0]!.init.redirect).toBe('manual');
+
+  // Paranoid: hosted MCP is off, and so is setting or testing a wake
+  await w.hosted.owner.app.setAdmissionMode('approval');
+  const paranoid = await w.wake('PUT', { fireUrl: FIRE_URL, token: ROUTINE_TOKEN });
+  expect(paranoid.status).toBe(403);
+  expect(await paranoid.json()).toMatchObject({ error: { code: 'paranoid_hosted_mcp' } });
+  expect((await w.wake('POST', undefined, '/test')).status).toBe(403);
+  await w.hosted.owner.app.setAdmissionMode('attested');
+
+  // DELETE removes it; disconnecting the connection removes it too
+  expect(await (await w.wake('DELETE')).json()).toEqual({ removed: true });
+  expect(await w.config()).toBeNull();
+  expect((await w.wake('PUT', { fireUrl: FIRE_URL, token: ROUTINE_TOKEN })).status).toBe(200);
+  const gone = await request(w.f.page.page_url + `_tendril/mcp/${w.issued.grantId}`, w.f.settings, { method: 'DELETE', headers: w.hosted.pageOwner });
+  expect(gone.status).toBe(200);
+  expect(await w.config()).toBeNull();
+  expect(await inDO(w.f.page.id, d => d.db.get('routine_wake_index', null))).toBeNull();
+  expect((await w.wake('GET')).status).toBe(404);
+  expect(w.fires).toHaveLength(1);
+});
+
+it('routine wake fires once for a burst of owner writes, never for the hosted connection\'s own writes, and carries no page content', async t => {
+  const w = await routineWakeFixture(t);
+  expect((await w.wake('PUT', { fireUrl: FIRE_URL, token: ROUTINE_TOKEN })).status).toBe(200);
+
+  // The hosted MCP connection writes: no wake
+  const before = await w.cursor();
+  const wrote = await w.call('call_application_command', { command: 'putNote', input: { id: 'h1', text: 'from hosted MCP' }, operationId: 'hosted-1' });
+  expect(wrote.value, JSON.stringify(wrote.body)).toMatchObject({ materialized: { outcome: 'accepted' } });
+  await w.until(async () => (await w.cursor()) !== before, 'the check of the hosted write');
+  expect((await w.config()).pending).toBeNull();
+  await w.alarm();
+  expect(w.fires).toHaveLength(0);
+
+  // Three owner writes in a burst: one pending wake, one fire after the coalescing window.
+  // (Replies are queued before the write: the page's own alarm may fire first.)
+  w.replies.push(fired('session_burst'));
+  await w.ownerWrites(3);
+  await w.until(async () => (await w.config())?.pending !== null || w.fires.length > 0, 'the owner write to mark the wake pending');
+  const pending = (await w.config()).pending;
+  if (pending) {
+    expect(pending.mark).toMatch(/^app:\d+$/u);
+    // Due once the coalescing window has passed, not before
+    const left = pending.dueAt - await inDO(w.f.page.id, d => d.now());
+    expect(left).toBeLessThanOrEqual(2_000);
+  }
+  await w.alarm();
+  expect(w.fires).toHaveLength(1);
+  const text = JSON.parse(String(w.fires[0]!.init.body)).text as string;
+  expect(text).toContain(`(${w.f.page.id})`);
+  expect(text).toContain('agent_feed');
+  expect(text).toMatch(/Wake id: [0-9a-f]{64}\.$/u);
+  expect(text).not.toContain('secret owner text');
+  expect(text).not.toContain('from hosted MCP');
+  expect(await w.config()).toMatchObject({ pending: null, lastSessionId: 'session_burst', lastError: null, enabled: true });
+  expect((await w.config()).lastFiredAt).toEqual(expect.any(Number));
+  // Nothing further waits
+  await w.alarm();
+  expect(w.fires).toHaveLength(1);
+  const status = await (await w.wake('GET')).json() as Record<string, unknown>;
+  expect(status).toMatchObject({ configured: true, enabled: true, lastSessionId: 'session_burst', firesLastHour: 1, pending: null });
+});
+
+it('routine wake retries a 429 at Retry-After, backs off a 5xx, disables on 401 and holds to its hourly cap', async t => {
+  const w = await routineWakeFixture(t);
+  expect((await w.wake('PUT', { fireUrl: FIRE_URL, token: ROUTINE_TOKEN })).status).toBe(200);
+  const now = () => inDO(w.f.page.id, d => d.now());
+
+  // 429: still pending, retried at Retry-After (replies are queued first: the page's own alarm may fire)
+  w.replies.push(() => new Response('{}', { status: 429, headers: { 'Retry-After': '120' } }));
+  await w.ownerWrites();
+  await w.until(async () => (await w.config())?.pending !== null, 'a pending wake');
+  await w.alarm();
+  expect(w.fires).toHaveLength(1);
+  let c = await w.config();
+  expect(c.lastError).toBe('rate_limited');
+  expect(c.pending.dueAt - await now()).toBeGreaterThan(110_000);
+  expect(c.pending.dueAt - await now()).toBeLessThanOrEqual(120_000);
+  // The page's alarm is set for it
+  expect(await inDO(w.f.page.id, async d => (await d.ctx.storage.getAlarm())! + d.skew)).toBeLessThanOrEqual(c.pending.dueAt);
+  await w.alarm(60_000);
+  expect(w.fires).toHaveLength(1);
+  // 500: backed off 15 s, then fired
+  w.replies.push(() => new Response('oops', { status: 500 }));
+  await w.alarm(61_000);
+  expect(w.fires).toHaveLength(2);
+  c = await w.config();
+  expect(c).toMatchObject({ lastError: 'server_error_500', enabled: true, pending: { tries: 1 } });
+  expect(c.pending.dueAt - await now()).toBeGreaterThan(14_000);
+  expect(c.pending.dueAt - await now()).toBeLessThanOrEqual(15_000);
+  w.replies.push(fired('session_retry'));
+  await w.alarm(16_000);
+  expect(w.fires).toHaveLength(3);
+  expect(await w.config()).toMatchObject({ pending: null, lastSessionId: 'session_retry', lastError: null });
+  // The three tries carried the same wake id
+  const ids = w.fires.map(fire => /Wake id: ([0-9a-f]{64})/u.exec(JSON.parse(String(fire.init.body)).text)![1]);
+  expect(new Set(ids).size).toBe(1);
+
+  // The hourly cap: a full hour keeps the wake pending until a slot frees, and refuses a test fire
+  const full = await now();
+  await inDO(w.f.page.id, d => {
+    const key = `routine_wake:${w.issued.grantId}`;
+    d.db.set(key, { ...d.db.get<any>(key, null), fires: Array.from({ length: 20 }, (_, i) => full - 50 * 60_000 + i) });
+  });
+  const capped = await w.wake('POST', undefined, '/test');
+  expect(capped.status).toBe(429);
+  expect(await capped.json()).toMatchObject({ error: { code: 'routine_wake_rate_limited' } });
+  await w.ownerWrites();
+  await w.until(async () => (await w.config())?.pending !== null, 'a pending wake under the cap');
+  await w.alarm();
+  expect(w.fires).toHaveLength(3);
+  c = await w.config();
+  expect(c.pending.dueAt).toBe(full - 50 * 60_000 + 60 * 60_000 + 1);
+  w.replies.push(fired('session_after_cap'));
+  await w.alarm(11 * 60_000);
+  expect(w.fires).toHaveLength(4);
+  expect(await w.config()).toMatchObject({ pending: null, lastSessionId: 'session_after_cap' });
+
+  // 401: disabled, still configured; owner writes no longer wake it until the owner sets it again
+  w.replies.push(() => new Response('{}', { status: 401 }));
+  await w.ownerWrites();
+  await w.until(async () => (await w.config())?.pending !== null || w.fires.length === 5, 'a pending wake before 401');
+  await w.alarm();
+  expect(w.fires).toHaveLength(5);
+  expect(await w.config()).toMatchObject({ enabled: false, pending: null, lastError: 'unauthorized' });
+  expect(await (await w.wake('GET')).json()).toMatchObject({ configured: true, enabled: false, lastError: 'unauthorized' });
+  const before = await w.cursor();
+  await w.ownerWrites();
+  await new Promise(r => setTimeout(r, 200));
+  expect((await w.config()).pending).toBeNull();
+  await w.alarm();
+  expect(w.fires).toHaveLength(5);
+  expect(await w.cursor()).toBe(before);
+  // Set again: enabled, its error cleared
+  expect(await (await w.wake('PUT', { fireUrl: FIRE_URL, token: ROUTINE_TOKEN })).json()).toMatchObject({ enabled: true, lastError: null });
 });

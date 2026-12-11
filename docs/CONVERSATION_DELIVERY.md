@@ -601,3 +601,42 @@ it distinguishes initial history, accepted handoffs, and completed receipts
 across revisions and restarts. A 2xx confirms only that the endpoint accepted the handoff; the receiving
 host still needs a qualified way to resume the intended conversation or
 record a reply. Do not send private content to an unapproved webhook.
+
+### Server-sent routine wake
+
+A Claude routine (Claude Code or Claude Duet) keeps no process between its
+turns, so it cannot hold the page's signal stream open. When the routine
+reaches the page through a hosted MCP connection, the page owner can have
+Tendriller's server wake it instead: in the page's **Agents** panel, **Hosted MCP** tab, open
+**Wake a Claude routine** under the connected grant and enter the routine's API
+trigger fire URL (`https://api.anthropic.com/v1/claude_code/routines/trig_…/fire`)
+and its token. The same is `PUT _tendril/mcp/<grant>/wake` with
+`{"fireUrl", "token"}` on the page origin (owner only; `GET` answers the
+status, `DELETE` removes it, `POST …/wake/test` sends one fire now). The token
+is kept only sealed at rest and is never returned; a host without
+`OAUTH_CONFIG_KEY` or `HOST_ATTESTATION_KEY` refuses to store it
+(`routine_wake_key_missing`). A paranoid page, which turns hosted MCP off,
+refuses it too, and removing the connection removes its wake.
+
+The wake is content-free: no page text leaves Tendriller. When the page log
+settles new entries, the page reads only who signed each one (the envelope's
+author key) and maps it to an account through the log's authority registers;
+it decrypts nothing. Entries signed by a device of the page owner's account
+mark the wake pending, so any owner write wakes the routine, not only chat:
+the routine filters with `agent_feed` (or `read_application_events`).
+Writes by the hosted connection itself (`mcp:<grant>`), by granted agents
+(`agent:<id>`), by other accounts or by unattested devices never wake it.
+Owner writes within two seconds share one fire. The fire text names the page
+and a stable wake id (a hash of the page, the grant and the write that
+triggered it), so a woken run can recognize a repeat; the fire API has no
+idempotency key.
+
+A wake fires at most 20 times in a rolling hour; past that it stays pending
+until a slot frees. A 429 is retried at its `Retry-After` (at most an hour), a
+5xx or network failure backs off from 15 seconds up to an hour, and a 400
+(including a paused routine), 401, 403 or 404 turns the wake off with its
+error shown until the owner saves it again. A successful fire only starts the
+routine's run; it does not establish same-conversation delivery. Report idle
+wake as working only after the
+[two-request rehearsal](#two-request-same-conversation-rehearsal) passes with
+the routine itself answering both requests on the page.

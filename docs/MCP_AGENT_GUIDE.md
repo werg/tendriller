@@ -176,7 +176,12 @@ If this host supports only an on-demand inbox, verify a fresh event in it and
 report that it does not wake the conversation.
 Inspect this session's existing-thread execution capability; the hosted MCP
 connection has no subscription or push route, and reauthentication and refused
-host admission are separate failures. The `open_tendriller_inbox` card supports an
+host admission are separate failures. For a Claude routine, the page owner can
+give the connection a [server-sent routine wake](CONVERSATION_DELIVERY.md#server-sent-routine-wake):
+Tendriller fires the routine's API trigger, with no page content, when the
+owner writes on the page (at most 20 times an hour); the woken run reads
+`agent_feed` and answers on the page. Report idle wake only after the
+two-request rehearsal passes. The `open_tendriller_inbox` card supports an
 explicit user action where available. A card, native owner or event waiter does
 not establish future wake.
 For Codex, verify injection into the same currently active turn through the

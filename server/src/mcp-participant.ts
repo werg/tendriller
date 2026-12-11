@@ -39,6 +39,7 @@ import { mcpOAuth, REQUEST_LIMIT, requireScope, string, UNPORTED_TOOLS, type Mcp
 import { pageLogId, pageLogParanoid } from './log-service';
 import { pageDefinition } from './log-definition';
 import { requireWritesOpen } from './service-state';
+import { handleRoutineWake, removeRoutineWake, routineWakeStatus } from './routine-wake';
 import { notifySetupChanged } from './setup-watch';
 import type { Tendril } from './tendril';
 import { canConsumeMcpCall, getAccountEntitlements, quotaError, recordAccountUsage } from './billing/entitlements';
@@ -249,6 +250,8 @@ export async function handlePageMcp(t: Tendril, req: Request, sub: string, princ
       capabilities: readStoredCapabilities(row),
       created_at: row.created_at,
       updated_at: row.updated_at,
+      // Its Claude routine wake, if the owner gave it one (never its token)
+      routine_wake: routineWakeStatus(t, row.grant_id),
     }));
     return json({ configured: Boolean(oauth), grants, connections, application: selectedApplication(t) });
   }
@@ -317,6 +320,10 @@ export async function handlePageMcp(t: Tendril, req: Request, sub: string, princ
     return json({ connected: true, grant_id: grantId, agent_id: `mcp:${grantId}`, handle, bio, public_key: publicKey, label, capabilities }, 201);
   }
 
+  // A connection's Claude routine wake (routine-wake.ts)
+  const wakeMatch = /^mcp\/([A-Za-z0-9_-]{1,128})\/wake(\/test)?$/.exec(sub);
+  if (wakeMatch) return handleRoutineWake(t, req, wakeMatch[1]!, wakeMatch[2] ? 'test' : 'wake', accountId, () => refuseParanoidPage(t));
+
   const delMatch = /^mcp\/([A-Za-z0-9_-]{1,128})$/.exec(sub);
   if (delMatch && m === 'DELETE') {
     const grantId = delMatch[1];
@@ -325,6 +332,7 @@ export async function handlePageMcp(t: Tendril, req: Request, sub: string, princ
     t.transaction(() => {
       t.db.run('DELETE FROM mcp_connections WHERE grant_id=?', grantId);
       deleteHostedDevice(t, grantId);
+      removeRoutineWake(t, grantId);
       reconcilePrimaryAgent(t);
       addActivity(t, { kind: 'mcp_disconnect', summary: `Disconnected hosted MCP agent @${row.handle}`, by: `owner:${accountId}` });
       t.afterCommit(() => { notifyRosterChanged(t); notifySetupChanged(t); });
