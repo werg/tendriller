@@ -67,7 +67,7 @@
     "@chronolog/authority": "file:test/artifacts/chronolog-authority-3472c762.tgz",
     "@chronolog/pack": "file:test/artifacts/chronolog-pack-3472c762.tgz",
     "@chronolog/peer-session": "file:test/artifacts/chronolog-peer-session-3472c762.tgz",
-    "@chronolog/wasm-os": "^0.4.0",
+    "@chronolog/wasm-os": "^0.5.0",
     "@cloudflare/vitest-plugin": "^1.8.1",
     "@cloudflare/workers-types": "^5.20261113.1",
     "@playwright/test": "^1.65.0",

@@ -128,6 +128,7 @@ export async function ensureWasmOsTopic(app, {
   domain = 'os',
   drive = 'vfs',
   claimedAccounts = false,
+  anonymousNames = 'generated',
   installBuilder = true,
   installSdk = true,
   tools = [],
@@ -139,7 +140,7 @@ export async function ensureWasmOsTopic(app, {
   const topic = osTopic(name);
 
   if (!app.session.authority?.latest().registers.bindings?.has(topic)) {
-    await createOs(app, { name, domain, drive, claimedAccounts });
+    await createOs(app, { name, domain, drive, claimedAccounts, anonymousNames });
   }
   const tendrilBuildPath = join(artifactsDir, 'tendril-build.wasm');
   if (installBuilder && existsSync(tendrilBuildPath)) {
@@ -294,6 +295,7 @@ export async function provisionDeclarativeSandbox(app, spec, { callerDir = null 
     domain,
     drive,
     claimedAccounts: Boolean(spec.claimedAccounts),
+    anonymousNames: spec.anonymousNames === 'allow' ? 'allow' : 'generated',
     installBuilder: spec.installBuilder !== false,
     installSdk: spec.installSdk !== false,
     tools: Array.isArray(spec.tools) ? spec.tools : [],
