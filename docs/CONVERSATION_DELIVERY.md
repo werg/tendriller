@@ -610,7 +610,11 @@ reaches the page through a hosted MCP connection, the page owner can have
 Tendriller's server wake it instead: in the page's **Agents** panel, **Hosted MCP** tab, open
 **Wake a Claude routine** under the connected grant and enter the routine's API
 trigger fire URL (`https://api.anthropic.com/v1/claude_code/routines/trig_…/fire`)
-and its token. The same is `PUT _tendril/mcp/<grant>/wake` with
+and its token. Both can be pasted together into either box, and the page
+splits them. Anthropic makes the token only in the routine's web editor
+(claude.ai/code/routines: Edit, Trigger +, API, Generate token), and the fire
+endpoint refuses a call without it, so this one paste is the owner's only
+manual step. The same is `PUT _tendril/mcp/<grant>/wake` with
 `{"fireUrl", "token"}` on the page origin (owner only; `GET` answers the
 status, `DELETE` removes it, `POST …/wake/test` sends one fire now). The token
 is kept only sealed at rest and is never returned; a host without

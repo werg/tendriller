@@ -923,6 +923,15 @@ export function createAgentsModal(
         `${wake.firesLastHour}/${wake.maxFiresPerHour ?? 20} this hour`].filter(Boolean).join(" · ")
       : "Not set up.";
     box.append(el("p", status, "muted"));
+    const steps = el("ol", undefined, "muted");
+    for (const text of [
+      "Open your routine on claude.ai and choose Edit.",
+      "Choose Trigger +, then API, then Generate token.",
+      "Copy the fire URL and the token, and paste them below. Both can go in one box, and the page splits them.",
+    ]) steps.append(el("li", text));
+    const routinesLink = el("a", "Open routines on claude.ai", "btn sm");
+    routinesLink.href = "https://claude.ai/code/routines"; routinesLink.target = "_blank"; routinesLink.rel = "noopener noreferrer";
+    box.append(steps, routinesLink);
     const url = el("input", undefined, "input");
     url.type = "url"; url.placeholder = "https://api.anthropic.com/v1/claude_code/routines/trig_…/fire";
     url.value = wakeUrlDrafts.get(grantId) ?? wake?.fireUrl ?? "";
@@ -932,6 +941,19 @@ export function createAgentsModal(
     token.type = "password"; token.autocomplete = "off"; token.placeholder = wake?.configured ? "Routine token (enter again to change)" : "Routine token";
     token.setAttribute("aria-label", "Routine token");
     url.style.width = token.style.width = "100%";
+    // Accept the fire URL and the token pasted together into either box: the routine page shows
+    // them side by side, so one copy of both is the common case.
+    const takePaste = (event: ClipboardEvent) => {
+      const parts = splitRoutineWakePaste(event.clipboardData?.getData("text") ?? "");
+      if (!parts.fireUrl && !parts.token) return;
+      if (parts.fireUrl && parts.token || event.target === url && parts.token || event.target === token && parts.fireUrl) {
+        event.preventDefault();
+        if (parts.fireUrl) { url.value = parts.fireUrl; wakeUrlDrafts.set(grantId, parts.fireUrl); }
+        if (parts.token) token.value = parts.token;
+      }
+    };
+    url.addEventListener("paste", takePaste);
+    token.addEventListener("paste", takePaste);
     const row = el("div", undefined, "row");
     const save = btn("Save", "btn sm primary"), test = btn("Send test wake", "btn sm"), remove = btn("Remove", "btn sm danger");
     test.disabled = remove.disabled = !wake?.configured;
@@ -1660,4 +1682,14 @@ export function createDiagnosticsModal(api: RuntimeApi, shared: ShareAgentsShare
     },
     dispose() { disposed = true; offErrors(); offBroadcasts(); },
   };
+}
+
+const ROUTINE_FIRE_URL_IN_TEXT = /https:\/\/api\.anthropic\.com\/v1\/claude_code\/routines\/trig_[A-Za-z0-9]{8,64}\/fire/;
+const ROUTINE_TOKEN_IN_TEXT = /sk-ant-[A-Za-z0-9_-]{16,500}/;
+
+/** Find a routine fire URL and a routine token in pasted text, so both can be pasted at once. */
+export function splitRoutineWakePaste(text: string): { fireUrl?: string; token?: string } {
+  const fireUrl = text.match(ROUTINE_FIRE_URL_IN_TEXT)?.[0];
+  const token = text.match(ROUTINE_TOKEN_IN_TEXT)?.[0];
+  return { ...(fireUrl ? { fireUrl } : {}), ...(token ? { token } : {}) };
 }
