@@ -210,6 +210,14 @@ export async function buildPublicArtifacts() {
     'data-explorer.continuation.json',
     'life-sim.continuation.wasm',
     'life-sim.continuation.json',
+    'kilo.continuation.wasm',
+    'kilo.continuation.json',
+    'calc-grid.continuation.wasm',
+    'calc-grid.continuation.json',
+    'canvas-diagram.continuation.wasm',
+    'canvas-diagram.continuation.json',
+    'chip8.continuation.wasm',
+    'chip8.continuation.json',
   ]) {
     const src = join(wasmOsSource, 'artifacts', artifact);
     if (!existsSync(src)) continue;

@@ -61,9 +61,13 @@ export const DESKTOP_SANDBOX = Object.freeze({
   apps: [
     { name: 'tui-repl', kind: 'tui' },
     { name: 'tui-edit', kind: 'tui' },
+    { name: 'kilo', kind: 'tui' },
     { name: 'canvas-paint', kind: 'canvas' },
     { name: 'data-explorer', kind: 'view' },
     { name: 'life-sim', kind: 'canvas' },
+    { name: 'chip8', kind: 'canvas' },
+    { name: 'calc-grid', kind: 'canvas' },
+    { name: 'canvas-diagram', kind: 'canvas' },
   ],
 });
 

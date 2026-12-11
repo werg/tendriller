@@ -309,7 +309,7 @@ export function createOsBridge(session, {
       const res = await queryWithView(procTopic, { query: 'list', arguments: {} }).catch(() => null);
       return res?.procs ?? {};
     },
-    async spawn({ pid, descriptorRef, tty = null, maxFuel = 2_000_000, quantumFuel = 500_000, args = [], env = {} }) {
+    async spawn({ pid, descriptorRef, tty = null, maxFuel = 4_000_000, quantumFuel = 2_000_000, args = [], env = {} }) {
       await procSubmit([{
         topic: procTopic,
         command: 'spawn',

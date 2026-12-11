@@ -15,6 +15,11 @@
       "maxLength": 200,
       "default": "Chronolog Desktop",
       "description": "Workspace name shown in the top bar"
+    },
+    "demoMode": {
+      "type": "boolean",
+      "default": false,
+      "description": "Auto-launch the interactive public demo workspace (Canvas Paint, Game of Life, Local Shell) on arrival"
     }
   },
   "page": {

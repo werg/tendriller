@@ -1,0 +1,124 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { imports } from '../../docs/tutorial/templates/desktop/domain.mjs';
+
+let loads = 0;
+
+async function loadWm() {
+  const stub = `const defineApplicationReducer = spec => ({
+    reduce: (state, tx, ctx) => {
+      const cmd = tx?.payload?.command;
+      const entry = spec.commands?.[cmd];
+      if (!entry) return { ok: false, code: 'unknown_command' };
+      return entry.run(state, tx.payload.arguments, tx, ctx);
+    },
+    query: (state, req, ctx) => spec.queries?.[req?.query ?? 'wm']?.run(state, req?.arguments ?? {}, ctx) ?? null,
+  });`;
+  const source = imports['app/wm']
+    .replace("import { defineReducer as defineApplicationReducer } from 'chronolog/reducer';", stub);
+  const mod = await import(`data:text/javascript,${encodeURIComponent(`${source}\n// load ${++loads}`)}`);
+  return mod.default;
+}
+
+async function loadVfs() {
+  const reached = [];
+  globalThis.__desktopVfsStub = {
+    reduce(state, tx, ctx) {
+      if (!ctx.can('writer', tx.author)) return { ok: false, code: 'writer_required' };
+      reached.push(tx.payload);
+      return { ok: true, state: { treeRoot: 'cas:x', ...(state ?? {}) }, events: [] };
+    },
+    query: () => null,
+    describe: () => ({ commands: [], queries: [] }),
+  };
+  const source = imports['app/vfs']
+    .replace("import { vfsComponent } from 'chronolog/vfs';", 'const vfsComponent = globalThis.__desktopVfsStub;')
+    .replace("import { componentProgram } from 'chronolog/reducer';", 'const componentProgram = c => c;');
+  const mod = await import(`data:text/javascript,${encodeURIComponent(`${source}\n// load ${++loads}`)}`);
+  return { vfs: mod.default, reached };
+}
+
+const ctx = ({ admin = false, topics = {} } = {}) => ({
+  can: (cap, actor) => cap === 'administrator' ? admin : false,
+  topic: name => topics[name],
+});
+
+const tx = (author, command, args = {}, at = 10_000, opId = 'op-1') => ({
+  author,
+  account: author,
+  authorTimestampMs: at,
+  opId,
+  payload: { command, arguments: args },
+});
+
+test('desktop wm guardrails protect pinned windows, enforce owner-only close, rate-limit proposals, and support admin demoLock + resetDemo', async () => {
+  const wm = await loadWm();
+  let state = null;
+
+  // Non-admin cannot registerApp, setDemoLock, or resetDemo
+  assert.equal(wm.reduce(state, tx('bob', 'registerApp', { name: 'chip8', descriptorRef: 'cas:sha256-' + 'a'.repeat(64) }), ctx()).code, 'wm:admin_only');
+  assert.equal(wm.reduce(state, tx('bob', 'setDemoLock', { lockLiveApp: true }), ctx()).code, 'wm:admin_only');
+  assert.equal(wm.reduce(state, tx('bob', 'resetDemo', {}), ctx()).code, 'wm:admin_only');
+
+  // Admin opens a pinned starter window
+  let res = wm.reduce(state, tx('admin', 'openWindow', { id: 'win-starter', title: 'Canvas Demo', kind: 'canvas', pinned: true }), ctx({ admin: true }));
+  assert.equal(res.ok, true);
+  state = res.state;
+  assert.equal(state.windows['win-starter'].pinned, true);
+
+  // Guest cannot close admin's pinned window
+  assert.equal(wm.reduce(state, tx('bob', 'closeWindow', { id: 'win-starter' }), ctx()).code, 'wm:pinned_window');
+
+  // Bob opens a window (non-admin pinned flag is ignored); Alice cannot close Bob's window; Bob can close his own
+  res = wm.reduce(state, tx('bob', 'openWindow', { id: 'win-bob', title: 'Bob Canvas', kind: 'canvas', pinned: true }), ctx());
+  assert.equal(res.ok, true);
+  state = res.state;
+  assert.equal(state.windows['win-bob'].pinned, false);
+  assert.equal(wm.reduce(state, tx('alice', 'closeWindow', { id: 'win-bob' }), ctx()).code, 'wm:not_window_owner');
+
+  // Per-user window cap (10 windows max for non-admin)
+  for (let i = 1; i < 10; i++) {
+    res = wm.reduce(state, tx('bob', 'openWindow', { id: `win-bob-${i}`, kind: 'terminal' }), ctx());
+    assert.equal(res.ok, true);
+    state = res.state;
+  }
+  assert.equal(wm.reduce(state, tx('bob', 'openWindow', { id: 'win-bob-over', kind: 'terminal' }), ctx()).code, 'wm:window_limit');
+
+  // Proposal cooldown & demoLock
+  res = wm.reduce(state, tx('bob', 'openProposal', { id: 'prop-1', title: 'First' }, 10_000), ctx());
+  assert.equal(res.ok, true);
+  state = res.state;
+  assert.equal(wm.reduce(state, tx('bob', 'openProposal', { id: 'prop-2', title: 'Too fast' }, 10_500), ctx()).code, 'wm:rate_limited');
+  res = wm.reduce(state, tx('bob', 'openProposal', { id: 'prop-2', title: 'After cooldown' }, 13_000), ctx());
+  assert.equal(res.ok, true);
+  state = res.state;
+
+  // Admin locks live demo -> non-admin cannot acceptProposal, admin can
+  state = wm.reduce(state, tx('admin', 'setDemoLock', { lockLiveApp: true }), ctx({ admin: true })).state;
+  assert.equal(wm.reduce(state, tx('bob', 'acceptProposal', { id: 'prop-1' }), ctx()).code, 'wm:demo_locked');
+  res = wm.reduce(state, tx('admin', 'acceptProposal', { id: 'prop-1' }), ctx({ admin: true }));
+  assert.equal(res.ok, true);
+  state = res.state;
+
+  // Admin resetDemo preserves pinned windows and accepted proposals while clearing unpinned clutter
+  res = wm.reduce(state, tx('admin', 'resetDemo', {}), ctx({ admin: true }));
+  assert.equal(res.ok, true);
+  state = res.state;
+  assert.ok(state.windows['win-starter']);
+  assert.equal(state.windows['win-bob'], undefined);
+  assert.ok(state.proposals['prop-1']);
+  assert.equal(state.proposals['prop-2'], undefined);
+});
+
+test('desktop vfs guardrails block /system writes, oversized blobs, and /shared/app writes under demoLock', async () => {
+  const { vfs } = await loadVfs();
+  const write = (author, path, text, opts = {}) =>
+    vfs.reduce(null, { author, opId: 'op-vfs', payload: { action: 'writeFile', path, text } }, ctx(opts));
+
+  assert.equal(write('bob', '/system/hooks/evil', 'rm -rf /').code, 'vfs:admin_only');
+  assert.equal(write('admin', '/system/hooks/ok', 'echo hi', { admin: true }).ok, true);
+  assert.equal(write('bob', '/shared/huge.txt', 'a'.repeat(300 * 1024)).code, 'vfs:file_too_large');
+  assert.equal(write('bob', '/shared/app/page.tsx', 'ok when unlocked', { topics: { wm: { demoLock: false } } }).ok, true);
+  assert.equal(write('bob', '/shared/app/page.tsx', 'blocked when locked', { topics: { wm: { demoLock: true } } }).code, 'vfs:demo_locked');
+  assert.equal(write('admin', '/shared/app/page.tsx', 'admin always allowed', { admin: true, topics: { wm: { demoLock: true } } }).ok, true);
+});
