@@ -278,7 +278,11 @@ process verifies the tree once and reuses it for subsequent builds.
 
 ### Hosted MCP
 
-Use `describe_application` to check approved commands and queries.
+Use `describe_application` to check approved commands and queries. A
+connection its owner limited to some queries cannot use the tools that name
+their own topic, command or SQL (`page_tool_run`, `page_build`, `query_sql`,
+`list_conflicts`, `read_application_events`, `source_*`), and one limited to
+some commands cannot write with them; both answer `operation_not_approved`.
 `page_env_inspect`, `page_proc_list`, `page_vfs_read`, `page_vfs_tree`, and
 `page_proposal_list` require the corresponding declared queries (`environment`,
 `tree`, `readRange`, `readdir`, `state`). Process, VFS write, and proposal
