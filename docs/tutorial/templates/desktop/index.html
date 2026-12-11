@@ -734,7 +734,7 @@
         <div class="hero-copy">
           <span class="hero-pill"><span class="live-dot" aria-hidden="true"></span>Multiplayer POSIX computer · zero CPU emulation</span>
           <h2>A shared Linux-style computer, right in your browser.</h2>
-          <p class="tour-lead">Real POSIX processes — shell, filesystem, SQLite, Git, Kilo, and a TypeScript compiler — compiled natively to Wasm instead of emulating a slow CPU. Every process's 4 KiB memory pages and files live in a deterministic multiplayer log that anyone can inspect, rewind, or fork.</p>
+          <p class="tour-lead">Real POSIX processes — shell, filesystem, SQLite, Git, Kilo, and a TypeScript compiler — compiled natively to Wasm for instant speed, with full deterministic <strong>RISC-V 64 &amp; ARM64</strong> Linux emulation when you need unmodified Linux binaries. Every process's 4 KiB memory pages and files live in a multiplayer log anyone can inspect, rewind, or fork.</p>
           <div class="tour-actions">
             <button type="button" id="launch-demo" class="btn-hero-primary">Enter Live Computer ↓</button>
             <button type="button" id="tour-palette" class="btn-hero-sec">Browse All Apps · ⌘K</button>
@@ -770,7 +770,7 @@
             </button>
           </div>
           <div class="hero-launcher-foot">
-            <span>Linux/POSIX processes compiled natively to <b>wasm32</b> · 4 KiB paged RAM</span>
+            <span>Native <b>wasm32</b> POSIX + deterministic <b>RV64 / ARM64</b> Linux</span>
             <span>0 cloud VM</span>
           </div>
         </div>
@@ -779,9 +779,9 @@
 
     <section class="story-strip" aria-label="Highlights">
       <div class="story-item">
-        <span class="story-num">01 · Native Processes, Not a VM</span>
-        <strong>Real POSIX processes without CPU emulation</strong>
-        <span>Instead of booting a slow emulated x86 or RISC-V VM, each program runs as a deterministic POSIX process compiled straight to Wasm. Peers sync signed inputs and Merkle memory roots — never video pixels.</span>
+        <span class="story-num">01 · Native Wasm + RV64 / ARM64</span>
+        <strong>Fast POSIX processes, plus full Linux VMs</strong>
+        <span>Run POSIX processes compiled straight to Wasm at near-native speed — or boot unmodified Linux 6.6 on deterministic RISC-V 64 and ARM64 cores when you need arbitrary binaries. Peers sync signed inputs and Merkle memory roots, never pixels.</span>
       </div>
       <div class="story-item">
         <span class="story-num">02 · Time-Travel &amp; Split</span>
@@ -909,7 +909,7 @@
   </section>
 
   <footer class="site-foot">
-    <span>Chronolog OS · Multiplayer POSIX processes compiled natively to Wasm · zero CPU emulation</span>
+    <span>Chronolog OS · Multiplayer POSIX processes on native Wasm + deterministic RISC-V 64 / ARM64 Linux</span>
     <span>Shared experiences sync live over a cryptographic log · Private Sandbox runs locally in your tab</span>
   </footer>
 
