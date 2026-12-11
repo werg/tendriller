@@ -158,22 +158,22 @@ export async function handlePageForks(t: Tendril, req: Request, principal: Princ
     authorize();
     const logId = pageLogId(t);
     if (!logId) throw new HttpError(409, 'application_uninitialized', 'Open this page’s data before forking it.');
-    if (!isOwner && !t.db.get<boolean>('open_readers', false)) throw new HttpError(403, 'owner_required');
+    const isPublicSource = t.db.get<boolean>('open_readers', false);
+    if (!isOwner && !isPublicSource) throw new HttpError(403, 'owner_required');
     // A copy that follows pulls the parent's public commands from its page log, which anyone may read
     // on a public page only: a private page's writes stay under its own keys
-    if (request.mode === 'open' && !t.db.get<boolean>('open_readers', false)) throw new HttpError(409, 'fork_follow_private', 'A copy of a private page cannot follow it. Make an independent copy.');
+    if (request.mode === 'open' && !isPublicSource) throw new HttpError(409, 'fork_follow_private', 'A copy of a private page cannot follow it. Make an independent copy.');
     let intent = t.db.get<ForkIntent | null>(key, null);
     if (intent && intent.createdAt + FORK_INTENT_TTL <= t.now()) { t.db.del(key); intent = null; }
     if (intent && (intent.accountId !== accountId || JSON.stringify(intent.request) !== JSON.stringify(request))) throw new HttpError(409, 'fork_intent_mismatch', 'Retry the original name, mode and announcement choice.');
     if (!intent) {
       admitIntent(t, accountId);
-      const isPublicSource = t.db.get<boolean>('open_readers', false);
       intent = { accountId, request, createdAt: t.now(), applicationId: Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, '0')).join(''),
         handoff: { requestId: request.requestId, sourceOrigin, parentLogId: logId, mode: request.mode, label: request.name,
           ...(request.description ? { description: request.description } : {}),
           ...(request.publicRead ? { publicRead: true } : {}),
           keepParentWriters: request.keepParentWriters, lifetime: request.lifetime, starter: request.starter,
-          ...(isPublicSource ? { parentUrl: `${pageOriginForLabel(t.env, t.tid)}/` } : {}) } };
+          ...(isPublicSource && (request.mode === 'open' || request.starter === 'state') ? { parentUrl: `${pageOriginForLabel(t.env, t.tid)}/` } : {}) } };
     }
     const wasDispatched = intent.dispatched === true;
     if (!intent.result && !wasDispatched) intent = { ...intent, dispatched: true };

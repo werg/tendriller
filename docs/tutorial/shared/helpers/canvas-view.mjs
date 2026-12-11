@@ -717,11 +717,10 @@ export function createCanvasAppView(container, { appName = 'canvas-paint', onAct
       renderScrubber();
       const count = frame?.count ?? 0;
       const step = liveStep;
-      const ram = typeof proc?.ramRoot === 'string' ? proc.ramRoot.slice(11, 19) : '—';
       metaEl.textContent = isLife
-        ? `gen ${step} · ${count} alive · ram:${ram}`
-        : isChip ? `step ${step} · ram:${ram}`
-        : `${count} shape${count === 1 ? '' : 's'} · step ${step} · ram:${ram}`;
+        ? `gen ${step} · ${count} alive`
+        : isChip ? `step ${step}`
+        : `${count} shape${count === 1 ? '' : 's'} · step ${step}`;
     },
     setHistory(entries, options = {}) {
       history = entries.slice();

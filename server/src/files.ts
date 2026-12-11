@@ -722,7 +722,12 @@ export async function servePageFile(t: Tendril, req: Request, base: string, rest
       cssPreloads++;
     }
   }
-  if (boot) preloadLinks.push(...bootLinks(boot, pubManifest.base, usedBuiltins));
+  // Firefox (Gecko) separates classic-script and ES-module preload caches, so `rel=preload;
+  // as=script; crossorigin` double-fetches module scripts and warns "not used within a few
+  // seconds". Send `rel=modulepreload` to Firefox; keep `as=script; crossorigin` for Chromium/
+  // Safari and Cloudflare 103 Early Hints (which drops `modulepreload`).
+  const isFirefox = /\bFirefox\//i.test(req.headers.get("User-Agent") ?? "");
+  if (boot) preloadLinks.push(...bootLinks(boot, pubManifest.base, usedBuiltins, { modulePreload: isFirefox }));
   headers.set("Link", preloadLinks.join(", "));
   if (!paranoia && etagMatches(req.headers.get("If-None-Match"), htmlTag)) return new Response(null, { status: 304, headers });
   const remembered = paranoia ? undefined : injectedHtml.get(t)?.get(htmlTag);

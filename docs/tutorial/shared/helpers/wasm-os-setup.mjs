@@ -66,6 +66,19 @@ export function resolveWasmOsDir({ callerDir = null } = {}) {
   );
 }
 
+/** Resolve an installed companion artifact or the same file bundled with the kit. */
+function wasmOsArtifact(wasmOsDir, name) {
+  const companion = name.includes('.continuation.') ? 'wasm-os-apps' : 'wasm-os-tools';
+  const explicit = process.env.TENDRIL_SANDBOX_WASM_DIR;
+  const path = [
+    ...(explicit ? [resolve(explicit, name)] : []),
+    join(wasmOsDir, 'artifacts', name),
+    join(dirname(wasmOsDir), companion, 'artifacts', name),
+  ].find(existsSync);
+  if (!path) throw new Error(`Missing ${name}. Install @chronolog/${companion} or set TENDRIL_SANDBOX_WASM_DIR.`);
+  return path;
+}
+
 /** Load an ESM module from the resolved `@chronolog/wasm-os` package. */
 export async function importWasmOs(file = 'os.mjs', options = {}) {
   const dir = resolveWasmOsDir(options);
@@ -94,7 +107,6 @@ export async function seedVfsFiles(app, files, { vfsTopic = 'vfs' } = {}) {
 
 /** Install a single WASI tool binary (`.wasm`) as a hot `/pkg/<pkgName>` package on an `os/<name>` topic. */
 export async function installWasiToolPackage(app, { topic, domain = 'os', pkgName, wasmPath, description = '' }) {
-  if (!existsSync(wasmPath)) return false;
   const state = await app.query(topic, null).catch(() => null);
   if (state?.packages?.[pkgName]) return false;
   const bytes = new Uint8Array(readFileSync(wasmPath));
@@ -135,19 +147,17 @@ export async function ensureWasmOsTopic(app, {
   callerDir = null,
 }) {
   const wasmOsDir = resolveWasmOsDir({ callerDir });
-  const artifactsDir = join(wasmOsDir, 'artifacts');
   const { createOs, osTopic } = await import(pathToFileURL(join(wasmOsDir, 'src/os.mjs')).href);
   const topic = osTopic(name);
 
   if (!app.session.authority?.latest().registers.bindings?.has(topic)) {
     await createOs(app, { name, domain, drive, claimedAccounts, anonymousNames });
   }
-  const tendrilBuildPath = join(artifactsDir, 'tendril-build.wasm');
-  if (installBuilder && existsSync(tendrilBuildPath)) {
+  if (installBuilder) {
     await installSandboxBuilder(app, {
       topic,
       domain,
-      wasmBytes: new Uint8Array(readFileSync(tendrilBuildPath)),
+      wasmBytes: new Uint8Array(readFileSync(wasmOsArtifact(wasmOsDir, 'tendril-build.wasm'))),
     });
     if (installSdk) {
       const osState = await app.query(topic, null).catch(() => null);
@@ -163,17 +173,18 @@ export async function ensureWasmOsTopic(app, {
       topic,
       domain,
       pkgName,
-      wasmPath: join(artifactsDir, `${pkgName}.wasm`),
+      wasmPath: wasmOsArtifact(wasmOsDir, `${pkgName}.wasm`),
       description,
     });
   }
-  return { topic, wasmOsDir, artifactsDir };
+  return { topic, wasmOsDir, artifactsDir: join(wasmOsDir, 'artifacts') };
 }
 
 /** Read a pre-instrumented Asyncify continuation bundle (`<name>.continuation.{wasm,json}`). */
-export function readInteractiveContinuation(artifactsDir, name) {
-  const wasmPath = join(artifactsDir, `${name}.continuation.wasm`);
-  const jsonPath = join(artifactsDir, `${name}.continuation.json`);
+export function readInteractiveContinuation(artifactsDir, name, { wasmOsDir = null } = {}) {
+  const locate = file => wasmOsDir ? wasmOsArtifact(wasmOsDir, file) : join(artifactsDir, file);
+  const wasmPath = locate(`${name}.continuation.wasm`);
+  const jsonPath = locate(`${name}.continuation.json`);
   if (!existsSync(wasmPath) || !existsSync(jsonPath)) return null;
   const manifest = JSON.parse(readFileSync(jsonPath, 'utf8'));
   const bytes = new Uint8Array(readFileSync(wasmPath));
@@ -189,6 +200,7 @@ export async function ensureProcTreeTopic(app, {
   domain = 'os',
   apps = [],
   artifactsDir = null,
+  wasmOsDir = null,
   allowPublicWrite = true,
   maxMemoryBytes = 4 * 1024 * 1024,
   maxFuel = 5_000_000,
@@ -196,9 +208,9 @@ export async function ensureProcTreeTopic(app, {
   const std = await seedStandardModules(app.cas);
   const descriptors = [];
   const registeredApps = [];
-  if (artifactsDir && apps.length > 0) {
+  if (wasmOsDir || artifactsDir) {
     for (const { name, kind } of apps) {
-      const prog = readInteractiveContinuation(artifactsDir, name);
+      const prog = readInteractiveContinuation(artifactsDir, name, { wasmOsDir });
       if (!prog) continue;
       const progRef = await putWasmContinuationProgram(app.cas, prog, 'public');
       const descRef = await putWasiProcV3Descriptor(app.cas, {
@@ -290,7 +302,7 @@ export async function provisionDeclarativeSandbox(app, spec, { callerDir = null 
   }
 
   // 4. Bind `os/<name>` and install `/pkg/tendril-build`, `/pkg/tendriller-sdk`, and declared WASI tools.
-  const { topic, artifactsDir } = await ensureWasmOsTopic(app, {
+  const { topic, wasmOsDir } = await ensureWasmOsTopic(app, {
     name,
     domain,
     drive,
@@ -335,7 +347,7 @@ export async function provisionDeclarativeSandbox(app, spec, { callerDir = null 
       topic: 'procs',
       domain,
       apps,
-      artifactsDir,
+      wasmOsDir,
       allowPublicWrite: spec.allowPublicWrite !== false,
       ...(Number.isSafeInteger(spec.limits?.maxMemoryBytes) ? { maxMemoryBytes: spec.limits.maxMemoryBytes } : {}),
       ...(Number.isSafeInteger(spec.limits?.maxFuel) ? { maxFuel: spec.limits.maxFuel } : {}),

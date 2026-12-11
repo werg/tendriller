@@ -3,12 +3,12 @@
   "name": "desktop",
   "version": "1.0.0",
   "title": "Chronolog Desktop",
-  "description": "Zero-server multiplayer Wasm Desktop over Chronolog: zero-sign-in local sandbox, 9 resumable Asyncify Wasm apps with Time-Travel + O(1) Fork, xterm.js POSIX shell + JS/Py/SQLite REPLs, Oxc Agent Studio, Named Forks gallery, demoLock guardrails, and await_http gateway.",
+  "description": "A browser desktop with a Private Sandbox, shared apps, a SQL studio and signed mail. Browse app history, split a running app, or remix the whole workspace.",
   "icon": "🖥️",
   "choose": [
-    "an in-page multiplayer Wasm desktop and window manager with zero-sign-in local sandbox and resumable proc-tree apps",
-    "interactive Canvas2D/TUI Wasm apps with Time-Travel scrubbing, O(1) CoW process forking, and Named Forks gallery",
-    "self-hosting Oxc Wasm Agent Studio with live TS/JSX compilation, diffs, 1-click Hot-Publish, and MCP VFS/proposal tools"
+    "a workspace that people can try privately before signing in to collaborate",
+    "shared drawing, terminal, and data apps with a timeline and separate app copies",
+    "a shared SQL studio and tools for editing and previewing the workspace itself"
   ],
   "params": {
     "title": {

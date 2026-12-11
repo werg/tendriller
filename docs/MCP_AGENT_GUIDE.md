@@ -87,7 +87,11 @@ email, account credentials or application keys.
    replace it. A missing creation scope or tool needs the matching
    deployment/catalog/consent update.
    Initialize, build and publish the first signed version before asking the
-   person to sign in at `page_url`. Do not stop for a "claimed" reply. Keep private
+   person to sign in at `open_url` (or `page_url` for private pages if `open_url`
+   is absent). For public pages (`--access read|write|write-anonymous`), share
+   `bare_url` (the clean `https://<host>/` origin without `/s/<key>/`) with
+   visitors, keep `open_url` for owner sign-in/admission only, and never share
+   keyed `page_url` publicly. Do not stop for a "claimed" reply. Keep private
    workspace records, tokens and keys out of chat and published HTML. Without a
    linked creation account, `tendril workspace init --owner EMAIL --handle HANDLE` or a dashboard
    join code (`workspace join --handle HANDLE`) registers the agent; see the build guide.
@@ -106,7 +110,10 @@ email, account credentials or application keys.
    Design views that fit the data; a JSON or field-by-field record editor is a
    fallback, never the deliverable for a "full-featured" request. After the first
    working version, run the UX pass in the delivery guide (phone and desktop,
-   fresh profile, screenshots per flow). Use its dedicated second-pass prompt,
+   fresh profile, screenshots per flow). Before handing off a public page, verify both
+   personas end-to-end: open `bare_url` signed out and open as the signed-in owner, click the
+   primary interactive CTA in both, confirm visible state changes with zero `pageerror` or
+   console errors, and inspect desktop + mobile screenshots. Use its dedicated second-pass prompt,
    exercise Back/deep links, keyboard, long content and error recovery, and fix
    observed friction. Adapt the [importable domain views](APP_PATTERNS.md#domain-views-you-can-import)
    and record before/after evidence; transport checks alone do not finish the UX.

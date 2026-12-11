@@ -9,7 +9,7 @@
 
 import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
-import { importWasmOsModule, resolveWasmArtifactsDir } from './wasm-os-runtime.mjs';
+import { importWasmOsModule, resolveWasmArtifact } from './wasm-os-runtime.mjs';
 
 const SKIP_DIRS = new Set(['dist', 'node_modules', '.git', '.tendriller']);
 
@@ -41,9 +41,8 @@ export async function buildDirectoryWithSandboxWasm({
   lint = true,
   configuration = null,
 }) {
-  const artifactsDir = resolveWasmArtifactsDir({ workspaceRoot });
-  const shellWasmBytes = new Uint8Array(await readFile(join(artifactsDir, 'chronolog-shell.wasm')));
-  const builderWasmBytes = new Uint8Array(await readFile(join(artifactsDir, 'tendril-build.wasm')));
+  const shellWasmBytes = new Uint8Array(await readFile(resolveWasmArtifact('chronolog-shell.wasm', { workspaceRoot })));
+  const builderWasmBytes = new Uint8Array(await readFile(resolveWasmArtifact('tendril-build.wasm', { workspaceRoot })));
 
   const [peerSession, kernel, { createOs }, { buildPageOnSandbox, installSandboxBuilder, installTendrillerSdkPackage }] = await Promise.all([
     import('@chronolog/peer-session'),

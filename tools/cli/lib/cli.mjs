@@ -14,6 +14,7 @@ import { acknowledgeAllWorkspaceBroadcasts, acknowledgeWorkspaceBroadcast, adopt
 import { attachPage, clearPageErrors, readPageErrors, runAgent } from './agent.mjs';
 import { exportPageData, exportWorkspaceData } from './page-export.mjs';
 import { setAdmissionSetting } from './admission-settings.mjs';
+import { bareUrlForPage, isPublicAccess, publicUrlGuidance } from './page-urls.mjs';
 import { changePageLifecycle, listPages } from './page-lifecycle.mjs';
 import { sessionCommand } from './companion.mjs';
 import { hubCommand } from './hub.mjs';
@@ -107,6 +108,7 @@ Workspace (one agent credential and signing key for many pages):
   page handle <slug> --handle H [--bio B]  Set this agent's distinct @handle and bio on one page (synced to the host roster)
   page grant <slug> <page-id>           Register a page the owner granted to this agent
   page list                             Granted and registered pages
+  page info [<slug>] [--show-url]       Host metadata and URLs (bare_url is always shown; --show-url reveals keyed page_url)
   page errors [<slug>] [--limit N] [--clear]  Inspect or clear browser runtime errors automatically reported back by live pages
   page archive|restore|pin|unpin <slug> Archive frees an active slot (host and devices keep data); restore makes it
                                         active again and, if the host copy was deleted, the running agent program
@@ -477,6 +479,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
   if (command === 'page') {
     const [action, slug, id] = args;
     if (action === 'list' && args.length === 1) return describeWorkspace(workspace, { signal });
+    if (action === 'info' && args.length <= 2) return fetchPageInfo(workspace, slug, flags, signal);
     if (action === 'errors' && args.length <= 2) {
       if (flags.clear) return clearPageErrors(workspace, slug ?? null);
       return readPageErrors(workspace, slug ?? null, { limit: flags.limit !== undefined ? intFlag(flags.limit, 'limit') : 50 });
@@ -486,6 +489,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
       mode: flags['follow-parent'] ? 'open' : 'closed', ...(flags.clean ? { starter: 'clean' } : {}),
       ...((flags['agent-handle'] ?? flags.handle) !== undefined ? { agentHandle: flags['agent-handle'] ?? flags.handle } : {}),
       announce: Boolean(flags.announce), keepParentWriters: Boolean(flags['keep-parent-writers']),
+      genesis: genesisFlags(flags),
       publish: !flags['no-publish'], attach: (ref, options) => attachPage(workspace, ref, options), signal,
     });
     if (action === 'merge' && args.length === 3) return (await import('./page-forks.mjs')).mergeWorkspacePages(workspace, slug, id, {
@@ -501,24 +505,28 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
     if (action === 'sync-template' && args.length <= 2) return syncTemplateInstances(workspace, { slug, template: flags.template, force: Boolean(flags.force), dryRun: Boolean(flags['dry-run']), stdModules: Boolean(flags['std-modules']),
       attach: (ref, options) => attachPage(workspace, ref, options), signal });
     if (action === 'init' && args.length === 2) {
-      const result = await initializeWorkspacePage(workspace, slug, { genesis: genesisFlags(flags), signal });
+      const genesis = genesisFlags(flags);
+      const result = await initializeWorkspacePage(workspace, slug, { genesis, signal });
+      const page = await workspace.page(slug).catch(() => null);
+      const bareUrl = bareUrlForPage(page);
+      const effectiveAccess = result?.access ?? genesis.access;
+      const publicAccess = isPublicAccess(effectiveAccess);
+      const runNote = result.creator === 'agent'
+        ? `Keep tendril agent run running so this agent admits the owner's browsers; it already holds this page's keys and can import data now.`
+        : `Their first browser creates the page data; tendril agent run is admitted from its signed grant once a holder is online.`;
       return {
         slug,
         ...result,
-        next: result.creator === 'agent'
-          ? `tendril page publish ${slug}, then give the owner the page URL. Keep tendril agent run running so this agent admits the owner's browsers; it already holds this page's keys and can import data now.`
-          : `tendril page publish ${slug}, then give the owner the page URL. Their first browser creates the page data; tendril agent run is admitted from its signed grant once a holder is online.`,
+        ...(publicAccess ? { access: effectiveAccess } : {}),
+        ...(bareUrl ? { bare_url: bareUrl } : {}),
+        next: publicAccess
+          ? `tendril page publish ${slug}. ${publicUrlGuidance({ access: effectiveAccess, bareUrl, hasOpenUrl: Boolean(page?.open_url) })} ${runNote}`
+          : `tendril page publish ${slug}, then give the owner open_url (owner-only first-open link; it lands on keyed page_url). ${runNote}`,
       };
     }
     if (action === 'build' && args.length === 2) {
       const { built, build } = await buildWorkspacePage(workspace, slug, { sandbox: flags.sandbox, signal });
       return { slug, built, ...(flags.sandbox || build.engine === 'tendril-build.wasm' ? { build } : {}), next: `tendril page publish ${slug}` };
-    }
-    if (action === 'info' && args.length === 2) {
-      const page = await workspace.page(slug);
-      const host = (await workspace.client()).page(page.id, { applicationId: page.application.id });
-      const result = await host.request('', { signal });
-      return { ...result, ...(result.page_url && !flags['show-url'] ? { page_url: '[REDACTED; use --show-url privately]' } : {}) };
     }
     if (action === 'export' && (args.length === 2 || args.length === 3)) {
       return exportPageData(workspace, slug, { ...(id ? { outPath: id } : {}), signal });
@@ -594,6 +602,8 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
       const theme_color = typeof flags['theme-color'] === 'string' && flags['theme-color'].trim() ? flags['theme-color'].trim() : undefined;
       const agent_handle = flags['agent-handle'] ?? flags.handle;
       const agent_bio = flags['agent-bio'] ?? flags.bio;
+      const requestedAccess = flags.access !== undefined ? genesisFlags(flags).access : undefined;
+      const publicAccess = isPublicAccess(requestedAccess);
       const page = await workspace.createPage(slug, {
         name: flags.name ?? slug,
         ...(flags.subdomain ? { subdomain: String(flags.subdomain).trim().toLowerCase() } : {}),
@@ -602,21 +612,25 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         ...(agent_handle !== undefined ? { agent_handle } : {}),
         ...(agent_bio !== undefined ? { agent_bio } : {}),
       }, { signal });
+      const bareUrl = bareUrlForPage(page);
       return {
         slug, id: page.id, name: page.name,
         ...(page.handle ? { handle: page.handle } : {}),
         ...(icon ? { icon } : {}),
         ...(theme_color ? { theme_color } : {}),
         ...(page.subdomain ? { subdomain: page.subdomain } : {}),
+        ...(publicAccess ? { access: requestedAccess } : {}),
         page_url: page.page_url,
         ...(page.open_url ? { open_url: page.open_url } : {}),
-        ...(page.bare_url ? { bare_url: page.bare_url } : {}),
+        ...(bareUrl ? { bare_url: bareUrl } : {}),
         application: page.application,
         source: page.source,
         ...(!icon ? {
           warning: `No favicon set — without one, browsers and the dashboard fall back to a plain green initial letter. Choose a recognizable icon for this app before delivering: pass --icon <emoji|https-url> on page new, run 'tendril --page ${slug} meta \'{"icon":"✨"}\'', or ship a custom <link rel="icon"> in index.html.`,
         } : {}),
-        next: `Write the page source in pages/${slug}/ (agent.mjs exports openPage), initialize it, publish, then give the owner open_url (it lands on page_url; fall back to page_url if absent).${!icon ? ` Don't forget to set a recognizable favicon with tendril --page ${slug} meta '{"icon":"..."}'.` : ''}`,
+        next: publicAccess
+          ? `Write the page source in pages/${slug}/ (agent.mjs exports openPage), initialize it with \`tendril page init ${slug} --access ${requestedAccess}\`, and publish. ${publicUrlGuidance({ access: requestedAccess, bareUrl, hasOpenUrl: Boolean(page.open_url) })}${!icon ? ` Don't forget to set a recognizable favicon with tendril --page ${slug} meta '{"icon":"..."}'.` : ''}`
+          : `Write the page source in pages/${slug}/ (agent.mjs exports openPage), initialize it, publish, then give the owner open_url (owner-only first-open link; it lands on keyed page_url; fall back to page_url if absent).${!icon ? ` Don't forget to set a recognizable favicon with tendril --page ${slug} meta '{"icon":"..."}'.` : ''}`,
       };
     }
     if (action === 'handle' && (args.length === 2 || args.length === 3)) {
@@ -1040,13 +1054,10 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
     finally { await Promise.allSettled([pages.wasm.close(), ...[...attached.values()].map(entry => entry.detach())]); }
     return undefined;
   }
+  if (command === 'info') return fetchPageInfo(workspace, flags.page, flags, signal);
   const page = await workspace.page(flags.page);
   const host = (await workspace.client()).page(page.id, { applicationId: page.application.id });
   const options = { signal };
-  if (command === 'info') {
-    const result = await host.request('', options);
-    return { ...result, ...(result.page_url && !flags['show-url'] ? { page_url: '[REDACTED; use --show-url privately]' } : {}) };
-  }
   if (command === 'meta') return host.request('', { method: 'PATCH', body: jsonInput(args[0]), ...options });
   if (command === 'notify') {
     const title = typeof flags.title === 'string' ? flags.title.trim() : '';
@@ -1069,6 +1080,18 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
   if (action === 'remove' && args.length === 2) { await host.request(`/links/${checkedName(input)}`, { method: 'DELETE', ...options }); return { removed: input }; }
   if (action === 'rotate' && args.length === 2) return host.request(`/links/${checkedName(input)}/rotate`, { method: 'POST', body: {}, ...options });
   throw invalid('Unknown link action; see --help');
+}
+
+async function fetchPageInfo(workspace, ref, flags, signal) {
+  const page = await workspace.page(ref);
+  const host = (await workspace.client()).page(page.id, { applicationId: page.application.id });
+  const result = await host.request('', { signal });
+  const bareUrl = bareUrlForPage(result) ?? bareUrlForPage(page);
+  return {
+    ...result,
+    ...(bareUrl ? { bare_url: bareUrl } : {}),
+    ...(result.page_url && !flags['show-url'] ? { page_url: '[REDACTED; use --show-url privately]' } : {}),
+  };
 }
 
 /** Genesis options for `page new --template`, named like `npm run init`'s. */
@@ -1145,15 +1168,15 @@ async function pagePasskey(workspace, slug, value = 'status', flags, signal) {
   return out;
 }
 /** Page admission actions run inside the page owner of the running agent program (its signer, never the host's). */
-async function pageAdmission(workspace, action, slug, value, flags, signal) {
+export async function pageAdmission(workspace, action, slug, value, flags, signal, attach = attachPage) {
   if (!slug) throw invalid(`page ${action} requires a page slug`);
   const call = async (name, ...input) => {
-    const owned = await attachPage(workspace, slug, { signal });
+    const owned = await attach(workspace, slug, { signal });
     try { return await owned.session.extensions.call(name, input); } finally { await owned.detach(); }
   };
   // One attachment for the change and its read-back; a failure names the page's pinned admission module.
   const confirmedSetting = async (setting, requested) => {
-    const owned = await attachPage(workspace, slug, { signal });
+    const owned = await attach(workspace, slug, { signal });
     try {
       return await setAdmissionSetting({ setting, slug, value: requested, call: (name, ...input) => owned.session.extensions.call(name, input) });
     } finally { await owned.detach(); }
@@ -1178,7 +1201,18 @@ async function pageAdmission(workspace, action, slug, value, flags, signal) {
   }
   if (action === 'access') {
     if (value !== undefined && !['private', 'read', 'write', 'write-anonymous'].includes(value)) throw invalid('page access takes private, read, write or write-anonymous');
-    return value === undefined ? { page: slug, ...await call('admission.access', null) } : confirmedSetting('access', value);
+    const result = value === undefined ? { page: slug, ...await call('admission.access', null) } : await confirmedSetting('access', value);
+    const effectiveAccess = result.access ?? value;
+    if (isPublicAccess(effectiveAccess)) {
+      const page = await workspace.page(slug).catch(() => null);
+      const bareUrl = bareUrlForPage(page);
+      return {
+        ...result,
+        ...(bareUrl ? { bare_url: bareUrl } : {}),
+        next: publicUrlGuidance({ access: effectiveAccess, bareUrl, hasOpenUrl: Boolean(page?.open_url) }),
+      };
+    }
+    return result;
   }
   if (action === 'guests') {
     // Where guests write and how much; who they are is `page access`

@@ -17,6 +17,7 @@ import { createRequire } from 'node:module';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { assertPageDomain } from './page-domain.mjs';
+import { bareUrlForPage, isPublicAccess, publicUrlGuidance } from './page-urls.mjs';
 import { checkReducerModule, liveReducerState, logBindings, logTopics, publishReducers } from './reducer-publish.mjs';
 import { readConversationReport, readPreparedConversationDeclaration, recordConversationDeclaration } from './conversation-delivery.mjs';
 
@@ -1053,7 +1054,10 @@ export async function createPageFromTemplate(workspace, { template: name, preset
     const existing = await findSessionInstance(workspace.root, session.id);
     if (existing) {
       const page = await workspace.page(existing.slug).catch(() => null);
-      if (page && (!slug || slug === existing.slug)) return { slug: existing.slug, id: page.id, page_url: page.page_url, ...(page.open_url ? { open_url: page.open_url } : {}), template: existing.template, session: existing.session, resumed: true };
+      if (page && (!slug || slug === existing.slug)) {
+        const bareUrl = bareUrlForPage(page);
+        return { slug: existing.slug, id: page.id, page_url: page.page_url, ...(page.open_url ? { open_url: page.open_url } : {}), ...(bareUrl ? { bare_url: bareUrl } : {}), template: existing.template, session: existing.session, resumed: true };
+      }
     }
   }
   let params = resolveParams(template, raw);
@@ -1089,11 +1093,15 @@ export async function createPageFromTemplate(workspace, { template: name, preset
   };
   await mkdir(folder, { recursive: true });
   if (!prior) await writeJson(instancePath(workspace.root, slug), instance);
-  const result = { slug, id: page.id, page_url: page.page_url, ...(page.open_url ? { open_url: page.open_url } : {}), template: template.name, templateVersion: instance.templateVersion, params: instance.params, ...(instance.session ? { session: instance.session } : {}) };
+  const bareUrl = bareUrlForPage(page);
+  const result = { slug, id: page.id, page_url: page.page_url, ...(page.open_url ? { open_url: page.open_url } : {}), ...(bareUrl ? { bare_url: bareUrl } : {}), template: template.name, templateVersion: instance.templateVersion, params: instance.params, ...(instance.session ? { session: instance.session } : {}) };
   const context = await workspace.pageContext(slug, { signal });
   const initialized = await timed(timings, 'init', () => initializeWorkspacePage(workspace, slug, { context, genesis, signal, resume: true }));
+  const effectiveAccess = initialized?.access ?? genesis?.access;
+  const publicAccess = isPublicAccess(effectiveAccess);
+  const accessField = publicAccess ? { access: effectiveAccess } : {};
   // --no-publish stops before build and publish only: `tendril page publish` needs the initialized page.
-  if (!publish) return { ...result, creator: initialized.creator, timings: { ...timings, total: Math.round(performance.now() - started) }, next: `tendril page publish ${slug}` };
+  if (!publish) return { ...result, ...accessField, creator: initialized.creator, timings: { ...timings, total: Math.round(performance.now() - started) }, next: `tendril page publish ${slug}` };
   const published = await buildAndPublishWorkspacePage(workspace, slug, { context, signal, timings });
   timings.total = Math.round(performance.now() - started);
   // One-step publication must explain receiver status just like page publish.
@@ -1101,8 +1109,10 @@ export async function createPageFromTemplate(workspace, { template: name, preset
   const declared = await readPreparedConversationDeclaration(workspace.paths?.pages, { id: page.id, initialized: true });
   await recordConversationDeclaration(workspace.root, slug, { pageId: page.id, declared }).catch(() => {});
   const conversationDelivery = await readConversationReport(workspace.root, slug, { pageId: page.id, declared });
-  return { ...result, creator: initialized.creator, publicationId: published.publicationId ?? published.publicPublicationId, version: published.version ?? published.publicVersion, timings, conversationDelivery,
-    next: `Give the person ${page.open_url ? 'open_url (the first-open link; it lands on page_url, the address to bookmark)' : 'page_url'} now. Keep tendril agent run running: it admits their browser and serves this page; it picks up the new page by itself.` };
+  return { ...result, ...accessField, creator: initialized.creator, publicationId: published.publicationId ?? published.publicPublicationId, version: published.version ?? published.publicVersion, timings, conversationDelivery,
+    next: publicAccess
+      ? `${publicUrlGuidance({ access: effectiveAccess, bareUrl, hasOpenUrl: Boolean(page.open_url) })} Keep tendril agent run running: it admits the owner's browser and serves this page; it picks up the new page by itself.`
+      : `Give the person ${page.open_url ? 'open_url (the owner-only first-open link; it lands on keyed page_url, the private address to bookmark)' : 'page_url (the keyed link for this private page)'} now. Keep tendril agent run running: it admits their browser and serves this page; it picks up the new page by itself.` };
 }
 
 /**

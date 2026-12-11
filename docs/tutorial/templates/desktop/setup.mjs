@@ -1,6 +1,6 @@
 import { prepareHost } from '@tendriller/kit/helpers/prepare-host';
 import { initializePageData } from '@tendriller/kit/helpers/page-data';
-import { provisionDeclarativeSandbox } from '@tendriller/kit/helpers/wasm-os-setup';
+import { importWasmOs, provisionDeclarativeSandbox } from '@tendriller/kit/helpers/wasm-os-setup';
 import { openNativePage } from '@tendriller/kit/native-page';
 import { definition, imports, topics } from './domain.mjs';
 
@@ -41,8 +41,8 @@ export const DESKTOP_SANDBOX = Object.freeze({
   drive: 'vfs',
   claimedAccounts: false,
   anonymousNames: 'allow',
-  topics: ['source/desktop', 'procs'],
-  writes: ['procs', 'source/desktop'],
+  topics: ['source/desktop', 'procs', 'db'],
+  writes: ['procs', 'source/desktop', 'mail', 'sudo'],
   installBuilder: true,
   installSdk: true,
   dirs: ['/shared', '/shared/app', '/shared/assets'],
@@ -54,6 +54,8 @@ export const DESKTOP_SANDBOX = Object.freeze({
     { path: '/shared/notes.txt', text: STARTER_NOTES, mediaType: 'text/markdown' },
   ],
   tools: [
+    { name: 'js', description: 'JavaScript (QuickJS)' },
+    { name: 'py', description: 'Python (RustPython)' },
     { name: 'jq', description: 'jaq JSON processor (wasm32-wasip1)' },
     { name: 'sqlite3', description: 'SQLite 3 CLI over /mnt VFS (wasm32-wasip1)' },
     { name: 'rg', description: 'ripgrep fast recursive search (wasm32-wasip1)' },
@@ -86,6 +88,11 @@ async function setUpDesktop(context) {
     const { registeredApps } = await provisionDeclarativeSandbox(app, DESKTOP_SANDBOX, {
       callerDir: import.meta.dirname,
     });
+    const { bindOsServices } = await importWasmOs('os.mjs', { callerDir: import.meta.dirname });
+    const bindings = app.session.authority.latest().registers.bindings;
+    const mail = bindings.has('mail') ? null : 'mail';
+    const sudo = bindings.has('sudo') ? null : 'sudo';
+    if (mail || sudo) await bindOsServices(app, { name: 'desktop', mail, sudo });
     const guestWho = app.guestWrites?.()?.who ?? null;
     if ((guestWho === 'anyone' || guestWho === 'signed-in') && typeof app.setDerivationDeciders === 'function') {
       await app.setDerivationDeciders({ roles: ['writer'], guests: guestWho });

@@ -3,7 +3,7 @@ import { defineApplication, defineCommand, defineQuery } from '@chronolog/peer-s
 
 /**
  * Chronolog Workspace:
- * - `wm` topic (default domain): shared multiplayer window roster, registered Wasm interactive
+ * - `wm` topic (same `os` domain as its drive): shared multiplayer window roster, registered Wasm interactive
  *   apps, and shared agentic edit proposals (`openProposal`, `acceptProposal`, `rejectProposal`)
  *   with live `appRevision`. Focus and Split/Focus layout live per-tab locally (with opt-in
  *   ephemeral `os.presence` Follow mode — 0 log writes).
@@ -218,80 +218,6 @@ const applicationProgram = {
 };
 `;
 
-const vfsBridgeSource = `
-import { vfsComponent } from 'chronolog/vfs';
-import { componentProgram } from 'chronolog/reducer';
-
-const MAX_PUBLIC_FILE_BYTES = 256 * 1024;
-const CTX_METHODS = ['topic', 'query', 'reject', 'mount', 'mountQuery', 'opOutcome', 'topicLastOpId', 'authorLastOpId',
-  'authorLastOpTime', 'effectId', 'importLocalView', 'observe', 'keyExposures'];
-
-function admitted(ctx) {
-  const view = {
-    get logId() { return ctx.logId; },
-    get config() { return ctx.config; },
-    get views() { return ctx.views; },
-    can: (capability, actor) => capability === 'writer' || ctx.can(capability, actor),
-  };
-  for (const key of CTX_METHODS) if (typeof ctx[key] === 'function') view[key] = (...args) => ctx[key](...args);
-  return view;
-}
-
-function normPath(raw) {
-  if (typeof raw !== 'string') return '';
-  return '/' + raw.split('/').filter(p => p && p !== '.').join('/');
-}
-
-function checkVfsPolicy(payload, tx, ctx) {
-  if (!payload || typeof payload !== 'object') return null;
-  const admin = Boolean(ctx && typeof ctx.can === 'function' && ctx.can('administrator', tx.author));
-  if (admin) return null;
-  const wm = typeof ctx?.topic === 'function' ? ctx.topic('wm') : null;
-  const demoLocked = Boolean(wm && typeof wm === 'object' && wm.demoLock);
-  const checkOne = (action, args) => {
-    const paths = action === 'move' ? [normPath(args.from), normPath(args.to)] : [normPath(args.path)];
-    for (const p of paths) {
-      if (p === '/system' || p.startsWith('/system/')) return { ok: false, code: 'vfs:admin_only' };
-      if (demoLocked && (p === '/shared/app' || p.startsWith('/shared/app/'))) return { ok: false, code: 'vfs:demo_locked' };
-    }
-    if (action === 'writeFile') {
-      const len = typeof args.text === 'string' ? args.text.length
-        : (typeof args.base64 === 'string' ? Math.ceil(args.base64.length * 0.75) : 0);
-      if (len > MAX_PUBLIC_FILE_BYTES) return { ok: false, code: 'vfs:file_too_large' };
-    }
-    return null;
-  };
-  if (payload.action === 'applyFrom') {
-    const staged = typeof payload.topic === 'string' && typeof ctx?.topic === 'function' ? ctx.topic(payload.topic) : null;
-    const out = staged && typeof staged === 'object' ? staged.driveOutput : null;
-    if (out && out.opId === tx.opId && Array.isArray(out.commands)) {
-      for (const c of out.commands) {
-        if (c && typeof c === 'object' && c.arguments && typeof c.arguments === 'object') {
-          const denied = checkOne(c.command, c.arguments);
-          if (denied) return denied;
-        }
-      }
-    }
-    return null;
-  }
-  return checkOne(payload.action, payload);
-}
-
-export default componentProgram({
-  reduce(state, tx, ctx) {
-    const denied = checkVfsPolicy(tx.payload, tx, ctx);
-    if (denied) return denied;
-    return vfsComponent.reduce(state, tx, admitted(ctx));
-  },
-  query(state, req, ctx) {
-    return vfsComponent.query(state, req, ctx);
-  },
-  describe() {
-    return vfsComponent.describe();
-  },
-});
-`;
-
 const anyObj = { type: 'object', properties: {}, additionalProperties: true };
 
 export const definition = defineApplication({
@@ -319,8 +245,19 @@ export const definition = defineApplication({
 });
 
 export const WM_REDUCER_SOURCE = pinApplicationInterface(wmProgramSource, { topic: 'wm', ...definition, diagnosticQuery: true });
-export const imports = Object.freeze({ 'app/wm': WM_REDUCER_SOURCE, 'app/vfs': vfsBridgeSource });
+export const imports = Object.freeze({ 'app/wm': WM_REDUCER_SOURCE });
+const desktopDrivePolicy = Object.freeze({
+  accountsTopic: 'os/desktop',
+  homePrefix: '/home',
+  adminPaths: ['/system'],
+  lockedPaths: [{ prefix: '/shared/app', topic: 'wm', flag: 'demoLock' }],
+  maxFileBytes: 256 * 1024,
+});
+
 export const topics = Object.freeze({
-  wm: Object.freeze({ module: 'app/wm' }),
-  vfs: Object.freeze({ module: 'app/vfs', domain: 'os' }),
+  wm: Object.freeze({ module: 'app/wm', domain: 'os' }),
+  vfs: Object.freeze({ module: 'chronolog/vfs', domain: 'os', config: { policy: desktopDrivePolicy } }),
+  db: Object.freeze({ module: 'chronolog/sql', domain: 'os' }),
+  mail: Object.freeze({ module: null, domain: 'os' }),
+  sudo: Object.freeze({ module: null, domain: 'os' }),
 });

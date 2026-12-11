@@ -2,7 +2,7 @@
 /**
  * High-utility `chronolog-view/v1` workspace apps built on `@tendriller/core/os-bridge`
  * and `@tendriller/kit/helpers/view-renderer`:
- * - SQLite Studio (interactive `/pkg/sqlite3` explorer over `/shared/*.db`)
+ * - SQLite Studio (shared SQL statements over chronolog-db)
  * - Git History & Diff Viewer (CAS-native `git` inside `chronolog-shell.wasm`)
  * - Live Markdown & Code Split Preview (direct VFS edit + live render)
  */
@@ -23,136 +23,114 @@ function cardDoc(title, subtitle, children) {
   };
 }
 
-/** Interactive SQLite Studio backed by `/pkg/sqlite3` on `os/<name>`. */
-export function createSqliteStudio(container, { os } = {}) {
-  const dbPath = '/mnt/shared/workspace.db';
+const TASKS_SQL = 'SELECT rowid AS id, title, owner, status FROM tasks ORDER BY rowid';
+const TASKS_SEARCH_SQL = "SELECT rowid AS id, title FROM tasks WHERE tasks MATCH 'workspace'";
+export const SQLITE_SAMPLE_STATEMENTS = [
+  'CREATE VIRTUAL TABLE IF NOT EXISTS tasks USING fts5(title, owner UNINDEXED, status UNINDEXED)',
+  "INSERT INTO tasks (title, owner, status) SELECT 'Review the shared workspace', 'team', 'open' WHERE NOT EXISTS (SELECT 1 FROM tasks)",
+];
+
+/** Read queries never author a fact; a write submits a batch of statements, not a database file. */
+export function createSqliteStudio(container, { session, canWrite }) {
   const root = document.createElement('div');
   root.className = 'studio-wrap';
-
   const controls = document.createElement('div');
   controls.className = 'studio-pane';
-  controls.style.paddingBottom = '0';
-
   const bar = document.createElement('div');
   bar.className = 'pane-row';
-  const seedBtn = document.createElement('button');
-  seedBtn.type = 'button';
-  seedBtn.className = 'primary';
-  seedBtn.dataset.sqliteAction = 'seed';
-  seedBtn.textContent = 'Init Sample DB';
-  const tablesBtn = document.createElement('button');
-  tablesBtn.type = 'button';
-  tablesBtn.textContent = 'Tables';
-  const tasksBtn = document.createElement('button');
-  tasksBtn.type = 'button';
-  tasksBtn.textContent = 'SELECT * FROM tasks';
-  const addRowBtn = document.createElement('button');
-  addRowBtn.type = 'button';
-  addRowBtn.dataset.sqliteAction = 'insert';
-  addRowBtn.textContent = '+ Insert Task';
-  bar.append(seedBtn, tablesBtn, tasksBtn, addRowBtn);
-
   const queryRow = document.createElement('div');
   queryRow.className = 'pane-row';
   const sqlInput = document.createElement('input');
   sqlInput.type = 'text';
   sqlInput.style.flex = '1';
-  sqlInput.style.fontFamily = 'ui-monospace,SFMono-Regular,Menlo,monospace';
-  sqlInput.value = 'SELECT id, title, owner, status FROM tasks ORDER BY id;';
-  sqlInput.placeholder = 'SQL query against /mnt/shared/workspace.db…';
-  const runBtn = document.createElement('button');
-  runBtn.type = 'button';
-  runBtn.className = 'primary';
-  runBtn.dataset.sqliteAction = 'run';
-  runBtn.textContent = 'Run SQL';
-  queryRow.append(sqlInput, runBtn);
-  controls.append(bar, queryRow);
-
+  sqlInput.value = TASKS_SQL;
+  sqlInput.setAttribute('aria-label', 'SQL statement');
   const viewHost = document.createElement('div');
   viewHost.className = 'studio-pane';
   const view = createChronologView(viewHost);
-
+  const button = (parent, label, action, callback) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.textContent = label;
+    btn.dataset.sqliteAction = action;
+    btn.onclick = () => void callback();
+    parent.append(btn);
+    return btn;
+  };
+  controls.append(bar, queryRow);
+  queryRow.append(sqlInput);
   root.append(controls, viewHost);
   container.replaceChildren(root);
 
-  const runSql = async (sql, { forceCommit = false } = {}) => {
-    const trimmed = String(sql || '').trim();
-    if (!trimmed) return;
-    runBtn.disabled = true;
+  let lastQuery = null, lastRoot, busy = false, disposed = false, refreshPending = false;
+  const render = (title, text, rows = [], columns = []) => {
+    if (!disposed) view.update(cardDoc(`SQLite Studio · ${title}`, text, [
+      columns.length ? { type: 'table', columns: columns.map(label => ({ key: label, label })), rows }
+        : { type: 'text', text: 'No rows returned.' },
+    ]));
+  };
+  const query = async sql => {
+    // A peer may open the query just before setup or another write settles.
+    lastQuery = sql;
+    const readView = await session.readView();
     try {
-      const t0 = performance.now();
-      const res = await os.execBin('/pkg/sqlite3', ['-json', dbPath, trimmed], {
-        mode: forceCommit ? 'commit' : 'auto',
-      });
-      const elapsedMs = Math.round(performance.now() - t0);
-      if (!res.ok) {
-        view.update(cardDoc('SQLite Studio · Error', trimmed, [
-          { type: 'badge', text: `exit ${res.exitCode}`, tone: 'error' },
-          { type: 'code', language: 'text', text: res.stderr || res.stdout || res.reason || 'SQL error' },
-        ]));
-        return;
-      }
-      let rows = [];
-      const raw = (res.stdout || '').trim();
-      if (raw) {
-        try {
-          const parsed = JSON.parse(raw);
-          if (Array.isArray(parsed)) rows = parsed;
-        } catch { /* non-JSON DDL/DML response */ }
-      }
-      const columns = rows.length ? Object.keys(rows[0]).map(k => ({ key: k, label: k })) : [];
-      view.update(cardDoc('SQLite Studio · /shared/workspace.db', trimmed, [
-        {
-          type: 'metrics',
-          items: [
-            { label: 'Rows', value: String(rows.length) },
-            { label: 'Mode', value: res.ephemeral ? 'ephemeral (0 facts)' : 'committed' },
-            { label: 'Latency', value: `${elapsedMs} ms` },
-          ],
-        },
-        rows.length
-          ? { type: 'table', columns, rows }
-          : { type: 'text', text: raw || 'Statement executed cleanly (0 rows returned).' },
-      ]));
-    } finally {
-      runBtn.disabled = false;
+      const result = await readView.query('db', { query: 'sql', arguments: { sql, format: 'objects' } });
+      render(`${result.rows.length} rows`, sql, result.rows, result.columns);
+    } finally { readView.release?.(); }
+  };
+  const write = async statements => {
+    if (!canWrite()) throw new Error('Sign in with access to the Shared Workspace to make changes.');
+    const op = await session.write('db', 'exec', { command: 'exec', arguments: { statements } });
+    const done = await op.materialized();
+    if (done.outcome !== 'accepted') throw new Error(done.rejectionCode ?? 'SQL write refused');
+  };
+  const perform = async callback => {
+    if (busy || disposed) return;
+    busy = true;
+    enable();
+    try { await callback(); }
+    catch (error) { render('Error', error?.message ?? String(error)); }
+    finally {
+      busy = false;
+      if (!disposed) enable();
+      if (refreshPending && lastQuery) { refreshPending = false; void perform(() => query(lastQuery)); }
     }
   };
-
-  const initSampleDb = async () => {
-    const ddl = [
-      'CREATE TABLE IF NOT EXISTS tasks (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, owner TEXT NOT NULL, status TEXT NOT NULL);',
-      "INSERT INTO tasks (title, owner, status) SELECT 'Compile page with Oxc Wasm', 'agent', 'done' WHERE NOT EXISTS (SELECT 1 FROM tasks);",
-      "INSERT INTO tasks (title, owner, status) SELECT 'Review live branch preview', 'human', 'in_progress' WHERE (SELECT COUNT(*) FROM tasks) < 2;",
-      "INSERT INTO tasks (title, owner, status) SELECT 'Publish @chronolog/wasm-os@0.3.0', 'ci', 'ready' WHERE (SELECT COUNT(*) FROM tasks) < 3;",
-    ].join(' ');
-    await runSql(ddl, { forceCommit: true });
-    await runSql('SELECT id, title, owner, status FROM tasks ORDER BY id;');
+  const select = sql => { sqlInput.value = sql; return perform(() => query(sql)); };
+  const seed = button(bar, 'Init Sample DB', 'seed', () => perform(async () => { await write(SQLITE_SAMPLE_STATEMENTS); await query(TASKS_SQL); }));
+  button(bar, 'Tables', 'tables', () => select("SELECT name, type FROM sqlite_master WHERE type IN ('table','index') ORDER BY name"));
+  button(bar, 'Tasks', 'tasks', () => select(TASKS_SQL));
+  button(bar, 'Search Tasks', 'search', () => select(TASKS_SEARCH_SQL));
+  const insert = button(bar, '+ Insert Task', 'insert', () => perform(async () => {
+    await write(["INSERT INTO tasks (title, owner, status) SELECT 'New workspace task', substr(author, 1, 12), 'open' FROM chronolog_tx"]);
+    await query(TASKS_SQL);
+  }));
+  const read = button(queryRow, 'Run Query', 'run', () => perform(() => query(sqlInput.value.trim())));
+  const apply = button(queryRow, 'Apply Write', 'write', () => perform(async () => {
+    await write([sqlInput.value.trim()]);
+    if (lastQuery) await query(lastQuery);
+    else render('Write accepted', 'Everyone in the workspace can now see the change.');
+  }));
+  function enable() {
+    read.disabled = busy;
+    for (const btn of [seed, insert, apply]) btn.disabled = busy || !canWrite();
+  }
+  sqlInput.addEventListener('keydown', ev => { if (ev.key === 'Enter') read.click(); });
+  view.update(cardDoc('SQLite Studio', 'A shared database. Run a read query or explicitly apply a write.', [
+    { type: 'text', text: 'Initialize the sample to try live task edits and full-text search.' },
+  ]));
+  enable();
+  return {
+    update(dbRoot) {
+      enable();
+      if (lastRoot === dbRoot) return;
+      lastRoot = dbRoot;
+      if (!lastQuery) return;
+      if (busy) refreshPending = true;
+      else void perform(() => query(lastQuery));
+    },
+    destroy() { disposed = true; view.destroy(); },
   };
-
-  seedBtn.onclick = () => void initSampleDb();
-  tablesBtn.onclick = () => {
-    sqlInput.value = "SELECT name, type FROM sqlite_master WHERE type IN ('table','index') ORDER BY name;";
-    void runSql(sqlInput.value);
-  };
-  tasksBtn.onclick = () => {
-    sqlInput.value = 'SELECT id, title, owner, status FROM tasks ORDER BY id;';
-    void runSql(sqlInput.value);
-  };
-  addRowBtn.onclick = async () => {
-    const id = Math.floor(Math.random() * 900 + 100);
-    await runSql(`INSERT INTO tasks (title, owner, status) VALUES ('SQLite task #${id}', 'workspace', 'open');`, { forceCommit: true });
-    await runSql('SELECT id, title, owner, status FROM tasks ORDER BY id;');
-  };
-  runBtn.onclick = () => void runSql(sqlInput.value);
-  sqlInput.addEventListener('keydown', ev => { if (ev.key === 'Enter') void runSql(sqlInput.value); });
-
-  view.update(cardDoc(
-    'SQLite Studio (/pkg/sqlite3)',
-    'Read queries run ephemerally (0 log facts); DDL/INSERT commit atomically.',
-    [{ type: 'text', text: 'Click "Init Sample DB" to create /shared/workspace.db or run any SQL query above.' }],
-  ));
-  return { refresh: () => void runSql(sqlInput.value), destroy() { view.destroy(); } };
 }
 
 /** CAS-native Git History & Diff Viewer over `chronolog-shell.wasm` built-in `git`. */

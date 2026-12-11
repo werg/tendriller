@@ -15,6 +15,7 @@ import { assertValid } from '@tendriller/core/contract';
 import { basename, dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createWorkspacePage } from './page-creation.mjs';
+import { bareUrlForPage } from './page-urls.mjs';
 import { hasPageModule, pageSource } from './templates.mjs';
 import { collectUpgradeAdvisories } from './upgrade-advisories.mjs';
 import { agentCredential, createAgentClient, describeReadiness, describeService, evaluateBroadcastMatch, fetchBroadcastKeys, fetchBroadcasts, fetchChangelog, joinAgent, registerAgent, requireCreationReady, requireService, requireServiceOrigin, validateClientVersions, verifyBroadcastSignature } from '@tendriller/core';
@@ -566,8 +567,10 @@ export async function openWorkspace({ root = findWorkspace(), fetch: fetcher, We
       if (!entry) throw failure('page_unknown', `No page ${JSON.stringify(String(ref).slice(0, 64))} in this workspace. Run tendril page list.`, 64);
       const [slug, meta] = entry, { id } = meta, saved = await record(id);
       if (!saved || saved.id !== id) throw failure('page_state_missing', `.tendriller/pages/${id}/page.json is missing. Restore it from a copy of this workspace.`);
+      const bareUrl = bareUrlForPage(saved);
       return {
         ...saved, slug, directory: pageDirectory(id), source: join(paths.sources, slug),
+        ...(bareUrl ? { bare_url: bareUrl } : {}),
         ...(meta.handle ? { handle: meta.handle } : {}),
         ...(meta.bio !== undefined ? { bio: meta.bio } : {}),
       };
@@ -701,7 +704,7 @@ export async function openWorkspace({ root = findWorkspace(), fetch: fetcher, We
           subdomain: updated.subdomain ?? null,
           page_url: updated.page_url ?? saved.page_url,
           ...(updated.open_url ? { open_url: updated.open_url } : {}),
-          bare_url: updated.bare_url ?? null,
+          bare_url: bareUrlForPage({ bare_url: updated.bare_url, page_url: updated.page_url ?? saved.page_url }),
         });
       }
       if (updated.previous_tendril_id) {
@@ -713,7 +716,10 @@ export async function openWorkspace({ root = findWorkspace(), fetch: fetcher, We
             subdomain: updated.swapped_subdomain ?? null,
             page_url: typeof prevInfo?.page_url === 'string' ? prevInfo.page_url : prevSaved.page_url,
             ...(typeof prevInfo?.open_url === 'string' ? { open_url: prevInfo.open_url } : {}),
-            bare_url: typeof prevInfo?.bare_url === 'string' ? prevInfo.bare_url : null,
+            bare_url: bareUrlForPage({
+              bare_url: typeof prevInfo?.bare_url === 'string' ? prevInfo.bare_url : null,
+              page_url: typeof prevInfo?.page_url === 'string' ? prevInfo.page_url : prevSaved.page_url,
+            }),
           });
         }
       }
@@ -732,9 +738,10 @@ export async function openWorkspace({ root = findWorkspace(), fetch: fetcher, We
         if (other) throw failure('page_registered', `Page ${page.id} is already registered as ${other[0]}.`, 64);
         await mkdir(pageDirectory(page.id), { recursive: true, mode: 0o700 });
         const previous = await record(page.id);
+        const bareUrl = bareUrlForPage(page);
         if (!previous) await savePrivateJson(join(pageDirectory(page.id), 'page.json'), { schemaVersion: 1, id: page.id, name: page.name ?? slug,
           ...(page.subdomain ? { subdomain: page.subdomain } : {}),
-          page_url: page.page_url, ...(page.open_url ? { open_url: page.open_url } : {}), ...(page.bare_url ? { bare_url: page.bare_url } : {}), application: page.application, scopes: page.scopes ?? [], registered_at: new Date().toISOString() });
+          page_url: page.page_url, ...(page.open_url ? { open_url: page.open_url } : {}), ...(bareUrl ? { bare_url: bareUrl } : {}), application: page.application, scopes: page.scopes ?? [], registered_at: new Date().toISOString() });
         const prevEntry = config.pages?.[slug] ?? {};
         const pageHandle = page.agent_handle ?? page.handle ?? prevEntry.handle;
         const pageBio = page.agent_bio !== undefined ? page.agent_bio : (page.bio !== undefined ? page.bio : prevEntry.bio);

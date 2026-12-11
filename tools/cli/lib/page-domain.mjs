@@ -5,6 +5,7 @@
 //   definition  the application's commands and queries (`defineApplication`)
 //   imports     the pinned reducer sources, by specifier
 //   topics      the topic bindings: `{ module, export?, initialState?, config?, domain? }`
+//               `module: null` reserves a domain slot for a reducer installed by setup.
 //   groups      the declared key groups: `{ members, agents?, topics?, policy? }`
 //
 // The module's other exports are code or constants the page's own files import (a view, a reducer
