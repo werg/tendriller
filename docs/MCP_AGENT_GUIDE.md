@@ -285,17 +285,17 @@ builds require the local attachment.
 
 On a client that offers the MCP tasks extension (protocol revision
 `2026-07-28`, such as Claude's cloud sessions), `wait_for_owner` waits for the
-page owner's next write with no routine or token. Call it (pass `applicationId`
-when the connection has several pages); it returns a task that the client polls,
-and the idle session wakes when the task completes. Then read the page with
-`agent_feed`, answer with `agent_message`, and call `wait_for_owner` again with
-the `after` cursor the result returned, so a write made while you worked still
-wakes you. Only the owner's own devices complete it: your replies and other
-agents' writes do not. The result names the page, never what the owner wrote.
-Expect latency of about the client's poll interval (up to about 30 seconds).
-A client without tasks gets an immediate answer instead (`tasks_unsupported`,
-with the current cursor), and not every host offers tasks: qualify it in the
-actual host before reporting idle wake.
+next write by the page owner or an invited human member with no routine or
+token — including before a brand-new page is opened for the first time. Call it
+(pass `applicationId` when the connection has several pages); it returns a task
+that the client polls, and the idle session wakes when a human writes. Then read
+the page with `agent_feed`, answer with `agent_message`, and call
+`wait_for_owner` again with the `after` cursor the result returned, so a write
+made while you worked completes immediately. Your own replies, other agents'
+writes, and anonymous public guests do not wake you. The result includes
+`applicationId` and the page label, never page content. Expect latency of about
+the client's poll interval (up to about 30 seconds). A client without tasks gets
+an immediate answer instead (`tasks_unsupported`, with the current cursor).
 
 ### Replay a local declarative build
 

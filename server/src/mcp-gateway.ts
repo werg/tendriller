@@ -33,7 +33,7 @@ import { sourceTool, sourceToolDescriptors } from '../../contract/source-tools.m
 import { sha256Hex } from './ids';
 import { APP_ID, REQUEST_LIMIT, REQUEST_READ_MS, mcpOAuth, fields, listConnected, requireScope, resolveConnection, string, type McpPrincipal, type Rpc, UNPORTED_TOOLS } from './mcp-shared';
 import {
-  clientOffersTasks, completedText, openWaitTask, pageLabel, signWaitTask, TASKS_EXTENSION, taskTerminal, unknownTask,
+  clientOffersTasks, completedText, openWaitTask, pageLabel, signWaitTask, TASKS_EXTENSION, unknownTask,
   WAIT_CANCEL_METHOD, WAIT_CHECK_METHOD, WAIT_POLL_MS, WAIT_TOOL, WAIT_TOOL_DESCRIPTION, waitMemoKey, waitTasksAvailable, type WaitTask,
 } from './mcp-wait';
 
@@ -355,6 +355,7 @@ const instructions =
   'If you are NOT primary, stay silent on general messages and respond only when specifically addressed by @handle or delegated a task. ' +
   'If you ARE primary, handle general messages and step back when a message explicitly targets only another agent. ' +
   'Use `agent_message` with `channel: "agents"` for agent-to-agent coordination and set `expectReply: false` on final answers/acks to avoid loops. ' +
+  'To keep listening for the user on a connected page between turns without a routine or token, call `wait_for_owner`. ' +
   'Preserve command operationId unchanged on retry.';
 
 const result = (id: Rpc['id'], value: unknown) => json({ jsonrpc: '2.0', id, result: value });
@@ -469,7 +470,7 @@ const tasksCapability = (env: Env) => (waitTasksAvailable(env) ? { extensions: {
 const iso = (ms: number) => new Date(ms).toISOString();
 /** A page-side refusal that ends a wait task; any other error is retried at the next poll. */
 const WAIT_TERMINAL = new Set(['application_not_connected', 'page_archived', 'paranoid_hosted_mcp', 'authorization_revoked', 'read_not_permitted',
-  'insufficient_scope', 'wait_log_replaced', 'application_uninitialized', 'disabled']);
+  'insufficient_scope', 'wait_log_replaced', 'disabled']);
 
 function taskFields(task: WaitTask, now: number, terminal = false) {
   return {
@@ -487,7 +488,10 @@ async function startWait(env: Env, req: Request, principal: McpPrincipal, args: 
   else {
     const { applications } = await listConnected(env, principal.account, principal.grant, null);
     if (applications.length === 0) throw new HttpError(404, 'application_not_connected', 'No page is connected to this connection. Open /connections to connect one.');
-    if (applications.length > 1) throw new HttpError(400, 'application_required', 'Several pages are connected: pass applicationId (list_tendrils lists them).');
+    if (applications.length > 1) {
+      const choices = applications.slice(0, 10).map(a => `${a.label ? `"${a.label}" ` : ''}(${a.applicationId})`).join(', ');
+      throw new HttpError(400, 'application_required', `Several pages are connected — pass applicationId: ${choices}.`);
+    }
     applicationId = applications[0]!.applicationId;
   }
   const connected = await resolveConnection(env, principal.account, principal.grant, applicationId);
@@ -498,10 +502,10 @@ async function startWait(env: Env, req: Request, principal: McpPrincipal, args: 
   const canTask = tasks && waitTasksAvailable(env);
   if (start.ownerWrote) {
     return {
-      content: [{ type: 'text', text: completedText(start.name, start.pageId, start.next!) }],
+      content: [{ type: 'text', text: completedText(start.name, start.pageId, applicationId, start.next!) }],
       structuredContent: {
         ...(canTask ? {} : { waiting: false, reason: 'tasks_unsupported' }),
-        pageId: start.pageId, ownerWrote: true, after: start.next,
+        applicationId, pageId: start.pageId, ownerWrote: true, after: start.next,
       },
       isError: false,
     };
@@ -510,20 +514,31 @@ async function startWait(env: Env, req: Request, principal: McpPrincipal, args: 
     const now = Date.now();
     const task = await signWaitTask(env, principal.grant, start.pageId, start.after, now);
     return {
-      resultType: 'task', taskId: task.taskId, status: 'working', statusMessage: `Waiting for the page owner to write on page ${page}.`,
+      resultType: 'task', taskId: task.taskId, status: 'working', statusMessage: `Waiting for activity on page ${page}.`,
       createdAt: iso(now), lastUpdatedAt: iso(now), ttlMs: null, pollIntervalMs: WAIT_POLL_MS,
     };
   }
-  const text = `This client does not offer MCP tasks, so ${WAIT_TOOL} cannot wait here. The page owner has not written on page ${page} after cursor "${start.after}". ` +
-    `Read the page with agent_feed, or call ${WAIT_TOOL} again later with after: "${start.after}".`;
+  const text = `This client does not offer MCP tasks, so ${WAIT_TOOL} cannot wait here. No new human writes on page ${page} (applicationId: "${applicationId}") after cursor "${start.after}". ` +
+    `Read the page with agent_feed, or call ${WAIT_TOOL} again later with applicationId: "${applicationId}", after: "${start.after}".`;
   return {
     content: [{ type: 'text', text }],
-    structuredContent: { waiting: false, reason: 'tasks_unsupported', pageId: start.pageId, ownerWrote: false, after: start.after },
+    structuredContent: { waiting: false, reason: 'tasks_unsupported', applicationId, pageId: start.pageId, ownerWrote: false, after: start.after },
     isError: false,
   };
 }
 
-/** One `tasks/get`: ask the page whether its owner wrote after the task's cursor. */
+function completedTaskResponse(task: WaitTask, applicationId: string, check: { pageId: string; name?: string; at?: number; next?: string }, now: number) {
+  return {
+    ...taskFields(task, check.at ?? now, true), status: 'completed', statusMessage: 'New human activity on the page.',
+    result: {
+      content: [{ type: 'text', text: completedText(check.name ?? '', check.pageId, applicationId, check.next!) }],
+      structuredContent: { applicationId, pageId: check.pageId, ownerWrote: true, after: check.next },
+      isError: false,
+    },
+  };
+}
+
+/** One `tasks/get`: ask the page whether a human member wrote after the task's cursor. */
 async function pollWaitTask(env: Env, req: Request, principal: McpPrincipal, task: WaitTask): Promise<Record<string, unknown>> {
   const now = Date.now();
   const failed = (code: string, message: string) => ({
@@ -539,20 +554,11 @@ async function pollWaitTask(env: Env, req: Request, principal: McpPrincipal, tas
     const { value } = await pageMcpRequest(env, task.pageId, req, { ...principal, wrapPrivateKey: null }, row.application_id, WAIT_CHECK_METHOD,
       { cursor: task.cursor, task: await waitMemoKey(task.taskId) });
     const check = value as { status: 'working' | 'completed' | 'cancelled'; pageId: string; name?: string; at?: number; mark?: string; next?: string };
-    if (check.status === 'completed') {
-      return {
-        ...taskFields(task, check.at ?? now, true), status: 'completed', statusMessage: 'The page owner wrote.',
-        result: {
-          content: [{ type: 'text', text: completedText(check.name ?? '', check.pageId, check.next!) }],
-          structuredContent: { pageId: check.pageId, ownerWrote: true, after: check.next },
-          isError: false,
-        },
-      };
-    }
+    if (check.status === 'completed') return completedTaskResponse(task, row.application_id, check, now);
     if (check.status === 'cancelled') {
       return { ...taskFields(task, check.at ?? now, true), status: 'cancelled', statusMessage: 'Stopped waiting for the page owner.' };
     }
-    return { ...taskFields(task, now), status: 'working', statusMessage: `Waiting for the page owner to write on page ${pageLabel(check.name ?? '', check.pageId)}.` };
+    return { ...taskFields(task, now), status: 'working', statusMessage: `Waiting for activity on page ${pageLabel(check.name ?? '', check.pageId)}.` };
   } catch (error) {
     if (error instanceof HttpError && WAIT_TERMINAL.has(error.code)) return failed(error.code, error.message);
     if (!(error instanceof HttpError)) console.error('MCP wait check failed', error);
@@ -560,7 +566,7 @@ async function pollWaitTask(env: Env, req: Request, principal: McpPrincipal, tas
   }
 }
 
-/** One `tasks/cancel`: record cancellation in the page memo when reachable, rejecting already-completed tasks. */
+/** One `tasks/cancel`: record cancellation in the page memo when reachable; if already completed, return the completed state cleanly. */
 async function cancelWaitTask(env: Env, req: Request, principal: McpPrincipal, task: WaitTask): Promise<Record<string, unknown>> {
   const now = Date.now();
   if (principal.scopes.includes('applications:read')) {
@@ -571,12 +577,10 @@ async function cancelWaitTask(env: Env, req: Request, principal: McpPrincipal, t
       try {
         const { value } = await pageMcpRequest(env, task.pageId, req, { ...principal, wrapPrivateKey: null }, row.application_id, WAIT_CANCEL_METHOD,
           { task: await waitMemoKey(task.taskId) });
-        const res = value as { status: 'completed' | 'cancelled'; at?: number };
-        if (res.status === 'completed') throw taskTerminal();
+        const res = value as { status: 'completed' | 'cancelled'; pageId: string; name?: string; at?: number; next?: string };
+        if (res.status === 'completed') return completedTaskResponse(task, row.application_id, res, now);
         return { ...taskFields(task, res.at ?? now, true), status: 'cancelled', statusMessage: 'Stopped waiting for the page owner.' };
-      } catch (error) {
-        if (error instanceof HttpError && error.extra?.rpcCode === -32602) throw error;
-      }
+      } catch { /* fall through to cancelled when page is unreachable */ }
     }
   }
   return { ...taskFields(task, now, true), status: 'cancelled', statusMessage: 'Stopped waiting for the page owner.' };

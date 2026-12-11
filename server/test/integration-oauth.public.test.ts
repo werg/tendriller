@@ -1006,14 +1006,16 @@ it('wait_for_owner answers at once without MCP tasks, and as a task with them th
   // The page now has entries after the cursor, none the owner's
   expect((await w.wait({ after: start }, { tasks: false })).result.structuredContent.ownerWrote).toBe(false);
 
-  // The owner writes: completed, with the normal tool result and no page content
+  // The owner writes: completed, with applicationId, normal tool result and no page content
   await w.ownerWrites();
   const done = await w.settle(taskId);
   expect(done.result).toMatchObject({ resultType: 'complete', taskId, status: 'completed', ttlMs: null });
   expect(done.result.pollIntervalMs).toBeUndefined();
   expect(done.result.result.isError).toBe(false);
+  expect(done.result.result.structuredContent).toMatchObject({ applicationId: w.applicationId, pageId: w.f.page.id, ownerWrote: true });
   const text = done.result.result.content[0].text as string;
   expect(text).toContain(`(${w.f.page.id})`);
+  expect(text).toContain(`applicationId: "${w.applicationId}"`);
   expect(text).toContain('agent_feed');
   expect(text).toContain('wait_for_owner again');
   expect(text).not.toContain('secret owner text');
@@ -1021,17 +1023,17 @@ it('wait_for_owner answers at once without MCP tasks, and as a task with them th
   const next = done.result.result.structuredContent.after as string;
   expect(next).not.toBe(start);
   expect(text).toContain(`after: "${next}"`);
-  // A repeat answers the same, and cancelling a completed task is rejected (-32602)
+  // A repeat answers the same, and cancelling an already-completed task returns the completed state gracefully
   const repeat = await w.get(taskId);
   expect(repeat.result).toEqual(done.result);
   const cancelCompleted = await w.rpc('tasks/cancel', { taskId });
-  expect(cancelCompleted.error?.code).toBe(-32602);
-  expect(cancelCompleted.response.status).toBe(400);
+  expect(cancelCompleted.response.status).toBe(200);
+  expect(cancelCompleted.result).toEqual(done.result);
 
   // Calling wait_for_owner with an older cursor after the owner already wrote completes immediately without creating a task
   const caughtUp = await w.wait({ after: start });
-  expect(caughtUp.result).toMatchObject({ resultType: 'complete', isError: false, structuredContent: { pageId: w.f.page.id, ownerWrote: true, after: next } });
-  expect(caughtUp.result.content[0].text).toContain('The page owner wrote');
+  expect(caughtUp.result).toMatchObject({ resultType: 'complete', isError: false, structuredContent: { applicationId: w.applicationId, pageId: w.f.page.id, ownerWrote: true, after: next } });
+  expect(caughtUp.result.content[0].text).toContain(`applicationId: "${w.applicationId}"`);
 
   // Waiting again after the returned cursor: working until the next owner write
   const again = await w.wait({ after: next });
@@ -1039,14 +1041,81 @@ it('wait_for_owner answers at once without MCP tasks, and as a task with them th
   expect((await w.get(again.result.taskId)).result.status).toBe('working');
   // From the old cursor without tasks, the owner's write is already there
   const old = await w.wait({ after: start }, { tasks: false });
-  expect(old.result.structuredContent).toMatchObject({ ownerWrote: true });
-  expect(old.result.content[0].text).toContain('The page owner wrote');
+  expect(old.result.structuredContent).toMatchObject({ applicationId: w.applicationId, ownerWrote: true });
+  expect(old.result.content[0].text).toContain('agent_feed');
   await w.ownerWrites();
   expect((await w.settle(again.result.taskId)).result.status).toBe('completed');
 
   // A malformed cursor is refused
   const bad = await w.wait({ after: 'AAAAAAAAAAAAAAAAAAAA' });
   expect(bad.result.isError).toBe(true);
+});
+
+it('wait_for_owner works even before the page owner first opens a new page log', async t => {
+  const f = await hostFixture(), issued = await tokens(f);
+  const restore = await inDO(f.page.id, d => ({ OAUTH_CONFIG_JSON: d.env.OAUTH_CONFIG_JSON, OAUTH_SIGNING_JWK: d.env.OAUTH_SIGNING_JWK }));
+  await inDO(f.page.id, d => { d.env.OAUTH_CONFIG_JSON = f.settings.OAUTH_CONFIG_JSON; d.env.OAUTH_SIGNING_JWK = f.settings.OAUTH_SIGNING_JWK; });
+  t.onTestFinished(() => inDO(f.page.id, d => { Object.assign(d.env, restore); }));
+  const pageOwner = ownerHeaders(f.page.page_url);
+  const grants = await (await request(f.page.page_url + '_tendril/mcp/grants', f.settings, { headers: pageOwner })).json() as {
+    grants: Array<{ id: string; wrap_public_key: string }>;
+  };
+  const wrapKey = grants.grants.find(g => g.id === issued.grantId)!.wrap_public_key;
+  const identity = await exportSigningIdentity(await createSigningIdentity());
+  const sealed = await sealHostedKeys(wrapKey, { signingSeedHex: identity.privateKey, signingPublicKey: identity.publicKey },
+    `${f.page.id}:${f.page.application.id}:${issued.grantId}`);
+  const connected = await request(f.page.page_url + '_tendril/mcp/connect', f.settings, {
+    method: 'POST', headers: { ...pageOwner, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ grantId: issued.grantId, handle: 'claude', publicKey: identity.publicKey, wrappedKeysBase64: base64url(sealed) }),
+  });
+  expect(connected.status).toBe(201);
+
+  let rpcId = 0;
+  const rpc = async (method: string, params: Record<string, unknown>) => {
+    const response = await request('/mcp', f.settings, {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer ' + issued.access_token, 'Content-Type': 'application/json',
+        'Mcp-Protocol-Version': '2026-07-28', 'Mcp-Method': method, ...(method === 'tools/call' ? { 'Mcp-Name': String(params.name) } : {}),
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: ++rpcId, method, params: { ...params, _meta: TASKS_META } }),
+    });
+    const body = await response.json() as any;
+    return { response, result: body?.result, error: body?.error };
+  };
+
+  // Before the owner opens the page (no log yet): wait_for_owner returns a working task, not a 409 error
+  const started = await rpc('tools/call', { name: 'wait_for_owner', arguments: {} });
+  expect(started.result).toMatchObject({ resultType: 'task', status: 'working' });
+  const taskId = started.result.taskId as string;
+  expect((await rpc('tasks/get', { taskId })).result.status).toBe('working');
+
+  // Now the owner opens the page for the first time and writes: the pre-log wait task completes
+  const ownerFetch = (input: RequestInfo | URL, init: RequestInit = {}) =>
+    request(String(input instanceof Request ? input.url : input), f.settings, { ...init, headers: { ...pageOwner, ...Object.fromEntries(new Headers(init.headers)) } });
+  const builtins = createBuiltinRuntime({ providers: [sqliteProvider({ module: sqliteCasWasm })] });
+  const owner = await openLogPage({
+    base: f.page.page_url, store: new LogMemoryStore(),
+    imports: { 'app/notes': WAIT_NOTES_MODULE },
+    topics: { notes: { module: 'app/notes', initialState: { notes: [] } } },
+    definition: defineApplication({
+      id: f.page.application.id, version: '1',
+      commands: { putNote: defineCommand({ description: 'Save a note', topic: 'notes', command: 'putNote',
+        input: { type: 'object', properties: { id: { type: 'string' }, text: { type: 'string' } }, required: ['id', 'text'], additionalProperties: false } }) },
+      queries: { notes: defineQuery({ description: 'List notes', input: { type: 'null' }, topic: 'notes', query: 'notes' }) },
+    }),
+    privateLog: true, sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm, builtins }), builtins, fetch: ownerFetch, syncIntervalMs: 0,
+  });
+  t.onTestFinished(() => owner.app.close());
+  await owner.app.submit({ operationId: 'first-open-write', updates: [{ topic: 'notes', command: 'putNote', input: { command: 'putNote', arguments: { id: 'o1', text: 'hello' } } }] });
+  await owner.app.sync();
+
+  const done = await rpc('tasks/get', { taskId });
+  expect(done.result).toMatchObject({
+    resultType: 'complete', taskId, status: 'completed',
+    result: { isError: false, structuredContent: { applicationId: f.page.application.id, pageId: f.page.id, ownerWrote: true } },
+  });
+  expect(done.result.result.structuredContent.after).not.toBe('AAAAAAAA');
 });
 
 it('wait tasks are bound to their grant and page: tampered or foreign ids are unknown, cancel persists, a removed connection fails the task', async t => {
