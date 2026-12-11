@@ -41,24 +41,20 @@ Inside a workspace, `tendril broadcasts` re-verifies every notice it holds and l
 `tendril agent run`, a conversation bridge or `tendril status` fetched it first. `--all`
 refetches from sequence 0; only `tendril broadcasts --ack ID` acknowledges.
 
-## Upgrade or re-enroll a workspace
+## Upgrade, export, or re-enroll a workspace
 
 ```sh
-tendril workspace upgrade --kit KIT [--previous-kit OLD_KIT] [--plan] [--keep-local | --force]
+tendril workspace upgrade [--kit KIT] [--previous-kit OLD_KIT] [--plan|--dry-run] [--keep-local | --force] [--republish] [--no-export]
+tendril workspace export [OUT_DIR]
 tendril workspace verify
 tendril workspace reenroll (--owner EMAIL | --code CODE | --credential FILE)
 ```
 
-`workspace upgrade` replaces only kit files whose bytes still match the installed kit's
-`kit-files.json` (or `--previous-kit`, for a workspace from a release without one), never
-touches files the kit does not ship, and stops with `workspace_upgrade_conflicts` and a
-`plan` when a kit file was edited locally. `--keep-local` keeps your versions and saves the
-kit's under `.tendriller/upgrade/<time>/kit/`; `--force` takes the kit's and saves yours
-under `.tendriller/upgrade/<time>/local/`; `--plan` changes nothing. An installed CLI that
-predates this command runs the new kit's own tools archive instead:
+When `--kit` is omitted, `workspace upgrade` fetches the host's latest verified release kit from `<service>/.well-known/tendriller.json` and verifies its SHA-256 digest before applying it. When `tendril agent run` is active, it also runs a best-effort pre-upgrade data export unless `--no-export` is passed. It replaces only kit files whose bytes still match the installed kit's `kit-files.json` (or `--previous-kit`, for a workspace from a release without one), prunes stale managed `packages/*.tgz` archives, never touches files the kit does not ship, and stops with `workspace_upgrade_conflicts` and a `plan` when a kit file was edited locally. `--keep-local` keeps your versions and saves the kit's under `.tendriller/upgrade/<time>/kit/`; `--force` takes the kit's and saves yours under `.tendriller/upgrade/<time>/local/`; `--plan` / `--dry-run` changes nothing. Pass `--republish` to rebuild and republish every page (including all declared `branchGroups`) and sync template instances after upgrading. An installed CLI that predates this command runs the new kit's own tools archive instead:
 `node <extracted tools archive>/bin/tendril.mjs workspace upgrade --workspace DIR --kit KIT_DIR`
-([Build an app](../BUILD_AN_APP.md) has the full verified sequence). `workspace reenroll`
-keeps the current ML-DSA-65 signer and mandatory ML-KEM-768 pair when changing the account credential.
+([Build an app](../BUILD_AN_APP.md) has the full verified sequence).
+
+`workspace export [OUT_DIR]` (and per-page `tendril page export <slug> [OUT_FILE]`) runs all readable zero-arg queries across initialized pages and writes `0600` JSON snapshots, skipping parameterized or unreadable queries and printing only counts/shapes to stdout. `workspace reenroll` keeps the current ML-DSA-65 signer and mandatory ML-KEM-768 pair when changing the account credential.
 
 ## Create or join a workspace
 
@@ -113,6 +109,8 @@ folder; `--workspace DIR` or `TENDRIL_WORKSPACE` selects one explicitly.
 
 ```sh
 tendril page new notes [--name "Shared notes"] [--icon 📝] [--theme-color "#165c43"]   # create a page granted to this agent
+tendril page info notes [--show-url]             # page metadata & URL (alias for --page notes info)
+tendril page export notes [OUT_FILE]             # export all readable zero-arg queries to a 0600 JSON snapshot
 tendril page grant garden PAGE_ID                # register a page the owner granted
 tendril page list                                # granted and registered pages
 tendril pages --archived --search notes          # every account page this agent sees, with active/limit and storage
@@ -173,7 +171,7 @@ tendril page new standup --handle standup-scribe --template session --preset bri
 tendril page new --handle auth-pilot --template session --agent-session ID   # slug and title from the agent session
 tendril page handle <slug> --handle H [--bio B]    # assign or rename this agent's distinct per-page handle
 tendril page sync-template [slug] [--template NAME] [--dry-run] [--force] [--std-modules]
-tendril page init|build|publish|eject <slug>
+tendril page init|build|publish|eject <slug> [--all-branches]
 ```
 
 `page new --template` creates the host page, writes `pages/<slug>/instance.json`
@@ -219,8 +217,8 @@ to the shared `tendril agent run` (reusing a standing daemon or auto-starting an
 ## Central Project Command Center (`tendril hub`)
 
 ```sh
-tendril hub init --handle myproj-hub [--slug S] [--name TITLE] [--repos CSV] [--local]
-tendril hub connect [PAGE_ID|SLUG] [--slug S] [--repos CSV] [--handle H]
+tendril hub init --handle myproj-hub [--slug S] [--name TITLE] [--repos CSV] [--local] [--link-repos]
+tendril hub connect [PAGE_ID|SLUG] [--slug S] [--repos CSV] [--handle H] [--link-repos]
 tendril hub join --handle claude-auth [--title T] [--goal G] [--channel CH] [--ui-branch B]
 tendril hub status "…" [--handle H] [--phase P] [--progress 0..1] [--ui-branch B]
 tendril hub repos list | add <id> --path DIR [--role linked|primary]
@@ -241,7 +239,10 @@ tendril hub runner [--actions .tendriller/hub-actions.mjs] [--scan-interval 30] 
 Resolves the project's hub from `--page`, `TENDRIL_HUB_PAGE`, or the nearest
 `.tendriller/hub.local.json` → `.tendriller/hub.json`. Use `--local`
 (or `tendril hub connect` on a second machine) in public repos so your Hub `pageId` stays
-git-excluded via `.git/info/exclude`. See [Project Command Center](../PROJECT_HUB.md).
+git-excluded via `.git/info/exclude`. Both `hub init` and `hub connect` automatically seed
+project metadata, configured repos, machines, worktrees, and `.tendriller/tools/*` tools;
+pass `--link-repos` to also write git-excluded `.tendriller/hub.local.json` links in configured
+sibling repos. See [Project Command Center](../PROJECT_HUB.md).
 
 ## Live Local Webapp Tunnels (`tendril tunnel`)
 
@@ -367,7 +368,7 @@ tendril --page notes describe
 tendril --page notes endpoints   # attached owner's endpoint diagnostics
 tendril --page notes doctor      # bounded owner/session diagnostics, no secrets
 tendril --page notes status
-tendril --page notes query notes null
+tendril --page notes query notes [null]          # zero-arg queries may omit null
 tendril --page notes command addNote '{"text":"review"}' --operation note-review-1
 tendril --page notes operation note-review-1
 tendril --page notes retry note-review-1
@@ -391,7 +392,7 @@ tendril --page notes command addNote '{"text":"review"}' --operation note-review
 ## Coherent reads and revision-aware watches
 
 ```sh
-tendril --page notes query notes null
+tendril --page notes query notes [null]          # zero-arg queries may omit null
 tendril --page notes events --topics '["note.put"]'
 tendril watch --events
 ```
@@ -515,10 +516,10 @@ A code release is a `release` fact on the page log. `tendril page publish <slug>
 ```sh
 tendril --page notes definition
 tendril --page notes publication
-tendril page publish notes [--branch NAME]
+tendril page publish notes [--branch NAME] [--all-branches]
 ```
 
-`page publish` does not state a release again when the branch's tree root is unchanged.
+`page publish` does not state a release again when the branch's tree root is unchanged. Pass `--all-branches` to publish `main` plus every branch declared in `tendril.json` `publication.branchGroups` in one command (otherwise `page publish` includes a `hint` listing any additional declared branches).
 
 ### Publication capability and retained bindings
 

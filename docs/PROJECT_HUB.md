@@ -23,7 +23,9 @@ separate page for one task.
    Pointer lookup precedence is `.tendriller/hub.local.json` →
    `.tendriller/hub.json`, so maintainers of public repos can keep `.tendriller/templates/`,
    `.tendriller/tools/`, and `.tendriller/hub-actions.mjs` in Git while keeping their Hub pointer
-   strictly local.
+   strictly local. `tendril hub init` automatically seeds project metadata, configured repos,
+   machine telemetry, worktrees, and `.tendriller/tools/*` tools; pass `--link-repos` to also
+   write git-excluded `.tendriller/hub.local.json` links in configured sibling repositories.
 
 3. Open the returned `open_url` and sign in with the workspace owner's account.
    Setup keeps a local client available for first-time device admission for 15 minutes.
@@ -68,12 +70,14 @@ runners and custom launch handlers.
 
   ```sh
   # Auto-discovers a granted Hub matching this repo, or pass PAGE_ID explicitly
-  tendril hub connect [PAGE_ID]
+  tendril hub connect [PAGE_ID] [--link-repos]
   ```
 
   `tendril hub connect` registers the granted page in that machine's workspace, writes
-  a git-excluded `.tendriller/hub.local.json` (via `.git/info/exclude`), and prepares
-  the local daemon — with zero `pageId` committed to public Git. The **Machines** view
+  a git-excluded `.tendriller/hub.local.json` (via `.git/info/exclude`), prepares
+  the local daemon, and automatically seeds repos, machine telemetry, worktrees, and
+  `.tendriller/tools/*` tools (plus sibling repo links with `--link-repos`) — with zero
+  `pageId` committed to public Git. The **Machines** view
   inside the Hub also displays this exact copyable one-liner. Keep an admitted
   administrator online while the second agent joins the page. See
   [Workspace pairing and grants](tools/CLI.md#create-or-join-a-workspace).
