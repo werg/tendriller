@@ -1,3 +1,4 @@
+import { resolveWasmArtifact, resolveWasmOsDir } from '../tools/cli/lib/wasm-os-runtime.mjs';
 import './compile-program-sources.mjs';
 // Build the application-neutral engine and its public SDK/runtime artifacts.
 import { build } from "esbuild";
@@ -125,10 +126,17 @@ export async function buildPublicArtifacts() {
     mkdirSync(join(sdk, folder), { recursive: true });
     for (const file of readdirSync(join(root, folder))) if (/\.(mjs|mts)$/.test(file)) {
       const source = readFileSync(join(root, folder, file), 'utf8')
-        .replaceAll("'../contract/", "'../").replaceAll('"../contract/', '"../');
+        .replaceAll("'../contract/", "'../").replaceAll('"../contract/', '"../')
+        .replace("'@chronolog/wasm-os/browser'", "'./os-run-modifying.mjs'");
       writeFileSync(join(sdk, folder, file), source);
     }
   }
+  // Ship the shared OS effect classifier without making SDK consumers install the OS runtime.
+  await build({
+    stdin: { contents: "export { isOsRunModifying } from '@chronolog/wasm-os/browser';", resolveDir: root },
+    outfile: join(sdk, 'session/os-run-modifying.mjs'), bundle: true, format: 'esm',
+    external: ['@chronolog/peer-session', '@chronolog/peer-session/*'], target: 'es2022',
+  });
   writeJson(join(sdk, "package.json"), { name: "@tendriller/core", version: CORE_RELEASE, type: "module", description: "Tendriller page-host client and owned application session contract", exports: { ".": { types: "./client.d.mts", import: "./client.mjs" }, "./setup": { types: "./setup.d.mts", import: "./setup.mjs" }, "./authority": { types: "./authority.d.mts", import: "./authority.mjs" }, "./browser-forks": { types: "./session/browser-forks.d.mts", import: "./session/browser-forks.mjs" }, "./source": { types: "./source.d.mts", import: "./source.mjs" }, "./upstream": { types: "./session/upstream.d.mts", import: "./session/upstream.mjs" }, "./source-tools": { types: "./source-tools.d.mts", import: "./source-tools.mjs" }, "./publication": { types: "./session/publication.d.mts", import: "./session/publication.mjs" }, "./private-publication": { types: "./session/private-publication.d.mts", import: "./session/private-publication.mjs" }, "./broadcasts": { types: "./broadcasts.d.mts", import: "./broadcasts.mjs" }, "./key-envelope": { types: "./key-envelope.d.mts", import: "./key-envelope.mjs" }, "./connections": { types: "./connections.d.mts", import: "./connections.mjs" }, "./contract": { types: "./index.d.mts", import: "./index.mjs" }, "./onboarding": { types: "./onboarding.d.mts", import: "./onboarding.mjs" }, "./browser": { types: "./browser.d.mts" }, "./voice": { types: "./voice.d.mts" }, "./limits": { types: "./limits.d.mts", import: "./limits.mjs" }, "./application": { types: "./application.d.mts", import: "./application.mjs" }, "./signals": { types: "./signals.d.mts", import: "./signals.mjs" }, "./peers": { types: "./peers.d.mts", import: "./peers.mjs" }, "./archive": { types: "./archive.d.mts", import: "./archive.mjs" }, "./release-verify": { types: "./release-verify.d.mts", import: "./release-verify.mjs" }, "./probe": { types: "./transport-probe.d.mts", import: "./transport-probe.mjs" }, "./serverless": { types: "./serverless.d.mts", import: "./serverless.mjs" }, "./browser-owner": { types: "./session/browser.d.mts", import: "./session/browser.mjs" }, "./worker-owner": { types: "./session/worker.d.mts", import: "./session/worker.mjs" }, "./log-page": "./session/log-page.mjs", "./log-forks": { types: "./session/log-forks.d.mts", import: "./session/log-forks.mjs" }, "./log-builtins": { types: "./session/log-builtins.d.mts", import: "./session/log-builtins.mjs" }, "./log-public-reader": { types: "./session/log-public-reader.d.mts", import: "./session/log-public-reader.mjs" }, "./log-public-source": { types: "./session/log-public-source.d.mts", import: "./session/log-public-source.mjs" }, "./log-admission": { types: "./session/log-admission.d.mts", import: "./session/log-admission.mjs" }, "./log-groups": "./session/log-groups.mjs", "./log-peers": { types: "./session/log-peers.d.mts", import: "./session/log-peers.mjs" }, "./log-peers/native": { types: "./session/log-peers-native.d.mts", import: "./session/log-peers-native.mjs" }, "./log-home": "./session/log-home.mjs", "./home-link": "./session/home-link.mjs", "./page-session": "./session/page-session.mjs", "./tool-discovery": "./session/tool-discovery.mjs", "./sandbox-build": "./session/sandbox-build.mjs", "./os-bridge": "./session/os-bridge.mjs", "./view-protocol": "./view-protocol.mjs", "./native-owner": { types: "./session/native.d.mts", import: "./session/native.mjs" }, "./ipc": { types: "./session/ipc.d.mts", import: "./session/ipc.mjs" }, "./transport-diagnostics": { types: "./session/transport-diagnostics.d.mts", import: "./session/transport-diagnostics.mjs" }, "./diagnostics": { types: "./session/diagnostics.d.mts", import: "./session/diagnostics.mjs" }, "./timeline": { types: "./session/timeline.d.mts", import: "./session/timeline.mjs" }, "./tunnel": { types: "./session/tunnel.d.mts", import: "./session/tunnel.mjs" }, "./publication-blobs": { types: "./session/publication-blobs.d.mts", import: "./session/publication-blobs.mjs" }, "./schema": "./v3.json" }, peerDependencies: { "@chronolog/peer-session": "*" }, peerDependenciesMeta: { "@chronolog/peer-session": { optional: true } }, tendriller: { contract: CONTRACT_VERSION, sourceCommit: releaseSource } });
   // Build standalone @tendriller/kit package from docs/tutorial/shared/ + built-in starter templates
   // (never imported by server/ or runtime/). Including templates/ makes the standalone SEA binary
@@ -155,12 +163,7 @@ export async function buildPublicArtifacts() {
   }
   // Ship the compiler & Wasm OS runtime once with the kit from `@chronolog/wasm-os`
   // (with explicit `TENDRIL_SANDBOX_ROOT` or sibling checkout override for local dev).
-  const wasmOsSource = [
-    process.env.TENDRIL_SANDBOX_ROOT ? join(process.env.TENDRIL_SANDBOX_ROOT, 'packages/wasm-os') : null,
-    join(root, 'node_modules/@chronolog/wasm-os'),
-    join(root, '../chronolog-os/packages/wasm-os'),
-  ].filter(Boolean).find(dir => existsSync(join(dir, 'artifacts/chronolog-shell.wasm')) && existsSync(join(dir, 'src/os.mjs')));
-  if (!wasmOsSource) throw new Error('Missing @chronolog/wasm-os runtime/artifacts for @tendriller/kit build.');
+  const wasmOsSource = resolveWasmOsDir({ workspaceRoot: root });
 
   for (const file of [
     'agent.mjs',
@@ -181,9 +184,13 @@ export async function buildPublicArtifacts() {
     'agent.mjs',
     'agent-studio.mjs',
     'build.mjs',
+    'dock.mjs',
     'domain.mjs',
+    'inbox.mjs',
     'index.html',
     'page.mjs',
+    'process-views.mjs',
+    'scrubber.mjs',
     'setup.mjs',
     'template.json',
     'worker.mjs',
@@ -196,6 +203,8 @@ export async function buildPublicArtifacts() {
   for (const artifact of [
     'chronolog-shell.wasm',
     'tendril-build.wasm',
+    'js.wasm',
+    'py.wasm',
     'jq.wasm',
     'sqlite3.wasm',
     'rg.wasm',
@@ -219,8 +228,7 @@ export async function buildPublicArtifacts() {
     'chip8.continuation.wasm',
     'chip8.continuation.json',
   ]) {
-    const src = join(wasmOsSource, 'artifacts', artifact);
-    if (!existsSync(src)) continue;
+    const src = resolveWasmArtifact(artifact, { workspaceRoot: root });
     const destination = join(kit, 'wasm-os/artifacts', artifact);
     mkdirSync(dirname(destination), { recursive: true });
     copyFileSync(src, destination);

@@ -125,17 +125,15 @@ test('createOsBridge routes read-only runs ephemerally, commits mutations, and s
       return { materialized: async () => ({ outcome: 'accepted' }) };
     },
     async branch() {
-      let localRoot = rootHash;
       return {
-        async query(topic) { return topic === 'vfs' ? { rootHash: localRoot } : null; },
+        async query() { return null; },
         async submit({ updates }) {
           branchSubmits += 1;
           const cmd = updates[0]?.input?.command?.cmd ?? '';
-          if (cmd.includes('>')) localRoot = 'root-mutated';
           return {
             accepted: true,
             outcomes: [{ outcome: 'accepted' }],
-            states: { 'os/desktop': { results: [{ result: { stdout: `ran:${cmd}\n`, stderr: '', exitCode: 0, cwd: '/mnt/shared' } }] } },
+            states: { 'os/desktop': { driveOutput: { commands: cmd.includes('>') ? [{ command: 'writeFile' }] : [] }, results: [{ result: { stdout: `ran:${cmd}\n`, stderr: '', exitCode: 0, cwd: '/mnt/shared' } }] } },
           };
         },
         async close() {},
@@ -190,6 +188,7 @@ test('createOsBridge routes read-only runs ephemerally, commits mutations, and s
 test('createOsBridge uses warm session.simulate() fast path for read-only commands (0 branch opens)', async () => {
   let branchesOpened = 0;
   let simulateCalls = 0;
+  let simulated;
   let sharedSubmits = 0;
   const mockSession = {
     async readView() {
@@ -205,7 +204,9 @@ test('createOsBridge uses warm session.simulate() fast path for read-only comman
       branchesOpened += 1;
       throw new Error('branch should not be opened when simulate() is available');
     },
-    async simulate({ updates }) {
+    async simulate(submission) {
+      simulated = submission;
+      const { updates } = submission;
       simulateCalls += 1;
       const cmd = updates[0]?.input?.command?.cmd ?? '';
       const mutates = cmd.includes('>');
@@ -220,7 +221,9 @@ test('createOsBridge uses warm session.simulate() fast path for read-only comman
         },
       };
     },
-    async submit() {
+    async submit({ attest, ...submission }) {
+      assert.deepEqual(submission, simulated, 'the owner must receive the exact simulation intent to reuse its claim');
+      assert.equal(attest, true);
       sharedSubmits += 1;
       return { materialized: async () => ({ outcome: 'accepted' }) };
     },
@@ -271,4 +274,56 @@ test('mountPreviewIframe runs a staged build in an opaque-origin sandbox, never 
   assert.equal(previewSandbox('ALLOW-SAME-ORIGIN allow-popups-to-escape-sandbox allow-modals'), 'allow-scripts allow-forms allow-modals');
   assert.equal(previewSandbox(null), 'allow-scripts allow-forms');
   assert.equal(os.mountPreviewIframe(frame, {}), false);
+});
+
+test('createOsBridge auto mode runs real Wasm once and publishes one inline claim for a mutation', async t => {
+  const { createLog, createLogIdentity, LogApplicationSession, LogService } = await import('@chronolog/peer-session/log-service');
+  const { MemoryBytesStore } = await import('@chronolog/peer-session/kernel');
+  const { createOs, claimOsAccount, bindOsServices } = await import('@chronolog/wasm-os');
+  const identity = createLogIdentity();
+  const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
+  const genesis = await createLog(host, { creator: identity, domains: [
+    { domain: 'os', label: 'public', isDefaultDomain: true, topics: ['os/desktop', 'vfs', 'mail', 'sudo'], order: 'arrival' },
+  ] });
+  const app = await LogApplicationSession.open({ genesis, host, identity, store: new MemoryBytesStore(),
+    syncIntervalMs: 0, derive: { policy: { mode: 'execute' } } });
+  t.after(() => app.close());
+  await app.sync();
+  await createOs(app, { name: 'desktop' });
+  await claimOsAccount(app, { name: 'desktop', accountName: 'ada' });
+  await bindOsServices(app, { name: 'desktop' });
+  let executions = 0, operation;
+  const original = WebAssembly.Instance;
+  WebAssembly.Instance = new Proxy(original, { construct(target, args) {
+    if (WebAssembly.Module.imports(args[0]).some(i => i.module === 'wasi_snapshot_preview1' && i.name === 'args_get')) ++executions;
+    return Reflect.construct(target, args);
+  } });
+  t.after(() => { WebAssembly.Instance = original; });
+  const bridgeSession = {
+    readView: app.readView.bind(app), simulate: app.simulate.bind(app),
+    async submit(submission) { return operation = await app.submit(submission); },
+  };
+  const os = createOsBridge(bridgeSession);
+  const run = await os.run('echo once > /mnt/once', { cwd: '/mnt' });
+  assert.equal(run.ok, true, run.reason ?? run.stderr);
+  assert.equal(run.ephemeral, false);
+  assert.equal(executions, 1);
+  assert.equal((await operation.finalized()).outcome, 'accepted');
+  assert.equal(await os.file('/once').readText(), 'once\n');
+  const history = await app.exportHistory({ factIds: [operation.id] });
+  assert.equal(history.facts.length, 1);
+  const claims = history.facts[0].fact.parts.filter(part => part.kind === 'assertion' && part.relation === 'claim');
+  assert.equal(claims.length, 1);
+  assert.equal(claims[0].tuple[4], 'wasi-proc-v3');
+
+  const signed = createOsBridge(bridgeSession, { writeTopics: ['mail', 'sudo'] });
+  const staged = await signed.run('chronolog mail send admin hello && chronolog sudo request touch /mnt/must-not-run', { cwd: '/mnt' });
+  assert.equal(staged.ok, true, staged.reason ?? staged.stderr);
+  assert.equal(staged.ephemeral, false);
+  assert.equal(executions, 2, 'the signed topic mutation also shares one Wasm execution');
+  assert.equal((await app.query('mail', null)).messages[0].from.user, 'ada');
+  const [request] = Object.values((await app.query('sudo', null)).requests);
+  assert.deepEqual(request.argv, ['touch', '/mnt/must-not-run']);
+  assert.equal(request.status, 'pending');
+  assert.equal(await signed.file('/must-not-run').stat(), null);
 });

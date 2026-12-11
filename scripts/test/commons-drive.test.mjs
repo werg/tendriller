@@ -12,7 +12,7 @@ async function loadDrive() {
   const reached = [];
   globalThis.__commonsVfs = {
     reduce(state, tx, ctx) {
-      if (!ctx.can('writer', tx.author)) return { ok: false, code: 'writer_required' };
+      if (!tx.guest && !ctx.can('writer', tx.author)) return { ok: false, code: 'writer_required' };
       reached.push(tx.payload);
       return { ok: true, state: { treeRoot: 'cas:x', nextIno: 2, ...(state ?? {}) }, events: [] };
     },
@@ -31,7 +31,7 @@ async function loadDrive() {
 // The commons OS's users (principal -> { user, uid }), as `os/commons` keeps them
 const USERS = { ada: { user: 'ada', uid: 1001 }, bob: { user: 'bob', uid: 1002 }, k1: { user: 'keyed', uid: 1003 } };
 const ctxFor = ({ admins = [], topics = {}, users = USERS } = {}) => ({
-  can: (capability, actor) => capability === 'administrator' && admins.includes(actor),
+  can: (capability, actor) => admins.includes(actor) || (capability === 'writer' && (actor.startsWith('phone-') || actor === 'k1')),
   topic: name => name === 'os/commons' ? { format: 'chronolog-os/v1', ...(users ? { accounts: users } : {}), ...(topics[name] ?? {}) } : topics[name],
 });
 const guest = (account, payload, opId = 'op-1') => ({ author: `device-${account}`, opId, authorTimestampMs: 1, guest: { account }, payload });

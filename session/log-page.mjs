@@ -235,6 +235,8 @@ export async function bindPageTopics(app, { cas, imports, topics }) {
   const domainOf = topic => app.session.domainOfTopic(topic) ?? fallback;
   let bound = 0;
   for (const [topic, spec] of Object.entries(topics ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+    // Provisioners can reserve a domain slot for a package they bind after log creation.
+    if (spec.module === null) continue;
     const module = map[spec.module];
     if (!module) throw Object.assign(Error(`Topic ${topic} names module ${spec.module}, which the page does not import`), { code: 'PAGE_LOG_MODULE_MISSING' });
     const exportName = spec.export ?? 'default';

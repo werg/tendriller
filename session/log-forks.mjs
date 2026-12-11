@@ -29,6 +29,8 @@ const SEAL_DOMAIN = 'tendriller/page-fork-seed/v1';
 export const FORK_TOPIC_MAX_BYTES = 4 * 1024 * 1024;
 export const FORK_MAX_BYTES = 16 * 1024 * 1024;
 const FORK_MAX_PAGES = 16_384;
+export const FORK_MAX_CAS_NODES = 16_384;
+export const FORK_MAX_CAS_BYTES = 64 * 1024 * 1024;
 const refused = (code, message) => Object.assign(new Error(message), { code });
 /** Family facts per call of `forks.familyFacts` / `forks.importFamily`. */
 const FAMILY_PAGE = 256;
@@ -106,35 +108,52 @@ function collectPublicCasHashes(value, out = new Set()) {
   return out;
 }
 
-async function pullPublicCasFromParent(app, { parentUrl, parentLogId, roots, fetch: doFetch = globalThis.fetch }) {
+export async function pullPublicCasFromParent(app, { parentUrl, parentLogId, roots, fetch: doFetch = globalThis.fetch }) {
   if (!parentUrl || !HEX64.test(parentLogId ?? '') || !Array.isArray(roots) || roots.length === 0) return;
+  const tooLarge = () => refused('PAGE_FORK_TOO_LARGE', 'This page has too much content to copy. Start a clean copy instead.');
+  const want = [], seen = new Set();
+  const enqueue = hashes => {
+    for (const hash of hashes) {
+      if (!HEX64.test(hash) || seen.has(hash)) continue;
+      if (seen.size >= FORK_MAX_CAS_NODES) throw tooLarge();
+      seen.add(hash);
+      want.push(hash);
+    }
+  };
+  enqueue(roots);
+  let bytes = 0;
+  const count = size => {
+    bytes += size;
+    if (bytes > FORK_MAX_CAS_BYTES) throw tooLarge();
+  };
   const host = connectLogService(new URL('_tendril/log', parentUrl).href, {
     fetch: (input, init = {}) => doFetch(input, { ...init, credentials: 'omit', cache: 'no-store' }),
     webSocket: false,
     pullByGet: true,
   });
-  const want = [...new Set(roots.filter(h => HEX64.test(h)))];
-  const seen = new Set();
   try {
     while (want.length > 0) {
-      const todo = [];
-      for (const h of want.splice(0, 512)) {
-        if (seen.has(h)) continue;
-        seen.add(h);
-        const existing = await app.cas.get(h, 'public');
-        if (existing === null) todo.push(h);
-        else for (const link of existing.links ?? []) if (!seen.has(link)) want.push(link);
-      }
-      if (todo.length === 0) continue;
-      const got = await host.getContent(parentLogId, todo);
-      if (got.absent?.length) throw refused('PAGE_FORK_DATA_MISSING', `Parent page lacked public content ${got.absent[0].slice(0, 12)}.`);
-      const nodes = (got.nodes ?? []).map(n => ({ hash: n.hash, bytes: n.encoded, partition: 'public' }));
-      if (nodes.length > 0) {
-        await app.cas.putManyVerified(nodes);
-        for (const n of nodes) {
-          const loaded = await app.cas.get(n.hash, 'public');
-          for (const link of loaded?.links ?? []) if (!seen.has(link)) want.push(link);
+      const todo = new Set();
+      for (const hash of want.splice(0, 512)) {
+        const existing = await app.cas.getTransferBody(hash, 'none');
+        if (existing === null) todo.add(hash);
+        else {
+          count(existing.plainByteLength);
+          enqueue((await app.cas.get(hash, 'public'))?.links ?? []);
         }
+      }
+      while (todo.size > 0) {
+        const got = await host.getContent(parentLogId, [...todo]);
+        if (got.absent?.length || !got.nodes?.length) throw refused('PAGE_FORK_DATA_MISSING', `Parent page lacked public content ${(got.absent?.[0] ?? todo.values().next().value).slice(0, 12)}.`);
+        const nodes = got.nodes.map(n => {
+          if (!todo.delete(n.hash) || n.partition !== 'public' || !(n.encoded instanceof Uint8Array)) {
+            throw refused('PAGE_FORK_DATA_INVALID', 'The parent returned unexpected public content.');
+          }
+          count(n.encoded.byteLength);
+          return { hash: n.hash, bytes: n.encoded, partition: 'public' };
+        });
+        await app.cas.putManyVerified(nodes);
+        for (const n of nodes) enqueue((await app.cas.get(n.hash, 'public'))?.links ?? []);
       }
     }
   } finally {
@@ -184,40 +203,38 @@ export async function captureForkSeed(app, { starter = 'state', parentUrl = null
   let total = 0;
   if (starter === 'state') {
     const bindings = app.session.authority?.latest().registers.bindings ?? new Map();
-    const allowPublicCas = Boolean(parentUrl) && app.genesis.domains.some(d => d.label === 'public');
+    const publicDomains = new Set(app.genesis.domains.filter(d => d.label === 'public').map(d => d.domain));
     for (const topic of [...bindings.keys()].sort()) {
       const group = app.groupOfTopic(topic);
       if (group !== null && !app.holdsGroup(group)) { skipped.push(topic); continue; }
+      const b = bindings.get(topic);
+      const canCarryCas = Boolean(parentUrl) && publicDomains.has(b.domain) && group === null;
+      if (canCarryCas) {
+        // Provisioner-bound topics still need their live reducer when they have no seeded data.
+        for (const resource of [b.module, ...Object.values(b.imports ?? {})]) {
+          const hash = CAS_REF_RE.exec(resource)?.[1] ?? resource;
+          if (HEX64.test(hash ?? '')) casHashes.add(hash);
+        }
+        collectPublicCasHashes(b.config, casHashes);
+        const binding = { domain: b.domain, module: b.module, exportName: b.exportName, imports: b.imports, builtins: b.builtins,
+          ...(b.config !== undefined ? { config: b.config } : {}) };
+        total += textEncoder.encode(JSON.stringify(binding)).byteLength;
+        if (total > FORK_MAX_BYTES) throw refused('PAGE_FORK_TOO_LARGE', 'This page is too large to copy. Start a clean copy instead.');
+        publicBindings[topic] = binding;
+      }
       const state = app.topic(topic);
       if (state === undefined || state === null) continue;
-      const canCarryCas = allowPublicCas && group === null;
       let seed;
       const root = typeof state === 'object' && !Array.isArray(state) ? /^(?:cas:sha256-)?([0-9a-f]{64})$/u.exec(state.dbRoot ?? '')?.[1] : undefined;
       if (root) {
         const { dbRoot, ...rest } = state;
         if (unportedAttachmentRefs(rest, { allowPublicCas: canCarryCas })) throw refused('PAGE_FORK_RESOURCES_UNPORTED', `Topic ${topic} has attachments, which a copy cannot carry yet. Start a clean copy instead.`);
         if (canCarryCas) collectPublicCasHashes(rest, casHashes);
-        seed = { command: 'seed', kind: 'sql', ...(await dumpDatabase(app, dbRoot, root, group === null ? 'public' : 'private')), rest };
+        seed = { command: 'seed', kind: 'sql', ...(await dumpDatabase(app, dbRoot, root, publicDomains.has(b.domain) ? 'public' : 'private')), rest };
       } else {
         if (unportedAttachmentRefs(state, { allowPublicCas: canCarryCas })) throw refused('PAGE_FORK_RESOURCES_UNPORTED', `Topic ${topic} has attachments, which a copy cannot carry yet. Start a clean copy instead.`);
         if (canCarryCas) collectPublicCasHashes(state, casHashes);
         seed = { command: 'seed', kind: 'json', state };
-      }
-      if (canCarryCas) {
-        const b = bindings.get(topic);
-        if (b && (collectPublicCasHashes(state).size > 0 || collectPublicCasHashes(b.config).size > 0)) {
-          if (HEX64.test(b.module ?? '')) casHashes.add(b.module);
-          for (const h of Object.values(b.imports ?? {})) if (HEX64.test(h ?? '')) casHashes.add(h);
-          collectPublicCasHashes(b.config, casHashes);
-          publicBindings[topic] = {
-            domain: b.domain,
-            module: b.module,
-            exportName: b.exportName,
-            imports: b.imports,
-            builtins: b.builtins,
-            ...(b.config !== undefined ? { config: b.config } : {}),
-          };
-        }
       }
       const bytes = textEncoder.encode(JSON.stringify(seed)).byteLength;
       if (bytes > FORK_TOPIC_MAX_BYTES) throw refused('PAGE_FORK_TOO_LARGE', `Topic ${topic} is too large to copy (${Math.ceil(bytes / 1024)} KiB). Start a clean copy instead.`);
@@ -226,6 +243,7 @@ export async function captureForkSeed(app, { starter = 'state', parentUrl = null
       seeds[topic] = seed;
     }
   }
+  if (casHashes.size > FORK_MAX_CAS_NODES) throw refused('PAGE_FORK_TOO_LARGE', 'This page has too much content to copy. Start a clean copy instead.');
   const publicCasRoots = [...casHashes].sort();
   // Where the parent's family facts stood when it was copied: a copy that follows takes what comes after
   return {
@@ -322,17 +340,20 @@ export async function seedForkLog(app, store, seed, { contentImports, parentUrl 
   const map = await contentImports(app.cas, { [FORK_SEED_MODULE]: FORK_SEED_SOURCE });
   const module = map[FORK_SEED_MODULE];
   const seeded = [];
-  for (const [topic, input] of Object.entries(pending.seeds).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+  const topics = [...new Set([...Object.keys(pending.seeds), ...Object.keys(pending.publicBindings ?? {})])].sort();
+  for (const topic of topics) {
     if (pending.done?.includes(topic)) continue;
     const domain = app.session.domainOfTopic(topic) ?? pending.publicBindings?.[topic]?.domain;
     const group = app.groupOfTopic(topic);
     // A topic the copy lacks, or of a key group this device is not in (an agent's copy), starts empty
     if (!domain || (group !== null && !app.holdsGroup(group))) continue;
-    const bound = await app.session.bindTopic({ domain, topic, module, exportName: 'default', imports: map });
-    if (!bound.ok) throw refused(bound.code, `Seeding ${topic} was refused: ${bound.code}`);
-    // The seed is this copy's alone: never offered to the family (a merge back carries only later work)
-    const result = await (await app.write(topic, 'seed', input, { target: 'log' })).finalized();
-    if (result.outcome !== 'accepted') throw refused(result.rejectionCode ?? 'PAGE_FORK_SEED_REJECTED', `Seeding ${topic} was rejected: ${result.rejectionCode}`);
+    if (Object.hasOwn(pending.seeds, topic)) {
+      const bound = await app.session.bindTopic({ domain, topic, module, exportName: 'default', imports: map });
+      if (!bound.ok) throw refused(bound.code, `Seeding ${topic} was refused: ${bound.code}`);
+      // The seed is this copy's alone: never offered to the family (a merge back carries only later work).
+      const result = await (await app.write(topic, 'seed', pending.seeds[topic], { target: 'log' })).finalized();
+      if (result.outcome !== 'accepted') throw refused(result.rejectionCode ?? 'PAGE_FORK_SEED_REJECTED', `Seeding ${topic} was rejected: ${result.rejectionCode}`);
+    }
     const pubBinding = pending.publicBindings?.[topic];
     if (pubBinding) {
       const rebound = await app.session.bindTopic({

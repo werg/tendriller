@@ -68,13 +68,14 @@ log that the copying device can read:
 - **Topics of key groups the device does not hold** start empty in the copy (listed as
   `skipped`).
 - **Public CAS-backed OS topics** (`os/<name>`, `vfs`, `procs` on a public source page) carry their
-  public `cas:sha256-...` roots and topic bindings: the target pulls missing public CAS nodes from
+  public `cas:sha256-...` roots and topic bindings only when the topic itself folds in a public domain: the target pulls missing public CAS nodes from
   the parent's `/_tendril/log` (`credentials: 'omit'`), verifies every hash via `putManyVerified`,
-  and rebinds the topic with its live Wasm binaries, descriptors, and state.
+  and rebinds the topic with its live Wasm binaries, descriptors, and state. Public bindings are
+  also retained for topics that have no initial data, such as an unused signed inbox.
 - **Private attachments and private content references** in a topic's state remain refused
   (`PAGE_FORK_RESOURCES_UNPORTED`): make a clean copy.
 
-Bounds: 4 MiB per topic, 16 MiB per copy, 16,384 database pages (`PAGE_FORK_TOO_LARGE`).
+Bounds: 4 MiB per topic, 16 MiB per copy, 16,384 database pages, and at most 16,384 public CAS nodes / 64 MiB of encoded CAS bytes, including locally cached nodes (`PAGE_FORK_TOO_LARGE`).
 
 The copy is sealed with a fresh AES-256-GCM key, itself sealed to the target device's ML-KEM-768
 key; the tabs and the host relay only ciphertext and public keys.

@@ -55,25 +55,6 @@ function machineUsers(ctx) {
 
 const isAdmin = (ctx, tx) => ctx.can('administrator', tx.author);
 
-/**
- * The drive as this write's author sees it. The log admitted the write before the drive sees it
- * (a member's write, or a signed-in visitor's guest write, which no writer role names), so the
- * drive's own writer check passes and the home rule decides.
- */
-const CTX_METHODS = ['topic', 'query', 'reject', 'mount', 'mountQuery', 'opOutcome', 'topicLastOpId', 'authorLastOpId',
-  'authorLastOpTime', 'effectId', 'importLocalView', 'observe', 'keyExposures'];
-// The context is frozen, so it is copied (its methods delegating), not wrapped
-function admitted(ctx) {
-  const view = {
-    get logId() { return ctx.logId; },
-    get config() { return ctx.config; },
-    get views() { return ctx.views; },
-    can: (capability, actor) => capability === 'writer' || ctx.can(capability, actor),
-  };
-  for (const key of CTX_METHODS) if (typeof ctx[key] === 'function') view[key] = (...args) => ctx[key](...args);
-  return view;
-}
-
 function mayWrite({ path, action }, who, homes, users) {
   if (path === null || who === null) return false;
   if (path.startsWith('/shared/')) return true;
@@ -142,7 +123,7 @@ const driveComponent = {
       }
       if (Object.hasOwn(homes, name)) return { ok: true, state };
       if (Object.keys(homes).length >= MAX_HOMES) return { ok: false, code: 'commons_full' };
-      const made = vfsComponent.reduce(state, { ...tx, payload: { action: 'mkdir', path: '/home/' + name } }, admitted(ctx));
+      const made = vfsComponent.reduce(state, { ...tx, payload: { action: 'mkdir', path: '/home/' + name } }, ctx);
       if (!made.ok) return made;
       const displayName = tx.guest && typeof tx.guest.displayName === 'string' ? tx.guest.displayName.slice(0, 80) : null;
       homes[name] = { name, displayName, at: Number(tx.authorTimestampMs || 0) };
@@ -154,7 +135,7 @@ const driveComponent = {
       if (!Object.hasOwn(homes, name)) return { ok: false, code: 'unknown_home' };
       if (!isOwner(name, who, homes, users) && !isAdmin(ctx, tx)) return { ok: false, code: 'not_your_home' };
       delete homes[name];
-      const gone = vfsComponent.reduce(state, { ...tx, payload: { action: 'delete', path: '/home/' + name } }, admitted(ctx));
+      const gone = vfsComponent.reduce(state, { ...tx, payload: { action: 'delete', path: '/home/' + name } }, ctx);
       return gone.ok ? keep(gone, homes) : { ok: true, state: { ...state, homes } };
     }
 
@@ -166,7 +147,7 @@ const driveComponent = {
         if (!mayWrite({ path, action }, who, homes, users)) return { ok: false, code: 'commons:not_yours', detail: String(path ?? raw) };
       }
     }
-    return keep(vfsComponent.reduce(state, tx, admitted(ctx)), homes);
+    return keep(vfsComponent.reduce(state, tx, ctx), homes);
   },
 
   query(state, request, ctx) {
@@ -310,5 +291,7 @@ export const topics = Object.freeze({
   wall: Object.freeze({ module: 'app/wall' }),
   // The drive and shared machines (`os/<name>` Wasm-native OS, bound at setup) fold in their own
   // domain: a machine command one device waits on never holds up the wall
-  vfs: Object.freeze({ module: 'app/drive', domain: 'os' }),
+  vfs: Object.freeze({ module: 'app/drive', domain: 'os', config: { policy: {
+    accountsTopic: 'os/commons', homePrefix: '/home', adminPaths: ['/system'], maxFileBytes: 256 * 1024,
+  } } }),
 });

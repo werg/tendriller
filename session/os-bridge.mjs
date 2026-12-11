@@ -5,8 +5,8 @@
  *
  * - Direct VFS reads/writes (`os.file`, `os.tree`, `os.importFile`, `os.blobUrl`) talk straight
  *   to the `vfs` topic with zero shell overhead and CAS-hash memoization.
- * - `os.run` and `os.execBin` default to auto-ephemeral execution on `session.branch()` (0 log
- *   facts for read-only commands, 1 atomic fact on VFS mutation).
+ * - `os.run` and `os.execBin` simulate in auto mode: no log fact for reads, one atomic fact for
+ *   changes, reusing the simulation's execution when the intent is unchanged.
  * - `os.job` wraps resumable Asyncify WASI `proc-tree` processes (`spawn`, `deliver`, `resize`,
  *   `signal`, `fork`, `kill`).
  * - `os.buildPreview` / `os.mountPreviewIframe` run in-browser `/pkg/tendril-build` (Oxc Wasm)
@@ -15,6 +15,7 @@
  *   `session.signals`.
  */
 
+import { isOsRunModifying } from '@chronolog/wasm-os/browser';
 import { buildPageOnSandbox, publishSandboxBuild } from './sandbox-build.mjs';
 import { shellQuote } from '../contract/sandbox-tools.mjs';
 import {
@@ -93,6 +94,7 @@ export function createOsBridge(session, {
   topic = 'os/desktop',
   procTopic = 'procs',
   vfsTopic = 'vfs',
+  writeTopics = [],
   domain = 'os',
   presenceTopic = 'os-presence',
   actorId = null,
@@ -208,24 +210,22 @@ export function createOsBridge(session, {
     };
   };
 
-  /**
-   * Run a command on `os/<name>`.
-   * - `mode: 'auto'` (default): probes on `session.branch({ domain })`; if VFS root is unchanged
-   *   (read-only query), returns immediately with 0 log writes! If mutated, commits atomically.
-   * - `mode: 'ephemeral'`: executes strictly on a local branch (or provided `branch`) with 0 shared writes.
-   * - `mode: 'commit'`: commits directly to the shared log (`attest: 'deferred'` by default).
-   */
+  /** Auto mode submits only writes; a matching submit reuses the simulation's execution. */
   const run = async (cmd, {
     cwd = '/mnt/shared',
     mode = 'auto',
     branch = null,
     json = false,
-    attest = 'deferred',
+    attest = true,
+    authorTimeMs = Date.now(),
   } = {}) => {
+    if (!['auto', 'ephemeral', 'commit'].includes(mode)) throw new Error(`Unknown OS run mode: ${mode}`);
+    const operationId = `os.run.${crypto.randomUUID()}`;
     const updates = [
-      { topic, command: 'run', input: { command: { cmd: String(cmd), cwd } } },
-      { topic: vfsTopic, command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic } } },
+      { topic, command: 'run', input: { command: { cmd: String(cmd), cwd }, ...(writeTopics.length ? { writes: writeTopics } : {}) } },
+      ...[vfsTopic, ...writeTopics].map(target => ({ topic: target, command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic } } })),
     ];
+    const submission = { domain, operationId, authorTimeMs, updates };
     const formatResult = (ok, out, reason, ephemeral) => {
       const stdout = out?.stdout ?? '';
       const stderr = out?.stderr ?? '';
@@ -247,65 +247,31 @@ export function createOsBridge(session, {
       };
     };
 
-    if (mode === 'ephemeral' || mode === 'auto') {
-      // Fast path: when no persistent branch handle is requested and `session.simulate` is available,
-      // run directly on the existing warm Worker isolate (1 IPC round-trip, 0 branch create/close).
-      if (!branch && typeof session.simulate === 'function') {
-        const res = await session.simulate({ domain, updates });
-        const accepted = res.accepted ?? (Array.isArray(res.outcomes) && res.outcomes.length > 0 && res.outcomes.every(o => o.outcome === 'accepted'));
-        const osState = res.states?.[topic];
-        const latest = Array.isArray(osState?.results) ? osState.results[osState.results.length - 1] : null;
-        const out = latest?.result ?? null;
-        const reason = res.outcomes?.find(o => o.outcome !== 'accepted')?.reason ?? null;
-        const driveCmds = osState?.driveOutput?.commands;
-        const stagedTopics = osState?.staged?.topics;
-        const mutated = mode === 'auto' && (
-          (Array.isArray(driveCmds) && driveCmds.length > 0) ||
-          (stagedTopics && typeof stagedTopics === 'object' && Object.keys(stagedTopics).length > 0)
-        );
-        if (mode === 'ephemeral' || !mutated || !accepted) {
-          return formatResult(accepted, out, reason, true);
+    if (mode !== 'commit') {
+      const simulate = !branch && typeof session.simulate === 'function';
+      const ownedBranch = simulate ? null : branch ?? await session.branch({ domain, follow: false });
+      try {
+        const before = mode === 'auto' ? await (ownedBranch ? ownedBranch.query(topic, null) : queryWithView(topic, null)).catch(() => null) : null;
+        const res = simulate ? await session.simulate(submission) : await ownedBranch.submit({ updates, authorTimeMs });
+        const outcomes = res.outcomes ?? [];
+        const accepted = res.accepted ?? (outcomes.length > 0 && outcomes.every(o => o.outcome === 'accepted'));
+        const state = res.states?.[topic];
+        const reason = outcomes.find(o => o.outcome !== 'accepted' && !String(o.reason).startsWith('ATOMIC_FACT_'))?.reason
+          ?? outcomes.find(o => o.outcome !== 'accepted')?.reason;
+        if (mode === 'ephemeral' || !accepted || !isOsRunModifying(state, before)) {
+          return formatResult(accepted, accepted ? state?.results?.at(-1)?.result : null, reason, true);
         }
-      } else {
-        const ownedBranch = branch ?? await session.branch({ domain });
-        try {
-          const beforeVfs = mode === 'auto' ? await ownedBranch.query(vfsTopic, null).catch(() => null) : null;
-          const res = await ownedBranch.submit({ updates });
-          const afterVfs = mode === 'auto' ? await ownedBranch.query(vfsTopic, null).catch(() => null) : null;
-          const osState = res.states?.[topic];
-          const latest = Array.isArray(osState?.results) ? osState.results[osState.results.length - 1] : null;
-          const out = latest?.result ?? null;
-          const reason = res.outcomes?.find(o => o.outcome !== 'accepted')?.reason ?? null;
-          const mutated = mode === 'auto' && (
-            beforeVfs?.rootHash !== afterVfs?.rootHash || beforeVfs?.root !== afterVfs?.root
-          );
-          if (mode === 'ephemeral' || !mutated || !res.accepted) {
-            return formatResult(res.accepted, out, reason, true);
-          }
-        } finally {
-          if (!branch) await ownedBranch.close().catch(() => {});
-        }
+      } finally {
+        if (!branch) await ownedBranch?.close().catch(() => {});
       }
     }
 
-    const operationId = `os.run.${crypto.randomUUID()}`;
-    const op = await session.submit({
-      domain,
-      operationId,
-      attest,
-      updates,
-    });
+    const op = await session.submit({ ...submission, attest });
     const done = await op.materialized();
-    const matched = await queryWithView(topic, { query: 'result', operationId }).catch(() => null);
-    let result = matched?.result ?? null;
-    if (!result) {
-      const state = await queryWithView(topic, null).catch(() => null);
-      const entry = Array.isArray(state?.results)
-        ? (state.results.find(r => r.operationId === operationId) ?? state.results[state.results.length - 1])
-        : null;
-      result = entry?.result ?? null;
-    }
-    return formatResult(done.outcome === 'accepted', result, done.rejectionCode ?? null, false);
+    const matched = done.outcome === 'accepted'
+      ? await queryWithView(topic, { query: 'result', operationId }).catch(() => null)
+      : null;
+    return formatResult(done.outcome === 'accepted', matched?.result, done.rejectionCode, false);
   };
 
   /** Direct structured `/pkg/<bin>` invocation without manual shell quoting. */
@@ -319,6 +285,7 @@ export function createOsBridge(session, {
   /** Resumable Asyncify WASI `proc-tree` job controls. */
   const procSubmit = async (updates, { attest = 'deferred' } = {}) => {
     const op = await session.submit({
+      domain,
       operationId: `proc.${crypto.randomUUID()}`,
       attest,
       updates,
@@ -373,10 +340,10 @@ export function createOsBridge(session, {
       command: 'signal',
       input: { command: 'signal', arguments: { pid, signal: sig, step } },
     }]),
-    fork: (pid, childPid) => procSubmit([{
+    fork: (pid, childPid, { fromStep, fromCheckpointRoot } = {}) => procSubmit([{
       topic: procTopic,
       command: 'fork',
-      input: { command: 'fork', arguments: { pid, childPid } },
+      input: { command: 'fork', arguments: { pid, childPid, ...(fromStep !== undefined ? { fromStep } : {}), ...(fromCheckpointRoot !== undefined ? { fromCheckpointRoot } : {}) } },
     }], { attest: true }),
     kill: pid => procSubmit([{
       topic: procTopic,

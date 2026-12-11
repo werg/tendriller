@@ -46,6 +46,7 @@ it('retains one owner allocation across retries, copies public UI only and refus
     const allocated = await json<any>(createdResponse);
     expect(allocated.application.id).not.toBe(handle.application.id);
     expect(allocated.forkHandoff).toMatchObject({ requestId: request.requestId, sourceOrigin: new URL(handle.page_url).origin, parentLogId: genesis.logId });
+    expect(allocated.forkHandoff).not.toHaveProperty('parentUrl');
     const replayed = await json<any>(await send(request));
     expect(replayed).toEqual(allocated);
     expect((await send({ ...request, mode: 'open' })).status).toBe(409);
@@ -151,6 +152,12 @@ it('a browser copy follows a public parent from its page log; a private page ref
   // The copy pulls from the parent's public address, never its keyed link
   expect(new URL(forkHandoff.parentUrl).pathname).toBe('/');
   expect(forkHandoff.parentUrl).toContain(handle.id);
+  const stateCopy = await send({ ...follow, requestId: 'public-state-copy', mode: 'closed', starter: 'state', keepParentWriters: false });
+  expect(stateCopy.status).toBe(201);
+  expect((await json<any>(stateCopy)).forkHandoff.parentUrl).toBe(forkHandoff.parentUrl);
+  const cleanCopy = await send({ ...follow, requestId: 'public-clean-copy', mode: 'closed', starter: 'clean', keepParentWriters: false });
+  expect(cleanCopy.status).toBe(201);
+  expect((await json<any>(cleanCopy)).forkHandoff).not.toHaveProperty('parentUrl');
   const visitor = await inDO(handle.id, async t => {
     const principal = { kind: 'page' as const, name: 'visitor', role: 'guest' as const, accountId: 'acct_some_visitor', linkId: 'l_main', sessionHash: null };
     const origin = new URL(handle.page_url).origin;

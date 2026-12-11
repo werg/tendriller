@@ -44,3 +44,47 @@ test('source copying refuses symlinks instead of following them into another wor
     await assert.rejects(copyForkSource({ root }, 'notes', 'experiment', {}), { code: 'fork_source_symlink' });
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+test('parent CAS traversal counts unique reachable nodes before following more links', async () => {
+  const { FORK_MAX_CAS_NODES, pullPublicCasFromParent } = await import('../../../session/log-forks.mjs');
+  const root = 'b'.repeat(64);
+  const hashes = Array.from({ length: FORK_MAX_CAS_NODES }, (_, i) => i.toString(16).padStart(64, '0'));
+  const links = [...hashes.slice(1), hashes[1]];
+  const app = { cas: {
+    getTransferBody: async () => ({ plainByteLength: 1 }),
+    get: async hash => ({ links: hash === root ? links : [] }),
+  } };
+  const options = { parentLogId: 'a'.repeat(64), parentUrl: 'https://parent.example/', roots: [root, root],
+    fetch: async () => assert.fail('cached nodes must not be fetched') };
+  await pullPublicCasFromParent(app, options);
+  links.push(hashes[0]);
+  await assert.rejects(pullPublicCasFromParent(app, options), { code: 'PAGE_FORK_TOO_LARGE' });
+});
+
+test('parent CAS traversal enforces its combined cached and fetched byte budget before retaining an oversized response', async () => {
+  const { decodeLogWire, encodeLogWire } = await import('@chronolog/peer-session/log-service');
+  const { FORK_MAX_CAS_BYTES, pullPublicCasFromParent } = await import('../../../session/log-forks.mjs');
+  const root = 'b'.repeat(64), remote = 'c'.repeat(64);
+  let imports = 0;
+  let remoteSize = 1;
+  const app = { cas: {
+    getTransferBody: async hash => hash === root ? { plainByteLength: FORK_MAX_CAS_BYTES - 1 } : null,
+    get: async hash => ({ links: hash === root ? [remote] : [] }),
+    putManyVerified: async nodes => { assert.equal(nodes.length, 1); ++imports; },
+  } };
+  const options = { parentLogId: 'a'.repeat(64), parentUrl: 'https://parent.example/', roots: [root],
+    async fetch(input, init) {
+      assert.equal(input, 'https://parent.example/_tendril/log/getContent');
+      assert.equal(init.credentials, 'omit');
+      assert.deepEqual(decodeLogWire(init.body), ['a'.repeat(64), [remote]]);
+      return new Response(encodeLogWire({ result: { absent: [], nodes: [
+        { hash: remote, encoded: new Uint8Array(remoteSize), partition: 'public' },
+      ] } }));
+    },
+  };
+  await pullPublicCasFromParent(app, options);
+  assert.equal(imports, 1);
+  remoteSize = 2;
+  await assert.rejects(pullPublicCasFromParent(app, options), { code: 'PAGE_FORK_TOO_LARGE' });
+  assert.equal(imports, 1);
+});

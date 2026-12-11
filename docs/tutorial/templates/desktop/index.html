@@ -3,342 +3,754 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
-  <meta name="theme-color" content="#0f172a" />
-  <title>Chronolog Workspace</title>
+  <meta name="theme-color" content="#165c43" />
+  <title>Chronolog OS · Browser Computer on Tendriller</title>
   <style>
     :root {
-      color-scheme: dark;
-      --bg: #080b12;
-      --surface: #111827;
-      --surface-2: #1a2335;
-      --line: #27344a;
-      --ink: #f1f5f9;
-      --muted: #94a3b8;
-      --accent: #f59e0b;
-      --cyan: #22d3ee;
-      --ok: #34d399;
+      color-scheme: light dark;
+      /* Tendriller editorial palette (light default) */
+      --paper: #f7f3e8;
+      --paper-2: #efe9d8;
+      --surface: #fffdf8;
+      --surface-2: #f4efe2;
+      --ink: #17251f;
+      --muted: #4e6258;
+      --faint: #6f8077;
+      --line: #ded7c5;
+      --line-strong: #c9c0a9;
+      --green: #165c43;
+      --green-2: #1f7a58;
+      --green-soft: rgba(22, 92, 67, .1);
+      --orange: #df5f32;
+      --orange-hover: #c84e23;
+      --amber: #f3b544;
+      --stage: linear-gradient(145deg, #fffdf6 0%, #f5efe0 52%, #e6f2ea 100%);
+      --stage-border: #d8cfb9;
+      --stage-glow-1: rgba(243, 181, 68, .22);
+      --stage-glow-2: rgba(223, 95, 50, .14);
+      --stage-glow-3: rgba(22, 92, 67, .16);
+
+      /* Futuristic Tendriller-botanical computer deck (always sleek dark obsidian-forest) */
+      --deck-bg: #0b1310;
+      --deck-surface: #111c17;
+      --deck-surface-2: #17251f;
+      --deck-hover: #1f3129;
+      --deck-ink: #f3efe4;
+      --deck-muted: #9eb5aa;
+      --deck-subtle: #6e867a;
+      --deck-line: rgba(110, 211, 159, .14);
+      --deck-line-strong: rgba(110, 211, 159, .26);
+      --mint: #6ed39f;
+      --mint-soft: rgba(110, 211, 159, .14);
+      --cyan: #38bdf8;
+      --cyan-soft: rgba(56, 189, 248, .13);
+      --accent: #f3b544;
+      --accent-ink: #0c1410;
+      --accent-soft: rgba(243, 181, 68, .15);
+      --coral: #f07b4d;
+      --ok: #6ed39f;
       --warn: #fb7185;
+
       --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --paper: #0e1612;
+        --paper-2: #141f1a;
+        --surface: #17241e;
+        --surface-2: #1d2d26;
+        --ink: #f3efe4;
+        --muted: #a5bab0;
+        --faint: #7d9589;
+        --line: #253830;
+        --line-strong: #354d42;
+        --green: #6ed39f;
+        --green-2: #82dead;
+        --green-soft: rgba(110, 211, 159, .14);
+        --orange: #f07b4d;
+        --orange-hover: #f58f67;
+        --stage: radial-gradient(65% 85% at 22% 40%, #3d2e18 0%, #1d2920 50%, #0f1c17 100%);
+        --stage-border: rgba(255, 244, 218, .12);
+        --stage-glow-1: rgba(243, 181, 68, .20);
+        --stage-glow-2: rgba(240, 123, 77, .16);
+        --stage-glow-3: rgba(110, 211, 159, .16);
+      }
+    }
+
     * { box-sizing: border-box; }
     [hidden] { display: none !important; }
-    html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--ink); font: 13.5px/1.45 ui-sans-serif, system-ui, -apple-system, sans-serif; }
-    body { display: grid; grid-template-rows: auto 1fr; }
-
-    #topbar {
-      display: flex; align-items: center; gap: .4rem; flex-wrap: wrap;
-      padding: .48rem .75rem; background: rgba(15, 23, 42, .94); border-bottom: 1px solid var(--line);
+    html { scroll-behavior: smooth; }
+    html, body {
+      margin: 0; min-height: 100%;
+      background: var(--paper); color: var(--ink);
+      font: 15px/1.55 var(--sans);
+      -webkit-font-smoothing: antialiased;
     }
-    #topbar h1 { margin: 0 .35rem 0 0; font-size: .95rem; font-weight: 700; display: flex; align-items: center; gap: .35rem; }
-    #topbar .spacer { flex: 1; }
-    #status { color: var(--muted); font-size: 12px; font-family: var(--mono); }
+    body.deck-expanded { overflow: hidden; }
+
+    /* Shared controls */
     button, input, textarea, select {
-      font: inherit; color: var(--ink); background: var(--surface-2);
-      border: 1px solid var(--line); border-radius: 7px; padding: .28rem .56rem;
+      font: inherit; color: inherit;
+      border-radius: 10px;
     }
-    button { cursor: pointer; transition: border-color .12s, background .12s; font-size: 12.5px; }
-    button:hover:not(:disabled) { border-color: var(--accent); }
-    button.primary { background: #b45309; border-color: var(--accent); color: #fff; }
-    button.on { border-color: var(--cyan); color: var(--cyan); }
-    button:disabled { opacity: .45; cursor: not-allowed; }
+    button {
+      cursor: pointer; font-weight: 600;
+      transition: background .15s ease, border-color .15s ease, color .15s ease, transform .1s ease, box-shadow .15s ease;
+    }
+    button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible, a:focus-visible {
+      outline: 2px solid var(--green); outline-offset: 2px;
+    }
+    button:disabled { opacity: .42; cursor: not-allowed; }
 
-    #shell-layout {
-      display: grid; grid-template-columns: 248px 1fr; height: 100%; min-height: 0;
+    /* Sticky Tendriller-style site header */
+    #site-nav {
+      position: sticky; top: 0; z-index: 60;
+      display: flex; align-items: center; gap: .75rem; flex-wrap: wrap;
+      padding: .7rem clamp(1rem, 3vw, 2.2rem);
+      background: color-mix(in srgb, var(--paper) 86%, transparent);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--line);
     }
+    .nav-brand {
+      display: inline-flex; align-items: center; gap: .55rem;
+      text-decoration: none; color: var(--ink); font-weight: 760; font-size: .98rem; letter-spacing: -.02em;
+    }
+    .nav-logo {
+      width: 26px; height: 26px; border-radius: 8px; flex: none;
+      display: grid; place-items: center;
+      background: linear-gradient(135deg, var(--green), var(--orange));
+      color: #fff; font: 700 13px/1 var(--mono);
+      box-shadow: 0 2px 10px -2px color-mix(in srgb, var(--green) 55%, transparent);
+    }
+    .nav-badge {
+      font: 600 11px/1 var(--mono); padding: .22rem .5rem; border-radius: 999px;
+      background: var(--green-soft); color: var(--green);
+      border: 1px solid color-mix(in srgb, var(--green) 24%, transparent);
+    }
+    .nav-links {
+      display: inline-flex; align-items: center; gap: .25rem; margin-left: .6rem;
+    }
+    .nav-links a {
+      text-decoration: none; color: var(--muted); font-size: .88rem; font-weight: 600;
+      padding: .34rem .68rem; border-radius: 8px;
+      transition: background .14s, color .14s;
+    }
+    .nav-links a:hover { background: var(--surface-2); color: var(--ink); }
+    .nav-spacer { flex: 1; }
+    .nav-meta { display: inline-flex; align-items: center; gap: .55rem; flex-wrap: wrap; }
+    .sandbox-pill {
+      font-family: var(--mono); font-size: 11px; font-weight: 600; padding: .22rem .58rem;
+      border-radius: 999px; border: 1px solid color-mix(in srgb, var(--green) 35%, transparent);
+      color: var(--green); background: var(--green-soft);
+    }
+    #status { color: var(--muted); font-size: 12.5px; font-family: var(--mono); }
+    #status a { color: var(--orange); text-decoration: none; font-weight: 700; }
+    #status a:hover { text-decoration: underline; }
 
-    /* Sidebar app dock & window navigator */
-    #sidebar {
-      display: flex; flex-direction: column; gap: .55rem; padding: .6rem;
-      background: rgba(15, 23, 42, .78); border-right: 1px solid var(--line); overflow: auto;
+    /* Editorial project hero section */
+    .page-wrap { max-width: 1240px; margin: 0 auto; padding: clamp(1.2rem, 3vw, 2.4rem) clamp(1rem, 3vw, 2rem) 0; }
+    .project-hero {
+      position: relative; overflow: hidden;
+      border-radius: 24px;
+      background: var(--stage);
+      border: 1px solid var(--stage-border);
+      padding: clamp(2rem, 5vw, 3.8rem) clamp(1.5rem, 4.5vw, 3.6rem);
+      box-shadow: 0 24px 60px -28px rgba(15, 28, 22, .24);
     }
-    .dock-group { display: flex; flex-direction: column; gap: .28rem; }
-    .dock-grid { display: grid; grid-template-columns: 1fr 1fr; gap: .25rem; }
-    .dock-grid button {
-      padding: .3rem .42rem; font-size: 11.5px; text-align: left;
-      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    .project-hero::before {
+      content: ""; position: absolute; inset: 0; pointer-events: none;
+      background:
+        radial-gradient(520px 300px at 90% 8%, var(--stage-glow-1), transparent 68%),
+        radial-gradient(460px 280px at 78% 85%, var(--stage-glow-3), transparent 65%),
+        radial-gradient(420px 240px at 8% 100%, var(--stage-glow-2), transparent 68%);
     }
     .tour-hero {
-      max-width: 820px; width: 100%; text-align: left;
-      background: rgba(17, 24, 39, .94); border: 1px solid var(--line); border-radius: 14px;
-      padding: 1.35rem 1.5rem; box-shadow: 0 20px 50px rgba(0,0,0,.42);
+      position: relative; z-index: 1;
+      display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, .85fr);
+      gap: clamp(1.5rem, 4vw, 3.2rem); align-items: center;
+    }
+    .hero-copy { display: flex; flex-direction: column; gap: 1.15rem; }
+    .hero-pill {
+      display: inline-flex; align-items: center; gap: .5rem; width: fit-content;
+      padding: .34rem .82rem; border-radius: 999px;
+      background: var(--green-soft);
+      border: 1px solid color-mix(in srgb, var(--green) 26%, transparent);
+      color: var(--green); font: 680 .78rem/1 var(--mono); letter-spacing: .04em; text-transform: uppercase;
+    }
+    .live-dot {
+      width: 7px; height: 7px; border-radius: 999px; background: var(--green);
+      box-shadow: 0 0 0 4px color-mix(in srgb, var(--green) 25%, transparent);
+    }
+    .tour-hero h2 {
+      margin: 0; font-size: clamp(2.05rem, 4.1vw, 3.3rem); font-weight: 820;
+      letter-spacing: -.04em; line-height: 1.05; color: var(--ink);
+    }
+    .tour-lead {
+      margin: 0; font-size: clamp(1rem, 1.3vw, 1.12rem); line-height: 1.58;
+      color: var(--muted); max-width: 54ch;
+    }
+    .tour-actions { display: flex; gap: .65rem; align-items: center; flex-wrap: wrap; margin-top: .25rem; }
+    .btn-hero-primary {
+      display: inline-flex; align-items: center; gap: .5rem;
+      padding: .78rem 1.45rem; border-radius: 12px; border: 1px solid transparent;
+      background: var(--green); color: #fff; font-size: .96rem; font-weight: 720;
+      box-shadow: 0 10px 24px -10px color-mix(in srgb, var(--green) 70%, transparent);
+    }
+    .btn-hero-primary:hover:not(:disabled) { background: var(--green-2); transform: translateY(-1px); }
+    @media (prefers-color-scheme: dark) {
+      .btn-hero-primary { color: #081b12; }
+    }
+    .btn-hero-sec {
+      display: inline-flex; align-items: center; gap: .45rem;
+      padding: .76rem 1.2rem; border-radius: 12px;
+      background: color-mix(in srgb, var(--surface) 75%, transparent);
+      border: 1px solid var(--line-strong); color: var(--ink); font-size: .92rem; font-weight: 640;
+      text-decoration: none;
+    }
+    .btn-hero-sec:hover:not(:disabled) { border-color: var(--green); background: var(--surface); }
+
+    /* Futuristic mini live telemetry card on right of hero */
+    .hero-visual {
+      background: var(--deck-bg); color: var(--deck-ink);
+      border: 1px solid var(--deck-line-strong); border-radius: 18px;
+      padding: 1.15rem 1.25rem;
+      box-shadow: 0 24px 50px -18px rgba(6, 15, 11, .55), 0 0 0 1px rgba(110, 211, 159, .08) inset;
+      font-family: var(--mono); font-size: 12px;
       display: flex; flex-direction: column; gap: .85rem;
     }
-    .tour-eyebrow {
-      align-self: flex-start; font-family: var(--mono); font-size: 10.5px; letter-spacing: .07em;
-      text-transform: uppercase; color: var(--accent); padding: .16rem .5rem;
-      border-radius: 999px; border: 1px solid rgba(245, 158, 11, .45); background: rgba(245, 158, 11, .1);
+    .hero-visual-bar {
+      display: flex; align-items: center; gap: .45rem; padding-bottom: .65rem;
+      border-bottom: 1px solid var(--deck-line); color: var(--deck-muted); font-size: 11px;
     }
-    .tour-hero h2 { margin: 0; font-size: 1.32rem; line-height: 1.25; color: var(--ink); }
-    .tour-hero p { margin: 0; background: none; border: 0; padding: 0; max-width: none; color: var(--muted); font-size: 13.5px; }
-    .tour-why { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: .55rem; }
-    .tour-why-item {
-      padding: .6rem .72rem; border-radius: 10px;
-      border: 1px solid rgba(39, 52, 74, .9); background: rgba(8, 11, 18, .65);
-      display: flex; flex-direction: column; gap: .22rem;
+    .led { width: 8px; height: 8px; border-radius: 999px; }
+    .led.g { background: var(--mint); box-shadow: 0 0 8px var(--mint); }
+    .led.a { background: var(--accent); }
+    .led.c { background: var(--coral); }
+    .hero-visual-bar span:last-child { margin-left: auto; color: var(--mint); }
+    .spec-rows { display: grid; gap: .5rem; }
+    .spec-row {
+      display: flex; align-items: baseline; justify-content: space-between; gap: .75rem;
+      padding: .36rem .5rem; border-radius: 8px; background: rgba(255, 255, 255, .03);
     }
-    .tour-why-item strong { color: var(--ink); font-size: 12.5px; }
-    .tour-why-item span { color: var(--muted); font-size: 11.8px; line-height: 1.38; }
-    .tour-section-label {
-      font-size: 10.5px; font-weight: 700; letter-spacing: .07em; text-transform: uppercase;
-      color: var(--cyan); margin-top: .15rem;
+    .spec-row b { color: var(--deck-muted); font-weight: 500; }
+    .spec-row em { font-style: normal; color: var(--mint); text-align: right; }
+    .spec-row em.warm { color: var(--accent); }
+    .spec-prompt {
+      padding: .55rem .7rem; border-radius: 9px; background: #070d0a;
+      border: 1px solid var(--deck-line); color: var(--deck-ink); line-height: 1.5;
     }
-    .tour-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: .5rem; }
-    .tour-card {
-      display: flex; flex-direction: column; gap: .25rem; padding: .65rem .75rem;
-      border-radius: 10px; border: 1px solid var(--line); background: var(--surface-2);
-      text-align: left; cursor: pointer;
+    .spec-prompt .p-dir { color: var(--mint); }
+    .spec-prompt .p-dim { color: var(--deck-subtle); }
+
+    /* Clean 3-column story strip */
+    .story-strip {
+      display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 1.25rem; margin: 1.4rem 0 2.4rem;
     }
-    .tour-card:hover { border-color: var(--accent); }
-    .tour-card strong { color: var(--ink); font-size: 12.5px; }
-    .tour-card span { color: var(--muted); font-size: 11.5px; line-height: 1.35; }
-    .tour-actions { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; }
-    .sandbox-pill {
-      font-family: var(--mono); font-size: 11px; padding: .16rem .45rem;
-      border-radius: 999px; border: 1px solid var(--cyan); color: var(--cyan);
-      background: rgba(34, 211, 238, .08);
+    .story-item {
+      padding: 1.25rem 1.35rem; border-radius: 16px;
+      background: var(--surface); border: 1px solid var(--line);
+      display: flex; flex-direction: column; gap: .4rem;
     }
+    .story-num {
+      font: 700 11px/1 var(--mono); letter-spacing: .08em; text-transform: uppercase;
+      color: var(--orange);
+    }
+    .story-item strong { font-size: 1rem; font-weight: 740; letter-spacing: -.015em; color: var(--ink); }
+    .story-item span { font-size: .9rem; line-height: 1.52; color: var(--muted); }
+
+    /* Futuristic Computer Section */
+    #computer-section {
+      max-width: 1480px; margin: 0 auto;
+      padding: 0 clamp(.75rem, 2.2vw, 1.6rem) 3rem;
+      scroll-margin-top: 4.2rem;
+    }
+    .deck-intro {
+      display: flex; align-items: flex-end; justify-content: space-between; gap: 1rem; flex-wrap: wrap;
+      margin-bottom: .9rem; padding: 0 .25rem;
+    }
+    .deck-intro h3 {
+      margin: 0; font-size: 1.3rem; font-weight: 780; letter-spacing: -.025em;
+      display: inline-flex; align-items: center; gap: .55rem;
+    }
+    .deck-intro p { margin: .15rem 0 0; font-size: .92rem; color: var(--muted); }
+    .deck-shortcuts {
+      display: inline-flex; align-items: center; gap: .45rem; font: 12px/1 var(--mono); color: var(--faint);
+    }
+    .deck-shortcuts kbd {
+      padding: .18rem .4rem; border-radius: 5px; background: var(--surface); border: 1px solid var(--line-strong);
+      color: var(--ink); font: inherit;
+    }
+
+    /* The Futuristic Computer Chassis */
+    #computer-chassis {
+      display: grid; grid-template-rows: auto 1fr;
+      height: min(84vh, 860px); min-height: 600px;
+      border-radius: 20px; overflow: hidden;
+      background: var(--deck-bg); color: var(--deck-ink);
+      border: 1px solid var(--deck-line-strong);
+      box-shadow:
+        0 32px 80px -24px rgba(6, 15, 11, .55),
+        0 0 0 1px rgba(110, 211, 159, .1) inset;
+      font-size: 13.5px;
+    }
+    body.deck-expanded #computer-chassis {
+      position: fixed; inset: 0; z-index: 200;
+      height: 100vh; min-height: 100vh; border-radius: 0; border: 0;
+    }
+
+    #computer-chassis button,
+    #computer-chassis input,
+    #computer-chassis textarea,
+    #computer-chassis select {
+      color: var(--deck-ink); background: var(--deck-surface-2);
+      border: 1px solid var(--deck-line); border-radius: 8px; padding: .3rem .58rem;
+    }
+    #computer-chassis button { font-size: 12.5px; font-weight: 560; }
+    #computer-chassis button:hover:not(:disabled) {
+      background: var(--deck-hover); border-color: var(--deck-line-strong);
+    }
+    #computer-chassis button.primary {
+      background: var(--mint); border-color: transparent; color: #071911; font-weight: 700;
+    }
+    #computer-chassis button.primary:hover:not(:disabled) { background: #84e1b1; }
+    #computer-chassis button.ghost { background: transparent; border-color: transparent; color: var(--deck-muted); }
+    #computer-chassis button.ghost:hover:not(:disabled) { background: rgba(110, 211, 159, .09); color: var(--deck-ink); }
+    #computer-chassis button.on { border-color: rgba(110, 211, 159, .45); color: var(--mint); background: var(--mint-soft); }
+
+    /* Deck Top Bezel */
+    #topbar {
+      display: flex; align-items: center; gap: .32rem; flex-wrap: wrap;
+      min-height: 46px; padding: .42rem .85rem;
+      background: linear-gradient(180deg, #16241e, var(--deck-surface));
+      border-bottom: 1px solid var(--deck-line);
+    }
+    #topbar h1 {
+      margin: 0 .5rem 0 0; font-size: .88rem; font-weight: 700; font-family: var(--mono);
+      letter-spacing: -.01em; display: inline-flex; align-items: center; gap: .48rem; color: var(--deck-ink);
+    }
+    .power-led {
+      width: 8px; height: 8px; border-radius: 999px; background: var(--mint);
+      box-shadow: 0 0 10px var(--mint);
+    }
+    #topbar .spacer { flex: 1; }
+    #open-palette {
+      background: rgba(7, 13, 10, .7) !important; border-color: var(--deck-line-strong) !important;
+      color: var(--deck-muted) !important; font-size: 12px !important;
+      display: inline-flex; align-items: center; gap: .48rem; padding: .28rem .65rem !important;
+    }
+    #open-palette:hover { color: var(--deck-ink) !important; border-color: var(--mint) !important; }
+    #open-palette kbd {
+      font: 10.5px/1 var(--mono); padding: .14rem .34rem; border-radius: 4px;
+      background: rgba(110, 211, 159, .14); color: var(--mint);
+    }
+
+    #shell-layout {
+      display: grid; grid-template-columns: 236px 1fr; height: 100%; min-height: 0;
+    }
+
+    /* Command Rail Sidebar */
+    #sidebar {
+      display: flex; flex-direction: column; gap: .8rem; padding: .8rem .7rem;
+      background: var(--deck-surface); border-right: 1px solid var(--deck-line); overflow: auto;
+    }
+    .dock-group { display: flex; flex-direction: column; gap: .2rem; }
+    .dock-group label, .dock-group summary {
+      font: 650 10.5px/1.2 var(--mono); letter-spacing: .07em; text-transform: uppercase;
+      color: var(--deck-subtle); padding: .14rem .36rem; user-select: none;
+    }
+    .dock-group summary { cursor: pointer; list-style: none; display: flex; align-items: center; justify-content: space-between; }
+    .dock-group summary::-webkit-details-marker { display: none; }
+    .dock-group summary::after { content: "+"; font-family: var(--mono); font-size: 12px; color: var(--deck-subtle); }
+    .dock-group[open] summary::after { content: "−"; color: var(--mint); }
+    .dock-group select {
+      width: 100%; margin-bottom: .32rem; padding: .34rem .5rem; font-size: 12px;
+      background: var(--deck-bg) !important; border-color: var(--deck-line-strong) !important;
+    }
+    #inspector-data {
+      margin: .32rem 0 0; padding: .5rem; border-radius: 8px; background: var(--deck-bg);
+      white-space: pre-wrap; overflow-wrap: anywhere; font: 11px/1.45 var(--mono); color: var(--deck-muted);
+    }
+    .dock-list { display: flex; flex-direction: column; gap: 2px; }
+    .dock-list button {
+      width: 100%; padding: .38rem .55rem; font-size: 12.5px; text-align: left;
+      background: transparent !important; border-color: transparent !important; color: var(--deck-ink);
+      border-radius: 8px; display: flex; align-items: center; justify-content: space-between; gap: .4rem;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .dock-list button:hover:not(:disabled) { background: rgba(110, 211, 159, .09) !important; }
+    .app-tag {
+      font: 10px/1 var(--mono); color: var(--deck-subtle);
+      padding: .12rem .34rem; border-radius: 4px; background: rgba(255, 255, 255, .04);
+    }
+    .side-section { display: flex; flex-direction: column; gap: .3rem; padding-top: .6rem; border-top: 1px solid var(--deck-line); }
     .side-head {
-      display: flex; align-items: center; justify-content: space-between;
-      font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--muted);
+      display: flex; align-items: center; justify-content: space-between; padding: 0 .36rem;
+      font: 650 10.5px/1.2 var(--mono); letter-spacing: .07em; text-transform: uppercase; color: var(--deck-subtle);
     }
-    #win-list { display: flex; flex-direction: column; gap: .3rem; }
+    #win-list { display: flex; flex-direction: column; gap: 2px; }
     .win-nav-item {
-      display: flex; align-items: center; gap: .35rem; width: 100%; text-align: left;
-      padding: .38rem .5rem; border-radius: 8px; background: var(--surface); border: 1px solid var(--line);
-      font-family: var(--mono); font-size: 12px;
+      display: flex; align-items: center; gap: .45rem; width: 100%; text-align: left;
+      padding: .34rem .5rem; border-radius: 7px; background: transparent !important; border: 1px solid transparent !important;
+      font-family: var(--mono); font-size: 11.8px; color: var(--deck-muted) !important;
     }
-    .win-nav-item.active { border-color: var(--accent); background: rgba(245, 158, 11, .12); }
-    .win-nav-item.local.active { border-color: var(--cyan); background: rgba(34, 211, 238, .12); }
+    .win-nav-item:hover { background: rgba(255, 255, 255, .05) !important; color: var(--deck-ink) !important; }
+    .win-nav-item.active { background: var(--accent-soft) !important; color: var(--deck-ink) !important; border-color: rgba(243, 181, 68, .35) !important; }
+    .win-nav-item.local.active { background: var(--mint-soft) !important; color: var(--deck-ink) !important; border-color: rgba(110, 211, 159, .35) !important; }
     .win-nav-label { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .win-nav-dot { width: 7px; height: 7px; border-radius: 999px; flex: none; }
-    .win-nav-dot.local { background: var(--cyan); }
-    .win-nav-dot.shared { background: var(--accent); }
-    #presence-list, #inbox-list { display: flex; flex-direction: column; gap: .25rem; font-family: var(--mono); font-size: 11.5px; color: var(--muted); }
-    .presence-pill { padding: .24rem .45rem; border-radius: 6px; border: 1px solid var(--line); background: rgba(17, 24, 39, .85); }
-    .presence-pill.agent { border-color: var(--cyan); color: var(--cyan); }
-    .inbox-card { padding: .35rem .45rem; border-radius: 7px; border: 1px solid var(--line); background: rgba(17, 24, 39, .9); display: flex; flex-direction: column; gap: .3rem; }
-    .inbox-card.sudo { border-color: var(--accent); }
+    .win-nav-dot { width: 6px; height: 6px; border-radius: 999px; flex: none; }
+    .win-nav-dot.local { background: var(--mint); box-shadow: 0 0 6px var(--mint); }
+    .win-nav-dot.shared { background: var(--accent); box-shadow: 0 0 6px var(--accent); }
+    #presence-list, #inbox-list {
+      display: flex; flex-direction: column; gap: .3rem; padding: 0 .36rem;
+      font-size: 11.8px; color: var(--deck-subtle);
+    }
+    .presence-pill {
+      padding: .26rem .46rem; border-radius: 7px; background: rgba(255, 255, 255, .04);
+      font-family: var(--mono); font-size: 11.2px; color: var(--deck-muted);
+    }
+    .presence-pill.agent { background: var(--mint-soft); color: var(--mint); }
+    .inbox-card {
+      padding: .42rem .52rem; border-radius: 8px; border: 1px solid var(--deck-line);
+      background: var(--deck-bg); display: flex; flex-direction: column; gap: .3rem;
+      font-family: var(--mono); font-size: 11.2px; color: var(--deck-ink);
+    }
+    .inbox-card.sudo { border-color: rgba(243, 181, 68, .48); }
     .inbox-card .inbox-actions { display: flex; gap: .3rem; }
-    .inbox-card button { padding: .12rem .4rem; font-size: 11px; }
-    .scrubber-bar {
-      display: flex; align-items: center; gap: .45rem; padding: .28rem .55rem;
-      border-top: 1px solid var(--line); background: rgba(15, 23, 42, .9);
-      font-family: var(--mono); font-size: 11px; color: var(--muted);
-    }
-    .scrubber-bar input[type="range"] { flex: 1; padding: 0; height: 18px; accent-color: var(--accent); }
-    .scrubber-bar.historical { border-top-color: var(--accent); color: var(--accent); }
+    .inbox-card button { padding: .16rem .46rem !important; font-size: 11px !important; }
 
-    /* Non-overlapping side-by-side / focus workspace */
+    /* Futuristic Dot-Matrix Workspace Surface */
     #desktop {
-      display: grid; gap: .65rem; padding: .65rem; height: 100%; min-height: 0; overflow: auto;
-      grid-template-columns: repeat(auto-fit, minmax(430px, 1fr));
-      grid-auto-rows: minmax(360px, 1fr);
+      display: grid; gap: .75rem; padding: .85rem; height: 100%; min-height: 0; overflow: auto;
+      grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
+      grid-auto-rows: minmax(340px, 1fr);
       background:
-        radial-gradient(circle at 20% 20%, rgba(245, 158, 11, .05), transparent 44%),
-        radial-gradient(circle at 80% 80%, rgba(34, 211, 238, .05), transparent 46%);
+        radial-gradient(520px circle at 18% 12%, rgba(110, 211, 159, .08), transparent 65%),
+        radial-gradient(540px circle at 84% 88%, rgba(243, 181, 68, .07), transparent 65%),
+        radial-gradient(rgba(110, 211, 159, .14) 1px, transparent 1px),
+        var(--deck-bg);
+      background-size: auto, auto, 24px 24px, auto;
     }
-    #desktop.layout-focus {
-      grid-template-columns: 1fr;
-      grid-auto-rows: 1fr;
-    }
+    #desktop.layout-focus { grid-template-columns: 1fr; grid-auto-rows: 1fr; }
 
+    /* Holographic standby screen inside computer when 0 windows open */
     #empty-hint {
-      grid-column: 1 / -1; display: grid; place-items: center; color: var(--muted); text-align: center; padding: 2rem;
+      grid-column: 1 / -1; display: grid; place-items: center; padding: 2rem; text-align: center;
     }
-    #empty-hint p { max-width: 38rem; background: rgba(17, 24, 39, .84); border: 1px solid var(--line); border-radius: 12px; padding: 1rem 1.25rem; }
+    .deck-standby {
+      max-width: 460px; display: flex; flex-direction: column; align-items: center; gap: .85rem;
+      padding: 1.8rem 2rem; border-radius: 18px;
+      background: rgba(17, 28, 23, .78); backdrop-filter: blur(8px);
+      border: 1px solid var(--deck-line-strong);
+    }
+    .standby-glyph {
+      width: 42px; height: 42px; border-radius: 12px; display: grid; place-items: center;
+      background: var(--mint-soft); border: 1px solid rgba(110, 211, 159, .32);
+      color: var(--mint); font: 700 18px/1 var(--mono);
+    }
+    .deck-standby h4 { margin: 0; font-size: 1.05rem; font-weight: 700; color: var(--deck-ink); }
+    .deck-standby p { margin: 0; font-size: .88rem; color: var(--deck-muted); line-height: 1.5; }
+    .standby-actions { display: flex; gap: .5rem; flex-wrap: wrap; justify-content: center; margin-top: .2rem; }
+
+    /* Window Chrome */
+    .scrubber-bar {
+      display: flex; align-items: center; gap: .5rem; padding: .34rem .65rem;
+      border-top: 1px solid var(--deck-line); background: var(--deck-surface);
+      font-family: var(--mono); font-size: 11px; color: var(--deck-muted);
+    }
+    .scrubber-bar input[type="range"] { flex: 1; padding: 0 !important; height: 18px; accent-color: var(--mint); border: 0 !important; background: transparent !important; }
+    .scrubber-bar.historical { border-top-color: rgba(243, 181, 68, .55); color: var(--accent); }
 
     .wm-window {
       display: grid; grid-template-rows: auto 1fr; min-height: 0; min-width: 0;
-      background: rgba(17, 24, 39, .96); border: 1px solid var(--line); border-radius: 10px;
-      overflow: hidden;
+      background: var(--deck-surface); border: 1px solid var(--deck-line); border-radius: 13px;
+      overflow: hidden; box-shadow: 0 14px 36px rgba(0, 0, 0, .42);
     }
-    .wm-window.local { border-color: rgba(34, 211, 238, .48); }
-    .wm-window.shared { border-color: rgba(245, 158, 11, .36); }
-    .wm-window.focused { box-shadow: 0 0 0 1px var(--accent); }
-    .wm-window.local.focused { box-shadow: 0 0 0 1px var(--cyan); }
+    .wm-window.focused { border-color: rgba(243, 181, 68, .52); box-shadow: 0 0 0 1px rgba(243, 181, 68, .22), 0 16px 38px rgba(0, 0, 0, .48); }
+    .wm-window.local.focused { border-color: rgba(110, 211, 159, .52); box-shadow: 0 0 0 1px rgba(110, 211, 159, .22), 0 16px 38px rgba(0, 0, 0, .48); }
     .wm-titlebar {
-      display: flex; align-items: center; gap: .4rem; padding: .38rem .55rem;
-      background: rgba(26, 35, 53, .92); border-bottom: 1px solid var(--line); user-select: none;
+      display: flex; align-items: center; gap: .42rem; padding: .42rem .68rem;
+      background: rgba(255, 255, 255, .025); border-bottom: 1px solid var(--deck-line); user-select: none;
     }
-    .wm-title { font-weight: 600; font-size: 12.5px; font-family: var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; }
+    .wm-title {
+      font-weight: 640; font-size: 12.5px; font-family: var(--mono);
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1;
+    }
     .wm-badge {
-      font-size: 10.5px; font-family: var(--mono); padding: .08rem .38rem; border-radius: 999px;
-      border: 1px solid var(--line); color: var(--muted);
+      font-size: 10px; font-family: var(--mono); padding: .12rem .46rem; border-radius: 999px;
+      color: var(--deck-muted); background: rgba(255, 255, 255, .05);
     }
-    .wm-badge.local { border-color: var(--cyan); color: var(--cyan); }
-    .wm-badge.shared { border-color: var(--accent); color: var(--accent); }
-    .wm-titlebar button { padding: .12rem .42rem; font-size: 11.5px; border-radius: 6px; }
+    .wm-badge.local { color: var(--mint); background: var(--mint-soft); }
+    .wm-badge.shared { color: var(--accent); background: var(--accent-soft); }
+    .wm-titlebar button {
+      padding: .16rem .48rem !important; font-size: 11.2px !important; border-radius: 6px !important;
+      background: transparent !important; border-color: transparent !important; color: var(--deck-muted) !important;
+    }
+    .wm-titlebar button:hover:not(:disabled) { background: rgba(255, 255, 255, .08) !important; color: var(--deck-ink) !important; }
+    .wm-titlebar button.primary { background: var(--mint) !important; color: #071911 !important; }
     .wm-body { position: relative; overflow: hidden; display: flex; flex-direction: column; min-height: 0; }
 
     /* Canvas app */
-    .canvas-app { display: grid; grid-template-rows: auto 1fr; height: 100%; background: #0d1017; }
-    .canvas-toolbar { display: flex; align-items: center; gap: .35rem; flex-wrap: wrap; padding: .35rem .5rem; border-bottom: 1px solid var(--line); background: #131926; }
-    .canvas-toolbar button { padding: .16rem .45rem; font-size: 11.5px; }
-    .canvas-toolbar .swatch { width: 18px; height: 18px; padding: 0; border-radius: 999px; border: 2px solid transparent; }
-    .canvas-toolbar .swatch.on { border-color: #fff; transform: scale(1.12); }
-    .canvas-meta { margin-left: auto; color: var(--muted); font-family: var(--mono); font-size: 11px; }
+    .canvas-app { display: grid; grid-template-rows: auto 1fr; height: 100%; background: #09100d; }
+    .canvas-toolbar {
+      display: flex; align-items: center; gap: .35rem; flex-wrap: wrap;
+      padding: .38rem .58rem; border-bottom: 1px solid var(--deck-line); background: var(--deck-surface);
+    }
+    .canvas-toolbar button { padding: .18rem .48rem !important; font-size: 11.5px !important; }
+    .canvas-toolbar .swatch { width: 18px; height: 18px; padding: 0 !important; border-radius: 999px !important; border: 2px solid transparent !important; }
+    .canvas-toolbar .swatch.on { border-color: #fff !important; transform: scale(1.12); }
+    .canvas-meta { margin-left: auto; color: var(--deck-muted); font-family: var(--mono); font-size: 11px; }
     .canvas-surface { display: block; width: 100%; height: 100%; cursor: crosshair; touch-action: none; }
 
     /* Views, Agent Studio, Editor, Procs */
-    .pane-pad { padding: .6rem; display: grid; gap: .45rem; height: 100%; overflow: auto; align-content: start; }
-    .pane-row { display: flex; gap: .4rem; align-items: center; flex-wrap: wrap; }
-    .cterm-meta { color: var(--muted); font-size: 11.5px; font-family: var(--mono); }
-    .code-area { width: 100%; min-height: 9.5rem; flex: 1; font-family: var(--mono); font-size: 12.5px; background: #070a10; resize: none; }
+    .pane-pad { padding: .75rem; display: grid; gap: .55rem; height: 100%; overflow: auto; align-content: start; }
+    .pane-row { display: flex; gap: .45rem; align-items: center; flex-wrap: wrap; }
+    .cterm-meta { color: var(--deck-muted); font-size: 11.5px; font-family: var(--mono); }
+    .code-area { width: 100%; min-height: 9.5rem; flex: 1; font-family: var(--mono); font-size: 12.5px; background: var(--deck-bg) !important; resize: none; }
     .proc-table { width: 100%; border-collapse: collapse; font-family: var(--mono); font-size: 12px; }
-    .proc-table th, .proc-table td { text-align: left; padding: .3rem .4rem; border-bottom: 1px solid var(--line); }
-    .proc-table th { color: var(--muted); font-weight: 600; }
+    .proc-table th, .proc-table td { text-align: left; padding: .35rem .45rem; border-bottom: 1px solid var(--deck-line); }
+    .proc-table th { color: var(--deck-muted); font-weight: 600; }
 
     .studio-wrap { display: grid; grid-template-rows: auto 1fr; height: 100%; min-height: 0; }
-    .studio-tabs { display: flex; gap: .35rem; padding: .4rem .55rem; border-bottom: 1px solid var(--line); background: #0f172a; }
-    .studio-pane { padding: .6rem; display: flex; flex-direction: column; gap: .55rem; overflow: auto; min-height: 0; }
-    .studio-proposals, .studio-file-list { display: flex; flex-direction: column; gap: .5rem; }
+    .studio-tabs { display: flex; gap: .35rem; padding: .42rem .6rem; border-bottom: 1px solid var(--deck-line); background: var(--deck-surface); }
+    .studio-pane { padding: .75rem; display: flex; flex-direction: column; gap: .6rem; overflow: auto; min-height: 0; }
+    .studio-proposals, .studio-file-list { display: flex; flex-direction: column; gap: .55rem; }
 
     /* Cmd/Ctrl+K Quick Command Palette */
     #cmd-palette[hidden] { display: none; }
     #cmd-palette {
-      position: fixed; inset: 0; z-index: 9999; background: rgba(7, 10, 16, .72);
-      display: grid; place-items: start center; padding-top: 12vh; backdrop-filter: blur(4px);
+      position: fixed; inset: 0; z-index: 9999; background: rgba(7, 13, 10, .74);
+      display: grid; place-items: start center; padding-top: 12vh; backdrop-filter: blur(6px);
     }
     .palette-box {
-      width: min(560px, 92vw); background: var(--surface); border: 1px solid var(--accent);
-      border-radius: 12px; overflow: hidden; box-shadow: 0 24px 60px rgba(0, 0, 0, .55);
-      display: flex; flex-direction: column;
+      width: min(560px, 92vw); background: var(--deck-surface); color: var(--deck-ink);
+      border: 1px solid var(--deck-line-strong); border-radius: 14px; overflow: hidden;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, .6); display: flex; flex-direction: column;
     }
     .palette-input {
-      border: 0; border-bottom: 1px solid var(--line); border-radius: 0;
-      padding: .75rem .9rem; font-size: 14px; background: #0c111b;
+      border: 0; border-bottom: 1px solid var(--deck-line); border-radius: 0;
+      padding: .85rem 1rem; font-size: 14px; background: transparent; color: var(--deck-ink);
     }
-    .palette-list { max-height: 320px; overflow: auto; display: flex; flex-direction: column; padding: .35rem; gap: .2rem; }
+    .palette-input:focus-visible { outline: none; }
+    .palette-list { max-height: 340px; overflow: auto; display: flex; flex-direction: column; padding: .4rem; gap: 2px; }
     .palette-item {
-      display: flex; align-items: center; gap: .55rem; padding: .48rem .65rem; border-radius: 7px;
-      border: 1px solid transparent; background: transparent; color: var(--ink); text-align: left; cursor: pointer;
+      display: flex; align-items: center; gap: .6rem; padding: .5rem .7rem; border-radius: 8px;
+      border: 1px solid transparent; background: transparent; color: var(--deck-ink); text-align: left; cursor: pointer;
     }
-    .palette-item:hover, .palette-item.selected { background: var(--surface-2); border-color: var(--line); }
+    .palette-item:hover, .palette-item.selected { background: var(--deck-surface-2); border-color: var(--deck-line); }
+    .palette-item .palette-cat { font-size: 10px; font-family: var(--mono); color: var(--deck-subtle); text-transform: uppercase; min-width: 58px; }
+    .palette-item .palette-hint { margin-left: auto; font-size: 11px; font-family: var(--mono); color: var(--mint); }
+
+    /* Footer */
+    footer.site-foot {
+      max-width: 1240px; margin: 0 auto; padding: 1.4rem clamp(1rem, 3vw, 2rem) 2.5rem;
+      border-top: 1px solid var(--line); color: var(--faint); font-size: .85rem;
+      display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap;
+    }
+
     #dock-toggle { display: none; }
+    @media (max-width: 960px) {
+      .tour-hero { grid-template-columns: 1fr; }
+      .story-strip { grid-template-columns: 1fr; }
+    }
     @media (max-width: 820px) {
+      .nav-links { display: none; }
+      #topbar { padding: .4rem .6rem; gap: .25rem; }
+      #topbar h1 { margin-right: auto; }
+      #open-palette span, #layout-toggle, #follow-toggle, #expand-deck { display: none; }
       #dock-toggle { display: inline-flex; align-items: center; }
+      #computer-chassis { height: 78vh; min-height: 520px; border-radius: 14px; }
       #shell-layout { grid-template-columns: 1fr; position: relative; }
       #sidebar {
-        display: none; position: absolute; inset: 0 auto 0 0; width: min(270px, 86vw);
-        z-index: 40; box-shadow: 0 18px 50px rgba(0, 0, 0, .65);
+        display: none; position: absolute; inset: 0 auto 0 0; width: min(264px, 86vw);
+        z-index: 40; box-shadow: 0 18px 50px rgba(0, 0, 0, .68);
       }
       #sidebar.dock-open { display: flex; }
-      #desktop { grid-template-columns: 1fr; }
+      #desktop { grid-template-columns: 1fr; padding: .6rem; }
     }
-    .palette-item .palette-cat { font-size: 10px; font-family: var(--mono); color: var(--muted); text-transform: uppercase; min-width: 58px; }
-    .palette-item .palette-hint { margin-left: auto; font-size: 11px; font-family: var(--mono); color: var(--muted); }
   </style>
 </head>
 <body>
-  <header id="topbar">
-    <button type="button" id="dock-toggle" aria-label="Toggle app dock">☰ Apps</button>
-    <h1><span>🖥️</span><span id="title">Chronolog Workspace</span></h1>
-    <button type="button" id="open-palette" class="primary" title="Quick Command Palette (Ctrl+K / Cmd+K)">⌘K Palette</button>
-    <button type="button" id="layout-toggle" title="Toggle local Split/Focus layout (0 log facts)">Layout: Split</button>
-    <button type="button" id="follow-toggle" title="Follow remote peer focus signals">Follow: Off</button>
-    <button type="button" id="open-forks" title="Fork this workspace with a name & description or browse community forks">🌿 Forks</button>
-    <button type="button" id="open-tour" title="What you're looking at & 60-second interactive tour">✨ What is this?</button>
-    <button type="button" id="demo-lock-toggle" hidden title="Admin: lock live app promotion & /shared/app writes">🔓 Demo Unlocked</button>
-    <button type="button" id="demo-reset" hidden title="Admin: close unpinned windows & clear pending proposals">↻ Reset Demo</button>
-    <span class="spacer"></span>
-    <span id="sandbox-pill" class="sandbox-pill" hidden>Local Sandbox</span>
-    <span id="status">Opening…</span>
-  </header>
-  <div id="shell-layout">
-    <aside id="sidebar">
-      <div class="dock-group">
-        <div class="side-head"><span>Interactive Wasm</span></div>
-        <div class="dock-grid">
-          <button type="button" id="open-canvas" disabled>🎨 Canvas</button>
-          <button type="button" id="open-life" disabled>🧬 Life Sim</button>
-          <button type="button" id="open-data" disabled>📊 Data View</button>
-          <button type="button" id="open-tui" disabled>⌨️ TUI REPL</button>
-          <button type="button" id="open-tui-edit" disabled>📝 TUI Edit</button>
-          <button type="button" id="open-chip8" hidden disabled>🕹️ CHIP-8</button>
-          <button type="button" id="open-calc" hidden disabled>🧮 Calc Grid</button>
-          <button type="button" id="open-diagram" hidden disabled>🔀 Diagram</button>
-          <button type="button" id="open-kilo" hidden disabled>✏️ Kilo</button>
-        </div>
-      </div>
-      <div class="dock-group">
-        <div class="side-head"><span>Agent &amp; Dev</span></div>
-        <div class="dock-grid">
-          <button type="button" id="open-studio" class="primary">🤖 Studio</button>
-          <button type="button" id="open-editor" disabled>⚡ Code/Oxc</button>
-          <button type="button" id="open-sqlite">🗄️ SQLite</button>
-          <button type="button" id="open-git">🌿 CAS Git</button>
-          <button type="button" id="open-markdown">📄 Markdown</button>
-          <button type="button" id="open-procs">⚙️ Procs</button>
-          <button type="button" id="open-forks-dock">🌱 Forks</button>
-        </div>
-      </div>
-      <div class="dock-group">
-        <div class="side-head"><span>Shell &amp; REPLs</span></div>
-        <div class="dock-grid">
-          <button type="button" id="open-local-shell">🐚 Local</button>
-          <button type="button" id="open-shared-shell" disabled>🌐 Shared</button>
-          <button type="button" id="open-js-repl" title="Launch interactive QuickJS REPL (js -i)">🟨 JS REPL</button>
-          <button type="button" id="open-py-repl" title="Launch interactive Python REPL (py -i)">🐍 Py REPL</button>
-        </div>
-      </div>
-      <div class="side-head" style="margin-top:.25rem"><span>Windows</span><span id="win-count">0</span></div>
-      <div id="win-list"></div>
-      <div class="side-head" style="margin-top:.35rem"><span>Live Presence</span></div>
-      <div id="presence-list">No remote activity yet</div>
-      <div class="side-head" style="margin-top:.35rem"><span>Inbox &amp; Sudo</span><span id="inbox-count">0</span></div>
-      <div id="inbox-list">No mail or sudo requests</div>
-    </aside>
-    <main id="desktop">
-      <div id="empty-hint">
-        <div class="tour-hero">
-          <span class="tour-eyebrow">⚡ Zero-Server Multiplayer Computer</span>
-          <h2>A real multiplayer computer — running inside your browser tab.</h2>
-          <p>This isn't a remote desktop or a cloud VM streaming video. Real compiled WebAssembly binaries — a Rust POSIX shell, SQLite, ripgrep, Oxc TypeScript compiler, and interactive Canvas/TUI apps — execute locally in your browser Web Worker over a shared cryptographic CRDT log.</p>
-          <div class="tour-why">
-            <div class="tour-why-item">
-              <strong>🧠 No backend compute</strong>
-              <span>Every command and brushstroke runs locally (~15 ms). Peers sync tiny signed inputs and Merkle-hashed 4 KiB RAM checkpoints — never video pixels — and deterministically compute the exact same state.</span>
-            </div>
-            <div class="tour-why-item">
-              <strong>⏱️ Time-Travel &amp; O(1) Fork</strong>
-              <span>Scrub any live app backward through its history, or click <b>Fork</b> to split a parallel universe of its running RAM in O(1) without copying memory or interrupting anyone else.</span>
-            </div>
-            <div class="tour-why-item">
-              <strong>🔓 Play freely, zero sign-in</strong>
-              <span>Signed-out visitors run in a private local sandbox (nothing breaks, 0 shared log writes). Sign in to share live multiplayer windows, cursors, and 1-click Oxc Hot-Publish.</span>
-            </div>
-          </div>
+  <nav id="site-nav" aria-label="Primary">
+    <a class="nav-brand" href="#overview">
+      <span class="nav-logo" aria-hidden="true">C/</span>
+      <span>Chronolog OS</span>
+    </a>
+    <span class="nav-badge">on Tendriller</span>
+    <div class="nav-links">
+      <a href="#overview">Overview</a>
+      <a href="#computer-section">Live Computer</a>
+    </div>
+    <span class="nav-spacer"></span>
+    <div class="nav-meta">
+      <span id="sandbox-pill" class="sandbox-pill" hidden>Private Sandbox</span>
+      <span id="status">Opening…</span>
+    </div>
+  </nav>
+
+  <div class="page-wrap" id="overview">
+    <section class="project-hero">
+      <div class="tour-hero">
+        <div class="hero-copy">
+          <span class="hero-pill"><span class="live-dot" aria-hidden="true"></span>Zero-server browser computer</span>
+          <h2>A shared computer, right in your browser tab.</h2>
+          <p class="tour-lead">Real WebAssembly apps, a POSIX shell, SQLite, and a TypeScript compiler running locally in a Web Worker over a replicated log — no cloud VM, no video stream. Scroll down to play immediately.</p>
           <div class="tour-actions">
-            <button type="button" id="launch-demo" class="primary">✨ Launch Live Demo Workspace</button>
-            <button type="button" id="tour-palette">⌘K Command Palette</button>
-            <button type="button" id="close-tour" hidden>Back to Windows</button>
+            <button type="button" id="launch-demo" class="btn-hero-primary">Boot Demo Computer ↓</button>
+            <a href="#computer-section" class="btn-hero-sec">Jump to Computer</a>
+            <button type="button" id="tour-palette" class="btn-hero-sec">Browse Apps · ⌘K</button>
+            <button type="button" id="close-tour" class="btn-hero-sec" hidden>Back to Windows</button>
           </div>
-          <div class="tour-section-label">Or jump straight into a 60-second demo</div>
-          <div class="tour-cards">
-            <button type="button" class="tour-card" data-tour-launch="canvas">
-              <strong>1. Draw, O(1) Fork &amp; Time-Travel</strong>
-              <span>Draw in Canvas Paint, click <b>Fork</b> to split its live Wasm RAM in O(1), then drag the Time-Travel slider back to step 0.</span>
-            </button>
-            <button type="button" class="tour-card" data-tour-launch="local-shell">
-              <strong>2. Zero-Server Wasm Shell</strong>
-              <span>Run <code>cat /etc/passwd</code>, <code>rg Edge /mnt/shared</code>, or <code>sqlite3</code> inside your browser Worker (~15 ms).</span>
-            </button>
-            <button type="button" class="tour-card" data-tour-launch="studio">
-              <strong>3. Self-Hosting Oxc Studio</strong>
-              <span>Edit this workspace's own UI, compile TS/JSX in Wasm via <code>/pkg/tendril-build</code>, inspect diffs, and 1-click Hot-Publish.</span>
-            </button>
-            <button type="button" class="tour-card" data-tour-launch="life">
-              <strong>4. Game of Life &amp; Multiplayer</strong>
-              <span>Stamp a Pulsar, hit <b>Play</b>, or open a second tab side-by-side to watch live cursors and instant state convergence.</span>
-            </button>
+        </div>
+        <div class="hero-visual" aria-hidden="true">
+          <div class="hero-visual-bar">
+            <span class="led g"></span><span class="led a"></span><span class="led c"></span>
+            <span>chronolog-os // local worker</span>
+            <span>READY</span>
+          </div>
+          <div class="spec-rows">
+            <div class="spec-row"><b>runtime</b><em>wasm32-wasip1 · 4 KiB paged RAM</em></div>
+            <div class="spec-row"><b>replication</b><em class="warm">signed CRDT log · zero-exec sync</em></div>
+            <div class="spec-row"><b>packages</b><em>shell · sqlite3 · jq · rg · js · py · oxc</em></div>
+            <div class="spec-row"><b>time-travel</b><em>O(1) CoW fork + step scrubber</em></div>
+          </div>
+          <div class="spec-prompt">
+            <div><span class="p-dir">local:/mnt/shared$</span> rg -n "Tendriller" .</div>
+            <div class="p-dim">→ runs locally in ~15 ms · 0 server round-trips</div>
           </div>
         </div>
       </div>
-    </main>
+    </section>
+
+    <section class="story-strip" aria-label="Highlights">
+      <div class="story-item">
+        <span class="story-num">01 · Instant Sandbox</span>
+        <strong>Play signed out, share when ready</strong>
+        <span>Visitors start in a Private Sandbox branch inside this tab with zero log writes. Sign in to sync live windows, cursors, and files with everyone here.</span>
+      </div>
+      <div class="story-item">
+        <span class="story-num">02 · Time-Travel &amp; Fork</span>
+        <strong>Split any running app in O(1)</strong>
+        <span>Every Wasm app checkpoints Merkle-hashed memory pages. Drag the slider back in time or click Split App to branch a parallel universe of a live process.</span>
+      </div>
+      <div class="story-item">
+        <span class="story-num">03 · Self-Hosting</span>
+        <strong>Edit, compile, and remix in-browser</strong>
+        <span>Open Agent Studio or Code Editor to compile TypeScript via Wasm, query shared SQLite, inspect CAS Git history, or Remix the whole workspace into a new page.</span>
+      </div>
+    </section>
   </div>
+
+  <section id="computer-section" aria-label="Chronolog OS Computer">
+    <div class="deck-intro">
+      <div>
+        <h3>Live Computer Deck</h3>
+        <p>Launch WebAssembly apps on the left, open a shell, or press <kbd>⌘K</kbd> to jump anywhere.</p>
+      </div>
+      <div class="deck-shortcuts">
+        <span><kbd>⌘K</kbd> palette</span>
+        <span>·</span>
+        <span><kbd>Alt</kbd>+<kbd>1–9</kbd> switch window</span>
+      </div>
+    </div>
+
+    <div id="computer-chassis">
+      <header id="topbar">
+        <button type="button" id="dock-toggle" class="ghost" aria-label="Toggle app dock" aria-controls="sidebar" aria-expanded="false">☰ Apps</button>
+        <h1><span class="power-led" aria-hidden="true"></span><span id="title">Chronolog Workspace</span></h1>
+        <button type="button" id="open-palette" title="Quick Command Palette (Ctrl+K / Cmd+K)"><span>Search apps…</span><kbd>⌘K</kbd></button>
+        <button type="button" id="layout-toggle" class="ghost" title="Toggle local Split/Focus layout">Layout: Split</button>
+        <button type="button" id="follow-toggle" class="ghost" title="Follow remote peer focus signals">Follow: Off</button>
+        <button type="button" id="open-forks" class="ghost" title="Remix this workspace into a new page or browse forks">Remix</button>
+        <button type="button" id="open-tour" class="ghost" title="Scroll to project overview">Overview</button>
+        <button type="button" id="expand-deck" class="ghost" title="Expand computer to full screen">Expand ⤢</button>
+        <button type="button" id="demo-lock-toggle" class="ghost" hidden title="Admin: lock live app promotion & /shared/app writes">Demo Unlocked</button>
+        <button type="button" id="demo-reset" class="ghost" hidden title="Admin: close unpinned windows & clear pending proposals">Reset</button>
+        <span class="spacer"></span>
+      </header>
+      <div id="shell-layout">
+        <aside id="sidebar">
+          <div class="dock-group">
+            <label for="app-scope">Launch in</label>
+            <select id="app-scope"><option value="private">Private Sandbox</option><option value="shared" disabled>Shared Workspace</option></select>
+            <div class="dock-list">
+              <button type="button" id="open-canvas" disabled><span>Canvas Paint</span><span class="app-tag">wasm</span></button>
+              <button type="button" id="open-life" disabled><span>Game of Life</span><span class="app-tag">wasm</span></button>
+              <button type="button" id="open-local-shell"><span>Private Shell</span><span class="app-tag">sh</span></button>
+              <button type="button" id="open-shared-shell" disabled><span>Shared Shell</span><span class="app-tag">sh</span></button>
+            </div>
+          </div>
+          <details class="dock-group">
+            <summary>More apps</summary>
+            <div class="dock-list">
+              <button type="button" id="open-data" disabled><span>Data Explorer</span><span class="app-tag">view</span></button>
+              <button type="button" id="open-tui" disabled><span>Terminal REPL</span><span class="app-tag">tui</span></button>
+              <button type="button" id="open-tui-edit" disabled><span>Terminal Editor</span><span class="app-tag">tui</span></button>
+              <button type="button" id="open-chip8" hidden disabled><span>CHIP-8</span><span class="app-tag">emu</span></button>
+              <button type="button" id="open-calc" hidden disabled><span>Calc Grid</span><span class="app-tag">grid</span></button>
+              <button type="button" id="open-diagram" hidden disabled><span>Diagram</span><span class="app-tag">vec</span></button>
+              <button type="button" id="open-kilo" hidden disabled><span>Kilo</span><span class="app-tag">edit</span></button>
+              <button type="button" id="open-js-repl"><span>JavaScript Shell</span><span class="app-tag">js</span></button>
+              <button type="button" id="open-py-repl"><span>Python Shell</span><span class="app-tag">py</span></button>
+            </div>
+          </details>
+          <details class="dock-group">
+            <summary>Workspace tools</summary>
+            <div class="dock-list">
+              <button type="button" id="open-studio"><span>Agent Studio</span><span class="app-tag">live</span></button>
+              <button type="button" id="open-editor" disabled><span>Code Editor</span><span class="app-tag">oxc</span></button>
+              <button type="button" id="open-sqlite"><span>SQLite Studio</span><span class="app-tag">sql</span></button>
+              <button type="button" id="open-git"><span>Git History</span><span class="app-tag">cas</span></button>
+              <button type="button" id="open-markdown"><span>Markdown</span><span class="app-tag">md</span></button>
+            </div>
+          </details>
+          <details class="dock-group" id="workspace-inspector">
+            <summary>Inspector</summary>
+            <div class="dock-list">
+              <button type="button" id="open-procs"><span>Process Manager</span><span class="app-tag">ps</span></button>
+            </div>
+            <pre id="inspector-data"></pre>
+          </details>
+          <div class="side-section">
+            <div class="side-head"><span>Windows</span><span id="win-count">0</span></div>
+            <div id="win-list"></div>
+          </div>
+          <div class="side-section">
+            <div class="side-head"><span>Presence</span></div>
+            <div id="presence-list">Just you</div>
+          </div>
+          <div class="side-section">
+            <div class="side-head"><span title="Mail and requests are visible to the workspace">Inbox &amp; Sudo</span><span id="inbox-count">0</span></div>
+            <div id="inbox-list">No messages yet</div>
+          </div>
+        </aside>
+        <main id="desktop">
+          <div id="empty-hint">
+            <div class="deck-standby">
+              <div class="standby-glyph" aria-hidden="true">▸_</div>
+              <h4>Computer deck on standby</h4>
+              <p>Pick any WebAssembly app from the left rail, open a shell, or boot the 3-window demo workspace.</p>
+              <div class="standby-actions">
+                <button type="button" id="deck-launch-demo" class="primary">Boot Demo Apps</button>
+                <button type="button" id="deck-open-shell">Open Shell</button>
+              </div>
+            </div>
+          </div>
+        </main>
+      </div>
+    </div>
+  </section>
+
+  <footer class="site-foot">
+    <span>Chronolog OS · Deterministic WebAssembly computer running on Tendriller</span>
+    <span>Private Sandbox runs locally with zero server writes · Sign in to share live state</span>
+  </footer>
+
   <div id="cmd-palette" hidden role="dialog" aria-label="Quick Command Palette">
     <div class="palette-box">
-      <input id="palette-input" class="palette-input" type="text" placeholder="Type to launch an app, switch window, or open a /shared file… (Esc to close)" autocomplete="off" spellcheck="false">
+      <input id="palette-input" class="palette-input" type="text" placeholder="Launch an app, switch window, or open a /shared file… (Esc to close)" autocomplete="off" spellcheck="false">
       <div id="palette-list" class="palette-list"></div>
     </div>
   </div>

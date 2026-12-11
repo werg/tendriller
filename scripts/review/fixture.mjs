@@ -19,6 +19,7 @@ export const REVIEW_FIXTURE_FILES = [
   // page-data.mjs (in support/) reaches the native page one level up, as in the starter
   ['native-page.mjs', 'docs/tutorial/shared/native-page.mjs'],
   ['support/page-worker.mjs', 'docs/tutorial/shared/helpers/page-worker.mjs'],
+  ['support/local-sandbox.mjs', 'docs/tutorial/shared/helpers/local-sandbox.mjs'],
   ['support/boot-fetch.mjs', 'docs/tutorial/shared/helpers/boot-fetch.mjs'],
   ['support/prepare-host.mjs', 'docs/tutorial/shared/helpers/prepare-host.mjs'],
   ['support/publish.mjs', 'docs/tutorial/shared/publish.mjs'],

@@ -57,19 +57,20 @@ export function resolveWasmOsDir(options = {}) {
   );
 }
 
-export function resolveWasmArtifactsDir(options = {}) {
+export function resolveWasmArtifact(name, options = {}) {
   const explicit = process.env.TENDRIL_SANDBOX_WASM_DIR;
-  if (explicit && existsSync(join(explicit, 'chronolog-shell.wasm')) && existsSync(join(explicit, 'tendril-build.wasm'))) {
-    return resolve(explicit);
-  }
-  for (const dir of candidateWasmOsDirs(options)) {
-    const artifacts = join(dir, 'artifacts');
-    if (existsSync(join(artifacts, 'chronolog-shell.wasm')) && existsSync(join(artifacts, 'tendril-build.wasm'))) {
-      return artifacts;
-    }
-  }
+  const companion = name.includes('.continuation.') ? 'wasm-os-apps' : 'wasm-os-tools';
+  const files = [
+    ...(explicit ? [resolve(explicit, name)] : []),
+    ...candidateWasmOsDirs(options).flatMap(dir => [
+      join(dir, 'artifacts', name),
+      ...(name === 'chronolog-shell.wasm' ? [] : [join(dirname(dir), companion, 'artifacts', name)]),
+    ]),
+  ];
+  const file = files.find(file => existsSync(file));
+  if (file) return file;
   throw Object.assign(
-    new Error('Sandbox Wasm artifacts (chronolog-shell.wasm, tendril-build.wasm) not found. Install @chronolog/wasm-os or set TENDRIL_SANDBOX_WASM_DIR.'),
+    new Error(`Sandbox Wasm artifact ${name} not found. Install @chronolog/${name === 'chronolog-shell.wasm' ? 'wasm-os' : companion} or set TENDRIL_SANDBOX_WASM_DIR.`),
     { code: 'sandbox_wasm_artifacts_missing' },
   );
 }

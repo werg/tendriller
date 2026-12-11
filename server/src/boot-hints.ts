@@ -116,11 +116,17 @@ const encodePath = (path: string) => path.split("/").map(encodeURIComponent).joi
  * scripts, which a `<script type=module>` consumes and which Cloudflare's 103 Early Hints carry
  * (it drops `modulepreload`).
  */
-export function bootLinks(hints: BootHints, publicationBase: string, usedBuiltins: readonly string[] = []): string[] {
+export function bootLinks(
+  hints: BootHints,
+  publicationBase: string,
+  usedBuiltins: readonly string[] = [],
+  options: { readonly modulePreload?: boolean } = {},
+): string[] {
   const url = (path: string) => `<${publicationBase}${encodePath(path)}>`;
+  const moduleHint = options.modulePreload ? "rel=modulepreload" : "rel=preload; as=script; crossorigin";
   return [
     ...(hints.configuration ? [`${url(hints.configuration)}; rel=preload; as=fetch; crossorigin`] : []),
-    ...hints.modules.map(path => `${url(path)}; rel=preload; as=script; crossorigin`),
+    ...hints.modules.map(path => `${url(path)}; ${moduleHint}`),
     ...[...hints.wasm, ...usedBuiltinWasm(hints, usedBuiltins)].map(path => `${url(path)}; rel=preload; as=fetch; crossorigin`),
     ...hints.workerModules.filter(path => !hints.modules.includes(path)).map(path => `${url(path)}; rel=prefetch`),
   ];

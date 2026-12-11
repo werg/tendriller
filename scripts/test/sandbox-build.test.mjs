@@ -10,7 +10,7 @@ import {
   LogService,
 } from '@chronolog/peer-session';
 import { MemoryBytesStore, parseCasRef, seedStandardModules } from '@chronolog/peer-session/kernel';
-import { importWasmOsModule, resolveWasmArtifactsDir } from '../../tools/cli/lib/wasm-os-runtime.mjs';
+import { importWasmOsModule, resolveWasmArtifact } from '../../tools/cli/lib/wasm-os-runtime.mjs';
 const { createOs } = await importWasmOsModule('os.mjs');
 import {
   buildPageOnSandbox,
@@ -21,7 +21,7 @@ import {
 } from '../../session/sandbox-build.mjs';
 import { handleStdioMcpMessage } from '../../tools/cli/lib/mcp-stdio.mjs';
 
-const BUILDER_WASM_PATH = resolve(resolveWasmArtifactsDir(), 'tendril-build.wasm');
+const BUILDER_WASM_PATH = resolveWasmArtifact('tendril-build.wasm');
 
 test('on-sandbox Tendriller page build (Oxc Wasm + CAS importmap + reducer lint + AST + MCP page_build)', async () => {
   const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
