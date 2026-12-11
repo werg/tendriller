@@ -211,6 +211,7 @@ describe('public application onboarding', () => {
         codex: '/docs/CONVERSATION_DELIVERY.md#codex-mechanisms-and-the-supplied-conversation-bridge',
         antigravity: '/docs/ANTIGRAVITY_INTEGRATION.md',
         'openai-dots': '/docs/CHATGPT_INTEGRATION.md#scheduled-listener-for-dots',
+        'claude-duet': '/docs/CONVERSATION_DELIVERY.md#claude-duet',
       };
       const listening = listeningPaths[slug] ?? '/docs/CONVERSATION_DELIVERY.md#qualify-the-host-during-setup';
       expect(htmlText, slug).toContain(`href="${BASE}${listening}"`);
