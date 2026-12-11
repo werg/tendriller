@@ -26,6 +26,19 @@ export function desktopProcessViews({ session, pageId, tabId, shortWho, canWrite
     };
     let scrubber;
     const isRawTui = win.appName === 'tui-edit' || win.appName === 'kilo';
+    let lastResizeSent = '';
+    const syncTtySize = ({ force = false } = {}) => {
+      if (scrubber?.historical || (!win.isLocal && !canWrite())) return;
+      if (!force && !isFocused(win.id)) return;
+      const { cols, rows } = term.getSize?.() ?? {};
+      if (!cols || !rows) return;
+      const cur = procOf(win)?.tty;
+      if (cur && cur.cols === cols && cur.rows === rows) return;
+      const key = `${cols}x${rows}:${procOf(win)?.step ?? 0}`;
+      if (key === lastResizeSent) return;
+      lastResizeSent = key;
+      void jobFor(win).resize(win.pid, cols, rows, { step: true }).then(() => refreshFor(win)).catch(() => {});
+    };
     const term = createTerminalWidget(body, {
       mode: isRawTui ? 'tui' : 'shell',
       rawKeys: isRawTui,
@@ -33,6 +46,7 @@ export function desktopProcessViews({ session, pageId, tabId, shortWho, canWrite
       prompt: () => `${win.pid}>`,
       onRawData: data => {
         if (scrubber.historical || (!win.isLocal && !canWrite())) return;
+        syncTtySize({ force: true });
         keyBuf += data;
         if (
           keyBuf.length >= 24 ||
@@ -54,6 +68,7 @@ export function desktopProcessViews({ session, pageId, tabId, shortWho, canWrite
         if (scrubber?.historical || (!win.isLocal && !canWrite()) || !isFocused(win.id)) return;
         const cur = procOf(win)?.tty;
         if (cur && cur.cols === cols && cur.rows === rows) return;
+        lastResizeSent = `${cols}x${rows}:${procOf(win)?.step ?? 0}`;
         void jobFor(win).resize(win.pid, cols, rows, { step: true }).then(() => refreshFor(win)).catch(() => {});
       },
       onSubmit: async line => {
@@ -62,11 +77,15 @@ export function desktopProcessViews({ session, pageId, tabId, shortWho, canWrite
         await refreshFor(win);
       },
     });
+    if (isRawTui) {
+      term.el.addEventListener('pointerdown', () => syncTtySize({ force: true }));
+    }
     let lastText = null;
     let lastProcSig = '';
     scrubber = scrubberFor(win, body, proc => {
       const text = proc.stdout ?? '';
       if (text !== lastText) { lastText = text; term.setAnsiText(text); }
+      if (isRawTui && isFocused(win.id)) syncTtySize();
     });
     return {
       update() {

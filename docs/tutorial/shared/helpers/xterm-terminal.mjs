@@ -94,14 +94,14 @@ export function createXtermTerminal(container, {
   container.replaceChildren(wrap);
 
   const term = new Terminal({
-    convertEol: true,
+    convertEol: !rawKeys,
     cursorBlink: true,
     cursorStyle: isInlineShell ? 'bar' : 'block',
     cursorWidth: 2,
     fontSize: 13,
     lineHeight: 1.4,
     fontFamily: '"JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
-    scrollback: 2000,
+    scrollback: rawKeys ? 0 : 2000,
     theme: {
       background: '#08100d',
       foreground: '#eef3ef',
@@ -230,15 +230,15 @@ export function createXtermTerminal(container, {
   let resizeTimer = null;
   let lastCols = 0;
   let lastRows = 0;
-  let initializedFit = false;
   const doFit = () => {
     try {
+      const prevCols = term.cols;
+      const prevRows = term.rows;
       fitAddon.fit();
-      if (!initializedFit) {
-        initializedFit = true;
-        lastCols = term.cols;
-        lastRows = term.rows;
-        return;
+      if (rawKeys && lastTuiText && (term.cols !== prevCols || term.rows !== prevRows)) {
+        const snapshot = lastTuiText;
+        lastTuiText = '';
+        setAnsiText(snapshot);
       }
       if (onResize && term.cols > 0 && term.rows > 0 && (term.cols !== lastCols || term.rows !== lastRows)) {
         const nextCols = term.cols;
@@ -248,7 +248,7 @@ export function createXtermTerminal(container, {
           lastCols = nextCols;
           lastRows = nextRows;
           onResize({ cols: nextCols, rows: nextRows });
-        }, 120);
+        }, 90);
       }
     } catch {}
   };
@@ -298,6 +298,32 @@ export function createXtermTerminal(container, {
   const setAnsiText = text => {
     const next = String(text ?? '');
     if (next === lastTuiText) return;
+    if (rawKeys) {
+      // Full-screen TUI apps (like kilo) redraw entire frames starting with `\x1b[?25l\x1b[2J\x1b[H`
+      // or `\x1b[2J\x1b[H`. Always paint only the latest complete frame inside alternate-screen
+      // mode so stale frames never accumulate or jerk the viewport/scrollbar.
+      const marker = '\x1b[?25l\x1b[2J\x1b[H';
+      let frameIdx = next.lastIndexOf(marker);
+      if (frameIdx < 0) frameIdx = next.lastIndexOf('\x1b[2J\x1b[H');
+      if (frameIdx >= 0) {
+        let frame = next.slice(frameIdx);
+        // Never allow a taller remote peer's TTY frame to scroll Line 1 off a shorter viewport:
+        // preserve the top (term.rows - 2) content rows plus the 2-row status/command footer.
+        if (term.rows >= 4) {
+          const prefix = frame.startsWith(marker) ? marker : '\x1b[2J\x1b[H';
+          const bodyLines = frame.slice(prefix.length).split('\r\n');
+          if (bodyLines.length > term.rows) {
+            const topRows = bodyLines.slice(0, term.rows - 2);
+            const footerRows = bodyLines.slice(-2);
+            frame = `${prefix}${[...topRows, ...footerRows].join('\r\n')}`;
+          }
+        }
+        term.write(`\x1b[?1049h${frame}`);
+        setPlainFull(frame);
+        lastTuiText = next;
+        return;
+      }
+    }
     if (lastTuiText && next.startsWith(lastTuiText)) {
       const delta = next.slice(lastTuiText.length);
       if (delta) {
@@ -507,6 +533,7 @@ export function createXtermTerminal(container, {
     runCommand: cmd => submitLine(cmd, { echoed: false }),
     focus: () => term.focus(),
     fit: doFit,
+    getSize: () => ({ cols: term.cols, rows: term.rows }),
     getPlainText: () => plainMirror,
     destroy() {
       clearTimeout(resizeTimer);
