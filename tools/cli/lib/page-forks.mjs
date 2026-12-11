@@ -60,7 +60,7 @@ export async function copyForkSource(workspace, sourceSlug, targetSlug, provenan
  * copy's new log from it when it first opens the page. Build and publish the copy.
  */
 export async function forkWorkspacePage(workspace, sourceRef, targetSlug, {
-  name, mode = 'closed', starter = 'state', announce = false, keepParentWriters = false, publish = true, signal,
+  name, description, mode = 'closed', starter = 'state', announce = false, keepParentWriters = false, publish = true, signal,
   attach, agentHandle,
 } = {}) {
   signal?.throwIfAborted();
@@ -109,8 +109,13 @@ export async function forkWorkspacePage(workspace, sourceRef, targetSlug, {
   if (!await context.readPrivate('initialized.json', true)) await initializeWorkspacePage(workspace, targetSlug, { context, signal, resume: true });
   let publication, announced;
   if (publish) publication = await buildAndPublishWorkspacePage(workspace, targetSlug, { context, attach, signal });
-  // Listed on the parent page (its id, name and origin; never the copy's keyed link)
-  if (announce) announced = await announceOnParent(workspace, sourcePage.id, { id: page.id, name: request.name }, signal);
+  // Listed on the parent page (its id, name, optional description and origin; never the copy's keyed link)
+  const trimmedDesc = typeof description === 'string' && description.trim() ? description.trim().slice(0, 240) : undefined;
+  if (announce) announced = await announceOnParent(workspace, sourcePage.id, {
+    id: page.id,
+    name: request.name,
+    ...(trimmedDesc ? { description: trimmedDesc } : {}),
+  }, signal);
   return {
     slug: targetSlug, id: page.id, page_url: page.page_url, ...(page.open_url ? { open_url: page.open_url } : {}),
     application: page.application, mode, starter, skipped: kept.skipped ?? [],

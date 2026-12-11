@@ -4,6 +4,7 @@ export const ASSISTANT_GUIDES = Object.freeze({
   capabilities: '/docs/CAPABILITIES.md', sensors: '/docs/SENSORS.md', connect: '/docs/CLOUDFLARE_ASSISTANT.md',
   deployment: '/docs/DEPLOYMENT_GUIDE.md', delivery: '/docs/AGENT_DELIVERY.md', conversation: '/docs/CONVERSATION_DELIVERY.md',
   oauth: '/docs/OAUTH_CONNECTIONS.md', pricing: '/docs/PRICING.md', self_hosting: '/docs/SELF_HOSTING.md', changelog: '/docs/CHANGELOG.md', troubleshooting: '/docs/TROUBLESHOOTING.md', security: '/docs/SECURITY_SCENARIOS.md',
+  wasm_os: '/docs/WASM_OS_INTEGRATION.md', page_forks: '/docs/PAGE_FORKS.md',
 });
 
 // Build substitutes the exact checkout into both packed SDK and host.
@@ -57,6 +58,8 @@ export function onboardingDescriptor(base, { templateCatalogUrl = DEFAULT_GLOBAL
       pricing: url(ASSISTANT_GUIDES.pricing),
       self_hosting: url(ASSISTANT_GUIDES.self_hosting),
       changelog: url(ASSISTANT_GUIDES.changelog),
+      wasm_os: url(ASSISTANT_GUIDES.wasm_os),
+      page_forks: url(ASSISTANT_GUIDES.page_forks),
     },
     interfaces: {
       service_descriptor: url('/api/service'),

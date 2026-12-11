@@ -3,11 +3,12 @@
   "name": "desktop",
   "version": "1.0.0",
   "title": "Chronolog Desktop",
-  "description": "In-page multiplayer Window Manager over Chronolog: ephemeral local-branch windows, shared interactive ANSI TUI & Canvas2D Wasm apps (chronolog/proc-tree) with O(1) CoW Fork Window, live VFS code editor + Oxc Wasm builder, and real-time cursor/drag signals.",
+  "description": "Zero-server multiplayer Wasm Desktop over Chronolog: zero-sign-in local sandbox, 9 resumable Asyncify Wasm apps with Time-Travel + O(1) Fork, xterm.js POSIX shell + JS/Py/SQLite REPLs, Oxc Agent Studio, Named Forks gallery, demoLock guardrails, and await_http gateway.",
   "icon": "🖥️",
   "choose": [
-    "an in-page multiplayer desktop and window manager backed by Wasm-native Chronolog reducers and resumable proc-tree apps",
-    "interactive ANSI terminal, shared Canvas2D Wasm apps with O(1) fork, and live on-sandbox builds"
+    "an in-page multiplayer Wasm desktop and window manager with zero-sign-in local sandbox and resumable proc-tree apps",
+    "interactive Canvas2D/TUI Wasm apps with Time-Travel scrubbing, O(1) CoW process forking, and Named Forks gallery",
+    "self-hosting Oxc Wasm Agent Studio with live TS/JSX compilation, diffs, 1-click Hot-Publish, and MCP VFS/proposal tools"
   ],
   "params": {
     "title": {

@@ -89,9 +89,9 @@ test('page follow and page merge carry signed commands between a copy and its pa
   for (const app of [strangerApp, copy, notes]) await app.close();
 });
 
-test('fork flags parse as booleans; merging needs the page participants', async () => {
-  const parsed = parseArgs(['page', 'fork', 'notes', 'experiment', '--follow-parent', '--keep-parent-writers', '--announce']);
-  assert.deepEqual(parsed.flags, { 'follow-parent': true, 'keep-parent-writers': true, announce: true });
+test('fork flags parse booleans and --description; merging needs the page participants', async () => {
+  const parsed = parseArgs(['page', 'fork', 'notes', 'experiment', '--follow-parent', '--keep-parent-writers', '--announce', '--description', 'Live fractal sandbox']);
+  assert.deepEqual(parsed.flags, { 'follow-parent': true, 'keep-parent-writers': true, announce: true, description: 'Live fractal sandbox' });
   await assert.rejects(mergeWorkspacePages({}, 'a', 'b'), { code: 'fork_participant_required' });
   await assert.rejects(followWorkspacePage({}, 'a'), { code: 'fork_participant_required' });
 });

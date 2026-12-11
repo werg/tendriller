@@ -3,11 +3,11 @@
   "name": "commons",
   "version": "1.0.0",
   "title": "Commons",
-  "description": "One public log for everyone: a shared drive where each person's home is theirs alone to write, a wall, and who is here now. Open it with page access write so signed-in visitors take part without joining.",
+  "description": "Public multi-user Wasm OS commons over one Chronolog log: per-person /home/<name> ownership on a shared VFS, POSIX shell + /pkg/* tools (js, py, sqlite3, rg, fd, jq, tendril-build), resident chronolog/proc-tree processes, wall, and live presence. Open with --access write so signed-in visitors take part without joining.",
   "icon": "🏡",
   "choose": [
-    "a public commons where people keep a home folder, a .plan and public files, and talk on a wall",
-    "a tilde-club style shared space on one page log"
+    "a public tilde-club style shared Wasm OS space with per-person /home directories, shell, and wall",
+    "a multi-user shared computer on one Chronolog page log with /pkg/* Wasm tools and on-sandbox Oxc builds"
   ],
   "params": {
     "title": {

@@ -16,11 +16,14 @@ import { mountPageForks } from '@tendriller/kit/helpers/forks-view';
 mountPageForks({ root: document.querySelector('#forks'), session, configuration });
 ```
 
-The page's owner (or, on a public page, any signed-in visitor) names the copy, chooses its
-starting data (**Copy current data**, **Start clean (keep app and source)**, or, on a page with a
-public log, **Copy current data and keep following this page**) and whether to **list the copy on
-this page**. A following copy may also **let this page's writers write in the copy** (the parent's
-owner only). The panel then:
+The page's owner (or, on a public page, any signed-in visitor) names the copy, adds an optional
+**description** (`<= 240` chars), chooses its starting data (**Copy current data**, **Start clean
+(keep app and source)**, or, on a page with a public log, **Copy current data and keep following
+this page**), whether to **list the copy on this page** (`announce`), and whether to **make the
+fork public** (`publicRead: true`, which opens the fork with `open_readers: true` and a public log
+so anyone clicking it in the parent's gallery can immediately open and play in Local Sandbox Mode).
+A following copy may also **let this page's writers write in the copy** (the parent's owner only).
+The panel then:
 
 1. asks the host for the new page (`POST _tendril/forks`). The host keeps one retryable intent per
    request id, copies the app's published files (never private state, keys or other devices'
@@ -43,8 +46,8 @@ dashboard's fork action make clean copies with no data.
 ## Copy from an agent workspace
 
 ```sh
-tendril page fork notes notes-experiment [--name "Notes experiment"] [--clean] [--announce] \
-  [--follow-parent [--keep-parent-writers]] [--no-publish]
+tendril page fork notes notes-experiment [--name "Notes experiment"] [--description "What changed"] \
+  [--clean] [--announce] [--follow-parent [--keep-parent-writers]] [--no-publish]
 ```
 
 The agent program must serve the source page (`tendril agent run`): it seals the copy to the
@@ -64,7 +67,11 @@ log that the copying device can read:
   rebuilt rather than copied.
 - **Topics of key groups the device does not hold** start empty in the copy (listed as
   `skipped`).
-- **Attachments and other content references** in a topic's state are refused
+- **Public CAS-backed OS topics** (`os/<name>`, `vfs`, `procs` on a public source page) carry their
+  public `cas:sha256-...` roots and topic bindings: the target pulls missing public CAS nodes from
+  the parent's `/_tendril/log` (`credentials: 'omit'`), verifies every hash via `putManyVerified`,
+  and rebinds the topic with its live Wasm binaries, descriptors, and state.
+- **Private attachments and private content references** in a topic's state remain refused
   (`PAGE_FORK_RESOURCES_UNPORTED`): make a clean copy.
 
 Bounds: 4 MiB per topic, 16 MiB per copy, 16,384 database pages (`PAGE_FORK_TOO_LARGE`).
@@ -141,9 +148,12 @@ a private page cannot be opened to everyone (`ACCESS_PRIVATE_LOG`): publish a pu
 ## Announce a copy on its parent
 
 A copy can be listed on its parent page: the browser panel's **List my copy on this page**, or
-`tendril page fork … --announce` (the agent's `forks/announce` route on the parent). The parent
-lists its copies' ids, names and origins (`GET _tendril/forks`), never their keyed links:
-opening a copy still needs access to it. A page keeps its 256 latest announcements.
+`tendril page fork … --announce [--description "…"]` (the agent's `forks/announce` route on the
+parent). The parent lists its copies' ids, names, optional descriptions, `publicRead` flag, and
+origins (`GET _tendril/forks`), never their keyed links: private copies still need access, while
+copies created with **Make my fork public** (`publicRead: true`) open directly when clicked.
+Chronolog Desktop mounts this panel as its built-in **🌿 Forks** gallery window. A page keeps its
+256 latest announcements.
 
 ## Access
 

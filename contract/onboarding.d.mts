@@ -2,7 +2,8 @@ export declare const ASSISTANT_GUIDES: Readonly<{
   start: '/docs/MCP_AGENT_GUIDE.md'; build: '/docs/BUILD_AN_APP.md';
   capabilities: '/docs/CAPABILITIES.md'; sensors: '/docs/SENSORS.md'; connect: '/docs/CLOUDFLARE_ASSISTANT.md';
   deployment: '/docs/DEPLOYMENT_GUIDE.md'; delivery: '/docs/AGENT_DELIVERY.md'; conversation: '/docs/CONVERSATION_DELIVERY.md';
-  oauth: '/docs/OAUTH_CONNECTIONS.md'; pricing: '/docs/PRICING.md'; self_hosting: '/docs/SELF_HOSTING.md'; changelog: '/docs/CHANGELOG.md'; troubleshooting: '/docs/TROUBLESHOOTING.md';
+  oauth: '/docs/OAUTH_CONNECTIONS.md'; pricing: '/docs/PRICING.md'; self_hosting: '/docs/SELF_HOSTING.md'; changelog: '/docs/CHANGELOG.md'; troubleshooting: '/docs/TROUBLESHOOTING.md'; security: '/docs/SECURITY_SCENARIOS.md';
+  wasm_os: '/docs/WASM_OS_INTEGRATION.md'; page_forks: '/docs/PAGE_FORKS.md';
 }>;
 export declare const DEFAULT_GLOBAL_TEMPLATE_CATALOG: 'https://cookbooks.tendriller.dev/templates/index.json';
 export interface OnboardingDescriptor {

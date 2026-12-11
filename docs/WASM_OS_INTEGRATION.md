@@ -1,6 +1,113 @@
-# Wasm OS integration
+# Wasm OS, Chronolog Desktop & Interactive Apps
 
-The [Wasm OS roadmap](https://github.com/werg/chronolog-os/pull/5) spans Chronolog, the Wasm OS and Tendriller. Tendriller owns the transition from a guest's build to an authorized page publication, inspection of page processes, and scheduled wakeups.
+Tendriller ships `@chronolog/wasm-os` directly inside `@tendriller/kit` so any Tendril page can run a **zero-server, deterministic multiplayer Wasm computer** inside every browser Web Worker and Node agent — no cloud VM, no video streaming, and no native host build.
+
+## Quick start (for Tendriller agents)
+
+Create a full multiplayer Wasm Desktop or public multi-user Commons in one command:
+
+```sh
+# Multiplayer Wasm Desktop (9 resumable apps, xterm.js shell, Oxc Agent Studio, Named Forks gallery)
+tendril page new my-desktop --template desktop --access write --param demoMode=true
+
+# Public tilde-club Commons (per-user /home/<name>, shared VFS, /pkg/* tools, wall)
+tendril page new my-commons --template commons --access write
+```
+
+Or add a declarative `"sandbox"` block to any custom page's `tendril.json` — `tendril page init` automatically provisions `vfs`, `os/<name>`, `procs`, `/pkg/*`, and interactive app descriptors via `provisionDeclarativeSandbox`:
+
+```json
+{
+  "format": "tendriller-page/v1",
+  "sandbox": {
+    "os": "desktop",
+    "drive": "vfs",
+    "procTopic": "procs",
+    "packages": ["js", "py", "sqlite3", "rg", "fd", "jq", "tree-sitter", "wasm-tools", "tendril-build"],
+    "apps": ["canvas-paint", "life-sim", "data-explorer", "tui-repl", "tui-edit", "kilo", "calc-grid", "canvas-diagram", "chip8"]
+  }
+}
+```
+
+## Unified bidirectional bridge (`@tendriller/core/os-bridge`)
+
+Use `createOsBridge(session, { topic, procTopic, vfsTopic, domain, actorId, actorLabel })` from browsers or Node agents:
+
+```js
+import { createOsBridge } from '@tendriller/core/os-bridge';
+
+const os = createOsBridge(session, { topic: 'os/desktop', procTopic: 'procs', vfsTopic: 'vfs', domain: 'os' });
+
+// 1. Shell commands: read-only runs auto-execute ephemerally on session.simulate() (~15 ms, 0 facts);
+//    mutating commands commit atomically with vfs.applyFrom.
+const listed = await os.run('ls -la /mnt/shared');
+const searched = await os.execBin('rg', ['Edge', '/mnt/shared']);
+
+// 2. Direct VFS & CAS blobUrl (zero shell spawn overhead)
+const note = await os.file('/shared/notes.txt').readText();
+await os.file('/shared/hello.txt').writeText('Hello from Wasm OS\n');
+const entries = await os.tree('/shared').list();
+const imgUrl = await os.file('/shared/assets/logo.svg').blobUrl();
+
+// 3. Resumable Asyncify Wasm processes (chronolog/proc-tree)
+await os.job.spawn({ pid: 'paint-1', descriptorRef });
+await os.job.deliver('paint-1', { kind: 'message', data: { type: 'circle', x: 180, y: 150, r: 40, color: '#f59e0b' }, step: true });
+await os.job.fork('paint-1', 'paint-1-fork'); // O(1) CoW fork sharing 4 KiB Merkle-paged RAM
+
+// 4. Ephemeral human & agent presence pills (session.signals, 0 log facts)
+os.presence.announce('editing', { kind: 'agent', label: 'pilot', path: '/shared/app/page.tsx', summary: 'Refining layout' });
+```
+
+## Interactive Wasm apps, UI widgets & Time-Travel
+
+`@chronolog/wasm-os` bundles **9 pre-instrumented Asyncify continuation apps** (plus `-i` interactive REPL support in `/pkg/js`, `/pkg/py`, and `/pkg/sqlite3`):
+
+| App | Kind | Browser widget | Highlights |
+| --- | --- | --- | --- |
+| `canvas-paint` | `canvas` | `createCanvasAppView` (`@tendriller/kit/helpers/canvas-view`) | Multiplayer vector canvas (pen/line/rect/circle), live remote cursors, O(1) Fork |
+| `life-sim` | `canvas` | `createCanvasAppView` | Deterministic Conway Game of Life with Play timer & O(1) Fork |
+| `calc-grid` | `canvas` | `createCanvasAppView` | Reactive spreadsheet with formulas (`=SUM(...)`), CSV export & O(1) Fork |
+| `canvas-diagram` | `canvas` | `createCanvasAppView` | Nodes & arrows architecture diagrammer, Auto Layout, SVG export & O(1) Fork |
+| `chip8` | `canvas` | `createCanvasAppView` | Deterministic 64×32 CHIP-8 emulator (RLE1 bitmap frames, keypad, ROMs) |
+| `data-explorer` | `view` | `createChronologView` (`@tendriller/kit/helpers/view-renderer`) | Native HTML tables + SVG charts via `chronolog-view/v1` |
+| `tui-repl`, `tui-edit`, `kilo` | `tui` | `createTerminalWidget` (`@tendriller/kit/helpers/xterm-terminal`) | Full-screen VT100/ANSI apps blocking on WASI `fd_read(0)` with resize & VFS I/O |
+
+Every Canvas and View window in Chronolog Desktop includes a **Time-Travel Frame Scrubber** (scrub locally through step history at 0 log cost, or click **Fork Here** to branch a parallel window from any historical step).
+
+## Zero-sign-in Worker Local Sandbox & public-demo guardrails
+
+Pass `localSandbox: true` to `servePageWorker` (`@tendriller/kit/helpers/page-worker`):
+
+```js
+servePageWorker({ definition, imports, topics, derive: 'submitters', localSandbox: true });
+```
+
+This exposes `sandbox.submit`, `sandbox.query`, `sandbox.state`, and `sandbox.reset` (`access: 'read'`). On first use, the Worker lazily forks a private in-memory `LogApplicationSession` owned by the visitor's browser key from the live domain's bindings, state, and public CAS blobs. **Unsigned-out visitors on any public page** can launch and play every Wasm app, Time-Travel scrub, O(1) Fork, and run Local Shell commands with **zero shared log writes** and zero sign-in friction. Signed-in users can click **Share** on a local Canvas window or **Publish (N)** on a Local Shell to promote work to the shared log.
+
+For public demos, Desktop's `wm` and `vfs` reducers ([desktop/domain.mjs](https://github.com/werg/tendriller/blob/main/docs/tutorial/templates/desktop/domain.mjs)) enforce:
+- `demoLock` (admin toggle): blocks non-admin `acceptProposal` (`wm:demo_locked`) and `/shared/app/*` writes (`vfs:demo_locked`)
+- `resetDemo` (admin button): closes unpinned windows and clears pending proposals while keeping pinned starter windows
+- Window & proposal bounds (`MAX_WINDOWS = 16` with LRU eviction of unpinned windows, `MAX_WINDOWS_PER_USER = 10`, owner-only `closeWindow`, 2 s proposal cooldown, `/system/*` admin-only, 256 KiB per-file VFS cap)
+
+## Self-Hosting Agent Studio & MCP tools
+
+Both local `tendril mcp-stdio` and Hosted `/mcp` expose direct sandbox & studio tools:
+- **VFS:** `page_vfs_read`, `page_vfs_tree`, `page_vfs_write` (preview by default; `preview: false` + stable `operationId` to commit)
+- **Live UI proposals:** `page_proposal_create` (stages files on an ephemeral branch, compiles TS/JSX in Wasm via `/pkg/tendril-build`, builds sandboxed preview HTML, and opens a live review card in every connected tab), `page_proposal_list`, `page_proposal_decide`
+- **Processes & builds:** `page_proc_list`, `page_proc_spawn`, `page_proc_deliver`, `page_proc_signal`, `page_proc_fork`, `page_presence_announce`, `page_build`, `page_tool_run`, `page_os_preview`
+- **Named Forks Gallery:** Click **🌿 Forks** in Desktop (or run `tendril page fork <src> <new> --name ... --description ... --announce`) to create a named fork with a description and optional public link (`publicRead: true`); public Desktop forks carry public CAS OS state directly from their parent. See [Page forks](PAGE_FORKS.md).
+
+## Outbound HTTP gateway (`await_http`)
+
+Outbound network access from Wasm processes is **fail-closed by default**. To let an agent fulfill `await_http` requests for approved origins with ML-DSA-65 signed HTTP receipts (`chronolog-http-response/v1`), set `DESKTOP_HTTP_ALLOWLIST` to a comma-separated list of exact origins when starting `tendril agent run`:
+
+```sh
+DESKTOP_HTTP_ALLOWLIST=https://api.github.com,https://registry.npmjs.org tendril agent run
+```
+
+---
+
+## Security boundary & protocol details
 
 Keep release signing, private page keys, and writes to the page log in the participant that already holds those capabilities. An OS request alone grants no rights to change a branch. A blind page host can schedule a wakeup but cannot read private process state.
 
