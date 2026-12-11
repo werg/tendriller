@@ -204,6 +204,10 @@
           "minLength": 1,
           "maxLength": 100
         },
+        "description": {
+          "type": "string",
+          "maxLength": 240
+        },
         "mode": {
           "enum": [
             "closed",
@@ -211,6 +215,9 @@
           ]
         },
         "announce": {
+          "type": "boolean"
+        },
+        "publicRead": {
           "type": "boolean"
         },
         "keepParentWriters": {
@@ -262,6 +269,13 @@
         "label": {
           "type": "string",
           "maxLength": 100
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "publicRead": {
+          "type": "boolean"
         },
         "keepParentWriters": {
           "type": "boolean"
