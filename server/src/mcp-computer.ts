@@ -1,5 +1,6 @@
 // Hosted connections are short-lived. Only declared routes on the currently authorized
-// application are addressable. Never turn a caller-provided topic into a raw submission.
+// application are addressable. Never turn a caller-provided topic into a raw submission
+// for a connection limited to approved routes (`rawAccessAllowed`).
 type Routes = {
   commands: Readonly<Record<string, { topic: string; command: string }>>;
   queries: Readonly<Record<string, { topic: string; query: string }>>;
@@ -67,6 +68,17 @@ export function computerRoute(
     return target.topic === topic && tool.operation === op && (!allowed || allowed.includes(name));
   });
   return matches.length === 1 ? matches[0]! : null;
+}
+
+/**
+ * Whether a connection may use a tool that names its own topic, command or SQL instead of an
+ * approved route (`page_tool_run`, `page_build`, `query_sql`, `list_conflicts`,
+ * `read_application_events`, the `source_*` tools). A connection whose owner approved only some
+ * queries reads nothing past them, and one approved for only some commands writes nothing past
+ * them: a raw write also answers with what it read, so it needs both lists open.
+ */
+export function rawAccessAllowed(access: Access, kind: 'read' | 'write'): boolean {
+  return access.queries === null && (kind === 'read' || access.commands === null);
 }
 
 export function validProcessInput(operation: string, input: unknown): boolean {

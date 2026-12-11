@@ -888,6 +888,24 @@ it('hosted MCP discovers approved process routes, previews and commits a single 
   expect((await call('page_proc_list')).value.value).toEqual([]);
   const denied = await call('page_proc_signal', { input: { pid: 'watcher', signal: 'SIGTERM' } });
   expect(JSON.stringify(denied.body)).toContain('operation_not_approved');
+  // A tool that names its own topic, command or SQL reaches past the approved routes: refused,
+  // and describe_application does not offer it
+  for (const name of ['page_tool_run', 'page_build', 'query_sql', 'list_conflicts', 'read_application_events', 'source_refs', 'source_commit'])
+    expect(described.value.builtinTools, name).not.toContain(name);
+  const raw: [string, Record<string, unknown>][] = [
+    ['page_tool_run', { topic: 'procs', command: 'deliver', input: { pid: 'raw', data: 'unapproved' }, preview: false }],
+    ['page_tool_run', { topic: 'procs', command: 'signal', input: { pid: 'watcher', signal: 'SIGTERM' } }],
+    ['page_build', {}],
+    ['query_sql', { sql: 'SELECT 1' }],
+    ['list_conflicts', {}],
+    ['read_application_events', {}],
+    ['source_refs', {}],
+  ];
+  for (const [name, rawArgs] of raw) {
+    const refused = await call(name, rawArgs);
+    expect(JSON.stringify(refused.body), name).toContain('operation_not_approved');
+  }
+  expect((await call('page_proc_list')).value.value).toEqual([]);
   const args = { route: 'send', input, preview: false, operationId: 'delivery-1' };
   const sent = await call('page_proc_deliver', args);
   expect(sent.value, JSON.stringify(sent.body)).toMatchObject({ materialized: { outcome: 'accepted' } });
