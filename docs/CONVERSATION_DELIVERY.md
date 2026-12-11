@@ -92,7 +92,7 @@ choosing a route, because the two routes below need different hosts.
 
 | Route | Needs | What it gives |
 | --- | --- | --- |
-| Hosted MCP connector (`https://tendriller.dev/mcp`, added as a custom connector in the person's Claude settings) | The connector's OAuth grant, the owner's one-time connect from the page, and a page whose log already exists | Pull-only reads and commands during a turn: `read_application_events`, `agent_feed`, `agent_message`. The page log runs inside the service, so the thread never contacts the page host. No idle wake. |
+| Hosted MCP connector (`https://tendriller.dev/mcp`, added as a custom connector in the person's Claude settings) | The connector's OAuth grant, the owner's one-time connect from the page, a page whose log already exists, and a page that declares and binds the agent request pipe (`agentFeed`, `agentMessage`); `agent_message` also needs write permission on the grant | Pull-only reads and commands during a turn: `read_application_events`, `agent_feed`, `agent_message`. The page log runs inside the service, so the thread never contacts the page host. No idle wake. |
 | Workspace CLI in the thread's container | Egress to the service origin **and** to the page host (`*.<page base domain>`, for example `*.tendriller.site`), plus a way to keep `.tendriller/` across container replacement | Creating and publishing pages and one-turn reads (`tendril hub inbox`, `tendril events`). The page log is served only on the page origin, so this route stops after page creation when the page host is blocked. No idle wake: the container does not keep the agent program running. |
 
 A Duet routine can start a turn on a schedule, at most hourly and only while the
@@ -101,7 +101,9 @@ schedule, as for a [ChatGPT Dot](CHATGPT_INTEGRATION.md#scheduled-listener-for-d
 only after a scheduled turn has been observed reading a fresh event.
 
 Report Duet listening as **on-demand** once a fresh page event has been read in a
-person-started turn, and as **not connected** until then. Neither route has passed
+person-started turn, or as **scheduled** once a routine turn has read a fresh
+event under that verified bounded schedule, and as **not connected** until either
+has happened. Neither route has passed
 the [two-request rehearsal](#two-request-same-conversation-rehearsal) in Duet yet,
 so do not report live or idle wake.
 
