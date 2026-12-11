@@ -207,11 +207,12 @@ test('Desktop WM E2E: ephemeral local shell, multiplayer Asyncify TUI, multiplay
     await forkedWinB.locator('.canvas-meta', { hasText: '2 shapes' }).waitFor({ timeout: 60_000 });
     await canvasWinA.locator('.canvas-meta', { hasText: '1 shape' }).waitFor({ timeout: 15_000 });
 
-    // 4. Shared window sidebar switcher + Split/Focus layout toggle converge across tabs!
+    // 4. Shared window sidebar switcher converges across tabs, while Split/Focus layout stays local per tab!
     await tabA.locator('#layout-toggle').click();
-    await tabB.locator('#layout-toggle', { hasText: 'Layout: Focus' }).waitFor({ timeout: 30_000 });
+    await tabA.locator('#layout-toggle', { hasText: 'Layout: Focus' }).waitFor({ timeout: 10_000 });
+    await tabB.locator('#layout-toggle', { hasText: 'Layout: Split' }).waitFor({ timeout: 10_000 });
     await tabA.locator('#layout-toggle').click();
-    await tabB.locator('#layout-toggle', { hasText: 'Layout: Split' }).waitFor({ timeout: 30_000 });
+    await tabA.locator('#layout-toggle', { hasText: 'Layout: Split' }).waitFor({ timeout: 10_000 });
     await tabB.waitForFunction(
       () => [...document.querySelectorAll('#win-list .win-nav-item')].length >= 3,
       null,
@@ -229,7 +230,7 @@ test('Desktop WM E2E: ephemeral local shell, multiplayer Asyncify TUI, multiplay
     // Tab B sees the exact same native HTML view + clicks Add Row -> both tabs converge to 7 rows!
     const dataWinB = tabB.locator(`.wm-window.shared[data-pid="${dataPid}"]`);
     await dataWinB.locator('.view-meta', { hasText: '6 rows' }).waitFor({ timeout: 60_000 });
-    await dataWinB.locator('form.cview-form button[type="submit"]').click();
+    await dataWinB.locator('form.cview-form button[type="submit"]', { hasText: 'Add Row' }).click();
     await dataWinA.locator('.view-meta', { hasText: '7 rows' }).waitFor({ timeout: 60_000 });
 
     // 6. Live Branch-Previewed Agentic Editing + Self-Hosting Hot-Publish + CAS blobUrl Asset!
@@ -280,7 +281,7 @@ test('Desktop WM E2E: ephemeral local shell, multiplayer Asyncify TUI, multiplay
     await tabA.click('#open-markdown');
     const mdWin = tabA.locator('[data-win-kind="markdown-studio"]').first();
     await mdWin.waitFor({ timeout: 15_000 });
-    await mdWin.locator('.cview-heading', { hasText: 'Chronolog Workspace Notes' }).first().waitFor({ timeout: 15_000 });
+    await mdWin.locator('h1, .cview-heading', { hasText: 'Chronolog Workspace Notes' }).first().waitFor({ timeout: 15_000 });
 
     console.log('# Desktop WM E2E PASSED: xterm.js, Canvas2D + Fork, Data Explorer, Live Agentic Editing + Hot-Publish, CAS blobUrl, Cmd+K Palette, SQLite Studio, CAS Git Viewer, and Markdown Preview!');
   } catch (error) {

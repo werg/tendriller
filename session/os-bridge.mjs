@@ -47,6 +47,21 @@ function bytesToBase64(bytes) {
   return btoa(bin);
 }
 
+/** Inline `page.mjs` into `index.html` for a self-contained iframe `srcdoc` preview. */
+export function buildSelfContainedPreviewHtml(built) {
+  const dec = new TextDecoder();
+  const byPath = new Map((built?.entries ?? []).map(e => [e.path, dec.decode(e.bytes)]));
+  const html = byPath.get('index.html') ?? '';
+  const js = byPath.get('page.mjs') ?? '';
+  if (!html) return '';
+  if (!js) return html;
+  const safeJs = js.replaceAll('</script>', '<\\/script>');
+  return html.replace(
+    /<script\s+type="module"\s+src="\.\/page\.mjs"\s*><\/script>/u,
+    `<script type="module">\n${safeJs}\n</script>`,
+  );
+}
+
 /**
  * Create a bidirectional `chronolog-os` bridge bound to a Tendriller page `session`.
  */
@@ -128,8 +143,8 @@ export function createOsBridge(session, {
         return op.materialized();
       },
       async remove() {
-        const op = await session.write(vfsTopic, 'unlink', {
-          command: 'unlink',
+        const op = await session.write(vfsTopic, 'delete', {
+          command: 'delete',
           arguments: { path },
         });
         return op.materialized();
@@ -249,16 +264,24 @@ export function createOsBridge(session, {
       }
     }
 
+    const operationId = `os.run.${crypto.randomUUID()}`;
     const op = await session.submit({
       domain,
-      operationId: `os.run.${crypto.randomUUID()}`,
+      operationId,
       attest,
       updates,
     });
     const done = await op.materialized();
-    const state = await queryWithView(topic, null).catch(() => null);
-    const latest = Array.isArray(state?.results) ? state.results[state.results.length - 1] : null;
-    return formatResult(done.outcome === 'accepted', latest?.result ?? null, done.rejectionCode ?? null, false);
+    const matched = await queryWithView(topic, { query: 'result', operationId }).catch(() => null);
+    let result = matched?.result ?? null;
+    if (!result) {
+      const state = await queryWithView(topic, null).catch(() => null);
+      const entry = Array.isArray(state?.results)
+        ? (state.results.find(r => r.operationId === operationId) ?? state.results[state.results.length - 1])
+        : null;
+      result = entry?.result ?? null;
+    }
+    return formatResult(done.outcome === 'accepted', result, done.rejectionCode ?? null, false);
   };
 
   /** Direct structured `/pkg/<bin>` invocation without manual shell quoting. */
@@ -333,8 +356,8 @@ export function createOsBridge(session, {
     }], { attest: true }),
     kill: pid => procSubmit([{
       topic: procTopic,
-      command: 'kill',
-      input: { command: 'kill', arguments: { pid } },
+      command: 'signal',
+      input: { command: 'signal', arguments: { pid, signal: 'SIGKILL' } },
     }]),
   };
 
@@ -397,10 +420,7 @@ export function createOsBridge(session, {
     const byPath = new Map((built.entries ?? []).map(e => [e.path, dec.decode(e.bytes)]));
     const html = byPath.get('index.html') ?? '';
     const js = byPath.get('page.mjs') ?? '';
-    const safeJs = js.replaceAll('</script>', '<\\/script>');
-    const srcdoc = html && js
-      ? html.replace(/<script\s+type="module"\s+src="\.\/page\.mjs"\s*><\/script>/u, `<script type="module">\n${safeJs}\n</script>`)
-      : html;
+    const srcdoc = buildSelfContainedPreviewHtml(built);
     return { ...built, html, js, srcdoc };
   };
 
@@ -457,21 +477,34 @@ export function createOsBridge(session, {
       if (!session.signals?.available) return () => {};
       const ac = new AbortController();
       if (signal) signal.addEventListener('abort', () => ac.abort(), { once: true });
+      const prune = () => {
+        const now = Date.now();
+        let changed = false;
+        for (const [k, v] of presencePeers.entries()) {
+          if (now - v.receivedAt > ttlMs) {
+            presencePeers.delete(k);
+            changed = true;
+          }
+        }
+        if (changed) onUpdate([...presencePeers.values()]);
+      };
+      const timer = setInterval(prune, Math.max(2_000, Math.min(5_000, Math.floor(ttlMs / 3))));
+      if (typeof timer.unref === 'function') timer.unref();
       void (async () => {
         try {
           for await (const sig of session.signals.subscribe({ topics: [presenceTopic], signal: ac.signal })) {
             const msg = sig?.payload;
             if (!msg || msg.format !== PRESENCE_SIGNAL_FORMAT) continue;
             presencePeers.set(msg.from, { ...msg, receivedAt: Date.now() });
-            const now = Date.now();
-            for (const [k, v] of presencePeers.entries()) {
-              if (now - v.receivedAt > ttlMs) presencePeers.delete(k);
-            }
+            prune();
             onUpdate([...presencePeers.values()]);
           }
         } catch {}
       })();
-      return () => ac.abort();
+      return () => {
+        clearInterval(timer);
+        ac.abort();
+      };
     },
     peers() { return [...presencePeers.values()]; },
   };

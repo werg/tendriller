@@ -7,6 +7,8 @@
  * markdown, code blocks, and action buttons) without painting Canvas pixels.
  */
 
+import { renderMarkdown as renderFullMarkdown, MARKDOWN_STYLE } from './markdown.mjs';
+
 const STYLE_ID = 'chronolog-view-v1-styles';
 
 const DEFAULT_CSS = `
@@ -55,7 +57,7 @@ function ensureStyles(doc) {
   if (!doc?.head || doc.getElementById(STYLE_ID)) return;
   const style = doc.createElement('style');
   style.id = STYLE_ID;
-  style.textContent = DEFAULT_CSS;
+  style.textContent = `${DEFAULT_CSS}\n${MARKDOWN_STYLE}\n.cview .md-pre-wrap pre{background:#070a10;border-color:var(--line,#27344a);color:var(--ink,#f1f5f9)}\n.cview .md-table th,.cview .md-table td{border-color:var(--line,#27344a)}`;
   doc.head.appendChild(style);
 }
 
@@ -96,45 +98,14 @@ function parseSafeSvg(svgText, doc) {
 function renderSimpleMarkdown(text, doc) {
   const wrap = doc.createElement('div');
   wrap.className = 'cview-stack';
-  const lines = String(text ?? '').split('\n');
-  let ul = null;
-  const flushList = () => { if (ul) { wrap.appendChild(ul); ul = null; } };
-  for (const line of lines) {
-    const h = /^(#{1,3})\s+(.*)$/u.exec(line);
-    if (h) {
-      flushList();
-      const el = doc.createElement(`h${Math.min(4, h[1].length + 1)}`);
-      el.className = 'cview-heading';
-      el.textContent = h[2];
-      wrap.appendChild(el);
-      continue;
-    }
-    const li = /^[-*]\s+(.*)$/u.exec(line);
-    if (li) {
-      if (!ul) { ul = doc.createElement('ul'); ul.className = 'cview-list'; }
-      const item = doc.createElement('li');
-      item.textContent = li[1];
-      ul.appendChild(item);
-      continue;
-    }
-    flushList();
-    if (!line.trim()) continue;
-    const p = doc.createElement('p');
-    p.className = 'cview-text';
-    // Inline `code` spans safely via text nodes
-    const parts = line.split(/(`[^`]+`)/gu);
-    for (const part of parts) {
-      if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
-        const code = doc.createElement('code');
-        code.textContent = part.slice(1, -1);
-        p.appendChild(code);
-      } else if (part) {
-        p.appendChild(doc.createTextNode(part));
-      }
-    }
-    wrap.appendChild(p);
+  if (typeof document !== 'undefined' && doc === document) {
+    wrap.appendChild(renderFullMarkdown(String(text ?? '')));
+    return wrap;
   }
-  flushList();
+  const p = doc.createElement('p');
+  p.className = 'cview-text';
+  p.textContent = String(text ?? '');
+  wrap.appendChild(p);
   return wrap;
 }
 
@@ -412,8 +383,29 @@ export function createChronologView(container, { onAction = null } = {}) {
         rootEl.replaceChildren();
         return;
       }
+      const prevScrollTop = container.scrollTop;
+      const active = doc.activeElement;
+      const activeName = active && rootEl.contains(active) && active.getAttribute?.('name')
+        ? {
+            name: active.getAttribute('name'),
+            value: 'value' in active ? active.value : null,
+            selStart: active.selectionStart ?? null,
+            selEnd: active.selectionEnd ?? null,
+          }
+        : null;
       const rendered = renderNode(viewDoc.root, { doc, onAction });
       rootEl.replaceChildren(rendered);
+      if (activeName) {
+        const target = rootEl.querySelector(`[name="${CSS?.escape ? CSS.escape(activeName.name) : activeName.name}"]`);
+        if (target && typeof target.focus === 'function') {
+          if (activeName.value !== null && 'value' in target && !target.value) target.value = activeName.value;
+          target.focus({ preventScroll: true });
+          if (activeName.selStart !== null && typeof target.setSelectionRange === 'function') {
+            try { target.setSelectionRange(activeName.selStart, activeName.selEnd ?? activeName.selStart); } catch {}
+          }
+        }
+      }
+      container.scrollTop = prevScrollTop;
     },
     destroy() {
       rootEl.replaceChildren();

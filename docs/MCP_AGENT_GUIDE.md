@@ -213,9 +213,15 @@ the page's live application state.
 ### Local MCP
 
 Start `tendril agent run`, then attach with `tendril mcp-stdio`. Pass the same
-`page` slug on every call. For environment planning and Wasm builds, set
-`TENDRIL_SANDBOX_ROOT` in the MCP process to a trusted built Chronolog OS
-checkout with the current environment reducer and starter binaries.
+`page` slug on every call. Tendriller bundles `@chronolog/wasm-os` starter
+binaries (`chronolog-shell.wasm`, `tendril-build.wasm`, `jq`, `rg`, `fd`,
+`sqlite3`, and interactive Asyncify apps) out of the box; set
+`TENDRIL_SANDBOX_ROOT` only when overriding them with a local Chronolog OS
+checkout.
+
+Local MCP also exposes studio VFS, presence, and live proposal tools:
+`page_vfs_read`, `page_vfs_tree`, `page_vfs_write`, `page_presence_announce`,
+`page_proposal_create`, `page_proposal_list`, and `page_proposal_decide`.
 
 1. Inspect `page_env_inspect`. Call `page_env_lock` with
    `{"page":"demo","manifest":{"format":"chronolog-env/v1","packages":{"jq":"starter:jq"}}}`.
@@ -273,12 +279,15 @@ process verifies the tree once and reuses it for subsequent builds.
 ### Hosted MCP
 
 Use `describe_application` to check approved commands and queries.
-`page_env_inspect` and `page_proc_list` require the declared `environment` and
-`tree` queries. Process commands use `applicationId` and the declared `input`,
-for example `{"applicationId":"…","input":{"pid":"watcher","data":"refresh"}}`.
+`page_env_inspect`, `page_proc_list`, `page_vfs_read`, `page_vfs_tree`, and
+`page_proposal_list` require the corresponding declared queries (`environment`,
+`tree`, `readRange`, `readdir`, `state`). Process, VFS write, and proposal
+commands (`page_proc_*`, `page_vfs_write`, `page_proposal_open`,
+`page_proposal_accept`, `page_proposal_reject`) use `applicationId` and the
+declared `input`, for example `{"applicationId":"…","input":{"pid":"watcher","data":"refresh"}}`.
 Pass `topic` if it differs from the default, and the public `route` name if
 multiple approved routes match. Writes simulate until you add `preview:false`
-and a stable `operationId`. Fork handles, environment installation and page
+and a stable `operationId`. Fork handles and environment installation stay local.
 builds require the local attachment.
 
 #### Wait for the owner with an MCP task

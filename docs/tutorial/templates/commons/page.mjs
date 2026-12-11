@@ -1,5 +1,6 @@
 import { mountProcesses } from './processes.mjs';
 import { openBrowserOwner } from '@tendriller/core/browser-owner';
+import { buildSelfContainedPreviewHtml } from '@tendriller/core/os-bridge';
 import { buildPageOnSandbox, publishSandboxBuild, handleOsPreview } from '@tendriller/core/sandbox-build';
 import { createLiveView } from '@chronolog/peer-session/browser';
 import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
@@ -12,7 +13,8 @@ const node = (tag, props = {}, ...children) => {
   el.append(...children.filter(c => c !== null && c !== undefined));
   return el;
 };
-const HERE_EVERY_MS = 120_000;
+const PRESENCE_EVERY_MS = 20_000;
+const PRESENCE_TTL_MS = 60_000;
 const AROUND_MS = 5 * 60_000;
 const FILE_NAME = /^[A-Za-z0-9._-]{1,120}$/;
 const HOME_NAME = /^[a-z][a-z0-9-]{1,30}$/;
@@ -20,28 +22,19 @@ const COMMONS = 'commons';
 const SOURCE_TOPIC = 'source/commons';
 const OUTPUT_LINES = 14;
 const WAIT_NOTE_MS = 120_000;
-// Legacy RV64 Linux `vm/commons` shell wrapper (`os/commons` emits structured `result.cwd` directly!).
-const WRAP = 'export XDG_CACHE_HOME=/tmp/.cache PIP_NO_CACHE_DIR=1 npm_config_cache=/tmp/.npm; cd "$2" 2>/dev/null || cd /mnt; eval "$1"; s=$?; printf "\\036%s" "$PWD"; exit $s';
-const CWD_MARK = '\x1e';
-/** What a person typed and where, from a command as the machine kept it. */
+/** What a person typed and where, from a command as os/commons kept it. */
 const commandText = command => {
   if (!command) return null;
-  if (Array.isArray(command.argv) && command.argv[2] === WRAP) return { text: command.argv[4] ?? '', cwd: command.argv[5] ?? null };
   return { text: command.cmd ?? (command.argv ?? []).join(' '), cwd: command.cwd ?? null };
 };
-/** Output without the legacy directory marker, and the structured or parsed directory. */
+/** Extract stdout and structured working directory from an os/commons result. */
 const splitCwd = (resultOrStdout) => {
   if (resultOrStdout && typeof resultOrStdout === 'object') {
-    const raw = typeof resultOrStdout.stdout === 'string' ? resultOrStdout.stdout : '';
-    const at = raw.lastIndexOf(CWD_MARK);
-    const out = at < 0 ? raw : raw.slice(0, at);
-    const cwd = typeof resultOrStdout.cwd === 'string' && resultOrStdout.cwd.startsWith('/')
-      ? resultOrStdout.cwd
-      : (at >= 0 ? (raw.slice(at + 1) || null) : null);
+    const out = typeof resultOrStdout.stdout === 'string' ? resultOrStdout.stdout : '';
+    const cwd = typeof resultOrStdout.cwd === 'string' && resultOrStdout.cwd.startsWith('/') ? resultOrStdout.cwd : null;
     return { out, cwd };
   }
-  const at = typeof resultOrStdout === 'string' ? resultOrStdout.lastIndexOf(CWD_MARK) : -1;
-  return at < 0 ? { out: resultOrStdout ?? '', cwd: null } : { out: resultOrStdout.slice(0, at), cwd: resultOrStdout.slice(at + 1) || null };
+  return { out: typeof resultOrStdout === 'string' ? resultOrStdout : '', cwd: null };
 };
 
 const ago = ms => {
@@ -84,23 +77,17 @@ async function boot() {
   const canWrite = () => member || Boolean(names?.guestWrites);
   const signedIn = () => member || Boolean(names?.signedIn);
 
-  // A runtime (`os/<name>` Wasm-native reducer, or `vm/<name>` RV64 Linux fallback): its state and topic
-  const runtimeTopics = {};
-  const topicOf = name => runtimeTopics[name] ?? `os/${name}`;
-  const isWasmOs = name => topicOf(name).startsWith('os/');
+  // Wasm-native OS reducer (`os/<name>`)
+  const topicOf = name => `os/${name}`;
   const machineOf = async (view, name) => {
-    for (const prefix of ['os', 'vm']) {
-      const t = `${prefix}/${name}`;
-      try {
-        const state = await view.query(t, null);
-        if (state && typeof state === 'object') {
-          runtimeTopics[name] = t;
-          return state;
-        }
-      } catch {}
-    }
+    try {
+      const state = await view.query(topicOf(name), null);
+      if (state && typeof state === 'object') return state;
+    } catch {}
     return null;
   };
+  // Live ephemeral presence over session.signals (zero log writes!)
+  const livePresence = new Map();
   const stored = (key, fallback) => { try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; } };
   // The commands this browser ran, by operation id: shown while they run, and with their text
   // where the machine keeps only results
@@ -211,7 +198,7 @@ async function boot() {
     try {
       await submitAll([{ topic, command: 'account', input: { name } }, home, ...hook]);
     } catch (error) {
-      if (error.code !== 'vm:already_has_account' && error.code !== 'os:already_has_account') throw error;
+      if (error.code !== 'os:already_has_account') throw error;
       await submitAll([home, ...hook]);
     }
   }
@@ -241,13 +228,6 @@ async function boot() {
     too_fast: 'one post every 5 seconds',
     'commons:user_first': 'you have another name on the commons machine: claim that one',
     'commons:machine_starting': 'the commons machine is still starting: try again in a minute',
-    'vm:name_taken': 'someone has that name on the commons machine',
-    'vm:invalid_name': 'that name is kept for the system',
-    'vm:no_account': 'claim a home first',
-    'vm:not_owner': 'only its owner runs commands on that machine',
-    'vm:not_your_session': 'that session is someone else\'s',
-    'vm:admin_only': 'only an administrator changes the machine\'s image',
-    'vm:out_of_fuel': 'the command ran too long',
     'os:name_taken': 'someone has that name on the commons OS',
     'os:invalid_name': 'that name is kept for the system',
     'os:no_account': 'claim a home first',
@@ -284,7 +264,10 @@ async function boot() {
     showProcesses(data.processes, member);
     showStatus();
     const now = Date.now();
-    const online = new Set(data.homes.filter(h => now - (data.seen[h.owner] ?? 0) < AROUND_MS).map(h => h.name));
+    for (const [k, at] of livePresence) {
+      if (now - at > PRESENCE_TTL_MS) livePresence.delete(k);
+    }
+    const online = new Set(data.homes.filter(h => livePresence.has(h.name) || now - (data.seen[h.owner] ?? 0) < AROUND_MS).map(h => h.name));
     $('online-count').textContent = `· ${online.size} around now`;
     const people = data.homes.slice().sort((a, b) => Number(online.has(b.name)) - Number(online.has(a.name)) || a.name.localeCompare(b.name));
     $('people').replaceChildren(...(people.length ? people.map(h => node('button', {
@@ -353,7 +336,7 @@ async function boot() {
     $('machine-form').hidden = !signedIn() || !canWrite();
     $('machine-run').disabled = !state || (mode === 'local' && localBusy);
     $('machine-prompt').textContent = `${myName ?? 'you'}@${machine}${mode === 'local' ? '[local]' : ''}:${short(cwdOf(machine))}$`;
-    const hasBuilder = Boolean(state?.packages?.['tendril-build']) && isWasmOs(machine);
+    const hasBuilder = Boolean(state?.packages?.['tendril-build']);
     $('builder-panel').hidden = !signedIn() || !canWrite() || !hasBuilder;
     if (hasBuilder && !$('build-dir').value) {
       $('build-dir').value = myName ? `/mnt/home/${myName}/app` : '/mnt/shared/app';
@@ -410,18 +393,13 @@ async function boot() {
   }
 
   async function runOnMachine(name, cmd) {
-    const topic = topicOf(name), wasmOs = isWasmOs(name), cwd = cwdOf(name);
-    const useSource = wasmOs && Boolean(data.hasSource);
-    const operationId = `${wasmOs ? 'os' : 'vm'}.${crypto.randomUUID()}`;
-    const runInput = wasmOs
-      ? {
-          command: { cmd, cwd },
-          ...(useSource ? { writes: [SOURCE_TOPIC] } : {}),
-        }
-      : {
-          command: { argv: ['/bin/sh', '-c', WRAP, 'commons', cmd, cwd] },
-          ...((mode === 'local' || mode === 'mine') && myName ? { session: myName } : {}),
-        };
+    const topic = topicOf(name), cwd = cwdOf(name);
+    const useSource = Boolean(data.hasSource);
+    const operationId = `os.${crypto.randomUUID()}`;
+    const runInput = {
+      command: { cmd, cwd },
+      ...(useSource ? { writes: [SOURCE_TOPIC] } : {}),
+    };
     const updates = [
       { topic, command: 'run', input: runInput },
       { topic: 'vfs', command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic } } },
@@ -458,7 +436,7 @@ async function boot() {
       //    simulate locally (~12 ms) and inspect the actual deterministic outputs. Commands that
       //    make zero drive or staged writes finish instantaneously without touching the shared log;
       //    refused writes fail fast locally without spamming the sequencer.
-      if (wasmOs && typeof session.simulate === 'function') {
+      if (typeof session.simulate === 'function') {
         const sim = await session.simulate({ updates });
         const simState = sim.states?.[topic];
         const allAccepted = Array.isArray(sim.outcomes) && sim.outcomes.length > 0 && sim.outcomes.every(o => o.outcome === 'accepted');
@@ -531,14 +509,30 @@ async function boot() {
     render();
   }).catch(() => {});
 
-  // Who is around: an open, visible page says so every two minutes (live signals need a role on
-  // the log, which a visitor writing as a guest does not have)
+  // Who is around: ephemeral peer signals over session.signals (zero log writes!).
+  session.signals?.subscribe?.('os-presence', msg => {
+    const payload = msg?.payload ?? msg;
+    if (payload?.format === 'os.presence/v1' && typeof payload.label === 'string' && payload.label) {
+      livePresence.set(payload.label, Date.now());
+      render();
+    }
+  });
   const announce = () => {
-    if (document.visibilityState !== 'visible' || !signedIn() || !canWrite()) return;
-    void session.command('here', {}, { operationId: `here-${crypto.randomUUID()}` }).catch(() => {});
+    if (document.visibilityState !== 'visible' || !myName) return;
+    livePresence.set(myName, Date.now());
+    if (session.signals?.send) {
+      void session.signals.send('os-presence', {
+        format: 'os.presence/v1',
+        actor: myPrincipal ?? myName,
+        label: myName,
+        kind: 'human',
+        phase: 'active',
+        updatedAtMs: Date.now(),
+      }, { bestEffort: true }).catch(() => {});
+    }
   };
-  setInterval(announce, HERE_EVERY_MS);
-  setTimeout(announce, 5000);
+  setInterval(announce, PRESENCE_EVERY_MS);
+  setTimeout(announce, 2000);
   $('claim').addEventListener('submit', async event => {
     event.preventDefault();
     const name = $('claim-name').value.trim().toLowerCase();
@@ -714,13 +708,8 @@ async function boot() {
         setBuildNote(`· built ${built.totalBytes} B`, `treeRoot: ${built.treeRoot}\nfiles:\n${list}`);
         // Render an instant live same-origin preview of the Oxc-Wasm-compiled bundle (imports
         // resolve directly against served `/_tendril/sdk/*`). Admitted owners can also publish to ~branch.
-        const dec = new TextDecoder();
-        const byPath = new Map((built.entries ?? []).map(e => [e.path, dec.decode(e.bytes)]));
-        const html = byPath.get('index.html') ?? '';
-        const js = byPath.get('page.mjs') ?? '';
-        if (html && js) {
-          const safeJs = js.replaceAll('</script>', '<\\/script>');
-          const srcdoc = html.replace(/<script\s+type="module"\s+src="\.\/page\.mjs"\s*><\/script>/u, `<script type="module">\n${safeJs}\n</script>`);
+        const srcdoc = buildSelfContainedPreviewHtml(built);
+        if (srcdoc) {
           const frame = $('build-preview-frame');
           frame.srcdoc = srcdoc;
           frame.hidden = false;

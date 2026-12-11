@@ -335,3 +335,31 @@ For exact API composition and ownership rules, continue to [Session bootstrap](S
 ## Optional hosted MCP access
 
 After the application works, the page owner can opt into the hosted Chronolog MCP participant at `/connections` (or `_tendril/mcp/connect`). A connection is a device of the account `mcp:<grant>` on the page's log: it joins with the host's attestation, the owner's devices give the account its role (writer, or reader) and its key, and its device state is kept sealed under its signing seed. Zero plaintext keys are stored at rest; the OAuth Bearer token unseals them strictly in RAM per `/mcp` request. Hosted MCP is host-trusted, not blind: the server generates the grant's wrap key and carries its private half inside OAuth tokens encrypted under the Worker's own OAuth signing key, so a host operator could unwrap that page's keys. A paranoid page refuses it (`paranoid_hosted_mcp`). Each call opens the page's log in RAM against its log service and runs the page's hash-pinned, on-log topic bindings (ES Modules) inside QuickJS-NG WASM (with built-in `sqlite-cas.wasm` + `chronolog/sql` for SQL topics). See [Hosted MCP](CLOUDFLARE_ASSISTANT.md) and [ChatGPT setup](CHATGPT_INTEGRATION.md).
+
+## Declarative Wasm OS sandboxes & OS App SDK
+
+Any Tendriller page can declare a shared `@chronolog/wasm-os` computer (`os/<name>`, `vfs`, `procs`, `source/<name>`, and `/pkg/*` WASI tools) directly in `tendril.json` without writing a custom `setup.mjs`:
+
+```json
+{
+  "format": "tendriller-page/v1",
+  "sandbox": {
+    "name": "studio",
+    "domain": "os",
+    "topics": ["vfs", "procs", "source/studio"],
+    "writes": ["procs", "source/studio"],
+    "tools": ["jq", "rg", "fd", "sqlite3"],
+    "apps": [{ "name": "tui-repl", "kind": "tui" }, { "name": "canvas-paint", "kind": "canvas" }],
+    "dirs": ["/shared", "/shared/app"],
+    "seed": [{ "path": "/shared/README.md", "text": "# Shared Workspace\n" }]
+  }
+}
+```
+
+From browser page code, drive the shared computer through `@tendriller/core/os-bridge` and the `@tendriller/kit` OS widgets (all pre-bundled under `/_tendril/sdk/*` for zero-esbuild on-sandbox builds):
+
+- `createOsBridge(session, { osTopic, vfsTopic, procsTopic })` (`@tendriller/core/os-bridge`): unified client for `os.run()`, `os.execBin()`, `os.file(path)`, `os.job`, `os.presence`, and `buildSelfContainedPreviewHtml(built)`.
+- `createChronologView(container, options)` (`@tendriller/kit`): declarative `chronolog-view/v1` UI renderer (tables, forms, SVG charts, real Markdown, preserved scroll & input focus).
+- `createTerminalWidget(container, options)` (`@tendriller/kit`): command + raw-key TUI terminal with clickable `/mnt` and `/home` links.
+- `createCanvasAppView(container, options)` (`@tendriller/kit`): interactive HTML5 canvas for `canvas-paint` (freehand pen, shapes, undo, live multiplayer cursors) and `life-sim` (play/pause, pulsar, tick).
+- `createVfsBridge(os)` (`@tendriller/kit`): reactive file read/write/tree helper over `chronolog/vfs`.

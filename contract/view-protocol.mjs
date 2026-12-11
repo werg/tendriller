@@ -2,12 +2,10 @@
 /**
  * Pure portable codecs and validators for bidirectional Tendriller <-> chronolog-os protocols:
  * - `chronolog-view/v1`: declarative native HTML widget tree (metrics, tables, diffs, SVG, forms, buttons)
- * - `chronolog-ui/v1`: structured UI navigation & notification intents emitted by OS tools/agents
  * - `os.presence/v1`: ephemeral live human & agent presence signals over `session.signals`
  */
 
 export const VIEW_PROTOCOL_FORMAT = 'chronolog-view/v1';
-export const UI_INTENT_FORMAT = 'chronolog-ui/v1';
 export const PRESENCE_SIGNAL_FORMAT = 'os.presence/v1';
 
 export const VIEW_NODE_TYPES = Object.freeze(new Set([

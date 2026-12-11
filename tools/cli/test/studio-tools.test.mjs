@@ -20,19 +20,19 @@ function makeStudioFixture() {
     for (const d of dirs) {
       if (!d.startsWith(prefix) || d === dir) continue;
       const name = d.slice(prefix.length).split('/')[0];
-      if (name && !seen.has(name)) seen.set(name, { name, type: 'dir' });
+      if (name && !seen.has(name)) seen.set(name, { path: `${prefix}${name}`, kind: 'dir' });
     }
     for (const [p, text] of files) {
       if (!p.startsWith(prefix)) continue;
       const rest = p.slice(prefix.length);
       if (!rest.includes('/')) {
-        seen.set(rest, { name: rest, type: 'file', size: Buffer.byteLength(text) });
+        seen.set(rest, { path: p, kind: 'file', size: Buffer.byteLength(text) });
       } else {
         const sub = rest.split('/')[0];
-        if (!seen.has(sub)) seen.set(sub, { name: sub, type: 'dir' });
+        if (!seen.has(sub)) seen.set(sub, { path: `${prefix}${sub}`, kind: 'dir' });
       }
     }
-    return { entries: [...seen.values()] };
+    return [...seen.values()];
   };
 
   const session = {
@@ -51,10 +51,15 @@ function makeStudioFixture() {
           if (dirs.has(p)) return { path: p, type: 'dir' };
           return null;
         }
-        if (q === 'readFile') {
-          return files.has(p) ? { path: p, text: files.get(p) } : null;
+        if (q === 'readRange') {
+          if (!files.has(p)) return null;
+          const buf = Buffer.from(files.get(p), 'utf8');
+          const offset = req?.arguments?.offset ?? 0;
+          const length = req?.arguments?.length ?? buf.length;
+          const slice = buf.subarray(offset, offset + length);
+          return { path: p, text: slice.toString('utf8'), bytesRead: slice.length, size: buf.length };
         }
-        if (q === 'ls' || q === 'readdir') {
+        if (q === 'readdir') {
           return listDir(p);
         }
       }
@@ -212,4 +217,50 @@ test('MCP stdio server lists and dispatches studio tools over JSON-RPC', async (
   const parsed = JSON.parse(res.result.content[0].text);
   assert.equal(parsed.page, 'desktop');
   assert.match(parsed.text, /"entry":"page\.tsx"/);
+});
+
+test('studioTools reads, lists, and writes against a real chronolog/vfs reducer', async () => {
+  const { createLog, createLogIdentity, LogApplicationSession, LogService } = await import('@chronolog/peer-session');
+  const { MemoryBytesStore, seedStandardModules } = await import('@chronolog/peer-session/kernel');
+
+  const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
+  const creator = createLogIdentity({ accountId: 'studio-real-vfs' });
+  const genesis = await createLog(host, {
+    creator,
+    domains: [{ domain: 'os', label: 'public', isDefaultDomain: true, topics: ['vfs'], order: 'arrival' }],
+  });
+  const app = await LogApplicationSession.open({
+    genesis,
+    identity: creator,
+    host,
+    store: new MemoryBytesStore(),
+    syncIntervalMs: 0,
+    derive: { policy: { mode: 'execute' }, attest: true },
+  });
+  try {
+    await app.sync();
+    const std = await seedStandardModules(app.cas);
+    await app.session.bindTopic({ domain: 'os', topic: 'vfs', module: std['chronolog/vfs'], imports: std });
+
+    // Write via studio tool into real chronolog/vfs (including nested parent dirs)
+    const written = await runStudioTool(app, 'page_vfs_write', {
+      path: '/shared/demo/hello.txt',
+      text: 'hello real chronolog/vfs',
+      preview: false,
+      operationId: 'op.real.vfs.write.1',
+    });
+    assert.equal(written.preview, false);
+    assert.equal(written.path, '/shared/demo/hello.txt');
+
+    // Read back via chunked readRange on real chronolog/vfs
+    const read = await runStudioTool(app, 'page_vfs_read', { path: '/shared/demo/hello.txt' });
+    assert.equal(read.text, 'hello real chronolog/vfs');
+
+    // Recursively list tree via real readdir
+    const tree = await runStudioTool(app, 'page_vfs_tree', { path: '/shared' });
+    assert.ok(tree.entries.some(e => e.path === '/shared/demo' && e.type === 'dir'));
+    assert.ok(tree.entries.some(e => e.path === '/shared/demo/hello.txt' && e.type === 'file'));
+  } finally {
+    await app.close();
+  }
 });

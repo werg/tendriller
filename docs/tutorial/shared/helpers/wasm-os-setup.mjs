@@ -243,3 +243,104 @@ export async function ensureSourceRepoTopic(app, { topic, domain = 'os', allowPu
     if (!bound.ok) throw new Error(`SOURCE_REPO_BIND_FAILED:${bound.code ?? 'refused'}`);
   }
 }
+
+/**
+ * Provision a declarative `tendril.json` `"sandbox"` manifest on `app` (idempotent).
+ *
+ * Allows any Tendriller page to declare its shared Wasm OS (`os/<name>`), `/pkg/*` tools,
+ * custom write topics, interactive Asyncify apps (`procs`), starter VFS dirs/files, and
+ * CAS-native Git repos (`source/<name>`) directly in `tendril.json` without a custom `setup.mjs`.
+ */
+export async function provisionDeclarativeSandbox(app, spec, { callerDir = null } = {}) {
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return null;
+  const name = typeof spec.name === 'string' && /^[a-z0-9][a-z0-9._-]{0,63}$/u.test(spec.name) ? spec.name : 'sandbox';
+  const domain = typeof spec.domain === 'string' && spec.domain.trim() ? spec.domain.trim() : 'os';
+  const drive = typeof spec.drive === 'string' && spec.drive.trim() ? spec.drive.trim() : 'vfs';
+  const bindings = () => app.session.authority?.latest().registers.bindings;
+  const std = await seedStandardModules(app.cas);
+
+  // 1. Bind `vfs` drive topic if not already bound.
+  if (!bindings()?.has(drive)) {
+    const bound = await app.session.bindTopic({
+      domain,
+      topic: drive,
+      module: std['chronolog/vfs'],
+      imports: std,
+    });
+    if (!bound.ok) throw new Error(`VFS_BIND_FAILED:${drive}:${bound.code ?? 'refused'}`);
+  }
+
+  // 2. Bind any extra declared topics (`source/*`, `db`/`db/*`, `procs`).
+  const declaredTopics = Array.isArray(spec.topics) ? spec.topics : [];
+  for (const t of declaredTopics) {
+    if (typeof t !== 'string' || !t || bindings()?.has(t)) continue;
+    if (t === 'source' || t.startsWith('source/')) {
+      await ensureSourceRepoTopic(app, { topic: t, domain, allowPublicPush: true });
+    } else if (t === 'db' || t.startsWith('db/')) {
+      const bound = await app.session.bindTopic({ domain, topic: t, module: std['chronolog/sql'], imports: std });
+      if (!bound.ok) throw new Error(`SQL_BIND_FAILED:${t}:${bound.code ?? 'refused'}`);
+    }
+  }
+
+  // 3. Seed starter directories and files on the VFS drive.
+  const dirs = Array.isArray(spec.dirs) ? spec.dirs : ['/shared'];
+  await ensureVfsDirs(app, dirs, { vfsTopic: drive });
+  if (Array.isArray(spec.seed) && spec.seed.length > 0) {
+    await seedVfsFiles(app, spec.seed, { vfsTopic: drive });
+  }
+
+  // 4. Bind `os/<name>` and install `/pkg/tendril-build`, `/pkg/tendriller-sdk`, and declared WASI tools.
+  const { topic, artifactsDir } = await ensureWasmOsTopic(app, {
+    name,
+    domain,
+    drive,
+    claimedAccounts: Boolean(spec.claimedAccounts),
+    installBuilder: spec.installBuilder !== false,
+    installSdk: spec.installSdk !== false,
+    tools: Array.isArray(spec.tools) ? spec.tools : [],
+    callerDir,
+  });
+
+  // 5. Apply optional OS policy (`writes`, `env`, `maxFuel`, `egress`) atomically if declared.
+  const policy = {};
+  if (Array.isArray(spec.writes) && spec.writes.length > 0) policy.writes = spec.writes;
+  if (spec.env && typeof spec.env === 'object' && !Array.isArray(spec.env)) policy.env = spec.env;
+  if (Number.isSafeInteger(spec.limits?.maxFuel) && spec.limits.maxFuel > 0) policy.maxFuel = spec.limits.maxFuel;
+  if (spec.egress && typeof spec.egress === 'object') policy.egress = spec.egress;
+  if (Object.keys(policy).length > 0) {
+    const cur = await app.query(topic, { query: 'environment' }).catch(() => null);
+    const same = JSON.stringify(cur?.policy ?? {}) === JSON.stringify(policy);
+    if (!same) {
+      const op = await app.submit({
+        domain,
+        operationId: `sandbox.policy.${name}.${globalThis.crypto.randomUUID()}`,
+        attest: true,
+        updates: [{
+          topic,
+          command: 'applyEnv',
+          input: { packages: {}, remove: [], expected: {}, policy },
+        }],
+      });
+      const done = await op.materialized();
+      if (done.outcome !== 'accepted') throw new Error(`SANDBOX_POLICY_FAILED:${done.rejectionCode ?? 'refused'}`);
+    }
+  }
+
+  // 6. Bind `procs` (`chronolog/proc-tree`) if requested via `topics` or `apps`.
+  const apps = Array.isArray(spec.apps) ? spec.apps : [];
+  let registeredApps = [];
+  if (apps.length > 0 || declaredTopics.includes('procs')) {
+    registeredApps = await ensureProcTreeTopic(app, {
+      topic: 'procs',
+      domain,
+      apps,
+      artifactsDir,
+      allowPublicWrite: spec.allowPublicWrite !== false,
+      ...(Number.isSafeInteger(spec.limits?.maxMemoryBytes) ? { maxMemoryBytes: spec.limits.maxMemoryBytes } : {}),
+      ...(Number.isSafeInteger(spec.limits?.maxFuel) ? { maxFuel: spec.limits.maxFuel } : {}),
+    });
+  }
+
+  await app.sync();
+  return { topic, drive, domain, registeredApps };
+}

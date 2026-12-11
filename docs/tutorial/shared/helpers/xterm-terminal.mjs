@@ -134,8 +134,8 @@ export function createXtermTerminal(container, {
   term.loadAddon(fitAddon);
   term.open(host);
 
-  // Clickable file paths (`/shared/...`, `/mnt/shared/...`) and HTTP(S) URLs
-  const LINK_RE = /(?:https?:\/\/[^\s"'<>()]+|\/(?:mnt\/)?shared\/[A-Za-z0-9._/@-]+)/gu;
+  // Clickable file paths (`/shared/...`, `/home/...`, `/mnt/...`) and HTTP(S) URLs
+  const LINK_RE = /(?:https?:\/\/[^\s"'<>()]+|\/(?:mnt\/)?(?:shared|home)\/[A-Za-z0-9._/@-]+)/gu;
   const linkProvider = typeof term.registerLinkProvider === 'function' ? term.registerLinkProvider({
     provideLinks(lineNumber, callback) {
       const line = term.buffer.active.getLine(lineNumber - 1);
@@ -264,11 +264,12 @@ export function createXtermTerminal(container, {
     }
   });
 
-  const appendBlock = ({ command, text, error = false, meta = '' } = {}) => {
+  const appendBlock = ({ command, text, error = false, meta = '', promptLabel = null } = {}) => {
     if (command) {
-      const head = `\x1b[33m${prompt()} ${command}\x1b[0m${meta ? `  \x1b[90m(${meta})\x1b[0m` : ''}\r\n`;
+      const pfx = promptLabel ?? prompt();
+      const head = `\x1b[33m${pfx} ${command}\x1b[0m${meta ? `  \x1b[90m(${meta})\x1b[0m` : ''}\r\n`;
       term.write(head);
-      plainLog += `${prompt()} ${command}${meta ? ` (${meta})` : ''}\n`;
+      plainLog += `${pfx} ${command}${meta ? ` (${meta})` : ''}\n`;
     }
     if (text !== undefined && text !== null && text !== '') {
       const body = error ? `\x1b[31m${text}\x1b[0m\r\n` : `${text}\r\n`;
@@ -386,3 +387,5 @@ export function createXtermTerminal(container, {
     },
   };
 }
+
+export { createXtermTerminal as createTerminalWidget };

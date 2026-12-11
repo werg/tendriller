@@ -25,7 +25,7 @@ import { HttpError, isPlainObject, json, readJson } from './http';
 import { sha256Hex } from './ids';
 import { unbase64url } from './mcp-crypto';
 import { deleteHostedDevice, hostedReducerSandbox, withHostedLogSession } from './mcp-log-session';
-import { computerRoute, computerRoutes, hostedComputerTools, validProcessInput } from './mcp-computer';
+import { computerRoute, computerRoutes, hostedComputerTools, validComputerInput } from './mcp-computer';
 import { checkReducerModule, runSourceTool, sourceTool } from '../../contract/source-tools.mjs';
 import { createSourceRepo } from '../../contract/source.mjs';
 import {
@@ -773,7 +773,16 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
       return hosted(async ({ bound }) => {
         if (!bound || !Object.hasOwn(definition?.queries ?? {}, queryName)) throw new HttpError(404, 'query_not_found', `Unknown query "${queryName}".`);
         try {
-          const result = await bound.query(queryName, (computer ? {} : params.input ?? null) as never) as { revision: unknown; value: unknown };
+          const rawIn = isPlainObject(params.input) ? params.input : {};
+          const queryInput = computer
+            ? (computer.topicKind === 'vfs'
+                ? { ...rawIn, ...(computer.operation === 'readRange' && !rawIn.encoding ? { encoding: 'utf8' } : {}) }
+                : {})
+            : (params.input ?? null);
+          if (computer?.topicKind === 'vfs' && !validComputerInput(computer, queryInput)) {
+            throw new HttpError(400, 'invalid_arguments');
+          }
+          const result = await bound.query(queryName, queryInput as never) as { revision: unknown; value: unknown };
           return json({ value: { revision: result.revision, value: result.value } });
         } catch (err) {
           throw mapApplicationError(err, 'query', queryName);
@@ -804,7 +813,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
       if (!commandName || (method === 'call_application_command' && caps.commands && !caps.commands.includes(commandName))) {
         throw new HttpError(403, 'operation_not_approved');
       }
-      if (computer && (!validProcessInput(computer.operation, params.input) ||
+      if (computer && (!validComputerInput(computer, params.input) ||
           (params.preview !== undefined && typeof params.preview !== 'boolean'))) throw new HttpError(400, 'invalid_arguments');
       if (computer && params.preview !== false) {
         return hosted(async ({ app, bound }) => {

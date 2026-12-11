@@ -241,8 +241,9 @@ export function createGitViewer(container, { os } = {}) {
   commitBtn.onclick = async () => {
     commitBtn.disabled = true;
     try {
-      const msg = (msgInput.value.trim() || 'Workspace snapshot').replace(/"/g, "'");
-      await os.run(`git init; git add .; git commit -m "${msg}"`, { cwd: repoDir, mode: 'commit' });
+      const msg = msgInput.value.trim() || 'Workspace snapshot';
+      await os.run('git init; git add .', { cwd: repoDir, mode: 'commit' });
+      await os.execBin('git', ['commit', '-m', msg], { cwd: repoDir, mode: 'commit' });
       await refresh();
     } finally {
       commitBtn.disabled = false;

@@ -263,8 +263,13 @@ export function createAgentStudio(container, {
 
       const baseText = (await os.file(targetPath).readText()) ?? '';
       const customNote = promptInput.value.trim();
+      let lintReport = '0 violations';
+      if (scenario === 'fix-determinism') {
+        const lintRes = await os.execBin('/pkg/tendril-build', ['lint', `/mnt${targetPath}`], { mode: 'ephemeral' }).catch(() => null);
+        lintReport = lintRes?.ok ? '0 Oxc determinism violations' : (lintRes?.stdout || lintRes?.stderr || 'lint warnings').trim().slice(0, 96);
+      }
       const proposedText = scenario === 'fix-determinism'
-        ? baseText.replace('Version 1', 'Version 1 (determinism-verified: 0 Date.now/Math.random violations)')
+        ? baseText.replace('Version 1', `Version 1 (${lintReport})`)
         : (customNote
           ? UPGRADED_APP_SOURCE.replace('Chronolog Live Self-Hosted Widget v2', customNote.slice(0, 64))
           : UPGRADED_APP_SOURCE);
@@ -339,6 +344,12 @@ export function createAgentStudio(container, {
 
   runUpgradeBtn.onclick = () => void runGuidedAgent({ scenario: 'upgrade-widget' });
   runFixBtn.onclick = () => void runGuidedAgent({ scenario: 'fix-determinism' });
+  promptInput.addEventListener('keydown', ev => {
+    if (ev.key === 'Enter' && !ev.shiftKey) {
+      ev.preventDefault();
+      void runGuidedAgent({ scenario: 'upgrade-widget' });
+    }
+  });
 
   async function acceptProposal(prop) {
     agentStatus.textContent = `Applying ${prop.id} -> ${prop.targetPath} and hot-publishing…`;

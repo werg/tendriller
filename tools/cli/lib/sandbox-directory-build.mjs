@@ -39,6 +39,7 @@ export async function buildDirectoryWithSandboxWasm({
   baseUrl = '/_tendril/sdk',
   minify = true,
   lint = true,
+  configuration = null,
 }) {
   const artifactsDir = resolveWasmArtifactsDir({ workspaceRoot });
   const shellWasmBytes = new Uint8Array(await readFile(join(artifactsDir, 'chronolog-shell.wasm')));
@@ -106,10 +107,16 @@ export async function buildDirectoryWithSandboxWasm({
 
     await rm(output, { recursive: true, force: true });
     await mkdir(output, { recursive: true });
+    let wroteConfiguration = false;
     for (const entry of built.entries) {
+      if (entry.path === 'configuration.json') wroteConfiguration = true;
       const targetPath = join(output, entry.path);
       await mkdir(dirname(targetPath), { recursive: true });
       await writeFile(targetPath, entry.bytes);
+    }
+    if (!wroteConfiguration && configuration && typeof configuration === 'object') {
+      const sorted = Object.fromEntries(Object.entries(configuration).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+      await writeFile(join(output, 'configuration.json'), JSON.stringify(sorted, null, 2) + '\n', 'utf8');
     }
 
     return {
