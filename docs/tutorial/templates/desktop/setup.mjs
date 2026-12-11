@@ -40,6 +40,7 @@ export const DESKTOP_SANDBOX = Object.freeze({
   domain: 'os',
   drive: 'vfs',
   claimedAccounts: false,
+  anonymousNames: 'allow',
   topics: ['source/desktop', 'procs'],
   writes: ['procs', 'source/desktop'],
   installBuilder: true,
@@ -85,6 +86,9 @@ async function setUpDesktop(context) {
     const { registeredApps } = await provisionDeclarativeSandbox(app, DESKTOP_SANDBOX, {
       callerDir: import.meta.dirname,
     });
+    if (app.guestWrites?.()?.who === 'anyone' && typeof app.setDerivationDeciders === 'function') {
+      await app.setDerivationDeciders({ roles: ['writer'], guests: 'anyone' });
+    }
     for (const reg of registeredApps) {
       await (await app.write('wm', 'registerApp', {
         command: 'registerApp',
