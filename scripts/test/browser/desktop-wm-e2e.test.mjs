@@ -325,7 +325,27 @@ test('Desktop WM E2E: ephemeral local shell, multiplayer Asyncify TUI, multiplay
     await mdWin.waitFor({ timeout: 15_000 });
     await mdWin.locator('h1, .cview-heading', { hasText: 'Chronolog Workspace Notes' }).first().waitFor({ timeout: 15_000 });
 
-    console.log('# Desktop WM E2E PASSED: xterm.js, Canvas2D + Fork, Data Explorer, Live Agentic Editing + Hot-Publish, CAS blobUrl, Cmd+K Palette, SQLite Studio, CAS Git Viewer, and Markdown Preview!');
+    // 8. Forks & Community Gallery (named fork + description + public link option)
+    await tabA.click('#open-forks');
+    const forksWin = tabA.locator('[data-win-kind="forks-gallery"]').first();
+    await forksWin.waitFor({ timeout: 15_000 });
+    await forksWin.locator('input[placeholder*="description" i]').waitFor({ timeout: 15_000 });
+    await forksWin.locator('label', { hasText: 'Make my fork public' }).waitFor({ timeout: 15_000 });
+
+    // 9. When @chronolog/wasm-os >= 0.5.0 Wave A/B artifacts are bundled, assert all 9 interactive Wasm apps light up and calc-grid renders!
+    const hasWaveB = await tabA.evaluate(() => Boolean(document.getElementById('open-calc') && !document.getElementById('open-calc').hidden));
+    if (process.env.TENDRIL_SANDBOX_ROOT || hasWaveB) {
+      await tabA.locator('#open-chip8:not([hidden]):not([disabled])').waitFor({ timeout: 15_000 });
+      await tabA.locator('#open-calc:not([hidden]):not([disabled])').waitFor({ timeout: 15_000 });
+      await tabA.locator('#open-diagram:not([hidden]):not([disabled])').waitFor({ timeout: 15_000 });
+      await tabA.locator('#open-kilo:not([hidden]):not([disabled])').waitFor({ timeout: 15_000 });
+      await tabA.click('#open-calc');
+      const calcWin = tabA.locator('.wm-window.shared[data-app-name="calc-grid"]').first();
+      await calcWin.waitFor({ timeout: 60_000 });
+      await calcWin.locator('input[aria-label="Cell formula"]').waitFor({ timeout: 30_000 });
+    }
+
+    console.log('# Desktop WM E2E PASSED: Local Sandbox, xterm.js, Canvas2D + Fork + Time-Travel, Data Explorer, Live Agentic Editing + Hot-Publish, CAS blobUrl, Cmd+K Palette, SQLite Studio, CAS Git Viewer, Markdown Preview, Forks Gallery, and 9-App Catalog (Calc Grid)!');
   } catch (error) {
     for (const ctx of contexts) {
       for (const p of ctx.pages()) {

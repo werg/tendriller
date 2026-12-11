@@ -67,6 +67,7 @@ export function mountPageForks({ root, session, configuration, onFork, onBluepri
   const forkForm = element('form', { className: 'page-fork' });
   const prefix = root.id || `page-forks-${crypto.randomUUID()}`;
   const name = element('input', { id: `${prefix}-name`, required: true, maxLength: 100, placeholder: 'For example: “Trying a new layout”', className: 'ds-input' });
+  const description = element('input', { id: `${prefix}-description`, maxLength: 240, placeholder: 'Optional description of what you built or changed…', className: 'ds-input' });
   const baseTitle = (document.title || 'this page').replace(/\s+[·|–-]\s+.*$/, '');
   const suggest = element('div', { className: 'suggest', ariaLabel: 'Suggested names' }, ...[`${baseTitle} (my copy)`, `${baseTitle} — experiment`, `${baseTitle} — draft`].map(text =>
     element('button', { type: 'button', className: 'ds-chip', textContent: text, onclick: () => { name.value = text; name.focus(); } })));
@@ -93,7 +94,10 @@ export function mountPageForks({ root, session, configuration, onFork, onBluepri
   starter.setAttribute('aria-describedby', starterHelp.id);
   const announce = element('input', { id: `${prefix}-announce`, type: 'checkbox' });
   const announceField = element('div', { className: 'field' }, element('label', { htmlFor: announce.id }, announce, ' List my copy on this page'),
-    element('p', { className: 'hint', textContent: 'Visitors of this page see the copy’s name and address. Opening it still needs access to it.' }));
+    element('p', { className: 'hint', textContent: 'Visitors of this page see the copy’s name, description, and address.' }));
+  const publicRead = element('input', { id: `${prefix}-public-read`, type: 'checkbox' });
+  const publicReadField = element('div', { className: 'field' }, element('label', { htmlFor: publicRead.id }, publicRead, ' Make my fork public (anyone can open & explore)'),
+    element('p', { className: 'hint', textContent: 'Opens your fork in read-only / local sandbox mode so anyone clicking it from this page can try it right away.' }));
   const copiesList = element('ul', { className: 'copies' });
   const copies = element('section', { hidden: true }, element('h3', {}, icon('branch'), 'Copies listed on this page'), copiesList);
   const create = element('button', { type: 'submit', className: 'ds-btn' }, icon('branch'), 'Fork this page');
@@ -109,9 +113,11 @@ export function mountPageForks({ root, session, configuration, onFork, onBluepri
     textContent: 'Preparation was rejected before a package was sent. You can choose a different copy. The allocated page remains; this does not delete it.' }), restart);
   forkForm.append(
     element('div', { className: 'field' }, element('label', { htmlFor: name.id, textContent: 'New page name' }), name, suggest),
+    element('div', { className: 'field' }, element('label', { htmlFor: description.id, textContent: 'Description (optional)' }), description),
     element('div', { className: 'field' }, element('label', { htmlFor: starter.id, textContent: 'Starting data' }), starter, starterHelp),
     keepWritersField,
     announceField,
+    publicReadField,
     element('div', {}, create), retained, restartHelp, created);
   if (!onFork) {
     forkForm.hidden = true;
@@ -147,10 +153,11 @@ export function mountPageForks({ root, session, configuration, onFork, onBluepri
   const setBusy = value => {
     busy = value;
     if (request) {
-      name.value = request.name; starter.value = ['clean', 'follow'].includes(request.starter) ? request.starter : 'state'; announce.checked = request.announce === true;
+      name.value = request.name; description.value = request.description ?? ''; starter.value = ['clean', 'follow'].includes(request.starter) ? request.starter : 'state'; announce.checked = request.announce === true;
+      publicRead.checked = request.publicRead === true;
       keepWriters.checked = request.keepParentWriters === true; keepWritersField.hidden = request.starter !== 'follow';
     }
-    for (const control of [name, starter, announce, keepWriters, ...suggest.querySelectorAll('button')]) control.dataset.fixed = String(Boolean(request));
+    for (const control of [name, description, starter, announce, publicRead, keepWriters, ...suggest.querySelectorAll('button')]) control.dataset.fixed = String(Boolean(request));
     create.replaceChildren(icon('branch'), request ? 'Retry this copy' : 'Fork this page');
     retained.hidden = !request;
     restartHelp.hidden = !request || !restartAllowed;
@@ -171,7 +178,17 @@ export function mountPageForks({ root, session, configuration, onFork, onBluepri
       // A failed/uncertain reply keeps this request and its original reviewed
       // fields. Retrying cannot mint a second page from changed controls.
       const follows = starter.value === 'follow';
-      request ??= { requestId: actionId(), name: name.value.trim(), mode: follows ? 'open' : 'closed', starter: starter.value, announce: announce.checked, keepParentWriters: follows && keepWriters.checked };
+      const desc = description.value.trim().slice(0, 240);
+      request ??= {
+        requestId: actionId(),
+        name: name.value.trim(),
+        ...(desc ? { description: desc } : {}),
+        mode: follows ? 'open' : 'closed',
+        starter: starter.value,
+        announce: announce.checked,
+        ...(publicRead.checked ? { publicRead: true } : {}),
+        keepParentWriters: follows && keepWriters.checked,
+      };
       storage?.setItem('page-fork-pending', JSON.stringify(request));
       const alreadyUncertain = retryOnly;
       retryOnly = true; restartAllowed = false; setBusy(true);
@@ -220,7 +237,10 @@ export function mountPageForks({ root, session, configuration, onFork, onBluepri
     copiesList.replaceChildren(...listed.map(fork => {
       let href = null;
       try { const url = new URL(fork.origin); if (url.protocol === 'https:' || url.protocol === 'http:') href = url.href; } catch {}
-      return element('li', {}, href ? element('a', { href, textContent: String(fork.name), rel: 'noopener' }) : String(fork.name));
+      const titleEl = href ? element('a', { href, textContent: String(fork.name), rel: 'noopener', target: '_blank' }) : element('strong', { textContent: String(fork.name) });
+      const tag = fork.publicRead ? element('span', { className: 'ds-chip', textContent: 'public', style: 'margin-left:.4rem;font-size:.72rem' }) : null;
+      const descEl = fork.description ? element('div', { className: 'hint', textContent: String(fork.description), style: 'margin-top:.15rem' }) : null;
+      return element('li', {}, titleEl, tag, descEl);
     }));
     copies.hidden = listed.length === 0;
   }

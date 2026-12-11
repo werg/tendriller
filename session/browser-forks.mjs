@@ -16,8 +16,8 @@ const channelName = (applicationId, id) => `${PROTOCOL}:${applicationId}:${id}`;
 function handoffOf(configuration) {
   const value = configuration?.forkHandoff;
   if (!value) return null;
-  if (!requestId(value.requestId) || !HEX.test(value.parentLogId ?? '') || value.mode !== 'closed' ||
-      typeof value.label !== 'string' || value.label.length > 100 || !['clean', 'state'].includes(value.starter) ||
+  if (!requestId(value.requestId) || !HEX.test(value.parentLogId ?? '') || !['closed', 'open'].includes(value.mode) ||
+      typeof value.label !== 'string' || value.label.length > 100 || !['clean', 'state', 'follow'].includes(value.starter) ||
       new URL(value.sourceOrigin).origin !== value.sourceOrigin) throw failure('PAGE_FORK_HANDOFF_INVALID');
   return value;
 }
@@ -70,7 +70,8 @@ export async function receiveForkSeed({ configuration, identity, signal, timeout
         opening = true;
         try {
           const seed = await openForkSeed(data.sealed, identity, `${handoff.requestId}/${identity.publicKeyHex}`);
-          if (seed.parentLogId !== handoff.parentLogId || seed.starter !== handoff.starter) throw failure('PAGE_FORK_IDENTITY_MISMATCH', 'The copy does not match this page’s request.');
+          const expectedStarter = handoff.starter === 'follow' ? 'state' : handoff.starter;
+          if (seed.parentLogId !== handoff.parentLogId || seed.starter !== expectedStarter) throw failure('PAGE_FORK_IDENTITY_MISMATCH', 'The copy does not match this page’s request.');
           finish(null, seed);
         } catch (error) { finish(error); }
       };

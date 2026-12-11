@@ -691,6 +691,7 @@ export class Tendril extends DurableObject<Env> {
       if (themeColorVal !== null) this.db.set("theme_color", themeColorVal);
       this.db.set("owner_account", account);
       this.db.set("claimed_at", now);
+      if (body.publicRead === true) this.db.set("open_readers", true);
       if (label) this.db.set("owner_label", label.login.slice(0, 80));
       this.db.set("lifetime", expiresAt !== null ? "ephemeral" : "ad_hoc");
       if (expiresAt !== null) this.db.set(LIFETIME_EXPIRES, expiresAt);
@@ -748,6 +749,7 @@ export class Tendril extends DurableObject<Env> {
           ...appConfig,
           applicationId: appId,
           page_url: pageUrlValue,
+          ...(body.publicRead === true ? { privateLog: false } : {}),
           ...(forkUpstream ? { params: { ...existingParams, upstream: forkUpstream } } : {}),
           ...(expiresAt !== null ? { expiresAt } : {}),
           ...(authorityHint ? { authority: authorityHint } : {}),

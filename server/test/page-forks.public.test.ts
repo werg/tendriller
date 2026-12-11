@@ -177,15 +177,17 @@ it('lists announced copies on their parent: id, name and origin, never the keyed
   });
   expect(await json<any>(await req(endpoint, { headers }))).toEqual({ forks: [] });
   const quiet = await json<any>(await req(endpoint, { method: 'POST', headers, body: JSON.stringify({ requestId: 'quiet-copy-request', name: 'Quiet copy', mode: 'closed', announce: false, keepParentWriters: false }) }));
-  const loud = await json<any>(await req(endpoint, { method: 'POST', headers, body: JSON.stringify({ requestId: 'loud-copy-request', name: 'Announced copy', mode: 'closed', announce: true, keepParentWriters: false }) }));
+  const loud = await json<any>(await req(endpoint, { method: 'POST', headers, body: JSON.stringify({ requestId: 'loud-copy-request', name: 'Announced copy', description: 'Live fractal paint sandbox', publicRead: true, mode: 'closed', announce: true, keepParentWriters: false }) }));
   const listed = (await json<any>(await req(endpoint, { headers }))).forks;
-  expect(listed.map((f: any) => [f.id, f.name])).toEqual([[loud.id, 'Announced copy']]);
+  expect(listed.map((f: any) => [f.id, f.name, f.description, f.publicRead])).toEqual([[loud.id, 'Announced copy', 'Live fractal paint sandbox', true]]);
   expect(listed[0].origin).toBe(new URL(loud.page_url).origin);
   expect(JSON.stringify(listed)).not.toContain(loud.page_url);
   expect(JSON.stringify(listed)).not.toContain(quiet.id);
+  expect(await inDO(loud.id, t => t.db.get<boolean>('open_readers', false))).toBe(true);
   // An agent that manages the page announces a workspace copy the same way
-  const announced = await inDO(handle.id, t => announceFork(t, { id: 'abcdefghijkl', name: 'Workspace copy' }));
+  const announced = await inDO(handle.id, t => announceFork(t, { id: 'abcdefghijkl', name: 'Workspace copy', description: 'CLI fork' }));
   expect(announced.name).toBe('Workspace copy');
+  expect(announced.description).toBe('CLI fork');
   expect(await inDO(handle.id, t => announcedForks(t).map(f => f.id))).toEqual([loud.id, 'abcdefghijkl']);
   await expect(inDO(handle.id, t => announceFork(t, { id: 'NOT-AN-ID', name: 'x' }))).rejects.toThrow();
 });
