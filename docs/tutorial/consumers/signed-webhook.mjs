@@ -43,9 +43,11 @@ export async function postSignedWebhook(destination, secret, message, {
  */
 export async function runSignedWebhook(session, {
   destination, secret, page, consumerId, checkpoint, ownerAndRoster, init = false, signal,
-  fetch, now, hooks,
+  fetch, now, hooks, protocol = 'signed-webhook-v1', route = 'signed-webhook', deliver,
 }) {
   const url = webhookDestination(destination);
+  // A route-specific sender (for example a Claude routine fire) replaces the HMAC POST.
+  const send = deliver ?? ((message, options) => postSignedWebhook(url, secret, message, { ...options, fetch, now }));
   if (typeof secret !== 'string' || Buffer.byteLength(secret) < 32) throw fail('WEBHOOK_SECRET_REQUIRED');
   if (typeof page !== 'string' || !page || !/^[\w.-]{1,64}$/u.test(consumerId ?? '')) throw fail('WEBHOOK_CONFIG_INVALID');
   const { announceAgentPresence, shouldAgentRespond, normalizePublicKeyHex, consumeNativeEvents, openConsumerCheckpoint } = hooks ?? {
@@ -53,7 +55,7 @@ export async function runSignedWebhook(session, {
   };
   const stop = new AbortController(), lifetime = AbortSignal.any([signal, stop.signal, session.signal].filter(Boolean));
   const store = await openConsumerCheckpoint(checkpoint, { scope: {
-    protocol: 'signed-webhook-v1', page, applicationId: session.applicationId,
+    protocol, page, applicationId: session.applicationId,
     peer: session.identity.publicKey, consumerId, destination: createHash('sha256').update(url).digest('hex'),
   } });
   let presence, initialized = false;
@@ -92,7 +94,7 @@ export async function runSignedWebhook(session, {
       // baseline, settled and accepted-but-not-receipted IDs across every scan.
       onReady({ signal: connection }) {
         if (!init) presence = announceAgentPresence(session, { consumerId, runId: randomUUID(), role: 'conversation',
-          topics: ['chat'], route: 'signed-webhook', signal: connection });
+          topics: ['chat'], route, signal: connection });
       },
       async commitBatch(batch, { signal: batchSignal }) {
         if (init) {
@@ -129,8 +131,8 @@ export async function runSignedWebhook(session, {
               continue;
             }
             presence?.setState('busy');
-            await postSignedWebhook(url, secret, { deliveryId, page, author: event.author, operationId: event.operationId,
-              room: typeof input.room === 'string' ? input.room : 'main', text: input.text }, { signal: batchSignal, fetch, now });
+            await send({ deliveryId, page, author: event.author, operationId: event.operationId,
+              room: typeof input.room === 'string' ? input.room : 'main', text: input.text }, { signal: batchSignal });
             // Endpoint acceptance just before a crash is ambiguous. Retrying
             // that POST uses the same ID; after this save only the receipt retries.
             posted.add(deliveryId);

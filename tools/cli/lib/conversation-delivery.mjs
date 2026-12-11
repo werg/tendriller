@@ -17,6 +17,7 @@ const recipes = Object.freeze({
   dot: 'Set up the scheduled receiver and qualify the two-request same-conversation rehearsal; see docs/CHATGPT_INTEGRATION.md.',
   mcp: 'Verify the MCP inbox read path and use a scheduled or native receiver if unattended wake is required; see docs/CONVERSATION_DELIVERY.md.',
   worker: 'Supervise consumers/request-worker.mjs and verify an addressed request, receipt, and reply; see docs/CONVERSATION_DELIVERY.md.',
+  'claude-routine': 'Add an API trigger to the Claude routine, then initialize and supervise consumers/claude-routine-wake.mjs and verify a woken run reads and answers an addressed request; see docs/CONVERSATION_DELIVERY.md#claude-routine-wake.',
   'signed-webhook': 'Initialize and supervise consumers/signed-webhook.mjs, then verify the intended host accepts and answers an addressed request; see docs/CONVERSATION_DELIVERY.md.',
 });
 const known = route => typeof route === 'string' && Object.hasOwn(recipes, route);

@@ -572,7 +572,8 @@ separate receiver exists.
 
 For an exact setup hint, put `{"mode":"listen","route":"codex"}` in
 `pages/SLUG/conversation-delivery.json`. Supported route names are `codex`,
-`claude-code`, `antigravity`, `dot`, `mcp`, `worker`, and `signed-webhook`.
+`claude-code`, `antigravity`, `dot`, `mcp`, `worker`, `signed-webhook`, and
+`claude-routine`.
 Alternatively set `TENDRILLER_CONVERSATION_HARNESS` in the workspace terminal.
 Neither setting registers or verifies a receiver. If the person intentionally
 wants a passive page, set `{"mode":"passive"}`. Keep secrets out of this file.
@@ -601,3 +602,38 @@ it distinguishes initial history, accepted handoffs, and completed receipts
 across revisions and restarts. A 2xx confirms only that the endpoint accepted the handoff; the receiving
 host still needs a qualified way to resume the intended conversation or
 record a reply. Do not send private content to an unapproved webhook.
+
+### Claude routine wake
+
+A Claude routine (a Claude Code scheduled task, which Claude Duet also uses) can
+take an API trigger: an HTTPS fire URL plus a per-routine bearer token, made by
+the person in the routine's settings at claude.ai/code/routines. Each accepted
+fire starts a run of that routine, or continues the project thread the routine
+belongs to, with the request body's `text` as labeled, untrusted context. That
+gives a host with no process between turns, such as a Claude Duet thread, a way
+to be woken from outside.
+
+`consumers/claude-routine-wake.mjs` is the signed webhook bridge with the
+routine fire as its sender. It needs an always-on `tendril agent run` for the
+page, the same as the signed webhook. Set `TENDRILLER_ROUTINE_FIRE_URL` and
+`TENDRILLER_ROUTINE_TOKEN` in a private environment, run once with `--init`,
+then supervise it without `--init`:
+
+```sh
+node consumers/claude-routine-wake.mjs --workspace /path/to/workspace --page SLUG --init
+```
+
+- The fire text carries the page, room, operation and a stable delivery id, not
+  the chat text. Pass `--include-text` only when the person has approved sending
+  chat text to the routine.
+- The woken run reads and answers the request through its own authorized
+  route, for example `read_application_events` and `agent_message` on the
+  hosted MCP connector. The fire only wakes it.
+- The endpoint has no idempotency key. A retry after an ambiguous failure can
+  start a second run, which recognizes the repeat by its delivery id.
+- A paused routine or paused scheduled tasks answer 400, and a revoked token
+  answers 401; the bridge stops without advancing its checkpoint. A 429 waits
+  for `Retry-After`. Each routine accepts about 30 fires an hour.
+
+Report idle wake for this route only after the two-request rehearsal below
+passes with a woken run that answered on the page.

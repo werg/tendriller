@@ -24,6 +24,7 @@ export const TUTORIAL_FILES = Object.freeze([
   'package.json',
   'setup.mjs',
   'consumers/antigravity-bridge.mjs',
+  'consumers/claude-routine-wake.mjs',
   'consumers/codex-queue.mjs',
   'consumers/request-worker.mjs',
   'consumers/scheduled-listener.sh',
