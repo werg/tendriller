@@ -55,6 +55,18 @@ test('registrations from several processes serialize on the workspace lock', { t
   assert.deepEqual(await registered(root), expected, 'every process\'s registrations survive');
 });
 
+test('processes that open a new lock file at the same moment all get the lock', { timeout: 60_000 }, async t => {
+  // Each round starts from a fresh lock file, where several first openers race to set it up
+  const script = `
+    const { withWorkspaceConfigLock, workspacePaths } = await import(${JSON.stringify(workspaceModule)});
+    const paths = workspacePaths(process.argv[1]);
+    for (let n = 0; n < 5; n++) await withWorkspaceConfigLock(paths, async () => {});`;
+  for (let round = 0; round < 10; round++) {
+    const root = await emptyWorkspace(t);
+    await Promise.all(Array.from({ length: 6 }, () => run(process.execPath, ['--input-type=module', '-e', script, root], { timeout: 50_000 })));
+  }
+});
+
 test('the lock is released when the guarded work throws, and a second caller then proceeds', async t => {
   const root = await emptyWorkspace(t);
   const paths = workspacePaths(root);
