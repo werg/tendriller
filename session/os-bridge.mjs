@@ -383,7 +383,11 @@ export function createOsBridge(session, {
     return { path: normalizeVfsPath(destPath), bytes: bytes.byteLength, mediaType: mime };
   };
 
-  /** Serve any VFS file directly into `<img>`/`<iframe>`/`<a>` via memoized `Blob` URL (zero server!). */
+  /**
+   * Serve any VFS file directly into `<img>`/`<iframe>`/`<a>` via memoized `Blob` URL (zero server!).
+   * A blob URL has this page's origin, so `.html` is served as text: VFS-authored HTML that should
+   * render goes through `mountPreviewIframe(frame, { srcdoc })`, which sandboxes it.
+   */
   const blobUrl = async (vfsPath, { mime = null } = {}) => {
     const clean = normalizeVfsPath(vfsPath);
     const st = await file(clean).stat();
@@ -398,7 +402,7 @@ export function createOsBridge(session, {
         : clean.endsWith('.jpg') || clean.endsWith('.jpeg') ? 'image/jpeg'
         : clean.endsWith('.webp') ? 'image/webp'
         : clean.endsWith('.pdf') ? 'application/pdf'
-        : clean.endsWith('.html') ? 'text/html; charset=utf-8'
+        : clean.endsWith('.html') || clean.endsWith('.htm') ? 'text/plain; charset=utf-8'
         : clean.endsWith('.json') ? 'application/json'
         : 'application/octet-stream');
     const url = URL.createObjectURL(new Blob([bytes], { type: inferred }));

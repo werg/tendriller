@@ -140,6 +140,10 @@ test('createOsBridge routes read-only runs ephemerally, commits mutations, and s
   const u2 = await os.blobUrl('/shared/assets/a.svg');
   assert.ok(u1 && u1.startsWith('blob:'));
   assert.equal(u1, u2);
+  // VFS-authored HTML never becomes an active document in this page's origin through a blob URL
+  await os.file('/shared/x.html').writeText('<script>parent.document.title = 1</script>');
+  const html = await (await fetch(await os.blobUrl('/shared/x.html'))).blob();
+  assert.equal(html.type, 'text/plain;charset=utf-8');
   os.revokeBlobUrls();
 });
 
