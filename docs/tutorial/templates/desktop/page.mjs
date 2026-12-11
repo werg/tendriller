@@ -7,6 +7,7 @@ import { untilLocalOpen } from '@tendriller/kit/helpers/page-element';
 import { createChronologView } from '@tendriller/kit/helpers/view-renderer';
 import { createTerminalWidget } from '@tendriller/kit/helpers/xterm-terminal';
 import { createCanvasAppView } from '@tendriller/kit/helpers/canvas-view';
+import { mountPageForks } from '@tendriller/kit/helpers/forks-view';
 import { createAgentStudio } from './agent-studio.mjs';
 import { createGitViewer, createMarkdownStudio, createSqliteStudio } from './workspace-apps.mjs';
 
@@ -229,16 +230,20 @@ const boot = async () => {
     inboxEl.replaceChildren(...items);
   }
 
-  function createHistoryScrubber(parent, onSelect) {
+  function createHistoryScrubber(parent, onSelect, { onForkAt = null } = {}) {
     const bar = document.createElement('div');
     bar.className = 'scrubber-bar';
     bar.hidden = true;
     const label = document.createElement('span');
     const range = document.createElement('input');
     range.type = 'range'; range.min = '0'; range.max = '0'; range.value = '0';
+    const forkHereBtn = document.createElement('button');
+    forkHereBtn.type = 'button'; forkHereBtn.textContent = 'Fork Here';
+    forkHereBtn.dataset.action = 'fork-here';
+    forkHereBtn.hidden = true;
     const liveBtn = document.createElement('button');
     liveBtn.type = 'button'; liveBtn.textContent = 'Live';
-    bar.append(label, range, liveBtn);
+    bar.append(label, range, ...(onForkAt ? [forkHereBtn] : []), liveBtn);
     parent.append(bar);
 
     const history = [];
@@ -255,6 +260,7 @@ const boot = async () => {
       bar.classList.toggle('historical', isHist);
       label.textContent = `${isHist ? '⏪ ' : ''}step ${entry.step} (${idx + 1}/${history.length}) · ${ram}`;
       liveBtn.hidden = !isHist;
+      forkHereBtn.hidden = !isHist || !onForkAt;
     };
     range.oninput = () => {
       const idx = Number(range.value);
@@ -263,6 +269,14 @@ const boot = async () => {
       const entry = history[idx];
       if (entry) onSelect(entry.frame, entry.proc);
     };
+    forkHereBtn.onclick = async () => {
+      if (pinnedIdx === null || !onForkAt) return;
+      const entry = history[pinnedIdx];
+      if (!entry) return;
+      forkHereBtn.disabled = true;
+      try { await onForkAt(entry, pinnedIdx); }
+      finally { forkHereBtn.disabled = false; }
+    };
     liveBtn.onclick = () => {
       pinnedIdx = null;
       renderBar();
@@ -270,12 +284,12 @@ const boot = async () => {
       if (latest) onSelect(latest.frame, latest.proc);
     };
     return {
-      record(frame, proc) {
+      record(frame, proc, meta = null) {
         const step = Number(proc?.step ?? frame?.step ?? history.length);
         const ramRoot = proc?.ramRoot ?? '';
         const prev = history[history.length - 1];
         if (!prev || prev.step !== step || prev.ramRoot !== ramRoot) {
-          history.push({ step, ramRoot, frame, proc });
+          history.push({ step, ramRoot, frame, proc, meta });
           if (history.length > 60) {
             history.shift();
             if (pinnedIdx !== null) pinnedIdx = Math.max(0, pinnedIdx - 1);
@@ -457,9 +471,11 @@ const boot = async () => {
       },
     });
     term.appendBlock({
-      text: win.isLocal
-        ? '\x1b[36mxterm.js local-branch shell (0 shared log facts until Publish). Try: ls /mnt/shared, rg Edge /mnt/shared\x1b[0m'
-        : '\x1b[33mxterm.js shared Wasm OS shell (read-only commands run ephemerally; writes commit atomically).\x1b[0m',
+      text: win.banner
+        ? win.banner
+        : win.isLocal
+          ? '\x1b[36mxterm.js local-branch shell (0 shared log facts until Publish). Try: ls /mnt/shared, rg Edge /mnt/shared\x1b[0m'
+          : '\x1b[33mxterm.js shared Wasm OS shell (read-only commands run ephemerally; writes commit atomically).\x1b[0m',
     });
     return {
       update() {},
@@ -533,15 +549,44 @@ const boot = async () => {
     };
   }
 
-  function mountCanvasBody(win, body) {
+  function mountCanvasBody(win, body, shareBtn = null) {
     const cursorTopic = `os-canvas-cursor:${win.pid}`;
     let lastCursorSent = 0;
     let playTimer = null;
     let lastPlayKey = '';
+    const actionLog = Array.isArray(win.initialActions) ? [...win.initialActions] : [];
     const cursorAc = new AbortController();
     const host = document.createElement('div');
     host.style.cssText = 'flex:1;min-height:0;display:flex;flex-direction:column';
     body.replaceChildren(host);
+    const replayInto = async (targetLocal, actionsToReplay, labelSuffix) => {
+      const appName = win.appName || 'canvas-paint';
+      const launched = await launchProcApp(appName, { kind: 'canvas', forceLocal: targetLocal, initialActions: actionsToReplay });
+      if (!launched?.pid) return;
+      const targetJob = launched.isLocal ? localJob : os.job;
+      for (const act of actionsToReplay) {
+        await targetJob.deliver(launched.pid, { kind: 'message', data: act, step: true });
+      }
+      if (!launched.isLocal) await live.refresh();
+      if (labelSuffix) {
+        const winId = launched.isLocal ? `local-${launched.pid}` : `win-${launched.pid}`;
+        const localWin = localWindows.get(winId);
+        if (localWin) { localWin.title = `${appName}:${launched.pid} (${labelSuffix})`; syncWindows(); }
+      }
+    };
+    if (shareBtn) {
+      shareBtn.onclick = async () => {
+        if (!canWrite()) return;
+        shareBtn.disabled = true;
+        try {
+          await replayInto(false, [...actionLog], null);
+        } catch (err) {
+          console.error('[share local canvas failed]', err);
+        } finally {
+          shareBtn.disabled = false;
+        }
+      };
+    }
     const view = createCanvasAppView(host, {
       appName: win.appName || 'canvas-paint',
       authorLabel: shortWho(),
@@ -554,6 +599,7 @@ const boot = async () => {
       },
       onAction: async action => {
         try {
+          actionLog.push(action);
           await jobFor(win).deliver(win.pid, { kind: 'message', data: action, step: true });
           await refreshFor(win);
         } catch (err) {
@@ -561,7 +607,16 @@ const boot = async () => {
         }
       },
     });
-    const scrubber = createHistoryScrubber(body, (frame, proc) => view.update(frame, proc));
+    const scrubber = createHistoryScrubber(body, (frame, proc) => view.update(frame, proc), {
+      onForkAt: async entry => {
+        const replayActions = Array.isArray(entry.meta?.actions) ? entry.meta.actions : null;
+        if (replayActions) {
+          await replayInto(win.isLocal, replayActions, `forked @ step ${entry.step}`);
+        } else {
+          await forkProcWindow(win);
+        }
+      },
+    });
     if (!win.isLocal && session.signals?.available) {
       void (async () => {
         try {
@@ -576,7 +631,8 @@ const boot = async () => {
     return {
       update() {
         const proc = procOf(win);
-        if (proc?.frame && scrubber.record(proc.frame, proc)) {
+        if (shareBtn) shareBtn.hidden = !win.isLocal || !canWrite();
+        if (proc?.frame && scrubber.record(proc.frame, proc, { actions: actionLog.slice() })) {
           view.update(proc.frame, proc);
         }
         // Fallback browser timer for autonomous life-sim Play mode (local sandbox or browser-only without agent).
@@ -830,6 +886,16 @@ const boot = async () => {
           publishBtn.hidden = true;
           publishBtn.dataset.action = 'publish';
         }
+        let shareBtn = null;
+        if (win.isLocal && win.kind === 'canvas') {
+          shareBtn = document.createElement('button');
+          shareBtn.type = 'button';
+          shareBtn.className = 'primary';
+          shareBtn.textContent = 'Share';
+          shareBtn.title = 'Promote this local sandbox app into a shared multiplayer window';
+          shareBtn.hidden = !canWrite();
+          shareBtn.dataset.action = 'share';
+        }
         let forkBtn = null;
         if ((win.kind === 'tui' || win.kind === 'canvas' || win.kind === 'view') && win.pid) {
           forkBtn = document.createElement('button');
@@ -854,7 +920,7 @@ const boot = async () => {
           }
         };
 
-        titlebar.append(titleSpan, badge, ...(publishBtn ? [publishBtn] : []), ...(forkBtn ? [forkBtn] : []), closeBtn);
+        titlebar.append(titleSpan, badge, ...(publishBtn ? [publishBtn] : []), ...(shareBtn ? [shareBtn] : []), ...(forkBtn ? [forkBtn] : []), closeBtn);
         const body = document.createElement('div');
         body.className = 'wm-body';
         el.append(titlebar, body);
@@ -863,8 +929,15 @@ const boot = async () => {
         let controller;
         if (win.kind === 'terminal') controller = mountShellBody(win, body, publishBtn);
         else if (win.kind === 'tui') controller = mountTuiBody(win, body);
-        else if (win.kind === 'canvas') controller = mountCanvasBody(win, body);
+        else if (win.kind === 'canvas') controller = mountCanvasBody(win, body, shareBtn);
         else if (win.kind === 'view') controller = mountViewBody(win, body);
+        else if (win.kind === 'forks-gallery') {
+          const pad = document.createElement('div');
+          pad.className = 'pane-pad';
+          body.replaceChildren(pad);
+          const panel = mountPageForks({ root: pad, session, configuration });
+          controller = { update() {}, destroy() { panel.close(); } };
+        }
         else if (win.kind === 'agent-studio') controller = createAgentStudio(body, {
           os,
           wmCommand,
@@ -947,10 +1020,11 @@ const boot = async () => {
     }
   }
 
-  async function launchProcApp(appName, { kind, tty = null, forceLocal = false }) {
+  async function launchProcApp(appName, { kind, tty = null, forceLocal = false, initialActions = null }) {
     const appSpec = snapshot.wm?.apps?.[appName];
     if (!appSpec) return null;
     forceTour = false;
+    $('sidebar')?.classList.remove('dock-open');
     const prefix = appName.split('-')[0];
     const pid = `${prefix}-${crypto.randomUUID().slice(0, 5)}`;
     const isLocal = forceLocal || !canWrite();
@@ -958,7 +1032,7 @@ const boot = async () => {
       const id = `local-${pid}`;
       try {
         await localJob.spawn({ pid, descriptorRef: appSpec.descriptorRef, tty });
-        openLocalWorkspaceApp(id, `${appName}:${pid} (sandbox)`, kind, { appName, pid });
+        openLocalWorkspaceApp(id, `${appName}:${pid} (sandbox)`, kind, { appName, pid, ...(initialActions ? { initialActions } : {}) });
         return { pid, isLocal: true };
       } catch (err) {
         console.error('[sandbox launch failed]', appName, err);
@@ -1058,6 +1132,38 @@ const boot = async () => {
     localFocusedId = id;
     void wmCommand('openWindow', { id, title: 'Code & Build (Oxc Wasm)', kind: 'editor', path: '/shared/app/page.tsx' });
   };
+  const openForksGallery = () => {
+    forceTour = false;
+    $('sidebar')?.classList.remove('dock-open');
+    openLocalWorkspaceApp('local-forks-gallery', 'Forks & Community Gallery', 'forks-gallery');
+  };
+  if ($('open-forks')) $('open-forks').onclick = openForksGallery;
+  if ($('open-forks-dock')) $('open-forks-dock').onclick = openForksGallery;
+  if ($('dock-toggle')) $('dock-toggle').onclick = () => $('sidebar')?.classList.toggle('dock-open');
+  if ($('open-js-repl')) $('open-js-repl').onclick = () => {
+    forceTour = false;
+    $('sidebar')?.classList.remove('dock-open');
+    openLocalWorkspaceApp(`local-js-${crypto.randomUUID().slice(0, 5)}`, 'QuickJS Shell (/pkg/js)', 'terminal', {
+      banner: '\x1b[33mQuickJS-NG Wasm (/pkg/js). Try: js -e "console.log(6 * 7)"  or  echo "1+2" | js -i\x1b[0m',
+    });
+  };
+  if ($('open-py-repl')) $('open-py-repl').onclick = () => {
+    forceTour = false;
+    $('sidebar')?.classList.remove('dock-open');
+    openLocalWorkspaceApp(`local-py-${crypto.randomUUID().slice(0, 5)}`, 'Python Wasm Shell (/pkg/py)', 'terminal', {
+      banner: '\x1b[32mPython Wasm (/pkg/py). Try: py -c "print([x*x for x in range(6)])"  or  echo "2+2" | py -i\x1b[0m',
+    });
+  };
+  // Show live count of announced community forks on the topbar button.
+  if (configuration?.page_url && $('open-forks')) {
+    fetch(new URL('_tendril/forks', configuration.page_url), { credentials: 'same-origin', cache: 'no-store' })
+      .then(r => (r.ok ? r.json() : null))
+      .then(data => {
+        const n = Array.isArray(data?.forks) ? data.forks.length : 0;
+        if (n > 0 && $('open-forks')) $('open-forks').textContent = `🌿 Forks (${n})`;
+      })
+      .catch(() => {});
+  }
   $('open-procs').onclick = () => {
     forceTour = false;
     openLocalWorkspaceApp('local-procs', 'Process Manager (procs)', 'procs');
@@ -1123,6 +1229,9 @@ const boot = async () => {
       { cat: 'App', label: 'Calc Grid (Spreadsheet + Formulas)', hint: 'wasm', run: () => $('open-calc')?.click(), disabled: !$('open-calc') || $('open-calc').hidden || $('open-calc').disabled },
       { cat: 'App', label: 'Canvas Diagram (Nodes & Arrows)', hint: 'wasm', run: () => $('open-diagram')?.click(), disabled: !$('open-diagram') || $('open-diagram').hidden || $('open-diagram').disabled },
       { cat: 'App', label: 'Kilo Terminal Code Editor', hint: 'wasm', run: () => $('open-kilo')?.click(), disabled: !$('open-kilo') || $('open-kilo').hidden || $('open-kilo').disabled },
+      { cat: 'App', label: 'Forks & Community Gallery (Name, Description & Public Link)', hint: 'forks', run: () => openForksGallery() },
+      { cat: 'App', label: 'QuickJS Shell (/pkg/js)', hint: 'wasm', run: () => $('open-js-repl')?.click() },
+      { cat: 'App', label: 'Python Wasm Shell (/pkg/py)', hint: 'wasm', run: () => $('open-py-repl')?.click() },
       { cat: 'App', label: 'Process Manager (procs)', hint: 'local', run: () => $('open-procs').click() },
       { cat: 'Demo', label: 'Launch Live Demo Workspace (Canvas + Life + Shell)', hint: '1-click', run: () => void launchDemoWorkspace() },
       { cat: 'Layout', label: `Switch Layout -> ${localLayout === 'focus' ? 'Split Grid' : 'Single Focus'}`, hint: 'local', run: () => $('layout-toggle').click() },

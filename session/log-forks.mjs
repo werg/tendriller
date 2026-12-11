@@ -15,7 +15,7 @@
 // copy's into the parent. Each page's own rules decide every imported command. Private domains
 // keep their writes on their own log, so a private page's copies neither follow nor merge.
 import { bytesToHex, decodeSignedFact, encodeSignedFact, hexToBytes } from '@chronolog/peer-session';
-import { decodeLogWire, encodeLogWire } from '@chronolog/peer-session/log-service';
+import { connectLogService, decodeLogWire, encodeLogWire } from '@chronolog/peer-session/log-service';
 import { openPublicLog } from './log-public-reader.mjs';
 import { openKeyBytes, sealKeyBytes } from '../contract/key-envelope.mjs';
 
@@ -71,18 +71,75 @@ export default {
 };
 `;
 
-/** Content-addressed references in a state other than a database root (attachments, blobs). */
-function resourceRefs(value) {
+const CAS_REF_RE = /^cas:sha256-([0-9a-f]{64})$/u;
+
+/** Private authored attachments/blobs that cannot be copied without re-sealing. */
+function unportedAttachmentRefs(value, { allowPublicCas = false } = {}) {
   const pending = [value], seen = new Set();
   while (pending.length) {
     const next = pending.pop();
-    if (typeof next === 'string' && /^cas:sha256-[0-9a-f]{64}$/u.test(next)) return true;
+    if (typeof next === 'string' && CAS_REF_RE.test(next)) {
+      if (!allowPublicCas) return true;
+      continue;
+    }
     if (!next || typeof next !== 'object' || seen.has(next)) continue;
     seen.add(next);
     if (!Array.isArray(next) && (next.profile === 'authored-content-v1' || next.profile === 'chronolog-blob-v2' || Array.isArray(next.casRoots))) return true;
     for (const child of Array.isArray(next) ? next : Object.values(next)) pending.push(child);
   }
   return false;
+}
+
+function collectPublicCasHashes(value, out = new Set()) {
+  const pending = [value], seen = new Set();
+  while (pending.length) {
+    const next = pending.pop();
+    if (typeof next === 'string') {
+      const m = CAS_REF_RE.exec(next);
+      if (m) out.add(m[1]);
+      continue;
+    }
+    if (!next || typeof next !== 'object' || seen.has(next)) continue;
+    seen.add(next);
+    for (const child of Array.isArray(next) ? next : Object.values(next)) pending.push(child);
+  }
+  return out;
+}
+
+async function pullPublicCasFromParent(app, { parentUrl, parentLogId, roots, fetch: doFetch = globalThis.fetch }) {
+  if (!parentUrl || !HEX64.test(parentLogId ?? '') || !Array.isArray(roots) || roots.length === 0) return;
+  const host = connectLogService(new URL('_tendril/log', parentUrl).href, {
+    fetch: (input, init = {}) => doFetch(input, { ...init, credentials: 'omit', cache: 'no-store' }),
+    webSocket: false,
+    pullByGet: true,
+  });
+  const want = [...new Set(roots.filter(h => HEX64.test(h)))];
+  const seen = new Set();
+  try {
+    while (want.length > 0) {
+      const todo = [];
+      for (const h of want.splice(0, 512)) {
+        if (seen.has(h)) continue;
+        seen.add(h);
+        const existing = await app.cas.get(h, 'public');
+        if (existing === null) todo.push(h);
+        else for (const link of existing.links ?? []) if (!seen.has(link)) want.push(link);
+      }
+      if (todo.length === 0) continue;
+      const got = await host.getContent(parentLogId, todo);
+      if (got.absent?.length) throw refused('PAGE_FORK_DATA_MISSING', `Parent page lacked public content ${got.absent[0].slice(0, 12)}.`);
+      const nodes = (got.nodes ?? []).map(n => ({ hash: n.hash, bytes: n.encoded, partition: 'public' }));
+      if (nodes.length > 0) {
+        await app.cas.putManyVerified(nodes);
+        for (const n of nodes) {
+          const loaded = await app.cas.get(n.hash, 'public');
+          for (const link of loaded?.links ?? []) if (!seen.has(link)) want.push(link);
+        }
+      }
+    }
+  } finally {
+    host.close?.();
+  }
 }
 
 /** A SQLite topic's database as its schema and rows (virtual tables' shadow tables are rebuilt, not copied). */
@@ -121,26 +178,46 @@ async function dumpDatabase(app, dbRoot, rootHash, partition) {
  * What this device can copy of the page (`starter: 'state'`), or nothing (`'clean'`): each topic
  * it can read, as a seed command. Topics of key groups it does not hold start empty in the copy.
  */
-export async function captureForkSeed(app, { starter = 'state' } = {}) {
+export async function captureForkSeed(app, { starter = 'state', parentUrl = null } = {}) {
   if (!['state', 'clean'].includes(starter)) throw refused('PAGE_FORK_STARTER_INVALID', 'Start a copy from the current data or clean.');
-  const seeds = {}, skipped = [];
+  const seeds = {}, skipped = [], publicBindings = {}, casHashes = new Set();
   let total = 0;
   if (starter === 'state') {
     const bindings = app.session.authority?.latest().registers.bindings ?? new Map();
+    const allowPublicCas = Boolean(parentUrl) && app.genesis.domains.some(d => d.label === 'public');
     for (const topic of [...bindings.keys()].sort()) {
       const group = app.groupOfTopic(topic);
       if (group !== null && !app.holdsGroup(group)) { skipped.push(topic); continue; }
       const state = app.topic(topic);
       if (state === undefined || state === null) continue;
+      const canCarryCas = allowPublicCas && group === null;
       let seed;
       const root = typeof state === 'object' && !Array.isArray(state) ? /^(?:cas:sha256-)?([0-9a-f]{64})$/u.exec(state.dbRoot ?? '')?.[1] : undefined;
       if (root) {
         const { dbRoot, ...rest } = state;
-        if (resourceRefs(rest)) throw refused('PAGE_FORK_RESOURCES_UNPORTED', `Topic ${topic} has attachments, which a copy cannot carry yet. Start a clean copy instead.`);
+        if (unportedAttachmentRefs(rest, { allowPublicCas: canCarryCas })) throw refused('PAGE_FORK_RESOURCES_UNPORTED', `Topic ${topic} has attachments, which a copy cannot carry yet. Start a clean copy instead.`);
+        if (canCarryCas) collectPublicCasHashes(rest, casHashes);
         seed = { command: 'seed', kind: 'sql', ...(await dumpDatabase(app, dbRoot, root, group === null ? 'public' : 'private')), rest };
       } else {
-        if (resourceRefs(state)) throw refused('PAGE_FORK_RESOURCES_UNPORTED', `Topic ${topic} has attachments, which a copy cannot carry yet. Start a clean copy instead.`);
+        if (unportedAttachmentRefs(state, { allowPublicCas: canCarryCas })) throw refused('PAGE_FORK_RESOURCES_UNPORTED', `Topic ${topic} has attachments, which a copy cannot carry yet. Start a clean copy instead.`);
+        if (canCarryCas) collectPublicCasHashes(state, casHashes);
         seed = { command: 'seed', kind: 'json', state };
+      }
+      if (canCarryCas) {
+        const b = bindings.get(topic);
+        if (b && (collectPublicCasHashes(state).size > 0 || collectPublicCasHashes(b.config).size > 0)) {
+          if (HEX64.test(b.module ?? '')) casHashes.add(b.module);
+          for (const h of Object.values(b.imports ?? {})) if (HEX64.test(h ?? '')) casHashes.add(h);
+          collectPublicCasHashes(b.config, casHashes);
+          publicBindings[topic] = {
+            domain: b.domain,
+            module: b.module,
+            exportName: b.exportName,
+            imports: b.imports,
+            builtins: b.builtins,
+            ...(b.config !== undefined ? { config: b.config } : {}),
+          };
+        }
       }
       const bytes = textEncoder.encode(JSON.stringify(seed)).byteLength;
       if (bytes > FORK_TOPIC_MAX_BYTES) throw refused('PAGE_FORK_TOO_LARGE', `Topic ${topic} is too large to copy (${Math.ceil(bytes / 1024)} KiB). Start a clean copy instead.`);
@@ -149,8 +226,18 @@ export async function captureForkSeed(app, { starter = 'state' } = {}) {
       seeds[topic] = seed;
     }
   }
+  const publicCasRoots = [...casHashes].sort();
   // Where the parent's family facts stood when it was copied: a copy that follows takes what comes after
-  return { v: 1, parentLogId: app.logId, familyRootLogId: app.familyRootLogId, familyPlace: familyPlace(app), starter, seeds, skipped };
+  return {
+    v: 1,
+    parentLogId: app.logId,
+    familyRootLogId: app.familyRootLogId,
+    familyPlace: familyPlace(app),
+    starter,
+    seeds,
+    skipped,
+    ...(parentUrl && publicCasRoots.length > 0 ? { parentUrl, publicCasRoots, publicBindings } : {}),
+  };
 }
 
 /**
@@ -217,17 +304,28 @@ const seedKey = logId => `tendriller/fork-seed/${logId}`;
  * its seed, and leave the app's bindings to `bindPageTopics` (they keep the seeded state). The
  * seed is kept on the device until every topic is seeded, so an interrupted copy resumes.
  */
-export async function seedForkLog(app, store, seed, { contentImports } = {}) {
+export async function seedForkLog(app, store, seed, { contentImports, parentUrl = null, fetch: doFetch } = {}) {
   if (seed) await store.put(seedKey(app.logId), textEncoder.encode(encodeLogWire(seed)));
   const kept = await store.get(seedKey(app.logId));
   if (!kept) return { seeded: [] };
   const pending = decodeLogWire(new TextDecoder().decode(kept));
+  const casSourceUrl = pending.parentUrl ?? parentUrl;
+  if (Array.isArray(pending.publicCasRoots) && pending.publicCasRoots.length > 0 && casSourceUrl) {
+    await pullPublicCasFromParent(app, {
+      parentUrl: casSourceUrl,
+      parentLogId: pending.parentLogId,
+      roots: pending.publicCasRoots,
+      ...(doFetch ? { fetch: doFetch } : {}),
+    });
+    await app.session.publishContent(pending.publicCasRoots);
+  }
   const map = await contentImports(app.cas, { [FORK_SEED_MODULE]: FORK_SEED_SOURCE });
   const module = map[FORK_SEED_MODULE];
   const seeded = [];
   for (const [topic, input] of Object.entries(pending.seeds).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
     if (pending.done?.includes(topic)) continue;
-    const domain = app.session.domainOfTopic(topic), group = app.groupOfTopic(topic);
+    const domain = app.session.domainOfTopic(topic) ?? pending.publicBindings?.[topic]?.domain;
+    const group = app.groupOfTopic(topic);
     // A topic the copy lacks, or of a key group this device is not in (an agent's copy), starts empty
     if (!domain || (group !== null && !app.holdsGroup(group))) continue;
     const bound = await app.session.bindTopic({ domain, topic, module, exportName: 'default', imports: map });
@@ -235,6 +333,19 @@ export async function seedForkLog(app, store, seed, { contentImports } = {}) {
     // The seed is this copy's alone: never offered to the family (a merge back carries only later work)
     const result = await (await app.write(topic, 'seed', input, { target: 'log' })).finalized();
     if (result.outcome !== 'accepted') throw refused(result.rejectionCode ?? 'PAGE_FORK_SEED_REJECTED', `Seeding ${topic} was rejected: ${result.rejectionCode}`);
+    const pubBinding = pending.publicBindings?.[topic];
+    if (pubBinding) {
+      const rebound = await app.session.bindTopic({
+        domain,
+        topic,
+        module: pubBinding.module,
+        exportName: pubBinding.exportName,
+        imports: pubBinding.imports,
+        builtins: pubBinding.builtins,
+        ...(pubBinding.config !== undefined ? { config: pubBinding.config } : {}),
+      });
+      if (!rebound.ok) throw refused(rebound.code, `Rebinding ${topic} was refused: ${rebound.code}`);
+    }
     pending.done = [...(pending.done ?? []), topic];
     await store.put(seedKey(app.logId), textEncoder.encode(encodeLogWire(pending)));
     seeded.push(topic);
@@ -299,7 +410,8 @@ export function forkExtensions(app, { configuration = null, store, fetch: doFetc
         const key = `${request.requestId}/${request.publicKey}/${starter}`;
         if (!prepared.has(key)) {
           prepared.set(key, (async () => {
-            const seed = await captureForkSeed(app, { starter });
+            const parentUrl = configuration?.page_url ? new URL('/', configuration.page_url).href : null;
+            const seed = await captureForkSeed(app, { starter, ...(parentUrl ? { parentUrl } : {}) });
             // The family place is no secret (heights and positions): a following copy starts after it
             return { sealed: await sealForkSeed(seed, request.wrapKey, `${request.requestId}/${request.publicKey}`), skipped: seed.skipped,
               parentLogId: seed.parentLogId, familyPlace: seed.familyPlace };

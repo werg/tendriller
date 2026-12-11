@@ -22,8 +22,10 @@ type Starter = 'clean' | 'state' | 'follow';
 interface ForkRequest {
   readonly requestId: string;
   readonly name: string;
+  readonly description?: string;
   readonly mode: 'closed' | 'open';
   readonly announce: boolean;
+  readonly publicRead?: boolean;
   readonly keepParentWriters: boolean;
   readonly lifetime: ForkLifetime;
   readonly starter: Starter;
@@ -35,8 +37,9 @@ interface ForkIntent {
   readonly applicationId: string;
   readonly handoff: {
     requestId: string; sourceOrigin: string; parentLogId: string; mode: 'closed' | 'open'; label: string;
+    description?: string; publicRead?: boolean;
     keepParentWriters: boolean; lifetime: ForkLifetime; starter: Starter;
-    /** A copy that follows (`open`): the parent's public address, whose page log it pulls from. */
+    /** Public parent address for following (`open`) or pulling public CAS state (`state`). */
     parentUrl?: string;
   };
   readonly dispatched?: boolean;
@@ -59,7 +62,12 @@ function parseRequest(input: Record<string, unknown>): ForkRequest {
   // One policy: following the parent is `open`; a tryout or clean start is a closed copy.
   if ((starter === 'follow') !== (mode === 'open') || (lifetime === 'ephemeral' && mode !== 'closed') ||
       (input.keepParentWriters === true && mode !== 'open')) throw new HttpError(400, 'fork_request_invalid');
-  return { requestId: input.requestId as string, name: input.name.trim(), mode, announce: input.announce as boolean,
+  const description = typeof input.description === 'string' && input.description.trim()
+    ? input.description.trim().slice(0, 240)
+    : undefined;
+  const publicRead = input.publicRead === true ? true : undefined;
+  return { requestId: input.requestId as string, name: input.name.trim(), ...(description ? { description } : {}),
+    mode, announce: input.announce as boolean, ...(publicRead ? { publicRead } : {}),
     keepParentWriters: input.keepParentWriters as boolean, lifetime, starter };
 }
 
@@ -81,15 +89,30 @@ function admitIntent(t: Tendril, accountId: string): void {
 export const ANNOUNCED_FORKS_MAX = 256;
 const ANNOUNCED = 'forked:';
 const ANNOUNCED_RANGE = "k >= 'forked:' AND k < 'forked;'";
-export interface AnnouncedFork { readonly id: string; readonly name: string; readonly origin: string; readonly announcedAt: number }
+export interface AnnouncedFork {
+  readonly id: string;
+  readonly name: string;
+  readonly description?: string;
+  readonly publicRead?: boolean;
+  readonly origin: string;
+  readonly announcedAt: number;
+}
 
 /**
- * Announce a copy on its parent page: its id, name and origin, never its keyed link (opening the
- * copy still needs access to it). Announcing again updates the name.
+ * Announce a copy on its parent page: its id, name, optional description and origin, never its keyed
+ * link (opening a private copy still needs access; a public-read copy opens directly).
  */
-export function announceFork(t: Tendril, fork: { readonly id: string; readonly name: string }): AnnouncedFork {
+export function announceFork(t: Tendril, fork: { readonly id: string; readonly name: string; readonly description?: string; readonly publicRead?: boolean }): AnnouncedFork {
   if (!/^[a-z2-7]{12}$/u.test(fork.id) || typeof fork.name !== 'string' || !fork.name.trim() || fork.name.length > 100) throw new HttpError(400, 'fork_announce_invalid');
-  const announced: AnnouncedFork = { id: fork.id, name: fork.name.trim(), origin: pageOriginForLabel(t.env, fork.id), announcedAt: t.now() };
+  const description = typeof fork.description === 'string' && fork.description.trim() ? fork.description.trim().slice(0, 240) : undefined;
+  const announced: AnnouncedFork = {
+    id: fork.id,
+    name: fork.name.trim(),
+    ...(description ? { description } : {}),
+    ...(fork.publicRead === true ? { publicRead: true } : {}),
+    origin: pageOriginForLabel(t.env, fork.id),
+    announcedAt: t.now(),
+  };
   t.db.set(`${ANNOUNCED}${fork.id}`, announced);
   const all = announcedForks(t);
   for (const old of all.slice(0, Math.max(0, all.length - ANNOUNCED_FORKS_MAX))) t.db.del(`${ANNOUNCED}${old.id}`);
@@ -144,10 +167,13 @@ export async function handlePageForks(t: Tendril, req: Request, principal: Princ
     if (intent && (intent.accountId !== accountId || JSON.stringify(intent.request) !== JSON.stringify(request))) throw new HttpError(409, 'fork_intent_mismatch', 'Retry the original name, mode and announcement choice.');
     if (!intent) {
       admitIntent(t, accountId);
+      const isPublicSource = t.db.get<boolean>('open_readers', false);
       intent = { accountId, request, createdAt: t.now(), applicationId: Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, '0')).join(''),
         handoff: { requestId: request.requestId, sourceOrigin, parentLogId: logId, mode: request.mode, label: request.name,
+          ...(request.description ? { description: request.description } : {}),
+          ...(request.publicRead ? { publicRead: true } : {}),
           keepParentWriters: request.keepParentWriters, lifetime: request.lifetime, starter: request.starter,
-          ...(request.mode === 'open' ? { parentUrl: `${pageOriginForLabel(t.env, t.tid)}/` } : {}) } };
+          ...(isPublicSource ? { parentUrl: `${pageOriginForLabel(t.env, t.tid)}/` } : {}) } };
     }
     const wasDispatched = intent.dispatched === true;
     if (!intent.result && !wasDispatched) intent = { ...intent, dispatched: true };
@@ -163,7 +189,7 @@ export async function handlePageForks(t: Tendril, req: Request, principal: Princ
   const created = !allocated;
   try {
     allocated ??= await allocateFork(t.env, t.tid, { accountId, lifetime: request.lifetime, name: request.name,
-      applicationId: intent.applicationId, handoff: intent.handoff });
+      applicationId: intent.applicationId, handoff: intent.handoff, ...(request.publicRead ? { publicRead: true } : {}) });
   } catch (error) {
     // A failed allocation removed its index row (createOwnerPage), so a retry may dispatch again.
     const current = t.db.get<ForkIntent | null>(key, null);
@@ -176,7 +202,7 @@ export async function handlePageForks(t: Tendril, req: Request, principal: Princ
   authorize();
   intent = { ...intent, result };
   t.db.set(key, intent);
-  if (request.announce) announceFork(t, { id: result.id, name: request.name });
+  if (request.announce) announceFork(t, { id: result.id, name: request.name, ...(request.description ? { description: request.description } : {}), ...(request.publicRead ? { publicRead: true } : {}) });
   return json({ ...result, forkHandoff: intent.handoff }, created ? 201 : 200, { 'Cache-Control': 'no-store' });
 }
 

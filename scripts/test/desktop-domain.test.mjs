@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { validateSchema, schemas } from '../../contract/index.mjs';
+import { captureForkSeed } from '../../session/log-forks.mjs';
 import { imports } from '../../docs/tutorial/templates/desktop/domain.mjs';
 
 let loads = 0;
@@ -121,4 +123,57 @@ test('desktop vfs guardrails block /system writes, oversized blobs, and /shared/
   assert.equal(write('bob', '/shared/app/page.tsx', 'ok when unlocked', { topics: { wm: { demoLock: false } } }).ok, true);
   assert.equal(write('bob', '/shared/app/page.tsx', 'blocked when locked', { topics: { wm: { demoLock: true } } }).code, 'vfs:demo_locked');
   assert.equal(write('admin', '/shared/app/page.tsx', 'admin always allowed', { admin: true, topics: { wm: { demoLock: true } } }).ok, true);
+});
+
+test('pageForkRequest schema and captureForkSeed carry public CAS OS state while refusing private attachments', async () => {
+  const valid = {
+    requestId: 'req-12345678',
+    name: 'My Cool Fork',
+    description: 'Built a multiplayer fractal canvas and SQLite notes app.',
+    mode: 'closed',
+    announce: true,
+    publicRead: true,
+    keepParentWriters: false,
+    starter: 'state',
+  };
+  assert.deepEqual(validateSchema(schemas.pageForkRequest, valid), []);
+  assert.ok(validateSchema(schemas.pageForkRequest, { ...valid, description: 'x'.repeat(241) }).length > 0);
+
+  const hashA = 'a'.repeat(64);
+  const hashB = 'b'.repeat(64);
+  const fakeApp = ({ privateTopic = false, attachment = false } = {}) => ({
+    logId: '1'.repeat(64),
+    familyRootLogId: '1'.repeat(64),
+    genesis: { domains: [{ domain: 'os', label: privateTopic ? 'team' : 'public' }] },
+    session: {
+      authority: {
+        latest: () => ({
+          registers: {
+            bindings: new Map([
+              ['vfs', { domain: 'os', module: hashA, exportName: 'default', imports: {}, builtins: {}, config: { derive: { descriptors: [`cas:sha256-${hashB}`] } } }],
+            ]),
+          },
+        }),
+      },
+      chainTipOf: () => ({ height: 1, to: 1 }),
+    },
+    groupOfTopic: () => (privateTopic ? 'team' : null),
+    holdsGroup: () => true,
+    topic: () => (attachment ? { file: { profile: 'authored-content-v1', hash: hashB } } : { treeRoot: `cas:sha256-${hashB}` }),
+  });
+
+  const pubSeed = await captureForkSeed(fakeApp(), { starter: 'state', parentUrl: 'https://demo.example/' });
+  assert.equal(pubSeed.parentUrl, 'https://demo.example/');
+  assert.deepEqual(pubSeed.publicCasRoots, [hashA, hashB]);
+  assert.equal(pubSeed.publicBindings.vfs.module, hashA);
+
+  await assert.rejects(
+    captureForkSeed(fakeApp({ privateTopic: true }), { starter: 'state', parentUrl: 'https://demo.example/' }),
+    { code: 'PAGE_FORK_RESOURCES_UNPORTED' },
+  );
+
+  await assert.rejects(
+    captureForkSeed(fakeApp({ attachment: true }), { starter: 'state', parentUrl: 'https://demo.example/' }),
+    { code: 'PAGE_FORK_RESOURCES_UNPORTED' },
+  );
 });

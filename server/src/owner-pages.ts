@@ -90,6 +90,7 @@ export async function createOwnerPage(
     authorityHint?: { mode: 'attested' | 'open'; openRead?: boolean; openWrite?: boolean } | null;
     activitySummary?: string;
     lifetime?: ForkLifetime;
+    publicRead?: boolean;
   } = {},
 ): Promise<AllocatedOwnerPage> {
   if (!env.ACCOUNTS) throw new HttpError(503, 'unavailable', 'Accounts database is not configured');
@@ -158,6 +159,7 @@ export async function createOwnerPage(
           ...(options.copyFrom ? { copyFrom: { sourceId: options.copyFrom.id, entry: options.copyFrom.entry, files: options.copyFrom.files, ...(options.copyFrom.upstream ? { upstream: options.copyFrom.upstream } : {}) } } : {}),
           defaultParanoid: Boolean(acctPref?.default_paranoid),
           authorityHint: options.authorityHint ?? null,
+          ...(options.publicRead === true ? { publicRead: true } : {}),
           ...(ephemeral ? { lifetime: 'ephemeral', expiresAt } : {}),
           activitySummary: options.activitySummary ?? null,
         }),
@@ -198,6 +200,8 @@ export interface ForkAllocation {
   applicationId?: string;
   /** Browser state transfer: the target opens with this handoff (page-forks.ts). */
   handoff?: Record<string, unknown>;
+  /** Make the allocated fork publicly readable (`open_readers: true`, public log). */
+  publicRead?: boolean;
 }
 
 /**
@@ -213,6 +217,7 @@ export async function allocateFork(env: Env, sourceId: string, request: ForkAllo
     name: (request.name?.trim() || `${source.name} (Fork)`).slice(0, 80),
     ...(request.applicationId ? { applicationId: request.applicationId } : {}),
     ...(request.handoff ? { forkHandoff: request.handoff } : {}),
+    ...(request.publicRead === true ? { publicRead: true } : {}),
     lifetime: request.lifetime,
     icon: source.icon ?? null,
     theme_color: source.theme_color ?? null,
