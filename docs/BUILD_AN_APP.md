@@ -358,7 +358,7 @@ Any Tendriller page can declare a shared `@chronolog/wasm-os` computer (`os/<nam
 
 From browser page code, drive the shared computer through `@tendriller/core/os-bridge` and the `@tendriller/kit` OS widgets (all pre-bundled under `/_tendril/sdk/*` for zero-esbuild on-sandbox builds):
 
-- `createOsBridge(session, { osTopic, vfsTopic, procsTopic })` (`@tendriller/core/os-bridge`): unified client for `os.run()`, `os.execBin()`, `os.file(path)`, `os.job`, `os.presence`, and `buildSelfContainedPreviewHtml(built)`.
+- `createOsBridge(session, { topic, vfsTopic, procTopic })` (`@tendriller/core/os-bridge`; `topic` is the `os/<name>` topic, default `os/desktop`): unified client for `os.run()`, `os.execBin()`, `os.file(path)`, `os.job`, `os.presence`, and `buildSelfContainedPreviewHtml(built)`.
 - `createChronologView(container, options)` (`@tendriller/kit`): declarative `chronolog-view/v1` UI renderer (tables, forms, SVG charts, real Markdown, preserved scroll & input focus).
 - `createTerminalWidget(container, options)` (`@tendriller/kit`): command + raw-key TUI terminal with clickable `/mnt` and `/home` links.
 - `createCanvasAppView(container, options)` (`@tendriller/kit`): interactive HTML5 canvas for `canvas-paint` (freehand pen, shapes, undo, live multiplayer cursors) and `life-sim` (play/pause, pulsar, tick).

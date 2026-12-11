@@ -114,7 +114,7 @@ email, account credentials or application keys.
    preparation: set `icon` to an emoji such as `🌱` through the page's metadata (`tendril --page <slug> meta`);
    the [build guide](BUILD_AN_APP.md#create-the-page-and-always-set-a-recognizable-favicon) has a runnable example.
 7. To use the app from this MCP connection, read `topic: "connect"`. Pages run the hash-pinned ES Modules their topics are bound to on the page log (including built-in `chronolog/sql` and `chronolog:sqlite` over `sqlite-cas.wasm`) directly in RAM. Have the owner opt in on `/connections` (or `_tendril/mcp/connect`): the owner's browser registers a dedicated signing key for the connection and seals it to the OAuth grant's ML-KEM-768 `wrap_public_key`. That connection's device joins the page log as account `mcp:<grant>` with a `writer` or `reader` role, and reads private data once a member's device has sealed it the page's keys. No plaintext keys are stored at rest; the OAuth Bearer token unseals them in RAM per `/mcp` call. Hosted MCP is host-trusted, unlike every other Tendriller path: the server generated that wrap key and carries its private half inside tokens encrypted under its own OAuth signing key, so a host operator could unwrap a connected page's keys. It is refused on Paranoid pages. Tell the owner, and prefer `tendril agent run` for pages that must stay blind to the host.
-8. Refresh `list_applications`, call `describe_application` (which automatically includes live `sqlSchemas` for every `chronolog/sql` topic plus `membership`: the member count, this connection's role, the role a new sign-in gets, and whether it can read), run `query_application`, read-only `query_sql` (or `POST /v1/apps/:appId/sql`), or parallel `query_multiple_applications` across up to 8 opted-in pages, submit the requested command, and verify the materialized result (revisable until the log service settles it) and persistence after reload. Use `topic: "delivery"` for the completion evidence and report the actual running process and how to resume the workspace's saved device stores.
+8. Refresh `list_tendrils`, call `describe_application` (which automatically includes live `sqlSchemas` for every `chronolog/sql` topic plus `membership`: the member count, this connection's role, the role a new sign-in gets, and whether it can read), run `query_application`, read-only `query_sql` (or `POST /v1/apps/:appId/sql`), or parallel `query_multiple_applications` across up to 8 opted-in pages, submit the requested command, and verify the materialized result (revisable until the log service settles it) and persistence after reload. Use `topic: "delivery"` for the completion evidence and report the actual running process and how to resume the workspace's saved device stores.
 
 ## Use browser observations
 
@@ -291,8 +291,8 @@ commands (`page_proc_*`, `page_vfs_write`, `page_proposal_open`,
 declared `input`, for example `{"applicationId":"…","input":{"pid":"watcher","data":"refresh"}}`.
 Pass `topic` if it differs from the default, and the public `route` name if
 multiple approved routes match. Writes simulate until you add `preview:false`
-and a stable `operationId`. Fork handles and environment installation stay local.
-builds require the local attachment.
+and a stable `operationId`. Fork handles and environment installation require
+the local attachment.
 
 #### Wait for the owner with an MCP task
 
