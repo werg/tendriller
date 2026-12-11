@@ -126,6 +126,26 @@ function toMountPath(raw) {
   return vfs === '/' ? '/mnt' : `/mnt${vfs}`;
 }
 
+/**
+ * A proposal's staging tree mirrors its appDir, so a target nested under appDir is staged at its
+ * relative path, not at `<stagingDir>/<file name>`. The window manager keeps only `targetPath` and
+ * `stagingDir`, so `proposal.json` in the staging tree names the staged file for Accept.
+ */
+const PROPOSAL_MANIFEST = 'proposal.json';
+const PROPOSAL_MANIFEST_FORMAT = 'tendriller-studio-proposal/v1';
+
+async function stagedTargetPath(session, proposal, vfsTopic) {
+  if (!proposal.stagingDir) return proposal.stagedPath ?? null;
+  const dir = normalizeVfsPath(proposal.stagingDir);
+  let manifest = null;
+  try { manifest = JSON.parse((await readVfsText(session, `${dir}/${PROPOSAL_MANIFEST}`, vfsTopic)) ?? ''); } catch { /* older proposal */ }
+  const staged = typeof manifest?.stagedPath === 'string' ? normalizeVfsPath(manifest.stagedPath) : null;
+  if (manifest?.format === PROPOSAL_MANIFEST_FORMAT && manifest.targetPath === proposal.targetPath
+      && staged?.startsWith(`${dir}/`) && !staged.split('/').includes('..')) return staged;
+  // Proposals staged before the manifest, and Agent Studio's own, keep the target's file name at the root.
+  return `${dir}/${proposal.targetPath?.split('/').pop() || 'page.tsx'}`;
+}
+
 async function readVfsText(session, path, vfsTopic = 'vfs') {
   const norm = normalizeVfsPath(path);
   const chunks = [];
@@ -306,8 +326,7 @@ export async function runStudioTool(session, key, args, { signal } = {}) {
     if (!proposal) throw fail('proposal_not_found', `Proposal "${args.proposalId}" not found.`);
 
     if (args.decision === 'accept') {
-      const targetFile = proposal.targetPath?.split('/').pop() || 'page.tsx';
-      const stagedPath = proposal.stagingDir ? `${proposal.stagingDir}/${targetFile}` : proposal.stagedPath;
+      const stagedPath = await stagedTargetPath(session, proposal, vfsTopic);
       const stagedText = stagedPath ? await readVfsText(session, stagedPath, vfsTopic) : null;
       if (stagedText === null) throw fail('proposal_staged_missing', `Staged file missing: ${stagedPath}`);
       await writeVfsFile(session, proposal.targetPath, stagedText, {
@@ -371,6 +390,9 @@ export async function runStudioTool(session, key, args, { signal } = {}) {
     await writeVfsFile(session, stagedPath, args.content, { vfsTopic, domain });
   }
   await writeVfsFile(session, diffPath, diff || '(no textual diff)', { vfsTopic, domain, mediaType: 'text/plain' });
+  await writeVfsFile(session, `${stagingDir}/${PROPOSAL_MANIFEST}`, JSON.stringify({ format: PROPOSAL_MANIFEST_FORMAT, targetPath, stagedPath }), {
+    vfsTopic, domain, mediaType: 'application/json',
+  });
 
   await sendPresence(session, { phase: 'compiling', label, summary: 'Compiling with /pkg/tendril-build (Oxc Wasm)…', targetPath });
   signal?.throwIfAborted();
