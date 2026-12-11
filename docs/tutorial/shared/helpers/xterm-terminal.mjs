@@ -18,7 +18,7 @@ function ensureXtermStyles(doc) {
   if (!doc?.head || doc.getElementById(XTERM_STYLE_ID)) return;
   const style = doc.createElement('style');
   style.id = XTERM_STYLE_ID;
-  style.textContent = `${xtermCss}\n.xt-wrap{display:grid;grid-template-rows:1fr auto auto;height:100%;min-height:0;background:#070a10}.xt-host{position:relative;min-height:0;overflow:hidden;padding:.3rem .4rem}.xt-sr-screen{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);white-space:pre-wrap;pointer-events:none}.xt-hint{padding:.2rem .7rem;font:11.5px/1.35 ui-monospace,SFMono-Regular,Menlo,monospace;color:#22d3ee;background:#0f172a;border-top:1px solid #27344a}.xt-input-row{display:flex;align-items:center;gap:.4rem;padding:.35rem .55rem;border-top:1px solid #27344a;background:#0c111b;font:12.5px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace}.xt-prompt{color:#34d399;white-space:nowrap;font-weight:600}.xt-input{flex:1;border:none;background:transparent;color:#f1f5f9;padding:.15rem .2rem;outline:none;font:inherit}`;
+  style.textContent = `${xtermCss}\n.xt-wrap{display:grid;grid-template-rows:1fr auto auto;height:100%;min-height:0;background:#070a10;position:relative}.xt-wrap.xt-drop-active{outline:2px dashed #38bdf8;outline-offset:-3px}.xt-host{position:relative;min-height:0;overflow:hidden;padding:.3rem .4rem}.xt-sr-screen{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);white-space:pre-wrap;pointer-events:none}.xt-hint{padding:.2rem .7rem;font:11.5px/1.35 ui-monospace,SFMono-Regular,Menlo,monospace;color:#22d3ee;background:#0f172a;border-top:1px solid #27344a}.xt-input-row{display:flex;align-items:center;gap:.4rem;padding:.35rem .55rem;border-top:1px solid #27344a;background:#0c111b;font:12.5px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace}.xt-prompt{color:#34d399;white-space:nowrap;font-weight:600}.xt-input{flex:1;border:none;background:transparent;color:#f1f5f9;padding:.15rem .2rem;outline:none;font:inherit}`;
   doc.head.appendChild(style);
 }
 
@@ -54,6 +54,8 @@ export function createXtermTerminal(container, {
   onComplete = null,
   onInterrupt = null,
   onResize = null,
+  onOpenPath = null,
+  onDropFiles = null,
 } = {}) {
   const doc = container.ownerDocument ?? document;
   ensureXtermStyles(doc);
@@ -131,6 +133,77 @@ export function createXtermTerminal(container, {
   const fitAddon = new FitAddon();
   term.loadAddon(fitAddon);
   term.open(host);
+
+  // Clickable file paths (`/shared/...`, `/mnt/shared/...`) and HTTP(S) URLs
+  const LINK_RE = /(?:https?:\/\/[^\s"'<>()]+|\/(?:mnt\/)?shared\/[A-Za-z0-9._/@-]+)/gu;
+  const linkProvider = typeof term.registerLinkProvider === 'function' ? term.registerLinkProvider({
+    provideLinks(lineNumber, callback) {
+      const line = term.buffer.active.getLine(lineNumber - 1);
+      if (!line) { callback(undefined); return; }
+      const text = line.translateToString(true);
+      const links = [];
+      LINK_RE.lastIndex = 0;
+      let match;
+      while ((match = LINK_RE.exec(text)) !== null) {
+        const value = match[0];
+        const startX = match.index + 1;
+        const endX = startX + value.length - 1;
+        links.push({
+          text: value,
+          range: { start: { x: startX, y: lineNumber }, end: { x: endX, y: lineNumber } },
+          activate(_event, linkText) {
+            if (/^https?:\/\//u.test(linkText)) {
+              window.open(linkText, '_blank', 'noopener,noreferrer');
+            } else if (onOpenPath) {
+              const normalized = linkText.startsWith('/mnt/') ? linkText.slice(4) : linkText;
+              void onOpenPath(normalized);
+            }
+          },
+        });
+      }
+      callback(links.length ? links : undefined);
+    },
+  }) : null;
+
+  // Clipboard Copy (Ctrl+Shift+C / Cmd+C when text selected) & Paste (Ctrl+Shift+V / Cmd+V)
+  term.attachCustomKeyEventHandler(ev => {
+    if (ev.type !== 'keydown') return true;
+    const isCopy = ((ev.ctrlKey && ev.shiftKey) || ev.metaKey) && ev.key.toLowerCase() === 'c';
+    if (isCopy && term.hasSelection()) {
+      const sel = term.getSelection();
+      if (sel && navigator.clipboard?.writeText) void navigator.clipboard.writeText(sel).catch(() => {});
+      return false;
+    }
+    const isPaste = ((ev.ctrlKey && ev.shiftKey) || ev.metaKey) && ev.key.toLowerCase() === 'v';
+    if (isPaste && navigator.clipboard?.readText) {
+      ev.preventDefault();
+      void navigator.clipboard.readText().then(text => {
+        if (!text) return;
+        if (rawKeys && onRawData) void onRawData(text);
+        else { input.value += text.replace(/\r?\n/g, ' '); input.focus(); }
+      }).catch(() => {});
+      return false;
+    }
+    return true;
+  });
+
+  // Drag-and-drop file upload straight into VFS
+  const onDragOver = ev => {
+    if (!onDropFiles) return;
+    ev.preventDefault();
+    wrap.classList.add('xt-drop-active');
+  };
+  const onDragLeave = () => wrap.classList.remove('xt-drop-active');
+  const onDrop = ev => {
+    if (!onDropFiles) return;
+    ev.preventDefault();
+    wrap.classList.remove('xt-drop-active');
+    const dropped = Array.from(ev.dataTransfer?.files ?? []);
+    if (dropped.length) void onDropFiles(dropped);
+  };
+  wrap.addEventListener('dragover', onDragOver);
+  wrap.addEventListener('dragleave', onDragLeave);
+  wrap.addEventListener('drop', onDrop);
 
   let resizeTimer = null;
   let lastCols = 0;
@@ -304,6 +377,10 @@ export function createXtermTerminal(container, {
     destroy() {
       clearTimeout(resizeTimer);
       ro?.disconnect();
+      wrap.removeEventListener('dragover', onDragOver);
+      wrap.removeEventListener('dragleave', onDragLeave);
+      wrap.removeEventListener('drop', onDrop);
+      linkProvider?.dispose();
       dataSub.dispose();
       term.dispose();
     },

@@ -263,6 +263,15 @@ export const EXACT = Object.freeze({
   MACHINE_JET_MUST_BE_SYNCHRONOUS: 'A native machine jet returned a Promise instead of a synchronous result. Machine jets run inside synchronous emulator steps and must return plain values without awaiting.',
   // Live branches (`session.branch({ shared: true })`).
   BRANCH_SHARED_REQUIRES_HOST: 'A shared live branch needs a connected log service host so it can create and replicate its child log. Open a local branch (`shared: false`), or connect the page to its log service first.',
+  // Compute pools, pure build cache and verifiable page builds (session/page-compute.mjs, @chronolog/peer-session/mirror).
+  PAGE_COMPUTE_PRIVATE: 'Compute pools and verified builder workflows only run on public pages so derivation inputs and outputs are never exposed from encrypted domains. Use a public page or disable compute builders on this private page.',
+  COMPUTE_INVALID_INTERVAL: 'The compute worker poll interval must be a finite positive number of milliseconds. Pass a positive intervalMs value and restart the compute worker.',
+  COMPUTE_EMPTY_POOL: 'A compute pool needs at least one target log to watch. Add at least one page log to the compute pool configuration and start it again.',
+  COMPUTE_DUPLICATE_LOG: 'The same page log was listed more than once in the compute pool configuration. List each target log ID once and start the compute worker again.',
+  PRIVATE_INPUT_REFUSED: 'A public pure build derivation refused a salted private input so private content cannot leak into the shared build cache. Use public content inputs or run the build locally without the shared mirror.',
+  BUILD_SIGNER_UNTRUSTED: 'The build cache returned an attestation from a signer that is not in the trusted signers list. Execute the build locally or add the verified builder key to the page policy.',
+  BUILD_UPLOAD_REFUSED: 'The build cache mirror refused the output content subgraph upload. Check mirror permissions and size limits, or keep the build artifacts local to this device.',
+  BUILD_CLAIM_REFUSED: 'The build cache mirror refused the signed derivation attestation claim. Verify that the builder key is authorized to publish claims on the mirror and retry.',
   // Reducers, VM and WASM.
   REPLAY_REDUCER_STUCK: 'A reducer did not finish during replay (it loops or exceeds fuel). The operation is rejected deterministically on every replica; fix the reducer and publish a new version.',
   VM_CALL_UNBOUND: 'Reducer code called a host function that is not bound for this topic. Check the package\'s builtins attenuation.',

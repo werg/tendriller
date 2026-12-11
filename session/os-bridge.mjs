@@ -61,6 +61,7 @@ export function createOsBridge(session, {
 } = {}) {
   const blobCache = new Map(); // key: `${path}:${size}:${hash}` -> objectUrl
   const activeUrls = new Set();
+  const knownDirs = new Set(['/']);
 
   const queryWithView = async (targetTopic, input) => {
     const view = await session.readView();
@@ -75,14 +76,19 @@ export function createOsBridge(session, {
     const clean = normalizeVfsPath(vfsPath);
     const idx = clean.lastIndexOf('/');
     const dir = idx > 0 ? clean.slice(0, idx) : '/';
-    if (dir === '/') return;
+    if (dir === '/' || knownDirs.has(dir)) return;
     const parts = dir.split('/').filter(Boolean);
     let acc = '';
     for (const part of parts) {
       acc += `/${part}`;
+      if (knownDirs.has(acc)) continue;
       const existing = await queryWithView(vfsTopic, { query: 'stat', arguments: { path: acc } }).catch(() => null);
-      if (existing) continue;
+      if (existing) {
+        knownDirs.add(acc);
+        continue;
+      }
       await (await session.write(vfsTopic, 'mkdir', { command: 'mkdir', arguments: { path: acc } })).materialized().catch(() => {});
+      knownDirs.add(acc);
     }
   };
 
@@ -203,23 +209,43 @@ export function createOsBridge(session, {
     };
 
     if (mode === 'ephemeral' || mode === 'auto') {
-      const ownedBranch = branch ?? await session.branch({ domain });
-      try {
-        const beforeVfs = mode === 'auto' ? await ownedBranch.query(vfsTopic, null).catch(() => null) : null;
-        const res = await ownedBranch.submit({ updates });
-        const afterVfs = mode === 'auto' ? await ownedBranch.query(vfsTopic, null).catch(() => null) : null;
+      // Fast path: when no persistent branch handle is requested and `session.simulate` is available,
+      // run directly on the existing warm Worker isolate (1 IPC round-trip, 0 branch create/close).
+      if (!branch && typeof session.simulate === 'function') {
+        const res = await session.simulate({ domain, updates });
+        const accepted = res.accepted ?? (Array.isArray(res.outcomes) && res.outcomes.length > 0 && res.outcomes.every(o => o.outcome === 'accepted'));
         const osState = res.states?.[topic];
         const latest = Array.isArray(osState?.results) ? osState.results[osState.results.length - 1] : null;
         const out = latest?.result ?? null;
         const reason = res.outcomes?.find(o => o.outcome !== 'accepted')?.reason ?? null;
+        const driveCmds = osState?.driveOutput?.commands;
+        const stagedTopics = osState?.staged?.topics;
         const mutated = mode === 'auto' && (
-          beforeVfs?.rootHash !== afterVfs?.rootHash || beforeVfs?.root !== afterVfs?.root
+          (Array.isArray(driveCmds) && driveCmds.length > 0) ||
+          (stagedTopics && typeof stagedTopics === 'object' && Object.keys(stagedTopics).length > 0)
         );
-        if (mode === 'ephemeral' || !mutated || !res.accepted) {
-          return formatResult(res.accepted, out, reason, true);
+        if (mode === 'ephemeral' || !mutated || !accepted) {
+          return formatResult(accepted, out, reason, true);
         }
-      } finally {
-        if (!branch) await ownedBranch.close().catch(() => {});
+      } else {
+        const ownedBranch = branch ?? await session.branch({ domain });
+        try {
+          const beforeVfs = mode === 'auto' ? await ownedBranch.query(vfsTopic, null).catch(() => null) : null;
+          const res = await ownedBranch.submit({ updates });
+          const afterVfs = mode === 'auto' ? await ownedBranch.query(vfsTopic, null).catch(() => null) : null;
+          const osState = res.states?.[topic];
+          const latest = Array.isArray(osState?.results) ? osState.results[osState.results.length - 1] : null;
+          const out = latest?.result ?? null;
+          const reason = res.outcomes?.find(o => o.outcome !== 'accepted')?.reason ?? null;
+          const mutated = mode === 'auto' && (
+            beforeVfs?.rootHash !== afterVfs?.rootHash || beforeVfs?.root !== afterVfs?.root
+          );
+          if (mode === 'ephemeral' || !mutated || !res.accepted) {
+            return formatResult(res.accepted, out, reason, true);
+          }
+        } finally {
+          if (!branch) await ownedBranch.close().catch(() => {});
+        }
       }
     }
 

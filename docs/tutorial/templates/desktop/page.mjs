@@ -8,6 +8,7 @@ import { createChronologView } from '@tendriller/kit/helpers/view-renderer';
 import { createTerminalWidget } from './terminal.mjs';
 import { createCanvasAppView } from './canvas-view.mjs';
 import { createAgentStudio } from './agent-studio.mjs';
+import { createGitViewer, createMarkdownStudio, createSqliteStudio } from './workspace-apps.mjs';
 
 const $ = id => document.getElementById(id);
 const OS_TOPIC = 'os/desktop';
@@ -155,6 +156,16 @@ const boot = async () => {
       historyKey: `desktop-shell:${configuration.pageId}:${win.isLocal ? 'local' : 'shared'}`,
       placeholder: win.isLocal ? 'Local branch shell (0 shared facts)…' : 'Shared os/desktop shell (auto-ephemeral reads)…',
       prompt: () => `${win.isLocal ? 'local' : 'shared'}:${cwd}$`,
+      onOpenPath: path => void openFileInWorkspace(path),
+      onDropFiles: async files => {
+        for (const f of files) {
+          const safe = f.name.replace(/[^A-Za-z0-9._-]/gu, '_');
+          const dest = `/shared/assets/${safe}`;
+          await os.importFile(f, dest);
+          term.appendBlock({ text: `\x1b[32m✓ Uploaded ${f.name} -> /mnt${dest} (${f.size} B)\x1b[0m` });
+        }
+        await live.refresh();
+      },
       onComplete: async prefix => {
         const lastSpace = prefix.lastIndexOf(' ');
         const token = prefix.slice(lastSpace + 1);
@@ -516,6 +527,19 @@ const boot = async () => {
           getSnapshot: () => snapshot,
           shortWho,
           onRefresh: () => live.refresh(),
+          onOpenFile: path => void openFileInWorkspace(path),
+        });
+        else if (win.kind === 'sqlite-studio') controller = createSqliteStudio(body, { os });
+        else if (win.kind === 'git-viewer') controller = createGitViewer(body, { os });
+        else if (win.kind === 'markdown-studio') controller = createMarkdownStudio(body, {
+          os,
+          initialPath: win.path || '/shared/notes.txt',
+          onOpenInTuiEdit: canWrite() && snapshot.wm?.apps?.['tui-edit']
+            ? async filePath => {
+              const pid = await launchProcApp('tui-edit', { kind: 'tui', tty: { cols: 80, rows: 24, raw: true } });
+              if (pid) await os.job.deliver(pid, { kind: 'stdin', data: `open /mnt${filePath}\n`, step: true }).catch(() => {});
+            }
+            : null,
         });
         else if (win.kind === 'editor') controller = mountEditorBody(win, body);
         else controller = mountProcsBody(body);
@@ -558,7 +582,7 @@ const boot = async () => {
 
   async function launchProcApp(appName, { kind, tty = null }) {
     const appSpec = snapshot.wm?.apps?.[appName];
-    if (!appSpec) return;
+    if (!appSpec) return null;
     const prefix = appName.split('-')[0];
     const pid = `${prefix}-${crypto.randomUUID().slice(0, 5)}`;
     const id = `win-${pid}`;
@@ -566,6 +590,26 @@ const boot = async () => {
     await os.job.spawn({ pid, descriptorRef: appSpec.descriptorRef, tty });
     await live.refresh();
     await wmCommand('openWindow', { id, title: `${appName}:${pid}`, kind, appName, pid });
+    return pid;
+  }
+
+  function openLocalWorkspaceApp(id, title, kind, extra = {}) {
+    localWindows.set(id, { id, title, kind, ...extra });
+    localFocusedId = id;
+    syncWindows();
+    renderStatus();
+  }
+
+  async function openFileInWorkspace(filePath) {
+    const clean = filePath.startsWith('/mnt/') ? filePath.slice(4) : filePath;
+    const id = 'local-markdown';
+    if (localWindows.has(id) && mounted.get(id)?.controller?.openPath) {
+      localFocusedId = id;
+      syncWindows();
+      await mounted.get(id).controller.openPath(clean);
+      return;
+    }
+    openLocalWorkspaceApp(id, `Preview · ${clean.split('/').pop()}`, 'markdown-studio', { path: clean });
   }
 
   $('open-studio').onclick = () => {
@@ -590,22 +634,132 @@ const boot = async () => {
   $('open-tui-edit').onclick = () => void launchProcApp('tui-edit', { kind: 'tui', tty: { cols: 80, rows: 24, raw: true } });
   $('open-canvas').onclick = () => void launchProcApp('canvas-paint', { kind: 'canvas' });
   $('open-life').onclick = () => void launchProcApp('life-sim', { kind: 'canvas' });
+  $('open-sqlite').onclick = () => openLocalWorkspaceApp('local-sqlite', 'SQLite Studio (/pkg/sqlite3)', 'sqlite-studio');
+  $('open-git').onclick = () => openLocalWorkspaceApp('local-git', 'CAS Git Viewer (/shared/app)', 'git-viewer');
+  $('open-markdown').onclick = () => void openFileInWorkspace('/shared/notes.txt');
   $('open-editor').onclick = () => {
     const id = `ed-${crypto.randomUUID().slice(0, 6)}`;
     localFocusedId = id;
     void wmCommand('openWindow', { id, title: 'Code & Build (Oxc Wasm)', kind: 'editor', path: '/shared/app/page.tsx' });
   };
   $('open-procs').onclick = () => {
-    const id = 'local-procs';
-    localWindows.set(id, { id, title: 'Process Manager (procs)', kind: 'procs' });
-    localFocusedId = id;
-    syncWindows();
-    renderStatus();
+    openLocalWorkspaceApp('local-procs', 'Process Manager (procs)', 'procs');
   };
   $('layout-toggle').onclick = () => {
     const next = snapshot.wm?.layout === 'focus' ? 'grid' : 'focus';
     void wmCommand('setLayout', { layout: next });
   };
+
+  // --- Quick Command Palette (Ctrl+K / Cmd+K) & Ctrl/Cmd+1..9 window switcher ---
+  const paletteEl = $('cmd-palette');
+  const paletteInput = $('palette-input');
+  const paletteList = $('palette-list');
+  let paletteItems = [];
+  let paletteIdx = 0;
+
+  async function buildPaletteItems() {
+    const items = [
+      { cat: 'App', label: 'Agent Studio (Live Edits & Preview)', hint: 'shared', run: () => $('open-studio').click(), disabled: $('open-studio').disabled },
+      { cat: 'App', label: 'SQLite Studio (/pkg/sqlite3)', hint: 'local', run: () => $('open-sqlite').click() },
+      { cat: 'App', label: 'CAS Git History & Diff Viewer', hint: 'local', run: () => $('open-git').click() },
+      { cat: 'App', label: 'Markdown & Code Split Preview', hint: 'local', run: () => $('open-markdown').click() },
+      { cat: 'App', label: 'Data Explorer (chronolog-view/v1)', hint: 'wasm', run: () => $('open-data').click(), disabled: $('open-data').disabled },
+      { cat: 'App', label: 'Local Branch Shell (xterm.js)', hint: '0 facts', run: () => $('open-local-shell').click() },
+      { cat: 'App', label: 'Shared Shell (os/desktop)', hint: 'auto', run: () => $('open-shared-shell').click(), disabled: $('open-shared-shell').disabled },
+      { cat: 'App', label: 'TUI REPL (Asyncify WASI)', hint: 'wasm', run: () => $('open-tui').click(), disabled: $('open-tui').disabled },
+      { cat: 'App', label: 'TUI Edit (VT100 Editor)', hint: 'wasm', run: () => $('open-tui-edit').click(), disabled: $('open-tui-edit').disabled },
+      { cat: 'App', label: 'Canvas Paint (O(1) CoW Fork)', hint: 'wasm', run: () => $('open-canvas').click(), disabled: $('open-canvas').disabled },
+      { cat: 'App', label: 'Game of Life (Deterministic Canvas)', hint: 'wasm', run: () => $('open-life').click(), disabled: $('open-life').disabled },
+      { cat: 'App', label: 'Process Manager (procs)', hint: 'local', run: () => $('open-procs').click() },
+      { cat: 'Layout', label: `Switch Layout -> ${snapshot.wm?.layout === 'focus' ? 'Split Grid' : 'Single Focus'}`, hint: 'wm', run: () => $('layout-toggle').click(), disabled: $('layout-toggle').disabled },
+    ].filter(i => !i.disabled);
+
+    const allWins = [
+      ...(snapshot.wm?.list ?? []).map(w => ({ ...w, isLocal: false })),
+      ...[...localWindows.values()].map(w => ({ ...w, isLocal: true })),
+    ];
+    allWins.forEach((w, idx) => {
+      items.push({ cat: 'Window', label: w.title, hint: idx < 9 ? `⌘${idx + 1}` : w.kind, run: () => focusAnyWindow(w) });
+    });
+
+    try {
+      const files = await os.tree('/shared').walk(3);
+      for (const f of files) {
+        if (f.kind === 'file') {
+          items.push({ cat: 'File', label: f.path, hint: `${f.size} B`, run: () => void openFileInWorkspace(f.path) });
+        }
+      }
+    } catch {}
+    return items;
+  }
+
+  function renderPalette() {
+    const q = paletteInput.value.trim().toLowerCase();
+    const filtered = q
+      ? paletteItems.filter(i => `${i.cat} ${i.label} ${i.hint}`.toLowerCase().includes(q))
+      : paletteItems;
+    paletteIdx = Math.max(0, Math.min(paletteIdx, filtered.length - 1));
+    paletteList.replaceChildren(...filtered.slice(0, 24).map((item, idx) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `palette-item${idx === paletteIdx ? ' selected' : ''}`;
+      const cat = document.createElement('span');
+      cat.className = 'palette-cat';
+      cat.textContent = item.cat;
+      const lbl = document.createElement('span');
+      lbl.textContent = item.label;
+      const hint = document.createElement('span');
+      hint.className = 'palette-hint';
+      hint.textContent = item.hint;
+      btn.append(cat, lbl, hint);
+      btn.onclick = () => { closePalette(); item.run(); };
+      return btn;
+    }));
+  }
+
+  async function openPalette() {
+    paletteEl.hidden = false;
+    paletteInput.value = '';
+    paletteIdx = 0;
+    paletteItems = await buildPaletteItems();
+    renderPalette();
+    paletteInput.focus();
+  }
+
+  function closePalette() {
+    paletteEl.hidden = true;
+  }
+
+  $('open-palette').onclick = () => void openPalette();
+  paletteEl.addEventListener('click', ev => { if (ev.target === paletteEl) closePalette(); });
+  paletteInput.addEventListener('input', () => { paletteIdx = 0; renderPalette(); });
+  paletteInput.addEventListener('keydown', ev => {
+    if (ev.key === 'Escape') { ev.preventDefault(); closePalette(); return; }
+    const buttons = paletteList.querySelectorAll('.palette-item');
+    if (ev.key === 'ArrowDown') { ev.preventDefault(); paletteIdx = Math.min(buttons.length - 1, paletteIdx + 1); renderPalette(); }
+    else if (ev.key === 'ArrowUp') { ev.preventDefault(); paletteIdx = Math.max(0, paletteIdx - 1); renderPalette(); }
+    else if (ev.key === 'Enter' && buttons[paletteIdx]) { ev.preventDefault(); buttons[paletteIdx].click(); }
+  });
+
+  window.addEventListener('keydown', ev => {
+    if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'k') {
+      ev.preventDefault();
+      if (paletteEl.hidden) void openPalette();
+      else closePalette();
+      return;
+    }
+    if ((ev.ctrlKey || ev.metaKey) && /^[1-9]$/u.test(ev.key)) {
+      const idx = Number(ev.key) - 1;
+      const allWins = [
+        ...(snapshot.wm?.list ?? []).map(w => ({ ...w, isLocal: false })),
+        ...[...localWindows.values()].map(w => ({ ...w, isLocal: true })),
+      ];
+      if (allWins[idx]) {
+        ev.preventDefault();
+        focusAnyWindow(allWins[idx]);
+      }
+    }
+  });
 
   const live = createLiveView(session, derive, {
     onError(err) { $('status').textContent = `Sync error: ${err?.message ?? err}`; },

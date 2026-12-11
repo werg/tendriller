@@ -30,7 +30,8 @@ import {
   LogService,
 } from '@chronolog/peer-session';
 import { MemoryBytesStore, seedStandardModules } from '@chronolog/peer-session/kernel';
-import { createOs } from '../../../docs/tutorial/templates/commons/wasm-os/src/os.mjs';
+import { importWasmOsModule, resolveWasmArtifactsDir } from '../../../tools/cli/lib/wasm-os-runtime.mjs';
+const { createOs } = await importWasmOsModule('os.mjs');
 import {
   buildPageOnSandbox,
   installSandboxBuilder,
@@ -50,7 +51,7 @@ import {
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const execute = promisify(execFile);
 const PORT = Number(process.env.SANDBOX_E2E_PORT ?? 8797);
-const BUILDER_WASM_PATH = resolve(root, 'docs/tutorial/templates/commons/wasm-os/artifacts/tendril-build.wasm');
+const BUILDER_WASM_PATH = resolve(resolveWasmArtifactsDir(), 'tendril-build.wasm');
 
 setGlobalDispatcher(createLocalDispatcher());
 

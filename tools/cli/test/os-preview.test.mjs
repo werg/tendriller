@@ -4,7 +4,9 @@ import { readFile } from 'node:fs/promises';
 import { createLog, createLogIdentity, LogApplicationSession, LogService } from '@chronolog/peer-session';
 import { MemoryBytesStore, seedStandardModules } from '@chronolog/peer-session/kernel';
 import { installSandboxBuilder, installTendrillerSdkPackage } from '@tendriller/core/sandbox-build';
-import { createOs, runOnOs } from '../../../docs/tutorial/templates/commons/wasm-os/src/os.mjs';
+import { join } from 'node:path';
+import { importWasmOsModule, resolveWasmArtifactsDir } from '../lib/wasm-os-runtime.mjs';
+const { createOs, runOnOs } = await importWasmOsModule('os.mjs');
 import { handleStdioMcpMessage } from '../lib/mcp-stdio.mjs';
 
 test('shell preview through stdio reviews and publishes only an exact, public, non-default tree', async t => {
@@ -21,7 +23,7 @@ test('shell preview through stdio reviews and publishes only an exact, public, n
   await app.session.bindTopic({ domain: 'os', topic: 'vfs', module: imports['chronolog/vfs'], imports });
   await app.sync();
   await createOs(app, { name: 'dev' });
-  const builder = new URL('../../../docs/tutorial/templates/commons/wasm-os/artifacts/tendril-build.wasm', import.meta.url);
+  const builder = join(resolveWasmArtifactsDir(), 'tendril-build.wasm');
   await installSandboxBuilder(app, { topic: 'os/dev', wasmBytes: await readFile(builder) });
   await installTendrillerSdkPackage(app, { topic: 'os/dev' });
   const run = cmd => runOnOs(app, { name: 'dev', cmd, ephemeral: 'never', attest: false });
