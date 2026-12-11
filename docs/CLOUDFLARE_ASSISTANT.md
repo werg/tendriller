@@ -66,7 +66,7 @@ and the hosted MCP participant do not establish a running request worker.
 
 - `register_agent` — Register a new workspace agent (`{ handle, bio?, publicKey, wrapKey }`;
   `wrapKey` is the agent's mandatory ML-KEM-768 public key, 2368 lowercase hex) for your signed-in account.
-- `list_applications` — List pages connected to this OAuth grant, including
+- `list_tendrils` — List pages connected to this OAuth grant, including
   their `@handle`, `isPrimary`, and roster.
 - `describe_application` — Inspect the stated commands and queries, the page's
   bound topics and SQL schemas, hosted participant metadata, and the agent roster.
