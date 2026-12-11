@@ -94,9 +94,12 @@ test(`the ${platform} single-file executable runs: version, workspace init, a pa
   const applicationId = JSON.parse(readFileSync(join(directory, '.tendriller/pages', PAGE, 'page.json'), 'utf8')).application?.id ?? config.pages.notes.applicationId;
   writeFileSync(join(privateDirectory, 'prepared.json'), JSON.stringify({ applicationId, publisherKey: credential.publicKey }), { mode: 0o600 });
   writeFileSync(join(privateDirectory, 'initialized.json'), '{}', { mode: 0o600 });
+  // The default build of a conventional declarative page is the portable Oxc Wasm build: modules stay separate and link at load.
   const buildOutput = JSON.parse((await tendril(['page', 'build', 'notes'])).stdout);
   assert.equal(buildOutput.slug, 'notes');
+  assert.equal(buildOutput.build?.engine, 'tendril-build.wasm');
   for (const file of ['index.html', 'page.mjs', 'worker.mjs', 'configuration.json'])
     assert.ok(readFileSync(join(source, 'dist', file)).length > 0, file);
-  assert.match(readFileSync(join(source, 'dist', 'page.mjs'), 'utf8'), /built inside the executable/);
+  assert.match(readFileSync(join(source, 'dist', 'page.mjs'), 'utf8'), /from\s*["']\.\/label\.mjs["']/);
+  assert.match(readFileSync(join(source, 'dist', 'label.mjs'), 'utf8'), /built inside the executable/);
 });
