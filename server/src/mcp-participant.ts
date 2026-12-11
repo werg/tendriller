@@ -43,6 +43,7 @@ import { handleRoutineWake, removeRoutineWake, routineWakeStatus } from './routi
 import { notifySetupChanged } from './setup-watch';
 import type { Tendril } from './tendril';
 import { canConsumeMcpCall, getAccountEntitlements, quotaError, recordAccountUsage } from './billing/entitlements';
+import { cancelOwnerWait, checkOwnerWait, startOwnerWait, WAIT_CANCEL_METHOD, WAIT_CHECK_METHOD, WAIT_TOOL } from './mcp-wait';
 
 interface McpConnectionRow {
   grant_id: string;
@@ -398,6 +399,14 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
     }
   };
 
+  // A wait task's poll (`tasks/get`) or cancel (`tasks/cancel`, mcp-wait.ts): envelope reads / memo
+  // updates only, not metered (a client polls every few seconds for up to a week; wait_for_owner was)
+  if (method === WAIT_CHECK_METHOD || method === WAIT_CANCEL_METHOD) {
+    await checkGrant('applications:read');
+    if (!caps.read) throw new HttpError(403, 'read_not_permitted');
+    return json({ value: method === WAIT_CHECK_METHOD ? await checkOwnerWait(t, params) : await cancelOwnerWait(t, params) });
+  }
+
   // Preserve the trusted admission decision across OAuth checks and serialized work.
   // A grant that expires or is revoked while this call waits must not turn an
   // already-admitted complimentary call into billable usage.
@@ -523,6 +532,13 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
           ...new Set(computer.map(({ name }) => name))],
       },
     });
+  }
+
+  if (method === WAIT_TOOL) {
+    await checkGrant('applications:read');
+    if (!caps.read) throw new HttpError(403, 'read_not_permitted');
+    meterCall();
+    return json({ value: await startOwnerWait(t, params) });
   }
 
   if (!principal.wrapPrivateKey) {

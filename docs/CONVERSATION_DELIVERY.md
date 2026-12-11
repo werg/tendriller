@@ -549,6 +549,38 @@ The host delivery panel exposes forwarding outcomes; `agent_feed` receipts
 and replies expose actual work. Link the two
 in the runbook without presenting one as proof of the other.
 
+## Wait for the owner with an MCP task
+
+A hosted MCP client that offers the
+[MCP tasks extension](https://modelcontextprotocol.io/extensions/tasks/overview)
+on protocol revision `2026-07-28` (Claude's cloud sessions and claude.ai chats
+do) can wait for the page owner without a routine, a token or a push route:
+
+1. The agent calls `wait_for_owner` (with `applicationId` when the connection
+   has several pages). It works even before the owner first opens a new page,
+   returning a task in state `working`.
+2. The client polls `tasks/get` (Tendriller asks every 5 seconds; a cloud
+   client may slow to every 30 seconds on an older task, for up to 7 days).
+   Each poll checks the page log lazily: the page reads only who signed the
+   entries settled after the task's cursor (each envelope's author key, mapped
+   to an account through the log's authority registers) and decrypts nothing.
+3. When the owner or any invited human member writes, the task completes and
+   the idle session wakes with a result naming `applicationId`, the page, and
+   an `after` cursor. Writes by the connection itself (`mcp:<grant>`), granted
+   agents, host keyrings, and uninvited public guests never complete it.
+4. The agent reads `agent_feed`, answers with `agent_message`, and calls
+   `wait_for_owner` again with that `after` cursor, so a write made while it
+   worked answers immediately (`resultType: "complete"`) without starting a new
+   task.
+
+The task id is self-describing and signed with a host secret over the OAuth
+grant, page, cursor and creation time, so it stays answerable on a new
+connection and no other grant can poll it (`-32602`). A removed connection,
+an archived or paranoid page, or a replaced page log fails the task with a
+message; a transient error keeps it working. Latency is about the client's
+poll interval, up to about 30 seconds. A client without the extension gets an
+immediate result (`tasks_unsupported`) instead.
+
 ## Tracked integration boundary
 
 This guide and the setup notice track the host-execution requirement raised in
