@@ -1010,6 +1010,8 @@ it('wait_for_owner answers at once without MCP tasks, and as a task with them th
   await w.ownerWrites();
   const done = await w.settle(taskId);
   expect(done.result).toMatchObject({ resultType: 'complete', taskId, status: 'completed', ttlMs: null });
+  expect(done.result.pollIntervalMs).toBeUndefined();
+  expect(done.result.result.isError).toBe(false);
   const text = done.result.result.content[0].text as string;
   expect(text).toContain(`(${w.f.page.id})`);
   expect(text).toContain('agent_feed');
@@ -1019,15 +1021,23 @@ it('wait_for_owner answers at once without MCP tasks, and as a task with them th
   const next = done.result.result.structuredContent.after as string;
   expect(next).not.toBe(start);
   expect(text).toContain(`after: "${next}"`);
-  // A repeat answers the same
+  // A repeat answers the same, and cancelling a completed task is rejected (-32602)
   const repeat = await w.get(taskId);
   expect(repeat.result).toEqual(done.result);
+  const cancelCompleted = await w.rpc('tasks/cancel', { taskId });
+  expect(cancelCompleted.error?.code).toBe(-32602);
+  expect(cancelCompleted.response.status).toBe(400);
+
+  // Calling wait_for_owner with an older cursor after the owner already wrote completes immediately without creating a task
+  const caughtUp = await w.wait({ after: start });
+  expect(caughtUp.result).toMatchObject({ resultType: 'complete', isError: false, structuredContent: { pageId: w.f.page.id, ownerWrote: true, after: next } });
+  expect(caughtUp.result.content[0].text).toContain('The page owner wrote');
 
   // Waiting again after the returned cursor: working until the next owner write
   const again = await w.wait({ after: next });
   expect(again.result.status).toBe('working');
   expect((await w.get(again.result.taskId)).result.status).toBe('working');
-  // From the old cursor, the owner's write is already there
+  // From the old cursor without tasks, the owner's write is already there
   const old = await w.wait({ after: start }, { tasks: false });
   expect(old.result.structuredContent).toMatchObject({ ownerWrote: true });
   expect(old.result.content[0].text).toContain('The page owner wrote');
@@ -1039,7 +1049,7 @@ it('wait_for_owner answers at once without MCP tasks, and as a task with them th
   expect(bad.result.isError).toBe(true);
 });
 
-it('wait tasks are bound to their grant and page: tampered or foreign ids are unknown, cancel answers, a removed connection fails the task', async t => {
+it('wait tasks are bound to their grant and page: tampered or foreign ids are unknown, cancel persists, a removed connection fails the task', async t => {
   const w = await waitFixture(t);
   const made = await w.wait();
   const taskId = made.result.taskId as string;
@@ -1066,9 +1076,12 @@ it('wait tasks are bound to their grant and page: tampered or foreign ids are un
   expect((await w.get(taskId, other.access_token)).error?.code).toBe(-32602);
   expect((await w.rpc('tasks/cancel', { taskId }, { token: other.access_token })).error?.code).toBe(-32602);
 
-  // Cancel
+  // Cancel persists in the page memo: subsequent tasks/get stays cancelled even after a later owner write
   const cancelled = await w.rpc('tasks/cancel', { taskId });
   expect(cancelled.result).toMatchObject({ resultType: 'complete', taskId, status: 'cancelled', ttlMs: null });
+  expect(cancelled.result.pollIntervalMs).toBeUndefined();
+  await w.ownerWrites();
+  expect((await w.get(taskId)).result).toMatchObject({ resultType: 'complete', taskId, status: 'cancelled', ttlMs: null });
   expect((await w.rpc('tasks/cancel', { taskId: 'nope' })).error?.code).toBe(-32602);
 
   // The owner removes the connection: the task fails with a clear message
@@ -1077,5 +1090,6 @@ it('wait tasks are bound to their grant and page: tampered or foreign ids are un
   expect(gone.status).toBe(200);
   const failed = await w.get(second.result.taskId);
   expect(failed.result).toMatchObject({ resultType: 'complete', status: 'failed', error: { code: -32000, data: { code: 'application_not_connected' } } });
+  expect(failed.result.pollIntervalMs).toBeUndefined();
   expect(failed.result.error.message).toContain('no longer connected');
 });

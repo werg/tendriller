@@ -28,6 +28,8 @@ import type { Tendril } from './tendril';
 export const WAIT_TOOL = 'wait_for_owner';
 /** The page-side method a `tasks/get` asks (never a tool). */
 export const WAIT_CHECK_METHOD = 'wait_for_owner_check';
+/** The page-side method a `tasks/cancel` asks (never a tool). */
+export const WAIT_CANCEL_METHOD = 'wait_for_owner_cancel';
 export const TASKS_EXTENSION = 'io.modelcontextprotocol/tasks';
 export const CLIENT_CAPABILITIES_META = 'io.modelcontextprotocol/clientCapabilities';
 export const WAIT_POLL_MS = 5_000;
@@ -80,6 +82,7 @@ export interface WaitTask { readonly taskId: string; readonly pageId: string; re
 
 /** A task id for `grant` waiting on `pageId` after `cursor`. */
 export async function signWaitTask(env: Env, grant: string, pageId: string, cursor: string, createdAt: number): Promise<WaitTask> {
+  if (!Number.isSafeInteger(createdAt) || createdAt < 0) throw new HttpError(400, 'invalid_arguments', 'Invalid task creation timestamp.');
   const body = `tw1.${pageId}.${createdAt.toString(36)}.${cursor}`;
   const taskId = `${body}.${await mac(env, grant, body)}`;
   if (taskId.length > TASK_ID_MAX || !TASK_ID_RE.test(taskId)) {
@@ -95,16 +98,19 @@ export async function openWaitTask(env: Env, grant: string, taskId: unknown): Pr
   if (!match || !keyMaterial(env)) return null;
   const body = taskId.slice(0, taskId.lastIndexOf('.'));
   const expected = await mac(env, grant, body);
+  if (expected.length !== match[4]!.length) return null;
   let diff = 0;
   for (let i = 0; i < expected.length; i++) diff |= expected.charCodeAt(i) ^ match[4]!.charCodeAt(i);
   if (diff !== 0) return null;
   const createdAt = parseInt(match[2]!, 36);
-  if (!Number.isSafeInteger(createdAt)) return null;
+  if (!Number.isSafeInteger(createdAt) || createdAt < 0 || match[2] !== createdAt.toString(36)) return null;
   return { taskId, pageId: match[1]!, createdAt, cursor: match[3]! };
 }
 
 /** An unknown task: JSON-RPC -32602, as the tasks extension reads it. */
 export const unknownTask = () => new HttpError(400, 'unknown_task', 'Unknown task.', { rpcCode: -32602 });
+/** Cancelling a task that already finished: JSON-RPC -32602. */
+export const taskTerminal = () => new HttpError(400, 'task_terminal', 'Cannot cancel a task that has already completed.', { rpcCode: -32602 });
 
 // ── Cursor (page) ──
 
@@ -135,16 +141,14 @@ function decodeCursor(cursor: string, domains: number): Cursor | null {
     do {
       if (i >= bytes.length || scale > 2 ** 49) return null;
       b = bytes[i++]!;
+      if (scale > 1 && b === 0) return null;
       value += (b & 127) * scale;
+      if (!Number.isSafeInteger(value)) return null;
       scale *= 128;
     } while (b & 128);
     positions.push(value - 1);
   }
   return positions.length === domains ? { tag, positions } : null;
-}
-
-async function logTip(t: Tendril, logId: string, domains: readonly string[]): Promise<string> {
-  return encodeCursor(await logTag(logId), domains.map(d => lastLogPosition(t, logId, d)));
 }
 
 function pageName(t: Tendril): string {
@@ -159,47 +163,65 @@ function requireLog(t: Tendril): string {
 
 /**
  * The tool's page-side start: the cursor to wait after (`after` when it is this log's, else the
- * log's tip), and whether the owner already wrote after it (for clients without tasks).
+ * log's tip), and whether the owner already wrote after it.
  */
 export async function startOwnerWait(t: Tendril, params: Record<string, unknown>) {
   const logId = requireLog(t);
   const domains = await logDomains(t, logId);
   const tag = await logTag(logId);
   let cursor: string | null = null;
+  let afterPositions: number[] | null = null;
   if (params.after !== undefined) {
     if (typeof params.after !== 'string' || !CURSOR_RE.test(params.after)) throw new HttpError(400, 'invalid_arguments', '`after` must be a cursor from wait_for_owner.');
     const decoded = decodeCursor(params.after, domains.length);
     if (!decoded) throw new HttpError(400, 'invalid_arguments', '`after` is not a cursor of this page.');
     // A cursor of a replaced log waits from now
-    if (decoded.tag === tag) cursor = params.after;
+    if (decoded.tag === tag) {
+      cursor = params.after;
+      afterPositions = decoded.positions;
+    }
   }
-  cursor ??= await logTip(t, logId, domains);
-  const found = await firstOwnerWrite(t, logId, domains, decodeCursor(cursor, domains.length)!.positions, SCAN_MAX);
+  if (cursor === null || afterPositions === null) {
+    cursor = encodeCursor(tag, domains.map(d => lastLogPosition(t, logId, d)));
+    return { pageId: t.tid, name: pageName(t), after: cursor, ownerWrote: false };
+  }
+  const found = await firstOwnerWrite(t, logId, domains, afterPositions, SCAN_MAX);
   return {
     pageId: t.tid,
     name: pageName(t),
     after: cursor,
     ownerWrote: found.write !== null,
-    ...(found.write !== null ? { next: await logTip(t, logId, domains) } : {}),
+    ...(found.write !== null ? { next: encodeCursor(tag, domains.map(d => lastLogPosition(t, logId, d))) } : {}),
   };
 }
 
 async function firstOwnerWrite(t: Tendril, logId: string, domains: readonly string[], after: readonly number[], max: number) {
-  const scan = scanAuthors(t, logId, domains, after, max);
-  const isOwner = scan.authors.length ? await ownerKeyTest(t) : null;
-  const write = isOwner ? scan.authors.find(a => isOwner(a.key)) ?? null : null;
-  return { write, positions: scan.positions, truncated: scan.truncated };
+  // Fast path on idle polls: avoid loading authority registers when no domain has moved past `after`.
+  const hasNewEntries = domains.some((d, i) => lastLogPosition(t, logId, d) > (after[i] ?? -1));
+  if (!hasNewEntries) return { write: null, positions: domains.map((_, i) => after[i] ?? -1), truncated: false };
+  const isOwner = await ownerKeyTest(t);
+  const scan = scanAuthors(t, logId, domains, after, max, isOwner ?? undefined);
+  return { write: scan.matched, positions: scan.positions, truncated: scan.truncated };
 }
 
 interface Memo {
   readonly touched: number;
   readonly positions: number[];
   readonly done: { readonly at: number; readonly mark: string; readonly next: string; readonly name: string } | null;
+  readonly cancelledAt?: number;
+}
+
+function saveMemo(t: Tendril, memos: Record<string, Memo>, memoKey: string, next: Memo, now: number) {
+  const kept = Object.entries({ ...memos, [memoKey]: next })
+    .filter(([, m]) => m.touched > now - MEMO_TTL_MS)
+    .sort(([, a], [, b]) => b.touched - a.touched)
+    .slice(0, MEMO_MAX);
+  t.db.set(MEMO_KEY, Object.fromEntries(kept));
 }
 
 /**
  * One `tasks/get` of a wait task, page side: whether a device of the owner's account has written
- * after the task's cursor. A completion is kept (memo) and answered again unchanged.
+ * after the task's cursor. A completion or cancellation is kept (memo) and answered again unchanged.
  */
 export async function checkOwnerWait(t: Tendril, params: Record<string, unknown>) {
   const cursor = typeof params.cursor === 'string' && CURSOR_RE.test(params.cursor) ? params.cursor : null;
@@ -207,33 +229,49 @@ export async function checkOwnerWait(t: Tendril, params: Record<string, unknown>
   if (!cursor || !memoKey) throw new HttpError(400, 'invalid_arguments');
   const logId = requireLog(t);
   const domains = await logDomains(t, logId);
+  const tag = await logTag(logId);
   const decoded = decodeCursor(cursor, domains.length);
-  if (!decoded || decoded.tag !== await logTag(logId)) {
+  if (!decoded || decoded.tag !== tag) {
     throw new HttpError(409, 'wait_log_replaced', 'The page log this task waited on was replaced. Call wait_for_owner again.');
   }
   const now = t.now();
   const memos = t.db.get<Record<string, Memo>>(MEMO_KEY, {});
   const memo = memos[memoKey];
-  const keep = (next: Memo) => {
-    const kept = Object.entries({ ...memos, [memoKey]: next })
-      .filter(([, m]) => m.touched > now - MEMO_TTL_MS)
-      .sort(([, a], [, b]) => b.touched - a.touched)
-      .slice(0, MEMO_MAX);
-    t.db.set(MEMO_KEY, Object.fromEntries(kept));
-  };
   if (memo?.done) {
-    if (now - memo.touched > 60_000) keep({ ...memo, touched: now });
+    if (now - memo.touched > 60_000) saveMemo(t, memos, memoKey, { ...memo, touched: now }, now);
     return { status: 'completed' as const, pageId: t.tid, ...memo.done };
+  }
+  if (memo?.cancelledAt !== undefined) {
+    if (now - memo.touched > 60_000) saveMemo(t, memos, memoKey, { ...memo, touched: now }, now);
+    return { status: 'cancelled' as const, pageId: t.tid, at: memo.cancelledAt };
   }
   const from = memo && memo.positions.length === domains.length ? memo.positions : decoded.positions;
   const found = await firstOwnerWrite(t, logId, domains, from, SCAN_MAX);
   if (found.write) {
-    const done = { at: now, mark: `${found.write.domain}:${found.write.position}`, next: await logTip(t, logId, domains), name: pageName(t) };
-    keep({ touched: now, positions: found.positions, done });
+    const done = { at: now, mark: `${found.write.domain}:${found.write.position}`, next: encodeCursor(tag, domains.map(d => lastLogPosition(t, logId, d))), name: pageName(t) };
+    saveMemo(t, memos, memoKey, { touched: now, positions: found.positions, done }, now);
     return { status: 'completed' as const, pageId: t.tid, ...done };
   }
-  if (!memo || found.positions.some((p, i) => p !== from[i]) || now - memo.touched > 60_000) keep({ touched: now, positions: found.positions, done: null });
+  if (!memo || found.positions.some((p, i) => p !== from[i]) || now - memo.touched > 60_000) {
+    saveMemo(t, memos, memoKey, { touched: now, positions: found.positions, done: null }, now);
+  }
   return { status: 'working' as const, pageId: t.tid, name: pageName(t), behind: found.truncated };
+}
+
+/**
+ * One `tasks/cancel` of a wait task, page side: persists cancellation in the memo so later
+ * `tasks/get` polls stay cancelled, and preserves an already-completed task as terminal.
+ */
+export async function cancelOwnerWait(t: Tendril, params: Record<string, unknown>) {
+  const memoKey = typeof params.task === 'string' && /^[0-9a-f]{32}$/u.test(params.task) ? params.task : null;
+  if (!memoKey) throw new HttpError(400, 'invalid_arguments');
+  const now = t.now();
+  const memos = t.db.get<Record<string, Memo>>(MEMO_KEY, {});
+  const memo = memos[memoKey];
+  if (memo?.done) return { status: 'completed' as const, pageId: t.tid, ...memo.done };
+  if (memo?.cancelledAt !== undefined) return { status: 'cancelled' as const, pageId: t.tid, at: memo.cancelledAt };
+  saveMemo(t, memos, memoKey, { touched: now, positions: memo?.positions ?? [], done: null, cancelledAt: now }, now);
+  return { status: 'cancelled' as const, pageId: t.tid, at: now };
 }
 
 /** The memo key of a task id (the page never sees the id's MAC). */

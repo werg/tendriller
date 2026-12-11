@@ -569,7 +569,8 @@ do) can wait for the page owner without a routine, a token or a push route:
    accounts never complete it.
 4. The agent reads `agent_feed`, answers with `agent_message`, and calls
    `wait_for_owner` again with that `after` cursor, so an owner write made while
-   it worked completes the next task at once.
+   it worked answers immediately (`resultType: "complete"`) without starting a
+   new task.
 
 The task id is self-describing and signed with a host secret over the OAuth
 grant, page, cursor and creation time, so it stays answerable on a new

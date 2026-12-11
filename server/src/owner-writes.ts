@@ -38,21 +38,31 @@ const bytesHex = (bytes: unknown): string | null => {
   return out;
 };
 
+const decoder = new TextDecoder();
+
 /** The author key of a stored entry, from its envelope. Null for a withdrawn entry or a hidden author. */
 function entryAuthor(value: ArrayBuffer | Uint8Array): string | null {
   try {
-    const entry = logWire.decode(new TextDecoder().decode(value instanceof Uint8Array ? value : new Uint8Array(value))) as {
+    const entry = logWire.decode(decoder.decode(value instanceof Uint8Array ? value : new Uint8Array(value))) as {
       publicFact?: { author?: unknown }; encryptedEnvelope?: { author?: unknown };
     };
     return bytesHex(entry.publicFact?.author) ?? bytesHex(entry.encryptedEnvelope?.author);
   } catch { return null; }
 }
 
+export interface AuthorEntry {
+  readonly key: string;
+  readonly domain: string;
+  readonly position: number;
+}
+
 export interface AuthorScan {
   /** The last position read per domain (the scan's new cursor). */
   readonly positions: number[];
-  /** Each entry read that names an author, in domain then position order. */
-  readonly authors: readonly { readonly key: string; readonly domain: string; readonly position: number }[];
+  /** Each entry read that names an author, in scan order. */
+  readonly authors: readonly AuthorEntry[];
+  /** First entry accepted by `match`, when provided and found; scan stops immediately upon match. */
+  readonly matched: AuthorEntry | null;
   /** True when the scan stopped at `max` entries before the log's tip. */
   readonly truncated: boolean;
 }
@@ -61,18 +71,31 @@ const SCAN_PAGE = 256;
 
 /**
  * Read the settled entries after `after` (one position per domain of `domains`, -1 for none), at
- * most `max` of them, by envelope author only.
+ * most `max` of them, by envelope author only. Scans domains round-robin so a busy domain cannot
+ * starve another, and stops immediately when `match` returns true.
  */
-export function scanAuthors(t: Tendril, logId: string, domains: readonly string[], after: readonly number[], max: number): AuthorScan {
+export function scanAuthors(
+  t: Tendril,
+  logId: string,
+  domains: readonly string[],
+  after: readonly number[],
+  max: number,
+  match?: (key: string) => boolean,
+): AuthorScan {
   const positions = domains.map((_, i) => after[i] ?? -1);
-  const authors: { key: string; domain: string; position: number }[] = [];
-  let read = 0, truncated = false;
-  domains.forEach((domain, i) => {
-    if (truncated) return;
-    const prefix = entryPrefix(logId, domain);
-    for (;;) {
-      const limit = Math.min(SCAN_PAGE, max - read);
-      if (limit <= 0) { truncated = lastLogPosition(t, logId, domain) > positions[i]!; break; }
+  const authors: AuthorEntry[] = [];
+  let active = domains.map((_, i) => i);
+  let read = 0;
+  while (active.length > 0 && read < max) {
+    const nextActive: number[] = [];
+    for (let idx = 0; idx < active.length; idx++) {
+      const i = active[idx]!;
+      const remaining = max - read;
+      if (remaining <= 0) { nextActive.push(...active.slice(idx)); break; }
+      const domainsLeft = active.length - idx;
+      const limit = Math.min(SCAN_PAGE, Math.max(1, Math.ceil(remaining / domainsLeft)));
+      const domain = domains[i]!;
+      const prefix = entryPrefix(logId, domain);
       const rows = t.db.all<{ k: string; v: ArrayBuffer }>('SELECT k, v FROM log_store WHERE k > ? AND k < ? ORDER BY k LIMIT ?',
         positions[i]! < 0 ? prefix : entryKey(logId, domain, positions[i]!), prefixEnd(prefix), limit);
       for (const row of rows) {
@@ -80,13 +103,19 @@ export function scanAuthors(t: Tendril, logId: string, domains: readonly string[
         if (!Number.isSafeInteger(position)) continue;
         positions[i] = Math.max(positions[i]!, position);
         const key = entryAuthor(row.v);
-        if (key) authors.push({ key, domain, position });
+        if (key) {
+          const item = { key, domain, position };
+          authors.push(item);
+          if (match?.(key)) return { positions, authors, matched: item, truncated: false };
+        }
       }
       read += rows.length;
-      if (rows.length < limit) break;
+      if (rows.length === limit) nextActive.push(i);
     }
-  });
-  return { positions, authors, truncated };
+    active = nextActive;
+  }
+  const truncated = active.some(i => lastLogPosition(t, logId, domains[i]!) > positions[i]!);
+  return { positions, authors, matched: null, truncated };
 }
 
 /**
