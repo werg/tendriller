@@ -25,7 +25,7 @@ import { HttpError, isPlainObject, json, readJson } from './http';
 import { sha256Hex } from './ids';
 import { unbase64url } from './mcp-crypto';
 import { deleteHostedDevice, hostedReducerSandbox, withHostedLogSession } from './mcp-log-session';
-import { computerRoute, computerRoutes, hostedComputerTools, validComputerInput } from './mcp-computer';
+import { computerRoute, computerRoutes, hostedComputerTools, rawAccessAllowed, validComputerInput } from './mcp-computer';
 import { checkReducerModule, runSourceTool, sourceTool } from '../../contract/source-tools.mjs';
 import { createSourceRepo } from '../../contract/source.mjs';
 import {
@@ -381,6 +381,12 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
   if (!conn) throw new HttpError(404, 'application_not_connected', 'This page is not connected to this OAuth grant.');
   await refuseParanoidPage(t);
   const caps = readStoredCapabilities(conn);
+  /** A tool that names its own topic, command or SQL: refused past an owner's approved queries or commands. */
+  const requireRawAccess = (kind: 'read' | 'write') => {
+    if (!rawAccessAllowed(caps, kind)) {
+      throw new HttpError(403, 'operation_not_approved', `This connection may use only its approved ${caps.queries !== null ? 'queries' : 'commands'}; ${method} reaches past them.`);
+    }
+  };
 
   const oauth = await mcpOAuth(t.env);
   const checkGrant = async (scope: string) => {
@@ -468,11 +474,12 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
     if (principal.wrapPrivateKey && pageLogId(t) !== null) {
       const inspected = await t.serializeMcp(() => hosted(async ({ app }) => {
         const bound = boundTopics(app);
-        if (caps.read) for (const topic of Object.keys(bound)) {
+        const rawRead = caps.read && rawAccessAllowed(caps, 'read');
+        if (rawRead) for (const topic of Object.keys(bound)) {
           const schema = await sqlSchema(app, topic);
           if (schema) sqlSchemas[topic] = { schemaVersion: schema.schemaVersion ?? 0, allowUserDdl: schema.allowUserDdl !== false, tables: schema.tables ?? [], policies: schema.policies ?? {} };
         }
-        const tools = caps.read ? await discoverLogTools(app).catch(() => []) : [];
+        const tools = rawRead ? await discoverLogTools(app).catch(() => []) : [];
         const members = app.members();
         return {
           topics: bound,
@@ -520,7 +527,10 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
         queries,
         commands,
         computerRoutes: computer,
-        builtinTools: ['agents_list', 'agent_message', 'agent_feed', 'read_application_events', 'query_sql', 'list_conflicts', 'inspect_application_operation', 'inspect_seals', 'page_tool_run', 'page_build',
+        builtinTools: ['agents_list', 'agent_message', 'agent_feed',
+          ...(rawAccessAllowed(caps, 'read') ? ['read_application_events', 'query_sql', 'list_conflicts'] : []),
+          'inspect_application_operation', 'inspect_seals',
+          ...(rawAccessAllowed(caps, 'read') ? ['page_tool_run', 'page_build'] : []),
           ...new Set(computer.map(({ name }) => name))],
       },
     });
@@ -546,6 +556,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
     await checkGrant(write ? 'applications:write' : 'applications:read');
     if (write) await requireWritesOpen(t.env);
     if (!(write ? caps.write : caps.read)) throw new HttpError(403, write ? 'write_not_permitted' : 'read_not_permitted');
+    requireRawAccess(write ? 'write' : 'read');
     meterCall();
     const { applicationId: _applicationId, ...args } = params;
     const handle = conn.handle || 'mcp';
@@ -574,6 +585,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
     if (method === 'read_application_events') {
       await checkGrant('applications:read');
       if (!caps.read) throw new HttpError(403, 'read_not_permitted');
+      requireRawAccess('read');
       meterCall();
       const topics = Array.isArray(params.topics) ? params.topics.slice(0, 24).map(v => string(v, 128)) : undefined;
       const limit = params.limit === undefined ? 50 : Math.min(256, Math.max(1, Math.floor(Number(params.limit)) || 1));
@@ -634,6 +646,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
       await checkGrant(preview ? 'applications:read' : 'applications:write');
       if (!preview) await requireWritesOpen(t.env);
       if (!(preview ? caps.read : caps.write)) throw new HttpError(403, preview ? 'read_not_permitted' : 'write_not_permitted');
+      requireRawAccess(preview ? 'read' : 'write');
       meterCall();
       const topic = string(params.topic, 128);
       return hosted(async ({ app }) => {
@@ -662,6 +675,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
       await checkGrant(needsWrite ? 'applications:write' : 'applications:read');
       if (needsWrite) await requireWritesOpen(t.env);
       if (!(needsWrite ? caps.write : caps.read)) throw new HttpError(403, needsWrite ? 'write_not_permitted' : 'read_not_permitted');
+      requireRawAccess(needsWrite ? 'write' : 'read');
       meterCall();
       return hosted(async ({ app }) => {
         if (typeof params.astPath === 'string' && params.astPath.trim()) {
@@ -741,6 +755,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
     if (method === 'query_sql' || method === 'list_conflicts') {
       await checkGrant('applications:read');
       if (!caps.read) throw new HttpError(403, 'read_not_permitted');
+      requireRawAccess('read');
       meterCall();
       const requested = typeof params.topic === 'string' && params.topic.trim() ? params.topic.trim() : null;
       const input = method === 'query_sql'
