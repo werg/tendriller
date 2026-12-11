@@ -70,8 +70,9 @@ jobs:
           github-token: ${{ github.token }}
       - name: Restore the promoted graph
         if: inputs.manifest_sha256 != '' || github.event_name == 'workflow_run'
+        env:
+          TENDRILLER_EXPECTED_MANIFEST_SHA256: ${{ inputs.manifest_sha256 }}
         run: |
-          export TENDRILLER_EXPECTED_MANIFEST_SHA256="${{ inputs.manifest_sha256 }}"
           if [ -z "$TENDRILLER_EXPECTED_MANIFEST_SHA256" ]; then
             export TENDRILLER_EXPECTED_MANIFEST_SHA256=$(sha256sum dist/manifest.json | cut -d' ' -f1)
           fi
