@@ -56,14 +56,25 @@ function stub(env: Env, id: string): DurableObjectStub {
   return env.TENDRIL.get(env.TENDRIL.idFromName(id));
 }
 
+/**
+ * A page log sub-path the router forwards: `/<method>`, or `/home/<method>` and `/roster/<method>`
+ * (log-service.ts). A page path arrives percent-decoded, so anything else (`..`, `\`, `?`, `#`,
+ * `%`) could leave the object's `log/` routes once the internal URL is parsed.
+ */
+const LOG_SUB_PATH = /^(?:\/(?:home\/|roster\/)?[A-Za-z][A-Za-z0-9_-]{0,63})?$/u;
+
 /** Forwards a request to the tendril's Durable Object under an internal path. */
 function forward(env: Env, id: string, kind: string, req: Request, url: URL, headers: Record<string, string>): Promise<Response> {
+  const target = new URL(`https://tendril.internal/${kind}${url.search}`);
+  // The object trusts its internal kinds (`abuse`, `lifecycle`, `home-delegation`, …): a kind must
+  // never resolve to another one (dot segments, backslashes) or carry its own query or fragment
+  if (target.pathname !== `/${kind}`) return Promise.resolve(errorResponse(404, "not_found", "Not found"));
   const h = internalHeaders(req);
   h.set("x-tendril-id", id);
   for (const [k, v] of Object.entries(headers)) h.set(k, v);
   const init: RequestInit = { method: req.method, headers: h, signal: req.signal, ...(kind === "mcp" || kind === "page" ? { redirect: "manual" } : {}) };
   if (req.method !== "GET" && req.method !== "HEAD") init.body = req.body;
-  return stub(env, id).fetch(new Request(`https://tendril.internal/${kind}${url.search}`, init));
+  return stub(env, id).fetch(new Request(target, init));
 }
 
 /** A top-level document navigation (Fetch Metadata); anything else keeps the plain redirect. */
@@ -399,6 +410,7 @@ async function routeInner(
     const rest = page.rest;
     if (rest === "_tendril/log" || rest.startsWith("_tendril/log/")) {
       const subPath = rest === "_tendril/log" ? "" : rest.slice("_tendril/log".length);
+      if (!LOG_SUB_PATH.test(subPath)) return errorResponse(404, "not_found", "Not found");
       // A public pull the edge cache holds never reaches the page's Durable Object (log-edge.ts)
       const publicPull = req.method === "GET" && subPath === "/pullAfter";
       const cached = publicPull ? await cachedLogPull(env.PUBLIC_BASE, page.id, page.key, url) : null;
