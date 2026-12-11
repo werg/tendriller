@@ -5,7 +5,7 @@ import { build } from "esbuild";
 import { createWorkerdWasmPlugin } from "@chronolog/peer-session/workerd-plugin";
 import { cpSync, mkdirSync, existsSync, lstatSync, readdirSync, copyFileSync, rmSync, symlinkSync, watch, writeFileSync, readFileSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
 import { execFileSync } from "node:child_process";
@@ -380,7 +380,24 @@ export async function buildHomeBundle(sdkDir, kitDir, runtimeId) {
     ? rawHomeHtml.replace("</head>", `  <meta name="tendriller-bundle-commit" content="${releaseSource}">\n</head>`)
     : rawHomeHtml;
   writeFileSync(join(homeOut, "index.html"), stampedHomeHtml, "utf8");
-  const domainMod = await import(`${join(homeSrc, "domain.mjs")}?t=${Date.now()}`);
+  const domainTmp = join(homeOut, `.domain-${process.pid}-${Date.now()}.mjs`);
+  await build({
+    entryPoints: [join(homeSrc, "domain.mjs")],
+    outfile: domainTmp,
+    bundle: true,
+    format: "esm",
+    platform: "node",
+    packages: "external",
+    target: "es2022",
+    plugins: [tendrillerPackages],
+    logLevel: "silent",
+  });
+  let domainMod;
+  try {
+    domainMod = await import(`${pathToFileURL(domainTmp).href}?t=${Date.now()}`);
+  } finally {
+    rmSync(domainTmp, { force: true });
+  }
   const tendrilManifest = JSON.parse(readFileSync(join(homeSrc, "tendril.json"), "utf8"));
   writeJson(join(homeOut, "definition.json"), {
     imports: domainMod.imports ?? {},
