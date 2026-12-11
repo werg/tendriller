@@ -14,7 +14,7 @@ const WM_FORMAT = 'chronolog-wm/v3';
 const MAX_WINDOWS = 32;
 const MAX_PROPOSALS = 24;
 const ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
-const KINDS = new Set(['terminal', 'tui', 'canvas', 'view', 'editor', 'agent-studio', 'preview', 'procs']);
+const KINDS = new Set(['terminal', 'tui', 'canvas', 'view', 'editor', 'agent-studio', 'preview', 'procs', 'sqlite-studio', 'git-viewer', 'markdown-studio']);
 const LAYOUTS = new Set(['grid', 'focus']);
 
 function principalOf(tx) {

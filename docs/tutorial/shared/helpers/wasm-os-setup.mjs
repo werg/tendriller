@@ -1,0 +1,245 @@
+// SPDX-License-Identifier: MIT
+/**
+ * Shared setup helpers for Tendriller templates backed by `@chronolog/wasm-os` (`os/<name>`,
+ * `procs`, `vfs`, and CAS-native `source/<name>`).
+ *
+ * Used by both `commons` and `desktop` templates so OS provisioning, `/pkg/*` installation,
+ * and pre-compiled interactive Asyncify Wasm app registration live in one place.
+ */
+
+import { existsSync, readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { installSandboxBuilder, installTendrillerSdkPackage } from '@tendriller/core/sandbox-build';
+import {
+  casRef,
+  putBlobDag,
+  putPackageDag,
+  putWasiProcV3Descriptor,
+  putWasmContinuationProgram,
+  seedStandardModules,
+  WASI_PROC_V3_DESCRIPTOR_FORMAT,
+  WASI_PROC_V3_PROFILE,
+} from '@chronolog/peer-session/kernel';
+
+const require = createRequire(import.meta.url);
+
+/**
+ * Locate the `@chronolog/wasm-os` package root (containing `src/os.mjs` and `artifacts/`).
+ * Prefers explicit `TENDRIL_SANDBOX_ROOT`, then installed `@chronolog/wasm-os`, then bundled
+ * `@tendriller/kit` / template fallback, then sibling `../chronolog-os/packages/wasm-os`.
+ */
+export function resolveWasmOsDir({ callerDir = null } = {}) {
+  const candidates = [];
+  if (process.env.TENDRIL_SANDBOX_ROOT) {
+    candidates.push(
+      resolve(process.env.TENDRIL_SANDBOX_ROOT, 'packages/wasm-os'),
+      resolve(process.env.TENDRIL_SANDBOX_ROOT),
+    );
+  }
+  try {
+    candidates.push(resolve(dirname(require.resolve('@chronolog/wasm-os')), '..'));
+  } catch { /* not installed directly */ }
+  try {
+    candidates.push(join(dirname(require.resolve('@tendriller/kit/package.json')), 'templates/commons/wasm-os'));
+  } catch { /* standalone checkout */ }
+  if (callerDir) {
+    candidates.push(
+      join(callerDir, 'wasm-os'),
+      join(callerDir, '../commons/wasm-os'),
+      join(callerDir, '../../templates/commons/wasm-os'),
+    );
+  }
+  candidates.push(
+    resolve(import.meta.dirname, '../../templates/commons/wasm-os'),
+    resolve(import.meta.dirname, '../../../../../chronolog-os/packages/wasm-os'),
+    resolve(process.cwd(), '../chronolog-os/packages/wasm-os'),
+  );
+  for (const dir of [...new Set(candidates)]) {
+    if (existsSync(join(dir, 'artifacts/chronolog-shell.wasm')) && existsSync(join(dir, 'src/os.mjs'))) {
+      return dir;
+    }
+  }
+  throw Object.assign(
+    new Error('Could not locate @chronolog/wasm-os runtime and artifacts. Install @chronolog/wasm-os or set TENDRIL_SANDBOX_ROOT.'),
+    { code: 'wasm_os_not_found' },
+  );
+}
+
+/** Load an ESM module from the resolved `@chronolog/wasm-os` package. */
+export async function importWasmOs(file = 'os.mjs', options = {}) {
+  const dir = resolveWasmOsDir(options);
+  return import(pathToFileURL(join(dir, 'src', file)).href);
+}
+
+/** Ensure a list of directories exist on the `vfs` topic (idempotent). */
+export async function ensureVfsDirs(app, dirs = ['/shared'], { vfsTopic = 'vfs' } = {}) {
+  for (const path of dirs) {
+    const existing = await app.query(vfsTopic, { query: 'stat', arguments: { path } }).catch(() => null);
+    if (!existing) {
+      await (await app.write(vfsTopic, 'mkdir', { command: 'mkdir', arguments: { path } })).materialized().catch(() => {});
+    }
+  }
+}
+
+/** Seed starter files on `vfs` without overwriting existing files. */
+export async function seedVfsFiles(app, files, { vfsTopic = 'vfs' } = {}) {
+  for (const { path, text, mediaType = 'text/plain' } of files) {
+    const existing = await app.query(vfsTopic, { query: 'stat', arguments: { path } }).catch(() => null);
+    if (!existing) {
+      await (await app.write(vfsTopic, 'writeFile', { command: 'writeFile', arguments: { path, text, mediaType } })).materialized();
+    }
+  }
+}
+
+/** Install a single WASI tool binary (`.wasm`) as a hot `/pkg/<pkgName>` package on an `os/<name>` topic. */
+export async function installWasiToolPackage(app, { topic, domain = 'os', pkgName, wasmPath, description = '' }) {
+  if (!existsSync(wasmPath)) return false;
+  const state = await app.query(topic, null).catch(() => null);
+  if (state?.packages?.[pkgName]) return false;
+  const bytes = new Uint8Array(readFileSync(wasmPath));
+  const entry = `${pkgName}.wasm`;
+  const { hash } = await putBlobDag(app.cas, bytes, 'public');
+  const pkg = await putPackageDag(app.cas, {
+    name: `@chronolog/${pkgName}`,
+    version: '0.3.0',
+    runtime: 'wasi-proc-v3',
+    exports: { '.': entry },
+    fileRefs: { [entry]: casRef(hash) },
+    wasm: { entry, abi: 'wasi-proc-v3' },
+    tool: { bin: { [pkgName]: entry }, description },
+  }, 'public');
+  const op = await app.submit({
+    domain,
+    operationId: `pkg.${pkgName}.${globalThis.crypto.randomUUID()}`,
+    attest: true,
+    updates: [{ topic, command: 'installPackage', input: { name: pkgName, ref: pkg.ref } }],
+  });
+  await op.materialized();
+  return true;
+}
+
+/**
+ * Bind an `os/<name>` topic on `app` (idempotent) and pre-install `/pkg/tendril-build`,
+ * `/pkg/tendriller-sdk`, and any requested starter WASI tool packages.
+ */
+export async function ensureWasmOsTopic(app, {
+  name,
+  domain = 'os',
+  drive = 'vfs',
+  claimedAccounts = false,
+  installBuilder = true,
+  installSdk = true,
+  tools = [],
+  callerDir = null,
+}) {
+  const wasmOsDir = resolveWasmOsDir({ callerDir });
+  const artifactsDir = join(wasmOsDir, 'artifacts');
+  const { createOs, osTopic } = await import(pathToFileURL(join(wasmOsDir, 'src/os.mjs')).href);
+  const topic = osTopic(name);
+
+  if (!app.session.authority?.latest().registers.bindings?.has(topic)) {
+    await createOs(app, { name, domain, drive, claimedAccounts });
+  }
+  const tendrilBuildPath = join(artifactsDir, 'tendril-build.wasm');
+  if (installBuilder && existsSync(tendrilBuildPath)) {
+    await installSandboxBuilder(app, {
+      topic,
+      domain,
+      wasmBytes: new Uint8Array(readFileSync(tendrilBuildPath)),
+    });
+    if (installSdk) {
+      const osState = await app.query(topic, null).catch(() => null);
+      if (!osState?.packages?.['tendriller-sdk']) {
+        await installTendrillerSdkPackage(app, { topic, domain, baseUrl: '/_tendril/sdk' });
+      }
+    }
+  }
+  for (const tool of tools) {
+    const pkgName = typeof tool === 'string' ? tool : tool.name;
+    const description = typeof tool === 'string' ? '' : (tool.description ?? '');
+    await installWasiToolPackage(app, {
+      topic,
+      domain,
+      pkgName,
+      wasmPath: join(artifactsDir, `${pkgName}.wasm`),
+      description,
+    });
+  }
+  return { topic, wasmOsDir, artifactsDir };
+}
+
+/** Read a pre-instrumented Asyncify continuation bundle (`<name>.continuation.{wasm,json}`). */
+export function readInteractiveContinuation(artifactsDir, name) {
+  const wasmPath = join(artifactsDir, `${name}.continuation.wasm`);
+  const jsonPath = join(artifactsDir, `${name}.continuation.json`);
+  if (!existsSync(wasmPath) || !existsSync(jsonPath)) return null;
+  const manifest = JSON.parse(readFileSync(jsonPath, 'utf8'));
+  const bytes = new Uint8Array(readFileSync(wasmPath));
+  return { ...manifest, bytes };
+}
+
+/**
+ * Bind a `chronolog/proc-tree` topic with optional pre-compiled interactive Wasm app descriptors.
+ * Returns the list of registered `{ name, kind, descriptorRef }` descriptors.
+ */
+export async function ensureProcTreeTopic(app, {
+  topic = 'procs',
+  domain = 'os',
+  apps = [],
+  artifactsDir = null,
+  allowPublicWrite = true,
+  maxMemoryBytes = 4 * 1024 * 1024,
+  maxFuel = 5_000_000,
+} = {}) {
+  const std = await seedStandardModules(app.cas);
+  const descriptors = [];
+  const registeredApps = [];
+  if (artifactsDir && apps.length > 0) {
+    for (const { name, kind } of apps) {
+      const prog = readInteractiveContinuation(artifactsDir, name);
+      if (!prog) continue;
+      const progRef = await putWasmContinuationProgram(app.cas, prog, 'public');
+      const descRef = await putWasiProcV3Descriptor(app.cas, {
+        format: WASI_PROC_V3_DESCRIPTOR_FORMAT,
+        profile: WASI_PROC_V3_PROFILE,
+        program: progRef,
+        maxMemoryBytes,
+        maxFuel,
+      });
+      descriptors.push(descRef);
+      registeredApps.push({ name, kind, descriptorRef: descRef });
+    }
+  }
+  if (!app.session.authority?.latest().registers.bindings?.has(topic)) {
+    const config = descriptors.length > 0
+      ? { allowPublicWrite, derive: { descriptors } }
+      : undefined;
+    const bound = await app.session.bindTopic({
+      domain,
+      topic,
+      module: std['chronolog/proc-tree'],
+      imports: std,
+      ...(config ? { config } : {}),
+    });
+    if (!bound.ok) throw new Error(`PROC_TREE_BIND_FAILED:${bound.code ?? 'refused'}`);
+  }
+  return registeredApps;
+}
+
+/** Bind a CAS-native `chronolog/source` Git repository topic (idempotent). */
+export async function ensureSourceRepoTopic(app, { topic, domain = 'os', allowPublicPush = true }) {
+  if (!app.session.authority?.latest().registers.bindings?.has(topic)) {
+    const std = await seedStandardModules(app.cas);
+    const bound = await app.session.bindTopic({
+      domain,
+      topic,
+      module: std['chronolog/source'],
+      exportName: 'sourceRepo',
+      imports: std,
+      config: { allowPublicPush },
+    });
+    if (!bound.ok) throw new Error(`SOURCE_REPO_BIND_FAILED:${bound.code ?? 'refused'}`);
+  }
+}

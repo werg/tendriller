@@ -32,6 +32,7 @@ export function createAgentStudio(container, {
   getSnapshot,
   shortWho,
   onRefresh,
+  onOpenFile = null,
 } = {}) {
   let activeTab = 'agent';
   let lastBuiltRev = -1;
@@ -188,6 +189,12 @@ export function createAgentStudio(container, {
           viewBtn.textContent = 'Preview (blobUrl)';
           viewBtn.onclick = () => void previewAsset(e.path);
           row.appendChild(viewBtn);
+        } else if (e.kind === 'file' && onOpenFile) {
+          const openBtn = document.createElement('button');
+          openBtn.type = 'button';
+          openBtn.textContent = 'Open';
+          openBtn.onclick = () => void onOpenFile(e.path);
+          row.appendChild(openBtn);
         }
         return row;
       });
@@ -335,7 +342,8 @@ export function createAgentStudio(container, {
 
   async function acceptProposal(prop) {
     agentStatus.textContent = `Applying ${prop.id} -> ${prop.targetPath} and hot-publishing…`;
-    const stagedCode = prop.stagingDir ? await os.file(`${prop.stagingDir}/page.tsx`).readText() : null;
+    const fileName = prop.targetPath?.split('/').pop() || 'page.tsx';
+    const stagedCode = prop.stagingDir ? await os.file(`${prop.stagingDir}/${fileName}`).readText() : null;
     if (stagedCode !== null) {
       await os.file(prop.targetPath).writeText(stagedCode, { mediaType: 'text/plain' });
     }

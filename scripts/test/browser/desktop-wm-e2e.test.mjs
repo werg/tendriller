@@ -259,7 +259,30 @@ test('Desktop WM E2E: ephemeral local shell, multiplayer Asyncify TUI, multiplay
     await studioA.locator('button[data-asset-action="import-svg"]').click();
     await studioA.locator('img[data-asset-path="/shared/assets/cas-badge.svg"]').waitFor({ timeout: 30_000 });
 
-    console.log('# Desktop WM E2E PASSED: xterm.js shell & TUI, multiplayer Canvas2D + Fork, chronolog-view/v1 Data Explorer, Live Agentic Editing + Hot-Publish, and CAS blobUrl!');
+    // 7. Quick Command Palette (Ctrl+K) -> launch SQLite Studio (/pkg/sqlite3), CAS Git Viewer, and Markdown Preview!
+    await tabA.click('#open-palette');
+    await tabA.locator('#cmd-palette:not([hidden])').waitFor({ timeout: 10_000 });
+    await tabA.fill('#palette-input', 'SQLite');
+    await tabA.locator('.palette-item', { hasText: 'SQLite Studio' }).first().click();
+    const sqliteWin = tabA.locator('[data-win-kind="sqlite-studio"]').first();
+    await sqliteWin.waitFor({ timeout: 15_000 });
+    await sqliteWin.locator('button[data-sqlite-action="seed"]').click();
+    await sqliteWin.locator('.cview-table td', { hasText: 'Compile page with Oxc Wasm' }).first().waitFor({ timeout: 45_000 });
+
+    // CAS-native Git Viewer
+    await tabA.click('#open-git');
+    const gitWin = tabA.locator('[data-win-kind="git-viewer"]').first();
+    await gitWin.waitFor({ timeout: 15_000 });
+    await gitWin.locator('button[data-git-action="commit"]').click();
+    await gitWin.locator('.cview-table td', { hasText: 'Snapshot /shared/app' }).first().waitFor({ timeout: 45_000 });
+
+    // Live Markdown Split Preview
+    await tabA.click('#open-markdown');
+    const mdWin = tabA.locator('[data-win-kind="markdown-studio"]').first();
+    await mdWin.waitFor({ timeout: 15_000 });
+    await mdWin.locator('.cview-heading', { hasText: 'Chronolog Workspace Notes' }).first().waitFor({ timeout: 15_000 });
+
+    console.log('# Desktop WM E2E PASSED: xterm.js, Canvas2D + Fork, Data Explorer, Live Agentic Editing + Hot-Publish, CAS blobUrl, Cmd+K Palette, SQLite Studio, CAS Git Viewer, and Markdown Preview!');
   } catch (error) {
     for (const ctx of contexts) {
       for (const p of ctx.pages()) {

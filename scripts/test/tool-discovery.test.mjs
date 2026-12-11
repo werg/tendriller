@@ -10,7 +10,8 @@ import {
 } from '@chronolog/peer-session';
 import { MemoryBytesStore, seedStandardModules } from '@chronolog/peer-session/kernel';
 import { discoverLogTools, invokeLogTool } from '../../session/tool-discovery.mjs';
-import { createOs } from '../../docs/tutorial/templates/commons/wasm-os/src/os.mjs';
+import { importWasmOsModule } from '../../tools/cli/lib/wasm-os-runtime.mjs';
+const { createOs } = await importWasmOsModule('os.mjs');
 
 test('chronolog-tool/v1 auto-discovery and branch-preview-by-default invocation across os/<name> and chronolog/proc-tree', async () => {
   const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });

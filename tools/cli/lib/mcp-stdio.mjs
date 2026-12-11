@@ -3,6 +3,7 @@
 import { once } from 'node:events';
 import { buildTools, runBuildTool } from './sandbox-build.mjs';
 import { computerTools, isComputerTool, runComputerTool } from './computer-tools.mjs';
+import { studioTools, isStudioTool, runStudioTool } from './studio-tools.mjs';
 import { discoverLogTools, invokeLogTool } from '@tendriller/core/tool-discovery';
 
 const PROTOCOL_VERSION = '2025-11-25';
@@ -33,6 +34,7 @@ const unifiedBuildTools = buildTools.map(tool => tool.name !== 'page_build' ? to
 const TOOL_SPECS = [
   ...unifiedBuildTools,
   ...computerTools,
+  ...studioTools,
   {
     name: 'pages_list',
     description: 'List the workspace pages this agent serves, with their slugs, ids and whether the agent program runs them.',
@@ -419,7 +421,7 @@ export async function handleStdioMcpMessage(pages, message, { signal } = {}) {
     return err(-32600, 'Invalid JSON-RPC request');
   }
   if (message.id === undefined) return null;
-  const timeout = buildTools.some(tool => tool.name === message.params?.name) ? 300_000 : 30_000;
+  const timeout = (buildTools.some(tool => tool.name === message.params?.name) || message.params?.name === 'page_proposal_create') ? 300_000 : 30_000;
   const lifetime = AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(timeout)]);
   signal = lifetime;
 
@@ -515,6 +517,10 @@ export async function handleStdioMcpMessage(pages, message, { signal } = {}) {
       if (isComputerTool(name)) {
         const { page, ...input } = args;
         return toolOk({ page, ...await runComputerTool(session, name, input, { signal }) });
+      }
+      if (isStudioTool(name)) {
+        const { page, ...input } = args;
+        return toolOk({ page, ...await runStudioTool(session, name, input, { signal }) });
       }
       const useDirectSandboxBuild = name === 'page_build' && (
         typeof args.astPath === 'string' ||

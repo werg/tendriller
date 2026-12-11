@@ -142,3 +142,59 @@ test('createOsBridge routes read-only runs ephemerally, commits mutations, and s
   assert.equal(u1, u2);
   os.revokeBlobUrls();
 });
+
+test('createOsBridge uses warm session.simulate() fast path for read-only commands (0 branch opens)', async () => {
+  let branchesOpened = 0;
+  let simulateCalls = 0;
+  let sharedSubmits = 0;
+  const mockSession = {
+    async readView() {
+      return {
+        async query(topic) {
+          if (topic === 'os/desktop') return { results: [{ result: { stdout: 'committed\n', stderr: '', exitCode: 0, cwd: '/mnt/shared' } }] };
+          return null;
+        },
+        release() {},
+      };
+    },
+    async branch() {
+      branchesOpened += 1;
+      throw new Error('branch should not be opened when simulate() is available');
+    },
+    async simulate({ updates }) {
+      simulateCalls += 1;
+      const cmd = updates[0]?.input?.command?.cmd ?? '';
+      const mutates = cmd.includes('>');
+      return {
+        accepted: true,
+        outcomes: [{ outcome: 'accepted' }],
+        states: {
+          'os/desktop': {
+            results: [{ result: { stdout: `sim:${cmd}\n`, stderr: '', exitCode: 0, cwd: '/mnt/shared' } }],
+            driveOutput: { commands: mutates ? [{ command: 'writeFile', path: '/shared/out.txt' }] : [] },
+          },
+        },
+      };
+    },
+    async submit() {
+      sharedSubmits += 1;
+      return { materialized: async () => ({ outcome: 'accepted' }) };
+    },
+  };
+
+  const os = createOsBridge(mockSession, { topic: 'os/desktop' });
+  const ro = await os.run('ls /mnt/shared', { mode: 'auto' });
+  assert.equal(ro.ok, true);
+  assert.equal(ro.ephemeral, true);
+  assert.equal(ro.stdout, 'sim:ls /mnt/shared\n');
+  assert.equal(simulateCalls, 1);
+  assert.equal(branchesOpened, 0);
+  assert.equal(sharedSubmits, 0);
+
+  const rw = await os.run('echo hi > /mnt/shared/out.txt', { mode: 'auto' });
+  assert.equal(rw.ok, true);
+  assert.equal(rw.ephemeral, false);
+  assert.equal(simulateCalls, 2);
+  assert.equal(branchesOpened, 0);
+  assert.equal(sharedSubmits, 1);
+});

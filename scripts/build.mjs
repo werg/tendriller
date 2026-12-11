@@ -153,8 +153,16 @@ export async function buildPublicArtifacts() {
     mkdirSync(dirname(destination), { recursive: true });
     copyFileSync(tutorialSource(root, file), destination);
   }
-  // Ship the compiler once with the kit. Do not duplicate these binaries
-  // in the first-app source download or include local page state.
+  // Ship the compiler & Wasm OS runtime once with the kit (resolved from `@chronolog/wasm-os`
+  // or explicit `TENDRIL_SANDBOX_ROOT` / sibling checkout, with legacy template dir fallback).
+  const wasmOsSource = [
+    process.env.TENDRIL_SANDBOX_ROOT ? join(process.env.TENDRIL_SANDBOX_ROOT, 'packages/wasm-os') : null,
+    join(root, 'node_modules/@chronolog/wasm-os'),
+    join(root, 'docs/tutorial/templates/commons/wasm-os'),
+    join(root, '../chronolog-os/packages/wasm-os'),
+  ].filter(Boolean).find(dir => existsSync(join(dir, 'artifacts/chronolog-shell.wasm')) && existsSync(join(dir, 'src/os.mjs')));
+  if (!wasmOsSource) throw new Error('Missing @chronolog/wasm-os runtime/artifacts for @tendriller/kit build.');
+
   for (const file of [
     'agent.mjs',
     'build.mjs',
@@ -164,15 +172,55 @@ export async function buildPublicArtifacts() {
     'processes.mjs',
     'setup.mjs',
     'template.json',
-    'wasm-os/artifacts/chronolog-shell.wasm',
-    'wasm-os/artifacts/tendril-build.wasm',
     'worker.mjs',
   ]) {
     const destination = join(kit, 'templates/commons', file);
     mkdirSync(dirname(destination), { recursive: true });
     copyFileSync(join(root, 'docs/tutorial/templates/commons', file), destination);
   }
-  cpSync(join(root, 'docs/tutorial/templates/commons/wasm-os/src'), join(kit, 'templates/commons/wasm-os/src'), { recursive: true });
+  for (const file of [
+    'agent.mjs',
+    'agent-studio.mjs',
+    'build.mjs',
+    'canvas-view.mjs',
+    'domain.mjs',
+    'index.html',
+    'page.mjs',
+    'setup.mjs',
+    'template.json',
+    'terminal.mjs',
+    'worker.mjs',
+    'workspace-apps.mjs',
+  ]) {
+    const destination = join(kit, 'templates/desktop', file);
+    mkdirSync(dirname(destination), { recursive: true });
+    copyFileSync(join(root, 'docs/tutorial/templates/desktop', file), destination);
+  }
+  for (const artifact of [
+    'chronolog-shell.wasm',
+    'tendril-build.wasm',
+    'jq.wasm',
+    'sqlite3.wasm',
+    'rg.wasm',
+    'fd.wasm',
+    'tui-repl.continuation.wasm',
+    'tui-repl.continuation.json',
+    'tui-edit.continuation.wasm',
+    'tui-edit.continuation.json',
+    'canvas-paint.continuation.wasm',
+    'canvas-paint.continuation.json',
+    'data-explorer.continuation.wasm',
+    'data-explorer.continuation.json',
+    'life-sim.continuation.wasm',
+    'life-sim.continuation.json',
+  ]) {
+    const src = join(wasmOsSource, 'artifacts', artifact);
+    if (!existsSync(src)) continue;
+    const destination = join(kit, 'templates/commons/wasm-os/artifacts', artifact);
+    mkdirSync(dirname(destination), { recursive: true });
+    copyFileSync(src, destination);
+  }
+  cpSync(join(wasmOsSource, 'src'), join(kit, 'templates/commons/wasm-os/src'), { recursive: true });
   writeJson(join(kit, "package.json"), {
     name: "@tendriller/kit",
     version: CORE_RELEASE,
