@@ -894,3 +894,202 @@ it('hosted MCP discovers approved process routes, previews and commits a single 
   expect((await call('page_proc_deliver', args)).value.opId).toBe(sent.value.opId);
   expect((await call('page_proc_list')).value.value).toEqual([input]);
 });
+
+// ── wait_for_owner as an MCP task (server/src/mcp-wait.ts) ──
+
+const WAIT_NOTES_MODULE = `export default {
+  reduce(state, tx, ctx) {
+    if (!ctx.can('writer', tx.author)) return { ok: false, code: 'writer_required' };
+    const notes = Array.isArray(state?.notes) ? state.notes : [];
+    if (tx.payload?.command !== 'putNote') return { ok: false, code: 'unknown_command' };
+    const note = tx.payload.arguments;
+    return { ok: true, state: { notes: [...notes.filter(n => n.id !== note.id), { id: note.id, text: String(note.text) }] } };
+  },
+  query(state) { return Array.isArray(state?.notes) ? state.notes : []; },
+};`;
+const TASKS_META = { 'io.modelcontextprotocol/clientCapabilities': { extensions: { 'io.modelcontextprotocol/tasks': {} } } };
+
+/** A page with a hosted MCP connection on its log, and a 2026-07-28 JSON-RPC caller with or without the tasks extension. */
+async function waitFixture(t: { onTestFinished(fn: () => unknown): void }) {
+  const f = await hostFixture(), issued = await tokens(f);
+  const restore = await inDO(f.page.id, d => ({ OAUTH_CONFIG_JSON: d.env.OAUTH_CONFIG_JSON, OAUTH_SIGNING_JWK: d.env.OAUTH_SIGNING_JWK }));
+  await inDO(f.page.id, d => { d.env.OAUTH_CONFIG_JSON = f.settings.OAUTH_CONFIG_JSON; d.env.OAUTH_SIGNING_JWK = f.settings.OAUTH_SIGNING_JWK; });
+  t.onTestFinished(() => inDO(f.page.id, d => { Object.assign(d.env, restore); }));
+  const applicationId = f.page.application.id;
+  const hosted = await hostedOnLog(f, issued, {
+    imports: { 'app/notes': WAIT_NOTES_MODULE },
+    topics: { notes: { module: 'app/notes', initialState: { notes: [] } } },
+    definition: defineApplication({
+      id: applicationId, version: '1',
+      commands: { putNote: defineCommand({ description: 'Save a note', topic: 'notes', command: 'putNote',
+        input: { type: 'object', properties: { id: { type: 'string' }, text: { type: 'string' } }, required: ['id', 'text'], additionalProperties: false } }) },
+      queries: { notes: defineQuery({ description: 'List notes', input: { type: 'null' }, topic: 'notes', query: 'notes' }) },
+    }),
+  });
+  t.onTestFinished(() => hosted.close());
+  const call = (name: string, args: Record<string, unknown> = {}) => mcpCall(f.settings, issued.access_token, name, { applicationId, ...args });
+  expect((await call('describe_application')).result.isError).not.toBe(true);
+  await hosted.keyHosted();
+  let rpcId = 0;
+  /** One JSON-RPC request on protocol revision 2026-07-28 (with the tasks extension unless `tasks: false`). */
+  const rpc = async (method: string, params: Record<string, unknown>, options: { tasks?: boolean; token?: string | null } = {}) => {
+    const token = options.token === undefined ? issued.access_token : options.token;
+    const response = await request('/mcp', f.settings, {
+      method: 'POST',
+      headers: {
+        ...(token ? { Authorization: 'Bearer ' + token } : {}), 'Content-Type': 'application/json',
+        'Mcp-Protocol-Version': '2026-07-28', 'Mcp-Method': method, ...(method === 'tools/call' ? { 'Mcp-Name': String(params.name) } : {}),
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: ++rpcId, method, params: { ...params, ...(options.tasks === false ? {} : { _meta: TASKS_META }) } }),
+    });
+    const body = response.status === 401 ? null : await response.json() as any;
+    return { response, body, result: body?.result, error: body?.error };
+  };
+  const wait = (args: Record<string, unknown> = {}, options: { tasks?: boolean } = {}) => rpc('tools/call', { name: 'wait_for_owner', arguments: args }, options);
+  const get = (taskId: string, token?: string | null) => rpc('tasks/get', { taskId }, { token });
+  let n = 0;
+  /** The owner's device writes a note (as the owner's account) and pushes it to the page log. */
+  const ownerWrites = async () => {
+    n++;
+    await hosted.owner.app.submit({ operationId: `owner-note-${n}`, updates: [{ topic: 'notes', command: 'putNote', input: { command: 'putNote', arguments: { id: `o${n}`, text: `secret owner text ${n}` } } }] });
+    await hosted.owner.app.sync();
+  };
+  /** Poll `tasks/get` until the task leaves `working`. */
+  const settle = async (taskId: string) => {
+    for (let i = 0; i < 100; i++) {
+      const polled = await get(taskId);
+      if (polled.result?.status !== 'working') return polled;
+      await new Promise(r => setTimeout(r, 20));
+    }
+    throw new Error('the wait task stayed working');
+  };
+  return { f, issued, hosted, applicationId, call, rpc, wait, get, ownerWrites, settle };
+}
+
+it('wait_for_owner answers at once without MCP tasks, and as a task with them that completes only on an owner write', async t => {
+  const w = await waitFixture(t);
+
+  // Advertised on 2026-07-28, and listed
+  const discovered = await w.rpc('server/discover', {}, { tasks: false });
+  expect(discovered.result.capabilities.extensions).toEqual({ 'io.modelcontextprotocol/tasks': {} });
+  const listed = await w.rpc('tools/list', {});
+  const tool = listed.result.tools.find((item: { name: string }) => item.name === 'wait_for_owner');
+  expect(tool.inputSchema.required).toEqual([]);
+  expect(tool.description).toContain('agent_feed');
+
+  // Without the tasks extension (an older protocol, or 2026-07-28 without it): an immediate, non-error result
+  const legacy = await mcpCall(w.f.settings, w.issued.access_token, 'wait_for_owner', {});
+  expect(legacy.result.isError).toBe(false);
+  expect(legacy.result.content[0].text).toContain('does not offer MCP tasks');
+  expect(legacy.result.structuredContent).toMatchObject({ waiting: false, reason: 'tasks_unsupported', pageId: w.f.page.id, ownerWrote: false });
+  const start = legacy.result.structuredContent.after as string;
+  const plain = await w.wait({}, { tasks: false });
+  expect(plain.result).toMatchObject({ resultType: 'complete', isError: false, structuredContent: { ownerWrote: false, after: start } });
+
+  // With it: a working task, no content
+  const made = await w.wait({ applicationId: w.applicationId });
+  expect(made.response.status).toBe(200);
+  expect(made.result).toMatchObject({ resultType: 'task', status: 'working', ttlMs: null, pollIntervalMs: 5000 });
+  expect(made.result.content).toBeUndefined();
+  const taskId = made.result.taskId as string;
+  expect(taskId.length).toBeLessThanOrEqual(128);
+  expect(taskId).toMatch(/^[\x21-\x7e]+$/u);
+  expect(Date.parse(made.result.createdAt)).toEqual(expect.any(Number));
+
+  // Still working: nothing written, then the hosted connection's own write
+  const idle = await w.get(taskId);
+  expect(idle.result).toMatchObject({ resultType: 'complete', taskId, status: 'working', ttlMs: null, pollIntervalMs: 5000, createdAt: made.result.createdAt });
+  expect(idle.result.statusMessage).toContain(w.f.page.id);
+  const wrote = await w.call('call_application_command', { command: 'putNote', input: { id: 'h1', text: 'from hosted MCP' }, operationId: 'hosted-1' });
+  expect(wrote.value, JSON.stringify(wrote.body)).toMatchObject({ materialized: { outcome: 'accepted' } });
+  expect((await w.get(taskId)).result.status).toBe('working');
+  // The page now has entries after the cursor, none the owner's
+  expect((await w.wait({ after: start }, { tasks: false })).result.structuredContent.ownerWrote).toBe(false);
+
+  // The owner writes: completed, with the normal tool result and no page content
+  await w.ownerWrites();
+  const done = await w.settle(taskId);
+  expect(done.result).toMatchObject({ resultType: 'complete', taskId, status: 'completed', ttlMs: null });
+  expect(done.result.pollIntervalMs).toBeUndefined();
+  expect(done.result.result.isError).toBe(false);
+  const text = done.result.result.content[0].text as string;
+  expect(text).toContain(`(${w.f.page.id})`);
+  expect(text).toContain('agent_feed');
+  expect(text).toContain('wait_for_owner again');
+  expect(text).not.toContain('secret owner text');
+  expect(text).not.toContain('from hosted MCP');
+  const next = done.result.result.structuredContent.after as string;
+  expect(next).not.toBe(start);
+  expect(text).toContain(`after: "${next}"`);
+  // A repeat answers the same, and cancelling a completed task is rejected (-32602)
+  const repeat = await w.get(taskId);
+  expect(repeat.result).toEqual(done.result);
+  const cancelCompleted = await w.rpc('tasks/cancel', { taskId });
+  expect(cancelCompleted.error?.code).toBe(-32602);
+  expect(cancelCompleted.response.status).toBe(400);
+
+  // Calling wait_for_owner with an older cursor after the owner already wrote completes immediately without creating a task
+  const caughtUp = await w.wait({ after: start });
+  expect(caughtUp.result).toMatchObject({ resultType: 'complete', isError: false, structuredContent: { pageId: w.f.page.id, ownerWrote: true, after: next } });
+  expect(caughtUp.result.content[0].text).toContain('The page owner wrote');
+
+  // Waiting again after the returned cursor: working until the next owner write
+  const again = await w.wait({ after: next });
+  expect(again.result.status).toBe('working');
+  expect((await w.get(again.result.taskId)).result.status).toBe('working');
+  // From the old cursor without tasks, the owner's write is already there
+  const old = await w.wait({ after: start }, { tasks: false });
+  expect(old.result.structuredContent).toMatchObject({ ownerWrote: true });
+  expect(old.result.content[0].text).toContain('The page owner wrote');
+  await w.ownerWrites();
+  expect((await w.settle(again.result.taskId)).result.status).toBe('completed');
+
+  // A malformed cursor is refused
+  const bad = await w.wait({ after: 'AAAAAAAAAAAAAAAAAAAA' });
+  expect(bad.result.isError).toBe(true);
+});
+
+it('wait tasks are bound to their grant and page: tampered or foreign ids are unknown, cancel persists, a removed connection fails the task', async t => {
+  const w = await waitFixture(t);
+  const made = await w.wait();
+  const taskId = made.result.taskId as string;
+  expect(made.result.status).toBe('working');
+
+  // Unknown: junk, a changed cursor, a changed MAC, another page's id
+  const parts = taskId.split('.');
+  const flip = (s: string) => (s[0] === 'A' ? 'B' : 'A') + s.slice(1);
+  for (const forged of ['task-1', '', 'x'.repeat(200),
+    [parts[0], parts[1], parts[2], flip(parts[3]!), parts[4]].join('.'),
+    [parts[0], parts[1], parts[2], parts[3], flip(parts[4]!)].join('.'),
+    [parts[0], 'aaaaaaaaaaaa', parts[2], parts[3], parts[4]].join('.'),
+    [parts[0], parts[1], (Number.parseInt(parts[2]!, 36) + 1).toString(36), parts[3], parts[4]].join('.')]) {
+    const polled = await w.get(forged);
+    expect(polled.error?.code, forged).toBe(-32602);
+    expect(polled.response.status).toBe(400);
+  }
+  // Authentication is required
+  expect((await w.get(taskId, null)).response.status).toBe(401);
+
+  // Another grant of the same account cannot poll or cancel it
+  const other = await tokens(w.f);
+  expect(other.grantId).not.toBe(w.issued.grantId);
+  expect((await w.get(taskId, other.access_token)).error?.code).toBe(-32602);
+  expect((await w.rpc('tasks/cancel', { taskId }, { token: other.access_token })).error?.code).toBe(-32602);
+
+  // Cancel persists in the page memo: subsequent tasks/get stays cancelled even after a later owner write
+  const cancelled = await w.rpc('tasks/cancel', { taskId });
+  expect(cancelled.result).toMatchObject({ resultType: 'complete', taskId, status: 'cancelled', ttlMs: null });
+  expect(cancelled.result.pollIntervalMs).toBeUndefined();
+  await w.ownerWrites();
+  expect((await w.get(taskId)).result).toMatchObject({ resultType: 'complete', taskId, status: 'cancelled', ttlMs: null });
+  expect((await w.rpc('tasks/cancel', { taskId: 'nope' })).error?.code).toBe(-32602);
+
+  // The owner removes the connection: the task fails with a clear message
+  const second = await w.wait();
+  const gone = await request(w.f.page.page_url + `_tendril/mcp/${w.issued.grantId}`, w.f.settings, { method: 'DELETE', headers: w.hosted.pageOwner });
+  expect(gone.status).toBe(200);
+  const failed = await w.get(second.result.taskId);
+  expect(failed.result).toMatchObject({ resultType: 'complete', status: 'failed', error: { code: -32000, data: { code: 'application_not_connected' } } });
+  expect(failed.result.pollIntervalMs).toBeUndefined();
+  expect(failed.result.error.message).toContain('no longer connected');
+});
