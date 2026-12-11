@@ -29,6 +29,8 @@ test('MCP, published onboarding and installable skill retain one current discove
   assert.equal(descriptor.documentation.mcp, 'https://staging.example' + ASSISTANT_GUIDES.start);
   assert.equal(descriptor.documentation.sensors, 'https://staging.example' + ASSISTANT_GUIDES.sensors);
   assert.equal(descriptor.documentation.conversation_delivery, 'https://staging.example' + ASSISTANT_GUIDES.conversation);
+  assert.equal(descriptor.documentation.wasm_os, 'https://staging.example' + ASSISTANT_GUIDES.wasm_os);
+  assert.equal(descriptor.documentation.page_forks, 'https://staging.example' + ASSISTANT_GUIDES.page_forks);
   assert.equal(descriptor.start_here, 'https://staging.example' + ASSISTANT_GUIDES.build);
   for (const path of ['agent.md', 'llms.txt', 'docs/BUILD_AN_APP.md', 'docs/CHATGPT_INTEGRATION.md']) {
     assert(links(readFileSync(join(root, path), 'utf8')).some(target => target.includes('MCP_AGENT_GUIDE.md')),
@@ -36,7 +38,7 @@ test('MCP, published onboarding and installable skill retain one current discove
   }
   const skill = readFileSync(join(root, 'plugin/skills/connect-tendriller/SKILL.md'), 'utf8');
   assert(skill.includes('tendril_guide') && skill.includes('serviceOrigin'));
-  for (const topic of ['start', 'build', 'capabilities', 'sensors', 'connect', 'delivery', 'deployment', 'conversation'])
+  for (const topic of ['start', 'build', 'capabilities', 'sensors', 'connect', 'delivery', 'deployment', 'conversation', 'wasm_os', 'page_forks'])
     assert(skill.includes(`topic: "${topic}"`), `Packaged skill lost the ${topic} guide route`);
   for (const path of ['AGENTS.md', 'agent.md', 'docs/MCP_AGENT_GUIDE.md',
     'plugin/skills/connect-tendriller/SKILL.md']) {
@@ -91,6 +93,8 @@ test('the combined guide is current and relative links retain their document con
   for (const path of ONBOARDING_DOCS) assert(actual.includes(`Source: https://tendriller.dev/${path}`));
   for (const link of links(actual)) assert.doesNotThrow(() => new URL(link), `Combined guide has relative link: ${link}`);
   assert(actual.includes('https://tendriller.dev/docs/APPLICATION_BACKENDS.md'));
+  assert(actual.includes('https://tendriller.dev/docs/WASM_OS_INTEGRATION.md'));
+  assert(actual.includes('https://tendriller.dev/docs/PAGE_FORKS.md'));
 });
 
 test('the downloadable starter contains complete parseable source and no local project state', () => {
