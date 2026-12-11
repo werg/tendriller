@@ -39,6 +39,8 @@ function listeningGuide(slug: AgentPlatform["slug"]): string {
       return "/docs/ANTIGRAVITY_INTEGRATION.md";
     case "openai-dots":
       return "/docs/CHATGPT_INTEGRATION.md#scheduled-listener-for-dots";
+    case "claude-duet":
+      return "/docs/CONVERSATION_DELIVERY.md#claude-duet";
     default:
       return "/docs/CONVERSATION_DELIVERY.md#qualify-the-host-during-setup";
   }
@@ -96,6 +98,7 @@ export const AGENT_PLATFORMS: readonly AgentPlatform[] = [
   makePlatform("claude-duet", "Claude Duet", "cli-and-mcp", (base) => [
     `Start with ${base}/docs/BUILD_AN_APP.md and ${base}/docs/CAPABILITIES.md (or ${base}/mcp via \`tendril_guide\` if MCP is enabled).`,
     `Use Chronolog reactive views (\`createLiveView\`) so incoming collaborator edits and live agent updates stay coherent without wiping local drafts.`,
+    `A Duet thread runs in a reclaimed cloud container behind an allowlist proxy. The CLI route needs egress to the page host as well as ${base}; where the page host is blocked, use the hosted MCP connector. See ${base}/docs/CONVERSATION_DELIVERY.md#claude-duet before choosing a receiver.`,
   ]),
   makePlatform("grokbot", "GrokBot", "agent-url", (base) => [
     `Read ${base}/api/readiness, ${base}/api/service, ${base}/.well-known/tendriller.json, and ${base}/docs/BUILD_AN_APP.md.`,
