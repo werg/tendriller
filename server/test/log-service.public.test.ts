@@ -65,7 +65,16 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     for (const path of ['..%2F..%2Fabuse%2Fstate', '..%5C..%5Cabuse%5Cstate', '%2E%2E%2F%2E%2E%2Fabuse%2Fstate', 'capabilities%3Fx%3D1', 'home%2F..%2F..%2Fabuse%2Fstate']) {
       const res = await req(`${logBase(h)}/${path}`, { method: 'POST', anonymous: true, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ disabled: true }) });
       expect(res.status, path).toBe(404);
+      // Its preflight is refused too, so a browser never learns the path is a route
+      const preflight = await req(`${logBase(h)}/${path}`, { method: 'OPTIONS', anonymous: true, headers: { Origin: 'https://elsewhere.example', 'Access-Control-Request-Method': 'POST' } });
+      expect(preflight.status, `OPTIONS ${path}`).toBe(404);
+      // A cross-origin request that carries a cookie is refused for the path, not for its origin
+      for (const method of ['OPTIONS', 'POST']) {
+        const crossOrigin = await req(`${logBase(h)}/${path}`, { method, anonymous: true, headers: { Origin: 'https://elsewhere.example', Cookie: 'x=1', 'Access-Control-Request-Method': 'POST' } });
+        expect(crossOrigin.status, `${method} ${path} with a cookie`).toBe(404);
+      }
     }
+    expect((await req(`${logBase(h)}/submitEntry`, { method: 'OPTIONS', anonymous: true, headers: { Origin: 'https://elsewhere.example', 'Access-Control-Request-Method': 'POST' } })).status).toBe(204);
     expect(await inDO(h.id, t => t.db.get('disabled', false))).toBe(false);
     expect((await req(`${logBase(h)}/capabilities`)).status).toBe(200);
   });
