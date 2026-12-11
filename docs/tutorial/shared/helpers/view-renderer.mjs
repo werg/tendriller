@@ -65,11 +65,23 @@ const SAFE_SVG_TAGS = new Set([
   'svg', 'g', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon', 'path',
   'text', 'tspan', 'title', 'defs', 'lineargradient', 'radialgradient', 'stop', 'clippath',
 ]);
+const svgCache = new Map();
+const MAX_SVG_CACHE = 32;
 
 /** Sanitize an SVG string into safe DOM nodes (no scripts, foreignObject, or event handlers). */
 function parseSafeSvg(svgText, doc) {
   if (typeof DOMParser === 'undefined') return null;
-  const parsed = new DOMParser().parseFromString(String(svgText), 'image/svg+xml');
+  const raw = String(svgText);
+  const canCache = typeof document !== 'undefined' && doc === document;
+  if (canCache) {
+    const hit = svgCache.get(raw);
+    if (hit) {
+      svgCache.delete(raw);
+      svgCache.set(raw, hit);
+      return hit.cloneNode(true);
+    }
+  }
+  const parsed = new DOMParser().parseFromString(raw, 'image/svg+xml');
   const root = parsed.documentElement;
   if (!root || root.tagName.toLowerCase() !== 'svg' || parsed.querySelector('parsererror')) return null;
   const clean = el => {
@@ -92,7 +104,12 @@ function parseSafeSvg(svgText, doc) {
     }
     return out;
   };
-  return clean(root);
+  const cleaned = clean(root);
+  if (canCache && cleaned) {
+    if (svgCache.size >= MAX_SVG_CACHE) svgCache.delete(svgCache.keys().next().value);
+    svgCache.set(raw, cleaned.cloneNode(true));
+  }
+  return cleaned;
 }
 
 function renderSimpleMarkdown(text, doc) {
@@ -109,14 +126,14 @@ function renderSimpleMarkdown(text, doc) {
   return wrap;
 }
 
-function renderNode(node, { doc, onAction }) {
+function renderNode(node, { doc, onAction, tableSorts }) {
   if (!node || typeof node !== 'object') return doc.createTextNode('');
   const type = node.type;
 
   if (type === 'stack' || type === 'row') {
     const el = doc.createElement('div');
     el.className = type === 'stack' ? 'cview-stack' : 'cview-row';
-    for (const child of node.children ?? []) el.appendChild(renderNode(child, { doc, onAction }));
+    for (const child of node.children ?? []) el.appendChild(renderNode(child, { doc, onAction, tableSorts }));
     return el;
   }
 
@@ -129,7 +146,7 @@ function renderNode(node, { doc, onAction }) {
       h.textContent = String(node.title);
       el.appendChild(h);
     }
-    for (const child of node.children ?? []) el.appendChild(renderNode(child, { doc, onAction }));
+    for (const child of node.children ?? []) el.appendChild(renderNode(child, { doc, onAction, tableSorts }));
     return el;
   }
 
@@ -187,8 +204,10 @@ function renderNode(node, { doc, onAction }) {
     table.className = 'cview-table';
     const cols = Array.isArray(node.columns) ? node.columns : [];
     const rows = Array.isArray(node.rows) ? [...node.rows] : [];
-    let sortCol = -1;
-    let sortAsc = true;
+    const tableKey = cols.map(c => (typeof c === 'string' ? c : String(c?.key ?? c?.label ?? ''))).join('|');
+    const savedSort = tableSorts?.get(tableKey);
+    let sortCol = savedSort && savedSort.sortCol < cols.length ? savedSort.sortCol : -1;
+    let sortAsc = savedSort ? savedSort.sortAsc : true;
 
     const thead = doc.createElement('thead');
     const trHead = doc.createElement('tr');
@@ -228,6 +247,7 @@ function renderNode(node, { doc, onAction }) {
       th.onclick = () => {
         if (sortCol === idx) sortAsc = !sortAsc;
         else { sortCol = idx; sortAsc = true; }
+        tableSorts?.set(tableKey, { sortCol, sortAsc });
         drawRows();
       };
       trHead.appendChild(th);
@@ -375,14 +395,30 @@ export function createChronologView(container, { onAction = null } = {}) {
   const rootEl = doc.createElement('div');
   rootEl.className = 'cview';
   container.replaceChildren(rootEl);
+  const tableSorts = new Map();
+  let lastDocRef = null;
+  let lastDocJson = null;
 
   return {
     el: rootEl,
     update(viewDoc) {
       if (!viewDoc || viewDoc.format !== 'chronolog-view/v1' || !viewDoc.root) {
-        rootEl.replaceChildren();
+        if (lastDocJson !== '') {
+          lastDocRef = null;
+          lastDocJson = '';
+          rootEl.replaceChildren();
+        }
         return;
       }
+      if (viewDoc === lastDocRef) return;
+      let serialized = null;
+      try { serialized = JSON.stringify(viewDoc); } catch {}
+      if (serialized !== null && serialized === lastDocJson) {
+        lastDocRef = viewDoc;
+        return;
+      }
+      lastDocRef = viewDoc;
+      lastDocJson = serialized;
       const prevScrollTop = container.scrollTop;
       const active = doc.activeElement;
       const activeName = active && rootEl.contains(active) && active.getAttribute?.('name')
@@ -393,7 +429,7 @@ export function createChronologView(container, { onAction = null } = {}) {
             selEnd: active.selectionEnd ?? null,
           }
         : null;
-      const rendered = renderNode(viewDoc.root, { doc, onAction });
+      const rendered = renderNode(viewDoc.root, { doc, onAction, tableSorts });
       rootEl.replaceChildren(rendered);
       if (activeName) {
         const target = rootEl.querySelector(`[name="${CSS?.escape ? CSS.escape(activeName.name) : activeName.name}"]`);
@@ -408,6 +444,9 @@ export function createChronologView(container, { onAction = null } = {}) {
       container.scrollTop = prevScrollTop;
     },
     destroy() {
+      lastDocRef = null;
+      lastDocJson = null;
+      tableSorts.clear();
       rootEl.replaceChildren();
     },
   };

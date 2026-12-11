@@ -270,3 +270,57 @@ test('history previews stay local across live updates and fork with the selected
   control('Live').onclick();
   assert.equal(view.canvas.width, 300);
 });
+
+test('optimistic canvas shape renders immediately on pointerup, clears on next step, and rolls back on reject', async t => {
+  const { calls, ctx } = mockCanvas();
+  ctx.setLineDash = () => {};
+  const elements = [];
+  const previous = globalThis.document;
+  globalThis.document = {
+    createElement(tag) {
+      const element = {
+        tag, style: {}, dataset: {}, listeners: {}, value: '',
+        classList: { toggle() {} },
+        append() {}, appendChild() {}, setAttribute() {},
+        addEventListener(name, fn) { this.listeners[name] = fn; },
+        getContext: () => ctx,
+        getBoundingClientRect: () => ({ left: 0, top: 0, width: 640, height: 360 }),
+      };
+      elements.push(element);
+      return element;
+    },
+  };
+  let rejectAction;
+  const view = createCanvasAppView({ replaceChildren() {} }, {
+    appName: 'canvas-paint',
+    onAction: () => new Promise((_, reject) => { rejectAction = reject; }),
+  });
+  t.after(() => {
+    view.destroy();
+    if (previous === undefined) delete globalThis.document;
+    else globalThis.document = previous;
+  });
+
+  view.update({ width: 640, height: 360, step: 1, grid: false, ops: [] });
+  calls.length = 0;
+  view.canvas.listeners.pointerdown({ clientX: 20, clientY: 30, button: 0, pointerId: 1 });
+  view.canvas.listeners.pointermove({ clientX: 80, clientY: 90, button: 0, pointerId: 1 });
+  calls.length = 0;
+  view.canvas.listeners.pointerup({ clientX: 80, clientY: 90, button: 0, pointerId: 1 });
+  // Optimistic polyline must remain drawn right after pointerup (zero blank flash).
+  assert.ok(calls.some(([method, x, y]) => method === 'lineTo' && x === 80 && y === 90));
+
+  // If the action is rejected, the optimistic overlay rolls back cleanly.
+  calls.length = 0;
+  rejectAction(new Error('refused'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(!calls.some(([method, x, y]) => method === 'lineTo' && x === 80 && y === 90));
+
+  // When a newer step arrives, the optimistic overlay clears cleanly.
+  view.canvas.listeners.pointerdown({ clientX: 10, clientY: 10, button: 0, pointerId: 2 });
+  view.canvas.listeners.pointermove({ clientX: 50, clientY: 50, button: 0, pointerId: 2 });
+  view.canvas.listeners.pointerup({ clientX: 50, clientY: 50, button: 0, pointerId: 2 });
+  calls.length = 0;
+  view.update({ width: 640, height: 360, step: 2, grid: false, ops: [] });
+  assert.ok(!calls.some(([method, x, y]) => method === 'lineTo' && x === 50 && y === 50));
+});

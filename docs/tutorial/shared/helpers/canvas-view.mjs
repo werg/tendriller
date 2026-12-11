@@ -9,6 +9,7 @@ const MAX_RLE_BYTES = 131_072;
 
 const IS_LITTLE_ENDIAN = new Uint8Array(new Uint32Array([0x01020304]).buffer)[0] === 0x04;
 const bitmapSurfaceCache = new Map();
+const staticLayerCache = new WeakMap();
 
 export function decodeRle1Bitmap(op) {
   const { w, h, palette, encoding, data } = op ?? {};
@@ -201,18 +202,81 @@ function drawArrow(ctx, op) {
   }
 }
 
-export function drawDisplayList(canvas, frame, ghost = null, remoteCursors = null) {
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return;
-  const w = frame?.width || 640;
-  const h = frame?.height || 360;
-  const dpr = Math.min(2, globalThis.window?.devicePixelRatio || 1);
-  if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
-    canvas.width = w * dpr;
-    canvas.height = h * dpr;
+function drawSceneOp(ctx, op) {
+  if (op.op === 'line') {
+    ctx.strokeStyle = op.color || '#f59e0b';
+    ctx.lineWidth = op.width || 3;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(op.x1, op.y1);
+    ctx.lineTo(op.x2, op.y2);
+    ctx.stroke();
+  } else if (op.op === 'circle') {
+    ctx.beginPath();
+    ctx.arc(op.x, op.y, op.r || 12, 0, Math.PI * 2);
+    ctx.fillStyle = `${op.color || '#34d399'}33`;
+    ctx.fill();
+    ctx.strokeStyle = op.color || '#34d399';
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+    if (op.label) {
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = '11px ui-monospace, monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText(op.label, op.x, op.y + 4);
+    }
+  } else if (op.op === 'rect') {
+    ctx.fillStyle = op.fill || `${op.color || '#22d3ee'}26`;
+    ctx.fillRect(op.x, op.y, op.w, op.h);
+    ctx.strokeStyle = op.stroke || op.color || '#22d3ee';
+    ctx.lineWidth = op.width || 2;
+    ctx.strokeRect(op.x, op.y, op.w, op.h);
+  } else if (op.op === 'polyline' && Array.isArray(op.points) && op.points.length >= 2) {
+    ctx.strokeStyle = op.color || '#f59e0b';
+    ctx.lineWidth = op.width || 3;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(op.points[0][0], op.points[0][1]);
+    for (let i = 1; i < op.points.length; i++) ctx.lineTo(op.points[i][0], op.points[i][1]);
+    ctx.stroke();
+  } else if (op.op === 'roundRect') {
+    roundedPath(ctx, op.x, op.y, op.w, op.h, op.r ?? 8);
+    const color = op.color || '#22d3ee';
+    ctx.fillStyle = op.fill || `${color}26`;
+    ctx.fill();
+    ctx.strokeStyle = op.stroke || color;
+    ctx.lineWidth = op.width || 2;
+    ctx.stroke();
+    if (op.label) {
+      centeredLabel(ctx, op.label, op.x + op.w / 2, op.y + op.h / 2,
+        op.size || 13, op.textColor || '#f8fafc');
+    }
+  } else if (op.op === 'arrow') {
+    drawArrow(ctx, op);
+  } else if (op.op === 'path' && Array.isArray(op.points) && op.points.length >= 2) {
+    ctx.beginPath();
+    ctx.moveTo(...op.points[0]);
+    for (const [x, y] of op.points.slice(1)) ctx.lineTo(x, y);
+    if (op.closed) ctx.closePath();
+    if (op.fill) {
+      ctx.fillStyle = op.fill;
+      ctx.fill();
+    }
+    ctx.strokeStyle = op.color || '#f59e0b';
+    ctx.lineWidth = op.width || 3;
+    ctx.stroke();
+  } else if (op.op === 'bitmap') {
+    drawBitmap(ctx, op);
+  } else if (op.op === 'text') {
+    ctx.fillStyle = op.color || '#e2e8f0';
+    ctx.font = `${op.size || 13}px ui-monospace, monospace`;
+    ctx.textAlign = 'left';
+    ctx.fillText(op.text || '', op.x, op.y);
   }
-  ctx.save();
-  ctx.scale(dpr, dpr);
+}
+
+function drawStaticFrame(ctx, frame, w, h) {
   ctx.fillStyle = frame?.bg || '#0d1017';
   ctx.fillRect(0, 0, w, h);
 
@@ -237,78 +301,60 @@ export function drawDisplayList(canvas, frame, ghost = null, remoteCursors = nul
     ctx.stroke();
   }
 
-  for (const op of ops) {
-    if (op.op === 'line') {
-      ctx.strokeStyle = op.color || '#f59e0b';
-      ctx.lineWidth = op.width || 3;
-      ctx.lineCap = 'round';
-      ctx.beginPath();
-      ctx.moveTo(op.x1, op.y1);
-      ctx.lineTo(op.x2, op.y2);
-      ctx.stroke();
-    } else if (op.op === 'circle') {
-      ctx.beginPath();
-      ctx.arc(op.x, op.y, op.r || 12, 0, Math.PI * 2);
-      ctx.fillStyle = `${op.color || '#34d399'}33`;
-      ctx.fill();
-      ctx.strokeStyle = op.color || '#34d399';
-      ctx.lineWidth = 2.5;
-      ctx.stroke();
-      if (op.label) {
-        ctx.fillStyle = '#f8fafc';
-        ctx.font = '11px ui-monospace, monospace';
-        ctx.textAlign = 'center';
-        ctx.fillText(op.label, op.x, op.y + 4);
-      }
-    } else if (op.op === 'rect') {
-      ctx.fillStyle = op.fill || `${op.color || '#22d3ee'}26`;
-      ctx.fillRect(op.x, op.y, op.w, op.h);
-      ctx.strokeStyle = op.stroke || op.color || '#22d3ee';
-      ctx.lineWidth = op.width || 2;
-      ctx.strokeRect(op.x, op.y, op.w, op.h);
-    } else if (op.op === 'polyline' && Array.isArray(op.points) && op.points.length >= 2) {
-      ctx.strokeStyle = op.color || '#f59e0b';
-      ctx.lineWidth = op.width || 3;
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-      ctx.beginPath();
-      ctx.moveTo(op.points[0][0], op.points[0][1]);
-      for (let i = 1; i < op.points.length; i++) ctx.lineTo(op.points[i][0], op.points[i][1]);
-      ctx.stroke();
-    } else if (op.op === 'roundRect') {
-      roundedPath(ctx, op.x, op.y, op.w, op.h, op.r ?? 8);
-      const color = op.color || '#22d3ee';
-      ctx.fillStyle = op.fill || `${color}26`;
-      ctx.fill();
-      ctx.strokeStyle = op.stroke || color;
-      ctx.lineWidth = op.width || 2;
-      ctx.stroke();
-      if (op.label) {
-        centeredLabel(ctx, op.label, op.x + op.w / 2, op.y + op.h / 2,
-          op.size || 13, op.textColor || '#f8fafc');
-      }
-    } else if (op.op === 'arrow') {
-      drawArrow(ctx, op);
-    } else if (op.op === 'path' && Array.isArray(op.points) && op.points.length >= 2) {
-      ctx.beginPath();
-      ctx.moveTo(...op.points[0]);
-      for (const [x, y] of op.points.slice(1)) ctx.lineTo(x, y);
-      if (op.closed) ctx.closePath();
-      if (op.fill) {
-        ctx.fillStyle = op.fill;
-        ctx.fill();
-      }
-      ctx.strokeStyle = op.color || '#f59e0b';
-      ctx.lineWidth = op.width || 3;
-      ctx.stroke();
-    } else if (op.op === 'bitmap') {
-      drawBitmap(ctx, op);
-    } else if (op.op === 'text') {
-      ctx.fillStyle = op.color || '#e2e8f0';
-      ctx.font = `${op.size || 13}px ui-monospace, monospace`;
-      ctx.textAlign = 'left';
-      ctx.fillText(op.text || '', op.x, op.y);
+  for (const op of ops) drawSceneOp(ctx, op);
+}
+
+function getStaticLayer(canvas, frame, w, h, dpr) {
+  if (typeof OffscreenCanvas !== 'function') return null;
+  let entry = staticLayerCache.get(canvas);
+  if (entry && entry.frame === frame && entry.w === w && entry.h === h && entry.dpr === dpr) {
+    return entry.surface;
+  }
+  const pw = w * dpr;
+  const ph = h * dpr;
+  let surface = entry?.surface;
+  let offCtx = entry?.ctx;
+  if (!surface || surface.width !== pw || surface.height !== ph) {
+    surface = new OffscreenCanvas(pw, ph);
+    offCtx = surface.getContext?.('2d');
+    if (typeof offCtx?.save !== 'function' || typeof offCtx?.scale !== 'function' || typeof offCtx?.fillRect !== 'function') {
+      return null;
     }
+  }
+  offCtx.save();
+  offCtx.scale(dpr, dpr);
+  drawStaticFrame(offCtx, frame, w, h);
+  offCtx.restore();
+  staticLayerCache.set(canvas, { surface, ctx: offCtx, frame, w, h, dpr });
+  return surface;
+}
+
+export function drawDisplayList(canvas, frame, ghost = null, remoteCursors = null, pendingOps = null) {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  const w = frame?.width || 640;
+  const h = frame?.height || 360;
+  const dpr = Math.min(2, globalThis.window?.devicePixelRatio || 1);
+  if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
+    canvas.width = w * dpr;
+    canvas.height = h * dpr;
+  }
+  ctx.save();
+  ctx.scale(dpr, dpr);
+  const hasOverlay = Boolean(ghost) || (pendingOps && pendingOps.length > 0) || (remoteCursors && remoteCursors.size > 0);
+  const cachedLayer = hasOverlay && frame && typeof ctx.drawImage === 'function'
+    ? getStaticLayer(canvas, frame, w, h, dpr)
+    : null;
+  if (cachedLayer) {
+    ctx.drawImage(cachedLayer, 0, 0, w, h);
+  } else {
+    drawStaticFrame(ctx, frame, w, h);
+  }
+
+  if (pendingOps && pendingOps.length > 0) {
+    ctx.save();
+    for (const op of pendingOps) drawSceneOp(ctx, op);
+    ctx.restore();
   }
 
   if (ghost) {
@@ -392,6 +438,8 @@ export function createCanvasAppView(container, { appName = 'canvas-paint', onAct
   let dragStart = null;
   let freehandPts = [];
   let ghost = null;
+  let pendingOps = [];
+  let rafId = null;
   let playing = false;
   let playTimer = null;
   const remoteCursors = new Map();
@@ -575,13 +623,42 @@ export function createCanvasAppView(container, { appName = 'canvas-paint', onAct
   scrubber.append(range, stepLabel, liveBtn, forkBtn);
 
   function render() {
+    if (rafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
     const frame = preview ? preview.frame : currentFrame;
     if (isChip && frame?.width > 0 && frame?.height > 0) {
       canvas.style.aspectRatio = `${frame.width} / ${frame.height}`;
       canvas.style.height = 'auto';
       canvas.style.imageRendering = 'pixelated';
     }
-    drawDisplayList(canvas, frame, preview ? null : ghost, preview ? null : remoteCursors);
+    const overlays = preview || !pendingOps.length ? null : pendingOps.map(item => item.op);
+    drawDisplayList(canvas, frame, preview ? null : ghost, preview ? null : remoteCursors, overlays);
+  }
+
+  function scheduleRender() {
+    if (typeof requestAnimationFrame !== 'function') {
+      render();
+      return;
+    }
+    if (rafId !== null) return;
+    rafId = requestAnimationFrame(() => {
+      rafId = null;
+      render();
+    });
+  }
+
+  function optimisticOpFor(action) {
+    if (!action) return null;
+    if (action.type === 'line') return { op: 'line', x1: action.x1, y1: action.y1, x2: action.x2, y2: action.y2, color: action.color, width: action.width };
+    if (action.type === 'polyline') return { op: 'polyline', points: action.points, color: action.color, width: action.width };
+    if (action.type === 'circle') return { op: 'circle', x: action.x, y: action.y, r: action.r ?? 28, color: action.color || '#34d399', label: action.label };
+    if (action.type === 'rect') return { op: 'rect', x: action.x, y: action.y, w: action.w, h: action.h, color: action.color };
+    if (action.type === 'arrow') return { op: 'arrow', x1: action.x1, y1: action.y1, x2: action.x2, y2: action.y2, color: '#f59e0b', width: 2 };
+    if (action.type === 'box') return { op: 'roundRect', x: action.x - 52, y: action.y - 24, w: 104, h: 48, r: 8, color: '#22d3ee' };
+    if (action.type === 'sticky') return { op: 'roundRect', x: action.x - 46, y: action.y - 24, w: 92, h: 48, r: 6, color: '#f59e0b' };
+    return null;
   }
 
   function renderScrubber() {
@@ -657,7 +734,7 @@ export function createCanvasAppView(container, { appName = 'canvas-paint', onAct
       const r = Math.max(10, Math.round(Math.hypot(p.x - dragStart.x, p.y - dragStart.y)));
       ghost = { type: 'circle', x: dragStart.x, y: dragStart.y, r, color };
     }
-    render();
+    scheduleRender();
   });
 
   canvas.addEventListener('pointerleave', () => onCursor?.(null));
@@ -666,7 +743,7 @@ export function createCanvasAppView(container, { appName = 'canvas-paint', onAct
     dragStart = null;
     freehandPts = [];
     ghost = null;
-    render();
+    scheduleRender();
   });
 
   canvas.addEventListener('pointerup', event => {
@@ -725,8 +802,23 @@ export function createCanvasAppView(container, { appName = 'canvas-paint', onAct
         color,
       };
     }
+    const optOp = optimisticOpFor(action);
+    const pendingEntry = optOp ? { step: liveStep, op: optOp } : null;
+    if (pendingEntry) {
+      pendingOps.push(pendingEntry);
+      if (pendingOps.length > 16) pendingOps.shift();
+    }
     render();
-    void send(action);
+    const settled = send(action);
+    if (pendingEntry && settled && typeof settled.then === 'function') {
+      void settled.catch(() => {
+        const idx = pendingOps.indexOf(pendingEntry);
+        if (idx >= 0) {
+          pendingOps.splice(idx, 1);
+          scheduleRender();
+        }
+      });
+    }
   });
 
   wrap.append(bar, canvas);
@@ -739,11 +831,15 @@ export function createCanvasAppView(container, { appName = 'canvas-paint', onAct
     setRemoteCursor(from, label, cursor) {
       if (!cursor) remoteCursors.delete(from);
       else remoteCursors.set(from, { label, cursor, at: Date.now() });
-      render();
+      scheduleRender();
     },
     update(frame, proc) {
+      const nextStep = frame?.step ?? proc?.step ?? 0;
+      if (pendingOps.length && (nextStep !== liveStep || (frame && frame !== currentFrame))) {
+        pendingOps = pendingOps.filter(item => item.step >= nextStep && frame === currentFrame);
+      }
       currentFrame = frame;
-      liveStep = frame?.step ?? proc?.step ?? 0;
+      liveStep = nextStep;
       if (isCalc && !formulaDirty) formula.value = frame?.cells?.[selectedCell]?.expr ?? '';
       render();
       renderScrubber();
@@ -766,6 +862,11 @@ export function createCanvasAppView(container, { appName = 'canvas-paint', onAct
       else renderScrubber();
     },
     destroy() {
+      if (rafId !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      pendingOps = [];
       clearInterval(playTimer);
       playTimer = null;
       for (const key of heldKeys) void chipActions({ type: 'key_up', key }, { type: 'step' });

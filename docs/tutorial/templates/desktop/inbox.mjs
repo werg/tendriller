@@ -1,5 +1,10 @@
+const lastInboxSig = new WeakMap();
+
 /** Render signed notices only. Approving records a decision; nothing runs the requested command. */
 export function renderDesktopInbox({ root, count, mail, sudo, canDecide, decide, onError }) {
+  const sig = `${canDecide ? 1 : 0}|${sudo.map(r => `${r.id}:${r.status}`).join(',')}|${mail.map(m => `${m.from?.author}:${m.timeMs}:${m.to}`).join(',')}`;
+  if (lastInboxSig.get(root) === sig) return;
+  lastInboxSig.set(root, sig);
   count.textContent = String(mail.length + sudo.length);
   const expanded = new Set([...root.querySelectorAll('details[open]')].map(card => card.dataset.message));
   const cards = [];
