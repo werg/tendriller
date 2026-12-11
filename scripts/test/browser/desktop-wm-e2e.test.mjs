@@ -207,6 +207,17 @@ test('Desktop WM E2E: ephemeral local shell, multiplayer Asyncify TUI, multiplay
     await forkedWinB.locator('.canvas-meta', { hasText: '2 shapes' }).waitFor({ timeout: 60_000 });
     await canvasWinA.locator('.canvas-meta', { hasText: '1 shape' }).waitFor({ timeout: 15_000 });
 
+    // Time-Travel Frame Scrubber: scrub forked window back to 1 shape locally (0 log facts) and return to Live!
+    const scrubberB = forkedWinB.locator('.scrubber-bar:not([hidden])');
+    await scrubberB.waitFor({ timeout: 15_000 });
+    await scrubberB.locator('input[type="range"]').evaluate(el => {
+      el.value = '0';
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await forkedWinB.locator('.canvas-meta', { hasText: '1 shape' }).waitFor({ timeout: 10_000 });
+    await scrubberB.locator('button', { hasText: 'Live' }).click();
+    await forkedWinB.locator('.canvas-meta', { hasText: '2 shapes' }).waitFor({ timeout: 10_000 });
+
     // 4. Shared window sidebar switcher converges across tabs, while Split/Focus layout stays local per tab!
     await tabA.locator('#layout-toggle').click();
     await tabA.locator('#layout-toggle', { hasText: 'Layout: Focus' }).waitFor({ timeout: 10_000 });

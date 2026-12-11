@@ -4,18 +4,14 @@ import { defineApplication, defineCommand, defineQuery } from '@chronolog/peer-s
 /**
  * The commons: one public log that everyone writes to without joining (page access `write`).
  *
- * - `vfs`: the shared drive (`chronolog/vfs`, the drive every machine of the log mounts at /mnt),
+ * - `vfs`: the shared drive (`chronolog/vfs`, mounted at `/mnt` by `os/commons`),
  *   with one rule on top: a person claims a home, `/home/<name>`, and only they write below it.
  *   `/shared` is anyone's; everything else is the administrators'. Who someone is lives in one
- *   place, the commons machine's users (`os/commons` Wasm-native OS, or fallback `vm/commons`:
- *   principal -> user, a person's account on every device): `/home/ada` is the home of whoever is
- *   the user `ada` there. Claiming a home takes that user in the same fact; the drive keeps only
- *   what a home has besides its owner.
+ *   place: `os/commons.accounts` (principal -> `{ user, uid }`, a person's account on every
+ *   device): `/home/ada` is the home of whoever is the user `ada` there. Claiming a home takes
+ *   that user in the same fact; the drive keeps only what a home has besides its owner.
  * - `wall`: short messages everyone sees, newest first.
- *
- * - who is around: an open page says so every two minutes (`here`); the wall keeps the last time
- *   it heard from each person, one entry per person (live signals need a role on the log, and a
- *   visitor writing as a guest has none).
+ * - live presence: ephemeral `os.presence/v1` signals over `session.signals` (zero log writes).
  */
 const driveSource = `
 import { vfsComponent } from 'chronolog/vfs';
@@ -51,17 +47,10 @@ function identity(tx) {
   return /^[A-Za-z0-9_.-]{1,128}$/.test(id) ? id : 'sha256-' + sha256(id);
 }
 
-/**
- * The commons runtime's users (principal -> { user, uid }), preferring the svelte Wasm-native
- * os/commons reducer and falling back to the compatibility RV64 Linux vm/commons reducer.
- */
-const OS_TOPICS = ['os/commons', 'vm/commons'];
+/** The commons OS users (principal -> { user, uid }) on os/commons. */
 function machineUsers(ctx) {
-  for (const name of OS_TOPICS) {
-    const rt = ctx.topic(name);
-    if (rt && typeof rt === 'object' && rt.accounts && typeof rt.accounts === 'object') return rt.accounts;
-  }
-  return null;
+  const rt = ctx.topic('os/commons');
+  return rt && typeof rt === 'object' && rt.accounts && typeof rt.accounts === 'object' ? rt.accounts : null;
 }
 
 const isAdmin = (ctx, tx) => ctx.can('administrator', tx.author);
@@ -210,10 +199,8 @@ import { sha256 } from 'chronolog:crypto';
 
 const MAX_POSTS = 300;
 const MIN_GAP_MS = 5000;
-const HERE_GAP_MS = 60000;
-const MAX_SEEN = 5000;
 
-// Who wrote, as the drive and the machines know them (see the drive's identity)
+// Who wrote, as the drive and os/commons know them (see the drive's identity)
 function identity(tx) {
   const account = typeof tx.account === 'string' && tx.account ? tx.account
     : tx.guest && typeof tx.guest.account === 'string' && tx.guest.account ? tx.guest.account : null;
@@ -242,20 +229,6 @@ const implementation = {
       return { ok: true, state: { ...cur, posts: posts.slice(-MAX_POSTS) } };
     }
 
-    if (input.action === 'here') {
-      if (who === null) return { ok: false, code: 'sign_in_required' };
-      const seen = { ...(cur.seen ?? {}) };
-      const before = seen[who];
-      if (before && at - before < HERE_GAP_MS) return { ok: true, state: cur };
-      seen[who] = at;
-      const names = Object.keys(seen);
-      if (names.length > MAX_SEEN) {
-        names.sort((a, b) => seen[a] - seen[b]);
-        for (const old of names.slice(0, names.length - MAX_SEEN)) delete seen[old];
-      }
-      return { ok: true, state: { ...cur, seen } };
-    }
-
     if (input.action === 'removePost') {
       const index = posts.findIndex(p => p.id === input.id);
       if (index < 0) return { ok: false, code: 'unknown_post' };
@@ -269,7 +242,7 @@ const implementation = {
 
   query(state) {
     const cur = state && typeof state === 'object' ? state : {};
-    return { posts: (Array.isArray(cur.posts) ? cur.posts : []).slice().reverse(), seen: cur.seen ?? {} };
+    return { posts: (Array.isArray(cur.posts) ? cur.posts : []).slice().reverse() };
   },
 };
 
@@ -309,12 +282,6 @@ export const definition = defineApplication({
       topic: 'wall',
       command: 'post',
     }),
-    here: defineCommand({
-      description: 'Say you are around (an open page does, every two minutes).',
-      input: { type: 'object', properties: {}, additionalProperties: false },
-      topic: 'wall',
-      command: 'here',
-    }),
     removePost: defineCommand({
       description: 'Take a post off the wall (its author or an administrator).',
       input: { type: 'object', properties: { id: { type: 'string', minLength: 1, maxLength: 256 } }, required: ['id'], additionalProperties: false },
@@ -328,7 +295,7 @@ export const definition = defineApplication({
       input: { type: 'object', properties: {}, additionalProperties: false },
     }),
     wall: defineQuery({
-      description: 'The wall, newest first, and when each person was last around.',
+      description: 'The wall, newest first.',
       input: { anyOf: [{ type: 'null' }, { type: 'object', properties: {}, additionalProperties: false }] },
       topic: 'wall',
       query: 'wall',

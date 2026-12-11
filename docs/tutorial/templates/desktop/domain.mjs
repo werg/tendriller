@@ -3,19 +3,19 @@ import { defineApplication, defineCommand, defineQuery } from '@chronolog/peer-s
 
 /**
  * Chronolog Workspace:
- * - `wm` topic (default domain): zero-overlap tiling/switcher window list, active focus,
- *   registered Wasm interactive apps, and shared agentic edit proposals (`openProposal`,
- *   `attachProposalBuild`, `acceptProposal`, `rejectProposal`) with live `appRevision`.
+ * - `wm` topic (default domain): shared multiplayer window roster, registered Wasm interactive
+ *   apps, and shared agentic edit proposals (`openProposal`, `acceptProposal`, `rejectProposal`)
+ *   with live `appRevision`. Focus and Split/Focus layout live per-tab locally (with opt-in
+ *   ephemeral `os.presence` Follow mode — 0 log writes).
  * - `vfs` topic (domain `os`): shared demand-paged `chronolog/vfs` mounted at `/mnt` by `os/desktop`
- *   and `procs` (`chronolog/proc-tree`), both bound in `setup.mjs`.
+ *   and `procs` (`chronolog/proc-tree`), provisioned via `DESKTOP_SANDBOX` in `setup.mjs`.
  */
 const wmProgramSource = `
-const WM_FORMAT = 'chronolog-wm/v3';
+const WM_FORMAT = 'chronolog-wm/v4';
 const MAX_WINDOWS = 32;
 const MAX_PROPOSALS = 24;
 const ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
 const KINDS = new Set(['terminal', 'tui', 'canvas', 'view', 'editor', 'agent-studio', 'preview', 'procs', 'sqlite-studio', 'git-viewer', 'markdown-studio']);
-const LAYOUTS = new Set(['grid', 'focus']);
 
 function principalOf(tx) {
   if (typeof tx.account === 'string' && tx.account) return tx.account;
@@ -29,8 +29,6 @@ function normalize(state) {
       format: WM_FORMAT,
       nextOrder: 1,
       appRevision: 1,
-      layout: 'grid',
-      focusedId: null,
       windows: {},
       apps: {},
       proposals: {},
@@ -40,8 +38,6 @@ function normalize(state) {
     format: WM_FORMAT,
     nextOrder: Number.isSafeInteger(state.nextOrder) && state.nextOrder > 0 ? state.nextOrder : 1,
     appRevision: Number.isSafeInteger(state.appRevision) && state.appRevision > 0 ? state.appRevision : 1,
-    layout: LAYOUTS.has(state.layout) ? state.layout : 'grid',
-    focusedId: typeof state.focusedId === 'string' ? state.focusedId : null,
     windows: { ...(state.windows ?? {}) },
     apps: { ...(state.apps ?? {}) },
     proposals: { ...(state.proposals ?? {}) },
@@ -82,21 +78,6 @@ const implementation = {
         owner: existing ? existing.owner : who,
         updatedAtMs: at,
       };
-      cur.focusedId = id;
-      return { ok: true, state: cur };
-    }
-
-    if (input.action === 'focusWindow') {
-      const id = typeof input.id === 'string' ? input.id : '';
-      if (!Object.hasOwn(cur.windows, id)) return { ok: false, code: 'unknown_window' };
-      cur.focusedId = id;
-      return { ok: true, state: cur };
-    }
-
-    if (input.action === 'setLayout') {
-      const layout = typeof input.layout === 'string' && LAYOUTS.has(input.layout) ? input.layout : null;
-      if (!layout) return { ok: false, code: 'invalid_layout' };
-      cur.layout = layout;
       return { ok: true, state: cur };
     }
 
@@ -104,10 +85,6 @@ const implementation = {
       const id = typeof input.id === 'string' ? input.id : '';
       if (!Object.hasOwn(cur.windows, id)) return { ok: true, state: cur };
       delete cur.windows[id];
-      if (cur.focusedId === id) {
-        const remaining = Object.values(cur.windows).sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-        cur.focusedId = remaining.length ? remaining[remaining.length - 1].id : null;
-      }
       return { ok: true, state: cur };
     }
 
@@ -168,8 +145,6 @@ const implementation = {
     const proposalList = Object.values(cur.proposals).sort((a, b) => (b.createdAtMs ?? 0) - (a.createdAtMs ?? 0));
     return {
       format: cur.format,
-      layout: cur.layout,
-      focusedId: cur.focusedId,
       appRevision: cur.appRevision,
       windows: cur.windows,
       list,
@@ -231,8 +206,6 @@ export const definition = defineApplication({
   commands: {
     registerApp: defineCommand({ description: 'Register a pre-compiled proc-tree Wasm app descriptor.', input: anyObj, topic: 'wm', command: 'registerApp' }),
     openWindow: defineCommand({ description: 'Open a shared multiplayer window in the workspace.', input: anyObj, topic: 'wm', command: 'openWindow' }),
-    focusWindow: defineCommand({ description: 'Switch active focus to a shared window.', input: anyObj, topic: 'wm', command: 'focusWindow' }),
-    setLayout: defineCommand({ description: 'Switch workspace layout between side-by-side grid and single-window focus.', input: anyObj, topic: 'wm', command: 'setLayout' }),
     closeWindow: defineCommand({ description: 'Close a shared window.', input: anyObj, topic: 'wm', command: 'closeWindow' }),
     openProposal: defineCommand({ description: 'Open a branch-previewed agentic edit proposal with unified diff.', input: anyObj, topic: 'wm', command: 'openProposal' }),
     acceptProposal: defineCommand({ description: 'Accept a proposal and bump live appRevision across all connected peers.', input: anyObj, topic: 'wm', command: 'acceptProposal' }),
@@ -242,7 +215,7 @@ export const definition = defineApplication({
     vfsDelete: defineCommand({ description: 'Delete a file or directory in the shared VFS.', input: anyObj, topic: 'vfs', command: 'delete' }),
   },
   queries: {
-    wm: defineQuery({ description: 'All shared windows, active focus, layout, registered Wasm apps, and live edit proposals.', input: { anyOf: [{ type: 'null' }, anyObj] }, topic: 'wm', query: 'wm' }),
+    wm: defineQuery({ description: 'All shared windows, registered Wasm apps, and live edit proposals.', input: { anyOf: [{ type: 'null' }, anyObj] }, topic: 'wm', query: 'wm' }),
     vfsRead: defineQuery({ description: 'Read a range of bytes/text from the shared VFS.', input: anyObj, topic: 'vfs', query: 'readRange' }),
     vfsList: defineQuery({ description: 'List entries in a shared VFS directory.', input: anyObj, topic: 'vfs', query: 'readdir' }),
     vfsStat: defineQuery({ description: 'Stat a path in the shared VFS.', input: anyObj, topic: 'vfs', query: 'stat' }),

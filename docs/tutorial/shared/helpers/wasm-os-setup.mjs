@@ -42,17 +42,16 @@ export function resolveWasmOsDir({ callerDir = null } = {}) {
     candidates.push(resolve(dirname(require.resolve('@chronolog/wasm-os')), '..'));
   } catch { /* not installed directly */ }
   try {
-    candidates.push(join(dirname(require.resolve('@tendriller/kit/package.json')), 'templates/commons/wasm-os'));
+    candidates.push(join(dirname(require.resolve('@tendriller/kit/package.json')), 'wasm-os'));
   } catch { /* standalone checkout */ }
   if (callerDir) {
     candidates.push(
       join(callerDir, 'wasm-os'),
-      join(callerDir, '../commons/wasm-os'),
-      join(callerDir, '../../templates/commons/wasm-os'),
+      join(callerDir, '../../wasm-os'),
     );
   }
   candidates.push(
-    resolve(import.meta.dirname, '../../templates/commons/wasm-os'),
+    resolve(import.meta.dirname, '../wasm-os'),
     resolve(import.meta.dirname, '../../../../../chronolog-os/packages/wasm-os'),
     resolve(process.cwd(), '../chronolog-os/packages/wasm-os'),
   );

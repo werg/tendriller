@@ -33,16 +33,16 @@ function candidateWasmOsDirs({ root = process.env.TENDRIL_SANDBOX_ROOT, workspac
   if (installed) dirs.push(installed);
   if (workspaceRoot) {
     dirs.push(
-      resolve(workspaceRoot, 'templates/commons/wasm-os'),
-      resolve(workspaceRoot, 'node_modules/@tendriller/kit/templates/commons/wasm-os'),
+      resolve(workspaceRoot, 'node_modules/@chronolog/wasm-os'),
+      resolve(workspaceRoot, 'node_modules/@tendriller/kit/wasm-os'),
     );
   }
   try {
-    dirs.push(join(dirname(require.resolve('@tendriller/kit/package.json')), 'templates/commons/wasm-os'));
+    dirs.push(join(dirname(require.resolve('@tendriller/kit/package.json')), 'wasm-os'));
   } catch { /* standalone source checkout */ }
   dirs.push(
-    resolve(import.meta.dirname, '../../../docs/tutorial/templates/commons/wasm-os'),
-    resolve(import.meta.dirname, '../../../../docs/tutorial/templates/commons/wasm-os'),
+    resolve(import.meta.dirname, '../../../node_modules/@chronolog/wasm-os'),
+    resolve(import.meta.dirname, '../../../../node_modules/@chronolog/wasm-os'),
   );
   return [...new Set(dirs)];
 }
@@ -52,7 +52,7 @@ export function resolveWasmOsDir(options = {}) {
     if (existsSync(join(dir, 'src/os.mjs'))) return dir;
   }
   throw Object.assign(
-    new Error('Chronolog Wasm OS runtime not found. Install @chronolog/wasm-os, set TENDRIL_SANDBOX_ROOT, or use a Tendriller workspace with templates/commons/wasm-os.'),
+    new Error('Chronolog Wasm OS runtime not found. Install @chronolog/wasm-os or set TENDRIL_SANDBOX_ROOT.'),
     { code: 'sandbox_runtime_missing' },
   );
 }
@@ -69,7 +69,7 @@ export function resolveWasmArtifactsDir(options = {}) {
     }
   }
   throw Object.assign(
-    new Error('Sandbox Wasm artifacts (chronolog-shell.wasm, tendril-build.wasm) not found. Set TENDRIL_SANDBOX_WASM_DIR or use a Tendriller workspace with templates/commons/wasm-os.'),
+    new Error('Sandbox Wasm artifacts (chronolog-shell.wasm, tendril-build.wasm) not found. Install @chronolog/wasm-os or set TENDRIL_SANDBOX_WASM_DIR.'),
     { code: 'sandbox_wasm_artifacts_missing' },
   );
 }
