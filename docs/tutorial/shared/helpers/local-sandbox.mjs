@@ -42,7 +42,8 @@ export function localSandboxExtensions({ app, names }) {
     'sandbox.shareDesktopProcess': async ({ sourcePid, window } = {}) => {
       const domain = 'os';
       const guests = app.guestWrites();
-      if (!app.can('write') && (!(await names?.state())?.signedIn || !guests ||
+      const guestAllowed = Boolean(guests) && (guests.who === 'anyone' || Boolean((await names?.state())?.signedIn));
+      if (!app.can('write') && (!guestAllowed ||
           (guests.topics !== null && !['procs', 'wm'].every(topic => guests.topics.includes(topic))))) {
         throw new Error('Sign in with access to the Shared Workspace to share an app.');
       }
