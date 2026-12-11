@@ -10,7 +10,7 @@ import {
   parseChronologViewFromOutput,
   validateChronologView,
 } from '../../contract/view-protocol.mjs';
-import { createOsBridge, previewSandbox } from '../../session/os-bridge.mjs';
+import { createOsBridge, previewSandbox, withPreviewBaseHref } from '../../session/os-bridge.mjs';
 
 test('chronolog-view/v1 protocol validation, parsing, unified diff, and presence signals', () => {
   const doc = {
@@ -220,12 +220,15 @@ test('mountPreviewIframe runs a staged build in an opaque-origin sandbox, never 
   assert.equal(frame.attrs.get('sandbox'), 'allow-scripts allow-forms');
   assert.equal(frame.hidden, false);
 
-  // An iframe with no sandbox attribute still gets one
+  // An iframe with no sandbox attribute still gets allow-scripts + allow-forms
   const bare = { attrs: new Map(), getAttribute(n) { return this.attrs.get(n) ?? null; }, setAttribute(n, v) { this.attrs.set(n, v); }, srcdoc: '' };
-  os.mountPreviewIframe(bare, { srcdoc: '<p>x</p>' });
-  assert.equal(bare.attrs.get('sandbox'), 'allow-scripts');
+  os.mountPreviewIframe(bare, { srcdoc: '<!doctype html><html><head></head><body><p>x</p></body></html>' }, { origin: 'https://page.example' });
+  assert.equal(bare.attrs.get('sandbox'), 'allow-scripts allow-forms');
+  assert.match(bare.srcdoc, /<base href="https:\/\/page\.example\/">/);
+  // Existing <base> tags are preserved unchanged
+  assert.equal(withPreviewBaseHref('<head><base href="https://other.example/"></head>', 'https://page.example'), '<head><base href="https://other.example/"></head>');
 
-  assert.equal(previewSandbox('ALLOW-SAME-ORIGIN allow-popups-to-escape-sandbox allow-modals'), 'allow-scripts allow-modals');
-  assert.equal(previewSandbox(null), 'allow-scripts');
+  assert.equal(previewSandbox('ALLOW-SAME-ORIGIN allow-popups-to-escape-sandbox allow-modals'), 'allow-scripts allow-forms allow-modals');
+  assert.equal(previewSandbox(null), 'allow-scripts allow-forms');
   assert.equal(os.mountPreviewIframe(frame, {}), false);
 });

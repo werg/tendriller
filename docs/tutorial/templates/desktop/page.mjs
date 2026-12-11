@@ -674,7 +674,7 @@ const boot = async () => {
 
     const preview = document.createElement('iframe');
     preview.hidden = true;
-    preview.sandbox = 'allow-scripts';
+    preview.sandbox = 'allow-scripts allow-forms';
     preview.style.cssText = 'width:100%;height:78px;border:1px solid var(--line);border-radius:8px;background:#fff';
 
     loadBtn.onclick = async () => {

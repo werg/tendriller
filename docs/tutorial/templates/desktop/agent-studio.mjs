@@ -110,7 +110,7 @@ export function createAgentStudio(container, {
 
   const liveAppFrame = document.createElement('iframe');
   liveAppFrame.className = 'studio-live-frame';
-  liveAppFrame.sandbox = 'allow-scripts';
+  liveAppFrame.sandbox = 'allow-scripts allow-forms';
   liveAppFrame.style.cssText = 'width:100%;height:140px;border:1px solid var(--line);border-radius:8px;background:#fff';
   previewPane.append(previewMeta, liveAppFrame);
 
@@ -183,10 +183,10 @@ export function createAgentStudio(container, {
         sz.className = 'cterm-meta';
         sz.textContent = e.kind === 'file' ? `${e.size} B` : '';
         row.append(name, sz);
-        if (e.kind === 'file' && /\.(svg|png|jpg|jpeg|webp|html)$/iu.test(e.path)) {
+        if (e.kind === 'file' && /\.(svg|png|jpg|jpeg|webp|html?)$/iu.test(e.path)) {
           const viewBtn = document.createElement('button');
           viewBtn.type = 'button';
-          viewBtn.textContent = 'Preview (blobUrl)';
+          viewBtn.textContent = /\.html?$/iu.test(e.path) ? 'Preview' : 'Preview (blobUrl)';
           viewBtn.onclick = () => void previewAsset(e.path);
           row.appendChild(viewBtn);
         } else if (e.kind === 'file' && onOpenFile) {
@@ -205,24 +205,26 @@ export function createAgentStudio(container, {
   }
 
   async function previewAsset(vfsPath) {
+    if (/\.html?$/iu.test(vfsPath)) {
+      const srcdoc = await os.file(vfsPath).readText();
+      if (srcdoc == null) return;
+      const fr = document.createElement('iframe');
+      fr.style.cssText = 'width:100%;height:120px;border:1px solid var(--line);border-radius:8px;background:#fff';
+      os.mountPreviewIframe(fr, { srcdoc });
+      assetPreviewEl.replaceChildren(fr);
+      return;
+    }
     const url = await os.blobUrl(vfsPath);
     if (!url) return;
-    if (vfsPath.endsWith('.html')) {
-      const fr = document.createElement('iframe');
-      fr.src = url;
-      fr.style.cssText = 'width:100%;height:120px;border:1px solid var(--line);border-radius:8px;background:#fff';
-      assetPreviewEl.replaceChildren(fr);
-    } else {
-      const img = document.createElement('img');
-      img.src = url;
-      img.alt = vfsPath;
-      img.dataset.assetPath = vfsPath;
-      img.style.cssText = 'max-width:100%;border-radius:8px;border:1px solid var(--line)';
-      const cap = document.createElement('div');
-      cap.className = 'cterm-meta';
-      cap.textContent = `Served directly from CAS via blobUrl: ${vfsPath}`;
-      assetPreviewEl.replaceChildren(img, cap);
-    }
+    const img = document.createElement('img');
+    img.src = url;
+    img.alt = vfsPath;
+    img.dataset.assetPath = vfsPath;
+    img.style.cssText = 'max-width:100%;border-radius:8px;border:1px solid var(--line)';
+    const cap = document.createElement('div');
+    cap.className = 'cterm-meta';
+    cap.textContent = `Served directly from CAS via blobUrl: ${vfsPath}`;
+    assetPreviewEl.replaceChildren(img, cap);
   }
 
   importBadgeBtn.onclick = async () => {
@@ -417,7 +419,7 @@ export function createAgentStudio(container, {
       previewLbl.textContent = 'Isolated Proposal Branch Preview (live before merge):';
       const frame = document.createElement('iframe');
       frame.className = 'proposal-preview-frame';
-      frame.sandbox = 'allow-scripts';
+      frame.sandbox = 'allow-scripts allow-forms';
       frame.hidden = true;
       frame.style.cssText = 'width:100%;height:96px;border:1px solid var(--cyan);border-radius:8px;background:#fff';
 
