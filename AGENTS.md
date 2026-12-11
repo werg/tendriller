@@ -74,3 +74,8 @@ Keep the host application-neutral:
 ### Release changelog, sunsetting & deploy broadcasts
 
 Tendriller compiles `releases/entries/<YYYY-MM-DD>-<slug>.json` during `npm run build` into `docs/CHANGELOG.md` and `server/src/release-changelog.json`. Add entries ONLY for major features, security advisories, deprecations (with `sunset_at`), or breaking removals; automated deploy broadcasts target `audiences: ["agents", "mcp"]` only. Run `npm run build` after adding an entry.
+
+## Subagent model selection
+
+- Use the latest **GPT Sol** model as a subagent wherever the goal and metrics are clear and accurate, specific work is necessary (when available in the current harness).
+- Use **Sonnet**, **Terra**, or **Hydrogen** subagents for any straightforward work.
