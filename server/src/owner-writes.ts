@@ -119,9 +119,26 @@ export function scanAuthors(
 }
 
 /**
+ * A test for "this author key is an admitted human member's device on this page" (the owner or an
+ * invited collaborator, not revoked). Excludes hosted MCP grants (`mcp:*`), granted agents
+ * (`agent:*`), host keyrings (`keyring:*`), and uninvited anonymous guests. Null when the page has
+ * no log or is in paranoid mode (approval admission).
+ */
+export async function humanMemberKeyTest(t: Tendril): Promise<((key: string) => boolean) | null> {
+  const regs = await pageLogRegisters(t);
+  if (regs === null || regs.admissionMode === 'approval') return null;
+  const accountOf = (key: string) => regs.accounts.get(key) ?? regs.settledJoins.get(key) ?? regs.delegatedJoins?.get(key);
+  return key => {
+    if (regs.revoked.has(key)) return false;
+    const account = accountOf(key);
+    return typeof account === 'string' && account.length > 0 && !account.includes(':');
+  };
+}
+
+/**
  * A test for "this author key is a device of the page's owner account", from the log's authority
  * registers: attested as the owner's account and not revoked. Null when the page has no owner or no
- * log, or is in paranoid mode (approval admission), where nothing is taken as the owner's here.
+ * log, or is in paranoid mode (approval admission).
  */
 export async function ownerKeyTest(t: Tendril): Promise<((key: string) => boolean) | null> {
   const owner = t.db.get<string | null>('owner_account', null);
