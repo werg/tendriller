@@ -110,7 +110,7 @@ export function createAgentStudio(container, {
 
   const liveAppFrame = document.createElement('iframe');
   liveAppFrame.className = 'studio-live-frame';
-  liveAppFrame.sandbox = 'allow-scripts allow-same-origin';
+  liveAppFrame.sandbox = 'allow-scripts';
   liveAppFrame.style.cssText = 'width:100%;height:140px;border:1px solid var(--line);border-radius:8px;background:#fff';
   previewPane.append(previewMeta, liveAppFrame);
 
@@ -417,7 +417,7 @@ export function createAgentStudio(container, {
       previewLbl.textContent = 'Isolated Proposal Branch Preview (live before merge):';
       const frame = document.createElement('iframe');
       frame.className = 'proposal-preview-frame';
-      frame.sandbox = 'allow-scripts allow-same-origin';
+      frame.sandbox = 'allow-scripts';
       frame.hidden = true;
       frame.style.cssText = 'width:100%;height:96px;border:1px solid var(--cyan);border-radius:8px;background:#fff';
 
@@ -463,9 +463,7 @@ export function createAgentStudio(container, {
         if (!previewLoaded) {
           const srcdoc = prop.stagingDir ? await os.file(`${prop.stagingDir}/preview.html`).readText() : null;
           if (srcdoc) {
-            previewLoaded = true;
-            frame.srcdoc = srcdoc;
-            frame.hidden = false;
+            previewLoaded = os.mountPreviewIframe(frame, { srcdoc });
           }
         }
         return diffLoaded && previewLoaded;
