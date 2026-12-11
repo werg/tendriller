@@ -1465,6 +1465,16 @@ export class Tendril extends DurableObject<Env> {
     this.afterCommit(() => this.scheduleCommittedAlarm());
   }
 
+  /**
+   * Reconcile the alarm with every deadline now, outside a transaction. Unlike `scheduleAlarm`, a
+   * failed registration reaches the caller, which may retry it.
+   */
+  async ensureAlarm(): Promise<void> {
+    // The running handler reconciles all deadlines once its work has finished
+    if (this.handlingAlarm) return;
+    await this.scheduleCommittedAlarm();
+  }
+
   private scheduleCommittedAlarm(): Promise<void> | void {
     if (!this.exists()) return;
     const now = this.now(), times = [this.db.get<number>('next_cleanup', now + DAY)];

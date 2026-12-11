@@ -646,9 +646,18 @@ and its token. Both can be pasted together into either box, and the page
 splits them. Anthropic makes the token only in the routine's web editor
 (claude.ai/code/routines: Edit, Trigger +, API, Generate token), and the fire
 endpoint refuses a call without it, so this one paste is the owner's only
-manual step. The same is `PUT _tendril/mcp/<grant>/wake` with
-`{"fireUrl", "token"}` on the page origin (owner only; `GET` answers the
-status, `DELETE` removes it, `POST …/wake/test` sends one fire now). The token
+manual step. The same is `PUT _tendril/mcp/<grant>/wake` on the page origin
+with a JSON body such as
+
+```json
+{
+  "fireUrl": "https://api.anthropic.com/v1/claude_code/routines/trig_<ROUTINE_TRIGGER_ID>/fire",
+  "token": "<ROUTINE_API_TOKEN>"
+}
+```
+
+(owner only; `GET` answers the status, `DELETE` removes it,
+`POST …/wake/test` sends one fire now). The token
 is kept only sealed at rest and is never returned; a host without
 `OAUTH_CONFIG_KEY` or `HOST_ATTESTATION_KEY` refuses to store it
 (`routine_wake_key_missing`). A paranoid page, which turns hosted MCP off,
@@ -672,7 +681,21 @@ until a slot frees. A 429 is retried at its `Retry-After` (at most an hour), a
 5xx or network failure backs off from 15 seconds up to an hour, and a 400
 (including a paused routine), 401, 403 or 404 turns the wake off with its
 error shown until the owner saves it again. A successful fire only starts the
-routine's run; it does not establish same-conversation delivery. Report idle
-wake as working only after the
-[two-request rehearsal](#two-request-same-conversation-rehearsal) passes with
-the routine itself answering both requests on the page.
+routine's run; it does not establish same-conversation delivery.
+
+Report routine idle wake as working only after this check passes on a live
+host, with the routine itself answering on the page:
+
+1. With the routine idle and its wake saved, submit harmless request A from the
+   page with a unique operation ID. Confirm a fire starts a routine run, and
+   verify the run's answer to A appears on the page.
+2. Let that run end.
+3. Submit harmless request B with another unique operation ID. Confirm a new
+   fire starts another run without a manual message, verify its answer to B
+   appears on the page, and confirm A is not handled again.
+
+This check covers idle wake only. Same-thread continuity (a woken run resuming
+the routine's earlier conversation) and active-turn steering (`steered`
+admission) are separate claims: report them only with their own evidence, from
+the [two-request rehearsal](#two-request-same-conversation-rehearsal) or
+another procedure that exercises them.

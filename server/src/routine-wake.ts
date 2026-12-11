@@ -19,12 +19,13 @@
 // fires two seconds later, once. A wake fires at most 20 times in a rolling hour.
 
 import { activeGrant } from './accounts/oauth-data';
-import { HttpError, json, readJson } from './http';
+import { HttpError, isPlainObject, json, readJson } from './http';
 import { sha256Hex } from './ids';
 import { mcpOAuth } from './mcp-shared';
 import { sealHostConfigSecret, unsealHostConfigSecret } from './oauth-outbound/crypto';
 import { hostDataDeleted, isArchived } from './page-archive';
-import { logServiceHost, logWire, pageLogId, pageLogRegisters } from './log-service';
+import { pageLogId, pageLogRegisters } from './log-service';
+import { lastLogPosition, logDomains, ownerKeyTest, scanAuthors } from './owner-writes';
 import { requireWritesOpen } from './service-state';
 import type { Tendril } from './tendril';
 
@@ -42,7 +43,9 @@ const RETRY_MAX_MS = HOUR_MS;
 const RETRY_AFTER_DEFAULT_MS = 60_000;
 /** Newly settled entries one check reads at most; past that it moves its cursor to the tip. */
 const CHECK_MAX_ENTRIES = 4096;
-const CHECK_PAGE = 256;
+/** Registering a pending wake's alarm: tries after a failure, and the first pause (doubled each try). */
+const ARM_RETRIES = 4;
+const ARM_RETRY_MS = 250;
 
 const CONFIG_KEY = (grant: string) => `routine_wake:${grant}`;
 /** The grants with a wake (each config sits under its own key). */
@@ -51,6 +54,8 @@ const INDEX_KEY = 'routine_wake_index';
 const CURSOR_KEY = 'routine_wake_cursor';
 
 interface Pending { readonly mark: string; readonly dueAt: number; readonly tries: number }
+/** Log positions, per application domain, on one page log. */
+interface LogPositions { readonly logId: string; readonly positions: Record<string, number> }
 interface WakeConfig {
   /** Changes on every PUT: a fire in flight when the owner replaced the wake records nothing. */
   readonly rev: string;
@@ -66,8 +71,13 @@ interface WakeConfig {
   /** When each fire of the last hour was sent. */
   readonly fires: readonly number[];
   readonly pending: Pending | null;
+  /**
+   * The page log's tip when the owner saved this wake (null: no log yet). Owner writes at or before
+   * it are history for this wake; the shared cursor keeps the other wakes' unread entries.
+   */
+  readonly since: LogPositions | null;
 }
-interface Cursor { readonly logId: string; readonly positions: Record<string, number> }
+type Cursor = LogPositions;
 
 const configOf = (t: Tendril, grant: string) => t.db.get<WakeConfig | null>(CONFIG_KEY(grant), null);
 const wakeGrants = (t: Tendril) => t.db.get<string[]>(INDEX_KEY, []);
@@ -128,12 +138,26 @@ export function routineToken(value: unknown): string {
   return value;
 }
 
+/** The local connection's identity: a disconnect and a new connection under the same grant differ. */
+function connectionId(t: Tendril, grant: string): string | null {
+  const row = t.db.one<{ public_key: string; created_at: number }>('SELECT public_key, created_at FROM mcp_connections WHERE grant_id=?', grant);
+  return row ? `${row.public_key}:${row.created_at}` : null;
+}
+
 /** A hosted MCP connection on this page whose OAuth grant is still the owner's and active. */
 async function activeConnection(t: Tendril, grant: string, accountId: string | null): Promise<boolean> {
-  if (!t.db.one('SELECT 1 AS x FROM mcp_connections WHERE grant_id=?', grant)) return false;
+  if (connectionId(t, grant) === null) return false;
   if (!accountId) return false;
   const oauth = await mcpOAuth(t.env);
   return Boolean(oauth && await activeGrant(t.env, oauth, grant, accountId));
+}
+
+/** The page log's tip now, per application domain; null before the page has a log. */
+async function logTip(t: Tendril): Promise<LogPositions | null> {
+  const logId = pageLogId(t);
+  if (logId === null) return null;
+  const domains = await logDomains(t, logId);
+  return { logId, positions: Object.fromEntries(domains.map(domain => [domain, lastLogPosition(t, logId, domain)])) };
 }
 
 /**
@@ -144,9 +168,8 @@ async function activeConnection(t: Tendril, grant: string, accountId: string | n
 export async function handleRoutineWake(t: Tendril, req: Request, grant: string, action: 'wake' | 'test', accountId: string, refuseParanoid: () => Promise<void>): Promise<Response> {
   const m = req.method;
   const headers = { 'Cache-Control': 'no-store' };
-  const connected = Boolean(t.db.one('SELECT 1 AS x FROM mcp_connections WHERE grant_id=?', grant));
   if (action === 'wake' && m === 'GET') {
-    if (!connected) throw new HttpError(404, 'not_found', 'No hosted MCP connection for that grant.');
+    if (connectionId(t, grant) === null) throw new HttpError(404, 'not_found', 'No hosted MCP connection for that grant.');
     return json(status(t, configOf(t, grant)), 200, headers);
   }
   if (action === 'wake' && m === 'DELETE') {
@@ -158,15 +181,21 @@ export async function handleRoutineWake(t: Tendril, req: Request, grant: string,
   if (action === 'wake' && m === 'PUT') {
     await requireWritesOpen(t.env);
     await refuseParanoid();
-    const body = await readJson<{ fireUrl?: unknown; token?: unknown }>(req, 4096);
+    const body = await readJson<unknown>(req, 4096);
+    if (!isPlainObject(body)) throw new HttpError(400, 'routine_wake_invalid', 'The body must be a JSON object: { "fireUrl": "…", "token": "…" }');
     const fireUrl = routineFireUrl(body.fireUrl);
     const token = routineToken(body.token);
-    if (!await activeConnection(t, grant, accountId)) throw new HttpError(404, 'grant_not_connected', 'That grant is not an active hosted MCP connection on this page.');
+    const connection = connectionId(t, grant);
+    if (connection === null || !await activeConnection(t, grant, accountId)) throw new HttpError(404, 'grant_not_connected', 'That grant is not an active hosted MCP connection on this page.');
     if (!t.env.OAUTH_CONFIG_KEY && !t.env.HOST_ATTESTATION_KEY) {
       throw new HttpError(503, 'routine_wake_key_missing', 'This host has no key to keep the routine token sealed at rest (OAUTH_CONFIG_KEY or HOST_ATTESTATION_KEY).');
     }
     const sealedToken = await sealHostConfigSecret(t.env, token, sealContext(t, grant));
     if (sealedToken === token) throw new HttpError(503, 'routine_wake_key_missing', 'This host could not seal the routine token.');
+    // Owner writes from now on wake it, not the page's history
+    const since = await logTip(t);
+    // From here on nothing awaits. The owner may have disconnected (or reconnected) the grant meanwhile.
+    if (connectionId(t, grant) !== connection) throw new HttpError(404, 'grant_not_connected', 'That grant is not an active hosted MCP connection on this page.');
     const now = t.now(), before = configOf(t, grant);
     const config: WakeConfig = {
       rev: crypto.randomUUID(), fireUrl, sealedToken, enabled: true,
@@ -176,23 +205,27 @@ export async function handleRoutineWake(t: Tendril, req: Request, grant: string,
       // The hour's fires still count: replacing a wake does not reset its cap
       fires: before ? recentFires(before, now) : [],
       pending: null,
+      since,
     };
+    // The shared cursor keeps the other enabled wakes' unread entries; with none, it starts here too
+    const others = wakeGrants(t).some(g => g !== grant && configOf(t, g)?.enabled);
     store(t, grant, config);
-    // Owner writes from now on wake it, not the page's history
-    await resetCursor(t);
+    if (!others) { if (since) t.db.set(CURSOR_KEY, since satisfies Cursor); else t.db.del(CURSOR_KEY); }
     return json(status(t, config), 200, headers);
   }
   if (action === 'test' && m === 'POST') {
     await requireWritesOpen(t.env);
     await refuseParanoid();
+    if (!configOf(t, grant)) throw new HttpError(404, 'routine_wake_not_configured', 'This connection has no routine wake.');
+    if (!await activeConnection(t, grant, accountId)) throw new HttpError(404, 'grant_not_connected', 'That grant is not an active hosted MCP connection on this page.');
+    // The wake as it is now: the owner may have replaced or removed it during the lookup
     const config = configOf(t, grant);
     if (!config) throw new HttpError(404, 'routine_wake_not_configured', 'This connection has no routine wake.');
-    if (!await activeConnection(t, grant, accountId)) throw new HttpError(404, 'grant_not_connected', 'That grant is not an active hosted MCP connection on this page.');
     const now = t.now();
     if (recentFires(config, now).length >= ROUTINE_WAKE_MAX_PER_HOUR) {
       throw new HttpError(429, 'routine_wake_rate_limited', `This wake already fired ${ROUTINE_WAKE_MAX_PER_HOUR} times in the last hour.`);
     }
-    const outcome = await fire(t, grant, config, `test:${now}`);
+    const outcome = await fire(t, grant, reserveFire(t, grant, config, now), `test:${now}`);
     return json({ outcome: outcome.kind, ...(outcome.status ? { status: outcome.status } : {}), ...status(t, configOf(t, grant)) }, 200, headers);
   }
   throw new HttpError(405, 'method_not_allowed');
@@ -200,52 +233,14 @@ export async function handleRoutineWake(t: Tendril, req: Request, grant: string,
 
 // ── Trigger: owner writes on the page log ──
 
-/** The store key of a domain's settled entry at `position` (Chronolog's log store layout). */
-const entryPrefix = (logId: string, domain: string) => `log/${logId}/d/${encodeURIComponent(domain)}/e/`;
-const entryKey = (logId: string, domain: string, position: number) => entryPrefix(logId, domain) + String(position).padStart(15, '0');
-const prefixEnd = (prefix: string) => `${prefix}￿`;
+interface CheckState { running: boolean; again: boolean; passes: number }
+const checks = new WeakMap<Tendril, CheckState>();
 
-async function appDomains(t: Tendril, logId: string): Promise<string[]> {
-  const genesis = await logServiceHost(t).service.genesisOf(logId);
-  return genesis.domains.map(d => d.domain).filter(d => d !== 'authority');
+/** This page's background check of owner writes: whether one runs, and how many passes finished. */
+export function routineWakeCheckState(t: Tendril): { readonly running: boolean; readonly passes: number } {
+  const state = checks.get(t);
+  return { running: state?.running ?? false, passes: state?.passes ?? 0 };
 }
-
-function lastPosition(t: Tendril, logId: string, domain: string): number {
-  const prefix = entryPrefix(logId, domain);
-  const row = t.db.one<{ k: string }>('SELECT k FROM log_store WHERE k >= ? AND k < ? ORDER BY k DESC LIMIT 1', prefix, prefixEnd(prefix));
-  return row ? Number(row.k.slice(prefix.length)) : -1;
-}
-
-/** Start checking from the log's current tip (a new or replaced wake, or a new log). */
-async function resetCursor(t: Tendril): Promise<void> {
-  const logId = pageLogId(t);
-  if (logId === null) { t.db.del(CURSOR_KEY); return; }
-  const positions: Record<string, number> = {};
-  for (const domain of await appDomains(t, logId).catch(() => [] as string[])) positions[domain] = lastPosition(t, logId, domain);
-  t.db.set(CURSOR_KEY, { logId, positions } satisfies Cursor);
-}
-
-const bytesHex = (bytes: unknown): string | null => {
-  if (!(bytes instanceof Uint8Array)) return null;
-  let out = '';
-  for (const b of bytes) out += b.toString(16).padStart(2, '0');
-  return out;
-};
-
-/**
- * The author key of a stored entry, from its envelope: the public fact's signer or the sealed
- * envelope's named author. Null for a withdrawn entry or a hidden author. Nothing is decrypted.
- */
-function entryAuthor(value: ArrayBuffer | Uint8Array): string | null {
-  try {
-    const entry = logWire.decode(new TextDecoder().decode(value instanceof Uint8Array ? value : new Uint8Array(value))) as {
-      publicFact?: { author?: unknown }; encryptedEnvelope?: { author?: unknown };
-    };
-    return bytesHex(entry.publicFact?.author) ?? bytesHex(entry.encryptedEnvelope?.author);
-  } catch { return null; }
-}
-
-const checking = new WeakMap<Tendril, { again: boolean }>();
 
 /**
  * The page log settled new facts (its `$log` signal, log-service.ts `signalListener`): once the
@@ -253,69 +248,99 @@ const checking = new WeakMap<Tendril, { again: boolean }>();
  */
 export function noteLogChanged(t: Tendril, logId: string, signal: { readonly topic: string }): void {
   if (signal.topic !== '$log' || logId !== pageLogId(t) || wakeGrants(t).length === 0) return;
-  const running = checking.get(t);
-  if (running) { running.again = true; return; }
-  const state = { again: false };
-  checking.set(t, state);
+  let state = checks.get(t);
+  if (!state) { state = { running: false, again: false, passes: 0 }; checks.set(t, state); }
+  if (state.running) { state.again = true; return; }
+  state.running = true;
+  const s = state;
   t.ctx.waitUntil(new Promise<void>(resolve => setTimeout(resolve, 0)).then(async () => {
     try {
-      do { state.again = false; await checkOwnerWrites(t); } while (state.again);
-    } finally { checking.delete(t); }
+      do {
+        s.again = false;
+        try { await checkOwnerWrites(t); } finally { s.passes++; }
+      } while (s.again);
+    } finally { s.running = false; }
   }).then(() => undefined, error => { console.error('Routine wake check failed', error); }));
+}
+
+const enabledWakes = (t: Tendril) => wakeGrants(t).filter(g => configOf(t, g)?.enabled);
+
+/**
+ * Where a check starts when the shared cursor is missing or belongs to another log: the earliest
+ * start of the enabled wakes. A wake saved on this log starts where it was saved; one saved before
+ * the page had a log starts at the log's first entry; one saved on another log starts at the tip.
+ */
+function startPositions(t: Tendril, logId: string, domains: readonly string[], grants: readonly string[]): number[] {
+  return domains.map(domain => {
+    const tip = lastLogPosition(t, logId, domain);
+    let start = tip;
+    for (const grant of grants) {
+      const since = configOf(t, grant)?.since ?? null;
+      start = Math.min(start, since === null ? -1 : since.logId === logId ? since.positions[domain] ?? -1 : tip);
+    }
+    return start;
+  });
+}
+
+/** An entry this wake has not seen as history: settled after the owner saved it. */
+const afterSave = (config: WakeConfig, logId: string, entry: { domain: string; position: number }) =>
+  !config.since || config.since.logId !== logId || entry.position > (config.since.positions[entry.domain] ?? -1);
+
+/**
+ * Register the page's alarm for the pending wakes now, retrying a failed registration a few times
+ * with a growing pause (`scheduleAlarm` would only log it).
+ */
+async function armWakes(t: Tendril): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    try { await t.ensureAlarm(); return; }
+    catch (error) {
+      if (attempt >= ARM_RETRIES) { console.error('Routine wake alarm remains unset', error); return; }
+      await new Promise(resolve => setTimeout(resolve, ARM_RETRY_MS * 2 ** attempt));
+    }
+  }
 }
 
 /**
  * Read the page log's entries settled since the cursor, by envelope only, and mark every enabled
- * wake pending when one of them was signed by a device of the page's owner account. Returns
- * whether it marked any.
+ * wake pending when one of them, settled after that wake was saved, was signed by a device of the
+ * page's owner account. Returns whether it marked any. A wake already pending keeps its mark and
+ * coalescing window; each check registers the page's alarm for it again.
  */
 export async function checkOwnerWrites(t: Tendril): Promise<boolean> {
+  const marked = await markOwnerWrites(t);
+  if (nextRoutineWakeDeadline(t) !== null) await armWakes(t);
+  return marked;
+}
+
+async function markOwnerWrites(t: Tendril): Promise<boolean> {
   const logId = pageLogId(t);
-  const grants = wakeGrants(t).filter(g => configOf(t, g)?.enabled);
-  if (logId === null || grants.length === 0) return false;
+  if (logId === null || enabledWakes(t).length === 0) return false;
+  const domains = await logDomains(t, logId);
+  // From the cursor's read to its write nothing awaits
+  const grants = enabledWakes(t);
+  if (pageLogId(t) !== logId || grants.length === 0) return false;
   const cursor = t.db.get<Cursor | null>(CURSOR_KEY, null);
-  if (cursor === null || cursor.logId !== logId) { await resetCursor(t); return false; }
-  const positions = { ...cursor.positions };
-  const authors: { key: string; mark: string }[] = [];
-  let read = 0;
-  for (const domain of await appDomains(t, logId)) {
-    const prefix = entryPrefix(logId, domain);
-    let after = positions[domain] ?? -1;
-    for (;;) {
-      const rows = t.db.all<{ k: string; v: ArrayBuffer }>('SELECT k, v FROM log_store WHERE k > ? AND k < ? ORDER BY k LIMIT ?',
-        after < 0 ? prefix : entryKey(logId, domain, after), prefixEnd(prefix), CHECK_PAGE);
-      for (const row of rows) {
-        const position = Number(row.k.slice(prefix.length));
-        if (!Number.isSafeInteger(position)) continue;
-        after = Math.max(after, position);
-        const key = entryAuthor(row.v);
-        if (key) authors.push({ key, mark: `${domain}:${position}` });
-      }
-      read += rows.length;
-      if (rows.length < CHECK_PAGE) break;
-      if (read >= CHECK_MAX_ENTRIES) { after = lastPosition(t, logId, domain); break; }
-    }
-    positions[domain] = after;
-  }
+  const from = cursor?.logId === logId ? domains.map(d => cursor.positions[d] ?? -1) : startPositions(t, logId, domains, grants);
+  const scan = scanAuthors(t, logId, domains, from, CHECK_MAX_ENTRIES);
+  // Past the most one check reads, the rest is skipped: the cursor moves to the tip
+  const positions: Record<string, number> = {};
+  domains.forEach((domain, i) => { positions[domain] = scan.truncated ? Math.max(scan.positions[i]!, lastLogPosition(t, logId, domain)) : scan.positions[i]!; });
   t.db.set(CURSOR_KEY, { logId, positions } satisfies Cursor);
-  if (authors.length === 0) return false;
-  const owner = t.db.get<string | null>('owner_account', null);
-  const regs = await pageLogRegisters(t);
-  if (!owner || regs === null || regs.admissionMode === 'approval') return false;
-  const accountOf = (key: string) => regs.accounts.get(key) ?? regs.settledJoins.get(key) ?? regs.delegatedJoins?.get(key);
-  // The owner's own devices: attested as the owner's account, not removed. An MCP grant
-  // (`mcp:<grant>`), an agent (`agent:<id>`) or a keyring never holds the owner's account id.
-  const ownerWrite = authors.filter(a => !regs.revoked.has(a.key) && accountOf(a.key) === owner).pop();
-  if (!ownerWrite) return false;
+  if (scan.authors.length === 0) return false;
+  const isOwner = await ownerKeyTest(t);
+  if (!isOwner) return false;
+  const ownerWrites = scan.authors.filter(a => isOwner(a.key));
+  if (ownerWrites.length === 0) return false;
   const now = t.now();
   let marked = false;
-  for (const grant of grants) {
+  for (const grant of wakeGrants(t)) {
     const config = configOf(t, grant);
     if (!config?.enabled || config.pending) continue;
-    store(t, grant, { ...config, pending: { mark: ownerWrite.mark, dueAt: now + ROUTINE_WAKE_COALESCE_MS, tries: 0 } });
+    const write = ownerWrites.filter(a => afterSave(config, logId, a)).pop();
+    if (!write) continue;
+    store(t, grant, { ...config, pending: { mark: `${write.domain}:${write.position}`, dueAt: now + ROUTINE_WAKE_COALESCE_MS, tries: 0 } });
     marked = true;
   }
-  if (marked) t.scheduleAlarm();
   return marked;
 }
 
@@ -350,12 +375,33 @@ export function routineWakeNotice(t: Tendril, deliveryId: string): string {
 }
 
 /**
- * Send one fire and record its outcome on the wake (unless the owner replaced or removed it
- * meanwhile). Each fire counts toward the hourly cap, whatever comes of it.
+ * A 429's `Retry-After` (RFC 9110 §10.2.3), as a wait in milliseconds of at most an hour: delay-seconds
+ * (0 included) or an HTTP-date. Null when absent or invalid.
+ */
+export function retryAfterMs(value: string | null, nowMs = Date.now()): number | null {
+  if (value === null) return null;
+  const text = value.trim();
+  if (/^\d+$/u.test(text)) return Math.min(Number(text) * 1000, HOUR_MS);
+  if (!/^[A-Za-z]/u.test(text)) return null;
+  const at = Date.parse(text);
+  return Number.isFinite(at) ? Math.min(Math.max(at - nowMs, 0), HOUR_MS) : null;
+}
+
+/**
+ * Count a fire toward the hourly cap, on the wake just read: no await may come between that read
+ * and this write, so it never writes back an older revision or loses another fire's count.
+ */
+function reserveFire(t: Tendril, grant: string, config: WakeConfig, at: number): WakeConfig {
+  const reserved = { ...config, fires: [...recentFires(config, at), at] };
+  store(t, grant, reserved);
+  return reserved;
+}
+
+/**
+ * Send one fire (already counted by `reserveFire`) and record its outcome on the wake, unless the
+ * owner replaced or removed it meanwhile. Each fire counts toward the hourly cap, whatever comes of it.
  */
 async function fire(t: Tendril, grant: string, config: WakeConfig, mark: string): Promise<FireOutcome> {
-  const sentAt = t.now();
-  store(t, grant, { ...config, fires: [...recentFires(config, sentAt), sentAt] });
   const record = (change: (c: WakeConfig) => WakeConfig): void => {
     const current = configOf(t, grant);
     if (current && current.rev === config.rev) store(t, grant, change(current));
@@ -386,8 +432,7 @@ async function fire(t: Tendril, grant: string, config: WakeConfig, mark: string)
   }
   await res.body?.cancel().catch(() => undefined);
   if (res.status === 429) {
-    const seconds = Number(res.headers.get('retry-after'));
-    const wait = Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds * 1000, HOUR_MS) : RETRY_AFTER_DEFAULT_MS;
+    const wait = retryAfterMs(res.headers.get('retry-after')) ?? RETRY_AFTER_DEFAULT_MS;
     record(c => ({ ...c, lastError: 'rate_limited', lastErrorAt: now }));
     return { kind: 'rate_limited', status: 429, retryAt: now + wait };
   }
@@ -402,44 +447,73 @@ async function fire(t: Tendril, grant: string, config: WakeConfig, mark: string)
   return { kind: 'refused', status: res.status };
 }
 
+/** A failed attempt's wait: 15 s, 1 min, 4 min, … at most an hour. */
+const backoff = (tries: number) => Math.min(RETRY_MS * 4 ** Math.min(tries, 8), RETRY_MAX_MS);
+
+const isDue = (c: WakeConfig | null, now: number): c is WakeConfig & { pending: Pending } => Boolean(c?.enabled && c.pending && c.pending.dueAt <= now);
+
+/** Change the wake the alarm read, unless the owner replaced or removed it meanwhile. */
+function settle(t: Tendril, grant: string, rev: string, change: (c: WakeConfig) => WakeConfig): void {
+  const current = configOf(t, grant);
+  if (current && current.rev === rev) store(t, grant, change(current));
+}
+
+/** Try a pending wake again later, backed off, keeping its mark. */
+function deferWake(t: Tendril, grant: string, rev: string): void {
+  settle(t, grant, rev, c => c.pending ? { ...c, pending: { ...c.pending, tries: c.pending.tries + 1, dueAt: t.now() + backoff(c.pending.tries) } } : c);
+}
+
+/** A page that no longer serves hosted MCP: what waits is dropped, silently. */
+const pageGone = (t: Tendril) => isArchived(t) || hostDataDeleted(t) || Boolean(t.db.get('disabled', false)) || pageLogId(t) === null;
+
 /**
  * The page's alarm: fire each enabled wake whose coalescing window has passed, after checking the
- * page still serves hosted MCP and the grant is still active.
+ * page still serves hosted MCP and the grant is still active. A wake whose delivery throws (a
+ * lookup that failed) is backed off, and the others still go.
  */
 export async function deliverRoutineWakes(t: Tendril): Promise<number> {
   const now = t.now();
-  const due = wakeGrants(t).filter(g => { const c = configOf(t, g); return c?.enabled && c.pending && c.pending.dueAt <= now; });
-  if (due.length === 0) return 0;
-  // A page that no longer serves hosted MCP drops what waits, silently
-  const gone = isArchived(t) || hostDataDeleted(t) || t.db.get('disabled', false) || pageLogId(t) === null;
-  const paranoid = !gone && (await pageLogRegisters(t).catch(() => null))?.admissionMode === 'approval';
-  const owner = t.db.get<string | null>('owner_account', null);
+  const due = wakeGrants(t).filter(g => isDue(configOf(t, g), now));
   let fired = 0;
   for (const grant of due) {
-    const config = configOf(t, grant)!;
-    if (gone || paranoid) { store(t, grant, { ...config, pending: null }); continue; }
-    if (!await activeConnection(t, grant, owner)) {
-      const current = configOf(t, grant);
-      if (current?.rev === config.rev) store(t, grant, { ...current, enabled: false, pending: null, lastError: 'grant_inactive', lastErrorAt: t.now() });
-      continue;
-    }
-    const fires = recentFires(config, now);
-    if (fires.length >= ROUTINE_WAKE_MAX_PER_HOUR) {
-      // Over the cap: still pending, fired when the hour's oldest fire leaves the window
-      store(t, grant, { ...config, fires, pending: { ...config.pending!, dueAt: Math.min(...fires) + HOUR_MS + 1 } });
-      continue;
-    }
-    const pending = config.pending!;
-    const outcome = await fire(t, grant, config, pending.mark);
-    fired++;
-    const current = configOf(t, grant);
-    if (!current || current.rev !== config.rev || !current.pending) continue;
-    const at = t.now();
-    if (outcome.kind === 'fired') store(t, grant, { ...current, pending: null });
-    else if (outcome.kind === 'rate_limited') store(t, grant, { ...current, pending: { ...current.pending, dueAt: outcome.retryAt } });
-    else if (outcome.kind === 'failed') {
-      store(t, grant, { ...current, pending: { ...current.pending, tries: current.pending.tries + 1, dueAt: at + Math.min(RETRY_MS * 4 ** Math.min(current.pending.tries, 8), RETRY_MAX_MS) } });
+    // An earlier fire awaited: the owner may have replaced, removed or disabled this one meanwhile
+    const config = configOf(t, grant);
+    if (!isDue(config, now)) continue;
+    try { if (await deliverWake(t, grant, config.rev)) fired++; }
+    catch (error) {
+      console.error('Routine wake delivery failed; retried later', error);
+      deferWake(t, grant, config.rev);
     }
   }
   return fired;
+}
+
+/** Deliver one due wake. Returns whether it sent a fire. Throws when a lookup fails. */
+async function deliverWake(t: Tendril, grant: string, rev: string): Promise<boolean> {
+  if (pageGone(t)) { settle(t, grant, rev, c => ({ ...c, pending: null })); return false; }
+  if (!await activeConnection(t, grant, t.db.get<string | null>('owner_account', null))) {
+    settle(t, grant, rev, c => ({ ...c, enabled: false, pending: null, lastError: 'grant_inactive', lastErrorAt: t.now() }));
+    return false;
+  }
+  // The page's policy right before sending: a paranoid page sends nothing. A policy that cannot be
+  // read throws, and the wake is tried again later.
+  const regs = await pageLogRegisters(t);
+  if (pageGone(t) || regs === null || regs.admissionMode === 'approval') { settle(t, grant, rev, c => ({ ...c, pending: null })); return false; }
+  // The wake as it is now; from this read to the reservation nothing awaits
+  const current = configOf(t, grant);
+  if (!current || current.rev !== rev || !current.enabled || !current.pending) return false;
+  const now = t.now();
+  const fires = recentFires(current, now);
+  if (fires.length >= ROUTINE_WAKE_MAX_PER_HOUR) {
+    // Over the cap: still pending, fired when the hour's oldest fire leaves the window
+    store(t, grant, { ...current, fires, pending: { ...current.pending, dueAt: Math.min(...fires) + HOUR_MS + 1 } });
+    return false;
+  }
+  const outcome = await fire(t, grant, reserveFire(t, grant, current, now), current.pending.mark);
+  const after = configOf(t, grant);
+  if (!after || after.rev !== rev || !after.pending) return true;
+  if (outcome.kind === 'fired') store(t, grant, { ...after, pending: null });
+  else if (outcome.kind === 'rate_limited') store(t, grant, { ...after, pending: { ...after.pending, dueAt: outcome.retryAt } });
+  else if (outcome.kind === 'failed') deferWake(t, grant, rev);
+  return true;
 }

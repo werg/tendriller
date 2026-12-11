@@ -561,6 +561,8 @@ export function createAgentsModal(
   const mcpHandleDrafts = new Map<string, string>();
   const mcpConnecting = new Set<string>();
   const wakeUrlDrafts = new Map<string, string>();
+  // The unsaved routine token, in memory only, so a rebuild of the card never empties it
+  const wakeTokenDrafts = new Map<string, string>();
   const wakeOpen = new Set<string>();
   let joinViewMode: "prompt" | "cli" = "prompt";
   let countdownTimer: ReturnType<typeof setInterval> | null = null;
@@ -854,9 +856,6 @@ export function createAgentsModal(
           } finally { if (!disposed) discBtn.disabled = false; }
         });
         actions.append(discBtn);
-        li.append(actions, routineWakeSection(grant.id, conn.routine_wake));
-        mcpList.append(li);
-        continue;
       } else if (api.agents?.canConnectMcp) {
         const defaultHandle = (grant.client_id || "assistant").toLowerCase().replace(/[^a-z0-9_-]/g, "").replace(/^[^a-z]+/, "") || "assistant";
         const handleInput = el("input", undefined, "input");
@@ -901,6 +900,8 @@ export function createAgentsModal(
         actions.append(el("p", "Open this page's app session to enable one-click key wrapping, or manage connections on the dashboard.", "muted"));
       }
       li.append(actions);
+      // The wake is the owner's to manage on any connection; only Disconnect needs an administrator device
+      if (conn) li.append(routineWakeSection(grant.id, conn.routine_wake));
       mcpList.append(li);
     }
   };
@@ -940,6 +941,8 @@ export function createAgentsModal(
     const token = el("input", undefined, "input");
     token.type = "password"; token.autocomplete = "off"; token.placeholder = wake?.configured ? "Routine token (enter again to change)" : "Routine token";
     token.setAttribute("aria-label", "Routine token");
+    token.value = wakeTokenDrafts.get(grantId) ?? "";
+    token.addEventListener("input", () => { if (token.value) wakeTokenDrafts.set(grantId, token.value); else wakeTokenDrafts.delete(grantId); });
     url.style.width = token.style.width = "100%";
     // Accept the fire URL and the token pasted together into either box: the routine page shows
     // them side by side, so one copy of both is the common case.
@@ -949,7 +952,7 @@ export function createAgentsModal(
       if (parts.fireUrl && parts.token || event.target === url && parts.token || event.target === token && parts.fireUrl) {
         event.preventDefault();
         if (parts.fireUrl) { url.value = parts.fireUrl; wakeUrlDrafts.set(grantId, parts.fireUrl); }
-        if (parts.token) token.value = parts.token;
+        if (parts.token) { token.value = parts.token; wakeTokenDrafts.set(grantId, parts.token); }
       }
     };
     url.addEventListener("paste", takePaste);
@@ -967,7 +970,7 @@ export function createAgentsModal(
         const data = await res.json().catch(() => null) as { outcome?: string; error?: { message?: string } } | null;
         if (!res.ok) throw Error(data?.error?.message || "Could not change the routine wake.");
         if (suffix === "/test" && data?.outcome !== "fired") throw Error(`The routine did not take the test wake (${data?.outcome ?? "unknown"}).`);
-        if (method === "PUT" || method === "DELETE") { wakeUrlDrafts.delete(grantId); token.value = ""; }
+        if (method === "PUT" || method === "DELETE") { wakeUrlDrafts.delete(grantId); wakeTokenDrafts.delete(grantId); token.value = ""; }
         if (!disposed) setStatus(done);
         await refreshMcpGrants();
       } catch (err) {
@@ -1175,6 +1178,7 @@ export function createAgentsModal(
     },
     dispose() {
       disposed = true;
+      wakeTokenDrafts.clear();
       if (countdownTimer !== null) clearInterval(countdownTimer);
       offAgents();
     },
@@ -1685,11 +1689,16 @@ export function createDiagnosticsModal(api: RuntimeApi, shared: ShareAgentsShare
 }
 
 const ROUTINE_FIRE_URL_IN_TEXT = /https:\/\/api\.anthropic\.com\/v1\/claude_code\/routines\/trig_[A-Za-z0-9]{8,64}\/fire/;
-const ROUTINE_TOKEN_IN_TEXT = /sk-ant-[A-Za-z0-9_-]{16,500}/;
+// The whole whitespace-delimited run of printable ASCII from `sk-ant-` on: the server takes any
+// such token (routine-wake.ts `routineToken`: 32 to 512 characters, no whitespace), so a token is
+// never cut short at a character a narrower class would leave out.
+const ROUTINE_TOKEN_IN_TEXT = /sk-ant-[\x21-\x7e]+/;
 
 /** Find a routine fire URL and a routine token in pasted text, so both can be pasted at once. */
 export function splitRoutineWakePaste(text: string): { fireUrl?: string; token?: string } {
   const fireUrl = text.match(ROUTINE_FIRE_URL_IN_TEXT)?.[0];
-  const token = text.match(ROUTINE_TOKEN_IN_TEXT)?.[0];
+  const candidate = text.match(ROUTINE_TOKEN_IN_TEXT)?.[0];
+  // A candidate the server would refuse is not taken as the token at all
+  const token = candidate && candidate.length >= 32 && candidate.length <= 512 ? candidate : undefined;
   return { ...(fireUrl ? { fireUrl } : {}), ...(token ? { token } : {}) };
 }

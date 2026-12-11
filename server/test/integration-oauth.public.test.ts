@@ -24,6 +24,7 @@ import { createPremiumGrant } from '../src/billing/premium-grants';
 import { currentUsagePeriod } from '../src/billing/plans';
 import { advance, create, inDO, ownerHeaders } from './helpers';
 import { clearIsolateCaches } from '../src/isolate-cache';
+import { checkOwnerWrites, retryAfterMs, routineWakeCheckState } from '../src/routine-wake';
 
 const ISSUER = 'https://tendriller.dev', RESOURCE = ISSUER + '/mcp';
 const REDIRECT = 'https://chatgpt.com/connector_platform_oauth_redirect';
@@ -1236,7 +1237,15 @@ async function routineWakeFixture(t: { onTestFinished(fn: () => unknown): void }
   };
   /** Past the coalescing window, run the page's alarm. */
   const alarm = async (ms = 2_500) => { await advance(f.page.id, ms); await inDO(f.page.id, d => d.alarm()); };
-  return { f, issued, hosted, call, fires, replies, wake, ownerWrites, config, cursor, until, alarm };
+  /** Run `write`, then wait until the page's background check of owner writes has finished a pass begun after it. */
+  const checkedAfter = async (write: () => Promise<unknown>, label: string) => {
+    const state = () => inDO(f.page.id, d => ({ ...routineWakeCheckState(d) }));
+    await until(async () => !(await state()).running, 'no routine wake check running');
+    const passes = (await state()).passes;
+    await write();
+    await until(async () => { const s = await state(); return !s.running && s.passes > passes; }, label);
+  };
+  return { f, issued, hosted, call, fires, replies, wake, ownerWrites, config, cursor, until, alarm, checkedAfter };
 }
 
 const fired = (session = 'session_01abc') => () => Response.json({ type: 'routine_fire', claude_code_session_id: session, claude_code_session_url: 'https://claude.ai/code/' + session });
@@ -1258,6 +1267,12 @@ it('routine wake config is owner-only, validated, sealed at rest, never returned
     const res = await w.wake('PUT', { fireUrl, token: ROUTINE_TOKEN });
     expect(res.status, String(fireUrl)).toBe(400);
     expect(await res.json()).toMatchObject({ error: { code: 'routine_fire_url_invalid' } });
+  }
+  // A body that is valid JSON but not an object
+  for (const body of [null, [], 'text', 7]) {
+    const res = await w.wake('PUT', body);
+    expect(res.status, JSON.stringify(body)).toBe(400);
+    expect(await res.json()).toMatchObject({ error: { code: 'routine_wake_invalid' } });
   }
   for (const token of ['short-token', 'sk-ant-oat01-' + 'Q'.repeat(20) + ' ' + 'Q'.repeat(20), 'x'.repeat(513), 'sk-ant-oat01-' + 'Q'.repeat(40) + '\n', null]) {
     const res = await w.wake('PUT', { fireUrl: FIRE_URL, token });
@@ -1428,12 +1443,59 @@ it('routine wake retries a 429 at Retry-After, backs off a 5xx, disables on 401 
   expect(await w.config()).toMatchObject({ enabled: false, pending: null, lastError: 'unauthorized' });
   expect(await (await w.wake('GET')).json()).toMatchObject({ configured: true, enabled: false, lastError: 'unauthorized' });
   const before = await w.cursor();
-  await w.ownerWrites();
-  await new Promise(r => setTimeout(r, 200));
+  await w.checkedAfter(() => w.ownerWrites(), 'the check of an owner write on a disabled wake');
   expect((await w.config()).pending).toBeNull();
   await w.alarm();
   expect(w.fires).toHaveLength(5);
   expect(await w.cursor()).toBe(before);
   // Set again: enabled, its error cleared
   expect(await (await w.wake('PUT', { fireUrl: FIRE_URL, token: ROUTINE_TOKEN })).json()).toMatchObject({ enabled: true, lastError: null });
+});
+
+it('routine wake: saving one wake keeps another wake\'s unread owner writes, and a wake saved before the log wakes on its first owner write', async t => {
+  const w = await routineWakeFixture(t);
+  expect((await w.wake('PUT', { fireUrl: FIRE_URL, token: ROUTINE_TOKEN })).status).toBe(200);
+  const other = 'otherWakeGrant';
+  const pending = (grant: string) => inDO(w.f.page.id, d => d.db.get<any>(`routine_wake:${grant}`, null)?.pending ?? null);
+  // A second enabled wake on the page (wake A), saved now
+  await inDO(w.f.page.id, d => {
+    const mine = d.db.get<any>(`routine_wake:${w.issued.grantId}`, null);
+    d.db.set(`routine_wake:${other}`, { ...mine, rev: 'other-rev' });
+    d.db.set('routine_wake_index', [other, w.issued.grantId].sort());
+  });
+  const unread = await w.cursor();
+  // An owner write that wake A has not checked yet (its check is undone below)
+  await w.checkedAfter(() => w.ownerWrites(), 'the check of the owner write');
+  await inDO(w.f.page.id, d => {
+    for (const g of [other, w.issued.grantId]) { const key = `routine_wake:${g}`; d.db.set(key, { ...d.db.get<any>(key, null), pending: null }); }
+    d.db.set('routine_wake_cursor', JSON.parse(unread));
+  });
+  // The owner saves wake B: the shared cursor keeps A's unread entry, and B starts after it
+  expect((await w.wake('PUT', { fireUrl: FIRE_URL, token: ROUTINE_TOKEN })).status).toBe(200);
+  expect(await w.cursor()).toBe(unread);
+  expect(await inDO(w.f.page.id, d => checkOwnerWrites(d))).toBe(true);
+  expect(await pending(other)).toMatchObject({ mark: expect.stringMatching(/^app:\d+$/u), tries: 0 });
+  expect(await pending(w.issued.grantId)).toBeNull();
+
+  // A wake saved before the page had a log: no cursor and no start. Its first owner write wakes it.
+  await inDO(w.f.page.id, d => {
+    d.db.del(`routine_wake:${other}`);
+    d.db.set('routine_wake_index', [w.issued.grantId]);
+    const key = `routine_wake:${w.issued.grantId}`;
+    d.db.set(key, { ...d.db.get<any>(key, null), since: null, pending: null });
+    d.db.del('routine_wake_cursor');
+  });
+  await w.checkedAfter(() => w.ownerWrites(), 'the check of the first owner write');
+  expect(await pending(w.issued.grantId)).toMatchObject({ mark: expect.stringMatching(/^app:\d+$/u) });
+});
+
+it('routine wake reads Retry-After as delay-seconds or an HTTP-date, at most an hour', () => {
+  const now = Date.parse('Wed, 21 Oct 2026 07:28:00 GMT');
+  expect(retryAfterMs('120', now)).toBe(120_000);
+  expect(retryAfterMs('0', now)).toBe(0);
+  expect(retryAfterMs('999999', now)).toBe(3_600_000);
+  expect(retryAfterMs('Wed, 21 Oct 2026 07:30:00 GMT', now)).toBe(120_000);
+  expect(retryAfterMs('Wed, 21 Oct 2026 07:00:00 GMT', now)).toBe(0);
+  expect(retryAfterMs('Thu, 22 Oct 2026 07:28:00 GMT', now)).toBe(3_600_000);
+  for (const bad of [null, '', '-5', '1.5', 'soon', '12abc']) expect(retryAfterMs(bad, now), String(bad)).toBeNull();
 });
