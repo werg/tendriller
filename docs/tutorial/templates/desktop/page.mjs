@@ -99,8 +99,9 @@ const boot = async () => {
         const reason = res.outcomes?.find(o => o.outcome !== 'accepted')?.reason ?? 'local_proc_refused';
         throw new Error(reason);
       }
-      const listed = await branch.query(PROCS_TOPIC, { query: 'list', arguments: {} }).catch(() => null);
-      localProcs = listed?.procs ?? res.states?.[PROCS_TOPIC]?.procs ?? localProcs;
+      const nextProcs = res.states?.[PROCS_TOPIC]?.procs
+        ?? (await branch.query(PROCS_TOPIC, { query: 'list', arguments: {} }).catch(() => null))?.procs;
+      if (nextProcs) localProcs = nextProcs;
       return res;
     };
     const res = await runOne(command, args);
@@ -151,11 +152,15 @@ const boot = async () => {
   const inboxCountEl = $('inbox-count');
 
   async function derive(view) {
-    const wm = (await view.query('wm', { query: 'wm', arguments: {} }).catch(() => null))
-      ?? { appRevision: 1, windows: {}, list: [], apps: {}, proposals: {}, proposalList: [] };
-    const osState = await view.query(OS_TOPIC, null).catch(() => null);
-    const procState = await view.query(PROCS_TOPIC, { query: 'list', arguments: {} }).catch(() => null);
-    const [mail, sudo, db] = await Promise.all(['mail', 'sudo', 'db'].map(topic => view.query(topic, null).catch(() => null)));
+    const [wmRaw, osState, procState, mail, sudo, db] = await Promise.all([
+      view.query('wm', { query: 'wm', arguments: {} }).catch(() => null),
+      view.query(OS_TOPIC, null).catch(() => null),
+      view.query(PROCS_TOPIC, { query: 'list', arguments: {} }).catch(() => null),
+      view.query('mail', null).catch(() => null),
+      view.query('sudo', null).catch(() => null),
+      view.query('db', null).catch(() => null),
+    ]);
+    const wm = wmRaw ?? { appRevision: 1, windows: {}, list: [], apps: {}, proposals: {}, proposalList: [] };
     return { wm, os: osState, procs: procState?.procs ?? {}, mail: mail?.messages?.slice(-16).reverse() ?? [],
       sudo: Object.values(sudo?.requests ?? {}).slice(-16).reverse(), dbRoot: db?.dbRoot ?? null };
   }
@@ -401,18 +406,27 @@ const boot = async () => {
       buildBtn.disabled = true;
       status.textContent = 'Compiling with /pkg/tendril-build (Oxc Wasm)…';
       try {
-        await saveCurrent();
         const p = pathIn.value.trim();
         const dir = p.slice(0, p.lastIndexOf('/')) || '/shared/app';
         const entry = p.slice(p.lastIndexOf('/') + 1) || 'page.tsx';
-        await os.file(`${dir}/index.html`).writeText(
-          '<!doctype html><html><body><div id="app"></div><script type="module" src="./page.mjs"></script></body></html>',
-          { mediaType: 'text/html' },
-        );
-        await os.file(`${dir}/tendril.json`).writeText(
-          JSON.stringify({ entry, html: 'index.html' }, null, 2),
-          { mediaType: 'application/json' },
-        );
+        const filesToWrite = [
+          { path: p, text: area.value, mediaType: 'text/plain' },
+          {
+            path: `${dir}/index.html`,
+            text: '<!doctype html><html><body><div id="app"></div><script type="module" src="./page.mjs"></script></body></html>',
+            mediaType: 'text/html',
+          },
+          {
+            path: `${dir}/tendril.json`,
+            text: JSON.stringify({ entry, html: 'index.html' }, null, 2),
+            mediaType: 'application/json',
+          },
+        ];
+        if (typeof os.writeFiles === 'function') {
+          await os.writeFiles(filesToWrite);
+        } else {
+          for (const f of filesToWrite) await os.file(f.path).writeText(f.text, { mediaType: f.mediaType });
+        }
         const built = await os.buildPreview({ pageDir: `/mnt${dir}`, minify: true });
         if (!built.ok) {
           status.textContent = `Build failed (${built.stage ?? 'build'}): ${built.stderr || built.stdout}`;
@@ -475,6 +489,7 @@ const boot = async () => {
     ...(snapshot.wm?.list ?? []).map(w => ({ ...w, isLocal: false })),
     ...[...localWindows.values()].map(w => ({ ...w, isLocal: true })),
   ];
+  let lastNavSig = '';
   function syncWindows() {
     const all = allWindows();
     const layout = localLayout;
@@ -487,20 +502,24 @@ const boot = async () => {
     winCountEl.textContent = String(all.length);
     if ($('workspace-inspector').open) renderInspector(all.find(w => w.id === focused));
 
-    winListEl.replaceChildren(...all.map(win => {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = `win-nav-item ${win.isLocal ? 'local' : 'shared'}${win.id === focused ? ' active' : ''}`;
-      btn.dataset.navWinId = win.id;
-      const dot = document.createElement('span');
-      dot.className = `win-nav-dot ${win.isLocal ? 'local' : 'shared'}`;
-      const label = document.createElement('span');
-      label.className = 'win-nav-label';
-      label.textContent = win.title;
-      btn.append(dot, label);
-      btn.onclick = () => focusAnyWindow(win);
-      return btn;
-    }));
+    const navSig = `${focused ?? ''}|${all.map(w => `${w.id}:${w.isLocal ? 'L' : 'S'}:${w.title}`).join('\n')}`;
+    if (navSig !== lastNavSig) {
+      lastNavSig = navSig;
+      winListEl.replaceChildren(...all.map(win => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `win-nav-item ${win.isLocal ? 'local' : 'shared'}${win.id === focused ? ' active' : ''}`;
+        btn.dataset.navWinId = win.id;
+        const dot = document.createElement('span');
+        dot.className = `win-nav-dot ${win.isLocal ? 'local' : 'shared'}`;
+        const label = document.createElement('span');
+        label.className = 'win-nav-label';
+        label.textContent = win.title;
+        btn.append(dot, label);
+        btn.onclick = () => focusAnyWindow(win);
+        return btn;
+      }));
+    }
 
     const activeIds = new Set(all.map(w => w.id));
     for (const [id, entry] of mounted.entries()) {
@@ -718,8 +737,19 @@ const boot = async () => {
     const id = `win-${pid}`;
     localFocusedId = id;
     try {
-      await os.job.spawn({ pid, descriptorRef: appSpec.descriptorRef, tty });
-      await wmCommand('openWindow', { id, title: appName, kind, appName, pid });
+      await submitShared([
+        command(PROCS_TOPIC, 'spawn', {
+          pid,
+          descriptorRef: appSpec.descriptorRef,
+          lifecycle: 'resident',
+          ...(tty ? { tty } : {}),
+          halt: { mode: 'quantum', fuelPolicy: 'per-transition', maxFuel: 4_000_000, quantumFuel: 2_000_000 },
+          permissions: { compute: 'writers', deliver: 'writers', signal: 'writers', fork: 'writers' },
+          entry: '_start',
+          wasi: true,
+        }),
+        command('wm', 'openWindow', { id, title: appName, kind, appName, pid }),
+      ]);
       return { pid, isLocal: false };
     } catch (err) {
       console.error('[shared launch failed]', appName, err);
@@ -741,26 +771,34 @@ const boot = async () => {
       }
       const apps = snapshot.wm?.apps ?? {};
       const existing = allWindows();
-      if (apps['canvas-paint'] && !existing.some(w => w.appName === 'canvas-paint')) {
-        const launched = await launchProcApp('canvas-paint', { kind: 'canvas' });
-        if (launched?.pid) {
-          const job = launched.isLocal ? localJob : os.job;
-          await job.deliver(launched.pid, { kind: 'message', data: { type: 'circle', x: 180, y: 150, r: 46, color: '#f59e0b', label: 'Chronolog' }, step: true }).catch(() => {});
-          await job.deliver(launched.pid, { kind: 'message', data: { type: 'line', x1: 230, y1: 150, x2: 430, y2: 150, color: '#22d3ee', width: 3 }, step: true }).catch(() => {});
-          if (!launched.isLocal) await live.refresh();
-        }
-      }
-      if (apps['life-sim'] && !existing.some(w => w.appName === 'life-sim')) {
-        const launched = await launchProcApp('life-sim', { kind: 'canvas' });
-        if (launched?.pid) {
-          const job = launched.isLocal ? localJob : os.job;
-          await job.deliver(launched.pid, { kind: 'message', data: { type: 'pulsar' }, step: true }).catch(() => {});
-          if (!launched.isLocal) await live.refresh();
-        }
-      }
       if (!existing.some(w => w.kind === 'terminal')) {
         openLocalWorkspaceApp(`local-sh-${crypto.randomUUID().slice(0, 6)}`, 'Private Shell', 'terminal');
       }
+      let needsRefresh = false;
+      const tasks = [];
+      if (apps['canvas-paint'] && !existing.some(w => w.appName === 'canvas-paint')) {
+        tasks.push((async () => {
+          const launched = await launchProcApp('canvas-paint', { kind: 'canvas' });
+          if (launched?.pid) {
+            const job = launched.isLocal ? localJob : os.job;
+            await job.deliver(launched.pid, { kind: 'message', data: { type: 'circle', x: 180, y: 150, r: 46, color: '#f59e0b', label: 'Chronolog' }, step: true }).catch(() => {});
+            await job.deliver(launched.pid, { kind: 'message', data: { type: 'line', x1: 230, y1: 150, x2: 430, y2: 150, color: '#22d3ee', width: 3 }, step: true }).catch(() => {});
+            if (!launched.isLocal) needsRefresh = true;
+          }
+        })());
+      }
+      if (apps['life-sim'] && !existing.some(w => w.appName === 'life-sim')) {
+        tasks.push((async () => {
+          const launched = await launchProcApp('life-sim', { kind: 'canvas' });
+          if (launched?.pid) {
+            const job = launched.isLocal ? localJob : os.job;
+            await job.deliver(launched.pid, { kind: 'message', data: { type: 'pulsar' }, step: true }).catch(() => {});
+            if (!launched.isLocal) needsRefresh = true;
+          }
+        })());
+      }
+      await Promise.all(tasks);
+      if (needsRefresh) await live.refresh();
     } catch (err) {
       console.error('[launchDemoWorkspace failed]', err);
       reportError(err);

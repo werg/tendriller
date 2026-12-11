@@ -133,7 +133,9 @@ export function mountDesktopDock({ configuration, os, canWrite, launchProcApp, l
   let paletteItems = [];
   let paletteIdx = 0;
 
-  async function buildPaletteItems() {
+  let paletteSeq = 0;
+
+  function buildStaticPaletteItems() {
     const items = [...document.querySelectorAll('#sidebar button[id^="open-"], #open-forks, #launch-demo, #layout-toggle, #follow-toggle')]
       .filter(button => !button.hidden && !button.disabled)
       .map(button => ({ cat: 'App', label: button.textContent, hint: '', run: () => button.click() }));
@@ -141,15 +143,6 @@ export function mountDesktopDock({ configuration, os, canWrite, launchProcApp, l
     allWins.forEach((w, idx) => {
       items.push({ cat: 'Window', label: w.title, hint: idx < 9 ? `Alt+${idx + 1}` : w.kind, run: () => focusAnyWindow(w) });
     });
-
-    try {
-      const files = await os.tree('/shared').walk(3);
-      for (const f of files) {
-        if (f.kind === 'file') {
-          items.push({ cat: 'File', label: f.path, hint: `${f.size} B`, run: () => void openFileInWorkspace(f.path) });
-        }
-      }
-    } catch {}
     return items;
   }
 
@@ -177,13 +170,27 @@ export function mountDesktopDock({ configuration, os, canWrite, launchProcApp, l
     }));
   }
 
-  async function openPalette() {
+  function openPalette() {
+    const seq = ++paletteSeq;
     paletteEl.hidden = false;
     paletteInput.value = '';
     paletteIdx = 0;
-    paletteItems = await buildPaletteItems();
+    paletteItems = buildStaticPaletteItems();
     renderPalette();
     paletteInput.focus();
+    void os.tree('/shared').walk(3).then(files => {
+      if (seq !== paletteSeq || paletteEl.hidden) return;
+      const fileItems = [];
+      for (const f of files) {
+        if (f.kind === 'file') {
+          fileItems.push({ cat: 'File', label: f.path, hint: `${f.size} B`, run: () => void openFileInWorkspace(f.path) });
+        }
+      }
+      if (fileItems.length > 0) {
+        paletteItems = [...paletteItems, ...fileItems];
+        renderPalette();
+      }
+    }).catch(() => {});
   }
 
   function closePalette() {

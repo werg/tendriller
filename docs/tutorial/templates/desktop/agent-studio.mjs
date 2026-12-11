@@ -263,7 +263,11 @@ export function createAgentStudio(container, {
       });
       agentStatus.textContent = `Agent [${propId}]: reading ${targetPath}…`;
 
-      const baseText = (await os.file(targetPath).readText()) ?? '';
+      const [baseTextRaw, baseIndexRaw] = await Promise.all([
+        os.file(targetPath).readText(),
+        os.file('/shared/app/index.html').readText(),
+      ]);
+      const baseText = baseTextRaw ?? '';
       const customNote = promptInput.value.trim();
       let lintReport = '0 violations';
       if (scenario === 'fix-determinism') {
@@ -291,11 +295,18 @@ export function createAgentStudio(container, {
       agentStatus.textContent = `Agent [${propId}]: staging on ${stagingDir} and compiling via /pkg/tendril-build…`;
 
       // Stage isolated proposal build (never touches /shared/app until Accept!)
-      const baseIndex = (await os.file('/shared/app/index.html').readText())
+      const baseIndex = baseIndexRaw
         ?? '<!doctype html><html><body><div id="app"></div><script type="module" src="./page.mjs"></script></body></html>';
-      await os.file(`${stagingDir}/index.html`).writeText(baseIndex, { mediaType: 'text/html' });
-      await os.file(`${stagingDir}/page.tsx`).writeText(proposedText, { mediaType: 'text/plain' });
-      await os.file(`${stagingDir}/tendril.json`).writeText(JSON.stringify({ entry: 'page.tsx', html: 'index.html' }, null, 2), { mediaType: 'application/json' });
+      const stageEntries = [
+        { path: `${stagingDir}/index.html`, text: baseIndex, mediaType: 'text/html' },
+        { path: `${stagingDir}/page.tsx`, text: proposedText, mediaType: 'text/plain' },
+        { path: `${stagingDir}/tendril.json`, text: JSON.stringify({ entry: 'page.tsx', html: 'index.html' }, null, 2), mediaType: 'application/json' },
+      ];
+      if (typeof os.writeFiles === 'function') {
+        await os.writeFiles(stageEntries);
+      } else {
+        for (const f of stageEntries) await os.file(f.path).writeText(f.text, { mediaType: f.mediaType });
+      }
 
       os.presence.announce('building', {
         kind: 'agent',
@@ -305,9 +316,14 @@ export function createAgentStudio(container, {
         branchId: propId,
       });
       const built = await os.buildPreview({ pageDir: `/mnt${stagingDir}`, minify: true, lint: true });
-      await os.file(`${stagingDir}/diff.patch`).writeText(diff || '(no textual diff)', { mediaType: 'text/plain' });
-      if (built.srcdoc) {
-        await os.file(`${stagingDir}/preview.html`).writeText(built.srcdoc, { mediaType: 'text/html' });
+      const artifactEntries = [
+        { path: `${stagingDir}/diff.patch`, text: diff || '(no textual diff)', mediaType: 'text/plain' },
+        ...(built.srcdoc ? [{ path: `${stagingDir}/preview.html`, text: built.srcdoc, mediaType: 'text/html' }] : []),
+      ];
+      if (typeof os.writeFiles === 'function') {
+        await os.writeFiles(artifactEntries);
+      } else {
+        for (const f of artifactEntries) await os.file(f.path).writeText(f.text, { mediaType: f.mediaType });
       }
 
       await wmCommand('openProposal', {
@@ -429,44 +445,42 @@ export function createAgentStudio(container, {
       let diffLoaded = false;
       let previewLoaded = false;
       const hydrate = async () => {
-        if (!diffLoaded) {
-          const diffText = prop.stagingDir ? await os.file(`${prop.stagingDir}/diff.patch`).readText() : null;
-          if (diffText !== null) {
-            diffLoaded = true;
-            const addedLines = diffText.split('\n').filter(l => l.startsWith('+') && !l.startsWith('+++')).length;
-            const removedLines = diffText.split('\n').filter(l => l.startsWith('-') && !l.startsWith('---')).length;
-            v.update({
-              format: 'chronolog-view/v1',
-              root: {
-                type: 'stack',
-                children: [
-                  {
-                    type: 'row',
-                    children: [
-                      { type: 'badge', tone: prop.build?.ok ? 'ok' : 'warn', text: prop.build?.ok ? 'Oxc Build: PASS' : 'Oxc Build: Pending' },
-                      { type: 'badge', tone: 'info', text: `proposal ${prop.id}` },
-                      { type: 'badge', tone: 'ok', text: `+${addedLines} / -${removedLines} lines` },
-                    ],
-                  },
-                  {
-                    type: 'metrics',
-                    items: [
-                      { label: 'Bundle', value: `${prop.build?.totalBytes ?? 0} B` },
-                      { label: 'Target', value: prop.targetPath },
-                      { label: 'Determinism', value: prop.build?.ok ? 'Clean' : 'Check' },
-                    ],
-                  },
-                  { type: 'diff', diff: diffText },
-                ],
-              },
-            });
-          }
+        const [diffText, srcdoc] = await Promise.all([
+          !diffLoaded && prop.stagingDir ? os.file(`${prop.stagingDir}/diff.patch`).readText() : null,
+          !previewLoaded && prop.stagingDir ? os.file(`${prop.stagingDir}/preview.html`).readText() : null,
+        ]);
+        if (!diffLoaded && diffText !== null) {
+          diffLoaded = true;
+          const addedLines = diffText.split('\n').filter(l => l.startsWith('+') && !l.startsWith('+++')).length;
+          const removedLines = diffText.split('\n').filter(l => l.startsWith('-') && !l.startsWith('---')).length;
+          v.update({
+            format: 'chronolog-view/v1',
+            root: {
+              type: 'stack',
+              children: [
+                {
+                  type: 'row',
+                  children: [
+                    { type: 'badge', tone: prop.build?.ok ? 'ok' : 'warn', text: prop.build?.ok ? 'Oxc Build: PASS' : 'Oxc Build: Pending' },
+                    { type: 'badge', tone: 'info', text: `proposal ${prop.id}` },
+                    { type: 'badge', tone: 'ok', text: `+${addedLines} / -${removedLines} lines` },
+                  ],
+                },
+                {
+                  type: 'metrics',
+                  items: [
+                    { label: 'Bundle', value: `${prop.build?.totalBytes ?? 0} B` },
+                    { label: 'Target', value: prop.targetPath },
+                    { label: 'Determinism', value: prop.build?.ok ? 'Clean' : 'Check' },
+                  ],
+                },
+                { type: 'diff', diff: diffText },
+              ],
+            },
+          });
         }
-        if (!previewLoaded) {
-          const srcdoc = prop.stagingDir ? await os.file(`${prop.stagingDir}/preview.html`).readText() : null;
-          if (srcdoc) {
-            previewLoaded = os.mountPreviewIframe(frame, { srcdoc });
-          }
+        if (!previewLoaded && srcdoc) {
+          previewLoaded = os.mountPreviewIframe(frame, { srcdoc });
         }
         return diffLoaded && previewLoaded;
       };

@@ -7,6 +7,9 @@ const PALETTE = ['#f59e0b', '#22d3ee', '#34d399', '#fb7185', '#a78bfa', '#f8fafc
 
 const MAX_RLE_BYTES = 131_072;
 
+const IS_LITTLE_ENDIAN = new Uint8Array(new Uint32Array([0x01020304]).buffer)[0] === 0x04;
+const bitmapSurfaceCache = new Map();
+
 export function decodeRle1Bitmap(op) {
   const { w, h, palette, encoding, data } = op ?? {};
   if (encoding !== 'rle1') throw Error('Expected bitmap encoding rle1');
@@ -16,12 +19,20 @@ export function decodeRle1Bitmap(op) {
   if (!Array.isArray(palette) || palette.length < 1 || palette.length > 256) {
     throw Error('Bitmap palette must have 1 to 256 colors');
   }
-  const colors = Array.from(palette, color => {
+  const packedColors = new Uint32Array(palette.length);
+  for (let i = 0; i < palette.length; i++) {
+    const color = palette[i];
     if (typeof color !== 'string' || !/^#[0-9a-f]{6}(?:[0-9a-f]{2})?$/i.test(color)) {
       throw Error('Bitmap palette colors must use #rrggbb or #rrggbbaa');
     }
-    return [1, 3, 5, 7].map(offset => parseInt(color.slice(offset, offset + 2) || 'ff', 16));
-  });
+    const r = parseInt(color.slice(1, 3), 16);
+    const g = parseInt(color.slice(3, 5), 16);
+    const b = parseInt(color.slice(5, 7), 16);
+    const a = color.length === 9 ? parseInt(color.slice(7, 9), 16) : 255;
+    packedColors[i] = IS_LITTLE_ENDIAN
+      ? ((a << 24) | (b << 16) | (g << 8) | r) >>> 0
+      : ((r << 24) | (g << 16) | (b << 8) | a) >>> 0;
+  }
   if (typeof data !== 'string') throw Error('Bitmap data must be base64');
   if (data.length > 4 * Math.ceil(MAX_RLE_BYTES / 3)) throw Error('Bitmap data exceeds 128 KiB');
   const payload = data.replace(/={1,2}$/, '');
@@ -34,26 +45,53 @@ export function decodeRle1Bitmap(op) {
   if (byteLength > MAX_RLE_BYTES) throw Error('Bitmap data exceeds 128 KiB');
   if (byteLength % 2) throw Error('Truncated bitmap RLE pair');
 
-  const bytes = typeof Buffer !== 'undefined'
-    ? Buffer.from(data, 'base64')
-    : Uint8Array.from(atob(data), char => char.charCodeAt(0));
-  const rgba = new Uint8ClampedArray(w * h * 4);
-  let offset = 0;
+  const bytes = typeof Uint8Array.fromBase64 === 'function'
+    ? Uint8Array.fromBase64(data)
+    : typeof Buffer !== 'undefined'
+      ? Buffer.from(data, 'base64')
+      : Uint8Array.from(atob(data), char => char.charCodeAt(0));
+  const pixelCount = w * h;
+  const rgba = new Uint8ClampedArray(pixelCount * 4);
+  const u32 = new Uint32Array(rgba.buffer);
+  let px = 0;
   for (let i = 0; i < bytes.length; i += 2) {
     const count = bytes[i];
-    const color = colors[bytes[i + 1]];
+    const idx = bytes[i + 1];
     if (!count) throw Error('Bitmap RLE count must be at least 1');
-    if (!color) throw Error('Bitmap RLE palette index is out of bounds');
-    const end = offset + count * 4;
-    if (end > rgba.length) throw Error('Bitmap RLE contains too many pixels');
-    for (; offset < end; offset += 4) rgba.set(color, offset);
+    if (idx >= packedColors.length) throw Error('Bitmap RLE palette index is out of bounds');
+    const end = px + count;
+    if (end > pixelCount) throw Error('Bitmap RLE contains too many pixels');
+    u32.fill(packedColors[idx], px, end);
+    px = end;
   }
-  if (offset !== rgba.length) throw Error('Bitmap RLE contains too few pixels');
+  if (px !== pixelCount) throw Error('Bitmap RLE contains too few pixels');
   return { width: w, height: h, rgba };
 }
 
 function bitmapScale(op) {
   return Number.isFinite(op.scale) && op.scale > 0 ? op.scale : 1;
+}
+
+function getBitmapSurface(width, height) {
+  const key = `${width}x${height}`;
+  const cached = bitmapSurfaceCache.get(key);
+  if (cached) return cached;
+  const surface = typeof OffscreenCanvas === 'function'
+    ? new OffscreenCanvas(width, height)
+    : globalThis.document?.createElement('canvas');
+  if (!surface) return null;
+  surface.width = width;
+  surface.height = height;
+  const target = surface.getContext?.('2d');
+  if (!target?.putImageData) return null;
+  const pixels = typeof ImageData === 'function'
+    ? new ImageData(width, height)
+    : target.createImageData?.(width, height);
+  if (!pixels) return null;
+  const entry = { surface, target, pixels };
+  if (bitmapSurfaceCache.size > 16) bitmapSurfaceCache.clear();
+  bitmapSurfaceCache.set(key, entry);
+  return entry;
 }
 
 function drawBitmap(ctx, op) {
@@ -68,21 +106,13 @@ function drawBitmap(ctx, op) {
   const x = op.x ?? 0;
   const y = op.y ?? 0;
   const scale = bitmapScale(op);
-  const surface = typeof OffscreenCanvas === 'function'
-    ? new OffscreenCanvas(width, height)
-    : globalThis.document?.createElement('canvas');
-  if (surface && typeof ctx.drawImage === 'function') {
-    surface.width = width;
-    surface.height = height;
-    const target = surface.getContext?.('2d');
-    const pixels = typeof ImageData === 'function'
-      ? new ImageData(rgba, width, height)
-      : target?.createImageData?.(width, height);
-    if (pixels && target?.putImageData) {
-      if (pixels.data !== rgba) pixels.data.set(rgba);
-      target.putImageData(pixels, 0, 0);
+  if (typeof ctx.drawImage === 'function') {
+    const cached = getBitmapSurface(width, height);
+    if (cached) {
+      cached.pixels.data.set(rgba);
+      cached.target.putImageData(cached.pixels, 0, 0);
       ctx.imageSmoothingEnabled = false;
-      ctx.drawImage(surface, x, y, width * scale, height * scale);
+      ctx.drawImage(cached.surface, x, y, width * scale, height * scale);
       return;
     }
   }
@@ -197,12 +227,14 @@ export function drawDisplayList(canvas, frame, ghost = null, remoteCursors = nul
   if (frame?.grid !== false && !fullBleed) {
     ctx.strokeStyle = 'rgba(255,255,255,0.04)';
     ctx.lineWidth = 1;
+    ctx.beginPath();
     for (let x = 20; x < w; x += 20) {
-      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke();
+      ctx.moveTo(x, 0); ctx.lineTo(x, h);
     }
     for (let y = 20; y < h; y += 20) {
-      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
+      ctx.moveTo(0, y); ctx.lineTo(w, y);
     }
+    ctx.stroke();
   }
 
   for (const op of ops) {

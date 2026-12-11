@@ -140,26 +140,43 @@ async function boot() {
   let lastBuild = null, buildBusy = false;
 
   async function derive(view) {
-    const [commons, processes] = await Promise.all([
+    const [commons, processes, rawHomes, board, shared, sourceRefs, sharedShownText] = await Promise.all([
       machineOf(view, COMMONS),
       view.query('procs', { query: 'tree', arguments: {} }).catch(() => null),
+      view.query('vfs', { query: 'homes', arguments: {} }).catch(() => null),
+      view.query('wall', { query: 'wall', arguments: null }).catch(() => null),
+      readdir(view, '/shared').catch(() => []),
+      view.query(SOURCE_TOPIC, { kind: 'refs' }).catch(() => null),
+      shown && shown.startsWith('/shared/') ? readText(view, shown).catch(() => null) : null,
     ]);
     // A home's owner is its Linux user on the commons machine (principal -> user there)
     const ownerOf = Object.fromEntries(Object.entries(commons?.accounts ?? {}).map(([principal, a]) => [a.user, principal]));
-    const homes = ((await view.query('vfs', { query: 'homes', arguments: {} })) ?? []).map(h => ({ ...h, owner: ownerOf[h.name] ?? null }));
-    const board = (await view.query('wall', { query: 'wall', arguments: null })) ?? {};
-    const wall = board.posts ?? [];
-    const shared = await readdir(view, '/shared');
+    const homes = (rawHomes ?? []).map(h => ({ ...h, owner: ownerOf[h.name] ?? null }));
+    const wall = board?.posts ?? [];
     const own = myName && homes.some(h => h.name === myName) ? myName : null;
-    const mine = own ? { plan: await readText(view, `/home/${own}/.plan`), files: await readdir(view, `/home/${own}/public`) } : null;
+    const fingerTarget = fingered && homes.some(h => h.name === fingered) ? fingered : null;
+    const [ownPlan, ownFiles, fingerPlan, fingerFiles, fingerShownText] = await Promise.all([
+      own ? readText(view, `/home/${own}/.plan`) : null,
+      own ? readdir(view, `/home/${own}/public`) : null,
+      fingerTarget ? readText(view, `/home/${fingerTarget}/.plan`) : null,
+      fingerTarget ? readdir(view, `/home/${fingerTarget}/public`) : null,
+      fingerTarget && shown && shown.startsWith(`/home/${fingerTarget}/`) ? readText(view, shown) : null,
+    ]);
+    const mine = own ? { plan: ownPlan, files: ownFiles ?? [] } : null;
     const machines = { [COMMONS]: commons };
-    let hasSource = false;
-    try { hasSource = (await view.query(SOURCE_TOPIC, { kind: 'refs' })) !== null; } catch {}
-    const finger = fingered && homes.some(h => h.name === fingered)
-      ? { name: fingered, plan: await readText(view, `/home/${fingered}/.plan`), files: await readdir(view, `/home/${fingered}/public`),
-        shown: shown && shown.startsWith(`/home/${fingered}/`) ? { path: shown, text: await readText(view, shown) } : null }
+    const hasSource = sourceRefs !== null;
+    const finger = fingerTarget
+      ? {
+          name: fingerTarget,
+          plan: fingerPlan,
+          files: fingerFiles ?? [],
+          shown: shown && shown.startsWith(`/home/${fingerTarget}/`) ? { path: shown, text: fingerShownText } : null,
+        }
       : null;
-    return { homes, wall, shared, mine, processes, machines, hasSource, finger, sharedShown: shown && shown.startsWith('/shared/') ? { path: shown, text: await readText(view, shown) } : null };
+    return {
+      homes, wall, shared, mine, processes, machines, hasSource, finger,
+      sharedShown: shown && shown.startsWith('/shared/') ? { path: shown, text: sharedShownText } : null,
+    };
   }
 
   async function write(command, args) {
@@ -664,10 +681,12 @@ async function boot() {
         'if (metaEl) metaEl.textContent = `liveView=${typeof createLiveView}`;',
       ].join('\n');
       const starterManifest = JSON.stringify({ entry: 'page.tsx', html: 'index.html' }, null, 2);
-      await write('mkdir', { path: vfsDir });
-      await write('writeFile', { path: `${vfsDir}/index.html`, text: starterIndex, mediaType: 'text/html' });
-      await write('writeFile', { path: `${vfsDir}/page.tsx`, text: starterPage, mediaType: 'text/plain' });
-      await write('writeFile', { path: `${vfsDir}/tendril.json`, text: starterManifest, mediaType: 'application/json' });
+      await submitAll([
+        { topic: 'vfs', command: 'mkdir', input: { command: 'mkdir', arguments: { path: vfsDir, parents: true } } },
+        { topic: 'vfs', command: 'writeFile', input: { command: 'writeFile', arguments: { path: `${vfsDir}/index.html`, text: starterIndex, mediaType: 'text/html' } } },
+        { topic: 'vfs', command: 'writeFile', input: { command: 'writeFile', arguments: { path: `${vfsDir}/page.tsx`, text: starterPage, mediaType: 'text/plain' } } },
+        { topic: 'vfs', command: 'writeFile', input: { command: 'writeFile', arguments: { path: `${vfsDir}/tendril.json`, text: starterManifest, mediaType: 'application/json' } } },
+      ]);
       lastBuild = null;
       setBuildNote('· starter written', `Scaffolded ${rawDir}/{index.html,page.tsx,tendril.json}`);
     } catch (error) {

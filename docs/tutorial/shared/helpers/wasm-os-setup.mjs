@@ -86,22 +86,48 @@ export async function importWasmOs(file = 'os.mjs', options = {}) {
 }
 
 /** Ensure a list of directories exist on the `vfs` topic (idempotent). */
-export async function ensureVfsDirs(app, dirs = ['/shared'], { vfsTopic = 'vfs' } = {}) {
-  for (const path of dirs) {
-    const existing = await app.query(vfsTopic, { query: 'stat', arguments: { path } }).catch(() => null);
-    if (!existing) {
-      await (await app.write(vfsTopic, 'mkdir', { command: 'mkdir', arguments: { path } })).materialized().catch(() => {});
-    }
+export async function ensureVfsDirs(app, dirs = ['/shared'], { vfsTopic = 'vfs', domain = 'os' } = {}) {
+  const stats = await Promise.all(
+    dirs.map(path => app.query(vfsTopic, { query: 'stat', arguments: { path } }).catch(() => null)),
+  );
+  const missing = dirs.filter((_, i) => !stats[i]);
+  if (missing.length === 0) return;
+  if (missing.length > 1 && typeof app.submit === 'function') {
+    const op = await app.submit({
+      domain,
+      operationId: `setup.dirs.${globalThis.crypto.randomUUID()}`,
+      updates: missing.map(path => ({ topic: vfsTopic, command: 'mkdir', input: { command: 'mkdir', arguments: { path } } })),
+    });
+    await op.materialized().catch(() => {});
+    return;
+  }
+  for (const path of missing) {
+    await (await app.write(vfsTopic, 'mkdir', { command: 'mkdir', arguments: { path } })).materialized().catch(() => {});
   }
 }
 
 /** Seed starter files on `vfs` without overwriting existing files. */
-export async function seedVfsFiles(app, files, { vfsTopic = 'vfs' } = {}) {
-  for (const { path, text, mediaType = 'text/plain' } of files) {
-    const existing = await app.query(vfsTopic, { query: 'stat', arguments: { path } }).catch(() => null);
-    if (!existing) {
-      await (await app.write(vfsTopic, 'writeFile', { command: 'writeFile', arguments: { path, text, mediaType } })).materialized();
-    }
+export async function seedVfsFiles(app, files, { vfsTopic = 'vfs', domain = 'os' } = {}) {
+  const stats = await Promise.all(
+    files.map(({ path }) => app.query(vfsTopic, { query: 'stat', arguments: { path } }).catch(() => null)),
+  );
+  const missing = files.filter((_, i) => !stats[i]);
+  if (missing.length === 0) return;
+  if (missing.length > 1 && typeof app.submit === 'function') {
+    const op = await app.submit({
+      domain,
+      operationId: `setup.seed.${globalThis.crypto.randomUUID()}`,
+      updates: missing.map(({ path, text, mediaType = 'text/plain' }) => ({
+        topic: vfsTopic,
+        command: 'writeFile',
+        input: { command: 'writeFile', arguments: { path, text, mediaType } },
+      })),
+    });
+    await op.materialized();
+    return;
+  }
+  for (const { path, text, mediaType = 'text/plain' } of missing) {
+    await (await app.write(vfsTopic, 'writeFile', { command: 'writeFile', arguments: { path, text, mediaType } })).materialized();
   }
 }
 
@@ -166,16 +192,39 @@ export async function ensureWasmOsTopic(app, {
       }
     }
   }
-  for (const tool of tools) {
-    const pkgName = typeof tool === 'string' ? tool : tool.name;
-    const description = typeof tool === 'string' ? '' : (tool.description ?? '');
-    await installWasiToolPackage(app, {
-      topic,
-      domain,
-      pkgName,
-      wasmPath: wasmOsArtifact(wasmOsDir, `${pkgName}.wasm`),
-      description,
-    });
+  if (tools.length > 0) {
+    const osState = await app.query(topic, null).catch(() => null);
+    const missingTools = tools
+      .map(tool => ({
+        pkgName: typeof tool === 'string' ? tool : tool.name,
+        description: typeof tool === 'string' ? '' : (tool.description ?? ''),
+      }))
+      .filter(({ pkgName }) => !osState?.packages?.[pkgName]);
+    if (missingTools.length > 0) {
+      const prepared = await Promise.all(missingTools.map(async ({ pkgName, description }) => {
+        const wasmPath = wasmOsArtifact(wasmOsDir, `${pkgName}.wasm`);
+        const bytes = new Uint8Array(readFileSync(wasmPath));
+        const entry = `${pkgName}.wasm`;
+        const { hash } = await putBlobDag(app.cas, bytes, 'public');
+        const pkg = await putPackageDag(app.cas, {
+          name: `@chronolog/${pkgName}`,
+          version: '0.3.0',
+          runtime: 'wasi-proc-v3',
+          exports: { '.': entry },
+          fileRefs: { [entry]: casRef(hash) },
+          wasm: { entry, abi: 'wasi-proc-v3' },
+          tool: { bin: { [pkgName]: entry }, description },
+        }, 'public');
+        return { pkgName, ref: pkg.ref };
+      }));
+      const op = await app.submit({
+        domain,
+        operationId: `pkg.batch.${globalThis.crypto.randomUUID()}`,
+        attest: true,
+        updates: prepared.map(({ pkgName, ref }) => ({ topic, command: 'installPackage', input: { name: pkgName, ref } })),
+      });
+      await op.materialized();
+    }
   }
   return { topic, wasmOsDir, artifactsDir: join(wasmOsDir, 'artifacts') };
 }
@@ -205,24 +254,30 @@ export async function ensureProcTreeTopic(app, {
   maxMemoryBytes = 4 * 1024 * 1024,
   maxFuel = 5_000_000,
 } = {}) {
-  const std = await seedStandardModules(app.cas);
+  const [std, putApps] = await Promise.all([
+    seedStandardModules(app.cas),
+    (wasmOsDir || artifactsDir)
+      ? Promise.all(apps.map(async ({ name, kind }) => {
+          const prog = readInteractiveContinuation(artifactsDir, name, { wasmOsDir });
+          if (!prog) return null;
+          const progRef = await putWasmContinuationProgram(app.cas, prog, 'public');
+          const descRef = await putWasiProcV3Descriptor(app.cas, {
+            format: WASI_PROC_V3_DESCRIPTOR_FORMAT,
+            profile: WASI_PROC_V3_PROFILE,
+            program: progRef,
+            maxMemoryBytes,
+            maxFuel,
+          });
+          return { name, kind, descriptorRef: descRef };
+        }))
+      : [],
+  ]);
   const descriptors = [];
   const registeredApps = [];
-  if (wasmOsDir || artifactsDir) {
-    for (const { name, kind } of apps) {
-      const prog = readInteractiveContinuation(artifactsDir, name, { wasmOsDir });
-      if (!prog) continue;
-      const progRef = await putWasmContinuationProgram(app.cas, prog, 'public');
-      const descRef = await putWasiProcV3Descriptor(app.cas, {
-        format: WASI_PROC_V3_DESCRIPTOR_FORMAT,
-        profile: WASI_PROC_V3_PROFILE,
-        program: progRef,
-        maxMemoryBytes,
-        maxFuel,
-      });
-      descriptors.push(descRef);
-      registeredApps.push({ name, kind, descriptorRef: descRef });
-    }
+  for (const item of putApps) {
+    if (!item) continue;
+    descriptors.push(item.descriptorRef);
+    registeredApps.push(item);
   }
   if (!app.session.authority?.latest().registers.bindings?.has(topic)) {
     const config = descriptors.length > 0
@@ -296,9 +351,9 @@ export async function provisionDeclarativeSandbox(app, spec, { callerDir = null 
 
   // 3. Seed starter directories and files on the VFS drive.
   const dirs = Array.isArray(spec.dirs) ? spec.dirs : ['/shared'];
-  await ensureVfsDirs(app, dirs, { vfsTopic: drive });
+  await ensureVfsDirs(app, dirs, { vfsTopic: drive, domain });
   if (Array.isArray(spec.seed) && spec.seed.length > 0) {
-    await seedVfsFiles(app, spec.seed, { vfsTopic: drive });
+    await seedVfsFiles(app, spec.seed, { vfsTopic: drive, domain });
   }
 
   // 4. Bind `os/<name>` and install `/pkg/tendril-build`, `/pkg/tendriller-sdk`, and declared WASI tools.

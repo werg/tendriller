@@ -6,14 +6,23 @@ export function desktopProcessViews({ session, pageId, tabId, shortWho, canWrite
   function mountTuiBody(win, body) {
     let keyBuf = '';
     let keyTimer = null;
+    let flushing = false;
     const flushRawKeys = async () => {
+      if (flushing) return;
       if (!keyBuf || scrubber.historical) { keyBuf = ''; return; }
-      const chunk = keyBuf;
-      keyBuf = '';
-      clearTimeout(keyTimer);
-      keyTimer = null;
-      await jobFor(win).deliver(win.pid, { kind: 'stdin', data: chunk, step: true }).catch(() => {});
-      await refreshFor(win);
+      flushing = true;
+      try {
+        while (keyBuf && !scrubber.historical) {
+          const chunk = keyBuf;
+          keyBuf = '';
+          clearTimeout(keyTimer);
+          keyTimer = null;
+          await jobFor(win).deliver(win.pid, { kind: 'stdin', data: chunk, step: true }).catch(() => {});
+        }
+        await refreshFor(win);
+      } finally {
+        flushing = false;
+      }
     };
     let scrubber;
     const term = createTerminalWidget(body, {
@@ -31,7 +40,7 @@ export function desktopProcessViews({ session, pageId, tabId, shortWho, canWrite
           void flushRawKeys();
         } else {
           clearTimeout(keyTimer);
-          keyTimer = setTimeout(() => void flushRawKeys(), 120);
+          keyTimer = setTimeout(() => void flushRawKeys(), 35);
         }
       },
       onInterrupt: async () => {

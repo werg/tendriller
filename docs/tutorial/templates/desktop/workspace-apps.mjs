@@ -170,12 +170,14 @@ export function createGitViewer(container, { os } = {}) {
   const refresh = async () => {
     refreshBtn.disabled = true;
     try {
-      const [statusRes, logRes, diffRes] = await Promise.all([
-        os.run('git status', { cwd: repoDir, mode: 'ephemeral' }),
-        os.run('git log', { cwd: repoDir, mode: 'ephemeral' }),
-        os.run('git diff', { cwd: repoDir, mode: 'ephemeral' }),
-      ]);
-      const hasRepo = statusRes.ok && !/not a git repository/i.test(statusRes.stderr + statusRes.stdout);
+      const sep1 = '__CHRONOLOG_GIT_LOG__';
+      const sep2 = '__CHRONOLOG_GIT_DIFF__';
+      const res = await os.run(
+        `git status && printf '\\n${sep1}\\n' && (git log || true) && printf '\\n${sep2}\\n' && (git diff || true)`,
+        { cwd: repoDir, mode: 'ephemeral' },
+      );
+      const rawOut = res.stdout || '';
+      const hasRepo = res.ok && rawOut.includes(sep1) && !/not a git repository/i.test(res.stderr + rawOut);
       if (!hasRepo) {
         view.update(cardDoc(
           'CAS-Native Git · /shared/app',
@@ -187,12 +189,14 @@ export function createGitViewer(container, { os } = {}) {
         ));
         return;
       }
-      const logLines = (logRes.stdout || '').trim().split('\n').filter(Boolean);
+      const [statusOut, rest = ''] = rawOut.split(sep1);
+      const [logOut, diffOut = ''] = rest.split(sep2);
+      const logLines = logOut.trim().split('\n').filter(Boolean);
       const commits = logLines.slice(0, 20).map((line, i) => {
         const m = /^([0-9a-f]{7,40})\s+(.*)$/u.exec(line.trim());
         return m ? { idx: String(i + 1), sha: m[1].slice(0, 10), message: m[2] } : { idx: String(i + 1), sha: 'commit', message: line.trim() };
       });
-      const diffText = (diffRes.stdout || '').trim();
+      const diffText = diffOut.trim();
       view.update(cardDoc(
         'CAS-Native Git · /shared/app',
         'Backed by Chronolog Content-Addressed Storage (zero external Git server).',
@@ -204,7 +208,7 @@ export function createGitViewer(container, { os } = {}) {
               { label: 'Working Tree', value: diffText ? 'modified' : 'clean' },
             ],
           },
-          { type: 'code', language: 'text', text: (statusRes.stdout || 'clean').trim() },
+          { type: 'code', language: 'text', text: (statusOut || 'clean').trim() },
           commits.length
             ? { type: 'table', columns: [{ key: 'idx', label: '#' }, { key: 'sha', label: 'Hash' }, { key: 'message', label: 'Commit' }], rows: commits }
             : { type: 'text', text: 'No commits yet.' },
@@ -220,8 +224,8 @@ export function createGitViewer(container, { os } = {}) {
     commitBtn.disabled = true;
     try {
       const msg = msgInput.value.trim() || 'Workspace snapshot';
-      await os.run('git init; git add .', { cwd: repoDir, mode: 'commit' });
-      await os.execBin('git', ['commit', '-m', msg], { cwd: repoDir, mode: 'commit' });
+      const quotedMsg = `'${msg.replace(/'/gu, `'\\''`)}'`;
+      await os.run(`git init; git add . && git commit -m ${quotedMsg}`, { cwd: repoDir, mode: 'commit' });
       await refresh();
     } finally {
       commitBtn.disabled = false;
