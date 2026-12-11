@@ -181,7 +181,9 @@ test('Desktop WM E2E: ephemeral local shell, multiplayer Asyncify TUI, multiplay
       const anonCanvas = anon.locator('.wm-window.local[data-win-kind="canvas"]').first();
       await anonCanvas.waitFor({ timeout: 60_000 });
       await anonCanvas.locator('.canvas-meta', { hasText: '0 shapes · step 0' }).waitFor({ timeout: 60_000 });
-      const box = await anonCanvas.locator('canvas.canvas-surface').boundingBox();
+      const anonSurface = anonCanvas.locator('canvas.canvas-surface');
+      await anonSurface.scrollIntoViewIfNeeded();
+      const box = await anonSurface.boundingBox();
       await anon.mouse.move(box.x + 50, box.y + 50);
       await anon.mouse.down();
       await anon.mouse.move(box.x + 160, box.y + 110);
@@ -285,7 +287,9 @@ test('Desktop WM E2E: ephemeral local shell, multiplayer Asyncify TUI, multiplay
     const origPid = await canvasWinA.getAttribute('data-pid');
 
     // Draw a line on Tab A's canvas
-    const boxA = await canvasWinA.locator('canvas.canvas-surface').boundingBox();
+    const surfaceA = canvasWinA.locator('canvas.canvas-surface');
+    await surfaceA.scrollIntoViewIfNeeded();
+    const boxA = await surfaceA.boundingBox();
     assert.ok(boxA, 'canvas bounding box must exist');
     await tabA.mouse.move(boxA.x + 60, boxA.y + 60);
     await tabA.mouse.down();
@@ -304,7 +308,9 @@ test('Desktop WM E2E: ephemeral local shell, multiplayer Asyncify TUI, multiplay
     await forkedWinB.locator('.canvas-meta', { hasText: '1 shape' }).waitFor({ timeout: 60_000 });
 
     // Draw a second shape in the FORKED window -> forked reaches 2 shapes while original stays at 1 shape!
-    const boxFork = await forkedWinB.locator('canvas.canvas-surface').boundingBox();
+    const surfaceFork = forkedWinB.locator('canvas.canvas-surface');
+    await surfaceFork.scrollIntoViewIfNeeded();
+    const boxFork = await surfaceFork.boundingBox();
     await tabB.mouse.click(boxFork.x + 120, boxFork.y + 100);
     await forkedWinB.locator('.canvas-meta', { hasText: '2 shapes' }).waitFor({ timeout: 60_000 });
     await canvasWinA.locator('.canvas-meta', { hasText: '1 shape' }).waitFor({ timeout: 15_000 });

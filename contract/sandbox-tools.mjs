@@ -25,6 +25,7 @@ const PUBLICATION_TYPES = Object.freeze({
 export const publicationMediaType = path => PUBLICATION_TYPES[String(path).split('.').at(-1)] ?? 'application/octet-stream';
 
 export function decodeBase64Bytes(b64) {
+  if (typeof Uint8Array.fromBase64 === 'function') return Uint8Array.fromBase64(b64);
   if (typeof Buffer === 'function') return new Uint8Array(Buffer.from(b64, 'base64'));
   const bin = atob(b64);
   const out = new Uint8Array(bin.length);
@@ -34,6 +35,7 @@ export function decodeBase64Bytes(b64) {
 
 export function encodeBase64Bytes(bytes) {
   if (typeof Buffer === 'function') return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64');
+  if (typeof bytes.toBase64 === 'function') return bytes.toBase64();
   let bin = '';
   for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   return btoa(bin);
@@ -66,9 +68,8 @@ export async function discoverLogTools(session) {
     }
   }
 
-  const tools = [];
-  for (const { topic, domain } of topics) {
-    if (topic.startsWith('$')) continue;
+  const candidateTopics = topics.filter(({ topic }) => !topic.startsWith('$'));
+  const described = await Promise.all(candidateTopics.map(async ({ topic, domain }) => {
     let desc = null;
     try {
       const a = await session.query(topic, { query: 'describe' });
@@ -80,15 +81,14 @@ export async function discoverLogTools(session) {
         if (b && typeof b === 'object' && b.format === CHRONOLOG_TOOL_FORMAT) desc = b;
       } catch {}
     }
-    if (desc !== null) {
-      tools.push({
-        topic,
-        domain: domain ?? (topic.startsWith('os/') || topic.startsWith('vm/') || topic.startsWith('proc') ? 'os' : null),
-        ...desc,
-      });
-    }
-  }
-  return tools;
+    if (desc === null) return null;
+    return {
+      topic,
+      domain: domain ?? (topic.startsWith('os/') || topic.startsWith('vm/') || topic.startsWith('proc') ? 'os' : null),
+      ...desc,
+    };
+  }));
+  return described.filter(Boolean);
 }
 
 /**
@@ -407,15 +407,15 @@ export async function runSandboxPageBuild(session, {
 
     const report = JSON.parse(buildRun.result.stdout);
     const vfsOutBase = toVfsPath(outDir);
-    const entries = [];
-    for (const relPath of Object.keys(report.files ?? {}).sort()) {
+    const relPaths = Object.keys(report.files ?? {}).sort();
+    const entries = await Promise.all(relPaths.map(async relPath => {
       const vfsPath = vfsOutBase === '/' ? `/${relPath}` : `${vfsOutBase}/${relPath}`;
       const chunk = await target.query(drive, { query: 'readRange', arguments: { path: vfsPath } });
       if (!chunk || typeof chunk.base64 !== 'string') {
         throw Object.assign(new Error(`Missing built output file in VFS: ${vfsPath}`), { code: 'sandbox_build_output_missing' });
       }
-      entries.push({ path: relPath, bytes: decodeBase64Bytes(chunk.base64), type: publicationMediaType(relPath) });
-    }
+      return { path: relPath, bytes: decodeBase64Bytes(chunk.base64), type: publicationMediaType(relPath) };
+    }));
 
     const pub = await prepareEntries(entries);
     if (typeof persistCas === 'function') await persistCas(pub);

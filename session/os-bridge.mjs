@@ -32,7 +32,12 @@ function normalizeVfsPath(raw) {
   return p.replace(/\/+/gu, '/').replace(/\/$/u, '') || '/';
 }
 
+const TEXT_DECODER = new TextDecoder();
+const TEXT_ENCODER = new TextEncoder();
+
 function base64ToBytes(b64) {
+  if (typeof Uint8Array.fromBase64 === 'function') return Uint8Array.fromBase64(b64);
+  if (typeof Buffer === 'function') return new Uint8Array(Buffer.from(b64, 'base64'));
   const bin = atob(b64);
   const out = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
@@ -40,6 +45,8 @@ function base64ToBytes(b64) {
 }
 
 function bytesToBase64(bytes) {
+  if (typeof Buffer === 'function') return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64');
+  if (typeof bytes.toBase64 === 'function') return bytes.toBase64();
   let bin = '';
   const chunk = 0x8000;
   for (let i = 0; i < bytes.length; i += chunk) {
@@ -50,8 +57,7 @@ function bytesToBase64(bytes) {
 
 /** Inline `page.mjs` into `index.html` for a self-contained iframe `srcdoc` preview. */
 export function buildSelfContainedPreviewHtml(built) {
-  const dec = new TextDecoder();
-  const byPath = new Map((built?.entries ?? []).map(e => [e.path, dec.decode(e.bytes)]));
+  const byPath = new Map((built?.entries ?? []).map(e => [e.path, TEXT_DECODER.decode(e.bytes)]));
   const html = byPath.get('index.html') ?? '';
   const js = byPath.get('page.mjs') ?? '';
   if (!html) return '';
@@ -113,24 +119,86 @@ export function createOsBridge(session, {
     }
   };
 
-  const ensureParentDirs = async vfsPath => {
-    const clean = normalizeVfsPath(vfsPath);
-    const idx = clean.lastIndexOf('/');
-    const dir = idx > 0 ? clean.slice(0, idx) : '/';
-    if (dir === '/' || knownDirs.has(dir)) return;
-    const parts = dir.split('/').filter(Boolean);
-    let acc = '';
-    for (const part of parts) {
-      acc += `/${part}`;
-      if (knownDirs.has(acc)) continue;
-      const existing = await queryWithView(vfsTopic, { query: 'stat', arguments: { path: acc } }).catch(() => null);
-      if (existing) {
-        knownDirs.add(acc);
-        continue;
+  const ensureParentDirs = async vfsPaths => {
+    const list = Array.isArray(vfsPaths) ? vfsPaths : [vfsPaths];
+    const candidates = [];
+    const seen = new Set();
+    for (const raw of list) {
+      const clean = normalizeVfsPath(raw);
+      const idx = clean.lastIndexOf('/');
+      const dir = idx > 0 ? clean.slice(0, idx) : '/';
+      if (dir === '/' || knownDirs.has(dir)) continue;
+      const parts = dir.split('/').filter(Boolean);
+      let acc = '';
+      for (const part of parts) {
+        acc += `/${part}`;
+        if (!knownDirs.has(acc) && !seen.has(acc)) {
+          seen.add(acc);
+          candidates.push(acc);
+        }
       }
+    }
+    if (candidates.length === 0) return;
+    const missing = [];
+    const view = await session.readView();
+    try {
+      const stats = await Promise.all(
+        candidates.map(acc => view.query(vfsTopic, { query: 'stat', arguments: { path: acc } }).catch(() => null)),
+      );
+      for (let i = 0; i < candidates.length; i++) {
+        if (stats[i]) knownDirs.add(candidates[i]);
+        else missing.push(candidates[i]);
+      }
+    } finally {
+      view.release?.();
+    }
+    if (missing.length === 0) return;
+    if (missing.length > 1 && typeof session.submit === 'function') {
+      const op = await session.submit({
+        domain,
+        operationId: `vfs.mkdir.${crypto.randomUUID()}`,
+        updates: missing.map(path => ({ topic: vfsTopic, command: 'mkdir', input: { command: 'mkdir', arguments: { path } } })),
+      });
+      await op.materialized().catch(() => {});
+      for (const acc of missing) knownDirs.add(acc);
+      return;
+    }
+    for (const acc of missing) {
       await (await session.write(vfsTopic, 'mkdir', { command: 'mkdir', arguments: { path: acc } })).materialized().catch(() => {});
       knownDirs.add(acc);
     }
+  };
+
+  /** Atomically write multiple VFS files in one consensus transaction. */
+  const writeFiles = async entries => {
+    if (!Array.isArray(entries) || entries.length === 0) return null;
+    const normalized = entries.map(e => ({ ...e, path: normalizeVfsPath(e.path) }));
+    await ensureParentDirs(normalized.map(e => e.path));
+    if (typeof session.submit === 'function') {
+      const updates = normalized.map(({ path, text, bytes, mediaType }) => {
+        const args = bytes !== undefined
+          ? {
+              path,
+              base64: bytesToBase64(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes)),
+              mediaType: mediaType ?? 'application/octet-stream',
+            }
+          : { path, text: String(text ?? ''), mediaType: mediaType ?? 'text/plain' };
+        return { topic: vfsTopic, command: 'writeFile', input: { command: 'writeFile', arguments: args } };
+      });
+      const op = await session.submit({
+        domain,
+        operationId: `vfs.batch.${crypto.randomUUID()}`,
+        updates,
+      });
+      return op.materialized();
+    }
+    let last = null;
+    for (const e of normalized) {
+      last = e.bytes !== undefined
+        ? await file(e.path).writeBytes(e.bytes, { mediaType: e.mediaType })
+        : await file(e.path).writeText(e.text, { mediaType: e.mediaType });
+    }
+    return last;
   };
 
   /** Reactive direct-VFS file handle (zero shell overhead!). */
@@ -148,7 +216,7 @@ export function createOsBridge(session, {
       async readBytes() {
         const res = await queryWithView(vfsTopic, { query: 'readRange', arguments: { path, encoding: 'base64' } }).catch(() => null);
         if (typeof res?.base64 === 'string') return base64ToBytes(res.base64);
-        if (typeof res?.text === 'string') return new TextEncoder().encode(res.text);
+        if (typeof res?.text === 'string') return TEXT_ENCODER.encode(res.text);
         return null;
       },
       async writeText(text, { mediaType = 'text/plain' } = {}) {
@@ -178,34 +246,52 @@ export function createOsBridge(session, {
     };
   };
 
+  const listDirWithView = async (view, dir) => {
+    const raw = await view.query(vfsTopic, { query: 'readdir', arguments: { path: dir } }).catch(() => null);
+    const entries = Array.isArray(raw) ? raw : (Array.isArray(raw?.entries) ? raw.entries : []);
+    return entries
+      .map(e => {
+        const p = e.path ?? `${dir === '/' ? '' : dir}/${e.name}`;
+        const name = e.name ?? p.slice(p.lastIndexOf('/') + 1);
+        return { name, path: p, kind: e.kind ?? 'file', size: e.size ?? 0, hash: e.hash ?? null };
+      })
+      .sort((a, b) => (a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === 'dir' ? -1 : 1));
+  };
+
   /** Direct VFS directory handle (zero shell overhead!). */
   const tree = (rawDir = '/') => {
     const dir = normalizeVfsPath(rawDir);
     return {
       path: dir,
       async list() {
-        const raw = await queryWithView(vfsTopic, { query: 'readdir', arguments: { path: dir } }).catch(() => null);
-        const entries = Array.isArray(raw) ? raw : (Array.isArray(raw?.entries) ? raw.entries : []);
-        return entries
-          .map(e => {
-            const p = e.path ?? `${dir === '/' ? '' : dir}/${e.name}`;
-            const name = e.name ?? p.slice(p.lastIndexOf('/') + 1);
-            return { name, path: p, kind: e.kind ?? 'file', size: e.size ?? 0, hash: e.hash ?? null };
-          })
-          .sort((a, b) => (a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === 'dir' ? -1 : 1));
+        const view = await session.readView();
+        try {
+          return await listDirWithView(view, dir);
+        } finally {
+          view.release?.();
+        }
       },
       async walk(maxDepth = 4) {
-        const out = [];
-        const visit = async (cur, depth) => {
-          if (depth > maxDepth) return;
-          const entries = await tree(cur).list();
-          for (const entry of entries) {
-            out.push(entry);
-            if (entry.kind === 'dir') await visit(entry.path, depth + 1);
-          }
-        };
-        await visit(dir, 0);
-        return out;
+        const view = await session.readView();
+        try {
+          const visit = async (cur, depth) => {
+            if (depth > maxDepth) return [];
+            const entries = await listDirWithView(view, cur);
+            if (depth === maxDepth) return entries;
+            const childLists = await Promise.all(
+              entries.map(entry => (entry.kind === 'dir' ? visit(entry.path, depth + 1) : null)),
+            );
+            const out = [];
+            for (let i = 0; i < entries.length; i++) {
+              out.push(entries[i]);
+              if (childLists[i]?.length) out.push(...childLists[i]);
+            }
+            return out;
+          };
+          return await visit(dir, 0);
+        } finally {
+          view.release?.();
+        }
       },
     };
   };
@@ -247,18 +333,28 @@ export function createOsBridge(session, {
       };
     };
 
+    const isModifying = (state, before) => {
+      if (isOsRunModifying(state, before)) return true;
+      if (typeof before?.count === 'number' && state?.accounts && typeof state.accounts === 'object') {
+        return Object.keys(state.accounts).length > before.count;
+      }
+      return false;
+    };
+
     if (mode !== 'commit') {
       const simulate = !branch && typeof session.simulate === 'function';
       const ownedBranch = simulate ? null : branch ?? await session.branch({ domain, follow: false });
       try {
-        const before = mode === 'auto' ? await (ownedBranch ? ownedBranch.query(topic, null) : queryWithView(topic, null)).catch(() => null) : null;
+        const before = mode === 'auto'
+          ? await (ownedBranch ? ownedBranch.query(topic, { query: 'accountCount' }) : queryWithView(topic, { query: 'accountCount' })).catch(() => null)
+          : null;
         const res = simulate ? await session.simulate(submission) : await ownedBranch.submit({ updates, authorTimeMs });
         const outcomes = res.outcomes ?? [];
         const accepted = res.accepted ?? (outcomes.length > 0 && outcomes.every(o => o.outcome === 'accepted'));
         const state = res.states?.[topic];
         const reason = outcomes.find(o => o.outcome !== 'accepted' && !String(o.reason).startsWith('ATOMIC_FACT_'))?.reason
           ?? outcomes.find(o => o.outcome !== 'accepted')?.reason;
-        if (mode === 'ephemeral' || !accepted || !isOsRunModifying(state, before)) {
+        if (mode === 'ephemeral' || !accepted || !isModifying(state, before)) {
           return formatResult(accepted, accepted ? state?.results?.at(-1)?.result : null, reason, true);
         }
       } finally {
@@ -411,8 +507,7 @@ export function createOsBridge(session, {
       lint,
     });
     if (!built.ok) return built;
-    const dec = new TextDecoder();
-    const byPath = new Map((built.entries ?? []).map(e => [e.path, dec.decode(e.bytes)]));
+    const byPath = new Map((built.entries ?? []).map(e => [e.path, TEXT_DECODER.decode(e.bytes)]));
     const html = byPath.get('index.html') ?? '';
     const js = byPath.get('page.mjs') ?? '';
     const srcdoc = buildSelfContainedPreviewHtml(built);
@@ -443,11 +538,20 @@ export function createOsBridge(session, {
     const check = async () => {
       if (disposed) return;
       const changed = [];
-      for (const p of targets) {
-        const st = await file(p).stat();
-        const sig = st ? `${st.size ?? 0}:${st.hash ?? st.blobRef ?? ''}:${st.mtimeMs ?? ''}` : 'missing';
-        if (seen.has(p) && seen.get(p) !== sig) changed.push(p);
-        seen.set(p, sig);
+      const view = await session.readView();
+      try {
+        const stats = await Promise.all(
+          targets.map(p => view.query(vfsTopic, { query: 'stat', arguments: { path: p } }).catch(() => null)),
+        );
+        for (let i = 0; i < targets.length; i++) {
+          const p = targets[i];
+          const st = stats[i];
+          const sig = st ? `${st.size ?? 0}:${st.hash ?? st.blobRef ?? ''}:${st.mtimeMs ?? ''}` : 'missing';
+          if (seen.has(p) && seen.get(p) !== sig) changed.push(p);
+          seen.set(p, sig);
+        }
+      } finally {
+        view.release?.();
       }
       if (changed.length > 0 && !disposed) await callback(changed);
     };
@@ -516,6 +620,7 @@ export function createOsBridge(session, {
     procTopic,
     vfsTopic,
     file,
+    writeFiles,
     tree,
     run,
     execBin,

@@ -97,11 +97,17 @@ async function setUpDesktop(context) {
     if ((guestWho === 'anyone' || guestWho === 'signed-in') && typeof app.setDerivationDeciders === 'function') {
       await app.setDerivationDeciders({ roles: ['writer'], guests: guestWho });
     }
-    for (const reg of registeredApps) {
-      await (await app.write('wm', 'registerApp', {
-        command: 'registerApp',
-        arguments: reg,
-      })).materialized();
+    if (registeredApps.length > 0) {
+      const op = await app.submit({
+        domain: 'os',
+        operationId: `wm.registerApps.${globalThis.crypto.randomUUID()}`,
+        updates: registeredApps.map(reg => ({
+          topic: 'wm',
+          command: 'registerApp',
+          input: { command: 'registerApp', arguments: reg },
+        })),
+      });
+      await op.materialized();
     }
     await app.sync();
   } finally {

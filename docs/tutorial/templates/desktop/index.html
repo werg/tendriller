@@ -81,7 +81,6 @@
 
     * { box-sizing: border-box; }
     [hidden] { display: none !important; }
-    html { scroll-behavior: smooth; }
     html, body {
       margin: 0; min-height: 100%;
       background: var(--paper); color: var(--ink);
@@ -287,7 +286,7 @@
     /* The Futuristic Computer Chassis */
     #computer-chassis {
       display: grid; grid-template-rows: auto 1fr;
-      height: min(84vh, 860px); min-height: 600px;
+      height: min(calc(100vh - 84px), 840px); min-height: 540px;
       border-radius: 20px; overflow: hidden;
       background: var(--deck-bg); color: var(--deck-ink);
       border: 1px solid var(--deck-line-strong);
