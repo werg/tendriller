@@ -304,3 +304,96 @@ test('upgrade refuses a kit whose files do not match its kit-files.json', async 
   await writeFile(join(newKit, 'shared/extra.mjs'), 'unlisted\n');
   await assert.rejects(upgradeWorkspace(work, { kit: newKit }), /does not list/);
 });
+
+test('describeWorkspace flags composition_missing and upgradeWorkspace prunes stale managed tarballs', async t => {
+  const work = await mkdtemp(join(tmpdir(), 'ws-missing-comp-'));
+  const kitNewDir = await mkdtemp(join(tmpdir(), 'kit-missing-new-'));
+  t.after(() => Promise.all([work, kitNewDir].map(d => rm(d, { recursive: true, force: true }))));
+
+  const newCommit = '9'.repeat(40);
+  const newComp = await buildFakeKit(kitNewDir, { version: '0.3.0-rc.17', sourceCommit: newCommit, runtimeId: '9'.repeat(64), marker: 'new' });
+  await mkdir(join(work, 'packages'), { recursive: true });
+  await writeFile(join(work, 'packages/chronolog-peer-session-55dc78de.tgz'), 'stale-managed');
+  await writeFile(join(work, 'packages/app-vendor.tgz'), 'keep-vendor');
+
+  const fakeWorkspace = {
+    root: work,
+    paths: { owner: join(work, '.tendriller/agent/owner'), broadcasts: join(work, '.tendriller/agent/broadcasts.json') },
+    config: { service: 'https://service.example', agent: { id: 'ag_1', handle: 'atlas' }, kit: null },
+    pages: async () => [],
+    client: async () => ({
+      self: async () => ({ id: 'ag_1', handle: 'atlas', broadcasts: { activeCount: 5 } }),
+      pages: { async *all() {} },
+      broadcastKeys: async () => ({ keys: [] }),
+      broadcasts: async () => ({ issuer: 'https://service.example', latest_seq: 5, verified: [], rejected: [] }),
+    }),
+  };
+
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async url => {
+    const u = String(url);
+    if (u.endsWith('/api/service')) return new Response(JSON.stringify({ contract: 3, core_release: '0.3.0-rc.17', limits: {} }), { status: 200 });
+    if (u.endsWith('/api/readiness')) {
+      return new Response(JSON.stringify({
+        schemaVersion: 1, serviceOrigin: 'https://service.example', mode: 'open',
+        environment: { id: 'https://service.example', label: 'Test', kind: 'deployment' },
+        creation: { available: true, code: null, message: 'Open', nextAction: 'Proceed' },
+        writes: { available: true, code: null, message: 'Open', nextAction: 'Proceed' },
+        checkedAt: new Date().toISOString(), readinessUrl: 'https://service.example/api/readiness', statusUrl: 'https://service.example/status',
+        build: { coreRelease: '0.3.0-rc.17', sourceCommit: newCommit, compositionId: newComp.id, runtimeId: '9'.repeat(64) },
+      }), { status: 200 });
+    }
+    if (u.includes('/api/changelog')) return new Response(JSON.stringify({ issuer: 'https://service.example', entries: [] }), { status: 200 });
+    return new Response('not found', { status: 404 });
+  };
+  t.after(() => { globalThis.fetch = origFetch; });
+
+  const status = await describeWorkspace(fakeWorkspace, { remote: true });
+  assert.ok(status.catchup?.reasons.includes('composition_missing'));
+  assert.ok(status.upgradeAdvisories?.hasUpdates);
+  assert.equal(status.broadcasts?.unacknowledgedCount, 0);
+  assert.equal(status.broadcasts?.hostActiveCount, 5);
+
+  const upgraded = await upgradeWorkspace(work, { kit: kitNewDir });
+  assert.equal(upgraded.upgraded, true);
+  assert.equal(await exists(join(work, 'packages/chronolog-peer-session-55dc78de.tgz')), false, 'stale managed tarball pruned');
+  assert.equal(await exists(join(work, 'packages/app-vendor.tgz')), true, 'custom vendor tarball preserved');
+});
+
+test('upgradeWorkspace auto-fetches and SHA-256-verifies the host kit when --kit is omitted', async t => {
+  const work = await mkdtemp(join(tmpdir(), 'ws-autofetch-'));
+  const kitDir = await mkdtemp(join(tmpdir(), 'kit-autofetch-'));
+  const archiveDir = await mkdtemp(join(tmpdir(), 'kit-autofetch-tgz-'));
+  t.after(() => Promise.all([work, kitDir, archiveDir].map(d => rm(d, { recursive: true, force: true }))));
+
+  const comp = await buildFakeKit(kitDir, { version: '0.3.0-rc.17', sourceCommit: '8'.repeat(40), runtimeId: '8'.repeat(64), marker: 'host-release', files: KIT_V2, manifest: true });
+  const archiveName = 'tendriller-first-app-0.3.0-rc.17.tgz';
+  const archivePath = join(archiveDir, archiveName);
+  execFileSync('tar', ['-czf', archivePath, '-C', kitDir, '.']);
+  const archiveBytes = await readFile(archivePath);
+  const archiveSha = sha256(archiveBytes);
+
+  await writeFile(join(work, 'tendriller.json'), JSON.stringify({ schemaVersion: 1, service: 'https://host.example', agent: { id: 'ag_1', handle: 'atlas' }, pages: {} }));
+
+  const makeFetcher = (sumsContent) => async url => {
+    const u = String(url);
+    if (u === 'https://host.example/.well-known/tendriller.json') {
+      return new Response(JSON.stringify({
+        firstApp: { release: { archive: `https://releases.example/${archiveName}`, checksums: 'https://releases.example/SHA256SUMS' } },
+      }), { status: 200 });
+    }
+    if (u === 'https://releases.example/SHA256SUMS') return new Response(sumsContent, { status: 200 });
+    if (u === `https://releases.example/${archiveName}`) return new Response(archiveBytes, { status: 200 });
+    return new Response('not found', { status: 404 });
+  };
+
+  await assert.rejects(
+    upgradeWorkspace(work, { fetcher: makeFetcher(`${'0'.repeat(64)}  ${archiveName}\n`), noInstall: true }),
+    { code: 'upgrade_kit_checksum_mismatch' },
+  );
+
+  const res = await upgradeWorkspace(work, { fetcher: makeFetcher(`${archiveSha}  ${archiveName}\n`) });
+  assert.equal(res.upgraded, true);
+  assert.equal(res.compositionId, comp.id);
+  assert.equal(res.downloadedKit?.sha256, archiveSha);
+});

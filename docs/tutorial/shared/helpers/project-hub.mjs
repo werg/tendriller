@@ -291,7 +291,8 @@ const actions = {
     for (const item of items) {
       if (!item || typeof item !== 'object') reject('invalid_worktrees');
       const path = text(item.path, 500, 'invalid_path');
-      const wid = id(item.id ?? (repoId + ':' + (machineId ?? 'local') + ':' + path.replace(/[^A-Za-z0-9._/-]/g, '_')).slice(0, 128), 'invalid_worktree');
+      const defaultWid = repoId.slice(0, 32) + ':' + (machineId ? sha256(machineId).slice(0, 12) : 'local') + ':' + sha256(repoId + '\0' + (machineId ?? 'local') + '\0' + path).slice(0, 16);
+      const wid = id(item.id ?? defaultWid, 'invalid_worktree');
       seen.add(wid);
       const existing = db.query('SELECT path, branch, head_sha, dirty, ahead, behind, owner_session_id, owner_handle, orphaned, note FROM worktrees WHERE id = ?', [wid]).rows[0];
       if (!existing && totalCount >= LIMITS.worktrees) reject('too_many_worktrees');

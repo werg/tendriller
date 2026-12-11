@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { collectMachineMetrics, findHubConfig, hubCommand, listGitWorktrees, machineTopologyDigest, scanRepoWorktrees, worktreesDigest } from '../lib/hub.mjs';
+import { collectMachineMetrics, findHubConfig, hubCommand, listGitWorktrees, machineTopologyDigest, scanRepoWorktrees, worktreeIdFor, worktreesDigest } from '../lib/hub.mjs';
 import { createWorkspacePage } from '../lib/page-creation.mjs';
 import { localHubRunner, reserveHostAction, resolveHubCheckout } from '../lib/hub-launch.mjs';
 import { harnessHook, readSessionRecord, writeSessionRecord } from '../lib/companion.mjs';
@@ -231,4 +231,14 @@ test('Hub auto-discovery requires an exact project match and a Git-excluded poin
   execFileSync('git', ['init', '-q'], { cwd: repo });
   await assert.rejects(connect, { code: 'hub_connect_ambiguous' });
   await assert.rejects(readFile(join(repo, '.tendriller', 'hub.local.json')), { code: 'ENOENT' });
+});
+
+test('worktreeIdFor avoids 128-char prefix collisions with 104-char runner IDs', () => {
+  const runnerId = `runner-${'a'.repeat(64)}-${'b'.repeat(32)}`;
+  const id1 = worktreeIdFor('tendriller', runnerId, '/home/werg/tendriller');
+  const id2 = worktreeIdFor('tendriller', runnerId, '/home/werg/tendriller-green');
+  assert.notEqual(id1, id2, 'distinct paths sharing prefix must not collide');
+  assert.ok(id1.length <= 128 && id2.length <= 128);
+  assert.match(id1, /^[A-Za-z0-9._:/-]+$/);
+  assert.equal(id1, worktreeIdFor('tendriller', runnerId, '/home/werg/tendriller'), 'deterministic');
 });

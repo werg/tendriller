@@ -212,7 +212,7 @@ export async function collectUpgradeAdvisories(workspace, {
         hostCore: catchup.hostCore ?? null,
         nextAction: typeof catchup.nextAction === 'string' && catchup.nextAction
           ? catchup.nextAction
-          : 'tendril workspace upgrade --kit <verified-first-app.tgz>',
+          : 'tendril workspace upgrade',
       }
     : null;
 
@@ -228,9 +228,10 @@ export async function collectUpgradeAdvisories(workspace, {
   if (workspaceUpgrade) {
     const hasConcreteNextAction = typeof catchup?.nextAction === 'string' && catchup.nextAction.trim().length > 0;
     const needsKitUpgrade = workspaceUpgrade.reasons.includes('composition_behind_host')
+      || workspaceUpgrade.reasons.includes('composition_missing')
       || workspaceUpgrade.reasons.includes('lockfile_archive_mismatch')
       || workspaceUpgrade.reasons.includes('core_behind_host');
-    addAction(hasConcreteNextAction ? workspaceUpgrade.nextAction : (needsKitUpgrade ? 'tendril workspace upgrade --kit <verified-first-app.tgz>' : workspaceUpgrade.nextAction));
+    addAction(hasConcreteNextAction ? workspaceUpgrade.nextAction : (needsKitUpgrade ? 'tendril workspace upgrade' : workspaceUpgrade.nextAction));
   }
   if (templatesBehind.length === 1) {
     addAction(templatesBehind[0].nextAction);

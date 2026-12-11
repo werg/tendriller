@@ -156,8 +156,10 @@ export function createAgentHealthTracker({
   // is a separate scope (null), never evidence for a specific page.
   const recoveryByPage = new Map();
   let stopped = false;
+  let lastHealthyPersistAt = 0;
 
   const persist = () => {
+    lastHealthyPersistAt = now();
     writeHealthFile(healthFilePath, {
       version: 1,
       state: alerting ? 'degraded' : 'healthy',
@@ -261,6 +263,11 @@ export function createAgentHealthTracker({
       persist();
       try { emitAlert(report); } catch {}
       return report;
+    }
+
+    if (parsed.kind === 'healthy' && !alerting) {
+      if (t - lastHealthyPersistAt >= 60_000) persist();
+      return null;
     }
 
     if (parsed.kind === 'healthy' && alerting) {
