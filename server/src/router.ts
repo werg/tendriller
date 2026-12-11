@@ -321,6 +321,8 @@ async function routeInner(
     if (res.ok) {
       const out = new Response(res.body, res);
       out.headers.set("Cache-Control", rootSdk[1].startsWith("chunks/") ? "public, max-age=31536000, immutable" : "public, max-age=300");
+      // Public SDK modules load from opaque-origin previews (os-bridge `mountPreviewIframe`), which fetch module scripts with CORS
+      out.headers.set("Access-Control-Allow-Origin", "*");
       return out;
     }
     return res;
@@ -445,6 +447,8 @@ async function routeInner(
         if (res.ok) {
           const out = new Response(res.body, res);
           out.headers.set("Cache-Control", sdkAsset[1].startsWith("chunks/") ? "public, max-age=31536000, immutable" : "public, max-age=300");
+          // Public SDK modules load from opaque-origin previews (os-bridge `mountPreviewIframe`), which fetch module scripts with CORS
+          out.headers.set("Access-Control-Allow-Origin", "*");
           return out;
         }
         return res;

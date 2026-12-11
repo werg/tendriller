@@ -10,7 +10,7 @@ import {
   parseChronologViewFromOutput,
   validateChronologView,
 } from '../../contract/view-protocol.mjs';
-import { createOsBridge } from '../../session/os-bridge.mjs';
+import { createOsBridge, previewSandbox, withPreviewBaseHref } from '../../session/os-bridge.mjs';
 
 test('chronolog-view/v1 protocol validation, parsing, unified diff, and presence signals', () => {
   const doc = {
@@ -140,6 +140,10 @@ test('createOsBridge routes read-only runs ephemerally, commits mutations, and s
   const u2 = await os.blobUrl('/shared/assets/a.svg');
   assert.ok(u1 && u1.startsWith('blob:'));
   assert.equal(u1, u2);
+  // VFS-authored HTML never becomes an active document in this page's origin through a blob URL
+  await os.file('/shared/x.html').writeText('<script>parent.document.title = 1</script>');
+  const html = await (await fetch(await os.blobUrl('/shared/x.html'))).blob();
+  assert.equal(html.type, 'text/plain;charset=utf-8');
   os.revokeBlobUrls();
 });
 
@@ -197,4 +201,34 @@ test('createOsBridge uses warm session.simulate() fast path for read-only comman
   assert.equal(simulateCalls, 2);
   assert.equal(branchesOpened, 0);
   assert.equal(sharedSubmits, 1);
+});
+
+test('mountPreviewIframe runs a staged build in an opaque-origin sandbox, never the page origin', () => {
+  const os = createOsBridge({}, { topic: 'os/desktop' });
+  const order = [];
+  const frame = {
+    attrs: new Map([['sandbox', 'allow-scripts allow-same-origin allow-top-navigation allow-forms']]),
+    hidden: true,
+    getAttribute(name) { return this.attrs.get(name) ?? null; },
+    setAttribute(name, value) { order.push(`attr:${name}`); this.attrs.set(name, String(value)); },
+    set srcdoc(value) { order.push('srcdoc'); this._srcdoc = value; },
+    get srcdoc() { return this._srcdoc; },
+  };
+  assert.equal(os.mountPreviewIframe(frame, { srcdoc: '<script>parent.document.title = 1</script>' }), true);
+  // The sandbox is set before srcdoc navigates, and drops the tokens that would lend it this origin or let it leave
+  assert.deepEqual(order, ['attr:sandbox', 'srcdoc']);
+  assert.equal(frame.attrs.get('sandbox'), 'allow-scripts allow-forms');
+  assert.equal(frame.hidden, false);
+
+  // An iframe with no sandbox attribute still gets allow-scripts + allow-forms
+  const bare = { attrs: new Map(), getAttribute(n) { return this.attrs.get(n) ?? null; }, setAttribute(n, v) { this.attrs.set(n, v); }, srcdoc: '' };
+  os.mountPreviewIframe(bare, { srcdoc: '<!doctype html><html><head></head><body><p>x</p></body></html>' }, { origin: 'https://page.example' });
+  assert.equal(bare.attrs.get('sandbox'), 'allow-scripts allow-forms');
+  assert.match(bare.srcdoc, /<base href="https:\/\/page\.example\/">/);
+  // Existing <base> tags are preserved unchanged
+  assert.equal(withPreviewBaseHref('<head><base href="https://other.example/"></head>', 'https://page.example'), '<head><base href="https://other.example/"></head>');
+
+  assert.equal(previewSandbox('ALLOW-SAME-ORIGIN allow-popups-to-escape-sandbox allow-modals'), 'allow-scripts allow-forms allow-modals');
+  assert.equal(previewSandbox(null), 'allow-scripts allow-forms');
+  assert.equal(os.mountPreviewIframe(frame, {}), false);
 });

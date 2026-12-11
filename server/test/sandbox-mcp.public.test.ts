@@ -28,6 +28,8 @@ describe('hosted cloud MCP sandbox tools & /_tendril/sdk/* runtime bundle', () =
 
     const workerRes = await route(new Request(`${origin}/_tendril/sdk/kit-page-worker.mjs`), env);
     expect(workerRes.status).toBe(200);
+    // An opaque-origin preview (sandbox without allow-same-origin) imports these modules with CORS
+    expect(workerRes.headers.get('access-control-allow-origin')).toBe('*');
     const workerCode = await workerRes.text();
     expect(workerCode).toContain('servePageWorker');
 
@@ -40,6 +42,7 @@ describe('hosted cloud MCP sandbox tools & /_tendril/sdk/* runtime bundle', () =
     );
     expect(pageChunkRes.status).toBe(200);
     expect(pageChunkRes.headers.get('cache-control')).toContain('immutable');
+    expect(pageChunkRes.headers.get('access-control-allow-origin')).toBe('*');
     await pageChunkRes.body?.cancel();
   });
 });
