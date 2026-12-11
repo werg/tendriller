@@ -80,7 +80,9 @@ export async function withWorkspaceConfigLock(paths, fn) {
     const { DatabaseSync } = await import('node:sqlite');
     db = new DatabaseSync(join(paths.secret, 'config.lock.sqlite'));
     // SQLite waits for another process's transaction; within this process the chain above already queued us.
-    db.exec('PRAGMA busy_timeout = 10000; PRAGMA journal_mode = WAL;');
+    // The lock file keeps its default journal: processes that open a new lock file at the same moment and
+    // each switch it to WAL can fail at once with "database is locked", whatever the busy timeout.
+    db.exec('PRAGMA busy_timeout = 10000;');
     db.exec('BEGIN IMMEDIATE');
     held = true;
     const result = await fn();
