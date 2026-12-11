@@ -18,29 +18,31 @@ export function desktopProcessViews({ session, pageId, tabId, shortWho, canWrite
           clearTimeout(keyTimer);
           keyTimer = null;
           await jobFor(win).deliver(win.pid, { kind: 'stdin', data: chunk, step: true }).catch(() => {});
+          await refreshFor(win);
         }
-        await refreshFor(win);
       } finally {
         flushing = false;
       }
     };
     let scrubber;
+    const isRawTui = win.appName === 'tui-edit' || win.appName === 'kilo';
     const term = createTerminalWidget(body, {
-      mode: 'tui',
-      rawKeys: true,
+      mode: isRawTui ? 'tui' : 'shell',
+      rawKeys: isRawTui,
       historyKey: `desktop-tui:${pageId}:${win.pid}`,
-      placeholder: win.appName === 'tui-edit' || win.appName === 'kilo'
-        ? 'Type directly in terminal (arrows, Ctrl+S save) or command (a <line>, open /mnt/shared/notes.txt, w)…'
-        : 'Type directly in terminal or command (help, set k v, calc 6 * 7, count, theme cyan)…',
       prompt: () => `${win.pid}>`,
       onRawData: data => {
         if (scrubber.historical || (!win.isLocal && !canWrite())) return;
         keyBuf += data;
-        if (data.includes('\r') || data.includes('\n') || data.startsWith('\x1b') || data === '\x13' || data === '\x11') {
+        if (
+          keyBuf.length >= 24 ||
+          data.includes('\r') || data.includes('\n') || data.startsWith('\x1b') ||
+          data === '\x13' || data === '\x11' || data === '\x06' || data === '\x7f' || data === '\b'
+        ) {
           void flushRawKeys();
         } else {
           clearTimeout(keyTimer);
-          keyTimer = setTimeout(() => void flushRawKeys(), 35);
+          keyTimer = setTimeout(() => void flushRawKeys(), 75);
         }
       },
       onInterrupt: async () => {

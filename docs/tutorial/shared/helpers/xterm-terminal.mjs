@@ -2,10 +2,10 @@
 /**
  * Web-only terminal emulator built on `@xterm/xterm` + `@xterm/addon-fit`.
  *
- * Gives Tendriller pages real VT100 / xterm-256color / truecolor / alternate-screen TUI
- * rendering, ResizeObserver -> SIGWINCH notifications, raw keystream or line-buffered input,
- * persistent command history, and Tab completion — while keeping all rendering strictly in the
- * browser client (reducers only speak raw byte streams + cols/rows).
+ * Renders an authentic inline prompt and blinking cursor directly inside xterm.js (no bolted-on
+ * HTML form bar), with full inline line editing, history (Up/Down), Tab completion, Ctrl+L/C/U/W,
+ * clickable VFS/URL links, drag-and-drop file upload, ResizeObserver -> SIGWINCH notifications,
+ * and raw VT100/ANSI keystream forwarding for Asyncify WASI TUI apps.
  */
 
 import { Terminal } from '@xterm/xterm';
@@ -18,7 +18,14 @@ function ensureXtermStyles(doc) {
   if (!doc?.head || doc.getElementById(XTERM_STYLE_ID)) return;
   const style = doc.createElement('style');
   style.id = XTERM_STYLE_ID;
-  style.textContent = `${xtermCss}\n.xt-wrap{display:grid;grid-template-rows:1fr auto auto;height:100%;min-height:0;background:#070a10;position:relative}.xt-wrap.xt-drop-active{outline:2px dashed #38bdf8;outline-offset:-3px}.xt-host{position:relative;min-height:0;overflow:hidden;padding:.3rem .4rem}.xt-sr-screen{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);white-space:pre-wrap;pointer-events:none}.xt-hint{padding:.2rem .7rem;font:11.5px/1.35 ui-monospace,SFMono-Regular,Menlo,monospace;color:#22d3ee;background:#0f172a;border-top:1px solid #27344a}.xt-input-row{display:flex;align-items:center;gap:.4rem;padding:.35rem .55rem;border-top:1px solid #27344a;background:#0c111b;font:12.5px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace}.xt-prompt{color:#34d399;white-space:nowrap;font-weight:600}.xt-input{flex:1;border:none;background:transparent;color:#f1f5f9;padding:.15rem .2rem;outline:none;font:inherit}`;
+  style.textContent = `${xtermCss}
+.xt-wrap{display:flex;flex-direction:column;height:100%;min-height:0;background:#08100d;position:relative;cursor:text}
+.xt-wrap.xt-drop-active{outline:2px dashed #6ed39f;outline-offset:-3px}
+.xt-host{position:relative;flex:1;min-height:0;overflow:hidden;padding:10px 12px}
+.xt-host .xterm{height:100%}
+.xt-host .xterm-viewport{scrollbar-width:thin;scrollbar-color:rgba(110,211,159,.28) transparent}
+.xt-sr-screen{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);white-space:pre-wrap;pointer-events:none}
+.xt-hint{padding:.28rem .75rem;font:11.5px/1.35 ui-monospace,SFMono-Regular,Menlo,monospace;color:#6ed39f;background:#0d1914;border-top:1px solid rgba(110,211,159,.16)}`;
   doc.head.appendChild(style);
 }
 
@@ -30,25 +37,12 @@ function stripAnsi(text) {
 
 /**
  * Mount a web-only `@xterm/xterm` terminal inside `container`.
- *
- * Options:
- * - `mode`: `'shell' | 'tui'`
- * - `rawKeys`: if true in `'tui'` mode, forward raw xterm keystrokes directly to `onRawData(data)`
- * - `historyKey`: localStorage key for `↑`/`↓` command history
- * - `prompt`: `() => string`
- * - `placeholder`: string
- * - `onSubmit`: `(line: string) => Promise<void> | void`
- * - `onRawData`: `(data: string) => Promise<void> | void`
- * - `onComplete`: `(prefix: string) => Promise<string[]>`
- * - `onInterrupt`: `() => Promise<void> | void`
- * - `onResize`: `({ cols, rows }) => void`
  */
 export function createXtermTerminal(container, {
   mode = 'shell',
   rawKeys = false,
   historyKey = null,
   prompt = () => '$',
-  placeholder = 'Type a command…',
   onSubmit,
   onRawData = null,
   onComplete = null,
@@ -72,6 +66,13 @@ export function createXtermTerminal(container, {
   let lastTuiText = '';
   const MAX_SR_CHARS = 16_384;
 
+  // Inline xterm shell line-buffer state (used when mode === 'shell' && !rawKeys)
+  const isInlineShell = mode === 'shell' && !rawKeys;
+  let lineBuf = '';
+  let cursor = 0;
+  let busy = false;
+  let promptActive = false;
+
   const wrap = doc.createElement('div');
   wrap.className = 'xt-wrap cterm';
 
@@ -88,43 +89,36 @@ export function createXtermTerminal(container, {
   hintEl.className = 'xt-hint cterm-hint';
   hintEl.hidden = true;
 
-  const inputRow = doc.createElement('form');
-  inputRow.className = 'xt-input-row cterm-input-row';
-  const promptEl = doc.createElement('span');
-  promptEl.className = 'xt-prompt cterm-prompt';
-  const input = doc.createElement('input');
-  input.type = 'text';
-  input.className = 'xt-input cterm-input';
-  input.autocomplete = 'off';
-  input.spellcheck = false;
-  input.placeholder = placeholder;
-  inputRow.append(promptEl, input);
-
   host.appendChild(srScreen);
-  wrap.append(host, hintEl, inputRow);
+  wrap.append(host, hintEl);
   container.replaceChildren(wrap);
 
   const term = new Terminal({
     convertEol: true,
     cursorBlink: true,
-    fontSize: 12.5,
-    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+    cursorStyle: isInlineShell ? 'bar' : 'block',
+    cursorWidth: 2,
+    fontSize: 13,
+    lineHeight: 1.4,
+    fontFamily: '"JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
     scrollback: 2000,
     theme: {
-      background: '#070a10',
-      foreground: '#e2e8f0',
-      cursor: '#f59e0b',
-      black: '#0f172a',
-      red: '#fb7185',
-      green: '#34d399',
-      yellow: '#f59e0b',
+      background: '#08100d',
+      foreground: '#eef3ef',
+      cursor: '#6ed39f',
+      cursorAccent: '#08100d',
+      selectionBackground: 'rgba(110, 211, 159, 0.28)',
+      black: '#0c1612',
+      red: '#f07b4d',
+      green: '#6ed39f',
+      yellow: '#f3b544',
       blue: '#60a5fa',
       magenta: '#c084fc',
-      cyan: '#22d3ee',
-      white: '#f8fafc',
-      brightBlack: '#64748b',
+      cyan: '#38bdf8',
+      white: '#f3efe4',
+      brightBlack: '#6e867a',
       brightRed: '#fda4af',
-      brightGreen: '#6ee7b7',
+      brightGreen: '#86efac',
       brightYellow: '#fcd34d',
       brightBlue: '#93c5fd',
       brightMagenta: '#d8b4fe',
@@ -135,6 +129,24 @@ export function createXtermTerminal(container, {
   const fitAddon = new FitAddon();
   term.loadAddon(fitAddon);
   term.open(host);
+
+  wrap.addEventListener('pointerdown', () => term.focus());
+
+  const formatAnsiPrompt = () => `\x1b[1;38;2;110;211;159m${prompt()}\x1b[0m `;
+
+  const redrawInlinePrompt = () => {
+    if (!isInlineShell || busy) return;
+    promptActive = true;
+    const pfx = formatAnsiPrompt();
+    const back = lineBuf.length - cursor;
+    term.write(`\r\x1b[2K${pfx}${lineBuf}${back > 0 ? `\x1b[${back}D` : ''}`);
+  };
+
+  const clearInlinePrompt = () => {
+    if (!isInlineShell || !promptActive) return;
+    promptActive = false;
+    term.write('\r\x1b[2K');
+  };
 
   // Clickable file paths (`/shared/...`, `/home/...`, `/mnt/...`) and HTTP(S) URLs
   const LINK_RE = /(?:https?:\/\/[^\s"'<>()]+|\/(?:mnt\/)?(?:shared|home)\/[A-Za-z0-9._/@-]+)/gu;
@@ -167,6 +179,14 @@ export function createXtermTerminal(container, {
     },
   }) : null;
 
+  const insertInlineText = text => {
+    const clean = String(text ?? '').replace(/[\r\n]+/gu, ' ');
+    if (!clean) return;
+    lineBuf = lineBuf.slice(0, cursor) + clean + lineBuf.slice(cursor);
+    cursor += clean.length;
+    redrawInlinePrompt();
+  };
+
   // Clipboard Copy (Ctrl+Shift+C / Cmd+C when text selected) & Paste (Ctrl+Shift+V / Cmd+V)
   term.attachCustomKeyEventHandler(ev => {
     if (ev.type !== 'keydown') return true;
@@ -182,7 +202,7 @@ export function createXtermTerminal(container, {
       void navigator.clipboard.readText().then(text => {
         if (!text) return;
         if (rawKeys && onRawData) void onRawData(text);
-        else { input.value += text.replace(/\r?\n/g, ' '); input.focus(); }
+        else if (isInlineShell && !busy) insertInlineText(text);
       }).catch(() => {});
       return false;
     }
@@ -236,9 +256,6 @@ export function createXtermTerminal(container, {
   const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(doFit) : null;
   ro?.observe(host);
 
-  const syncPrompt = () => { promptEl.textContent = prompt(); };
-  syncPrompt();
-
   const setPlainFull = text => {
     plainLog = text;
     const tail = text.length > MAX_SR_CHARS * 2 ? text.slice(-MAX_SR_CHARS * 2) : text;
@@ -255,42 +272,27 @@ export function createXtermTerminal(container, {
     srScreen.textContent = plainMirror;
   };
 
-  // Forward direct typing into the xterm surface
-  const dataSub = term.onData(data => {
-    if (data === '\x03') {
-      if (onInterrupt) void onInterrupt();
-      return;
-    }
-    if (rawKeys && onRawData) {
-      void onRawData(data);
-      return;
-    }
-    // In line-buffered mode, typing directly in xterm feeds the synced command bar cleanly!
-    if (data === '\r') {
-      inputRow.requestSubmit();
-    } else if (data === '\x7f' || data === '\b') {
-      input.value = input.value.slice(0, -1);
-      input.focus();
-    } else if (data >= ' ' && !data.startsWith('\x1b')) {
-      input.value += data;
-      input.focus();
-    }
-  });
-
   const appendBlock = ({ command, text, error = false, meta = '', promptLabel = null } = {}) => {
+    const wasPrompt = promptActive;
+    if (wasPrompt) clearInlinePrompt();
     let added = '';
     if (command) {
       const pfx = promptLabel ?? prompt();
-      const head = `\x1b[33m${pfx} ${command}\x1b[0m${meta ? `  \x1b[90m(${meta})\x1b[0m` : ''}\r\n`;
-      term.write(head);
+      // For inline shell commands submitted from the prompt, the command line is already echoed above;
+      // show a subtle dim metadata pill only if meta is provided.
+      if (!isInlineShell) {
+        const head = `\x1b[1;38;2;110;211;159m${pfx}\x1b[0m ${command}${meta ? `  \x1b[90m(${meta})\x1b[0m` : ''}\r\n`;
+        term.write(head);
+      }
       added += `${pfx} ${command}${meta ? ` (${meta})` : ''}\n`;
     }
     if (text !== undefined && text !== null && text !== '') {
-      const body = error ? `\x1b[31m${text}\x1b[0m\r\n` : `${text}\r\n`;
+      const body = error ? `\x1b[38;2;240;123;77m${text}\x1b[0m\r\n` : `${text}\r\n`;
       term.write(body);
       added += `${text}\n`;
     }
     appendPlainDelta(added);
+    if (wasPrompt && !busy) redrawInlinePrompt();
   };
 
   const setAnsiText = text => {
@@ -316,10 +318,20 @@ export function createXtermTerminal(container, {
     lastTuiText = '';
     setPlainFull('');
     hintEl.hidden = true;
+    promptActive = false;
+    if (isInlineShell && !busy) redrawInlinePrompt();
   };
 
-  const submitLine = async line => {
-    if (!line.trim() && mode === 'shell') return;
+  const submitLine = async (rawLine, { echoed = false } = {}) => {
+    const line = String(rawLine ?? '');
+    if (!line.trim() && mode === 'shell') {
+      if (isInlineShell) {
+        term.write('\r\n');
+        promptActive = false;
+        redrawInlinePrompt();
+      }
+      return;
+    }
     hintEl.hidden = true;
     if (line.trim() && history[history.length - 1] !== line) {
       history = [...history.slice(-99), line];
@@ -327,81 +339,183 @@ export function createXtermTerminal(container, {
     }
     histIdx = history.length;
     draft = '';
-    input.value = '';
+    lineBuf = '';
+    cursor = 0;
+
+    if (isInlineShell) {
+      if (!echoed) {
+        clearInlinePrompt();
+        term.write(`${formatAnsiPrompt()}${line}`);
+      }
+      term.write('\r\n');
+      promptActive = false;
+    }
+
     if (mode === 'shell' && line.trim() === 'clear') {
       clear();
       return;
     }
-    input.disabled = true;
+
+    busy = true;
     try {
       await onSubmit?.(line);
     } catch (err) {
       appendBlock({ command: line, text: err?.message ?? String(err), error: true, meta: 'error' });
     } finally {
-      input.disabled = false;
-      syncPrompt();
-      input.focus();
+      busy = false;
+      if (isInlineShell) redrawInlinePrompt();
+      term.focus();
     }
   };
 
-  inputRow.addEventListener('submit', event => {
-    event.preventDefault();
-    void submitLine(input.value);
-  });
+  const handleTabComplete = async () => {
+    if (!onComplete || busy) return;
+    const prefix = lineBuf.slice(0, cursor);
+    const items = await onComplete(prefix).catch(() => []);
+    if (!items?.length) {
+      hintEl.hidden = true;
+      return;
+    }
+    if (items.length === 1) {
+      const lastSpace = prefix.lastIndexOf(' ');
+      const next = (lastSpace >= 0 ? `${prefix.slice(0, lastSpace + 1)}${items[0]}` : items[0]) + ' ';
+      lineBuf = next + lineBuf.slice(cursor);
+      cursor = next.length;
+      hintEl.hidden = true;
+      redrawInlinePrompt();
+      return;
+    }
+    hintEl.textContent = items.join('   ');
+    hintEl.hidden = false;
+  };
 
-  input.addEventListener('keydown', async event => {
-    if (event.key === 'ArrowUp') {
-      if (!history.length) return;
-      event.preventDefault();
-      if (histIdx === history.length) draft = input.value;
-      histIdx = Math.max(0, histIdx - 1);
-      input.value = history[histIdx] ?? '';
-    } else if (event.key === 'ArrowDown') {
-      if (!history.length) return;
-      event.preventDefault();
-      histIdx = Math.min(history.length, histIdx + 1);
-      input.value = histIdx === history.length ? draft : (history[histIdx] ?? '');
-    } else if (event.key === 'l' && event.ctrlKey) {
-      event.preventDefault();
-      clear();
-    } else if (event.key === 'c' && event.ctrlKey && !input.value) {
-      event.preventDefault();
+  // Native xterm key handling
+  const dataSub = term.onData(data => {
+    if (rawKeys && onRawData) {
+      if (data === '\x03' && onInterrupt) { void onInterrupt(); return; }
+      void onRawData(data);
+      return;
+    }
+    if (!isInlineShell || busy) {
+      if (data === '\x03' && onInterrupt) void onInterrupt();
+      return;
+    }
+    if (data === '\x03') {
+      // Ctrl+C cancels current line cleanly
+      term.write('^C\r\n');
+      lineBuf = '';
+      cursor = 0;
+      hintEl.hidden = true;
+      promptActive = false;
       if (onInterrupt) void onInterrupt();
-    } else if (event.key === 'Tab' && onComplete) {
-      event.preventDefault();
-      const matches = await onComplete(input.value).catch(() => []);
-      if (!matches.length) {
-        hintEl.hidden = true;
-      } else if (matches.length === 1) {
-        const lastSpace = input.value.lastIndexOf(' ');
-        input.value = (lastSpace >= 0 ? input.value.slice(0, lastSpace + 1) : '') + matches[0];
-        hintEl.hidden = true;
-      } else {
-        hintEl.textContent = matches.join('   ');
-        hintEl.hidden = false;
+      redrawInlinePrompt();
+      return;
+    }
+    if (data === '\x0c') {
+      // Ctrl+L clears screen
+      clear();
+      return;
+    }
+    if (data === '\r') {
+      void submitLine(lineBuf, { echoed: true });
+      return;
+    }
+    if (data === '\t') {
+      void handleTabComplete();
+      return;
+    }
+    if (data === '\x7f' || data === '\b') {
+      if (cursor > 0) {
+        lineBuf = lineBuf.slice(0, cursor - 1) + lineBuf.slice(cursor);
+        cursor -= 1;
+        redrawInlinePrompt();
       }
+      return;
+    }
+    if (data === '\x1b[3~') {
+      // Delete key
+      if (cursor < lineBuf.length) {
+        lineBuf = lineBuf.slice(0, cursor) + lineBuf.slice(cursor + 1);
+        redrawInlinePrompt();
+      }
+      return;
+    }
+    if (data === '\x1b[D') { // Left
+      if (cursor > 0) { cursor -= 1; redrawInlinePrompt(); }
+      return;
+    }
+    if (data === '\x1b[C') { // Right
+      if (cursor < lineBuf.length) { cursor += 1; redrawInlinePrompt(); }
+      return;
+    }
+    if (data === '\x1b[H' || data === '\x01') { // Home / Ctrl+A
+      cursor = 0; redrawInlinePrompt();
+      return;
+    }
+    if (data === '\x1b[F' || data === '\x05') { // End / Ctrl+E
+      cursor = lineBuf.length; redrawInlinePrompt();
+      return;
+    }
+    if (data === '\x15') { // Ctrl+U
+      lineBuf = lineBuf.slice(cursor); cursor = 0; redrawInlinePrompt();
+      return;
+    }
+    if (data === '\x0b') { // Ctrl+K
+      lineBuf = lineBuf.slice(0, cursor); redrawInlinePrompt();
+      return;
+    }
+    if (data === '\x17') { // Ctrl+W (delete previous word)
+      const before = lineBuf.slice(0, cursor).replace(/\S+\s*$/u, '');
+      lineBuf = before + lineBuf.slice(cursor);
+      cursor = before.length;
+      redrawInlinePrompt();
+      return;
+    }
+    if (data === '\x1b[A') { // Up history
+      if (!history.length) return;
+      if (histIdx === history.length) draft = lineBuf;
+      histIdx = Math.max(0, histIdx - 1);
+      lineBuf = history[histIdx] ?? '';
+      cursor = lineBuf.length;
+      redrawInlinePrompt();
+      return;
+    }
+    if (data === '\x1b[B') { // Down history
+      if (!history.length) return;
+      histIdx = Math.min(history.length, histIdx + 1);
+      lineBuf = histIdx === history.length ? draft : (history[histIdx] ?? '');
+      cursor = lineBuf.length;
+      redrawInlinePrompt();
+      return;
+    }
+    if (!data.startsWith('\x1b') && data >= ' ') {
+      insertInlineText(data);
     }
   });
 
+  if (isInlineShell) {
+    // Draw initial prompt right after any synchronous banner appendBlock() runs
+    queueMicrotask(() => { if (!promptActive && !busy) redrawInlinePrompt(); });
+  }
+
   return {
-    term,
-    input,
-    screen: srScreen,
+    el: wrap,
+    terminal: term,
     appendBlock,
     setAnsiText,
-    write: data => { term.write(data); appendPlainDelta(String(data ?? '')); },
     clear,
-    syncPrompt,
+    runCommand: cmd => submitLine(cmd, { echoed: false }),
+    focus: () => term.focus(),
     fit: doFit,
-    focus: () => (rawKeys ? term.focus() : input.focus()),
+    getPlainText: () => plainMirror,
     destroy() {
       clearTimeout(resizeTimer);
       ro?.disconnect();
+      linkProvider?.dispose?.();
+      dataSub.dispose();
       wrap.removeEventListener('dragover', onDragOver);
       wrap.removeEventListener('dragleave', onDragLeave);
       wrap.removeEventListener('drop', onDrop);
-      linkProvider?.dispose();
-      dataSub.dispose();
       term.dispose();
     },
   };

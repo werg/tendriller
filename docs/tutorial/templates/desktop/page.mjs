@@ -6,13 +6,14 @@ import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
 import { untilLocalOpen } from '@tendriller/kit/helpers/page-element';
 import { createChronologView } from '@tendriller/kit/helpers/view-renderer';
 import { createTerminalWidget } from '@tendriller/kit/helpers/xterm-terminal';
+import { createCodeEditor } from '@tendriller/kit/helpers/code-editor';
 import { mountPageForks } from '@tendriller/kit/helpers/forks-view';
 import { closeDesktopDock, mountDesktopDock } from './dock.mjs';
 import { desktopProcessViews } from './process-views.mjs';
 import { mountProcessScrubber } from './scrubber.mjs';
 import { renderDesktopInbox } from './inbox.mjs';
 import { createAgentStudio } from './agent-studio.mjs';
-import { createGitViewer, createMarkdownStudio, createSqliteStudio } from './workspace-apps.mjs';
+import { createFileExplorer, createGitViewer, createMarkdownStudio, createSqliteStudio } from './workspace-apps.mjs';
 
 const $ = id => document.getElementById(id);
 const OS_TOPIC = 'os/desktop';
@@ -157,7 +158,22 @@ const boot = async () => {
 
   const procOf = win => (win?.isLocal ? localProcs[win.pid] : snapshot.procs?.[win?.pid]);
   const jobFor = win => (win?.isLocal ? localJob : os.job);
-  const refreshFor = win => (win?.isLocal ? Promise.resolve() : live.refresh());
+  async function refreshProc(win) {
+    if (!win || win.isLocal) return;
+    const view = await session.readView();
+    try {
+      const proc = await view.query(PROCS_TOPIC, { query: 'get', arguments: { pid: win.pid } }).catch(() => null);
+      if (proc && typeof proc === 'object') {
+        snapshot.procs = { ...snapshot.procs, [win.pid]: proc };
+        mounted.get(win.id)?.controller?.update?.();
+        return;
+      }
+    } finally {
+      view.release?.();
+    }
+    await live.refresh();
+  }
+  const refreshFor = win => (win?.isLocal ? Promise.resolve() : refreshProc(win));
 
   const desktop = $('desktop');
   const winListEl = $('win-list');
@@ -301,7 +317,7 @@ const boot = async () => {
     const entry = mounted.get(id);
     if (!entry?.el) return;
     entry.el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    if (focusInput) entry.el.querySelector('.xt-input')?.focus();
+    if (focusInput) entry.controller?.focus?.();
   }
 
   function focusAnyWindow(win) {
@@ -395,24 +411,18 @@ const boot = async () => {
       const chip = document.createElement('button');
       chip.type = 'button';
       chip.textContent = cmd;
-      chip.onclick = () => {
-        const input = termHost.querySelector('.xt-input');
-        const form = termHost.querySelector('form.xt-input-row');
-        if (input && form && !input.disabled) {
-          input.value = cmd;
-          form.requestSubmit();
-        }
-      };
+      chip.onclick = () => void term.runCommand(cmd);
       quickBar.append(chip);
     }
     term.appendBlock({
       text: win.banner
         ? win.banner
         : win.isLocal
-          ? '\x1b[36mPrivate Sandbox · runs locally in Wasm (~15 ms). Click a starter command above or type below.\x1b[0m'
-          : '\x1b[33mShared Workspace · file edits sync live to everyone here. Click a starter command or type below.\x1b[0m',
+          ? '\x1b[36mPrivate Sandbox · runs locally in Wasm (~15 ms). Click a starter command or type here.\x1b[0m'
+          : '\x1b[33mShared Workspace · file edits sync live to everyone here. Click a starter command or type here.\x1b[0m',
     });
     return {
+      focus: () => term.focus(),
       update() {},
       destroy() {
         term.destroy();
@@ -423,6 +433,7 @@ const boot = async () => {
   function mountEditorBody(win, body) {
     const pad = document.createElement('div');
     pad.className = 'pane-pad';
+    pad.style.gridTemplateRows = 'auto 1fr auto auto';
     const row = document.createElement('div');
     row.className = 'pane-row';
     const pathIn = document.createElement('input');
@@ -436,34 +447,43 @@ const boot = async () => {
     buildBtn.type = 'button'; buildBtn.className = 'primary'; buildBtn.textContent = 'Build (Oxc Wasm)';
     row.append(pathIn, loadBtn, saveBtn, buildBtn);
 
-    const area = document.createElement('textarea');
-    area.className = 'code-area';
-    area.value = [
+    const initialCode = [
       ['import { createLiveView }', 'from', "'@chronolog/peer-session/browser';"].join(' '),
       'const label: string = "Hello from Desktop Oxc Wasm!";',
       'document.body.innerHTML = `<h2 style="font-family:sans-serif;color:#0f172a">${label} (liveView=${typeof createLiveView})</h2>`;',
     ].join('\n');
+    const editorHost = document.createElement('div');
+    editorHost.className = 'code-area';
+    editorHost.style.cssText = 'min-height:170px;height:100%;overflow:hidden;border:0;background:transparent;padding:0';
 
     const status = document.createElement('div');
     status.className = 'cterm-meta';
-    status.textContent = 'Direct VFS editor + in-browser /pkg/tendril-build (Oxc Wasm).';
+    status.textContent = 'CodeMirror 6 + direct VFS + in-browser /pkg/tendril-build (Oxc Wasm). Press Cmd/Ctrl+S to save.';
 
     const preview = document.createElement('iframe');
     preview.hidden = true;
     preview.sandbox = 'allow-scripts allow-forms';
-    preview.style.cssText = 'width:100%;height:78px;border:1px solid var(--line);border-radius:8px;background:#fff';
+    preview.style.cssText = 'width:100%;height:84px;border:1px solid var(--deck-line);border-radius:8px;background:#fff';
 
-    loadBtn.onclick = async () => {
-      const text = await os.file(pathIn.value.trim()).readText();
-      area.value = text ?? '';
-      status.textContent = `Loaded ${pathIn.value.trim()}`;
-    };
     const saveCurrent = async () => {
       const p = pathIn.value.trim();
-      await os.file(p).writeText(area.value, { mediaType: 'text/plain' });
+      await os.file(p).writeText(codeEditor.getValue(), { mediaType: 'text/plain' });
       status.textContent = `Saved ${p}`;
     };
-    saveBtn.onclick = () => void saveCurrent();
+    const codeEditor = createCodeEditor(editorHost, {
+      value: initialCode,
+      language: pathIn.value,
+      onSave: () => void saveCurrent().catch(reportError),
+    });
+
+    loadBtn.onclick = async () => {
+      const p = pathIn.value.trim();
+      const text = await os.file(p).readText();
+      codeEditor.setLanguage(p);
+      codeEditor.setValue(text ?? '');
+      status.textContent = `Loaded ${p}`;
+    };
+    saveBtn.onclick = () => void saveCurrent().catch(reportError);
     buildBtn.onclick = async () => {
       buildBtn.disabled = true;
       status.textContent = 'Compiling with /pkg/tendril-build (Oxc Wasm)…';
@@ -472,7 +492,7 @@ const boot = async () => {
         const dir = p.slice(0, p.lastIndexOf('/')) || '/shared/app';
         const entry = p.slice(p.lastIndexOf('/') + 1) || 'page.tsx';
         const filesToWrite = [
-          { path: p, text: area.value, mediaType: 'text/plain' },
+          { path: p, text: codeEditor.getValue(), mediaType: 'text/plain' },
           {
             path: `${dir}/index.html`,
             text: '<!doctype html><html><body><div id="app"></div><script type="module" src="./page.mjs"></script></body></html>',
@@ -500,9 +520,9 @@ const boot = async () => {
       finally { buildBtn.disabled = false; }
     };
 
-    pad.append(row, area, status, preview);
+    pad.append(row, editorHost, status, preview);
     body.replaceChildren(pad);
-    return { update() {}, destroy() {} };
+    return { focus: () => codeEditor.focus(), update() {}, destroy() { codeEditor.destroy(); } };
   }
 
   function mountProcsBody(body) {
@@ -707,6 +727,17 @@ const boot = async () => {
           controller = { ...studio, update: () => studio.update(snapshot.dbRoot) };
         }
         else if (win.kind === 'git-viewer') controller = createGitViewer(body, { os });
+        else if (win.kind === 'file-explorer') controller = createFileExplorer(body, {
+          os,
+          canWrite,
+          onOpenMarkdown: path => void openFileInWorkspace(path),
+          onOpenInKilo: snapshot.wm?.apps?.kilo
+            ? async filePath => {
+              const clean = filePath.startsWith('/mnt/') ? filePath : `/mnt${filePath.startsWith('/') ? '' : '/'}${filePath}`;
+              await launchProcApp('kilo', { kind: 'tui', tty: { cols: 80, rows: 24, raw: true }, args: ['kilo', clean] });
+            }
+            : null,
+        });
         else if (win.kind === 'markdown-studio') controller = createMarkdownStudio(body, {
           os,
           initialPath: win.path || '/shared/notes.txt',
@@ -854,7 +885,7 @@ const boot = async () => {
     }
   }
 
-  async function launchProcApp(appName, { kind, tty = null, forceLocal = false }) {
+  async function launchProcApp(appName, { kind, tty = null, args = [], forceLocal = false }) {
     const appSpec = snapshot.wm?.apps?.[appName];
     if (!appSpec) return null;
     forceTour = false;
@@ -865,7 +896,7 @@ const boot = async () => {
     if (isLocal) {
       const id = `local-${pid}`;
       try {
-        await localJob.spawn({ pid, descriptorRef: appSpec.descriptorRef, tty });
+        await localJob.spawn({ pid, descriptorRef: appSpec.descriptorRef, tty, args });
         openLocalWorkspaceApp(id, appName, kind, { appName, pid });
         return { pid, isLocal: true };
       } catch (err) {
@@ -883,6 +914,7 @@ const boot = async () => {
           descriptorRef: appSpec.descriptorRef,
           lifecycle: 'resident',
           ...(tty ? { tty } : {}),
+          ...(args.length ? { args } : {}),
           halt: { mode: 'quantum', fuelPolicy: 'per-transition', maxFuel: 4_000_000, quantumFuel: 2_000_000 },
           permissions: { compute: 'writers', deliver: 'writers', signal: 'writers', fork: 'writers' },
           entry: '_start',

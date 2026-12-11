@@ -8,6 +8,7 @@
  */
 
 import { createChronologView } from '@tendriller/kit/helpers/view-renderer';
+import { createCodeEditor } from '@tendriller/kit/helpers/code-editor';
 
 function cardDoc(title, subtitle, children) {
   return {
@@ -275,19 +276,19 @@ export function createMarkdownStudio(container, { os, initialPath = '/shared/not
   splitWrap.className = 'studio-pane';
   const split = document.createElement('div');
   split.style.cssText = 'display:grid;grid-template-columns:1fr 1fr;gap:8px;flex:1;min-height:0;overflow:hidden';
-  const editor = document.createElement('textarea');
-  editor.style.cssText = 'width:100%;height:100%;resize:none;border:1px solid var(--line);border-radius:6px;background:#070a10;color:#e2e8f0;padding:8px;font:12.5px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;outline:none';
+  const editorHost = document.createElement('div');
+  editorHost.style.cssText = 'min-height:0;height:100%;overflow:hidden';
   const previewHost = document.createElement('div');
   previewHost.style.cssText = 'overflow:auto;min-height:0';
   const preview = createChronologView(previewHost);
-  split.append(editor, previewHost);
+  split.append(editorHost, previewHost);
   splitWrap.appendChild(split);
 
   root.append(top, splitWrap);
   container.replaceChildren(root);
 
   const renderPreview = () => {
-    const text = editor.value;
+    const text = editor.getValue();
     const isCode = /\.(tsx|ts|mjs|js|json|html|css|csv|rs)$/u.test(currentPath);
     const lines = text ? text.split('\n').length : 0;
     preview.update(cardDoc(
@@ -299,23 +300,11 @@ export function createMarkdownStudio(container, { os, initialPath = '/shared/not
     ));
   };
 
-  const loadFile = async path => {
-    currentPath = path || '/shared/notes.txt';
-    pathInput.value = currentPath;
-    const text = await os.file(currentPath).readText();
-    editor.value = text ?? '';
-    statusEl.textContent = text === null ? `New file: ${currentPath}` : `Loaded ${currentPath} (${text.length} bytes)`;
-    renderPreview();
-  };
-
-  editor.addEventListener('input', renderPreview);
-  loadBtn.onclick = () => void loadFile(pathInput.value.trim());
-  pathInput.addEventListener('keydown', ev => { if (ev.key === 'Enter') void loadFile(pathInput.value.trim()); });
-  saveBtn.onclick = async () => {
+  const saveFile = async () => {
     saveBtn.disabled = true;
     try {
       currentPath = pathInput.value.trim() || currentPath;
-      await os.file(currentPath).writeText(editor.value, {
+      await os.file(currentPath).writeText(editor.getValue(), {
         mediaType: currentPath.endsWith('.md') ? 'text/markdown' : 'text/plain',
       });
       statusEl.textContent = `✓ Saved ${currentPath} to shared VFS`;
@@ -323,8 +312,583 @@ export function createMarkdownStudio(container, { os, initialPath = '/shared/not
       saveBtn.disabled = false;
     }
   };
+
+  const editor = createCodeEditor(editorHost, {
+    value: '',
+    language: currentPath,
+    onChange: renderPreview,
+    onSave: () => void saveFile(),
+  });
+
+  const loadFile = async path => {
+    currentPath = path || '/shared/notes.txt';
+    pathInput.value = currentPath;
+    const text = await os.file(currentPath).readText();
+    editor.setLanguage(currentPath);
+    editor.setValue(text ?? '');
+    statusEl.textContent = text === null ? `New file: ${currentPath}` : `Loaded ${currentPath} (${text.length} bytes)`;
+    renderPreview();
+  };
+
+  loadBtn.onclick = () => void loadFile(pathInput.value.trim());
+  pathInput.addEventListener('keydown', ev => { if (ev.key === 'Enter') void loadFile(pathInput.value.trim()); });
+  saveBtn.onclick = () => void saveFile();
   if (onOpenInTuiEdit) tuiBtn.onclick = () => void onOpenInTuiEdit(currentPath);
 
   void loadFile(initialPath);
-  return { openPath: loadFile, destroy() { preview.destroy(); } };
+  return { openPath: loadFile, destroy() { editor.destroy(); preview.destroy(); } };
+}
+
+function formatBytes(n) {
+  const num = Number(n ?? 0);
+  if (!Number.isFinite(num) || num < 1024) return `${Math.max(0, Math.round(num))} B`;
+  if (num < 1024 * 1024) return `${(num / 1024).toFixed(1)} KiB`;
+  return `${(num / (1024 * 1024)).toFixed(1)} MiB`;
+}
+
+function fileBadge(name, kind) {
+  if (kind === 'dir') return { label: 'DIR', tone: 'dir' };
+  const ext = String(name).split('.').pop()?.toLowerCase() ?? '';
+  if (['tsx', 'ts'].includes(ext)) return { label: ext.toUpperCase(), tone: 'code' };
+  if (['js', 'mjs', 'cjs'].includes(ext)) return { label: 'JS', tone: 'code' };
+  if (['md', 'markdown'].includes(ext)) return { label: 'MD', tone: 'doc' };
+  if (['json', 'toml', 'yaml', 'yml'].includes(ext)) return { label: ext.toUpperCase().slice(0, 4), tone: 'data' };
+  if (['sql', 'csv'].includes(ext)) return { label: ext.toUpperCase(), tone: 'data' };
+  if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'].includes(ext)) return { label: ext === 'svg' ? 'SVG' : 'IMG', tone: 'media' };
+  if (['html', 'css'].includes(ext)) return { label: ext.toUpperCase(), tone: 'code' };
+  if (['wasm', 'bin'].includes(ext)) return { label: 'BIN', tone: 'bin' };
+  return { label: 'TXT', tone: 'doc' };
+}
+
+function isImagePath(path) {
+  return /\.(png|jpe?g|gif|webp|svg)$/iu.test(path);
+}
+
+function isBinaryPath(path) {
+  return /\.(png|jpe?g|gif|webp|wasm|pdf|zip|gz|tar|ico|mp3|mp4|woff2?)$/iu.test(path);
+}
+
+function mediaTypeFor(path) {
+  const ext = String(path).split('.').pop()?.toLowerCase() ?? '';
+  const map = {
+    md: 'text/markdown', txt: 'text/plain', tsx: 'text/tsx', ts: 'text/typescript',
+    js: 'text/javascript', mjs: 'text/javascript', json: 'application/json',
+    html: 'text/html', css: 'text/css', svg: 'image/svg+xml', csv: 'text/csv', sql: 'text/sql',
+  };
+  return map[ext] ?? 'text/plain';
+}
+
+/** Interactive VFS File Explorer with collapsible tree, drag-and-drop upload, CAS media preview, and CodeMirror 6 editing. */
+export function createFileExplorer(container, {
+  os,
+  canWrite = () => true,
+  onOpenMarkdown = null,
+  onOpenInKilo = null,
+} = {}) {
+  const root = document.createElement('div');
+  root.className = 'fe-wrap';
+
+  // Toolbar
+  const toolbar = document.createElement('div');
+  toolbar.className = 'fe-toolbar';
+  const crumbsEl = document.createElement('div');
+  crumbsEl.className = 'fe-crumbs';
+  const actionsEl = document.createElement('div');
+  actionsEl.className = 'fe-actions';
+
+  const makeBtn = (label, title, action, cls = '') => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = label;
+    if (title) b.title = title;
+    if (action) b.dataset.feAction = action;
+    if (cls) b.className = cls;
+    return b;
+  };
+  const newFileBtn = makeBtn('+ File', 'Create a new file in the selected folder', 'new-file');
+  const newDirBtn = makeBtn('+ Folder', 'Create a new folder in the selected folder', 'new-folder');
+  const uploadBtn = makeBtn('Upload', 'Upload files from your computer into VFS', 'upload');
+  const refreshBtn = makeBtn('↻', 'Refresh directory tree', 'refresh');
+  const fileInput = document.createElement('input');
+  fileInput.type = 'file';
+  fileInput.multiple = true;
+  fileInput.hidden = true;
+  actionsEl.append(newFileBtn, newDirBtn, uploadBtn, refreshBtn, fileInput);
+  toolbar.append(crumbsEl, actionsEl);
+
+  // Inline create bar (replaces window.prompt)
+  const createBar = document.createElement('form');
+  createBar.className = 'fe-create-bar';
+  createBar.hidden = true;
+  const createLabel = document.createElement('span');
+  createLabel.className = 'fe-create-label';
+  const createInput = document.createElement('input');
+  createInput.type = 'text';
+  createInput.spellcheck = false;
+  createInput.autocomplete = 'off';
+  const createSubmit = makeBtn('Create', '', 'create-confirm', 'primary');
+  createSubmit.type = 'submit';
+  const createCancel = makeBtn('Cancel', '', 'create-cancel');
+  createBar.append(createLabel, createInput, createSubmit, createCancel);
+
+  // Split body
+  const split = document.createElement('div');
+  split.className = 'fe-split';
+
+  // Left tree pane
+  const left = document.createElement('div');
+  left.className = 'fe-left';
+  const filterInput = document.createElement('input');
+  filterInput.type = 'search';
+  filterInput.className = 'fe-filter';
+  filterInput.placeholder = 'Filter files…';
+  filterInput.setAttribute('aria-label', 'Filter files');
+  const treeEl = document.createElement('div');
+  treeEl.className = 'fe-tree';
+  treeEl.setAttribute('role', 'tree');
+  const treeFoot = document.createElement('div');
+  treeFoot.className = 'fe-tree-foot';
+  left.append(filterInput, treeEl, treeFoot);
+
+  // Right inspector / editor pane
+  const right = document.createElement('div');
+  right.className = 'fe-right';
+  const fileHead = document.createElement('div');
+  fileHead.className = 'fe-file-head';
+  const fileMeta = document.createElement('div');
+  fileMeta.className = 'fe-file-meta';
+  const filePathEl = document.createElement('strong');
+  filePathEl.className = 'fe-file-path';
+  filePathEl.textContent = 'Select a file';
+  const fileSubEl = document.createElement('span');
+  fileSubEl.className = 'fe-file-sub';
+  fileMeta.append(filePathEl, fileSubEl);
+  const fileBtns = document.createElement('div');
+  fileBtns.className = 'fe-file-btns';
+  const saveBtn = makeBtn('Save', 'Save changes to VFS (Ctrl/Cmd+S)', 'save', 'primary');
+  const svgToggleBtn = makeBtn('Source', 'Toggle SVG preview / source', 'svg-toggle');
+  const mdBtn = makeBtn('Markdown', 'Open in Markdown Studio', 'open-md');
+  const kiloBtn = makeBtn('Kilo', 'Open in Kilo terminal editor', 'open-kilo');
+  const delBtn = makeBtn('Delete', 'Delete this file from VFS', 'delete');
+  saveBtn.hidden = true;
+  svgToggleBtn.hidden = true;
+  mdBtn.hidden = true;
+  kiloBtn.hidden = true;
+  delBtn.hidden = true;
+  fileBtns.append(saveBtn, svgToggleBtn, mdBtn, kiloBtn, delBtn);
+  fileHead.append(fileMeta, fileBtns);
+
+  const viewerBody = document.createElement('div');
+  viewerBody.className = 'fe-viewer';
+  right.append(fileHead, viewerBody);
+
+  split.append(left, right);
+  root.append(toolbar, createBar, split);
+  container.replaceChildren(root);
+
+  let entries = [];
+  let selectedPath = null;
+  let currentDir = '/shared';
+  const expanded = new Set(['/', '/shared', '/shared/app', '/shared/assets']);
+  let editor = null;
+  let dirty = false;
+  let svgSourceMode = false;
+  let createMode = null; // 'file' | 'folder' | null
+  let pendingDelete = false;
+  let disposed = false;
+
+  const disposeEditor = () => {
+    if (editor) { editor.destroy(); editor = null; }
+  };
+
+  const parentDirOf = path => {
+    if (!path || path === '/') return '/';
+    const idx = path.lastIndexOf('/');
+    return idx > 0 ? path.slice(0, idx) : '/';
+  };
+
+  const renderCrumbs = () => {
+    const active = selectedPath || currentDir || '/';
+    const parts = active.split('/').filter(Boolean);
+    const items = [];
+    const rootBtn = document.createElement('button');
+    rootBtn.type = 'button';
+    rootBtn.className = 'fe-crumb';
+    rootBtn.textContent = '/';
+    rootBtn.onclick = () => { currentDir = '/'; expanded.add('/'); renderCrumbs(); renderTree(); };
+    items.push(rootBtn);
+    let acc = '';
+    for (let i = 0; i < parts.length; i++) {
+      const sep = document.createElement('span');
+      sep.className = 'fe-crumb-sep';
+      sep.textContent = '›';
+      items.push(sep);
+      acc += `/${parts[i]}`;
+      const segPath = acc;
+      const isLast = i === parts.length - 1;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `fe-crumb${isLast ? ' active' : ''}`;
+      btn.textContent = parts[i];
+      btn.onclick = () => {
+        const hit = entries.find(e => e.path === segPath);
+        if (!hit || hit.kind === 'dir') {
+          currentDir = segPath;
+          expanded.add(segPath);
+          renderCrumbs();
+          renderTree();
+        } else {
+          void openFile(segPath);
+        }
+      };
+      items.push(btn);
+    }
+    crumbsEl.replaceChildren(...items);
+  };
+
+  const syncWriteButtons = () => {
+    const writable = canWrite();
+    newFileBtn.disabled = !writable;
+    newDirBtn.disabled = !writable;
+    uploadBtn.disabled = !writable;
+    saveBtn.disabled = !writable || !dirty;
+    delBtn.disabled = !writable;
+  };
+
+  const renderTree = () => {
+    const q = filterInput.value.trim().toLowerCase();
+    const visible = [];
+    if (q) {
+      for (const e of entries) {
+        if (e.path.toLowerCase().includes(q)) visible.push({ ...e, depth: 0 });
+      }
+    } else {
+      const byParent = new Map();
+      for (const e of entries) {
+        const p = parentDirOf(e.path);
+        if (!byParent.has(p)) byParent.set(p, []);
+        byParent.get(p).push(e);
+      }
+      const walk = (dir, depth) => {
+        const list = byParent.get(dir) ?? [];
+        for (const item of list) {
+          visible.push({ ...item, depth });
+          if (item.kind === 'dir' && expanded.has(item.path)) {
+            walk(item.path, depth + 1);
+          }
+        }
+      };
+      walk('/', 0);
+    }
+
+    const rows = visible.map(item => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `fe-node${item.path === selectedPath ? ' selected' : ''}${item.kind === 'dir' && item.path === currentDir ? ' active-dir' : ''}`;
+      btn.dataset.fePath = item.path;
+      btn.style.paddingLeft = `${10 + item.depth * 14}px`;
+
+      const twist = document.createElement('span');
+      twist.className = 'fe-twist';
+      twist.textContent = item.kind === 'dir' ? (expanded.has(item.path) ? '▾' : '▸') : '';
+
+      const badge = fileBadge(item.name, item.kind);
+      const pill = document.createElement('span');
+      pill.className = `fe-pill tone-${badge.tone}`;
+      pill.textContent = badge.label;
+
+      const name = document.createElement('span');
+      name.className = 'fe-name';
+      name.textContent = q ? item.path : item.name;
+      name.title = item.path;
+
+      const size = document.createElement('span');
+      size.className = 'fe-size';
+      size.textContent = item.kind === 'dir' ? '' : formatBytes(item.size);
+
+      btn.append(twist, pill, name, size);
+      btn.onclick = () => {
+        if (item.kind === 'dir') {
+          if (expanded.has(item.path)) expanded.delete(item.path);
+          else expanded.add(item.path);
+          currentDir = item.path;
+          renderCrumbs();
+          renderTree();
+        } else {
+          void openFile(item.path);
+        }
+      };
+      return btn;
+    });
+
+    if (rows.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'fe-empty-tree';
+      empty.textContent = q ? `No matches for "${q}"` : 'Workspace VFS is empty';
+      treeEl.replaceChildren(empty);
+    } else {
+      treeEl.replaceChildren(...rows);
+    }
+    const fileCount = entries.filter(e => e.kind === 'file').length;
+    const dirCount = entries.filter(e => e.kind === 'dir').length;
+    treeFoot.textContent = `${fileCount} files · ${dirCount} folders · drop files to upload`;
+  };
+
+  const saveCurrent = async () => {
+    if (!selectedPath || !editor || !canWrite()) return;
+    saveBtn.disabled = true;
+    fileSubEl.textContent = 'Saving…';
+    try {
+      const text = editor.getValue();
+      await os.file(selectedPath).writeText(text, { mediaType: mediaTypeFor(selectedPath) });
+      dirty = false;
+      fileSubEl.textContent = `✓ Saved · ${formatBytes(text.length)}`;
+      await refreshTree({ keepSelection: true });
+    } catch (err) {
+      fileSubEl.textContent = `Save failed: ${err?.message ?? err}`;
+    } finally {
+      syncWriteButtons();
+    }
+  };
+
+  const openFile = async path => {
+    selectedPath = path;
+    currentDir = parentDirOf(path);
+    dirty = false;
+    pendingDelete = false;
+    delBtn.textContent = 'Delete';
+    renderCrumbs();
+    renderTree();
+    disposeEditor();
+
+    const stat = await os.file(path).stat().catch(() => null);
+    filePathEl.textContent = path;
+    const isSvg = /\.svg$/iu.test(path);
+    const isImg = isImagePath(path);
+    const isBin = isBinaryPath(path) && !isSvg;
+
+    svgToggleBtn.hidden = !isSvg;
+    svgToggleBtn.textContent = svgSourceMode ? 'Preview' : 'Source';
+    mdBtn.hidden = !onOpenMarkdown || isBin;
+    kiloBtn.hidden = !onOpenInKilo || isBin;
+    delBtn.hidden = false;
+
+    if (isImg && (!isSvg || !svgSourceMode)) {
+      saveBtn.hidden = true;
+      fileSubEl.textContent = `${formatBytes(stat?.size ?? 0)} · ${stat?.mediaType || 'image'}`;
+      viewerBody.replaceChildren();
+      const mediaBox = document.createElement('div');
+      mediaBox.className = 'fe-media';
+      const url = await os.blobUrl(path).catch(() => null);
+      if (url) {
+        const img = document.createElement('img');
+        img.src = url;
+        img.alt = path;
+        mediaBox.appendChild(img);
+      } else {
+        mediaBox.textContent = 'Unable to load image preview.';
+      }
+      viewerBody.replaceChildren(mediaBox);
+      syncWriteButtons();
+      return;
+    }
+
+    if (isBin) {
+      saveBtn.hidden = true;
+      fileSubEl.textContent = `${formatBytes(stat?.size ?? 0)} · binary`;
+      const binBox = document.createElement('div');
+      binBox.className = 'fe-binary';
+      const msg = document.createElement('p');
+      msg.textContent = `Binary CAS file (${formatBytes(stat?.size ?? 0)})`;
+      const dl = document.createElement('a');
+      dl.className = 'fe-download';
+      dl.textContent = `Download ${path.split('/').pop()}`;
+      dl.download = path.split('/').pop() || 'file';
+      const url = await os.blobUrl(path).catch(() => null);
+      if (url) dl.href = url;
+      binBox.append(msg, dl);
+      viewerBody.replaceChildren(binBox);
+      syncWriteButtons();
+      return;
+    }
+
+    const text = await os.file(path).readText().catch(() => null);
+    if (disposed || selectedPath !== path) return;
+    saveBtn.hidden = false;
+    fileSubEl.textContent = `${formatBytes(text?.length ?? 0)} · ${mediaTypeFor(path)}`;
+    const edHost = document.createElement('div');
+    edHost.className = 'fe-editor-host';
+    viewerBody.replaceChildren(edHost);
+    editor = createCodeEditor(edHost, {
+      value: text ?? '',
+      language: path,
+      readOnly: !canWrite(),
+      onChange: () => {
+        if (!dirty) {
+          dirty = true;
+          fileSubEl.textContent = 'Unsaved edits (⌘S to save)';
+          syncWriteButtons();
+        }
+      },
+      onSave: () => void saveCurrent(),
+    });
+    syncWriteButtons();
+  };
+
+  const refreshTree = async ({ keepSelection = true } = {}) => {
+    refreshBtn.disabled = true;
+    try {
+      const walked = await os.tree('/').walk(5).catch(() => []);
+      if (disposed) return;
+      entries = walked;
+      renderCrumbs();
+      renderTree();
+      if (!keepSelection || !selectedPath || !entries.some(e => e.path === selectedPath)) {
+        const preferred = ['/shared/app/page.tsx', '/shared/notes.txt', '/shared/assets/logo.svg']
+          .find(p => entries.some(e => e.path === p))
+          ?? entries.find(e => e.kind === 'file')?.path;
+        if (preferred) await openFile(preferred);
+        else {
+          selectedPath = null;
+          disposeEditor();
+          filePathEl.textContent = 'No file selected';
+          fileSubEl.textContent = '';
+          viewerBody.replaceChildren();
+        }
+      }
+    } finally {
+      if (!disposed) {
+        refreshBtn.disabled = false;
+        syncWriteButtons();
+      }
+    }
+  };
+
+  const openCreateBar = mode => {
+    createMode = mode;
+    createBar.hidden = false;
+    createLabel.textContent = mode === 'folder' ? `New folder in ${currentDir}:` : `New file in ${currentDir}:`;
+    createInput.value = mode === 'folder' ? '' : 'untitled.md';
+    createInput.placeholder = mode === 'folder' ? 'folder-name' : 'notes.md';
+    createInput.focus();
+    createInput.select();
+  };
+
+  const closeCreateBar = () => {
+    createMode = null;
+    createBar.hidden = true;
+    createInput.value = '';
+  };
+
+  createBar.onsubmit = async ev => {
+    ev.preventDefault();
+    const raw = createInput.value.trim().replace(/^\/+/u, '');
+    if (!raw || !canWrite()) return;
+    const base = currentDir === '/' ? '' : currentDir;
+    const target = `${base}/${raw}`.replace(/\/+/gu, '/');
+    createSubmit.disabled = true;
+    try {
+      if (createMode === 'folder') {
+        await os.tree(target).mkdir();
+        expanded.add(currentDir);
+        expanded.add(target);
+        currentDir = target;
+        closeCreateBar();
+        await refreshTree({ keepSelection: true });
+      } else {
+        await os.file(target).writeText('', { mediaType: mediaTypeFor(target) });
+        expanded.add(currentDir);
+        closeCreateBar();
+        await refreshTree({ keepSelection: false });
+        await openFile(target);
+      }
+    } catch (err) {
+      fileSubEl.textContent = `Create failed: ${err?.message ?? err}`;
+    } finally {
+      createSubmit.disabled = false;
+    }
+  };
+  createCancel.onclick = closeCreateBar;
+  newFileBtn.onclick = () => openCreateBar('file');
+  newDirBtn.onclick = () => openCreateBar('folder');
+  refreshBtn.onclick = () => void refreshTree({ keepSelection: true });
+  saveBtn.onclick = () => void saveCurrent();
+  svgToggleBtn.onclick = () => {
+    svgSourceMode = !svgSourceMode;
+    if (selectedPath) void openFile(selectedPath);
+  };
+  if (onOpenMarkdown) mdBtn.onclick = () => { if (selectedPath) void onOpenMarkdown(selectedPath); };
+  if (onOpenInKilo) kiloBtn.onclick = () => { if (selectedPath) void onOpenInKilo(selectedPath); };
+  delBtn.onclick = async () => {
+    if (!selectedPath || !canWrite()) return;
+    if (!pendingDelete) {
+      pendingDelete = true;
+      delBtn.textContent = 'Confirm Delete';
+      fileSubEl.textContent = `Click "Confirm Delete" again to remove ${selectedPath}`;
+      return;
+    }
+    delBtn.disabled = true;
+    try {
+      await os.file(selectedPath).remove();
+      selectedPath = null;
+      pendingDelete = false;
+      delBtn.textContent = 'Delete';
+      await refreshTree({ keepSelection: false });
+    } catch (err) {
+      fileSubEl.textContent = `Delete failed: ${err?.message ?? err}`;
+    } finally {
+      syncWriteButtons();
+    }
+  };
+
+  const uploadFiles = async files => {
+    if (!files?.length || !canWrite()) return;
+    const base = currentDir === '/' ? '' : currentDir;
+    fileSubEl.textContent = `Uploading ${files.length} file${files.length === 1 ? '' : 's'}…`;
+    let lastPath = null;
+    for (const f of files) {
+      const safeName = String(f.name || 'upload.bin').replace(/[^A-Za-z0-9._-]/gu, '_');
+      const dest = `${base}/${safeName}`.replace(/\/+/gu, '/');
+      await os.importFile(f, dest);
+      lastPath = dest;
+    }
+    expanded.add(currentDir);
+    await refreshTree({ keepSelection: true });
+    if (lastPath) await openFile(lastPath);
+  };
+
+  uploadBtn.onclick = () => fileInput.click();
+  fileInput.onchange = () => {
+    const files = Array.from(fileInput.files ?? []);
+    fileInput.value = '';
+    void uploadFiles(files);
+  };
+  root.addEventListener('dragover', ev => {
+    if (ev.dataTransfer?.types?.includes('Files') && canWrite()) {
+      ev.preventDefault();
+      root.classList.add('fe-drop-active');
+    }
+  });
+  root.addEventListener('dragleave', () => root.classList.remove('fe-drop-active'));
+  root.addEventListener('drop', ev => {
+    root.classList.remove('fe-drop-active');
+    const files = Array.from(ev.dataTransfer?.files ?? []);
+    if (files.length && canWrite()) {
+      ev.preventDefault();
+      void uploadFiles(files);
+    }
+  });
+  filterInput.addEventListener('input', renderTree);
+
+  syncWriteButtons();
+  void refreshTree({ keepSelection: false });
+  return {
+    refresh: () => refreshTree({ keepSelection: true }),
+    openPath: openFile,
+    update: syncWriteButtons,
+    destroy() {
+      disposed = true;
+      disposeEditor();
+    },
+  };
 }
