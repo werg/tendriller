@@ -195,6 +195,26 @@ test('page_proposal_create stages files, emits diff & presence, and page_proposa
   assert.equal(files.get('/shared/app/page.tsx'), nextSource);
 });
 
+test('page_proposal_decide promotes the staged target, not a sibling with the same file name', async () => {
+  const { session, files } = makeStudioFixture();
+  files.set('/shared/app/src/page.tsx', 'export const nested = "v1";\n');
+  const nextNested = 'export const nested = "v2";\n';
+  const created = await runStudioTool(session, 'page_proposal_create', {
+    title: 'Edit the nested page',
+    appDir: '/shared/app',
+    targetPath: '/shared/app/src/page.tsx',
+    content: nextNested,
+  });
+  // The staging tree mirrors appDir: the edit sits under src/, beside the untouched root page.tsx
+  assert.equal(created.stagedPath, `${created.stagingDir}/src/page.tsx`);
+  assert.equal(files.get(created.stagedPath), nextNested);
+  assert.match(files.get(`${created.stagingDir}/page.tsx`), /"v1"/);
+
+  await runStudioTool(session, 'page_proposal_decide', { proposalId: created.proposalId, decision: 'accept' });
+  assert.equal(files.get('/shared/app/src/page.tsx'), nextNested);
+  assert.match(files.get('/shared/app/page.tsx'), /"v1"/);
+});
+
 test('MCP stdio server lists and dispatches studio tools over JSON-RPC', async () => {
   const { session } = makeStudioFixture();
   const pages = {
