@@ -58,6 +58,18 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     expect(cap.methods).not.toContain('issueJoinAttestation');
   });
 
+  it('keeps a page log path inside the log routes: encoded dot segments never reach the object\'s internal routes', async () => {
+    const h = await create();
+    // The page path is percent-decoded before it names the internal route: `..%2F..%2Fabuse%2Fstate`
+    // would otherwise resolve to the object's `abuse/state` and let anyone disable the page
+    for (const path of ['..%2F..%2Fabuse%2Fstate', '..%5C..%5Cabuse%5Cstate', '%2E%2E%2F%2E%2E%2Fabuse%2Fstate', 'capabilities%3Fx%3D1', 'home%2F..%2F..%2Fabuse%2Fstate']) {
+      const res = await req(`${logBase(h)}/${path}`, { method: 'POST', anonymous: true, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ disabled: true }) });
+      expect(res.status, path).toBe(404);
+    }
+    expect(await inDO(h.id, t => t.db.get('disabled', false))).toBe(false);
+    expect((await req(`${logBase(h)}/capabilities`)).status).toBe(200);
+  });
+
   it('lets only the signed-in owner open the page log, once', async () => {
     const h = await create();
     const owner = createLogIdentity({ accountId: h.account! });
