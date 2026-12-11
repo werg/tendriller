@@ -62,6 +62,30 @@ export function buildSelfContainedPreviewHtml(built) {
   );
 }
 
+/** Sandbox tokens a preview may keep; anything that lends it this page's origin or leaves the sandbox goes. */
+const PREVIEW_SANDBOX_ALLOWED = new Set(['allow-scripts', 'allow-forms', 'allow-modals', 'allow-pointer-lock', 'allow-popups', 'allow-downloads']);
+
+/** The `sandbox` attribute for a preview iframe: keeps `allow-scripts allow-forms` plus any other allowed tokens. */
+export function previewSandbox(requested = '') {
+  const tokens = new Set(['allow-scripts', 'allow-forms']);
+  for (const token of String(requested ?? '').toLowerCase().split(/\s+/u)) {
+    if (PREVIEW_SANDBOX_ALLOWED.has(token)) tokens.add(token);
+  }
+  return [...tokens].join(' ');
+}
+
+/**
+ * Ensure an opaque-origin `srcdoc` preview can resolve root-relative `/_tendril/sdk/*` module
+ * imports against the host origin over CORS (without `<base href>`, `about:srcdoc` cannot resolve `/...`).
+ */
+export function withPreviewBaseHref(srcdoc, origin = typeof globalThis.location?.origin === 'string' ? globalThis.location.origin : null) {
+  const html = String(srcdoc ?? '');
+  if (!html || /<base\b/iu.test(html) || !origin || !/^https?:\/\/[^\s"'<>]+$/u.test(origin)) return html;
+  const tag = `<base href="${origin}/">`;
+  if (/<head(?:\s[^>]*)?>/iu.test(html)) return html.replace(/<head(?:\s[^>]*)?>/iu, m => `${m}\n${tag}`);
+  return `${tag}\n${html}`;
+}
+
 /**
  * Create a bidirectional `chronolog-os` bridge bound to a Tendriller page `session`.
  */
@@ -371,7 +395,11 @@ export function createOsBridge(session, {
     return { path: normalizeVfsPath(destPath), bytes: bytes.byteLength, mediaType: mime };
   };
 
-  /** Serve any VFS file directly into `<img>`/`<iframe>`/`<a>` via memoized `Blob` URL (zero server!). */
+  /**
+   * Serve any VFS file directly into `<img>`/`<iframe>`/`<a>` via memoized `Blob` URL (zero server!).
+   * A blob URL has this page's origin, so `.html` is served as text: VFS-authored HTML that should
+   * render goes through `mountPreviewIframe(frame, { srcdoc })`, which sandboxes it.
+   */
   const blobUrl = async (vfsPath, { mime = null } = {}) => {
     const clean = normalizeVfsPath(vfsPath);
     const st = await file(clean).stat();
@@ -386,7 +414,7 @@ export function createOsBridge(session, {
         : clean.endsWith('.jpg') || clean.endsWith('.jpeg') ? 'image/jpeg'
         : clean.endsWith('.webp') ? 'image/webp'
         : clean.endsWith('.pdf') ? 'application/pdf'
-        : clean.endsWith('.html') ? 'text/html; charset=utf-8'
+        : clean.endsWith('.html') || clean.endsWith('.htm') ? 'text/plain; charset=utf-8'
         : clean.endsWith('.json') ? 'application/json'
         : 'application/octet-stream');
     const url = URL.createObjectURL(new Blob([bytes], { type: inferred }));
@@ -424,9 +452,16 @@ export function createOsBridge(session, {
     return { ...built, html, js, srcdoc };
   };
 
-  const mountPreviewIframe = (iframe, built) => {
+  /**
+   * Show a build in `iframe` as an opaque-origin sandbox. The built code is whatever a VFS writer
+   * staged (an agent's proposal included), so it must never run in this page's origin, where it could
+   * reach the viewer's session, keys and storage: `allow-same-origin` (and top navigation or popups
+   * that leave the sandbox) is removed from any `sandbox` the caller set, before `srcdoc` navigates.
+   */
+  const mountPreviewIframe = (iframe, built, { origin } = {}) => {
     if (!iframe || !built?.srcdoc) return false;
-    iframe.srcdoc = built.srcdoc;
+    iframe.setAttribute('sandbox', previewSandbox(iframe.getAttribute?.('sandbox')));
+    iframe.srcdoc = withPreviewBaseHref(built.srcdoc, origin);
     iframe.hidden = false;
     return true;
   };
