@@ -32,6 +32,10 @@ import { hostedComputerTools } from './mcp-computer';
 import { sourceTool, sourceToolDescriptors } from '../../contract/source-tools.mjs';
 import { sha256Hex } from './ids';
 import { APP_ID, REQUEST_LIMIT, REQUEST_READ_MS, mcpOAuth, fields, listConnected, requireScope, resolveConnection, string, type McpPrincipal, type Rpc, UNPORTED_TOOLS } from './mcp-shared';
+import {
+  clientOffersTasks, completedText, openWaitTask, pageLabel, signWaitTask, TASKS_EXTENSION, taskTerminal, unknownTask,
+  WAIT_CANCEL_METHOD, WAIT_CHECK_METHOD, WAIT_POLL_MS, WAIT_TOOL, WAIT_TOOL_DESCRIPTION, waitMemoKey, waitTasksAvailable, type WaitTask,
+} from './mcp-wait';
 
 const PROTOCOL = '2025-11-25';
 const supported = [PROTOCOL, '2025-06-18', '2025-03-26', '2026-07-28'];
@@ -151,6 +155,11 @@ const tools = [
     'applications:read', app, ['applicationId']),
   tool('agent_feed', 'Read the page’s multi-agent chat conversation, agent-to-agent activity backchannel, and receipts.',
     'applications:read', app, ['applicationId']),
+  tool(WAIT_TOOL, WAIT_TOOL_DESCRIPTION, 'applications:read',
+    {
+      applicationId: { ...app.applicationId, description: 'The page to wait on. Optional when this connection has exactly one page.' },
+      after: { type: 'string', pattern: '^[A-Za-z0-9_-]{8,78}$', description: 'The `after` cursor the last wait_for_owner result returned: wait for owner writes after it. Omit to wait from now.' },
+    }, []),
   tool('agent_message', 'Post a signed message in the page’s Chronolog multi-agent pipe (`chat` for user-visible conversation, `agents` for agent-to-agent backchannel). Target specific peers by @handle or public key, or leave `to` empty for the primary agent. Set `expectReply: false` on acknowledgments/final handoffs to prevent loops.',
     'applications:write',
     {
@@ -453,6 +462,126 @@ async function submitCommandBatch(env: Env, pageId: string, req: Request, applic
   return { applicationId, results, complete: results.length === commands.length, nextIndex: results.length };
 }
 
+// ── wait_for_owner as an MCP task (mcp-wait.ts) ──
+
+/** The tasks extension in the server's capabilities, when this host can sign wait tasks. */
+const tasksCapability = (env: Env) => (waitTasksAvailable(env) ? { extensions: { [TASKS_EXTENSION]: {} } } : {});
+const iso = (ms: number) => new Date(ms).toISOString();
+/** A page-side refusal that ends a wait task; any other error is retried at the next poll. */
+const WAIT_TERMINAL = new Set(['application_not_connected', 'page_archived', 'paranoid_hosted_mcp', 'authorization_revoked', 'read_not_permitted',
+  'insufficient_scope', 'wait_log_replaced', 'application_uninitialized', 'disabled']);
+
+function taskFields(task: WaitTask, now: number, terminal = false) {
+  return {
+    resultType: 'complete', taskId: task.taskId, createdAt: iso(task.createdAt), lastUpdatedAt: iso(now), ttlMs: null,
+    ...(terminal ? {} : { pollIntervalMs: WAIT_POLL_MS }),
+  };
+}
+
+type WaitStart = { pageId: string; name: string; after: string; ownerWrote: boolean; next?: string };
+
+/** The tool call: completes immediately if the owner already wrote, else a working task on a client with MCP tasks. */
+async function startWait(env: Env, req: Request, principal: McpPrincipal, args: Record<string, unknown>, tasks: boolean): Promise<Record<string, unknown>> {
+  let applicationId: string;
+  if (args.applicationId !== undefined) applicationId = string(args.applicationId, 64, APP_ID);
+  else {
+    const { applications } = await listConnected(env, principal.account, principal.grant, null);
+    if (applications.length === 0) throw new HttpError(404, 'application_not_connected', 'No page is connected to this connection. Open /connections to connect one.');
+    if (applications.length > 1) throw new HttpError(400, 'application_required', 'Several pages are connected: pass applicationId (list_tendrils lists them).');
+    applicationId = applications[0]!.applicationId;
+  }
+  const connected = await resolveConnection(env, principal.account, principal.grant, applicationId);
+  const { value } = await pageMcpRequest(env, connected.pageId, req, { ...principal, wrapPrivateKey: null }, applicationId, WAIT_TOOL,
+    args.after === undefined ? {} : { after: args.after });
+  const start = value as WaitStart;
+  const page = pageLabel(start.name, start.pageId);
+  const canTask = tasks && waitTasksAvailable(env);
+  if (start.ownerWrote) {
+    return {
+      content: [{ type: 'text', text: completedText(start.name, start.pageId, start.next!) }],
+      structuredContent: {
+        ...(canTask ? {} : { waiting: false, reason: 'tasks_unsupported' }),
+        pageId: start.pageId, ownerWrote: true, after: start.next,
+      },
+      isError: false,
+    };
+  }
+  if (canTask) {
+    const now = Date.now();
+    const task = await signWaitTask(env, principal.grant, start.pageId, start.after, now);
+    return {
+      resultType: 'task', taskId: task.taskId, status: 'working', statusMessage: `Waiting for the page owner to write on page ${page}.`,
+      createdAt: iso(now), lastUpdatedAt: iso(now), ttlMs: null, pollIntervalMs: WAIT_POLL_MS,
+    };
+  }
+  const text = `This client does not offer MCP tasks, so ${WAIT_TOOL} cannot wait here. The page owner has not written on page ${page} after cursor "${start.after}". ` +
+    `Read the page with agent_feed, or call ${WAIT_TOOL} again later with after: "${start.after}".`;
+  return {
+    content: [{ type: 'text', text }],
+    structuredContent: { waiting: false, reason: 'tasks_unsupported', pageId: start.pageId, ownerWrote: false, after: start.after },
+    isError: false,
+  };
+}
+
+/** One `tasks/get`: ask the page whether its owner wrote after the task's cursor. */
+async function pollWaitTask(env: Env, req: Request, principal: McpPrincipal, task: WaitTask): Promise<Record<string, unknown>> {
+  const now = Date.now();
+  const failed = (code: string, message: string) => ({
+    ...taskFields(task, now, true), status: 'failed', statusMessage: message, error: { code: -32000, message, data: { code } },
+  });
+  if (!principal.scopes.includes('applications:read')) return failed('insufficient_scope', 'This connection can no longer read pages.');
+  const row = await env.ACCOUNTS.prepare(`SELECT c.application_id, t.state FROM mcp_connections c JOIN tendrils t ON t.id=c.page_id
+    WHERE c.page_id=? AND c.grant_id=? AND c.account_id=? AND t.owner_account=c.account_id`)
+    .bind(task.pageId, principal.grant, principal.account).first<{ application_id: string; state: string }>();
+  if (!row) return failed('application_not_connected', 'The page is no longer connected to this connection, so the wait ended.');
+  if (row.state !== 'active') return failed('page_archived', 'The page was archived, so the wait ended. Restore it and call wait_for_owner again.');
+  try {
+    const { value } = await pageMcpRequest(env, task.pageId, req, { ...principal, wrapPrivateKey: null }, row.application_id, WAIT_CHECK_METHOD,
+      { cursor: task.cursor, task: await waitMemoKey(task.taskId) });
+    const check = value as { status: 'working' | 'completed' | 'cancelled'; pageId: string; name?: string; at?: number; mark?: string; next?: string };
+    if (check.status === 'completed') {
+      return {
+        ...taskFields(task, check.at ?? now, true), status: 'completed', statusMessage: 'The page owner wrote.',
+        result: {
+          content: [{ type: 'text', text: completedText(check.name ?? '', check.pageId, check.next!) }],
+          structuredContent: { pageId: check.pageId, ownerWrote: true, after: check.next },
+          isError: false,
+        },
+      };
+    }
+    if (check.status === 'cancelled') {
+      return { ...taskFields(task, check.at ?? now, true), status: 'cancelled', statusMessage: 'Stopped waiting for the page owner.' };
+    }
+    return { ...taskFields(task, now), status: 'working', statusMessage: `Waiting for the page owner to write on page ${pageLabel(check.name ?? '', check.pageId)}.` };
+  } catch (error) {
+    if (error instanceof HttpError && WAIT_TERMINAL.has(error.code)) return failed(error.code, error.message);
+    if (!(error instanceof HttpError)) console.error('MCP wait check failed', error);
+    return { ...taskFields(task, now), status: 'working', statusMessage: 'Could not check the page just now; still waiting.' };
+  }
+}
+
+/** One `tasks/cancel`: record cancellation in the page memo when reachable, rejecting already-completed tasks. */
+async function cancelWaitTask(env: Env, req: Request, principal: McpPrincipal, task: WaitTask): Promise<Record<string, unknown>> {
+  const now = Date.now();
+  if (principal.scopes.includes('applications:read')) {
+    const row = await env.ACCOUNTS.prepare(`SELECT c.application_id, t.state FROM mcp_connections c JOIN tendrils t ON t.id=c.page_id
+      WHERE c.page_id=? AND c.grant_id=? AND c.account_id=? AND t.owner_account=c.account_id`)
+      .bind(task.pageId, principal.grant, principal.account).first<{ application_id: string; state: string }>();
+    if (row && row.state === 'active') {
+      try {
+        const { value } = await pageMcpRequest(env, task.pageId, req, { ...principal, wrapPrivateKey: null }, row.application_id, WAIT_CANCEL_METHOD,
+          { task: await waitMemoKey(task.taskId) });
+        const res = value as { status: 'completed' | 'cancelled'; at?: number };
+        if (res.status === 'completed') throw taskTerminal();
+        return { ...taskFields(task, res.at ?? now, true), status: 'cancelled', statusMessage: 'Stopped waiting for the page owner.' };
+      } catch (error) {
+        if (error instanceof HttpError && error.extra?.rpcCode === -32602) throw error;
+      }
+    }
+  }
+  return { ...taskFields(task, now, true), status: 'cancelled', statusMessage: 'Stopped waiting for the page owner.' };
+}
+
 export function renderConnectionsPageBody(options: {
   showMcpSection: boolean;
   mcpPages: Array<{ label: string; handle: string; clientName: string }>;
@@ -541,7 +670,12 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
   }
 
   if (req.headers.has('Origin') && req.headers.get('Origin') !== config.issuer) throw new HttpError(403, 'invalid_origin');
-  if (env.AGENT_RATE && !(await env.AGENT_RATE.limit({ key: 'mcp:' + (req.headers.get('CF-Connecting-IP') ?? 'unknown') })).success)
+  // Keep high-frequency 2026-07-28 `tasks/get` polls in a separate bucket so shared cloud egress IPs
+  // cannot starve normal MCP tool calls (`Mcp-Method` is strictly matched against JSON-RPC method below).
+  const isWaitPoll = req.headers.get('Mcp-Protocol-Version') === '2026-07-28' && req.headers.get('Mcp-Method') === 'tasks/get';
+  const ip = req.headers.get('CF-Connecting-IP') ?? 'unknown';
+  const limiter = isWaitPoll ? (env.PAGE_RATE ?? env.AGENT_RATE) : env.AGENT_RATE;
+  if (limiter && !(await limiter.limit({ key: (isWaitPoll ? 'mcp-poll:' : 'mcp:') + ip })).success)
     throw new HttpError(429, 'rate_limited');
   const authorization = req.headers.get('Authorization');
   const challenge = () => json({ error: 'invalid_token' }, 401, {
@@ -592,7 +726,6 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
   try {
     if (message.params !== undefined && !isPlainObject(message.params)) throw new HttpError(400, 'invalid_arguments');
     const { _meta, ...params } = message.params ?? {};
-    void _meta;
     if (modern && (req.headers.get('Mcp-Method') !== method ||
         method === 'tools/call' && req.headers.get('Mcp-Name') !== params.name ||
         method === 'resources/read' && req.headers.get('Mcp-Name') !== params.uri)) {
@@ -613,7 +746,7 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
       const advisoryNote = parts.length ? ' ' + parts.join(' ') : '';
       return result(id, {
         protocolVersion: supported.includes(String(params.protocolVersion)) ? params.protocolVersion : PROTOCOL,
-        capabilities: { tools: {}, resources: {} },
+        capabilities: { tools: {}, resources: {}, ...(params.protocolVersion === '2026-07-28' ? tasksCapability(env) : {}) },
         serverInfo: { name: 'tendriller', version: serviceIdentity(env).build.coreRelease },
         _meta: {
           'tendriller/service': serviceIdentity(env),
@@ -624,7 +757,7 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
     }
     if (method === 'server/discover') return result(id, {
       resultType: 'complete', supportedVersions: ['2026-07-28'],
-      capabilities: { tools: {}, resources: {} }, _meta: { 'tendriller/service': serviceIdentity(env) },
+      capabilities: { tools: {}, resources: {}, ...tasksCapability(env) }, _meta: { 'tendriller/service': serviceIdentity(env) },
     });
     if (method === 'ping') return result(id, {});
     if (method === 'tools/list') {
@@ -681,6 +814,13 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
       return complete(toolResult({ issuer: feed.issuer, keys: feed.keys, latest_seq: feed.latest_seq, broadcasts: feed.broadcasts }));
     }
     if (!principal) return challenge();
+
+    if (method === 'tasks/get' || method === 'tasks/cancel') {
+      fields(params, ['taskId'], ['taskId']);
+      const task = await openWaitTask(env, principal.grant, params.taskId);
+      if (!task) throw unknownTask();
+      return result(id, method === 'tasks/get' ? await pollWaitTask(env, req, principal, task) : await cancelWaitTask(env, req, principal, task));
+    }
 
     if (method === 'tools/call') {
       fields(params, ['name', 'arguments'], ['name']);
@@ -838,6 +978,10 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
         } finally {
           clearTimeout(timer);
         }
+      }
+      if (selected.name === WAIT_TOOL) {
+        const answer = await startWait(env, req, principal, args, clientOffersTasks(modern, _meta));
+        return answer.resultType === 'task' ? result(id, answer) : complete(answer);
       }
       const applicationId = string(args.applicationId, 64, APP_ID);
       const connected = await resolveConnection(env, principal.account, principal.grant, applicationId);
