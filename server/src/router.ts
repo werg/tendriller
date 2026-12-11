@@ -359,6 +359,8 @@ async function routeInner(
   if (page) {
     const isLogRoute = page.rest === "_tendril/log" || (page.rest !== null && page.rest.startsWith("_tendril/log/"));
     const logSub = isLogRoute && page.rest !== null ? (page.rest === "_tendril/log" ? "" : page.rest.slice("_tendril/log".length)) : "";
+    // An invalid log path is refused before the origin and preflight checks, so every method gets the same 404
+    if (isLogRoute && !LOG_SUB_PATH.test(logSub)) return errorResponse(404, "not_found", "Not found");
     const logCookieGated = isLogRoute && (
       logSub === "/attest" || logSub === "/openLog" || logSub === "/beginAdoption"
       || logSub === "/adoptRecords" || logSub === "/adoptCasNodes"
