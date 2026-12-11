@@ -7,7 +7,19 @@
 import quickJsWasmUrl from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import sqliteWasmUrl from '@chronolog/peer-session/sqlite-cas.wasm';
 import { isReducerWorkerScope } from '@chronolog/peer-session/worker';
-import { IndexedDbBytesStore, QuickJsSandbox, createBuiltinRuntime, fetchWasmModule, machineProvider, perfCounters, sqliteProvider } from '@chronolog/peer-session/log-service';
+import {
+  IndexedDbBytesStore,
+  LogApplicationSession,
+  MemoryBytesStore,
+  QuickJsSandbox,
+  createBuiltinRuntime,
+  createLog,
+  fetchWasmModule,
+  machineProvider,
+  openLogServiceHost,
+  perfCounters,
+  sqliteProvider,
+} from '@chronolog/peer-session/log-service';
 import { serveBrowserOwner } from '@tendriller/core/worker-owner';
 import { deviceLogIdentity, openLogPage, watchAccountRoles } from '@tendriller/core/log-page';
 import { forkExtensions } from '@tendriller/core/log-forks';
@@ -100,6 +112,146 @@ const workerBuiltins = () => (builtinRuntime ??= createBuiltinRuntime({
   providers: [sqliteProvider({ load: loadSqliteWasm }), machineProvider()],
 }));
 
+const CAS_REF_RE = /^cas:sha256-([0-9a-f]{64})$/u;
+const HEX_HASH_RE = /^[0-9a-f]{64}$/u;
+
+function collectCasHashes(value, out = new Set()) {
+  if (typeof value === 'string') {
+    const match = CAS_REF_RE.exec(value);
+    if (match) out.add(match[1]);
+    return out;
+  }
+  if (!value || typeof value !== 'object') return out;
+  if (Array.isArray(value)) {
+    for (const item of value) collectCasHashes(item, out);
+    return out;
+  }
+  for (const v of Object.values(value)) collectCasHashes(v, out);
+  return out;
+}
+
+/**
+ * Private, ephemeral in-memory Chronolog sandbox forked from a domain's live bindings and state.
+ * Gives any visitor (including unsigned-out readers on a public page) full local execution of
+ * Wasm OS / proc-tree / VFS reducers with zero writes to the shared log or host.
+ */
+function localSandboxExtensions({ app, identity, sandbox, builtins }) {
+  const sandboxes = new Map();
+  const prefetch = async value => {
+    const hashes = collectCasHashes(value);
+    if (hashes.size > 0) await app.session.fetchContent([...hashes]);
+  };
+  const openDomain = async domain => {
+    const regs = app.session.authority?.latest()?.registers;
+    const bindings = [...(regs?.bindings?.values() ?? [])].filter(b => b.domain === domain);
+    const domainSpec = app.genesis.domains.find(d => d.domain === domain);
+    const topics = [...new Set([...(domainSpec?.topics ?? []), ...bindings.map(b => b.topic)])];
+    if (topics.length === 0) throw new Error(`LOCAL_SANDBOX_UNKNOWN_DOMAIN:${domain}`);
+    const hashes = new Set();
+    for (const b of bindings) {
+      if (typeof b.module === 'string' && HEX_HASH_RE.test(b.module)) hashes.add(b.module);
+      for (const h of Object.values(b.imports ?? {})) {
+        if (typeof h === 'string' && HEX_HASH_RE.test(h)) hashes.add(h);
+      }
+      collectCasHashes(b.config, hashes);
+      const state = app.topic(b.topic);
+      collectCasHashes(state === undefined ? b.initialState : state, hashes);
+    }
+    if (hashes.size > 0) await app.session.fetchContent([...hashes]);
+    const localHost = openLogServiceHost({ identity, store: new MemoryBytesStore() });
+    const genesis = await createLog(localHost, {
+      creator: identity,
+      domains: [{ domain, label: 'public', isDefaultDomain: true, topics, order: 'authored' }],
+    });
+    const localApp = await LogApplicationSession.open({
+      host: localHost,
+      genesis,
+      identity,
+      store: new MemoryBytesStore(),
+      cas: app.cas,
+      builtins,
+      sandbox,
+      derive: { policy: { mode: 'execute' }, attest: false },
+      syncIntervalMs: 0,
+    });
+    await localApp.sync();
+    for (const b of bindings) {
+      const state = app.topic(b.topic);
+      const res = await localApp.session.bindTopic({
+        domain,
+        topic: b.topic,
+        module: b.module,
+        exportName: b.exportName,
+        imports: b.imports,
+        builtins: b.builtins,
+        initialState: state === undefined ? b.initialState : structuredClone(state),
+        ...(b.config !== undefined ? { config: b.config } : {}),
+      });
+      if (!res.ok) {
+        await localApp.close().catch(() => {});
+        throw new Error(`LOCAL_SANDBOX_BIND_FAILED:${b.topic}:${res.code}`);
+      }
+    }
+    await localApp.sync();
+    const branch = await localApp.branch({ domain, follow: false });
+    return { localApp, branch };
+  };
+  const get = domain => {
+    let promise = sandboxes.get(domain);
+    if (!promise) {
+      promise = openDomain(domain).catch(err => {
+        sandboxes.delete(domain);
+        throw err;
+      });
+      sandboxes.set(domain, promise);
+    }
+    return promise;
+  };
+  const closeDomain = async domain => {
+    const prev = sandboxes.get(domain);
+    sandboxes.delete(domain);
+    if (!prev) return;
+    const opened = await prev.catch(() => null);
+    await opened?.branch?.close?.().catch(() => {});
+    await opened?.localApp?.close?.().catch(() => {});
+  };
+  return {
+    methods: {
+      'sandbox.submit': async ({ domain = 'os', updates = [], authorTimeMs, assumes } = {}) => {
+        await prefetch(updates);
+        const { branch } = await get(domain);
+        const res = await branch.submit({
+          updates,
+          ...(authorTimeMs !== undefined ? { authorTimeMs } : {}),
+          ...(assumes !== undefined ? { assumes } : {}),
+        });
+        return { factId: res.factId, accepted: res.accepted, outcomes: res.outcomes, states: res.states };
+      },
+      'sandbox.query': async ({ domain = 'os', topic, input } = {}) => {
+        const { branch } = await get(domain);
+        return branch.query(topic, input);
+      },
+      'sandbox.state': async ({ domain = 'os', topic } = {}) => {
+        const { branch } = await get(domain);
+        return branch.topicState(topic);
+      },
+      'sandbox.reset': async ({ domain = 'os' } = {}) => {
+        await closeDomain(domain);
+        return { ok: true };
+      },
+    },
+    access: {
+      'sandbox.submit': 'read',
+      'sandbox.query': 'read',
+      'sandbox.state': 'read',
+      'sandbox.reset': 'read',
+    },
+    async close() {
+      await Promise.all([...sandboxes.keys()].map(closeDomain));
+    },
+  };
+}
+
 /**
  * Start the page's dedicated browser owner Worker: it opens the page's log application session
  * (`openLogPage`) over the profile's IndexedDB store and serves it to the tab. SQL and machine
@@ -115,6 +267,7 @@ export function servePageWorker({
   extensions: extra = null,
   configUrl = './configuration.json',
   derive = undefined, builders, compute,
+  localSandbox = false,
 } = {}) {
   return serveBrowserOwner({
     async load({ signal, configuration: inlineConfig }) {
@@ -175,15 +328,16 @@ export function servePageWorker({
             // Direct links to other members (a call's media): signed and signalled here, connected by the tab
             const peers = createLogPeerLinks(opened.app, { open: (peer, options) => connectLogPeer(opened.app, { peer, ...options }) });
             const rtc = logPeerExtensions(peers);
-            const owned = { methods: { ...page.methods, ...forks.methods, ...releases.methods, ...branches.methods, ...rtc.methods, ...loading.methods }, access: { ...page.access, ...forks.access, ...releases.access, ...branches.access, ...rtc.access, ...loading.access },
+            const local = localSandbox ? localSandboxExtensions({ app: opened.app, identity: opened.identity, sandbox, builtins }) : null;
+            const owned = { methods: { ...page.methods, ...forks.methods, ...releases.methods, ...branches.methods, ...rtc.methods, ...loading.methods, ...(local?.methods ?? {}) }, access: { ...page.access, ...forks.access, ...releases.access, ...branches.access, ...rtc.access, ...loading.access, ...(local?.access ?? {}) },
               subscribe: emit => { const stopPage = page.subscribe(emit), stopRtc = rtc.subscribe(emit), stopLoading = loading.subscribe(emit); return () => { stopPage(); stopRtc(); stopLoading(); }; } };
             // A template's own owner methods (Home's recovery), beside the page's
-            const more = extra ? extra({ app: opened.app, identity: opened.identity, base: pageApiBase(configuration), configuration }) : null;
+            const more = extra ? extra({ app: opened.app, identity: opened.identity, base: pageApiBase(configuration), configuration, sandbox, builtins }) : null;
             return {
               session: opened.app,
               extensions: more ? { ...owned, methods: { ...owned.methods, ...more.methods }, access: { ...owned.access, ...more.access } } : owned,
               onWake() { void opened.app.sync().catch(() => {}); if (forks.follower && opened.app.can('admin')) void forks.follower.follow().catch(() => {}); },
-              async close() { stopRoles(); stopFollowing(); loading.close(); await peers.close(); await forks.follower?.close().catch(() => {}); store.close?.(); },
+              async close() { stopRoles(); stopFollowing(); loading.close(); await local?.close?.().catch(() => {}); await peers.close(); await forks.follower?.close().catch(() => {}); store.close?.(); },
             };
           } catch (error) {
             store.close?.();

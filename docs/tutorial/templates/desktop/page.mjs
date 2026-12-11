@@ -40,7 +40,8 @@ const boot = async () => {
     mail: [],
     sudo: [],
   };
-  const canWrite = () => member || Boolean(names?.guestWrites);
+  const signedIn = () => member || Boolean(names?.signedIn);
+  const canWrite = () => signedIn() && (member || Boolean(names?.guestWrites));
   const shortWho = () => (names?.displayName || names?.account || tabId).slice(0, 14);
 
   // Unified bidirectional Tendriller <-> chronolog-os bridge
@@ -53,10 +54,93 @@ const boot = async () => {
     actorLabel: shortWho(),
   });
 
-  // Per-client ephemeral windows live strictly in this browser tab (0 log writes!)
+  // Per-client ephemeral windows & zero-sign-in local sandbox procs (0 log writes!)
   const localWindows = new Map();
+  let localSandboxBranch = null;
+  let localProcs = {};
   let localFocusedId = null;
+  let forceTour = false;
+  let autoDemoStarted = false;
   const mounted = new Map();
+
+  function openWorkerSandboxBranch(domain = 'os') {
+    const pending = [];
+    return {
+      domain,
+      shared: false,
+      isWorkerSandbox: true,
+      get pending() { return pending; },
+      submit: async submission => {
+        const res = await session.extensions.call('sandbox.submit', [{ domain, ...submission }]);
+        if (res?.accepted) pending.push({ factId: res.factId, submission, outcomes: res.outcomes });
+        return res;
+      },
+      query: (topic, input) => session.extensions.call('sandbox.query', [{ domain, topic, input }]),
+      topicState: topic => session.extensions.call('sandbox.state', [{ domain, topic }]),
+      publish: async () => { throw new Error('Sign in to publish changes to the shared log'); },
+      close: async () => {},
+    };
+  }
+
+  async function ensureLocalSandboxBranch() {
+    if (!localSandboxBranch) localSandboxBranch = openWorkerSandboxBranch('os');
+    return localSandboxBranch;
+  }
+
+  async function submitLocalProc(command, args) {
+    const branch = await ensureLocalSandboxBranch();
+    const runOne = async (cmd, cmdArgs) => {
+      const res = await branch.submit({
+        updates: [{ topic: PROCS_TOPIC, command: cmd, input: { command: cmd, arguments: cmdArgs } }],
+      });
+      if (!res.accepted) {
+        const reason = res.outcomes?.find(o => o.outcome !== 'accepted')?.reason ?? 'local_proc_refused';
+        throw new Error(reason);
+      }
+      const listed = await branch.query(PROCS_TOPIC, { query: 'list', arguments: {} }).catch(() => null);
+      localProcs = listed?.procs ?? res.states?.[PROCS_TOPIC]?.procs ?? localProcs;
+      return res;
+    };
+    const res = await runOne(command, args);
+    const pid = args?.pid;
+    if (pid && command !== 'fork') {
+      for (let i = 0; i < 8 && localProcs[pid]?.status === 'yielded'; i++) {
+        await runOne('step', { pid });
+      }
+    }
+    syncWindows();
+    renderStatus();
+    return res;
+  }
+
+  const localJob = {
+    spawn: ({ pid, descriptorRef, tty = null, maxFuel = 4_000_000, quantumFuel = 2_000_000, args = [], env = {} }) => submitLocalProc('spawn', {
+      pid,
+      descriptorRef,
+      lifecycle: 'resident',
+      ...(tty ? { tty } : {}),
+      ...(args.length ? { args } : {}),
+      ...(Object.keys(env).length ? { env } : {}),
+      halt: { mode: 'quantum', fuelPolicy: 'per-transition', maxFuel, quantumFuel },
+      permissions: { compute: 'writers', deliver: 'writers', signal: 'writers', fork: 'writers' },
+      entry: '_start',
+      wasi: true,
+    }),
+    deliver: (pid, { kind = 'message', data, step = true } = {}) => submitLocalProc('deliver', {
+      pid,
+      kind,
+      data: typeof data === 'string' ? data : JSON.stringify(data),
+      step,
+    }),
+    signal: (pid, signal = 'SIGINT', { step = true } = {}) => submitLocalProc('signal', { pid, signal, step }),
+    resize: (pid, cols, rows, { step = true } = {}) => submitLocalProc('resize', { pid, cols, rows, step }),
+    fork: (pid, childPid) => submitLocalProc('fork', { pid, childPid }),
+    kill: pid => submitLocalProc('signal', { pid, signal: 'SIGKILL', step: true }),
+  };
+
+  const procOf = win => (win?.isLocal ? localProcs[win.pid] : snapshot.procs?.[win?.pid]);
+  const jobFor = win => (win?.isLocal ? localJob : os.job);
+  const refreshFor = win => (win?.isLocal ? Promise.resolve() : live.refresh());
 
   const desktop = $('desktop');
   const winListEl = $('win-list');
@@ -213,8 +297,15 @@ const boot = async () => {
   async function forkProcWindow(win) {
     if (!win.pid) return;
     const childPid = `${win.pid.split('-f')[0]}-f${crypto.randomUUID().slice(0, 4)}`;
-    const childWinId = `win-${childPid}`;
-    await os.job.fork(win.pid, childPid);
+    const childWinId = win.isLocal ? `local-${childPid}` : `win-${childPid}`;
+    await jobFor(win).fork(win.pid, childPid);
+    if (win.isLocal) {
+      openLocalWorkspaceApp(childWinId, `${win.appName || win.kind}:${childPid} (sandbox fork)`, win.kind, {
+        appName: win.appName,
+        pid: childPid,
+      });
+      return;
+    }
     await live.refresh();
     await wmCommand('openWindow', {
       id: childWinId,
@@ -278,13 +369,13 @@ const boot = async () => {
     let cwd = '/mnt/shared';
     let branch = null;
     const ensureBranch = async () => {
-      if (!branch) branch = await session.branch({ domain: 'os' });
+      if (!branch) branch = canWrite() ? await session.branch({ domain: 'os' }) : openWorkerSandboxBranch('os');
       return branch;
     };
     const updatePublishBadge = () => {
       if (!publishBtn) return;
       const n = branch?.pending?.length ?? 0;
-      publishBtn.hidden = !win.isLocal || n === 0;
+      publishBtn.hidden = !win.isLocal || !canWrite() || n === 0;
       publishBtn.textContent = `Publish (${n})`;
     };
     if (publishBtn) {
@@ -388,19 +479,19 @@ const boot = async () => {
       keyBuf = '';
       clearTimeout(keyTimer);
       keyTimer = null;
-      await os.job.deliver(win.pid, { kind: 'stdin', data: chunk, step: true }).catch(() => {});
-      await live.refresh();
+      await jobFor(win).deliver(win.pid, { kind: 'stdin', data: chunk, step: true }).catch(() => {});
+      await refreshFor(win);
     };
     const term = createTerminalWidget(body, {
       mode: 'tui',
       rawKeys: true,
       historyKey: `desktop-tui:${configuration.pageId}:${win.pid}`,
-      placeholder: win.appName === 'tui-edit'
+      placeholder: win.appName === 'tui-edit' || win.appName === 'kilo'
         ? 'Type directly in terminal (arrows, Ctrl+S save) or command (a <line>, open /mnt/shared/notes.txt, w)…'
         : 'Type directly in terminal or command (help, set k v, calc 6 * 7, count, theme cyan)…',
       prompt: () => `${win.pid}>`,
       onRawData: data => {
-        if (!canWrite()) return;
+        if (!win.isLocal && !canWrite()) return;
         keyBuf += data;
         if (data.includes('\r') || data.includes('\n') || data.startsWith('\x1b') || data === '\x13' || data === '\x11') {
           void flushRawKeys();
@@ -410,24 +501,24 @@ const boot = async () => {
         }
       },
       onInterrupt: async () => {
-        await os.job.signal(win.pid, 'SIGINT', { step: true }).catch(() => {});
-        await live.refresh();
+        await jobFor(win).signal(win.pid, 'SIGINT', { step: true }).catch(() => {});
+        await refreshFor(win);
       },
       onResize: ({ cols, rows }) => {
-        if (!canWrite() || localFocusedId !== win.id) return;
-        const cur = snapshot.procs?.[win.pid]?.tty;
+        if ((!win.isLocal && !canWrite()) || localFocusedId !== win.id) return;
+        const cur = procOf(win)?.tty;
         if (cur && cur.cols === cols && cur.rows === rows) return;
-        void os.job.resize(win.pid, cols, rows, { step: true }).then(() => live.refresh()).catch(() => {});
+        void jobFor(win).resize(win.pid, cols, rows, { step: true }).then(() => refreshFor(win)).catch(() => {});
       },
       onSubmit: async line => {
-        await os.job.deliver(win.pid, { kind: 'stdin', data: `${line}\n`, step: true });
-        await live.refresh();
+        await jobFor(win).deliver(win.pid, { kind: 'stdin', data: `${line}\n`, step: true });
+        await refreshFor(win);
       },
     });
     let lastLen = -1;
     return {
       update() {
-        const proc = snapshot.procs?.[win.pid];
+        const proc = procOf(win);
         if (!proc) return;
         const text = proc.stdout ?? '';
         if (text.length !== lastLen) {
@@ -455,19 +546,23 @@ const boot = async () => {
       appName: win.appName || 'canvas-paint',
       authorLabel: shortWho(),
       onCursor: cursor => {
-        if (!session.signals?.available) return;
+        if (win.isLocal || !session.signals?.available) return;
         const now = Date.now();
         if (cursor && now - lastCursorSent < 45) return;
         lastCursorSent = now;
         void session.signals.send(cursorTopic, { from: tabId, label: shortWho(), cursor }).catch(() => {});
       },
       onAction: async action => {
-        await os.job.deliver(win.pid, { kind: 'message', data: action, step: true });
-        await live.refresh();
+        try {
+          await jobFor(win).deliver(win.pid, { kind: 'message', data: action, step: true });
+          await refreshFor(win);
+        } catch (err) {
+          console.error('[canvas action failed]', win.pid, action?.type, err);
+        }
       },
     });
     const scrubber = createHistoryScrubber(body, (frame, proc) => view.update(frame, proc));
-    if (session.signals?.available) {
+    if (!win.isLocal && session.signals?.available) {
       void (async () => {
         try {
           for await (const sig of session.signals.subscribe({ topics: [cursorTopic], signal: cursorAc.signal })) {
@@ -480,23 +575,23 @@ const boot = async () => {
     }
     return {
       update() {
-        const proc = snapshot.procs?.[win.pid];
+        const proc = procOf(win);
         if (proc?.frame && scrubber.record(proc.frame, proc)) {
           view.update(proc.frame, proc);
         }
-        // Fallback browser timer for autonomous life-sim Play mode when no background agent is running.
-        if (win.appName === 'life-sim' && proc?.status === 'waiting' && Number(proc.nextDeadlineMs) > 0 && canWrite()) {
+        // Fallback browser timer for autonomous life-sim Play mode (local sandbox or browser-only without agent).
+        if (win.appName === 'life-sim' && proc?.status === 'waiting' && Number(proc.nextDeadlineMs) > 0 && (win.isLocal || canWrite())) {
           const playKey = `${proc.step}:${proc.nextDeadlineMs}`;
           if (playKey !== lastPlayKey) {
             lastPlayKey = playKey;
             clearTimeout(playTimer);
             const expectedStep = proc.step;
-            const delay = Math.max(950, Number(proc.nextDeadlineMs) - Date.now() + 450);
+            const delay = win.isLocal ? 750 : Math.max(950, Number(proc.nextDeadlineMs) - Date.now() + 450);
             playTimer = setTimeout(async () => {
-              const cur = snapshot.procs?.[win.pid];
+              const cur = procOf(win);
               if (document.visibilityState !== 'visible' || !cur || cur.step !== expectedStep || cur.status !== 'waiting' || !cur.nextDeadlineMs) return;
-              await os.job.deliver(win.pid, { kind: 'message', data: { action: 'tick' }, step: true }).catch(() => {});
-              await live.refresh();
+              await jobFor(win).deliver(win.pid, { kind: 'message', data: { action: 'tick' }, step: true }).catch(() => {});
+              await refreshFor(win);
             }, delay);
           }
         } else if (playTimer) {
@@ -525,8 +620,8 @@ const boot = async () => {
 
     const renderer = createChronologView(host, {
       onAction: async ({ action, payload }) => {
-        await os.job.deliver(win.pid, { kind: 'message', data: { action, ...payload }, step: true });
-        await live.refresh();
+        await jobFor(win).deliver(win.pid, { kind: 'message', data: { action, ...payload }, step: true });
+        await refreshFor(win);
       },
     });
     const showFrame = (frame, proc) => {
@@ -538,7 +633,7 @@ const boot = async () => {
     let lastSig = '';
     return {
       update() {
-        const proc = snapshot.procs?.[win.pid];
+        const proc = procOf(win);
         if (!proc?.frame) return;
         const sig = `${proc.step ?? 0}:${proc.ramRoot ?? ''}:${proc.frame.count ?? 0}`;
         if (sig === lastSig) return;
@@ -636,10 +731,13 @@ const boot = async () => {
     body.replaceChildren(pad);
     return {
       update() {
-        const procs = Object.values(snapshot.procs ?? {});
+        const procs = [
+          ...Object.values(snapshot.procs ?? {}).map(p => ({ ...p, isLocal: false })),
+          ...Object.values(localProcs).map(p => ({ ...p, isLocal: true })),
+        ];
         const rows = procs.map(p => {
           const tr = document.createElement('tr');
-          for (const val of [String(p.pid ?? ''), String(p.status ?? ''), String(p.step ?? 0), String(p.waitReason ?? '—')]) {
+          for (const val of [String(p.pid ?? '') + (p.isLocal ? ' (local)' : ''), String(p.status ?? ''), String(p.step ?? 0), String(p.waitReason ?? '—')]) {
             const td = document.createElement('td');
             td.textContent = val;
             tr.appendChild(td);
@@ -650,10 +748,10 @@ const boot = async () => {
             const forkBtn = document.createElement('button');
             forkBtn.type = 'button'; forkBtn.textContent = 'Fork';
             const kind = p.frame?.format === 'chronolog-view/v1' ? 'view' : p.frame ? 'canvas' : 'tui';
-            forkBtn.onclick = () => void forkProcWindow({ pid: p.pid, kind });
+            forkBtn.onclick = () => void forkProcWindow({ pid: p.pid, kind, isLocal: p.isLocal });
             const killBtn = document.createElement('button');
             killBtn.type = 'button'; killBtn.textContent = 'Kill';
-            killBtn.onclick = () => void os.job.kill(p.pid).then(() => live.refresh());
+            killBtn.onclick = () => void (p.isLocal ? localJob : os.job).kill(p.pid).then(() => (p.isLocal ? null : live.refresh()));
             cell.append(forkBtn, ' ', killBtn);
           }
           return tr;
@@ -674,7 +772,8 @@ const boot = async () => {
     desktop.classList.toggle('layout-focus', layout === 'focus');
     $('layout-toggle').textContent = layout === 'focus' ? 'Layout: Focus' : 'Layout: Split';
     if ($('follow-toggle')) $('follow-toggle').textContent = followPeers ? 'Follow: On' : 'Follow: Off';
-    $('empty-hint').hidden = all.length > 0;
+    $('empty-hint').hidden = all.length > 0 && !forceTour;
+    if ($('close-tour')) $('close-tour').hidden = all.length === 0;
     winCountEl.textContent = String(all.length);
 
     winListEl.replaceChildren(...all.map(win => {
@@ -732,7 +831,7 @@ const boot = async () => {
           publishBtn.dataset.action = 'publish';
         }
         let forkBtn = null;
-        if (!win.isLocal && (win.kind === 'tui' || win.kind === 'canvas' || win.kind === 'view') && win.pid) {
+        if ((win.kind === 'tui' || win.kind === 'canvas' || win.kind === 'view') && win.pid) {
           forkBtn = document.createElement('button');
           forkBtn.type = 'button';
           forkBtn.textContent = 'Fork';
@@ -779,10 +878,10 @@ const boot = async () => {
         else if (win.kind === 'markdown-studio') controller = createMarkdownStudio(body, {
           os,
           initialPath: win.path || '/shared/notes.txt',
-          onOpenInTuiEdit: canWrite() && snapshot.wm?.apps?.['tui-edit']
+          onOpenInTuiEdit: snapshot.wm?.apps?.['tui-edit']
             ? async filePath => {
-              const pid = await launchProcApp('tui-edit', { kind: 'tui', tty: { cols: 80, rows: 24, raw: true } });
-              if (pid) await os.job.deliver(pid, { kind: 'stdin', data: `open /mnt${filePath}\n`, step: true }).catch(() => {});
+              const launched = await launchProcApp('tui-edit', { kind: 'tui', tty: { cols: 80, rows: 24, raw: true } });
+              if (launched?.pid) await (launched.isLocal ? localJob : os.job).deliver(launched.pid, { kind: 'stdin', data: `open /mnt${filePath}\n`, step: true }).catch(() => {});
             }
             : null,
         });
@@ -802,40 +901,100 @@ const boot = async () => {
 
   function renderStatus() {
     const statusEl = $('status');
-    const signed = member || Boolean(names?.signedIn);
+    const signed = signedIn();
+    const sandboxPill = $('sandbox-pill');
+    if (sandboxPill) sandboxPill.hidden = canWrite();
     if (!signed && signInUrl) {
       const a = document.createElement('a');
       a.href = signInUrl; a.textContent = 'Sign in'; a.style.color = 'var(--accent)';
-      statusEl.replaceChildren(a, ' · read-only');
+      statusEl.replaceChildren(a, ' · sandbox mode');
     } else {
-      const procCount = Object.keys(snapshot.procs ?? {}).length;
+      const procCount = Object.keys(snapshot.procs ?? {}).length + Object.keys(localProcs).length;
       const winCount = (snapshot.wm?.list?.length ?? 0) + localWindows.size;
       statusEl.textContent = `${shortWho()} · ${winCount} win · ${procCount} proc${procCount === 1 ? '' : 's'}`;
     }
-    const disabled = !canWrite();
     const apps = snapshot.wm?.apps ?? {};
-    $('open-studio').disabled = disabled;
-    $('open-data').disabled = disabled || !apps['data-explorer'];
-    $('open-shared-shell').disabled = disabled;
-    $('open-tui').disabled = disabled || !apps['tui-repl'];
-    $('open-tui-edit').disabled = disabled || !apps['tui-edit'];
-    $('open-canvas').disabled = disabled || !apps['canvas-paint'];
-    $('open-life').disabled = disabled || !apps['life-sim'];
-    $('open-editor').disabled = disabled;
+    const bindAppBtn = (id, appName, optional = false) => {
+      const btn = $(id);
+      if (!btn) return;
+      const present = Boolean(apps[appName]);
+      if (optional) btn.hidden = !present;
+      // Playable immediately even signed out (runs on local ephemeral session.branch)!
+      btn.disabled = !present;
+    };
+    bindAppBtn('open-canvas', 'canvas-paint');
+    bindAppBtn('open-life', 'life-sim');
+    bindAppBtn('open-data', 'data-explorer');
+    bindAppBtn('open-tui', 'tui-repl');
+    bindAppBtn('open-tui-edit', 'tui-edit');
+    bindAppBtn('open-chip8', 'chip8', true);
+    bindAppBtn('open-calc', 'calc-grid', true);
+    bindAppBtn('open-diagram', 'canvas-diagram', true);
+    bindAppBtn('open-kilo', 'kilo', true);
+
+    $('open-studio').disabled = false;
+    $('open-shared-shell').disabled = !canWrite();
+    $('open-editor').disabled = !canWrite();
     $('layout-toggle').disabled = false;
+
+    const lockBtn = $('demo-lock-toggle');
+    const resetBtn = $('demo-reset');
+    if (lockBtn && resetBtn) {
+      lockBtn.hidden = !member;
+      resetBtn.hidden = !member;
+      lockBtn.textContent = snapshot.wm?.demoLock ? '🔒 Demo Locked' : '🔓 Demo Unlocked';
+      lockBtn.classList.toggle('on', Boolean(snapshot.wm?.demoLock));
+    }
   }
 
-  async function launchProcApp(appName, { kind, tty = null }) {
+  async function launchProcApp(appName, { kind, tty = null, forceLocal = false }) {
     const appSpec = snapshot.wm?.apps?.[appName];
     if (!appSpec) return null;
+    forceTour = false;
     const prefix = appName.split('-')[0];
     const pid = `${prefix}-${crypto.randomUUID().slice(0, 5)}`;
+    const isLocal = forceLocal || !canWrite();
+    if (isLocal) {
+      const id = `local-${pid}`;
+      try {
+        await localJob.spawn({ pid, descriptorRef: appSpec.descriptorRef, tty });
+        openLocalWorkspaceApp(id, `${appName}:${pid} (sandbox)`, kind, { appName, pid });
+        return { pid, isLocal: true };
+      } catch (err) {
+        console.error('[sandbox launch failed]', appName, err);
+        $('status').textContent = `Sandbox error: ${err?.message ?? err}`;
+        return null;
+      }
+    }
     const id = `win-${pid}`;
     localFocusedId = id;
     await os.job.spawn({ pid, descriptorRef: appSpec.descriptorRef, tty });
     await live.refresh();
     await wmCommand('openWindow', { id, title: `${appName}:${pid}`, kind, appName, pid });
-    return pid;
+    return { pid, isLocal: false };
+  }
+
+  async function launchDemoWorkspace() {
+    forceTour = false;
+    const apps = snapshot.wm?.apps ?? {};
+    if (apps['canvas-paint']) {
+      const launched = await launchProcApp('canvas-paint', { kind: 'canvas' });
+      if (launched?.pid) {
+        const job = launched.isLocal ? localJob : os.job;
+        await job.deliver(launched.pid, { kind: 'message', data: { type: 'circle', x: 180, y: 150, r: 46, color: '#f59e0b', label: 'Chronolog' }, step: true }).catch(() => {});
+        await job.deliver(launched.pid, { kind: 'message', data: { type: 'line', x1: 230, y1: 150, x2: 430, y2: 150, color: '#22d3ee', width: 3 }, step: true }).catch(() => {});
+        if (!launched.isLocal) await live.refresh();
+      }
+    }
+    if (apps['life-sim']) {
+      const launched = await launchProcApp('life-sim', { kind: 'canvas' });
+      if (launched?.pid) {
+        const job = launched.isLocal ? localJob : os.job;
+        await job.deliver(launched.pid, { kind: 'message', data: { type: 'pulsar' }, step: true }).catch(() => {});
+        if (!launched.isLocal) await live.refresh();
+      }
+    }
+    openLocalWorkspaceApp(`local-sh-${crypto.randomUUID().slice(0, 6)}`, 'shell (ephemeral local branch)', 'terminal');
   }
 
   function openLocalWorkspaceApp(id, title, kind, extra = {}) {
@@ -858,12 +1017,18 @@ const boot = async () => {
   }
 
   $('open-studio').onclick = () => {
+    forceTour = false;
+    if (!canWrite()) {
+      openLocalWorkspaceApp('local-agent-studio', 'Agent Studio (Local Preview)', 'agent-studio');
+      return;
+    }
     const id = 'win-agent-studio';
     localFocusedId = id;
     void wmCommand('openWindow', { id, title: 'Agent Studio (Live Edits & Preview)', kind: 'agent-studio' });
   };
   $('open-data').onclick = () => void launchProcApp('data-explorer', { kind: 'view' });
   $('open-local-shell').onclick = () => {
+    forceTour = false;
     const id = `local-sh-${crypto.randomUUID().slice(0, 6)}`;
     localWindows.set(id, { id, title: 'shell (ephemeral local branch)', kind: 'terminal' });
     localFocusedId = id;
@@ -871,23 +1036,30 @@ const boot = async () => {
     renderStatus();
   };
   $('open-shared-shell').onclick = () => {
+    forceTour = false;
     const id = `sh-${crypto.randomUUID().slice(0, 6)}`;
     localFocusedId = id;
     void wmCommand('openWindow', { id, title: 'shell (os/desktop)', kind: 'terminal' });
   };
   $('open-tui').onclick = () => void launchProcApp('tui-repl', { kind: 'tui', tty: { cols: 80, rows: 24, raw: true } });
   $('open-tui-edit').onclick = () => void launchProcApp('tui-edit', { kind: 'tui', tty: { cols: 80, rows: 24, raw: true } });
+  if ($('open-kilo')) $('open-kilo').onclick = () => void launchProcApp('kilo', { kind: 'tui', tty: { cols: 80, rows: 24, raw: true } });
   $('open-canvas').onclick = () => void launchProcApp('canvas-paint', { kind: 'canvas' });
   $('open-life').onclick = () => void launchProcApp('life-sim', { kind: 'canvas' });
-  $('open-sqlite').onclick = () => openLocalWorkspaceApp('local-sqlite', 'SQLite Studio (/pkg/sqlite3)', 'sqlite-studio');
-  $('open-git').onclick = () => openLocalWorkspaceApp('local-git', 'CAS Git Viewer (/shared/app)', 'git-viewer');
-  $('open-markdown').onclick = () => void openFileInWorkspace('/shared/notes.txt');
+  if ($('open-chip8')) $('open-chip8').onclick = () => void launchProcApp('chip8', { kind: 'canvas' });
+  if ($('open-calc')) $('open-calc').onclick = () => void launchProcApp('calc-grid', { kind: 'canvas' });
+  if ($('open-diagram')) $('open-diagram').onclick = () => void launchProcApp('canvas-diagram', { kind: 'canvas' });
+  $('open-sqlite').onclick = () => { forceTour = false; openLocalWorkspaceApp('local-sqlite', 'SQLite Studio (/pkg/sqlite3)', 'sqlite-studio'); };
+  $('open-git').onclick = () => { forceTour = false; openLocalWorkspaceApp('local-git', 'CAS Git Viewer (/shared/app)', 'git-viewer'); };
+  $('open-markdown').onclick = () => { forceTour = false; void openFileInWorkspace('/shared/notes.txt'); };
   $('open-editor').onclick = () => {
+    forceTour = false;
     const id = `ed-${crypto.randomUUID().slice(0, 6)}`;
     localFocusedId = id;
     void wmCommand('openWindow', { id, title: 'Code & Build (Oxc Wasm)', kind: 'editor', path: '/shared/app/page.tsx' });
   };
   $('open-procs').onclick = () => {
+    forceTour = false;
     openLocalWorkspaceApp('local-procs', 'Process Manager (procs)', 'procs');
   };
   $('layout-toggle').onclick = () => {
@@ -899,6 +1071,32 @@ const boot = async () => {
       followPeers = !followPeers;
       syncWindows();
     };
+  }
+  if ($('open-tour')) {
+    $('open-tour').onclick = () => {
+      forceTour = !forceTour;
+      syncWindows();
+    };
+  }
+  if ($('close-tour')) {
+    $('close-tour').onclick = () => {
+      forceTour = false;
+      syncWindows();
+    };
+  }
+  if ($('launch-demo')) $('launch-demo').onclick = () => void launchDemoWorkspace();
+  if ($('tour-palette')) $('tour-palette').onclick = () => void openPalette();
+  for (const card of document.querySelectorAll('[data-tour-launch]')) {
+    card.addEventListener('click', () => {
+      const target = card.getAttribute('data-tour-launch');
+      if (target) $(`open-${target}`)?.click();
+    });
+  }
+  if ($('demo-lock-toggle')) {
+    $('demo-lock-toggle').onclick = () => void wmCommand('setDemoLock', { lockLiveApp: !snapshot.wm?.demoLock }).catch(() => {});
+  }
+  if ($('demo-reset')) {
+    $('demo-reset').onclick = () => void wmCommand('resetDemo', {}).catch(() => {});
   }
 
   // --- Quick Command Palette (Ctrl+K / Cmd+K) & Ctrl/Cmd+1..9 window switcher ---
@@ -921,7 +1119,12 @@ const boot = async () => {
       { cat: 'App', label: 'TUI Edit (VT100 Editor)', hint: 'wasm', run: () => $('open-tui-edit').click(), disabled: $('open-tui-edit').disabled },
       { cat: 'App', label: 'Canvas Paint (O(1) CoW Fork)', hint: 'wasm', run: () => $('open-canvas').click(), disabled: $('open-canvas').disabled },
       { cat: 'App', label: 'Game of Life (Deterministic Canvas)', hint: 'wasm', run: () => $('open-life').click(), disabled: $('open-life').disabled },
+      { cat: 'App', label: 'CHIP-8 Emulator (RLE1 Bitmap + Fork)', hint: 'wasm', run: () => $('open-chip8')?.click(), disabled: !$('open-chip8') || $('open-chip8').hidden || $('open-chip8').disabled },
+      { cat: 'App', label: 'Calc Grid (Spreadsheet + Formulas)', hint: 'wasm', run: () => $('open-calc')?.click(), disabled: !$('open-calc') || $('open-calc').hidden || $('open-calc').disabled },
+      { cat: 'App', label: 'Canvas Diagram (Nodes & Arrows)', hint: 'wasm', run: () => $('open-diagram')?.click(), disabled: !$('open-diagram') || $('open-diagram').hidden || $('open-diagram').disabled },
+      { cat: 'App', label: 'Kilo Terminal Code Editor', hint: 'wasm', run: () => $('open-kilo')?.click(), disabled: !$('open-kilo') || $('open-kilo').hidden || $('open-kilo').disabled },
       { cat: 'App', label: 'Process Manager (procs)', hint: 'local', run: () => $('open-procs').click() },
+      { cat: 'Demo', label: 'Launch Live Demo Workspace (Canvas + Life + Shell)', hint: '1-click', run: () => void launchDemoWorkspace() },
       { cat: 'Layout', label: `Switch Layout -> ${localLayout === 'focus' ? 'Split Grid' : 'Single Focus'}`, hint: 'local', run: () => $('layout-toggle').click() },
       { cat: 'Layout', label: `Toggle Peer Follow (${followPeers ? 'On' : 'Off'})`, hint: 'signals', run: () => $('follow-toggle')?.click() },
     ].filter(i => !i.disabled);
@@ -1022,6 +1225,11 @@ const boot = async () => {
       syncWindows();
       renderInbox();
       renderStatus();
+      const wantAutoDemo = Boolean(configuration.params?.demoMode) || new URLSearchParams(location.search).get('demo') === '1';
+      if (wantAutoDemo && !autoDemoStarted && Object.keys(snapshot.wm?.apps ?? {}).length > 0 && (snapshot.wm?.list?.length ?? 0) === 0 && localWindows.size === 0) {
+        autoDemoStarted = true;
+        void launchDemoWorkspace();
+      }
     }
   });
 

@@ -137,6 +137,7 @@ test('Desktop WM E2E: ephemeral local shell, multiplayer Asyncify TUI, multiplay
       await tab.locator('#status a', { hasText: 'Sign in' }).click();
       await chooseSeparateAccess(tab);
       await tab.waitForFunction(() => (
+        !document.querySelector('#status a') &&
         document.getElementById('open-tui')?.disabled === false &&
         document.getElementById('open-canvas')?.disabled === false &&
         document.getElementById('open-data')?.disabled === false &&
@@ -144,6 +145,36 @@ test('Desktop WM E2E: ephemeral local shell, multiplayer Asyncify TUI, multiplay
       ), null, { timeout: 90_000 });
       return tab;
     };
+
+    // 0. Zero-sign-in Local Sandbox proof: an anonymous visitor opens Canvas Paint, draws, and O(1) Forks with 0 log writes!
+    {
+      const anonCtx = await browser.newContext({ viewport: { width: 1280, height: 860 } });
+      contexts.push(anonCtx);
+      anonCtx.on('page', p => {
+        p.on('pageerror', e => logs.push(`[anon:pageerror] ${e.message}`));
+        p.on('console', m => { if (m.type() === 'error') logs.push(`[anon:console] ${m.text()}`); });
+      });
+      const anon = await anonCtx.newPage();
+      await anon.goto(w.publicUrl);
+      await anon.locator('#status a', { hasText: 'Sign in' }).waitFor({ timeout: 60_000 });
+      await anon.locator('#sandbox-pill:not([hidden])').waitFor({ timeout: 15_000 });
+      await anon.locator('.tour-hero h2', { hasText: 'A real multiplayer computer' }).waitFor({ timeout: 15_000 });
+      await anon.locator('#launch-demo').waitFor({ timeout: 15_000 });
+      await anon.waitForFunction(() => document.getElementById('open-canvas')?.disabled === false, null, { timeout: 60_000 });
+      await anon.locator('#open-canvas').click();
+      const anonCanvas = anon.locator('.wm-window.local[data-win-kind="canvas"]').first();
+      await anonCanvas.waitFor({ timeout: 60_000 });
+      await anonCanvas.locator('.canvas-meta', { hasText: '0 shapes · step 0' }).waitFor({ timeout: 60_000 });
+      const box = await anonCanvas.locator('canvas.canvas-surface').boundingBox();
+      await anon.mouse.move(box.x + 50, box.y + 50);
+      await anon.mouse.down();
+      await anon.mouse.move(box.x + 160, box.y + 110);
+      await anon.mouse.up();
+      await anonCanvas.locator('.canvas-meta', { hasText: '1 shape' }).waitFor({ timeout: 60_000 });
+      await anonCanvas.locator('button[data-action="fork"]').click();
+      await anon.waitForFunction(() => document.querySelectorAll('.wm-window.local[data-win-kind="canvas"]').length === 2, null, { timeout: 60_000 });
+      await anonCtx.close();
+    }
 
     const tabA = await openUser('ada', FIXTURE_OWNER.token, w.pageUrl);
     const tabB = await openUser('bob', BOB.token, w.publicUrl);
@@ -300,6 +331,8 @@ test('Desktop WM E2E: ephemeral local shell, multiplayer Asyncify TUI, multiplay
       for (const p of ctx.pages()) {
         const diag = await p.evaluate(() => ({
           status: document.getElementById('status')?.textContent ?? null,
+          canvasMeta: document.querySelector('.canvas-meta')?.textContent ?? null,
+          localWins: document.querySelectorAll('.wm-window.local').length,
           studioStatus: document.querySelector('.studio-status')?.textContent ?? null,
           cards: document.querySelectorAll('.proposal-card').length,
           studioProposalsHtml: document.querySelector('.studio-proposals')?.innerHTML?.slice(0, 400) ?? null,

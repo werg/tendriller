@@ -43,13 +43,59 @@
     button:disabled { opacity: .45; cursor: not-allowed; }
 
     #shell-layout {
-      display: grid; grid-template-columns: 232px 1fr; height: 100%; min-height: 0;
+      display: grid; grid-template-columns: 248px 1fr; height: 100%; min-height: 0;
     }
 
-    /* Sidebar window navigator */
+    /* Sidebar app dock & window navigator */
     #sidebar {
-      display: flex; flex-direction: column; gap: .6rem; padding: .65rem;
-      background: rgba(15, 23, 42, .72); border-right: 1px solid var(--line); overflow: auto;
+      display: flex; flex-direction: column; gap: .55rem; padding: .6rem;
+      background: rgba(15, 23, 42, .78); border-right: 1px solid var(--line); overflow: auto;
+    }
+    .dock-group { display: flex; flex-direction: column; gap: .28rem; }
+    .dock-grid { display: grid; grid-template-columns: 1fr 1fr; gap: .25rem; }
+    .dock-grid button {
+      padding: .3rem .42rem; font-size: 11.5px; text-align: left;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .tour-hero {
+      max-width: 820px; width: 100%; text-align: left;
+      background: rgba(17, 24, 39, .94); border: 1px solid var(--line); border-radius: 14px;
+      padding: 1.35rem 1.5rem; box-shadow: 0 20px 50px rgba(0,0,0,.42);
+      display: flex; flex-direction: column; gap: .85rem;
+    }
+    .tour-eyebrow {
+      align-self: flex-start; font-family: var(--mono); font-size: 10.5px; letter-spacing: .07em;
+      text-transform: uppercase; color: var(--accent); padding: .16rem .5rem;
+      border-radius: 999px; border: 1px solid rgba(245, 158, 11, .45); background: rgba(245, 158, 11, .1);
+    }
+    .tour-hero h2 { margin: 0; font-size: 1.32rem; line-height: 1.25; color: var(--ink); }
+    .tour-hero p { margin: 0; background: none; border: 0; padding: 0; max-width: none; color: var(--muted); font-size: 13.5px; }
+    .tour-why { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: .55rem; }
+    .tour-why-item {
+      padding: .6rem .72rem; border-radius: 10px;
+      border: 1px solid rgba(39, 52, 74, .9); background: rgba(8, 11, 18, .65);
+      display: flex; flex-direction: column; gap: .22rem;
+    }
+    .tour-why-item strong { color: var(--ink); font-size: 12.5px; }
+    .tour-why-item span { color: var(--muted); font-size: 11.8px; line-height: 1.38; }
+    .tour-section-label {
+      font-size: 10.5px; font-weight: 700; letter-spacing: .07em; text-transform: uppercase;
+      color: var(--cyan); margin-top: .15rem;
+    }
+    .tour-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: .5rem; }
+    .tour-card {
+      display: flex; flex-direction: column; gap: .25rem; padding: .65rem .75rem;
+      border-radius: 10px; border: 1px solid var(--line); background: var(--surface-2);
+      text-align: left; cursor: pointer;
+    }
+    .tour-card:hover { border-color: var(--accent); }
+    .tour-card strong { color: var(--ink); font-size: 12.5px; }
+    .tour-card span { color: var(--muted); font-size: 11.5px; line-height: 1.35; }
+    .tour-actions { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; }
+    .sandbox-pill {
+      font-family: var(--mono); font-size: 11px; padding: .16rem .45rem;
+      border-radius: 999px; border: 1px solid var(--cyan); color: var(--cyan);
+      background: rgba(34, 211, 238, .08);
     }
     .side-head {
       display: flex; align-items: center; justify-content: space-between;
@@ -180,37 +226,102 @@
 <body>
   <header id="topbar">
     <h1><span>🖥️</span><span id="title">Chronolog Workspace</span></h1>
-    <button type="button" id="open-studio" class="primary" disabled>+ Agent Studio</button>
-    <button type="button" id="open-data" class="primary" disabled>+ Data Explorer</button>
-    <button type="button" id="open-local-shell">+ Shell (Local)</button>
-    <button type="button" id="open-shared-shell" disabled>+ Shell (Shared)</button>
-    <button type="button" id="open-tui" disabled>+ TUI REPL</button>
-    <button type="button" id="open-tui-edit" disabled>+ TUI Edit</button>
-    <button type="button" id="open-canvas" disabled>+ Canvas Paint</button>
-    <button type="button" id="open-life" disabled>+ Game of Life</button>
-    <button type="button" id="open-sqlite">+ SQLite</button>
-    <button type="button" id="open-git">+ Git</button>
-    <button type="button" id="open-markdown">+ Markdown</button>
-    <button type="button" id="open-editor" disabled>+ Code &amp; Build</button>
-    <button type="button" id="open-procs">+ Procs</button>
-    <button type="button" id="open-palette" title="Quick Command Palette (Ctrl+K / Cmd+K)">⌘K Palette</button>
+    <button type="button" id="open-palette" class="primary" title="Quick Command Palette (Ctrl+K / Cmd+K)">⌘K Palette</button>
     <button type="button" id="layout-toggle" title="Toggle local Split/Focus layout (0 log facts)">Layout: Split</button>
     <button type="button" id="follow-toggle" title="Follow remote peer focus signals">Follow: Off</button>
+    <button type="button" id="open-tour" title="What you're looking at & 60-second interactive tour">✨ What is this?</button>
+    <button type="button" id="demo-lock-toggle" hidden title="Admin: lock live app promotion & /shared/app writes">🔓 Demo Unlocked</button>
+    <button type="button" id="demo-reset" hidden title="Admin: close unpinned windows & clear pending proposals">↻ Reset Demo</button>
     <span class="spacer"></span>
+    <span id="sandbox-pill" class="sandbox-pill" hidden>Local Sandbox</span>
     <span id="status">Opening…</span>
   </header>
   <div id="shell-layout">
     <aside id="sidebar">
-      <div class="side-head"><span>Windows</span><span id="win-count">0</span></div>
+      <div class="dock-group">
+        <div class="side-head"><span>Interactive Wasm</span></div>
+        <div class="dock-grid">
+          <button type="button" id="open-canvas" disabled>🎨 Canvas</button>
+          <button type="button" id="open-life" disabled>🧬 Life Sim</button>
+          <button type="button" id="open-data" disabled>📊 Data View</button>
+          <button type="button" id="open-tui" disabled>⌨️ TUI REPL</button>
+          <button type="button" id="open-tui-edit" disabled>📝 TUI Edit</button>
+          <button type="button" id="open-chip8" hidden disabled>🕹️ CHIP-8</button>
+          <button type="button" id="open-calc" hidden disabled>🧮 Calc Grid</button>
+          <button type="button" id="open-diagram" hidden disabled>🔀 Diagram</button>
+          <button type="button" id="open-kilo" hidden disabled>✏️ Kilo</button>
+        </div>
+      </div>
+      <div class="dock-group">
+        <div class="side-head"><span>Agent &amp; Dev</span></div>
+        <div class="dock-grid">
+          <button type="button" id="open-studio" class="primary">🤖 Studio</button>
+          <button type="button" id="open-editor" disabled>⚡ Code/Oxc</button>
+          <button type="button" id="open-sqlite">🗄️ SQLite</button>
+          <button type="button" id="open-git">🌿 CAS Git</button>
+          <button type="button" id="open-markdown">📄 Markdown</button>
+          <button type="button" id="open-procs">⚙️ Procs</button>
+        </div>
+      </div>
+      <div class="dock-group">
+        <div class="side-head"><span>Shell</span></div>
+        <div class="dock-grid">
+          <button type="button" id="open-local-shell">🐚 Local</button>
+          <button type="button" id="open-shared-shell" disabled>🌐 Shared</button>
+        </div>
+      </div>
+      <div class="side-head" style="margin-top:.25rem"><span>Windows</span><span id="win-count">0</span></div>
       <div id="win-list"></div>
-      <div class="side-head" style="margin-top:.5rem"><span>Live Presence</span></div>
+      <div class="side-head" style="margin-top:.35rem"><span>Live Presence</span></div>
       <div id="presence-list">No remote activity yet</div>
-      <div class="side-head" style="margin-top:.5rem"><span>Inbox &amp; Sudo</span><span id="inbox-count">0</span></div>
+      <div class="side-head" style="margin-top:.35rem"><span>Inbox &amp; Sudo</span><span id="inbox-count">0</span></div>
       <div id="inbox-list">No mail or sudo requests</div>
     </aside>
     <main id="desktop">
       <div id="empty-hint">
-        <p>Launch windows side-by-side or switch via the sidebar (or press <code>Ctrl+K</code> / <code>⌘K</code>) — <strong>Agent Studio</strong> (live branch-previewed agentic edits, direct VFS, CAS assets &amp; self-hosting Oxc preview), <strong>Data Explorer</strong> (native HTML <code>chronolog-view/v1</code> + SVG charts), <strong>SQLite Studio</strong> (<code>/pkg/sqlite3</code>), <strong>CAS Git Viewer</strong>, <strong>Markdown Split Preview</strong>, <strong>xterm.js Terminals &amp; TUIs</strong> (<code>tui-repl</code>, <code>tui-edit</code>), or <strong>Canvas Apps</strong> (<code>canvas-paint</code>, <code>life-sim</code> with O(1) CoW <strong>Fork</strong>).</p>
+        <div class="tour-hero">
+          <span class="tour-eyebrow">⚡ Zero-Server Multiplayer Computer</span>
+          <h2>A real multiplayer computer — running inside your browser tab.</h2>
+          <p>This isn't a remote desktop or a cloud VM streaming video. Real compiled WebAssembly binaries — a Rust POSIX shell, SQLite, ripgrep, Oxc TypeScript compiler, and interactive Canvas/TUI apps — execute locally in your browser Web Worker over a shared cryptographic CRDT log.</p>
+          <div class="tour-why">
+            <div class="tour-why-item">
+              <strong>🧠 No backend compute</strong>
+              <span>Every command and brushstroke runs locally (~15 ms). Peers sync tiny signed inputs and Merkle-hashed 4 KiB RAM checkpoints — never video pixels — and deterministically compute the exact same state.</span>
+            </div>
+            <div class="tour-why-item">
+              <strong>⏱️ Time-Travel &amp; O(1) Fork</strong>
+              <span>Scrub any live app backward through its history, or click <b>Fork</b> to split a parallel universe of its running RAM in O(1) without copying memory or interrupting anyone else.</span>
+            </div>
+            <div class="tour-why-item">
+              <strong>🔓 Play freely, zero sign-in</strong>
+              <span>Signed-out visitors run in a private local sandbox (nothing breaks, 0 shared log writes). Sign in to share live multiplayer windows, cursors, and 1-click Oxc Hot-Publish.</span>
+            </div>
+          </div>
+          <div class="tour-actions">
+            <button type="button" id="launch-demo" class="primary">✨ Launch Live Demo Workspace</button>
+            <button type="button" id="tour-palette">⌘K Command Palette</button>
+            <button type="button" id="close-tour" hidden>Back to Windows</button>
+          </div>
+          <div class="tour-section-label">Or jump straight into a 60-second demo</div>
+          <div class="tour-cards">
+            <button type="button" class="tour-card" data-tour-launch="canvas">
+              <strong>1. Draw, O(1) Fork &amp; Time-Travel</strong>
+              <span>Draw in Canvas Paint, click <b>Fork</b> to split its live Wasm RAM in O(1), then drag the Time-Travel slider back to step 0.</span>
+            </button>
+            <button type="button" class="tour-card" data-tour-launch="local-shell">
+              <strong>2. Zero-Server Wasm Shell</strong>
+              <span>Run <code>cat /etc/passwd</code>, <code>rg Edge /mnt/shared</code>, or <code>sqlite3</code> inside your browser Worker (~15 ms).</span>
+            </button>
+            <button type="button" class="tour-card" data-tour-launch="studio">
+              <strong>3. Self-Hosting Oxc Studio</strong>
+              <span>Edit this workspace's own UI, compile TS/JSX in Wasm via <code>/pkg/tendril-build</code>, inspect diffs, and 1-click Hot-Publish.</span>
+            </button>
+            <button type="button" class="tour-card" data-tour-launch="life">
+              <strong>4. Game of Life &amp; Multiplayer</strong>
+              <span>Stamp a Pulsar, hit <b>Play</b>, or open a second tab side-by-side to watch live cursors and instant state convergence.</span>
+            </button>
+          </div>
+        </div>
       </div>
     </main>
   </div>
