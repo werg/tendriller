@@ -22,6 +22,7 @@
     "contract:check": "node scripts/contract.mjs",
     "test:contract": "node --test contract/test/*.test.mjs",
     "test:collaboration": "node scripts/test-collaboration.mjs",
+    "test:desktop-peers": "node scripts/test-desktop-peers.mjs",
     "test:onboarding": "node --test scripts/test/onboarding.test.mjs",
     "test:first-app": "node scripts/test-first-app.mjs",
     "test:browser": "npm run build:artifacts && node scripts/test-browser.mjs",
@@ -64,9 +65,9 @@
     "bump:chronolog": "node scripts/bump-chronolog.mjs"
   },
   "devDependencies": {
-    "@chronolog/authority": "file:test/artifacts/chronolog-authority-f5c6b618.tgz",
-    "@chronolog/pack": "file:test/artifacts/chronolog-pack-f5c6b618.tgz",
-    "@chronolog/peer-session": "file:test/artifacts/chronolog-peer-session-f5c6b618.tgz",
+    "@chronolog/authority": "file:test/artifacts/chronolog-authority-59b7c6a5.tgz",
+    "@chronolog/pack": "file:test/artifacts/chronolog-pack-59b7c6a5.tgz",
+    "@chronolog/peer-session": "file:test/artifacts/chronolog-peer-session-59b7c6a5.tgz",
     "@chronolog/wasm-os": "file:test/artifacts/chronolog-wasm-os-0.7.0.tgz",
     "@chronolog/wasm-os-apps": "file:test/artifacts/chronolog-wasm-os-apps-0.6.0.tgz",
     "@chronolog/wasm-os-tools": "file:test/artifacts/chronolog-wasm-os-tools-0.6.0.tgz",
