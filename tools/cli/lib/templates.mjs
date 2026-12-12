@@ -668,7 +668,7 @@ export async function buildWorkspacePage(workspace, slug, { context, plan: suppl
       built: plan.source.output,
       source: plan.source,
       context: page,
-      build: { mode: plan.mode, encrypted: true, verifiable: false, encryptedFileCount: built.encryptedFiles.length },
+      build: { mode: plan.mode, encrypted: true, engine: built.receipt.engine, authority: built.receipt.authority, verifiable: false, encryptedFileCount: built.encryptedFiles.length },
     };
   }
   const { buildPageDirectory } = await import('./page-derivation.mjs');
@@ -747,6 +747,75 @@ async function initializePageSource(workspace, slug, { context, resolved, genesi
 }
 
 /**
+ * Attach to the running agent program when it holds this page open, or fall back to a transient
+ * native page-log session when no supervisor is running (`OWNER_UNREACHABLE`) or the page is not
+ * opened by the supervisor (`SUPERVISOR_PAGE_UNAVAILABLE`, e.g., agent-less / publish-only pages
+ * living in a shared workspace alongside active agent pages).
+ */
+export async function attachOrOpenPageSession(workspace, slug, page, options = {}) {
+  const { attachPage } = await import('./agent.mjs');
+  const waitMs = typeof options.waitMs === 'number' && options.waitMs >= 0 ? options.waitMs : 60_000;
+  const pollMs = typeof options.pollMs === 'number' && options.pollMs > 0 ? options.pollMs : 500;
+  const deadline = Date.now() + waitMs;
+  let noted = false;
+  while (true) {
+    try {
+      return await (options.attachPage ?? attachPage)(workspace, slug, options);
+    } catch (error) {
+      if (error?.code !== 'OWNER_UNREACHABLE' && error?.code !== 'SUPERVISOR_PAGE_UNAVAILABLE') throw error;
+      try {
+        const openNative = options.openNativePage ?? (await importSharedKitModule(workspace.root, 'native-page.mjs')).openNativePage;
+        const opened = await openNative(page, {});
+        return { session: opened.session, detach: () => opened.close() };
+      } catch (openErr) {
+        if (openErr?.code !== 'BYTES_STORE_IN_USE' || Date.now() >= deadline) throw openErr;
+        if (!noted) {
+          noted = true;
+          const note = `Waiting for agent service to finish opening "${slug}" (up to ${Math.max(1, Math.round(waitMs / 1000))}s)…\n`;
+          if (typeof options.onWait === 'function') options.onWait(note);
+          else process.stderr.write(note);
+        }
+        // Supervisor holds log.sqlite while finishing page startup; wait briefly and retry attachPage.
+        await new Promise(resolve => setTimeout(resolve, pollMs));
+        options.signal?.throwIfAborted();
+      }
+    }
+  }
+}
+
+/** Best-effort auto-checkpoint of domains past `minDelta` settled entries since their last checkpoint. */
+async function checkpointSessionIfDue(session, { domain = null, minDelta = 64 } = {}) {
+  if (typeof session?.extensions?.call !== 'function') return [];
+  if (minDelta > 0) {
+    const status = await session.extensions.call('log.checkpointStatus', []).catch(() => null);
+    if (!Array.isArray(status)) return [];
+    const due = status.filter(s => (!domain || s.domain === domain) && ((s.tip ?? 0) - (s.checkpointed ?? 0)) >= minDelta);
+    if (due.length === 0) return [];
+    const out = [];
+    for (const item of due) {
+      const published = await session.extensions.call('log.checkpoint', [item.domain]).catch(() => []);
+      if (Array.isArray(published)) out.push(...published);
+    }
+    return out;
+  }
+  return await session.extensions.call('log.checkpoint', domain ? [domain] : []);
+}
+
+/** Publish fresh domain checkpoint(s) for a workspace page so cold opens stay fast. */
+export async function checkpointWorkspacePage(workspace, slug, { context, domain = null, minDelta = 0, attach = null, signal } = {}) {
+  const page = context ?? await workspace.pageContext(slug, { signal });
+  const owned = typeof attach === 'function'
+    ? await attach(slug, page)
+    : await attachOrOpenPageSession(workspace, slug, page, { signal });
+  try {
+    const checkpoints = await checkpointSessionIfDue(owned.session, { domain, minDelta });
+    return { slug, id: page.id, checkpoints };
+  } finally {
+    await owned.detach();
+  }
+}
+
+/**
  * Sign and upload the built pages/<slug>/dist/ as the page's next `release`. A
  * release built from the page's source passes its `derivation` (and the live `session` that
  * carries the derivation node to peers and the host mirror).
@@ -777,19 +846,15 @@ export async function publishWorkspacePage(workspace, slug, { context, plan, sou
     ? await import(pathToFileURL(publishScript).href)
     : await importSharedKitModule(workspace.root, 'publish.mjs');
   // A page with a log takes its release as a fact on the log: through the running agent program
-  // when there is one, else through the page's log opened here.
+  // when there is one, else through a transient native log session opened here.
   const hasLog = !session && typeof page.host?.request === 'function' && typeof (await page.host.request('/log/page', { signal }))?.logId === 'string';
   const published = !hasLog ? await publishPage(page, options) : await (async () => {
-    const { attachPage } = await import('./agent.mjs');
-    let owned;
-    try { owned = await attachPage(workspace, slug, { signal }); }
-    catch (error) {
-      if (error?.code !== 'OWNER_UNREACHABLE') throw error;
-      const { openNativePage } = await importSharedKitModule(workspace.root, 'native-page.mjs');
-      const opened = await openNativePage(page, {});
-      owned = { session: opened.session, detach: () => opened.close() };
+    const owned = await attachOrOpenPageSession(workspace, slug, page, { signal });
+    try {
+      const res = await publishPage(page, { ...options, session: owned.session });
+      await checkpointSessionIfDue(owned.session, { minDelta: 64 }).catch(() => {});
+      return res;
     }
-    try { return await publishPage(page, { ...options, session: owned.session }); }
     finally { await owned.detach(); }
   })();
   if (derivation && published?.derivation !== derivation) {
@@ -821,6 +886,15 @@ async function readSessionPrivacyMeta(session) {
     } catch { /* fall back */ }
   }
   return { privateLog: null, paranoid: false, hasPublicShell: null };
+}
+
+// A connected auto build must know its log visibility before writing public files.
+function needsPrivateRelease(plan, target, privacy) {
+  if (target.encrypted) return true;
+  if (plan.mode !== 'bundle' || target.mode !== 'auto') return false;
+  if (privacy.privateLog === null)
+    throw failure('publication_privacy_unknown', 'Could not determine whether the connected log is private.');
+  return privacy.privateLog;
 }
 
 /** Resolve a group id or declared group label (`default`, 64-hex id, or label from `groups.status`), failing closed on unknown labels. */
@@ -894,6 +968,7 @@ async function publishEncryptedPlan(workspace, page, plan, { session, target, pr
     configuration: plan.params.configuration,
     params: plan.params.html?.params ?? {},
     publication: plan.publication ?? {},
+    sourceDerivation: derivation,
     paranoid,
   });
   const hasPublicShell = privacy.hasPublicShell ?? Boolean((await session.releases?.().catch(() => null))?.main?.files?.['shell.mjs']);
@@ -913,7 +988,8 @@ async function publishEncryptedPlan(workspace, page, plan, { session, target, pr
     derivation,
     runtime: 'tendriller-private-page-build/v1',
   });
-  return { ...published, build: { mode: 'encrypted-two-layer', group, branch, paranoid, publicShellUpdated: publishPublicShell } };
+  if (!paranoid) await checkpointSessionIfDue(session).catch(() => {});
+  return { ...published, build: { mode: 'encrypted-two-layer', engine: built.receipt.engine, authority: built.receipt.authority, group, branch, paranoid, publicShellUpdated: publishPublicShell } };
 }
 
 /** A throwaway CAS: a page log's release names no derivation, so its build inputs are kept nowhere. */
@@ -937,11 +1013,7 @@ export async function publishFromSource(workspace, slug, { session, repo, pageDi
   const target = publicationTarget(plan, { branch, group, mode: publicationMode });
   if (plan.mode !== 'external') {
     const privacy = await readSessionPrivacyMeta(session);
-    if (session && target.mode === 'auto' && plan.mode === 'bundle' && privacy.privateLog === null) {
-      throw failure('publication_privacy_unknown', 'Could not determine whether the connected log is private.');
-    }
-    const autoEncrypted = target.mode === 'auto' && plan.mode === 'bundle' && Boolean(session) && privacy.privateLog;
-    if (target.encrypted || autoEncrypted) {
+    if (target.encrypted || (session && needsPrivateRelease(plan, target, privacy))) {
       if (!session || !privacy.privateLog) {
         throw failure('encrypted_publication_unsupported', 'Encrypted publication requires a connected session on a private log.');
       }
@@ -1016,27 +1088,38 @@ export async function buildAndPublishWorkspacePage(workspace, slug, {
   const page = context ?? await workspace.pageContext(slug, { signal });
   const plan = await pageBuildPlan(workspace, slug, page);
   const target = publicationTarget(plan, { branch, group, mode });
-  if (target.encrypted) {
-    const { withSession } = await import('./session.mjs');
-    const attachOwner = attach ?? (async (ref, options) => {
-      const { attachPage } = await import('./agent.mjs');
-      try { return await attachPage(workspace, ref, options); }
-      catch (error) {
-        if (error?.code !== 'OWNER_UNREACHABLE') throw error;
-        const { openNativePage } = await importSharedKitModule(workspace.root, 'native-page.mjs');
-        const opened = await openNativePage(page, {});
-        return { session: opened.session, detach: () => opened.close() };
-      }
-    });
-    return withSession(options => attachOwner(slug, options), ({ session }) =>
-      timed(timings, 'publish', () => publishEncryptedWorkspacePage(workspace, slug, {
-        plan, context: page, session, branch: target.branch, group: target.group, derivation, skipPublicShell, signal,
-      })), { signal });
+  const publishStandard = async session => {
+    const built = await timed(timings, 'build', () => buildWorkspacePage(workspace, slug, { context: page, plan, sandbox, signal }));
+    return timed(timings, 'publish', () => publishWorkspacePage(workspace, slug, {
+      context: page, plan, source: built.source, session, branch, group, publicationMode: mode, signal,
+    }));
+  };
+  // The generic encrypted shell cannot replace a custom Worker with app-specific extensions.
+  const automatic = plan.mode === 'bundle' && target.mode === 'auto' &&
+    (!plan.params.workerEntry || plan.publication.genericWorker === true);
+  if (!target.encrypted) {
+    if (!automatic) return publishStandard();
+    // A browser-first page has no log yet. Publish its initial bootstrap as before.
+    if (!attach) {
+      const connected = typeof page.host?.request === 'function' && (await page.host.request('/log/page', { signal }))?.logId;
+      if (!connected) return publishStandard();
+    }
   }
-  const built = await timed(timings, 'build', () => buildWorkspacePage(workspace, slug, { context: page, plan, sandbox, signal }));
-  return timed(timings, 'publish', () => publishWorkspacePage(workspace, slug, {
-    context: page, plan, source: built.source, branch, group, publicationMode: mode, signal,
-  }));
+  const { withSession } = await import('./session.mjs');
+  const attachOwner = attach ?? ((ref, options) => attachOrOpenPageSession(workspace, ref, page, options));
+  return withSession(options => attachOwner(slug, options), async ({ session }) => {
+    const privacy = await readSessionPrivacyMeta(session);
+    if (!needsPrivateRelease(plan, target, privacy)) {
+      const result = await publishStandard(session);
+      await checkpointSessionIfDue(session).catch(() => {});
+      return result;
+    }
+    if (sandbox === true && privacy.privateLog)
+      throw failure('encrypted_sandbox_unsupported', 'The sandbox directory builder cannot produce an encrypted release. Omit --sandbox to use the private bundle builder.');
+    return timed(timings, 'publish', () => publishEncryptedPlan(workspace, page, plan, {
+      session, target, privacy, skipPublicShell, derivation,
+    }));
+  }, { signal });
 }
 
 /**
@@ -1046,7 +1129,7 @@ export async function buildAndPublishWorkspacePage(workspace, slug, {
  * A session page (`session`) gets its slug and title from the session and is reused when the
  * same session asks again.
  */
-export async function createPageFromTemplate(workspace, { template: name, preset, slug, params: raw = {}, session, name: pageName, icon, themeColor, subdomain, agentHandle: pageAgentHandle, agentBio: pageAgentBio, repoRoot: givenRepoRoot, genesis = {}, publish = true, signal } = {}) {
+export async function createPageFromTemplate(workspace, { template: name, preset, slug, params: raw = {}, session, name: pageName, icon, themeColor, subdomain, agentHandle: pageAgentHandle, agentBio: pageAgentBio, publishOnly = false, repoRoot: givenRepoRoot, genesis = {}, publish = true, signal } = {}) {
   const timings = {}, started = performance.now();
   const effectiveRepo = givenRepoRoot ?? session?.repo ?? detectRepoRoot();
   const template = await loadTemplate(workspace.root, name, { repoRoot: effectiveRepo, preset });
@@ -1078,8 +1161,11 @@ export async function createPageFromTemplate(workspace, { template: name, preset
     if (present.length) throw failure('page_folder_not_empty', `pages/${slug}/ already holds page source; choose another slug or continue that page.`);
   }
   const title = pageName ?? (template.manifest.page.name ? fillPattern(template.manifest.page.name, params) : '') ?? '';
+  const hasAgentModule = existsSync(join(template.codeDirectory, 'agent.mjs'));
+  const grantRole = (publishOnly || !hasAgentModule) ? 'operator' : undefined;
   const page = await timed(timings, 'create', () => workspace.createPage(slug, {
     name: (title || template.manifest.title).slice(0, 200),
+    ...(grantRole ? { role: grantRole } : {}),
     ...(subdomain ? { subdomain } : {}),
     ...((icon ?? template.manifest.page.icon ?? template.manifest.icon) ? { icon: icon ?? template.manifest.page.icon ?? template.manifest.icon } : {}),
     ...((themeColor ?? template.manifest.page.themeColor) ? { theme_color: themeColor ?? template.manifest.page.themeColor } : {}),

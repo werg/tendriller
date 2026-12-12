@@ -34,6 +34,7 @@ import { passkeyBroker } from "./passkey-broker";
 import { CORS_HEADERS, errorResponse, json, readBody, readJson, toErrorResponse, withCors } from "./http";
 import { escapeHtml, landingPage } from "./inject";
 import { etagMatches } from "./immutable-cache";
+import { handlePublicCasChunk } from "./cas-cache";
 import { BROADCAST_ID_RE, TENDRIL_ID_RE } from "./ids";
 import { agentPlatformHtml, agentPlatformIndexHtml, agentPlatformIndexMd, agentPlatformMd } from "./agent-platforms";
 import { internalHeaders, routeAgentApi } from "./agents";
@@ -315,6 +316,10 @@ async function routeInner(
     return routeAdministration(req, env, url);
   }
 
+  const rootCasChunk = /^\/_tendril\/cas\/(sha256-[0-9a-fA-F]+)$/.exec(path);
+  if (rootCasChunk) {
+    return handlePublicCasChunk(req, env, rootCasChunk[1]!, context);
+  }
   if (publicRead && rootRuntime) return runtimeAsset(env, req, rootRuntime[1], rootRuntime[2], context);
   if (publicRead && rootSdk && !rootSdk[1].split("/").includes("..")) {
     const res = await runtimeAsset(env, req, runtimeRelease.id, `sdk/${rootSdk[1]}`, context);

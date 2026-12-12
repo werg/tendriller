@@ -145,6 +145,12 @@
             "dashboard"
           ]
         },
+        "role": {
+          "enum": [
+            "participant",
+            "operator"
+          ]
+        },
         "application": {
           "type": "object",
           "properties": {
