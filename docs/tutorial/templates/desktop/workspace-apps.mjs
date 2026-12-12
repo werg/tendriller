@@ -967,9 +967,9 @@ export function createPackageManager(container, {
   chipsRow.append(chipsLabel);
   const quickSpecs = [
     { eco: 'npm', spec: 'marked', sample: `node -e "import { marked } from 'marked'; console.log(marked('# Hello from Chronolog!'))"` },
-    { eco: 'npm', spec: 'ms', sample: `node -e "import ms from 'ms'; console.log('2 days =', ms('2 days'), 'ms')"` },
-    { eco: 'pip', spec: 'tabulate', sample: `py -c "from tabulate import tabulate; print(tabulate([['Chronolog','Wasm'],['P2P','CAS']], headers=['Layer','Engine']))"` },
-    { eco: 'pip', spec: 'jinja2', sample: `py -c "import jinja2; print(jinja2.Template('Hello {{ who }}!').render(who='Chronolog'))"` },
+    { eco: 'npm', spec: 'mitt', sample: `node -e "import mitt from 'mitt'; const b = mitt(); b.on('hi', x => console.log('Event:', x)); b.emit('hi', 'Chronolog P2P')"` },
+    { eco: 'pip', spec: 'asciichartpy', sample: `py -c "import asciichartpy as a; print(a.plot([1, 4, 2, 7, 5, 9, 6], {'height': 5}))"` },
+    { eco: 'pip', spec: 'six', sample: `py -c "import six; print('six', six.__version__, 'py3=', six.PY3)"` },
   ];
   const sampleByPkg = new Map(quickSpecs.map(q => [`${q.eco}:${q.spec}`, q.sample]));
   const installStatus = document.createElement('div');
