@@ -172,28 +172,46 @@ export function createOsBridge(session, {
     }
   };
 
-  /** Write multiple VFS files in size-bounded consensus batches (<= 48 KiB/op) and verify acceptance. */
+  /** Write multiple VFS files in size-bounded consensus batches (<= 44 KiB/op) and verify acceptance.
+   * Any single file larger than 30 KiB raw bytes is automatically chunked into `writeFile` + `append`
+   * operations using raw byte slices (UTF-8 safe) so every op stays strictly under 64 KiB wire limits. */
   const writeFiles = async entries => {
     if (!Array.isArray(entries) || entries.length === 0) return null;
     const normalized = entries.map(e => ({ ...e, path: normalizeVfsPath(e.path) }));
     await ensureParentDirs(normalized.map(e => e.path));
-    if (typeof session.submit === 'function') {
-      const MAX_BATCH_BYTES = 48 * 1024;
-      const MAX_BATCH_FILES = 16;
-      const updates = normalized.map(({ path, text, bytes, mediaType }) => {
+    const MAX_RAW_CHUNK = 30 * 1024;
+    const MAX_BATCH_BYTES = 44 * 1024;
+    const MAX_BATCH_FILES = 16;
+    const expandEntry = ({ path, text, bytes, mediaType }) => {
+      const rawBytes = bytes !== undefined
+        ? (bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes))
+        : TEXT_ENCODER.encode(String(text ?? ''));
+      const mime = mediaType ?? (bytes !== undefined ? 'application/octet-stream' : 'text/plain');
+      if (rawBytes.byteLength <= MAX_RAW_CHUNK) {
         const args = bytes !== undefined
-          ? {
-              path,
-              base64: bytesToBase64(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes)),
-              mediaType: mediaType ?? 'application/octet-stream',
-            }
-          : { path, text: String(text ?? ''), mediaType: mediaType ?? 'text/plain' };
+          ? { path, base64: bytesToBase64(rawBytes), mediaType: mime }
+          : { path, text: String(text ?? ''), mediaType: mime };
         const approxBytes = (args.text?.length ?? args.base64?.length ?? 0) + path.length + 128;
-        return {
-          approxBytes,
-          update: { topic: vfsTopic, command: 'writeFile', input: { command: 'writeFile', arguments: args } },
-        };
-      });
+        return [{ approxBytes, update: { topic: vfsTopic, command: 'writeFile', input: { command: 'writeFile', arguments: args } } }];
+      }
+      const chunks = [];
+      for (let off = 0; off < rawBytes.byteLength; off += MAX_RAW_CHUNK) {
+        const slice = rawBytes.subarray(off, Math.min(rawBytes.byteLength, off + MAX_RAW_CHUNK));
+        const b64 = bytesToBase64(slice);
+        const cmd = off === 0 ? 'writeFile' : 'append';
+        const args = off === 0
+          ? { path, base64: b64, mediaType: mime }
+          : { path, base64: b64 };
+        chunks.push({
+          approxBytes: b64.length + path.length + 128,
+          update: { topic: vfsTopic, command: cmd, input: { command: cmd, arguments: args } },
+        });
+      }
+      return chunks;
+    };
+
+    if (typeof session.submit === 'function') {
+      const updates = normalized.flatMap(expandEntry);
       let last = null;
       let batch = [];
       let batchBytes = 0;
@@ -224,9 +242,10 @@ export function createOsBridge(session, {
     }
     let last = null;
     for (const e of normalized) {
-      last = e.bytes !== undefined
-        ? await file(e.path).writeBytes(e.bytes, { mediaType: e.mediaType })
-        : await file(e.path).writeText(e.text, { mediaType: e.mediaType });
+      for (const item of expandEntry(e)) {
+        const op = await session.write(vfsTopic, item.update.command, item.update.input);
+        last = await op.materialized();
+      }
     }
     return last;
   };
