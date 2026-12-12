@@ -209,7 +209,9 @@ test('closing queued operation views cancels their observers without late error 
 });
 
 test('control surfaces capture browser interactions and replay controlled inputs in a fresh renderer', async t => {
+  const { existsSync } = await import('node:fs');
   const { chromium } = await import('@playwright/test');
+  if (!existsSync(chromium.executablePath())) { t.skip('Playwright Chromium is not installed in headless check'); return; }
   const { createControlSurface } = await import('@chronolog/wasm-os/control-surface');
   const browser = await chromium.launch();
   t.after(() => browser.close());
@@ -288,7 +290,9 @@ test('control surfaces capture browser interactions and replay controlled inputs
 });
 
 test('control surfaces preserve repeated activations and fall back for oversized action commands', async t => {
+  const { existsSync } = await import('node:fs');
   const { chromium } = await import('@playwright/test');
+  if (!existsSync(chromium.executablePath())) { t.skip('Playwright Chromium is not installed in headless check'); return; }
   const { createControlSurface } = await import('@chronolog/wasm-os/control-surface');
   const browser = await chromium.launch();
   t.after(() => browser.close());
