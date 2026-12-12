@@ -159,6 +159,21 @@ async function bounded<T>(tasks: (() => Promise<T>)[], limit = SAVE_CONCURRENCY)
   return results;
 }
 
+const CORE_JSON_ASSETS = new Set(['configuration.json', 'manifest.json', 'importmap.json', 'tendril-boot.json']);
+
+/**
+ * Large or optional app data payloads (such as CAD/Qt/Freedoom/puzzle JSON shards or assets
+ * marked `lazy: true`) are cached on first demand instead of eagerly during Service Worker
+ * publication precache so they never starve critical cold-boot network traffic.
+ */
+function isLazyPublicationAsset(asset: PublicationAsset & { lazy?: boolean; bytes?: number }): boolean {
+  if (asset.lazy === true) return true;
+  const baseName = asset.path.split('/').pop() ?? asset.path;
+  if (asset.path.endsWith('.json') && !CORE_JSON_ASSETS.has(baseName)) return true;
+  if (typeof asset.bytes === 'number' && asset.bytes > 256 * 1024 && !/\.(?:html?|m?js|css|wasm)$/iu.test(asset.path)) return true;
+  return false;
+}
+
 async function savePublication(publication: PublicationManifest, selection?: number, branch?: string | null, updateDefaultLatest = true): Promise<void> {
   if (!validManifest(publication)) throw new Error("Invalid publication manifest");
   const meta = await readRegistry();
@@ -176,7 +191,9 @@ async function savePublication(publication: PublicationManifest, selection?: num
   if (!Array.isArray(runtime.resources) || !runtime.resources.every(validResource)) throw new Error("Invalid runtime resource manifest");
   await cache.put(runtimeURL, runtimeResponse);
   await bounded([
-    ...publication.assets.map(asset => () => saveAsset(cache, absolute(encodePublicationPath(asset.path), absolute(publication.base)), asset, publication)),
+    ...publication.assets
+      .filter(asset => !isLazyPublicationAsset(asset as PublicationAsset & { lazy?: boolean; bytes?: number }))
+      .map(asset => () => saveAsset(cache, absolute(encodePublicationPath(asset.path), absolute(publication.base)), asset, publication)),
     ...runtime.assets.filter((asset: PublicationAsset & { preload?: boolean }) => asset.preload === true).map((asset: PublicationAsset) => () => saveAsset(cache, absolute(encodePublicationPath(asset.path), absolute(publication.runtime.base)), asset, publication)),
   ]);
   if (!meta.complete.includes(publication.id)) meta.complete.push(publication.id);
@@ -529,6 +546,17 @@ async function staticAsset(event: FetchEvent): Promise<Response> {
   try {
     networkResponse = await fetchRetrying(event.request);
     if (networkResponse.ok || (networkResponse.status !== 404 && networkResponse.status !== 410 && !TRANSIENT_STATUS(networkResponse.status))) {
+      // Lazily verify & retain on-demand publication assets in Cache Storage after first fetch.
+      if (networkResponse.ok && !noStore(networkResponse) && matchedPubAsset && typeof matchedPubAsset.asset.sha256 === "string" && matchedPubAsset.asset.sha256) {
+        const expectedSha = matchedPubAsset.asset.sha256;
+        const targetCache = matchedPubAsset.cache;
+        const copy = networkResponse.clone();
+        event.waitUntil((async () => {
+          try {
+            if (await digest(copy) === expectedSha) await targetCache.put(url, copy);
+          } catch { /* best-effort lazy retention */ }
+        })());
+      }
       return networkResponse;
     }
   } catch (err) { networkError = err; }

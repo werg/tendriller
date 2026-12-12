@@ -1132,8 +1132,14 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
     const toRestore = pageLogToRestore(tendril);
     // A team's page or Home: catch up with a roster change its Home did not take yet
     if (principal?.accountId) catchUpTeamRoster(tendril);
+    // Inline the log genesis directly into /page to save the separate genesisOf cold-boot round trip.
+    let genesisWire: string | null = null;
+    if (logId !== null) {
+      try { genesisWire = encodeLogWire(await logServiceHost(tendril).service.genesisOf(logId)); } catch { /* restoreLogId / missing store handled downstream */ }
+    }
     return json({
       logId,
+      ...(genesisWire !== null ? { genesisWire } : {}),
       // The log the host lost: a device that holds its history restores it (session/log-page.mjs)
       ...(toRestore !== null ? { restoreLogId: toRestore } : {}),
       // The log its administrators deleted last: a device that kept it does not bring it back
@@ -1245,8 +1251,8 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
   const method = subPath.slice(1) as LogServiceMethod;
   // Validate route & HTTP method BEFORE calling logServiceHost() so bogus requests never allocate an identity row.
   if (!LOG_SERVICE_ALLOWED.has(method)) return wire(404, { error: `LOG_METHOD_UNKNOWN: ${method}` });
-  // A public domain's pull or immutable content read may be a GET, which the page's router and browsers cache (`pullByGet`)
-  if (req.method !== 'POST' && !(req.method === 'GET' && (method === 'pullAfter' || method === 'getContent'))) return wire(405, { error: 'LOG_METHOD_NOT_ALLOWED: use POST' });
+  // A public domain's pull, immutable statement, or immutable content read may be a GET (`pullByGet`)
+  if (req.method !== 'POST' && !(req.method === 'GET' && (method === 'pullAfter' || method === 'getContent' || method === 'getStatement'))) return wire(405, { error: 'LOG_METHOD_NOT_ALLOWED: use POST' });
 
   if (OWNER_METHODS.has(method)) {
     // A page has one log, which its signed-in owner opens, or adopts page by page from another
