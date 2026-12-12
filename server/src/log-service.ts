@@ -1,3 +1,4 @@
+import { forSignalSocket } from '../../contract/signal-delivery.mjs';
 // The page's Chronolog log service (`/_tendril/log/*` on a page origin, `/log/*` in its Durable
 // Object). It is `@chronolog/peer-session/log-service` as is: one `LogService` per page over a
 // store in this object's SQLite. Each call's writes land in one synchronous batch, and a woken
@@ -269,7 +270,7 @@ async function pushSignal(tendril: Tendril, host: LogServiceHost, logId: string,
   for (const ws of tendril.ctx.getWebSockets(SIGNAL_TAG)) {
     if (ws.readyState !== WebSocket.READY_STATE_OPEN) continue;
     const state = signalSocketState(tendril, ws);
-    if (state === null || state.logId !== logId || signal.from === state.signerHex || (signal.to !== null && signal.to !== state.signerHex)) continue;
+    if (state === null || state.logId !== logId || !forSignalSocket(signal, state.signerHex)) continue;
     // A listener removed since it connected hears nothing more
     if (!(await host.service.canReadLog(logId, state.signerHex).catch(() => false))) { closeLogSignalSocket(tendril, ws, 4003, 'Signal access revoked'); continue; }
     try { ws.send(encodeLogWire({ ring: state.ring, cursor: signal.seq, signals: [signal] })); } catch { /* closing */ }
@@ -288,7 +289,7 @@ export async function handleLogSignalMessage(tendril: Tendril, ws: WebSocket, me
     const request = decodeLogWire(typeof message === 'string' ? message : new TextDecoder().decode(message)) as Parameters<LogServiceHost['service']['authorizeSignalWatch']>[0];
     const answer = await logServiceHost(tendril).service.authorizeSignalWatch(request);
     writeSocketAttachment(tendril, ws, { kind: SIGNAL_TAG, logId: request.logId, signerHex: answer.signerHex, ring: answer.ring } satisfies SignalSocketState);
-    ws.send(encodeLogWire({ ring: answer.ring, cursor: answer.cursor, signals: answer.signals }));
+    ws.send(encodeLogWire({ ring: answer.ring, cursor: answer.cursor, signals: answer.signals.filter(item => forSignalSocket(item, answer.signerHex)) }));
   } catch (err) {
     try { ws.send(encodeLogWire({ error: err instanceof Error ? err.message : String(err) })); } catch { /* gone */ }
     closeLogSignalSocket(tendril, ws, 1008, 'Signal watch refused');
@@ -1244,8 +1245,8 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
   const method = subPath.slice(1) as LogServiceMethod;
   // Validate route & HTTP method BEFORE calling logServiceHost() so bogus requests never allocate an identity row.
   if (!LOG_SERVICE_ALLOWED.has(method)) return wire(404, { error: `LOG_METHOD_UNKNOWN: ${method}` });
-  // A public domain's pull may be a GET, which the page's router and browsers cache (`pullByGet`)
-  if (req.method !== 'POST' && !(req.method === 'GET' && method === 'pullAfter')) return wire(405, { error: 'LOG_METHOD_NOT_ALLOWED: use POST' });
+  // A public domain's pull or immutable content read may be a GET, which the page's router and browsers cache (`pullByGet`)
+  if (req.method !== 'POST' && !(req.method === 'GET' && (method === 'pullAfter' || method === 'getContent'))) return wire(405, { error: 'LOG_METHOD_NOT_ALLOWED: use POST' });
 
   if (OWNER_METHODS.has(method)) {
     // A page has one log, which its signed-in owner opens, or adopts page by page from another
