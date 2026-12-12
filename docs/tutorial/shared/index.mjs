@@ -24,6 +24,8 @@ export { createTunnelClient, mountTunnelPreview, previewOriginForTunnel, watchTu
 export { createChronologView } from './helpers/view-renderer.mjs';
 export { createXtermTerminal, createXtermTerminal as createTerminalWidget } from './helpers/xterm-terminal.mjs';
 export { createCodeEditor, languageFromPath } from './helpers/code-editor.mjs';
+export { createLocalLlmServer } from './helpers/local-llm-server.mjs';
+export { installNpmPackage, installPypiPackage, parseTar, parseZip } from './helpers/pkg-registry.mjs';
 export { createCanvasAppView, drawDisplayList } from './helpers/canvas-view.mjs';
 export { createVfsBridge } from './helpers/vfs-bridge.mjs';
 export { observeAdmission } from './connection.mjs';

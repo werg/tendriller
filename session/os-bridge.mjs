@@ -306,6 +306,7 @@ export function createOsBridge(session, {
   /** Auto mode submits only writes; a matching submit reuses the simulation's execution. */
   const run = async (cmd, {
     cwd = '/mnt/shared',
+    env = null,
     mode = 'auto',
     branch = null,
     json = false,
@@ -314,8 +315,9 @@ export function createOsBridge(session, {
   } = {}) => {
     if (!['auto', 'ephemeral', 'commit'].includes(mode)) throw new Error(`Unknown OS run mode: ${mode}`);
     const operationId = `os.run.${crypto.randomUUID()}`;
+    const envOpt = env && typeof env === 'object' && Object.keys(env).length > 0 ? { env } : {};
     const buildUpdates = topics => [
-      { topic, command: 'run', input: { command: { cmd: String(cmd), cwd }, ...(topics.length ? { writes: topics } : {}) } },
+      { topic, command: 'run', input: { command: { cmd: String(cmd), cwd, ...envOpt }, ...(topics.length ? { writes: topics } : {}) } },
       ...[vfsTopic, ...topics].map(target => ({ topic: target, command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic } } })),
     ];
     const isCrossDomainOrUnknown = err => /CROSS_DOMAIN_WRITE|UNKNOWN_TOPIC/u.test(String(err?.message ?? err));
@@ -454,6 +456,22 @@ export function createOsBridge(session, {
         command: 'deliver',
         arguments: { pid, kind, data: typeof data === 'string' ? data : JSON.stringify(data), step },
       },
+    }], { attest }),
+    flushVfs: async () => {
+      try {
+        await procSubmit([{
+          topic: vfsTopic,
+          command: 'applyFrom',
+          input: { command: 'applyFrom', arguments: { topic: procTopic } },
+        }], { attest: false });
+      } catch (err) {
+        if (!String(err?.message ?? err).includes('nothing_to_apply')) throw err;
+      }
+    },
+    step: (pid, { attest = true } = {}) => procSubmit([{
+      topic: procTopic,
+      command: 'step',
+      input: { command: 'step', arguments: { pid } },
     }], { attest }),
     resize: (pid, cols, rows, { step = true, attest = true } = {}) => procSubmit([{
       topic: procTopic,

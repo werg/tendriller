@@ -1,3 +1,4 @@
+import { connectLocalApps, mountLocalApp } from './local-apps.mjs';
 import { openBrowserOwner } from '@tendriller/core/browser-owner';
 import { createOsBridge } from '@tendriller/core/os-bridge';
 import { createLiveView } from '@chronolog/peer-session/browser';
@@ -7,13 +8,14 @@ import { untilLocalOpen } from '@tendriller/kit/helpers/page-element';
 import { createChronologView } from '@tendriller/kit/helpers/view-renderer';
 import { createTerminalWidget } from '@tendriller/kit/helpers/xterm-terminal';
 import { createCodeEditor } from '@tendriller/kit/helpers/code-editor';
+import { installNpmPackage, installPypiPackage } from '@tendriller/kit/helpers/pkg-registry';
 import { mountPageForks } from '@tendriller/kit/helpers/forks-view';
 import { closeDesktopDock, mountDesktopDock } from './dock.mjs';
 import { desktopProcessViews } from './process-views.mjs';
 import { mountProcessScrubber } from './scrubber.mjs';
 import { renderDesktopInbox } from './inbox.mjs';
 import { createAgentStudio } from './agent-studio.mjs';
-import { createFileExplorer, createGitViewer, createMarkdownStudio, createSqliteStudio } from './workspace-apps.mjs';
+import { createFileExplorer, createGitViewer, createMarkdownStudio, createPackageManager, createSqliteStudio } from './workspace-apps.mjs';
 
 const $ = id => document.getElementById(id);
 const OS_TOPIC = 'os/desktop';
@@ -124,7 +126,7 @@ const boot = async () => {
   }
 
   const localJob = {
-    spawn: ({ pid, descriptorRef, tty = null, maxFuel = 4_000_000, quantumFuel = 2_000_000, args = [], env = {} }) => submitLocalProc('spawn', {
+    spawn: ({ pid, descriptorRef, tty = null, maxFuel = 12_000_000, quantumFuel = 6_000_000, args = [], env = {} }) => submitLocalProc('spawn', {
       pid,
       descriptorRef,
       lifecycle: 'resident',
@@ -142,6 +144,9 @@ const boot = async () => {
       data: typeof data === 'string' ? data : JSON.stringify(data),
       step,
     }),
+    flushVfs: () => submitLocalProcBatch([
+      { topic: 'vfs', command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic: PROCS_TOPIC } } },
+    ], null, false).catch(() => {}),
     deliverBatch: (pid, items) => submitLocalProcBatch(
       items.map(({ kind = 'message', data, step = true }) => ({
         topic: PROCS_TOPIC,
@@ -160,16 +165,23 @@ const boot = async () => {
   const jobFor = win => (win?.isLocal ? localJob : os.job);
   async function refreshProc(win) {
     if (!win || win.isLocal) return;
-    const view = await session.readView();
-    try {
-      const proc = await view.query(PROCS_TOPIC, { query: 'get', arguments: { pid: win.pid } }).catch(() => null);
-      if (proc && typeof proc === 'object') {
-        snapshot.procs = { ...snapshot.procs, [win.pid]: proc };
-        mounted.get(win.id)?.controller?.update?.();
-        return;
+    const readOne = async () => {
+      const view = await session.readView();
+      try {
+        return await view.query(PROCS_TOPIC, { query: 'get', pid: win.pid }).catch(() => null);
+      } finally {
+        view.release?.();
       }
-    } finally {
-      view.release?.();
+    };
+    let proc = await readOne();
+    for (let i = 0; i < 4 && proc?.status === 'yielded' && canWrite(); i++) {
+      await os.job.step(win.pid).catch(() => {});
+      proc = await readOne();
+    }
+    if (proc && typeof proc === 'object') {
+      snapshot.procs = { ...snapshot.procs, [win.pid]: proc };
+      mounted.get(win.id)?.controller?.update?.();
+      return;
     }
     await live.refresh();
   }
@@ -197,16 +209,21 @@ const boot = async () => {
   }
 
   const reportError = error => { $('status').textContent = error?.message ?? String(error); };
-  const renderInbox = () => renderDesktopInbox({
-    root: inboxEl, count: inboxCountEl, mail: snapshot.mail, sudo: snapshot.sudo,
-    canDecide: administrator, onError: reportError,
-    async decide(action, id) {
-      const op = await session.write('sudo', action, { command: action, arguments: { id } });
-      const done = await op.materialized();
-      if (done.outcome !== 'accepted') throw new Error(done.rejectionCode ?? 'Decision refused.');
-      await live.refresh();
-    },
-  });
+  const renderInbox = () => {
+    renderDesktopInbox({
+      root: inboxEl, count: inboxCountEl, mail: snapshot.mail, sudo: snapshot.sudo,
+      canDecide: administrator, onError: reportError,
+      async decide(action, id) {
+        const op = await session.write('sudo', action, { command: action, arguments: { id } });
+        const done = await op.materialized();
+        if (done.outcome !== 'accepted') throw new Error(done.rejectionCode ?? 'Decision refused.');
+        await live.refresh();
+      },
+    });
+    if ((snapshot.mail.length > 0 || snapshot.sudo.length > 0) && $('room-drawer')) {
+      $('room-drawer').open = true;
+    }
+  };
 
   const command = (topic, name, args) => ({ topic, command: name, input: { command: name, arguments: args } });
   async function submitShared(updates) {
@@ -360,7 +377,7 @@ const boot = async () => {
       onComplete: async prefix => {
         const lastSpace = prefix.lastIndexOf(' ');
         const token = prefix.slice(lastSpace + 1);
-        const candidates = new Set(['ls', 'cat', 'echo', 'mkdir', 'pwd', 'cd', 'git', 'chronolog', 'jq', 'sqlite3', 'rg', 'fd', 'clear', 'help']);
+        const candidates = new Set(['ls', 'cat', 'echo', 'mkdir', 'pwd', 'cd', 'git', 'chronolog', 'npm', 'pip', 'node', 'js', 'py', 'python', 'python3', 'jq', 'sqlite3', 'rg', 'fd', 'tree-sitter', 'wasm-tools', 'clear', 'help']);
         for (const name of Object.keys(snapshot.os?.packages ?? {})) candidates.add(name);
         try {
           const vfsPath = cwd.startsWith('/mnt') ? (cwd.slice(4) || '/') : '/';
@@ -378,8 +395,70 @@ const boot = async () => {
           term.appendBlock({ command: cmd, text: cwd, meta: 'cwd', promptLabel: beforePrompt });
           return;
         }
+        // Native browser-bridge `npm install <pkg...>` & `pip install <pkg...>` straight into CAS VFS!
+        const npmMatch = /^npm\s+(?:i|install|add)\s+(.+)$/u.exec(cmd);
+        if (npmMatch) {
+          const specs = npmMatch[1].split(/\s+/u).filter(tok => tok && !tok.startsWith('-'));
+          if (specs.length === 0) {
+            term.appendBlock({ command: cmd, text: 'Usage: npm install <package> [package2 ...]', error: true, meta: 'npm', promptLabel: beforePrompt });
+            return;
+          }
+          const lines = [];
+          let failed = false;
+          for (const spec of specs) {
+            try {
+              const info = await installNpmPackage(os, spec);
+              lines.push(`\x1b[32m+ ${info.name}@${info.version}\x1b[0m (${info.fileCount} files, ${(info.totalBytes / 1024).toFixed(1)} KiB -> /mnt/shared/node_modules/${info.name})`);
+              lines.push(`  Try: node -e "import * as m from '${info.name}'; console.log(Object.keys(m))"`);
+            } catch (err) {
+              failed = true;
+              lines.push(`\x1b[31mnpm ERR!\x1b[0m ${spec}: ${err?.message ?? err}`);
+            }
+          }
+          await live.refresh();
+          term.appendBlock({ command: cmd, text: lines.join('\n'), error: failed, meta: 'npm -> CAS VFS', promptLabel: beforePrompt });
+          return;
+        }
+        const pipMatch = /^pip3?\s+install\s+(.+)$/u.exec(cmd);
+        if (pipMatch) {
+          const specs = pipMatch[1].split(/\s+/u).filter(tok => tok && !tok.startsWith('-'));
+          if (specs.length === 0) {
+            term.appendBlock({ command: cmd, text: 'Usage: pip install <package> [package2 ...]', error: true, meta: 'pip', promptLabel: beforePrompt });
+            return;
+          }
+          const lines = [];
+          let failed = false;
+          for (const spec of specs) {
+            try {
+              const info = await installPypiPackage(os, spec);
+              const mod = info.name.toLowerCase().replace(/-/gu, '_');
+              lines.push(`\x1b[32m+ ${info.name}==${info.version}\x1b[0m (${info.fileCount} files, ${(info.totalBytes / 1024).toFixed(1)} KiB -> ${info.sitePackages})`);
+              lines.push(`  Try: py -c "import ${mod}; print(${mod})"`);
+            } catch (err) {
+              failed = true;
+              lines.push(`\x1b[31mpip ERR!\x1b[0m ${spec}: ${err?.message ?? err}`);
+            }
+          }
+          await live.refresh();
+          term.appendBlock({ command: cmd, text: lines.join('\n'), error: failed, meta: 'pip -> CAS VFS', promptLabel: beforePrompt });
+          return;
+        }
+        // Ergonomic aliases (`node` -> `/pkg/js`, `python`/`python3` -> `/pkg/py`) + auto module env!
+        let execCmd = cmd;
+        if (/^node(?:\s|$)/u.test(execCmd)) execCmd = `js${execCmd.slice(4)}`;
+        else if (/^python3?(?:\s|$)/u.test(execCmd)) execCmd = `py${execCmd.replace(/^python3?/u, '')}`;
+        const extraEnv = {};
+        if (/\b(?:js|node)\b/u.test(cmd)) {
+          const mapText = await os.file('/shared/.chronolog/js-modules.json').readText().catch(() => null);
+          if (mapText && mapText.trim().startsWith('{')) extraEnv.CHRONOLOG_JS_MODULES = mapText.trim();
+        }
+        if (/\b(?:py|python|python3)\b/u.test(cmd)) {
+          extraEnv.PYTHONPATH = '/mnt/shared/.venv/site-packages';
+        }
+        const envOpt = Object.keys(extraEnv).length ? extraEnv : null;
+
         if (win.isLocal) {
-          const res = await os.run(cmd, { cwd, mode: 'ephemeral', branch });
+          const res = await os.run(execCmd, { cwd, env: envOpt, mode: 'ephemeral', branch });
           if (res.cwd) cwd = res.cwd;
           term.appendBlock({
             command: cmd,
@@ -390,7 +469,7 @@ const boot = async () => {
           });
           return;
         }
-        const res = await os.run(cmd, { cwd, mode: 'auto' });
+        const res = await os.run(execCmd, { cwd, env: envOpt, mode: 'auto' });
         if (res.cwd) cwd = res.cwd;
         if (!res.ephemeral) await live.refresh();
         term.appendBlock({
@@ -403,10 +482,10 @@ const boot = async () => {
       },
     });
     const starterCmds = win.title.includes('QuickJS')
-      ? ['js -e "console.log(6 * 7)"', 'js -e "console.log([1,2,3].map(x=>x*x))"']
+      ? ['js -e "console.log(6 * 7)"', 'npm install marked', 'node -e "import { marked } from \'marked\'; console.log(marked(\'# Hi\'))"']
       : win.title.includes('Python')
-        ? ['py -c "print([x*x for x in range(6)])"', 'py -c "import sys; print(sys.version)"']
-        : ['ls /mnt/shared', 'cat /mnt/shared/notes.txt', 'rg Wasm /mnt/shared', 'sqlite3 --version', 'uname -a'];
+        ? ['py -c "print([x*x for x in range(6)])"', 'pip install tabulate', 'py -c "import sys; print(sys.version)"']
+        : ['npm install marked', 'pip install tabulate', 'rg Wasm /mnt/shared', 'sqlite3 --version', 'ls /mnt/shared'];
     for (const cmd of starterCmds) {
       const chip = document.createElement('button');
       chip.type = 'button';
@@ -418,11 +497,12 @@ const boot = async () => {
       text: win.banner
         ? win.banner
         : win.isLocal
-          ? '\x1b[36mPrivate Sandbox · runs locally in Wasm (~15 ms). Click a starter command or type here.\x1b[0m'
-          : '\x1b[33mShared Workspace · file edits sync live to everyone here. Click a starter command or type here.\x1b[0m',
+          ? '\x1b[36mPrivate Sandbox · runs locally in Wasm (~15 ms). Try npm install, pip install, node, py, rg, sqlite3.\x1b[0m'
+          : '\x1b[33mShared Workspace · file edits & npm/pip installs sync live to everyone here.\x1b[0m',
     });
     return {
       focus: () => term.focus(),
+      runCommand: cmd => void term.runCommand(cmd),
       update() {},
       destroy() {
         term.destroy();
@@ -571,12 +651,91 @@ const boot = async () => {
     ...(snapshot.wm?.list ?? []).map(w => ({ ...w, isLocal: false })),
     ...[...localWindows.values()].map(w => ({ ...w, isLocal: true })),
   ];
+  let mruWindowIds = [];
+  let stageSlots = []; // explicit visual left/right ordering for drag-to-swap & tab-drop
+  const knownWinIds = new Set();
+  const touchMru = id => {
+    if (!id) return;
+    mruWindowIds = [id, ...mruWindowIds.filter(x => x !== id)].slice(0, 24);
+  };
+  let dragWinId = null;
+  function placeWindowIntoSlot(sourceId, targetId) {
+    if (!sourceId || !targetId || sourceId === targetId) return;
+    const all = allWindows();
+    const activeIds = new Set(all.map(w => w.id));
+    if (!activeIds.has(sourceId) || !activeIds.has(targetId)) return;
+    const current = stageSlots.filter(id => activeIds.has(id)).slice(0, 2);
+    const srcIdx = current.indexOf(sourceId);
+    const dstIdx = current.indexOf(targetId);
+    if (srcIdx >= 0 && dstIdx >= 0) {
+      [current[srcIdx], current[dstIdx]] = [current[dstIdx], current[srcIdx]];
+      stageSlots = current;
+    } else if (dstIdx >= 0) {
+      current[dstIdx] = sourceId;
+      stageSlots = current;
+    } else {
+      stageSlots = [sourceId, targetId];
+    }
+    localFocusedId = sourceId;
+    localLayout = 'grid';
+    mounted.get(sourceId)?.el?.classList.remove('wide');
+    mounted.get(targetId)?.el?.classList.remove('wide');
+    touchMru(sourceId);
+    syncWindows();
+    requestAnimationFrame(() => {
+      for (const id of stageSlots) mounted.get(id)?.controller?.fit?.();
+    });
+  }
   let lastNavSig = '';
   function syncWindows() {
     const all = allWindows();
+    const activeIds = new Set(all.map(w => w.id));
+    const newlyArrived = [];
+    for (const w of all) {
+      if (!knownWinIds.has(w.id)) {
+        knownWinIds.add(w.id);
+        touchMru(w.id);
+        newlyArrived.push(w.id);
+      }
+    }
+    for (const id of [...knownWinIds]) {
+      if (!activeIds.has(id)) knownWinIds.delete(id);
+    }
+    mruWindowIds = mruWindowIds.filter(id => activeIds.has(id));
+    stageSlots = stageSlots.filter(id => activeIds.has(id));
+
     const layout = localLayout;
     const focused = activeWindowId(all);
-    desktop.classList.toggle('layout-focus', layout === 'focus');
+    if (focused) touchMru(focused);
+    const narrowViewport = typeof window !== 'undefined' && window.matchMedia?.('(max-width: 860px)')?.matches;
+    const focusedWide = Boolean(focused && mounted.get(focused)?.el?.classList.contains('wide'));
+    const maxVisible = (layout === 'focus' || narrowViewport || focusedWide) ? 1 : 2;
+    const stageOrder = [];
+    // When a brand-new window arrives (from this tab or a remote peer), place it on stage alongside the focused window.
+    if (newlyArrived.length > 0 && maxVisible === 2) {
+      const latestNew = newlyArrived.at(-1);
+      if (latestNew && latestNew !== focused && focused) {
+        stageSlots = [focused, latestNew];
+      } else if (latestNew) {
+        stageSlots = [latestNew, ...stageSlots.filter(id => id !== latestNew)].slice(0, 2);
+      }
+    }
+    // Preserve explicit left/right slot positions if the focused window is already in `stageSlots`
+    if (maxVisible === 2 && focused && stageSlots.length === 2 && stageSlots.includes(focused)) {
+      stageOrder.push(...stageSlots);
+    } else {
+      for (const id of [focused, ...stageSlots, ...mruWindowIds, ...all.map(w => w.id).reverse()]) {
+        if (id && activeIds.has(id) && !stageOrder.includes(id)) {
+          stageOrder.push(id);
+          if (stageOrder.length >= maxVisible) break;
+        }
+      }
+      if (maxVisible === 2) stageSlots = [...stageOrder];
+    }
+    const visibleIds = new Set(stageOrder);
+
+    desktop.classList.toggle('layout-focus', layout === 'focus' || narrowViewport);
+    desktop.classList.toggle('layout-single', visibleIds.size <= 1);
     $('layout-toggle').textContent = layout === 'focus' ? 'Layout: Focus' : 'Layout: Split';
     if ($('follow-toggle')) $('follow-toggle').textContent = followPeers ? 'Follow: On' : 'Follow: Off';
     $('empty-hint').hidden = all.length > 0 && !forceTour;
@@ -584,7 +743,7 @@ const boot = async () => {
     winCountEl.textContent = String(all.length);
     if ($('workspace-inspector').open) renderInspector(all.find(w => w.id === focused));
 
-    const navSig = `${focused ?? ''}|${all.map(w => `${w.id}:${w.isLocal ? 'L' : 'S'}:${w.title}`).join('\n')}`;
+    const navSig = `${focused ?? ''}|${stageOrder.join(',')}|${all.map(w => `${w.id}:${w.isLocal ? 'L' : 'S'}:${w.title}`).join('\n')}`;
     if (navSig !== lastNavSig) {
       lastNavSig = navSig;
       const tabBar = $('window-tabs');
@@ -592,14 +751,33 @@ const boot = async () => {
         if (!all.length) {
           const empty = document.createElement('span');
           empty.className = 'wtab-empty';
-          empty.textContent = 'No windows open yet — pick an app on the left or click Enter Live Computer';
+          empty.textContent = 'No windows open yet — pick an app or click Enter Live Computer';
           tabBar.replaceChildren(empty);
         } else {
           tabBar.replaceChildren(...all.map(win => {
             const tab = document.createElement('button');
             tab.type = 'button';
-            tab.className = `wtab ${win.isLocal ? 'local' : 'shared'}${win.id === focused ? ' active' : ''}`;
+            const isActive = win.id === focused;
+            const isStaged = !isActive && visibleIds.has(win.id);
+            tab.className = `wtab ${win.isLocal ? 'local' : 'shared'}${isActive ? ' active' : ''}${isStaged ? ' staged' : ''}`;
             tab.dataset.tabWinId = win.id;
+            tab.draggable = true;
+            tab.ondragstart = ev => {
+              dragWinId = win.id;
+              ev.dataTransfer?.setData('text/chronolog-win', win.id);
+              if (ev.dataTransfer) ev.dataTransfer.effectAllowed = 'move';
+            };
+            tab.ondragend = () => { dragWinId = null; };
+            tab.ondragover = ev => {
+              if (dragWinId && dragWinId !== win.id) ev.preventDefault();
+            };
+            tab.ondrop = ev => {
+              const src = ev.dataTransfer?.getData('text/chronolog-win') || dragWinId;
+              if (src && src !== win.id) {
+                ev.preventDefault();
+                placeWindowIntoSlot(src, win.id);
+              }
+            };
             const dot = document.createElement('span');
             dot.className = `wtab-dot ${win.isLocal ? 'local' : 'shared'}`;
             const label = document.createElement('span');
@@ -626,7 +804,6 @@ const boot = async () => {
       }));
     }
 
-    const activeIds = new Set(all.map(w => w.id));
     for (const [id, entry] of mounted.entries()) {
       if (!activeIds.has(id)) {
         entry.controller.destroy?.();
@@ -650,12 +827,41 @@ const boot = async () => {
 
         const titlebar = document.createElement('div');
         titlebar.className = 'wm-titlebar';
+        titlebar.draggable = true;
+        titlebar.title = 'Drag onto another pane to swap · double-click to maximize';
+        titlebar.ondragstart = ev => {
+          if (ev.target.closest('button')) { ev.preventDefault(); return; }
+          dragWinId = win.id;
+          ev.dataTransfer?.setData('text/chronolog-win', win.id);
+          if (ev.dataTransfer) ev.dataTransfer.effectAllowed = 'move';
+        };
+        titlebar.ondragend = () => {
+          dragWinId = null;
+          for (const item of mounted.values()) item.el.classList.remove('drag-over');
+        };
+        el.addEventListener('dragover', ev => {
+          const src = dragWinId || ev.dataTransfer?.types?.includes('text/chronolog-win');
+          if (!src || dragWinId === win.id) return;
+          ev.preventDefault();
+          el.classList.add('drag-over');
+        });
+        el.addEventListener('dragleave', ev => {
+          if (!el.contains(ev.relatedTarget)) el.classList.remove('drag-over');
+        });
+        el.addEventListener('drop', ev => {
+          el.classList.remove('drag-over');
+          const src = ev.dataTransfer?.getData('text/chronolog-win') || dragWinId;
+          if (src && src !== win.id) {
+            ev.preventDefault();
+            placeWindowIntoSlot(src, win.id);
+          }
+        });
         const titleSpan = document.createElement('span');
         titleSpan.className = 'wm-title';
         titleSpan.textContent = win.title;
         const badge = document.createElement('span');
         badge.className = `wm-badge ${win.isLocal ? 'local' : 'shared'}`;
-        badge.textContent = win.isLocal && !['sqlite-studio', 'agent-studio', 'markdown-studio', 'git-viewer', 'file-explorer', 'forks-gallery', 'procs'].includes(win.kind) ? 'Private Sandbox' : 'Shared Workspace';
+        badge.textContent = win.isLocal && win.kind === 'local-app' ? 'Local app' : win.isLocal && !['sqlite-studio', 'agent-studio', 'markdown-studio', 'git-viewer', 'file-explorer', 'packages', 'forks-gallery', 'procs'].includes(win.kind) ? 'Private Sandbox' : 'Shared Workspace';
 
         let shareBtn = null;
         let forkBtn = null;
@@ -687,13 +893,15 @@ const boot = async () => {
         wideBtn.dataset.action = 'wide';
         wideBtn.title = 'Expand window across full width (or restore)';
         wideBtn.onclick = () => {
+          localFocusedId = win.id;
           if (localLayout === 'focus') {
             localLayout = 'grid';
             el.classList.add('wide');
-            syncWindows();
           } else {
             el.classList.toggle('wide');
           }
+          syncWindows();
+          requestAnimationFrame(() => mounted.get(win.id)?.controller?.fit?.());
         };
         const maxBtn = document.createElement('button');
         maxBtn.type = 'button';
@@ -704,6 +912,7 @@ const boot = async () => {
           localFocusedId = win.id;
           localLayout = localLayout === 'focus' ? 'grid' : 'focus';
           syncWindows();
+          requestAnimationFrame(() => mounted.get(win.id)?.controller?.fit?.());
         };
         maxBtn.onclick = toggleMaximize;
         titlebar.ondblclick = ev => {
@@ -732,7 +941,13 @@ const boot = async () => {
         desktop.append(el);
 
         let controller;
-        if (win.kind === 'terminal') controller = mountShellBody(win, body);
+        if (win.isLocal && win.kind === 'local-app') {
+          el.dataset.localApp = win.app.id;
+          controller = mountLocalApp(body, win, () => {
+            if (localFocusedId !== win.id) focusAnyWindow(win);
+          });
+        }
+        else if (win.kind === 'terminal') controller = mountShellBody(win, body);
         else if (win.kind === 'tui') controller = mountTuiBody(win, body);
         else if (win.kind === 'canvas') controller = mountCanvasBody(win, body);
         else if (win.kind === 'view') controller = mountViewBody(win, body);
@@ -756,6 +971,22 @@ const boot = async () => {
           controller = { ...studio, update: () => studio.update(snapshot.dbRoot) };
         }
         else if (win.kind === 'git-viewer') controller = createGitViewer(body, { os });
+        else if (win.kind === 'packages') controller = createPackageManager(body, {
+          os,
+          getSnapshot: () => snapshot,
+          canWrite,
+          onRunCommand: cmd => {
+            const id = `local-sh-${crypto.randomUUID().slice(0, 6)}`;
+            openLocalWorkspaceApp(id, 'Private Shell', 'terminal');
+            setTimeout(() => mounted.get(id)?.controller?.runCommand?.(cmd), 120);
+          },
+          onLaunchApp: (name, kind) => void launchProcApp(name, {
+            kind,
+            ...(kind === 'tui' ? { tty: { cols: 72, rows: 16, raw: true } } : {}),
+            ...(name === 'pi' ? { args: ['pi', '/mnt/shared'] } : {}),
+            ...(name === 'kilo' ? { args: ['kilo', '/mnt/shared/notes.txt'] } : {}),
+          }),
+        });
         else if (win.kind === 'file-explorer') controller = createFileExplorer(body, {
           os,
           canWrite,
@@ -784,19 +1015,27 @@ const boot = async () => {
         mounted.set(win.id, entry);
       }
 
+      const wasHidden = entry.el.hidden;
+      const shouldHide = !visibleIds.has(win.id);
       entry.el.classList.toggle('focused', win.id === focused);
-      entry.el.hidden = layout === 'focus' && win.id !== focused;
+      entry.el.hidden = shouldHide;
+      const slotIdx = stageOrder.indexOf(win.id);
+      entry.el.style.order = slotIdx >= 0 ? String(slotIdx) : '';
+      if (wasHidden && !shouldHide) {
+        requestAnimationFrame(() => entry.controller.fit?.());
+      }
       if (entry.maxBtn) {
         entry.maxBtn.textContent = layout === 'focus' ? '⤡' : '⤢';
         entry.maxBtn.title = layout === 'focus' ? 'Restore split layout' : 'Maximize window to fill the computer deck';
       }
-      if (entry.wideBtn) entry.wideBtn.hidden = layout === 'focus';
+      if (entry.wideBtn) entry.wideBtn.hidden = layout === 'focus' || narrowViewport;
       entry.titleSpan.textContent = win.title;
       const proc = procOf(win);
       if (entry.shareBtn) entry.shareBtn.hidden = !publicWorkspace || !canWrite() || !proc?.checkpointRoot || Boolean(proc.httpRequest);
       if (entry.forkBtn) entry.forkBtn.disabled = (!win.isLocal && !canWrite()) || !proc?.checkpointRoot;
       entry.controller.update?.(win);
     }
+    renderInspector(all.find(w => w.id === focused));
   }
 
   function renderInspector(win) {
@@ -898,6 +1137,7 @@ const boot = async () => {
     bindAppBtn('open-calc', 'calc-grid', true);
     bindAppBtn('open-diagram', 'canvas-diagram', true);
     bindAppBtn('open-kilo', 'kilo', true);
+    bindAppBtn('open-pi', 'pi');
 
     $('open-studio').disabled = false;
     $('open-shared-shell').disabled = !canWrite();
@@ -949,7 +1189,7 @@ const boot = async () => {
           lifecycle: 'resident',
           ...(tty ? { tty } : {}),
           ...(args.length ? { args } : {}),
-          halt: { mode: 'quantum', fuelPolicy: 'per-transition', maxFuel: 4_000_000, quantumFuel: 2_000_000 },
+          halt: { mode: 'quantum', fuelPolicy: 'per-transition', maxFuel: 12_000_000, quantumFuel: 6_000_000 },
           permissions: { compute: 'writers', deliver: 'writers', signal: 'writers', fork: 'writers' },
           entry: '_start',
           wasi: true,
@@ -1041,11 +1281,74 @@ const boot = async () => {
     openLocalWorkspaceApp(id, `Preview · ${clean.split('/').pop()}`, 'markdown-studio', { path: clean });
   }
 
+  const localApps = connectLocalApps({
+    page: configuration.pageId || configuration.applicationId,
+    open(...args) {
+      forceTour = false;
+      if (args[3].source) localLayout = 'grid';
+      openLocalWorkspaceApp(...args);
+    },
+    windows: allWindows, focus: focusAnyWindow,
+  });
+  if (new URLSearchParams(location.search).get('demo') === 'history') void localApps.demo();
+  desktop.addEventListener('pointerdown', () => closeDesktopDock());
+  // Draggable split divider between the two visible panes
+  const splitResizer = $('split-resizer');
+  if (splitResizer) {
+    let draggingSplit = false;
+    splitResizer.addEventListener('pointerdown', ev => {
+      ev.preventDefault();
+      draggingSplit = true;
+      splitResizer.classList.add('dragging');
+      splitResizer.setPointerCapture?.(ev.pointerId);
+    });
+    splitResizer.addEventListener('pointermove', ev => {
+      if (!draggingSplit) return;
+      const rect = desktop.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const pct = Math.max(25, Math.min(75, ((ev.clientX - rect.left) / rect.width) * 100));
+      desktop.style.setProperty('--split-left', `${pct.toFixed(1)}%`);
+    });
+    const finishSplit = () => {
+      if (!draggingSplit) return;
+      draggingSplit = false;
+      splitResizer.classList.remove('dragging');
+      for (const entry of mounted.values()) {
+        if (!entry.el.hidden) entry.controller.fit?.();
+      }
+    };
+    splitResizer.addEventListener('pointerup', finishSplit);
+    splitResizer.addEventListener('pointercancel', finishSplit);
+    splitResizer.addEventListener('dblclick', () => {
+      desktop.style.setProperty('--split-left', '50%');
+      requestAnimationFrame(() => {
+        for (const entry of mounted.values()) {
+          if (!entry.el.hidden) entry.controller.fit?.();
+        }
+      });
+    });
+  }
+  const fitVisibleWindows = () => {
+    requestAnimationFrame(() => {
+      for (const entry of mounted.values()) {
+        if (!entry.el.hidden) entry.controller.fit?.();
+      }
+    });
+  };
+  let vpResizeTimer = null;
+  window.addEventListener('resize', () => {
+    clearTimeout(vpResizeTimer);
+    vpResizeTimer = setTimeout(() => {
+      syncWindows();
+      fitVisibleWindows();
+    }, 120);
+  });
   mountDesktopDock({ configuration, os, canWrite, launchProcApp, launchDemoWorkspace,
     wmCommand, openLocalWorkspaceApp, openFileInWorkspace, focusAnyWindow, syncWindows, reportError,
     getTour: () => forceTour, setTour: value => { forceTour = value; }, setFocused: id => { localFocusedId = id; },
     getWindows: allWindows, getSnapshot: () => snapshot,
-    toggleLayout: () => { localLayout = localLayout === 'focus' ? 'grid' : 'focus'; syncWindows(); },
+    onFullscreenToggle: fitVisibleWindows,
+    toggleLayout: () => { localLayout = localLayout === 'focus' ? 'grid' : 'focus'; syncWindows(); fitVisibleWindows(); },
     toggleFollow: () => { followPeers = !followPeers; syncWindows(); },
   });
 

@@ -7,7 +7,7 @@ export function closeDesktopDock() {
 
 export function mountDesktopDock({ configuration, os, canWrite, launchProcApp, launchDemoWorkspace,
   wmCommand, openLocalWorkspaceApp, openFileInWorkspace, focusAnyWindow, syncWindows, reportError = () => {},
-  getTour, setTour, setFocused, getWindows, getSnapshot, toggleLayout, toggleFollow }) {
+  getTour, setTour, setFocused, getWindows, getSnapshot, onFullscreenToggle = () => {}, toggleLayout, toggleFollow }) {
   $('open-studio').onclick = () => {
     setTour(false);
     if (!canWrite()) {
@@ -32,7 +32,9 @@ export function mountDesktopDock({ configuration, os, canWrite, launchProcApp, l
   $('open-tui').onclick = () => void launchProcApp('tui-repl', { kind: 'tui', tty: { cols: 72, rows: 15, raw: true } });
   $('open-tui-edit').onclick = () => void launchProcApp('tui-edit', { kind: 'tui', tty: { cols: 72, rows: 15, raw: true } });
   if ($('open-kilo')) $('open-kilo').onclick = () => void launchProcApp('kilo', { kind: 'tui', tty: { cols: 72, rows: 15, raw: true }, args: ['kilo', '/mnt/shared/notes.txt'] });
+  if ($('open-pi')) $('open-pi').onclick = () => void launchProcApp('pi', { kind: 'tui', tty: { cols: 72, rows: 16, raw: true }, args: ['pi', '/mnt/shared'] });
   if ($('open-files')) $('open-files').onclick = () => { setTour(false); openLocalWorkspaceApp('local-files', 'File Explorer', 'file-explorer'); };
+  if ($('open-packages')) $('open-packages').onclick = () => { setTour(false); openLocalWorkspaceApp('local-packages', 'Packages (Nix-CAS)', 'packages'); };
   $('open-canvas').onclick = () => void launchProcApp('canvas-paint', { kind: 'canvas' });
   $('open-life').onclick = () => void launchProcApp('life-sim', { kind: 'canvas' });
   if ($('open-chip8')) $('open-chip8').onclick = () => void launchProcApp('chip8', { kind: 'canvas' });
@@ -92,10 +94,15 @@ export function mountDesktopDock({ configuration, os, canWrite, launchProcApp, l
     toggleLayout();
   };
   $('follow-toggle').onclick = toggleFollow;
+  const setExpanded = expanded => {
+    document.body.classList.toggle('deck-expanded', expanded);
+    if ($('expand-deck')) $('expand-deck').textContent = expanded ? 'Exit Full ⤡' : 'Full Screen ⤢';
+    if ($('intro-expand-deck')) $('intro-expand-deck').textContent = expanded ? 'Exit Full ⤡' : 'Full Screen ⤢';
+    onFullscreenToggle(expanded);
+  };
   if ($('open-tour')) {
     $('open-tour').onclick = () => {
-      document.body.classList.remove('deck-expanded');
-      if ($('expand-deck')) $('expand-deck').textContent = 'Expand ⤢';
+      setExpanded(false);
       $('overview')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     };
   }
@@ -106,12 +113,14 @@ export function mountDesktopDock({ configuration, os, canWrite, launchProcApp, l
       $('computer-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     };
   }
-  if ($('expand-deck')) {
-    $('expand-deck').onclick = () => {
-      const expanded = document.body.classList.toggle('deck-expanded');
-      $('expand-deck').textContent = expanded ? 'Exit Full ⤡' : 'Expand ⤢';
-    };
-  }
+  if ($('expand-deck')) $('expand-deck').onclick = () => setExpanded(!document.body.classList.contains('deck-expanded'));
+  if ($('intro-expand-deck')) $('intro-expand-deck').onclick = () => setExpanded(!document.body.classList.contains('deck-expanded'));
+  document.addEventListener('keydown', ev => {
+    if (ev.key === 'Escape' && document.body.classList.contains('deck-expanded') && $('cmd-palette')?.hidden) {
+      if (document.activeElement?.closest('.wm-window[data-win-kind="tui"]')) return;
+      setExpanded(false);
+    }
+  });
   const triggerDemo = () => {
     $('computer-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     void launchDemoWorkspace();
@@ -125,7 +134,13 @@ export function mountDesktopDock({ configuration, os, canWrite, launchProcApp, l
       const target = card.getAttribute('data-quick-exp');
       $('computer-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       const wins = getWindows();
-      if (target === 'canvas') {
+      if (target === 'pi') {
+        const existing = wins.find(w => w.appName === 'pi');
+        if (existing) focusAnyWindow(existing);
+        else $('open-pi')?.click();
+      } else if (target === 'packages') {
+        $('open-packages')?.click();
+      } else if (target === 'canvas') {
         const existing = wins.find(w => w.appName === 'canvas-paint');
         if (existing) focusAnyWindow(existing);
         else $('open-canvas')?.click();
