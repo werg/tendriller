@@ -133,19 +133,35 @@ export function createXtermTerminal(container, {
   wrap.addEventListener('pointerdown', () => term.focus());
 
   const formatAnsiPrompt = () => `\x1b[1;38;2;110;211;159m${prompt()}\x1b[0m `;
+  let promptCursorRowOffset = 0;
+
+  const rewindToPromptStart = () => {
+    const up = promptCursorRowOffset > 0 ? `\x1b[${promptCursorRowOffset}A` : '';
+    promptCursorRowOffset = 0;
+    return `${up}\r\x1b[J`;
+  };
 
   const redrawInlinePrompt = () => {
     if (!isInlineShell || busy) return;
     promptActive = true;
+    const pfxText = `${prompt()} `;
     const pfx = formatAnsiPrompt();
-    const back = lineBuf.length - cursor;
-    term.write(`\r\x1b[2K${pfx}${lineBuf}${back > 0 ? `\x1b[${back}D` : ''}`);
+    const cols = Math.max(term.cols || 80, 1);
+    const totalCols = pfxText.length + lineBuf.length;
+    const cursorCols = pfxText.length + cursor;
+    const endRow = Math.floor(Math.max(0, totalCols - 1) / cols);
+    const targetRow = Math.floor(cursorCols / cols);
+    const targetCol = cursorCols % cols;
+    const up = endRow > targetRow ? `\x1b[${endRow - targetRow}A` : '';
+    const moveCursor = cursor < lineBuf.length ? `${up}\x1b[${targetCol + 1}G` : '';
+    term.write(`${rewindToPromptStart()}${pfx}${lineBuf}${moveCursor}`);
+    promptCursorRowOffset = cursor < lineBuf.length ? targetRow : endRow;
   };
 
   const clearInlinePrompt = () => {
     if (!isInlineShell || !promptActive) return;
     promptActive = false;
-    term.write('\r\x1b[2K');
+    term.write(rewindToPromptStart());
   };
 
   // Clickable file paths (`/shared/...`, `/home/...`, `/mnt/...`) and HTTP(S) URLs
@@ -375,6 +391,7 @@ export function createXtermTerminal(container, {
       }
       term.write('\r\n');
       promptActive = false;
+      promptCursorRowOffset = 0;
     }
 
     if (mode === 'shell' && line.trim() === 'clear') {
