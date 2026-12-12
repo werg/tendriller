@@ -157,6 +157,7 @@ async function ownPrivateLog(t: Tendril, owner: LogPrincipalIdentity) {
   const sequencer = (await service.info()) as { notaryPublicKeyHex?: string };
   const genesis = await createLog(service, {
     creator: owner,
+    watermarkLagMs: 0,
     domains: [{ domain: 'page', label: group, isDefaultDomain: true, topics: ['notes'], order: 'arrival' }],
     admissionPreset: 'attestedAdmission', trustedIssuers: [sequencer.notaryPublicKeyHex!], defaultSelfAdmitRole: 'writer',
     initialGroups: [groupEpoch(group, key)],

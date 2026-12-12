@@ -192,7 +192,10 @@ export async function buildPublicArtifacts() {
     mkdirSync(dirname(destination), { recursive: true });
     copyFileSync(join(root, 'docs/tutorial/templates/commons', file), destination);
   }
-  for (const file of readdirSync(join(root, 'docs/tutorial/templates/desktop')).filter(f => /\.(mjs|html|json|png|webp)$/u.test(f)).sort()) {
+  // Ship desktop template code & core metadata in @tendriller/kit without embedding ~63 MB of
+  // optional pre-compiled game/CAD/Qt demo payloads (kept in docs/tutorial/templates/desktop/ in the checkout).
+  const DESKTOP_KIT_ASSETS = new Set(['template.json', 'fifteen.json', 'chronolog-icon.png']);
+  for (const file of readdirSync(join(root, 'docs/tutorial/templates/desktop')).filter(f => /\.(mjs|html)$/u.test(f) || DESKTOP_KIT_ASSETS.has(f)).sort()) {
     const destination = join(kit, 'templates/desktop', file);
     mkdirSync(dirname(destination), { recursive: true });
     copyFileSync(join(root, 'docs/tutorial/templates/desktop', file), destination);
