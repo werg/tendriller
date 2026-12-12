@@ -159,7 +159,7 @@ export async function joinTopicAffinity(session, {
   const close = () => {
     if (closed) return;
     closed = true;
-    clearInterval(timer);
+    clearTimeout(timer);
     for (const source of external) source.removeEventListener('abort', close);
     const bye = AbortSignal.timeout(2000);
     lifetime.abort();
@@ -328,13 +328,20 @@ export async function joinTopicAffinity(session, {
     } catch { if (!closed) counts.rendezvousErrors++; }
     close();
   })();
-  timer = setInterval(() => {
+  const scheduleDiscovery = () => {
     // A later participant announces on arrival. Once the initial setup
     // window ends we only listen, including after the last peer leaves.
-    if (++discoveryRounds >= 3 || (roster ? members.size === roster.size : members.size > 0)) clearInterval(timer);
-    if (roster ? members.size < roster.size : !members.size) void announce();
-  }, DISCOVERY_MS);
+    if (closed || discoveryRounds >= 3 || (roster ? members.size === roster.size : members.size > 0)) return;
+    timer = setTimeout(() => {
+      timer = undefined;
+      if (closed) return;
+      discoveryRounds++;
+      if (roster ? members.size < roster.size : !members.size) void announce();
+      scheduleDiscovery();
+    }, DISCOVERY_MS);
+  };
   void announce();
+  scheduleDiscovery();
 
   return Object.freeze({
     id,
