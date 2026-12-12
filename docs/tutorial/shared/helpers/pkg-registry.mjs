@@ -12,8 +12,8 @@
  */
 
 const TEXT_DECODER = new TextDecoder();
-const MAX_SINGLE_FILE_BYTES = 384 * 1024;
-const MAX_TOTAL_PACKAGE_BYTES = 2 * 1024 * 1024;
+const MAX_SINGLE_FILE_BYTES = 180 * 1024;
+const MAX_TOTAL_PACKAGE_BYTES = 1024 * 1024;
 
 async function decompressStream(bytes, format) {
   const ds = new DecompressionStream(format);
@@ -169,9 +169,9 @@ function resolveNpmEntry(pkgJson, filePaths) {
 
 function isUsefulNpmFile(rel) {
   if (!rel || rel.includes('..') || rel.startsWith('/')) return false;
-  if (/\.(?:map|d\.ts|d\.mts|d\.cts|png|jpg|gif|woff2?|ttf|eot|pdf|zip)$/iu.test(rel)) return false;
+  if (/\.(?:map|d\.ts|d\.mts|d\.cts|png|jpg|gif|woff2?|ttf|eot|pdf|zip|umd\.js|min\.js|cjs)$/iu.test(rel)) return false;
   if (/^(?:test|tests|__tests__|docs|examples|benchmark|benchmarks)\//iu.test(rel)) return false;
-  return /\.(?:m?js|cjs|json|txt|md)$/iu.test(rel);
+  return /\.(?:m?js|json)$/iu.test(rel);
 }
 
 /**
