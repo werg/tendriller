@@ -172,12 +172,14 @@ export function createOsBridge(session, {
     }
   };
 
-  /** Atomically write multiple VFS files in one consensus transaction. */
+  /** Write multiple VFS files in size-bounded consensus batches (<= 48 KiB/op) and verify acceptance. */
   const writeFiles = async entries => {
     if (!Array.isArray(entries) || entries.length === 0) return null;
     const normalized = entries.map(e => ({ ...e, path: normalizeVfsPath(e.path) }));
     await ensureParentDirs(normalized.map(e => e.path));
     if (typeof session.submit === 'function') {
+      const MAX_BATCH_BYTES = 48 * 1024;
+      const MAX_BATCH_FILES = 16;
       const updates = normalized.map(({ path, text, bytes, mediaType }) => {
         const args = bytes !== undefined
           ? {
@@ -186,14 +188,39 @@ export function createOsBridge(session, {
               mediaType: mediaType ?? 'application/octet-stream',
             }
           : { path, text: String(text ?? ''), mediaType: mediaType ?? 'text/plain' };
-        return { topic: vfsTopic, command: 'writeFile', input: { command: 'writeFile', arguments: args } };
+        const approxBytes = (args.text?.length ?? args.base64?.length ?? 0) + path.length + 128;
+        return {
+          approxBytes,
+          update: { topic: vfsTopic, command: 'writeFile', input: { command: 'writeFile', arguments: args } },
+        };
       });
-      const op = await session.submit({
-        domain,
-        operationId: `vfs.batch.${crypto.randomUUID()}`,
-        updates,
-      });
-      return op.materialized();
+      let last = null;
+      let batch = [];
+      let batchBytes = 0;
+      const flush = async () => {
+        if (batch.length === 0) return;
+        const op = await session.submit({
+          domain,
+          operationId: `vfs.batch.${crypto.randomUUID()}`,
+          updates: batch,
+        });
+        const done = await op.materialized();
+        if (done && done.outcome && done.outcome !== 'accepted') {
+          throw new Error(`vfs_write_rejected:${done.rejectionCode ?? done.outcome}`);
+        }
+        last = done;
+        batch = [];
+        batchBytes = 0;
+      };
+      for (const item of updates) {
+        if (batch.length > 0 && (batchBytes + item.approxBytes > MAX_BATCH_BYTES || batch.length >= MAX_BATCH_FILES)) {
+          await flush();
+        }
+        batch.push(item.update);
+        batchBytes += item.approxBytes;
+      }
+      await flush();
+      return last;
     }
     let last = null;
     for (const e of normalized) {

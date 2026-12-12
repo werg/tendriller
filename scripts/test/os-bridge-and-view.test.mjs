@@ -447,3 +447,43 @@ test('pkg-registry parseTar and parseZip extract package entries cleanly', async
   assert.equal(zipFiles[0].name, 'demo/__init__.py');
   assert.equal(new TextDecoder().decode(zipFiles[0].bytes), 'VAL = 7\n');
 });
+
+test('os.writeFiles chunks large batches under 48 KiB and throws on rejected outcome', async () => {
+  const batches = [];
+  let rejectNext = false;
+  const mockSession = {
+    async readView() {
+      return {
+        async query(_topic, q) {
+          if (q?.query === 'stat') return { kind: 'dir' };
+          return null;
+        },
+        release() {},
+      };
+    },
+    async submit(sub) {
+      batches.push(sub.updates);
+      const shouldReject = rejectNext;
+      return {
+        async materialized() {
+          return shouldReject ? { outcome: 'rejected', rejectionCode: 'vfs:file_too_large' } : { outcome: 'accepted' };
+        },
+      };
+    },
+  };
+  const os = createOsBridge(mockSession);
+  await os.writeFiles([
+    { path: '/shared/a.js', text: 'a'.repeat(30_000) },
+    { path: '/shared/b.js', text: 'b'.repeat(30_000) },
+    { path: '/shared/c.js', text: 'c'.repeat(5_000) },
+  ]);
+  assert.equal(batches.length, 2, '30K + 30K + 5K must split across 2 <=48K batches');
+  assert.equal(batches[0].length, 1);
+  assert.equal(batches[1].length, 2);
+
+  rejectNext = true;
+  await assert.rejects(
+    () => os.writeFiles([{ path: '/shared/fail.js', text: 'x' }]),
+    /vfs_write_rejected:vfs:file_too_large/,
+  );
+});
