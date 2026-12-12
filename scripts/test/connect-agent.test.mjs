@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { chromium } from '@playwright/test';
+
+const hasChromium = (() => { try { return existsSync(chromium.executablePath()); } catch { return false; } })();
 
 import { roomAgentSetup, ROOM_AGENT_PROMPT } from '../../docs/tutorial/shared/helpers/agent-connect.mjs';
 
@@ -28,7 +31,7 @@ test('setup targets only the current origin and uses the dedicated room MCP serv
     assert.ok(ROOM_AGENT_PROMPT.includes(tool));
 });
 
-test('connection guide copies setup, reports rejected codes and pairs a tab', async (t) => {
+test('connection guide copies setup, reports rejected codes and pairs a tab', { skip: !hasChromium && 'Playwright Chromium is not installed in headless check' }, async (t) => {
   const browser = await chromium.launch({ headless: true });
   t.after(() => browser.close());
   const page = await browser.newPage();
@@ -94,7 +97,7 @@ test('connection guide copies setup, reports rejected codes and pairs a tab', as
 
 test(
   'installed room-mcp pairs with the browser, accepts a reviewed proposal and exposes no workspace tools',
-  { timeout: 30000 },
+  { timeout: 30000, skip: !hasChromium && 'Playwright Chromium is not installed in headless check' },
   async (t) => {
     const { spawn } = await import('node:child_process');
     const { createInterface } = await import('node:readline');

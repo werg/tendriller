@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -11,8 +12,9 @@ import { linkStep } from "../../docs/tutorial/shared/helpers/step-link.mjs";
 const sysroot = process.env.TENDRIL_RUST_SYSROOT ?? join(
   homedir(), ".rustup", "toolchains", "1.94.1-x86_64-unknown-linux-gnu",
 );
+const hasRustSysroot = existsSync(sysroot);
 
-test("native Rust compiles the immutable starter to a one-page Wasm reducer", async () => {
+test("native Rust compiles the immutable starter to a one-page Wasm reducer", { skip: !hasRustSysroot && `Rust sysroot not installed at ${sysroot}` }, async () => {
   const source = RUST_STARTER_SOURCE;
   const first = await compileNativeRust({ source, sysroot });
   assert.equal(first.compiler, "rustc 1.94.1 (e408947bf 2026-03-25)");
@@ -28,7 +30,7 @@ test("native Rust compiles the immutable starter to a one-page Wasm reducer", as
   assert.deepEqual(rebuilt.wasm, first.wasm);
 });
 
-test("native Rust refuses host file reads and a reducer of the wrong type", async () => {
+test("native Rust refuses host file reads and a reducer of the wrong type", { skip: !hasRustSysroot && `Rust sysroot not installed at ${sysroot}` }, async () => {
   await assert.rejects(compileNativeRust({
     source: RUST_STARTER_SOURCE + '\nconst HOST: &[u8] = include_bytes!("/etc/passwd");\n',
     sysroot,
@@ -46,7 +48,7 @@ test("native Rust honors cancellation before compilation", async () => {
   });
 });
 
-test('a signed Rust request produces a labelled package and a metered first frame',async t=>{
+test('a signed Rust request produces a labelled package and a metered first frame', { skip: !hasRustSysroot && `Rust sysroot not installed at ${sysroot}` }, async t=>{
   const {createLog,createLogIdentity,LogApplicationSession,LogService}=await import('@chronolog/peer-session/log-service');
   const {MemoryBytesStore}=await import('@chronolog/peer-session/kernel');
   const {bindPageTopics,pageLogDomains}=await import('../../session/log-page.mjs');
@@ -58,7 +60,7 @@ test('a signed Rust request produces a labelled package and a metered first fram
   const {submitStep,readStep}=await import('../../docs/tutorial/templates/desktop/step-program.mjs');
   const host=new LogService({identity:createLogIdentity(),store:new MemoryBytesStore()});
   const identity=createLogIdentity();
-  const genesis=await createLog(host,{creator:identity,domains:pageLogDomains({topics:{...topics,'os/desktop':{domain:'os'}},privateLog:false})});
+  const genesis=await createLog(host,{creator:identity,watermarkLagMs:0,domains:pageLogDomains({topics:{...topics,'os/desktop':{domain:'os'}},privateLog:false})});
   const app=await LogApplicationSession.open({host,identity,genesis,store:new MemoryBytesStore(),syncIntervalMs:0,derive:{policy:{mode:'execute'},attest:true}});
   t.after(()=>app.close());
   await app.sync();
