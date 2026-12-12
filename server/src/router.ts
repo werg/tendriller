@@ -420,8 +420,8 @@ async function routeInner(
     if (rest === "_tendril/log" || rest.startsWith("_tendril/log/")) {
       const subPath = rest === "_tendril/log" ? "" : rest.slice("_tendril/log".length);
       if (!LOG_SUB_PATH.test(subPath)) return errorResponse(404, "not_found", "Not found");
-      // A public pull the edge cache holds never reaches the page's Durable Object (log-edge.ts)
-      const publicPull = req.method === "GET" && subPath === "/pullAfter";
+      // A public pull or immutable content read the edge cache holds never reaches the page's Durable Object (log-edge.ts)
+      const publicPull = req.method === "GET" && (subPath === "/pullAfter" || subPath === "/getContent");
       const cached = publicPull ? await cachedLogPull(env.PUBLIC_BASE, page.id, page.key, url) : null;
       // A small write's signature is checked here, and the DO takes the receipt instead of checking it again
       const checked = cached === null ? await edgeCheckLogRequest(req, subPath.slice(1)) : { request: req, receipts: [] };

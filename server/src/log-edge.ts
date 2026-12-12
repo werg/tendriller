@@ -33,27 +33,28 @@ export async function edgeCheckLogRequest(req: Request, method: string): Promise
   }
 }
 
-/** The edge cache's key for a page's public pull: the page, its link key, and the pull's query. */
-async function pullKey(base: string, pageId: string, pageKey: string, search: string): Promise<Request> {
-  return new Request(new URL(`/_tendril/_log-pulls/v1/${encodeURIComponent(pageId)}/${await sha256Hex(pageKey)}${search}`, base));
+/** The edge cache's key for a page's public pull or immutable content read: the page, its link key, route, and query. */
+async function pullKey(base: string, pageId: string, pageKey: string, url: URL): Promise<Request> {
+  const op = url.pathname.endsWith('/getContent') ? 'getContent' : 'pullAfter';
+  return new Request(new URL(`/_tendril/_log-pulls/v1/${encodeURIComponent(pageId)}/${await sha256Hex(pageKey)}/${op}${url.search}`, base));
 }
 
-/** A cached answer to a public pull, or null. */
+/** A cached answer to a public pull or immutable content read, or null. */
 export async function cachedLogPull(base: string, pageId: string, pageKey: string, url: URL): Promise<Response | null> {
   try {
-    const hit = await (await caches.open(PULL_CACHE)).match(await pullKey(base, pageId, pageKey, url.search));
+    const hit = await (await caches.open(PULL_CACHE)).match(await pullKey(base, pageId, pageKey, url));
     return hit?.status === 200 ? hit : null;
   } catch {
     return null;
   }
 }
 
-/** Keep a public pull's answer when the DO marked it cacheable. */
+/** Keep a public pull or immutable content read's answer when the DO marked it cacheable. */
 export function keepLogPull(base: string, pageId: string, pageKey: string, url: URL, res: Response, context: CacheContext | undefined): void {
   if (res.status !== 200 || !/\bpublic\b/u.test(res.headers.get('cache-control') ?? '') || res.headers.has('set-cookie')) return;
   const copy = res.clone();
   const saved = (async () => {
-    try { await (await caches.open(PULL_CACHE)).put(await pullKey(base, pageId, pageKey, url.search), copy); } catch { /* best effort */ }
+    try { await (await caches.open(PULL_CACHE)).put(await pullKey(base, pageId, pageKey, url), copy); } catch { /* best effort */ }
   })();
   if (context) context.waitUntil(saved);
 }
