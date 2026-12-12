@@ -5,7 +5,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { buildAndPublishWorkspacePage, copyTemplateToPage, createPageFromTemplate, describeTemplate, ejectInstance, findSessionInstance, hasPageModule, initializeWorkspacePage, listTemplates, loadTemplate, pageSource, publishFromCommit, publishFromSource, rawParams, resolveParams, scaffoldTemplate, sessionIdentity, syncTemplateInstances } from '../lib/templates.mjs';
+import { attachOrOpenPageSession, buildAndPublishWorkspacePage, checkpointWorkspacePage, copyTemplateToPage, createPageFromTemplate, describeTemplate, ejectInstance, findSessionInstance, hasPageModule, initializeWorkspacePage, listTemplates, loadTemplate, pageSource, publishFromCommit, publishFromSource, rawParams, resolveParams, scaffoldTemplate, sessionIdentity, syncTemplateInstances } from '../lib/templates.mjs';
 import { parseArgs } from '../lib/args.mjs';
 
 const starter = fileURLToPath(new URL('../../../docs/tutorial/', import.meta.url));
@@ -89,7 +89,7 @@ test('workspace publication honors branch groups and rejects attempts to publish
   await writeFile(join(pageDir, 'tendril.json'), JSON.stringify({
     format: 'tendriller-page/v1', name: 'Demo', publication: { branchGroups: { review: 'reviewers' } },
   }));
-  await writeFile(join(pageDir, 'build.mjs'), 'export const pageBuild = { format: "tendriller-standard-build/v1", publication: { mode: "auto" } };');
+  await writeFile(join(pageDir, 'build.mjs'), 'export const pageBuild = { format: "tendriller-standard-build/v1", publication: { mode: "auto", genericWorker: true } };');
   const workspace = {
     root, pageContext: async () => ({
       page: { applicationId: 'app', slug: 'demo' },
@@ -109,6 +109,20 @@ test('workspace publication honors branch groups and rejects attempts to publish
   await assert.rejects(() => buildAndPublishWorkspacePage(workspace, 'demo', { branch: 'review', attach }),
     { code: 'encrypted_publication_unsupported' });
   assert.equal(detached, true);
+  detached = false;
+  const unknown = async () => ({
+    session: { extensions: { call: async () => { throw Error('offline'); } } },
+    detach: async () => { detached = true; },
+  });
+  await assert.rejects(() => buildAndPublishWorkspacePage(workspace, 'demo', { attach: unknown }),
+    { code: 'publication_privacy_unknown' });
+  assert.equal(detached, true);
+  const privateOwner = async () => ({
+    session: { extensions: { call: async () => ({ privateLog: true, paranoid: false }) } },
+    detach: async () => {},
+  });
+  await assert.rejects(() => buildAndPublishWorkspacePage(workspace, 'demo', { attach: privateOwner, sandbox: true }),
+    { code: 'encrypted_sandbox_unsupported' });
   assert.equal(existsSync(join(pageDir, 'dist')), false);
 });
 
@@ -532,4 +546,76 @@ test('page new identifies literal schema violations and tells the caller to reus
     assert.equal(retry.resumed, true);
     assert.equal(created.length, 1);
   }
+});
+
+test('checkpointWorkspacePage calls log.checkpoint through attached page session and forwards domain/minDelta', async t => {
+  const root = await workspaceFolder();
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const { workspace } = stubWorkspace(root);
+  await workspace.createPage('chk', { name: 'Checkpoint Page' });
+  const calls = [];
+  const attach = async () => ({
+    session: {
+      extensions: {
+        call: async (name, args) => {
+          calls.push([name, args]);
+          if (name === 'log.checkpointStatus') return [
+            { domain: 'os', tip: 140, checkpointed: 76 },
+            { domain: 'notes', tip: 140, checkpointed: 77 },
+          ];
+          if (name === 'log.checkpoint') {
+            return [{ domain: args[0] || 'os', height: 140, stateRoot: 'a'.repeat(64) }];
+          }
+          throw Error(`unexpected ${name}`);
+        },
+      },
+    },
+    detach: async () => { calls.push(['detach']); },
+  });
+  const result = await checkpointWorkspacePage(workspace, 'chk', { domain: 'os', minDelta: 0, attach });
+  assert.equal(result.slug, 'chk');
+  assert.equal(result.checkpoints.length, 1);
+  assert.equal(result.checkpoints[0].height, 140);
+  assert.deepEqual(calls[0], ['log.checkpoint', ['os']]);
+  assert.deepEqual(calls[1], ['detach']);
+  calls.length = 0;
+  const due = await checkpointWorkspacePage(workspace, 'chk', { minDelta: 64, attach });
+  assert.deepEqual(due.checkpoints.map(item => item.domain), ['os']);
+  assert.deepEqual(calls, [
+    ['log.checkpointStatus', []],
+    ['log.checkpoint', ['os']],
+    ['detach'],
+  ]);
+});
+
+test('attachOrOpenPageSession retries across BYTES_STORE_IN_USE and logs a single progress note', async () => {
+  let attachCalls = 0;
+  let openCalls = 0;
+  const notes = [];
+  const fakeSession = { id: 'attached-session' };
+  const result = await attachOrOpenPageSession({ root: '/tmp/ws' }, 'chronolog-os-demo', { id: 'p1' }, {
+    waitMs: 5_000,
+    pollMs: 5,
+    onWait: msg => notes.push(msg),
+    attachPage: async () => {
+      attachCalls += 1;
+      if (attachCalls < 3) {
+        const err = new Error('owner unreachable');
+        err.code = 'OWNER_UNREACHABLE';
+        throw err;
+      }
+      return { session: fakeSession, detach: async () => {} };
+    },
+    openNativePage: async () => {
+      openCalls += 1;
+      const err = new Error('locked');
+      err.code = 'BYTES_STORE_IN_USE';
+      throw err;
+    },
+  });
+  assert.equal(result.session, fakeSession);
+  assert.equal(attachCalls, 3);
+  assert.equal(openCalls, 2);
+  assert.equal(notes.length, 1);
+  assert.match(notes[0], /chronolog-os-demo/);
 });
