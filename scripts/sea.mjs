@@ -32,6 +32,11 @@ const fail = (code, message) => Object.assign(new Error(message), { code });
 const noDevJunk = path => !/\.(?:map|d\.m?ts|tsbuildinfo)$/u.test(path) && !/(?:^|\/)test\//u.test(path);
 /** The headless CLI needs neither the browser preview nor its 27 MB speech bundle. */
 const headlessOnly = path => noDevJunk(path) && !/(?:^|\/)(?:lib\/preview\.mjs|bin\/tendril-preview\.mjs)$/u.test(path);
+/** The single-file executable embeds core templates and the sandbox builder (`chronolog-shell.wasm`, `tendril-build.wasm`), omitting ~63 MB of desktop game/CAD/Qt payloads and non-builder Wasm OS binaries so each platform archive stays well under the 64 MiB release bound. */
+const seaKitOnly = path =>
+  noDevJunk(path)
+  && !/(?:^|\/)templates\/desktop\//u.test(path)
+  && (!/(?:^|\/)wasm-os\/artifacts\//u.test(path) || /(?:^|\/)wasm-os\/artifacts\/(?:chronolog-shell|tendril-build)\.wasm$/u.test(path));
 
 function listFiles(directory, prefix = '') {
   return readdirSync(directory, { withFileTypes: true }).flatMap(entry => entry.isDirectory()
@@ -76,7 +81,7 @@ export async function stageSeaRuntime({ dist, components, lock, directory, cache
   for (const [role, name] of Object.entries(SEA_INPUT_PACKAGES)) {
     const component = components.find(item => item.role === role);
     if (!component) throw fail('sea_input_missing', `The release has no ${role} archive to build the executable from.`);
-    manifests[name] = installReleaseArchive(dist, component, name, nodeModules, role === 'tools' ? headlessOnly : noDevJunk);
+    manifests[name] = installReleaseArchive(dist, component, name, nodeModules, role === 'tools' ? headlessOnly : role === 'kit' ? seaKitOnly : noDevJunk);
   }
   const wanted = new Map(), pending = [];
   const want = (name, range, from) => {

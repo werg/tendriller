@@ -237,6 +237,18 @@ export async function buildPublicArtifacts() {
     copyFileSync(src, destination);
   }
   cpSync(join(wasmOsSource, 'src'), join(kit, 'wasm-os/src'), { recursive: true });
+  // Inside @tendriller/kit (and standalone SEA binaries without separate @chronolog/wasm-os-tools),
+  // bundled artifacts live under ../artifacts/ alongside wasm-os/src/.
+  const kitOptionalArtifacts = join(kit, 'wasm-os/src/optional-artifacts.mjs');
+  if (existsSync(kitOptionalArtifacts)) {
+    writeFileSync(
+      kitOptionalArtifacts,
+      readFileSync(kitOptionalArtifacts, 'utf8').replace(
+        "return resolve(import.meta.dirname, '..', '..', companion, 'artifacts', file)",
+        "const bundled = resolve(import.meta.dirname, '..', 'artifacts', file); return existsSync(bundled) ? bundled : resolve(import.meta.dirname, '..', '..', companion, 'artifacts', file)",
+      ),
+    );
+  }
   const interaction = join(kit, 'helpers/interaction.mjs');
   writeFileSync(interaction, readFileSync(interaction, 'utf8')
     .replace("'@chronolog/wasm-os/interaction'", "'../wasm-os/src/interaction.mjs'")
