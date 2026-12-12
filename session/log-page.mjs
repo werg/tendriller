@@ -382,9 +382,9 @@ export function watchAccountRoles(app, refreshRoles, { delayMs = 2_000, onError 
  *   (and `restoreError` when its restore failed); one that did not throws `PAGE_LOG_AWAITING_RESTORE`.
  */
 export async function openLogPage({
-  base, store, imports, topics, privateLog = true, builtins, prefetch, sandbox, fetch: doFetch = fetch, signal, syncIntervalMs,
+  base, store, imports, topics, privateLog = true, builtins, prefetch, sandbox, jetRegistry, fetch: doFetch = fetch, signal, syncIntervalMs,
   identity: givenIdentity, pageInfo, attest, openLog, webSocket, definition, stateDefinition, inviteEmail: givenInviteEmail, homeSeal: givenHomeSeal,
-  homeSource: givenHomeSource, rosterSource: givenRosterSource, groups: givenGroups, forkSeed, fetchName: givenFetchName, derive: givenDerive, builders, compute,
+  homeSource: givenHomeSource, rosterSource: givenRosterSource, groups: givenGroups, forkSeed, fetchName: givenFetchName, derive: givenDerive, builders, compute, checkpoints,
 } = {}) {
   // Whom this device believes about machine runs (`chronolog:derive`)
   // An opt-in worker executes locally and publishes its own deferred claims.
@@ -438,13 +438,21 @@ export async function openLogPage({
   if (offlineGenesis) {
     genesis = offlineGenesis;
   } else if (page.logId) {
-    try { genesis = await host.genesisOf(page.logId); } catch (error) {
-      const lost = hostLost(error);
-      const kept = unreachable(error) || lost ? await retained() : null;
-      if (kept?.genesis?.logId !== page.logId) throw lost ? awaitingRestore(page.logId) : error;
-      genesis = kept.genesis;
-      if (lost) restoring = true;
-      else offlineGenesis = genesis;
+    if (typeof page.genesisWire === 'string' && page.genesisWire.length > 0) {
+      try {
+        const inline = decodeLogWire(page.genesisWire);
+        if (inline && typeof inline === 'object' && inline.logId === page.logId) genesis = inline;
+      } catch { /* fall back to genesisOf RPC */ }
+    }
+    if (!genesis) {
+      try { genesis = await host.genesisOf(page.logId); } catch (error) {
+        const lost = hostLost(error);
+        const kept = unreachable(error) || lost ? await retained() : null;
+        if (kept?.genesis?.logId !== page.logId) throw lost ? awaitingRestore(page.logId) : error;
+        genesis = kept.genesis;
+        if (lost) restoring = true;
+        else offlineGenesis = genesis;
+      }
     }
   } else if (page.restoreLogId || await keptLog()) {
     // The host's page record lost its log (a deleted host copy names it as `restoreLogId`): never
@@ -500,8 +508,9 @@ export async function openLogPage({
     ...(builtins ? { builtins } : {}),
     ...(prefetch !== undefined ? { prefetch } : {}),
     ...(sandbox ? { sandbox } : {}),
+    ...(jetRegistry !== undefined ? {jetRegistry} : {}),
     ...(derive ? { derive } : {}),
-    ...(compute === 'audit' ? { auditMode: true, checkpoints: { trust: 'none', publishEvery: 0 } } : {}),
+    ...(compute === 'audit' ? { auditMode: true, checkpoints: { trust: 'none', publishEvery: 0 } } : checkpoints ? { checkpoints } : {}),
     ...(syncIntervalMs !== undefined ? { syncIntervalMs } : {}),
   });
   try {

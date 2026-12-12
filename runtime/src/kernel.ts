@@ -50,7 +50,14 @@ async function registerServiceWorker(
     navigator.serviceWorker.addEventListener("message", event => {
       if (event.data?.t === "publication_request") announce();
     });
-    announce();
+    // Defer initial background offline-save announcement until after critical boot traffic settles.
+    const scheduleAnnounce = () => {
+      const ric = (globalThis as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => void }).requestIdleCallback;
+      if (typeof ric === "function") ric(announce, { timeout: 2500 });
+      else setTimeout(announce, 1500);
+    };
+    if (document.readyState === "complete") scheduleAnnounce();
+    else window.addEventListener("load", scheduleAnnounce, { once: true });
     return registration;
   } catch (error) {
     console.info("[tendril] offline support unavailable:", error instanceof Error ? error.message : error);
