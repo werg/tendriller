@@ -309,6 +309,35 @@ export async function installPypiPackage(os, spec, { targetDir = '/shared', onPr
   }
   if (writes.length === 0) throw new Error(`No files extracted from ${wheel.filename}`);
 
+  // Seed tiny pure-Python shims for minimal WASI Python (`__future__`, `math`, `functools`, `operator`, `io`, `os`)
+  // so pure-Python PyPI wheels (`asciichartpy`, `six`, `termcolor`, etc.) import cleanly with zero extra setup.
+  const stdShims = [
+    ['__future__.py', 'division = print_function = absolute_import = unicode_literals = annotations = with_statement = generators = nested_scopes = None\n'],
+    ['math.py', [
+      'pi = 3.141592653589793',
+      'e = 2.718281828459045',
+      'inf = float("inf")',
+      'nan = float("nan")',
+      'def isnan(x): return x != x',
+      'def isinf(x): return x == inf or x == -inf',
+      'def isfinite(x): return not isnan(x) and not isinf(x)',
+      'def floor(x): i = int(x); return i - 1 if x < i else i',
+      'def ceil(x): i = int(x); return i + 1 if x > i else i',
+      'def fabs(x): return float(-x if x < 0 else x)',
+      'def sqrt(x): return x ** 0.5',
+      'def pow(x, y): return float(x) ** float(y)',
+      'def trunc(x): return int(x)',
+      '',
+    ].join('\n')],
+    ['functools.py', 'from _functools import *\ndef wraps(fn):\n    def dec(f): return f\n    return dec\n'],
+    ['operator.py', 'from _operator import *\n'],
+    ['io.py', 'from _io import *\n'],
+    ['os.py', 'import posix as _p\nfrom posix import *\nenviron = getattr(_p, "environ", {})\nsep = "/"\nlinesep = "\\n"\ndef getenv(k, d=None): return environ.get(k, d)\n'],
+  ];
+  for (const [fname, text] of stdShims) {
+    writes.push({ path: `${siteDir}/${fname}`, text, mediaType: 'text/plain' });
+  }
+
   // Update /shared/requirements.lock
   const lockPath = `${targetDir.replace(/\/+$/u, '')}/requirements.lock`;
   const existingLock = await os.file(lockPath).readText().catch(() => '');

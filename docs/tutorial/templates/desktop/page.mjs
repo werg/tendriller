@@ -484,8 +484,8 @@ const boot = async () => {
     const starterCmds = win.title.includes('QuickJS')
       ? ['js -e "console.log(6 * 7)"', 'npm install marked', 'node -e "import { marked } from \'marked\'; console.log(marked(\'# Hi\'))"']
       : win.title.includes('Python')
-        ? ['py -c "print([x*x for x in range(6)])"', 'pip install tabulate', 'py -c "import sys; print(sys.version)"']
-        : ['npm install marked', 'pip install tabulate', 'rg Wasm /mnt/shared', 'sqlite3 --version', 'ls /mnt/shared'];
+        ? ['py -c "print([x*x for x in range(6)])"', 'pip install asciichartpy', 'py -c "import asciichartpy as a; print(a.plot([1,4,2,7,5,9], {\'height\':4}))"']
+        : ['npm install marked', 'pip install asciichartpy', 'rg Wasm /mnt/shared', 'sqlite3 --version', 'ls /mnt/shared'];
     for (const cmd of starterCmds) {
       const chip = document.createElement('button');
       chip.type = 'button';
