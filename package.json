@@ -64,10 +64,10 @@
     "bump:chronolog": "node scripts/bump-chronolog.mjs"
   },
   "devDependencies": {
-    "@chronolog/authority": "file:test/artifacts/chronolog-authority-710c5e55.tgz",
-    "@chronolog/pack": "file:test/artifacts/chronolog-pack-710c5e55.tgz",
-    "@chronolog/peer-session": "file:test/artifacts/chronolog-peer-session-710c5e55.tgz",
-    "@chronolog/wasm-os": "file:test/artifacts/chronolog-wasm-os-0.6.0.tgz",
+    "@chronolog/authority": "file:test/artifacts/chronolog-authority-55c44bb1.tgz",
+    "@chronolog/pack": "file:test/artifacts/chronolog-pack-55c44bb1.tgz",
+    "@chronolog/peer-session": "file:test/artifacts/chronolog-peer-session-55c44bb1.tgz",
+    "@chronolog/wasm-os": "file:test/artifacts/chronolog-wasm-os-0.7.0.tgz",
     "@chronolog/wasm-os-apps": "file:test/artifacts/chronolog-wasm-os-apps-0.6.0.tgz",
     "@chronolog/wasm-os-tools": "file:test/artifacts/chronolog-wasm-os-tools-0.6.0.tgz",
     "@cloudflare/vitest-plugin": "^1.8.1",
