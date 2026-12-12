@@ -126,7 +126,12 @@ async function hostedOnLog(f: Awaited<ReturnType<typeof hostFixture>>, issued: {
     publicKey: identity.publicKey,
     pageOwner,
     /** The owner's device catches up: gives the hosted account its role and seals it the page key. */
-    async keyHosted() { await owner.app.sync(); await owner.refreshRoles(); await owner.app.sync(); },
+    async keyHosted() {
+      await owner.app.sync(); await owner.refreshRoles(); await owner.app.sync();
+      // Epoch keys are not disclosed on a provisional read grant or wrap key.
+      await new Promise(resolve=>setTimeout(resolve,owner.app.genesis.watermarkLagMs+1));
+      await owner.app.sync();
+    },
     close: () => owner.app.close(),
   };
 }
@@ -656,6 +661,7 @@ it('hosted MCP acts on the page log as its own account: keyed by the owner, writ
   expect(read.result.isError, failure(read)).not.toBe(true);
   expect(read.value.value).toEqual([{ id: 'n1', text: 'from hosted MCP' }]);
   // Catching up: the page's settled commands, then nothing new past the cursor
+  await new Promise(resolve=>setTimeout(resolve,hosted.owner.app.genesis.watermarkLagMs+1));
   const events = await call('read_application_events', { topics: ['notes'] });
   expect(events.result.isError, failure(events)).not.toBe(true);
   expect(events.value.value.events).toEqual([expect.objectContaining({

@@ -91,8 +91,9 @@ export function createBrowserPageForkProvider({ session, configuration, fetch: f
     if (!popup) throw failure('PAGE_FORK_POPUP_BLOCKED', 'Allow this page to open the new copy in another tab, then retry.');
     let allocated;
     try {
+      const { publicWrite: _publicWrite, ...allocateRequest } = request;
       const response = await fetcher(new URL('forks', base), { method: 'POST', credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request) });
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(allocateRequest) });
       allocated = await response.json();
       if (!response.ok) throw failure(allocated.error?.code ?? 'PAGE_FORK_ALLOCATION_FAILED', allocated.error?.message ?? 'The host could not allocate the copy.');
       assertValid('pageForkAllocation', allocated);
@@ -116,7 +117,7 @@ export function createBrowserPageForkProvider({ session, configuration, fetch: f
           if (data.type === 'keys') {
             if (data.parentLogId !== allocated.forkHandoff.parentLogId) throw failure('PAGE_FORK_IDENTITY_MISMATCH');
             preparing ??= session.extensions.call('page.branch.prepare', [{ requestId: request.requestId, publicKey: data.publicKey,
-              wrapKey: data.wrapKey, starter: request.starter, mode: request.mode }], { timeoutMs: 120_000 });
+              wrapKey: data.wrapKey, starter: request.starter, mode: request.mode, ...(request.publicWrite === true ? { publicWrite: true } : {}) }], { timeoutMs: 120_000 });
             let prepared;
             try { prepared = await preparing; }
             catch (error) {

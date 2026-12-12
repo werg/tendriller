@@ -1,0 +1,381 @@
+import { intervening } from './rebase.mjs';
+import { replayAtHead } from './gui-experiments.mjs';
+import {readStep} from './step-program.mjs';
+import { mountPackage } from './package-view.mjs';
+import { mountSimulation } from './simulation-view.mjs';
+import { builtin } from './app-frame.mjs';
+import { record, readPoint, writePoint } from './shared-points.mjs';
+import { mountLocalApp } from './app-timeline.mjs';
+import { appSaves, encode } from './app-saves.mjs';
+import { guiCheckpointFormat, guiRecoveryBasis, reconcileGuiCheckpoint } from '@tendriller/kit/helpers/gui-reconcile';
+import { operation } from '@tendriller/kit/helpers/operation';
+
+// The WM orders edits. Small checkpoints and their parent check are one log
+// operation. Larger immutable data is staged before the head becomes visible.
+export function sharedGui({
+  os,
+  session,
+  tabId,
+  canWrite,
+  admin,
+  command,
+  refresh,
+  setSeat,
+  open,
+  focus,
+  onPoint,
+  page,
+  resumeRecovery,
+  processStorage,
+  trials,
+  allowOrdered=()=>false,
+  loadApp = builtin,
+}) {
+  const openings = new Map();
+  const reconcilers = new Map();
+  const authored = new Set();
+  const deviceSaves = appSaves(page);
+
+  async function launch(app, tour, source) {
+    const id = 'gui-' + crypto.randomUUID();
+    openings.set(id, { tour });
+    try {
+      await open({
+        kind: 'gui',
+        id,
+        appName: app.id,
+        build: app.build,
+        title: app.title + (source ? ' · fork' : ''),
+        ...(source && { source }),
+      });
+      return id;
+    } catch (error) {
+      openings.delete(id);
+      throw error;
+    }
+  }
+  function mount(body, win, status) {
+    const lifetime=new AbortController();
+    let simulation,
+      advancing = false,
+      latest = win,
+      controller,
+      app,
+      closed = false,
+      writing = false,
+      applied,
+      awaitingBase,
+      error,
+      hold = false,
+      recovery,
+      retryTimer;
+    let opening = openings.get(win.id);
+    openings.delete(win.id);
+    const saves = {
+      async verdict() {}, // Verification is independent on each replica.
+      load: (branch, point) => win.pkg ? readStep(session,branch,point) : readPoint(os, win.build, branch, point),
+      async save(branch, bytes, label, parent, route, action, inverse = false) {
+        writing = true;
+        hold = false;
+        status({ phase: 'provisional', text: 'Sharing…' });
+        const term = latest.epoch;
+        const id = crypto.randomUUID();
+        let held, captured, failure, format;
+        const savePoint = (record, payload, title, ancestor, proposal, pointId, packed) => writePoint({
+          os, session, win, branch:record, bytes:payload, label:title, parent:ancestor,
+          route, action:proposal, tabId, term, closed:() => closed, id:pointId, packed, settle:!!held,
+          onPending:() => status({phase:'provisional',text:'Saved on this device · waiting for the room…'}),
+        });
+        async function accepted(record, point) {
+          if (held) await deviceSaves.remove(held).catch(() => {});
+          error = false;
+          if (!point) return record;
+          applied = point.id;
+          awaitingBase = record.head;
+          authored.add(point.id);
+          point.time = Date.now();
+          await refresh().catch(() => {});
+          return { ...record, head:point.id, entries:[...record.entries.slice(-47),point] };
+        }
+        try {
+          captured = await encode(bytes);
+          const recoverable = app && app.runtime !== 'fixed' && !win.pkg;
+          if (recoverable) {
+            format = guiCheckpointFormat(bytes);
+            if (format) action = {...action,reconcile:format};
+            const key = 'gui:' + win.id;
+            const task = operation({ id:'gui.' + id, scope:page, basis:{ build:win.build, point:parent ?? null },
+              intent:{ checkpoint:captured.digest, route, label }, reads:{[key]:parent ?? null}, writes:[key] });
+            held = await deviceSaves.save({ id:'recovery-' + id, app:app.id, build:app.build,
+              title:app.title + ' · recovered edit', entries:[], recovery:{task, window:win.id, format} },
+            bytes,label,parent,route,{ ...action, kind:'snapshot', verdict:'saved', command:null },captured);
+          }
+          if (!canWrite()) throw Error('Shared writing is unavailable.');
+          if (held && (parent ?? null) !== branch.head)
+            throw Object.assign(Error('The edit was made at an earlier checkpoint.'), {code:'wm:gui_stale',rejected:true});
+          const point = await savePoint(branch,bytes,label,parent,action,id,captured);
+          const saved = await accepted(branch,point);
+          return inverse ? {saved,reopen:bytes,notice:'Your edit was undone.'} : saved;
+        } catch (cause) {
+          failure = cause;
+          if (!held) {
+            // The iframe is the remaining copy if the browser could not persist it.
+            hold = !!app && app.runtime !== 'fixed' && !win.pkg;
+            throw cause;
+          }
+          await refresh().catch(() => {});
+          const current = record(latest);
+          const base = branch.entries.find(point => point.id === parent && point.path === route);
+          const head = current.entries.at(-1);
+          const path=intervening(current.entries,parent);
+          const ordered=allowOrdered() && path && parent===branch.head &&
+            path.every(p=>p.path===route) && latest.build===win.build && latest.epoch===term;
+          const replay=ordered && action.kind==='input' && action.command;
+          if (!inverse && cause.rejected && cause.code==='wm:gui_stale' && canWrite() && !closed &&
+              (format || replay) && base && head?.path===route && head.id!==base.id) {
+            try {
+              const theirs=await saves.load(current,head);
+              const merged=replay
+                ? await replayAtHead(app,body.querySelector('.local-viewport'),head,theirs,action,
+                    AbortSignal.any([lifetime.signal,AbortSignal.timeout(60000)]))
+                : await reconcileGuiCheckpoint(await saves.load(branch,base),bytes,theirs,{ordered:!!ordered});
+              if (merged.bytes) {
+                const observed=await controller.validateCheckpoint(merged.bytes,route,replay ? merged.observed : undefined);
+                if(replay && observed!==merged.observed)throw Error('The replay changed on restore.');
+                if(closed || !canWrite() || (ordered && !allowOrdered()) || latest.points.at(-1)?.id!==head.id)
+                  throw Error('Shared window changed again.');
+                const summary=(ordered?'Applied in order · ':'Merged · ')+label;
+                const proposal=replay ? {...action,observed,summary,basis:base.id,verdict:'pending'} :
+                  {kind:'merge',summary,scope:action.scope,verdict:'saved',basis:base.id,reconcile:format,observed};
+                const point=await savePoint(current,merged.bytes,summary,head.id,proposal);
+                const saved=await accepted(current,point);
+                if(!point)applied=head.id;
+                failure=null;
+                return {saved,reopen:merged.bytes,notice:ordered?'High trust · Applied to the latest checkpoint.':'Independent edits merged.'};
+              }
+              failure=Error('Concurrent edit · '+merged.conflicts.slice(0,2).join(', '));
+            } catch(reason){failure=reason}
+          }
+          const text = failure.code === 'wm:gui_stale' ? 'The shared checkpoint changed.' : failure.message;
+          recovery = { record:held, text:`${text} Your edit is saved on this device.`,
+            phase:failure.code==='wm:gui_pending'?'provisional':'conflict',
+            open:() => resumeRecovery(held) };
+          error = true;
+          throw Error(recovery.text);
+        } finally {
+          writing = false;
+          status(recovery && failure ? {phase:recovery.phase,
+            text:recovery.phase==='provisional'?'Shared receipt pending · device copy saved':'Edit kept in Apps → Resume'} : hold ?
+            {phase:'conflict',text:'Recovery storage unavailable · edit still open'} : null);
+          setTimeout(sync, 0);
+        }
+      },
+      undoTarget(branch) {
+        if (!app) return null;
+        const own = branch.entries.filter(point => point.tabId === tabId && authored.has(point.id));
+        const undone = new Set(own.map(point => point.action?.undoOf).filter(Boolean));
+        return own.findLast(point => point.parent && point.action?.reconcile && !point.action.undoOf && !undone.has(point.id) &&
+          branch.entries.some(parent => parent.id === point.parent));
+      },
+      async undo(branch) {
+        const point = saves.undoTarget(branch);
+        const base = branch.entries.find(entry => entry.id === point?.parent);
+        const head = branch.entries.at(-1);
+        if (!base || !head || !point || point.path !== head.path || point.path !== base.path)
+          throw Error('There is no retained edit from this tab to undo.');
+        const [after,before,current] = await Promise.all([point,base,head].map(entry => saves.load(branch,entry)));
+        const inverse = await reconcileGuiCheckpoint(after,before,current);
+        if (!inverse.bytes) throw Error('Undo would change a newer edit · ' + inverse.conflicts.slice(0,2).join(', '));
+        const observed = await controller.validateCheckpoint(inverse.bytes,head.path);
+        const summary = 'Undo my edit · ' + point.label;
+        return saves.save(branch,inverse.bytes,summary,head.id,head.path,{
+          kind:'undo',summary,scope:point.action.scope,verdict:'saved',undoOf:point.id,observed,
+        },true);
+      },
+      async mergeRecovered(recovered) {
+        if (!canWrite()) throw Error('Shared writing is unavailable.');
+        await refresh();
+        const current = record(latest);
+        const {base,head,mine} = guiRecoveryBasis(recovered,current,page);
+        const [before,myBytes,theirs] = await Promise.all([
+          saves.load(current,base),deviceSaves.load(recovered,mine,app),saves.load(current,head),
+        ]);
+        const merged = await reconcileGuiCheckpoint(before,myBytes,theirs);
+        if (!merged.bytes) throw Error('Recovered edit conflicts · ' + merged.conflicts.slice(0,2).join(', '));
+        const observed = await controller.validateCheckpoint(merged.bytes,head.path);
+        const summary = 'Merged recovered edit · ' + mine.label;
+        const saved = await saves.save(current,merged.bytes,summary,head.id,head.path,{
+          kind:'merge',summary,scope:mine.action?.scope ?? 'Recovered checkpoint',verdict:'saved',basis:base.id,observed,
+        });
+        return { saved:saved.saved ?? saved, reopen:saved.reopen ?? merged.bytes, notice:'Recovered edit merged.' };
+      },
+    };
+    let waitingForStart, loading = false;
+    function sync() {
+      if (closed) return;
+      if (!app) return ensureApp();
+      if (app.runtime === 'fixed') {
+        if (!simulation) {
+          const fork = (r, i) =>
+            launch(app, null, { id: r.id, point: r.entries[i].id }).catch((e) =>
+              status({ phase: 'conflict', text: e.message })
+            );
+          simulation = mountSimulation(body, {
+            lab:trials?.(win),
+            app,
+            win: latest,
+            session,
+            tabId,
+            canWrite,
+            setSeat,
+            saves,
+            record,
+            onPoint,
+            fork,
+          });
+          controller = simulation;
+        } else simulation.update(latest);
+        return;
+      }
+      if (writing || advancing || hold) return;
+      const head = latest.points.at(-1)?.id ?? null;
+      if (awaitingBase !== undefined && head === awaitingBase && head !== applied) return;
+      awaitingBase = undefined;
+      if (controller?.settling?.()) { retrySync(); return; }
+      if (!controller || !head || error) return restore();
+      if (head === applied) return;
+      const replica = controller;
+      advancing = true;
+      replica.advance(record(latest)).catch(() => false).then((ok) => {
+        advancing = false;
+        if (closed || controller !== replica) return;
+        if (ok === null) retrySync();
+        else if (ok) {
+          applied = head;
+          sync();
+        } else restore();
+      });
+    }
+    function retrySync() {
+      clearTimeout(retryTimer);
+      retryTimer = setTimeout(sync,180);
+    }
+    function restore() {
+      if (!app || closed || writing || hold) return;
+      const head = latest.points.at(-1)?.id ?? null;
+      if (controller && head === applied) return;
+      controller?.destroy();
+      applied = head;
+      const branch = record(latest);
+      const fork = (r, i) =>
+        launch(app, null, { id: r.id, point: r.entries[i].id }).catch((e) =>
+          status({ phase: 'conflict', text: e.message })
+        );
+      controller = mountLocalApp(
+        body,
+        { app, saves, branch, lab:trials?.(win),refresh() {}, fork, shared: true, canWrite, recovery:() => recovery,
+          tour: !head && opening?.tour },
+        () => focus(latest),
+        onPoint
+      );
+      if (error) {
+        status({ phase:recovery.phase, text:recovery.phase==='provisional'?
+          'Shared receipt pending · device copy saved' : 'Edit kept in Apps → Resume' });
+        error = null;
+      }
+    }
+    if (win.pkg) {
+      controller = mountPackage(body, {
+        processStorage,
+        allowOrdered,
+        win,
+        session,
+        os,
+        tabId,
+        canWrite,
+        admin,
+        command,
+        record,
+        saves,
+        opening,
+        onPoint,
+        fork: (source) => launch({ id: win.appName, build: win.build, title: win.pkg.title }, false, source),
+      });
+      return {
+        update(w) {
+          latest = w;
+          controller.update(w);
+        },
+        flush: controller.flush,
+        machinePoint: controller.machinePoint,
+        destroy() {
+          lifetime.abort();
+          closed = true;
+          controller.destroy();
+        },
+      };
+    }
+    function ensureApp() {
+      if (loading) return;
+      if (!latest.points.length && !opening && !latest.seats) {
+        if (waitingForStart === canWrite()) return;
+        waitingForStart = canWrite();
+        body.textContent = latest.appName === 'nethack'
+          ? 'Waiting for character creation. The dungeon will appear here after the first turn.'
+          : 'Waiting for the first shared save…';
+        if (canWrite()) {
+          const start = document.createElement('button');
+          start.type = 'button';
+          start.textContent = 'Start in this window';
+          start.onclick = () => { opening = {}; sync(); };
+          body.append(start);
+        }
+        return;
+      }
+      body.textContent = 'Loading shared application…';
+      loading = true;
+      loadApp(win.appName, text => {
+        if (!closed) body.textContent = win.title + ' · ' + text;
+      })
+        .then((value) => {
+          if (value.build !== win.build) throw Error('This window needs its original build.');
+          app = value;
+          sync();
+        })
+        .catch((e) => {
+          if (closed) return;
+          body.textContent = e.message;
+          const retry = document.createElement('button');
+          retry.textContent = 'Retry';
+          retry.onclick = () => { loading = false; sync(); };
+          body.append(retry);
+        });
+    }
+    sync();
+    function reconcile(recovered) {
+      if (!controller?.mergeRecovery || !app || closed) throw Error('Open the original shared app before merging.');
+      return controller.mergeRecovery(recovered);
+    }
+    reconcilers.set(win.id,reconcile);
+    return {
+      update(w) {
+        latest = w;
+        sync();
+      },
+      machinePoint: () => controller?.machinePoint(),
+      flush: () => controller?.flush?.() || Promise.resolve(),
+      destroy() {
+        lifetime.abort();
+        closed = true;
+        clearTimeout(retryTimer);
+        if (reconcilers.get(win.id) === reconcile) reconcilers.delete(win.id);
+        controller?.destroy();
+      },
+    };
+  }
+  return { launch, mount, reconcileRecovery(recovered) {
+    const target = reconcilers.get(recovered.recovery?.window);
+    if (!target) throw Error('The original shared window is unavailable. The recovered copy is still available in Apps.');
+    return target(recovered);
+  } };
+}

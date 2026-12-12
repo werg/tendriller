@@ -16,7 +16,7 @@ import {
 
 // End-to-end browser verification of two-layer encrypted private publications on the page log:
 // 1. Initializes a private `notes` page (its app domain is encrypted under the page's key group).
-// 2. Publishes `main` as a two-layer encrypted release (`tendril page publish notes --publication encrypted`):
+// 2. Publishes `main` as a two-layer encrypted release (`tendril page publish notes`):
 //    the public release holds only the generic boot shell, generic Worker (zero domain.mjs/SQL) and
 //    preloaded shared runtime chunks; the bespoke HTML/JS/CSS are the default group's private content,
 //    named by a release in the group's encrypted releases topic (`@tendriller/core/private-publication`).
@@ -104,12 +104,14 @@ test('A private page keeps its app HTML/JS/reducers blind to the host and runs i
   agent = startAgentProgram({ cwd: w.app, preload: w.preload, cli: w.cli, events });
   await agent.waitFor(value => value.page === w.pageId && value.canAuthor === true, 'agent ready', 180_000);
 
-  // Publish `main` as a two-layer encrypted release via `tendril page publish --publication encrypted`.
-  const mainPub = await w.node([w.cli, 'page', 'publish', 'notes', '--publication', 'encrypted']);
+  // Publish `main` as a two-layer encrypted release via `tendril page publish`.
+  const mainPub = await w.node([w.cli, 'page', 'publish', 'notes']);
   assert.equal(mainPub.encrypted, true);
+  assert.equal(mainPub.build.engine,"native-esbuild");
+  assert.equal(mainPub.build.authority,"release-publisher");
   assert.equal(mainPub.branch, 'main');
   assert.equal(mainPub.group, 'default');
-  assert.match(mainPub.treeRoot, /^cas:sha256-[0-9a-f]{64}$/u);
+  assert.match(mainPub.treeRoot, /^tree:sha256-[0-9a-f]{64}$/u);
   assert.equal(typeof mainPub.revision, 'number');
 
   // Push source and publish a confidential encrypted branch `secret-ops` (never named in public data).
@@ -199,10 +201,10 @@ test('A private page keeps its app HTML/JS/reducers blind to the host and runs i
   const logText = await tab.evaluate(async base => {
     const resp = await fetch(new URL('_tendril/log/page', base), { credentials: 'same-origin', cache: 'no-store' });
     return { status: resp.status, text: await resp.text() };
-  }, pubBase);
+  }, w.pageUrl.endsWith("/") ? w.pageUrl : w.pageUrl+"/");
   assert.equal(logText.status, 200);
   assert.match(JSON.parse(logText.text).logId, /^[0-9a-f]+$/u, 'the private page has its log');
-  for (const leak of ['secret-ops', 'app.html', 'tendril-release.json', 'Confidential Ops Deck', 'Shared notes']) {
+  for (const leak of ['secret-ops', 'app.html', 'tendriller-build.json', 'tendril-release.json', 'Confidential Ops Deck', 'Shared notes']) {
     assert.equal(logText.text.includes(leak), false, `the page log summary leaks ${leak}`);
   }
 

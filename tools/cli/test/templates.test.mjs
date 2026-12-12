@@ -271,14 +271,16 @@ test('sync-template binds changed reducers through the owner\'s log.bind in one 
   await mkdir(join(root, '.tendriller', 'pages', workspace.config.pages.one.id), { recursive: true });
   await writeFile(join(root, '.tendriller', 'pages', workspace.config.pages.one.id, 'initialized.json'), '{}');
   const source = 'export default { reduce(state) { return { ok: true, state }; }, query(state) { return state; } };\n';
-  await writeFile(join(root, 'templates', 'tiny', 'domain.mjs'), `export const imports = { 'app/pipe': ${JSON.stringify(source)} }; export const topics = { 'agent/message': { module: 'app/pipe' }, 'later/topic': { module: 'app/pipe' } };\n`);
+  await writeFile(join(root, 'templates', 'tiny', 'domain.mjs'), `export const imports = { 'app/pipe': ${JSON.stringify(source)} }; export const topics = { 'agent/message': { module: 'app/pipe' }, 'later/topic': { module: 'app/pipe', config:{ policy:{locked:true} } }, 'runs': { module:null } };\n`);
   const seen = [];
+  let refuse = true;
   const attach = async () => ({
     session: {
       submit: async () => { throw Error('bytes and bindings travel in one log.bind call'); },
       extensions: {
         call: async (name, args) => {
-          if (name === 'log.bindings') return { logId: 'l', domains: [{ domain: 'app', label: 'group', topics: ['agent/message'] }], topics: {}, sealed: [] };
+          if (name === 'log.bindings') return { logId: 'l', domains: [{ domain: 'app', label: 'group', topics: ['agent/message'] }], topics: {runs:{module:'cas:sha256-'+ 'a'.repeat(64),config:{grants:{pinned:true}}}}, sealed: [] };
+          if (name === 'log.bind' && refuse) throw Error('upgrade denied');
           if (name === 'log.bind') { seen.push(args[0]); return { bound: 1, topics: {} }; }
           throw Error(`unexpected ${name}`);
         },
@@ -286,6 +288,9 @@ test('sync-template binds changed reducers through the owner\'s log.bind in one 
     },
     detach: async () => {},
   });
+  await assert.rejects(syncTemplateInstances(workspace, { attach }),/upgrade denied/);
+  assert.equal((await syncTemplateInstances(workspace, { dryRun:true })).instances[0].action,'would-sync');
+  refuse = false;
   const synced = (await syncTemplateInstances(workspace, { attach })).instances[0];
   assert.equal(synced.action, 'synced');
   // A template topic the log does not have yet is bound too
@@ -293,7 +298,7 @@ test('sync-template binds changed reducers through the owner\'s log.bind in one 
     { action: 'published', imports: ['app/pipe'], topics: ['agent/message', 'later/topic'], notOnLog: undefined });
   assert.equal(seen.length, 1);
   assert.deepEqual(seen[0].sources, { 'app/pipe': source });
-  assert.deepEqual(seen[0].topics, { 'agent/message': { module: 'app/pipe' }, 'later/topic': { module: 'app/pipe' } });
+  assert.deepEqual(seen[0].topics, { 'agent/message': { module: 'app/pipe' }, 'later/topic': { module: 'app/pipe', config:{ policy:{locked:true} } } });
 });
 
 test('template new scaffolds a manifest-only variant or a source copy', async () => {

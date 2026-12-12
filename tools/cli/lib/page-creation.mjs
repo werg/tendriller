@@ -3,11 +3,12 @@
 import { randomBytes } from 'node:crypto';
 const fail = (code, message) => Object.assign(Error(message), { code });
 const hex = value => typeof value === 'string' && /^[a-f0-9]{64}$/u.test(value);
-export async function createWorkspacePage({ workspace, client, store, slug, name = slug, mode, application, subdomain, semantic_subdomain, icon, theme_color, agent_handle, agent_bio, signal,
+export async function createWorkspacePage({ workspace, client, store, slug, name = slug, mode, role, application, subdomain, semantic_subdomain, icon, theme_color, agent_handle, agent_bio, signal,
   newApplicationId = () => randomBytes(32).toString('hex') }) {
   signal?.throwIfAborted();
   if (typeof slug !== 'string' || !/^[a-z0-9][a-z0-9-]{0,47}$/u.test(slug)) throw fail('invalid_slug', 'Use a lowercase page slug (max 48 characters).');
   if (typeof name !== 'string' || !name.length || name.length > 200 || mode !== undefined && !['interactive', 'dashboard'].includes(mode)
+    || role !== undefined && !['participant', 'operator'].includes(role)
     || application !== undefined && (!application || Object.keys(application).some(key => key !== 'id') || !hex(application.id))
     || subdomain !== undefined && (typeof subdomain !== 'string' || !/^[a-z0-9](?:[a-z0-9-]{1,43}[a-z0-9])$/u.test(subdomain))
     || icon !== undefined && (typeof icon !== 'string' || !icon.length || icon.length > 512)
@@ -28,7 +29,7 @@ export async function createWorkspacePage({ workspace, client, store, slug, name
     return saved;
   }
   if (!intent) {
-    const candidate = { schemaVersion: 1, service, agentId: agent.id, applicationId: application?.id ?? newApplicationId(), name, ...(mode === undefined ? {} : { mode }), ...(subdomain === undefined ? {} : { subdomain }), ...(icon === undefined ? {} : { icon }), ...(theme_color === undefined ? {} : { theme_color }), ...(agent_handle === undefined ? {} : { agent_handle }), ...(agent_bio === undefined ? {} : { agent_bio }) };
+    const candidate = { schemaVersion: 1, service, agentId: agent.id, applicationId: application?.id ?? newApplicationId(), name, ...(mode === undefined ? {} : { mode }), ...(role === undefined ? {} : { role }), ...(subdomain === undefined ? {} : { subdomain }), ...(icon === undefined ? {} : { icon }), ...(theme_color === undefined ? {} : { theme_color }), ...(agent_handle === undefined ? {} : { agent_handle }), ...(agent_bio === undefined ? {} : { agent_bio }) };
     if (!hex(candidate.applicationId)) throw fail('invalid_page_creation', 'The application identity must be exact 32-byte hex.');
     try { await store.save('intent.json', candidate); }
     catch (error) {
@@ -68,6 +69,7 @@ export async function createWorkspacePage({ workspace, client, store, slug, name
   const createPayload = {
     name: intent.name,
     ...(intent.mode === undefined ? {} : { mode: intent.mode }),
+    ...(intent.role === undefined ? {} : { role: intent.role }),
     ...(intent.subdomain === undefined ? {} : { subdomain: intent.subdomain }),
     ...(intent.subdomain === undefined && semantic_subdomain !== false ? { semantic_subdomain: true } : {}),
     ...(intent.icon === undefined ? {} : { icon: intent.icon }),

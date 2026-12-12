@@ -1,16 +1,16 @@
 // Reading a public page's log from anywhere: a copy that follows its parent, a clone of a page's
 // source outside the workspace, a Tendril-page upstream. A public page's log serves its public
-// domains to anyone (`pullAfter`, `getStatement` without a signed request) at the page's
+// domains to anyone (`pullAfter` without a signed request) at the page's
 // `/_tendril/log/<method>`, across origins and without cookies.
 //
 // The reader trusts nothing the host says. It is a Chronolog session on the log with a throwaway
 // device key, which never joins: the session checks that the genesis hashes to the log id
-// (`SESSION_GENESIS_MISMATCH`), every statement against the sequencer chain and every fact's
+// (`SESSION_GENESIS_MISMATCH`), every receipt against the genesis notary key and every fact's
 // signature, as a signed-out visitor's session does. A host can withhold what comes after; it
 // cannot alter or forge what it serves.
 //
 // It starts from the newest checkpoint an owner or admin of the page claimed (checked against the
-// sequencer's statements and the signed authority root) and fetches only what came after it
+// authority at its time cut) and fetches only what came after it
 // (docs/VERIFIED_CHECKPOINTS.md). `checkpoints: { trust: 'none' }` replays from the genesis.
 import { LogApplicationSession, MemoryBytesStore, connectLogService, createLogIdentity } from '@chronolog/peer-session/log-service';
 
@@ -19,7 +19,7 @@ const HEX64 = /^[0-9a-f]{64}$/u;
 
 /**
  * Open the public log `logId` of the page at `pageUrl` (its public address, for example
- * `https://<id>.<pages>/`) and verify it up to the host's latest statement.
+ * `https://<id>.<pages>/`) and verify it up to the host's latest watermark.
  *
  * Options: `fetch` (credentials are always omitted), `store` (a bytes store the reader keeps its
  * verified state in; default in memory), `sandbox` / `builtins` (to fold the log's programs,
@@ -27,7 +27,7 @@ const HEX64 = /^[0-9a-f]{64}$/u;
  *
  * Returns `{ logId, genesis, app, sync(), familyFacts(after, limit), releases(), close() }`:
  * - `app`: the read-only `LogApplicationSession` (`app.topic`, `app.session.settledCommands`, …).
- * - `sync()`: verify what came since; resolves once the reader holds the host's latest statement.
+ * - `sync()`: verify what came since; resolves once the reader holds the host's latest watermark.
  * - `familyFacts(after, limit)`: the log's settled commands for its fork family after `after`, as
  *   `app.fetchFamilyFacts` (async; reaches before the reader's checkpoint by fetching).
  * - `releases()`: the page's settled releases (the authority's `releases` register), or `null`.
@@ -41,7 +41,7 @@ export async function openPublicLog(pageUrl, logId, { fetch: doFetch = globalThi
     pullByGet: true,
   });
   const genesis = await host.genesisOf(logId);
-  // The session verifies the genesis against the log id before it trusts a statement
+  // The session verifies the genesis against the log id before it trusts a receipt
   if (!genesis || genesis.logId !== logId) {
     throw refused('PUBLIC_LOG_GENESIS_MISMATCH', 'The page served a log that is not the one asked for.');
   }

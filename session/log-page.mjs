@@ -230,9 +230,9 @@ const configText = value => JSON.stringify(value ?? null, (_key, v) => v !== nul
 export async function bindPageTopics(app, { cas, imports, topics }) {
   const map = await contentImports(cas, imports);
   const current = app.session.authority?.latest().registers.bindings ?? new Map();
-  // A topic the log does not have yet is bound into its default domain (the app's)
+  // New topics follow the declared domain. Preserve existing placements on upgrades.
   const fallback = app.genesis.domains.find(d => d.isDefaultDomain)?.domain ?? null;
-  const domainOf = topic => app.session.domainOfTopic(topic) ?? fallback;
+  const domainOf = topic => app.session.domainOfTopic(topic) ?? topics[topic]?.domain ?? fallback;
   let bound = 0;
   for (const [topic, spec] of Object.entries(topics ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
     // Provisioners can reserve a domain slot for a package they bind after log creation.
@@ -382,7 +382,7 @@ export function watchAccountRoles(app, refreshRoles, { delayMs = 2_000, onError 
  *   (and `restoreError` when its restore failed); one that did not throws `PAGE_LOG_AWAITING_RESTORE`.
  */
 export async function openLogPage({
-  base, store, imports, topics, privateLog = true, builtins, prefetch, sandbox, jetRegistry, fetch: doFetch = fetch, signal, syncIntervalMs,
+  base, store, imports, topics, privateLog = true, builtins, prefetch, sandbox, jetRegistry, fetch: doFetch = fetch, signal, syncIntervalMs, watermarkLagMs,
   identity: givenIdentity, pageInfo, attest, openLog, webSocket, definition, stateDefinition, inviteEmail: givenInviteEmail, homeSeal: givenHomeSeal,
   homeSource: givenHomeSource, rosterSource: givenRosterSource, groups: givenGroups, forkSeed, fetchName: givenFetchName, derive: givenDerive, builders, compute, checkpoints,
 } = {}) {
@@ -433,7 +433,7 @@ export async function openLogPage({
   const keptLog = async logId => {
     const kept = (await retained())?.genesis ?? null;
     return kept && (logId === undefined || kept.logId === logId) && kept.logId !== page.deletedLogId
-      && kept.sequencerPublicKeyHex === page.sequencerPublicKeyHex ? kept : null;
+      && kept.notaryPublicKeyHex === page.notaryPublicKeyHex ? kept : null;
   };
   if (offlineGenesis) {
     genesis = offlineGenesis;
@@ -483,10 +483,10 @@ export async function openLogPage({
     if (privateLog && (compute || builders)) throw Object.assign(Error('Compute pools require public domains.'), { code: 'PAGE_COMPUTE_PRIVATE' });
     const opener = openLog ? { info: () => host.info(), openLog } : host;
     genesis = await createLog(opener, {
-      creator: identity,
+      creator: identity, watermarkLagMs,
       domains: pageLogDomains({ topics, privateLog, group, groups, groupIds }),
       admissionPreset: 'attestedAdmission',
-      trustedIssuers: [page.sequencerPublicKeyHex],
+      trustedIssuers: [page.notaryPublicKeyHex],
       defaultSelfAdmitRole: 'writer',
       ...(seed ? { origin: await forkOrigin(seed) } : {}),
       ...(policies.length ? { initialAuthority: policies } : {}),
@@ -503,14 +503,16 @@ export async function openLogPage({
     genesis, identity, host, store,
     // Public writes target the page's fork family: its copies can follow it and merge back
     writeTarget: 'family',
-    // A page whose log was handed to another service follows it there (the takeover names it)
-    resolveService: endpoint => connectLogService(endpoint, { fetch: pageFetch, ...(webSocket !== undefined ? { webSocket } : {}) }),
     ...(builtins ? { builtins } : {}),
     ...(prefetch !== undefined ? { prefetch } : {}),
     ...(sandbox ? { sandbox } : {}),
     ...(jetRegistry !== undefined ? {jetRegistry} : {}),
     ...(derive ? { derive } : {}),
-    ...(compute === 'audit' ? { auditMode: true, checkpoints: { trust: 'none', publishEvery: 0 } } : checkpoints ? { checkpoints } : {}),
+    ...(compute === 'audit'
+      ? { auditMode: true, checkpoints: { trust: 'none', publishEvery: 0 } }
+      : checkpoints
+        ? { checkpoints: checkpoints.publishEvery === undefined && checkpoints.minIntervalMs === undefined ? { minIntervalMs: 5 * 60_000, ...checkpoints } : checkpoints }
+        : { checkpoints: { minIntervalMs: 5 * 60_000 } }),
     ...(syncIntervalMs !== undefined ? { syncIntervalMs } : {}),
   });
   try {

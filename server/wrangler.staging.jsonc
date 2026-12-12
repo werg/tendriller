@@ -66,6 +66,7 @@
       "TendrilS19", "AdmissionS19", "AgentHubS19"
     ] }
   ],
+  "ai": { "binding": "AI" },
   "d1_databases": [
     {
       "binding": "ACCOUNTS",

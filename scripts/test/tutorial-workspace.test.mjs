@@ -53,7 +53,7 @@ async function pageContext(directory, slug, { signal, requests = [] } = {}) {
     async request(path, options) {
       requests.push({ path, ...options });
       // The page has no log yet: its owner's first browser creates it
-      if (path === '/log/page') return { logId: null, sequencerPublicKeyHex: 'ab'.repeat(1952), accountId: null, role: null, mayCreate: true };
+      if (path === '/log/page') return { logId: null, notaryPublicKeyHex: 'ab'.repeat(1952), accountId: null, role: null, mayCreate: true };
       return { proposed: 'd'.repeat(64), reviewUrl: 'https://service.test/review', approved: false, applicationId: '74'.repeat(32) };
     },
     socket() { const socket = new EventTarget(); socket.readyState = 1; socket.close = () => { socket.readyState = 3; socket.dispatchEvent(Object.assign(new Event('close'), { code: 1000 })); }; queueMicrotask(() => socket.dispatchEvent(new Event('open'))); return socket; },

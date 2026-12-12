@@ -145,6 +145,7 @@ export class Db {
   private reads = new Map<string, CachedRead>();
   /** SQLite rows read through this handle since construction (the platform's metered unit). */
   rowsRead = 0;
+  rowsWritten = 0;
   // Write generations: per table, bumped by every statement that wrote rows to it; `epoch` by any
   // write of unknown target, a rollback or a cache clear. See `generation`.
   private generations = new Map<string, number>();
@@ -165,7 +166,7 @@ export class Db {
   }
   private readonly sql: SqlStorage;
 
-  constructor(private readonly storage: Pick<DurableObjectStorage, 'sql' | 'transactionSync'>, private readonly metadataChanged?: (key: string) => void) {
+  constructor(private readonly storage: Pick<DurableObjectStorage, 'sql' | 'transactionSync'>, private readonly metadataChanged?: (key: string, changed: boolean) => void) {
     this.sql = storage.sql;
   }
 
@@ -223,6 +224,7 @@ export class Db {
       try { return cursor.toArray() as T[]; }
       finally {
         this.rowsRead += cursor.rowsRead || 0;
+        this.rowsWritten += cursor.rowsWritten || 0;
         if (cursor.rowsWritten) { this.bumpGeneration(query); this.invalidateWrite(query); }
       }
     } catch (error) {
@@ -320,14 +322,14 @@ export class Db {
     const cursor = this.execMeta("INSERT INTO meta (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v WHERE meta.v <> excluded.v", k, JSON.stringify(v));
     remember(this.cache, k, v);
     if (cursor) this.invalidateMetaKey(k);
-    this.metadataChanged?.(k);
+    this.metadataChanged?.(k, cursor);
   }
 
   del(k: string): void {
     const written = this.execMeta("DELETE FROM meta WHERE k = ?", k);
     remember(this.cache, k, MISSING);
     if (written) this.invalidateMetaKey(k);
-    this.metadataChanged?.(k);
+    this.metadataChanged?.(k, written);
   }
 
   /** One-key metadata write; returns whether a row changed. */
@@ -336,6 +338,7 @@ export class Db {
       const cursor = this.sql.exec(query, ...args);
       cursor.toArray();
       this.rowsRead += cursor.rowsRead || 0;
+      this.rowsWritten += cursor.rowsWritten || 0;
       if (cursor.rowsWritten) this.refreshMetadataFences(String(args[0]));
       return cursor.rowsWritten > 0;
     } catch (error) {

@@ -10,7 +10,7 @@ import {pathToFileURL} from 'node:url';
 import {join} from 'node:path';
 import {parseArgs} from 'node:util';
 import {describeReadiness,requireCreationReady} from '@tendriller/core';
-import {buildWorkspacePage,copyTemplateToPage,initializeWorkspacePage,listTemplates,loadTemplate,pageSource,publishWorkspacePage} from '@tendriller/tools/templates';
+import {buildAndPublishWorkspacePage,buildWorkspacePage,copyTemplateToPage,initializeWorkspacePage,listTemplates,loadTemplate,pageSource} from '@tendriller/tools/templates';
 import {requireEmptyPageFolder,requireSlug,workspace,workspaceRoot} from '@tendriller/kit/local';
 const sourceModule=async(slug,name)=>import(pathToFileURL(join((await pageSource(workspaceRoot,slug)).directory,name)).href);
 export async function createPage(slug,{template='notes',name,icon,'theme-color':themeColor,'agent-handle':agentHandleOpt,'agent-bio':agentBioOpt,handle,bio}={}) {
@@ -66,9 +66,9 @@ export async function run(action,args) {
   return{...result,next:result.creator==='agent'?`tendril page publish ${slug}, then give the owner the page URL. Keep tendril agent run running so this agent admits the owner's browsers; it already holds this page's keys and can import data now.`:`tendril page publish ${slug}, then give the owner the page URL. Their first browser creates the page data; tendril agent run is admitted from its signed grant once a holder is online.`};
  }
  if(action==='build'||action==='deploy'){
-  const{built,source}=await buildWorkspacePage(selected,slug,{context});
-  if(action==='build')return{built,next:`npm run deploy -- ${slug}`};
-  return publishWorkspacePage(selected,slug,{context,source});
+  if(action==='deploy')return buildAndPublishWorkspacePage(selected,slug,{context});
+  const{built}=await buildWorkspacePage(selected,slug,{context});
+  return{built,next:`npm run deploy -- ${slug}`};
  }
  throw Error('Use new, init, build, deploy or demo with a page slug');
 }

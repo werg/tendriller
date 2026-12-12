@@ -1,10 +1,9 @@
+import { scheduleCentralAt } from './central-access';
+import { NotarySignalRoom } from './notary-signals';
+import { openStatelessLogHost, notaryIdentityForPage, setSignalLease, notaryPageState, setNotaryPageState, invalidateNotaryPage } from './notary-log';
+import { notaryLogBytes } from './log-r2-store';
 import { forSignalSocket } from '../../contract/signal-delivery.mjs';
-// The page's Chronolog log service (`/_tendril/log/*` on a page origin, `/log/*` in its Durable
-// Object). It is `@chronolog/peer-session/log-service` as is: one `LogService` per page over a
-// store in this object's SQLite. Each call's writes land in one synchronous batch, and a woken
-// object reads only the head records of the page's log, never its history. Every rule (signed authority facts, signed fresh requests, group keys and
-// pseudonyms, import cuts) runs in Chronolog; this file adds only what the host knows: who owns
-// the page, and which signed-in account a device acts for.
+// Page-owner, attestation and ephemeral relay operations beside the Worker/R2 notary.
 
 import {
   createLog,
@@ -13,7 +12,6 @@ import {
   groupAdmits,
   LogSession,
   sealGroupLockbox,
-  createSqlLogStorage,
   decodeLogWire,
   defaultJoinRoleOf,
   effectiveRole,
@@ -26,20 +24,14 @@ import {
   LOG_SERVICE_METHODS,
   LOG_SIGNAL_PROTOCOL,
   openLogServiceHost,
-  acceptLogCallReceipts,
   type LogPrincipalIdentity,
   type RelayedSignal,
   type LogServiceApi,
   type LogServiceHost,
   type LogServiceMethod,
-  type LogSqlRunner,
-  type LogSqlValue,
 } from '@chronolog/peer-session/log-service';
-import { LOG_RECEIPTS_HEADER } from './log-edge';
 import { knownPageBuiltins, pageBuiltins } from './log-builtins';
 import { accountActive, authenticateLocalPage, currentPrincipal } from './access';
-import { chargesOwner } from './capacity';
-import type { Db } from './db';
 import { HttpError, json, readJson } from './http';
 import { ACCOUNT_STORAGE_LIMIT } from './limits';
 import { requireWritesOpen } from './service-state';
@@ -53,7 +45,6 @@ import { accountVerifiedGroups, GROUP_ID_RE, type GroupRole, type PageGroupRule 
 
 /** Organization groups one join attestation names at most (Chronolog's `MAX_ATTESTED_GROUPS`). */
 const ATTESTED_GROUPS_MAX = 64;
-import { deleteSocketAttachment, readSocketAttachment, writeSocketAttachment } from './socket-state';
 import { agentLogAccounts, hostedLogAccounts } from './agent-grants';
 import { agentNameInfo, handlePageName, pageNameInfo } from './page-names';
 import { handleDefinition, statedDefinitionDigest } from './log-definition';
@@ -76,35 +67,9 @@ export function logServiceCapabilities() {
   };
 }
 
-/**
- * Durable Object SQLite as the storage's SQL: blobs cross as `ArrayBuffer`. Each multi-write batch
- * runs inside `storage.transactionSync` so a caught error rolls back cleanly instead of leaving
- * partial state in `log_store`.
- */
-export function doLogSqlRunner(db: Db): LogSqlRunner {
-  const bind = (params: readonly LogSqlValue[]) =>
-    params.map(p => (p instanceof Uint8Array
-      ? (p.byteOffset === 0 && p.byteLength === p.buffer.byteLength && p.buffer instanceof ArrayBuffer
-        ? p.buffer
-        : p.buffer.slice(p.byteOffset, p.byteOffset + p.byteLength))
-      : p));
-  return {
-    run: (sql, params) => db.run(sql, ...bind(params)),
-    all: (sql, params) => db.all(sql, ...bind(params)),
-    transaction: fn => db.transaction(fn),
-  };
-}
-
-const IDENTITY_KEY = 'log_service_identity';
-
 /** Calls that put a log on the page: its signed-in owner's alone, while the page has none. */
 const OWNER_METHODS: ReadonlySet<string> = new Set<LogServiceMethod>([
   'openLog',
-  'beginAdoption',
-  'adoptRecords',
-  'adoptCasNodes',
-  'completeAdoption',
-  'abortAdoption',
 ]);
 const LOG_KEY = 'log_service_log';
 /** A log an administrator deleted from the page (`deleteLog`): no device restores it. */
@@ -183,21 +148,16 @@ async function noteRestoredLog(tendril: Tendril, logId: string): Promise<void> {
   await noteTeamHomeLog(tendril.env, tendril.tid, tendril.db.get(HOME_SETUP_KEY, null), logId);
 }
 
-/** The page's sequencer key: made once, kept in the object's metadata. */
-function serviceIdentity(db: Db): LogPrincipalIdentity {
-  const stored = db.get<string | null>(IDENTITY_KEY, null);
-  if (stored !== null) return decodeLogWire(stored) as LogPrincipalIdentity;
-  const identity = createLogIdentity({ accountId: 'tendriller-log-service' });
-  db.set(IDENTITY_KEY, encodeLogWire(identity));
-  return identity;
-}
 
+const signalRooms=new WeakMap<Tendril,NotarySignalRoom>();
+function signalRoom(t:Tendril) { let r=signalRooms.get(t); if(!r)signalRooms.set(t,r=new NotarySignalRoom()); return r; }
 const hosts = new WeakMap<Tendril, LogServiceHost>();
 const opening = new WeakSet<Tendril>();
 
 /** Drop the cached host for a destroyed Durable Object so a recreated DO never reuses stale state. */
 export function evictLogServiceHost(tendril: Tendril): void {
   hosts.delete(tendril);
+  signalRooms.delete(tendril);
   opening.delete(tendril);
 }
 
@@ -262,23 +222,24 @@ interface SignalSocketState { kind: typeof SIGNAL_TAG; logId: string; signerHex:
 export const isLogSignalSocket = (ws: WebSocket): boolean => ws.deserializeAttachment()?.kind === SIGNAL_TAG;
 
 function signalSocketState(tendril: Tendril, ws: WebSocket): SignalSocketState | null {
-  const value = readSocketAttachment<SignalSocketState>(tendril, ws);
+  const value = ws.deserializeAttachment() as SignalSocketState | null;
   return value?.kind === SIGNAL_TAG && typeof value.signerHex === 'string' ? value : null;
 }
 
-async function pushSignal(tendril: Tendril, host: LogServiceHost, logId: string, signal: RelayedSignal): Promise<void> {
+export async function pushSignal(tendril: Tendril, host: LogServiceHost, logId: string, signal: RelayedSignal): Promise<void> {
   for (const ws of tendril.ctx.getWebSockets(SIGNAL_TAG)) {
     if (ws.readyState !== WebSocket.READY_STATE_OPEN) continue;
     const state = signalSocketState(tendril, ws);
     if (state === null || state.logId !== logId || !forSignalSocket(signal, state.signerHex)) continue;
     // A listener removed since it connected hears nothing more
     if (!(await host.service.canReadLog(logId, state.signerHex).catch(() => false))) { closeLogSignalSocket(tendril, ws, 4003, 'Signal access revoked'); continue; }
-    try { ws.send(encodeLogWire({ ring: state.ring, cursor: signal.seq, signals: [signal] })); } catch { /* closing */ }
+    try { ws.send(encodeLogWire({ ring: signalRoom(tendril).id, cursor: signal.topic === '$log' ? signalRoom(tendril).cursor : signal.seq, signals: [signal] })); } catch { /* closing */ }
   }
 }
 
 export function closeLogSignalSocket(tendril: Tendril, ws: WebSocket, code = 1000, reason = 'closed'): void {
-  deleteSocketAttachment(tendril, ws);
+  ws.serializeAttachment(null);
+  if (!tendril.ctx.getWebSockets(SIGNAL_TAG).some(other => other !== ws && other.readyState === WebSocket.READY_STATE_OPEN)) tendril.ctx.waitUntil(setSignalLease(tendril.env,tendril.tid,null));
   try { ws.close(code, reason); } catch { /* gone */ }
 }
 
@@ -287,8 +248,9 @@ export async function handleLogSignalMessage(tendril: Tendril, ws: WebSocket, me
   if (signalSocketState(tendril, ws) !== null) { closeLogSignalSocket(tendril, ws, 1008, 'Signal sockets are receive-only'); return; }
   try {
     const request = decodeLogWire(typeof message === 'string' ? message : new TextDecoder().decode(message)) as Parameters<LogServiceHost['service']['authorizeSignalWatch']>[0];
+    if (request.logId!==pageLogId(tendril)) throw Error('SIGNAL_UNAUTHORIZED');
     const answer = await logServiceHost(tendril).service.authorizeSignalWatch(request);
-    writeSocketAttachment(tendril, ws, { kind: SIGNAL_TAG, logId: request.logId, signerHex: answer.signerHex, ring: answer.ring } satisfies SignalSocketState);
+    ws.serializeAttachment({ kind: SIGNAL_TAG, logId: request.logId, signerHex: answer.signerHex, ring: answer.ring } satisfies SignalSocketState);
     ws.send(encodeLogWire({ ring: answer.ring, cursor: answer.cursor, signals: answer.signals.filter(item => forSignalSocket(item, answer.signerHex)) }));
   } catch (err) {
     try { ws.send(encodeLogWire({ error: err instanceof Error ? err.message : String(err) })); } catch { /* gone */ }
@@ -318,6 +280,8 @@ async function acceptLogSignalSocket(tendril: Tendril, req: Request): Promise<Re
   tendril.ctx.acceptWebSocket(server, [SIGNAL_TAG]);
   // Until its signed request arrives the socket is nobody's
   server.serializeAttachment({ kind: SIGNAL_TAG, acceptedAtMs: tendril.now() });
+  await setSignalLease(tendril.env,tendril.tid,Date.now()+5*60_000);
+  tendril.scheduleAlarm();
   return new Response(null, { status: 101, webSocket: client, headers: { 'Sec-WebSocket-Protocol': LOG_SIGNAL_PROTOCOL } });
 }
 
@@ -355,12 +319,12 @@ function refuseOpenLog(param: unknown, accountId: string, serviceKeyHex: string)
 
 async function ownerLogCall(tendril: Tendril, req: Request, method: LogServiceMethod, accountId: string): Promise<Response> {
   await requireWritesOpen(tendril.env);
-  checkLogStorageBudget(tendril);
+  await checkLogStorageBudget(tendril);
   if (tendril.db.get<string | null>(LOG_KEY, null) !== null || opening.has(tendril)) {
     throw new HttpError(409, 'conflict', opening.has(tendril) ? 'The page log is busy; retry' : 'This page already has a log');
   }
   // The host lost the page's log: a device holding its history restores it, rather than a new log replacing it
-  if ((method === 'openLog' || method === 'beginAdoption') && pageLogToRestore(tendril) !== null) {
+  if (method === 'openLog' && pageLogToRestore(tendril) !== null) {
     return wire(409, { error: "PAGE_LOG_RESTORING: this page's log is waiting to be restored from a device that holds its history" });
   }
   // Claim the per-page lock synchronously before any await, so two owner calls never interleave.
@@ -372,14 +336,17 @@ async function ownerLogCall(tendril: Tendril, req: Request, method: LogServiceMe
     try { args = decodeLogWire(text); } catch { return wire(400, { error: 'LOG_WIRE_MALFORMED' }); }
     if (!Array.isArray(args)) return wire(400, { error: `LOG_WIRE_MALFORMED: ${method} takes an argument list` });
     if (method === 'openLog') {
-      const refused = refuseOpenLog(args[0], accountId, serviceIdentity(tendril.db).publicKeyHex);
+      const refused = refuseOpenLog(args[0], accountId, notaryIdentityForPage(tendril.env, tendril.tid).publicKeyHex);
       if (refused !== null) return wire(403, { error: `FORBIDDEN: ${refused}` });
     }
     const host = logServiceHost(tendril);
     const result = await host.call(method, args);
     // The page's log is the one it opened, or the one an adoption completed
-    if (method === 'openLog' || method === 'completeAdoption') {
+    if (method === 'openLog') {
       tendril.db.set(LOG_KEY, (result as { readonly logId: string }).logId);
+      await setNotaryPageState(tendril.env,tendril.tid,{logId:pageLogId(tendril)});
+      await tendril.env.ACCOUNTS.prepare('UPDATE tendrils SET log_id=? WHERE id=?').bind(pageLogId(tendril),tendril.tid).run();
+      invalidateNotaryPage(tendril.tid);
       await noteTeamHomeLog(tendril.env, tendril.tid, tendril.db.get(HOME_SETUP_KEY, null), pageLogId(tendril));
     }
     return wire(200, { result });
@@ -446,6 +413,11 @@ export async function deliverKeyringKeys(tendril: Tendril, secretHex: string, ac
   const host = logServiceHost(tendril);
   const [regs, genesis] = await Promise.all([host.service.authorityRegisters(logId), host.service.genesisOf(logId)]);
   const session = await keyringSession(tendril, logId, secretHex, accountId);
+  const {response} = await session.bootFromHost();
+  const view=session.authority;
+  if (!view) return 0;
+  const settled=view.atTime(response.throughMs).registers;
+  if (view.latestTimeMs>response.throughMs) scheduleCentralAt(tendril,view.latestTimeMs+genesis.watermarkLagMs+1);
   const keyringHex = session.identity.publicKeyHex;
   // Devices a delegation (Home's list) let in hold keys too
   const recipients = [...new Set([...regs.roles.keys(), ...regs.settledJoins.keys(), ...regs.openJoins.keys(), ...(regs.delegatedJoins?.keys() ?? [])])].filter(pk => {
@@ -456,7 +428,9 @@ export async function deliverKeyringKeys(tendril: Tendril, secretHex: string, ac
   if (!recipients.length) return 0;
   const wanted: { group: string; epoch: number; recipientHex: string }[] = [];
   for (const [group, g] of regs.groups) {
-    const admitted = recipients.filter(pk => groupAdmits(regs, genesis, group, pk));
+    const admitted = recipients.filter(pk => groupAdmits(regs, genesis, group, pk) &&
+      view.can(pk,'read',logId,response.throughMs) && groupAdmits(settled,genesis,group,pk) &&
+      regs.wrapKeys.get(pk)===settled.wrapKeys.get(pk));
     for (let epoch = 1; epoch <= g.currentEpoch && wanted.length < DELIVERY_CHECKS_MAX; epoch++) {
       const hidden = epoch === g.currentEpoch && (g.pseudonyms.get(epoch)?.size ?? 0) > 0;
       for (const pk of admitted) {
@@ -470,7 +444,6 @@ export async function deliverKeyringKeys(tendril: Tendril, secretHex: string, ac
   const missing = wanted.filter(w => !held.has(`${w.group}@${w.epoch}:${w.recipientHex}`));
   if (!missing.length) return 0;
   // Earlier epochs' keys too: a member reads in order, so one it lacks stops it before later facts
-  await session.bootFromHost();
   await session.adoptGroupKeys(session.identity);
   const lockboxes = [];
   for (const { group, epoch, recipientHex } of missing) {
@@ -486,23 +459,23 @@ export async function deliverKeyringKeys(tendril: Tendril, secretHex: string, ac
 }
 
 /** What a page reaches its Home's log with (home-delegation.ts): the calls an import needs. */
-export type DelegationSource = Pick<LogServiceApi, 'genesisOf' | 'takeoversOf' | 'readExportedView'>;
+export type DelegationSource = Pick<LogServiceApi, 'genesisOf' | 'readExportedView'>;
 
 type ExportedViewPage = Awaited<ReturnType<LogServiceApi['readExportedView']>>;
-/** A source cut's changes since a height, as `readExportedView` pages with `since` (what a push carries, home-delegation.ts). */
+/** A source cut's changes since a cutTimeMs, as `readExportedView` pages with `since` (what a push carries, home-delegation.ts). */
 export interface DelegationChanges { readonly since: number; readonly pages: readonly ExportedViewPage[] }
 
 /** Bytes of grant keys one import fact carries here at most; a larger change goes through a session, which splits it. */
 const DIRECT_IMPORT_BYTES = 256 * 1024;
 
-/** Every page of `viewName`'s changes since `since` (the latest cut, or `atHeight`'s). */
-export async function readViewChanges(source: Pick<LogServiceApi, 'readExportedView'>, logId: string, viewName: string, since: number, atHeight?: number): Promise<DelegationChanges> {
+/** Every page of `viewName`'s changes since `since` (the latest cut, or `cutTimeMs`'s). */
+export async function readViewChanges(source: Pick<LogServiceApi, 'readExportedView'>, logId: string, viewName: string, since: number, cutTimeMs?: number): Promise<DelegationChanges> {
   const pages: ExportedViewPage[] = [];
-  let page = await source.readExportedView(logId, viewName, { since, ...(atHeight !== undefined ? { atHeight } : {}) });
+  let page = await source.readExportedView(logId, viewName, { since, ...(cutTimeMs !== undefined ? { cutTimeMs } : {}) });
   for (;;) {
     pages.push(page);
     if (page.next === null) return { since, pages };
-    page = await source.readExportedView(logId, viewName, { since, atHeight: pages[0]!.height, after: page.next });
+    page = await source.readExportedView(logId, viewName, { since, cutTimeMs: pages[0]!.cutTimeMs, after: page.next });
   }
 }
 
@@ -514,7 +487,7 @@ export async function readViewChanges(source: Pick<LogServiceApi, 'readExportedV
  * changes a source's object sent with its push, saves reading them back when they start at the
  * held cut. One fact, signed and settled with no session (a session would replay the log's whole
  * authority first); a change too large for one fact, or a held cut the source no longer serves,
- * goes through the keyring's session. Returns the import's height, or null when the page has no
+ * goes through the keyring's session. Returns the import's cutTimeMs, or null when the page has no
  * such import.
  */
 export async function advanceDelegationAsKeyring(tendril: Tendril, secretHex: string, alias: string, source: DelegationSource, pushed?: DelegationChanges): Promise<number | null> {
@@ -523,32 +496,32 @@ export async function advanceDelegationAsKeyring(tendril: Tendril, secretHex: st
   const host = logServiceHost(tendril);
   const declared = (await host.service.authorityRegisters(logId)).imports.get(alias);
   if (!declared) return null;
-  let changes = pushed?.since === declared.height && pushed.pages.length > 0 ? pushed : null;
+  let changes = pushed?.since === declared.cutTimeMs && pushed.pages.length > 0 ? pushed : null;
   if (changes === null) {
     const latest = await source.readExportedView(declared.sourceLogId, declared.viewName, { limit: 1 });
-    if (latest.height <= declared.height) return declared.height;
-    changes = await readViewChanges(source, declared.sourceLogId, declared.viewName, declared.height, latest.height).catch(error => {
-      if (/EXPORT_VIEW_HEIGHT_NOT_FOUND/u.test(String((error as Error)?.message ?? error))) return null;
+    if (latest.cutTimeMs <= declared.cutTimeMs) return declared.cutTimeMs;
+    changes = await readViewChanges(source, declared.sourceLogId, declared.viewName, declared.cutTimeMs, latest.cutTimeMs).catch(error => {
+      if (/EXPORT_VIEW_TIME_NOT_FOUND/u.test(String((error as Error)?.message ?? error))) return null;
       throw error;
     });
   }
   const cut = changes?.pages[0];
-  if (cut !== undefined && cut.height <= declared.height) return declared.height;
+  if (cut !== undefined && cut.cutTimeMs <= declared.cutTimeMs) return declared.cutTimeMs;
   const entries = changes?.pages.flatMap(p => p.entries) ?? [];
   const keyring = await keyringOf(secretHex, logId, 'keyring:central');
   try {
     if (cut === undefined || entries.reduce((n, e) => n + e.key.byteLength, 0) > DIRECT_IMPORT_BYTES) {
       const session = new LogSession({ logId, identity: keyring, host, domains: [], now: () => tendril.now() });
       await session.bootFromHost();
-      return (await session.importExportedView({ sourceHost: source as unknown as LogServiceApi, alias })).height;
+      return (await session.importExportedView({ sourceHost: source as unknown as LogServiceApi, alias })).cutTimeMs;
     }
     const removed = entries.filter(e => e.value === null).map(e => new TextDecoder().decode(e.key));
     const set = parseDelegationViewEntries(entries.filter(e => e.value !== null) as { key: Uint8Array; value: Uint8Array }[]);
     await activateForeignImport(host.service, logId, {
       activator: keyring, alias, sourceLogId: declared.sourceLogId, viewName: declared.viewName,
-      statement: cut.statement, takeovers: cut.takeovers, grants: { set, removed }, authorTimeMs: tendril.now(),
+      cut: cut.cut, grants: { set, removed }, authorTimeMs: tendril.now(),
     });
-    return cut.height;
+    return cut.cutTimeMs;
   } finally { wipeIdentity(keyring); }
 }
 
@@ -574,16 +547,16 @@ export async function createKeyringLog(tendril: Tendril, secretHex: string, salt
  * As the keyring that owns a `createKeyringLog` log: publish its delegation view `viewName` with
  * `grants`, unless its latest cut lists the same. Only what changed is published (`changes`), so the
  * service and every log that follows the view do work in proportion to the change; a signed request
- * on this object's own service, with no session. Returns the cut's height, whether it is new, and
- * the height it changed (null for a first cut).
+ * on this object's own service, with no session. Returns the cut's cutTimeMs, whether it is new, and
+ * the cutTimeMs it changed (null for a first cut).
  */
 export async function publishDelegationAsKeyring(
   tendril: Tendril,
   log: { logId: string; secretHex: string; saltHex: string; accountId: string; domain: string; viewName: string },
   grants: readonly { accountId: string; role: 'admin' | 'writer' | 'reader'; expiresAtMs?: number }[],
-): Promise<{ height: number; published: boolean; since: number | null }> {
+): Promise<{ cutTimeMs: number; published: boolean; since: number | null }> {
   const host = logServiceHost(tendril);
-  let cut: { height: number; entries: ViewEntry[] } | null = null;
+  let cut: { cutTimeMs: number; entries: ViewEntry[] } | null = null;
   try { cut = await readWholeView(host.service, log.logId, log.viewName); } catch (error) {
     if (!/EXPORT_VIEW_NOT_FOUND/u.test(String((error as Error)?.message ?? error))) throw error;
   }
@@ -592,32 +565,32 @@ export async function publishDelegationAsKeyring(
   const set = wanted.filter(([key, value]) => held.get(key) !== hexOf(value));
   const keep = new Set(wanted.map(([key]) => key));
   const removed = [...held.keys()].filter(key => !keep.has(key));
-  if (cut && set.length === 0 && removed.length === 0) return { height: cut.height, published: false, since: cut.height };
+  if (cut && set.length === 0 && removed.length === 0) return { cutTimeMs: cut.cutTimeMs, published: false, since: cut.cutTimeMs };
   const body = cut
     ? { domain: log.domain, viewName: log.viewName, changes: { set, removed }, keyMode: 'order-keyed' as const }
     : { domain: log.domain, viewName: log.viewName, entries: wanted, keyMode: 'order-keyed' as const };
   const identity = await keyringOf(log.secretHex, log.saltHex, log.accountId);
   try {
     const view = await host.service.publishExportedView(log.logId, signHostRequest({ action: 'publish_export', logId: log.logId, body, issuedAtMs: tendril.now(), signer: identity }));
-    return { height: view.height, published: true, since: cut?.height ?? null };
+    return { cutTimeMs: view.cutTimeMs, published: true, since: cut?.cutTimeMs ?? null };
   } finally { wipeIdentity(identity); }
 }
 
 type ViewEntry = { readonly key: Uint8Array; readonly value: Uint8Array };
 
 /** Every entry of exported view `viewName`'s latest cut, read page by page (`readExportedView` pages). */
-async function readWholeView(source: Pick<LogServiceApi, 'readExportedView'>, logId: string, viewName: string): Promise<{ height: number; entries: ViewEntry[] }> {
+async function readWholeView(source: Pick<LogServiceApi, 'readExportedView'>, logId: string, viewName: string): Promise<{ cutTimeMs: number; entries: ViewEntry[] }> {
   let page = await source.readExportedView(logId, viewName);
   const entries: ViewEntry[] = [];
   for (;;) {
     for (const e of page.entries) if (e.value !== null) entries.push({ key: e.key, value: e.value });
-    if (page.next === null) return { height: page.height, entries };
-    page = await source.readExportedView(logId, viewName, { atHeight: page.height, after: page.next });
+    if (page.next === null) return { cutTimeMs: page.cutTimeMs, entries };
+    page = await source.readExportedView(logId, viewName, { cutTimeMs: page.cutTimeMs, after: page.next });
   }
 }
 
 /** Whether `accountId` is listed in this log's own delegation view's latest cut (Home's list). */
-async function delegationViewLists(tendril: Tendril, logId: string, accountId: string): Promise<boolean> {
+export async function delegationViewLists(tendril: Tendril, logId: string, accountId: string): Promise<boolean> {
   try {
     // One lookup of the account's key in the latest cut (this object's own service: its answer is trusted)
     const [[key]] = delegationViewEntries([{ accountId, role: 'reader' }]);
@@ -668,11 +641,11 @@ async function guardRosterLog(tendril: Tendril, req: Request): Promise<Request |
   return new Request(req.url, { method: 'POST', headers: req.headers, body: text });
 }
 
-/** The height of the page log's latest cut of Home's list (`HOME_DELEGATION_VIEW`), or null without one. */
-async function delegationHeight(tendril: Tendril): Promise<number | null> {
+/** The cutTimeMs of the page log's latest cut of Home's list (`HOME_DELEGATION_VIEW`), or null without one. */
+async function delegationCutTime(tendril: Tendril): Promise<number | null> {
   const logId = pageLogId(tendril);
   if (logId === null) return null;
-  return logServiceHost(tendril).service.readExportedView(logId, HOME_DELEGATION_VIEW, { limit: 1 }).then(cut => cut.height, () => null);
+  return logServiceHost(tendril).service.readExportedView(logId, HOME_DELEGATION_VIEW, { limit: 1 }).then(cut => cut.cutTimeMs, () => null);
 }
 
 /** The page's log, once it has one. */
@@ -886,7 +859,7 @@ export async function handleAgentLog(tendril: Tendril, req: Request, rest: strin
     // A team's page or Home: catch up with a roster change its Home did not take yet
     catchUpTeamRoster(tendril);
     return json({
-      logId, sequencerPublicKeyHex: serviceIdentity(tendril.db).publicKeyHex, accountId, role: 'agent',
+      logId, notaryPublicKeyHex: notaryIdentityForPage(tendril.env, tendril.tid).publicKeyHex, accountId, role: 'agent',
       // An agent appears under its handle on the page, with no prompt
       name: agentNameInfo(tendril, agent.agentId),
       // A lost log is restored from a device that holds it, never replaced by a new one
@@ -970,22 +943,12 @@ export function isUngrantedAccount(tendril: Tendril, accountId: string): boolean
   return false;
 }
 
-/**
- * Statements per domain at most one per this many milliseconds under load: writes within the window
- * of the last statement share the next one (a write after a quiet spell settles at once), so a busy
- * page costs its Durable Object one statement, signature and row set a window, not one a write.
- */
-export const LOG_BATCH_WINDOW_MS = 250;
-
 /** The page's hosted service over its store; the log's head records load on first use after a wake. */
 export function logServiceHost(tendril: Tendril): LogServiceHost {
   let host = hosts.get(tendril);
   if (host === undefined) {
-    host = openLogServiceHost({
-      identity: serviceIdentity(tendril.db),
-      now: () => tendril.now(),
-      store: createSqlLogStorage(doLogSqlRunner(tendril.db)),
-      batchWindowMs: LOG_BATCH_WINDOW_MS,
+    host = openStatelessLogHost(tendril.env, tendril.tid, {
+      now: () => tendril.now(), signalRoom:signalRoom(tendril),
       // An agent or hosted connection whose grant is gone (revoked, or removed from the page) is
       // refused at once, before an owner device removes its keys on the log. (An account Home's list
       // dropped needs nothing here: on a page that follows Home it holds no role on the log itself.)
@@ -1056,14 +1019,14 @@ async function ownerHomeInbox(tendril: Tendril): Promise<string | null> {
   return owner ? homeInboxKey(tendril.env, owner) : null;
 }
 
-async function requirePageLink(tendril: Tendril, req: Request) {
+export async function requirePageLink(tendril: Tendril, req: Request) {
   const bare = req.headers.get('x-tendril-bare') === '1';
   const link = bare ? tendril.mainLink() : await tendril.linkForKey(req.headers.get('x-tendril-key') ?? '');
   if (!link) throw new HttpError(404, 'not_found', 'Unknown or expired link');
   return { bare, link };
 }
 
-async function pagePrincipal(tendril: Tendril, req: Request) {
+export async function pagePrincipal(tendril: Tendril, req: Request) {
   const { bare, link } = await requirePageLink(tendril, req);
   const { principal } = await authenticateLocalPage(tendril, req, link, { bare });
   const policy = await tendril.checkPagePolicy(principal.accountId);
@@ -1076,14 +1039,19 @@ async function pagePrincipal(tendril: Tendril, req: Request) {
   if (!currentPrincipal(tendril, principal, effectiveKey)) {
     throw new HttpError(401, 'unauthorized', 'Page sign-in required');
   }
+  if (principal.role === 'owner' && principal.accountId && !(await tendril.env.ACCOUNT_RATE.limit({key: principal.accountId})).success) {
+    throw new HttpError(429,'account_rate_limited','This account is receiving too many page requests.',undefined,{'Retry-After':'5'});
+  }
   return principal;
 }
 
 const LOG_SERVICE_ALLOWED = new Set<string>(LOG_SERVICE_METHODS);
-const LOG_SERVICE_READ_ONLY = new Set<LogServiceMethod>([
+export const LOG_SERVICE_READ_ONLY = new Set<LogServiceMethod>([
   'info',
   'boot',
   'fetchLockbox',
+  'listLockboxes',
+  'lockboxPresence',
   'getGroupEpochInfo',
   'getLatestCheckpoint',
   'pullAfter',
@@ -1092,20 +1060,16 @@ const LOG_SERVICE_READ_ONLY = new Set<LogServiceMethod>([
   'canNotify',
   'badNoticeStatus',
   'proveExportedViewLookup',
-  'proveGroupEpoch',
   'genesisOf',
-  'takeoversOf',
-  'exportCasNodes',
   'hasCasNode',
   'getContent',
-  'getStatement',
   'readExportedView',
 ]);
 
-function checkLogStorageBudget(tendril: Tendril): void {
+async function checkLogStorageBudget(tendril: Tendril): Promise<void> {
   let sqlBytes = 0;
   try { sqlBytes = tendril.ctx.storage.sql.databaseSize; } catch { return; }
-  if (sqlBytes >= ACCOUNT_STORAGE_LIMIT) {
+  if (sqlBytes + await notaryLogBytes(tendril.env,tendril.tid) >= ACCOUNT_STORAGE_LIMIT) {
     throw new HttpError(413, 'quota', 'Page storage limit reached');
   }
 }
@@ -1144,7 +1108,7 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
       ...(toRestore !== null ? { restoreLogId: toRestore } : {}),
       // The log its administrators deleted last: a device that kept it does not bring it back
       ...(logId === null && tendril.db.get<string | null>(LAST_DELETED_LOG_KEY, null) ? { deletedLogId: tendril.db.get<string>(LAST_DELETED_LOG_KEY, '') } : {}),
-      sequencerPublicKeyHex: serviceIdentity(tendril.db).publicKeyHex,
+      notaryPublicKeyHex: notaryIdentityForPage(tendril.env, tendril.tid).publicKeyHex,
       accountId: principal?.accountId ?? null,
       role: principal?.role ?? null,
       // The name the signed-in person shows here (page-names.ts): joins carry it, the name line offers it
@@ -1220,8 +1184,8 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
     if (req.method !== 'POST') return wire(405, { error: 'LOG_METHOD_NOT_ALLOWED: use POST' });
     const principal = await pagePrincipal(tendril, req);
     if (!principal.accountId) throw new HttpError(401, 'unauthorized', 'Sign in to join this log');
-    const budget = `account:${principal.accountId}`;
-    await admitPageTraffic(tendril.env, tendril.tid, chargesOwner(budget) ? tendril.db.get<string | null>('owner_account', null) : null);
+    // Owner requests already paid at pagePrincipal; preserve the signed-in guest attestation charge.
+    await admitPageTraffic(tendril.env, tendril.tid, principal.role === 'owner' ? null : tendril.db.get<string | null>('owner_account', null));
     await requireWritesOpen(tendril.env);
     const body = await readJson<{ deviceHex?: unknown }>(req, 4096);
     const logId = tendril.db.get<string | null>(LOG_KEY, null);
@@ -1252,15 +1216,14 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
   // Validate route & HTTP method BEFORE calling logServiceHost() so bogus requests never allocate an identity row.
   if (!LOG_SERVICE_ALLOWED.has(method)) return wire(404, { error: `LOG_METHOD_UNKNOWN: ${method}` });
   // A public domain's pull, immutable statement, or immutable content read may be a GET (`pullByGet`)
-  if (req.method !== 'POST' && !(req.method === 'GET' && (method === 'pullAfter' || method === 'getContent' || method === 'getStatement'))) return wire(405, { error: 'LOG_METHOD_NOT_ALLOWED: use POST' });
+  if (req.method !== 'POST' && !(req.method === 'GET' && (method === 'pullAfter' || method === 'getContent'))) return wire(405, { error: 'LOG_METHOD_NOT_ALLOWED: use POST' });
 
   if (OWNER_METHODS.has(method)) {
     // A page has one log, which its signed-in owner opens, or adopts page by page from another
     // sequencer after a takeover that names this page's service (`transferLog` drives the steps).
     const principal = await pagePrincipal(tendril, req);
     if (principal.role !== 'owner' || !principal.accountId) throw new HttpError(403, 'forbidden', 'Only the page owner opens or adopts its log');
-    const budget = `account:${principal.accountId}`;
-    await admitPageTraffic(tendril.env, tendril.tid, chargesOwner(budget) ? tendril.db.get<string | null>('owner_account', null) : null);
+    await admitPageTraffic(tendril.env, tendril.tid, null);
     return ownerLogCall(tendril, req, method, principal.accountId);
   }
   // On private bare-URL pages, block unauthenticated CAS existence probing (`hasCasNode`) while
@@ -1272,7 +1235,7 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
   await admitPageTraffic(tendril.env, tendril.tid, null);
   if (!LOG_SERVICE_READ_ONLY.has(method)) {
     await requireWritesOpen(tendril.env);
-    if (method !== 'deleteLog') checkLogStorageBudget(tendril);
+    if (method !== 'deleteLog') await checkLogStorageBudget(tendril);
   }
   const host = logServiceHost(tendril);
   // The boot answer names the builtins the page's current bindings use (scanned once per change)
@@ -1299,10 +1262,7 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
     request = guarded;
   }
   // The cut of Home's list a publish changes: its push carries what changed since (home-delegation.ts)
-  const changedFrom = method === 'publishExportedView' ? await delegationHeight(tendril) : null;
-  // Signatures the page's router already checked (its own header: a visitor's x-tendril-* never reaches here)
-  const receipts = req.headers.get(LOG_RECEIPTS_HEADER);
-  if (receipts) acceptLogCallReceipts(receipts.split(',').slice(0, 16));
+  const changedFrom = method === 'publishExportedView' ? await delegationCutTime(tendril) : null;
   const res = await handler(request);
   if (res === null) throw new HttpError(404, 'not_found');
   // A new cut of Home's list: the pages that follow it move to it
@@ -1328,7 +1288,7 @@ const LOG_SWEEP_DUE_KEY = 'log_sweep_due';
  * sweep): at most once a day, from the page's cleanup, since a sweep reads every content row.
  */
 export async function sweepPageLogContent(tendril: Tendril): Promise<number> {
-  if (!tendril.db.get<boolean>(LOG_SWEEP_DUE_KEY, false) || pageLogId(tendril) === null) return 0;
+  if (pageLogId(tendril)===null || (!tendril.db.get<boolean>(LOG_SWEEP_DUE_KEY,false) && !(await notaryPageState(tendril.env,tendril.tid))?.sweep)) return 0;
   const { sweptNodes } = await logServiceHost(tendril).service.sweepUnretainedRoots();
   tendril.db.del(LOG_SWEEP_DUE_KEY);
   return sweptNodes;
@@ -1423,7 +1383,7 @@ export async function handleOwnerLogProxy(tendril: Tendril, req: Request, sub: s
   await admitPageTraffic(tendril.env, tendril.tid, null);
   if (!LOG_SERVICE_READ_ONLY.has(method)) {
     await requireWritesOpen(tendril.env);
-    checkLogStorageBudget(tendril);
+    await checkLogStorageBudget(tendril);
   }
   const handler = createLogServiceHandler(logServiceHost(tendril), { prefix: '/log', methods: HOME_PROXY_METHODS });
   const res = await handler(new Request(`https://tendril.internal/log/${method}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: await req.text() }));
@@ -1438,4 +1398,40 @@ export async function serveSettledReleases(tendril: Tendril): Promise<void> {
   if (logId === null || !tendril.db.get<boolean>('log_releases_dirty', false)) return;
   const registers = await logServiceHost(tendril).service.authorityRegisters(logId);
   await servePageLogReleases(tendril, registers.releases, registers.routes.get('default') ?? DEFAULT_BRANCH);
+}
+
+/** Refresh DO-owned projections only when a consumer actually wakes the page. */
+export async function refreshNotaryProjection(t: Tendril) {
+  if (!pageLogId(t) && !pageLogToRestore(t)) return;
+  const state = await notaryPageState(t.env,t.tid);
+  if (!state) return;
+  if (state.deleted && state.logId === null) {
+    t.db.set(DELETED_LOG_KEY(state.deleted),true); t.db.set(LAST_DELETED_LOG_KEY,state.deleted); t.db.set(LOG_KEY,null); return;
+  }
+  if (state.logId && state.logId !== pageLogId(t)) await noteRestoredLog(t,state.logId);
+  if (!state.logId || !state.authority || state.authority === t.db.get('notary_projection','')) return;
+  const regs = await logServiceHost(t).service.authorityRegisters(state.logId);
+  noteMemberAccounts(t,regs); noteOpenRoles(t,regs.openRoles); noteOrgGroupRules(t,regs.orgGroupRoles);
+  t.db.set('notary_projection',state.authority);
+}
+
+export async function handleNotaryControl(t: Tendril, req: Request, path: string) {
+  if (path === '/log/check-link') { await requirePageLink(t,req); return new Response(null,{status:204}); }
+  if (path === '/log/check-session') {
+    const {view,logId} = await readJson<{view:boolean;logId:string}>(req,1024);
+    const p = await pagePrincipal(t,req);
+    if (view && p.role !== 'owner' && (!p.accountId || !await delegationViewLists(t,logId,p.accountId))) throw new HttpError(403,'forbidden');
+    return json({ok:true});
+  }
+  const body = await req.json<{delegation?:boolean;previousRequests?:string[]}>();
+  if (body.delegation) scheduleHomeDelegationPush(t);
+  else {
+    const regs = await pageLogRegisters(t);
+    if (regs) {
+      t.db.set('log_releases_dirty',true); await serveSettledReleases(t);
+      noteCentralAuthority(t,regs);
+      noteGuardianRequests(t,{recoveryRequests:new Map((body.previousRequests ?? []).map(k=>[k,true]))},regs);
+    }
+  }
+  return json({ok:true});
 }

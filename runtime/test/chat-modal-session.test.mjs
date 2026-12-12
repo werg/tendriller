@@ -11,6 +11,7 @@ import {
 import { pageClient, pageLogHost } from '../../scripts/test/page-log-fixture.mjs';
 import { agentPipe } from '../../docs/tutorial/shared/helpers/agent-pipe.mjs';
 import { agentRequestCommands, agentRequestQueries } from '../../docs/tutorial/shared/helpers/agent-requests.mjs';
+import { mountRoomChat } from '../../docs/tutorial/shared/helpers/room-chat.mjs';
 
 const built = await build({
   entryPoints: [new URL('../src/utility/chat-modal.ts', import.meta.url).pathname],
@@ -111,7 +112,7 @@ function createFakeDom() {
   return { document, FakeElement };
 }
 
-function mountModal({ backend, roster, sessionStorageMap = new Map(), diagnostics }) {
+function mountModal({ backend, roster, chat = null, local = null, sessionStorageMap = new Map(), diagnostics }) {
   const { document } = createFakeDom();
   const localMap = new Map();
   const agentListeners = new Set();
@@ -138,7 +139,8 @@ function mountModal({ backend, roster, sessionStorageMap = new Map(), diagnostic
       setPrimary: async id => { currentRoster = { ...currentRoster, primary_agent_id: id }; return currentRoster; },
       onChange: fn => { agentListeners.add(fn); return () => agentListeners.delete(fn); },
     },
-    chat: null,
+    chat,
+    ...(local ? { local } : {}),
     signals: { available: false },
     errors: diagnostics,
   };
@@ -542,4 +544,168 @@ test('the Assistant is disabled when the standard pipe is declared but the page 
   assert.match(noticeOf(mounted).textContent, /agent\/message is not bound in this page's reducer configuration/);
   assert.match(noticeOf(mounted).textContent, /without changing its privacy settings/);
   assert.doesNotMatch(noticeOf(mounted).textContent, /\$reducers|tendril reducers publish/);
+});
+
+test('hideTalkPill hides the floating chat pill when no chat pipe, provider, or participant agents exist, and composerNotice gates anonymous room chat', async t => {
+  const definition = defineApplication({ id: 'no-chat-hide', version: '1', commands: {}, queries: {} });
+  const { session } = await openChatPage(t, definition, 'notes');
+
+  // 1. No chat pipe, no custom provider, 0 agents -> hideTalkPill is true.
+  const hiddenModal = mountModal({ backend: mountedBackend(session), roster: { agents: [] } });
+  t.after(() => hiddenModal.controller.dispose());
+  hiddenModal.controller.onOpen();
+  await flush();
+  assert.equal(hiddenModal.controller.getDockState().hideTalkPill, true);
+
+  // 2. With a custom Room Chat provider -> hideTalkPill is false, and composerNotice shows Sign-in CTA & disables composer.
+  const chatListeners = new Set();
+  let notice = {
+    message: 'Sign in to join the room chat.',
+    actionLabel: 'Sign in',
+    actionUrl: 'https://tendriller.dev/auth/page?tendril=abc',
+    disableComposer: true,
+  };
+  let sent = [];
+  const customChat = {
+    hasProvider: true,
+    snapshot: () => ({
+      connected: true,
+      title: 'Room Chat',
+      messages: [],
+      streams: [],
+      activity: [],
+      people: [],
+      userHandle: 'guest',
+      unreadCount: 0,
+      lastIncomingAt: 0,
+      targetId: null,
+      ...(notice ? { composerNotice: notice } : {}),
+    }),
+    onChange: fn => { chatListeners.add(fn); return () => chatListeners.delete(fn); },
+    clearUnread() {},
+    async send(input) { sent.push(input); },
+  };
+  const roomModal = mountModal({ backend: mountedBackend(session), roster: { agents: [] }, chat: customChat });
+  t.after(() => roomModal.controller.dispose());
+  roomModal.controller.onOpen();
+  await flush();
+  assert.equal(roomModal.controller.getDockState().hideTalkPill, false);
+  assert.equal(roomModal.controller.getDockState().chatTitle, 'Room Chat');
+  const provNotice = roomModal.controller.body.findAll(el => el.getAttribute?.('data-chat-provider-notice') === 'true')[0];
+  assert.equal(provNotice.hidden, false);
+  assert.match(provNotice.textContent, /Sign in to join the room chat/);
+  const link = provNotice.findAll(el => el.tagName === 'A')[0];
+  assert.equal(link.hidden, false);
+  assert.equal(link.href, 'https://tendriller.dev/auth/page?tendril=abc');
+  assert.equal(roomModal.textarea.disabled, true);
+  assert.equal(roomModal.sendBtn.disabled, true);
+
+  // 3. After signing in (clearing composerNotice), composer unlocks and sends through custom provider.
+  notice = null;
+  for (const fn of chatListeners) fn(customChat.snapshot());
+  await flush();
+  assert.equal(provNotice.hidden, true);
+  assert.equal(roomModal.textarea.disabled, false);
+  roomModal.textarea.value = 'Hello room!';
+  roomModal.textarea.dispatch('input');
+  roomModal.sendBtn.dispatch('click');
+  await flush();
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].text, 'Hello room!');
+});
+
+test('built-in chat shows a direct Sign in CTA for anonymous open-public visitors when canAuthorData is false', async t => {
+  const definition = defineApplication({
+    id: 'guest-signin-chat',
+    version: '1',
+    commands: { ...agentRequestCommands },
+    queries: { ...agentRequestQueries },
+  });
+  const { session } = await openChatPage(t, definition);
+  let status = { phase: 'ready', keyState: 'ready', canAuthor: false, canAuthorData: false, connectedPeers: 1, openPublic: true };
+  const listeners = new Set();
+  const backend = {
+    get status() { return status; },
+    onStatus(fn) { listeners.add(fn); return () => listeners.delete(fn); },
+    describe: () => session.describe?.() ?? { commands: Object.keys(definition.commands), queries: Object.keys(definition.queries) },
+    readView: () => session.readView(),
+    command: (...args) => session.command(...args),
+    query: (...args) => session.query(...args),
+    extensions: session.extensions,
+  };
+  const mounted = mountModal({
+    backend,
+    roster: { viewer: { role: 'guest', handle: 'guest' }, agents: [{ id: 'ag1', handle: 'steward', public_key: 'a'.repeat(64) }] },
+    local: { signInUrl: 'https://tendriller.dev/auth/page?tendril=guest1' },
+  });
+  t.after(() => mounted.controller.dispose());
+  mounted.controller.onOpen();
+  await flush();
+  assert.equal(mounted.pageSendNotice.hidden, false);
+  assert.match(mounted.pageSendNotice.textContent, /Sign in to send messages on this page/);
+  const link = mounted.pageSendNotice.findAll(el => el.tagName === 'A')[0];
+  assert.equal(link.hidden, false);
+  assert.equal(link.textContent, 'Sign in');
+  assert.equal(link.href, 'https://tendriller.dev/auth/page?tendril=guest1');
+
+  // Once signed in (canAuthorData becomes true), notice disappears.
+  status = { ...status, canAuthor: true, canAuthorData: true };
+  for (const fn of listeners) fn(status);
+  await flush();
+  assert.equal(mounted.pageSendNotice.hidden, true);
+});
+
+test('mountRoomChat helper registers Room Chat, gates guests with Sign in CTA, and falls back on mail:no_account', async () => {
+  let registered = null;
+  let lastPresence = null;
+  let lastNotice = undefined;
+  let lastMessages = [];
+  const fakeChat = {
+    snapshot: () => ({ userHandle: 'alice' }),
+    register(opts) { registered = opts; return () => {}; },
+    setPresence(p) { lastPresence = p; },
+    setComposerNotice(n) { lastNotice = n; },
+    setMessages(m) { lastMessages = m; },
+  };
+  let signed = false;
+  const submitted = [];
+  let attempt = 0;
+  const messages = [{ from: { author: 'pk-1', user: 'bob', identity: 'member' }, timeMs: 1000, body: 'hi there' }];
+  const rc = mountRoomChat({
+    chat: fakeChat,
+    session: { identity: { publicKey: 'pk-self' } },
+    isSignedIn: () => signed,
+    signInUrl: 'https://tendriller.dev/auth/page?tendril=demo',
+    getMessages: () => messages,
+    getPeerCount: () => 2,
+    getPreferredHandle: () => 'Alice!',
+    tabId: 'abcd1234',
+    submit: async updates => {
+      submitted.push(updates);
+      attempt++;
+      if (attempt === 1) throw new Error('mail:no_account');
+      if (attempt === 2) throw new Error('os:name_taken');
+    },
+  });
+  assert.equal(registered.title, 'Room Chat');
+  assert.equal(lastPresence.label, '3 in room · Room Chat');
+  assert.deepEqual(lastNotice, {
+    message: 'Sign in to join the room chat.',
+    actionLabel: 'Sign in',
+    actionUrl: 'https://tendriller.dev/auth/page?tendril=demo',
+    disableComposer: true,
+  });
+  assert.equal(lastMessages.length, 1);
+  assert.equal(lastMessages[0].senderHandle, 'bob');
+  await assert.rejects(rc.send('blocked'), /Sign in to join/);
+
+  signed = true;
+  rc.sync();
+  assert.equal(lastNotice, null);
+  await registered.onSend({ text: 'hello world' });
+  assert.equal(submitted.length, 3);
+  assert.equal(submitted[0][0].topic, 'mail');
+  assert.equal(submitted[1][0].input.name, 'alice-');
+  assert.equal(submitted[2][0].input.name, 'alice--abcd');
+  rc.close();
 });

@@ -1,24 +1,32 @@
+import { inspectGuiPair } from './gui-experiments.mjs';
+import { probesAvailable, planAction, verifyAction, reconstruct, tilePath } from './app-actions.mjs';
+import { mountJournal } from './app-journal.mjs';
 import { createAppFrame } from './app-frame.mjs';
+import { guiReplayPlan, replayGuiCommand, guiFingerprint } from '@tendriller/kit/helpers/gui-runtime';
+import { guiCheckpointFormat, guiSameCheckpoint } from '@tendriller/kit/helpers/gui-reconcile';
 
-export function mountLocalApp(body, win, focus) {
+export function mountLocalApp(body, win, focus, onPoint = () => {}) {
   const { app, saves, refresh, fork, source } = win;
   let branch = win.branch;
   let current = null, candidate = null, selected = branch.entries.length - 1;
   let busy = false, disposed = false, waiting = false, unsaved = false;
-  let ready = false, manual = false, warning = '', timeout, version = 0;
+  let ready = false, manual = false, warning = '', advice = '', timeout, version = 0, interacted = false;
   const panel = document.createElement('div');
   panel.className = 'local-surface';
   panel.innerHTML = `
-    <div class="local-viewport">
+    <div class="local-main"><div class="local-viewport">
       <div class="local-notice" role="status">Opening…</div>
-    </div>
+    </div></div>
     <div class="local-history">
+      <button data-step="history" title="Inspect and replay interactions">History</button>
       <button data-step="save" title="Save a checkpoint in this browser">Save</button>
       <button data-step="back" aria-label="Previous checkpoint">↶</button>
       <input type="range" min="0" max="0" value="0" aria-label="Local history">
       <output></output>
       <button data-step="latest">Latest</button>
       <button data-step="fork" title="Open a separate copy at this checkpoint">Fork here</button>
+      <button data-step="undo" hidden>Undo my edit</button>
+      <button data-step="recover" hidden>Open recovered copy</button>
     </div>
     <div class="local-detail" role="status"></div>`;
   body.replaceChildren(panel);
@@ -27,48 +35,114 @@ export function mountLocalApp(body, win, focus) {
   const bar = el('.local-history'), detail = el('.local-detail');
   const range = el('input'), counter = el('output');
   const action = name => el('[data-step="' + name + '"]');
-  const native = app.id === 'gedit';
+  if (win.shared) {
+    action('save').title='Commit to the shared workspace';
+    range.setAttribute('aria-label','Shared history');
+  }
+  let playing = false, tour = !!win.tour, sequence = 0, checking;
+  const queue = [];
+  const validations = new Set();
+  const journal = mountJournal(panel, app, index => seek(branch, index), play);
+  const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+  function verifyNext() {
+    if (disposed || checking || !queue.length) return;
+    const {record, entry} = queue.shift();
+    checking = verifyAction(stage, app, record, entry, saves, async (verdict, evidence) => {
+      try {
+        await saves.verdict(record,entry,verdict,evidence);
+        const target = branch.entries.find(e => e.id === entry.id);
+        if (target) {
+          target.action.verdict = verdict;
+          if (evidence) target.action.evidence = evidence;
+        }
+      } catch { warning = 'The replay result could not be stored.'; }
+      checking = null;
+      if (!disposed) { render(); verifyNext(); }
+    });
+  }
+  function check(record, entry) {
+    if (entry?.action?.verdict !== 'pending') return;
+    // Bound the backlog on devices where a fresh Qt instance takes seconds.
+    if (queue.length >= 3) {
+      const dropped = queue.shift();
+      const point = record.entries.find(e => e.id === dropped.entry.id);
+      if (point) point.action.verdict = 'saved';
+      void saves.verdict(dropped.record, dropped.entry, 'saved').catch(() => {});
+    }
+    queue.push({record, entry});
+    verifyNext();
+  }
   let mode = '';
   function render() {
     const count = branch.entries.length;
-    const entry = branch.entries[selected];
-    const locked = busy || !!candidate;
-    bar.hidden = native || (!ready && !count);
-    action('save').disabled = locked || !ready;
-    action('fork').disabled = locked || !entry;
-    action('back').disabled = locked || selected <= 0;
+    const position = previewIndex < 0 ? selected : previewIndex;
+    const entry = branch.entries[position];
+    const locked = busy || !!candidate || playing;
+    journal.render(branch.entries, position, locked, playing);
+    bar.hidden = !ready && !count;
+    const readOnly = win.shared && !win.canWrite();
+    if (current && !candidate && !playing && win.shared) current.frame.inert = readOnly || busy;
+    action('save').disabled = locked || !ready || readOnly;
+    action('back').textContent = playing ? 'Stop' : '↶';
+    action('back').setAttribute('aria-label', playing ? 'Stop playback' : 'Previous checkpoint');
+    action('fork').disabled = locked || !entry || readOnly;
+    const recovery = win.recovery?.();
+    action('recover').hidden = !recovery;
+    action('undo').hidden = !saves.undoTarget?.(branch);
+    action('undo').disabled = locked || readOnly || selected !== count - 1;
+    action('back').disabled = !playing && (locked || selected <= 0);
     action('latest').disabled = locked || selected === count - 1;
     range.disabled = locked || count < 2;
     range.max = String(Math.max(0,count - 1));
-    range.value = String(Math.max(0,selected));
-    range.setAttribute('aria-valuetext', entry ? entry.label + ' · ' + (selected+1) + ' of ' + count : 'No saves');
-    counter.textContent = count ? (selected+1) + ' / ' + count : '0';
-    detail.classList.toggle('is-error', !!warning);
-    const label = entry ? entry.label + ' · ' + new Date(entry.time).toLocaleTimeString() : '';
-    detail.textContent = warning || (native ? 'Temporary GTK session · files disappear when the host stops' :
+    range.value = String(Math.max(0,position));
+    range.setAttribute('aria-valuetext', entry ? entry.label + ' · ' + (position+1) + ' of ' + count : 'No saves');
+    counter.textContent = count ? (position+1) + ' / ' + count : '0';
+    detail.classList.toggle('is-error', !!(warning || recovery));
+    const label = entry ? (entry.action?.summary || entry.label) + ' · ' + new Date(entry.time).toLocaleTimeString() : '';
+    detail.textContent = warning || (playing ? (tour ? 'Live demo · ' : 'Playing · ') + (entry?.action?.summary || 'Starting') :
       !ready && !candidate ? (app.id === 'puzzles' ? 'Choose a puzzle to start a timeline' : 'Waiting for the app') :
       candidate ? 'Restoring into a fresh window…' :
-      busy ? 'Saving on this device…' :
-      [mode, label || (manual ? 'Save at an idle turn' : 'Ready'), selected < count-1 ? 'Earlier point' : ''].filter(Boolean).join(' · '));
+      busy ? (win.shared ? 'Sharing checkpoint…' : 'Saving on this device…') :
+      advice || recovery?.text || [mode, label || (manual ? (win.shared ? 'Finish the prompts to begin' : 'Save at an idle turn') : 'Ready'), selected < count-1 ? 'Earlier point' : ''].filter(Boolean).join(' · '));
     detail.title = detail.textContent;
   }
-  async function capture(explicit = false) {
-    if (disposed || !ready || candidate || (manual && !explicit)) return;
+  function applySave(result) {
+    const next = result.saved ?? result;
+    if (next.head !== branch.head && !disposed) {
+      check(next,next.entries.at(-1));
+      inspectGuiPair({lab:win.lab,app,branch:next,saves,stage,validate:validateCheckpoint});
+    }
+    branch = next;
+    selected = next.entries.length - 1;
+    onPoint();
+    unsaved = false;
+    refresh();
+    if (result.reopen && !disposed) {
+      advice = result.notice;
+      start(next, next.entries.at(-1), new Uint8Array(result.reopen));
+    }
+  }
+  async function capture(explicit = false, snapshot) {
+    if ((win.shared && !win.canWrite()) || disposed || !ready || candidate || (manual && !explicit)) return;
     if (busy) { waiting = true; return; }
     busy = true;
     warning = '';
+    advice = '';
     const epoch = version;
     const view = current;
     render();
     try {
-      const {bytes, label} = await view.request('save');
+      const {bytes, label, action: info} = snapshot ?? await view.request('save');
       if (disposed || epoch !== version || view !== current) return;
       const previous = branch.entries[selected];
-      const next = await saves.save(branch, bytes, label, previous?.id, view.path);
-      branch = next;
-      selected = next.entries.length - 1;
-      unsaved = false;
-      refresh();
+      if (manual && win.shared && info?.observed && info.observed === previous?.action?.observed && !info.command) {
+        unsaved = false;
+        return;
+      }
+      const samePage = previous?.path === view.path;
+      const plan = await planAction(app, info, label, bytes, samePage && previous, () => saves.load(branch, previous, app));
+      if (disposed || epoch !== version || view !== current) return;
+      applySave(await saves.save(branch, bytes, label, previous?.id, view.path, plan));
     } catch (error) {
       if (!disposed && epoch === version) {
         warning = error.message;
@@ -77,7 +151,8 @@ export function mountLocalApp(body, win, focus) {
     } finally {
       busy = false;
       render();
-      if (waiting) { waiting = false; void capture(); }
+      if (waiting) { waiting = false; void capture(manual && win.shared); }
+      else if (tour && !playing && !disposed && selected === 0 && !warning) void play();
     }
   }
   function failed(view, error) {
@@ -97,12 +172,18 @@ export function mountLocalApp(body, win, focus) {
     notice.hidden = false;
     notice.textContent = restoring ? 'Restoring ' + app.title + '…' : 'Opening ' + app.title + '…';
     const view = createAppFrame(stage, app, branch.id, entry?.path, {
-      focus: () => { if (!disposed && view === current) focus(); },
+      focus: () => { if (!disposed && view === current) { interacted = true; focus(); } },
       navigate() {
         if (view === current) { version++; ready = false; render(); }
       },
+      idle: win.shared ? () => {
+        if (manual && current === view && ready && !playing && !candidate && selected === branch.entries.length-1) {
+          unsaved = true;
+          void capture(true);
+        }
+      } : undefined,
       changed() {
-        if (current === view && ready) { unsaved = true; void capture(); }
+        if (current === view && ready && !playing) { unsaved = true; void capture(); }
       },
       async ready(info) {
         if (disposed || (current !== view && candidate !== view)) return;
@@ -110,13 +191,12 @@ export function mountLocalApp(body, win, focus) {
           const resuming = candidate === view;
           if (resuming) {
             if (view.path !== entry.path) throw Error('The saved application route is unavailable.');
-            const reply = await view.request('restore', bytes);
-            if (!reply.restored) throw Error('The app rejected this checkpoint.');
+            await view.request('restore', bytes, entry.action?.observed);
             if (disposed || candidate !== view) return;
             if (record.id !== branch.id) {
               // Give the fork its own independent retained bytes.
               const original = await saves.load(record, entry, app);
-              branch = await saves.save(branch, original, entry.label, entry.id, entry.path);
+              branch = await saves.save(branch, original, entry.label, entry.id, entry.path, {summary:'Forked · ' + (entry.action?.summary || entry.label), scope:entry.action?.scope, observed:entry.action?.observed, start:app.id === 'fifteen' ? tilePath(record.entries,record.entries.indexOf(entry)) || entry.action?.start : null, verdict:'saved'});
               selected = 0;
               refresh();
             } else selected = branch.entries.findIndex(point => point.id === entry.id);
@@ -124,27 +204,30 @@ export function mountLocalApp(body, win, focus) {
             unsaved = false;
             current?.destroy();
             current = view;
+            interacted = false;
             candidate = null;
-            view.frame.style.visibility = '';
+            view.frame.style.opacity = '';
             view.frame.inert = false;
             version++;
+            onPoint();
           }
           clearTimeout(timeout);
           notice.hidden = true;
           warning = '';
           ready = true;
           manual = !!info.manual;
-          mode = info.mode === 'replay' ? 'Input replay' : manual ? 'Manual save' :
-            info.mode === 'wasm' ? 'Wasm checkpoint' : 'Local history';
+          mode = info.mode === 'controls' ? 'Control history' : info.mode === 'replay' ? 'Control replay' : info.mode === 'text' ? 'GTK text' : manual ? (win.shared ? 'Shares after an idle turn' : 'Manual save') :
+            info.mode === 'wasm' ? 'Wasm checkpoint' : win.shared ? 'Shared history' : 'Local history';
           render();
           if (!resuming && !manual) void capture();
+          if (resuming && !playing && record.id === branch.id && !checking) check(branch,entry);
         } catch (error) { failed(view, error); }
       },
     });
     if (restoring) {
       candidate = view;
       view.frame.inert = true;
-      view.frame.style.visibility = 'hidden';
+      view.frame.style.opacity = '0';
       timeout = setTimeout(() => failed(view, Error('Restore timed out. The original is unchanged.')), 45000);
     } else {
       current = view;
@@ -153,7 +236,7 @@ export function mountLocalApp(body, win, focus) {
     render();
   }
   async function seek(record, index) {
-    if (candidate || busy || disposed) return;
+    if (playing || candidate || busy || disposed) return;
     const entry = record.entries[index];
     if (!entry || (current && index === selected && ready)) return;
     if (unsaved && !confirm('Leave the current unsaved changes and restore the selected checkpoint?')) return render();
@@ -168,27 +251,281 @@ export function mountLocalApp(body, win, focus) {
       if (!current) notice.textContent = 'Could not restore this copy.';
     } finally { busy = false; render(); }
   }
+  // Playback runs in a disposable copy. The live app stays mounted throughout.
+  let preview, abortOpen, previewIndex = -1;
+  function openPreview(point, bytes, token) {
+    return new Promise((resolve,reject) => {
+      const timer = setTimeout(() => abortOpen?.(), 35000);
+      abortOpen = () => { clearTimeout(timer); reject(Error('Playback interrupted.')); };
+      const view = createAppFrame(stage, app, crypto.randomUUID(), point.path, {
+        focus() {}, navigate() {}, changed() {},
+        async ready() {
+          try {
+            if (view.path !== point.path) throw Error('Playback route changed.');
+            await view.request('restore',bytes,point.action?.observed);
+            if (sequence !== token) return;
+            view.frame.style.opacity = '';
+            resolve();
+          } catch (error) { reject(error); }
+          finally { clearTimeout(timer); }
+        },
+      });
+      preview = view;
+      view.frame.title = 'Replaying ' + app.title;
+      view.frame.inert = true;
+      view.frame.style.opacity = '0';
+    });
+  }
+  async function play() {
+    if (playing) { sequence++; abortOpen?.(); preview?.destroy(); return; }
+    if (busy || candidate || !current || disposed) return;
+    const token = ++sequence;
+    const active = () => token === sequence && !disposed;
+    current.frame.inert = true;
+    playing = true;
+    warning = '';
+    render();
+    try {
+      if (tour) {
+        for (const tile of win.tour) {
+          await delay(850);
+          if (!active()) break;
+          await current.request('perform', null, null, ['slide',tile]);
+          if (disposed) return;
+          await capture(true);
+          if (warning || !active()) break;
+        }
+        return;
+      }
+      const path = [];
+      const entries = branch.entries;
+      for (let i = selected; i >= 0 && !path.includes(i); i = entries.findIndex(e => e.id === entries[i].parent)) {
+        path.unshift(i);
+      }
+      for (const i of path) {
+        if (!active()) break;
+        const point = entries[i], a = point.action;
+        let advanced = false;
+        const replay = preview && a?.verdict === 'matched' && guiReplayPlan(entries[previewIndex], point);
+        if (replay) {
+          try {
+            await replayGuiCommand(preview, replay);
+            advanced = true;
+          } catch { /* Reopen the retained point instead of showing divergent state. */ }
+        }
+        if (!active()) break;
+        if (!advanced) {
+          let bytes;
+          if (preview && a?.kind === 'edit') {
+            try {
+              const base = await saves.load(branch, entries[previewIndex], app);
+              bytes = await reconstruct(base,a.command,point.digest);
+            } catch { /* Retained bytes are independent of the edit. */ }
+          }
+          bytes ||= await saves.load(branch, point, app);
+          if (!active()) break;
+          preview?.destroy();
+          await openPreview(point,bytes,token);
+        }
+        if (!active()) break;
+        previewIndex = i;
+        render();
+        await delay(950);
+      }
+    } catch (error) {
+      if (active()) warning = error.message;
+    } finally {
+      preview?.destroy();
+      preview = abortOpen = null;
+      previewIndex = -1;
+      playing = tour = false;
+      if (!disposed) { current.frame.inert = false; render(); }
+    }
+  }
   range.oninput = () => {
     const i = Number(range.value);
     const entry = branch.entries[i];
     if (!entry) return;
     counter.textContent = (i+1) + ' / ' + branch.entries.length;
-    detail.textContent = entry.label + ' · ' + new Date(entry.time).toLocaleTimeString();
+    detail.textContent = (entry.action?.summary || entry.label) + ' · ' + new Date(entry.time).toLocaleTimeString();
   };
   range.onchange = () => void seek(branch, Number(range.value));
-  action('back').onclick = () => void seek(branch, selected - 1);
+  action('back').onclick = () => playing ? void play() : void seek(branch, selected - 1);
   action('latest').onclick = () => void seek(branch, branch.entries.length - 1);
   action('save').onclick = () => void capture(true);
   action('fork').onclick = () => fork(branch, selected);
+  action('recover').onclick = () => win.recovery?.()?.open().catch(error => { warning = error.message; render(); });
+  action('undo').onclick = async () => {
+    if (!saves.undo || busy || !ready || !win.canWrite() || selected !== branch.entries.length - 1) return;
+    busy = true;
+    warning = advice = '';
+    render();
+    try { applySave(await saves.undo(branch)); }
+    catch (error) { warning = error.message; }
+    finally { busy = false; if (!disposed) render(); }
+  };
   if (source) void seek(source.branch, source.index);
   else if (selected >= 0) void seek(branch, selected);
   else start(null, null, null);
+  function validateCheckpoint(bytes, path, expectedObservation) {
+      if (disposed) return Promise.reject(Error('The shared window closed.'));
+      const proxy = document.createElement('div');
+      proxy.style.cssText = 'position:fixed;inset:0 auto auto 0;opacity:0;pointer-events:none';
+      proxy.style.width = Math.max(640,stage.clientWidth) + 'px';
+      proxy.style.height = Math.max(400,stage.clientHeight) + 'px';
+      document.body.append(proxy);
+      return new Promise((resolve,reject) => {
+        let view, closed = false;
+        const cancel = () => finish(Error('Checkpoint validation interrupted.'));
+        const timer = setTimeout(() => finish(Error('The application did not finish checking the merged checkpoint.')),35000);
+        function finish(error, observed) {
+          if (closed) return;
+          closed = true;
+          clearTimeout(timer);
+          validations.delete(cancel);
+          view?.destroy();
+          proxy.remove();
+          if (error) reject(error);
+          else resolve(observed);
+        }
+        validations.add(cancel);
+        try {
+          view = createAppFrame(proxy,app,crypto.randomUUID(),path,{
+            focus() {}, navigate() {}, changed() {}, async ready() {
+              try {
+                if (view.path !== path) throw Error('The merged checkpoint uses a different application route.');
+                const restored = await view.request('restore',new Uint8Array(bytes),expectedObservation);
+                const saved = await view.request('save');
+                // Command snapshots may include allocator layout or native save metadata.
+                // For an ordered replay require the same observation on restore AND resave.
+                // Document merges still require complete structural and pixel equality.
+                if ((!expectedObservation && !await guiSameCheckpoint(bytes,saved.bytes)) ||
+                    restored.observed !== (saved.action?.observed ?? undefined))
+                  throw Error('The application changed the merged checkpoint when it reopened.');
+                finish(null,restored.observed);
+              } catch (error) { finish(error); }
+            },
+          });
+          view.frame.style.cssText = 'width:100%;height:100%;border:0';
+          view.frame.inert = true;
+          view.frame.title = 'Checking merged checkpoint';
+        } catch (error) { finish(error); }
+      });
+  }
   return {
+    settling: () => busy || playing || !!candidate,
+    validateCheckpoint,
+    async mergeRecovery(recovered) {
+      if (!saves.mergeRecovered || !ready || !current || disposed || busy || playing || candidate || selected !== branch.entries.length - 1)
+        throw Error('Wait for the latest shared checkpoint to open before merging.');
+      const active = interacted || document.activeElement === current.frame;
+      const epoch = version;
+      busy = true;
+      render();
+      try {
+        if (manual && unsaved) return null;
+      if (unsaved || (active && await frameChanged(await current.request('save'))))
+          throw Error('Save the open shared edit before merging this recovered copy.');
+        if (disposed || version !== epoch) throw Error('The shared window changed while checking the recovered copy.');
+        applySave(await saves.mergeRecovered(recovered));
+      } finally { busy = false; if (!disposed) render(); }
+    },
+    // Advance a caught-up replica in its existing Wasm instance. If the
+    // observed result differs, the caller replaces it from the durable save.
+    async advance(next) {
+      const point = next.entries.at(-1), action = point?.action;
+      if (busy || playing || candidate) return null;
+      if (!current || !ready || disposed) return false;
+      if ((interacted || document.activeElement === current.frame) && !manual && win.canWrite()) {
+        // The child's change message is debounced. Read the actual settled
+        // state before replacing a frame that could already hold a new stroke.
+        let snapshot, edited;
+        const epoch = version;
+        busy = true;
+        render();
+        try {
+          snapshot = await current.request('save');
+          edited = await frameChanged(snapshot);
+        } catch { return null; }
+        finally { busy = false; if (!disposed) render(); }
+        if (disposed) return false;
+        if (version !== epoch) return null;
+        if (edited) { await capture(true,snapshot); return null; }
+        unsaved = false;
+      }
+      if (manual && unsaved) return null;
+      if (unsaved ||
+          selected !== branch.entries.length-1 || next.id !== branch.id || next.build !== branch.build ||
+          next.app !== branch.app || point?.path !== current.path || point?.parent !== branch.head) return false;
+      const replay = guiReplayPlan(branch.entries[selected], point);
+      if (!replay) return false;
+      // Offscreen frames can indefinitely suspend animation callbacks.
+      // Use the saved drawing surfaces and status text in that case.
+      const bounds = current.frame.getBoundingClientRect();
+      if (!bounds.height || bounds.top >= innerHeight || bounds.bottom <= 0 || document.hidden) return false;
+      busy = true;
+      current.frame.inert = true;
+      try {
+        await replayGuiCommand(current, replay);
+        if (disposed) return false;
+        for (const entry of next.entries) {
+          const prior = branch.entries.find(p=>p.id===entry.id);
+          if (prior) entry.action = prior.action;
+        }
+        const probe = probesAvailable(app);
+        action.verdict = probe ? 'pending' : 'matched';
+        branch = next;
+        selected = next.entries.length-1;
+        if (probe) check(branch,point);
+        onPoint();
+        return true;
+      } catch { return false; }
+      finally {
+        busy = false;
+        if (!disposed) render();
+      }
+    },
+    async flush() {
+      if (!win.shared || !win.canWrite()) return;
+      if (!busy && !manual && ready && !candidate && !playing && unsaved) await capture();
+      while (busy && !disposed) await delay(20);
+    },
+    machinePoint() {
+      if (!current || !ready || !branch.entries[selected]) return null;
+      return retainedPoint(app,saves,fork,branch,selected);
+    },
     destroy() {
       disposed = true;
+      for (const cancel of validations) cancel();
+      sequence++;
+      abortOpen?.();
+      preview?.destroy();
+      checking?.();
+      journal.destroy();
       clearTimeout(timeout);
       candidate?.destroy();
       current?.destroy();
     },
+  };
+
+  async function frameChanged(snapshot) {
+    const previous = branch.entries[selected];
+    const observed = snapshot.action?.observed;
+    if (observed && previous?.action?.observed) return observed !== previous.action.observed;
+    if (await guiFingerprint(snapshot.bytes) === previous?.digest) return false;
+    if (previous && (previous.action?.reconcile || guiCheckpointFormat(snapshot.bytes))) {
+      try { return !await guiSameCheckpoint(await saves.load(branch,previous,app),snapshot.bytes); }
+      catch { /* An unverifiable open edit is kept as a recovery candidate. */ }
+    }
+    return true;
+  }
+}
+
+// Retain the immutable record and index without pinning a live iframe or heap.
+function retainedPoint(app,saves,fork,branch,index) {
+  const entry = branch.entries[index];
+  return {app,entry,count:branch.entries.length,
+    load: () => saves.load(branch,entry,app),
+    fork: () => fork(branch,index),
   };
 }

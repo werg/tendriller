@@ -1,21 +1,77 @@
+import { rebasePreference } from './rebase.mjs';
+import { shellObservation } from './process-experiments.mjs';
+import { replayLab } from './replay-lab.mjs';
+import { submitProcessWindow } from '@tendriller/kit/helpers/provisional-proc';
+import { processScheduler, wakeObserver } from '@tendriller/kit/helpers/process-scheduler';
+import {packageShelf,enablePackage} from './portable-apps.mjs';
+import { sharedGui } from './shared-gui.mjs';
+import { mountAppearance, mountMachineHistory } from './machine-history.mjs';
 import { connectLocalApps, mountLocalApp } from './local-apps.mjs';
 import { openBrowserOwner } from '@tendriller/core/browser-owner';
-import { createOsBridge } from '@tendriller/core/os-bridge';
+import { createOsBridge, shellQuote } from '@tendriller/core/os-bridge';
 import { createLiveView } from '@chronolog/peer-session/browser';
 import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
 import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
+import { openPageStorage } from '@tendriller/kit/helpers/page-storage';
 import { untilLocalOpen } from '@tendriller/kit/helpers/page-element';
 import { createChronologView } from '@tendriller/kit/helpers/view-renderer';
 import { createTerminalWidget } from '@tendriller/kit/helpers/xterm-terminal';
-import { createCodeEditor } from '@tendriller/kit/helpers/code-editor';
-import { installNpmPackage, installPypiPackage } from '@tendriller/kit/helpers/pkg-registry';
-import { mountPageForks } from '@tendriller/kit/helpers/forks-view';
+import { roomAgents } from '@tendriller/kit/helpers/room-agents';
+import { mountRoomChat, reviewedRoomFile } from '@tendriller/kit/helpers/room-chat';
 import { closeDesktopDock, mountDesktopDock } from './dock.mjs';
 import { desktopProcessViews } from './process-views.mjs';
 import { mountProcessScrubber } from './scrubber.mjs';
 import { renderDesktopInbox } from './inbox.mjs';
-import { createAgentStudio } from './agent-studio.mjs';
-import { createFileExplorer, createGitViewer, createMarkdownStudio, createPackageManager, createSqliteStudio } from './workspace-apps.mjs';
+
+// Lazy-loaded heavy desktop modules (kept off the initial boot bundle until opened).
+let _pkgRegPromise = null;
+const loadPkgRegistry = () => (_pkgRegPromise ??= import('@tendriller/kit/helpers/pkg-registry'));
+let _workspaceAppsPromise = null;
+const loadWorkspaceApps = () => (_workspaceAppsPromise ??= import('./workspace-apps.mjs'));
+let _codeEditorPromise = null;
+const loadCodeEditor = () => (_codeEditorPromise ??= import('@tendriller/kit/helpers/code-editor'));
+let _agentStudioPromise = null;
+const loadAgentStudio = () => (_agentStudioPromise ??= import('./agent-studio.mjs'));
+let _forksViewPromise = null;
+const loadForksView = () => (_forksViewPromise ??= import('@tendriller/kit/helpers/forks-view'));
+
+function mountLazyController(body, loader, label = 'Loading…') {
+  let destroyed = false;
+  let inner = null;
+  let pendingTab = null;
+  let pendingUpdateArgs = null;
+  const placeholder = document.createElement('div');
+  placeholder.className = 'pane-pad';
+  placeholder.textContent = label;
+  body.replaceChildren(placeholder);
+  void loader().then(ctrl => {
+    if (destroyed) {
+      ctrl?.destroy?.();
+      return;
+    }
+    inner = ctrl;
+    if (pendingTab !== null) inner?.selectTab?.(pendingTab);
+    if (pendingUpdateArgs !== null) inner?.update?.(...pendingUpdateArgs);
+  }).catch(err => {
+    if (!destroyed) placeholder.textContent = `Load error: ${err?.message ?? err}`;
+  });
+  return {
+    update(...args) {
+      if (inner) inner.update?.(...args);
+      else pendingUpdateArgs = args;
+    },
+    selectTab(tab) {
+      if (inner) inner.selectTab?.(tab);
+      else pendingTab = tab;
+    },
+    fit() { inner?.fit?.(); },
+    flush() { return inner?.flush?.() ?? Promise.resolve(); },
+    destroy() {
+      destroyed = true;
+      inner?.destroy?.();
+    },
+  };
+}
 
 const $ = id => document.getElementById(id);
 const OS_TOPIC = 'os/desktop';
@@ -26,6 +82,7 @@ const bytesToBase64 = bytes => {
   return btoa(text);
 };
 
+mountAppearance();
 const boot = async () => {
   const configuration = await loadPublicConfiguration({ url: new URL('./configuration.json', import.meta.url) });
   await untilLocalOpen();
@@ -33,15 +90,19 @@ const boot = async () => {
   const signInUrl = configuration.serviceOrigin && configuration.pageId
     ? new URL(`/auth/page?tendril=${encodeURIComponent(configuration.pageId)}${key ? `&key=${key}&host=${encodeURIComponent(location.hostname)}` : '&bare=1'}`, configuration.serviceOrigin).href : null;
 
+  const profileId = browserProfileId(configuration.applicationId);
   const attachment = await openBrowserOwner({
     workerUrl: new URL('./worker.mjs', import.meta.url),
-    profileId: browserProfileId(configuration.applicationId),
+    profileId,
     applicationId: configuration.applicationId,
     configuration,
-    timeoutMs: 30_000,
+    timeoutMs: 90_000,
     onRetry: ({ delayMs }) => { $('status').textContent = `Reconnecting in ${Math.ceil(delayMs / 1000)}s…`; },
   });
   const session = attachment.session;
+  const processStorage = openPageStorage({ profileId });
+  const rebasing=rebasePreference($('rebase-mode'),$('rebase-help'),processStorage.storage,
+    configuration.applicationId,configuration.params?.demoMode===true);
   const tabId = crypto.randomUUID().slice(0, 8);
   let names = null;
   let administrator = false;
@@ -52,6 +113,7 @@ const boot = async () => {
     wm: { appRevision: 1, windows: {}, list: [], apps: {}, proposals: {}, proposalList: [] },
     os: null,
     procs: {},
+    chat: null,
     mail: [],
     sudo: [],
   };
@@ -93,13 +155,13 @@ const boot = async () => {
     return localSandboxBranch ??= openWorkerSandboxBranch();
   }
 
-  async function submitLocalProcBatch(updates, pid = null, allowStep = true) {
+  async function submitLocalProcBatch(updates, { authorTimeMs } = {}) {
     const branch = await ensureLocalSandboxBranch();
     const runBatch = async batch => {
-      const res = await branch.submit({ updates: batch });
+      const res = await branch.submit({ updates: batch, authorTimeMs });
       if (!res.accepted) {
         const reason = res.outcomes?.find(o => o.outcome !== 'accepted')?.reason ?? 'local_proc_refused';
-        throw new Error(reason);
+        throw Object.assign(new Error(reason), { outcome: 'rejected' });
       }
       const nextProcs = res.states?.[PROCS_TOPIC]?.procs
         ?? (await branch.query(PROCS_TOPIC, { query: 'list', arguments: {} }).catch(() => null))?.procs;
@@ -107,11 +169,6 @@ const boot = async () => {
       return res;
     };
     const res = await runBatch(updates);
-    if (pid && allowStep) {
-      for (let i = 0; i < 8 && localProcs[pid]?.status === 'yielded'; i++) {
-        await runBatch([{ topic: PROCS_TOPIC, command: 'step', input: { command: 'step', arguments: { pid } } }]);
-      }
-    }
     syncWindows();
     renderStatus();
     return res;
@@ -120,8 +177,6 @@ const boot = async () => {
   async function submitLocalProc(command, args) {
     return submitLocalProcBatch(
       [{ topic: PROCS_TOPIC, command, input: { command, arguments: args } }],
-      args?.pid ?? null,
-      command !== 'fork',
     );
   }
 
@@ -146,21 +201,56 @@ const boot = async () => {
     }),
     flushVfs: () => submitLocalProcBatch([
       { topic: 'vfs', command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic: PROCS_TOPIC } } },
-    ], null, false).catch(() => {}),
+    ]).catch(() => {}),
     deliverBatch: (pid, items) => submitLocalProcBatch(
       items.map(({ kind = 'message', data, step = true }) => ({
         topic: PROCS_TOPIC,
         command: 'deliver',
         input: { command: 'deliver', arguments: { pid, kind, data: typeof data === 'string' ? data : JSON.stringify(data), step } },
       })),
-      pid,
-      true,
     ),
+    submitBatch: submitLocalProcBatch,
     signal: (pid, signal = 'SIGINT', { step = true } = {}) => submitLocalProc('signal', { pid, signal, step }),
     resize: (pid, cols, rows, { step = true } = {}) => submitLocalProc('resize', { pid, cols, rows, step }),
     kill: pid => submitLocalProc('signal', { pid, signal: 'SIGKILL', step: true }),
   };
 
+  const wake = args => [{topic: PROCS_TOPIC,command:'step',input:{command:'step',arguments:args}}];
+  const wakeResults=new Map();
+  const observeWake=wakeObserver({
+    simulate:(scope,submission)=>simulateSubmission(scope,submission),
+    onResult(result) {
+      wakeResults.set(result.scope+'/'+result.pid,result);
+      const win=allWindows().find(w=>w.pid===result.pid && w.isLocal===(result.scope==='private'));
+      if(win)trials(win).note('Wake at step '+result.step+' · '+(result.outcome==='replayed'?'checkpoint, RAM and output matched':'simulation differed'));
+      for(const entry of mounted.values())if(entry.el.dataset.winKind==='procs')entry.controller.update();
+    }
+  });
+  async function dispatchWake(args,isLocal){
+    const updates=wake(args), options={authorTimeMs:Date.now(),operationId:'wake.'+crypto.randomUUID()};
+    const current=()=> (isLocal?localProcs:snapshot.procs)?.[args.pid];
+    const check=observeWake(current(),{updates,...options},isLocal?'private':'shared');
+    if(isLocal)await submitLocalProcBatch(updates,options);
+    else {
+      await os.job.submitBatch(updates,options);
+      await live.refresh();
+    }
+    void check?.(current()).catch(e=>console.warn('Wake observation',e.message));
+  }
+  const localClock = processScheduler({
+    dispatch:args=>dispatchWake(args,true),
+    onError:e=>console.warn('Private continuation',e.message)
+  });
+  const sharedClock = processScheduler({
+    delay:450,
+    dispatch:args=>dispatchWake(args,false),
+    onError:e=>{if(!/continuation_fenced|deadline_not_due|terminated/.test(e.message))console.warn('Shared continuation',e.message);}
+  });
+  function scheduleProcesses(){
+    const visible=document.visibilityState==='visible';
+    localClock.update(visible?localProcs:{});
+    sharedClock.update(visible && canWrite()?snapshot.procs:{});
+  }
   const procOf = win => (win?.isLocal ? localProcs[win.pid] : snapshot.procs?.[win?.pid]);
   const jobFor = win => (win?.isLocal ? localJob : os.job);
   async function refreshProc(win) {
@@ -168,16 +258,12 @@ const boot = async () => {
     const readOne = async () => {
       const view = await session.readView();
       try {
-        return await view.query(PROCS_TOPIC, { query: 'get', pid: win.pid }).catch(() => null);
+        return await view.query(PROCS_TOPIC, { query: 'get', arguments: { pid: win.pid } });
       } finally {
         view.release?.();
       }
     };
-    let proc = await readOne();
-    for (let i = 0; i < 4 && proc?.status === 'yielded' && canWrite(); i++) {
-      await os.job.step(win.pid).catch(() => {});
-      proc = await readOne();
-    }
+    const proc = await readOne();
     if (proc && typeof proc === 'object') {
       snapshot.procs = { ...snapshot.procs, [win.pid]: proc };
       mounted.get(win.id)?.controller?.update?.();
@@ -195,16 +281,20 @@ const boot = async () => {
   const inboxCountEl = $('inbox-count');
 
   async function derive(view) {
-    const [wmRaw, osState, procState, mail, sudo, db] = await Promise.all([
-      view.query('wm', { query: 'wm', arguments: {} }).catch(() => null),
-      view.query(OS_TOPIC, { query: 'environment' }).catch(() => null),
-      view.query(PROCS_TOPIC, { query: 'list', arguments: {} }).catch(() => null),
+    const [wmRaw, osState, procState, mail, sudo, db, journals] = await Promise.all([
+      view.query('wm', { query: 'wm', arguments: {} }),
+      view.query(OS_TOPIC, null),
+      view.query(PROCS_TOPIC, { query: 'list', arguments: {} }),
       view.query('mail', null).catch(() => null),
       view.query('sudo', null).catch(() => null),
       view.query('db', null).catch(() => null),
+      view.query('os/journals',null),
     ]);
     const wm = wmRaw ?? { appRevision: 1, windows: {}, list: [], apps: {}, proposals: {}, proposalList: [] };
-    return { wm, os: osState, procs: procState?.procs ?? {}, mail: mail?.messages?.slice(-16).reverse() ?? [],
+    const allMail = Array.isArray(mail?.messages) ? mail.messages : [];
+    const roomChat = allMail.filter(m => m.to === 'room').slice(-300);
+    const inboxMail = allMail.filter(m => m.to !== 'room').slice(-16).reverse();
+    return { wm, journals, os: osState, procs: procState?.procs ?? {}, chat: roomChat, mail: inboxMail,
       sudo: Object.values(sudo?.requests ?? {}).slice(-16).reverse(), dbRoot: db?.dbRoot ?? null };
   }
 
@@ -234,13 +324,8 @@ const boot = async () => {
   }
 
   async function submitProcAndWindow(procCmd, windowArgs) {
-    try {
-      await submitShared([procCmd, command('wm', 'openWindow', windowArgs)]);
-    } catch (err) {
-      if (!String(err?.message ?? err).includes('CROSS_DOMAIN_WRITE')) throw err;
-      await submitShared([procCmd]);
-      await wmCommand('openWindow', windowArgs);
-    }
+    await submitProcessWindow(session, procCmd, windowArgs, `proc.${procCmd.command}.${windowArgs.pid}`);
+    await live.refresh();
   }
 
   async function wmCommand(name, args) {
@@ -252,6 +337,7 @@ const boot = async () => {
 
   async function forkProcWindow(win, step = null) {
     if (!win.pid || (!win.isLocal && !canWrite())) return;
+    await mounted.get(win.id)?.controller?.flush?.({ requireReceipt: true });
     const childPid = `${win.pid.slice(0, 40)}-f${crypto.randomUUID().slice(0, 5)}`;
     const args = { pid: win.pid, childPid, ...(step ? { fromStep: step.step, fromCheckpointRoot: step.checkpointRoot } : {}) };
     const window = {
@@ -269,9 +355,10 @@ const boot = async () => {
   }
 
   async function shareProcWindow(win) {
+    await mounted.get(win.id)?.controller?.flush?.({ requireReceipt: true });
     const pid = `${win.pid.slice(0, 40)}-s${crypto.randomUUID().slice(0, 5)}`;
     localFocusedId = `win-${pid}`;
-    await session.extensions.call('sandbox.shareDesktopProcess', [{ sourcePid: win.pid, window: {
+    await session.extensions.call('sandbox.shareDesktopProcess', [{ sourcePid: win.pid, control: 'room-writers', window: {
       pid, appName: win.appName, kind: win.kind, title: `${win.appName || win.kind} · shared copy`,
     } }]);
     await live.refresh();
@@ -281,8 +368,15 @@ const boot = async () => {
     render, forkAt: entry => forkProcWindow(win, entry), canFork: () => win.isLocal || canWrite(), onError: reportError,
   });
 
+  const previewProvisional = params => session.extensions.call('sandbox.previewProvisional', [{ domain: 'os', ...params }]);
+  const resolveConflict = params => session.extensions.call('sandbox.resolveConflict', [{ domain: 'os', ...params }]);
+
+  const simulateSubmission = (mode, submission) => session.extensions.call('sandbox.simulate', [{ domain: 'os', mode, ...submission }]);
+  const trials = replayLab({session,processStorage,procOf,canWrite});
   const { mountTuiBody, mountCanvasBody, mountViewBody } = desktopProcessViews({
-    session, pageId: configuration.pageId, tabId, shortWho, canWrite, isFocused: id => localFocusedId === id, procOf, jobFor, refreshFor, scrubberFor,
+    trials, allowOrdered:rebasing.enabled,
+    session, pageId: configuration.pageId, tabId, shortWho, canWrite, isFocused: id => localFocusedId === id,
+    procOf, jobFor, refreshFor, scrubberFor, previewProvisional, resolveConflict, simulateSubmission, processStorage,
   });
 
   function normalizeMountPath(base, rawTarget) {
@@ -299,23 +393,48 @@ const boot = async () => {
   let localLayout = 'grid';
   let followPeers = false;
 
-  // Live human & agent presence via os.presence (session.signals — 0 log facts!)
-  os.presence.subscribe(peers => {
-    const visible = peers.filter(p => p.from !== tabId || p.kind === 'agent');
-    remotePeerCount = visible.length;
-    updateRoomPills();
-    if (followPeers) {
-      const latestFocus = [...visible]
-        .filter(p => p.phase === 'focused' && p.path)
-        .sort((a, b) => (b.receivedAt ?? 0) - (a.receivedAt ?? 0))[0];
-      if (latestFocus?.path && localFocusedId !== latestFocus.path) {
-        localFocusedId = latestFocus.path;
-        syncWindows();
-      }
+  let remotePeerCount = 0;
+  let revision;
+  const machine = mountMachineHistory({
+    read: () => ({snapshot,local:localProcs,windows:allWindows(),active:localFocusedId,revision,
+      point:id => mounted.get(id)?.controller.machinePoint?.()}),
+    forkProc: forkProcWindow, canWrite, demo: () => localApps.watch(),
+  });
+
+  // Shared checkpoints carry the same per-tab tag as presence signals.
+  // Count newly observed edits even if ephemeral signals are unavailable.
+  const writers = new Map();
+  const sameProfilePeers = new Map();
+  let signalPeers = [];
+  let observed = false, expiry;
+  const knownPresenceIds = new Set();
+  const presenceChannel = typeof BroadcastChannel === 'function'
+    ? new BroadcastChannel(`chronolog-os-presence:${configuration.pageId || configuration.applicationId || 'desktop'}`)
+    : null;
+  let lastPresenceReplyAt = 0;
+
+  function announceSelf(phase = 'online', { path = localFocusedId, summary = '' } = {}) {
+    const label = shortWho();
+    os.presence.announce(phase, { label, path, summary });
+    try {
+      presenceChannel?.postMessage({ from: tabId, label, kind: 'human', phase, path, summary, at: Date.now() });
+    } catch {}
+  }
+
+  function renderPresenceList() {
+    const now = Date.now();
+    const byId = new Map();
+    for (const p of signalPeers) {
+      if (p.phase !== 'offline' && (p.from !== tabId || p.kind === 'agent')) byId.set(p.from, p);
     }
+    for (const [id, p] of sameProfilePeers) {
+      if (now - p.receivedAt > 65_000) { sameProfilePeers.delete(id); continue; }
+      if (id !== tabId && !byId.has(id)) byId.set(id, p);
+    }
+    const visible = [...byId.values()];
     if (!visible.length) {
       presenceEl.textContent = 'No remote activity yet';
-      return;
+      return visible;
     }
     presenceEl.replaceChildren(...visible.map(p => {
       const div = document.createElement('div');
@@ -323,7 +442,108 @@ const boot = async () => {
       div.textContent = `${p.kind === 'agent' ? '🤖' : '👤'} ${p.label}: ${p.phase}${p.summary ? ` · ${p.summary}` : ''}`;
       return div;
     }));
-  });
+    return visible;
+  }
+
+  function countPeers() {
+    clearTimeout(expiry);
+    const now = Date.now();
+    for (const [id, until] of writers) if (until <= now) writers.delete(id);
+    for (const [id, p] of sameProfilePeers) if (now - p.receivedAt > 65_000) sameProfilePeers.delete(id);
+    const nextExp = [
+      ...writers.values(),
+      ...[...sameProfilePeers.values()].map(p => p.receivedAt + 65_000),
+    ];
+    if (nextExp.length) expiry = setTimeout(countPeers, Math.max(100, Math.min(...nextExp) - now));
+    const visible = renderPresenceList();
+    const count = new Set([...visible.map(p => p.from), ...writers.keys()]).size;
+    if (count !== remotePeerCount) {
+      remotePeerCount = count;
+      machine.presence(count + 1);
+      updateRoomPills();
+      syncRoomChat();
+    }
+  }
+  function observeWriters(before, after) {
+    if (observed) for (const w of after.list) {
+      const p = w.points?.at(-1);
+      if (p && p.tabId !== tabId && /^[a-f0-9]{8}$/.test(p.tabId) &&
+          !p.id.startsWith('fork-') && before.windows?.[w.id]?.points?.at(-1)?.id !== p.id) {
+        writers.set(p.tabId, Date.now() + 5 * 60000);
+      }
+    }
+    observed = true;
+    countPeers();
+  }
+
+  const replyIfNewPeers = peers => {
+    let sawNew = false;
+    for (const p of peers) {
+      if (p.from && p.from !== tabId && p.phase !== 'offline' && !knownPresenceIds.has(p.from)) {
+        knownPresenceIds.add(p.from);
+        sawNew = true;
+      }
+    }
+    if (sawNew && Date.now() - lastPresenceReplyAt > 2_000) {
+      lastPresenceReplyAt = Date.now();
+      announceSelf('online', { summary: 'in workspace' });
+    }
+  };
+
+  if (presenceChannel) {
+    presenceChannel.onmessage = event => {
+      const msg = event.data;
+      if (!msg || typeof msg.from !== 'string' || msg.from === tabId) return;
+      if (msg.phase === 'offline') {
+        sameProfilePeers.delete(msg.from);
+        knownPresenceIds.delete(msg.from);
+      } else {
+        sameProfilePeers.set(msg.from, { ...msg, receivedAt: Date.now() });
+        replyIfNewPeers([msg]);
+      }
+      countPeers();
+    };
+  }
+
+  // Live human & agent presence via os.presence (session.signals — 0 log facts!)
+  os.presence.subscribe(peers => {
+    signalPeers = peers.filter(p => p.from !== tabId || p.kind === 'agent');
+    for (const id of [...knownPresenceIds]) {
+      if (!signalPeers.some(p => p.from === id) && !sameProfilePeers.has(id)) knownPresenceIds.delete(id);
+    }
+    replyIfNewPeers(signalPeers);
+    countPeers();
+    if (followPeers) {
+      const latestFocus = [...signalPeers]
+        .filter(p => p.phase === 'focused' && p.path)
+        .sort((a, b) => (b.receivedAt ?? 0) - (a.receivedAt ?? 0))[0];
+      if (latestFocus?.path && localFocusedId !== latestFocus.path) {
+        localFocusedId = latestFocus.path;
+        syncWindows();
+      }
+    }
+  }, { ttlMs: 100_000 });
+
+  // Announce presence immediately on boot, heartbeat only while visible peers are around, and clean up on close.
+  announceSelf('online', { summary: 'in workspace' });
+  const presenceHeartbeat = setInterval(() => {
+    if ((signalPeers.some(p => p.phase !== 'offline') || sameProfilePeers.size > 0) && document.visibilityState !== 'hidden') {
+      announceSelf('online', { summary: 'in workspace' });
+    }
+  }, 45_000);
+  window.addEventListener('focus', () => announceSelf('online', { summary: 'in workspace' }));
+  let offlineSent = false;
+  const sendOfflineOnce = () => {
+    if (offlineSent) return;
+    offlineSent = true;
+    clearInterval(presenceHeartbeat);
+    announceSelf('offline');
+    presenceChannel?.close?.();
+  };
+  // Fire on beforeunload and in capture phase of pagehide so the signal reaches the worker
+  // BEFORE connectTabWorkerOwner's bubble-phase `pagehide: 'retire'` closes the worker port.
+  window.addEventListener('beforeunload', sendOfflineOnce);
+  window.addEventListener('pagehide', sendOfflineOnce, { capture: true });
 
   function activeWindowId(all) {
     if (localFocusedId && all.some(w => w.id === localFocusedId)) return localFocusedId;
@@ -339,7 +559,7 @@ const boot = async () => {
 
   function focusAnyWindow(win) {
     localFocusedId = win.id;
-    os.presence.announce('focused', { label: shortWho(), path: win.id, summary: win.title });
+    announceSelf('focused', { path: win.id, summary: win.title });
     syncWindows();
     revealWindow(win.id, { focusInput: win.kind === 'terminal' });
   }
@@ -347,6 +567,49 @@ const boot = async () => {
   function mountShellBody(win, body) {
     let cwd = '/mnt/shared';
     const branch = win.isLocal ? ensureLocalSandboxBranch() : null;
+    // Each run already has a signed operation ID and a bounded result in the
+    // OS fold. Scope that stream to this window incarnation. Never execute
+    // incoming commands, copy drafts into the log or echo our own result twice.
+    const stream = `sh:${win.order}:${win.id}:`;
+    let pending = null;
+    let displayed = new Set();
+    const plain = value => String(value ?? '')
+      .replace(/\x1b\[[0-?]*[ -/]*[@-~]/gu, '')
+      .replace(/\r\n/gu, '\n')
+      .replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/gu, '');
+    function receive() {
+      if (win.isLocal) return;
+      const rows = snapshot.journals?.find(s => s.id === stream)?.rows ?? [];
+      if (rows.length) cwd = rows.at(-1).result.cwd;
+      const retained = new Set();
+      for (const {operationId, command, user, result} of rows) {
+
+        retained.add(operationId);
+        if (operationId === pending || displayed.has(operationId)) continue;
+        const line = `[${plain(user)}] shared:${plain(command.cwd)}$ ${plain(command.cmd)}`;
+        const output = plain(result.stdout) + plain(result.stderr);
+        term.appendBlock({ text: line + '\n' + (output || (result.exitCode ? 'exit ' + result.exitCode : '(ok)')), error: !!result.exitCode });
+      }
+      displayed = retained;
+    }
+    async function runShell(cmd, options) {
+      if (win.isLocal) return os.run(cmd, { ...options, mode: 'ephemeral', branch });
+      const operationId = stream + crypto.randomUUID();
+      pending = operationId;
+      try {
+        const res = await os.run(cmd, { ...options, operationId, mode: 'commit', journal:{topic:'os/journals',stream} });
+        if (res.accepted) {
+          displayed.add(operationId);
+          cwd = res.cwd;
+        } else if (res.reason === 'journal:directory_changed') {
+          res.reason = 'Someone changed directories. Check the prompt and run the command again.';
+        }
+        void live.refresh().catch(reportError);
+        return res;
+      } finally {
+        pending = null;
+      }
+    }
     const quickBar = document.createElement('div');
     quickBar.className = 'shell-quickbar';
     const quickLabel = document.createElement('span');
@@ -355,11 +618,12 @@ const boot = async () => {
     const termHost = document.createElement('div');
     termHost.style.cssText = 'flex:1;min-height:0;display:flex;flex-direction:column';
     body.replaceChildren(quickBar, termHost);
+    let python = false, block = null;
     const term = createTerminalWidget(termHost, {
       mode: 'shell',
       historyKey: `desktop-shell:${configuration.pageId}:${win.isLocal ? 'local' : 'shared'}`,
       placeholder: win.isLocal ? 'Private Sandbox shell…' : 'Shared Workspace shell…',
-      prompt: () => `${win.isLocal ? 'local' : 'shared'}:${cwd}$`,
+      prompt: () => python ? (block ? '...' : '>>>') : `${win.isLocal ? 'local' : 'shared'}:${cwd}$`,
       onOpenPath: path => void openFileInWorkspace(path),
       onDropFiles: async files => {
         for (const f of files) {
@@ -386,16 +650,81 @@ const boot = async () => {
         } catch {}
         return [...candidates].filter(c => c.startsWith(token)).sort().slice(0, 12);
       },
-      onSubmit: async raw => {
-        const cmd = raw.trim();
-        const beforePrompt = `${win.isLocal ? 'local' : 'shared'}:${cwd}$`;
-        if (cmd === 'cd' || cmd.startsWith('cd ')) {
+      onSubmit: raw => progress('Terminal', async report => {
+        report(win.isLocal ? 'Running…' : 'Running in the shared shell…');
+        let cmd = raw.trim();
+        const beforePrompt = python ? (block ? '...' : '>>>') : `${win.isLocal ? 'local' : 'shared'}:${cwd}$`;
+        const say = text => term.appendBlock({ command: raw, text, promptLabel: beforePrompt });
+        if (python) {
+          if (['.exit','exit()','quit()'].includes(cmd)) {
+            python = false;
+            block = null;
+            return say('Back in the shell.');
+          }
+          if (cmd === '.cancel') {
+            block = null;
+            return say('Draft discarded.');
+          }
+          if (!block && cmd === '.block') {
+            block = [];
+            return say('Enter a script. Type .run to execute or .cancel to discard.');
+          }
+          if (block && cmd !== '.run') {
+            block.push(raw);
+            return;
+          }
+          if (cmd === '.run' && !block?.length) return say('Use .block to start a script.');
+          const code = block ? block.join('\n') : `exec(compile(${JSON.stringify(cmd)}, "<input>", "single"))`;
+          block = null;
+          cmd = 'py -c ' + shellQuote(code);
+          report('Running Python…');
+        } else if (/^(?:py|python3?)(?:\s+-i)?$/u.test(cmd)) {
+          python = true;
+          return say('Python · Each line runs in a fresh interpreter. Try 6 * 7. Use .block for a script with variables, .exit to leave.');
+        } else if (Object.hasOwn(snapshot.wm?.apps ?? {},cmd) && snapshot.wm.apps[cmd].kind === 'tui') {
+          const existing = allWindows().find(w=>w.isLocal===win.isLocal && w.appName===cmd && w.kind==='tui');
+          if (existing) return focusAnyWindow(existing);
+          const launched = await startProcApp(cmd, {kind:'tui', tty:{cols:72,rows:16,raw:true},
+            args:[cmd],forceLocal:win.isLocal,forceShared:!win.isLocal},report);
+          if (!launched) say('Could not start this terminal app.');
+          return;
+        }
+        if (win.isLocal && (cmd === 'cd' || cmd.startsWith('cd '))) {
           const target = cmd.slice(2).trim() || '/mnt/shared';
           cwd = normalizeMountPath(cwd, target);
           term.appendBlock({ command: cmd, text: cwd, meta: 'cwd', promptLabel: beforePrompt });
           return;
         }
-        // Native browser-bridge `npm install <pkg...>` & `pip install <pkg...>` straight into CAS VFS!
+        // Native browser-bridge `npm`, `pip`, and `cargo` dependency commands -> SHA-256 FOD into shared CAS VFS!
+        const npmBare = /^npm\s+(?:i|install)$/u.exec(cmd);
+        if (npmBare) {
+          try {
+            const { installNpmFromManifest } = await loadPkgRegistry();
+            const out = await installNpmFromManifest(os);
+            const text = out.installed.length
+              ? out.installed.map(i => `\x1b[32m+ ${i.name}@${i.version}\x1b[0m (${i.fileCount} files)`).join('\n')
+              : (out.message || 'Up to date.');
+            await live.refresh();
+            term.appendBlock({ command: cmd, text, meta: 'npm -> CAS VFS', promptLabel: beforePrompt });
+          } catch (err) {
+            term.appendBlock({ command: cmd, text: `\x1b[31mnpm ERR!\x1b[0m ${err?.message ?? err}`, error: true, meta: 'npm', promptLabel: beforePrompt });
+          }
+          return;
+        }
+        const npmRunMatch = /^npm\s+run\s+([A-Za-z0-9:_-]+)$/u.exec(cmd);
+        if (npmRunMatch) {
+          try {
+            const pkgText = await os.file('/shared/package.json').readText();
+            const script = JSON.parse(pkgText || '{}')?.scripts?.[npmRunMatch[1]];
+            if (!script) throw new Error(`Missing script: "${npmRunMatch[1]}" in /shared/package.json`);
+            const res = await runShell(script, { cwd });
+
+            term.appendBlock({ command: cmd, text: res.accepted ? (`${res.stdout}${res.stderr}` || '(ok)') : (res.reason ?? 'refused'), error: !res.ok, meta: `npm run ${npmRunMatch[1]}`, promptLabel: beforePrompt });
+          } catch (err) {
+            term.appendBlock({ command: cmd, text: `\x1b[31mnpm ERR!\x1b[0m ${err?.message ?? err}`, error: true, meta: 'npm', promptLabel: beforePrompt });
+          }
+          return;
+        }
         const npmMatch = /^npm\s+(?:i|install|add)\s+(.+)$/u.exec(cmd);
         if (npmMatch) {
           const specs = npmMatch[1].split(/\s+/u).filter(tok => tok && !tok.startsWith('-'));
@@ -403,12 +732,14 @@ const boot = async () => {
             term.appendBlock({ command: cmd, text: 'Usage: npm install <package> [package2 ...]', error: true, meta: 'npm', promptLabel: beforePrompt });
             return;
           }
+          const { installNpmPackage } = await loadPkgRegistry();
           const lines = [];
           let failed = false;
           for (const spec of specs) {
             try {
               const info = await installNpmPackage(os, spec);
-              lines.push(`\x1b[32m+ ${info.name}@${info.version}\x1b[0m (${info.fileCount} files, ${(info.totalBytes / 1024).toFixed(1)} KiB -> /mnt/shared/node_modules/${info.name})`);
+              const extra = info.transitive?.length ? ` (+${info.transitive.length} deps)` : '';
+              lines.push(`\x1b[32m+ ${info.name}@${info.version}${extra}\x1b[0m (${info.fileCount} files, ${(info.totalBytes / 1024).toFixed(1)} KiB -> /mnt/shared/node_modules/${info.name})`);
               lines.push(`  Try: node -e "import * as m from '${info.name}'; console.log(Object.keys(m))"`);
             } catch (err) {
               failed = true;
@@ -419,20 +750,35 @@ const boot = async () => {
           term.appendBlock({ command: cmd, text: lines.join('\n'), error: failed, meta: 'npm -> CAS VFS', promptLabel: beforePrompt });
           return;
         }
+        const pipReqMatch = /^pip3?\s+install\s+-r\s+(\S+)$/u.exec(cmd);
+        if (pipReqMatch) {
+          try {
+            const { installPypiFromRequirements } = await loadPkgRegistry();
+            const out = await installPypiFromRequirements(os, normalizeMountPath(cwd, pipReqMatch[1]));
+            const text = out.installed.map(i => `\x1b[32m+ ${i.name}==${i.version}\x1b[0m (sha256:${(i.sha256 || '').slice(0, 12)})`).join('\n') || 'Nothing to install.';
+            await live.refresh();
+            term.appendBlock({ command: cmd, text, meta: 'pip -r -> CAS VFS', promptLabel: beforePrompt });
+          } catch (err) {
+            term.appendBlock({ command: cmd, text: `\x1b[31mpip ERR!\x1b[0m ${err?.message ?? err}`, error: true, meta: 'pip', promptLabel: beforePrompt });
+          }
+          return;
+        }
         const pipMatch = /^pip3?\s+install\s+(.+)$/u.exec(cmd);
         if (pipMatch) {
           const specs = pipMatch[1].split(/\s+/u).filter(tok => tok && !tok.startsWith('-'));
           if (specs.length === 0) {
-            term.appendBlock({ command: cmd, text: 'Usage: pip install <package> [package2 ...]', error: true, meta: 'pip', promptLabel: beforePrompt });
+            term.appendBlock({ command: cmd, text: 'Usage: pip install <package> [package2 ...] | pip install -r requirements.txt', error: true, meta: 'pip', promptLabel: beforePrompt });
             return;
           }
+          const { installPypiPackage } = await loadPkgRegistry();
           const lines = [];
           let failed = false;
           for (const spec of specs) {
             try {
               const info = await installPypiPackage(os, spec);
               const mod = info.name.toLowerCase().replace(/-/gu, '_');
-              lines.push(`\x1b[32m+ ${info.name}==${info.version}\x1b[0m (${info.fileCount} files, ${(info.totalBytes / 1024).toFixed(1)} KiB -> ${info.sitePackages})`);
+              const extra = info.transitive?.length ? ` (+${info.transitive.length} deps)` : '';
+              lines.push(`\x1b[32m+ ${info.name}==${info.version}${extra}\x1b[0m (sha256:${(info.sha256 || '').slice(0, 12)} -> ${info.sitePackages})`);
               lines.push(`  Try: py -c "import ${mod}; print(${mod})"`);
             } catch (err) {
               failed = true;
@@ -443,13 +789,159 @@ const boot = async () => {
           term.appendBlock({ command: cmd, text: lines.join('\n'), error: failed, meta: 'pip -> CAS VFS', promptLabel: beforePrompt });
           return;
         }
+        const cargoFetch = /^cargo\s+(?:fetch|vendor)$/u.exec(cmd);
+        if (cargoFetch) {
+          try {
+            const { installCargoFromManifest } = await loadPkgRegistry();
+            const out = await installCargoFromManifest(os);
+            const text = out.installed.map(i => `\x1b[32m+ crate ${i.name}@${i.version}\x1b[0m (sha256:${i.sha256.slice(0, 12)} -> ${i.vendorDir})`).join('\n') || 'No [dependencies] in /shared/Cargo.toml.';
+            await live.refresh();
+            term.appendBlock({ command: cmd, text, meta: 'cargo FOD -> CAS VFS', promptLabel: beforePrompt });
+          } catch (err) {
+            term.appendBlock({ command: cmd, text: `\x1b[31mcargo ERR!\x1b[0m ${err?.message ?? err}`, error: true, meta: 'cargo', promptLabel: beforePrompt });
+          }
+          return;
+        }
+        const cargoAddMatch = /^cargo\s+add\s+(.+)$/u.exec(cmd);
+        if (cargoAddMatch) {
+          const specs = cargoAddMatch[1].split(/\s+/u).filter(tok => tok && !tok.startsWith('-'));
+          if (specs.length === 0) {
+            term.appendBlock({ command: cmd, text: 'Usage: cargo add <crate[@version]> [crate2 ...]', error: true, meta: 'cargo', promptLabel: beforePrompt });
+            return;
+          }
+          const { installCargoCrate } = await loadPkgRegistry();
+          const lines = [];
+          let failed = false;
+          for (const spec of specs) {
+            try {
+              const info = await installCargoCrate(os, spec);
+              const extra = info.transitive?.length ? ` (+${info.transitive.length} deps)` : '';
+              lines.push(`\x1b[32m+ ${info.name}@${info.version}${extra}\x1b[0m (SHA-256 ${info.sha256.slice(0, 12)} verified -> ${info.vendorDir})`);
+              lines.push('  Updated /mnt/shared/Cargo.toml, Cargo.lock & .cargo/config.toml (offline Nix/Cargo ready)');
+            } catch (err) {
+              failed = true;
+              lines.push(`\x1b[31mcargo ERR!\x1b[0m ${spec}: ${err?.message ?? err}`);
+            }
+          }
+          await live.refresh();
+          term.appendBlock({ command: cmd, text: lines.join('\n'), error: failed, meta: 'cargo FOD -> CAS VFS', promptLabel: beforePrompt });
+          return;
+        }
+        const pkgMatch = /^pkg(?:\s+(.*))?$/u.exec(cmd);
+        if (pkgMatch) {
+          const rawArgs = (pkgMatch[1] ?? '').trim();
+          const parts = rawArgs ? rawArgs.split(/\s+/u) : [];
+          const sub = (parts[0] ?? 'help').toLowerCase();
+          const installedPkgs = snapshot.os?.packages ?? {};
+          try {
+            const {
+              TRUST_POLICIES,
+              exportNixpkgsPort,
+              getRegistryPackageInfo,
+              installRegistryPackage,
+              readEnvTrustPolicy,
+              searchRegistryPackages,
+              writeEnvTrustPolicy,
+            } = await loadPkgRegistry();
+            if (sub === 'search') {
+              const query = parts.slice(1).join(' ');
+              const hits = searchRegistryPackages(query, { installedPackages: installedPkgs });
+              const lines = hits.length
+                ? hits.slice(0, 20).map(item => {
+                  const tag = item.installed ? '\x1b[32m[installed]\x1b[0m' : `\x1b[36m[tier ${item.tier}]\x1b[0m`;
+                  const kb = item.sizeBytes ? `${(item.sizeBytes / 1024).toFixed(0)} KiB` : '?';
+                  return `  ${item.name.padEnd(12)} ${item.version.padEnd(8)} ${tag} ${item.abi} (${kb}) — ${item.description}`;
+                })
+                : [`No packages matching "${query}" in chronolog/registry.`];
+              term.appendBlock({ command: cmd, text: lines.join('\n'), meta: `chronolog/registry (${hits.length})`, promptLabel: beforePrompt });
+              return;
+            }
+            if (sub === 'info') {
+              const target = parts[1];
+              if (!target) throw new Error('Usage: pkg info <name>');
+              const info = getRegistryPackageInfo(target, { installedPackages: installedPkgs });
+              if (!info) throw new Error(`Package "${target}" not found in chronolog/registry.`);
+              const lines = [
+                `\x1b[1m${info.name}@${info.version}\x1b[0m (${info.category})`,
+                `  Description : ${info.description}`,
+                `  ABI / Tier  : ${info.abi} · Tier ${info.tier}`,
+                `  Publisher   : ${info.publisher}${info.publisherKey ? ` (${info.publisherKey})` : ''}`,
+                `  Nixpkgs     : nixpkgs#${info.nixpkgsAttr || info.name}`,
+                `  Attestations: ${info.attestations?.length ?? 0} builder signature(s) · verdict: ${info.verdict}`,
+                `  Status      : ${info.installed ? `installed at /pkg/${info.name} (${info.installedRef || 'pinned'})` : 'available via chronolog/registry or `pkg port`'}`,
+              ];
+              term.appendBlock({ command: cmd, text: lines.join('\n'), meta: 'chronolog/registry', promptLabel: beforePrompt });
+              return;
+            }
+            if (sub === 'policy') {
+              const action = (parts[1] ?? 'get').toLowerCase();
+              if (action === 'set' && parts[2]) {
+                const valid = TRUST_POLICIES.map(p => p.id);
+                if (!valid.includes(parts[2])) throw new Error(`Unknown policy "${parts[2]}". Choose one of: ${valid.join(', ')}`);
+                const saved = await writeEnvTrustPolicy(os, parts[2]);
+                await live.refresh();
+                term.appendBlock({ command: cmd, text: `\x1b[32m✓ Trust policy set to "${saved.policy}"\x1b[0m in /shared/chronolog.env.json`, meta: 'trust-policy', promptLabel: beforePrompt });
+                return;
+              }
+              const cur = await readEnvTrustPolicy(os);
+              const lines = [
+                `Active trust policy: \x1b[32m${cur.policy}\x1b[0m (quorum=${cur.quorum}, globalCache=${cur.globalCache})`,
+                ...TRUST_POLICIES.map(p => `  ${p.id === cur.policy ? '*' : ' '} ${p.id.padEnd(20)} — ${p.summary}`),
+                'Change with: pkg policy set <local-only|reproducible-quorum|signed-channel|optimistic-audit>',
+              ];
+              term.appendBlock({ command: cmd, text: lines.join('\n'), meta: 'trust-policy', promptLabel: beforePrompt });
+              return;
+            }
+            if (sub === 'port') {
+              const target = parts[1];
+              if (!target) throw new Error('Usage: pkg port nixpkgs#<attr>');
+              const curTrust = await readEnvTrustPolicy(os);
+              const savedPort = await exportNixpkgsPort(os, target, { policy: curTrust.policy });
+              await live.refresh();
+              term.appendBlock({
+                command: cmd,
+                text: `\x1b[32m✓ Saved Nixpkgs WASI recipe\x1b[0m ${savedPort.drv.flakeTarget}\n  drv:${savedPort.drvHash.slice(0, 12)} → ${savedPort.drvPath}`,
+                meta: 'nix-wasi-port',
+                promptLabel: beforePrompt,
+              });
+              return;
+            }
+            if (sub === 'install') {
+              const target = parts[1];
+              if (!target) throw new Error('Usage: pkg install <name>');
+              const res = await installRegistryPackage(os, target, { installedPackages: installedPkgs });
+              await live.refresh();
+              const msg = res.status === 'installed'
+                ? `\x1b[32m✓ /pkg/${res.name}\x1b[0m ready (${res.ref || 'pinned'}) · policy: ${res.verdict.policy} (${res.verdict.reason})`
+                : `\x1b[32m✓ Saved recipe for /pkg/${res.name}\x1b[0m (drv:${res.drvHash.slice(0, 12)}) · policy: ${res.verdict.policy}`;
+              term.appendBlock({ command: cmd, text: msg, meta: 'chronolog/registry', promptLabel: beforePrompt });
+              return;
+            }
+            term.appendBlock({
+              command: cmd,
+              text: [
+                'Usage: pkg <command>',
+                '  pkg search <query>        Search chronolog/registry WASI packages',
+                '  pkg info <name>           Inspect package ABI, publisher & attestations',
+                '  pkg install <name>        Verify under trust policy & install into /pkg/*',
+                '  pkg port nixpkgs#<attr>   Export Nixpkgs pkgsCross.wasi32 port derivation',
+                '  pkg policy [set <id>]     Show or set workspace global-cache trust policy',
+              ].join('\n'),
+              meta: 'pkg',
+              promptLabel: beforePrompt,
+            });
+          } catch (err) {
+            term.appendBlock({ command: cmd, text: `\x1b[31mpkg ERR!\x1b[0m ${err?.message ?? err}`, error: true, meta: 'pkg', promptLabel: beforePrompt });
+          }
+          return;
+        }
         // Ergonomic aliases (`node` -> `/pkg/js`, `python`/`python3` -> `/pkg/py`) + auto module env!
-        let execCmd = cmd;
+        let execCmd = cmd === 'cd' ? 'cd /mnt/shared' : cmd;
         if (/^node(?:\s|$)/u.test(execCmd)) execCmd = `js${execCmd.slice(4)}`;
         else if (/^python3?(?:\s|$)/u.test(execCmd)) execCmd = `py${execCmd.replace(/^python3?/u, '')}`;
         const extraEnv = {};
         if (/\b(?:js|node)\b/u.test(cmd)) {
-          const mapText = await os.file('/shared/.chronolog/js-modules.json').readText().catch(() => null);
+          const mapText = await os.file('/shared/.chronolog/js-modules.json').readText();
           if (mapText && mapText.trim().startsWith('{')) extraEnv.CHRONOLOG_JS_MODULES = mapText.trim();
         }
         if (/\b(?:py|python|python3)\b/u.test(cmd)) {
@@ -457,11 +949,14 @@ const boot = async () => {
         }
         const envOpt = Object.keys(extraEnv).length ? extraEnv : null;
 
+        const checkShell = result=>shellObservation({lab:trials(win),topic:OS_TOPIC,cmd:execCmd,cwd,env:envOpt,result,
+          simulate:input=>simulateSubmission(win.isLocal?'private':'shared',input)});
         if (win.isLocal) {
           const res = await os.run(execCmd, { cwd, env: envOpt, mode: 'ephemeral', branch });
+          checkShell(res);
           if (res.cwd) cwd = res.cwd;
           term.appendBlock({
-            command: cmd,
+            command: python ? raw : cmd,
             text: res.accepted ? (`${res.stdout}${res.stderr}` || '(ok)') : (res.reason ?? 'refused'),
             error: !res.ok,
             meta: 'Private Sandbox',
@@ -469,23 +964,24 @@ const boot = async () => {
           });
           return;
         }
-        const res = await os.run(execCmd, { cwd, env: envOpt, mode: 'auto' });
+        const res = await runShell(execCmd, { cwd, env: envOpt });
+        checkShell(res);
         if (res.cwd) cwd = res.cwd;
-        if (!res.ephemeral) await live.refresh();
+
         term.appendBlock({
-          command: cmd,
+          command: python ? raw : cmd,
           text: res.accepted ? (`${res.stdout}${res.stderr}` || '(ok)') : (res.reason ?? 'refused'),
           error: !res.ok,
-          meta: res.ephemeral ? 'ephemeral · 0 facts' : 'shared fact',
+          meta: res.accepted ? 'shared fact' : 'refused',
           promptLabel: beforePrompt,
         });
-      },
+      }),
     });
     const starterCmds = win.title.includes('QuickJS')
       ? ['js -e "console.log(6 * 7)"', 'npm install marked', 'node -e "import { marked } from \'marked\'; console.log(marked(\'# Hi\'))"']
       : win.title.includes('Python')
         ? ['py -c "print([x*x for x in range(6)])"', 'pip install asciichartpy', 'py -c "import asciichartpy as a; print(a.plot([1,4,2,7,5,9], {\'height\':4}))"']
-        : ['npm install marked', 'pip install asciichartpy', 'rg Wasm /mnt/shared', 'sqlite3 --version', 'ls /mnt/shared'];
+        : ['npm install marked', 'pip install asciichartpy', 'cargo add itoa', 'wcc --help', 'rg Wasm /mnt/shared', 'ls /mnt/shared/apps'];
     for (const cmd of starterCmds) {
       const chip = document.createElement('button');
       chip.type = 'button';
@@ -498,12 +994,12 @@ const boot = async () => {
         ? win.banner
         : win.isLocal
           ? '\x1b[36mPrivate Sandbox · runs locally in Wasm (~15 ms). Try npm install, pip install, node, py, rg, sqlite3.\x1b[0m'
-          : '\x1b[33mShared Workspace · file edits & npm/pip installs sync live to everyone here.\x1b[0m',
+          : '\x1b[33mCommands, output and the working directory are shared. Drafts and installer messages stay in this tab.\x1b[0m',
     });
     return {
       focus: () => term.focus(),
       runCommand: cmd => void term.runCommand(cmd),
-      update() {},
+      update: receive,
       destroy() {
         term.destroy();
       },
@@ -530,7 +1026,7 @@ const boot = async () => {
     const initialCode = [
       ['import { createLiveView }', 'from', "'@chronolog/peer-session/browser';"].join(' '),
       'const label: string = "Hello from Desktop Oxc Wasm!";',
-      'document.body.innerHTML = `<h2 style="font-family:sans-serif;color:#0f172a">${label} (liveView=${typeof createLiveView})</h2>`;',
+      'document.body.innerHTML = `<h2 style="font-family:sans-serif;color-scheme:light dark;color:CanvasText">${label} (liveView=${typeof createLiveView})</h2>`;',
     ].join('\n');
     const editorHost = document.createElement('div');
     editorHost.className = 'code-area';
@@ -543,25 +1039,54 @@ const boot = async () => {
     const preview = document.createElement('iframe');
     preview.hidden = true;
     preview.sandbox = 'allow-scripts allow-forms';
-    preview.style.cssText = 'width:100%;height:84px;border:1px solid var(--deck-line);border-radius:8px;background:#fff';
+    preview.style.cssText = 'width:100%;height:84px;border:1px solid var(--deck-line);border-radius:8px;background:var(--deck-surface)';
 
+    let loaded, generation = 0;
     const saveCurrent = async () => {
       const p = pathIn.value.trim();
-      await os.file(p).writeText(codeEditor.getValue(), { mediaType: 'text/plain' });
-      status.textContent = `Saved ${p}`;
+      const seq = ++generation;
+      const draft = codeEditor.getValue();
+      try {
+        const done = await os.file(p).writeText(draft, loaded?.path === p ? loaded : {expectedVersion:0});
+        if (seq !== generation) return;
+        loaded = {path:p,expectedVersion:done.version};
+        status.textContent = draft === codeEditor.getValue() ? 'Saved ' + p : 'Newer edits unsaved';
+      } catch (e) {
+        status.textContent = 'Save failed. Save under a new name or load the shared file. ' + e.message;
+        throw e;
+      }
     };
-    const codeEditor = createCodeEditor(editorHost, {
-      value: initialCode,
-      language: pathIn.value,
-      onSave: () => void saveCurrent().catch(reportError),
-    });
+    let codeEditor = {
+      _val: initialCode,
+      _lang: pathIn.value,
+      getValue() { return this._val; },
+      setValue(v) { this._val = v; },
+      setLanguage(l) { this._lang = l; },
+      destroy() {},
+    };
+    let editorDestroyed = false;
+    void loadCodeEditor().then(({ createCodeEditor }) => {
+      if (editorDestroyed) return;
+      const real = createCodeEditor(editorHost, {
+        value: codeEditor.getValue(),
+        language: codeEditor._lang || pathIn.value,
+        onSave: () => void saveCurrent().catch(reportError),
+      });
+      codeEditor = real;
+    }).catch(reportError);
 
     loadBtn.onclick = async () => {
       const p = pathIn.value.trim();
-      const text = await os.file(p).readText();
-      codeEditor.setLanguage(p);
-      codeEditor.setValue(text ?? '');
-      status.textContent = `Loaded ${p}`;
+      const seq = ++generation, draft = codeEditor.getValue();
+      try {
+        const snap = await os.file(p).readSnapshot();
+        if (seq !== generation || pathIn.value.trim() !== p || editorDestroyed) return;
+        if (draft !== codeEditor.getValue()) { status.textContent = 'Kept your edits during load'; return; }
+        loaded = {path:p,...snap};
+        codeEditor.setLanguage(p);
+        codeEditor.setValue(snap.text ?? '');
+        status.textContent = (snap.text === null ? 'New file ' : 'Loaded ') + p;
+      } catch (e) { if (seq === generation) status.textContent = 'Load failed. ' + e.message; }
     };
     saveBtn.onclick = () => void saveCurrent().catch(reportError);
     buildBtn.onclick = async () => {
@@ -572,7 +1097,7 @@ const boot = async () => {
         const dir = p.slice(0, p.lastIndexOf('/')) || '/shared/app';
         const entry = p.slice(p.lastIndexOf('/') + 1) || 'page.tsx';
         const filesToWrite = [
-          { path: p, text: codeEditor.getValue(), mediaType: 'text/plain' },
+
           {
             path: `${dir}/index.html`,
             text: '<!doctype html><html><body><div id="app"></div><script type="module" src="./page.mjs"></script></body></html>',
@@ -584,10 +1109,10 @@ const boot = async () => {
             mediaType: 'application/json',
           },
         ];
-        if (typeof os.writeFiles === 'function') {
-          await os.writeFiles(filesToWrite);
-        } else {
-          for (const f of filesToWrite) await os.file(f.path).writeText(f.text, { mediaType: f.mediaType });
+        await saveCurrent();
+        for (const f of filesToWrite) {
+          const file = os.file(f.path);
+          if (await file.stat() === null) await file.writeText(f.text,{expectedVersion:0,mediaType:f.mediaType});
         }
         const built = await os.buildPreview({ pageDir: `/mnt${dir}`, minify: true });
         if (!built.ok) {
@@ -602,7 +1127,7 @@ const boot = async () => {
 
     pad.append(row, editorHost, status, preview);
     body.replaceChildren(pad);
-    return { focus: () => codeEditor.focus(), update() {}, destroy() { codeEditor.destroy(); } };
+    return { focus: () => codeEditor.focus?.(), update() {}, destroy() { editorDestroyed = true; codeEditor.destroy(); } };
   }
 
   function mountProcsBody(body) {
@@ -610,7 +1135,7 @@ const boot = async () => {
     pad.className = 'pane-pad';
     const table = document.createElement('table');
     table.className = 'proc-table';
-    table.innerHTML = '<thead><tr><th>PID</th><th>Status</th><th>Step</th><th>Wait</th><th>Actions</th></tr></thead><tbody></tbody>';
+    table.innerHTML = '<thead><tr><th>PID</th><th>Status</th><th>Step</th><th>Wait</th><th>Wake check</th><th>Actions</th></tr></thead><tbody></tbody>';
     const tbody = table.querySelector('tbody');
     pad.append(table);
     body.replaceChildren(pad);
@@ -622,7 +1147,10 @@ const boot = async () => {
         ];
         const rows = procs.map(p => {
           const tr = document.createElement('tr');
-          for (const val of [String(p.pid ?? '') + (p.isLocal ? ' (local)' : ''), String(p.status ?? ''), String(p.step ?? 0), String(p.waitReason ?? '—')]) {
+          const check=wakeResults.get((p.isLocal?'private/':'shared/')+p.pid);
+          const wakeStatus=check && check.build===p.descriptorRef && p.stepHistory?.some(r=>r.step===check.step&&r.checkpointRoot===check.point)
+            ? 'Step '+check.step+' · '+check.outcome : '—';
+          for (const val of [String(p.pid ?? '') + (p.isLocal ? ' (local)' : ''), String(p.status ?? ''), String(p.step ?? 0), String(p.waitReason ?? '—'),wakeStatus]) {
             const td = document.createElement('td');
             td.textContent = val;
             tr.appendChild(td);
@@ -688,6 +1216,8 @@ const boot = async () => {
   }
   let lastNavSig = '';
   function syncWindows() {
+    scheduleProcesses();
+    machine.schedule();
     const all = allWindows();
     const activeIds = new Set(all.map(w => w.id));
     const newlyArrived = [];
@@ -806,6 +1336,7 @@ const boot = async () => {
 
     for (const [id, entry] of mounted.entries()) {
       if (!activeIds.has(id)) {
+        entry.lab?.close();
         entry.controller.destroy?.();
         entry.el.remove();
         mounted.delete(id);
@@ -814,6 +1345,10 @@ const boot = async () => {
 
     for (const win of all) {
       let entry = mounted.get(win.id);
+      // The window list and history live in the room snapshot. A spectator
+      // need not load every iframe to see the tabs. Keep existing controllers
+      // alive for pending saves, and let background package providers run.
+      if (!entry && win.kind === 'gui' && !win.pkg && !visibleIds.has(win.id)) continue;
       if (!entry) {
         const el = document.createElement('section');
         el.className = `wm-window ${win.isLocal ? 'local' : 'shared'}`;
@@ -863,21 +1398,59 @@ const boot = async () => {
         badge.className = `wm-badge ${win.isLocal ? 'local' : 'shared'}`;
         badge.textContent = win.isLocal && win.kind === 'local-app' ? 'Local app' : win.isLocal && !['sqlite-studio', 'agent-studio', 'markdown-studio', 'git-viewer', 'file-explorer', 'packages', 'forks-gallery', 'procs'].includes(win.kind) ? 'Private Sandbox' : 'Shared Workspace';
 
+        const syncPill = document.createElement('button');
+        syncPill.type = 'button';
+        syncPill.className = 'wm-sync-pill';
+        syncPill.hidden = true;
+        syncPill.title = 'Process input and delivery status';
+        syncPill.onclick = () => void mounted.get(win.id)?.controller?.flush?.();
+        const onSyncStatus = st => {
+          if (!st || st.phase === 'idle' || !st.text) {
+            syncPill.hidden = true;
+            syncPill.textContent = '';
+            delete syncPill.dataset.phase;
+            return;
+          }
+          syncPill.hidden = false;
+          syncPill.dataset.phase = st.phase;
+          syncPill.title = st.receiptUnknown ? 'Check and retry the original operation' : 'Process input and delivery status';
+          syncPill.textContent = st.text;
+          syncPill.disabled = !st.canFlushNow;
+        };
+
         let shareBtn = null;
         let forkBtn = null;
+        let forkNotice = null;
         if (win.pid) {
+          forkNotice = document.createElement('p');
+          forkNotice.className = 'cterm-meta pane-row';
+          forkNotice.dataset.processForkStatus = '';
+          forkNotice.setAttribute('role', 'status');
+          forkNotice.style.cssText = 'margin:0;padding:.4rem .65rem';
+          forkNotice.hidden = true;
           forkBtn = document.createElement('button');
           forkBtn.type = 'button';
           forkBtn.textContent = 'Split App';
           forkBtn.dataset.action = 'fork';
           forkBtn.title = 'Open a separate copy of this running app';
-          forkBtn.onclick = () => void forkProcWindow(win).catch(reportError);
+          forkBtn.onclick = async () => {
+            forkNotice.hidden = true;
+            try {
+              await forkProcWindow(win);
+            } catch (error) {
+              const reason = error?.message ?? String(error);
+              forkNotice.textContent = reason.includes('proc:fork_denied')
+                ? 'Ask the page owner for writer access to split this app.'
+                : reason;
+              forkNotice.hidden = false;
+            }
+          };
           if (win.isLocal) {
             shareBtn = document.createElement('button');
             shareBtn.type = 'button';
             shareBtn.className = 'primary';
             shareBtn.textContent = 'Share App';
-            shareBtn.title = 'Copy this running app into the Shared Workspace';
+            shareBtn.title = 'Copy this app into the Shared Workspace so room writers can control it';
             shareBtn.dataset.action = 'share';
             shareBtn.onclick = async () => {
               shareBtn.disabled = true;
@@ -923,7 +1496,9 @@ const boot = async () => {
         closeBtn.type = 'button';
         closeBtn.textContent = '×';
         closeBtn.dataset.action = 'close';
-        closeBtn.onclick = () => {
+        closeBtn.onclick = async () => {
+          try { await mounted.get(win.id)?.controller?.flush?.({ requireReceipt: true }); }
+          catch(error){ reportError(error);return; }
           if (win.isLocal) {
             localWindows.delete(win.id);
             if (localFocusedId === win.id) localFocusedId = null;
@@ -934,87 +1509,134 @@ const boot = async () => {
           }
         };
 
-        titlebar.append(titleSpan, badge, ...(shareBtn ? [shareBtn] : []), ...(forkBtn ? [forkBtn] : []), wideBtn, maxBtn, closeBtn);
+        const lab = trials(win);
+        const evidenceButton = document.createElement('button');
+        evidenceButton.type='button';
+        evidenceButton.dataset.action='evidence';
+        evidenceButton.title='Inspect replay evidence';
+        evidenceButton.textContent='Evidence';
+        evidenceButton.onclick=()=>lab.open();
+        titlebar.append(titleSpan, badge, syncPill, evidenceButton, ...(shareBtn ? [shareBtn] : []), ...(forkBtn ? [forkBtn] : []), wideBtn, maxBtn, closeBtn);
         const body = document.createElement('div');
         body.className = 'wm-body';
         el.append(titlebar, body);
         desktop.append(el);
 
         let controller;
-        if (win.isLocal && win.kind === 'local-app') {
+        if (win.kind === 'gui') {
+          el.dataset.sharedApp = win.appName;
+          controller = gui.mount(body,win,onSyncStatus);
+        } else if (win.isLocal && win.kind === 'local-app') {
           el.dataset.localApp = win.app.id;
-          controller = mountLocalApp(body, win, () => {
+          controller = mountLocalApp(body, {...win,lab}, () => {
             if (localFocusedId !== win.id) focusAnyWindow(win);
-          });
+          }, machine.schedule);
         }
         else if (win.kind === 'terminal') controller = mountShellBody(win, body);
-        else if (win.kind === 'tui') controller = mountTuiBody(win, body);
-        else if (win.kind === 'canvas') controller = mountCanvasBody(win, body);
-        else if (win.kind === 'view') controller = mountViewBody(win, body);
-        else if (win.kind === 'forks-gallery') {
+        else if (win.kind === 'tui') controller = mountTuiBody(win, body, { onSyncStatus });
+        else if (win.kind === 'canvas') controller = mountCanvasBody(win, body, { onSyncStatus });
+        else if (win.kind === 'view') controller = mountViewBody(win, body, { onSyncStatus });
+        else if (win.kind === 'forks-gallery') controller = mountLazyController(body, async () => {
+          const { mountPageForks } = await loadForksView();
           const pad = document.createElement('div');
           pad.className = 'pane-pad';
           body.replaceChildren(pad);
           const panel = mountPageForks({ root: pad, session, configuration });
-          controller = { update() {}, destroy() { panel.close(); } };
-        }
-        else if (win.kind === 'agent-studio') controller = createAgentStudio(body, {
-          os,
-          wmCommand,
-          getSnapshot: () => snapshot,
-          shortWho,
-          onRefresh: () => live.refresh(),
-          onOpenFile: path => void openFileInWorkspace(path),
-        });
-        else if (win.kind === 'sqlite-studio') {
+          return { update() {}, destroy() { panel.close(); } };
+        }, 'Loading Remix & Forks…');
+        else if (win.kind === 'agent-studio') controller = mountLazyController(body, async () => {
+          const { createAgentStudio } = await loadAgentStudio();
+          return createAgentStudio(body, {
+            os,
+            wmCommand,
+            getSnapshot: () => snapshot,
+            shortWho,
+            onRefresh: () => live.refresh(),
+            onOpenFile: path => void openFileInWorkspace(path),
+            configuration,
+            isAdmin: () => administrator,
+            initialTab: win.initialTab || 'agent',
+            roomAgent,
+            onOpenChat: () => window.tendril?.chat?.open(),
+            onLaunchPi: () => $('open-pi')?.click(),
+            onOpenForks: () => $('open-forks')?.click(),
+          });
+        }, 'Loading Agent Studio…');
+        else if (win.kind === 'sqlite-studio') controller = mountLazyController(body, async () => {
+          const { createSqliteStudio } = await loadWorkspaceApps();
           const studio = createSqliteStudio(body, { session, canWrite });
-          controller = { ...studio, update: () => studio.update(snapshot.dbRoot) };
-        }
-        else if (win.kind === 'git-viewer') controller = createGitViewer(body, { os });
-        else if (win.kind === 'packages') controller = createPackageManager(body, {
-          os,
-          getSnapshot: () => snapshot,
-          canWrite,
-          onRunCommand: cmd => {
-            const id = `local-sh-${crypto.randomUUID().slice(0, 6)}`;
-            openLocalWorkspaceApp(id, 'Private Shell', 'terminal');
-            setTimeout(() => mounted.get(id)?.controller?.runCommand?.(cmd), 120);
-          },
-          onLaunchApp: (name, kind) => void launchProcApp(name, {
-            kind,
-            ...(kind === 'tui' ? { tty: { cols: 72, rows: 16, raw: true } } : {}),
-            ...(name === 'pi' ? { args: ['pi', '/mnt/shared'] } : {}),
-            ...(name === 'kilo' ? { args: ['kilo', '/mnt/shared/notes.txt'] } : {}),
-          }),
-        });
-        else if (win.kind === 'file-explorer') controller = createFileExplorer(body, {
-          os,
-          canWrite,
-          onOpenMarkdown: path => void openFileInWorkspace(path),
-          onOpenInKilo: snapshot.wm?.apps?.kilo
-            ? async filePath => {
-              const clean = filePath.startsWith('/mnt/') ? filePath : `/mnt${filePath.startsWith('/') ? '' : '/'}${filePath}`;
-              await launchProcApp('kilo', { kind: 'tui', tty: { cols: 72, rows: 15, raw: true }, args: ['kilo', clean] });
-            }
-            : null,
-        });
-        else if (win.kind === 'markdown-studio') controller = createMarkdownStudio(body, {
-          os,
-          initialPath: win.path || '/shared/notes.txt',
-          onOpenInTuiEdit: snapshot.wm?.apps?.['tui-edit']
-            ? async filePath => {
-              const launched = await launchProcApp('tui-edit', { kind: 'tui', tty: { cols: 80, rows: 24, raw: true } });
-              if (launched?.pid) await (launched.isLocal ? localJob : os.job).deliver(launched.pid, { kind: 'stdin', data: `open /mnt${filePath}\n`, step: true }).catch(() => {});
-            }
-            : null,
-        });
+          return { ...studio, update: () => studio.update(snapshot.dbRoot) };
+        }, 'Loading SQLite Studio…');
+        else if (win.kind === 'git-viewer') controller = mountLazyController(body, async () => {
+          const { createGitViewer } = await loadWorkspaceApps();
+          return createGitViewer(body, { os });
+        }, 'Loading Git History…');
+        else if (win.kind === 'packages') controller = mountLazyController(body, async () => {
+          const { createPackageManager } = await loadWorkspaceApps();
+          return createPackageManager(body, {
+            os,
+            session,
+            wmCommand,
+            getSnapshot: () => snapshot,
+            canWrite,
+            onOpenFile: path => void openFileInWorkspace(path),
+            onLaunchRoomApp: pkg => {
+              if (!pkg?.id) return;
+              void launchRoomPackage(pkg).catch(reportError);
+            },
+            onRunCommand: cmd => {
+              const id = `local-sh-${crypto.randomUUID().slice(0, 6)}`;
+              openLocalWorkspaceApp(id, 'Private Shell', 'terminal');
+              setTimeout(() => mounted.get(id)?.controller?.runCommand?.(cmd), 120);
+            },
+            onLaunchApp: (name, kind) => void launchProcApp(name, {
+              kind,
+              ...(kind === 'tui' ? { tty: { cols: 72, rows: 16, raw: true } } : {}),
+              ...(name === 'pi' ? { args: ['pi', '/mnt/shared'] } : {}),
+              ...(name === 'kilo' ? { args: ['kilo', '/mnt/shared/notes.txt'] } : {}),
+            }),
+          });
+        }, 'Loading Packages & Build Studio…');
+        else if (win.kind === 'file-explorer') controller = mountLazyController(body, async () => {
+          const { createFileExplorer } = await loadWorkspaceApps();
+          return createFileExplorer(body, {
+            os,
+            session,
+            canWrite,
+            onOpenMarkdown: path => void openFileInWorkspace(path),
+            onOpenInKilo: snapshot.wm?.apps?.kilo
+              ? async filePath => {
+                const clean = filePath.startsWith('/mnt/') ? filePath : `/mnt${filePath.startsWith('/') ? '' : '/'}${filePath}`;
+                await launchProcApp('kilo', { kind: 'tui', tty: { cols: 72, rows: 15, raw: true }, args: ['kilo', clean] });
+              }
+              : null,
+          });
+        }, 'Loading File Explorer…');
+        else if (win.kind === 'markdown-studio') controller = mountLazyController(body, async () => {
+          const { createMarkdownStudio } = await loadWorkspaceApps();
+          return createMarkdownStudio(body, {
+            os,
+            initialPath: win.path || '/shared/notes.txt',
+            onOpenInTuiEdit: snapshot.wm?.apps?.['tui-edit']
+              ? async filePath => {
+                const launched = await launchProcApp('tui-edit', { kind: 'tui', tty: { cols: 80, rows: 24, raw: true } });
+                if (launched?.pid) await (launched.isLocal ? localJob : os.job).deliver(launched.pid, { kind: 'stdin', data: `open /mnt${filePath}\n`, step: true }).catch(() => {});
+              }
+              : null,
+          });
+        }, 'Loading Markdown Studio…');
         else if (win.kind === 'editor') controller = mountEditorBody(win, body);
         else controller = mountProcsBody(body);
 
-        entry = { el, titleSpan, controller, shareBtn, forkBtn, wideBtn, maxBtn };
+        if (forkNotice) body.prepend(forkNotice);
+        entry = { el, lab, titleSpan, controller, shareBtn, forkBtn, wideBtn, maxBtn };
         mounted.set(win.id, entry);
       }
 
+      if(entry.trialRevision!==snapshot.wm?.trialRevision){
+        entry.trialRevision=snapshot.wm?.trialRevision;
+        entry.lab.refresh();
+      }
       const wasHidden = entry.el.hidden;
       const shouldHide = !visibleIds.has(win.id);
       entry.el.classList.toggle('focused', win.id === focused);
@@ -1031,7 +1653,8 @@ const boot = async () => {
       if (entry.wideBtn) entry.wideBtn.hidden = layout === 'focus' || narrowViewport;
       entry.titleSpan.textContent = win.title;
       const proc = procOf(win);
-      if (entry.shareBtn) entry.shareBtn.hidden = !publicWorkspace || !canWrite() || !proc?.checkpointRoot || Boolean(proc.httpRequest);
+      if (entry.shareBtn) entry.shareBtn.hidden = !publicWorkspace || !canWrite() || !proc?.checkpointRoot ||
+        Boolean(proc.httpRequest || (proc.frame?.format === 'chronolog-virtual-http/v1' && proc.frame.request));
       if (entry.forkBtn) entry.forkBtn.disabled = (!win.isLocal && !canWrite()) || !proc?.checkpointRoot;
       entry.controller.update?.(win);
     }
@@ -1049,10 +1672,14 @@ const boot = async () => {
   $('workspace-inspector').ontoggle = () => {
     if ($('workspace-inspector').open) renderInspector(allWindows().find(w => w.id === localFocusedId));
   };
-  let scopeChosen = false;
+  let renderPackages, scopeChosen = false;
   const syncScopeButtons = () => {
     const scope = $('app-scope');
+    renderPackages?.();
     const isShared = scope.value === 'shared';
+    $('gui-scope').textContent = isShared
+      ? 'Shared · Everyone in this room can see the window. Switch to Private for your own copy.'
+      : 'Private · Runs in this browser. Choose Shared on the desktop to work together.';
     const privBtn = $('scope-btn-private');
     const sharedBtn = $('scope-btn-shared');
     if (privBtn) privBtn.classList.toggle('active', !isShared);
@@ -1070,23 +1697,22 @@ const boot = async () => {
     scopeChosen = true; $('app-scope').value = 'shared'; syncScopeButtons();
   };
 
-  let remotePeerCount = 0;
   function updateRoomPills() {
     const sharedCount = snapshot.wm?.list?.length ?? 0;
     const heroBadge = $('hero-room-badge');
     if (heroBadge) {
       const online = remotePeerCount + 1;
       heroBadge.textContent = sharedCount > 0
-        ? `${sharedCount} SHARED LIVE · ${online} ONLINE`
-        : `${online} ONLINE · READY`;
+        ? `${sharedCount} SHARED LIVE · ${online} ACTIVE`
+        : `${online} ACTIVE · READY`;
     }
     const roomPill = $('room-pill');
     if (roomPill) {
       if (canWrite()) {
         roomPill.className = '';
         roomPill.textContent = anonymousWrite && !signedIn()
-          ? `● Open Shared Room · ${remotePeerCount + 1} online`
-          : `● Shared Room · ${remotePeerCount + 1} online`;
+          ? `● Open Shared Room · ${remotePeerCount + 1} active`
+          : `● Shared Room · ${remotePeerCount + 1} active`;
       } else if (signInUrl) {
         roomPill.className = 'local';
         const a = document.createElement('a');
@@ -1138,6 +1764,7 @@ const boot = async () => {
     bindAppBtn('open-diagram', 'canvas-diagram', true);
     bindAppBtn('open-kilo', 'kilo', true);
     bindAppBtn('open-pi', 'pi');
+    for (const launch of document.querySelectorAll('[data-quick-exp="pi"]')) launch.disabled = $('open-pi').disabled;
 
     $('open-studio').disabled = false;
     $('open-shared-shell').disabled = !canWrite();
@@ -1159,14 +1786,42 @@ const boot = async () => {
     }
   }
 
-  async function launchProcApp(appName, { kind, tty = null, args = [], forceLocal = false }) {
+  async function progress(title, task) {
+    const note = document.createElement('div');
+    note.setAttribute('role','status');
+    note.style.cssText = 'position:fixed;bottom:1.6rem;left:50%;transform:translateX(-50%);z-index:9999;background:var(--deck-surface);color:var(--deck-text,inherit);padding:.8rem 1rem;border:1px solid var(--deck-line);border-radius:10px;box-shadow:0 6px 24px #0003;max-width:85vw;font:13px var(--mono)';
+    const bar = document.createElement('progress'), label = document.createElement('span');
+    bar.style.cssText='max-width:80px;margin-right:10px;accent-color:var(--accent)';
+    note.append(bar,label);
+    (document.fullscreenElement ?? document.body).append(note);
+    let status = 'Opening…';
+    const start = Date.now();
+    const update = () => { label.textContent = title + ' · ' + status + ' · ' + Math.floor((Date.now()-start)/1000) + 's'; };
+    update();
+    const timer = setInterval(update,1000);
+    try {
+      const result = await task(text=>{ status=text; update(); });
+      note.remove();
+      return result;
+    } catch (e) {
+      bar.remove();
+      label.textContent = title + ' · ' + e.message;
+      setTimeout(()=>note.remove(),12000);
+      throw e;
+    } finally { clearInterval(timer); }
+  }
+  function launchProcApp(name,options) {
+    return progress(name, report=>startProcApp(name,options,report)).catch(error=>{ reportError(error); return null; });
+  }
+  async function startProcApp(appName, { kind, tty = null, args = [], forceLocal = false, forceShared = false },report) {
     const appSpec = snapshot.wm?.apps?.[appName];
-    if (!appSpec) return null;
+    if (!appSpec) throw Error('This program is unavailable on the current machine.');
     forceTour = false;
     closeDesktopDock();
     const prefix = appName.split('-')[0];
     const pid = `${prefix}-${crypto.randomUUID().slice(0, 5)}`;
-    const isLocal = forceLocal || !canWrite() || $('app-scope').value === 'private';
+    const isLocal = forceLocal || (!forceShared && (!canWrite() || $('app-scope').value === 'private'));
+    report(isLocal ? 'Starting private process…' : 'Starting shared process…');
     if (isLocal) {
       const id = `local-${pid}`;
       try {
@@ -1176,7 +1831,7 @@ const boot = async () => {
       } catch (err) {
         console.error('[sandbox launch failed]', appName, err);
         $('status').textContent = `Sandbox error: ${err?.message ?? err}`;
-        return null;
+        throw err;
       }
     }
     const id = `win-${pid}`;
@@ -1200,7 +1855,7 @@ const boot = async () => {
     } catch (err) {
       console.error('[shared launch failed]', appName, err);
       reportError(err);
-      return null;
+      throw err;
     }
   }
 
@@ -1281,16 +1936,45 @@ const boot = async () => {
     openLocalWorkspaceApp(id, `Preview · ${clean.split('/').pop()}`, 'markdown-studio', { path: clean });
   }
 
-  const localApps = connectLocalApps({
+  const gui = sharedGui({os,session,tabId,processStorage,trials,allowOrdered:rebasing.enabled,canWrite,admin:()=>administrator,command:wmCommand,setSeat:args=>wmCommand('setSeat',args),refresh:()=>live.refresh(),onPoint:machine.schedule,
+    page:configuration.pageId || configuration.applicationId,
+    resumeRecovery: record => localApps.resume(record),
+    focus:win=>{if (localFocusedId!==win.id) focusAnyWindow(win);},
+    open:async args=>{
+      forceTour=false;
+      localFocusedId=args.id;
+      if (args.source) localLayout='grid';
+      closeDesktopDock();
+      $('computer-section').scrollIntoView({block:'start'});
+      await wmCommand('openWindow',args);
+    },
+  });
+  async function launchRoomPackage(pkg) {
+    return progress(pkg.title, async report => {
+      report('Checking the program…');
+      await enablePackage(session,os,{...pkg,name:pkg.id},administrator);
+      report('Opening the window…');
+      return gui.launch(pkg);
+    });
+  }
+  renderPackages=packageShelf({os,session,launch:launchRoomPackage,command:wmCommand,admin:()=>administrator,
+    shared:()=>canWrite() && $('app-scope').value==='shared',packages:()=>snapshot.wm?.packages??{}});
+  $('package-install').onclick=()=>$('package-file').click();
+  const localApps = connectLocalApps({progress,
+    shared:()=>canWrite() && $('app-scope').value==='shared' ? gui : null,
+    mergeRecovery: record => gui.reconcileRecovery(record),
     page: configuration.pageId || configuration.applicationId,
     open(...args) {
       forceTour = false;
-      if (args[3].source) localLayout = 'grid';
+      if (args[3].branch?.recovery) localLayout = 'focus';
+      else if (args[3].source) localLayout = 'grid';
       openLocalWorkspaceApp(...args);
     },
     windows: allWindows, focus: focusAnyWindow,
   });
-  if (new URLSearchParams(location.search).get('demo') === 'history') void localApps.demo();
+  const demoKind = new URLSearchParams(location.search).get('demo');
+  if (demoKind === 'history') void localApps.demo();
+  if (demoKind === 'replay') void localApps.watch();
   desktop.addEventListener('pointerdown', () => closeDesktopDock());
   // Draggable split divider between the two visible panes
   const splitResizer = $('split-resizer');
@@ -1343,8 +2027,75 @@ const boot = async () => {
       fitVisibleWindows();
     }, 120);
   });
+  const flushAllProvisional = () => {
+    for (const entry of mounted.values()) void entry.controller?.flush?.().catch(() => {});
+  };
+  window.addEventListener('pagehide', flushAllProvisional);
+  document.addEventListener('visibilitychange', () => {
+    scheduleProcesses();
+    if (document.visibilityState === 'hidden') flushAllProvisional();
+  });
+  const roomAgent = roomAgents({ configuration, onChange(group) {
+    window.tendril?.chat?.setGroup?.(group);
+
+  } });
+  let cloudChecked = false;
+  const roomChat = mountRoomChat({
+    chat: window.tendril?.chat ?? null,
+    session,
+    submit: submitShared,
+    osTopic: OS_TOPIC,
+    mailTopic: 'mail',
+    roomTo: 'room',
+    title: 'Room Chat',
+    agents: roomAgent,
+    onConnectAgent() { window.tendril?.chat?.close();openConnectAgent(); },
+    createFile: reviewedRoomFile({session, submit: submitShared, canWrite}),
+    isSignedIn: signedIn,
+    signInUrl,
+    getMessages: () => snapshot.chat,
+    getPeerCount: () => remotePeerCount,
+    getPreferredHandle: () => names?.name || names?.account || 'member',
+    tabId,
+  });
+  const syncRoomChat = () => roomChat.sync();
+  const roomPageTitle = document.title;
+  const showRoomPings = ({ pingIds, group }) => {
+    const count = pingIds?.length ?? 0;
+    const label = count === 1 ? '1 ping' : count + ' pings';
+    const title = count ? '(' + label + ') ' + roomPageTitle : roomPageTitle;
+    if (document.title !== title) document.title = title;
+    $('hero-chat').textContent = count ? 'Room Chat · ' + label : 'Room Chat ↗';
+    $('room-chat-tag').textContent = count ? label : group?.cloud ? '@cloud' : group?.local ? '@local' : 'people';
+  };
+  if (window.tendril?.chat) {
+    $('hero-chat').setAttribute('aria-live', 'polite');
+    showRoomPings(window.tendril.chat.snapshot());
+    window.tendril.chat.onChange(showRoomPings);
+  }
+  for (const id of ['hero-chat','open-room-chat']) {
+    const trigger = $(id);
+    trigger.disabled = !window.tendril?.chat?.hasProvider;
+    trigger.onclick = () => { closeDesktopDock(); window.tendril?.chat?.open(); };
+  }
+
+  function openConnectAgent() {
+    forceTour = false;
+    closeDesktopDock();
+    const existing = allWindows().find(w => w.kind === 'agent-studio');
+    if (existing) {
+      localFocusedId = existing.id;
+      syncWindows();
+      mounted.get(existing.id)?.controller?.selectTab?.('connect');
+      revealWindow(existing.id);
+      return;
+    }
+    openLocalWorkspaceApp('local-agent-studio', 'Agent Studio · Connect Agent', 'agent-studio', { initialTab: 'connect' });
+  }
+
   mountDesktopDock({ configuration, os, canWrite, launchProcApp, launchDemoWorkspace,
     wmCommand, openLocalWorkspaceApp, openFileInWorkspace, focusAnyWindow, syncWindows, reportError,
+    openConnectAgent,
     getTour: () => forceTour, setTour: value => { forceTour = value; }, setFocused: id => { localFocusedId = id; },
     getWindows: allWindows, getSnapshot: () => snapshot,
     onFullscreenToggle: fitVisibleWindows,
@@ -1358,7 +2109,9 @@ const boot = async () => {
   });
   live.subscribe(snap => {
     if (snap?.value) {
+      observeWriters(snapshot.wm,snap.value.wm);
       snapshot = snap.value;
+      revision = snap.revision;
       if (!sandboxWarmed && Object.keys(snapshot.wm?.apps ?? {}).length > 0) {
         sandboxWarmed = true;
         const casRefs = ['canvas-paint', 'life-sim']
@@ -1372,8 +2125,9 @@ const boot = async () => {
       }
       syncWindows();
       renderInbox();
+      syncRoomChat();
       renderStatus();
-      const wantAutoDemo = Boolean(configuration.params?.demoMode) || new URLSearchParams(location.search).get('demo') === '1';
+      const wantAutoDemo = !['history','replay'].includes(demoKind) && (Boolean(configuration.params?.demoMode) || demoKind === '1');
       if (wantAutoDemo && !autoDemoStarted && Object.keys(snapshot.wm?.apps ?? {}).length > 0 && (snapshot.wm?.list?.length ?? 0) === 0 && localWindows.size === 0) {
         autoDemoStarted = true;
         void launchDemoWorkspace();
@@ -1386,16 +2140,29 @@ const boot = async () => {
     void refreshAccess();
   });
 
+  let announcedLabel;
   async function refreshAccess() {
     const [pageName, admission] = await Promise.all(['name.state', 'admission.state'].map(method => session.extensions.call(method, []).catch(() => null)));
     names = pageName;
     administrator = Boolean(admission?.administrator);
+    rebasing.update(admission);
     publicWorkspace = Boolean(admission?.canOpenAccess);
+    if (publicWorkspace && signedIn() && !cloudChecked) {
+      cloudChecked = true;
+      void roomAgent.checkCloud();
+    }
     anonymousWrite = admission?.access === 'write-anonymous' || admission?.guests?.who === 'anyone';
     syncWindows();
     renderInbox();
+    syncRoomChat();
     renderStatus();
+    if (announcedLabel !== shortWho()) {
+      announcedLabel = shortWho();
+      announceSelf('online', { summary: 'in workspace' });
+    }
   }
+  window.addEventListener('online', () => { if (publicWorkspace && signedIn()) void roomAgent.checkCloud(); });
+  window.addEventListener('pagehide', () => { if (roomAgent.isPaired()) roomAgent.onDisconnect(); });
   void refreshAccess();
   syncWindows();
   renderInbox();

@@ -1,5 +1,6 @@
 // The pinned page build preloads only what the document's main module graph needs first.
 import test from 'node:test';
+import { defineStandardBuild } from '../../docs/tutorial/shared/page-build.mjs';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -58,6 +59,25 @@ test('index.html preloads configuration.json, page.mjs and its first-level impor
     const lazy = /import\(\s*["']\.\/([^"']+)["']\s*\)/.exec(await readFile(join(out, 'worker.mjs'), 'utf8'))?.[1];
     assert.ok(lazy, 'worker.mjs keeps its lazy import');
     assert.ok(!boot.workerModules.includes(lazy), `the lazy chunk ${lazy} is not preloaded`);
+    const compact = join(dir,'compact');
+    await mkdir(compact);
+    await buildPageDirectory({workspaceRoot:dir,pageDir:src,output:compact,
+      params:{entry:'page.mjs',workerEntry:'worker.mjs',configuration:{},compactWorker:true}});
+    const bundled = JSON.parse(await readFile(join(compact,'tendriller-boot.json'),'utf8'));
+    assert.deepEqual(bundled.workerModules,['worker.mjs']);
+    assert.equal(bundled.modules.length,2);
+    assert.throws(()=>defineStandardBuild({compactPage:'false'}),/boolean/);
+    const {compactPage}=defineStandardBuild({compactPage:true});
+    const flat = join(dir,'flat');
+    await mkdir(flat);
+    await buildPageDirectory({workspaceRoot:dir,pageDir:src,output:flat,
+      params:{entry:'page.mjs',workerEntry:'worker.mjs',configuration:{},compactPage,compactWorker:true}});
+    const flatBoot=JSON.parse(await readFile(join(flat,'tendriller-boot.json'),'utf8'));
+    assert.deepEqual(flatBoot.modules,['page.mjs']);
+    assert.deepEqual(flatBoot.workerModules,['worker.mjs']);
+    assert.match(await readFile(join(flat,'page.mjs'),'utf8'),/deep/);
+    assert.doesNotMatch(await readFile(join(flat,'index.html'),'utf8'),/chunks\//);
+    assert.doesNotMatch(await readFile(join(compact,'worker.mjs'),'utf8'), /import\(/);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 

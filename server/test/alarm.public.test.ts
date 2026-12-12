@@ -48,19 +48,18 @@ it.each(['account deletion', 'admission release'] as const)('does not suppress a
   await advance(page.id, DAY + 1);
   await inDO(page.id, async t => {
     await t.ctx.storage.deleteAlarm();
-    const accounts = t.env.ACCOUNTS, admission = t.env.ADMISSION;
+    const accounts = t.env.ACCOUNTS;
     const setAlarm = t.ctx.storage.setAlarm.bind(t.ctx.storage), deleteAlarm = t.ctx.storage.deleteAlarm.bind(t.ctx.storage);
     let writes = 0, deletes = 0;
     t.ctx.storage.setAlarm = async (at, options) => { writes++; await setAlarm(at, options); };
     t.ctx.storage.deleteAlarm = async options => { deletes++; await deleteAlarm(options); };
-    if (failure === 'account deletion') t.env.ACCOUNTS = {
-      prepare(query: string) {
-        if (query === 'DELETE FROM tendrils WHERE id = ?') throw new Error('Injected account deletion outage');
+    t.env.ACCOUNTS = new Proxy(accounts, { get(target, key) {
+      if (key === 'prepare') return (query: string) => {
+        if (failure === 'account deletion' ? query === 'DELETE FROM tendrils WHERE id = ?' : query.startsWith('UPDATE anonymous_creations')) {
+          throw new Error(`Injected ${failure} outage`);
+        }
         return accounts.prepare(query);
-      },
-    } as D1Database;
-    else t.env.ADMISSION = new Proxy(admission, { get(target, key) {
-      if (key === 'get') return () => ({ fetch: async () => { throw new Error('Injected admission release outage'); } });
+      };
       const value = Reflect.get(target, key, target);
       return typeof value === 'function' ? value.bind(target) : value;
     } });
@@ -68,13 +67,13 @@ it.each(['account deletion', 'admission release'] as const)('does not suppress a
       await expect(t.alarm()).rejects.toThrow(`Injected ${failure} outage`);
       expect(writes).toBe(0); expect(deletes).toBe(0);
       expect(t.exists()).toBe(true);
-      t.env.ACCOUNTS = accounts; t.env.ADMISSION = admission;
+      t.env.ACCOUNTS = accounts;
       await t.alarm();
       expect(t.exists()).toBe(false);
       expect(writes).toBe(0); expect(deletes).toBe(1);
       expect(await t.ctx.storage.getAlarm()).toBeNull();
     } finally {
-      t.env.ACCOUNTS = accounts; t.env.ADMISSION = admission;
+      t.env.ACCOUNTS = accounts;
       t.ctx.storage.setAlarm = setAlarm; t.ctx.storage.deleteAlarm = deleteAlarm;
     }
   });

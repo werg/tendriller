@@ -74,9 +74,11 @@ test('parent CAS traversal enforces its combined cached and fetched byte budget 
   } };
   const options = { parentLogId: 'a'.repeat(64), parentUrl: 'https://parent.example/', roots: [root],
     async fetch(input, init) {
-      assert.equal(input, 'https://parent.example/_tendril/log/getContent');
+      const url = new URL(input);
+      assert.equal(url.origin + url.pathname, 'https://parent.example/_tendril/log/getContent');
+      assert.equal(init.method, 'GET');
       assert.equal(init.credentials, 'omit');
-      assert.deepEqual(decodeLogWire(init.body), ['a'.repeat(64), [remote]]);
+      assert.deepEqual(decodeLogWire(url.searchParams.get('a')), ['a'.repeat(64), [remote]]);
       return new Response(encodeLogWire({ result: { absent: [], nodes: [
         { hash: remote, encoded: new Uint8Array(remoteSize), partition: 'public' },
       ] } }));

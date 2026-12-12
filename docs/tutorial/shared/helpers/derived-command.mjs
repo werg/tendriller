@@ -1,0 +1,52 @@
+// A write to a compute topic and a consuming update share a single intent.
+// Applications supply the request constructor and command admission policy.
+// Only the descriptor in the signed binding can authorize a program.
+export function derivedCommandSource(prepare) {
+  return `
+import { derive } from 'chronolog:derive';
+import { open } from 'chronolog:pages';
+import { sha256 } from 'chronolog:crypto';
+${prepare}
+export default {
+  reduce(state,tx,ctx) {
+    const job=prepare(tx,ctx);
+    if(job.code) return {ok:false,code:job.code};
+    const out=derive({fn:job.descriptor,inputs:job.inputs,context:null});
+    if(out.rejected) return {ok:false,code:out.rejected};
+    if(out.exitCode!==0 || out.commands?.length || Object.keys(out.writes||{}).length ||
+       typeof out.stdout!=='string' || out.stdout.length!==4*Math.ceil(job.size/3) ||
+       !Number.isSafeInteger(out.usage?.wasmOps) || out.usage.wasmOps<1)
+      return {ok:false,code:'run:invalid_output'};
+    const file=open();
+    try {
+      file.write(0,{base64:out.stdout});
+      if(file.size()!==job.size || file.readBase64(0,job.size)!==out.stdout)
+        return {ok:false,code:'run:invalid_length'};
+      const receipt={intent:tx.opId,author:tx.author,descriptor:job.descriptor,
+        inputDigest:sha256(job.inputs.stdinBase64),usage:out.usage,
+        digest:sha256(file.read(0,job.size)),root:file.commit(),size:job.size};
+      if (job.expectedDigest != null && job.expectedDigest !== receipt.digest)
+        return {ok:false,code:'run:probe_mismatch'};
+      return {ok:true,state:{receipt,metadata:job.metadata}};
+    } finally { file.close(); }
+  },
+  query(state){return state;}
+};
+`;
+}
+
+export async function submitDerivedCommand(session, { domain, operationId, compute, consume }) {
+  const updates = [compute, consume].map(({ topic, command, args }) => ({
+    topic,
+    command,
+    input: { command, arguments: args },
+  }));
+  const op = await session.submit({ domain, operationId, attest: true, updates });
+  const result = await op.finalized();
+  if (result.outcome !== 'accepted' || result.conflictRecorded) {
+    throw Object.assign(Error(result.rejectionCode || 'Derivation refused.'), {
+      refusal:result.outcome === 'rejected' ? result.rejectionCode : null,
+    });
+  }
+  return result;
+}

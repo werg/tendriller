@@ -1,3 +1,6 @@
+import { pageSummary, persistPageSummary, SUMMARY_METADATA, summaryTableVersion } from './page-summary-cache';
+import { recordDoUsage } from './do-quotas';
+import { releaseAnonymousCreation } from './creation-gate';
 import { readSocketAttachment, pruneSocketAttachments } from './socket-state';
 import { reconcilePageSessionRevocation } from './page-session-revocation';
 import { cleanupPageCustomDomain } from './custom-domains';
@@ -21,14 +24,14 @@ import type { Env } from './env';
 import { accountSuspendedNotice, ownerNotice, reporterAcknowledgement } from './abuse/notices';
 import { mcpRequest } from './mcp-participant';
 import { bootstrapStewardPage } from './steward';
-import { handleUpstreamNotify, handleUpstreamSubscribe, readCachedUpstreamSummary, readPublicUpstreamHead, registerDefaultUpstreamWatch } from './upstream-hints';
+import { handleUpstreamNotify, handleUpstreamSubscribe, readPublicUpstreamHead, registerDefaultUpstreamWatch } from './upstream-hints';
 import { requireWritesOpen } from './service-state';
 import { addActivity, pruneActivity } from './activity';
 import { handleAgent } from './agent';
 import { Db } from './db';
 import { nextProcDeadline, wakeProcAgents } from './proc-deadlines';
 import { DeadlineAlarm } from './alarm';
-import { admitPageTraffic, admitReads, assetLaneOf, principalDigest, readBudgetOf } from './traffic-budget';
+import { admitPageTraffic, admitReads, admitWrites, writeBudgetOf, assetLaneOf, principalDigest, readBudgetOf } from './traffic-budget';
 import { requestTiming, withServerTiming } from './server-timing';
 import { Transactions, type CommitEffect } from './transactions';
 import { copyContent, createVersion, deleteUnreferencedContent, fileKey, pinnedPublicationFile, pinnedPublicationGrant, servedVersion, storeContent, versionFiles, type VersionFile } from './files';
@@ -41,18 +44,21 @@ import { ACCESS_WRITE_INTERVAL, ACCOUNT_STORAGE_LIMIT, AD_HOC_IDLE, DAY, HOUR, A
 import { accountLimits } from './service-state';
 import { getAccountEntitlements, quotaError } from './billing/entitlements';
 import { handlePage, pageAccessDenied } from './page';
+import { sweepNotaryGarbage } from './log-r2-store';
+import { centralDue, deliverCentralIfDue } from './central-access';
 import { handleHomeDelegationInternal, nextFollowerDeadline, retryBehindFollowers } from "./home-delegation";
 import { handleGuardianInternal } from "./home-guardians";
-import { checkLogInvite, logBranchState, pageLogId, pageLogParanoid, sweepPageLogContent, closeLogSignalSocket, evictLogServiceHost, handleLogService, handleLogSignalMessage, handleOwnerLogProxy, isLogSignalSocket } from './log-service';
-import { pageIconUrl, serveIconBlob } from './page-icon';
+import { grantedNotaryAccounts, openStatelessLogHost, setSignalLease } from './notary-log';
+import { logWire, pushSignal, handleNotaryControl, refreshNotaryProjection, checkLogInvite, logBranchState, pageLogId, pageLogParanoid, sweepPageLogContent, closeLogSignalSocket, evictLogServiceHost, handleLogService, handleLogSignalMessage, handleOwnerLogProxy, isLogSignalSocket } from './log-service';
+import { serveIconBlob } from './page-icon';
 import { isEmojiIcon } from './pwa';
 import { enforceOrgDepartureOnPage, matchingPageGroupRule } from './groups/org-groups';
 import { agentPageApi, barePageUrl, openPageUrl, pageUrl, publicBase } from './urls';
-import { AGENT_HEADER, AGENT_SCOPES, accountIsPageMember, authenticateAgent, authenticateLocalPage, currentPrincipal, pagePolicy, readPageSession, requireAgentScope } from './access';
+import { AGENT_HEADER, AGENT_SCOPES, AGENT_SCOPES_HEADER, accountIsPageMember, agentScopes, authenticateAgent, authenticateLocalPage, currentPrincipal, pagePolicy, readPageSession, requireAgentScope } from './access';
 import { agentPageSummary } from './agent';
 import { claimCreatorAgents } from './agents';
 import { reserveActiveSlot, runQuotaCheck } from './page-lifecycle';
-import { archivedError, autoRestore, completeReseedIfReady, handleLifecycle, hostDataDeleted, isArchived, lifecycleSummary, noteActivity } from './page-archive';
+import { archivedError, autoRestore, completeReseedIfReady, handleLifecycle, hostDataDeleted, isArchived, noteActivity } from './page-archive';
 import type { Role } from '../../contract/index.mjs';
 export type { Role } from '../../contract/index.mjs';
 
@@ -89,12 +95,14 @@ export class Tendril extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     const constructedAt = Date.now();
     super(ctx, env);
-    this.db = new Db(ctx.storage, key => {
+    this.db = new Db(ctx.storage, (key, changed) => {
+      if (changed && SUMMARY_METADATA.has(key)) this.summaryGeneration++;
       if (key !== 'current') return;
       notifyPublicationWatchers(this);
       this.afterCommit(() => notifyGrantedAgents(this, 'publication', { version: this.db.get('current', 0) }));
     });
     this.db.init();
+    this.syncedSummaryVersion = this.summaryVersion();
     ctx.waitUntil(pruneSocketAttachments(this));
     this.transactions = new Transactions(ctx.storage, () => this.db.clearCache(), work => ctx.waitUntil(work));
     this.alarms = new DeadlineAlarm(ctx.storage);
@@ -153,7 +161,52 @@ export class Tendril extends DurableObject<Env> {
     return result;
   }
 
+  private summaryGeneration = 0;
+  private syncedSummaryVersion = '';
+  private summaryTail: Promise<void> = Promise.resolve();
+
+  private summaryVersion() { return `${this.summaryGeneration}:${summaryTableVersion(this)}`; }
+  private async syncSummaryChange(): Promise<void> {
+    const version = this.summaryVersion();
+    if (version === this.syncedSummaryVersion) return;
+    this.syncedSummaryVersion = version;
+    const write = this.summaryTail.then(async () => {
+      const owner = this.db.get<string | null>('owner_account', null);
+      if (owner && this.exists()) await persistPageSummary(this.env, this.tid, owner, await pageSummary(this, true));
+    });
+    this.summaryTail = write.catch(error => { this.syncedSummaryVersion = ''; console.error('Page summary sync failed', error); });
+    await this.summaryTail;
+  }
+
+  // Bill cumulative counters once even when events interleave across awaits. Per-client debt
+  // excludes rows already charged by another completed event and excludes cold-start work.
+  private billedReads = 0;
+  private billedWrites = 0;
+  private meterEvent(principal: string | null) {
+    const beforeRead = this.db.rowsRead, beforeWritten = this.db.rowsWritten;
+    const owner = this.db.get<string | null>('owner_account', null);
+    return () => {
+      const rowsRead = this.db.rowsRead - beforeRead, rowsWritten = this.db.rowsWritten - beforeWritten;
+      if (principal) {
+        readBudgetOf(this).charge(principal, Math.min(rowsRead, this.db.rowsRead - this.billedReads));
+        writeBudgetOf(this).charge(principal, Math.min(rowsWritten, this.db.rowsWritten - this.billedWrites));
+      }
+      recordDoUsage(this, owner ?? this.db.get<string | null>('owner_account', null), {
+        requests: 1, rowsRead: this.db.rowsRead - this.billedReads, rowsWritten: this.db.rowsWritten - this.billedWrites,
+      });
+      this.billedReads = this.db.rowsRead; this.billedWrites = this.db.rowsWritten;
+      return { rowsRead, rowsWritten };
+    };
+  }
+
   async fetch(req: Request): Promise<Response> {
+    if (new URL(req.url).pathname === '/log/push-signal' && req.method === 'POST') {
+      const tid = req.headers.get('x-tendril-id')!;
+      const {logId,signal} = logWire.decode(await req.text()) as {logId:string;signal:Parameters<typeof pushSignal>[3]};
+      const host = openStatelessLogHost(this.env,tid,{suspendedAccount:await grantedNotaryAccounts(this.env,tid)});
+      await pushSignal(this,host,logId,signal);
+      return new Response(null,{status:204});
+    }
     const timing = requestTiming(req);
     const started = Date.now();
     const cold = this.coldStart;
@@ -167,10 +220,14 @@ export class Tendril extends DurableObject<Env> {
     // only for client-metered request kinds (never billing internal/lifecycle/steward routes).
     const kind = new URL(req.url).pathname.split("/")[1] ?? "";
     const metered = READ_METERED_KINDS.has(kind);
-    const principal = readPrincipal(req), rowsBefore = this.db.rowsRead;
+    const principal = readPrincipal(req), finish = this.meterEvent(metered ? principal : null);
     let res: Response;
     try { res = await this.handle(req, principal); }
-    finally { if (metered) readBudgetOf(this).charge(principal, this.db.rowsRead - rowsBefore); }
+    finally {
+      await this.syncSummaryChange();
+      const { rowsRead, rowsWritten } = finish();
+      timing.describe('do-ops', `r=${rowsRead},w=${rowsWritten}`);
+    }
     const total = Date.now() - started;
     timing.add("object", total);
     if (cold) {
@@ -192,6 +249,8 @@ export class Tendril extends DurableObject<Env> {
         if (kind === "page") return pageAccessDenied(401);
         throw new HttpError(404, "not_found", "No such tendril");
       }
+      await refreshNotaryProjection(this);
+      if (['/log/check-link','/log/check-session','/log/sync-authority'].includes(url.pathname)) return await handleNotaryControl(this,req,url.pathname);
       if (kind === "lifecycle") return await handleLifecycle(this, req, url);
       if (kind === "steward" && url.pathname === "/steward/bootstrap" && req.method === "POST") {
         return await bootstrapStewardPage(this, req);
@@ -219,7 +278,10 @@ export class Tendril extends DurableObject<Env> {
       }
       // Client traffic in read debt waits (429 + Retry-After) before it reads anything more.
       // Never block hub stream cleanup (`/hub/stream/close`) or we leak subscriber rows.
-      if (READ_METERED_KINDS.has(kind) && url.pathname !== "/hub/stream/close") admitReads(readBudgetOf(this), principal);
+      if (READ_METERED_KINDS.has(kind) && url.pathname !== "/hub/stream/close") {
+        admitReads(readBudgetOf(this), principal);
+        admitWrites(writeBudgetOf(this), principal);
+      }
       await this.admitTraffic(kind);
       if (kind === "agent" || kind === "page" || kind === "claim" || kind === "log") {
         await recoverLifetimeChange(this);
@@ -297,37 +359,11 @@ export class Tendril extends DurableObject<Env> {
       }
       if (kind === "account" && req.headers.get("x-account-id") && req.headers.get("x-account-id") === this.db.get<string | null>("owner_account", null)) {
         if (url.pathname === "/account/summary" && req.method === "GET") {
-          const [iconUrl, upstream] = await Promise.all([
-            pageIconUrl(this),
-            readCachedUpstreamSummary(this).catch(() => null),
-          ]);
-          return json({
-            name: this.db.get("name", "Tendril"),
-            application: selectedApplication(this),
-            log_id: pageLogId(this),
-            page_url: this.mainPageUrl(),
-            open_url: this.mainOpenUrl(),
-            bare_url: this.barePageUrl(),
-            fallback_page_url: this.mainPageUrl({ fallback: true }),
-            fallback_bare_url: this.barePageUrl({ fallback: true }),
-            subdomain: this.activeSubdomain(),
-            icon_url: iconUrl,
-            ...(upstream ? { upstream } : {}),
-            theme_color: this.db.get<string | null>("theme_color", null) ?? this.db.get<string | null>("authored_theme_color", null),
-            version: this.db.get("current", 0), held: this.db.get("disabled", false),
-            encrypted_release: Boolean(this.db.get("current", 0) > 0 && this.db.one("SELECT 1 AS x FROM version_files WHERE version = ? AND path = 'shell.mjs'", this.db.get("current", 0))),
-            bytes: this.storageUsed(),
-            agents: (this.db.one<{ n: number }>("SELECT COUNT(*) AS n FROM agent_grants")?.n ?? 0)
-              + (this.db.one<{ n: number }>("SELECT COUNT(*) AS n FROM mcp_connections")?.n ?? 0),
-            primary_agent_id: this.db.get<string | null>("primary_agent_id", null),
-            guests_waiting: this.db.one<{ n: number }>("SELECT COUNT(*) AS n FROM guest_accounts WHERE approved = 0")?.n ?? 0,
-            open_readers: this.db.get<boolean>("open_readers", false),
-            open_writers: this.db.get<boolean>("open_writers", false),
-            lifetime: this.db.get<string>("lifetime", "ad_hoc"),
-            expires_at: ephemeralExpiry(this),
-            last_activity: this.db.one<{ ts: number; summary: string }>("SELECT ts, summary FROM activity ORDER BY seq DESC LIMIT 1"),
-            ...lifecycleSummary(this),
-          });
+          const summary = await pageSummary(this);
+          if (req.headers.has('x-tendril-summary-backfill')) {
+            await persistPageSummary(this.env, this.tid, req.headers.get('x-account-id')!, summary, true);
+          }
+          return json(summary);
         }
         if (url.pathname === "/account/subdomain" && req.method === "POST") {
           const body = await readJson(req, 4096);
@@ -540,22 +576,21 @@ export class Tendril extends DurableObject<Env> {
   }
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
-    if (isDiscoverySocket(ws)) { ws.close(1008, 'Discovery watch is receive-only'); return; }
-    if (isSetupWatch(ws)) { ws.close(1008, 'Setup watch is receive-only'); return; }
-    if (isPublicationWatch(ws)) { ws.close(1008, "Publication watch is receive-only"); return; }
-    if (isRelaySocket(ws)) { await handleRelayMessage(this, ws, message); return; }
-    if (isLogSignalSocket(ws)) { await handleLogSignalMessage(this, ws, message); return; }
-    // Relay packets have separate packet/byte/credit bounds. Their unchanged
-    // local credentials are cached; cold or invalidated credentials need SQL.
-    const principal = socketPrincipal(ws), budget = readBudgetOf(this);
-    try { admitReads(budget, principal); await this.admitTraffic("agent"); }
-    catch { ws.close(1013, "Page traffic limit reached; reconnect shortly"); return; }
-    const rowsBefore = this.db.rowsRead;
+    const principal = socketPrincipal(ws), finish = this.meterEvent(principal);
     try {
+      try { admitReads(readBudgetOf(this), principal); admitWrites(writeBudgetOf(this), principal); }
+      catch { ws.close(1013, 'Storage budget reached; reconnect shortly'); return; }
+      if (isDiscoverySocket(ws)) { ws.close(1008, 'Discovery watch is receive-only'); return; }
+      if (isSetupWatch(ws)) { ws.close(1008, 'Setup watch is receive-only'); return; }
+      if (isPublicationWatch(ws)) { ws.close(1008, "Publication watch is receive-only"); return; }
+      if (isRelaySocket(ws)) { await handleRelayMessage(this, ws, message); return; }
+      if (isLogSignalSocket(ws)) { await handleLogSignalMessage(this, ws, message); return; }
+      try { await this.admitTraffic('agent'); }
+      catch { ws.close(1013, 'Page traffic limit reached; reconnect shortly'); return; }
       if (isInvitationSocket(ws)) { handleInvitationMessage(this, ws, message); return; }
       if (isPeerSocket(ws)) { await handlePeerMessage(this, ws, message); return; }
-      ws.close(1008, "Unsupported participant transport");
-    } finally { budget.charge(principal, this.db.rowsRead - rowsBefore); }
+      ws.close(1008, 'Unsupported participant transport');
+    } finally { finish(); }
   }
   async webSocketClose(ws: WebSocket, code: number, reason: string): Promise<void> {
     if (isDiscoverySocket(ws)) closeDiscoverySocket(this, ws);
@@ -615,6 +650,7 @@ export class Tendril extends DurableObject<Env> {
     const key = newPageKey(), keyHash = await sha256Hex(key);
     const grant = this.transaction(() => {
       this.db.set("id", id);
+      this.db.set("log_cas_r2_only", true);
       this.db.set("name", name);
       if (icon !== null) this.db.set("icon", icon);
       if (themeColor !== null) this.db.set("theme_color", themeColor);
@@ -637,7 +673,9 @@ export class Tendril extends DurableObject<Env> {
       if (req.headers.get("x-tendril-agent-custom-profile") === "1") {
         markCustomAgentProfile(this, agentId, true);
       }
-      return writeLocalGrant(this, agentId, handle, bio, publicKey, wrapKey, [...AGENT_SCOPES], "creator");
+      const rawScopeHeader = req.headers.get(AGENT_SCOPES_HEADER);
+      const initialScopes = rawScopeHeader ? agentScopes(rawScopeHeader.split(/\s+/).filter(Boolean)) : [...AGENT_SCOPES];
+      return writeLocalGrant(this, agentId, handle, bio, publicKey, wrapKey, initialScopes, "creator");
     });
     if (account) this.recordAccess();
     this.scheduleAlarm();
@@ -686,6 +724,7 @@ export class Tendril extends DurableObject<Env> {
 
     this.transaction(() => {
       this.db.set("id", id);
+      this.db.set("log_cas_r2_only", true);
       this.db.set("name", name);
       if (iconVal !== null) this.db.set("icon", iconVal);
       if (themeColorVal !== null) this.db.set("theme_color", themeColorVal);
@@ -1033,7 +1072,7 @@ export class Tendril extends DurableObject<Env> {
       // of a visit is authorized on its own and a revocation applies at once.
       // The page log's branch read policies
       const branches = await logBranchState(this);
-      if (pinnedGrant) return json({ grant: await pageLogParanoid(this) ? null : pinnedPublicationGrant(this, version, principal.role, false, branches, principal) });
+      if (pinnedGrant) return json({ publicRead: Boolean(principal.openPublic && this.db.get("open_readers", false)), grant: await pageLogParanoid(this) ? null : pinnedPublicationGrant(this, version, principal.role, false, branches, principal) });
       return json(pinnedPublicationFile(this, version, url.searchParams.get("path") ?? "", principal.role, false, branches, principal));
     }
     if (url.pathname === "/claim/session" && req.method === "POST") {
@@ -1206,8 +1245,7 @@ export class Tendril extends DurableObject<Env> {
     }
     await claimCreatorAgents(this.env, this.tid, accountId, identities);
     notifySetupChanged(this);
-    const releasedAdmission = await this.env.ADMISSION.get(this.env.ADMISSION.idFromName("global"))
-      .fetch(new Request("https://admission.internal/release", { method: "POST", headers: { "x-tendril-id": this.tid } }));
+    const releasedAdmission = await releaseAnonymousCreation(this.env, this.tid);
     await releasedAdmission.body?.cancel();
     this.scheduleAlarm();
     if (this.db.get<boolean>("disabled", false)) throw new HttpError(403, "held", "This page was held after screening. The owner can appeal.");
@@ -1469,6 +1507,7 @@ export class Tendril extends DurableObject<Env> {
   private scheduleCommittedAlarm(): Promise<void> | void {
     if (!this.exists()) return;
     const now = this.now(), times = [this.db.get<number>('next_cleanup', now + DAY)];
+    if (this.ctx.getWebSockets('log-signals').length) times.push(now + 4*60_000);
     const peerDue = nextPeerDeadline(this), expires = this.expiresAt();
     if (peerDue !== null) times.push(peerDue);
     const procDue = nextProcDeadline(this);
@@ -1476,6 +1515,7 @@ export class Tendril extends DurableObject<Env> {
     const relayDue = nextRelayDeadline(this);
     if (relayDue !== null) times.push(relayDue);
     // A Home's following pages a push missed (home-delegation.ts)
+    const keysDue=centralDue(this); if(keysDue!==null) times.push(keysDue);
     const followersDue = nextFollowerDeadline(this);
     if (followersDue !== null) times.push(followersDue);
     if (lifetimeChangePending(this)) times.push(now + 5000);
@@ -1484,6 +1524,11 @@ export class Tendril extends DurableObject<Env> {
   }
 
   async alarm(): Promise<void> {
+    const finish = this.meterEvent(null);
+    try { await this.runAlarm(); } finally { await this.syncSummaryChange(); finish(); }
+  }
+
+  private async runAlarm(): Promise<void> {
     await this.alarms.fired();
     this.handlingAlarm = true;
     try {
@@ -1494,8 +1539,10 @@ export class Tendril extends DurableObject<Env> {
       // records immediately before deletion would only add reads and writes.
       const due = this.expiresAt();
       if (due !== null && due <= this.now() && !lifetimeChangePending(this)) { await this.destroy(); return; }
+      if (this.ctx.getWebSockets('log-signals').length) await setSignalLease(this.env,this.tid,Date.now()+5*60_000);
       expirePeers(this);
       await expireRelays(this);
+      await deliverCentralIfDue(this);
       try { await retryBehindFollowers(this); }
       catch (error) { console.error('Moving following pages remains pending', error); }
       if (this.db.get<number>('next_cleanup', 0) <= this.now()) await this.cleanup();
@@ -1521,6 +1568,7 @@ export class Tendril extends DurableObject<Env> {
     pruneActivity(this);
     // Page-log content that thinned checkpoints released (log-service.ts)
     try { await sweepPageLogContent(this); } catch (error) { console.error('Page log sweep remains pending', error); }
+    await sweepNotaryGarbage(this.env,this.tid);
     // Signed publication metadata and code are retained together. Their bounded
     // protocol history is never pruned by application recovery or page health.
     await this.pruneOrphanFiles(now);
@@ -1574,9 +1622,7 @@ export class Tendril extends DurableObject<Env> {
       ]);
     }
     if (releaseAdmission) {
-      const releasedAdmission = await this.env.ADMISSION.get(this.env.ADMISSION.idFromName("global")).fetch(new Request("https://admission.internal/release", {
-        method: "POST", headers: { "x-tendril-id": id },
-      }));
+      const releasedAdmission = await releaseAnonymousCreation(this.env, id);
       await releasedAdmission.body?.cancel();
     }
     await notified;

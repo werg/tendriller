@@ -1401,17 +1401,21 @@ async function dragDockTo(page: Page, x: number, y: number) {
 const announced = (page: Page) => page.locator('tendril-utility').locator('[aria-live="polite"][aria-atomic="true"]');
 
 for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) {
-  test(`deferred updates start collapsed; pinned ones expand, collapse with Later and return for a newer version at ${viewport.width}px`, async ({ page }, testInfo) => {
+  test(`deferred and pinned updates show a persistent dismissible toast, collapse with Later and return for a newer version at ${viewport.width}px`, async ({ page }, testInfo) => {
     await page.setViewportSize(viewport); await fixture(page); await withUpdatesAndBroadcasts(page);
     const card = updateCard(page);
-    // Deferred: the person is mid-work and it switches by itself, so no card covers the page.
+    // Deferred: shows a persistent, dismissible toast with the pause reason + Update now + Later.
     await page.evaluate(() => (window as any).emitUpdate({ version: 2, kind: 'reload', phase: 'deferred', reasons: ['Unsaved text draft'] }));
     const options = page.getByRole('button', { name: 'Page options, new version available', exact: true });
     await expect(options).toBeVisible();
     await expect(optionsDot(page)).toBeVisible();
-    await expect(card).toBeHidden();
+    await expect(card).toBeVisible();
+    await expect(card).toContainText('New version published');
     await expect(announced(page)).toContainText('New version published');
-    await page.screenshot({ path: testInfo.outputPath('update-collapsed.png') });
+    await page.screenshot({ path: testInfo.outputPath('update-deferred-toast.png') });
+    await card.getByRole('button', { name: 'Later', exact: true }).click();
+    await expect(card).toBeHidden();
+    await expect(optionsDot(page)).toBeVisible();
     await options.click();
     const menuUpdate = page.locator('#page-options').getByRole('button', { name: 'Update now', exact: true });
     await expect(menuUpdate).toBeVisible();
@@ -1517,3 +1521,75 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
     await expect(card).toBeHidden();
   });
 }
+
+test('Agents & MCP modal supports Publisher only role toggle for owners and Fork-to-connect CTA for visitors', async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 800 });
+  await fixture(page);
+  const posted: unknown[] = [];
+  await page.route('https://layout.test/_tendril/links**', route => route.fulfill({ json: { name: 'Demo page', links: [] } }));
+  await page.route('https://layout.test/_tendril/agents', async route => {
+    if (route.request().method() === 'POST') {
+      const body = route.request().postDataJSON();
+      posted.push(body);
+      return route.fulfill({
+        json: {
+          ok: true,
+          operators: body.role === 'operator'
+            ? [{ id: 'ag_' + 'b'.repeat(26), handle: 'publisher', bio: 'CI deploy', scopes: ['host:read', 'host:manage', 'control:write', 'publication:write'] }]
+            : [],
+        },
+      });
+    }
+    await route.fulfill({
+      json: {
+        primary_agent_id: null,
+        can_manage: true,
+        platforms: 'https://tendriller.dev/agents',
+        agents: [],
+        operators: [],
+        account_agents: [
+          { id: 'ag_' + 'b'.repeat(26), handle: 'publisher', bio: 'CI deploy', granted: true, role: 'participant' },
+        ],
+      },
+    });
+  });
+  await page.evaluate(() => { const w = window as any; w.disposeUtility(); w.mount(); });
+  await page.getByRole('button', { name: 'Page options', exact: true }).click();
+  await page.getByRole('button', { name: /Agents & MCP/ }).click();
+  await page.getByRole('tab', { name: 'Add agent', exact: true }).click();
+  const roleSelect = page.getByLabel('Access role for @publisher');
+  await expect(roleSelect).toBeVisible();
+  await roleSelect.selectOption('operator');
+  await expect.poll(() => posted).toEqual([{ agent: 'ag_' + 'b'.repeat(26), granted: true, role: 'operator' }]);
+  await expect(page.getByText('@publisher set to Publisher only (deploy/manage without appearing in chat).')).toBeVisible();
+  await page.getByRole('tab', { name: 'On this page', exact: true }).click();
+  await expect(page.getByText('Publishers & operators (deploy only)')).toBeVisible();
+  await expect(page.getByRole('listitem').getByText('@publisher', { exact: true })).toBeVisible();
+
+  // Now check non-owner visitor experience with window.__tendrilOpenForks wired
+  await page.unroute('https://layout.test/_tendril/agents');
+  await page.route('https://layout.test/_tendril/agents', route => route.fulfill({
+    json: {
+      primary_agent_id: null,
+      can_manage: false,
+      platforms: 'https://tendriller.dev/agents',
+      agents: [],
+      operators: [],
+      account_agents: [],
+    },
+  }));
+  await page.evaluate(() => {
+    const w = window as any;
+    w.__forkClicked = 0;
+    w.__tendrilOpenForks = () => { w.__forkClicked++; };
+    w.disposeUtility();
+    w.mount();
+  });
+  await page.getByRole('button', { name: 'Page options', exact: true }).click();
+  await page.getByRole('button', { name: /Agents & MCP/ }).click();
+  await page.getByRole('tab', { name: 'Add agent', exact: true }).click();
+  const forkBtn = page.getByRole('button', { name: 'Fork this page to connect your agent' });
+  await expect(forkBtn).toBeVisible();
+  await forkBtn.click();
+  expect(await page.evaluate(() => (window as any).__forkClicked)).toBe(1);
+});

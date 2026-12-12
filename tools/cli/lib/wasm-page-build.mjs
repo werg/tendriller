@@ -22,6 +22,9 @@ async function startBuilder(root, workspaceRoot) {
     { domain: 'build', label: 'public', isDefaultDomain: true, topics: ['os/build', 'vfs'], order: 'arrival' },
   ] });
   const app = await LogApplicationSession.open({ genesis, identity, host, store: new MemoryBytesStore(),
+    jetRegistry: process.env.CHRONOLOG_WASI_JET
+      ? await (await import('@tendriller/kit/helpers/native-jets')).nativeJets()
+      : undefined,
     syncIntervalMs: 0, derive: { policy: { mode: 'execute' }, attest: false } });
   try {
     await app.sync();

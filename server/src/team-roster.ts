@@ -130,7 +130,7 @@ export function ensureTeamRosterLog(t: Tendril): Promise<string | null> {
 }
 
 const publishing = new WeakMap<Tendril, Promise<unknown>>();
-async function publishLocked(t: Tendril): Promise<{ logId: string; height: number; published: boolean; since: number | null } | null> {
+async function publishLocked(t: Tendril): Promise<{ logId: string; cutTimeMs: number; published: boolean; since: number | null } | null> {
   const current = record(t);
   if (!current) return null;
   // The revision first: a change that lands while this publishes stays pending for the next run
@@ -157,7 +157,7 @@ async function publishLocked(t: Tendril): Promise<{ logId: string; height: numbe
  * Publish the team's roster as the roster log's next cut, when it differs from the last (one at a
  * time per object). Makes the log first. Null when this object keeps no roster log.
  */
-export async function publishTeamRoster(t: Tendril): Promise<{ logId: string; height: number; published: boolean; since: number | null } | null> {
+export async function publishTeamRoster(t: Tendril): Promise<{ logId: string; cutTimeMs: number; published: boolean; since: number | null } | null> {
   const before = await ensureTeamRosterLog(t);
   // No roster log here: a deleted team's tombstone has no cut to wait for
   if (before === null) { await dropTombstones(t); return null; }

@@ -26,7 +26,7 @@ const open = (genesis: any, identity: any, h: Handle) => LogApplicationSession.o
 
 /** A private page log as the page Worker makes it: one key group, sign-ins attested by the page's service. */
 async function privatePage(h: Handle) {
-  const page = (await getJson(h, 'page')).body as { sequencerPublicKeyHex: string };
+  const page = (await getJson(h, 'page')).body as { notaryPublicKeyHex: string };
   const owner = createLogIdentity({ accountId: h.account! });
   const group = bytesHex(crypto.getRandomValues(new Uint8Array(32)));
   const key = generateEpochKey();
@@ -34,7 +34,7 @@ async function privatePage(h: Handle) {
     creator: owner,
     domains: [{ domain: 'page', label: group, isDefaultDomain: true, topics: ['notes'], order: 'arrival' }],
     admissionPreset: 'attestedAdmission',
-    trustedIssuers: [page.sequencerPublicKeyHex],
+    trustedIssuers: [page.notaryPublicKeyHex],
     defaultSelfAdmitRole: 'writer',
     initialGroups: [groupEpoch(group, key)],
   });
@@ -56,7 +56,7 @@ async function newDevice(h: Handle, genesis: any) {
 
 async function eventually<T>(read: () => Promise<T>, ok: (value: T) => boolean): Promise<T> {
   let value = await read();
-  for (let i = 0; i < 40 && !ok(value); i++) {
+  for (let i = 0; i < 180 && !ok(value); i++) {
     await new Promise(resolve => setTimeout(resolve, 50));
     value = await read();
   }
@@ -78,6 +78,8 @@ describe('central access (the host as a key courier on a private page log)', () 
       expect((await getJson(h, 'central-access')).body).toMatchObject({ state: 'on', onLog: true, keyring: offer.keyring });
 
       // With the owner's device gone, a new device of the account still gets the keys
+      await new Promise(resolve=>setTimeout(resolve,genesis.watermarkLagMs+1));
+      await app.sync();
       await app.close();
       const device = await newDevice(h, genesis);
       devices.push(device);
@@ -120,6 +122,8 @@ describe('central access (the host as a key courier on a private page log)', () 
       const offer = (await getJson(h, 'page')).body.centralAccess as { keyring: string; wrapKey: string };
       await app.admitMember({ principalHex: offer.keyring, role: 'key-courier', accountId: 'keyring:central', wrapKeyHex: offer.wrapKey });
       await app.setOpenRoles(['reader']);
+      await new Promise(resolve=>setTimeout(resolve,genesis.watermarkLagMs+1));
+      await app.sync();
       await app.close();
       // A throwaway key, no account: joins as a reader and reads with nobody online
       const visitor = await open(genesis, createLogIdentity(), h);

@@ -18,7 +18,7 @@ import { homeSealSlot } from './helpers/home-seal.mjs';
 
 const DAY = 24 * 60 * 60 * 1000;
 const PAGE = 'https://notes.test/';
-const LOG_METHODS = new Set(['info', 'genesisOf', 'takeoversOf', 'boot', 'pullAfter', 'getStatement', 'getLatestCheckpoint', 'getEntriesByFactIds', 'getContent', 'submitAuthorityFact']);
+const LOG_METHODS = new Set(['info', 'genesisOf', 'boot', 'pullAfter', 'getLatestCheckpoint', 'getEntriesByFactIds', 'getContent', 'submitAuthorityFact']);
 
 /** A page host (Home or a private page) on a shared fake clock: its log service and the page routes. */
 function pageHost(clock, { owner }) {
@@ -31,7 +31,7 @@ function pageHost(clock, { owner }) {
     const url = new URL(input instanceof URL ? input.href : typeof input === 'string' ? input : input.url);
     const request = new Request(url, init);
     if (url.pathname === '/_tendril/log/page') {
-      return Response.json({ logId, sequencerPublicKeyHex: identity.publicKeyHex, accountId: account, role: account === owner ? 'owner' : account ? 'guest' : null,
+      return Response.json({ logId, notaryPublicKeyHex: identity.publicKeyHex, accountId: account, role: account === owner ? 'owner' : account ? 'guest' : null,
         ...(account === owner ? { homeInbox } : {}) });
     }
     if (url.pathname === '/_tendril/log/home-seal') return homeSeal.respond(request);
@@ -132,12 +132,12 @@ const topics = { notes: { module: 'app/notes', initialState: [] } };
 test('trusted contacts: set up from accepted invitations, a live device cancels, two contacts recover Home on a fresh device with no owner device online, which then opens a linked private page', { timeout: 300_000 }, async () => {
   const home = await import('../../docs/tutorial/templates/home/domain.mjs');
   const builtins = createBuiltinRuntime();
-  const clock = { now: Date.now() };
+  const clock = { offset: 0, get now() { return Date.now() + this.offset; } };
   const directory = accountDirectory();
   /** A Home device of `account` on `host`, with Home's methods and the page owner methods (recovery.*). */
   const openHome = async (host, account, base) => {
     const opened = await openLogPage({ base, store: new MemoryBytesStore(), imports: home.imports, topics: home.topics, groups: home.groups,
-      definition: home.definition, builtins, syncIntervalMs: 0, fetch: host.fetchAs(account) });
+      definition: home.definition, builtins, watermarkLagMs: 10, syncIntervalMs: 50, fetch: host.fetchAs(account) });
     let published = null;
     const methods = {
       ...pageOwnerExtensions(opened.app, { definition: home.definition, onJoined: opened.bindTopics, signIn: opened.signIn }).methods,
@@ -198,14 +198,14 @@ test('trusted contacts: set up from accepted invitations, a live device cancels,
   // A private page of the account, linked to Home while the owner's laptop has it open
   const pageHostA = pageHost(clock, { owner: 'acct:owner' });
   pageHostA.setHomeInbox((await owner.methods["homeInbox.ensure"]()).inbox);
-  const laptop = await openLogPage({ base: PAGE, store: new MemoryBytesStore(), imports, topics, builtins, syncIntervalMs: 0, fetch: pageHostA.fetchAs('acct:owner') });
+  const laptop = await openLogPage({ base: PAGE, store: new MemoryBytesStore(), imports, topics, builtins, watermarkLagMs: 10, syncIntervalMs: 50, fetch: pageHostA.fetchAs('acct:owner') });
   await (await laptop.app.write('notes', 'add', { command: 'add', arguments: { text: 'private' } })).finalized();
   assert.ok(pageHostA.homeSeal, 'the page sealed its Home keyring secret to Home');
   await laptop.app.close();
 
   // A stranger's device (not signed in as the owner) cannot ask the contacts
   const stranger = await openLogPage({ base: 'https://owner.home.test/', store: new MemoryBytesStore(), imports: home.imports, topics: home.topics, groups: home.groups,
-    definition: home.definition, builtins, syncIntervalMs: 0, fetch: ownerHost.fetchAs('acct:eve') });
+    definition: home.definition, builtins, watermarkLagMs: 10, syncIntervalMs: 50, fetch: ownerHost.fetchAs('acct:eve') });
   await assert.rejects(pageOwnerExtensions(stranger.app, { signIn: stranger.signIn }).methods['recovery.request']({ label: 'not mine' }), /AUTHORITY_RECOVERY_ACCOUNT/u);
   await stranger.app.close();
 
@@ -246,7 +246,7 @@ test('trusted contacts: set up from accepted invitations, a live device cancels,
   assert.equal(reach.status, 403);
 
   // After the delay, Ana and Ben approve from their Homes; the tablet takes Home's role and keys
-  clock.now += DAY + 60_000;
+  clock.offset += DAY + 60_000;
   const approved = await ana.methods['homeGuardian.approve']('homeownerabc', tablet.app.publicKeyHex);
   assert.equal(approved.requests[0].answered, true);
   await assert.rejects(tablet.methods['recovery.complete'](), /RECOVERY_SHARES_BELOW_THRESHOLD/u);
@@ -259,7 +259,7 @@ test('trusted contacts: set up from accepted invitations, a live device cancels,
 
   // The recovered Home opens the linked private page's seal; a new page device unlocks with it
   const { secret } = await tablet.methods['homeLink.secret']({ logId: pageHostA.logId, origin: new URL(PAGE).origin, pageId: 'notes', seal: pageHostA.homeSeal });
-  const pagePhone = await openLogPage({ base: PAGE, store: new MemoryBytesStore(), imports, topics, builtins, syncIntervalMs: 0, fetch: pageHostA.fetchAs('acct:owner') });
+  const pagePhone = await openLogPage({ base: PAGE, store: new MemoryBytesStore(), imports, topics, builtins, watermarkLagMs: 10, syncIntervalMs: 50, fetch: pageHostA.fetchAs('acct:owner') });
   const unlocked = await admissionExtensions(pagePhone.app).methods['admission.keyring.unlock'](secret);
   assert.equal(unlocked.state.waitingForKeys, false);
   assert.deepEqual(pagePhone.app.topic('notes').map(n => n.text), ['private']);

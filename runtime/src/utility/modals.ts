@@ -24,7 +24,8 @@ export interface ShareAgentsSharedState {
   ownerChecked: boolean;
   links: ShareLink[];
   pendingGuests: PendingGuest[];
-  accountAgents: Array<{ id: string; handle: string; bio: string; granted: boolean }>;
+  accountAgents: Array<{ id: string; handle: string; bio: string; granted: boolean; role?: "participant" | "operator" | null }>;
+  operators?: Array<{ id: string; handle: string; bio: string; scopes: string[] }>;
   dashboardUrl: string;
   connectionsUrl: string;
   platformsUrl: string;
@@ -594,10 +595,40 @@ export function createAgentsModal(
   const primarySelect = el("select", undefined, "select");
   primarySelect.setAttribute("aria-label", "Primary agent");
   primaryField.append(primarySelect);
-  rosterPanel.append(rosterLoading, rosterList, rosterEmpty, primaryField);
+  const operatorsBox = el("div", undefined, "stack-sm"); operatorsBox.hidden = true;
+  const operatorsList = el("ul", undefined, "item-list");
+  operatorsBox.append(el("strong", "Publishers & operators (deploy only)"), el("p", "These workspace agents can build and publish this page, without appearing in chat.", "muted"), operatorsList);
+  rosterPanel.append(rosterLoading, rosterList, rosterEmpty, primaryField, operatorsBox);
 
-  // ─ Tab 2: Add Agent (Account toggles + REAL one-time Join Code generator!) ─
-  const addVisitorNote = el("p", "Only the page owner can grant or add agents.", "muted"); addVisitorNote.hidden = true;
+  // ─ Tab 2: Add Agent (Account toggles + role selector + REAL one-time Join Code generator!) ─
+  const buildVisitorConnectCard = (heading: string, detail: string) => {
+    const box = el("div", undefined, "card-box");
+    const forkBtn = btn("Fork this page to connect your agent", "btn primary sm");
+    forkBtn.hidden = true;
+    const guideLink = el("a", "Agent & MCP setup guides", "btn sm");
+    guideLink.target = "_blank"; guideLink.rel = "noopener";
+    const row = el("div", undefined, "row");
+    row.append(forkBtn, guideLink);
+    box.append(
+      el("strong", heading),
+      el("p", detail, "muted"),
+      el("p", "Fork or open a page you own to pair Claude Code, Codex, Cursor, OpenClaw, or Hosted MCP via a 10-minute join code.", "muted"),
+      row,
+    );
+    forkBtn.addEventListener("click", () => {
+      const fn = (window as unknown as { __tendrilOpenForks?: () => void }).__tendrilOpenForks;
+      if (typeof fn === "function") {
+        try { (box.closest("dialog") as HTMLDialogElement | null)?.close?.(); } catch { /* ignore */ }
+        fn();
+      }
+    });
+    return { box, forkBtn, guideLink };
+  };
+  const addVisitor = buildVisitorConnectCard(
+    "Connect your own agent on a fork",
+    "Only the page owner can grant external workspace agents directly to this page.",
+  );
+  const addVisitorNote = addVisitor.box; addVisitorNote.hidden = true;
   const addOwnerWrap = el("div", undefined, "stack"); addOwnerWrap.hidden = true;
 
   const accountBox = el("div", undefined, "stack-sm");
@@ -607,7 +638,7 @@ export function createAgentsModal(
   const accountChecks = el("div", undefined, "stack-sm");
   accountChecks.setAttribute("role", "group");
   accountChecks.setAttribute("aria-label", "Account agents granted access");
-  accountBox.append(accountHead, el("p", "Toggle an agent on to grant it access to this page.", "muted"), accountChecks);
+  accountBox.append(accountHead, el("p", "Workspace agents can manage and publish this page. Choose a role before granting access.", "muted"), accountChecks);
 
   const newAgentBox = el("div", undefined, "card-box");
   const genJoinBtn = btn("Generate agent join code", "btn primary full");
@@ -646,7 +677,17 @@ export function createAgentsModal(
     agentLinksRow,
   );
   addOwnerWrap.append(accountBox, newAgentBox);
-  addPanel.append(addOwnerWrap, addVisitorNote);
+  const pairRoom = el("div", undefined, "card-box");
+  const pairButton = btn("Pair with this room", "btn primary sm");
+  pairRoom.append(el("strong", "Want help inside the shared computer?"),
+    el("p", "Connect a coding agent to this tab for requests and reviewed file proposals. It gets no page management or publication access.", "muted"), pairButton);
+  pairButton.addEventListener("click", async () => {
+    try {
+      (body.closest("dialog") as HTMLDialogElement | null)?.close();
+      await api.chat?.connectAgent?.();
+    } catch { setStatus("Open Room Chat to pair your agent.", true); }
+  });
+  addPanel.append(pairRoom, addOwnerWrap, addVisitorNote);
 
   // ─ Tab 3: Hosted MCP & External OAuth Connections ─
   const mcpBox = el("div", undefined, "stack agent-mcp-box");
@@ -664,7 +705,11 @@ export function createAgentsModal(
     extConnBox,
     mcpActionsRow,
   );
-  const mcpVisitorNote = el("p", "Only the page owner can manage Hosted MCP connections.", "muted"); mcpVisitorNote.hidden = true;
+  const mcpVisitor = buildVisitorConnectCard(
+    "Connect Hosted MCP on your own fork",
+    "Only the page owner can manage Hosted MCP connections on this page.",
+  );
+  const mcpVisitorNote = mcpVisitor.box; mcpVisitorNote.hidden = true;
   mcpPanel.append(mcpBox, mcpVisitorNote);
 
   const agentSnap = () => api.agents?.snapshot?.() ?? { primary_agent_id: null, agents: [], live: {} };
@@ -730,13 +775,35 @@ export function createAgentsModal(
         primarySelect.append(opt);
       }
     }
+    const ops = shared.canManage ? (shared.operators ?? []) : [];
+    operatorsBox.hidden = ops.length === 0;
+    clearChildren(operatorsList);
+    for (const op of ops) {
+      const li = el("li", undefined, "item-card");
+      const top = el("div", undefined, "row-between");
+      top.append(el("strong", `@${op.handle}`), el("span", "Publisher only", "pill"));
+      li.append(top);
+      if (op.bio) li.append(el("p", op.bio, "muted"));
+      operatorsList.append(li);
+    }
+
     onMetaChange();
+  };
+
+  const syncVisitorConnectCards = () => {
+    const hasForkHandler = typeof (window as unknown as { __tendrilOpenForks?: () => void }).__tendrilOpenForks === "function";
+    const guideHref = shared.platformsUrl || "/agents";
+    for (const card of [addVisitor, mcpVisitor]) {
+      card.forkBtn.hidden = !hasForkHandler;
+      card.guideLink.href = guideHref;
+    }
   };
 
   const renderAccountAgents = () => {
     dashboardLink.href = shared.dashboardUrl || "/dashboard#agents";
     connectionsLink.href = shared.connectionsUrl || "/connections";
     platformsLink.href = shared.platformsUrl || "/agents";
+    syncVisitorConnectCards();
     addOwnerWrap.hidden = !shared.canManage;
     addVisitorNote.hidden = shared.canManage;
     clearChildren(accountChecks);
@@ -745,44 +812,71 @@ export function createAgentsModal(
       return;
     }
     for (const agent of shared.accountAgents) {
-      const row = el("label", undefined, "switch-row");
+      const row = el("div", undefined, "switch-row");
       const copy = el("div", undefined, "switch-copy");
       copy.append(el("strong", `@${agent.handle}`));
       if (agent.bio) copy.append(el("span", agent.bio));
+      const controls = el("div", undefined, "row");
+      const roleSelect = el("select", undefined, "select");
+      roleSelect.setAttribute("aria-label", `Access role for @${agent.handle}`);
+      roleSelect.style.width = "auto";
+      roleSelect.style.minHeight = "30px";
+      roleSelect.style.padding = "2px 8px";
+      roleSelect.style.fontSize = "12px";
+      const optPart = el("option", "Maintain, publish & chat"); optPart.value = "participant";
+      const optOp = el("option", "Manage & publish"); optOp.value = "operator";
+      roleSelect.append(optPart, optOp);
+      const currentRole: "participant" | "operator" = agent.role === "operator" ? "operator" : "participant";
+      roleSelect.value = currentRole;
+
       const box = el("input", undefined, "switch-input");
       box.type = "checkbox"; box.value = agent.id;
       box.defaultChecked = box.checked = agent.granted;
       box.setAttribute("aria-label", `@${agent.handle}`);
-      box.addEventListener("change", async () => {
-        const want = box.checked;
-        box.disabled = true;
+
+      const applyGrant = async (want: boolean, role: "participant" | "operator") => {
+        box.disabled = roleSelect.disabled = true;
         setStatus("Saving…");
         try {
+          const payload: { agent: string; granted: boolean; role?: "participant" | "operator" } = { agent: agent.id, granted: want };
+          if (want && (role === "operator" || agent.role === "operator")) payload.role = role;
           const res = await fetch(`${api.identity.base}_tendril/agents`, {
             method: "POST", credentials: "same-origin",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ agent: agent.id, granted: want }),
+            body: JSON.stringify(payload),
           });
-          const data = await res.json().catch(() => null) as { error?: { message?: string } } | null;
+          const data = await res.json().catch(() => null) as { operators?: Array<{ id: string; handle: string; bio: string; scopes: string[] }>; error?: { message?: string } } | null;
           if (!res.ok) throw Error(data?.error?.message || "Could not change access. Try again.");
-          box.defaultChecked = want;
+          box.defaultChecked = box.checked = want;
           agent.granted = want;
+          agent.role = want ? role : null;
+          roleSelect.value = role;
+
+          if (Array.isArray(data?.operators)) shared.operators = data.operators;
           await api.agents?.refresh?.().catch(() => {});
           if (!disposed) {
             renderRoster();
-            setStatus(want
-              ? `@${agent.handle} can now maintain this page.`
-              : `@${agent.handle} host access removed. To rotate encryption keys, also remove it in Devices & access.`);
+            setStatus(!want
+              ? `@${agent.handle} host access removed. To rotate encryption keys, also remove it in Devices & access.`
+              : role === "operator"
+                ? `@${agent.handle} set to Publisher only (deploy/manage without appearing in chat).`
+                : `@${agent.handle} can now maintain this page.`);
           }
         } catch (err) {
           if (disposed) return;
-          box.checked = !want;
+          box.checked = agent.granted;
+          roleSelect.value = agent.role === "operator" ? "operator" : "participant";
+
           setStatus(err instanceof Error ? err.message : "Could not change access. Try again.", true);
         } finally {
-          if (!disposed) box.disabled = false;
+          if (!disposed) box.disabled = roleSelect.disabled = false;
         }
-      });
-      row.append(copy, box);
+      };
+
+      box.addEventListener("change", () => { void applyGrant(box.checked, roleSelect.value === "operator" ? "operator" : "participant"); });
+      roleSelect.addEventListener("change", () => { if (agent.granted) void applyGrant(true, roleSelect.value === "operator" ? "operator" : "participant"); });
+      controls.append(roleSelect, box);
+      row.append(copy, controls);
       accountChecks.append(row);
     }
   };
@@ -952,12 +1046,14 @@ export function createAgentsModal(
         dashboard?: string;
         connections?: string;
         platforms?: string;
-        account_agents?: { id: string; handle: string; bio: string; granted: boolean }[];
+        operators?: Array<{ id: string; handle: string; bio: string; scopes: string[] }>;
+        account_agents?: { id: string; handle: string; bio: string; granted: boolean; role?: "participant" | "operator" | null }[];
       };
       shared.canManage = Boolean(data.can_manage);
       if (data.dashboard) shared.dashboardUrl = data.dashboard;
       if (data.connections) shared.connectionsUrl = data.connections;
       if (data.platforms) shared.platformsUrl = data.platforms;
+      shared.operators = Array.isArray(data.operators) ? data.operators : [];
       if (data.account_agents) shared.accountAgents = data.account_agents;
       // Sync runtime store without double-fetching when possible, or refresh store if needed
       await api.agents?.refresh?.().catch(() => {});
@@ -1071,6 +1167,7 @@ export function createAgentsModal(
   return {
     body,
     onOpen(initialTab?: "roster" | "add" | "mcp") {
+      pairRoom.hidden = !api.chat?.snapshot?.().group?.connectAgent;
       setStatus("");
       selectTab(initialTab ?? activeTab);
       void refreshAgents();

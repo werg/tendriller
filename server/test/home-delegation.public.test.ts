@@ -87,7 +87,7 @@ describe("Home's list of people and the team's roster, followed by the account's
     const apps: LogApplicationSession[] = [];
     try {
       // Home: a log, and its list (the owner administers pages, a friend writes)
-      const homeApp = await privateLog(homeSide.client, (await homeSide.json('page')).body.sequencerPublicKeyHex, createLogIdentity({ accountId: account }));
+      const homeApp = await privateLog(homeSide.client, (await homeSide.json('page')).body.notaryPublicKeyHex, createLogIdentity({ accountId: account }));
       apps.push(homeApp);
       await homeApp.publishDelegationView([{ accountId: account, role: 'admin' }, { accountId: 'acct-friend', role: 'writer' }], { viewName: 'delegation' });
       const read = (init?: RequestInit & { anonymous?: boolean }) => req(`${logBase(h)}/readExportedView`, {
@@ -102,7 +102,7 @@ describe("Home's list of people and the team's roster, followed by the account's
       // The page: its owner is told Home's log, and reaches it through its own host
       const pageInfo = (await pageSide.json('page')).body;
       expect(pageInfo.homeLogId).toBe(homeApp.logId);
-      const pageApp = await privateLog(pageSide.client, pageInfo.sequencerPublicKeyHex, createLogIdentity({ accountId: account }));
+      const pageApp = await privateLog(pageSide.client, pageInfo.notaryPublicKeyHex, createLogIdentity({ accountId: account }));
       apps.push(pageApp);
       const offer = (await pageSide.json('page')).body.centralAccess as { keyring: string; wrapKey: string };
       await pageApp.admitMember({ principalHex: offer.keyring, role: 'key-courier', accountId: 'keyring:central', wrapKeyHex: offer.wrapKey });
@@ -115,7 +115,7 @@ describe("Home's list of people and the team's roster, followed by the account's
         const { logServiceHost } = await import('../src/log-service');
         return logServiceHost(t).service.authorityRegisters(pageApp.logId);
       });
-      expect((await regs()).imports.get('home')?.height).toBe(cut.height);
+      expect((await regs()).imports.get('home')?.cutTimeMs).toBe(cut.cutTimeMs);
       // The friend may sign in on the page through Home's list
       expect(await inDO(p.id, t => t.db.get<string[]>('member_account_ids', []))).toContain('acct-friend');
 
@@ -136,8 +136,8 @@ describe("Home's list of people and the team's roster, followed by the account's
       await pageApp.close();
       await friendApp.close();
       const next = await homeApp.publishDelegationView([{ accountId: account, role: 'admin' }], { viewName: 'delegation' });
-      const moved = await eventually(regs, r => (r.imports.get('home')?.height ?? 0) >= next.height);
-      expect(moved.imports.get('home')?.height).toBe(next.height);
+      const moved = await eventually(regs, r => (r.imports.get('home')?.cutTimeMs ?? 0) >= next.cutTimeMs);
+      expect(moved.imports.get('home')?.cutTimeMs).toBe(next.cutTimeMs);
       expect([...(moved.imports.get('home')?.grants?.keys() ?? [])]).toEqual([`account:${account}`]);
       const role = await inDO(p.id, async t => {
         const { logServiceHost } = await import('../src/log-service');
@@ -170,7 +170,7 @@ describe("Home's list of people and the team's roster, followed by the account's
     const homeSide = as(homeHandle), pageSide = as(p, cookie);
     const apps: LogApplicationSession[] = [];
     try {
-      const homeApp = await privateLog(homeSide.client, (await homeSide.json('page')).body.sequencerPublicKeyHex, createLogIdentity({ accountId: account }));
+      const homeApp = await privateLog(homeSide.client, (await homeSide.json('page')).body.notaryPublicKeyHex, createLogIdentity({ accountId: account }));
       apps.push(homeApp);
       await homeApp.publishDelegationView([{ accountId: account, role: 'admin' }, { accountId: 'acct-member', role: 'writer' }], { viewName: 'delegation' });
       // The team page's owner is told the team Home's log and reads its list through the page's host
@@ -237,7 +237,7 @@ describe("Home's list of people and the team's roster, followed by the account's
       const outsider = as(homeHandle, await ownerCookie(other, other.account!));
       expect([401, 403]).toContain((await outsider.fetcher(`${logBase(homeHandle)}/roster/readExportedView`, { method: 'POST', body: JSON.stringify([rosterLogId, 'roster']) })).status);
       expect((await homeSide.fetcher(`${logBase(homeHandle)}/readExportedView`, { method: 'POST', body: JSON.stringify([rosterLogId, 'roster']) })).status).toBe(403);
-      expect((await homeSide.fetcher(`${logBase(homeHandle)}/getStatement`, { method: 'POST', body: JSON.stringify([rosterLogId, 'roster', 1]) })).status).toBe(403);
+      expect((await homeSide.fetcher(`${logBase(homeHandle)}/getLatestCheckpoint`, { method: 'POST', body: JSON.stringify([rosterLogId, 'roster']) })).status).toBe(403);
       // A managing agent reads it through the team page's API; a personal page has no roster
       const agentRoster = connectLogService(`${BASE}/api/agent/pages/${p.id}/log/roster`, {
         fetch: (input: RequestInfo | URL, init: RequestInit = {}) => {
@@ -247,13 +247,13 @@ describe("Home's list of people and the team's roster, followed by the account's
         },
         webSocket: false,
       });
-      expect((await agentRoster.readExportedView(rosterLogId, 'roster')).height).toBe(cut.height);
+      expect((await agentRoster.readExportedView(rosterLogId, 'roster')).cutTimeMs).toBe(cut.cutTimeMs);
       expect((await as(other, await ownerCookie(other, other.account!)).json('page')).body.rosterLogId).toBeNull();
 
       // Home's own log and the team page follow the roster, each with the host's central keyring
       const follow = async (side: ReturnType<typeof as>, handle: Handle) => {
         const info = (await side.json('page')).body;
-        const app = await privateLog(side.client, info.sequencerPublicKeyHex, createLogIdentity({ accountId: account }));
+        const app = await privateLog(side.client, info.notaryPublicKeyHex, createLogIdentity({ accountId: account }));
         apps.push(app);
         const offer = (await side.json('page')).body.centralAccess as { keyring: string; wrapKey: string };
         await app.admitMember({ principalHex: offer.keyring, role: 'key-courier', accountId: 'keyring:central', wrapKeyHex: offer.wrapKey });
@@ -290,13 +290,13 @@ describe("Home's list of people and the team's roster, followed by the account's
       });
       // By the time the removal returns, the roster's next cut is on the page's log and on Home's
       const next = await homeRoster.readExportedView(rosterLogId, 'roster');
-      expect(next.height).toBeGreaterThan(cut.height);
+      expect(next.cutTimeMs).toBeGreaterThan(cut.cutTimeMs);
       expect(grants(next)).toEqual([account, lead].map(id => `account:${id}`).sort());
       const onPage = await roleOn(p.id, pageApp.logId, memberKey.publicKeyHex);
-      expect(onPage.regs.imports.get('roster')?.height).toBe(next.height);
+      expect(onPage.regs.imports.get('roster')?.cutTimeMs).toBe(next.cutTimeMs);
       expect(onPage.role).toBeNull();
       expect(await inDO(p.id, t => t.db.get<string[]>('member_account_ids', []))).not.toContain(member);
-      expect((await roleOn(homeHandle.id, homeApp.logId, memberKey.publicKeyHex)).regs.imports.get('roster')?.height).toBe(next.height);
+      expect((await roleOn(homeHandle.id, homeApp.logId, memberKey.publicKeyHex)).regs.imports.get('roster')?.cutTimeMs).toBe(next.cutTimeMs);
     } finally {
       for (const a of apps) await a.close().catch(() => {});
     }
@@ -334,7 +334,7 @@ describe("Home's list of people and the team's roster, followed by the account's
       // The team page follows the roster, with the host's central keyring; the member holds writer
       const info = (await pageSide.json('page')).body;
       expect(info.rosterLogId).toBe(record.logId);
-      const pageApp = await privateLog(pageSide.client, info.sequencerPublicKeyHex, createLogIdentity({ accountId: account }));
+      const pageApp = await privateLog(pageSide.client, info.notaryPublicKeyHex, createLogIdentity({ accountId: account }));
       apps.push(pageApp);
       const offer = (await pageSide.json('page')).body.centralAccess as { keyring: string; wrapKey: string };
       await pageApp.admitMember({ principalHex: offer.keyring, role: 'key-courier', accountId: 'keyring:central', wrapKeyHex: offer.wrapKey });

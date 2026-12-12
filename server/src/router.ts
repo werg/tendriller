@@ -1,3 +1,4 @@
+import { enforcePreDoQuota } from './do-quotas';
 import { routeMcp, routeMcpHttpGateway } from './mcp-gateway';
 import { runtimeAsset, immutableAsset } from "./runtime-assets";
 import runtimeRelease from "./runtime-release.json";
@@ -49,7 +50,7 @@ import { pinnedAssetResponse, resolvePinnedFile, type PinnedGrant } from "./file
 import { pinnedGrant, pinnedGrantKey } from "./pinned-grants";
 import { verifyIconToken } from "./page-icon";
 import type { CacheContext } from "./immutable-cache";
-import { cachedLogPull, edgeCheckLogRequest, keepLogPull, LOG_RECEIPTS_HEADER } from "./log-edge";
+import { handleStatelessLogRoute } from "./notary-log";
 import { ServerTiming, withServerTiming } from "./server-timing";
 import { TtlCache } from "./isolate-cache";
 
@@ -65,7 +66,7 @@ function stub(env: Env, id: string): DurableObjectStub {
 const LOG_SUB_PATH = /^(?:\/(?:home\/|roster\/)?[A-Za-z][A-Za-z0-9_-]{0,63})?$/u;
 
 /** Forwards a request to the tendril's Durable Object under an internal path. */
-function forward(env: Env, id: string, kind: string, req: Request, url: URL, headers: Record<string, string>): Promise<Response> {
+async function forward(env: Env, id: string, kind: string, req: Request, url: URL, headers: Record<string, string>): Promise<Response> {
   const target = new URL(`https://tendril.internal/${kind}${url.search}`);
   // The object trusts its internal kinds (`abuse`, `lifecycle`, `home-delegation`, …): a kind must
   // never resolve to another one (dot segments, backslashes) or carry its own query or fragment
@@ -75,6 +76,14 @@ function forward(env: Env, id: string, kind: string, req: Request, url: URL, hea
   for (const [k, v] of Object.entries(headers)) h.set(k, v);
   const init: RequestInit = { method: req.method, headers: h, signal: req.signal, ...(kind === "mcp" || kind === "page" ? { redirect: "manual" } : {}) };
   if (req.method !== "GET" && req.method !== "HEAD") init.body = req.body;
+  const rest = headers['x-tendril-rest'] ? decodeURIComponent(headers['x-tendril-rest']) : '';
+  // Service-origin billing/admin/claim/lifecycle handlers never pass through forward().
+  // Match page recovery routes, not arbitrary client paths containing "delete" or "admin".
+  const recovery = kind === 'log/deleteLog' || kind === 'page' && (
+    /^_tendril\/(?:manage|report|lifecycle(?:\/keep)?)$/.test(rest) ||
+    /^_tendril\/account\/(?:billing(?:\/(?:checkout|portal|payg))?|pages\/bulk|domains\/delete|delete|t\/[a-z2-7]{12}\/delete)$/.test(rest) ||
+    req.method === 'DELETE' && /^_tendril\/(?:links\/[A-Za-z0-9_-]{1,64}|push\/subscribe)$/.test(rest));
+  if (!recovery) await enforcePreDoQuota(env, id);
   return stub(env, id).fetch(new Request(target, init));
 }
 
@@ -335,7 +344,22 @@ async function routeInner(
   if (publicRead && rootIconBlob) {
     const [, tid, tag, sig, file] = rootIconBlob;
     if (!await verifyIconToken(env, tid!, tag!, sig!)) return errorResponse(404, "not_found", "Not found");
-    return stub(env, tid!).fetch(new Request(`https://tendril.internal/icon-blob/${encodeURIComponent(tag!)}/${encodeURIComponent(file!)}`, { method: req.method }));
+    const key = new Request(new URL(path,env.PUBLIC_BASE));
+    const cache = await caches.open('tendriller-icon-blobs-v1').catch(() => null);
+    const hit = await cache?.match(key).catch(() => undefined);
+    if (hit) {
+      if (req.method === 'HEAD') { await hit.body?.cancel(); return new Response(null,hit); }
+      return hit;
+    }
+    await enforcePreDoQuota(env,tid!);
+    const result = await stub(env, tid!).fetch(new Request(`https://tendril.internal/icon-blob/${encodeURIComponent(tag!)}/${encodeURIComponent(file!)}`, { method: req.method }));
+    if (cache && result.status === 200 && req.method === 'GET') {
+      const copy = new Response(result.clone().body, result);
+      copy.headers.delete('Server-Timing');
+      const save = cache.put(key, copy).catch(() => {});
+      if (context) context.waitUntil(save); else await save;
+    }
+    return result;
   }
   if (publicRead && rootBrand) {
     const response = await asset(env, url, path === '/favicon.ico' ? '/_tendril/brand/favicon.ico' : path, undefined, req);
@@ -367,9 +391,7 @@ async function routeInner(
     // An invalid log path is refused before the origin and preflight checks, so every method gets the same 404
     if (isLogRoute && !LOG_SUB_PATH.test(logSub)) return errorResponse(404, "not_found", "Not found");
     const logCookieGated = isLogRoute && (
-      logSub === "/attest" || logSub === "/openLog" || logSub === "/beginAdoption"
-      || logSub === "/adoptRecords" || logSub === "/adoptCasNodes"
-      || logSub === "/completeAdoption" || logSub === "/abortAdoption"
+      logSub === "/attest" || logSub === "/openLog"
     );
     const shareTargetFallback = page.rest === "_tendril/share-target" && req.method === "POST";
     const logCorsPreflight = isLogRoute && req.method === "OPTIONS";
@@ -420,21 +442,13 @@ async function routeInner(
     if (rest === "_tendril/log" || rest.startsWith("_tendril/log/")) {
       const subPath = rest === "_tendril/log" ? "" : rest.slice("_tendril/log".length);
       if (!LOG_SUB_PATH.test(subPath)) return errorResponse(404, "not_found", "Not found");
-      // A public pull, immutable statement, or immutable content read the edge cache holds never reaches the DO (log-edge.ts)
-      const publicPull = req.method === "GET" && (subPath === "/pullAfter" || subPath === "/getContent" || subPath === "/getStatement");
-      const acceptHeader = req.headers.get("Accept") ?? "";
-      const cached = publicPull ? await cachedLogPull(env.PUBLIC_BASE, page.id, page.key, url, acceptHeader) : null;
-      // A small write's signature is checked here, and the DO takes the receipt instead of checking it again
-      const checked = cached === null ? await edgeCheckLogRequest(req, subPath.slice(1)) : { request: req, receipts: [] };
-      const res = cached ?? await timing.time("do", () => forward(env, page.id, `log${subPath}`, checked.request, url, {
+      const res = await handleStatelessLogRoute(req,env,page,subPath,context) ?? await timing.time("do", () => forward(env, page.id, `log${subPath}`, req, url, {
         "x-tendril-key": page.key,
         ...(page.bare ? { "x-tendril-bare": "1" } : {}),
         "x-tendril-origin": url.origin,
         "x-tendril-base": page.base,
         "x-visitor-ip": req.headers.get("CF-Connecting-IP") ?? "",
-        ...(checked.receipts.length > 0 ? { [LOG_RECEIPTS_HEADER]: checked.receipts.join(",") } : {}),
       }));
-      if (publicPull && cached === null) keepLogPull(env.PUBLIC_BASE, page.id, page.key, url, res, context, acceptHeader);
       if (originHeader && originHeader !== url.origin && !logCookieGated) {
         const headers = new Headers(res.headers);
         headers.set("Access-Control-Allow-Origin", originHeader);
@@ -464,9 +478,13 @@ async function routeInner(
       if (brand) return asset(env, url, `/${rest}`, undefined, req);
     }
     const resource = /^_tendril\/assets\/([a-f0-9]{64})\/([A-Za-z0-9_-][A-Za-z0-9_.-]{0,199})$/.exec(rest);
-    // Optional resources and the scoped service worker keep their existing
-    // access gate; authored files and page APIs authenticate in their one DO call.
-    if (resource || rest === "_tendril/sw.js") {
+    if (rest === '_tendril/sw.js' && publicRead) {
+      const sw = await asset(env, url, '/_tendril/sw.js', { 'Service-Worker-Allowed': page.base, 'Cache-Control': 'private, max-age=300' }, req);
+      if (req.method === 'HEAD') { await sw.body?.cancel(); return new Response(null, sw); }
+      return sw;
+    }
+    if (resource) {
+      await enforcePreDoQuota(env,page.id);
       const check = await timing.time("do", () => stub(env, page.id).fetch(new Request("https://tendril.internal/claim/check", {
         headers: { "x-tendril-key": page.key, ...(page.bare ? { "x-tendril-bare": "1" } : {}), Cookie: req.headers.get("Cookie") ?? "",
           "x-visitor-ip": req.headers.get("CF-Connecting-IP") ?? "" },
@@ -474,8 +492,7 @@ async function routeInner(
       if (!check.ok && ![401, 403, 404].includes(check.status)) return check;
       await check.body?.cancel();
       if (!check.ok) return pageAdmissionFailure(req, env, page, check.status === 403, customHost);
-      if (resource) return immutableAsset(env, req, resource[1], resource[2], context);
-      return asset(env, url, "/_tendril/sw.js", { "Service-Worker-Allowed": page.base, "Cache-Control": "private, max-age=300" }, req);
+      return immutableAsset(env, req, resource[1], resource[2], context);
     }
     // Pinned publication files are immutable: one authorization check (which also resolves the
     // file from a retained, non-withdrawn version), then bytes from the immutable byte cache.
@@ -489,9 +506,10 @@ async function routeInner(
       // One authorization for the visit's files of this version (pinned-grants.ts).
       const grantKey = await pinnedGrantKey({ id: page.id, key: page.key, bare: page.bare, cookie: claimHeaders.Cookie, version });
       const granted = await pinnedGrant(grantKey, () => timing.time("grant", async () => {
+        await enforcePreDoQuota(env,page.id);
         const check = await stub(env, page.id).fetch(new Request(`https://tendril.internal/claim/publication-files?version=${version}`, { headers: claimHeaders }));
         if (!check.ok) return { response: check };
-        return { grant: (await check.json<{ grant: PinnedGrant | null }>()).grant };
+        return check.json<{ grant: PinnedGrant | null; publicRead?: boolean }>();
       }));
       if (granted && "response" in granted) {
         const check = granted.response;
@@ -508,6 +526,7 @@ async function routeInner(
       }
       // No grant (too many files, or a shared check was refused): this file is checked on its own.
       if (!granted?.grant) {
+        await enforcePreDoQuota(env,page.id);
         const query = new URLSearchParams({ version: String(version), path: pinned[2] });
         const check = await timing.time("do", () => stub(env, page.id).fetch(new Request(`https://tendril.internal/claim/publication-file?${query}`, { headers: claimHeaders })));
         if (!check.ok && ![401, 403, 404].includes(check.status)) return check;

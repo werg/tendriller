@@ -138,7 +138,7 @@ async function fixture(t, { native = true, settle = true } = {}) {
 test('page-log genesis pins the log id; an exported write verifies against the sequencer and its author\'s write grant', async t => {
   const f = await fixture(t), authority = await verifiedAuthority(f.log.genesis, f.loaded.descriptor, p);
   assert.equal(authority.logId, f.applicationId);
-  assert.equal(authority.finality.sequencer, f.log.genesis.sequencerPublicKeyHex);
+  assert.equal(authority.finality.notary, f.log.genesis.notaryPublicKeyHex);
   const other = await pageLog();
   await assert.rejects(verifiedAuthority(other.genesis, f.loaded.descriptor, p), /pinned-genesis-mismatch/);
   await assert.rejects(verifiedAuthority({ ...f.log.genesis, createdAtMs: f.log.genesis.createdAtMs + 1 }, f.loaded.descriptor, p), /genesis-record-format/);
@@ -146,13 +146,13 @@ test('page-log genesis pins the log id; an exported write verifies against the s
   const proof = await verifyOperationHistory(history, authority, { opId: f.state.opId, author: f.root.publicKey }, p);
   assert.equal(proof.fact.operationId, f.state.operationId);
   assert.equal(proof.settlement.binding, 'envelope');
-  assert.equal(typeof proof.authorityHeight, 'number');
+  assert.equal(proof.authorityTimeMs, null);
   await assert.rejects(verifyOperationHistory(history, authority, { opId: f.state.opId, author: f.browserSigner.publicKey }, p), /operation-signer/);
   // Another log's history, and a history with an entry taken out, do not verify
   const foreign = await other.session.exportHistory({ factIds: [(await other.write('elsewhere')).factId] });
   await assert.rejects(verifyOperationHistory(foreign, authority, { opId: f.state.opId, author: f.root.publicKey }, p), /operation-history-log-history-genesis/);
   const cut = clone(history); cut.runs.find(run => run.domain === 'notes').entries.pop();
-  await assert.rejects(verifyOperationHistory(cut, authority, { opId: f.state.opId, author: f.root.publicKey }, p), /operation-history-log-history-entries/);
+  await assert.rejects(verifyOperationHistory(cut, authority, { opId: f.state.opId, author: f.root.publicKey }, p), /operation-history-log-history-fact/);
 });
 
 test('measurement uses get/inspect, coherent top-level applicationId and independent operation facts', async t => {
@@ -352,11 +352,11 @@ test('the sequencer\'s signed settlement, not a peer retention record, makes the
   const f = await fixture(t), options = { operationId: f.state.operationId, author: f.root.publicKey };
   const measured = await sessionMeasurement(f.session, f.loaded, p, options);
   assert.equal(measured.operation.state.finalized, false); assert.deepEqual(measured.operation.state.retained, []);
-  assert.equal(measured.operation.settlement.domain, 'notes'); assert.equal(Number.isSafeInteger(measured.operation.settlement.height), true);
+  assert.equal(measured.operation.settlement.domain, 'notes'); assert.equal(Number.isSafeInteger(measured.operation.settlement.receivedAtMs), true);
   const forge = change => { f.session.exportHistory = async request => { const history = await f.log.session.exportHistory(request); change(history); return history; }; };
-  forge(history => { history.runs.find(run => run.domain === 'notes').statements[0].signatures[0].signature[3] ^= 1; });
-  await assert.rejects(sessionMeasurement(f.session, f.loaded, p, options), /operation-history-log-history-unsigned/);
-  forge(history => { history.facts[0].settled = { ...history.facts[0].settled, position: history.facts[0].settled.position + 1 }; });
+  forge(history => { history.runs.find(run => run.domain === 'notes').entries[0].receipt.signature[3] ^= 1; });
+  await assert.rejects(sessionMeasurement(f.session, f.loaded, p, options), /operation-history-log-history-entries/);
+  forge(history => { history.facts[0].settled = { ...history.facts[0].settled, entryId: '0'.repeat(64) }; });
   await assert.rejects(sessionMeasurement(f.session, f.loaded, p, options), /operation-history-log-history-fact/);
 });
 

@@ -101,44 +101,77 @@ test('a grant the owner just saved does not hold the update as an unsent draft',
   await expect.poll(() => reloads(page)).toBe(1);
 });
 
-// A deferred update starts collapsed into Page options (dot + accessible name + menu banner).
-async function expectCollapsedUpdate(page: Page, reason: string) {
+// A deferred update surfaces a persistent, dismissible toast AND keeps Page options (dot + menu banner) in sync.
+async function expectDeferredUpdateToast(page: Page, reason: string) {
   const card = page.locator('tendril-utility').locator('[aria-label="Publication update"]');
-  await expect(card).toBeHidden();
+  await expect(card).toBeVisible();
+  await expect(card).toContainText('New version published');
+  await expect(card).toContainText(reason);
   const options = page.getByRole('button', { name: 'Page options, new version available', exact: true });
   await expect(options).toBeVisible();
-  await options.click();
-  const banner = page.locator('tendril-utility').locator('#page-options .pop-banner');
-  await expect(banner).toBeVisible();
-  await expect(banner).toContainText(reason);
-  return banner;
+  return card;
 }
 
-test('live collapses a deferred update into Page options with zero timer when a typed draft defers navigation', async ({ page }) => {
+test('live shows a dismissible toast when a typed draft defers navigation, and auto-reloads once cleared', async ({ page }) => {
   const notice = await setupUpdates(page, '<textarea id="composer"></textarea>');
   await mountUtility(page);
   await page.locator('#composer').pressSequentially('unfinished draft');
   await notice(2);
-  // Zero 300ms timer wait: deferred phase is emitted immediately!
+  // Zero 300ms timer wait: deferred phase and toast are emitted immediately!
   expect(await reloads(page)).toBe(0);
-  await expectCollapsedUpdate(page, 'Unsaved text draft');
-  await page.keyboard.press('Escape');
+  const card = await expectDeferredUpdateToast(page, 'Unsaved text draft');
+  await card.getByRole('button', { name: 'Later', exact: true }).click();
+  await expect(card).toBeHidden();
 
   // Clearing the draft lets live auto-update proceed.
   await page.locator('#composer').fill('');
   await expect.poll(() => reloads(page)).toBe(1);
 });
 
-test('a held update surfaces the explicit hold reason in Page options, allows Update now, and clears on rollback', async ({ page }) => {
+test('standalone toggles, selects, search boxes, ephemeral inputs, hidden inputs, and xterm helper textareas never block live updates', async ({ page }) => {
+  const notice = await setupUpdates(page, `
+    <label><input id="toggle" type="checkbox"> Live toggle</label>
+    <select id="picker"><option value="a" selected>A</option><option value="b">B</option></select>
+    <input id="searchbox" type="search" placeholder="Filter…">
+    <div data-tendril-ephemeral><input id="ephem" type="text" placeholder="Palette"></div>
+    <div hidden><textarea id="hidden-draft"></textarea></div>
+    <textarea class="xterm-helper-textarea" id="xterm"></textarea>
+  `);
+  await mountUtility(page);
+  await page.locator('#toggle').check();
+  await page.locator('#picker').selectOption('b');
+  await page.locator('#searchbox').pressSequentially('find me');
+  await page.locator('#ephem').pressSequentially('cmd');
+  await page.evaluate(() => {
+    const h = document.querySelector('#hidden-draft') as HTMLTextAreaElement;
+    h.value = 'hidden text';
+    h.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await page.locator('#xterm').focus();
+  await page.keyboard.type('ls');
+  await notice(2);
+  await expect.poll(() => reloads(page)).toBe(1);
+});
+
+test('labeled unsaved text draft names the field in the deferred update toast', async ({ page }) => {
+  const notice = await setupUpdates(page, '<label for="title-input">New page name</label><input id="title-input" type="text">');
+  await mountUtility(page);
+  await page.locator('#title-input').pressSequentially('My remix');
+  await notice(2);
+  expect(await reloads(page)).toBe(0);
+  await expectDeferredUpdateToast(page, 'Unsaved draft in “New page name”');
+});
+
+test('a held update surfaces the explicit hold reason in the toast, allows Update now, and clears on rollback', async ({ page }) => {
   const notice = await setupUpdates(page, '<button>Outside</button>');
   await mountUtility(page);
   await page.evaluate(() => { (window as any).release = (window as any).updates.hold('Active voice call'); });
   await notice(2);
-  const banner = await expectCollapsedUpdate(page, 'Active voice call');
-  await page.keyboard.press('Escape');
+  await expectDeferredUpdateToast(page, 'Active voice call');
 
   // Rollback withdraws the notice cleanly.
   await notice(1);
+  await expect(page.locator('tendril-utility').locator('[aria-label="Publication update"]')).toBeHidden();
   await expect(page.getByRole('button', { name: 'Page options', exact: true })).toBeVisible();
   await page.evaluate(() => (window as any).release());
   expect(await reloads(page)).toBe(0);
@@ -146,8 +179,8 @@ test('a held update surfaces the explicit hold reason in Page options, allows Up
   // Re-hold and click Update now button explicitly.
   await page.evaluate(() => { (window as any).release2 = (window as any).updates.hold('Unsaved form'); });
   await notice(3);
-  await expectCollapsedUpdate(page, 'Unsaved form');
-  await banner.getByRole('button', { name: 'Update now' }).click();
+  const card = await expectDeferredUpdateToast(page, 'Unsaved form');
+  await card.getByRole('button', { name: 'Update now', exact: true }).click();
   expect(await reloads(page)).toBe(1);
 });
 
@@ -262,8 +295,8 @@ test('onBeforeReload flushes async drafts and transitions applying -> deferred w
   await expect.poll(() => page.evaluate(() => (window as any).flushed)).toBe(1);
   expect(await reloads(page)).toBe(0);
   expect(await page.evaluate(() => (window as any).updates.phase)).toBe('deferred');
-  // Collapsed into Page options; not opened here, since a click is itself a safety-check trigger.
-  await expect(page.locator('tendril-utility').locator('[aria-label="Publication update"]')).toBeHidden();
+  // Persistent dismissible toast appears when onBeforeReload vetoes auto-reload.
+  await expect(page.locator('tendril-utility').locator('[aria-label="Publication update"]')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Page options, new version available', exact: true })).toBeVisible();
 
   await page.evaluate(() => {

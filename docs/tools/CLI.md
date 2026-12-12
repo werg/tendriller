@@ -584,6 +584,10 @@ favicon; `meta '{"icon":null}'` resets that fallback. A published favicon suppli
 Home, settings, and generated install artwork automatically. Authored manifests
 remain in charge of their own installation artwork; see [page branding](../BROWSER_API.md#favicons-and-page-branding).
 
+## Pair a coding client with one room
+
+Use `tendril room-mcp --origin https://your-page.example` as a local stdio MCP server. It requires no workspace. Its three tools pair the tab, wait for directed requests and return a reviewed proposal. See [Room Chat](../ROOM_CHAT.md) for client commands, limits and the distinction from workspace access.
+
 ## Local MCP and ordered command batches
 
 A local MCP client launches `tendril mcp-stdio` from the workspace (start

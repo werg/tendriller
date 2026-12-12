@@ -381,6 +381,38 @@ export interface RuntimeChatMessage {
   readonly contextLabel?: string;
   readonly attachments?: readonly RuntimeChatAttachment[];
   readonly actions?: ReadonlyArray<{ readonly id: string; readonly label: string; readonly primary?: boolean }>;
+  readonly replyTo?: string;
+  readonly reactions?: readonly RuntimeChatReaction[];
+  readonly proposal?: RuntimeChatProposal;
+}
+export interface RuntimeChatReaction {
+  readonly emoji: string;
+  readonly count: number;
+  readonly isSelf?: boolean;
+}
+export interface RuntimeChatProposal {
+  readonly id: string;
+  readonly title: string;
+  readonly path?: string;
+  readonly summary?: string;
+  readonly status?: "pending" | "applied" | "rejected";
+  readonly applyLabel?: string;
+  readonly preview?: { readonly code: string; readonly language?: string };
+}
+export interface RuntimeChatGroup {
+  readonly replies?: boolean;
+  readonly cloud?: boolean;
+  readonly local?: boolean;
+  readonly attachments?: boolean;
+}
+export interface RuntimeChatReactionInput {
+  readonly messageId: string;
+  readonly emoji: string;
+  readonly active: boolean;
+}
+export interface RuntimeChatProposalInput {
+  readonly messageId: string;
+  readonly proposalId: string;
 }
 export interface RuntimeChatStream {
   readonly id: string;
@@ -401,14 +433,25 @@ export interface RuntimeChatSendInput {
   readonly to?: readonly string[];
   readonly files?: readonly File[];
   readonly attachments?: readonly RuntimeChatAttachment[];
+  readonly replyTo?: string;
 }
 export interface RuntimeChatProvider {
   readonly title?: string;
+  readonly group?: RuntimeChatGroup;
   onSend(input: RuntimeChatSendInput): void | Promise<void>;
   onAction?(action: { messageId: string; actionId: string; label: string }): void | Promise<void>;
   onAttach?(file: File): void | Promise<void>;
   onSelectTarget?(target: string | null | "*"): void;
   onSetPrimary?(agentId: string | null): void | Promise<void>;
+  onReact?(input: RuntimeChatReactionInput): void | Promise<void>;
+  onApplyProposal?(input: RuntimeChatProposalInput): void | Promise<void>;
+  onConnectAgent?(): void | Promise<void>;
+}
+export interface RuntimeChatComposerNotice {
+  readonly message: string;
+  readonly actionLabel?: string;
+  readonly actionUrl?: string;
+  readonly disableComposer?: boolean;
 }
 export interface RuntimeChatSnapshot {
   readonly connected: boolean;
@@ -419,25 +462,34 @@ export interface RuntimeChatSnapshot {
   readonly people: readonly PagePersonEntry[];
   readonly userHandle: string;
   readonly unreadCount: number;
+  readonly pingIds?: readonly string[];
   readonly lastIncomingAt: number;
   readonly targetId: string | null | "*";
   readonly presence?: { readonly status: "online" | "busy" | "offline" | "unknown"; readonly label?: string };
+  readonly composerNotice?: RuntimeChatComposerNotice;
+  readonly group?: RuntimeChatGroup & { readonly reactions: boolean; readonly proposals: boolean; readonly connectAgent: boolean };
 }
 export interface RuntimeChat {
   snapshot(): RuntimeChatSnapshot;
   onChange(listener: (snapshot: RuntimeChatSnapshot) => void): () => void;
   register(provider: RuntimeChatProvider): () => void;
+  setGroup?(options: RuntimeChatGroup | null): void;
   readonly hasProvider: boolean;
   setMessages(messages: readonly RuntimeChatMessage[]): void;
   setStreams(streams: readonly RuntimeChatStream[]): void;
   setActivity(items: readonly RuntimeChatActivity[]): void;
   setPeople(people: readonly PagePersonEntry[]): void;
   setPresence(presence: { status: "online" | "busy" | "offline" | "unknown"; label?: string } | undefined): void;
+  setComposerNotice?(notice: RuntimeChatComposerNotice | null | undefined): void;
   setTarget(targetId: string | null | "*"): void;
   setUserHandle(handle: string): void;
   notifyIncoming(info?: { id?: string; senderHandle?: string; text?: string }): void;
   clearUnread(): void;
+  acknowledgePing?(id: string): void;
   send(input: RuntimeChatSendInput): Promise<void>;
+  react?(input: RuntimeChatReactionInput): Promise<void>;
+  applyProposal?(input: RuntimeChatProposalInput): Promise<void>;
+  connectAgent?(): Promise<void>;
   onOpenRequest(listener: (open: boolean) => void): () => void;
   open(): void;
   close(): void;

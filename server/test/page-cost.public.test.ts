@@ -154,7 +154,11 @@ describe('page request cost and admission', () => {
       const original = t.env.ACCOUNTS, rate = t.env.PAGE_RATE;
       t.env.PAGE_RATE = { async limit() { admitted++; return { success: true }; } };
       t.env.ACCOUNTS = new Proxy(original, { get(target, key) {
-        if (key === 'prepare') return (query: string) => { reads.push(query); return target.prepare(query); };
+        if (key === 'prepare') return (query: string) => {
+          // The guest/link fixture above also dirties the Home summary. Count authorization reads, not its mirror write.
+          if (!query.startsWith('UPDATE tendrils SET subdomain=')) reads.push(query);
+          return target.prepare(query);
+        };
         const value = Reflect.get(target, key, target);
         return typeof value === 'function' ? value.bind(target) : value;
       } });
@@ -198,19 +202,19 @@ describe('page request cost and admission', () => {
     expect(router.calls).toEqual(['/page']);
   });
 
-  it('keeps optional resources and the service worker gated with their original scope', async () => {
+  it('keeps optional resources gated and serves the scoped service worker without a page check', async () => {
     const h = await create(), resourceHash = 'c'.repeat(64);
     const resourcePath = `_tendril/assets/${resourceHash}/model.bin`;
     await env.FILES.put(`assets/${resourceHash}/model.bin`, new Uint8Array([1, 2, 3]));
     const router = countedRouter();
     for (const path of [resourcePath, '_tendril/sw.js']) {
-      expect((await router.fetch(h.page_url + path)).status).toBe(302);
+      expect((await router.fetch(h.page_url + path)).status).toBe(path === resourcePath ? 302 : 200);
       const response = await router.fetch(h.page_url + path, { headers: ownerHeaders(h.page_url) });
       expect(response.status).toBe(200);
       if (path === '_tendril/sw.js') expect(response.headers.get('Service-Worker-Allowed')).toBe(new URL(h.page_url).pathname);
       await response.arrayBuffer();
     }
-    expect(router.calls).toEqual(['/claim/check', '/claim/check', '/claim/check', '/claim/check']);
+    expect(router.calls).toEqual(['/claim/check', '/claim/check']);
   });
 
   it('rechecks local session revocation after the asynchronous service write-state check', async () => {
@@ -262,7 +266,7 @@ describe('page request cost and admission', () => {
   it.each([[429, 'page_rate_limited'], [503, 'unavailable'], [500, 'internal']] as const)(
     'preserves HTTP %s failures instead of turning them into sign-in redirects', async (status, code) => {
       const router = countedRouter(() => errorResponse(status, code));
-      for (const path of ['_tendril/service', '_tendril/sw.js']) {
+      for (const path of ['_tendril/service', `_tendril/assets/${'c'.repeat(64)}/model.bin`]) {
         const response = await router.fetch(unknownPage + path);
         expect(response.status).toBe(status);
         expect(response.headers.has('Location')).toBe(false);

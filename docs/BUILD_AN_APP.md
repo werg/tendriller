@@ -38,6 +38,17 @@ installed capabilities support it. Prepare the route before handing over the
 link, finish activation after claim/admission as needed, and verify a fresh
 event at its intended destination.
 
+## Fast private defaults
+
+For an agent-managed private app where the team trusts the publisher, use these defaults without asking the owner to choose verification settings.
+
+1. Keep normal private admission. Honor owner defaults, existing Paranoid settings and explicit access requirements. Faster execution requires no public write access, new administrator or broader group membership.
+2. Start from Notes or Session. After initialization, `tendril page publish notes` automatically selects an encrypted release for a connected private log. For a revision already in the log, prefer `tendril source publish notes --ref main` so peers can find the source. The publisher uses the pinned native esbuild when installed and matching, with a Wasm fallback. Paranoid publication uses Wasm. Accept the signed release directly. Check the returned `build.engine`, `build.authority` and `encrypted` fields.
+3. Keep the browser profile and local store. Render the retained view while syncing. Let new devices start at [verified checkpoints](VERIFIED_CHECKPOINTS.md) and fetch later changes. Load large tools only when opened. Test both a fresh browser and an offline reopen after saving for offline use.
+4. For machine apps with mutually trusted writers, set `derive: 'submitters'` on both the Worker and Node owner. One signed claim can be wrong. Use `derive: 'execute'` when that matters. A native WASI jet is optional. Only configure operator-trusted modules and pinned programs. The agent skips duplicate execution by default after opt-in. Use `CHRONOLOG_JET_AUDIT_RATE=1` to compare all jet calls, or leave jets off on an independent verifier.
+
+Omit `--sandbox` for encrypted releases. The sandbox directory builder cannot produce the private shell. Browser-first pages publish their initial bootstrap before a log exists. Workspace auto publication uses the generic shell for standard bundles without a Worker or with `publication: { genericWorker: true }` in `defineStandardBuild`. Use that declaration only when a generic Worker can open the installed log. A private **log** alone does not hide a custom Worker bundle. Desktop, for example, needs its own Worker extensions. Source auto publication on private logs and explicit `--publication encrypted` use the generic Worker. Check compatibility before switching a custom app. For confidential code, verify that the release is encrypted and inspect the public shell for leaks.
+
 ## The route and its checkpoints
 
 | Step | Do this | Evidence that it worked |

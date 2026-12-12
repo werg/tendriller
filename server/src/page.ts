@@ -9,7 +9,7 @@ import { servePageFile, servedVersion, versionFiles, publicationManifest } from 
 import { errorResponse, HttpError, json, readBody, readJson } from "./http";
 import { emojiIconSvg, iconSvg, maskableEmojiIconSvg, maskableIconSvg } from "./inject";
 import { serviceDescriptor } from "./descriptor";
-import { AGENT_SCOPES, accountActive, allows, authenticateLocalPage, currentPrincipal, type Principal } from "./access";
+import { AGENT_SCOPES, accountActive, agentScopes, allows, authenticateLocalPage, currentPrincipal, isParticipantGrant, localAgentGrant, scopesForAgentRole, type Principal } from "./access";
 import { branchesOf, canReadBranch, defaultBranchOf, isLogAdministrator, resolveBranchDelivery } from "./branch-delivery";
 import { logBranchState } from "./log-service";
 import { handleManagement } from "./management";
@@ -17,7 +17,7 @@ import { handlePageForks } from './page-forks';
 import { currentIconRaster, iconRasterResponse, iconRasterTag, resolvedIconSize, storeIconRaster } from "./icon-raster";
 import { buildManifestIcons, pageIconUrl, resolvePageIcon, resolvedSvgResponse } from "./page-icon";
 import { addActivity } from "./activity";
-import { deleteAgentGrant, mirroredAgents, pageAgents, putAgentGrant, setPrimaryAgent } from "./agent-grants";
+import { deleteAgentGrant, mirroredAgents, operatorAgents, pageAgents, putAgentGrant, setPrimaryAgent } from "./agent-grants";
 import { createJoinCode, listAccountAgents } from "./agents";
 import { handlePageMcp } from "./mcp-participant";
 import { handleHomeAccountRequest } from "./home-account-api";
@@ -40,6 +40,7 @@ import { requestTiming } from "./server-timing";
 import { clearPageSessionCookieHeader } from "./accounts/local-auth";
 import { archivedError, autoRestore, hostDataDeleted, isArchived, noteActivity } from "./page-archive";
 import { ephemeralExpiry, keepLocal } from "./lifetime";
+import { handleCloudAgent } from './cloud-agent';
 
 /**
  * Page management (links, guests, agent grants, primary agent) is open to the owner account
@@ -85,6 +86,7 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
   const effectiveKey = bare ? undefined : key;
   const base = req.headers.get("x-tendril-base") ?? "/";
   const rest = decodeURIComponent(req.headers.get("x-tendril-rest") ?? "");
+  const cloudAgent = rest === '_tendril/agents/cloud';
   // Before PSL acceptance sibling tendrils are same-site. Check the actual
   // browser origin for every mutation and WebSocket upgrade; cookies alone
   // cannot distinguish a hostile sibling origin.
@@ -102,7 +104,7 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
   const link = bare ? t.mainLink() : await t.linkForKey(key);
   if (!link) return denyLocal();
   let access: Awaited<ReturnType<typeof authenticateLocalPage>>;
-  try { access = await authenticateLocalPage(t, req, link, { bare }); }
+  try { access = await authenticateLocalPage(t, req, link, { bare, keepPublicSession: cloudAgent }); }
   catch (error) {
     if (error instanceof HttpError && error.status === 401) return denyLocal();
     throw error;
@@ -161,6 +163,7 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
 
   const sub = rest.slice("_tendril/".length);
   const m = req.method;
+  if (cloudAgent) return handleCloudAgent(t, req, url, principal, effectiveKey);
   if (sub === 'home-connection' && m === 'GET') {
     const headers = {'Cache-Control':'private, no-store'};
     if (principal.kind !== 'page' || principal.role !== 'owner' || !principal.accountId ||
@@ -303,10 +306,19 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
     const roster = pageAgents(t);
     const isOwner = await canManagePage(t, principal) && principal.kind === "page" && !!principal.accountId;
     const granted = new Set(mirroredAgents(t));
+    const operators = isOwner ? operatorAgents(t) : undefined;
     const account_agents = isOwner
-      ? (await listAccountAgents(t.env, principal.accountId!)).map(agent => ({
-          id: agent.id, handle: agent.handle, bio: agent.bio, public_key: agent.public_key, granted: granted.has(agent.id),
-        }))
+      ? (await listAccountAgents(t.env, principal.accountId!)).map(agent => {
+          const local = localAgentGrant(t, agent.id);
+          return {
+            id: agent.id,
+            handle: agent.handle,
+            bio: agent.bio,
+            public_key: agent.public_key,
+            granted: granted.has(agent.id),
+            ...(local ? { scopes: local.scopes, role: isParticipantGrant(local.scopes) ? 'participant' as const : 'operator' as const } : { role: null }),
+          };
+        })
       : undefined;
     const sanitizeHandle = (email: string | null | undefined, fallback: string) => {
       const raw = (email ?? "").split("@")[0] ?? "";
@@ -377,6 +389,7 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
       viewer,
       people,
       ...(pending_guests !== undefined ? { pending_guests } : {}),
+      ...(operators ? { operators } : {}),
       ...(account_agents ? { account_agents } : {}),
     }, 200, { "Cache-Control": "no-store" });
   }
@@ -415,9 +428,10 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
     if (b.granted) {
       const agent = (await listAccountAgents(t.env, principal.accountId)).find(row => row.id === b.agent);
       if (!agent) throw new HttpError(404, "not_found", "No such agent on your account");
-      await putAgentGrant(t, principal.accountId, agent.id, agent.handle, agent.bio, agent.public_key, agent.wrap_key, [...AGENT_SCOPES]);
+      const scopes = b.scopes !== undefined ? agentScopes(b.scopes) : scopesForAgentRole(b.role);
+      await putAgentGrant(t, principal.accountId, agent.id, agent.handle, agent.bio, agent.public_key, agent.wrap_key, scopes);
     } else await deleteAgentGrant(t, b.agent, `owner:${principal.accountId}`);
-    return json({ agent: b.agent, granted: b.granted, roster: pageAgents(t) });
+    return json({ agent: b.agent, granted: b.granted, roster: pageAgents(t), operators: operatorAgents(t) });
   }
   if (sub === "links" && m === "GET") {
     if (!await canManagePage(t, principal)) throw new HttpError(403, "forbidden");

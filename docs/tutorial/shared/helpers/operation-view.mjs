@@ -1,3 +1,4 @@
+import { operationStatus } from './operation.mjs';
 // Share a small read budget across views so a retained outbox cannot exhaust Worker RPCs.
 const readQueues = new WeakMap();
 function boundedRead(session, read) {
@@ -20,7 +21,8 @@ export function createOperationView(session, { operationId, onChange = () => {},
   const stop = new AbortController(), lifetime = AbortSignal.any([stop.signal, ...[session.signal, signal].filter(Boolean)]);
   let closed = false, running, dirty = false, token = 0, iterator, waitingFor = null;
   const subscriptions = [];
-  let snapshot = Object.freeze({ operationId, inspection: null, waitingFor: null, error: null });
+  const identity = { scope: session.applicationId, id: operationId };
+  let snapshot = Object.freeze({ operationId, status: 'unknown', inspection: null, waitingFor: null, error: null });
   const waiters = new Set();
   const emit = patch => { if (closed) return; snapshot = Object.freeze({ ...snapshot, ...patch }); try { onChange(snapshot); } catch (error) { try { onError(error); } catch {} } };
   async function refresh() {
@@ -38,7 +40,7 @@ export function createOperationView(session, { operationId, onChange = () => {},
           });
           if (closed || current !== token || dirty) continue;
           if (inspection && (inspection.applicationId !== session.applicationId || inspection.operationId !== operationId)) throw Error('Authenticated operation scope mismatch');
-          emit({ inspection, error: null }); for (const waiter of waiters) waiter.resolve(snapshot); waiters.clear();
+          emit({ inspection, status: operationStatus(identity, inspection), error: null }); for (const waiter of waiters) waiter.resolve(snapshot); waiters.clear();
         } catch (error) { emit({ error }); for (const waiter of waiters) waiter.reject(error); waiters.clear(); if (!closed) try { onError(error); } catch {} }
       }
     })().finally(() => { running = undefined; if (dirty && !closed) void refresh().catch(() => {}); });
@@ -77,7 +79,7 @@ export function createOperationView(session, { operationId, onChange = () => {},
           if (inspection.applicationId !== session.applicationId || inspection.operationId !== operationId) throw Error('Authenticated operation scope mismatch');
           // A fact notification may arrive while an older explicit read is in
           // flight. Publish this authenticated inspection, never that older read.
-          ++token; dirty = false; emit({ inspection, error: null });
+          ++token; dirty = false; emit({ inspection, status: operationStatus(identity, inspection), error: null });
           for (const waiter of waiters) waiter.resolve(snapshot); waiters.clear();
         }
       } catch (error) { if (!closed) try { onError(error); } catch {} }

@@ -20,7 +20,7 @@ import { sessionCommand } from './companion.mjs';
 import { hubCommand } from './hub.mjs';
 import { tunnelCommand } from './tunnel.mjs';
 import { homeCommand, teamCommand, templateLibraryCommand } from './home.mjs';
-import { createPageFromTemplate, describeTemplate, detectRepoRoot, ejectInstance, listTemplates, rawParams, scaffoldTemplate, syncTemplateInstances, initializeWorkspacePage, buildWorkspacePage, buildAndPublishWorkspacePage, publishFromSource, publishFromCommit } from './templates.mjs';
+import { createPageFromTemplate, describeTemplate, detectRepoRoot, ejectInstance, listTemplates, rawParams, scaffoldTemplate, syncTemplateInstances, initializeWorkspacePage, buildWorkspacePage, buildAndPublishWorkspacePage, checkpointWorkspacePage, publishFromSource, publishFromCommit } from './templates.mjs';
 import { connectProvider, listConnections, listProviders, pullAgentConnections, revokeConnection } from './connections.mjs';
 
 export const usage = `Usage: tendril <command> [options]
@@ -69,6 +69,8 @@ Workspace (one agent credential and signing key for many pages):
                                         removals (rotations) are planned until --apply; groups an excluded agent
                                         may not hold materialize on the owner's next visit
   page init|build|publish <slug> [--sandbox] [--all-branches]  Initialize genesis (optional --access/--paranoid/…), build dist/ (Oxc Wasm + /_tendril/sdk/* for declarative pages, --sandbox=false for compatibility), or sign and publish (--all-branches publishes every declared branchGroups branch)
+       [--publication auto|encrypted|public]  Auto encrypts Notes, Session and generic-worker bundles on initialized private logs. Encrypted releases use the publisher builder. Omit --sandbox.
+  page checkpoint <slug> [--domain NAME]  Publish a fresh log checkpoint so cold opens stay fast
   page info <slug> [--show-url]         Alias for tendril --page <slug> info [--show-url]
   page export <slug> [OUT_FILE]         Export all readable zero-arg queries of a page to a 0600 JSON snapshot (prints counts only)
   page eject <slug>                     Copy an instance's template source into pages/<slug>/ so it can diverge
@@ -174,6 +176,7 @@ Workspace (one agent credential and signing key for many pages):
   connection providers [--server URL]   List built-in and custom outbound OAuth 2.1 providers
   connection connect <provider> --tier agent-held|host-brokered [--custody personal|page] [--scopes S] [--actions A] [--page SLUG]
   connection list | pull | revoke <id>  Manage external OAuth connections (pull unseals Tier A tokens locally)
+  room-mcp --origin URL                 Pair one room tab with a local coding agent for reviewed proposals only
   mcp-stdio                             Local MCP server for every page; each tool takes page
 
 Page host (--page <slug|id>; optional when the workspace has one page):
@@ -224,6 +227,7 @@ const sessionCommands = new Set(['self', 'endpoints', 'doctor', 'describe', 'que
   'definition', 'publication']);
 const hostCommands = new Set(['info', 'meta', 'release', 'link', 'notify', 'activity', 'remove']);
 const flagsByCommand = {
+  'room-mcp': ['origin'],
   self: [], endpoints: [], doctor: [], describe: [], status: [], query: [], command: ['operation', 'author-time', 'wait'],
   'command-batch': ['wait'], operation: [],
   retry: ['wait'], events: ['cursor', 'topics', 'limit'], watch: ['events', 'cursor', 'topics', 'limit'],
@@ -235,7 +239,7 @@ const flagsByCommand = {
   guide: ['server'], probe: ['server', 'check-network', 'project'],
   handoff: ['project'],
   readiness: ['server'], service: ['server'], broadcasts: ['server', 'audience', 'all', 'ack', 'ack-all'], changelog: ['server', 'since', 'since-core', 'category', 'limit'],
-  workspace: ['service', 'owner', 'handle', 'bio', 'code', 'kit', 'previous-kit', 'credential', 'check', 'plan', 'dry-run', 'force', 'keep-local', 'no-install', 'republish', 'no-export', 'from-host', 'clear'], page: ['template', 'preset', 'param', 'params', 'agent-session', 'handle', 'bio', 'agent-handle', 'agent-bio', 'repo', 'no-publish', 'force', 'dry-run', 'std-modules', 'follow-parent', 'keep-parent-writers', 'clean', 'announce', 'description', 'operations', 'operation', 'access', 'owner-grant', 'paranoid', 'no-paranoid', 'browser-first', 'name', 'icon', 'theme-color', 'subdomain', 'clear', 'reassign', 'swap', 'writer', 'admin', 'inherit', 'start-over', 'email', 'open', 'public', 'max', 'expires', 'role', 'branch', 'all-branches', 'group', 'publication', 'skip-public-shell', 'sandbox', 'apply', 'restricted', 'hidden', 'limit', 'topics', 'per-key', 'per-account', 'per-log', 'window-ms', 'max-fact-bytes', 'lift', 'by', 'min-age-days', 'min-entries', 'show-url'], source: ['set', 'check', 'log-id', 'policy', 'upstream', 'preview-branch', 'publish-preview', 'dry-run', 'ref', 'base', 'head', 'prefix', 'cursor', 'limit', 'message', 'allow-unignored', 'github', 'remote', 'direction', 'branch', 'all', 'clear', 'from-dir', 'snapshot', 'no-git', 'kind', 'read', 'owner-account', 'owner-key', 'read-accounts', 'read-links', 'read-keys', 'read-groups', 'hidden', 'operation', 'group', 'publication', 'skip-public-shell'], agent: ['handle', 'bio', 'on-demand', 'idle-grace'], connection: ['server', 'tier', 'custody', 'scopes', 'actions', 'page', 'label'], 'mcp-stdio': [], pages: ['archived', 'search', 'state', 'sort', 'limit', 'cursor'],
+  workspace: ['service', 'owner', 'handle', 'bio', 'code', 'kit', 'previous-kit', 'credential', 'check', 'plan', 'dry-run', 'force', 'keep-local', 'no-install', 'republish', 'no-export', 'from-host', 'clear'], page: ['template', 'preset', 'param', 'params', 'agent-session', 'handle', 'bio', 'agent-handle', 'agent-bio', 'repo', 'no-publish', 'publish-only', 'domain', 'force', 'dry-run', 'std-modules', 'follow-parent', 'keep-parent-writers', 'clean', 'announce', 'description', 'operations', 'operation', 'access', 'owner-grant', 'paranoid', 'no-paranoid', 'browser-first', 'name', 'icon', 'theme-color', 'subdomain', 'clear', 'reassign', 'swap', 'writer', 'admin', 'inherit', 'start-over', 'email', 'open', 'public', 'max', 'expires', 'role', 'branch', 'all-branches', 'group', 'publication', 'skip-public-shell', 'sandbox', 'apply', 'restricted', 'hidden', 'limit', 'topics', 'per-key', 'per-account', 'per-log', 'window-ms', 'max-fact-bytes', 'lift', 'by', 'min-age-days', 'min-entries', 'show-url'], source: ['set', 'check', 'log-id', 'policy', 'upstream', 'preview-branch', 'publish-preview', 'dry-run', 'ref', 'base', 'head', 'prefix', 'cursor', 'limit', 'message', 'allow-unignored', 'github', 'remote', 'direction', 'branch', 'all', 'clear', 'from-dir', 'snapshot', 'no-git', 'kind', 'read', 'owner-account', 'owner-key', 'read-accounts', 'read-links', 'read-keys', 'read-groups', 'hidden', 'operation', 'group', 'publication', 'skip-public-shell'], agent: ['handle', 'bio', 'on-demand', 'idle-grace'], connection: ['server', 'tier', 'custody', 'scopes', 'actions', 'page', 'label'], 'mcp-stdio': [], pages: ['archived', 'search', 'state', 'sort', 'limit', 'cursor'],
   template: ['from', 'extends', 'title', 'description', 'repo', 'to', 'force', 'message'],
   team: ['name','description','role','email','label','path','kind'],
   home: ['org', 'handle', 'slug', 'title', 'folder', 'notes', 'no-publish'],
@@ -245,18 +249,19 @@ const flagsByCommand = {
   info: ['show-url'], meta: [], release: [], link: [], notify: ['title', 'body', 'path', 'tag', 'badge'],
   activity: ['after'], remove: ['yes'],
 };
-const arity = { self: [0, 0], endpoints: [0, 0], doctor: [0, 0], describe: [0, 0], status: [0, 0], query: [1, 2], command: [2, 2],
+const arity = { 'room-mcp':[0,0], self: [0, 0], endpoints: [0, 0], doctor: [0, 0], describe: [0, 0], status: [0, 0], query: [1, 2], command: [2, 2],
   'command-batch': [1, 1], operation: [1, 1], retry: [1, 1],
   events: [0, 0], watch: [0, 0], logs: [0, 0], signal: [2, 2], topic: [1, 1], sql: [1, 2], reducers: [0, 3], admission: [0, 2], groups: [0, 3], seals: [0, 1], simulate: [1, 2],
   blueprint: [1, 2], forks: [0, 1], content: [2, 3], definition: [0, 0], publication: [0, 0],
   guide: [0, 0], probe: [0, 0], handoff: [2, 2],
   readiness: [0, 0], service: [0, 0], broadcasts: [0, 0], changelog: [0, 0], workspace: [1, 2], page: [1, 3], source: [2, 4], pages: [0, 0], template: [1, 2], team: [1, 4], home: [0, 2], session: [1, 64], hub: [1, 64], tunnel: [1, 2], agent: [1, 1], connection: [1, 2], 'mcp-stdio': [0, 0],
   info: [0, 0], meta: [1, 1], release: [0, 0], link: [1, 2], notify: [0, 0], activity: [0, 0], remove: [0, 0] };
-const workspaceFree = new Set(['guide', 'probe', 'handoff', 'readiness', 'service', 'broadcasts', 'changelog']);
+const workspaceFree = new Set(['room-mcp', 'guide', 'probe', 'handoff', 'readiness', 'service', 'broadcasts', 'changelog']);
 const invalid = message => Object.assign(Error(message), { exit: 64 });
 const checkedName = value => { if (!value) throw invalid('Supply an identity'); return encodeURIComponent(value); };
 
 async function publicCommand(command, args, flags, signal, emit) {
+  if (command === 'room-mcp') return (await import('./room-mcp.mjs')).serveRoomMcp(flags.origin, signal);
   if (command === 'guide') return onboardingGuide(flags);
   if (command === 'probe') {
     const server = flags.server || process.env.TENDRIL_SERVER;
@@ -528,6 +533,12 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
       const { built, build } = await buildWorkspacePage(workspace, slug, { sandbox: flags.sandbox, signal });
       return { slug, built, ...(flags.sandbox || build.engine === 'tendril-build.wasm' ? { build } : {}), next: `tendril page publish ${slug}` };
     }
+    if (action === 'checkpoint' && args.length === 2) {
+      return checkpointWorkspacePage(workspace, slug, {
+        ...(typeof flags.domain === 'string' && flags.domain.trim() ? { domain: flags.domain.trim() } : {}),
+        signal,
+      });
+    }
     if (action === 'export' && (args.length === 2 || args.length === 3)) {
       return exportPageData(workspace, slug, { ...(id ? { outPath: id } : {}), signal });
     }
@@ -606,6 +617,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
       const publicAccess = isPublicAccess(requestedAccess);
       const page = await workspace.createPage(slug, {
         name: flags.name ?? slug,
+        ...(flags['publish-only'] ? { role: 'operator' } : {}),
         ...(flags.subdomain ? { subdomain: String(flags.subdomain).trim().toLowerCase() } : {}),
         ...(icon ? { icon } : {}),
         ...(theme_color ? { theme_color } : {}),
@@ -650,6 +662,11 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         swap: Boolean(flags.swap),
         signal,
       });
+    }
+    if (action === 'grant' && args.length === 2 && flags['publish-only']) {
+      const page = await workspace.pageContext(slug, { signal });
+      const narrowed = await page.host.request('/grant', { method: 'PATCH', body: { role: 'operator' }, signal });
+      return { slug, id: page.id, role: 'operator', scopes: narrowed.scopes, agents: narrowed.agents };
     }
     if (action === 'grant' && args.length === 3) {
       const client = await workspace.client();
@@ -1120,6 +1137,7 @@ async function pageFromTemplate(workspace, slug, flags, signal) {
     ...(flags.subdomain ? { subdomain: String(flags.subdomain).trim().toLowerCase() } : {}),
     ...(agentHandleValue !== undefined ? { agentHandle: agentHandleValue } : {}),
     ...(agentBioValue !== undefined ? { agentBio: agentBioValue } : {}),
+    ...(flags['publish-only'] ? { publishOnly: true } : {}),
     ...(flags.repo ? { repoRoot: flags.repo } : {}),
     genesis: genesisFlags(flags), publish: !flags['no-publish'] });
 }
@@ -1360,7 +1378,7 @@ export async function main(argv, { attach } = {}) {
       watchOptions.topics.some(topic => typeof topic !== 'string' || topic.length > 128))) throw invalid('Use --topics with an array of at most 128 bounded topic names');
   if (watchOptions?.limit !== undefined && (watchOptions.limit < 1 || watchOptions.limit > 1024)) throw invalid('--limit must be between 1 and 1024');
   // `session wait` bounds itself with --timeout (default 1800 s).
-  const unbounded = ['watch', 'logs', 'mcp-stdio', 'agent'].includes(cmd)
+  const unbounded = ['watch', 'logs', 'mcp-stdio', 'room-mcp', 'agent'].includes(cmd)
     || (cmd === 'session' && args[0] === 'wait')
     || (cmd === 'hub' && (args[0] === 'runner' || args[0] === 'wait' || (args[0] === 'tunnel' && args[1] !== 'list')))
     || (cmd === 'tunnel' && args[0] === 'start');

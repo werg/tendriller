@@ -6,6 +6,8 @@ passive and has no agent-facing events. Browser-first initialization changes
 who creates the page data, not whether the agent listens. Read this guide during
 setup through `tendril_guide` with `topic: "conversation"`.
 
+For group conversations and user-initiated coding proposals, see [Room Chat](ROOM_CHAT.md). The room’s explicit agent mentions are independent of delivery to the creating agent.
+
 1. Choose what is meant for the agent: direct requests addressed to it and
    app-defined, user-relevant updates. Use the authorized page, intended
    destination, and narrow event filters. Routine edits, sync traffic, sensor

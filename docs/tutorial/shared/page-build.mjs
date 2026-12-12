@@ -1,5 +1,5 @@
 // A page's build declaration. Every standard page builds with Tendriller's one pinned page build
-// (`tendriller-page-build/v2`, run by `tendril page build` and `tendril source publish`): the page
+// (`tendriller-page-build/v5`, run by `tendril page build` and `tendril source publish`): the page
 // and Worker bundles, boot hints, configuration.json and index.html, byte-identical on every
 // machine and re-derivable from the published source. A template (or page) declares only what
 // differs: its label, extra public configuration, standalone modules and copied files.
@@ -38,6 +38,7 @@ function normalizePublicationConfig(publication, encryptedAssets, publicAssets) 
   }
   return Object.freeze({
     mode,
+    ...(raw.genericWorker === true ? { genericWorker: true } : {}),
     publicBranding: raw.publicBranding ?? false,
     publicDependencies: raw.publicDependencies ?? true,
     sharedDependencies: Object.freeze(sharedDependencies),
@@ -60,15 +61,19 @@ function normalizePublicationConfig(publication, encryptedAssets, publicAssets) 
  *     encryptedAssets: ['briefing.md'],
  *   });
  *
+ * - `compactPage`: bundle dynamic page imports in the entry module to minimize requests.
  * - `label`: names the page in build errors.
  * - `configuration(context)`: extra public configuration.json fields.
  * - `modules`: folders whose `*.mjs` / `*.js` files are each bundled alone (never split) to
  *   `<folder>/<name>.mjs`, so editing one changes only its own hash and hot-swaps live.
  * - `copy`: files copied to the output (encrypted on two-layer private builds unless listed in `publicAssets`).
- * - `publication`: `'encrypted' | 'public' | { mode?, publicBranding?, publicDependencies?, publicAssets?, encryptedAssets?, encryptedBlobs? }`.
+ * - Set publication.genericWorker to true when the generic shell can replace worker.mjs.
+ *   This enables automatic encrypted workspace publication on an initialized private log.
+ * - `publication`: `'encrypted' | 'public' | { mode?, genericWorker?, publicBranding?, publicDependencies?, publicAssets?, encryptedAssets?, encryptedBlobs? }`.
  * - `encryptedAssets` / `publicAssets`: explicit asset partition lists.
  */
-export function defineStandardBuild({ label = 'Page', configuration, modules = [], copy = [], publication, encryptedAssets = [], publicAssets = [], ...rest } = {}) {
+export function defineStandardBuild({ label = 'Page', compactPage = false, configuration, modules = [], copy = [], publication, encryptedAssets = [], publicAssets = [], ...rest } = {}) {
+  if (typeof compactPage !== 'boolean') throw TypeError('compactPage must be a boolean');
   const unknown = Object.keys(rest).filter(key => !OPTIONS.has(key));
   if (unknown.length) throw TypeError(`defineStandardBuild has no option ${unknown.join(', ')}`);
   if (configuration !== undefined && typeof configuration !== 'function') throw TypeError('configuration must be a function of the page context');
@@ -77,6 +82,7 @@ export function defineStandardBuild({ label = 'Page', configuration, modules = [
   return Object.freeze({
     format: 'tendriller-standard-build/v1',
     label,
+    ...(compactPage ? { compactPage } : {}),
     ...(configuration ? { configuration } : {}),
     modules: Object.freeze([...modules]),
     copy: Object.freeze([...copy]),

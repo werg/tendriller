@@ -177,8 +177,17 @@ export function logReleaseHistory(app, branch = 'main') {
   if (!view) return [];
   const out = [];
   let last = null;
-  for (let height = 1; height <= view.height; height++) {
-    const release = view.at(height).registers.releases?.get(branch) ?? null;
+  // Walk distinct verified register snapshots, not the milliseconds between receipts.
+  const snapshots = [];
+  for (let end=view.latestTimeMs; end>=0;) {
+    const current=view.atTime(end).registers;
+    snapshots.push(current);
+    let lo=0, hi=end;
+    while (lo<hi) { const mid=Math.floor((lo+hi)/2); if(view.atTime(mid).registers===current) hi=mid; else lo=mid+1; }
+    end=lo-1;
+  }
+  for (const registers of snapshots.reverse()) {
+    const release = registers.releases?.get(branch) ?? null;
     if (release !== null && (last === null || release.treeRoot !== last.treeRoot || release.entry !== last.entry || release.author !== last.author)) {
       out.push({ revision: out.length + 1, treeRoot: release.treeRoot, entry: release.entry, files: Object.fromEntries(Object.entries(release.files).map(([path, f]) => [path, { hash: f.hash, size: f.size, type: f.type }])), author: release.author });
     }

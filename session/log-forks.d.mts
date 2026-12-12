@@ -32,7 +32,7 @@ export interface ForkSeed {
   }>>;
 }
 /** A place in a log's family commands: per public domain, the last settled one taken. */
-export type FamilyPlace = Readonly<Record<string, { readonly height: number; readonly position: number }>>;
+export type FamilyPlace = Readonly<Record<string, { readonly receivedAtMs: number; readonly factId: string }>>;
 export interface SealedForkSeed { readonly v: 1; readonly key: unknown; readonly iv: string; readonly ct: Uint8Array }
 type LogIdentity = { readonly publicKeyHex: string; readonly wrapPublicKey: Uint8Array; readonly wrapSecretKey: Uint8Array };
 export declare function captureForkSeed(app: LogApplicationSession, options?: { readonly starter?: 'state' | 'clean'; readonly parentUrl?: string | null }): Promise<ForkSeed>;
@@ -45,7 +45,7 @@ export declare function seedForkLog(app: LogApplicationSession, store: unknown, 
 }): Promise<{ readonly seeded: readonly string[]; readonly finish?: () => Promise<void> }>;
 export declare function familyPlace(app: LogApplicationSession): FamilyPlace;
 /** The genesis `origin` of a copy made from `seed`: its parent and fork family. */
-export declare function forkOrigin(seed: ForkSeed): Promise<{ readonly parentLogId: string; readonly familyRootLogId?: string; readonly parentHeight: 0; readonly bootstrapDerivationHash: string; readonly forkMode: 'clean-fork' }>;
+export declare function forkOrigin(seed: ForkSeed): Promise<{ readonly parentLogId: string; readonly familyRootLogId?: string; readonly parentThroughMs: 0; readonly bootstrapDerivationHash: string; readonly forkMode: 'clean-fork' }>;
 export type FamilyImportResult = { readonly factId: string; readonly ok: true; readonly known: boolean } | { readonly factId: string; readonly ok: false; readonly code: string; readonly reason: string };
 /** Admit another family page's signed commands; `admitAuthors` first admits a refused author as a writer. */
 export declare function importFamily(app: LogApplicationSession, facts: readonly unknown[], options?: { readonly admitAuthors?: boolean }): Promise<readonly FamilyImportResult[]>;

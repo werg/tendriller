@@ -1,3 +1,4 @@
+import { releaseAnonymousCreation, reopenAnonymousCreation, reserveAnonymousCreation } from './creation-gate';
 /** Explicit page-host lifecycle and the filtered Chronolog participant transport. */
 import { setProcDeadline } from './proc-deadlines';
 import { announceFork, announcedForks } from './page-forks';
@@ -14,8 +15,8 @@ import { pointers } from './files';
 import { HttpError, intParam, json, readJson } from './http';
 import { newPageKey, sha256Hex } from './ids';
 import { serviceDescriptor } from './descriptor';
-import { authenticateAgent, hasAgentScope, localAgentGrant, requireAgentScope, type AgentPrincipal } from './access';
-import { isCustomAgentProfile, pageAgents, requireValidPageAgentHandle, setPageAgentProfile } from './agent-grants';
+import { agentScopes, authenticateAgent, hasAgentScope, isParticipantGrant, localAgentGrant, requireAgentScope, scopesForAgentRole, type AgentPrincipal } from './access';
+import { closeAgentSockets, isCustomAgentProfile, notifyAgentHub, notifyRosterChanged, operatorAgents, pageAgents, requireValidPageAgentHandle, setPageAgentProfile, writeLocalGrant } from './agent-grants';
 import { closeAllHubSubscribers } from './hub-streams';
 import { onboardingDescriptor } from './onboarding';
 import { publicBase } from './urls';
@@ -48,6 +49,37 @@ export async function handleAgent(t: Tendril, req: Request, url: URL): Promise<R
     const body = await readJson(req, 4096);
     return json(setPageAgentProfile(t, principal.agentId, body));
   }
+  if (rest === 'grant' && method === 'PATCH') {
+    const body = await readJson(req, 4096);
+    const requested = body.scopes !== undefined ? agentScopes(body.scopes) : scopesForAgentRole(body.role);
+    if (requested.some(scope => !principal.scopes.includes(scope))) {
+      throw new HttpError(403, 'forbidden', 'An agent can only narrow its own grant scopes on a page, never expand them.');
+    }
+    const existing = localAgentGrant(t, principal.agentId);
+    if (!existing) throw new HttpError(404, 'not_found', 'No such granted page');
+    const previousPrimary = t.db.get<string | null>('primary_agent_id', null);
+    const updated = t.transaction(() => {
+      const next = writeLocalGrant(t, existing.agent_id, existing.handle, existing.bio, existing.public_key, existing.wrap_key, requested, existing.granted_by as 'creator' | 'owner');
+      addActivity(t, { kind: 'agent_grant', summary: `@${existing.handle} narrowed its grant to ${requested.includes('participants:connect') ? 'participant' : 'operator/publisher'}`, by: `agent:${principal.agentId}` });
+      return next;
+    });
+    try {
+      await t.env.ACCOUNTS.prepare('UPDATE agent_grants SET scopes=?, revision=? WHERE agent_id=? AND page_id=?')
+        .bind(JSON.stringify(updated.scopes), updated.revision, existing.agent_id, t.tid).run();
+    } catch (error) {
+      t.transaction(() => {
+        if (localAgentGrant(t, existing.agent_id)?.revision !== updated.revision) return;
+        writeLocalGrant(t, existing.agent_id, existing.handle, existing.bio, existing.public_key, existing.wrap_key, existing.scopes, existing.granted_by as 'creator' | 'owner');
+        if (previousPrimary) t.db.set('primary_agent_id', previousPrimary);
+        else t.db.del('primary_agent_id');
+      });
+      throw error;
+    }
+    closeAgentSockets(t, existing.agent_id, 'Agent grant changed', updated.revision);
+    void notifyAgentHub(t, existing.agent_id, 'grant', { scopes: updated.scopes });
+    notifyRosterChanged(t);
+    return json({ agent_id: updated.agent_id, scopes: updated.scopes, revision: updated.revision, agents: pageAgents(t).agents });
+  }
   if (PEER_ROUTE.test(rest)) {
     requireAgentScope(principal, 'participants:connect');
     requireValidPageAgentHandle(t, principal.agentId);
@@ -55,10 +87,20 @@ export async function handleAgent(t: Tendril, req: Request, url: URL): Promise<R
     return handlePeers(t, req, url, rest, principal);
   }
   if (rest === 'setup/watch') return upgradeSetupWatch(t, req, principal);
-  // The page log as a granted agent sees it, and its device's sign-in attestation
+  // The page log as a granted agent sees it, and its device's sign-in attestation.
+  // Operator/publisher grants (`host:manage` / `publication:write`) can open & publish to the log without `participants:connect`.
   if (rest === 'log/page' || rest === 'log/attest' || rest === 'log/openLog' || rest === 'log/assets' || rest === 'log/bootstrap-release' || rest === 'log/definition' || rest === 'log/invite-email' || rest === 'log/home-seal' || /^log\/(?:home|roster)\/[a-zA-Z]+$/u.test(rest)) {
-    requireAgentScope(principal, 'participants:connect');
-    requireValidPageAgentHandle(t, principal.agentId);
+    const isParticipant = hasAgentScope(principal, 'participants:connect');
+    if (rest === 'log/assets' || rest === 'log/bootstrap-release') {
+      requireAgentScope(principal, 'publication:write');
+    } else if (rest === 'log/page') {
+      if (!isParticipant && !hasAgentScope(principal, 'host:read') && !hasAgentScope(principal, 'host:manage') && !hasAgentScope(principal, 'publication:write')) {
+        requireAgentScope(principal, 'participants:connect');
+      }
+    } else if (!isParticipant && !hasAgentScope(principal, 'host:manage') && !hasAgentScope(principal, 'publication:write')) {
+      requireAgentScope(principal, 'participants:connect');
+    }
+    if (isParticipant) requireValidPageAgentHandle(t, principal.agentId);
     return handleAgentLog(t, req, rest, {
       agentId: principal.agentId, manage: hasAgentScope(principal, 'host:manage'), publish: hasAgentScope(principal, 'publication:write'),
     });
@@ -103,8 +145,15 @@ async function tendrilInfo(t: Tendril, agentId?: string) {
     application: selectedApplication(t), configured: pageLogId(t) !== null,
     expires_at: t.expiresAt(), owner, owner_account_id: ownerId, version: pointers(t), meta: tendrilMeta(t), lifecycle: lifecycleSummary(t),
     primary_agent_id: roster.primary_agent_id,
-    ...(agentId ? { is_primary: roster.primary_agent_id === agentId, agent_handle: grant?.handle ?? null, agent_bio: grant?.bio ?? '', custom_handle: isCustomAgentProfile(t, agentId) } : {}),
+    ...(agentId ? {
+      is_primary: roster.primary_agent_id === agentId,
+      grant_role: grant ? (isParticipantGrant(grant.scopes) ? 'participant' as const : 'operator' as const) : null,
+      agent_handle: grant?.handle ?? null,
+      agent_bio: grant?.bio ?? '',
+      custom_handle: isCustomAgentProfile(t, agentId),
+    } : {}),
     agents: roster.agents,
+    operators: operatorAgents(t),
   };
 }
 export function tendrilMeta(t: Tendril) {
@@ -251,13 +300,13 @@ route("POST", /^release$/, async t => {
   if (t.db.one("SELECT 1 AS x FROM guest_accounts WHERE approved = 1")) {
     throw new HttpError(403, "forbidden", "A tendril with an approved guest cannot be released");
   }
-  if (!t.env.ACCOUNTS || !t.env.ADMISSION) throw new HttpError(503, "unavailable");
-  const admission = t.env.ADMISSION.get(t.env.ADMISSION.idFromName("global"));
-  const reopened = await admission.fetch(new Request("https://admission.internal/reopen", { method: "POST", headers: { "x-tendril-id": t.tid } }));
+  if (!t.env.ACCOUNTS) throw new HttpError(503, "unavailable");
+
+  const reopened = await reopenAnonymousCreation(t.env, t.tid);
   if (!reopened.ok) {
     if (reopened.status !== 404) return reopened;
     await reopened.body?.cancel();
-    const reserved = await admission.fetch(new Request("https://admission.internal/reserve", { method: "POST", headers: { "x-tendril-id": t.tid } }));
+    const reserved = await reserveAnonymousCreation(t.env, t.tid);
     if (!reserved.ok) return reserved;
     await reserved.body?.cancel();
   } else await reopened.body?.cancel();
@@ -266,7 +315,7 @@ route("POST", /^release$/, async t => {
       .bind(t.tid, owner).first();
     if (!row) throw new HttpError(409, "owner_changed", "Owner changed during release");
   } catch (err) {
-    const released = await admission.fetch(new Request("https://admission.internal/release", { method: "POST", headers: { "x-tendril-id": t.tid } }));
+    const released = await releaseAnonymousCreation(t.env, t.tid);
     await released.body?.cancel();
     throw err;
   }

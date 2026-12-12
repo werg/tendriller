@@ -45,9 +45,9 @@ function partitionableHost() {
     setOffline(tag, isOff) { if (isOff) offline.add(tag); else offline.delete(tag); },
     async open({ tag, account, role = 'guest', store = new MemoryBytesStore() }) {
       const page = await openLogPage({
-        base: PAGE_BASE, store, imports, topics, privateLog: true, fetch: makeFetch(tag), webSocket: false, syncIntervalMs: 0,
+        base: PAGE_BASE, store, imports, topics, privateLog: true, fetch: makeFetch(tag), webSocket: false, watermarkLagMs: 10, syncIntervalMs: 50,
         builtins: testBuiltins(),
-        pageInfo: async () => ({ logId, sequencerPublicKeyHex: seqIdentity.publicKeyHex, accountId: account, role }),
+        pageInfo: async () => ({ logId, notaryPublicKeyHex: seqIdentity.publicKeyHex, accountId: account, role }),
         attest: async deviceHex => service.issueJoinAttestation(logId, { deviceHex, accountId: account, issuedAtMs: Date.now() }),
         homeSeal: async () => null,
         inviteEmail: async () => null,

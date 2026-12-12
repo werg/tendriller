@@ -25,8 +25,8 @@ test('publishReducers: sources and a packed package bind through the owner\'s lo
   const { publishReducers, liveReducerState, logTopics } = await import('../lib/reducer-publish.mjs');
   const calls = [];
   const session = { extensions: { call: async (name, args) => { calls.push([name, ...args]); return { bound: 1, topics: {} }; } } };
-  assert.deepEqual(await publishReducers(session, { sources: { '@app/a': 'export default {};' }, topics: { a: { module: '@app/a', config: { dropped: true } } } }), { bound: 1, topics: {} });
-  assert.deepEqual(calls[0], ['log.bind', { sources: { '@app/a': 'export default {};' }, packages: [], topics: { a: { module: '@app/a' } } }]);
+  assert.deepEqual(await publishReducers(session, { sources: { '@app/a': 'export default {};' }, topics: { a: { module: '@app/a', config: { limit: 3 } } } }), { bound: 1, topics: {} });
+  assert.deepEqual(calls[0], ['log.bind', { sources: { '@app/a': 'export default {};' }, packages: [], topics: { a: { module: '@app/a', config: { limit: 3 } } } }]);
   calls.length = 0;
   const pkg = { specifier: '@app/p', ref: 'cas:sha256-' + 'a'.repeat(64), casNodes: [{ hash: 'b'.repeat(64), bytes: new Uint8Array([1]) }] };
   await publishReducers(session, { pkg, topics: { p: { module: '@app/p', export: 'reducer' } } });

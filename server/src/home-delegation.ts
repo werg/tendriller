@@ -9,7 +9,7 @@
 // a log takes against the source sequencer's signature. This file is what the host adds:
 //
 // - The page's route to those logs (`_tendril/log/home/<method>`, `_tendril/log/roster/<method>` on
-//   the page origin): `genesisOf`, `readExportedView` of the view and `takeoversOf`, forwarded to
+//   the page origin): `genesisOf`, `readExportedView` of the view, forwarded to
 //   Home's Durable Object, which answers only its own pages (a roster: only its team's pages). On a
 //   team's Home the roster route is served there, to the team's members and managing agents.
 // - Push: a page that follows Home or the roster subscribes with Home's object; after a new cut
@@ -40,24 +40,24 @@ import { TEAM_ROSTER_ALIAS, TEAM_ROSTER_VIEW, announceTeamRoster, ensureTeamRost
 /** The view Home publishes (session/log-home-delegation.mjs `HOME_DELEGATION_VIEW`). */
 export const HOME_DELEGATION_VIEW = 'delegation';
 /** The methods a page reaches Home's log and its team's roster log with. */
-const HOME_LOG_METHODS = new Set(['genesisOf', 'readExportedView', 'takeoversOf']);
+const HOME_LOG_METHODS = new Set(['genesisOf', 'readExportedView']);
 const LOG_ID_RE = /^[0-9a-f]{64}$/u;
 const FOLLOWERS_KEY = 'home_delegation_followers';
 const FOLLOWERS_MAX = 1024;
-/** The height of each source log's cut last pushed to followers: the next push carries what changed since. */
+/** The cutTimeMs of each source log's cut last pushed to followers: the next push carries what changed since. */
 const PUSHED_KEY = (logId: string) => `home_delegation_pushed:${logId}`;
 /** Pushes in flight at once (an object keeps six connections open; more would wait out their timeout queued). */
 const PUSH_CONCURRENCY = 6;
 /** How long a roster announce waits for its pushes before answering (its caller gives up after 20 s). */
 const PUSH_ANSWER_MS = 10_000;
 /**
- * The following pages a push did not move yet, by `<pageId> <sourceLogId>`: the cut height each
+ * The following pages a push did not move yet, by `<pageId> <sourceLogId>`: the cut cutTimeMs each
  * must reach (null: the latest), its failed tries and when it is retried next. Home's object alarm
  * keeps moving them (`retryBehindFollowers`) until every follower is current, so a removal reaches
  * every following page with nobody online.
  */
 const BEHIND_KEY = 'home_delegation_behind';
-type Behind = Record<string, { readonly height: number | null; readonly tries: number; readonly retryAt: number }>;
+type Behind = Record<string, { readonly cutTimeMs: number | null; readonly tries: number; readonly retryAt: number }>;
 /** The first retry of a page a push missed; each later one waits four times longer, up to an hour. */
 const BEHIND_RETRY_MS = 15_000;
 const BEHIND_RETRY_MAX_MS = 3_600_000;
@@ -69,7 +69,7 @@ const SUBSCRIBED_KEY = 'home_delegation_subscribed';
 
 interface DelegationRegisters {
   readonly delegations?: ReadonlyMap<string, { readonly maxRole: string }>;
-  readonly imports: ReadonlyMap<string, { readonly sourceLogId: string; readonly height: number; readonly cutTimeMs?: number; readonly grants?: ReadonlyMap<string, { readonly role: string; readonly expiresAtMs?: number }> }>;
+  readonly imports: ReadonlyMap<string, { readonly sourceLogId: string; readonly cutTimeMs: number; readonly grants?: ReadonlyMap<string, { readonly role: string; readonly expiresAtMs?: number }> }>;
 }
 
 /** The accounts the page log's delegations list now (their grants not lapsed). */
@@ -88,12 +88,12 @@ type FollowedAlias = 'home' | typeof TEAM_ROSTER_ALIAS;
 const FOLLOWED: readonly FollowedAlias[] = ['home', TEAM_ROSTER_ALIAS];
 
 /** The page's delegation under `alias` (Home's list, `home`; the team's roster, `roster`), as Home's access sheet shows it. */
-export function delegationSummary(regs: unknown, alias: FollowedAlias): { sourceLogId: string; maxRole: string; height: number; cutTimeMs: number | null; grants: number } | null {
+export function delegationSummary(regs: unknown, alias: FollowedAlias): { sourceLogId: string; maxRole: string; cutTimeMs: number; grants: number } | null {
   const r = regs as DelegationRegisters;
   const d = r.delegations?.get(alias);
   const imp = r.imports.get(alias);
   if (!d || !imp) return null;
-  return { sourceLogId: imp.sourceLogId, maxRole: d.maxRole, height: imp.height, cutTimeMs: imp.cutTimeMs ?? null, grants: imp.grants?.size ?? 0 };
+  return { sourceLogId: imp.sourceLogId, maxRole: d.maxRole, cutTimeMs: imp.cutTimeMs, grants: imp.grants?.size ?? 0 };
 }
 
 /**
@@ -161,7 +161,6 @@ function homeSource(t: Tendril, home: { tendrilId: string }): DelegationSource {
   };
   return {
     genesisOf: logId => call('genesisOf', [logId]),
-    takeoversOf: logId => call('takeoversOf', [logId]),
     readExportedView: (logId, viewName, options) => call('readExportedView', options === undefined ? [logId, viewName] : [logId, viewName, options]),
   } as DelegationSource;
 }
@@ -171,7 +170,6 @@ function localSource(t: Tendril): DelegationSource {
   const service = logServiceHost(t).service;
   return {
     genesisOf: logId => service.genesisOf(logId),
-    takeoversOf: logId => service.takeoversOf(logId),
     readExportedView: (logId, viewName, options) => service.readExportedView(logId, viewName, options),
   } as DelegationSource;
 }
@@ -312,11 +310,11 @@ async function pushToFollowers(t: Tendril, sourceLogId: string, viewName: string
   // The cut the publish changed when it is known (followers that were current hold it), else the one pushed last
   const since = changedFrom ?? t.db.get<number | null>(PUSHED_KEY(sourceLogId), null);
   let changes: string | undefined;
-  let height: number | null = null;
+  let cutTimeMs: number | null = null;
   try {
     const read = since === null ? null : await readViewChanges(service, sourceLogId, viewName, since);
-    height = read?.pages[0]?.height ?? (await service.readExportedView(sourceLogId, viewName, { limit: 1 })).height;
-    const wire = read && height > since! ? logWire.encode(read) : '';
+    cutTimeMs = read?.pages[0]?.cutTimeMs ?? (await service.readExportedView(sourceLogId, viewName, { limit: 1 })).cutTimeMs;
+    const wire = read && cutTimeMs > since! ? logWire.encode(read) : '';
     if (wire && wire.length <= PUSH_CHANGES_MAX_BYTES) changes = wire;
   } catch { /* no cut held, or the last pushed one is gone: each page reads what it needs */ }
   // Every follower is behind until its push lands: recorded first, so an object that stops mid-push retries the rest
@@ -324,17 +322,17 @@ async function pushToFollowers(t: Tendril, sourceLogId: string, viewName: string
   const behind = t.db.get<Behind>(BEHIND_KEY, {});
   for (const f of followers) {
     const held = behind[`${f.pageId} ${sourceLogId}`];
-    behind[`${f.pageId} ${sourceLogId}`] = { height: Math.max(held?.height ?? 0, height ?? 0) || null, tries: held?.tries ?? 0, retryAt: now + BEHIND_RETRY_MS };
+    behind[`${f.pageId} ${sourceLogId}`] = { cutTimeMs: Math.max(held?.cutTimeMs ?? 0, cutTimeMs ?? 0) || null, tries: held?.tries ?? 0, retryAt: now + BEHIND_RETRY_MS };
   }
   t.db.set(BEHIND_KEY, behind);
   t.scheduleAlarm();
-  if (height !== null) t.db.set(PUSHED_KEY(sourceLogId), height);
+  if (cutTimeMs !== null) t.db.set(PUSHED_KEY(sourceLogId), cutTimeMs);
   await moveFollowers(t, followers.map(f => `${f.pageId} ${sourceLogId}`), changes);
 }
 
 /**
  * Ask following pages (`<pageId> <sourceLogId>` keys of the behind record) to move, six at a time,
- * then settle the record: a page that moved to its height (or that follows no more, or whose own
+ * then settle the record: a page that moved to its cutTimeMs (or that follows no more, or whose own
  * members move it: a paranoid page, or one without central access) is no longer behind; one that
  * failed is retried later, each time four times later, up to an hour.
  */
@@ -345,14 +343,14 @@ async function moveFollowers(t: Tendril, keys: readonly string[], changes?: stri
   await Promise.all(Array.from({ length: Math.min(PUSH_CONCURRENCY, queue.length) }, async () => {
     for (let key = queue.shift(); key; key = queue.shift()) {
       const [pageId, sourceLogId] = key.split(' ') as [string, string];
-      const target = behind[key]!.height;
+      const target = behind[key]!.cutTimeMs;
       // A page that is gone (404) follows no more
-      const res: { following?: boolean; height?: number } | null = await internal<{ following?: boolean; height?: number }>(t, pageId, 'advance', { sourceLogId, from: t.tid, ...(changes ? { changes } : {}) })
+      const res: { following?: boolean; cutTimeMs?: number } | null = await internal<{ following?: boolean; cutTimeMs?: number }>(t, pageId, 'advance', { sourceLogId, from: t.tid, ...(changes ? { changes } : {}) })
         .catch(error => (error instanceof HttpError && error.status === 404 ? { following: false } : null));
       if (res === null) failed.add(key);
       else {
         if (res.following === false) gone.add(pageId);
-        if (res.height === undefined || target === null || res.height >= target) reached.set(key, res.height ?? Infinity);
+        if (res.cutTimeMs === undefined || target === null || res.cutTimeMs >= target) reached.set(key, res.cutTimeMs ?? Infinity);
         else failed.add(key);
       }
     }
@@ -360,7 +358,7 @@ async function moveFollowers(t: Tendril, keys: readonly string[], changes?: stri
   // Pushes that landed meanwhile may have changed the record: settle against the stored one
   const now = t.now();
   const latest = t.db.get<Behind>(BEHIND_KEY, {});
-  for (const [key, height] of reached) if (latest[key] && height >= (latest[key]!.height ?? 0)) delete latest[key];
+  for (const [key, cutTimeMs] of reached) if (latest[key] && cutTimeMs >= (latest[key]!.cutTimeMs ?? 0)) delete latest[key];
   for (const key of failed) {
     const held = latest[key];
     if (held) latest[key] = { ...held, tries: held.tries + 1, retryAt: now + Math.min(BEHIND_RETRY_MS * 4 ** Math.min(held.tries, 8), BEHIND_RETRY_MAX_MS) };
@@ -405,7 +403,7 @@ export function scheduleHomeDelegationPush(t: Tendril, changedFrom: number | nul
  * Home's own log to it (as Home's central keyring) and push it to every page that follows it, so a
  * departure takes effect with no device online. The answer waits for the pushes up to a bound.
  */
-export async function teamRosterChanged(t: Tendril): Promise<{ logId: string | null; height?: number; published: boolean; since?: number | null }> {
+export async function teamRosterChanged(t: Tendril): Promise<{ logId: string | null; cutTimeMs?: number; published: boolean; since?: number | null }> {
   const out = await publishTeamRoster(t);
   if (!out) return { logId: null, published: false };
   if (out.published) {
@@ -463,7 +461,7 @@ function scheduleSubscribe(t: Tendril, sources: string): void {
  * page; its members move it as they open). Answers `{ following }` (whether the page follows
  * either) so Home forgets pages that stopped.
  */
-export async function advanceFollowedLog(t: Tendril, sourceLogId: unknown, source?: DelegationSource, relayedBy?: string, pushed?: DelegationChanges): Promise<{ following: boolean; height?: number }> {
+export async function advanceFollowedLog(t: Tendril, sourceLogId: unknown, source?: DelegationSource, relayedBy?: string, pushed?: DelegationChanges): Promise<{ following: boolean; cutTimeMs?: number }> {
   if (typeof sourceLogId !== 'string' || !LOG_ID_RE.test(sourceLogId)) throw new HttpError(400, 'bad_request', 'sourceLogId');
   const regs = await pageLogRegisters(t);
   if (regs === null) return { following: false };
@@ -482,6 +480,6 @@ export async function advanceFollowedLog(t: Tendril, sourceLogId: unknown, sourc
     from = homeSource(t, ours ? home! : { tendrilId: relayedBy! });
   }
   // What a push carries is checked like any relayed cut: the log takes it only against the source sequencer's signed root
-  const height = await advanceDelegationAsKeyring(t, secret, alias, from, pushed);
-  return { following, ...(height !== null ? { height } : {}) };
+  const cutTimeMs = await advanceDelegationAsKeyring(t, secret, alias, from, pushed);
+  return { following, ...(cutTimeMs !== null ? { cutTimeMs } : {}) };
 }

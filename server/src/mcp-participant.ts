@@ -379,6 +379,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
   }
   const conn = t.db.one<McpConnectionRow>('SELECT * FROM mcp_connections WHERE grant_id=?', principal.grant);
   if (!conn) throw new HttpError(404, 'application_not_connected', 'This page is not connected to this OAuth grant.');
+  const authorizedAt = t.now();
   await refuseParanoidPage(t);
   const caps = readStoredCapabilities(conn);
   /** A tool that names its own topic, command or SQL: refused past an owner's approved queries or commands. */
@@ -408,7 +409,6 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
   // Preserve the trusted admission decision across OAuth checks and serialized work.
   // A grant that expires or is revoked while this call waits must not turn an
   // already-admitted complimentary call into billable usage.
-  const authorizedAt = t.now();
   const ent = await getAccountEntitlements(t.env, principal.account, authorizedAt);
   const mcpComplimentary = Boolean(ent.premiumGrant);
   const mcpCheck = canConsumeMcpCall(ent);
@@ -609,7 +609,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
             partIndex,
             author: c.authorHex,
             authorTimeMs: c.authorTimeMs,
-            settledAtMs: c.statementTimeMs,
+            settledAtMs: c.receivedAtMs,
             topic: part.topic,
             command: invoked?.command ?? part.command ?? null,
             input: invoked ? invoked.arguments ?? null : part.input ?? null,

@@ -45,7 +45,7 @@ export const UNIFIED_EXECUTORS = {
       const res = await fetch(`${origin}/_tendril/log/capabilities`);
       const cap = res.ok ? await res.json() : null;
       const capOk = res.status === 200 && cap?.tier === 'worker' && cap?.hosting === 'persistent' && Array.isArray(cap?.methods);
-      // Verify live LogService info RPC responds with a valid sequencer key and clock.
+      // Verify live LogService info RPC responds with a valid notary key and clock.
       let infoOk = false;
       if (capOk) {
         const infoRes = await fetch(`${origin}/_tendril/log/info`, {
@@ -55,8 +55,8 @@ export const UNIFIED_EXECUTORS = {
         });
         if (infoRes.ok) {
           const parsed = await infoRes.json().catch(() => null);
-          const seqKey = parsed?.result?.sequencerPublicKeyHex;
-          infoOk = typeof seqKey === 'string' && /^[0-9a-f]{3904}$/u.test(seqKey) && Number.isFinite(parsed?.result?.nowMs);
+          const notaryKey = parsed?.result?.notaryPublicKeyHex;
+          infoOk = typeof notaryKey === 'string' && /^[0-9a-f]{3904}$/u.test(notaryKey) && Number.isFinite(parsed?.result?.nowMs);
         }
       }
       sample(runtime, 'log.reconcile', Date.now() - started);

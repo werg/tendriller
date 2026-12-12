@@ -280,3 +280,13 @@ The SDK accounted for 6,035,040 bytes of the v3 output. The elapsed times
 exclude output hashing, upload, service latency and browser startup.
 Other tests were running on the same machine, so use the raw JSON samples
 to compare repeated local runs before drawing conclusions about latency.
+
+## Published Desktop
+
+Run `node scripts/bench/desktop.mjs https://YOUR-DESKTOP/` for a guest-accessible
+Desktop. This separate probe starts a fresh Chromium context, opens the private
+Python shell and checks two different answers before exiting. It measures time
+to the Python prompt and then each expression separately. The prompt appears
+before the interpreter bytes are needed. Counts include all getContent requests
+from that context during each interval, including unrelated room activity.
+Compare several runs on the same connection and record the publication version.

@@ -1,6 +1,8 @@
+import { enforcePreDoQuota } from './do-quotas';
+import { cancelAnonymousCreation, releaseAnonymousCreation, reserveAnonymousCreation } from './creation-gate';
 /** Account-level maintenance agents: self-chosen @handle + bio, credentials, page grants, and service-origin agent API. */
 import type { Env } from './env';
-import { AGENT_HEADER, AGENT_SCOPES, AGENT_SCOPES_HEADER, agentScopes, type AgentScope } from './access';
+import { AGENT_HEADER, AGENT_SCOPES, AGENT_SCOPES_HEADER, agentScopes, scopesForAgentRole, type AgentGrantRole, type AgentScope } from './access';
 import { AGENT_HANDLE_RE, AGENT_PUBLIC_KEY_RE, AGENT_WRAP_KEY_RE, validAgentBio, validAgentHandle } from './agent-grants';
 import { HttpError, isPlainObject, json, readJson } from './http';
 import { AGENT_ID_RE, AGENT_TOKEN_RE, newAgentId, newAgentToken, newTendrilId, randomB32, sha256Hex, TENDRIL_ID_RE } from './ids';
@@ -202,7 +204,10 @@ export async function routeAgentApi(req: Request, env: Env, url: URL): Promise<R
     if (!agent.scopes) throw new HttpError(404, 'not_found', 'No such granted page');
     const lifecycle = await agentPageLifecycle(env, req, page[1], page[2] ?? '', agent);
     if (lifecycle) return lifecycle;
-    return forwardToPage(env, req, url, page[1], safeDecode(page[2] ?? ''), agent);
+    const rest = safeDecode(page[2] ?? '');
+    const deleting = req.method === 'DELETE' && /^(?:subdomain|links\/[^/]+)?$/.test(rest);
+    if (!deleting && rest !== 'release') await enforcePreDoQuota(env, page[1]);
+    return forwardToPage(env, req, url, page[1], rest, agent);
   }
   return null;
 }
@@ -468,7 +473,7 @@ async function createAgentPage(req: Request, env: Env, agent: GrantedAgent): Pro
   if (env.CREATE_RATE && !(await env.CREATE_RATE.limit({ key: 'agent:' + agent.id })).success)
     throw new HttpError(429, 'rate_limited', 'Creation rate limit reached');
   const input = await body(req, 64 * 1024);
-  for (const key of Object.keys(input)) if (!['name', 'mode', 'application', 'subdomain', 'semantic_subdomain', 'icon', 'theme_color', 'slug', 'agent_handle', 'agent_bio'].includes(key))
+  for (const key of Object.keys(input)) if (!['name', 'mode', 'role', 'scopes', 'application', 'subdomain', 'semantic_subdomain', 'icon', 'theme_color', 'slug', 'agent_handle', 'agent_bio'].includes(key))
     throw new HttpError(400, 'bad_request', `Unknown page field ${key}`);
   if (input.name !== undefined && (typeof input.name !== 'string' || input.name.length > 200)) throw new HttpError(400, 'bad_request', 'name must be a string');
   if (input.subdomain !== undefined && typeof input.subdomain !== 'string') throw new HttpError(400, 'invalid_subdomain', 'subdomain must be a string');
@@ -491,7 +496,8 @@ async function createAgentPage(req: Request, env: Env, agent: GrantedAgent): Pro
     }
     requestedSubdomain = await validateSubdomainForNewPage(env, claimed, input.subdomain);
   }
-  const { subdomain: _ignoredSubdomain, semantic_subdomain: wantSemanticSubdomain, slug: pageSlug, agent_handle: rawPageHandle, agent_bio: rawPageBio, ...createPayload } = input;
+  const { subdomain: _ignoredSubdomain, semantic_subdomain: wantSemanticSubdomain, slug: pageSlug, agent_handle: rawPageHandle, agent_bio: rawPageBio, role: rawGrantRole, scopes: rawGrantScopes, ...createPayload } = input;
+  const creatorScopes = rawGrantScopes !== undefined ? agentScopes(rawGrantScopes) : scopesForAgentRole(rawGrantRole);
   const hasCustomPageHandle = rawPageHandle !== undefined && rawPageHandle !== null && String(rawPageHandle).trim() !== '';
   const pageAgentHandle = hasCustomPageHandle ? validAgentHandle(rawPageHandle) : validAgentHandle(agent.handle);
   const pageAgentBio = rawPageBio !== undefined ? validAgentBio(rawPageBio) : agent.bio;
@@ -506,15 +512,15 @@ async function createAgentPage(req: Request, env: Env, agent: GrantedAgent): Pro
       const id = newTendrilId(), now = Date.now();
       const collidesSub = await env.ACCOUNTS.prepare('SELECT 1 FROM page_subdomains WHERE subdomain = ?').bind(id).first().catch(() => null);
       if (collidesSub) continue;
-      const admission = env.ADMISSION.get(env.ADMISSION.idFromName('global'));
-      const allowed = await admission.fetch(new Request('https://admission.internal/reserve', { method: 'POST', headers: { 'x-tendril-id': id } }));
+
+      const allowed = await reserveAnonymousCreation(env, id);
       if (!allowed.ok) return allowed;
       await allowed.body?.cancel();
       let indexed = false;
       const cancel = async () => {
         try { if (indexed) await env.ACCOUNTS.prepare('DELETE FROM tendrils WHERE id = ?').bind(id).run(); }
         finally {
-          const cancelled = await admission.fetch(new Request('https://admission.internal/cancel', { method: 'POST', headers: { 'x-tendril-id': id } }));
+          const cancelled = await cancelAnonymousCreation(env, id);
           await cancelled.body?.cancel();
         }
       };
@@ -530,6 +536,7 @@ async function createAgentPage(req: Request, env: Env, agent: GrantedAgent): Pro
           method: 'POST',
           headers: {
             'x-tendril-id': id, 'Content-Type': 'application/json', [AGENT_HEADER]: agent.id,
+            [AGENT_SCOPES_HEADER]: creatorScopes.join(' '),
             'x-tendril-agent-handle': pageAgentHandle, 'x-tendril-agent-bio': encodeURIComponent(pageAgentBio),
             ...(customPageProfile ? { 'x-tendril-agent-custom-profile': '1' } : {}),
             'x-tendril-agent-key': agent.public_key, 'x-tendril-agent-wrap-key': agent.wrap_key,
@@ -585,7 +592,7 @@ async function createAgentPage(req: Request, env: Env, agent: GrantedAgent): Pro
       }
       created = true;
       if (claimed) {
-        const released = await admission.fetch(new Request('https://admission.internal/release', { method: 'POST', headers: { 'x-tendril-id': id } }));
+        const released = await releaseAnonymousCreation(env, id);
         await released.body?.cancel();
       }
       return json(result, 201);
@@ -679,12 +686,13 @@ async function pageGrantCall(env: Env, pageId: string, path: 'put' | 'delete' | 
   throw new HttpError(response.status, error.code ?? 'unavailable', error.message);
 }
 
-export async function setAgentGrant(env: Env, accountId: string, agentId: string, pageId: string, granted: boolean): Promise<void> {
+export async function setAgentGrant(env: Env, accountId: string, agentId: string, pageId: string, granted: boolean, options?: { role?: AgentGrantRole; scopes?: AgentScope[] }): Promise<void> {
   const agent = await ownedAgent(env, accountId, agentId);
   if (!TENDRIL_ID_RE.test(pageId) || !await env.ACCOUNTS.prepare("SELECT 1 FROM tendrils WHERE id=? AND owner_account=? AND state='active'").bind(pageId, accountId).first())
     throw new HttpError(404, 'not_found', 'No such page');
+  const nextScopes = options?.scopes ? agentScopes(options.scopes) : scopesForAgentRole(options?.role);
   const res = granted
-    ? await pageGrantCall(env, pageId, 'put', { agentId, handle: agent.handle, bio: agent.bio, publicKey: agent.public_key, wrapKey: agent.wrap_key, scopes: [...AGENT_SCOPES] }, accountId)
+    ? await pageGrantCall(env, pageId, 'put', { agentId, handle: agent.handle, bio: agent.bio, publicKey: agent.public_key, wrapKey: agent.wrap_key, scopes: nextScopes }, accountId)
     : await pageGrantCall(env, pageId, 'delete', { agentId }, accountId);
   await res.body?.cancel();
 }

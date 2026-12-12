@@ -14,18 +14,75 @@ import xtermCss from '@xterm/xterm/css/xterm.css';
 
 const XTERM_STYLE_ID = 'tendriller-xterm-css';
 
+const DARK_XTERM_THEME = {
+  background: '#08100d',
+  foreground: '#eef3ef',
+  cursor: '#6ed39f',
+  cursorAccent: '#08100d',
+  selectionBackground: 'rgba(110, 211, 159, 0.28)',
+  black: '#0c1612',
+  red: '#f07b4d',
+  green: '#6ed39f',
+  yellow: '#f3b544',
+  blue: '#60a5fa',
+  magenta: '#c084fc',
+  cyan: '#38bdf8',
+  white: '#f3efe4',
+  brightBlack: '#6e867a',
+  brightRed: '#fda4af',
+  brightGreen: '#86efac',
+  brightYellow: '#fcd34d',
+  brightBlue: '#93c5fd',
+  brightMagenta: '#d8b4fe',
+  brightCyan: '#67e8f9',
+  brightWhite: '#ffffff',
+};
+
+const LIGHT_XTERM_THEME = {
+  background: '#fcfaf3',
+  foreground: '#17251f',
+  cursor: '#165c43',
+  cursorAccent: '#fcfaf3',
+  selectionBackground: 'rgba(22, 92, 67, 0.2)',
+  black: '#17251f',
+  red: '#c2410c',
+  green: '#165c43',
+  yellow: '#9a5b00',
+  blue: '#1d4ed8',
+  magenta: '#7e22ce',
+  cyan: '#0e7490',
+  white: '#475569',
+  brightBlack: '#64748b',
+  brightRed: '#dc2626',
+  brightGreen: '#15803d',
+  brightYellow: '#b45309',
+  brightBlue: '#2563eb',
+  brightMagenta: '#9333ea',
+  brightCyan: '#0891b2',
+  brightWhite: '#0f172a',
+};
+
+function isLightMode(doc) {
+  return doc?.documentElement?.dataset?.theme === 'light';
+}
+
 function ensureXtermStyles(doc) {
   if (!doc?.head || doc.getElementById(XTERM_STYLE_ID)) return;
   const style = doc.createElement('style');
   style.id = XTERM_STYLE_ID;
   style.textContent = `${xtermCss}
 .xt-wrap{display:flex;flex-direction:column;height:100%;min-height:0;background:#08100d;position:relative;cursor:text}
+:root[data-theme=light] .xt-wrap{background:#fcfaf3}
 .xt-wrap.xt-drop-active{outline:2px dashed #6ed39f;outline-offset:-3px}
-.xt-host{position:relative;flex:1;min-height:0;overflow:hidden;padding:10px 12px}
+:root[data-theme=light] .xt-wrap.xt-drop-active{outline-color:#165c43}
+/* FitAddon reads the entire computed host size, including border-box padding. */
+.xt-host{position:relative;flex:1;min-height:0;overflow:hidden;margin:10px 12px}
 .xt-host .xterm{height:100%}
 .xt-host .xterm-viewport{scrollbar-width:thin;scrollbar-color:rgba(110,211,159,.28) transparent}
+:root[data-theme=light] .xt-host .xterm-viewport{scrollbar-color:rgba(22,92,67,.28) transparent}
 .xt-sr-screen{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);white-space:pre-wrap;pointer-events:none}
-.xt-hint{padding:.28rem .75rem;font:11.5px/1.35 ui-monospace,SFMono-Regular,Menlo,monospace;color:#6ed39f;background:#0d1914;border-top:1px solid rgba(110,211,159,.16)}`;
+.xt-hint{padding:.28rem .75rem;font:11.5px/1.35 ui-monospace,SFMono-Regular,Menlo,monospace;color:#6ed39f;background:#0d1914;border-top:1px solid rgba(110,211,159,.16)}
+:root[data-theme=light] .xt-hint{color:#165c43;background:#f2ece0;border-top-color:rgba(22,92,67,.18)}`;
   doc.head.appendChild(style);
 }
 
@@ -50,6 +107,8 @@ export function createXtermTerminal(container, {
   onResize = null,
   onOpenPath = null,
   onDropFiles = null,
+  predictMinCol = 0,
+  frameLayout = 'grid',
 } = {}) {
   const doc = container.ownerDocument ?? document;
   ensureXtermStyles(doc);
@@ -64,6 +123,7 @@ export function createXtermTerminal(container, {
   let plainLog = '';
   let plainMirror = '';
   let lastTuiText = '';
+  let hasUnreconciledEcho = false;
   const MAX_SR_CHARS = 16_384;
 
   // Inline xterm shell line-buffer state (used when mode === 'shell' && !rawKeys)
@@ -102,37 +162,26 @@ export function createXtermTerminal(container, {
     lineHeight: 1.4,
     fontFamily: '"JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
     scrollback: rawKeys ? 0 : 2000,
-    theme: {
-      background: '#08100d',
-      foreground: '#eef3ef',
-      cursor: '#6ed39f',
-      cursorAccent: '#08100d',
-      selectionBackground: 'rgba(110, 211, 159, 0.28)',
-      black: '#0c1612',
-      red: '#f07b4d',
-      green: '#6ed39f',
-      yellow: '#f3b544',
-      blue: '#60a5fa',
-      magenta: '#c084fc',
-      cyan: '#38bdf8',
-      white: '#f3efe4',
-      brightBlack: '#6e867a',
-      brightRed: '#fda4af',
-      brightGreen: '#86efac',
-      brightYellow: '#fcd34d',
-      brightBlue: '#93c5fd',
-      brightMagenta: '#d8b4fe',
-      brightCyan: '#67e8f9',
-      brightWhite: '#ffffff',
-    },
+    theme: isLightMode(doc) ? LIGHT_XTERM_THEME : DARK_XTERM_THEME,
   });
   const fitAddon = new FitAddon();
   term.loadAddon(fitAddon);
   term.open(host);
 
+  const syncTheme = () => {
+    term.options.theme = isLightMode(doc) ? LIGHT_XTERM_THEME : DARK_XTERM_THEME;
+  };
+  let themeObserver = null;
+  if (typeof MutationObserver !== 'undefined' && doc?.documentElement) {
+    themeObserver = new MutationObserver(syncTheme);
+    themeObserver.observe(doc.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+  }
+
   wrap.addEventListener('pointerdown', () => term.focus());
 
-  const formatAnsiPrompt = () => `\x1b[1;38;2;110;211;159m${prompt()}\x1b[0m `;
+  const formatAnsiPrompt = () => (isLightMode(doc)
+    ? `\x1b[1;38;2;22;92;67m${prompt()}\x1b[0m `
+    : `\x1b[1;38;2;110;211;159m${prompt()}\x1b[0m `);
   let promptCursorRowOffset = 0;
 
   const rewindToPromptStart = () => {
@@ -250,16 +299,22 @@ export function createXtermTerminal(container, {
     try {
       const prevCols = term.cols;
       const prevRows = term.rows;
+      const width = wrap.clientWidth || host.clientWidth || 0;
+      const targetFontSize = width > 0 && width < 480 ? 11 : (width > 0 && width < 640 ? 12 : 13);
+      if (term.options.fontSize !== targetFontSize) {
+        term.options.fontSize = targetFontSize;
+      }
       fitAddon.fit();
       if (rawKeys && lastTuiText && (term.cols !== prevCols || term.rows !== prevRows)) {
         const snapshot = lastTuiText;
         lastTuiText = '';
-        setAnsiText(snapshot);
+        setAnsiText(snapshot, { force: true });
       }
+      // A split can return to the original dimensions before the debounce fires.
+      clearTimeout(resizeTimer);
       if (onResize && term.cols > 0 && term.rows > 0 && (term.cols !== lastCols || term.rows !== lastRows)) {
         const nextCols = term.cols;
         const nextRows = term.rows;
-        clearTimeout(resizeTimer);
         resizeTimer = setTimeout(() => {
           lastCols = nextCols;
           lastRows = nextRows;
@@ -311,30 +366,178 @@ export function createXtermTerminal(container, {
     if (wasPrompt && !busy) redrawInlinePrompt();
   };
 
-  const setAnsiText = text => {
+  /**
+   * Mosh-style 0ms local echo prediction for raw TUI apps (kilo, tui-edit, pi).
+   * Paints printable ASCII inserts (`ICH`), Backspace (`DCH`), and horizontal cursor moves
+   * synchronously on the xterm buffer BEFORE the Worker Wasm preview resolves, then reconciles
+   * atomically via DEC Mode 2026 synchronized output on the next authoritative frame.
+   */
+  const predictRawInput = data => {
+    if (!rawKeys || !data || typeof data !== 'string') return false;
+    const buf = term.buffer?.active;
+    if (!buf) return false;
+    const cols = term.cols || 80;
+    const cx = buf.cursorX ?? 0;
+    const cy = buf.cursorY ?? 0;
+    const rows = term.rows || 24;
+    // Never predict on the bottom 2 status/message rows of a full-screen TUI
+    if (rows >= 4 && cy >= rows - 2 && predictMinCol === 0) return false;
+
+    if (/^[\x20-\x7e]+$/u.test(data)) {
+      if (cx + data.length >= cols) return false;
+      term.write(`\x1b[${data.length}@${data}`);
+      hasUnreconciledEcho = true;
+      return true;
+    }
+    if (data === '\x7f' || data === '\b') {
+      if (cx <= predictMinCol) return false;
+      term.write('\b\x1b[P');
+      hasUnreconciledEcho = true;
+      return true;
+    }
+    if (data === '\x1b[D') {
+      if (cx <= predictMinCol) return false;
+      term.write('\x1b[D');
+      hasUnreconciledEcho = true;
+      return true;
+    }
+    if (data === '\x1b[C') {
+      if (cx + 1 >= cols) return false;
+      term.write('\x1b[C');
+      hasUnreconciledEcho = true;
+      return true;
+    }
+    return false;
+  };
+
+  /**
+   * Clip a single ANSI-styled row to at most `maxCols` visible columns while preserving
+   * CSI/SGR escape sequences, preventing wide desktop TTY frames (e.g. 144-col kilo or
+   * 80-col pi status bars) from soft-wrapping onto two lines in narrower split/mobile panes.
+   */
+  const clipAnsiLine = (line, maxCols) => {
+    if (!maxCols || maxCols < 1 || !line) return line;
+    const escRe = /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))/gu;
+    let out = '';
+    let vis = 0;
+    let idx = 0;
+    let clipped = false;
+    let hasSgr = false;
+    let m;
+    while ((m = escRe.exec(line)) !== null) {
+      if (m.index > idx && vis < maxCols) {
+        const plain = line.slice(idx, m.index);
+        const take = Math.min(plain.length, maxCols - vis);
+        out += plain.slice(0, take);
+        vis += take;
+        if (take < plain.length) clipped = true;
+      } else if (m.index > idx) {
+        clipped = true;
+      }
+      const seq = m[0];
+      // Preserve cursor-move sequences at end of frame, clamped to viewport cols/rows
+      const cup = /^\x1b\[(\d+);(\d+)H$/u.exec(seq);
+      if (cup) {
+        const r = Math.min(Math.max(1, Number(cup[1])), term.rows || 24);
+        const c = Math.min(Math.max(1, Number(cup[2])), maxCols);
+        out += `\x1b[${r};${c}H`;
+      } else {
+        if (seq.startsWith('\x1b[') && seq.endsWith('m')) hasSgr = seq !== '\x1b[0m' && seq !== '\x1b[m';
+        out += seq;
+      }
+      idx = m.index + seq.length;
+    }
+    if (idx < line.length) {
+      if (vis < maxCols) {
+        const plain = line.slice(idx);
+        const take = Math.min(plain.length, maxCols - vis);
+        out += plain.slice(0, take);
+        if (take < plain.length) clipped = true;
+      } else {
+        clipped = true;
+      }
+    }
+    if (clipped && hasSgr) out += '\x1b[0m';
+    return out;
+  };
+
+  // A transcript frame has a title, single-style message rows, status and
+  // a final input line. Project the guest frame locally, including for readers
+  // of historical checkpoints. Editors keep their absolute grid coordinates.
+  const fitTranscript = lines => {
+    const {cols, rows} = term;
+    if (lines.length < 4 || rows < 2 || cols < 2) return lines;
+    const prompt = lines.at(-1);
+    const cursor = /\x1b\[(\d+);(\d+)H(?=\x1b\[\?25h$)/u.exec(prompt);
+    if (!cursor || Number(cursor[1]) !== lines.length) return lines;
+    // Reverse video needs actual spaces (erase-to-end ignores inversion).
+    const bar = line => line.replace(/^(\x1b\[[\d;]*m)([^\x1b]*)\x1b\[0m$/u, (_,style,label) =>
+      style + label.padEnd(cols) + '\x1b[0m');
+    const messages = lines.slice(1,-2);
+    while (messages.at(-1) === '') messages.pop();
+    const visible = [];
+    for (const row of messages) {
+      const match = /^(\x1b\[[\d;]*m)([^\x1b]*)\x1b\[0m$/u.exec(row);
+      if (!match) { visible.push(row); continue; }
+      // Map the guest's dark-screen foreground to the current theme.
+      const style = match[1] === '\x1b[38;2;238;243;239m' ? '\x1b[39m' : match[1];
+      const text = Array.from(match[2]);
+      let start = 0;
+      do {
+        let end = start + cols;
+        if (end < text.length) {
+          const space = text.lastIndexOf(' ', end-1);
+          if (space > start + cols/2) end = space+1;
+        }
+        visible.push(style + text.slice(start,end).join('') + '\x1b[0m');
+        start = end;
+      } while (start < text.length);
+    }
+    const result = rows > 2 ? [bar(lines[0])] : [];
+    const capacity = rows - result.length - 2;
+    result.push(...visible.slice(Math.max(0,visible.length-capacity)));
+    while (result.length < rows-2) result.push('');
+    // Pan long input horizontally while keeping the styled prompt visible.
+    let input = prompt.slice(0,cursor.index);
+    let col = Number(cursor[2]);
+    const start = input.lastIndexOf('\x1b[0m') + 4;
+    if (col > cols && start >= 4) {
+      input = input.slice(0,start) + Array.from(input.slice(start)).slice(col-cols).join('');
+      col = cols;
+    }
+    result.push(bar(lines.at(-2)), input + '\x1b[' + rows + ';' + col + 'H\x1b[?25h');
+    return result;
+  };
+
+  const setAnsiText = (text, { force = false } = {}) => {
     const next = String(text ?? '');
-    if (next === lastTuiText) return;
+    if (next === lastTuiText && !force && !hasUnreconciledEcho) return;
+    hasUnreconciledEcho = false;
     if (rawKeys) {
-      // Full-screen TUI apps (like kilo) redraw entire frames starting with `\x1b[?25l\x1b[2J\x1b[H`
+      // Full-screen TUI apps (like kilo & pi) redraw entire frames starting with `\x1b[?25l\x1b[2J\x1b[H`
       // or `\x1b[2J\x1b[H`. Always paint only the latest complete frame inside alternate-screen
-      // mode so stale frames never accumulate or jerk the viewport/scrollbar.
+      // mode wrapped in DEC Mode 2026 Synchronized Output so frames paint atomically with zero flash.
       const marker = '\x1b[?25l\x1b[2J\x1b[H';
       let frameIdx = next.lastIndexOf(marker);
       if (frameIdx < 0) frameIdx = next.lastIndexOf('\x1b[2J\x1b[H');
       if (frameIdx >= 0) {
         let frame = next.slice(frameIdx);
+        const prefix = frame.startsWith(marker) ? marker : '\x1b[2J\x1b[H';
+        let bodyLines = frame.slice(prefix.length).split('\r\n');
+        if (frameLayout === 'transcript') bodyLines = fitTranscript(bodyLines);
         // Never allow a taller remote peer's TTY frame to scroll Line 1 off a shorter viewport:
         // preserve the top (term.rows - 2) content rows plus the 2-row status/command footer.
-        if (term.rows >= 4) {
-          const prefix = frame.startsWith(marker) ? marker : '\x1b[2J\x1b[H';
-          const bodyLines = frame.slice(prefix.length).split('\r\n');
-          if (bodyLines.length > term.rows) {
-            const topRows = bodyLines.slice(0, term.rows - 2);
-            const footerRows = bodyLines.slice(-2);
-            frame = `${prefix}${[...topRows, ...footerRows].join('\r\n')}`;
-          }
+        if (term.rows >= 4 && bodyLines.length > term.rows) {
+          const topRows = bodyLines.slice(0, term.rows - 2);
+          const footerRows = bodyLines.slice(-2);
+          bodyLines = [...topRows, ...footerRows];
         }
-        term.write(`\x1b[?1049h${frame}`);
+        // Clip lines wider than `term.cols` so wide status/header bars never soft-wrap on narrow panes or phones.
+        if (term.cols >= 12 || frameLayout === 'transcript') {
+          bodyLines = bodyLines.map(row => clipAnsiLine(row, term.cols));
+        }
+        frame = `${prefix}${bodyLines.join('\r\n')}`;
+        term.write(`\x1b[?2026h\x1b[?1049h${frame}\x1b[?2026l`);
         setPlainFull(frame);
         lastTuiText = next;
         return;
@@ -546,6 +749,7 @@ export function createXtermTerminal(container, {
     terminal: term,
     appendBlock,
     setAnsiText,
+    predictRawInput,
     clear,
     runCommand: cmd => submitLine(cmd, { echoed: false }),
     focus: () => term.focus(),
@@ -555,6 +759,7 @@ export function createXtermTerminal(container, {
     destroy() {
       clearTimeout(resizeTimer);
       ro?.disconnect();
+      themeObserver?.disconnect();
       linkProvider?.dispose?.();
       dataSub.dispose();
       wrap.removeEventListener('dragover', onDragOver);

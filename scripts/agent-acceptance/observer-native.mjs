@@ -29,17 +29,15 @@ export async function verifiedAuthority(genesisRecord, pinned, sdk) {
   try { logId = sdk.computeGenesisLogId(genesis); } catch { throw new MeasurementError('genesis-record-format', 'failed'); }
   if (logId !== genesis.logId) throw new MeasurementError('genesis-record-format', 'failed');
   if (pinned !== undefined && pinned !== null) same(logId, genesisOf(pinned).logId, 'pinned-genesis-mismatch');
-  // A page log's writes are final once its sequencer settles them: the sequencer the genesis names, or one its takeovers hand the log to
-  const finality = { kind: 'sequencer', sequencer: genesis.sequencerPublicKeyHex, takeover: genesis.takeover ?? null };
+  // The genesis pins the receipt signing key; the watermark determines finality.
+  const finality = { kind: 'notary', notary: genesis.notaryPublicKeyHex };
   return { logId, applicationId: logId, genesis, finality };
 }
 
 /**
  * Verify an exported page-log history (`exportHistory({ factIds: [opId] })`) against the pinned log,
  * with no session: the operation's fact is signed by `author` for this log and, once settled, sits
- * in an entry of a statement the log's sequencer signed, whose author held `write` there by the
- * authority the export replays from height 0. A sealed entry binds to the fact by its author's
- * envelope signature, author time, label and epoch; its plaintext is not opened.
+ * in an entry with a valid notary receipt. This does not prove completeness or historical write authority.
  */
 export async function verifyOperationHistory(history, authority, { opId, author }, sdk) {
   let verified;
@@ -52,11 +50,9 @@ export async function verifyOperationHistory(history, authority, { opId, author 
   if (fact.settlement) {
     const s = fact.settlement;
     same(s.author, author, 'settled-operation-signer');
-    if (!s.capabilities) throw new MeasurementError('operation-writer-grant-unverified');
-    same(s.capabilities.includes('write'), true, 'operation-writer-grant');
-    settlement = { domain: s.domain, height: s.height, position: s.position, epoch: s.epoch, statementTimeMs: s.statementTimeMs, binding: s.binding };
+    settlement = { domain: s.domain, receivedAtMs: s.receivedAtMs, binding: s.binding };
   }
-  return { fact, bytes, settlement, authorityHeight: verified.authority?.height ?? null };
+  return { fact, bytes, settlement, authorityTimeMs: verified.authority?.timeMs ?? null };
 }
 
 export async function sessionMeasurement(session, config, sdk, { operationId, author, member } = {}) {
@@ -100,9 +96,9 @@ export async function sessionMeasurement(session, config, sdk, { operationId, au
       proofHash: hash(proof.bytes),
       signatureVerified: true,
       settlement: proof.settlement,
-      authorityHeight: proof.authorityHeight,
+      authorityTimeMs: proof.authorityTimeMs,
       inspectionSource: 'exportHistory',
-      proofScope: 'Signed operation fact (author, log, request id and author time) and, once settled, its sequencer-signed statement, delta root and the author\'s write grant replayed from the log\'s authority; a sealed write is bound by its author\'s envelope signature, not decrypted; reducer execution and the revisable outcome remain session observations',
+      proofScope: 'Signed operation fact (author, log, request id and author time) and, once settled, its notary-signed timestamp receipt (not a proof of historical write permission); a sealed write is bound by its author\'s envelope signature, not decrypted; reducer execution and the revisable outcome remain session observations',
     };
     if (config.query.operationId === null) {
       const view = await session.readView(), events = [];

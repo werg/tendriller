@@ -45,7 +45,7 @@ export async function publishReducers(session, { sources = {}, pkg, topics = {} 
   if (typeof session.extensions?.call !== 'function') throw ownerUnreachable();
   const packages = pkg ? [{ specifier: pkg.specifier, ref: pkg.ref, nodes: (pkg.casNodes ?? pkg.nodes ?? []).map(n => ({ hash: n.hash, bytes: n.bytes })) }] : [];
   const bindings = Object.fromEntries(Object.entries(topics).map(([topic, binding]) =>
-    [topic, { module: binding.module, ...(binding.export ? { export: binding.export } : {}), ...(binding.initialState === undefined ? {} : { initialState: binding.initialState }) }]));
+    [topic, { module: binding.module, ...(binding.config === undefined ? {} : { config: binding.config }), ...(binding.export ? { export: binding.export } : {}), ...(binding.initialState === undefined ? {} : { initialState: binding.initialState }) }]));
   return session.extensions.call('log.bind', [{ sources, packages, topics: bindings }]);
 }
 

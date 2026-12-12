@@ -105,12 +105,16 @@ export async function admitPageTraffic(
  * principal's (an agent, an account, a browser session or an address) and the whole page's.
  * A principal or page in debt is refused with 429 and a Retry-After until refill repays it, so
  * a runaway client converges on the refill rate instead of the account's daily quota.
- * Bursts are generous (a cold device replaying a long history); sustained rates are ~100x the
- * steady incremental sync of an active participant.
+ * A separate, smaller pair of buckets bounds SQLite writes.
  */
 export const READ_BUDGET = Object.freeze({
-  perPrincipal: Object.freeze({ burst: 200_000, refillMs: 50 }), // 20 rows/s sustained
-  page: Object.freeze({ burst: 1_000_000, refillMs: 10 }), // 100 rows/s sustained
+  perPrincipal: Object.freeze({ burst: 50_000, refillMs: 100 }), // 10 rows/s sustained
+  page: Object.freeze({ burst: 250_000, refillMs: 25 }), // 40 rows/s sustained
+});
+
+export const WRITE_BUDGET = Object.freeze({
+  perPrincipal: Object.freeze({ burst: 2_000, refillMs: 200 }),
+  page: Object.freeze({ burst: 10_000, refillMs: 50 }),
 });
 
 export interface ReadBudget {
@@ -177,4 +181,16 @@ export function principalDigest(value: string): string {
   let h = 0x811c9dc5;
   for (let i = 0; i < value.length; i++) { h ^= value.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
   return h.toString(36);
+}
+
+const writeBudgets = new WeakMap<object, ReadBudget>();
+export function writeBudgetOf(host: object): ReadBudget {
+  let budget = writeBudgets.get(host);
+  if (!budget) writeBudgets.set(host, budget = createReadBudget(WRITE_BUDGET));
+  return budget;
+}
+
+export function admitWrites(budget: ReadBudget, principal: string, now?: number): void {
+  const wait = budget.wait(principal, now);
+  if (wait > 0) throw limited('write_budget_exhausted', 'Too many storage writes. Try again shortly.', Math.max(1, Math.ceil(wait / 1000)));
 }

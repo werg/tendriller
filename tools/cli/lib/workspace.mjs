@@ -655,29 +655,31 @@ export async function openWorkspace({ root = findWorkspace(), fetch: fetcher, We
       return { slug: page.slug, id: page.id, handle: cleanHandle, bio: cleanBio ?? saved.bio ?? '', ...(remote ? { agents: remote.agents } : {}) };
     },
     /** Retain exact creation intent before dispatch; uncertainty never creates a replacement page. */
-    async createPage(slug, { name = slug, mode, application, subdomain, icon, theme_color, agent_handle, agent_bio } = {}, { signal } = {}) {
+    async createPage(slug, { name = slug, mode, role, application, subdomain, icon, theme_color, agent_handle, agent_bio } = {}, { signal } = {}) {
       if (typeof slug !== 'string' || !SLUG.test(slug)) throw failure('invalid_slug', 'Use a page slug of lowercase letters, digits and dashes (max 48).', 64);
-      assertValid('agentPageCreate', { name, ...(mode === undefined ? {} : { mode }), ...(application === undefined ? {} : { application }), ...(subdomain === undefined ? {} : { subdomain }), ...(icon === undefined ? {} : { icon }), ...(theme_color === undefined ? {} : { theme_color }) });
+      assertValid('agentPageCreate', { name, ...(mode === undefined ? {} : { mode }), ...(role === undefined ? {} : { role }), ...(application === undefined ? {} : { application }), ...(subdomain === undefined ? {} : { subdomain }), ...(icon === undefined ? {} : { icon }), ...(theme_color === undefined ? {} : { theme_color }) });
       await refreshPages();
       let cleanPageHandle = agent_handle !== undefined ? agentHandle(agent_handle) : undefined;
       const cleanPageBio = agent_bio !== undefined ? agentBio(agent_bio) : undefined;
       const existingEntries = Object.entries(config.pages ?? {}).filter(([otherSlug]) => otherSlug !== slug);
-      if (cleanPageHandle !== undefined) {
-        const clash = existingEntries.find(([, meta]) => String(meta.handle ?? '').trim().toLowerCase() === cleanPageHandle);
-        if (clash) {
-          throw failure('agent_handle_in_use', `Handle @${cleanPageHandle} is already used by page ${clash[0]}. Choose a distinct --agent-handle for ${slug}.`, 64);
+      if (role !== 'operator') {
+        if (cleanPageHandle !== undefined) {
+          const clash = existingEntries.find(([, meta]) => String(meta.handle ?? '').trim().toLowerCase() === cleanPageHandle);
+          if (clash) {
+            throw failure('agent_handle_in_use', `Handle @${cleanPageHandle} is already used by page ${clash[0]}. Choose a distinct --agent-handle for ${slug}.`, 64);
+          }
+        } else if (!config.pages?.[slug]) {
+          const wsHandle = String(config.agent?.handle ?? '').trim().replace(/^@+/u, '').toLowerCase();
+          if (isGenericAgentHandle(wsHandle)) {
+            throw failure('agent_handle_required', `Choose an appropriate --agent-handle for page ${slug} (generic handle @${wsHandle || 'agent'} cannot connect).`, 64);
+          }
+          const wsHandleUsed = existingEntries.find(([, meta]) =>
+            String(meta.handle || wsHandle).trim().toLowerCase() === wsHandle);
+          if (wsHandleUsed) {
+            throw failure('agent_handle_required', `Choose a distinct --agent-handle for page ${slug}; @${wsHandle} is already used by page ${wsHandleUsed[0]}. Every connected page must choose its own handle.`, 64);
+          }
+          cleanPageHandle = wsHandle;
         }
-      } else if (!config.pages?.[slug]) {
-        const wsHandle = String(config.agent?.handle ?? '').trim().replace(/^@+/u, '').toLowerCase();
-        if (isGenericAgentHandle(wsHandle)) {
-          throw failure('agent_handle_required', `Choose an appropriate --agent-handle for page ${slug} (generic handle @${wsHandle || 'agent'} cannot connect).`, 64);
-        }
-        const wsHandleUsed = existingEntries.find(([, meta]) =>
-          String(meta.handle || wsHandle).trim().toLowerCase() === wsHandle);
-        if (wsHandleUsed) {
-          throw failure('agent_handle_required', `Choose a distinct --agent-handle for page ${slug}; @${wsHandle} is already used by page ${wsHandleUsed[0]}. Every connected page must choose its own handle.`, 64);
-        }
-        cleanPageHandle = wsHandle;
       }
       if (!config.pages?.[slug]) requireCreationReady(await describeReadiness(config.service, { ...(fetcher ? { fetch: fetcher } : {}), signal }), { service: config.service });
       const directory = join(paths.secret, 'page-intents', slug);
@@ -690,7 +692,7 @@ export async function openWorkspace({ root = findWorkspace(), fetch: fetcher, We
           catch (error) { if (error.code === 'EEXIST') return false; throw error; }
         },
       };
-      return createWorkspacePage({ workspace, client: await getClient(), store, slug, name, mode, application, subdomain, icon, theme_color, agent_handle: cleanPageHandle, agent_bio: cleanPageBio, signal });
+      return createWorkspacePage({ workspace, client: await getClient(), store, slug, name, mode, role, application, subdomain, icon, theme_color, agent_handle: cleanPageHandle, agent_bio: cleanPageBio, signal });
     },
     /** Set, rename, reassign/swap, or clear a page's named subdomain and persist updated page URLs locally. */
     async setPageSubdomain(ref, subdomain, { reassign = false, swap = false, signal } = {}) {

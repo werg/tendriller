@@ -213,6 +213,8 @@ export async function getAccountEntitlements(env: Env, accountId: string, now = 
 
   const quotas: PlanQuotas = {
     ...base,
+    cloudAgentDailyRequests: Math.max(planSpec(plan).quotas.cloudAgentDailyRequests,
+      premium ? planSpec(premium.plan).quotas.cloudAgentDailyRequests : 0),
     activePages: pick(account?.page_cap, serviceCaps ? serviceCaps.account_page_cap : base.activePages),
     residents: pick(account?.resident_cap, serviceCaps ? serviceCaps.account_resident_cap : base.residents),
     storageBytes: pick(account?.storage_cap, serviceCaps ? serviceCaps.account_storage_cap : base.storageBytes),
@@ -246,7 +248,7 @@ export async function getAccountEntitlements(env: Env, accountId: string, now = 
     const granted = planSpec(premium.plan).quotas;
     const rank: Record<PlanId, number> = { free: 0, pro: 1, team: 2, unlimited: 3 };
     if (rank[premium.plan] > rank[effectivePlan]) effectivePlan = premium.plan;
-    const nullable = ["activePages", "residents", "storageBytes", "agents", "guestsPerPage", "versionRetention",
+    const nullable = ["doDailyRequests", "doDailyRowsRead", "doDailyRowsWritten", "activePages", "residents", "storageBytes", "agents", "guestsPerPage", "versionRetention",
       "mcpPages", "mcpCallsPerMonth", "mcpStoreBytes", "mediaBytesPerMonth", "relayMsPerMonth", "relayConcurrentSessions", "customSubdomains"] as const;
     for (const key of nullable) quotas[key] = quotas[key] === null || granted[key] === null ? null : Math.max(quotas[key], granted[key]);
     for (const key of ["pageStorageBytes", "mcpSandboxTimeoutMs", "sfuMaxPeers", "sfuMaxHeight", "relayLifetimeMs"] as const)

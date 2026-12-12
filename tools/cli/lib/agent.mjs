@@ -207,7 +207,7 @@ export async function runAgent(workspace, {
       }
     } catch { /* each session's signal reports its own cause */ }
   })();
-  let granted = null, stopping = false, rescanTimer;
+  let granted = null, participantGranted = null, stopping = false, rescanTimer;
   /** Pages the host archived (closed here, kept locally) and pages waiting for this agent to re-seed them. */
   const archived = new Set(), reseeding = new Set();
   const rosters = new Map(); // pageId -> { primary_agent_id, is_primary, agents, listeners: Set }
@@ -396,14 +396,17 @@ export async function runAgent(workspace, {
 
   async function refreshGrants() {
     const next = new Set();
+    const nextParticipants = new Set();
     for await (const page of client.pages.all({ signal })) {
       next.add(page.id);
+      if (!Array.isArray(page.scopes) || page.scopes.includes('participants:connect')) nextParticipants.add(page.id);
       updatePageRoster(page.id, page);
       // Archived pages stay granted but dormant until restored; the local copy is kept.
       if (page.lifecycle === 'archived' || page.lifecycle === 'host_data_deleted') archived.add(page.id); else archived.delete(page.id);
       if (page.lifecycle === 'restoring') reseeding.add(page.id);
     }
     granted = next;
+    participantGranted = nextParticipants;
     return next;
   }
   function scheduleRescan(remote = false) {
@@ -422,6 +425,10 @@ export async function runAgent(workspace, {
     }
     await Promise.all(listed.map(async page => {
       if (granted && !granted.has(page.id)) { await closePage(page.id, 'grant_missing'); return; }
+      if (participantGranted && !participantGranted.has(page.id)) {
+        if (pages.has(page.id)) await closePage(page.id, 'publish_only_grant');
+        return;
+      }
       if (archived.has(page.id)) {
         if (pages.has(page.id)) await closePage(page.id, 'archived');
         return;

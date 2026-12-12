@@ -17,7 +17,7 @@ let runtime = null;
 export const testBuiltins = () => (runtime ??= createBuiltinRuntime());
 
 export function pageLogHost({ owner = 'acct:owner' } = {}) {
-  const identity = createLogIdentity({ accountId: 'page-sequencer' });
+  const identity = createLogIdentity({ accountId: 'page-notary' });
   const service = new LogService({ identity, store: new MemoryBytesStore() });
   const handler = createLogServiceHandler({ service, call: (method, args) => service[method](...args) }, { prefix: '/_tendril/log' });
   let logId = null;
@@ -28,6 +28,7 @@ export function pageLogHost({ owner = 'acct:owner' } = {}) {
     return res;
   };
   const opened = [];
+  let lastOpenMs = 0;
   return {
     service,
     get logId() { return logId; },
@@ -38,7 +39,7 @@ export function pageLogHost({ owner = 'acct:owner' } = {}) {
      */
     async open({ account = owner, imports = {}, topics = {}, groups, definition, privateLog = true, store = new MemoryBytesStore(), syncIntervalMs = 0 } = {}) {
       const page = await openLogPage({
-        base: PAGE_BASE, store, imports, topics, privateLog, fetch, webSocket: false, syncIntervalMs,
+        base: PAGE_BASE, store, imports, topics, privateLog, watermarkLagMs: 20, fetch, webSocket: false, syncIntervalMs,
         ...(groups ? { groups } : {}),
         ...(definition ? { definition } : {}),
         builtins: testBuiltins(),
@@ -46,7 +47,7 @@ export function pageLogHost({ owner = 'acct:owner' } = {}) {
         // devices hold the `agent` capability
         pageInfo: async () => {
           const role = account === owner ? 'owner' : account?.startsWith('agent:') ? 'agent' : account ? 'guest' : null;
-          return { logId, sequencerPublicKeyHex: identity.publicKeyHex, accountId: account, role, ...(role === 'agent' && logId === null ? { mayCreate: true } : {}) };
+          return { logId, notaryPublicKeyHex: identity.publicKeyHex, accountId: account, role, ...(role === 'agent' && logId === null ? { mayCreate: true } : {}) };
         },
         attest: async deviceHex => service.issueJoinAttestation(logId, { deviceHex, accountId: account, issuedAtMs: Date.now() }),
         homeSeal: async () => null,
@@ -54,10 +55,19 @@ export function pageLogHost({ owner = 'acct:owner' } = {}) {
         stateDefinition: async () => {},
       });
       opened.push(page);
+      lastOpenMs = Date.now();
       return page;
     },
     /** Sync every open device, twice, so keys and facts one delivers reach the others. */
     async syncAll() {
+      // Key couriers use settled membership. Let the last join pass the notary watermark
+      // before asking the existing member to seal keys and the new member to fetch them.
+      if (opened.length > 1 && lastOpenMs) {
+        const { watermarkLagMs } = await service.genesisOf(logId);
+        const remaining = lastOpenMs + watermarkLagMs + 1 - Date.now();
+        if (remaining > 0) await new Promise(resolve => setTimeout(resolve, remaining));
+        lastOpenMs = 0;
+      }
       for (let round = 0; round < 2; round++) for (const page of opened) if (page.app.status.phase !== 'closed') await page.app.sync();
     },
     async close() {

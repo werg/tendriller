@@ -1,0 +1,115 @@
+import { env } from 'cloudflare:workers';
+import { it, expect, vi } from 'vitest';
+import { encodeLogWire, decodeLogWire } from '@chronolog/peer-session/log-service';
+import { encodeCasNode, computeCasHash } from '@chronolog/peer-session/kernel';
+import { create, inDO, req } from './helpers';
+import { cancelAnonymousCreation, releaseAnonymousCreation, reopenAnonymousCreation, reserveAnonymousCreation, statusAnonymousCreation } from '../src/creation-gate';
+import { recordDoUsage, flushDoUsageNow } from '../src/do-quotas';
+import { clearIsolateCaches } from '../src/isolate-cache';
+import { writeBudgetOf, admitWrites, WRITE_BUDGET } from '../src/traffic-budget';
+import { createPureR2LogStore } from '../src/log-r2-store';
+import { route } from '../src/router';
+import { handleHomeAccountRequest } from '../src/home-account-api';
+import { pageIconUrl } from '../src/page-icon';
+import type { Env } from '../src/env';
+
+const noWake = () => ({ get: vi.fn(() => { throw Error('unexpected DO call'); }), idFromName: (s: string) => s });
+
+it('counts SQLite writes including metadata and enforces the write burst with Retry-After', async () => {
+  const h = await create();
+  await inDO(h.id,t => {
+    const before = t.db.rowsWritten;
+    t.db.set('meter_test', 1);
+    t.db.run('UPDATE meta SET v=? WHERE k=?','2','meter_test');
+    const written = t.db.rowsWritten - before;
+    expect(written).toBeGreaterThanOrEqual(2);
+    const budget = writeBudgetOf(t);
+    budget.charge('test',WRITE_BUDGET.perPrincipal.burst,0);
+    expect(() => admitWrites(budget,'test',0)).toThrow(expect.objectContaining({ status:429, code:'write_budget_exhausted',headers:{'Retry-After':'1'} }));
+    expect(() => admitWrites(budget,'test',201)).not.toThrow();
+  });
+  expect((await req(h.page_url+'_tendril/info')).headers.get('Server-Timing')).toMatch(/do-ops;desc="r=\d+,w=\d+"/);
+});
+
+it('serializes competing creations in D1, without using the Admission namespace', async () => {
+  await env.ACCOUNTS.prepare('DELETE FROM anonymous_creations').run();
+  const admission = noWake();
+  const e = { ...env, ADMISSION:admission, PUBLIC_UNCLAIMED_CAP:'1', PUBLIC_CREATIONS_PER_HOUR:'2' } as unknown as Env;
+  const ids = ['aaaaaaaaaaaa','bbbbbbbbbbbb'];
+  const replies = await Promise.all(ids.map(id => reserveAnonymousCreation(e,id)));
+  expect(replies.map(r => r.status).sort()).toEqual([200,503]);
+  const first = replies[0].ok ? ids[0] : ids[1], other = first === ids[0] ? ids[1] : ids[0];
+  await releaseAnonymousCreation(e,first);
+  expect((await reserveAnonymousCreation(e,other)).ok).toBe(true);
+  expect((await reopenAnonymousCreation(e,first)).status).toBe(503);
+  await releaseAnonymousCreation(e,other);
+  expect((await reserveAnonymousCreation(e,'cccccccccccc')).status).toBe(503);
+  await reopenAnonymousCreation(e,first); await cancelAnonymousCreation(e,first);
+  expect(await (await statusAnonymousCreation(e,first)).json()).toEqual({state:'absent'});
+  await env.ACCOUNTS.prepare('INSERT INTO anonymous_creations(id,ts,released) VALUES(?,0,1)').bind('dddddddddddd').run();
+  await reserveAnonymousCreation(e,first);
+  expect(await (await statusAnonymousCreation(e,'dddddddddddd')).json()).toEqual({state:'absent'});
+  expect(admission.get).not.toHaveBeenCalled();
+});
+
+it('flushes daily account and global deltas and rejects the next over-quota request before opening a page stub', async () => {
+  const h = await create();
+  await inDO(h.id,async t => {
+    await flushDoUsageNow(t);
+    const host = {env:{ ...t.env, DO_GLOBAL_DAILY_ROWS_READ:'100' },ctx:t.ctx};
+    recordDoUsage(host,h.account!,{requests:15000, rowsRead:100, rowsWritten:30});
+    await flushDoUsageNow(host);
+  });
+  const global = await env.ACCOUNTS.prepare("SELECT requests,rows_read,rows_written FROM account_daily_do_usage WHERE account_id='__global__'").first();
+  expect(global).toEqual({requests:15000,rows_read:100,rows_written:30});
+  clearIsolateCaches();
+  const ns = noWake();
+  const res = await route(new Request(h.page_url+'_tendril/info'),{ ...env,TENDRIL:ns } as unknown as Env);
+  expect(res.status).toBe(429); expect(Number(res.headers.get('Retry-After'))).toBeGreaterThan(0);
+  expect(await res.json()).toMatchObject({error:{code:'do_daily_quota_exceeded'}});
+  expect(ns.get).not.toHaveBeenCalled();
+  const globalOnly = {...env, TENDRIL:ns, DO_GLOBAL_DAILY_ROWS_READ:'100'} as unknown as Env;
+  const unowned = h.page_url.replace(h.id,'aaaaaaaaaaaa');
+  expect((await route(new Request(unowned+'_tendril/info'),globalOnly)).status).toBe(429);
+  expect(ns.get).not.toHaveBeenCalled();
+});
+
+it('reads CAS and markers after eviction without touching the old SQLite log table', async () => {
+  const h=await create(), data=new Uint8Array([33]), hash=computeCasHash(data,[]), encoded=encodeCasNode(data,[]);
+  await inDO(h.id,async t=>{
+    const before=[t.db.rowsRead,t.db.rowsWritten];
+    const make=()=>createPureR2LogStore(t.env,h.id,'casStore');
+    await make().putMany!([{key:`cas/pub/${hash}`,value:encoded},{key:`log/test/c/${hash}`,value:Uint8Array.of(1)}]);
+    expect(await make().get(`cas/pub/${hash}`)).toEqual(encoded);
+    expect(await make().get('cas/priv/absent')).toBeNull();
+    expect([t.db.rowsRead,t.db.rowsWritten]).toEqual(before);
+  });
+});
+
+it('serves sw.js and subsequent verified icon reads with zero page wakes', async () => {
+  const h = await create(), url = new URL(await inDO(h.id,t => pageIconUrl(t)), h.page_url);
+  const ns = noWake(), e = {...env,TENDRIL:ns} as unknown as Env;
+  const sw = await route(new Request(h.page_url+'_tendril/sw.js'),e);
+  expect(sw.status).toBe(200); expect(sw.headers.get('Service-Worker-Allowed')).toBe(new URL(h.page_url).pathname);
+  const first = await route(new Request(url),env); expect(first.status).toBe(200);
+  const again = await route(new Request(url),e);
+  expect(again.status).toBe(200); expect(await again.text()).toBe(await first.text());
+  expect(again.headers.get('Cache-Control')).toContain('immutable'); expect(ns.get).not.toHaveBeenCalled();
+});
+
+it('constructs the authorized Home overview from a synced D1 summary without page stubs', async () => {
+  const h = await create();
+  await env.ACCOUNTS.prepare("INSERT INTO home_tendrils(scope_kind,scope_id,tendril_id,set_by_account,updated_at) VALUES('account',?,?,?,?)").bind(h.account,h.id,h.account,Date.now()).run();
+  await inDO(h.id,async t => {
+    const ns = noWake(), original = t.env.TENDRIL;
+    t.env.TENDRIL = ns as unknown as DurableObjectNamespace;
+    try {
+      const req = new Request(h.page_url+'_tendril/account/overview');
+      const result = await handleHomeAccountRequest(t,req,new URL(req.url),'account/overview',{
+        kind:'page',role:'owner',name:'owner',accountId:h.account!,linkId:'l_main',sessionHash:null,
+      });
+      expect(await result.json()).toMatchObject({pages:[{id:h.id,summary:{page_url:h.page_url}}]});
+      expect(ns.get).not.toHaveBeenCalled();
+    } finally { t.env.TENDRIL = original; }
+  });
+});

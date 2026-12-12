@@ -87,11 +87,11 @@ function signalPageHost({ owner = 'acct:owner', privateLog = false } = {}) {
     injectStoreLockbox500s(count) { httpFaultsRemaining = count; },
     async open({ account = owner, store = new MemoryBytesStore(), syncIntervalMs = 0 } = {}) {
       const page = await openLogPage({
-        base: PAGE_BASE, store, imports, topics, privateLog, fetch, webSocket: false, syncIntervalMs,
+        base: PAGE_BASE, store, imports, topics, privateLog, watermarkLagMs: 10, fetch, webSocket: false, syncIntervalMs,
         builtins: testBuiltins(),
         pageInfo: async () => ({
           logId,
-          sequencerPublicKeyHex: seqIdentity.publicKeyHex,
+          notaryPublicKeyHex: seqIdentity.publicKeyHex,
           accountId: account,
           role: account === owner ? 'owner' : account ? 'guest' : null,
         }),

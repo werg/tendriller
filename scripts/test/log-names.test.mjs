@@ -63,7 +63,7 @@ function namesHost({ owner = 'acct:owner' } = {}) {
       return openLogPage({
         base: BASE, store, imports: book, topics, privateLog, fetch, webSocket: false, syncIntervalMs: 0,
         builtins,
-        pageInfo: async () => ({ logId, sequencerPublicKeyHex: identity.publicKeyHex, accountId: account,
+        pageInfo: async () => ({ logId, notaryPublicKeyHex: identity.publicKeyHex, accountId: account,
           role: account === owner ? 'owner' : account ? 'guest' : null, ...(account ? { name: info(account) } : {}) }),
         attest: async deviceHex => service.issueJoinAttestation(logId, { deviceHex, accountId: account, issuedAtMs: Date.now() }),
         fetchName: account ? nameRoute(account) : async () => { throw Error('no account'); },

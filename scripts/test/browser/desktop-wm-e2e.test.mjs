@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { chromium } from '@playwright/test';
+import { chromium, expect } from '@playwright/test';
 import { setGlobalDispatcher } from 'undici';
 import {
   chooseSeparateAccess,
@@ -29,6 +29,15 @@ import {
   writeLocalNetworkPreload,
 } from '../../first-app-fixture.mjs';
 
+const controlsFile = process.env.DESKTOP_CONTROL_APP;
+const packageFile=process.env.DESKTOP_PACKAGE;
+const studio=process.env.DESKTOP_STUDIO==='1';
+const reconcileGui = process.env.DESKTOP_GUI_RECONCILE === '1';
+const chatTest = process.env.DESKTOP_CHAT === "1";
+const piTest = process.env.DESKTOP_PI === '1';
+const shellTest = process.env.DESKTOP_SHELL === '1';
+const dungeon = process.env.DESKTOP_DUNGEON === '1';
+const coop = dungeon || shellTest || piTest || !!controlsFile || chatTest || studio || reconcileGui || process.env.DESKTOP_COOP === '1' || !!packageFile;
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const require = createRequire(import.meta.url);
 const execute = promisify(execFile);
@@ -48,7 +57,7 @@ async function chronologArchives() {
   const out = {};
   for (const [role, name] of [['session', 'peer-session'], ['authority', 'authority'], ['pack', 'pack']]) {
     const proof = await jsonFile(join(root, 'node_modules/@chronolog', name, 'provenance.json'));
-    out[role] = join(root, 'test/artifacts', `chronolog-${name}-${proof.source.slice(0, 8)}.tgz`);
+    out[role] = join(root, 'test/artifacts', `chronolog-${name}-${proof.source.slice(0, 8)}${proof.dirty ? "-dirty" : ""}.tgz`);
   }
   return out;
 }
@@ -85,6 +94,58 @@ async function world(directory) {
     await run('tar', ['-xzf', join(directory, 'first-app.tgz'), '-C', app]);
     await cp(join(root, 'docs/tutorial/templates/commons'), join(app, 'templates/commons'), { recursive: true });
     await cp(join(root, 'docs/tutorial/templates/desktop'), join(app, 'templates/desktop'), { recursive: true });
+    {
+      // These controls are limited to the disposable browser fixture.
+      const page = join(app,'templates/desktop/page.mjs');
+      const marker = 'const session = attachment.session;';
+      const source = await readFile(page, 'utf8');
+      assert.ok(source.includes(marker));
+      let fixture = source.replace(marker,marker + `
+        window.fixtureWrite=(path,text)=>os.file(path).writeText(text);
+        window.fixtureKey = session.publicKeyHex;
+        window.fixtureFile=async path=>{const view=await session.readView();try{return await view.query('vfs',{query:'readRange',arguments:{path,encoding:'utf8'}})}finally{view.release?.()}};
+        window.fixtureAdmit = principalHex => session.admitMember({principalHex,role:'writer'});
+        window.fixtureReader = () => session.isReader();
+        window.fixtureWriter = () => session.can('write');
+      `);
+      if (dungeon) {
+        // Match existing public rooms whose WM predates the OS domain.
+        const domain = join(app,'templates/desktop/domain.mjs');
+        const text = await readFile(domain,'utf8');
+        assert.ok(text.includes("module: 'app/wm', domain: 'os'"));
+        await writeFile(domain,text.replace("module: 'app/wm', domain: 'os'", "module: 'app/wm'"));
+      }
+      if (controlsFile) {
+        const catalog = join(app,'templates/desktop/gui-catalog.mjs');
+        await cp(controlsFile,join(app,'templates/desktop/offline-form.json'));
+        await writeFile(catalog,(await readFile(catalog,'utf8')) +
+          "\ncatalog.push({id:'offline-form',title:'Sum',runtime:'controls',project:'json'});\n");
+      }
+      if (controlsFile || reconcileGui || packageFile) {
+        const guiMarker = 'const gui = sharedGui({os,session,tabId';
+        assert.ok(fixture.includes(guiMarker));
+        fixture = fixture.replace(guiMarker, `
+          let guiGate;
+          window.fixtureGuiHold = () => {
+            window.fixtureGuiQueued = false;
+            guiGate = new Promise(resolve => { window.fixtureGuiRelease = resolve; });
+          };
+          const guiSession = {
+            identity:session.identity, extensions:session.extensions, readView:(...args)=>session.readView(...args),
+            async submit(update) {
+            window.fixtureLastGuiUpdate = update;
+            if (guiGate && !['learn','recordTrial'].includes(update.updates?.[0]?.command)) {
+              const gate = guiGate;
+              guiGate = null;
+              window.fixtureGuiQueued = true;
+              await gate;
+            }
+            return session.submit(update);
+          }};
+          const gui = sharedGui({os,session:guiSession,tabId`);
+      }
+      await writeFile(page,fixture);
+    }
     const setupText = await readFile(join(app, 'setup.mjs'), 'utf8');
     await writeFile(join(app, 'setup.mjs'), setupText.replace('console.error(`${error.code??error.name}: ${error.message}`)', 'console.error(error?.stack ?? error)'));
     const pack = async name => {
@@ -92,12 +153,29 @@ async function world(directory) {
       return join(directory, result[0].filename);
     };
     const chronolog = await chronologArchives();
+    if (process.env.DESKTOP_TEST_SESSION) chronolog.session = process.env.DESKTOP_TEST_SESSION;
     await run('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', '--prefer-offline',
       archive('sdk'), archive('kit'), archive('tools'), chronolog.authority, chronolog.pack, chronolog.session,
       await pack('esbuild'), await pack(`@esbuild/${process.platform}-${process.arch}`)]);
     const preload = await writeLocalNetworkPreload(join(directory, 'local-network.mjs'));
+    // Large Desktop bootstrap uploads can exhaust the local host's write
+    // budget. Respect explicit pre-admission backpressure on setup requests.
+    const setupPreload=join(directory,'setup-network.mjs');
+    await writeFile(setupPreload, (await readFile(preload,'utf8'))+`
+const send=globalThis.fetch;
+globalThis.fetch=async(...args)=>{
+  for(let n=0;;n++){
+    const response=await send(...args);
+    if(response.status!==429 || n>=5 || args[0] instanceof Request || args[1]?.body instanceof ReadableStream)return response;
+    const wait=Number(response.headers.get('Retry-After'));
+    if(!Number.isFinite(wait)||wait<1||wait>180)return response;
+    await response.body?.cancel();
+    await new Promise(resolve=>setTimeout(resolve,wait*1000));
+  }
+};
+`);
     const cli = join(app, 'node_modules/@tendriller/tools/bin/tendril.mjs');
-    const node = async args => JSON.parse(await run(process.execPath, ['--import', preload, ...args]));
+    const node = async args => JSON.parse(await run(process.execPath, ['--import', setupPreload, ...args]));
     await node([cli, 'workspace', 'init', '--service', host.service, '--owner', FIXTURE_OWNER.email, '--handle', 'desktop-pilot']);
     const page = await node([join(app, 'setup.mjs'), 'new', 'desktop', '--template', 'desktop', '--name', 'Chronolog Desktop', '--icon', '🖥️']);
     await node([join(app, 'setup.mjs'), 'init', 'desktop', '--access', 'write']);
@@ -119,7 +197,7 @@ async function world(directory) {
   }
 }
 
-test('Desktop WM E2E: ephemeral local shell, multiplayer Asyncify TUI, multiplayer Canvas2D Wasm app + O(1) Fork Window, and Oxc builder', { timeout: 420_000 }, async () => {
+test(dungeon ? 'Shared dungeon on a split-domain desktop' : shellTest ? 'Shared shell across two browsers' : piTest ? 'Desktop agent connection and shared Pi terminal' : controlsFile ? 'Desktop unmodified Wasm control app' : chatTest?'Desktop room, two peers and reviewed assistant files':studio?'Desktop studios, shared edits and private history':reconcileGui?'Desktop GUI reconciliation and durable conflict recovery':packageFile?'Desktop package installation, delegation and recovery':coop ? 'Desktop WM E2E co-op, admission, replay and disconnect' : 'Desktop WM E2E: ephemeral local shell, multiplayer Asyncify TUI, multiplayer Canvas2D Wasm app + O(1) Fork Window, and Oxc builder', { timeout: 420_000 }, async () => {
   const directory = await mkdtemp(join(tmpdir(), 'tdesktop-'));
   let w, browser, agent;
   const contexts = [];
@@ -140,6 +218,14 @@ test('Desktop WM E2E: ephemeral local shell, multiplayer Asyncify TUI, multiplay
       });
       await ctx.addCookies([{ name: '__Host-tendriller', value: token, domain: 'service.localhost', path: '/', secure: true, httpOnly: true, sameSite: 'Lax' }]);
       const tab = await ctx.newPage();
+      if(chatTest){
+        await tab.route('**/_tendril/agents/cloud',async route=>{
+          if(route.request().method()==='GET')return route.fulfill({json:{available:true}});
+          const {requestId,text}=route.request().postDataJSON();
+          cloudCalls.push({name,text});
+          await route.fulfill({json:{requestId,answer:'Here is a short Python example.',file:{name:'hello.py',content:'print(42)'}}});
+        });
+      }
       await tab.goto(url);
       await tab.locator('#status a', { hasText: 'Sign in' }).waitFor({ timeout: 60_000 });
       await tab.locator('#status a', { hasText: 'Sign in' }).click();
@@ -155,6 +241,104 @@ test('Desktop WM E2E: ephemeral local shell, multiplayer Asyncify TUI, multiplay
       return tab;
     };
 
+    if (coop) {
+      const owner = await openUser('ada', FIXTURE_OWNER.token, w.pageUrl);
+      const visitor = await openUser('bob', BOB.token, w.publicUrl);
+      if(dungeon) {
+        const window = tab => tab.locator('.wm-window.shared[data-app-name="nethack"]');
+        const game = tab => window(tab).frameLocator('iframe:not([inert])').first();
+        const key = async (tab,command) => {
+          await game(tab).locator('body').evaluate(body=>body.ownerDocument.defaultView.focus());
+          await tab.keyboard.press(command);
+        };
+        const turn = (tab,n) => game(tab).locator('.status').getByText('T:'+n,{exact:true}).waitFor({timeout:60000});
+        await owner.evaluate(()=>document.getElementById('open-nethack').click());
+        const first=game(owner);
+        await first.getByText("Shall I pick character's race",{exact:false}).waitFor();
+        await key(owner,'y');
+        await first.getByText('Is this ok?',{exact:false}).waitFor();
+        await key(owner,'y');
+        await turn(owner,1);
+        const lore=first.locator('.temporary-windows .text.blocking');
+        if(await lore.count())await lore.click();
+        await first.getByText('welcome to NetHack!',{exact:false}).waitFor();
+        if(await first.locator('.temporary-windows.backdrop').count())await key(owner,'Escape');
+        await turn(visitor,1);
+        await visitor.evaluate(()=>document.getElementById('open-nethack').click());
+        assert.equal(await window(visitor).count(),1);
+        await key(owner,'.');
+        await turn(owner,2);
+        await turn(visitor,2);
+        await key(visitor,'.');
+        await turn(visitor,3);
+        await turn(owner,3);
+        await owner.click('#open-shared-shell');
+        await owner.locator('.wm-window.shared[data-win-kind="terminal"] .xterm').waitFor();
+        await owner.setViewportSize({width:800,height:860});
+        let downloads=0;
+        owner.on('request',r=>{if(new URL(r.url()).pathname.endsWith('/nethack.json'))downloads++});
+        await owner.reload();
+        await owner.locator('.wm-window.shared[data-win-kind="terminal"] .xterm').waitFor({timeout:60000});
+        const tab=owner.locator('.wtab',{hasText:'NetHack'});
+        await tab.waitFor();
+        assert.equal(await window(owner).count(),0);
+        assert.equal(downloads,0);
+        await tab.click();
+        await turn(owner,3);
+        return;
+      }
+      if(shellTest){
+        await visitor.click('#open-shared-shell');
+        const shell = '.wm-window.shared[data-win-kind="terminal"]';
+        const send = async (tab, line) => {
+          await tab.locator(shell+' .xterm').click();
+          await tab.keyboard.type(line);
+          await tab.keyboard.press('Enter');
+        };
+        const seen = (tab, text) => tab.locator(shell+' .cterm-screen',{hasText:text}).waitFor({state:'attached',timeout:45000});
+        await send(visitor,'echo 42');
+        await seen(visitor,/\n42\r?\n/);
+        await seen(owner,/\n42\r?\n/);
+        await send(owner,'python');
+        await seen(owner,'fresh interpreter');
+        await send(owner,'6 * 7 + 1');
+        await seen(visitor,/\n43\r?\n/);
+        await send(owner,'.exit');
+        await seen(owner,'Back in the shell');
+        await send(owner,'ls -l');
+        await seen(visitor,'$ ls -l');
+        await send(owner,'cd /mnt');
+        await seen(visitor,'$ cd /mnt');
+        await send(visitor,'pwd');
+        await seen(owner,/shared:\/mnt\$ pwd\r?\n\/mnt/);
+        await send(visitor,'cd /mnt/shared');
+        await seen(owner,'$ cd /mnt/shared');
+        await send(visitor,'echo test >> shared-once.txt && cat shared-once.txt');
+        await seen(owner,/\ntest\r?\n/);
+        await owner.reload();
+        await seen(owner,/\ntest\r?\n/);
+        for(const tab of [owner,visitor]){
+          const text = await tab.locator(shell+' .cterm-screen').textContent();
+          assert.equal(text.split('>> shared-once.txt').length,2);
+          assert.doesNotMatch(text,/FOLD_INTERRUPTED|test\r?\ntest/);
+        }
+        return;
+      }
+      if(piTest){
+        await owner.click('#hero-agent');
+        await owner.locator('.connect-card.featured select').waitFor();
+        await checkPi(owner);
+        await visitor.locator('.wm-window.shared[data-app-name="pi"] .cterm-screen',{hasText:/pi-e2e\.txt/i}).waitFor({state:'attached',timeout:45000});
+        return;
+      }
+      if(controlsFile)return await checkControls(owner,visitor);
+      if(chatTest)return await checkRoom(owner,visitor);
+      if(studio)return await checkStudio(owner,visitor);
+      if(reconcileGui)return await checkGuiReconciliation(owner,visitor);
+      if(packageFile)return await checkPackage(owner,visitor);
+      return await checkCoop(owner, visitor);
+    }
+
     // 0. Zero-sign-in Local Sandbox proof: an anonymous visitor opens Canvas Paint, draws, and O(1) Forks with 0 log writes!
     {
       const anonCtx = await browser.newContext({ viewport: { width: 1280, height: 860 } });
@@ -167,7 +351,7 @@ test('Desktop WM E2E: ephemeral local shell, multiplayer Asyncify TUI, multiplay
       await anon.goto(w.publicUrl);
       await anon.locator('#status a', { hasText: 'Sign in' }).waitFor({ timeout: 60_000 });
       await anon.locator('#sandbox-pill:not([hidden])').waitFor({ timeout: 15_000 });
-      await anon.locator('.tour-hero h2', { hasText: 'A shared Linux-style sandbox' }).waitFor({ timeout: 15_000 });
+      await anon.locator('.tour-hero h2', { hasText: 'A P2P shared UNIX sandbox for AI agents & humans' }).waitFor({ timeout: 15_000 });
       await anon.locator('#launch-demo').waitFor({ timeout: 15_000 });
       await anon.waitForFunction(() => document.getElementById('open-canvas')?.disabled === false, null, { timeout: 60_000 });
       // Click the primary demo CTA as an anonymous visitor on the bare public URL: must open Canvas, Life, and Private Shell with zero errors.
@@ -310,9 +494,22 @@ test('Desktop WM E2E: ephemeral local shell, multiplayer Asyncify TUI, multiplay
     const canvasWinB = tabB.locator(`.wm-window.shared[data-pid="${origPid}"]`);
     await canvasWinB.locator('.canvas-meta', { hasText: '1 shape · step 1' }).waitFor({ timeout: 60_000 });
 
-    // Tab B clicks `Fork` on the live Canvas window -> O(1) CoW fork creates a second live Canvas window!
-    await canvasWinB.locator('button[data-action="fork"]').click();
+    await canvasWinA.locator('.wm-sync-pill').waitFor({ state: 'hidden', timeout: 15_000 });
+
+    // A signed-in guest can see the settled drawing. Splitting it requires room writer access.
+    const forkButton = canvasWinB.locator('button[data-action="fork"]');
     const forkedWinB = tabB.locator(`.wm-window.shared[data-win-kind="canvas"]:not([data-pid="${origPid}"])`).first();
+    assert.equal(await tabB.evaluate(() => window.fixtureWriter()), false);
+    await forkButton.click();
+    await canvasWinB.locator('[data-process-fork-status]', {
+      hasText: 'Ask the page owner for writer access to split this app.',
+    }).waitFor({ timeout: 30_000 });
+    assert.equal(await forkedWinB.count(), 0);
+
+    const bobKey = await tabB.evaluate(() => window.fixtureKey);
+    await tabA.evaluate(key => window.fixtureAdmit(key), bobKey);
+    await tabB.waitForFunction(() => window.fixtureWriter(), null, { timeout: 60_000 });
+    await forkButton.click();
     await forkedWinB.waitFor({ timeout: 60_000 });
     await forkedWinB.locator('.canvas-meta', { hasText: '1 shape' }).waitFor({ timeout: 60_000 });
 
@@ -322,6 +519,9 @@ test('Desktop WM E2E: ephemeral local shell, multiplayer Asyncify TUI, multiplay
     const boxFork = await surfaceFork.boundingBox();
     await tabB.mouse.click(boxFork.x + 120, boxFork.y + 100);
     await forkedWinB.locator('.canvas-meta', { hasText: '2 shapes' }).waitFor({ timeout: 60_000 });
+    // Wait for the debounced provisional stroke to promote to a durable checkpoint before reload!
+    await forkedWinB.locator('.scrubber-bar:not([hidden])').waitFor({ timeout: 15_000 });
+    await forkedWinB.locator('.wm-sync-pill').waitFor({ state: 'hidden', timeout: 15_000 });
     await canvasWinA.locator('.canvas-meta', { hasText: '1 shape' }).waitFor({ timeout: 15_000 });
 
     // Time-Travel Frame Scrubber: scrub forked window back to 1 shape locally (0 log facts) and return to Live!
@@ -469,25 +669,20 @@ test('Desktop WM E2E: ephemeral local shell, multiplayer Asyncify TUI, multiplay
     const forksWin = tabA.locator('[data-win-kind="forks-gallery"]').first();
     await forksWin.waitFor({ timeout: 15_000 });
     await forksWin.locator('input[placeholder*="description" i]').waitFor({ timeout: 15_000 });
-    await forksWin.locator('label', { hasText: 'Make my fork public' }).waitFor({ timeout: 15_000 });
+    const publicForkLabel = forksWin.locator('label', { hasText: 'List as a public fork on this page' });
+    await publicForkLabel.waitFor({ timeout: 15_000 });
+    const publicForkBox = publicForkLabel.locator('input[type="checkbox"]');
+    if (!(await publicForkBox.isChecked())) await publicForkBox.check();
+    const anonWriteLabel = forksWin.locator('label', { hasText: 'Allow anonymous shared participation' });
+    await anonWriteLabel.waitFor({ timeout: 15_000 });
+    assert.equal(await anonWriteLabel.locator('input[type="checkbox"]').isChecked(), true, 'listed public forks must default to anonymous shared participation');
 
     // 9. All packaged continuation apps are present in the standalone kit (including pi coding agent!).
     await tabA.locator('#open-chip8:not([hidden]):not([disabled])').waitFor({ timeout: 15_000 });
     await tabA.locator('#open-calc:not([hidden]):not([disabled])').waitFor({ timeout: 15_000 });
     await tabA.locator('#open-diagram:not([hidden]):not([disabled])').waitFor({ timeout: 15_000 });
     await tabA.locator('#open-kilo:not([hidden]):not([disabled])').waitFor({ timeout: 15_000 });
-    await tabA.locator('#open-pi:not([disabled])').waitFor({ timeout: 15_000 });
-    await tabA.click('#open-pi');
-    const piWin = tabA.locator('.wm-window.shared[data-app-name="pi"]').first();
-    await piWin.waitFor({ timeout: 60_000 });
-    await piWin.locator('.llm-bar').waitFor({ timeout: 15_000 });
-    await piWin.locator('.cterm-screen', { hasText: /pi\s+model:/i }).waitFor({ state: 'attached', timeout: 45_000 });
-    await piWin.locator('.llm-bar select').selectOption('demo');
-    await piWin.locator('.xterm').click();
-    await tabA.waitForTimeout(150);
-    await tabA.keyboard.type('create /mnt/shared/pi-e2e.txt', { delay: 10 });
-    await tabA.keyboard.press('Enter');
-    await piWin.locator('.cterm-screen', { hasText: /wrote .* bytes to \/mnt\/shared\/pi-e2e\.txt/i }).waitFor({ state: 'attached', timeout: 45_000 });
+    await checkPi(tabA);
     await tabA.click('#open-calc');
     const calcWin = tabA.locator('.wm-window.shared[data-app-name="calc-grid"]').first();
     await calcWin.waitFor({ timeout: 60_000 });
@@ -508,6 +703,15 @@ test('Desktop WM E2E: ephemeral local shell, multiplayer Asyncify TUI, multiplay
         const diag = await p.evaluate(() => ({
           status: document.getElementById('status')?.textContent ?? null,
           canvasMeta: document.querySelector('.canvas-meta')?.textContent ?? null,
+          wins: [...document.querySelectorAll('.wm-window')].map(el => ({
+            pid: el.dataset.pid,
+            kind: el.dataset.winKind,
+            hidden: el.hidden,
+            meta: el.querySelector('.canvas-meta')?.textContent ?? null,
+            scrubberHidden: el.querySelector('.scrubber-bar')?.hidden ?? null,
+            syncPillHidden: el.querySelector('.wm-sync-pill')?.hidden ?? null,
+            syncPill: el.querySelector('.wm-sync-pill')?.textContent ?? null,
+          })),
           localWins: document.querySelectorAll('.wm-window.local').length,
           studioStatus: document.querySelector('.studio-status')?.textContent ?? null,
           admin: !document.getElementById('demo-lock-toggle')?.hidden,
@@ -533,3 +737,591 @@ test('Desktop WM E2E: ephemeral local shell, multiplayer Asyncify TUI, multiplay
     if (directory?.startsWith(join(tmpdir(), 'tdesktop-'))) await rm(directory, { recursive: true, force: true }).catch(() => {});
   }
 });
+async function checkCoop(a, b) {
+  const view = (t) => t.locator('.sim-view').first();
+  const control = (t, k) => view(t).locator('[data-sim="' + k + '"]');
+  const seat = (t, i) => view(t).locator('[data-seat="' + i + '"]');
+  const states = async () => {
+    for (const t of [a, b])
+      console.log(
+        await t.locator('#local-app-status,.sim-readout,.sim-seats,.wm-sync-pill').allTextContents()
+      );
+  };
+
+  console.log('Both signed in');
+  await a.locator('#open-freedoom').evaluate((el) => el.click());
+  await seat(a, 0).click();
+  await seat(a, 0).filter({ hasText: 'Leave' }).waitFor();
+  await seat(b, 1).click();
+  await view(b)
+    .getByText(/require page membership/)
+    .waitFor();
+  assert.match(await seat(b, 1).textContent(), /Join/);
+  await a.evaluate((key) => window.fixtureAdmit(key), await b.evaluate(() => window.fixtureKey));
+  await b.waitForFunction(() => window.fixtureReader());
+  await checkLiveCanvas(a, b);
+  for (const [launcher, kind] of [['open-tui','tui'], ['open-data','view']]) {
+    if (!await a.locator('#more-apps-drawer').evaluate(el => el.open)) await a.locator('#more-apps-drawer summary').click();
+    await a.locator('#'+launcher).click();
+    const win = page => page.locator('.wm-window.shared[data-win-kind="'+kind+'"]').first();
+    for (const page of [a,b]) await win(page).locator('[data-action="live-previews"]').click();
+    for (const page of [a,b]) await win(page).getByText(/1 direct/).waitFor();
+    if (kind === 'view') {
+      await win(b).locator('form.cview-form button[type="submit"]', { hasText: 'Add Row' }).click();
+      await win(a).locator('.view-meta',{hasText:'7 rows'}).waitFor();
+    } else {
+      await win(a).locator('.xterm').click();
+      await a.keyboard.type('calc 6 * 7');
+      await a.keyboard.press('Enter');
+      await win(b).locator('.cterm-screen', {hasText:'= 42'}).waitFor();
+    }
+    await win(a).locator('[data-action="close"]').click();
+    for(const page of [a,b]) await win(page).waitFor({state:'detached'});
+    console.log('Direct preview link and shared update OK',kind);
+  }
+  await seat(b, 1).click();
+  await seat(b, 1).filter({ hasText: 'Leave' }).waitFor();
+  console.log('Seat ownership OK');
+  await control(a, 'play').waitFor({ timeout: 50000 });
+  await states();
+  await control(a, 'play').click();
+  await view(b).locator('canvas').click();
+  await b.keyboard.down('ArrowLeft');
+  await b.waitForTimeout(500);
+  await b.keyboard.up('ArrowLeft');
+  await view(a).locator('canvas').click();
+  await a.keyboard.down('w');
+  await a.waitForTimeout(450);
+  await a.keyboard.up('w');
+  await a.waitForFunction(() => Number(document.querySelector('.sim-view').dataset.tick) > 185);
+  await control(a, 'play').click();
+  await a.waitForFunction(() => !document.querySelector('[data-sim="play"]').disabled);
+  await b.waitForFunction(() => document.querySelector('.sim-view').dataset.playing === 'false');
+  await states();
+  const read = (t) => view(t).evaluate((v) => ({ ...v.dataset }));
+  const p = await read(a),
+    q = await read(b);
+  console.log(JSON.stringify({ p, q }));
+  assert.equal(p.playing, 'false');
+  assert.equal(q.digest, p.digest);
+  assert.equal(q.tick, p.tick);
+  assert.equal(q.players, p.players);
+  assert.ok(JSON.parse(p.players)[0].x !== -192);
+  assert.ok(JSON.parse(p.players)[1].angle !== 0);
+  await control(b, 'fork').waitFor();
+  // An earlier autosave can already have made Fork visible.
+  for (const tab of [a, b]) await tab.waitForFunction(
+    (d) => document.querySelector('.sim-view').dataset.saved === d, p.digest
+  ).catch(async e=>{await states(); console.log('Missing save',await read(tab));throw e;});
+
+  await a.locator('.wm-window[data-app-name="freedoom"] [data-action="evidence"]').click();
+  await a.locator('.process-evidence p').filter({hasText:'Simulation fingerprint'}).waitFor({timeout:60000});
+  await a.locator('.process-evidence button[aria-label="Close evidence"]').click();
+  console.log('Replayed both input orders on disposable simulation workers');
+  await b.locator('.wm-window[data-app-name="freedoom"] [data-action="evidence"]').click();
+  await b.locator('.process-evidence section').filter({hasText:/Orders (agreed|differed).*room/}).waitFor({timeout:45000});
+  await b.locator('.process-evidence button[aria-label="Close evidence"]').click();
+  console.log('Independent reader observed the saved trial');
+  await seat(b, 1).click();
+  await control(b, 'replay').click();
+  await b.waitForFunction(() => document.querySelector('.sim-view').dataset.verified ||
+    /mismatch|invalid|incomplete/i.test(document.querySelector('.sim-readout').textContent));
+  await states();
+  assert.equal((await read(b)).verified,p.digest);
+  console.log('Replay OK');
+  await seat(b, 1).click();
+  await control(a, 'play').waitFor({ timeout: 50000 });
+  await control(a, 'play').click();
+  await a.waitForFunction(
+    (t) => Number(document.querySelector('.sim-view').dataset.tick) > t + 10,
+    Number(p.tick)
+  );
+  await b.close();
+  await a.waitForFunction(
+    () => document.querySelector('.sim-view').dataset.playing === 'false',
+    {},
+    { timeout: 20000 }
+  );
+  await view(a)
+    .getByText(/disconnected|timed out/i)
+    .waitFor();
+  console.log('Disconnect OK');
+}
+
+async function checkLiveCanvas(a, b) {
+  await a.locator('#open-canvas').click();
+  const win = page => page.locator('.wm-window.shared[data-win-kind="canvas"]').first();
+  const surface = page => win(page).locator('canvas.canvas-surface');
+  const join = page => win(page).locator('[data-action="live-previews"]');
+  for (const page of [a, b]) {
+    await win(page).locator('.canvas-meta', { hasText: '0 shapes' }).waitFor({ timeout: 60000 });
+    assert.equal(await join(page).getAttribute('aria-pressed'), 'false');
+    await join(page).click();
+  }
+  for (const page of [a, b]) await win(page).getByText(/1 direct/).waitFor();
+  const before = await surface(b).evaluate(c => c.toDataURL());
+  await surface(a).scrollIntoViewIfNeeded();
+  const box = await surface(a).boundingBox();
+  await a.mouse.move(box.x + 40, box.y + 40);
+  await a.mouse.down();
+  await a.mouse.move(box.x + 150, box.y + 90, { steps: 6 });
+  await b.waitForFunction(pixels => document.querySelector('canvas.canvas-surface').toDataURL() !== pixels, before);
+  assert.equal(await win(b).locator('.canvas-meta', { hasText: '0 shapes' }).count(), 1);
+  await a.mouse.up();
+  await win(b).locator('.canvas-meta', { hasText: '1 shape · step 1' }).waitFor({ timeout: 60000 });
+  await join(b).click();
+  await win(a).getByText(/Waiting for another member/).waitFor();
+  await win(a).locator('[data-action="close"]').click();
+  for (const page of [a, b]) await win(page).waitFor({ state: 'detached' });
+  console.log('Direct canvas preview, durable commit and leave OK');
+}
+
+async function checkPackage(a,b) {
+  const view=t=>t.locator('.portable-view').first();
+  const control=(t,key)=>view(t).locator('[data-pkg="'+key+'"]');
+  const digest=t=>view(t).getAttribute('data-digest');
+  a.on('dialog',d=>d.accept());
+  try {
+    await a.evaluate(key=>window.fixtureAdmit(key),await b.evaluate(()=>window.fixtureKey));
+    await b.waitForFunction(()=>window.fixtureReader());
+    console.log('Installing package');
+    await a.locator('#package-file').setInputFiles(packageFile);
+    await a.waitForFunction(()=>!document.querySelector('#package-file').disabled);
+    console.log(await a.locator('#package-note').textContent());
+    const launch=t=>t.locator('#room-packages button').filter({hasText:'Mandelbrot'});
+    await launch(b).waitFor();
+    assert.equal(await b.locator('#package-install').isVisible(),false);
+    await launch(b).click();
+    await control(a,'action-0').waitFor();
+    const first=await digest(a);
+    console.log('Cold launch',first);
+    assert.ok((await launch(a).boundingBox()).width>80);
+    await control(a,'offer').click();
+
+    await control(a,'release').waitFor();
+    await control(b,'accept').click();
+    await a.waitForFunction(()=>document.querySelector('.portable-view').dataset.provider==='self');
+    const before=await view(b).getAttribute('data-executor');
+    await control(b,'action-0').click();
+    for(const t of [a,b])await t.waitForFunction(d=>document.querySelector('.portable-view').dataset.digest!==d,first);
+    assert.notEqual(await view(b).getAttribute('data-executor'),before);
+    assert.equal(await view(b).getAttribute('data-executor'),await a.evaluate(()=>window.fixtureKey));
+    assert.match(await view(b).innerText(),/Wasm ops/);
+    assert.equal(await digest(a),await digest(b));
+    const zoomed=await digest(a);
+    console.log('Provider OK');
+    await control(b,'verify').click();
+    await view(b).getByText(/state and pixels match/).waitFor();
+    assert.match(await view(b).innerText(),/fuel matches/);
+    console.log('Independent verified replay OK');
+    await control(b,'release').click();
+    await b.waitForFunction(()=>document.querySelector('.portable-view').dataset.provider==='local');
+    await control(b,'action-2').click();
+    await a.waitForFunction(d=>document.querySelector('.portable-view').dataset.digest===d,first);
+    await a.locator('.portable-view').first().scrollIntoViewIfNeeded();
+    await control(a,'evidence').click();
+    await view(a).getByText(/1 shared pair/).waitFor({timeout:60000});
+    console.log('Executor learned the new pair before anyone requested a comparison');
+    await control(b,'compare').click();
+    const panel = view(b).locator('.pkg-comparison[data-match="different"]');
+    await panel.waitFor({ timeout:60_000 });
+    assert.match(await panel.innerText(), /Order changes the result/);
+    assert.equal(await digest(a), first);
+    assert.equal(await digest(b), first);
+    assert.doesNotMatch(await panel.innerText(),/New comparison shared/);
+    await control(b,'hide-comparison').click();
+    await view(a).getByText(/1 shared pair/).waitFor();
+    const [download] = await Promise.all([
+      a.waitForEvent('download',{timeout:15000}),control(a,'export-evidence').click()
+    ]);
+    const data = JSON.parse(await readFile(await download.path(),'utf8'));
+    assert.equal(download.suggestedFilename(),'controls-'+data.digest+'.json');
+    assert.deepEqual(data.book.rows,[[1,3,2,[]]]);
+    const {packEvidence} = await import('../../../docs/tutorial/shared/helpers/interaction.mjs');
+    const imported = await packEvidence(data.book,{...data.book,rows:[[1,2,1,[]]]});
+    await view(a).locator('.pkg-comparison input').setInputFiles({
+      name:'observations.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(imported))
+    });
+    await view(a).getByText(/1 shared pair · 2 known here/).waitFor();
+    await control(a,'hide-comparison').click();
+    console.log('Both input orders probed independently without editing the shared window');
+    // Delay the signed submit at the UI boundary. A peer changes the window
+    // while this tab's command is still based on the original image.
+    const race = async (local, remote, count=1) => {
+      const old = await digest(a);
+      await b.evaluate(() => window.fixtureGuiHold());
+      await control(b,local).click();
+      await b.waitForFunction(() => window.fixtureGuiQueued);
+      let before = old;
+      for(let i=0;i<count;i++){
+        await control(a,remote).click();
+        await b.waitForFunction(d=>document.querySelector('.portable-view').dataset.digest!==d,before);
+        before = await digest(b);
+      }
+      const intermediate = await digest(b);
+      await b.evaluate(() => window.fixtureGuiRelease());
+      return intermediate;
+    };
+    const mode=b.locator('#rebase-mode');
+    const choose=async value=>mode.evaluate((el,v)=>{el.value=v;el.dispatchEvent(new Event('change'))},value);
+    await choose('strict');
+    const once = await race('action-0','action-0',2);
+    for (const t of [a,b]) await t.waitForFunction(d => {
+      const app = document.querySelector('.portable-view');
+      return app.dataset.digest !== d && app.innerText.includes('rebased');
+    },once,{timeout:60_000});
+    assert.equal(await digest(a),await digest(b));
+    await view(b).getByText(/checked 2 of 2 edits/).waitFor();
+    await choose('ordered');
+    const tip = await race('action-0','action-2');
+    await view(b).getByText(/High trust · Applied after/).waitFor();
+    assert.equal(tip,first);
+    for(const t of [a,b])await t.waitForFunction(d=>document.querySelector('.portable-view').dataset.digest===d,zoomed);
+    await control(b,'hide-comparison').click();
+    assert.equal(await digest(a),await digest(b));
+    assert.equal(await control(b,'keep').count(),0);
+    console.log('Ordered input followed a noncommuting reset in both browsers');
+    await choose('strict');
+    const reset = await race('action-0','action-2');
+    await control(b,'keep').waitFor({timeout:60_000});
+    assert.equal(reset,first);
+    assert.equal(await digest(a),first);
+    await b.reload();
+    await control(b,'keep').waitFor({timeout:60_000});
+    await control(b,'keep').click();
+    for (const t of [a,b]) await t.waitForFunction(d => {
+      const views = [...document.querySelectorAll('.portable-view')];
+      return views.length === 2 && views.some(v=>v.dataset.digest===d) &&
+        views.some(v=>v.dataset.digest && v.dataset.digest!==d && v.innerText.includes('Wasm ops') && v.querySelector('[data-pkg="verify"]'));
+    },first,{timeout:60_000});
+    console.log('Concurrent inputs rebased once, conflicting inputs held for a fork');
+    if(process.env.DESKTOP_PACKAGE_SCREENSHOT)await a.screenshot({path:process.env.DESKTOP_PACKAGE_SCREENSHOT});
+    await a.locator('#room-packages button[title^="Uninstall"]').click();
+    await launch(b).waitFor({state:'detached'});
+    await a.locator('.portable-view[data-digest="'+first+'"] [data-pkg="fork"]').click();
+    await a.waitForFunction(()=>document.querySelectorAll('.portable-view canvas:not([hidden])').length===3);
+    await a.reload();
+    await a.waitForFunction(d=>[...document.querySelectorAll('.portable-view')].filter(el=>el.dataset.digest===d && !el.querySelector('canvas').hidden).length===2,first);
+    console.log('Release, uninstall, fork and reopen OK');
+  }catch(error){
+    for(const t of [a,b]) console.log(await t.locator('#package-note,#status,.portable-view,.wm-sync-pill').allTextContents());
+    throw error;
+  }
+}
+
+async function checkGuiReconciliation(a,b) {
+  await a.evaluate(key => window.fixtureAdmit(key),await b.evaluate(() => window.fixtureKey));
+  await b.waitForFunction(() => window.fixtureReader());
+  const win = page => page.locator('.wm-window.shared[data-app-name="art"]').first();
+  const local = page => page.locator('.wm-window.local').filter({has:page.locator('iframe[title="Piskel"]')}).first();
+  const frame = async (window, active = true) => (await window.locator(active ?
+    'iframe[title="Piskel"]:not([inert])' : 'iframe[title="Piskel"]').first().elementHandle()).contentFrame();
+  const pixel = async (window,x,y,active) => (await frame(window,active)).evaluate(([x,y]) =>
+    window.pskl.app.piskelController.getCurrentFrame().getPixel(x,y),[x,y]);
+  const draw = async (page,x,y,color,window = win(page)) => {
+    const surface = window.locator('iframe[title="Piskel"]:not([inert])').first();
+    await surface.scrollIntoViewIfNeeded();
+    const editor = await frame(window);
+    await editor.waitForFunction(([x,y]) => {
+      const drawer = globalThis.pskl?.app?.drawingController;
+      if (!drawer) return false;
+      const point = drawer.getScreenCoordinates(x,y);
+      if (!document.elementFromPoint(point.x,point.y)?.closest('#drawing-canvas-container')) return false;
+      // The upstream renderer applies a delayed resize after its first layout.
+      const key = `${x},${y}:${point.x},${point.y}:${innerWidth},${innerHeight}`;
+      if (globalThis.fixturePiskelLayout?.key !== key) globalThis.fixturePiskelLayout = {key,at:performance.now()};
+      return performance.now() - globalThis.fixturePiskelLayout.at >= 250;
+    },[x,y],{timeout:15000}).catch(async cause => {
+      const debug = await editor.evaluate(([x,y]) => {
+        const drawer = globalThis.pskl?.app?.drawingController;
+        const point = drawer?.getScreenCoordinates(x,y);
+        const hit = point && document.elementFromPoint(point.x,point.y);
+        const target = document.querySelector('#drawing-canvas-container')?.getBoundingClientRect();
+        return { point, hit:hit?.id || hit?.className, viewport:[innerWidth,innerHeight],
+          canvas:target && [target.width,target.height], zoom:drawer?.getRenderer().getZoom() };
+      },[x,y]).catch(() => null);
+      throw Error(`Piskel's (${x}, ${y}) drawing point did not settle: ${JSON.stringify(debug)}`,{cause});
+    });
+    const at = await editor.evaluate(([x,y,color]) => {
+      if (color) window.$.publish('SELECT_PRIMARY_COLOR',[color]);
+      const app = window.pskl.app;
+      const point = app.drawingController.getScreenCoordinates(x,y);
+      return {point,inverse:app.drawingController.getSpriteCoordinates(point.x,point.y),
+        prior:app.piskelController.getCurrentFrame().getPixel(x,y)};
+    },[x,y,color]);
+    assert.deepEqual(at.inverse,{x,y});
+    await surface.click({position:at.point});
+    const changed = await editor.evaluate(([x,y]) => window.pskl.app.piskelController.getCurrentFrame().getPixel(x,y),[x,y]);
+    assert.notEqual(changed,at.prior,`Native Piskel draw at (${x}, ${y}) must change that pixel`);
+    return changed;
+  };
+  const seen = (page,text) => win(page).locator('.local-history output').filter({hasText:text}).waitFor();
+  const hold = () => b.evaluate(() => window.fixtureGuiHold());
+  const queued = () => b.waitForFunction(() => window.fixtureGuiQueued);
+  const release = () => b.evaluate(() => window.fixtureGuiRelease());
+  const colorAt = (window,x,y,value) => expect.poll(() => pixel(window,x,y),{timeout:30000}).toBe(value);
+  const submittedPixel = (page,x,y) => page.evaluate(async ([x,y]) => {
+    const updates = window.fixtureLastGuiUpdate.updates;
+    const point = updates.find(update => update.topic === 'wm').input.arguments.point;
+    const inline = updates.find(update => update.topic === 'vfs').input.arguments.base64;
+    const raw = new Blob([Uint8Array.fromBase64(inline)]);
+    const stream = point.gzip ? raw.stream().pipeThrough(new DecompressionStream('gzip')) : raw.stream();
+    const state = await new Response(stream).json();
+    const url = JSON.parse(state.project.piskel.layers[0]).chunks[0].base64PNG;
+    const bitmap = await createImageBitmap(new Blob([Uint8Array.fromBase64(url.split(',')[1])],{type:'image/png'}));
+    const canvas = new OffscreenCanvas(bitmap.width,bitmap.height);
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(bitmap,0,0);
+    bitmap.close();
+    const [r,g,b,a] = ctx.getImageData(x,y,1,1).data;
+    return (r+256*g+65536*b+16777216*a)>>>0;
+  },[x,y]);
+  await a.locator('[data-studio=art]').click();
+  for (const page of [a,b]) {
+    await win(page).locator('[data-step=fork]:enabled').waitFor({timeout:45000});
+    assert.equal(await pixel(win(page),5,5),0);
+  }
+  await hold();
+  assert.equal(await draw(b,5,5),0xff000000);
+  await queued();
+  assert.equal(await submittedPixel(b,5,5),0xff000000,'Held edit contains the authored pixel');
+  assert.equal(await draw(a,7,9),0xff000000);
+  await seen(a,'2 / 2');
+  assert.equal(await submittedPixel(a,7,9),0xff000000,'Concurrent accepted edit contains its authored pixel');
+  await release();
+  for (const page of [a,b]) {
+    await seen(page,'3 / 3');
+    await colorAt(win(page),5,5,0xff000000);
+    await colorAt(win(page),7,9,0xff000000);
+  }
+  assert.equal(await submittedPixel(b,5,5),0xff000000,'Rebased checkpoint retains the losing author’s pixel');
+  await win(b).getByRole('button',{name:'Undo my edit'}).click();
+  for (const page of [a,b]) {
+    await seen(page,'4 / 4');
+    await colorAt(win(page),5,5,0);
+    await colorAt(win(page),7,9,0xff000000);
+  }
+  await hold();
+  await draw(b,12,10,'#0000ff');
+  await queued();
+  const proposal = await pixel(win(b),12,10,false);
+  assert.notEqual(proposal,0);
+  await draw(a,12,10,'#ff0000');
+  await seen(a,'5 / 5');
+  const winner = await pixel(win(a),12,10);
+  assert.notEqual(winner,proposal);
+  await release();
+  await win(b).getByRole('button',{name:'Open recovered copy'}).waitFor({timeout:30000});
+  await colorAt(win(b),12,10,winner);
+  await win(b).getByRole('button',{name:'Open recovered copy'}).click();
+  await expect(b.locator('#desktop')).toHaveClass(/layout-focus/);
+  await colorAt(local(b),12,10,proposal);
+  await b.reload();
+  await seen(b,'5 / 5');
+  const shelf = b.locator('#app-copies-group');
+  await shelf.evaluate(element => { element.open = true; });
+  await shelf.locator('[data-resume]').filter({hasText:'recovered edit'}).evaluate(button => button.click());
+  await expect(b.locator('#desktop')).toHaveClass(/layout-focus/);
+  await colorAt(local(b),12,10,proposal);
+  await colorAt(win(a),7,9,0xff000000);
+
+  const merge = shelf.locator('button').filter({hasText:'Merge into shared'});
+  await merge.evaluate(button => button.click());
+  await expect(b.locator('#local-app-status')).toContainText('Recovered edit conflicts');
+  await colorAt(win(a),12,10,winner);
+  await colorAt(local(b),12,10,proposal);
+  // Resolve the overlap privately, then add a separate edit and reconcile it
+  // onto the shared window through the ancestor recorded before the reload.
+  await draw(b,12,10,'#ff0000',local(b));
+  await expect(local(b).locator('.local-history output')).toHaveText('2 / 2');
+  await draw(b,14,10,undefined,local(b));
+  await expect(local(b).locator('.local-history output')).toHaveText('3 / 3');
+  await b.locator('#window-tabs').getByRole('button',{name:'Piskel',exact:true}).click();
+  await expect(win(b)).toBeVisible();
+  await expect(shelf.locator('[data-resume]').filter({hasText:'recovered edit'})).toContainText('3 points');
+  await merge.evaluate(button => button.click());
+  await expect(b.locator('#local-app-status')).toContainText('Recovered edit merged');
+  for (const page of [a,b]) {
+    await seen(page,'6 / 6');
+    await colorAt(win(page),12,10,winner);
+    await colorAt(win(page),14,10,winner);
+  }
+}
+
+async function checkStudio(a,b) {
+  await a.evaluate((key) => window.fixtureAdmit(key), await b.evaluate(() => window.fixtureKey));
+  await b.waitForFunction(() => window.fixtureReader());
+  const win = p => p.locator('.wm-window.shared[data-app-name="vector"]').first();
+  const content = p => win(p).frameLocator('iframe:not([inert])').first();
+  const scene = (p,name) => content(p).locator('.cm-content').filter({hasText:name}).waitFor({timeout:45000});
+  for (const selector of ['.brand-art', '.nav-logo', '.deck-logo']) {
+    assert.ok(await a.locator(selector).evaluate(async img => { await img.decode(); return img.naturalWidth > 0; }));
+  }
+  assert.equal(await a.locator('link[rel=icon]').getAttribute('href'), './chronolog-icon.png');
+  const gallery = a.locator('.gui-showcase');
+  assert.equal(await gallery.locator('button:enabled').count(),5);
+  await gallery.screenshot({path:'/tmp/studio-strip.png'});
+  await a.locator('[data-studio=vector]').click();
+  await scene(a,'<linearGradient');
+  await scene(b,'<linearGradient');
+  console.log('Both editors open');
+  await content(b).locator('#sample').click();
+  await scene(a,'<ellipse');
+  assert.ok(await content(a).locator('img').evaluate(img=>img.decode().then(()=>img.naturalWidth>0)));
+  await win(a).locator('.local-detail').filter({hasText:'Shared history'}).waitFor();
+  await win(a).screenshot({path:'/tmp/studio.png'});
+  console.log('Second writer visible');
+  await win(a).locator('[data-step=back]').click();
+  await scene(a,'<linearGradient');
+  await scene(b,'<ellipse');
+  await win(a).locator('[data-step=latest]').click();
+  await scene(a,'<ellipse');
+  const code = content(b).locator('.cm-content');
+  await code.press('Control+Home');
+  await b.keyboard.insertText('<!-- room edit -->');
+  await scene(a,'room edit');
+  await win(a).locator('.local-history output').filter({hasText:'3 / 3'}).waitFor();
+  await b.locator('#scope-btn-private').evaluate(el=>el.click());
+  await b.locator('[data-studio=vector]').click();
+  const local=b.locator('.wm-window:not(.shared)').filter({has:b.locator('iframe[title="Vector Studio"]')}).first();
+  await local.frameLocator('iframe').first().locator('.cm-content').filter({hasText:'<linearGradient'}).waitFor();
+  assert.equal(await a.locator('iframe[title="Vector Studio"]').count(),1);
+  console.log('Local history and private window isolated');
+}
+
+const cloudCalls=[];
+async function checkRoom(a,b){
+  const send=async(tab,text)=>{
+    const box=tab.getByRole('textbox',{name:'Message',exact:true});
+    await box.fill(text);
+    await box.press('Enter');
+  };
+  const wait=(tab,text)=>tab.waitForFunction(text=>window.tendril?.chat?.snapshot()?.messages?.some(m=>m.text===text&&m.status!=='sending'),text,{timeout:45000});
+  const snap=tab=>tab.evaluate(()=>window.tendril.chat.snapshot());
+  try{
+    await a.evaluate(key=>window.fixtureAdmit(key),await b.evaluate(()=>window.fixtureKey));
+    await b.waitForFunction(()=>window.fixtureReader());
+    for(const tab of [a,b])await tab.locator('#hero-chat').click();
+    await send(a,'Who wants to try @cloud together?');
+    await wait(b,'Who wants to try @cloud together?');
+    await b.getByRole('button',{name:/Reply to @/}).first().click();
+    await send(b,'I am in!');
+    await wait(a,'I am in!');
+    const first=(await snap(a)).messages;
+    assert.equal(first[1].replyTo,first[0].id);
+    await b.getByRole('button',{name:'Add reaction'}).first().click();
+    await b.getByRole('button',{name:'React with 👍'}).click();
+    await a.waitForFunction(()=>window.tendril.chat.snapshot().messages[0]?.reactions?.[0]?.count===1);
+    assert.deepEqual(cloudCalls,[]);
+    await a.getByRole('button',{name:'1 ping ↗'}).click();
+    await a.getByRole('button',{name:'Ping @bob-wm'}).click();
+    const composer=a.getByRole('textbox',{name:'Message',exact:true});
+    assert.equal(await composer.inputValue(),'@bob-wm ');
+    await composer.pressSequentially('try this');
+    await composer.press('Enter');
+    await wait(b,'@bob-wm try this');
+    const ping=(await snap(b)).messages.at(-1);
+    assert.equal(ping.replyTo,first[0].id);
+    assert.deepEqual((await snap(b)).pingIds,[ping.id]);
+    await a.getByRole('button',{name:'← Room'}).click();
+    assert.deepEqual(cloudCalls,[]);
+    await send(a,'@cloud Show me a Python example');
+    await wait(b,'Here is a short Python example.');
+    await wait(a,'Here is a short Python example.');
+    assert.deepEqual(cloudCalls,[{name:'ada',text:'@cloud Show me a Python example'}]);
+    const file=(await snap(a)).messages.find(m=>m.proposal).proposal;
+    assert.match(file.path,/^\/shared\/proposals\/[0-9a-f-]+\/hello.py$/);
+    await a.getByText('Review code',{exact:false}).last().click();
+    await a.getByRole('button',{name:'Save to shared files'}).click();
+    // Poll the resolved text. waitForFunction treats a pending Promise as truthy.
+    const peerFile = () => b.evaluate(async path => (await window.fixtureFile(path))?.text, file.path);
+    await expect.poll(peerFile, {timeout:45000}).toBe('print(42)');
+    if(process.env.DESKTOP_CHAT_SCREENSHOT)await a.screenshot({path:process.env.DESKTOP_CHAT_SCREENSHOT});
+    const edited=await a.evaluate(path=>window.fixtureWrite(path,'print(43)'),file.path);
+    assert.equal(edited.outcome,'accepted');
+    await expect.poll(peerFile, {timeout:45000}).toBe('print(43)');
+    const refusal=await b.evaluate(async id=>{
+      try{await window.tendril.chat.applyProposal({messageId:id,proposalId:id});return 'unexpected';}
+      catch(e){return e.message;}
+    },file.id);
+    assert.match(refusal,/different file already exists/);
+    for(const tab of [a,b])assert.equal((await tab.evaluate(path=>window.fixtureFile(path),file.path)).text,'print(43)');
+    await b.getByRole('button',{name:'1 ping ↗'}).click();
+    await b.getByText('Here is a short Python example.',{exact:true}).waitFor({state:'hidden'});
+    await b.getByRole('button',{name:'← Room'}).click();
+    await a.getByRole('button',{name:'Talk to @cloud'}).click();
+    await send(a,'First follow-up');
+    await wait(b,'@cloud First follow-up');
+    await send(a,'Another follow-up');
+    await wait(b,'@cloud Another follow-up');
+    await a.getByRole('button',{name:'End @cloud chat ×'}).click();
+    await send(a,'Back to everyone');
+    await wait(b,'Back to everyone');
+    assert.deepEqual(cloudCalls.map(call=>call.text),['@cloud Show me a Python example','@cloud First follow-up','@cloud Another follow-up']);
+    await a.getByRole('button',{name:'Connect your agent'}).click();
+    await a.getByLabel('Agent client').selectOption('codex');
+    await a.getByText(/codex mcp add chronolog-room/).first().waitFor();
+    await b.reload();
+    await wait(b,'Here is a short Python example.');
+    assert.equal(cloudCalls.length,3);
+    assert.deepEqual((await snap(b)).pingIds,[]);
+  }catch(e){
+    for(const tab of [a,b]) console.log(JSON.stringify(await snap(tab).catch(()=>null))?.slice(-1500));
+    throw e;
+  }
+}
+
+async function checkControls(a,b) {
+  await a.evaluate(key=>window.fixtureAdmit(key), await b.evaluate(()=>window.fixtureKey));
+  await b.waitForFunction(()=>window.fixtureWriter());
+  const win = t=>t.locator('.wm-window.shared[data-app-name="offline-form"]');
+  const field = (t,id)=>win(t).first().frameLocator('iframe[title="Sum"]:not([inert])').locator('#'+id);
+  const sum = (t,n)=>expect(field(t,'answer')).toHaveText(String(n),{timeout:45_000});
+  await a.locator('#open-offline-form').evaluate(button=>button.click());
+  await sum(b,5);
+  await field(a,'left').fill('7');
+  await sum(b,10);
+  await b.evaluate(()=>window.fixtureGuiHold());
+  await field(b,'right').fill('9');
+  await b.waitForFunction(()=>window.fixtureGuiQueued);
+  await field(a,'left').fill('8');
+  await sum(a,11);
+  await a.waitForFunction(()=>window.fixtureLastGuiUpdate?.updates.at(-1)?.input.arguments.point?.action?.command?.at(-1)==='8');
+  await win(a).locator('.wm-sync-pill').waitFor({state:'hidden',timeout:30_000});
+  await b.evaluate(()=>window.fixtureGuiRelease());
+  await expect(win(b).locator('.local-detail')).not.toContainText('saved on this device');
+  await sum(a,17).catch(async error => {
+    console.log('Control merge', await win(b).locator('.local-detail').allTextContents());
+    throw error;
+  });
+  await sum(b,17);
+  await a.reload();
+  await sum(a,17);
+  await win(a).locator('[data-step="back"]').click();
+  await sum(a,11);
+  await sum(b,17);
+  await win(a).locator('[data-step="fork"]').click();
+  await expect(win(b)).toHaveCount(2,{timeout:45_000});
+}
+
+async function checkPi(tabA){
+    await tabA.locator('#open-pi:not([disabled])').waitFor({ timeout: 15_000 });
+    await tabA.click('.tour-actions [data-quick-exp=pi]');
+    const piWin = tabA.locator('.wm-window.shared[data-app-name="pi"]').first();
+    await piWin.waitFor({ timeout: 60_000 });
+    await piWin.locator('.llm-bar').waitFor({ timeout: 15_000 });
+    await piWin.locator('.cterm-screen', { hasText: /pi\s+model:/i }).waitFor({ state: 'attached', timeout: 45_000 });
+    await piWin.locator('.xterm-rows > div:last-child',{hasText:'pi>'}).waitFor({timeout:15000});
+    assert.ok(await piWin.locator('.xt-host').evaluate(host=>{
+      const box=host.getBoundingClientRect();
+      const screen=host.querySelector('.xterm-screen').getBoundingClientRect();
+      return screen.right<=box.right+1 && screen.bottom<=box.bottom+1;
+    }), 'Pi screen fits within the split pane');
+    if(process.env.DESKTOP_PI_PREVIEW)await piWin.screenshot({path:process.env.DESKTOP_PI_PREVIEW});
+    await piWin.locator('.llm-bar select').selectOption('demo');
+    await piWin.locator('.xterm').click();
+    await tabA.waitForTimeout(150);
+    await tabA.keyboard.type('create /mnt/shared/pi-e2e.txt', { delay: 10 });
+    await tabA.keyboard.press('Enter');
+    await piWin.locator('.cterm-screen', { hasText: /wrote .* bytes to \/mnt\/shared\/pi-e2e\.txt/i }).waitFor({ state: 'attached', timeout: 45_000 });
+}

@@ -1,0 +1,205 @@
+import { executableBytes } from '@tendriller/kit/helpers/wasm-builder';
+import { fingerprint } from './app-saves.mjs';
+
+const chunk = 24 * 1024;
+const file = (build, i, prefix = '/system') =>
+  (prefix === '/shared/packages' ? '/shared/packages' : '/system') + '/pkg-' + build + '-' + i;
+const limit = 1024 * 1024;
+const valid = (n) => Number.isInteger(n) && n > 0 && n <= 256;
+export async function inspectPackage(bytes) {
+  if (!(bytes instanceof Uint8Array) || bytes.length > limit) throw Error('Package exceeds 1 MiB.');
+  const doc = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+  const { name, title, width, height, stateBytes, buttons, wasm } = doc;
+  if (
+    doc.format !== 'chronolog/rgba-wasm/v1' ||
+    typeof name !== 'string' ||
+    !/^[a-z][a-z0-9-]{0,47}$/.test(name) ||
+    typeof title !== 'string' ||
+    !title.trim() ||
+    title.length > 48 ||
+    !valid(width) ||
+    !valid(height) ||
+    !Number.isInteger(stateBytes) ||
+    stateBytes < 0 ||
+    stateBytes + width * height * 4 > 65536 ||
+    !Array.isArray(buttons) ||
+    buttons.length > 8 ||
+    !buttons.every((b) => typeof b === 'string' && b.length && b.length <= 24) ||
+    typeof wasm !== 'string'
+  )
+    throw Error('Invalid portable app manifest.');
+  const raw = Uint8Array.from(atob(wasm), (c) => c.charCodeAt(0));
+  const module = doc.recipe ? executableBytes(raw,doc.language,'rgba-wasm') : raw;
+  const compiled = await WebAssembly.compile(module);
+  const imports = WebAssembly.Module.imports(compiled);
+  if (
+    imports.length !== 1 ||
+    imports[0].kind !== 'memory' ||
+    imports[0].module !== 'env' ||
+    imports[0].name !== 'memory' ||
+    !WebAssembly.Module.exports(compiled).some((x) => x.kind === 'function' && x.name === 'step')
+  )
+    throw Error('Expected env.memory and a step export.');
+  return {
+    id: 'pkg-' + name,
+    title,
+    width,
+    height,
+    stateBytes,
+    buttons,
+    module,
+    build: await fingerprint(bytes),
+    length: stateBytes + width * height * 4,
+  };
+}
+
+export async function loadPackage(os, pkg) {
+  const bytes = new Uint8Array(pkg.bytes);
+  const prefix = pkg.prefix === '/shared/packages' ? '/shared/packages' : '/system';
+  for (let offset = 0; offset < bytes.length; offset += chunk) {
+    const block = await os.file(file(pkg.build, offset / chunk, prefix)).readBytes();
+    if (block?.length !== Math.min(chunk, bytes.length - offset)) throw Error('Package incomplete.');
+    bytes.set(block, offset);
+  }
+  if ((await fingerprint(bytes)) !== pkg.build) throw Error('Package digest mismatch.');
+  const app = await inspectPackage(bytes);
+  if (app.id !== pkg.name || app.title !== pkg.title) throw Error('Package identity mismatch.');
+  return { ...app, bytes };
+}
+
+export async function enablePackage(session, os, pkg, admin) {
+  if (await session.extensions.call('compute.enabled', [pkg.build])) return;
+  if (!admin) throw Error('A page administrator must enable this build for attested execution first.');
+  const app = await loadPackage(os, pkg);
+  if (
+    !confirm(
+      'Enable ' +
+        pkg.title +
+        ' for this room?\n' +
+        pkg.build +
+        '\nThis publisher report is not a verified build. Only enable code you trust.'
+    )
+  )
+    throw Error('Execution cancelled.');
+  await session.extensions.call('compute.grant', [app.bytes]);
+}
+
+// A room may retain only the identifier of an older build receipt.
+export function packageLabel({build, bytes, derivation: receipt}) {
+  const size = Math.max(1, Math.ceil(bytes / 1024)) + ' KiB';
+  if (!receipt?.drvHash) return { text: build.slice(0, 8) + ' · ' + size, title: build };
+  const kind = receipt.authority ? 'Native publisher' : receipt.drv ? 'Metered' : 'Build';
+  const language = receipt.drv?.language?.toUpperCase();
+  const text = [kind, receipt.drvHash.slice(0, 7), language, size].filter(Boolean).join(' · ');
+  const tool = receipt.drv?.compiler?.tool;
+  const title = [kind, 'drv:' + receipt.drvHash.slice(0, 16), receipt.engine,
+    tool && 'compiler:' + tool, receipt.rawDigest && 'sha256:' + receipt.rawDigest.slice(0, 12)].filter(Boolean).join(' · ');
+  return { text, title };
+}
+
+export function packageShelf({ os, session, launch, command, admin, shared, packages }) {
+  const get = (id) => document.getElementById(id);
+  const list = get('room-packages'),
+    picker = get('package-file'),
+    note = get('package-note');
+  let signature,
+    working = false;
+  async function run(task) {
+    if (working) return;
+    working = true;
+    picker.disabled = true;
+    try {
+      note.textContent = 'Working…';
+      note.textContent = (await task()) || '';
+    } catch (error) {
+      note.textContent = error.message;
+    } finally {
+      working = false;
+      picker.disabled = false;
+    }
+  }
+  picker.onchange = () => {
+    const selected = picker.files[0];
+    picker.value = '';
+    if (!selected) return;
+    void run(async () => {
+      if (!admin() || !shared()) throw Error('Select Shared as a page administrator.');
+      if (selected.size > limit) throw Error('Package exceeds 1 MiB.');
+      const bytes = new Uint8Array(await selected.arrayBuffer());
+      const app = await inspectPackage(bytes);
+      const old = packages()[app.id];
+      if (old?.build === app.build) {
+        try {
+          await enablePackage(session, os, old, admin());
+          await loadPackage(os, old);
+          return 'Already installed.';
+        } catch {
+          /* Allow repair from the exact same bytes. */
+        }
+      }
+      if (
+        !confirm(
+          (old ? 'Update ' : 'Install ') +
+            app.title +
+            ' for everyone in this room?\n' +
+            app.build +
+            '\nOnly install trusted Wasm. Existing windows keep their original version.'
+        )
+      )
+        return '';
+      await session.extensions.call('compute.grant', [bytes]);
+      const manifest = {
+        name: app.id,
+        build: app.build,
+        title: app.title,
+        base: old?.build ?? null,
+        bytes: bytes.length,
+      };
+      const chunks = [];
+      for (let offset = 0; offset < bytes.length; offset += chunk)
+        chunks.push({ path: file(app.build, offset / chunk), bytes: bytes.slice(offset, offset + chunk) });
+      // Content-addressed staging. Reinstalling identical bytes repairs a missing block.
+      await os.writeFiles(chunks);
+      await loadPackage(os, manifest);
+      await command('installPackage', manifest);
+      return app.title + ' installed for the room.';
+    });
+  };
+  return () => {
+    const items = Object.values(packages());
+    const key = JSON.stringify([items, admin(), shared()]);
+    if (key === signature) return;
+    signature = key;
+    get('package-install').hidden = !admin();
+    get('package-install').disabled = !shared();
+    get('package-count').textContent = items.length;
+    list.replaceChildren();
+    for (const pkg of items) {
+      const row = document.createElement('div'),
+        open = document.createElement('button');
+      row.className = 'saved-app-row';
+      const build = document.createElement('small');
+      const label = packageLabel(pkg);
+      build.textContent = label.text;
+      open.append(pkg.title, build);
+      open.disabled = !shared();
+      open.title = label.title;
+      open.onclick = () => run(() => launch({ ...pkg, id: pkg.name }));
+      row.append(open);
+      if (admin()) {
+        const remove = document.createElement('button');
+        remove.textContent = '×';
+        remove.title = 'Uninstall ' + pkg.title;
+        remove.disabled = !shared();
+        remove.onclick = () =>
+          run(async () => {
+            if (!confirm('Remove ' + pkg.title + ' from the launcher? Open windows stay pinned.')) return '';
+            await command('installPackage', { name: pkg.name, base: pkg.build, remove: true });
+            return 'Removed from launcher.';
+          });
+        row.append(remove);
+      }
+      list.append(row);
+    }
+  };
+}

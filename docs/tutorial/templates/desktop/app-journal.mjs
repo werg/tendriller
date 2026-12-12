@@ -1,0 +1,136 @@
+import { tilePath } from './app-actions.mjs';
+
+const bytes = n => n < 1024 ? n + ' B' : (n / 1024).toFixed(1) + ' KB';
+const names = {matched:'Replay matched', exact:'Edit matched', pending:'Checking…', saved:'Checkpoint',
+  fallback:'Checkpoint only'};
+
+export function mountJournal(panel, app, seek, play) {
+  const panelBody = panel.querySelector('.local-main');
+  const sidebar = document.createElement('aside');
+  sidebar.className = 'action-journal';
+  sidebar.setAttribute('aria-label','Interaction history');
+  sidebar.innerHTML = `
+    <div class="journal-head"><b>Interaction history</b><button aria-label="Hide interaction history">×</button></div>
+    <div class="journal-stats"><strong></strong><span></span></div>
+    <div class="journal-steps"></div>
+    <div class="journal-facts">
+      <strong></strong><code></code><p></p>
+      <div class="journal-sizes"><span></span><span></span></div>
+      <details><summary>What does a match prove?</summary>
+        <p>After input settles, the app reports what matters. A replay match compares that result. For standard controls, Desktop tries recent inputs on two disposable copies. Fifteen and Qt Robot Arm also have dedicated follow-up checks. An edit match means we rebuilt identical project bytes.</p>
+        <p>The checks cover the reported state and the listed actions. Shared windows keep checkpoints in the workspace. Private windows keep them in this browser.</p>
+      </details>
+    </div>
+    <div class="journal-controls">
+      <button class="journal-link" hidden title="Copy a link containing only tile numbers">Copy replay link</button>
+      <button class="journal-play" data-step="play">▶ Replay this path</button>
+    </div>`;
+  panelBody.append(sidebar);
+  const el = selector => sidebar.querySelector(selector);
+  const toggle = panel.querySelector('[data-step=history]');
+  const list = el('.journal-steps');
+  let open = app.id === 'fifteen' || app.id === 'qt';
+  let preference = false;
+  function show() {
+    const visible = open && (preference || panelBody.clientWidth >= 710);
+    sidebar.hidden = !visible;
+    toggle.setAttribute('aria-expanded', String(visible));
+    panelBody.classList.toggle('show-journal', visible);
+  }
+  toggle.onclick = () => { preference = true; open = sidebar.hidden; show(); };
+  el('.journal-head button').onclick = () => { preference = true; open = false; show(); };
+  el('.journal-play').onclick = play;
+  const observer = new ResizeObserver(show);
+  observer.observe(panelBody);
+  show();
+
+  const link = el('.journal-link');
+  let signature, url;
+  link.onclick = async () => {
+    const copied = url;
+    try {
+      await navigator.clipboard.writeText(copied);
+      if (url === copied) link.textContent = 'Copied ✓';
+    } catch { prompt('Copy this puzzle replay link', copied); }
+  };
+  return {
+    destroy: () => observer.disconnect(),
+    render(entries, index, locked, playing) {
+      const entry = entries[index], action = entry?.action;
+      const tiles = app.id === 'fifteen' && tilePath(entries,index);
+      link.hidden = !tiles || playing;
+      link.disabled = locked;
+      if (tiles) {
+        const next = new URL(location.pathname, location.origin);
+        next.searchParams.set('demo', 'replay');
+        next.hash = 'fifteen=' + tiles.join('.');
+        if (next.href !== url) link.textContent = 'Copy replay link';
+        url = next.href;
+      }
+      const button = el('.journal-play');
+      button.disabled = !playing && (locked || !entry?.parent || !entries.some(e => e.id === entry.parent));
+      button.textContent = playing ? '■ Stop playback' : '▶ Replay this path';
+      const key = [entries.at(-1)?.id,index, ...entries.map(e => e.action?.verdict)].join('|');
+      if (key !== signature) {
+        signature = key;
+        const path = new Set();
+        for (let point = entry; point && !path.has(point.id); point = entries.find(e => e.id === point.parent)) path.add(point.id);
+        const nodes = entries.map((point,i) => {
+          const line = document.createElement('button');
+          const a = point.action;
+          line.className = 'journal-line';
+          line.setAttribute('aria-current', String(index === i));
+          line.classList.toggle('off-path', !path.has(point.id));
+          line.dataset.verdict = a?.verdict || 'saved';
+          const n = document.createElement('span'), name = document.createElement('b'), state = document.createElement('small');
+          n.textContent = String(i+1).padStart(2,'0');
+          name.textContent = a?.summary || point.label;
+          const parent = entries.findIndex(e => e.id === point.parent);
+          state.textContent = (parent >= 0 && parent !== i-1 ? '↳ From ' + (parent+1) + ' · ' : '') +
+            (names[a?.verdict] || 'Checkpoint') + (a?.size ? ' · ' + bytes(a.size) : '');
+          line.append(n, name, state);
+          line.onclick = () => {
+            if (panelBody.clientWidth < 710) { open = false; preference = true; show(); }
+            seek(i);
+          };
+          return line;
+        });
+        list.replaceChildren(...nodes);
+        const selected = nodes[index];
+        if (selected) list.scrollTop = selected.offsetTop - list.clientHeight + selected.offsetHeight + 8;
+      }
+      for (const line of list.children) line.disabled = locked || playing;
+      el('.journal-stats strong').textContent = String(entries.length);
+      el('.journal-stats span').textContent = entries.length === 1 ? 'saved point' : 'saved points';
+      el('.journal-facts strong').textContent = action?.scope || 'Local checkpoints';
+      const code = el('code');
+      code.hidden = !action?.command;
+      code.textContent = action?.command?.[0] === 'fields' ?
+        action.command[1].map(([op,path]) => op + ' ' + path.join('.')).join(' · ').slice(0,120) :
+        action?.kind === 'edit' ? 'Saved data · splice at ' + action.command[1] :
+        JSON.stringify(action?.command ?? '').slice(0,120);
+      const message = {
+        matched:'A fresh copy reached the same observed result.',
+        pending:'Trying this action in a separate copy…',
+        exact:'The edit rebuilt identical saved bytes.',
+        fallback:'No confirmed match. The full checkpoint is available.',
+        saved:'Choose a step to rewind. Fork here keeps both versions.',
+      }[action?.verdict || 'saved'];
+      const sizes = el('.journal-sizes');
+      sizes.hidden = !entry;
+      if (entry) {
+        sizes.firstElementChild.textContent = action?.size && action.verdict !== 'fallback'
+          ? (action.kind === 'edit' ? 'Edit ' : 'Action ') + bytes(action.size) : '';
+        sizes.lastElementChild.textContent = 'Save ' + bytes(entry.size);
+      }
+      const evidence = action?.evidence;
+      const checks = Array.isArray(evidence?.checks) && evidence.checks.filter(label => typeof label === 'string');
+      const result = result => typeof result?.observed === 'string' ? result.result + ' ' + result.observed.slice(0,8) :
+        result?.error || result?.result || 'Unavailable';
+      const mismatch = evidence?.mismatch;
+      const probes = mismatch?.label ? ' First difference · ' + mismatch.label + '. Replay · ' + result(mismatch.replay) +
+        '. Checkpoint · ' + result(mismatch.checkpoint) + '.' : checks?.length ? ' Successor checks · ' + checks.join(' · ') + '.' : '';
+      el('.journal-facts p').textContent = entry ? message + probes : 'Your first saved action will appear here.';
+    },
+  };
+}

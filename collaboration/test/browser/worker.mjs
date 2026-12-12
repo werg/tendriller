@@ -73,12 +73,12 @@ serveBrowserOwner({
         try {
           const sandbox = new QuickJsSandbox({ wasmModule: await loadQuickJsWasm(), builtins });
           const kept = await store.get(LOG_ID_KEY);
-          const { sequencerPublicKeyHex } = await (await fetch(new URL('/fixture/sequencer', self.location.href), { signal })).json();
+          const { notaryPublicKeyHex } = await (await fetch(new URL('/fixture/notary', self.location.href), { signal })).json();
           const opened = await openLogPage({
             base: new URL('/', self.location.href).href,
             store, imports: IMPORTS, topics: TOPICS, sandbox, builtins, signal, definition,
             // The page's owner device; the first open creates its log
-            pageInfo: async () => ({ role: 'owner', logId: kept ? new TextDecoder().decode(kept) : null, accountId: null, sequencerPublicKeyHex }),
+            pageInfo: async () => ({ role: 'owner', logId: kept ? new TextDecoder().decode(kept) : null, accountId: null, notaryPublicKeyHex }),
             stateDefinition: async () => {},
             // Signals and notices by long-poll: the fixture origin serves no signal socket
             webSocket: false,

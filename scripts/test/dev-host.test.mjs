@@ -74,6 +74,8 @@ async function fixture(t) {
     ['dist/engine/migrations/0009_premium_grants.sql', Buffer.from('SELECT 1;')],
     ['dist/engine/migrations/0010_operational_analytics.sql', Buffer.from('SELECT 1;')],
     ['dist/engine/migrations/0011_page_lifecycle.sql', Buffer.from('SELECT 1;')],
+    ['dist/engine/migrations/0031_do_quotas_and_d1_offload.sql', Buffer.from('SELECT 1;')],
+    ['dist/engine/migrations/0032_stateless_notary_log.sql', Buffer.from('SELECT 1;')],
     ['server/public/llms.txt', Buffer.from('Exact public guide.')],
     ['server/src/runtime-release.json', json({ id: 'a'.repeat(64) })],
   ]);
@@ -144,6 +146,8 @@ test('authenticated deployment archives still reject foreign paths, missing file
   for (const [name, change, message] of [
     ['outside public roots', f => f.files.set('outside.txt', Buffer.from('unrelated')), /outside the public release graph/],
     ['missing public guide', f => f.files.delete('server/public/llms.txt'), /missing server\/public\/llms.txt/],
+    ...['0031_do_quotas_and_d1_offload.sql', '0032_stateless_notary_log.sql'].map(name =>
+      [name, f => { f.files.delete('dist/engine/migrations/' + name); delete f.proof.files['migrations/' + name]; }, /missing dist\/engine\/migrations\/003[12]_/]),
     ['changed packed Worker', f => f.files.set('dist/engine/worker.mjs', Buffer.from('different executable')), /packed engine failed verification/],
   ]) await t.test(name, async t => {
     const f = await fixture(t); change(f); f.seal();

@@ -1,6 +1,6 @@
 import { readSocketAttachment } from './socket-state';
 /** Page-object side of agent grants, @handle/bio mirrors, primary-agent selection, and hub events. */
-import { agentScopes, localAgentGrant, type AgentScope, type LocalAgentGrant } from './access';
+import { agentScopes, isParticipantGrant, localAgentGrant, type AgentScope, type LocalAgentGrant } from './access';
 import { addActivity } from './activity';
 import { HttpError, json, readJson } from './http';
 import { AGENT_ID_RE } from './ids';
@@ -54,9 +54,11 @@ export function markCustomAgentProfile(t: Tendril, agentId: string, custom: bool
 
 export function assertUniquePageHandle(t: Tendril, handle: string, excludeAgentId?: string): void {
   const lower = handle.toLowerCase();
-  const roster = pageAgents(t);
-  const clash = roster.agents.find(entry => entry.id !== excludeAgentId && entry.handle.toLowerCase() === lower);
-  if (clash) {
+  const wsClash = t.db.all<{ agent_id: string; handle: string }>('SELECT agent_id,handle FROM agent_grants')
+    .find(entry => entry.agent_id !== excludeAgentId && entry.handle.toLowerCase() === lower);
+  const mcpClash = t.db.all<{ grant_id: string; handle: string }>('SELECT grant_id,handle FROM mcp_connections')
+    .find(entry => `mcp:${entry.grant_id}` !== excludeAgentId && entry.handle.toLowerCase() === lower);
+  if (wsClash || mcpClash) {
     throw new HttpError(409, 'agent_handle_in_use', `Handle @${lower} is already used by another agent on this page. Choose a distinct handle.`);
   }
 }
@@ -156,12 +158,17 @@ export function hostedLogAccounts(t: Tendril): { accountId: string; role: 'write
     });
 }
 
-/** Unified roster of workspace agents and opted-in hosted MCP agents on this page. */
+/** Unified roster of conversational/participant workspace agents (`participants:connect`) and opted-in hosted MCP agents on this page. */
 export function pageAgents(t: Tendril): PageAgentRoster {
   const primaryId = t.db.get<string | null>('primary_agent_id', null);
-  const workspaceRows = t.db.all<{ agent_id: string; handle: string; bio: string; public_key: string; granted_by: string; granted_at: number }>(
-    'SELECT agent_id,handle,bio,public_key,granted_by,granted_at FROM agent_grants ORDER BY granted_at, agent_id',
-  );
+  const workspaceRows = t.db.all<{ agent_id: string; handle: string; bio: string; public_key: string; scopes: string; granted_by: string; granted_at: number }>(
+    'SELECT agent_id,handle,bio,public_key,scopes,granted_by,granted_at FROM agent_grants ORDER BY granted_at, agent_id',
+  ).filter(row => {
+    try {
+      const parsed = JSON.parse(row.scopes);
+      return Array.isArray(parsed) && isParticipantGrant(parsed);
+    } catch { return false; }
+  });
   const mcpRows = t.db.all<{ grant_id: string; handle: string; bio: string; public_key: string; created_at: number }>(
     'SELECT grant_id,handle,bio,public_key,created_at FROM mcp_connections ORDER BY created_at, grant_id',
   );
@@ -188,6 +195,21 @@ export function pageAgents(t: Tendril): PageAgentRoster {
   ];
   const resolvedPrimary = primaryId && agents.some(item => item.id === primaryId) ? primaryId : null;
   return { primary_agent_id: resolvedPrimary, agents };
+}
+
+/** Operator/publisher-only workspace grants on this page (deploy/manage without `participants:connect`). */
+export function operatorAgents(t: Tendril): Array<{ id: string; handle: string; bio: string; scopes: AgentScope[]; granted_by: string; granted_at: number }> {
+  const rows = t.db.all<{ agent_id: string; handle: string; bio: string; scopes: string; granted_by: string; granted_at: number }>(
+    'SELECT agent_id,handle,bio,scopes,granted_by,granted_at FROM agent_grants ORDER BY granted_at, agent_id',
+  );
+  const out: Array<{ id: string; handle: string; bio: string; scopes: AgentScope[]; granted_by: string; granted_at: number }> = [];
+  for (const row of rows) {
+    let parsed: AgentScope[] = [];
+    try { parsed = JSON.parse(row.scopes) as AgentScope[]; } catch { continue; }
+    if (!Array.isArray(parsed) || isParticipantGrant(parsed)) continue;
+    out.push({ id: row.agent_id, handle: row.handle, bio: row.bio, scopes: parsed, granted_by: row.granted_by, granted_at: row.granted_at });
+  }
+  return out;
 }
 
 /** Keep primary_agent_id valid after grant/connection changes: auto-select first or sole survivor, clear if dangling. */
@@ -245,8 +267,12 @@ export function writeLocalGrant(
     ON CONFLICT(agent_id) DO UPDATE SET handle=excluded.handle,bio=excluded.bio,public_key=excluded.public_key,wrap_key=excluded.wrap_key,
       scopes=excluded.scopes,revision=excluded.revision,granted_by=excluded.granted_by,granted_at=excluded.granted_at`,
     agentId, handle, bio, publicKey, wrapKey, JSON.stringify(scopes), revision, grantedBy, t.now());
-  if (!t.db.get<string | null>('primary_agent_id', null)) {
-    t.db.set('primary_agent_id', agentId);
+  if (isParticipantGrant(scopes)) {
+    if (!t.db.get<string | null>('primary_agent_id', null)) {
+      t.db.set('primary_agent_id', agentId);
+    }
+  } else if (t.db.get<string | null>('primary_agent_id', null) === agentId) {
+    reconcilePrimaryAgent(t);
   }
   return localAgentGrant(t, agentId)!;
 }

@@ -1,4 +1,60 @@
+import { grantStep, auditStep, stepExperiments } from './step-grants.mjs';
 import { servePageWorker } from '@tendriller/kit/helpers/page-worker';
+import { casRef, putBlobDag, putPackageDag } from '@chronolog/peer-session/kernel';
 import { definition, imports, topics } from './domain.mjs';
 
-servePageWorker({ definition, imports, topics, derive: 'submitters', localSandbox: true });
+servePageWorker({
+  definition,
+  imports,
+  topics,
+  derive: 'submitters',
+  localSandbox: true,
+  extensions: ({ app }) => ({
+    methods: {
+      'compute.grant': (bytes) => grantStep(app, bytes),
+      'compute.compare': stepExperiments(app),
+      'compute.audit': (input) => auditStep(app, input),
+      'compute.enabled': (build) =>
+        Object.hasOwn(
+          app.session.authority.latest().registers.bindings.get('runs')?.config?.grants ?? {},
+          build
+        ),
+      'os.installWasiTool': async ({ name, bytes, description = '' }) => {
+        const raw = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+        const entryPath = `bin/${name}.wasm`;
+        const { hash } = await putBlobDag(app.cas, raw, 'public');
+        const wasmRef = casRef(hash);
+        const pkg = await putPackageDag(app.cas, {
+          name,
+          version: '1.0.0',
+          runtime: 'wasi-proc-v3',
+          fileRefs: { [entryPath]: wasmRef },
+          wasm: { entry: entryPath, abi: 'wasi-proc-v3' },
+          tool: {
+            bin: { [name]: entryPath },
+            ...(description ? { description } : {}),
+          },
+        }, 'public');
+        const op = await app.submit({
+          domain: 'os',
+          operationId: `os.installPkg.${name}.${globalThis.crypto.randomUUID()}`,
+          updates: [{
+            topic: 'os/desktop',
+            command: 'installPackage',
+            input: { name, ref: pkg.ref, ...(description ? { description } : {}) },
+          }],
+        });
+        const settled = await op.materialized();
+        if (settled.outcome !== 'accepted') throw new Error(settled.rejectionCode ?? 'os:install_rejected');
+        return { name, ref: pkg.ref, wasmRef, bytes: raw.byteLength };
+      },
+    },
+    access: {
+      'compute.compare': 'read',
+      'compute.audit': 'read',
+      'compute.grant': 'admin',
+      'compute.enabled': 'read',
+      'os.installWasiTool': 'admin',
+    },
+  }),
+});

@@ -573,7 +573,7 @@ async function pageBuildPlan(workspace, slug, context, pageDir = join(workspace.
   return {
     mode: 'bundle', source, pageDir, label: declaration?.label ?? source.manifest?.title ?? source.manifest?.name ?? slug,
     publication,
-    params: { entry: 'page.mjs', workerEntry, configuration, html: { params, pageName: context.page.name ?? '' }, ...(modules.length ? { modules } : {}), ...(copy.length ? { copy } : {}) },
+    params: { entry: 'page.mjs', workerEntry, compactWorker: true, ...(declaration?.compactPage && { compactPage:true }), configuration, html: { params, pageName: context.page.name ?? '' }, ...(modules.length ? { modules } : {}), ...(copy.length ? { copy } : {}) },
     collect: { workspaceRoot: workspace.root, pageDir, rootDir: source.directory, entry: 'page.mjs', workerEntry, sharedDir },
   };
 }
@@ -1250,8 +1250,12 @@ async function syncReducers(slug, template, { attach, declared, stdModules = fal
     const bindings = await logBindings(owned.session);
     const live = liveReducerState(bindings);
     // Control topics (names that start with `$`) are not topics of a page log
-    const declaredTopics = Object.fromEntries(Object.entries(declared.defaultTopics ?? domain.topics ?? {})
-      .filter(([topic]) => !topic.startsWith('$')).map(([topic, b]) => [topic, { module: b.module, ...(b.export && b.export !== 'default' ? { export: b.export } : {}) }]));
+    // A null module reserves a slot for a runtime-owned binding, including
+    // derivation grants. Template sync must never replace it with a null module.
+    const declarations = Object.entries(declared.defaultTopics ?? domain.topics ?? {});
+    const reserved = new Set(declarations.filter(([,b]) => b.module === null).map(([name])=>name));
+    const declaredTopics = Object.fromEntries(declarations
+      .filter(([topic]) => !topic.startsWith('$') && !reserved.has(topic)).map(([topic, b]) => [topic, { module: b.module, ...(b.config === undefined ? {} : { config:b.config }), ...(b.export && b.export !== 'default' ? { export: b.export } : {}) }]));
     const changedImports = Object.keys(local).filter(specifier => live.imports[specifier] !== local[specifier]).sort();
     const sameTopic = (a, b) => a?.module === b?.module && (a?.export ?? 'default') === (b?.export ?? 'default');
     const changedTopics = Object.keys(declaredTopics).filter(topic => changedImports.length > 0 || !sameTopic(live.topics[topic], declaredTopics[topic])).sort();
@@ -1259,18 +1263,16 @@ async function syncReducers(slug, template, { attach, declared, stdModules = fal
     const extra = staleStandard.length ? { standardModules: staleStandard } : {};
     // Topics the template does not declare keep their module; rebinding them only refreshes the standard modules they pin
     const topics = staleStandard.length ? { ...live.topics, ...declaredTopics } : Object.fromEntries(changedTopics.map(topic => [topic, declaredTopics[topic]]));
+    for (const name of reserved) delete topics[name];
     if (!Object.keys(topics).length) return { action: 'current', ...extra };
     for (const specifier of changedImports) {
       const checked = await checkReducerModule({ specifier, source: imports[specifier] });
       if (!checked.ok) throw failure('reducer_dry_run_failed', `Template ${template.name} reducer ${specifier} failed its dry run: ${checked.error}. Nothing was published.`, 1);
     }
     // Reducer bytes and bindings travel in one owner call (`commands`), so this works through `tendril agent run`.
-    try {
-      const { bound } = await publishReducers(owned.session, { sources: Object.fromEntries(changedImports.map(specifier => [specifier, imports[specifier]])), topics });
-      return { action: bound > 0 ? 'published' : 'current', imports: changedImports, topics: changedTopics, bound, ...extra };
-    } catch (error) {
-      return { action: 'rejected', ...(error?.code ? { code: error.code } : {}), message: String(error?.message ?? error), imports: changedImports, topics: changedTopics, ...extra };
-    }
+    // A rejected binding must leave the published UI and instance digest intact.
+    const { bound } = await publishReducers(owned.session, { sources: Object.fromEntries(changedImports.map(specifier => [specifier, imports[specifier]])), topics });
+    return { action: bound > 0 ? 'published' : 'current', imports: changedImports, topics: changedTopics, bound, ...extra };
   } finally { await owned.detach(); }
 }
 

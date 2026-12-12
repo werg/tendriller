@@ -1,3 +1,4 @@
+import { lastNotaryKey, createPureR2LogStore } from './log-r2-store';
 // Owner writes on the page log, read by envelope only.
 //
 // Who signed the page log's settled entries, and whether one of them was a device of the page's
@@ -14,21 +15,17 @@ import { logServiceHost, logWire, pageLogRegisters } from './log-service';
 import type { Tendril } from './tendril';
 
 /** The store key prefix of a domain's settled entries (Chronolog's log store layout). */
-const entryPrefix = (logId: string, domain: string) => `log/${logId}/d/${encodeURIComponent(domain)}/e/`;
-const entryKey = (logId: string, domain: string, position: number) => entryPrefix(logId, domain) + String(position).padStart(15, '0');
-const prefixEnd = (prefix: string) => `${prefix}￿`;
-
+const entryPrefix = (logId: string, domain: string) => `log/${logId}/r/${encodeURIComponent(domain)}/`;
 /** The page log's application domains (not `authority`), in genesis order. A genesis never changes. */
 export async function logDomains(t: Tendril, logId: string): Promise<string[]> {
   const genesis = await logServiceHost(t).service.genesisOf(logId);
-  return genesis.domains.map(d => d.domain).filter(d => d !== 'authority');
+  return genesis.domains.map((d) => d.domain).filter((d) => d !== 'authority');
 }
 
-/** A domain's last settled position, or -1 when it has none. */
-export function lastLogPosition(t: Tendril, logId: string, domain: string): number {
+/** Sortable receipt cursor: the zero-padded timestamp and the fact id (empty before the first receipt). */
+export async function lastReceipt(t: Tendril, logId: string, domain: string): Promise<string> {
   const prefix = entryPrefix(logId, domain);
-  const row = t.db.one<{ k: string }>('SELECT k FROM log_store WHERE k >= ? AND k < ? ORDER BY k DESC LIMIT 1', prefix, prefixEnd(prefix));
-  return row ? Number(row.k.slice(prefix.length)) : -1;
+  return (await lastNotaryKey(t.env, t.tid, prefix))?.slice(prefix.length) ?? '';
 }
 
 const bytesHex = (bytes: unknown): string | null => {
@@ -44,21 +41,24 @@ const decoder = new TextDecoder();
 function entryAuthor(value: ArrayBuffer | Uint8Array): string | null {
   try {
     const entry = logWire.decode(decoder.decode(value instanceof Uint8Array ? value : new Uint8Array(value))) as {
-      publicFact?: { author?: unknown }; encryptedEnvelope?: { author?: unknown };
+      publicFact?: { author?: unknown };
+      encryptedEnvelope?: { author?: unknown };
     };
     return bytesHex(entry.publicFact?.author) ?? bytesHex(entry.encryptedEnvelope?.author);
-  } catch { return null; }
+  } catch {
+    return null;
+  }
 }
 
 export interface AuthorEntry {
   readonly key: string;
   readonly domain: string;
-  readonly position: number;
+  readonly receipt: string;
 }
 
 export interface AuthorScan {
-  /** The last position read per domain (the scan's new cursor). */
-  readonly positions: number[];
+  /** The last receipt read per domain (the scan's new cursor). */
+  readonly receipts: string[];
   /** Each entry read that names an author, in scan order. */
   readonly authors: readonly AuthorEntry[];
   /** First entry accepted by `match`, when provided and found; scan stops immediately upon match. */
@@ -70,19 +70,20 @@ export interface AuthorScan {
 const SCAN_PAGE = 256;
 
 /**
- * Read the settled entries after `after` (one position per domain of `domains`, -1 for none), at
+ * Read the settled entries after `after` (one receipt cursor per domain of `domains`, empty for none), at
  * most `max` of them, by envelope author only. Scans domains round-robin so a busy domain cannot
  * starve another, and stops immediately when `match` returns true.
  */
-export function scanAuthors(
+export async function scanAuthors(
   t: Tendril,
   logId: string,
   domains: readonly string[],
-  after: readonly number[],
+  after: readonly string[],
   max: number,
   match?: (key: string) => boolean,
-): AuthorScan {
-  const positions = domains.map((_, i) => after[i] ?? -1);
+): Promise<AuthorScan> {
+  const receipts = domains.map((_, i) => after[i] ?? '');
+  const store = createPureR2LogStore(t.env, t.tid);
   const authors: AuthorEntry[] = [];
   let active = domains.map((_, i) => i);
   let read = 0;
@@ -91,31 +92,35 @@ export function scanAuthors(
     for (let idx = 0; idx < active.length; idx++) {
       const i = active[idx]!;
       const remaining = max - read;
-      if (remaining <= 0) { nextActive.push(...active.slice(idx)); break; }
+      if (remaining <= 0) {
+        nextActive.push(...active.slice(idx));
+        break;
+      }
       const domainsLeft = active.length - idx;
       const limit = Math.min(SCAN_PAGE, Math.max(1, Math.ceil(remaining / domainsLeft)));
       const domain = domains[i]!;
       const prefix = entryPrefix(logId, domain);
-      const rows = t.db.all<{ k: string; v: ArrayBuffer }>('SELECT k, v FROM log_store WHERE k > ? AND k < ? ORDER BY k LIMIT ?',
-        positions[i]! < 0 ? prefix : entryKey(logId, domain, positions[i]!), prefixEnd(prefix), limit);
-      for (const row of rows) {
-        const position = Number(row.k.slice(prefix.length));
-        if (!Number.isSafeInteger(position)) continue;
-        positions[i] = Math.max(positions[i]!, position);
-        const key = entryAuthor(row.v);
+      let count = 0;
+      for await (const row of store.iteratePrefix!(prefix, { after: prefix + receipts[i], limit })) {
+        const receipt = row.key.slice(prefix.length);
+        receipts[i] = receipt;
+        count++;
+        const key = entryAuthor(row.value);
         if (key) {
-          const item = { key, domain, position };
+          const item = { key, domain, receipt };
           authors.push(item);
-          if (match?.(key)) return { positions, authors, matched: item, truncated: false };
+          if (match?.(key)) return { receipts, authors, matched: item, truncated: false };
         }
       }
-      read += rows.length;
-      if (rows.length === limit) nextActive.push(i);
+      read += count;
+      if (count === limit) nextActive.push(i);
     }
     active = nextActive;
   }
-  const truncated = active.some(i => lastLogPosition(t, logId, domains[i]!) > positions[i]!);
-  return { positions, authors, matched: null, truncated };
+  const truncated = (
+    await Promise.all(active.map(async (i) => (await lastReceipt(t, logId, domains[i]!)) > receipts[i]!))
+  ).some(Boolean);
+  return { receipts, authors, matched: null, truncated };
 }
 
 /**
@@ -128,7 +133,7 @@ export async function humanMemberKeyTest(t: Tendril): Promise<((key: string) => 
   const regs = await pageLogRegisters(t);
   if (regs === null || regs.admissionMode === 'approval') return null;
   const accountOf = (key: string) => regs.accounts.get(key) ?? regs.settledJoins.get(key) ?? regs.delegatedJoins?.get(key);
-  return key => {
+  return (key) => {
     if (regs.revoked.has(key)) return false;
     const account = accountOf(key);
     return typeof account === 'string' && account.length > 0 && !account.includes(':');
@@ -145,5 +150,5 @@ export async function ownerKeyTest(t: Tendril): Promise<((key: string) => boolea
   const regs = await pageLogRegisters(t);
   if (!owner || regs === null || regs.admissionMode === 'approval') return null;
   const accountOf = (key: string) => regs.accounts.get(key) ?? regs.settledJoins.get(key) ?? regs.delegatedJoins?.get(key);
-  return key => !regs.revoked.has(key) && accountOf(key) === owner;
+  return (key) => !regs.revoked.has(key) && accountOf(key) === owner;
 }

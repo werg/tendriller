@@ -92,14 +92,20 @@ export function mountPageForks({ root, session, configuration, onFork, onBluepri
     keepWritersField.hidden = starter.value !== 'follow';
   });
   starter.setAttribute('aria-describedby', starterHelp.id);
-  const announce = element('input', { id: `${prefix}-announce`, type: 'checkbox' });
-  const announceField = element('div', { className: 'field' }, element('label', { htmlFor: announce.id }, announce, ' List my copy on this page'),
-    element('p', { className: 'hint', textContent: 'Visitors of this page see the copy’s name, description, and address.' }));
-  const publicRead = element('input', { id: `${prefix}-public-read`, type: 'checkbox' });
-  const publicReadField = element('div', { className: 'field' }, element('label', { htmlFor: publicRead.id }, publicRead, ' Make my fork public (anyone can open & explore)'),
-    element('p', { className: 'hint', textContent: 'Opens your fork in read-only / local sandbox mode so anyone clicking it from this page can try it right away.' }));
+  const isPublicParent = configuration?.privateLog === false;
+  const publicFork = element('input', { id: `${prefix}-public-fork`, type: 'checkbox', checked: isPublicParent });
+  const publicForkField = element('div', { className: 'field' },
+    element('label', { htmlFor: publicFork.id }, publicFork, ' List as a public fork on this page'),
+    element('p', { className: 'hint', textContent: 'Only public forks are listed. Visitors of this page can see its name, description, and open it right away. Uncheck for a private copy.' }));
+  const publicWrite = element('input', { id: `${prefix}-public-write`, type: 'checkbox', checked: true });
+  const publicWriteField = element('div', { className: 'field', hidden: !publicFork.checked, style: 'margin-left:1.35rem;padding-left:.75rem;border-left:2px solid var(--ds-line)' },
+    element('label', { htmlFor: publicWrite.id }, publicWrite, ' Allow anonymous shared participation'),
+    element('p', { className: 'hint', textContent: 'Visitors can type, draw, and run apps live together without signing in. Uncheck for read-only + private sandbox mode.' }));
+  publicFork.addEventListener('change', () => {
+    publicWriteField.hidden = !publicFork.checked;
+  });
   const copiesList = element('ul', { className: 'copies' });
-  const copies = element('section', { hidden: true }, element('h3', {}, icon('branch'), 'Copies listed on this page'), copiesList);
+  const copies = element('section', { hidden: true }, element('h3', {}, icon('branch'), 'Public forks listed on this page'), copiesList);
   const create = element('button', { type: 'submit', className: 'ds-btn' }, icon('branch'), 'Fork this page');
   const created = element('p', { role: 'status', className: 'created' });
   const retained = element('p', { hidden: true, className: 'hint', textContent: 'This request’s choices are locked. Retry this copy to finish the same page, with the original target browser profile.' });
@@ -116,8 +122,8 @@ export function mountPageForks({ root, session, configuration, onFork, onBluepri
     element('div', { className: 'field' }, element('label', { htmlFor: description.id, textContent: 'Description (optional)' }), description),
     element('div', { className: 'field' }, element('label', { htmlFor: starter.id, textContent: 'Starting data' }), starter, starterHelp),
     keepWritersField,
-    announceField,
-    publicReadField,
+    publicForkField,
+    publicWriteField,
     element('div', {}, create), retained, restartHelp, created);
   if (!onFork) {
     forkForm.hidden = true;
@@ -153,11 +159,13 @@ export function mountPageForks({ root, session, configuration, onFork, onBluepri
   const setBusy = value => {
     busy = value;
     if (request) {
-      name.value = request.name; description.value = request.description ?? ''; starter.value = ['clean', 'follow'].includes(request.starter) ? request.starter : 'state'; announce.checked = request.announce === true;
-      publicRead.checked = request.publicRead === true;
+      name.value = request.name; description.value = request.description ?? ''; starter.value = ['clean', 'follow'].includes(request.starter) ? request.starter : 'state';
+      publicFork.checked = request.announce === true && request.publicRead === true;
+      publicWrite.checked = request.publicWrite !== false;
+      publicWriteField.hidden = !publicFork.checked;
       keepWriters.checked = request.keepParentWriters === true; keepWritersField.hidden = request.starter !== 'follow';
     }
-    for (const control of [name, description, starter, announce, publicRead, keepWriters, ...suggest.querySelectorAll('button')]) control.dataset.fixed = String(Boolean(request));
+    for (const control of [name, description, starter, publicFork, publicWrite, keepWriters, ...suggest.querySelectorAll('button')]) control.dataset.fixed = String(Boolean(request));
     create.replaceChildren(icon('branch'), request ? 'Retry this copy' : 'Fork this page');
     retained.hidden = !request;
     restartHelp.hidden = !request || !restartAllowed;
@@ -179,14 +187,16 @@ export function mountPageForks({ root, session, configuration, onFork, onBluepri
       // fields. Retrying cannot mint a second page from changed controls.
       const follows = starter.value === 'follow';
       const desc = description.value.trim().slice(0, 240);
+      const isPublicFork = publicFork.checked;
       request ??= {
         requestId: actionId(),
         name: name.value.trim(),
         ...(desc ? { description: desc } : {}),
         mode: follows ? 'open' : 'closed',
         starter: starter.value,
-        announce: announce.checked,
-        ...(publicRead.checked ? { publicRead: true } : {}),
+        announce: isPublicFork,
+        ...(isPublicFork ? { publicRead: true } : {}),
+        ...(isPublicFork && publicWrite.checked ? { publicWrite: true } : {}),
         keepParentWriters: follows && keepWriters.checked,
       };
       storage?.setItem('page-fork-pending', JSON.stringify(request));
@@ -233,16 +243,17 @@ export function mountPageForks({ root, session, configuration, onFork, onBluepri
     const res = await fetch(new URL('_tendril/forks', configuration.page_url), { credentials: 'same-origin', cache: 'no-store' }).catch(() => null);
     const listed = res?.ok ? (await res.json().catch(() => null))?.forks : null;
     if (closed || !Array.isArray(listed)) return;
+    const publicCopies = listed.filter(fork => fork.publicRead === true);
     copiesLoaded = true;
-    copiesList.replaceChildren(...listed.map(fork => {
+    copiesList.replaceChildren(...publicCopies.map(fork => {
       let href = null;
       try { const url = new URL(fork.origin); if (url.protocol === 'https:' || url.protocol === 'http:') href = url.href; } catch {}
       const titleEl = href ? element('a', { href, textContent: String(fork.name), rel: 'noopener', target: '_blank' }) : element('strong', { textContent: String(fork.name) });
-      const tag = fork.publicRead ? element('span', { className: 'ds-chip', textContent: 'public', style: 'margin-left:.4rem;font-size:.72rem' }) : null;
+      const tag = element('span', { className: 'ds-chip', textContent: 'public', style: 'margin-left:.4rem;font-size:.72rem' });
       const descEl = fork.description ? element('div', { className: 'hint', textContent: String(fork.description), style: 'margin-top:.15rem' }) : null;
       return element('li', {}, titleEl, tag, descEl);
     }));
-    copies.hidden = listed.length === 0;
+    copies.hidden = publicCopies.length === 0;
   }
   const details = root.closest?.('details') ?? null;
   const visible = () => (!details || details.open) && !root.closest?.('[hidden]');

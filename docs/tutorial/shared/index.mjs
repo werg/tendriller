@@ -7,6 +7,7 @@ export { pageElement, untilLocalOpen } from './helpers/page-element.mjs';
 export { browserProfileId } from './helpers/browser-profile.mjs';
 export { liveViewKey, liveViewStorage, persistedSnapshot, syncState, zeroRecordState } from './helpers/persisted-view.mjs';
 export { createSubmissionState } from './helpers/submission-state.mjs';
+export * from './helpers/operation.mjs';
 export { createOperationView } from './helpers/operation-view.mjs';
 export { mountDevices } from './helpers/devices-view.mjs';
 export { mountPageForks } from './helpers/forks-view.mjs';
@@ -25,7 +26,51 @@ export { createChronologView } from './helpers/view-renderer.mjs';
 export { createXtermTerminal, createXtermTerminal as createTerminalWidget } from './helpers/xterm-terminal.mjs';
 export { createCodeEditor, languageFromPath } from './helpers/code-editor.mjs';
 export { createLocalLlmServer } from './helpers/local-llm-server.mjs';
-export { installNpmPackage, installPypiPackage, parseTar, parseZip } from './helpers/pkg-registry.mjs';
+export {
+  installNpmPackage,
+  installNpmFromManifest,
+  installPypiPackage,
+  installPypiFromRequirements,
+  installCargoCrate,
+  installCargoFromManifest,
+  cratesIndexPath,
+  parseTar,
+  parseZip,
+  DEFAULT_TRUST_POLICY,
+  TRUST_POLICIES,
+  REGISTRY_CATALOG,
+  normalizeTrustPolicy,
+  evaluatePackageTrust,
+  searchRegistryPackages,
+  getRegistryPackageInfo,
+  readEnvTrustPolicy,
+  writeEnvTrustPolicy,
+  exportNixpkgsPort,
+  installRegistryPackage,
+} from './helpers/pkg-registry.mjs';
+export {
+  PROVISIONAL_SIGNAL_FORMAT,
+  provisionalTopicFor,
+  compactProvisionalOps,
+  buildProcUpdates,
+  orderProvisionalBatches,
+  isRetryableConflictReason,
+  createProvisionalProcController,
+} from './helpers/provisional-proc.mjs';
 export { createCanvasAppView, drawDisplayList } from './helpers/canvas-view.mjs';
 export { createVfsBridge } from './helpers/vfs-bridge.mjs';
+export { mountRoomChat } from './helpers/room-chat.mjs';
+export {
+  DERIVATION_FORMAT,
+  BUILD_RECEIPT_FORMAT,
+  STARTER_BUILD_APPS,
+  canonicalJson,
+  sha256Hex,
+  stripWasmCustomSections,
+  executableBytes,
+  validateCompiledWasmAbi,
+  createDerivationDescriptor,
+  compileAppInSandbox,
+  publishCompiledRoomApp,
+} from './helpers/wasm-builder.mjs';
 export { observeAdmission } from './connection.mjs';

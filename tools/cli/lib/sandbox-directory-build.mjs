@@ -50,7 +50,7 @@ export async function buildDirectoryWithSandboxWasm({
     importWasmOsModule('os.mjs', { workspaceRoot }),
     import('@tendriller/core/sandbox-build'),
   ]);
-  const { createLog, createLogIdentity, JetRegistry, LogApplicationSession, LogService } = peerSession;
+  const { createLog, createLogIdentity, LogApplicationSession, LogService } = peerSession;
   const { MemoryBytesStore, seedStandardModules } = kernel;
 
   const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
@@ -72,7 +72,9 @@ export async function buildDirectoryWithSandboxWasm({
     store: new MemoryBytesStore(),
     syncIntervalMs: 0,
     derive: { policy: { mode: 'execute' }, attest: true },
-    jetRegistry: new JetRegistry({ auditSampleRate: 0 }),
+    jetRegistry: process.env.CHRONOLOG_WASI_JET
+      ? await (await import('@tendriller/kit/helpers/native-jets')).nativeJets()
+      : undefined,
   });
 
   try {

@@ -4,10 +4,12 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
   <meta name="theme-color" content="#165c43" />
-  <title>Chronolog OS · Browser Computer on Tendriller</title>
+  <link rel="icon" type="image/png" sizes="192x192" href="./chronolog-icon.png" />
+  <link rel="apple-touch-icon" href="./chronolog-icon.png" />
+  <title>Chronolog OS · A shared UNIX sandbox for coding agents</title>
   <style>
     :root {
-      color-scheme: light dark;
+      color-scheme: light;
       /* Tendriller editorial palette (light default) */
       --paper: #f7f3e8;
       --paper-2: #efe9d8;
@@ -15,13 +17,13 @@
       --surface-2: #f4efe2;
       --ink: #17251f;
       --muted: #4e6258;
-      --faint: #6f8077;
+      --faint: #586d62;
       --line: #ded7c5;
       --line-strong: #c9c0a9;
       --green: #165c43;
       --green-2: #1f7a58;
       --green-soft: rgba(22, 92, 67, .1);
-      --orange: #df5f32;
+      --orange: #ad431e;
       --orange-hover: #c84e23;
       --amber: #f3b544;
       --stage: linear-gradient(145deg, #fffdf6 0%, #f5efe0 52%, #e6f2ea 100%);
@@ -30,14 +32,30 @@
       --stage-glow-2: rgba(223, 95, 50, .14);
       --stage-glow-3: rgba(22, 92, 67, .16);
 
-      /* Futuristic Tendriller-botanical computer deck */
+      /* Shared by the page, workspace, dialogs and the Tendriller dock. */
+      --tendril-bg:var(--paper); --tendril-ink:var(--ink);
+      --deck-bg:#e9eee7; --deck-surface:#fffdf7; --deck-surface-2:#f3f5ef;
+      --deck-ink:#163828; --deck-muted:#466454; --deck-subtle:#4c695c;
+      --deck-line:#d4dfd5; --deck-line-strong:#afc8b7; --deck-hover:#dcece1;
+      --mint:#146344; --mint-soft:#d9efe1; --on-mint:#fff;
+      --accent:#914309; --accent-ink:#fff; --accent-soft:#faeace;
+      --cyan:#03649a; --cyan-soft:#dceef8; --coral:#ac3e16;
+      --ok:#146344; --warn:#ac2146; --violet:#68439b; --aqua:#006c76;
+      --on-accent:var(--accent-ink);
+      --scrim:#233b3252;
+      --panel-shadow:0 12px 30px -14px #334a362e;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+
+    :root[data-theme=dark] {
       --deck-bg: #0b1310;
       --deck-surface: #111c17;
       --deck-surface-2: #17251f;
       --deck-hover: #1f3129;
       --deck-ink: #f3efe4;
       --deck-muted: #9eb5aa;
-      --deck-subtle: #6e867a;
+      --deck-subtle: #91aa9e;
       --deck-line: rgba(110, 211, 159, .14);
       --deck-line-strong: rgba(110, 211, 159, .26);
       --mint: #6ed39f;
@@ -51,32 +69,28 @@
       --ok: #6ed39f;
       --warn: #fb7185;
 
-      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      --sans: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-    }
-
-    @media (prefers-color-scheme: dark) {
-      :root {
-        --paper: #0e1612;
-        --paper-2: #141f1a;
-        --surface: #17241e;
-        --surface-2: #1d2d26;
-        --ink: #f3efe4;
-        --muted: #a5bab0;
-        --faint: #7d9589;
-        --line: #253830;
-        --line-strong: #354d42;
-        --green: #6ed39f;
-        --green-2: #82dead;
-        --green-soft: rgba(110, 211, 159, .14);
-        --orange: #f07b4d;
-        --orange-hover: #f58f67;
-        --stage: radial-gradient(65% 85% at 22% 40%, #3d2e18 0%, #1d2920 50%, #0f1c17 100%);
-        --stage-border: rgba(255, 244, 218, .12);
-        --stage-glow-1: rgba(243, 181, 68, .20);
-        --stage-glow-2: rgba(240, 123, 77, .16);
-        --stage-glow-3: rgba(110, 211, 159, .16);
-      }
+      color-scheme:dark; --on-mint:#071911; --violet:#c4b5fd; --aqua:#6ad9e8;
+      --scrim:#06130ecc;
+      --panel-shadow:0 24px 50px -18px #060f0b85;
+      --paper: #0e1612;
+      --paper-2: #141f1a;
+      --surface: #17241e;
+      --surface-2: #1d2d26;
+      --ink: #f3efe4;
+      --muted: #a5bab0;
+      --faint: #7d9589;
+      --line: #253830;
+      --line-strong: #354d42;
+      --green: #6ed39f;
+      --green-2: #82dead;
+      --green-soft: rgba(110, 211, 159, .14);
+      --orange: #f07b4d;
+      --orange-hover: #f58f67;
+      --stage: radial-gradient(65% 85% at 22% 40%, #3d2e18 0%, #1d2920 50%, #0f1c17 100%);
+      --stage-border: rgba(255, 244, 218, .12);
+      --stage-glow-1: rgba(243, 181, 68, .20);
+      --stage-glow-2: rgba(240, 123, 77, .16);
+      --stage-glow-3: rgba(110, 211, 159, .16);
     }
 
     * { box-sizing: border-box; }
@@ -112,13 +126,10 @@
       display: inline-flex; align-items: center; gap: .55rem;
       text-decoration: none; color: var(--ink); font-weight: 760; font-size: .98rem; letter-spacing: -.02em;
     }
-    .nav-logo {
-      width: 26px; height: 26px; border-radius: 8px; flex: none;
-      display: grid; place-items: center;
-      background: linear-gradient(135deg, var(--green), var(--orange));
-      color: #fff; font: 700 13px/1 var(--mono);
-      box-shadow: 0 2px 10px -2px color-mix(in srgb, var(--green) 55%, transparent);
-    }
+    .nav-logo { width:36px; height:36px; flex:none; }
+    .deck-logo { width:25px; height:25px; flex:none; }
+    .brand-art { width:100%; height:auto; max-width:570px; justify-self:center; filter: drop-shadow(0 10px 12px #48240116); }
+    @media(max-width:420px) { .nav-badge {display:none} }
     .nav-badge {
       font: 600 11px/1 var(--mono); padding: .22rem .5rem; border-radius: 999px;
       background: var(--green-soft); color: var(--green);
@@ -192,9 +203,7 @@
       box-shadow: 0 10px 24px -10px color-mix(in srgb, var(--green) 70%, transparent);
     }
     .btn-hero-primary:hover:not(:disabled) { background: var(--green-2); transform: translateY(-1px); }
-    @media (prefers-color-scheme: dark) {
-      .btn-hero-primary { color: #081b12; }
-    }
+    [data-theme=dark] .btn-hero-primary { color: #081b12; }
     .btn-hero-sec {
       display: inline-flex; align-items: center; gap: .45rem;
       padding: .73rem 1.15rem; border-radius: 12px;
@@ -206,10 +215,11 @@
 
     /* Interactive Shared Experience Launcher Card in Hero */
     .hero-launcher {
+      grid-column:1 / -1;
       background: var(--deck-bg); color: var(--deck-ink);
       border: 1px solid var(--deck-line-strong); border-radius: 18px;
       padding: 1.05rem 1.15rem;
-      box-shadow: 0 24px 50px -18px rgba(6, 15, 11, .52), 0 0 0 1px rgba(110, 211, 159, .08) inset;
+      box-shadow: var(--panel-shadow);
       display: flex; flex-direction: column; gap: .75rem;
     }
     .hero-launcher-head {
@@ -221,11 +231,11 @@
     .led.a { background: var(--accent); }
     .led.c { background: var(--coral); }
     #hero-room-badge { margin-left: auto; color: var(--mint); }
-    .exp-grid { display: grid; grid-template-columns: 1fr 1fr; gap: .55rem; }
+    .exp-grid { display: grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap: .55rem; }
     .exp-card {
       display: flex; flex-direction: column; align-items: flex-start; gap: .2rem;
       padding: .72rem .8rem; border-radius: 12px; text-align: left;
-      background: rgba(255, 255, 255, .035); border: 1px solid var(--deck-line);
+      background: var(--deck-surface); border: 1px solid var(--deck-line);
       color: var(--deck-ink);
     }
     .exp-card:hover:not(:disabled) {
@@ -242,6 +252,8 @@
       padding-top: .45rem; border-top: 1px solid var(--deck-line);
       font: 11.2px/1.3 var(--mono); color: var(--deck-subtle);
     }
+    #tour-palette {font:inherit;color:var(--mint);background:transparent;border:1px solid var(--deck-line);border-radius:7px;padding:.4rem .65rem;cursor:pointer}
+    #tour-palette:hover {border-color:currentColor}
     .hero-launcher-foot b { color: var(--accent); font-weight: 600; }
 
     /* Compact 3-pillar story strip */
@@ -257,6 +269,75 @@
     .story-num { font: 700 10.5px/1 var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--orange); }
     .story-item strong { font-size: .95rem; font-weight: 740; letter-spacing: -.015em; color: var(--ink); }
     .story-item span { font-size: .86rem; line-height: 1.48; color: var(--muted); }
+    .inline-anchor {
+      color: var(--green); font-weight: 650; text-decoration: underline;
+      text-decoration-color: color-mix(in srgb, var(--green) 42%, transparent);
+      text-underline-offset: 2px;
+    }
+    .inline-anchor:hover { text-decoration-color: var(--green); }
+
+    /* Under-the-hood Chronolog CRDT Architecture section */
+    .crdt-section {scroll-margin-top:5rem;max-width:1280px;margin:0 auto 2.2rem;padding:0 clamp(1rem,3vw,2rem)}
+    .crdt-card {
+      --column-gap:clamp(1.5rem,4vw,4rem);
+      border:1px solid var(--line);border-radius:22px;background:var(--surface);
+      padding:clamp(1.2rem,3vw,2.4rem);box-shadow:var(--panel-shadow);
+      display:grid;grid-template-columns:minmax(0,1fr);gap:clamp(1.4rem,3vw,2rem);
+      overflow-wrap:anywhere;
+    }
+    .crdt-card :is(h3,h4,p,ol,dl,dd,pre) {margin:0}
+    .crdt-card h3 {font-size:clamp(1.35rem,2.2vw,1.8rem);letter-spacing:-.03em;line-height:1.16;text-wrap:balance}
+    .crdt-card h4 {font-size:1rem;line-height:1.3}
+    .crdt-card p {font:400 .97rem/1.58 var(--sans);color:var(--muted)}
+    .crdt-card :is(strong,code) {color:var(--ink)}
+    .crdt-card code {font:500 .92em var(--mono)}
+    .explain-nav,.source-links,.crdt-foot {display:flex;align-items:center;gap:.65rem 1.25rem;flex-wrap:wrap;font-size:.88rem}
+    .explain-nav a {text-decoration:none;font-weight:650;color:var(--green)}
+    .explain-nav a:hover {text-decoration:underline}
+    .explain-nav .crdt-kicker {margin-right:auto}
+    .crdt-kicker {font:700 .72rem/1.4 var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--orange)}
+    .explain-pair,.reducer-steps {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1.4rem var(--column-gap);align-items:start}
+    .crdt-head,.explain-block:not(.explain-pair) {display:grid;grid-template-columns:minmax(0,1fr);gap:.85rem}
+    .explain-block,.crdt-foot {border-top:1px solid var(--line);padding-top:1.6rem;scroll-margin-top:5rem}
+    .explain-block:not(.explain-pair) {gap:1.45rem}
+    .process-story,.reducer-trace {align-self:stretch;min-width:0;margin:0;border:1px solid var(--line);border-radius:16px;padding:1.1rem;background:var(--surface-2)}
+    .process-story legend,.reducer-trace>strong {font:650 .83rem/1.45 var(--mono);color:var(--green)}
+    .process-story label {display:inline-flex;align-items:center;gap:.4rem;min-height:40px;padding:0 .6rem;cursor:pointer;border-radius:9px;font-weight:650;font-size:.87rem}
+    .process-story label:has(:checked) {background:var(--green-soft);color:var(--green)}
+    .process-story input {accent-color:var(--green);margin:0}
+    .process-outcome {margin-top:.85rem;text-align:center;font:600 .92rem/1.55 var(--mono)}
+    .process-origin {color:var(--accent)}
+    .process-paths {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));margin:1rem 0;position:relative;gap:.6rem}
+    .process-paths::before {content:"";position:absolute;top:-.65rem;left:25%;right:25%;height:.65rem;border:1px solid var(--deck-line-strong);border-bottom:0;border-radius:8px 8px 0 0}
+    .process-paths div {display:grid;align-content:start;gap:.45rem;background:var(--deck-bg);border-radius:10px;padding:.7rem .35rem}
+    .process-paths small {font:500 .85rem/1.3 var(--sans);color:var(--muted)}
+    .process-paths code {color:var(--mint);line-height:1.5}
+    .process-paths .one-path {color:var(--coral);font:600 .85rem/1.45 var(--sans)}
+    .process-outcome p {text-align:left}
+    .crdt-card:has([name="process-path"][value="fork"]:checked) .one-path,.crdt-card:has([name="process-path"][value="race"]:checked) .two-paths {display:none}
+    .reducer-trace {display:grid;gap:.75rem;align-content:center}
+    .reducer-trace dl {font:500 .84rem/1.5 var(--mono)}
+    .reducer-trace dl div {display:grid;grid-template-columns:6.5rem 1fr;border-top:1px solid var(--line-strong);padding:.55rem 0;gap:.5rem}
+    .reducer-trace dt {color:var(--green);font-weight:700}
+    .reducer-steps {padding:0;list-style:none;counter-reset:step}
+    .reducer-steps li {display:grid;gap:.4rem;counter-increment:step}
+    .reducer-steps h4::before {content:counter(step,decimal-leading-zero);color:var(--green);font:650 .85rem var(--mono);margin-right:.6rem}
+    .crdt-pillars {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1rem}
+    .crdt-pillar {padding:1rem 1.1rem;border-radius:14px;background:var(--surface-2);border:1px solid var(--line);display:grid;align-content:start;gap:.55rem;font-size:.9rem}
+    .crdt-pillar p,.reducer-trace p,.process-outcome p {font-size:.92rem}
+    .crdt-head pre {white-space:pre-wrap;padding:.85rem 1rem;background:var(--deck-bg);color:var(--mint);font:600 .87rem/1.5 var(--mono);border-radius:9px}
+    .crdt-foot {justify-content:space-between;padding-top:1rem}
+    @media(max-width:900px){
+      .explain-pair,.reducer-steps,.crdt-pillars {grid-template-columns:minmax(0,1fr)}
+      .explain-nav .crdt-kicker {flex-basis:100%}
+      .crdt-section,.explain-block {scroll-margin-top:8rem}
+    }
+    @media(max-width:500px){
+      .process-story,.reducer-trace {padding:.8rem}
+      .process-paths {font-size:.82rem}
+      .reducer-trace dl div {grid-template-columns:1fr;gap:.2rem}
+      .explain-nav {column-gap:.88rem}
+    }
 
     /* Futuristic Computer Deck Section */
     #computer-section {
@@ -288,7 +369,7 @@
       border-radius: 20px; overflow: hidden;
       background: var(--deck-bg); color: var(--deck-ink);
       border: 1px solid var(--deck-line-strong);
-      box-shadow: 0 32px 80px -24px rgba(6, 15, 11, .55), 0 0 0 1px rgba(110, 211, 159, .1) inset;
+      box-shadow: var(--panel-shadow);
       font-size: 13.5px;
     }
     body.deck-expanded #computer-chassis {
@@ -304,7 +385,7 @@
       border: 1px solid var(--deck-line); border-radius: 8px; padding: .3rem .58rem;
     }
     #computer-chassis .xt-input-row {
-      background: #08100d; border-top: 1px solid var(--deck-line);
+      background: var(--deck-bg); border-top: 1px solid var(--deck-line);
     }
     #computer-chassis .xt-input {
       border: 0 !important; background: transparent !important; border-radius: 0 !important;
@@ -316,9 +397,9 @@
       background: var(--deck-hover); border-color: var(--deck-line-strong);
     }
     #computer-chassis button.primary {
-      background: var(--mint); border-color: transparent; color: #071911; font-weight: 700;
+      background: var(--mint); border-color: transparent; color: var(--on-mint); font-weight: 700;
     }
-    #computer-chassis button.primary:hover:not(:disabled) { background: #84e1b1; }
+    #computer-chassis button.primary:hover:not(:disabled) { background: var(--green-2); }
     #computer-chassis button.ghost { background: transparent; border-color: transparent; color: var(--deck-muted); }
     #computer-chassis button.ghost:hover:not(:disabled) { background: rgba(110, 211, 159, .09); color: var(--deck-ink); }
     #computer-chassis button.on { border-color: rgba(110, 211, 159, .45); color: var(--mint); background: var(--mint-soft); }
@@ -327,17 +408,16 @@
     #topbar {
       display: flex; align-items: center; gap: .3rem; flex-wrap: wrap;
       min-height: 46px; padding: .4rem .85rem;
-      background: linear-gradient(180deg, #16241e, var(--deck-surface));
+      background: linear-gradient(180deg, var(--deck-surface-2), var(--deck-surface));
       border-bottom: 1px solid var(--deck-line);
     }
     #topbar h1 {
       margin: 0 .45rem 0 0; font-size: .86rem; font-weight: 700; font-family: var(--mono);
       letter-spacing: -.01em; display: inline-flex; align-items: center; gap: .46rem; color: var(--deck-ink);
     }
-    .power-led { width: 8px; height: 8px; border-radius: 999px; background: var(--mint); box-shadow: 0 0 10px var(--mint); }
     #topbar .spacer { flex: 1; }
     #open-palette {
-      background: rgba(7, 13, 10, .7) !important; border-color: var(--deck-line-strong) !important;
+      background: var(--deck-bg) !important; border-color: var(--deck-line-strong) !important;
       color: var(--deck-muted) !important; font-size: 12px !important;
       display: inline-flex; align-items: center; gap: .48rem; padding: .26rem .62rem !important;
     }
@@ -357,7 +437,7 @@
     /* Live Window Tab Strip (zero ugly scrollbar, touch-swipeable) */
     #window-tabs {
       display: flex; align-items: center; gap: .34rem; overflow-x: auto;
-      padding: .36rem .75rem; background: #0d1713; border-bottom: 1px solid var(--deck-line);
+      padding: .36rem .75rem; background: var(--deck-surface-2); border-bottom: 1px solid var(--deck-line);
       min-height: 40px; scrollbar-width: none; -webkit-overflow-scrolling: touch;
     }
     #window-tabs::-webkit-scrollbar { display: none; }
@@ -518,6 +598,37 @@
     }
     .wm-titlebar { cursor: grab; }
     .wm-titlebar:active { cursor: grabbing; }
+    .wm-sync-pill {
+      display: inline-flex; align-items: center; gap: .28rem;
+      padding: .14rem .46rem !important; border-radius: 999px !important;
+      font: 600 10.5px/1.15 var(--mono) !important;
+      background: rgba(243, 181, 68, .12) !important;
+      border: 1px solid rgba(243, 181, 68, .36) !important;
+      color: var(--accent) !important;
+      max-width: 195px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      cursor: pointer;
+    }
+    .wm-sync-pill[hidden] { display: none !important; }
+    .wm-sync-pill[data-phase="committing"] {
+      background: rgba(110, 211, 159, .14) !important;
+      border-color: rgba(110, 211, 159, .42) !important;
+      color: var(--mint) !important;
+    }
+    .wm-sync-pill[data-phase="remote"], .wm-sync-pill[data-phase="rebased"] {
+      background: rgba(56, 189, 248, .12) !important;
+      border-color: rgba(56, 189, 248, .38) !important;
+      color: var(--cyan) !important;
+    }
+    .wm-sync-pill[data-phase="queued"] {
+      background: rgba(167, 139, 250, .14) !important;
+      border-color: rgba(167, 139, 250, .4) !important;
+      color: var(--violet) !important;
+    }
+    .wm-sync-pill[data-phase="conflict"] {
+      background: rgba(251, 113, 133, .14) !important;
+      border-color: rgba(251, 113, 133, .42) !important;
+      color: var(--warn) !important;
+    }
     .wtab { cursor: grab; }
     button.fullscreen-btn {
       background: rgba(110, 211, 159, .12) !important;
@@ -533,7 +644,7 @@
     .deck-standby {
       max-width: 480px; display: flex; flex-direction: column; align-items: center; gap: .85rem;
       padding: 1.8rem 2rem; border-radius: 18px;
-      background: rgba(17, 28, 23, .82); backdrop-filter: blur(8px);
+      background: var(--deck-surface); backdrop-filter: blur(8px);
       border: 1px solid var(--deck-line-strong);
     }
     .standby-glyph {
@@ -548,7 +659,7 @@
     /* Shell quick-command starter bar */
     .shell-quickbar {
       display: flex; align-items: center; gap: .32rem; flex-wrap: wrap;
-      padding: .34rem .55rem; background: #0c1612; border-bottom: 1px solid var(--deck-line);
+      padding: .34rem .55rem; background: var(--deck-surface-2); border-bottom: 1px solid var(--deck-line);
       font: 11px/1 var(--mono); color: var(--deck-subtle);
     }
     .shell-quickbar button {
@@ -561,7 +672,7 @@
     /* Virtual OpenAI Server Bar for pi coding agent */
     .llm-bar {
       display: flex; align-items: center; gap: .42rem; flex-wrap: wrap;
-      padding: .36rem .6rem; background: #0c1713; border-bottom: 1px solid var(--deck-line);
+      padding: .36rem .6rem; background: var(--deck-surface-2); border-bottom: 1px solid var(--deck-line);
       font: 11.5px/1.2 var(--mono); color: var(--deck-muted);
     }
     .llm-tag {
@@ -579,8 +690,8 @@
     .llm-status[data-phase="loading"], .llm-status[data-phase="busy"] { color: var(--accent); }
     .llm-status[data-phase="error"] { color: var(--coral); }
 
-    /* Nix-Style Packages & Environment Explorer */
-    .pkg-wrap { display: flex; flex-direction: column; height: 100%; min-height: 0; background: #08100d; }
+    /* Packages & Environment Explorer */
+    .pkg-wrap { display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--deck-bg); }
     .pkg-hero {
       padding: .72rem .85rem; background: linear-gradient(135deg, rgba(110, 211, 159, .1), rgba(243, 181, 68, .05));
       border-bottom: 1px solid var(--deck-line);
@@ -604,9 +715,15 @@
     .pkg-count { font: 11px/1 var(--mono); color: var(--deck-subtle); }
     .pkg-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: .45rem; }
     .pkg-card {
+      min-width: 0;
       padding: .58rem .65rem; border-radius: 10px; background: var(--deck-surface);
       border: 1px solid var(--deck-line); display: flex; flex-direction: column; gap: .32rem;
     }
+    .pkg-meta-line { font: 10.5px/1.3 var(--mono); color: var(--deck-subtle); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .pkg-queue-wrap { display: flex; flex-direction: column; gap: .42rem; margin-top: .25rem; }
+    .pkg-chips button[data-active="1"] { background: rgba(110, 211, 159, .24) !important; border-color: var(--mint) !important; font-weight: 700; }
+    .pkg-empty-cta { display: grid; place-items: center; padding: 1.2rem; }
+    .pkg-empty-cta button { font: 700 13px/1.2 var(--mono) !important; padding: .58rem 1.15rem !important; border-radius: 10px !important; }
     .pkg-card-top { display: flex; align-items: center; justify-content: space-between; gap: .4rem; }
     .pkg-card-top strong { font: 700 12.5px/1.2 var(--mono); color: var(--deck-ink); }
     .pkg-card-top code {
@@ -614,7 +731,11 @@
       border-radius: 5px; background: var(--accent-soft);
     }
     .pkg-card p { margin: 0; font-size: 11.5px; line-height: 1.38; color: var(--deck-muted); }
-    .pkg-card button { align-self: flex-start; margin-top: .1rem; padding: .2rem .48rem !important; font: 11px/1.1 var(--mono) !important; }
+    .pkg-card button {
+      align-self: flex-start; margin-top: .1rem; padding: .2rem .48rem !important;
+      font: 11px/1.1 var(--mono) !important; max-width: 100%;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
     .pkg-lock-btns { display: flex; align-items: center; gap: .35rem; flex-wrap: wrap; }
     .pkg-lock-btns button { padding: .22rem .52rem !important; font-size: 11.5px !important; }
     .pkg-install-bar {
@@ -638,7 +759,7 @@
     .pkg-status[data-tone="ok"] { color: var(--mint); }
     .pkg-status[data-tone="err"] { color: var(--coral); }
     .pkg-lock {
-      margin: 0; padding: .68rem .78rem; border-radius: 10px; background: #0c1612;
+      margin: 0; padding: .68rem .78rem; border-radius: 10px; background: var(--deck-surface-2);
       border: 1px solid var(--deck-line); font: 11px/1.45 var(--mono); color: var(--deck-muted);
       overflow: auto; max-height: 220px;
     }
@@ -680,23 +801,26 @@
       background: transparent !important; border-color: transparent !important; color: var(--deck-muted) !important;
     }
     .wm-titlebar button:hover:not(:disabled) { background: rgba(255, 255, 255, .08) !important; color: var(--deck-ink) !important; }
-    .wm-titlebar button.primary { background: var(--mint) !important; color: #071911 !important; }
+    .wm-titlebar button.primary { background: var(--mint) !important; color: var(--on-mint) !important; }
+    .wm-body iframe {color-scheme:inherit}
     .wm-body { position: relative; overflow: hidden; display: flex; flex-direction: column; min-height: 0; }
 
     /* Canvas app */
-    .canvas-app { display: grid; grid-template-rows: auto 1fr; height: 100%; background: #09100d; }
+    .canvas-app { display: grid; grid-template-rows: auto 1fr; height: 100%; background: var(--deck-bg); }
     .canvas-toolbar {
       display: flex; align-items: center; gap: .35rem; flex-wrap: wrap;
       padding: .38rem .58rem; border-bottom: 1px solid var(--deck-line); background: var(--deck-surface);
     }
     .canvas-toolbar button { padding: .18rem .48rem !important; font-size: 11.5px !important; }
     .canvas-toolbar .swatch { width: 18px; height: 18px; padding: 0 !important; border-radius: 999px !important; border: 2px solid transparent !important; }
-    .canvas-toolbar .swatch.on { border-color: #fff !important; transform: scale(1.12); }
+    .canvas-toolbar .swatch.on { border-color: var(--deck-ink) !important; transform: scale(1.12); }
     .canvas-meta { margin-left: auto; color: var(--deck-muted); font-family: var(--mono); font-size: 11px; }
     .canvas-surface { display: block; width: 100%; height: 100%; cursor: crosshair; touch-action: none; }
 
     /* Views, Agent Studio, Editor, Procs */
     .pane-pad { padding: .75rem; display: grid; gap: .55rem; height: 100%; overflow: auto; align-content: start; }
+    .process-draft { position:absolute;right:.6rem;top:.45rem;z-index:3 }
+    .process-draft[hidden] { display:none }
     .pane-row { display: flex; gap: .45rem; align-items: center; flex-wrap: wrap; }
     .cterm-meta { color: var(--deck-muted); font-size: 11.5px; font-family: var(--mono); }
     .code-area { width: 100%; min-height: 9.5rem; flex: 1; font-family: var(--mono); font-size: 12.5px; background: var(--deck-bg) !important; resize: none; }
@@ -705,16 +829,41 @@
     .proc-table th { color: var(--deck-muted); font-weight: 600; }
 
     .studio-wrap { display: grid; grid-template-rows: auto 1fr; height: 100%; min-height: 0; }
-    .studio-tabs { display: flex; gap: .35rem; padding: .42rem .6rem; border-bottom: 1px solid var(--deck-line); background: var(--deck-surface); }
+    .studio-tabs { display: flex; gap: .35rem; flex-wrap: wrap; padding: .42rem .6rem; border-bottom: 1px solid var(--deck-line); background: var(--deck-surface); }
     .studio-pane { padding: .75rem; display: flex; flex-direction: column; gap: .6rem; overflow: auto; min-height: 0; }
     .studio-proposals, .studio-file-list { display: flex; flex-direction: column; gap: .55rem; }
+    .connect-intro strong { display: block; font-size: .92rem; color: var(--deck-ink); margin-bottom: .18rem; }
+    .connect-intro p { margin: 0; font-size: 12.2px; color: var(--deck-muted); line-height: 1.45; }
+    .connect-grid { display: flex; flex-direction: column; gap: .65rem; }
+    .connect-card {
+      display: flex; flex-direction: column; gap: .45rem;
+      padding: .75rem .85rem; border-radius: 12px;
+      background: var(--deck-surface); border: 1px solid var(--deck-line);
+    }
+    .connect-card.featured {
+      border-color: color-mix(in srgb, var(--mint) 42%, transparent);
+      background: linear-gradient(155deg, rgba(110, 211, 159, .09), var(--deck-surface));
+    }
+    .connect-kicker { font: 650 10px/1 var(--mono); letter-spacing: .07em; text-transform: uppercase; color: var(--mint); }
+    .connect-card strong { font-size: .88rem; color: var(--deck-ink); }
+    .connect-card p { margin: 0; font-size: 12px; color: var(--deck-muted); line-height: 1.45; }
+    .connect-cmd {
+      display: flex; align-items: flex-start; gap: .45rem;
+      padding: .5rem .6rem; border-radius: 8px;
+      background: var(--deck-bg); border: 1px solid var(--deck-line);
+    }
+    .connect-cmd pre {
+      margin: 0; flex: 1; min-width: 0; overflow-x: auto;
+      font: 11px/1.42 var(--mono); color: var(--deck-ink); white-space: pre;
+    }
+    .connect-cmd button { flex: none; padding: .24rem .55rem; font-size: 11px; }
 
     /* Dedicated File Explorer */
-    .fe-wrap { display: flex; flex-direction: column; height: 100%; min-height: 0; background: #08100d; }
+    .fe-wrap { display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--deck-bg); }
     .fe-wrap.fe-drop-active { outline: 2px dashed var(--mint); outline-offset: -3px; }
     .fe-toolbar {
       display: flex; align-items: center; justify-content: space-between; gap: .5rem; flex-wrap: wrap;
-      padding: .42rem .6rem; background: #0c1612; border-bottom: 1px solid var(--deck-line);
+      padding: .42rem .6rem; background: var(--deck-surface-2); border-bottom: 1px solid var(--deck-line);
     }
     .fe-crumbs { display: flex; align-items: center; gap: 2px; min-width: 0; overflow-x: auto; }
     .fe-crumb {
@@ -738,11 +887,11 @@
     }
     .fe-left {
       display: flex; flex-direction: column; min-height: 0;
-      background: #0b1410; border-right: 1px solid var(--deck-line);
+      background: var(--deck-bg); border-right: 1px solid var(--deck-line);
     }
     .fe-filter {
       margin: .45rem .5rem .35rem; padding: .28rem .52rem !important; font-size: 12px;
-      background: #08100d !important; border-color: var(--deck-line) !important;
+      background: var(--deck-bg) !important; border-color: var(--deck-line) !important;
     }
     .fe-tree { flex: 1; overflow: auto; padding: .15rem .35rem .4rem; display: flex; flex-direction: column; gap: 1px; }
     .fe-node {
@@ -761,11 +910,11 @@
       font: 700 9px/1 var(--mono); padding: 2px 4px; border-radius: 4px; letter-spacing: .04em; flex-shrink: 0;
     }
     .fe-pill.tone-dir { background: rgba(110, 211, 159, .15); color: var(--mint); }
-    .fe-pill.tone-code { background: rgba(96, 165, 250, .18); color: #93c5fd; }
+    .fe-pill.tone-code { background: rgba(96, 165, 250, .18); color: var(--cyan); }
     .fe-pill.tone-doc { background: rgba(243, 181, 68, .15); color: var(--accent); }
-    .fe-pill.tone-data { background: rgba(192, 132, 252, .16); color: #d8b4fe; }
-    .fe-pill.tone-media { background: rgba(240, 123, 77, .18); color: #fca5a5; }
-    .fe-pill.tone-bin { background: rgba(148, 163, 184, .18); color: #cbd5e1; }
+    .fe-pill.tone-data { background: rgba(192, 132, 252, .16); color: var(--violet); }
+    .fe-pill.tone-media { background: rgba(240, 123, 77, .18); color: var(--warn); }
+    .fe-pill.tone-bin { background: rgba(148, 163, 184, .18); color: var(--deck-muted); }
     .fe-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .fe-size { font: 10.5px/1 var(--mono); color: var(--deck-subtle); flex-shrink: 0; }
     .fe-tree-foot {
@@ -776,7 +925,7 @@
     .fe-right { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
     .fe-file-head {
       display: flex; align-items: center; justify-content: space-between; gap: .5rem; flex-wrap: wrap;
-      padding: .42rem .65rem; background: #0d1713; border-bottom: 1px solid var(--deck-line);
+      padding: .42rem .65rem; background: var(--deck-surface-2); border-bottom: 1px solid var(--deck-line);
     }
     .fe-file-meta { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
     .fe-file-path { font: 600 12px/1.25 var(--mono); color: var(--deck-ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -793,7 +942,7 @@
     .fe-media img { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 10px; box-shadow: 0 12px 32px rgba(0, 0, 0, .45); }
     .fe-binary { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .75rem; color: var(--deck-muted); }
     .fe-download {
-      padding: .45rem .9rem; border-radius: 8px; background: var(--mint); color: #071911;
+      padding: .45rem .9rem; border-radius: 8px; background: var(--mint); color: var(--on-mint);
       text-decoration: none; font-weight: 700; font-size: 12.5px;
     }
     @media (max-width: 720px) {
@@ -804,13 +953,13 @@
     /* Cmd/Ctrl+K Quick Command Palette */
     #cmd-palette[hidden] { display: none; }
     #cmd-palette {
-      position: fixed; inset: 0; z-index: 9999; background: rgba(7, 13, 10, .74);
+      position: fixed; inset: 0; z-index: 9999; background: var(--scrim);
       display: grid; place-items: start center; padding-top: 12vh; backdrop-filter: blur(6px);
     }
     .palette-box {
       width: min(560px, 92vw); background: var(--deck-surface); color: var(--deck-ink);
       border: 1px solid var(--deck-line-strong); border-radius: 14px; overflow: hidden;
-      box-shadow: 0 24px 64px rgba(0, 0, 0, .6); display: flex; flex-direction: column;
+      box-shadow:var(--panel-shadow); display: flex; flex-direction: column;
     }
     .palette-input {
       border: 0; border-bottom: 1px solid var(--deck-line); border-radius: 0;
@@ -834,7 +983,9 @@
 
     #dock-toggle { display: none; }
     @media (max-width: 960px) {
-      .tour-hero { grid-template-columns: 1fr; }
+      .tour-hero { grid-template-columns: minmax(0,1fr); }
+      .brand-art { grid-row:1; max-width:380px; }
+      .exp-grid {grid-template-columns:1fr 1fr}
       .story-strip { grid-template-columns: 1fr; }
     }
     @media (max-width: 860px) {
@@ -843,7 +994,9 @@
       .project-hero { padding: 1.25rem 1.05rem; border-radius: 18px; }
       .tour-actions { flex-direction: column; align-items: stretch; }
       .btn-hero-primary, .btn-hero-sec { justify-content: center; min-height: 44px; }
-      .exp-grid { grid-template-columns: 1fr; }
+      .hero-launcher-head,.hero-launcher-foot {flex-wrap:wrap;line-height:1.35}
+      .hero-pill {line-height:1.3}
+      .hero-launcher {padding:.8rem}
       #computer-section { padding: 0 .45rem 1.6rem; }
       .deck-shortcuts { display: none; }
       #topbar { padding: .42rem .55rem; gap: .3rem; }
@@ -861,9 +1014,10 @@
         z-index: 40; box-shadow: 0 18px 50px rgba(0, 0, 0, .74);
       }
       #sidebar.dock-open { display: flex; }
-      #desktop { grid-template-columns: 1fr; padding: .45rem; }
+      #desktop { grid-template-columns: 1fr; padding: .45rem .45rem 4.6rem; }
       .wm-titlebar { padding: .42rem .55rem; gap: .32rem; }
       .wm-titlebar button { min-height: 30px; min-width: 30px; }
+      .wm-sync-pill { max-width: 120px; min-height: 24px !important; min-width: 0 !important; }
       .wm-badge { display: none; }
       .llm-bar { padding: .36rem .48rem; }
       .llm-status { max-width: 100%; width: 100%; margin-left: 0; }
@@ -873,7 +1027,54 @@
       background: #e4f0e5; border: 1px solid #b2d1bd; border-radius: 12px; color: #174e38;
       text-align: left; box-shadow: inset 0 1px 0 #fff8; margin-top: 1rem;
     }
-    .history-invite:hover { background:#d4eadb; border-color:#79ac91; }
+    .history-invite .sample-actions { display:flex; flex-wrap:wrap; gap:.45rem; margin-top:.65rem; }
+    .sample-actions button { padding:.44rem .75rem; background:#fffaf0; color:#174e38; border-radius:8px; border:1px solid #a9c5b2; font-size:.84rem; font-weight:650; }
+    .sample-actions #watch-history { background:#15543d; border-color:#15543d; color:white; }
+    .sample-actions button:hover { filter:brightness(1.09); }
+    .local-main { display:flex; flex:1; min-height:0; position:relative; }
+    .local-viewport { min-width:0; }
+    .local-history button[aria-expanded=true] { color:var(--mint)!important; border-color:#43785a!important; }
+    .action-journal {
+      background:var(--deck-surface); color:var(--deck-ink); width:clamp(245px,27%,320px); display:flex; flex-direction:column;
+      min-height:0; gap:9px; padding:14px; border-left:1px solid var(--deck-line); font:13px/1.45 system-ui;
+    }
+    .journal-head,.journal-stats { display:flex; align-items:center; gap:8px; }
+    .journal-head b { font-size:15px; letter-spacing:-.03em; }
+    .journal-head button { margin-left:auto; background:none!important; border:0!important; color:var(--deck-muted)!important; padding:4px 8px; }
+    .journal-stats { color:var(--deck-muted); font:11px var(--mono); }
+    .journal-stats strong { color:var(--mint); }
+    .journal-steps { overflow:auto; flex:1; position:relative; min-height:70px; scrollbar-width:thin; }
+    .journal-steps .journal-line {
+      display:grid; border:1px solid transparent; border-radius:9px; grid-template-columns:26px minmax(0,1fr);
+      gap:3px 4px; background:transparent; color:var(--deck-ink); padding:9px; text-align:left; width:100%; margin-bottom:3px;
+    }
+    .journal-line span { grid-row:1/3; align-self:center; font:12px var(--mono); color:var(--deck-muted); }
+    .journal-line b,.journal-line small { overflow-wrap:anywhere; white-space:normal; }
+    .journal-line small { grid-column:2; color:var(--deck-muted); font:11px/1.5 var(--mono); }
+    .journal-line[data-verdict=matched] small,.journal-line[data-verdict=exact] small { color:var(--mint); }
+    .journal-line[data-verdict=matched] small::before,.journal-line[data-verdict=exact] small::before { content:'✓ '; }
+    .journal-line[data-verdict=fallback] small { color:var(--accent); }
+    .journal-line[aria-current=true] { background:var(--deck-hover)!important; border-color:var(--deck-line-strong)!important; }
+    .journal-line.off-path span { color:var(--accent); }
+    .journal-steps .journal-line:disabled { opacity:.9; }
+    .journal-facts { background:var(--deck-bg); padding:11px; border-radius:10px; overflow:auto; max-height:44%; color:var(--deck-muted); font-size:12px; }
+    .journal-facts strong { color:var(--deck-ink); overflow-wrap:anywhere; }
+    .journal-facts p { margin:6px 0; line-height:1.45; }
+    .journal-facts code { display:block; font:12px/1.55 var(--mono); color:var(--accent); overflow-wrap:anywhere; margin-top:5px; }
+    .journal-facts summary { cursor:pointer; color:var(--mint); }
+    .journal-facts { order:1; }
+    .journal-sizes { display:flex; flex-wrap:wrap; gap:4px 12px; color:var(--deck-muted); font:11px/1.5 var(--mono); margin-bottom:6px; }
+    .journal-sizes span:first-child { color:var(--mint); }
+    .journal-sizes span:empty { display:none; }
+    .journal-controls { display:flex; flex-wrap:wrap; gap:5px; }
+    .journal-controls button { flex:auto; }
+    .action-journal .journal-link { padding:7px; color:var(--deck-muted); border:1px solid var(--deck-line-strong); background:none; }
+    .action-journal .journal-play { padding:8px; background:var(--deck-hover); color:var(--mint); border:1px solid var(--deck-line-strong); border-radius:8px; }
+    .action-journal .journal-play:disabled { opacity:.55; }
+    @container (width < 710px) {
+      .action-journal { position:absolute; inset:0 0 0 auto; z-index:2; width:min(315px,100%); box-shadow:-8px 0 28px #0003; }
+    }
+
     .history-invite strong, .history-invite small { display:block; line-height:1.45; }
     .history-invite strong { font-size: .99rem; letter-spacing:-.02em; }
     .history-invite small { color:#3e6657; font-weight:450; font-size:.83rem; }
@@ -885,6 +1086,7 @@
     .local-notice { position:absolute; inset:0; z-index:1; display:grid; place-items:center; background:var(--deck-bg); color:var(--mint); font:13px var(--mono); }
     .local-notice[hidden], .local-history[hidden] { display:none; }
     .local-history { display:flex; gap:6px; align-items:center; padding:8px 10px 4px; border-top:1px solid var(--deck-line); }
+    .local-history:has([data-step=undo]:not([hidden]),[data-step=recover]:not([hidden])) { flex-wrap:wrap; }
     .local-history input { flex:1; min-width:36px; width:0; accent-color:var(--mint); margin:0 3px; cursor:pointer; padding:0; }
     .local-history output { font:11px var(--mono); color:var(--deck-muted); white-space:nowrap; }
     .local-history button, .saved-app-row button {
@@ -893,36 +1095,202 @@
     }
     .local-history button:hover:not(:disabled), .saved-app-row button:hover { background:var(--deck-hover)!important; }
     .local-history button[data-step=fork]:enabled { background:var(--mint)!important; color:var(--deck-bg)!important; }
+    .local-history button[data-step=recover]:enabled { border-color:var(--mint)!important; color:var(--mint)!important; }
     .local-history button:disabled { opacity:.45; }
     .local-detail { font:11px/1.4 var(--mono); color:var(--deck-muted); padding:4px 11px 7px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-    .local-detail.is-error { color:#ffb993; white-space:normal; }
+    .local-detail.is-error { color:var(--coral); white-space:normal; }
     .saved-app-row { display:flex; gap:3px; margin:4px 0; }
     .saved-app-row button:first-child { flex:1; text-align:left; overflow:hidden; }
     .saved-app-row small, .saved-app-row strong { display:block; text-overflow:ellipsis; overflow:hidden; }
     .saved-app-row small, #local-app-status { color:var(--deck-muted); font:11px/1.5 var(--mono); }
     #local-app-status { padding:5px; overflow-wrap:anywhere; }
+    .live-previews {display:flex;align-items:center;gap:8px;padding:4px 8px;flex-wrap:wrap;font:11px/1.4 var(--mono);color:var(--deck-muted);}
+    .live-previews button {font:inherit;color:inherit;background:transparent;border:1px solid currentColor;border-radius:6px;padding:3px 7px;cursor:pointer}
+    .live-previews button[aria-pressed=true] {background:var(--deck-hover);color:var(--mint)}
+    .portable-view {display:flex;flex-direction:column;flex:1;min-height:0;background:var(--deck-bg);color:var(--deck-ink);font:12px/1.5 var(--mono);}
+    .portable-view main {flex:1;min-height:0;display:grid;place-items:center;overflow:hidden;background:radial-gradient(ellipse,var(--cyan-soft),var(--deck-bg))}
+    .portable-view canvas {image-rendering:pixelated;max-height:100%;max-width:100%;height:100%;width:100%;cursor:crosshair;object-fit:contain}
+    .portable-view main {grid-template: minmax(0,1fr) / minmax(0,1fr)}
+    .portable-view :is(header,footer,.pkg-actions) {display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:6px 12px;}
+    .portable-view header {justify-content:space-between;color:var(--mint)}
+    .portable-view button {background:var(--deck-hover);color:var(--deck-ink);border:1px solid var(--deck-line-strong);border-radius:6px;padding:5px 9px;cursor:pointer}
+    .portable-view .pkg-actions button {color:var(--on-mint);background:var(--mint)}
+    .portable-view .pkg-comparison {margin:0 12px 6px;padding:8px 12px;font-size:11px;overflow:auto;max-height:155px;border-left:3px solid var(--accent);background:var(--deck-surface-2);color:var(--deck-muted)}
+    .portable-view .pkg-comparison[data-match="exact"] {border-color:var(--mint)}
+    .portable-view .pkg-comparison div:first-child {font-weight:700;color:var(--deck-ink)}
+    .portable-view .pkg-comparison button {margin:6px 6px 0 0}
+    .portable-view small {color:var(--accent);padding:0 12px;}
+    #room-packages .saved-app-row {width:100%}
+    #room-packages .saved-app-row button {width:auto;display:block;}
+    #room-packages .saved-app-row button:first-child {min-width:0;white-space:normal;overflow-wrap:anywhere}
+    #room-packages small {margin-top:3px}
+    #package-note {font:11px/1.5 var(--mono);color:var(--deck-muted);padding:4px;}
+    .sim-view { display:flex; flex:1; min-height:0; flex-direction:column; background:var(--deck-bg); color:var(--deck-ink); font:12px/1.5 var(--mono); }
+    .sim-view :is(.sim-bar,.sim-help,.sim-readout) {display:flex; flex-wrap:wrap; align-items:center; gap:6px; padding:8px 12px;}
+    .sim-view strong,.sim-view output,.sim-view .sim-help span {margin-right:auto;}
+    .sim-view .sim-seats {display:flex;gap:4px;}
+    .sim-view button,.sim-view a {border:1px solid var(--deck-line-strong); background:var(--deck-surface); padding:4px 8px; border-radius:6px; color:var(--deck-ink); cursor:pointer;}
+    .sim-view button:enabled:hover,.sim-view button[data-sim=play] {background:var(--mint); color:var(--on-mint);}
+    .sim-view button:disabled {opacity:.65;cursor:default}
+    .sim-scene {display:grid;place-items:center;flex:1;min-height:0;overflow:hidden;background:radial-gradient(ellipse at 50% 20%,var(--mint-soft),var(--deck-bg));}
+    .sim-scene>* {grid-area:1/1}
+    .sim-intro {max-width:38ch;text-align:center;padding:1rem;}
+    .sim-intro b {font-size:20px;color:var(--mint);}
+    .sim-view canvas {width:100%;height:100%;min-height:0;object-fit:contain;image-rendering:pixelated;}
+    .sim-view canvas:focus {outline:2px solid var(--mint);outline-offset:-2px}
+    .sim-view .sim-readout {color:var(--mint);justify-content:space-between}
+    .sim-view .sim-help {font-size:11px;color:var(--deck-muted);border-top:1px solid var(--deck-line-strong);}
+    .sim-view [hidden] {display:none!important}
+    #rebase-mode {width:100%;margin:.3rem 0;padding:.36rem;border-radius:.45rem;background:var(--surface);color:inherit;border:1px solid var(--line-strong)}
+    #rebase-help {display:block;line-height:1.35;color:var(--deck-subtle);font-size:.76rem}
+    #sidebar .sim-launch {color:var(--mint);font-weight:bold;}
     #open-fifteen { margin-top:.4rem; border:1px solid var(--deck-line)!important; background:var(--deck-hover)!important; }
     #open-fifteen .app-tag { color:var(--mint); }
-    @container (max-width:390px) {
+    /* Keep the actions clear of the floating chat launcher at the lower right. */
+    @container (min-width:535px) {
+      .local-history, .local-detail { padding-inline-end:100px; }
+    }
+    @container (width < 535px) {
+      .local-detail { padding-bottom:55px; }
       .local-history { padding:5px; gap:3px; flex-wrap:wrap; }
       .local-history input { order:-2; flex:1 0 70%; }
       .local-history output { order:-1; padding-right:8px; }
       .local-history button { min-height:32px; flex:1; }
     }
+    [data-theme-toggle] {padding:.37rem .68rem;background:var(--surface);border:1px solid var(--line-strong);font-size:.84rem;white-space:nowrap}
+    [data-theme=dark] .history-invite {background:#153929;color:#bef5d9;border-color:#37674d;box-shadow:none}
+    [data-theme=dark] .history-invite small {color:#b4d2bf}
+    [data-theme=dark] .sample-actions button {color:#daf6e7;background:#193627;border-color:#4b8668}
+    [data-theme=dark] .sample-actions #watch-history {background:#94e9b6;color:#10271d}
+    [data-theme=light] .wm-titlebar {background:linear-gradient(180deg, #f8f5ec, var(--deck-surface-2))}
+    [data-theme=light] #open-palette {background:#fff!important}
+    [data-theme=light] #computer-chassis .fullscreen-btn {background:#165c43!important;color:#fff!important}
+    [data-theme=light] #computer-chassis .wm-window {box-shadow:0 6px 20px #17382710}
+    [data-theme=light] #computer-chassis .wm-window.focused {border-color:#468967;box-shadow:0 0 0 1px #468967}
+    .gui-showcase {margin:16px 0;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px}
+    .gui-showcase button {display:grid;gap:4px;padding:8px;text-align:left;background:var(--surface);border:1px solid var(--line);border-radius:14px;color:var(--ink);font:inherit;cursor:pointer}
+    .gui-showcase button:hover {border-color:var(--accent);box-shadow:0 6px 16px #1329421c}
+    .gui-showcase svg {width:100%;height:auto;border-radius:8px;margin-bottom:4px}
+    .gui-showcase strong {font-size:14px;padding-inline:4px}
+    .gui-showcase small {font:11px/1.45 var(--mono);color:var(--muted);padding:0 4px 3px}
+    .gui-intro {display:flex;align-items:baseline;gap:12px;flex-wrap:wrap}
+    .gui-intro span {font-size:14px;color:var(--muted)}
+    @media(max-width:850px){.gui-showcase {grid-template-columns:repeat(3,minmax(0,1fr))}}
+    @media(max-width:520px){.gui-showcase {grid-template-columns:repeat(2,minmax(0,1fr))}}
+    #machine-strip {display:flex;align-items:center;gap:12px;padding:14px 18px;margin:16px 0;border-radius:16px;background:var(--surface);border:1px solid var(--line)}
+    .machine-stats {display:grid;grid-template-columns:repeat(6,1fr);flex:1}
+    .machine-stats span {text-align:center;display:grid;gap:3px;color:var(--muted);font:600 11px/1.35 var(--mono);border-right:1px solid var(--line)}
+    .machine-stats b {font:700 clamp(19px,2vw,27px)/1.1 var(--mono);letter-spacing:-.04em;color:var(--ink)}
+    #stat-peers {color:var(--green)}
+    #stat-peers::before {content:'';display:inline-block;width:8px;height:8px;background:#28ad74;border-radius:50%;vertical-align:middle;margin:0 8px 4px 0;box-shadow:0 0 0 4px #28ad741b}
+    #show-machine {background:var(--green-soft);color:var(--green);border:1px solid var(--line);padding:.65rem .85rem;display:flex;align-items:center;justify-content:center;gap:10px;font-size:14px}
+    #show-machine small {font:12px var(--mono)}
+    #open-machine {color:var(--mint)!important;white-space:nowrap}
+    #machine-history {width:min(1100px,96vw);max-width:96vw;max-height:92dvh;background:var(--surface);color:var(--ink);border:1px solid var(--line-strong);padding:clamp(12px,2vw,24px);border-radius:20px;box-shadow:var(--panel-shadow);overscroll-behavior:contain}
+    #machine-history::backdrop {background:var(--scrim);backdrop-filter:blur(6px)}
+    #machine-history button {color:var(--ink);background:var(--surface-2);border:1px solid var(--line-strong);padding:7px 12px;font-size:13px}
+    #machine-history button:hover:not(:disabled) {border-color:var(--green)}
+    #machine-history :is(h2,h3,p) {margin:0}
+    #machine-history header,.machine-controls,.machine-legend {display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+    #machine-history h2 {font-size:clamp(20px,3vw,27px);letter-spacing:-.05em;line-height:1.2}
+    #machine-history header p {font-size:13px;color:var(--muted)}
+    #machine-history header div {margin-right:auto;flex:1;min-width:220px}
+    #machine-history #machine-live,#machine-history #machine-fork {color:var(--surface);background:var(--green)}
+    .machine-plot {margin:16px 0 10px;padding:12px 14px;background:var(--deck-surface-2);border:1px solid var(--deck-line-strong);border-radius:13px;color:var(--deck-ink)}
+    .machine-legend {font:12px var(--mono);color:var(--deck-muted);justify-content:space-between}
+    #machine-graph {max-height:190px;overflow:auto;scrollbar-width:thin}
+    #machine-graph svg {font:12px var(--mono);display:block;cursor:crosshair}
+    .machine-controls {gap:6px}
+    #machine-slider {accent-color:var(--green);flex:1;min-width:80px}
+    #machine-stamp,#machine-root {font:12px var(--mono);color:var(--muted)}
+    .machine-inspector {display:grid;grid-template-columns:minmax(200px,32%) 1fr;gap:16px;margin-top:16px}
+    .machine-inspector h3 {font-size:17px;line-height:1.35;overflow-wrap:anywhere}
+    #machine-items {display:grid;gap:6px;margin:10px 0;max-height:240px;overflow:auto}
+    #machine-items button {text-align:left;overflow-wrap:anywhere}
+    #machine-items button[aria-pressed=true] {border-color:var(--green);background:var(--green-soft)}
+    #machine-items small {display:block;font:12px/1.5 var(--mono);color:var(--muted)}
+    #machine-fork {max-width:100%;overflow-wrap:anywhere}
+    #machine-preview {background:var(--paper-2);border:1px solid var(--line);height:clamp(205px,34dvh,350px);border-radius:12px;overflow:hidden;display:flex;align-items:center;justify-content:center;flex-direction:column;position:relative;text-align:center;padding:8px}
+    #machine-preview canvas {max-width:100%;max-height:100%;object-fit:contain}
+    #machine-preview iframe {width:140%;height:140%;border:0;position:absolute;transform:scale(.7142857);pointer-events:none}
+    #machine-preview pre {overflow:auto;width:100%;height:100%;margin:0;text-align:left;white-space:pre-wrap;font:12px/1.4 var(--mono)}
+    #machine-caption {font:12px/1.5 var(--mono);color:var(--muted);overflow-wrap:anywhere}
+    @media(max-width:900px) {
+      #machine-strip {display:grid;gap:14px}
+      .machine-stats span:last-child {border:0}
+      #machine-history header p {font-size:12px}
+    }
+    @media(max-width:620px) {
+      :root { --tendril-utility-inset-bottom: calc(12px + env(safe-area-inset-bottom, 0px)); }
+      .exp-grid {grid-template-columns:minmax(0,1fr)}
+      .brand-art {max-width:290px}
+      #site-nav {gap:.4rem;padding:.45rem .8rem}
+      .nav-meta {width:100%;justify-content:space-between}
+      .nav-meta #status {font-size:10px}
+      #machine-strip {padding:12px}
+      .machine-stats {grid-template-columns:repeat(3,1fr);row-gap:14px}
+      .machine-stats span:nth-child(3){border:0}
+      .machine-inspector {grid-template-columns:1fr}
+      #machine-items {max-height:125px}
+      #machine-slider {flex-basis:100%;order:-1}
+      #machine-root {display:none}
+      #machine-history header #machine-demo {display:none}
+      #topbar h1 {display:none}
+      #desktop {padding-bottom:calc(62px + var(--tendril-utility-inset-bottom, 12px))}
+      .wm-body {padding-bottom:calc(48px + env(safe-area-inset-bottom, 0px))}
+      .pkg-body, .studio-pane, .fe-wrap {padding-bottom:calc(64px + env(safe-area-inset-bottom, 0px))}
+    }
   </style>
-</head>
+<style>
+.process-evidence{width:min(440px,92vw);max-height:76vh;overflow:auto;border:1px solid var(--deck-line-strong);border-radius:17px;padding:22px;background:var(--deck-surface);color:var(--deck-ink);box-shadow:var(--panel-shadow);font:14px/1.5 system-ui}
+.process-evidence::backdrop{background:var(--scrim)}
+.process-evidence header,.process-evidence section div{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.process-evidence header{color:var(--mint);letter-spacing:2px;text-transform:uppercase;font:12px monospace}
+.process-evidence section div{border-top:1px solid #7bbf9e55;padding:12px 0;font-size:13px}
+.process-evidence button{color:inherit;background:#39836744;border:1px solid #67bf9355;border-radius:8px;padding:6px 12px;cursor:pointer}
+.process-evidence footer{opacity:.78;font-size:12px;margin-top:16px}
+</style></head>
 <body>
+  <dialog id="machine-history" aria-labelledby="machine-title">
+    <header>
+      <div><h2 id="machine-title">Machine history</h2>
+      <p>Explore the last 120 changes seen in this tab. Pick a window to fork. The live desktop keeps running.</p></div>
+      <button id="machine-demo">Play Fifteen demo</button>
+      <button id="machine-close" aria-label="Close machine history">✕</button>
+    </header>
+    <div class="machine-plot">
+      <div class="machine-legend"><span>● Change &nbsp; ┄ Fork</span><span id="machine-totals"></span></div>
+      <div id="machine-graph" aria-label="Activity by window"></div>
+    </div>
+    <div class="machine-controls">
+      <button id="machine-prev" aria-label="Previous machine state">‹</button>
+      <button id="machine-play">▶ Play</button>
+      <button id="machine-next" aria-label="Next machine state">›</button>
+      <input id="machine-slider" type="range" min="0" max="0" aria-label="Machine time">
+      <span id="machine-stamp"></span>
+      <button id="machine-live">● Live</button>
+    </div>
+    <div class="machine-inspector">
+      <div><h3 id="machine-event"></h3><span id="machine-root"></span>
+        <div id="machine-items"></div>
+        <button id="machine-fork" hidden>Fork</button>
+      </div>
+      <div><div id="machine-preview"></div><div id="machine-caption" role="status"></div></div>
+    </div>
+  </dialog>
   <nav id="site-nav" aria-label="Primary">
     <a class="nav-brand" href="#overview">
-      <span class="nav-logo" aria-hidden="true">C/</span>
+      <img class="nav-logo" src="./chronolog-icon.png" alt="" width="36" height="36" />
       <span>Chronolog OS</span>
     </a>
     <span class="nav-badge">on Tendriller</span>
     <div class="nav-links">
       <a href="#overview">Overview</a>
-      <a href="#computer-section">Live Computer</a>
+      <a href="#computer-section">Desktop demo</a>
+      <a href="#chronolog-crdt">How it works</a>
     </div>
     <span class="nav-spacer"></span>
+    <button type="button" data-theme-toggle>☾ Dark</button>
     <div class="nav-meta">
       <span id="sandbox-pill" class="sandbox-pill" hidden>Private Sandbox</span>
       <span id="status">Opening…</span>
@@ -933,23 +1301,32 @@
     <section class="project-hero">
       <div class="tour-hero">
         <div class="hero-copy">
-          <span class="hero-pill"><span class="live-dot" aria-hidden="true"></span>Interactive Demo · P2P Agent Dev Sandbox</span>
-          <h2>A shared Linux-style sandbox for AI agents &amp; humans.</h2>
-          <p class="tour-lead">This page is a live desktop demo of <strong>Chronolog OS</strong> — a deterministic, peer-to-peer dev sandbox built for agents to code, test, branch, and hand off work with zero cloud containers. POSIX processes run natively on Wasm (plus deterministic <strong>RISC-V 64 &amp; ARM64</strong> Linux when you need unmodified binaries), with <strong>Nix-style content-addressed packages</strong> under <code>/pkg/*</code>.</p>
+          <span class="hero-pill"><span class="live-dot" aria-hidden="true"></span>Chronolog OS · Peer-to-peer UNIX</span>
+          <h2>A P2P shared UNIX sandbox for AI agents &amp; humans.</h2>
+          <p class="tour-lead">A coding agent can run UNIX tools inside your browser. Open the same workspace to inspect its files, run a command or make a copy of a program while it’s running. <a href="#chronolog-crdt" class="inline-anchor">How it works ↓</a></p>
           <div class="tour-actions">
-            <button type="button" id="launch-demo" class="btn-hero-primary">Enter Live Demo ↓</button>
-            <button type="button" id="tour-palette" class="btn-hero-sec">Browse Apps &amp; Tools · ⌘K</button>
+            <button type="button" data-quick-exp="pi" disabled class="btn-hero-primary">Launch Pi ↓</button>
+            <button type="button" id="hero-agent" data-quick-exp="connect" class="btn-hero-sec">Pair a chat agent</button>
+            <button type="button" id="launch-demo" class="btn-hero-sec">Try the desktop ↓</button>
+            <button type="button" id="hero-chat" class="btn-hero-sec" disabled>Room Chat ↗</button>
             <button type="button" id="close-tour" class="btn-hero-sec" hidden>Back to Windows</button>
           </div>
-          <button type="button" class="history-invite" id="try-history" disabled>
+          <div class="history-invite">
             <svg width="42" height="42" viewBox="0 0 42 42" aria-hidden="true">
               <g fill="#22694e"><rect x="1" y="1" width="18" height="18" rx="4"/><rect x="22" y="1" width="18" height="18" rx="4"/><rect x="1" y="22" width="18" height="18" rx="4"/></g>
               <path d="M37 24v4c0 5-3 7-7 7h-5m5-5-5 5 5 5" stroke="#cf5327" stroke-width="2.6" stroke-linecap="round" fill="none"/>
               <g fill="#fffdf8" font-size="12" font-weight="700" text-anchor="middle"><text x="10" y="14">1</text><text x="31" y="14">2</text><text x="10" y="35">3</text></g>
             </svg>
-            <span><strong>Try time travel with Fifteen</strong><small>Slide a tile, rewind, then fork the board to play both moves.</small></span><b aria-hidden="true">→</b>
-          </button>
+            <div><strong>Try time travel with a puzzle</strong>
+              <small>Play three moves in Fifteen, rewind one and choose Fork. You can play on from there and keep the original board.</small>
+              <div class="sample-actions">
+                <button type="button" id="watch-history" disabled>▶ Play the demo</button>
+                <button type="button" id="try-history" disabled>Try it yourself →</button>
+              </div>
+            </div>
+          </div>
         </div>
+        <img class="brand-art" src="./chronolog-os.webp" alt="Chronolog OS — a smiling computer with rewind buttons and a branching cable" width="1152" height="768" fetchpriority="high" />
         <div class="hero-launcher" aria-label="Quick launch shared experiences">
           <div class="hero-launcher-head">
             <span class="led g"></span><span class="led a"></span><span class="led c"></span>
@@ -957,50 +1334,86 @@
             <span id="hero-room-badge">BOOTING…</span>
           </div>
           <div class="exp-grid">
-            <button type="button" class="exp-card warm" data-quick-exp="pi">
-              <span class="exp-kicker">In-OS Agent · WebGPU</span>
-              <strong>pi Coding Agent</strong>
-              <span>POSIX terminal agent powered by local LFM3-1.7B or Ollama.</span>
-            </button>
-            <button type="button" class="exp-card" data-quick-exp="canvas">
-              <span class="exp-kicker">Multiplayer · O(1) Fork</span>
-              <strong>Draw Together</strong>
-              <span>Shared process with live cursors &amp; a time-travel slider.</span>
+            <button type="button" class="exp-card warm" data-quick-exp="pi" disabled>
+              <span class="exp-kicker">01 / Ask Pi</span>
+              <strong>Explore the files</strong>
+              <span>Ask Pi to list the files in <code>/mnt/shared</code>.</span>
             </button>
             <button type="button" class="exp-card" data-quick-exp="shell">
-              <span class="exp-kicker">Nix-CAS · /pkg/*</span>
-              <strong>POSIX Dev Shell</strong>
-              <span>js, py, rg, fd, jq, sqlite3, tree-sitter, wasm-tools &amp; git.</span>
+              <span class="exp-kicker">02 / Run a command</span>
+              <strong>Open a terminal</strong>
+              <span>Start with <code>ls /mnt/shared</code>. Try Python, jq or SQLite.</span>
             </button>
             <button type="button" class="exp-card warm" data-quick-exp="packages">
-              <span class="exp-kicker">Reproducible Env</span>
-              <strong>Nix-Style Packages</strong>
-              <span>Inspect SHA-256 pinned /pkg/* tools &amp; declarative lockfile.</span>
+              <span class="exp-kicker">03 / Build</span>
+              <strong>Compile a program</strong>
+              <span>Compile a C example and see which tools produced the result.</span>
+            </button>
+            <button type="button" class="exp-card" data-quick-exp="canvas">
+              <span class="exp-kicker">04 / Play together</span>
+              <strong>Share a canvas</strong>
+              <span>Draw with a friend. Rewind a stroke and branch the drawing.</span>
             </button>
           </div>
           <div class="hero-launcher-foot">
-            <span>Native <b>wasm32</b> POSIX + deterministic <b>RV64 / ARM64</b> Linux</span>
-            <span>P2P · 0 cloud VM</span>
+            <span>Each browser runs its own copy of the shared programs.</span>
+            <button type="button" id="tour-palette">Browse all apps · ⌘K</button>
           </div>
         </div>
       </div>
     </section>
 
-    <section class="story-strip" aria-label="Highlights">
+    <section id="machine-strip" aria-label="Live machine statistics">
+      <div class="machine-stats">
+        <span title="This tab plus peers active within five minutes"><b id="stat-peers">1</b>Active peers</span>
+        <span title="Shared and private windows"><b id="stat-windows">–</b>Windows</span>
+        <span title="Shared and private process records"><b id="stat-procs">–</b>Processes</span>
+        <span title="Sum of the current step numbers of all processes"><b id="stat-steps">–</b>Process steps</span>
+        <span title="Checkpoints retained by open GUI windows"><b id="stat-saves">–</b>App saves</span>
+        <span title="Registered process applications"><b id="stat-apps">–</b>Programs</span>
+      </div>
+      <button id="show-machine" disabled>↶ Machine history <small id="stat-moments">0</small></button>
+    </section>
+    <section aria-label="Featured desktop apps">
+      <div class="gui-intro"><strong>The same sandbox runs desktop apps</strong><span id="gui-scope">Run apps in your browser. Choose Shared on the desktop to work together.</span></div>
+      <div class="gui-showcase">
+        <button disabled data-studio="vector"><svg aria-hidden="true" viewBox="0 0 180 84">
+          <defs><linearGradient id="evening" x2="0" y2="1"><stop stop-color="light-dark(#a6cbea,#5330b8)"/><stop offset="1" stop-color="#ff996d"/></linearGradient></defs>
+          <path fill="url(#evening)" d="M0 0H180V84H0Z"/><circle fill="#ffda91" cx="113" cy="36" r="23"/>
+          <path fill="light-dark(#da94aa,#a14d99)" d="M0 60L40 19 75 54 100 39 134 63 180 25V84H0Z"/><path fill="light-dark(#936eaf,#432572)" d="M0 34L60 66 90 53 130 67 180 49V84H0Z"/><path fill="light-dark(#67578c,#171c49)" d="M0 69Q55 57 115 73T180 63V84H0Z"/>
+        </svg><strong>Vector Studio</strong><small>Edit SVG and see it change</small></button>
+        <button disabled data-studio="qt"><svg aria-hidden="true" viewBox="0 0 180 84">
+          <path fill="var(--deck-bg)" d="M0 0H180V84H0Z"/><path stroke="var(--deck-line-strong)" d="M0 21H180M0 42H180M0 63H180M45 0V84M90 0V84M135 0V84"/>
+          <path fill="none" stroke="var(--mint)" stroke-width="12" stroke-linejoin="round" d="M48 72L75 20 123 37"/><g stroke="var(--mint)" stroke-width="4" fill="var(--deck-surface)"><circle cx="75" cy="20" r="8"/><circle cx="123" cy="37" r="7"/><path fill="none" d="M123 45V54M114 64V54H132V64M26 73H70"/></g>
+        </svg><strong>Qt Robot Arm</strong><small>Replay a movement</small></button>
+        <button disabled data-studio="art"><svg aria-hidden="true" viewBox="0 0 180 84">
+          <defs><pattern id="grid-px" width="16" height="16" patternUnits="userSpaceOnUse"><path fill="var(--deck-bg)" d="M0 0H16V16H0Z"/><path fill="var(--deck-line)" d="M0 0H8V8H0ZM8 8H16V16H8Z"/></pattern></defs>
+          <path fill="url(#grid-px)" d="M0 0H180V84H0Z"/><path fill="#ff8073" d="M64 16H80V24H96V16H112V24H120V48H112V56H104V64H96V72H80V64H72V56H64V48H56V24H64Z"/><path fill="#ffe5aa" d="M64 24H80V32H72V40H64ZM136 16H144V24H136ZM32 48H40V56H32Z"/>
+        </svg><strong>Piskel</strong><small>Draw pixel sprites</small></button>
+        <button disabled data-studio="cad"><svg aria-hidden="true" viewBox="0 0 180 84">
+          <path fill="var(--cyan-soft)" d="M0 0H180V84H0Z"/><path fill="none" stroke="var(--deck-line-strong)" d="M0 28L112 84M0 48L72 84M180 28L68 84M180 48L108 84M0 8L152 84M180 8L28 84"/>
+          <path fill="#ed9341" d="M49 25L90 43V78L49 59Z"/><path fill="#c86425" d="M90 43L131 25V59L90 78Z"/><path fill="#ffce64" d="M49 25L90 7 131 25 90 43Z"/><ellipse fill="#a35021" cx="90" cy="25" rx="16" ry="7"/>
+        </svg><strong>OpenSCAD</strong><small>Model in 3D</small></button>
+        <button disabled data-studio="nethack"><svg aria-hidden="true" viewBox="0 0 180 84">
+          <path fill="var(--deck-bg)" d="M0 0H180V84H0Z"/><g fill="var(--mint)" font-family="monospace" font-size="13"><text x="25" y="23">┌────────┐</text><text x="25" y="37">│...<tspan fill="var(--accent)">@</tspan>....│</text><text x="25" y="51">│....<tspan fill="var(--deck-ink)">d</tspan>...+#######</text><text x="25" y="65">└────────┘</text></g>
+        </svg><strong>NetHack</strong><small>Explore a dungeon</small></button>
+      </div>
+    </section>
+    <section class="story-strip" aria-label="Three things to try">
       <div class="story-item">
-        <span class="story-num">01 · Built for Agentic Dev Work</span>
-        <strong>P2P shared sandbox, zero rented containers</strong>
-        <span>Give coding agents and humans one reproducible machine synced over a cryptographic log. Agents branch, edit, compile with Oxc, and test locally — then hand off exact live state to any peer with zero "works on my machine".</span>
+        <span class="story-num">01 · Ask Pi</span>
+        <strong>Make a file</strong>
+        <span>Launch Pi and choose Demo responder. Type <code>create /mnt/shared/hello.txt</code>. The reply is scripted and the file is real.</span>
       </div>
       <div class="story-item">
-        <span class="story-num">02 · Time-Travel &amp; O(1) Fork</span>
-        <strong>Rewind or split any live process mid-run</strong>
-        <span>Every POSIX process checkpoints its 4 KiB memory pages into a Merkle tree (on native Wasm, or full RISC-V 64 / ARM64 Linux VMs). Scrub backward with the slider or click <strong>Split App</strong> to fork parallel agent runs in O(1).</span>
+        <span class="story-num">02 · Inspect</span>
+        <strong>Check the result</strong>
+        <span>Open a terminal in the same workspace and run <code>cat /mnt/shared/hello.txt</code>. A friend in a shared window can read it too.</span>
       </div>
       <div class="story-item">
-        <span class="story-num">03 · Nix-Style CAS Packages</span>
-        <strong>Declarative /pkg/* store &amp; 1-click Remix</strong>
-        <span>Tools (<code>js</code>, <code>py</code>, <code>rg</code>, <code>fd</code>, <code>jq</code>, <code>sqlite3</code>, <code>tree-sitter</code>, <code>wasm-tools</code>, Oxc, Git) are pinned by SHA-256 hash in CAS. Inspect the lockfile in <strong>Packages</strong>, or click <strong>Remix</strong> to fork this entire sandbox.</span>
+        <span class="story-num">03 · Collaborate</span>
+        <strong>Bring your coding agent</strong>
+        <span>Pair Claude Code or Codex for Room Chat. Ask for a script, review the proposal and save it to run in the sandbox.</span>
       </div>
     </section>
   </div>
@@ -1008,8 +1421,8 @@
   <section id="computer-section" aria-label="Chronolog OS Computer">
     <div class="deck-intro">
       <div>
-        <h3>Live Computer Deck</h3>
-        <p>Switch between live windows using the tab bar, launch new apps on the left, or press <kbd>⌘K</kbd>.</p>
+        <h3>Desktop demo</h3>
+        <p>Choose Shared to work in the same window as a friend. Choose Private for a window only you can see.</p>
       </div>
       <div class="deck-shortcuts">
         <button type="button" id="intro-expand-deck" class="btn-hero-sec" style="padding:.36rem .75rem;font-size:.82rem">Full Screen ⤢</button>
@@ -1022,11 +1435,14 @@
     <div id="computer-chassis">
       <header id="topbar">
         <button type="button" id="dock-toggle" class="ghost" aria-label="Toggle app dock" aria-controls="sidebar" aria-expanded="false">☰ Apps</button>
-        <h1><span class="power-led" aria-hidden="true"></span><span id="title">Chronolog Workspace</span></h1>
+        <h1><img class="deck-logo" src="./chronolog-icon.png" alt="" width="25" height="25" /><span id="title">Chronolog Workspace</span></h1>
         <button type="button" id="open-palette" title="Quick Command Palette (Ctrl+K / Cmd+K)"><span>Search apps…</span><kbd>⌘K</kbd></button>
+        <button id="open-machine" disabled>↶ Machine history</button>
+        <button data-theme-toggle>☾ Dark</button>
         <button type="button" id="layout-toggle" class="ghost" title="Toggle Split/Focus layout">Layout: Split</button>
         <button type="button" id="follow-toggle" class="ghost" title="Follow remote peer focus signals">Follow: Off</button>
         <button type="button" id="open-forks" class="ghost" title="Remix this workspace into a new page or browse forks">Remix</button>
+        <button type="button" id="open-connect-agent" class="ghost" title="Connect Pi Agent, Claude Code, Codex, Cursor, or MCP">Connect Agent</button>
         <button type="button" id="open-tour" class="ghost" title="Scroll to project overview">Overview</button>
         <button type="button" id="expand-deck" class="fullscreen-btn" title="Expand computer to full screen (Esc to exit)">Full Screen ⤢</button>
         <button type="button" id="demo-lock-toggle" class="ghost" hidden title="Admin: lock live app promotion & /shared/app writes">Demo Unlocked</button>
@@ -1046,21 +1462,38 @@
               <button type="button" class="scope-seg" data-scope="shared" id="scope-btn-shared" disabled>Shared</button>
             </div>
             <select id="app-scope" class="scope-select-sr"><option value="private">Private Sandbox</option><option value="shared" disabled>Shared Workspace</option></select>
+            <details><summary>Concurrent edits</summary>
+              <label for="rebase-mode">My inputs on this device</label>
+              <select id="rebase-mode" aria-describedby="rebase-help">
+                <option value="auto">Workspace default</option>
+                <option value="ordered">High trust · apply in order</option>
+                <option value="strict">Strict · review conflicts</option>
+              </select>
+              <small id="rebase-help"></small>
+            </details>
           </div>
           <div class="dock-group">
             <label>Quick launch</label>
             <div class="dock-grid">
-              <button type="button" id="open-pi" class="featured-ai" disabled><span>pi AI Agent</span><span class="app-tag">ai</span></button>
+              <button type="button" id="open-pi" class="featured-ai" disabled><span>Pi Agent</span><span class="app-tag">ai</span></button>
               <button type="button" id="open-canvas" disabled><span>Canvas Paint</span><span class="app-tag">draw</span></button>
               <button type="button" id="open-life" disabled><span>Game of Life</span><span class="app-tag">sim</span></button>
               <button type="button" id="open-files"><span>Files</span><span class="app-tag">vfs</span></button>
-              <button type="button" id="open-local-shell"><span>Private Sh</span><span class="app-tag">sh</span></button>
-              <button type="button" id="open-shared-shell" disabled><span>Shared Sh</span><span class="app-tag">sh</span></button>
+              <button type="button" id="open-local-shell"><span>Terminal</span><span class="app-tag">private</span></button>
+              <button type="button" id="open-shared-shell" disabled><span>Terminal</span><span class="app-tag">shared</span></button>
             </div>
           </div>
           <div class="dock-list">
             <button type="button" id="open-fifteen" disabled><span>Fifteen</span><span class="app-tag">↶ Fork</span></button>
           </div>
+          <details class="dock-group" id="package-shelf" open>
+            <summary>Room apps · <span id="package-count">0</span></summary>
+            <div class="dock-list" id="room-packages"></div>
+            <input id="package-file" type="file" accept=".json" hidden>
+            <button type="button" id="open-build-studio">＋ Build &amp; publish Wasm app</button>
+            <button type="button" id="package-install" hidden>＋ Upload .json package</button>
+            <div id="package-note" role="status">Build a Wasm app here and everyone in the room can run it.</div>
+          </details>
           <details class="dock-group" id="app-copies-group" hidden>
             <summary>Resume · <span id="app-copy-count"></span></summary>
             <div id="app-copies"></div>
@@ -1082,8 +1515,10 @@
           <details class="dock-group" id="tools-drawer">
             <summary>Workspace tools</summary>
             <div class="dock-list">
-              <button type="button" id="open-packages"><span>Packages (Nix-CAS)</span><span class="app-tag">pkg</span></button>
+              <button type="button" id="open-packages"><span>Packages &amp; Build Studio</span><span class="app-tag">nix</span></button>
+              <button type="button" id="open-room-chat" disabled><span>Room Chat</span><span class="app-tag" id="room-chat-tag">people</span></button>
               <button type="button" id="open-studio"><span>Agent Studio</span><span class="app-tag">live</span></button>
+              <button type="button" id="open-connect-agent-side"><span>Connect Agent</span><span class="app-tag">mcp</span></button>
               <button type="button" id="open-editor" disabled><span>Code Editor</span><span class="app-tag">oxc</span></button>
               <button type="button" id="open-sqlite"><span>SQLite Studio</span><span class="app-tag">sql</span></button>
               <button type="button" id="open-git"><span>Git History</span><span class="app-tag">cas</span></button>
@@ -1091,12 +1526,15 @@
             </div>
           </details>
           <details class="dock-group" id="local-app-group">
-            <summary>Local applications</summary>
-            <div class="dock-list" id="local-launchers"></div>
+            <summary>GUI apps</summary>
             <div class="dock-list">
-              <small id="local-app-status" role="status">Connect the local host for Qt, OpenSCAD, Piskel and more. Saves stay in this browser.</small>
-              <button type="button" id="local-apps">Connect apps</button>
+              <small id="local-app-status" role="status">Choose Shared to open a window everyone in the room can use. Private copies stay in this browser.</small>
             </div>
+            <div class="dock-list" id="local-launchers"></div>
+          </details>
+          <details class="dock-group" id="puzzle-group">
+            <summary>Portable Puzzles</summary>
+            <div class="dock-list" id="puzzle-launchers"></div>
           </details>
           <details class="dock-group" id="workspace-inspector">
             <summary>Inspector</summary>
@@ -1125,8 +1563,8 @@
           <div id="empty-hint">
             <div class="deck-standby">
               <div class="standby-glyph" aria-hidden="true">▸_</div>
-              <h4>Computer deck ready</h4>
-              <p>Pick a POSIX app on the left, browse files, open a shell, or launch the shared workspace demo.</p>
+              <h4>Your workspace is ready</h4>
+              <p>Open Pi or a terminal from Quick Launch, or try the demo with a few windows already open.</p>
               <div class="standby-actions">
                 <button type="button" id="deck-launch-demo" class="primary">Launch Demo Apps</button>
                 <button type="button" id="deck-open-shell">Open Shell</button>
@@ -1138,14 +1576,124 @@
     </div>
   </section>
 
+  <section id="chronolog-crdt" class="crdt-section" aria-labelledby="crdt-heading">
+    <div class="crdt-card">
+      <nav class="explain-nav" aria-label="Inside Chronolog OS">
+        <span class="crdt-kicker">Inside Chronolog OS</span>
+        <a href="#process-reducer">Process reducer</a>
+        <a href="#shared-input">Concurrent edits</a>
+        <a href="#building-tools">Builds &amp; runtime</a>
+      </nav>
+
+      <div class="explain-pair">
+        <div class="crdt-head">
+          <h3 id="crdt-heading">Two answers to one prompt</h3>
+          <p>Imagine your agent runs 50 tests. The program finishes the last test and asks which format to use for the report. You want CSV for a spreadsheet. Your agent wants JSON for a script.</p>
+          <p>You share a terminal, so the program only expects one answer. Choose <strong>Fork at the prompt</strong> to make a second copy of the running process. Both copies already have the test results in memory.</p>
+          <p>To try this on the desktop, open <strong>Machine history</strong>, select a saved step and choose <strong>Fork</strong>. The original keeps running.</p>
+        </div>
+        <fieldset class="process-story">
+          <legend>Example · Test report</legend>
+          <label><input type="radio" name="process-path" value="race" checked> One process</label>
+          <label><input type="radio" name="process-path" value="fork"> Fork at the prompt</label>
+          <div class="process-outcome" aria-live="polite">
+            <div class="process-origin">48 passed · 2 failed<br>Output format [csv/json]?</div>
+            <div class="process-paths">
+              <div><small>You enter <b>csv</b></small><code>passed,failed<br>48,2</code></div>
+              <div><small>Agent enters <b>json</b></small><strong class="one-path">Prompt already answered</strong><code class="two-paths">{"passed":48,<br>"failed":2}</code></div>
+            </div>
+            <p class="one-path">Your answer comes first in the shared history. Both of you see CSV. The program has moved on, so the agent’s reply can’t accidentally answer the next prompt.</p>
+            <p class="two-paths">Each copy reads one answer from the same starting point. Your terminal prints CSV. The agent’s copy prints JSON from the same 50 test results.</p>
+          </div>
+        </fieldset>
+      </div>
+
+      <section id="process-reducer" class="explain-block" aria-labelledby="reducer-heading">
+        <div class="explain-pair">
+          <div class="crdt-head">
+            <span class="crdt-kicker">Implementation</span>
+            <h3 id="reducer-heading">A UNIX process as a CRDT</h3>
+            <p>A process becomes a conflict-free replicated data type (CRDT) by representing it as a history of signed operations. Peers merge those sets by operation ID. The log fixes the ordering rules and the code that interprets the history. Individual commands can still depend on order.</p>
+            <p>A <strong>reducer</strong> turns a saved process state (a checkpoint) and one input into the next checkpoint. Each step also produces output, a record of what it read, proposed writes and a count of the work done. If an earlier operation arrives late, a peer can restore the last valid checkpoint and replay from there.</p>
+          </div>
+          <div class="reducer-trace">
+            <strong class="one-path">One process · replay trace</strong>
+            <strong class="two-paths">Two branches · replay trace</strong>
+            <p>Suppose the program paused at step 17. Each answer names the step it expects to resume.</p>
+            <dl>
+              <div><dt>State</dt><dd>Step 17 · waiting for input</dd></div>
+              <div><dt>1 · csv</dt><dd>17 matches<span class="two-paths"> on branch A</span> → print CSV, advance to 18</dd></div>
+              <div><dt>2 · json</dt><dd class="one-path">17 ≠ 18 → refuse, stay at 18</dd><dd class="two-paths">17 matches on branch B → print JSON, advance to 18</dd></div>
+            </dl>
+            <p class="one-path">The two peers agree on both outcomes, including the refusal. A local preview of JSON can be discarded.</p>
+            <p class="two-paths">The branches share the test results. Each has its own next step.</p>
+          </div>
+        </div>
+        <ol class="reducer-steps">
+          <li><h4>Capture the running program</h4>
+            <p>The shell and other UNIX tools compile to WebAssembly. Chronolog OS supplies the POSIX environment they expect, including files and standard input. For interactive programs, a compiler pass called Asyncify makes the call stack saveable. At a pause, the runtime saves the stack and references memory in 4 KiB pages by hash. Forks share unchanged pages.</p></li>
+          <li><h4>Make execution repeatable</h4>
+            <p>Through the WebAssembly System Interface (WASI), the runtime controls what a command can observe. It derives clock and random values from the operation and meters each step in units called fuel. It records file and directory reads so an edit to a file the command never used can leave the result valid.</p></li>
+          <li><h4>Check the starting state</h4>
+            <p>Before accepting a result, the runtime checks the branch, the process incarnation (which run of the program), the checkpoint hash and the step ID. If another worker has already advanced that branch, the old result can’t overwrite it or deliver its input to the next prompt.</p></li>
+          <li><h4>Separate writes from external calls</h4>
+            <p>One operation can advance a process, write a file and update SQLite atomically. A call to an AI model crosses that boundary. The process pauses with a request. A separate operation records the reply, so replay can use the same answer without calling the model again.</p></li>
+        </ol>
+        <div class="source-links">
+          <a class="inline-anchor" href="https://github.com/werg/chronolog-os/blob/main/docs/PROCESS_REDUCERS.md">Process reducers ↗</a>
+          <a class="inline-anchor" href="https://github.com/werg/chronolog-os/blob/main/packages/wasm-os/src/proc-tree.mjs">Fork and resume code ↗</a>
+          <a class="inline-anchor" href="https://github.com/werg/chronolog-os/blob/main/docs/CPOSIX.md">UNIX interface ↗</a>
+          <a class="inline-anchor" href="https://github.com/werg/chronolog">Chronolog ↗</a>
+        </div>
+      </section>
+
+      <section id="shared-input" class="explain-block crdt-head">
+        <h3>What gets shared when you use an app?</h3>
+        <div class="crdt-pillars">
+          <div class="crdt-pillar">
+            <h4>Replay a puzzle move</h4>
+            <p>Your partner can see a live cursor while you drag. The puzzle records the move as <code>["slide",9]</code>. Another browser can replay that action from the saved board, even on a different screen.</p>
+            <a class="inline-anchor" href="?demo=replay#fifteen=9.13.11" target="_blank" rel="noopener">Replay three moves ↗</a>
+          </div>
+          <div class="crdt-pillar">
+            <h4>Merge a drawing in Piskel</h4>
+            <p>Paint different pixels in the same sprite and both edits can land. Paint the same pixel and the later edit can win in <strong>High trust</strong> mode. Choose <strong>Concurrent edits → Strict</strong> to keep conflicts for review.</p>
+          </div>
+          <div class="crdt-pillar">
+            <h4>Zoom and reset</h4>
+            <p>Zoom in on a fractal, then reset it. Reverse those steps and you end up zoomed in. In apps that offer <strong>Compare orders</strong>, the desktop runs both sequences on copies. A match tells you they agreed from that starting point.</p>
+          </div>
+        </div>
+      </section>
+
+      <section id="building-tools" class="explain-block explain-pair">
+        <div class="crdt-head">
+          <h3>Building the tools</h3>
+          <p>The project uses Nix to pin the sources and compilers for UNIX tools. Here’s how to build <code>cmark</code>, a Markdown parser, on a development machine.</p>
+          <pre>$ nix build .#wasi.cmark</pre>
+          <p>To compile a program in the browser, open <strong>Packages &amp; Build Studio</strong>. The build record identifies the source, compiler and output. A peer can accept a trusted builder’s signed result or rebuild and compare hashes.</p>
+        </div>
+        <div class="crdt-head">
+          <h3>Running the shared computer</h3>
+          <p><a class="inline-anchor" href="https://tendriller.dev/">Tendriller</a> hosts the page, connects people and agents, and manages access. Chronolog replicates the history. Chronolog OS runs the programs. Each browser draws its own windows.</p>
+          <p>Thanks to <a class="inline-anchor" href="https://github.com/pithings/unkernel">Unkernel</a> for showing how to run a Linux kernel compiled to WebAssembly in a browser. Chronolog OS focuses on sharing and replaying processes. Most tools run directly as WebAssembly. For Linux compatibility, it also emulates RISC-V and ARM64 machines.</p>
+        </div>
+      </section>
+      <div class="crdt-foot">
+        <a class="inline-anchor" href="https://github.com/werg/chronolog-os">Explore Chronolog OS on GitHub ↗</a>
+        <a href="#computer-section" class="btn-hero-sec" style="padding:.42rem .85rem;font-size:.82rem">Back to the desktop ↑</a>
+      </div>
+    </div>
+  </section>
+
   <footer class="site-foot">
-    <span>Chronolog OS · Multiplayer POSIX processes on native Wasm + deterministic RISC-V 64 / ARM64 Linux</span>
-    <span>Shared experiences sync live over a cryptographic log · Private Sandbox runs locally in your tab</span>
+    <span>Chronolog OS · Built on Chronolog and Tendriller</span>
+    <span>Shared windows sync with the room. Private windows stay in your browser.</span>
   </footer>
 
   <div id="cmd-palette" hidden role="dialog" aria-label="Quick Command Palette">
     <div class="palette-box">
-      <input id="palette-input" class="palette-input" type="text" placeholder="Launch an app, switch window, or open a /shared file… (Esc to close)" autocomplete="off" spellcheck="false">
+      <input id="palette-input" class="palette-input" type="search" data-tendril-ephemeral placeholder="Launch an app, switch window, or open a /shared file… (Esc to close)" autocomplete="off" spellcheck="false">
       <div id="palette-list" class="palette-list"></div>
     </div>
   </div>

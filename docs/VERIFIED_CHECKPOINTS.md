@@ -9,24 +9,22 @@ changed since its last checkpoint, not to its age.
 
 ## What a checkpoint is
 
-A checkpoint is Chronolog's `chronolog-checkpoint/v1` bundle (`LogSession.exportCheckpoint`).
-It holds three things:
-- a domain's fold state at one of its sequencer statements;
-- the authority registers at the height that statement links;
-- the content nodes the state references, such as SQLite pages.
+A `NotaryCheckpointClaim` signs the state root of a `chronolog-notary-checkpoint/v1` bundle (`LogSession.exportCheckpoint`). Neither the claim nor the bundle names a statement or height. The bundle records:
+- a domain's fold state at the settled time cut `throughMs`;
+- the matching authority cut `authorityThroughMs`;
+- in an authored domain, `lastAuthorKey`, the greatest `(authorTime, factId)` folded (when nonempty);
+- referenced content such as SQLite pages. Large immutable public nodes may be fetched lazily from CAS.
 
 The bundle is stored as content on the page log. On a private domain it is encrypted under the
 domain's key group, so only members can open it. The claim is signed by the device that published
 it. Owner and admin devices publish checkpoints as facts settle: a domain gets a new checkpoint
-once 256 facts have settled past its last one (`checkpoints.publishEvery`). The page's agent
-program is an admin device, so it publishes them even when no person's device is online.
+once 256 facts have settled past its last one (`checkpoints.publishEvery`), subject to the page opener’s minimum interval (five minutes by default). The Node page agent sets a shorter interval of 64. As an admin device it can publish even when no person’s device is online. After an encrypted publication on an ordinary private log, the CLI also checks for domains at least 64 settled entries past their checkpoint. An unavailable checkpoint does not invalidate a successful publication.
 
 ## What a reader checks
 
 `installCheckpoints` accepts a checkpoint only if all of these hold:
-- the domain statement is in the sequencer's signed chain at the claimed height and position;
-- the registers hash to the `authorityRoot` that the linked authority statement signed, so the
-  roles, bindings and keys the reader starts from are the log's own;
+- the signed claim names this log and domain, the state root and the bundle's exact time cuts and `lastAuthorKey`;
+- the data and authority cuts match, and the authority cut is not ahead of the verified authority watermark;
 - the claimer is an owner or admin in those registers;
 - the bundle hashes to the root the claim signs, and carries every content node it names.
 
@@ -47,24 +45,15 @@ On a Paranoid page (`approval_scope: 'every'`), no checkpoints are used:
 
 Every reader of a Paranoid page replays the history it can read.
 
+## When the tail sorts before the checkpoint
+
+`throughMs` is a cut in **receipt time**, not author time. A later receipt can bring an offline edit whose `(authorTime, factId)` sorts at or before `lastAuthorKey`. Appending that edit to the saved fold would give the wrong state. The device discards that domain’s checkpoint base and cursor, pulls its history again and folds in authored order. Other domains keep their bases.
+
 ## How much history the service keeps
 
-Checkpoints also let the page's log service keep less. Each settled write is a row in the page's
-Durable Object storage (or the self-hosted service's store). The page's retention setting decides how
-long the service keeps each write's content:
-- `auto` (the default) lets the content go once all of these hold:
-  - a checkpoint covers it (it is behind the page's second-newest checkpoint);
-  - it is older than 30 days;
-  - the page has more than 10,000 writes.
+The Worker stores receipts and fact bodies in R2; it does not store writes as rows in the page object. The `auto` policy may prune **arrival-ordered** bodies only: a newer checkpoint must advance past the previous one, the body must be covered by the previous cut and old enough (30 days by default), and the domain must have reached its minimum entry count (default 10,000). Pruning is batched. The receipt, including its fact ID and timestamp, remains.
 
-  The service drops it a batch at a time, when an administrator's device publishes a checkpoint.
-- `all` keeps every write's content.
-
-The row stays, with the write's position, id and time, so the statements that settled it still
-verify. The service always keeps:
-- the authority's history;
-- the writes that following page copies import (family facts);
-- everything on a Paranoid page.
+Retention never prunes authored-domain bodies: an inversion may require replay from genesis. It also preserves authority history, family facts needed by following forks, and Paranoid history. `all` disables checkpoint-driven pruning.
 
 A reader that comes back after the content it had not read was dropped gets `HISTORY_PRUNED` and
 starts that part of the page again from the newest checkpoint. Its own unsent writes are kept. A
@@ -77,4 +66,4 @@ Set it with `tendril page retention <slug> all|auto [--min-age-days N] [--min-en
 ## Reopen
 
 The device store keeps the checkpoint the device started from. A reopen folds only the facts
-stored after it, and never fetches or folds the history before it again.
+stored after it unless an authored-order inversion or another invalidation requires a replay.
