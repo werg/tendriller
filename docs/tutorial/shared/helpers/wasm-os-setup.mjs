@@ -279,7 +279,8 @@ export async function ensureProcTreeTopic(app, {
     descriptors.push(item.descriptorRef);
     registeredApps.push(item);
   }
-  if (!app.session.authority?.latest().registers.bindings?.has(topic)) {
+  const existing = app.session.authority?.latest().registers.bindings?.get(topic) ?? null;
+  if (!existing) {
     const config = descriptors.length > 0
       ? { allowPublicWrite, derive: { descriptors } }
       : undefined;
@@ -291,6 +292,24 @@ export async function ensureProcTreeTopic(app, {
       ...(config ? { config } : {}),
     });
     if (!bound.ok) throw new Error(`PROC_TREE_BIND_FAILED:${bound.code ?? 'refused'}`);
+  } else if (descriptors.length > 0) {
+    const currentDescs = Array.isArray(existing.config?.derive?.descriptors) ? existing.config.derive.descriptors : [];
+    const missingDescs = descriptors.filter(d => !currentDescs.includes(d));
+    if (missingDescs.length > 0) {
+      const merged = [...new Set([...currentDescs, ...descriptors])];
+      const bound = await app.session.bindTopic({
+        domain,
+        topic,
+        module: std['chronolog/proc-tree'],
+        imports: std,
+        config: {
+          ...(existing.config ?? {}),
+          allowPublicWrite,
+          derive: { ...(existing.config?.derive ?? {}), descriptors: merged },
+        },
+      });
+      if (!bound.ok) throw new Error(`PROC_TREE_REBIND_FAILED:${bound.code ?? 'refused'}`);
+    }
   }
   return registeredApps;
 }
