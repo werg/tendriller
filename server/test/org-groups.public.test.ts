@@ -92,7 +92,7 @@ it('an account that is a member on the log opens the page by its plain URL on a 
   // An administrator admits Bob's first device (as an invite would), naming his account.
   const device = createLogIdentity({ accountId: bob.accountId });
   await app.admitMember({ principalHex: device.publicKeyHex, role: 'reader', accountId: bob.accountId });
-  expect(await inDO(h.id, t => t.db.get<string[]>('member_account_ids', []))).toContain(bob.accountId);
+  // Plain-URL sign-in reads the latest projection on demand, without notifying the DO on admission.
 
   // A new device of Bob's account (only his sign-in, no invite link) opens the plain URL as a guest.
   const opened = await openPlainUrl();
@@ -103,7 +103,6 @@ it('an account that is a member on the log opens the page by its plain URL on a 
   // Removing his last device ends the account's access by the plain URL.
   await app.removeMember(device.publicKeyHex);
   await app.close();
-  expect(await inDO(h.id, t => t.db.get<string[]>('member_account_ids', []))).not.toContain(bob.accountId);
   expect((await openPlainUrl()).status).toBe(403);
   const after = await req(h.page_url, { anonymous: true, headers: { Cookie: opened.cookie! }, redirect: 'manual' });
   expect(after.status).not.toBe(200);

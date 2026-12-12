@@ -2,38 +2,15 @@ import { builtin } from './app-frame.mjs';
 import { appSaves } from './app-saves.mjs';
 export { mountLocalApp } from './app-timeline.mjs';
 
-const catalog = new Map([
-  ['nethack', ['NetHack', 18340, 'Turns']],
-  ['puzzles', ['Portable Puzzles', 18341, '40 games']],
-  ['art', ['Piskel', 18342, 'Draw']],
-  ['gedit', ['gedit', 18343, 'GTK']],
-  ['qt', ['Qt Robot Arm', 18344, '3D']],
-  ['cad', ['OpenSCAD', 18345, 'CAD']],
-]);
+import { catalog } from './gui-catalog.mjs';
 
-export function parseLocalApps(manifest) {
-  if (manifest.version !== 1 || !Array.isArray(manifest.apps)) throw Error('Unsupported app host');
-  const apps = new Map();
-  for (const { id, port, key, build } of manifest.apps) {
-    const spec = catalog.get(id);
-    if (!spec || port !== spec[1] || apps.has(id)) throw Error('Invalid local application');
-    if (id === 'gedit' ? !/^[a-f0-9]{48}$/.test(key) :
-        key !== undefined || !/^[a-f0-9]{64}$/.test(build)) throw Error('Check the local host version.');
-    const origin = 'http://127.0.0.1:' + port;
-    if (origin === location.origin) throw Error('The local app needs a separate origin.');
-    apps.set(id, { id, build, title: spec[0], src: origin + '/' + (key ? key + '/' : '') });
-  }
-  return apps;
-}
-
-export function connectLocalApps({page, open, windows, focus}) {
+export function connectLocalApps({page, open, windows, focus, shared, mergeRecovery, progress}) {
   const get = id => document.getElementById(id);
-  const connect = get('local-apps');
   const status = get('local-app-status');
   const list = get('local-launchers');
   const shelf = get('app-copies');
   const saves = appSaves(page);
-  let apps = new Map();
+
   let copy = 0, renderId = 0;
   function showError(error) {
     status.textContent = error.message;
@@ -71,63 +48,112 @@ export function connectLocalApps({page, open, windows, focus}) {
           if (!confirm('Delete all saved points for ' + record.title + ' on this device?')) return;
           try { await saves.remove(record); await refresh(); } catch (error) { showError(error); }
         };
-        row.append(resume, discard);
+        row.append(resume);
+        if (record.recovery && record.recovery.format !== null && mergeRecovery) {
+          const merge = document.createElement('button');
+          merge.type = 'button';
+          merge.textContent = 'Merge into shared';
+          merge.onclick = async () => {
+            merge.disabled = true;
+            status.textContent = 'Checking the original shared checkpoint…';
+            try {
+              const saved = (await saves.list()).find(candidate => candidate.id === record.id);
+              if (!saved) throw Error('This recovery is no longer available on this device.');
+              await mergeRecovery(saved);
+              status.textContent = 'Recovered edit merged into the shared window.';
+            } catch (error) { showError(error); }
+            finally { merge.disabled = false; }
+          };
+          row.append(merge);
+        }
+        row.append(discard);
         shelf.append(row);
       }
     } catch { showError(Error('Browser storage is unavailable. Checkpoints cannot be saved.')); }
   }
-  async function launch(id, record, source) {
+  const pending = new Map();
+  function launch(id, record, source, tour = false) {
+    if (pending.has(id)) return pending.get(id);
+    const title = catalog.find(app=>app.id===id)?.title ?? id;
+    const run = progress(title, report=>openApp(id,record,source,tour,report));
+    pending.set(id,run);
+    return run.finally(()=>pending.delete(id));
+  }
+  async function openApp(id, record, source, tour, report) {
+    const room = !source && !record && shared?.();
+    if (!room && catalog.find(s=>s.id===id)?.seats)
+      throw Error('Sign in and select Shared to play together.');
+    if (room) {
+      const current = windows().filter(w=>!w.isLocal && w.kind==='gui' && w.appName===id)
+        .sort((a,b)=>(b.points?.length ?? 0)-(a.points?.length ?? 0))[0];
+      if (current && !tour) { focus(current); return; }
+      const app = await builtin(id,report);
+      report('Opening shared window…');
+      return room.launch(app,tour);
+    }
     const existing = windows().find(w => w.isLocal && w.kind === 'local-app' &&
       (record ? w.branch.id === record.id : !source && w.app.id === id && !w.source));
-    if (existing) { focus(existing); return; }
-    const app = id === 'fifteen' ? await builtin() : apps.get(id);
-    if (!app) throw Error('Connect the app host to resume this copy.');
+    if (existing && !tour) { focus(existing); return; }
+    const app = await builtin(id,report);
     if (record && app.build !== record.build) throw Error('This copy needs its original build.');
     const branch = record || {
       id: crypto.randomUUID(), app: id, build: app.build, entries: [],
-      title: source ? app.title + ' · fork ' + (++copy) : app.title,
+      title: source ? app.title + ' · fork ' + (++copy) : tour ? 'Fifteen · guided replay' : app.title,
     };
     const fork = (parent, index) => launch(id, null, {branch: parent, index}).catch(showError);
-    open('local-app-' + branch.id, branch.title, 'local-app', {app, branch, source, saves, refresh, fork});
+    open('local-app-' + branch.id, branch.title, 'local-app', {app, branch, source, saves, refresh, fork, tour});
     get('sidebar').classList.remove('dock-open');
     get('dock-toggle').setAttribute('aria-expanded', 'false');
     get('computer-section').scrollIntoView({block:'start', behavior:'smooth'});
   }
-  connect.onclick = async () => {
-    connect.disabled = true;
-    status.textContent = 'Connecting to the local app host…';
-    list.replaceChildren();
-    try {
-      const response = await fetch('http://127.0.0.1:18339/apps', {
-        credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(5000),
-      });
-      if (!response.ok) throw Error('Local app host rejected this origin');
-      apps = parseLocalApps(await response.json());
-    } catch {
-      status.textContent = 'Start the app host for ' + location.origin + ' and allow local network access.';
-      return;
-    } finally { connect.disabled = false; }
-    status.textContent = 'On this device · GTK files are temporary.';
-    connect.textContent = 'Reconnect';
-    for (const [id, app] of apps) {
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.id = 'open-local-' + id;
-      const label = document.createElement('span');
-      label.textContent = app.title;
-      const tag = document.createElement('span');
-      tag.className = 'app-tag';
-      tag.textContent = catalog.get(id)[2];
-      button.append(label, tag);
-      button.onclick = () => launch(id).catch(showError);
-      list.append(button);
+  for (const spec of catalog) {
+    if (spec.id==='fifteen') continue;
+    const button=document.createElement('button');
+    button.type='button';
+    button.id='open-'+spec.id;
+    button.textContent=spec.title;
+    if (spec.seats) {
+      button.className='sim-launch';
+      button.title='Open a shared simulation. Page members can join as players.';
     }
-  };
+    button.onclick=()=>launch(spec.id).catch(showError);
+    (spec.id.startsWith('puzzle-') ? get('puzzle-launchers') : list).append(button);
+  }
+  for (const card of document.querySelectorAll('[data-studio]')) {
+    const id = card.dataset.studio;
+    if (!catalog.some(app => app.id === id)) continue;
+    card.disabled = false;
+    card.onclick = async () => {
+      card.disabled = true;
+      card.setAttribute('aria-busy','true');
+      const detail = card.querySelector('small');
+      const caption = detail.textContent;
+      detail.textContent = 'Opening…';
+      try {
+        await launch(id);
+        detail.textContent = caption;
+      } catch (error) {
+        detail.textContent = error.message;
+        showError(error);
+      } finally {
+        card.disabled = false;
+        card.removeAttribute('aria-busy');
+      }
+    };
+  }
   const demo = () => launch('fifteen').catch(showError);
+  const watch = () => {
+    const code = location.hash.slice(1);
+    const moves = /^fifteen=(?:[1-9]|1[0-5])(?:\.(?:[1-9]|1[0-5])){0,46}$/.test(code)
+      ? code.slice(8).split('.').map(Number) : [9,13,11];
+    return launch('fifteen', null, null, moves).catch(showError);
+  };
+  get('watch-history').onclick = watch;
+  get('watch-history').disabled = false;
   get('try-history').onclick = demo;
   get('open-fifteen').onclick = demo;
   get('try-history').disabled = get('open-fifteen').disabled = false;
   get('app-copies-group').ontoggle = () => { if (get('app-copies-group').open) void refresh(); };
   void refresh();
-  return {demo};
+  return {demo,watch,resume: record => launch(record.app, record)};
 }

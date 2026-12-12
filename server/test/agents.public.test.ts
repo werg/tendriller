@@ -534,3 +534,51 @@ it('supports distinct per-page agent handles, preserves custom overrides, and re
   const okBody = await okSync.json().catch(() => null) as { error?: { code?: string } } | null;
   expect(okBody?.error?.code).not.toBe('agent_handle_required');
 });
+
+it('separates operator/publisher grants from participant/chat grants and allows self-narrowing only', async () => {
+  const h = await create();
+  // 1. Create a publish-only / operator page (no participants:connect).
+  const pubPage = await createPage({ token: h.token, agent: h.agent }, { name: 'Demo Showcase', role: 'operator' });
+  const info = await (await api(pubPage, 'GET', '')).json() as {
+    scopes: string[];
+    grant_role: string | null;
+    primary_agent_id: string | null;
+    agents: unknown[];
+    operators: Array<{ id: string; handle: string; scopes: string[] }>;
+  };
+  expect(info.scopes).toEqual(['host:read', 'host:manage', 'control:write', 'publication:write']);
+  expect(info.grant_role).toBe('operator');
+  expect(info.primary_agent_id).toBeNull();
+  expect(info.agents).toEqual([]);
+  expect(info.operators.map(o => o.id)).toEqual([h.agent.id]);
+
+  // Operator grant CAN access page log / publication routes, CANNOT access peer/participant routes.
+  const logPage = await api(pubPage, 'GET', 'log/page');
+  expect(logPage.status).toBe(200);
+  const peerBlocked = await api(pubPage, 'POST', 'peers/discovery', { action: 'read' });
+  expect(peerBlocked.status).toBe(403);
+  expect((await peerBlocked.json() as { error: { code: string } }).error.code).toBe('agent_scope_required');
+
+  // Operator grant cannot self-escalate to participant.
+  const escalate = await api(pubPage, 'PATCH', 'grant', { role: 'participant' });
+  expect(escalate.status).toBe(403);
+
+  // 2. Full participant page can self-narrow to operator; drops out of pageAgents and clears primary.
+  const fullPage = await createPage({ token: h.token, agent: h.agent }, { name: 'Interactive App', agent_handle: 'app-steward' });
+  const before = await (await api(fullPage, 'GET', '')).json() as { primary_agent_id: string | null; agents: Array<{ id: string }> };
+  expect(before.primary_agent_id).toBe(h.agent.id);
+  expect(before.agents.map(a => a.id)).toEqual([h.agent.id]);
+
+  const narrowed = await api(fullPage, 'PATCH', 'grant', { role: 'operator' });
+  expect(narrowed.status).toBe(200);
+  expect(await narrowed.json()).toMatchObject({
+    agent_id: h.agent.id,
+    scopes: ['host:read', 'host:manage', 'control:write', 'publication:write'],
+    agents: [],
+  });
+  const after = await (await api(fullPage, 'GET', '')).json() as { primary_agent_id: string | null; agents: unknown[] };
+  expect(after.primary_agent_id).toBeNull();
+  expect(after.agents).toEqual([]);
+  const peerAfter = await api(fullPage, 'POST', 'peers/discovery', { action: 'read' });
+  expect(peerAfter.status).toBe(403);
+});

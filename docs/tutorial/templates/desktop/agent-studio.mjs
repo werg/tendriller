@@ -8,22 +8,23 @@
 
 import { computeUnifiedDiff } from '@tendriller/core/view-protocol';
 import { createChronologView } from '@tendriller/kit/helpers/view-renderer';
+import { createAgentConnectGuide } from '@tendriller/kit/helpers/agent-connect';
 
 const UPGRADED_APP_SOURCE = [
   ['import { createLiveView }', 'from', "'@chronolog/peer-session/browser';"].join(' '),
   'const title: string = "Chronolog Live Self-Hosted Widget v2";',
   'const features: string[] = ["Oxc Wasm Compile", "Branch Previewed", "Hot-Published Multiplayer"];',
   'const el = document.getElementById("app") ?? document.body;',
-  'el.innerHTML = `<div style="font-family:system-ui,sans-serif;padding:10px;border-radius:10px;background:linear-gradient(135deg,#0f172a,#1e293b);color:#f8fafc">',
-  '  <h2 id="upgraded-title" style="margin:0 0 6px;color:#38bdf8">${title} (liveView=${typeof createLiveView})</h2>',
+  'el.innerHTML = `<div style="font-family:system-ui,sans-serif;padding:10px;border-radius:10px;color-scheme:light dark;background:light-dark(#e9eee7,#17251f);color:CanvasText">',
+  '  <h2 id="upgraded-title" style="margin:0 0 6px;color:light-dark(#03649a,#38bdf8)">${title} (liveView=${typeof createLiveView})</h2>',
   '  <div style="display:flex;gap:6px;flex-wrap:wrap">${features.map(f => `<span style="padding:2px 8px;border-radius:999px;background:#0ea5e933;border:1px solid #38bdf8;font-size:12px">${f}</span>`).join("")}</div>',
   '</div>`;',
 ].join('\n');
 
 const SAMPLE_SVG_BADGE = `<svg xmlns="http://www.w3.org/2000/svg" width="260" height="52" viewBox="0 0 260 52">
-  <rect width="260" height="52" rx="10" fill="#0f172a" stroke="#22d3ee" stroke-width="2"/>
+  <rect width="260" height="52" rx="10" style="color-scheme:light dark" fill="light-dark(#e9eee7,#17251f)" stroke="light-dark(#03649a,#22d3ee)" stroke-width="2"/>
   <circle cx="26" cy="26" r="10" fill="#34d399"/>
-  <text x="48" y="31" fill="#f8fafc" font-family="monospace" font-size="14" font-weight="bold">CAS Asset · Zero Server</text>
+  <text x="48" y="31" style="color-scheme:light dark" fill="CanvasText" font-family="monospace" font-size="14" font-weight="bold">CAS Asset · Zero Server</text>
 </svg>`;
 
 export function createAgentStudio(container, {
@@ -33,8 +34,13 @@ export function createAgentStudio(container, {
   shortWho,
   onRefresh,
   onOpenFile = null,
+  roomAgent = null,
+  onLaunchPi = null,
+  onOpenForks = null,
+  onOpenChat = null,
+  initialTab = 'agent',
 } = {}) {
-  let activeTab = 'agent';
+  let activeTab = ['agent', 'preview', 'files', 'connect'].includes(initialTab) ? initialTab : 'agent';
   let lastBuiltRev = -1;
   let lastPropSignature = '';
   let busy = false;
@@ -49,18 +55,14 @@ export function createAgentStudio(container, {
     btn.type = 'button';
     btn.dataset.studioTab = id;
     btn.textContent = label;
-    btn.onclick = () => {
-      activeTab = id;
-      renderTabs();
-      if (id === 'files') void refreshFiles();
-      if (id === 'preview') void rebuildLiveApp(true);
-    };
+    btn.onclick = () => selectTab(id);
     return btn;
   };
   const btnAgent = makeTabBtn('agent', 'Live Agent Edits');
+  const btnConnect = makeTabBtn('connect', 'Connect Agent');
   const btnPreview = makeTabBtn('preview', 'Live App Preview');
   const btnFiles = makeTabBtn('files', 'VFS & CAS Assets');
-  tabBar.append(btnAgent, btnPreview, btnFiles);
+  tabBar.append(btnAgent, btnConnect, btnPreview, btnFiles);
 
   // --- Tab 1: Live Agentic Editing & Proposals ---
   const agentPane = document.createElement('div');
@@ -111,7 +113,7 @@ export function createAgentStudio(container, {
   const liveAppFrame = document.createElement('iframe');
   liveAppFrame.className = 'studio-live-frame';
   liveAppFrame.sandbox = 'allow-scripts allow-forms';
-  liveAppFrame.style.cssText = 'width:100%;height:140px;border:1px solid var(--line);border-radius:8px;background:#fff';
+  liveAppFrame.style.cssText = 'width:100%;height:140px;border:1px solid var(--line);border-radius:8px;background:var(--deck-surface)';
   previewPane.append(previewMeta, liveAppFrame);
 
   // --- Tab 3: Direct VFS Explorer & CAS Assets ---
@@ -139,14 +141,30 @@ export function createAgentStudio(container, {
   assetPreviewEl.className = 'studio-asset-preview';
   filesPane.append(filesBar, fileListEl, assetPreviewEl);
 
-  root.append(tabBar, agentPane, previewPane, filesPane);
+  const connectPane = document.createElement('div');
+  connectPane.className = 'studio-pane connect-pane';
+  const connectGuide = createAgentConnectGuide({ document, roomAgent, onLaunchPi, onOpenForks, onOpenChat });
+  connectPane.append(connectGuide.element);
+
+  root.append(tabBar, agentPane, connectPane, previewPane, filesPane);
   container.replaceChildren(root);
+
+  function selectTab(id) {
+    if (!['agent', 'preview', 'files', 'connect'].includes(id)) return;
+    activeTab = id;
+    renderTabs();
+    if (id === 'files') void refreshFiles();
+    if (id === 'preview') void rebuildLiveApp(true);
+    if (id === 'connect') connectGuide.update();
+  }
 
   function renderTabs() {
     btnAgent.classList.toggle('on', activeTab === 'agent');
+    btnConnect.classList.toggle('on', activeTab === 'connect');
     btnPreview.classList.toggle('on', activeTab === 'preview');
     btnFiles.classList.toggle('on', activeTab === 'files');
     agentPane.hidden = activeTab !== 'agent';
+    connectPane.hidden = activeTab !== 'connect';
     previewPane.hidden = activeTab !== 'preview';
     filesPane.hidden = activeTab !== 'files';
   }
@@ -209,7 +227,7 @@ export function createAgentStudio(container, {
       const srcdoc = await os.file(vfsPath).readText();
       if (srcdoc == null) return;
       const fr = document.createElement('iframe');
-      fr.style.cssText = 'width:100%;height:120px;border:1px solid var(--line);border-radius:8px;background:#fff';
+      fr.style.cssText = 'width:100%;height:120px;border:1px solid var(--line);border-radius:8px;background:var(--deck-surface)';
       os.mountPreviewIframe(fr, { srcdoc });
       assetPreviewEl.replaceChildren(fr);
       return;
@@ -437,7 +455,7 @@ export function createAgentStudio(container, {
       frame.className = 'proposal-preview-frame';
       frame.sandbox = 'allow-scripts allow-forms';
       frame.hidden = true;
-      frame.style.cssText = 'width:100%;height:96px;border:1px solid var(--cyan);border-radius:8px;background:#fff';
+      frame.style.cssText = 'width:100%;height:96px;border:1px solid var(--cyan);border-radius:8px;background:var(--deck-surface)';
 
       card.append(head, meta, viewHost, previewLbl, frame);
 
@@ -512,14 +530,17 @@ export function createAgentStudio(container, {
   renderTabs();
 
   return {
+    selectTab,
     update() {
       renderProposals();
+      connectGuide.update();
       const rev = getSnapshot()?.wm?.appRevision ?? 1;
       revBadge.dataset.liveRev = String(rev);
       revBadge.textContent = `app rev ${rev}`;
       if (activeTab === 'preview' && rev !== lastBuiltRev) void rebuildLiveApp(false);
     },
     destroy() {
+      connectGuide.destroy();
       os.revokeBlobUrls();
     },
   };

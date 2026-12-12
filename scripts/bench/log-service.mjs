@@ -189,7 +189,7 @@ async function benchNodeLogService() {
       genesis.logId,
       'directory',
       new TextEncoder().encode('member-7'),
-      published.height,
+      published.cutTimeMs,
     );
     const exportProofMs = Math.round((performance.now() - tExport0) * 100) / 100;
     if (proofBundle.proof.value === null || proofBundle.proof.value === undefined) {

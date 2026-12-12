@@ -1,0 +1,404 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import test from 'node:test';
+import { createBuiltinRuntime, machineProvider, LogApplicationSession, LogService, MemoryBytesStore, createLog, createLogIdentity } from '@chronolog/peer-session/log-service';
+import {
+  putWasmContinuationProgram, putWasiProcV3Descriptor,
+  seedStandardModules, WASI_PROC_V3_DESCRIPTOR_FORMAT, WASI_PROC_V3_PROFILE,
+} from '@chronolog/peer-session/kernel';
+import { resolveWasmArtifact } from '../../tools/cli/lib/wasm-os-runtime.mjs';
+import { putProcTreeProgram } from '@chronolog/wasm-os/proc-tree';
+import { createProvisionalProcController, buildProcUpdates } from '../../docs/tutorial/shared/helpers/provisional-proc.mjs';
+import { createProcOutbox, planProcOperation, procBasis } from '../../docs/tutorial/shared/helpers/proc-operation.mjs';
+import { localSandboxExtensions } from '../../docs/tutorial/shared/helpers/local-sandbox.mjs';
+
+const pid = 'term';
+const key = 'process:tab:term';
+const frozenNow = 1_755_000_000_000;
+const build = (data) => buildProcUpdates(pid, [{ opKind: 'stdin', data }]);
+
+function webStorage() {
+  const values = new Map();
+  return { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) };
+}
+
+async function makeLog(t, { kilo = false } = {}) {
+  const identity = createLogIdentity();
+  const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
+  const genesis = await createLog(host, {
+    creator: identity, watermarkLagMs: 10,
+    domains: [{ domain: 'os', label: 'public', isDefaultDomain: true, topics: ['procs', 'vfs'], order: 'arrival' }],
+  });
+  const store = new MemoryBytesStore();
+  const open = async (principal = identity, storage = store, policy = { mode: 'execute' }) => {
+    const app = await LogApplicationSession.open({
+      host, genesis, identity: principal, store: storage, syncIntervalMs: 0,
+      builtins: createBuiltinRuntime({ providers: [machineProvider()] }),
+      derive: { policy, attest: true },
+    });
+    t.after(() => app.close());
+    await app.sync();
+    return app;
+  };
+  const app = await open();
+  const imports = await seedStandardModules(app.cas);
+  assert.equal((await app.session.bindTopic({ domain: 'os', topic: 'vfs', module: imports['chronolog/vfs'], imports })).ok, true);
+  if (kilo) {
+    const bytes = await readFile(resolveWasmArtifact('kilo.continuation.wasm'));
+    const manifest = JSON.parse(await readFile(resolveWasmArtifact('kilo.continuation.json'), 'utf8'));
+    const program = await putWasmContinuationProgram(app.cas, { ...manifest, bytes }, 'public');
+    const descriptorRef = await putWasiProcV3Descriptor(app.cas, {
+      format: WASI_PROC_V3_DESCRIPTOR_FORMAT, profile: WASI_PROC_V3_PROFILE, program,
+      maxMemoryBytes: 4 * 1024 * 1024, maxFuel: 8_000_000,
+    });
+    const binding = await app.session.bindTopic({
+      domain: 'os', topic: 'procs', module: await putProcTreeProgram(app.cas), imports,
+      config: { derive: { descriptors: [descriptorRef] } },
+    });
+    assert.equal(binding.ok, true, binding.code);
+    await app.sync();
+    const launch = await app.write('procs', 'spawn', { command: 'spawn', arguments: {
+      pid, descriptorRef, lifecycle: 'resident', wasi: true, entry: '_start',
+      argv: ['kilo', '/mnt/saved.txt'], tty: { cols: 60, rows: 20, raw: true },
+      halt: { mode: 'quantum', fuelPolicy: 'per-transition', maxFuel: 8_000_000, quantumFuel: 6_000_000 },
+    } }, { operationId: 'launch-kilo', attest: true });
+    await app.sync();
+    const receipt = await launch.finalized();
+    assert.equal(receipt.outcome, 'accepted', receipt.rejectionCode);
+  } else {
+    const source = `export default {
+      reduce(state, tx) {
+        const { pid, data, step } = tx.payload.arguments;
+        const proc = state.procs[pid];
+        const count = proc.step + Number(step);
+        const next = { ...proc, step: count, checkpointRoot: 'checkpoint-' + count, stdout: proc.stdout + data };
+        const commands = [{ command: 'writeFile', arguments: { path: '/saved.txt', text: next.stdout } }];
+        return { ok: true, state: { procs: { ...state.procs, [pid]: next },
+          driveOutput: step ? { opId: tx.opId, commands } : null } };
+      },
+      query(state, query) { return state.procs[query.arguments?.pid ?? query.pid] ?? null; },
+    };`;
+    const bytes = new TextEncoder().encode(source);
+    const module = 'cas:sha256-' + await app.cas.put(bytes, [], 'public');
+    assert.equal((await app.session.bindTopic({ domain: 'os', topic: 'procs', module,
+      initialState: { procs: { term: { incarnation: 1, step: 0, checkpointRoot: 'checkpoint-0', stdout: '' } } },
+    })).ok, true);
+    await app.sync();
+  }
+  return { app, open, identity, store };
+}
+
+async function read(app) {
+  const view = await app.readView();
+  try {
+    return { proc: await view.query('procs', { query: 'get', arguments: { pid } }),
+      reads: { procs: view.topicLastOpId('procs'), vfs: view.topicLastOpId('vfs') } };
+  } finally { await view.release(); }
+}
+
+function outbox(app, storage, submit, onSettled) {
+  return createProcOutbox({
+    storage, key, scope: app.applicationId, pid, author: app.publicKeyHex,
+    lookup: id => app.operations.get(id), retry: id => app.operations.retry(id), submit, onSettled,
+  });
+}
+
+test('an atomic terminal save survives a lost reply and a reopened log without running Enter twice', async t => {
+  const log = await makeLog(t);
+  const { app } = log;
+  const storage = webStorage();
+  const first = await read(app);
+  const simulations = [];
+  const task = await planProcOperation({
+    id: 'proc.enter', scope: app.applicationId, pid, expected: procBasis(first.proc),
+    updates: build('hello\n'), authorTimeMs: frozenNow, ordered: true, read: () => read(app),
+    simulate: async submission => {
+      simulations.push(structuredClone(submission));
+      return app.simulate(submission);
+    },
+  });
+  assert.equal(simulations.length, 2);
+  assert.deepEqual(simulations.at(-1), task.intent.submission);
+  assert.deepEqual(task.intent.submission.updates.map(({ topic, command }) => [topic, command]),
+    [['procs', 'deliver'], ['vfs', 'applyFrom']]);
+  assert.deepEqual(task.intent.submission.assumes, [
+    { topic: 'procs', lastOpId: null }, { topic: 'vfs', lastOpId: null },
+  ]);
+
+  const queue = createProcOutbox({
+    storage, key, scope: app.applicationId, pid, author: app.publicKeyHex,
+    lookup: async () => { throw Error('owner disconnected'); },
+    async submit(submission) {
+      await app.submit({ ...submission, attest: true });
+      throw Error('reply was lost');
+    },
+  });
+  await assert.rejects(queue.send(task), /Process receipt is pending/);
+  assert.equal(queue.status().unknown, true);
+  assert.equal(storage.getItem(key).includes('hello'), true, 'the exact intent survives an unavailable owner');
+  await app.close();
+
+  const reopened = await log.open();
+  const settled = [];
+  const recovered = outbox(reopened, storage, async () => assert.fail('must use the original signed receipt'), event => settled.push(event));
+  await reopened.sync();
+  // The retained write may have reached the notary only during this reopen.
+  const original = await reopened.operations.get(task.intent.submission.operationId);
+  assert.equal((await original.finalized({ signal: AbortSignal.timeout(5000) })).outcome, 'accepted');
+  await recovered.recover({ resend: true });
+  assert.deepEqual(settled.map(({ id, status }) => [id, status]), [['proc.enter', 'accepted']]);
+  assert.equal(recovered.status().pending, 0);
+  assert.equal(storage.getItem(key).includes('hello'), false);
+  const getSaved = app => app.query('vfs', { query: 'readRange', arguments: { path: '/saved.txt', encoding: 'utf8' } });
+  assert.equal((await read(reopened)).proc.step, 1);
+  assert.equal((await read(reopened)).proc.stdout, 'hello\n');
+  assert.equal((await getSaved(reopened)).text, 'hello\n');
+  const replica = await log.open(createLogIdentity(), new MemoryBytesStore());
+  assert.deepEqual((await read(replica)).proc, (await read(reopened)).proc);
+  assert.deepEqual(await getSaved(replica), await getSaved(reopened));
+});
+
+test('missing receipt retries the identical prepared submission and excludes a terminal command at a changed prompt', async t => {
+  const { app } = await makeLog(t);
+  const storage = webStorage();
+  const before = await read(app);
+  const options = { scope: app.applicationId, pid, expected: procBasis(before.proc), authorTimeMs: frozenNow,
+    ordered: true, read: () => read(app), simulate: submission => app.simulate(submission) };
+  const first = await planProcOperation({ ...options, id: 'proc.old', updates: build('original\n') });
+  const lost = outbox(app, storage, async () => { throw Error('offline before store'); });
+  await assert.rejects(lost.send(first), /Process receipt is pending/);
+  assert.equal(lost.status().unknown, true);
+
+  const unrelated = await app.submit({ operationId: 'proc.unrelated', updates: build('peer advanced\n') });
+  await app.sync();
+  assert.equal((await unrelated.finalized()).outcome, 'accepted');
+  let submitted;
+  const outcomes = [];
+  const recovered = outbox(app, storage, async submission => {
+    submitted = structuredClone(submission);
+    const ref = await app.submit(submission);
+    await app.sync();
+    const receipt = await ref.finalized();
+    if (receipt.outcome !== 'accepted') throw Error(receipt.rejectionCode);
+    return receipt;
+  }, event => outcomes.push(event.status));
+  await assert.rejects(recovered.recover({ resend: true }), /ASSUMPTION_FAILED|assumption_failed/iu);
+  assert.deepEqual(submitted, first.intent.submission);
+  assert.deepEqual(outcomes, ['rejected']);
+  assert.equal((await read(app)).proc.stdout, 'peer advanced\n');
+  await assert.rejects(planProcOperation({ ...options, id: 'proc.changed', updates: build('unsafe suffix\n') }), /proc:prompt_changed/);
+});
+
+test('partial probing keeps one continuation step and skips dependencies of rejected input', async () => {
+  const observed = [];
+  const scratch = localSandboxExtensions({ app: { can: () => true, branch: async () => ({
+    async simulate({ updates }) {
+      observed.push(updates.map(update => ({ ...update.input.arguments })));
+      return { outcomes: updates.map(update => ({ outcome: update.input.arguments.data === 'reject' ? 'rejected' : 'accepted', reason: 'refused' })) };
+    },
+    async close() {},
+  }) } });
+  const result = await scratch.methods['sandbox.resolveConflict']({
+    pid, authorTimeMs: frozenNow, dependencies: [[], [], [1], [0]],
+    opUpdates: ['first', 'reject', 'dependent', 'last'].map(build),
+  });
+  assert.deepEqual(result.acceptedIndices, [0, 3]);
+  assert.equal(result.rejected[1].reason, 'proc:predecessor_refused');
+  assert.deepEqual(observed.at(-1).map(({ data, step }) => [data, step]), [['first', false], ['last', true]]);
+  assert.ok(observed.every(updates => updates.filter(update => update.step).length === 1));
+  assert.ok(observed.every(updates => !updates.some(update => update.data === 'dependent')));
+});
+
+test('prompt drafts wait for Enter and can be discarded without a history entry', async t => {
+  const events = [];
+  const proc = { step: 1, checkpointRoot: 'one' };
+  const ctrl = createProvisionalProcController({
+    pid, authorId: 'tab', holdForBarrier: true, orderedInput: true,
+    debounceMs: 3, maxWaitMs: 5, getCommittedProc: () => proc,
+    previewProvisional: async () => ({ proc }),
+    commitUpdates: async ({ updates }) => { events.push(updates.map(update => update.input.arguments)); },
+  });
+  t.after(() => ctrl.destroy());
+  ctrl.enqueue({ opKind: 'stdin', data: 'discard this' });
+  await new Promise(resolve => setTimeout(resolve, 25));
+  assert.deepEqual(events, []);
+  assert.equal(ctrl.discardDraft(), true);
+  ctrl.enqueue({ opKind: 'stdin', data: 'keep' });
+  ctrl.enqueue({ opKind: 'resize', cols: 80, rows: 24 });
+  ctrl.enqueue({ opKind: 'stdin', data: '\r', barrier: true });
+  await ctrl.flush();
+  assert.deepEqual(events[0].map(({ data, step }) => [data, step]), [['keep', false], [undefined, false], ['\r', true]]);
+});
+
+test('a preview transport failure retains the unsent draft and retries its original identity', async t => {
+  const basis = { step: 0, checkpointRoot: 'before' };
+  const events = [];
+  const plans = [];
+  const statuses = [];
+  const ctrl = createProvisionalProcController({
+    pid, authorId: 'tab', orderedInput: true, getCommittedProc: () => basis,
+    previewProvisional: async () => ({ proc: basis }),
+    onStatus: status => statuses.push(status),
+    async prepareOperation(input) {
+      plans.push(structuredClone(input));
+      if (plans.length === 1) throw Error('worker went away before simulation');
+      return { intent: { submission: input } };
+    },
+    commitUpdates: async input => events.push(input),
+  });
+  t.after(() => ctrl.destroy());
+  ctrl.enqueue({ opKind: 'stdin', data: 'one\r', barrier: true });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(events.length, 0);
+  assert.equal(statuses.at(-1).text, 'Input unsent · retry send');
+  await ctrl.flush();
+  assert.equal(events.length, 1);
+  assert.deepEqual(plans[0], plans[1]);
+});
+
+test('a rejected predecessor prevents replaying the prepared dependent after reopen', async () => {
+  const storage = webStorage();
+  const scope = 'private-room';
+  const proc = { step: 0, checkpointRoot: 'at-prompt' };
+  const options = { scope, pid, ordered: true, authorTimeMs: frozenNow,
+    expected: procBasis(proc), read: async () => ({ proc, reads: { procs: null } }) };
+  const one = await planProcOperation({ ...options, id: 'proc.one', updates: build('hello\r') });
+  const two = await planProcOperation({ ...options, id: 'proc.two', updates: build('dependent\r'), dependsOn: [one.id] });
+  const signed = new Map();
+  const init = { storage, key, scope, pid, lookup: async id => signed.get(id) ?? null };
+  const before = createProcOutbox({ ...init, submit: async () => { throw Error('interrupted'); } });
+  await assert.rejects(before.send(one), /Process receipt is pending/);
+  await assert.rejects(before.send(two), /Process receipt is pending/);
+  signed.set(one.id, { id: 'signed-one', inspect: async () => ({
+    applicationId: scope, operationId: one.id, opId: 'signed-one',
+    finalized: true, materialized: { outcome: 'rejected', rejectionCode: 'ASSUMPTION_FAILED' },
+  }) });
+  const observed = [];
+  const after = createProcOutbox({ ...init, submit: async () => assert.fail('refused predecessor forbids replay'),
+    onSettled: event => observed.push([event.id, event.status, event.affected]) });
+  await after.recover({ resend: true });
+  assert.deepEqual(observed, [
+    [one.id, 'rejected', [one.id, two.id]],
+    [two.id, 'rejected', [two.id]],
+  ]);
+  assert.equal(after.status().pending, 0);
+});
+
+test('Kilo atomically stages its real Wasm save and replay preserves checkpoint and fuel', { timeout: 30_000 }, async t => {
+  const { app, open } = await makeLog(t, { kilo: true });
+  const first = await read(app);
+  const simulations = [];
+  const task = await planProcOperation({
+    id: 'proc.kilo-save', scope: app.applicationId, pid, ordered: true, expected: procBasis(first.proc),
+    updates: build('hello from kilo\x13'), authorTimeMs: frozenNow, read: () => read(app),
+    simulate: async submission => {
+      const result = await app.simulate(submission);
+      simulations.push(result);
+      return result;
+    },
+  });
+  assert.equal(simulations.length, 2);
+  assert.deepEqual(task.intent.submission.updates.map(update => update.command), ['deliver', 'applyFrom']);
+  const before = await app.query('vfs', { query: 'stat', arguments: { path: '/saved.txt' } });
+  assert.equal(before, null);
+  const ref = await app.submit({ ...task.intent.submission, attest: true });
+  await app.sync();
+  const outcome = await ref.finalized();
+  assert.equal(outcome.outcome, 'accepted', outcome.rejectionCode);
+  const preview = simulations.at(-1).states.procs.procs[pid];
+  const final = (await read(app)).proc;
+  for (const field of ['step', 'checkpointRoot', 'ramRoot', 'stateRoot', 'fuelUsed']) assert.equal(preview[field], final[field], field);
+  const file = instance => instance.query('vfs', { query: 'readRange', arguments: { path: '/saved.txt', encoding: 'utf8' } });
+  assert.equal((await file(app)).text, 'hello from kilo');
+  for (const policy of [{ mode: 'execute' }, { mode: 'claims-only', trustedSigners: new Set([app.publicKeyHex]), threshold: 1 }]) {
+    const replica = await open(createLogIdentity(), new MemoryBytesStore(), policy);
+    assert.deepEqual((await read(replica)).proc, final);
+    assert.deepEqual(await file(replica), await file(app));
+  }
+});
+
+test('late receipt writes preserve another mounted controller’s pending operation', async () => {
+  const storage = webStorage();
+  const scope = 'private-room';
+  const proc = { step: 0 };
+  const make = id => planProcOperation({ scope, pid, id, updates: build(id), expected: procBasis(proc),
+    ordered: false, authorTimeMs: frozenNow, read: async () => ({ proc }) });
+  const first = await make('proc.first');
+  const second = await make('proc.second');
+  const signed = new Map();
+  const init = { scope, pid, storage, key, lookup: async id => signed.get(id) ?? null };
+  const gate = Promise.withResolvers();
+  const earlier = createProcOutbox({ ...init, submit: async () => gate.promise });
+  const firstSend = earlier.send(first);
+  const later = createProcOutbox({ ...init, submit: async () => { throw Error('offline'); } });
+  await assert.rejects(later.send(second), /Process receipt is pending/);
+  gate.resolve({ outcome: 'accepted' });
+  await firstSend;
+  const records = JSON.parse(storage.getItem(key));
+  assert.deepEqual(records.map(({ task, phase }) => [task.id, phase]), [
+    [first.id, 'stored'], [second.id, 'prepared'],
+  ]);
+});
+
+test('Kilo compares two settled input batches on disposable historical forks',async t=>{
+  const { replayBatches }=await import('../../docs/tutorial/templates/desktop/process-experiments.mjs');
+  const {app}=await makeLog(t,{kilo:true});
+  const batches=[build('a'),build('b')];
+  for(const updates of batches){
+    const ref=await app.submit({updates,operationId:crypto.randomUUID(),authorTimeMs:frozenNow,attest:true});
+    await app.sync();
+    assert.equal((await ref.finalized()).outcome,'accepted');
+  }
+  const proc=(await read(app)).proc;
+  const [base,...records]=proc.stepHistory.slice(-3);
+  assert.equal(records.length,2);
+  const opts={build:proc.descriptorRef,pid,base,batches,records,time:frozenNow,simulate:input=>app.simulate(input)};
+  const result=await replayBatches(opts);
+  assert.equal(result.outcome,'different');
+  await assert.rejects(replayBatches({...opts,batches:[build('save\x13')],records:records.slice(0,1)}),/effect boundary/);
+  assert.deepEqual((await read(app)).proc,proc);
+  assert.equal(await app.query('vfs',{query:'stat',arguments:{path:'/saved.txt'}}),null);
+});
+
+test('a process close can wait for delayed finality without resending the input', async t=>{
+  let pending=1, attempts=0, unknown=false;
+  const ctrl=createProvisionalProcController({pid,authorId:'tab',getCommittedProc:()=>({step:1}),
+    operationJournal:{status:()=>({pending,unknown}),async recover(opts){
+      assert.ok(!opts?.resend);
+      if(++attempts===2)pending=0;
+      if(attempts===3)unknown=true;
+    }}});
+  t.after(()=>ctrl.destroy());
+  await ctrl.flush({requireReceipt:true});
+  assert.equal(attempts,2);
+  pending=1;
+  await assert.rejects(ctrl.flush({requireReceipt:true}),/settle before continuing/);
+  assert.equal(pending,1);
+});
+
+test('high trust retries printable typing once at a retained cursor and holds prompt submission',async t=>{
+  for(const [text,enabled,expected] of [['z',true,1],['z',false,0],['z\r',true,0]]){
+    const base={step:1,incarnation:3,checkpointRoot:'start'};
+    let current=base;
+    const sends=[];
+    const controller=createProvisionalProcController({pid,authorId:'user',orderedInput:true,
+      allowOrdered:()=>enabled,getCommittedProc:()=>current,previewProvisional:async()=>({batchResults:[{accepted:true}]}),
+      prepareOperation:async input=>{
+        assert.equal(input.effectFree,true);
+        assert.equal(input.expected.step,2);
+        return {intent:{submission:input}};
+      },commitUpdates:async input=>sends.push(input)});
+    t.after(()=>controller.destroy());
+    controller.enqueue({opKind:'stdin',data:text});
+    current={...base,step:2,checkpointRoot:'latest',stepHistory:[base]};
+    await controller.flush();
+    assert.equal(sends.length,expected);
+    assert.equal(controller.getState().staleDraft,!expected);
+  }
+  const proc={incarnation:3,step:2,checkpointRoot:'latest'};
+  for(const state of [{driveOutput:{commands:[{}]}},{staged:{topics:{}}},{procs:{[pid]:{...proc,httpRequest:{}}}}]){
+    await assert.rejects(planProcOperation({id:'trial',scope:'log',pid,ordered:true,expected:procBasis(proc),
+      effectFree:true,read:async()=>({proc}),updates:build('x'),simulate:async()=>({
+        outcomes:[{outcome:'accepted'}],states:{procs:{procs:{[pid]:proc},...state}}})}),/effect_boundary/);
+  }
+});

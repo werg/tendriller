@@ -19,7 +19,7 @@ export { centralAccessRoute };
 import { HOME_KEYRING_ROLE, homeKeyringIdentity, openHomeSeal } from './log-home-keyring.mjs';
 import { HOME_GUARDIAN_ENTRY, homeGuardianExtensions } from './log-home-guardians.mjs';
 export { homeGuardianRoutes } from './log-home-guardians.mjs';
-import { PAGE_ROLE_OF, PERSON_ACCOUNT, delegateToHome, delegateToRoster, homeDelegationGrants, homeDelegationHeight, readHomeDelegation, rosterDelegationOf, rosterDelegationSource, stopFollowingHome, watchHomeDelegation } from './log-home-delegation.mjs';
+import { PAGE_ROLE_OF, PERSON_ACCOUNT, delegateToHome, delegateToRoster, homeDelegationGrants, homeDelegationCutTime, readHomeDelegation, rosterDelegationOf, rosterDelegationSource, stopFollowingHome, watchHomeDelegation } from './log-home-delegation.mjs';
 export { rosterDelegationSource };
 
 const RECOVERY_ACCOUNT = 'keyring:recovery';
@@ -306,8 +306,8 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
       const summary = await pages.json(pageId, 'access');
       // Whether the page follows Home's list, and how far behind Home's latest cut it is
       const d = summary.homeDelegation ?? null;
-      const latest = d?.sourceLogId === app.logId ? await homeDelegationHeight(app.session.host, app.logId).catch(() => null) : null;
-      const followsHome = d?.sourceLogId === app.logId ? { ...d, homeHeight: latest, current: latest !== null ? d.height >= latest : null } : null;
+      const latest = d?.sourceLogId === app.logId ? await homeDelegationCutTime(app.session.host, app.logId).catch(() => null) : null;
+      const followsHome = d?.sourceLogId === app.logId ? { ...d, homeCutTimeMs: latest, current: latest !== null ? d.cutTimeMs >= latest : null } : null;
       // Whether it follows the team's roster too (an organization's Home and its pages)
       const r = summary.rosterDelegation ?? null;
       const followsRoster = r && r.sourceLogId === rosterDelegationOf(app)?.sourceLogId ? r : null;
@@ -406,10 +406,10 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
       'homeDevices.roster': () => { accessHolder(); return roster(links()); },
       /** Publish Home's delegation view now if the roster changed since its last cut (it also does so on its own). */
       'homeDelegation.publish': async () => (await delegation.flush()) ?? { published: false },
-      /** Home's latest published cut: its height, source time and grants (null before the first). */
+      /** Home's latest published cut: its cutTimeMs, source time and grants (null before the first). */
       'homeDelegation.status': async () => {
         const cut = await readHomeDelegation(app.session.host, app.logId);
-        return cut ? { height: cut.height, cutTimeMs: cut.cutTimeMs, grants: cut.grants } : null;
+        return cut ? { cutTimeMs: cut.cutTimeMs, grants: cut.grants } : null;
       },
       'admission.removeHomeDevice': publicKey => removeHomeDevice(publicKey),
       /** Home's own central access: the host keeps Home's keys and opens Home on new devices of the account. */

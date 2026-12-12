@@ -740,7 +740,7 @@ export async function handleStdioMcpMessage(pages, message, { signal } = {}) {
 }
 
 // Read bounded frames rather than letting readline retain an unbounded line.
-export async function serveStdioMcp(pages, { input = process.stdin, output = process.stdout, signal } = {}) {
+export async function serveStdioMcp(pages, { input = process.stdin, output = process.stdout, signal, handle = handleStdioMcpMessage } = {}) {
   const active = new Map(), pending = new Set();
   const disconnected = new AbortController();
   const lifetime = AbortSignal.any([disconnected.signal, ...(signal ? [signal] : [])]);
@@ -762,7 +762,7 @@ export async function serveStdioMcp(pages, { input = process.stdin, output = pro
       return write({ jsonrpc: '2.0', id: message.id, error: { code: -32600, message: 'Duplicate or excessive outstanding request' } });
     }
     if (message?.id !== undefined) active.set(key, cancellation);
-    try { await write(await handleStdioMcpMessage(pages, message,
+    try { await write(await handle(pages, message,
       { signal: AbortSignal.any([lifetime, cancellation.signal]) })); }
     finally { if (active.get(key) === cancellation) active.delete(key); }
   };

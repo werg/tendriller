@@ -64,7 +64,7 @@ test('operation facts revise materialization without conflating authenticated re
   let inspection = { applicationId: 'app', author: 'signer', opId: 'proposal', operationId: 'original', stored: true, pending: null, materialized: { outcome: 'accepted', revision: revision('first') }, retained: [], finalized: false, excluded: false };
   const operation = { inspect: async () => inspection, retained: () => retained.promise, finalized: async () => { throw Error('FINALITY_UNSUPPORTED'); } };
   f.session.operations.get = async () => operation; f.session.operations.retry = async id => { retries.push(id); return operation; };
-  const view = createOperationView(f.session, { operationId: 'original' }); await tick(); assert.equal(view.snapshot.inspection.stored, true);
+  const view = createOperationView(f.session, { operationId: 'original' }); await tick(); assert.equal(view.snapshot.inspection.stored, true); assert.equal(view.snapshot.status,'provisional');
   inspection = { ...inspection, materialized: { outcome: 'rejected', revision: revision('earlier-arrived'), rejectionCode: 'guard_changed' } }; f.change(); await tick();
   assert.equal(view.snapshot.inspection.materialized.outcome, 'rejected'); assert.equal(view.snapshot.inspection.finalized, false);
   const waiting = view.waitFor('retained'); await tick(); assert.equal(view.snapshot.waitingFor, 'retained');
@@ -78,7 +78,7 @@ test('pure authenticated retention/finality notifications update an operation vi
   f.session.operations.get=async()=>({inspect:async()=>state});const painted=[];
   const view=createOperationView(f.session,{operationId:'facts-only',onChange:value=>painted.push(value)});await tick();
   state={...state,retained:[{signer:'actual-peer'}]};f.status({});await tick();assert.equal(view.snapshot.inspection.retained.length,1);
-  state={...state,finalized:true};f.status({});await tick();assert.equal(view.snapshot.inspection.finalized,true);assert.equal(view.snapshot.inspection.materialized.revision.digest,'same-0');
+  state={...state,finalized:true};f.status({});await tick();assert.equal(view.snapshot.inspection.finalized,true);assert.equal(view.snapshot.status,'accepted');assert.equal(view.snapshot.inspection.materialized.revision.digest,'same-0');
   view.close();await tick();const count=painted.length;f.status({});await tick();assert.equal(painted.length,count);assert.equal(f.observers,0);
 });
 test('an absent original operation cannot invent storage or retention', async () => {
@@ -206,4 +206,111 @@ test('closing queued operation views cancels their observers without late error 
   await tick(); views.forEach(view => view.close()); gate.resolve();
   await tick(); await tick();
   assert.deepEqual(errors, []); assert.equal(f.observers, 0);
+});
+
+test('control surfaces capture browser interactions and replay controlled inputs in a fresh renderer', async t => {
+  const { chromium } = await import('@playwright/test');
+  const { createControlSurface } = await import('@chronolog/wasm-os/control-surface');
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+
+  const init = async () => {
+    const page = await browser.newPage();
+    await page.setContent(`<form>
+      <label>Quantity <input id="quantity" value="one"></label>
+      <label>Location <input id="location" value="north"></label>
+      <label>Password <input id="password" type="password" value="hidden-sentinel"></label>
+      <label>Email <input id="email" type="email" value="secret@example.test"></label>
+      <input type="hidden" name="token" value="unread-sentinel">
+      <label>Choice <select id="choice"><option>First</option><option>Second</option></select></label>
+      <label>Enabled <input id="enabled" type="checkbox"></label>
+      <button id="increase" type="button">Increase</button>
+    </form><div id="qt"></div>`);
+    await page.evaluate(source => {
+      const field = document.getElementById('quantity');
+      const native = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+      let last = field.value;
+      Object.defineProperty(field, 'value', {
+        get: () => native.get.call(field),
+        set(value) { last = value; native.set.call(field, value); },
+      });
+      const shadow = document.getElementById('qt').attachShadow({ mode: 'open' });
+      shadow.innerHTML = '<div id="slider" role="slider" aria-label="Qt zoom" aria-valuenow="0"></div><label>Name <input id="qt-field" value="initial"></label>';
+      const slider = shadow.getElementById('slider');
+      window.count = 0;
+      field.addEventListener('input', () => {
+        if (field.value === last) return;
+        last = field.value;
+        queueMicrotask(() => { slider.setAttribute('aria-valuenow', String(field.value.length)); });
+      });
+      document.getElementById('increase').onclick = () => { window.count++; };
+      window.actions = [];
+      window.surface = (0, eval)(`(${source})`)({ settleMs: 16, onAction: action => window.actions.push(action) });
+    }, createControlSurface.toString());
+    return page;
+  };
+
+  const a = await init();
+  await a.getByLabel('Quantity').fill('four');
+  await a.waitForFunction(() => window.actions.length === 1);
+  const text = await a.evaluate(() => window.surface.describe());
+  assert.equal(text.summary, 'Edit field');
+  assert.match(JSON.stringify(text.command), /four/u);
+  await a.getByLabel('Choice').selectOption({ label: 'Second' });
+  await a.getByLabel('Enabled').check();
+  await a.locator('#qt input').fill('shadow');
+  await a.waitForFunction(() => window.surface.observe().includes('shadow') && window.actions.length >= 2);
+  const observed = await a.evaluate(() => window.surface.observe());
+  assert.ok(JSON.parse(observed).controls.some(item => item.kind === 'aria:number' && item.value === '4'));
+  for (const secret of ['hidden-sentinel', 'secret@example.test', 'unread-sentinel', 'Qt zoom']) {
+    assert.ok(!observed.includes(secret));
+  }
+  const bytes = await a.evaluate(() => [...window.surface.save()]);
+
+  const b = await init();
+  await b.evaluate(async command => window.surface.perform(command), text.command);
+  assert.equal(await b.getByLabel('Quantity').inputValue(), 'four');
+  assert.equal(await b.locator('#qt [role=slider]').getAttribute('aria-valuenow'), '4');
+  await b.evaluate(async bytes => window.surface.restore(Uint8Array.from(bytes)), bytes);
+  assert.equal(await b.evaluate(() => window.surface.observe()), observed);
+  assert.deepEqual(await b.evaluate(() => window.actions), []);
+
+  const c = await init();
+  await c.evaluate(() => {
+    const quantity = document.getElementById('quantity').parentElement;
+    const location = document.getElementById('location').parentElement;
+    quantity.before(location);
+  });
+  await assert.rejects(c.evaluate(async bytes => window.surface.restore(Uint8Array.from(bytes)), bytes), /Invalid control checkpoint entry/u);
+  assert.equal(await c.getByLabel('Quantity').inputValue(), 'one');
+  await assert.rejects(c.evaluate(async command => window.surface.perform(command), ['set', 'r.fake', 'input:text', 'changed']), /target is unavailable/u);
+  assert.equal(await c.getByLabel('Location').inputValue(), 'north');
+});
+
+test('control surfaces preserve repeated activations and fall back for oversized action commands', async t => {
+  const { chromium } = await import('@playwright/test');
+  const { createControlSurface } = await import('@chronolog/wasm-os/control-surface');
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.setContent('<button id="increment" type="button">Increment</button><input id="note">');
+  await page.evaluate(source => {
+    window.count = 0;
+    window.actions = [];
+    document.getElementById('increment').onclick = () => { window.count++; };
+    window.surface = (0, eval)(`(${source})`)({
+      settleMs: 45, onAction: action => window.actions.push(action),
+    });
+  }, createControlSurface.toString());
+  await page.getByRole('button').dblclick();
+  await page.waitForFunction(() => window.actions.length === 1);
+  const activation = await page.evaluate(() => window.surface.describe());
+  assert.equal(activation.command[0], 'sequence');
+  assert.equal(JSON.parse(activation.command[1]).length, 2);
+  await page.evaluate(command => window.surface.perform(command), activation.command);
+  assert.equal(await page.evaluate(() => window.count), 4);
+  await page.locator('#note').fill('x'.repeat(2500));
+  await page.waitForFunction(() => window.actions.length === 2);
+  assert.equal(await page.evaluate(() => window.surface.describe().command), null);
+  assert.equal(await page.locator('#note').inputValue(), 'x'.repeat(2500));
 });

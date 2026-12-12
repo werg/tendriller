@@ -579,9 +579,28 @@ export function pageOwnerExtensions(app, { definition = null, onJoined, inviteEm
   const content = contentExtensions(app);
   const recovery = recoveryExtensions(app, { signIn });
   const plain = definition ? JSON.parse(JSON.stringify(definition)) : null;
+  const checkpointMethods = {
+    async 'log.checkpoint'(domain) {
+      await app.sync();
+      const target = typeof domain === 'string' && domain.trim() ? domain.trim() : undefined;
+      const published = await app.publishCheckpoint(target);
+      return published.map(entry => ({
+        ...(entry.domain ? { domain: entry.domain } : target ? { domain: target } : {}),
+        throughMs: entry.throughMs,
+        stateRoot: entry.stateRoot,
+      }));
+    },
+    'log.checkpointStatus'() {
+      return (app.session?.domains ?? []).map(spec => ({
+        domain: spec.domain,
+        tip: app.session.watermarkOf(spec.domain)?.count ?? 0,
+        checkpointed: app.session.checkpointBaseOf(spec.domain)?.entryCount ?? 0,
+      }));
+    },
+  };
   return {
-    methods: { ...admission.methods, ...governance.methods, ...bindings.methods, ...groups.methods, ...source.methods, ...content.methods, ...recovery.methods, ...naming.methods, 'app.definition': () => plain },
-    access: { ...admission.access, ...governance.access, ...bindings.access, ...groups.access, ...source.access, ...content.access, ...recovery.access, ...naming.access, 'app.definition': 'read' },
+    methods: { ...admission.methods, ...governance.methods, ...bindings.methods, ...groups.methods, ...source.methods, ...content.methods, ...recovery.methods, ...naming.methods, ...checkpointMethods, 'app.definition': () => plain },
+    access: { ...admission.access, ...governance.access, ...bindings.access, ...groups.access, ...source.access, ...content.access, ...recovery.access, ...naming.access, 'log.checkpoint': 'admin', 'log.checkpointStatus': 'read', 'app.definition': 'read' },
     subscribe: admission.subscribe,
   };
 }

@@ -445,6 +445,7 @@ export function renderPricingPage(options: {
           ${compareRow("Active pages", [cell("20"), cell("100"), cell("1,000")], "Idle pages archive automatically; restore any time")}
           ${compareRow("App & file storage", [cell("1 GB", "100 MB / page"), cell("20 GB", "250 MB / page"), cell("100 GB", "500 MB / page")], "Over quota, the oldest archived host copies are freed; devices keep their data")}
           ${compareRow("Agents", [cell("5"), cell("25"), cell("100")])}
+          ${compareRow("@cloud coding requests", [cell("Sponsored pages only"), cell(`${PLANS.pro.quotas.cloudAgentDailyRequests} / day`), cell(`${PLANS.team.quotas.cloudAgentDailyRequests} / day`)], "Opted-in public pages · shared page and service limits apply")}
           ${compareRow("Guests per page", [cell("10"), cell("50"), cell("250")])}
 
           <tr class="cat-row"><th colspan="4">Sync, video calls &amp; relay</th></tr>
@@ -721,6 +722,7 @@ export function renderBillingDashboardContent(view: BillingDashboardView): { bod
   const capabilityBadges = [
     `<span class="badge ${ent.quotas.sfuEnabled ? "ok" : ""}">${ent.quotas.sfuEnabled ? `Group video · up to ${ent.quotas.sfuMaxPeers} people, ${ent.quotas.sfuMaxHeight}p` : "1-to-1 call relay trial"}</span>`,
     `<span class="badge ${ent.quotas.hostBrokeredOAuth ? "ok" : ""}">${ent.quotas.hostBrokeredOAuth ? "Personal app connections" : "Personal app connections (Pro+)"}</span>`,
+    `<span class="badge ${ent.quotas.cloudAgentDailyRequests ? "ok" : ""}">${ent.quotas.cloudAgentDailyRequests ? `@cloud coding · ${ent.quotas.cloudAgentDailyRequests} requests/day` : "@cloud coding · Pro+ or sponsored page"}</span>`,
     `<span class="badge ${ent.quotas.teamOrgOAuth ? "ok" : ""}">${ent.quotas.teamOrgOAuth ? "Team sign-in rules" : "Team sign-in rules (Team)"}</span>`,
     `<a class="badge ${subAllowed ? "ok" : ""}" href="/dashboard/domains#subdomains" style="text-decoration:none">${subAllowed ? "Named subdomains →" : "Named subdomains (Pro+)"}</a>`,
     `<a class="badge ${ent.quotas.customDomain ? "ok" : ""}" href="/dashboard/domains" style="text-decoration:none">${ent.quotas.customDomain ? "Custom domains →" : "Custom domains (Team)"}</a>`,

@@ -1,5 +1,6 @@
+import { forSignalSocket } from '../contract/signal-delivery.mjs';
 // Standalone Node 22+ Chronolog Log Service: the same `@chronolog/peer-session/log-service` the
-// page Durable Objects host (server/src/log-service.ts), for a self-hosted or fallback sequencer.
+// page Durable Objects host (server/src/log-service.ts), for a self-hosted or fallback notary.
 // One service over a store in `node:sqlite`, each call committed in one transaction; a restart
 // goes on at once, loading only the head records of each log it is asked about;
 // `/log/<method>` speaks the same wire as a page's `/_tendril/log/<method>`, and `/log/signals`
@@ -53,18 +54,12 @@ export function nodeServiceCapabilities() {
 
 const NODE_ADMIN_METHODS = new Set([
   'openLog',
-  'beginAdoption',
-  'adoptRecords',
-  'adoptCasNodes',
-  'completeAdoption',
-  'abortAdoption',
 ]);
 
 /**
  * A Fetch-API handler for the Node Log Service over `dbPath` (`:memory:` by default). The
- * sequencer key is made on first start and kept in the database beside the store.
- * When `options.adminToken` (or `TENDRILLER_NODE_SERVICE_TOKEN`) is set, log creation and
- * handover adoption methods require `Authorization: Bearer <token>`.
+ * notary key is made on first start and kept in the database beside the store.
+ * When `options.adminToken` (or `TENDRILLER_NODE_SERVICE_TOKEN`) is set, log creation requires `Authorization: Bearer <token>`.
  */
 export async function createNodeLogServiceHandler(options = {}) {
   const { DatabaseSync } = builtin('node:sqlite');
@@ -198,7 +193,7 @@ function serveSignalSockets(server, host) {
   host.service.signalListener = (logId, signal) => {
     for (const entry of sockets) {
       const state = entry.state;
-      if (state === null || state.logId !== logId || signal.from === state.signerHex || (signal.to !== null && signal.to !== state.signerHex)) continue;
+      if (state === null || state.logId !== logId || !forSignalSocket(signal, state.signerHex)) continue;
       // A removed reader stops hearing the log
       host.service.canReadLog(logId, state.signerHex).then(allowed => {
         if (!allowed) close(entry, 4003, 'Signal access revoked');
@@ -247,7 +242,7 @@ function serveSignalSockets(server, host) {
             const answer = await host.service.authorizeSignalWatch(request);
             if (entry.closed) return;
             entry.state = { logId: request.logId, signerHex: answer.signerHex, ring: answer.ring };
-            send(entry, { ring: answer.ring, cursor: answer.cursor, signals: answer.signals });
+            send(entry, { ring: answer.ring, cursor: answer.cursor, signals: answer.signals.filter(item => forSignalSocket(item, answer.signerHex)) });
           } catch (err) {
             send(entry, { error: err instanceof Error ? err.message : String(err) });
             close(entry, 1008, 'Signal watch refused');

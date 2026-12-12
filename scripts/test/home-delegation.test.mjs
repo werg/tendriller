@@ -36,7 +36,7 @@ function host({ owner = 'acct:owner', home = null, team = false } = {}) {
   const offer = () => (central ? { keyring: central.publicKeyHex, wrapKey: bytesToHex(central.wrapPublicKey) } : null);
   const self = {
     service,
-    sequencerPublicKeyHex: identity.publicKeyHex,
+    notaryPublicKeyHex: identity.publicKeyHex,
     get logId() { return logId; },
     get central() { return central; },
     get homeSeal() { return homeSeal.seal; },
@@ -46,7 +46,7 @@ function host({ owner = 'acct:owner', home = null, team = false } = {}) {
       const url = new URL(input instanceof URL ? input.href : typeof input === 'string' ? input : input.url);
       const request = new Request(url, init);
       if (url.pathname === '/_tendril/log/page') {
-        return Response.json({ logId, sequencerPublicKeyHex: identity.publicKeyHex, accountId: account, role: account === owner ? 'owner' : account ? 'guest' : null,
+        return Response.json({ logId, notaryPublicKeyHex: identity.publicKeyHex, accountId: account, role: account === owner ? 'owner' : account ? 'guest' : null,
           ...(account === owner ? { centralAccess: offer(), homeInbox, ...(home ? { homeLogId: home.logId } : {}), ...(rosterOf() ? { rosterLogId: rosterOf() } : {}) } : {}) });
       }
       if (url.pathname === '/_tendril/log/home-seal') return homeSeal.respond(request);
@@ -125,7 +125,7 @@ test('a linked page follows Home\'s list: listed accounts join with Home\'s role
           ...(d && imp?.grants?.has(`account:${r.accountId}`) ? { throughHome: true } : {}),
           role: r.role ?? regs.accountRoles.get(r.accountId) ?? defaultJoinRoleOf(regs, genesis) }));
         return Response.json({ logId: pageHost.logId, admissionMode: regs.admissionMode, members, requests, homeLinked: true, defaultJoinRole: defaultJoinRoleOf(regs, genesis),
-          homeDelegation: d && imp ? { sourceLogId: imp.sourceLogId, maxRole: d.maxRole, height: imp.height, cutTimeMs: imp.cutTimeMs ?? null, grants: imp.grants?.size ?? 0 } : null });
+          homeDelegation: d && imp ? { sourceLogId: imp.sourceLogId, maxRole: d.maxRole, cutTimeMs: imp.cutTimeMs, grants: imp.grants?.size ?? 0 } : null });
       }
       return pageHost.handler(new Request(new URL(`/_tendril/log/${sub}`, PAGE), { method: init.method, headers: init.headers, body: init.body }));
     }) }).methods;
@@ -153,8 +153,7 @@ test('a linked page follows Home\'s list: listed accounts join with Home\'s role
   assert.equal(homeFollowing(laptop.app).following, true);
   // Home's list decides: a signed-in account the page names no other way gets no role
   assert.equal(laptop.app.defaultJoinRole, null);
-  assert.deepEqual((await homeMethods['homePages.access'](PAGE_ID)).followsHome, { sourceLogId: homeDevice.app.logId, maxRole: 'admin', height: status.height,
-    cutTimeMs: laptop.app.delegations()[0].cutTimeMs, grants: 3, homeHeight: status.height, current: true });
+  assert.deepEqual((await homeMethods['homePages.access'](PAGE_ID)).followsHome, { sourceLogId: homeDevice.app.logId, maxRole: 'admin', cutTimeMs: laptop.app.delegations()[0].cutTimeMs, grants: 3, homeCutTimeMs: status.cutTimeMs, current: true });
 
   // The partner's page device joins and holds the role Home gives it (above the page's default)
   const partnerPage = await openPage('acct:partner');
@@ -254,11 +253,11 @@ test('a paranoid page follows Home\'s list through its members, with no host mov
 
   // Home drops the friend; no host moves a paranoid page: the owner's next open does
   await homeMethods['admission.removeHomeDevice'](friendHome.app.publicKeyHex);
-  assert.equal(homeFollowing(laptop.app).height, before.height);
+  assert.equal(homeFollowing(laptop.app).cutTimeMs, before.cutTimeMs);
   await laptop.app.close();
   const reopened = await openPage('acct:owner', laptopStore);
   const after = homeFollowing(reopened.app);
-  assert.ok(after.height > before.height, 'the owner\'s device moved the page to Home\'s latest cut');
+  assert.ok(after.cutTimeMs > before.cutTimeMs, 'the owner\'s device moved the page to Home\'s latest cut');
   assert.equal(after.grants, 1);
   // The device was approved to inherit, so Home's list taking the account out takes its role away
   assert.equal(await pageHost.role(friendPage.app.publicKeyHex), null);
@@ -325,8 +324,8 @@ test('an organization Home and its team pages follow the host\'s roster log: a m
   for (const x of [payer, memberPage, coowner, creator, memberHome, homeDevice]) await x.app.close();
   members = members.filter(([accountId]) => accountId !== 'acct:member');
   const cut = await homeHost.publishRoster(members);
-  assert.equal((await homeHost.advance('roster')).height, cut.height);
-  assert.equal((await pageHost.advance('roster')).height, cut.height);
+  assert.equal((await homeHost.advance('roster')).cutTimeMs, cut.cutTimeMs);
+  assert.equal((await pageHost.advance('roster')).cutTimeMs, cut.cutTimeMs);
   assert.equal(await pageHost.role(memberPage.app.publicKeyHex), null);
   assert.equal(await homeHost.role(memberHome.app.publicKeyHex), null);
   assert.equal(await pageHost.role(coowner.app.publicKeyHex), 'admin');
@@ -336,9 +335,9 @@ test('an organization Home and its team pages follow the host\'s roster log: a m
   members = members.filter(([accountId]) => accountId !== 'acct:coowner');
   const later = await homeHost.publishRoster(members);
   const reopened = await openPage('acct:lead', creatorStore);
-  assert.equal(rosterDelegationOf(reopened.app).height, later.height);
+  assert.equal(rosterDelegationOf(reopened.app).cutTimeMs, later.cutTimeMs);
   assert.equal(await pageHost.role(coowner.app.publicKeyHex), null);
-  assert.deepEqual(await followRosterDelegation(reopened.app, homeHost.service), { height: later.height, moved: false });
+  assert.deepEqual(await followRosterDelegation(reopened.app, homeHost.service), { cutTimeMs: later.cutTimeMs, moved: false });
 
   // A page caps what the roster may give: following up to writer, the lead's co-administrator writes there
   members = [...members, ['acct:coowner', 'admin']];
@@ -383,7 +382,7 @@ test('a page an agent opens follows Home before the owner\'s browser opens it', 
   const agentFetch = pageHost.fetchAs('agent:a1');
   const agent = await openLogPage({ base: PAGE, store: new MemoryBytesStore(), imports, topics, builtins, syncIntervalMs: 0, fetch: agentFetch,
     identity: createLogIdentity({ accountId: 'agent:a1' }),
-    pageInfo: async () => ({ logId: pageHost.logId, sequencerPublicKeyHex: pageHost.sequencerPublicKeyHex, accountId: 'agent:a1', role: 'agent',
+    pageInfo: async () => ({ logId: pageHost.logId, notaryPublicKeyHex: pageHost.notaryPublicKeyHex, accountId: 'agent:a1', role: 'agent',
       mayCreate: pageHost.logId === null, owner: 'acct:owner', agents: [{ accountId: 'agent:a1', role: 'admin' }], homeLogId: homeDevice.app.logId }),
     homeSource: connectLogService(new URL('_tendril/log', HOME).href, { fetch: homeHost.fetchAs('agent:a1'), webSocket: false }) });
   assert.equal(agent.created, true);

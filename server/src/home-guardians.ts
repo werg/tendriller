@@ -42,7 +42,7 @@ const GUARDIAN_PROXY_MAX_BODY_BYTES = 64 * 1024;
  * domains stay closed to it (a non-member's pull is refused by Chronolog).
  */
 export const GUARDIAN_LOG_METHODS: readonly LogServiceMethod[] = [
-  'info', 'genesisOf', 'takeoversOf', 'boot', 'pullAfter', 'getStatement', 'getLatestCheckpoint', 'getEntriesByFactIds', 'getContent', 'submitAuthorityFact',
+  'info', 'genesisOf', 'boot', 'pullAfter', 'getLatestCheckpoint', 'getEntriesByFactIds', 'getContent', 'submitAuthorityFact',
 ];
 
 const randomToken = () => {

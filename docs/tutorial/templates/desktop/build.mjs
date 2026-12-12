@@ -1,4 +1,15 @@
 import { defineStandardBuild } from '@tendriller/kit/page-build';
+import { catalog } from './gui-catalog.mjs';
 
-/** Standard pinned page build for Chronolog Desktop. */
-export const pageBuild = defineStandardBuild({ label: 'Chronolog Desktop', copy: ['fifteen.json'] });
+const assets=new Set(['chronolog-os.webp','chronolog-icon.png','simulation-worker.mjs']);
+for (const {id,parts,engine,licenses,source} of catalog) {
+  assets.add(id+'.json');
+  for (let i=0;i<parts;i++) assets.add(id+'-'+i+'.json');
+  if (engine) {
+    assets.add(engine+'.mjs');
+    assets.add(engine+'.json');
+  }
+  if (licenses) assets.add(licenses+'.json');
+  if (source) assets.add(source+'.json');
+}
+export const pageBuild = defineStandardBuild({label:'Chronolog Desktop',compactPage:true,copy:[...assets]});

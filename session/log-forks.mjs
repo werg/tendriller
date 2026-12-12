@@ -34,12 +34,12 @@ export const FORK_MAX_CAS_BYTES = 64 * 1024 * 1024;
 const refused = (code, message) => Object.assign(new Error(message), { code });
 /** Family facts per call of `forks.familyFacts` / `forks.importFamily`. */
 const FAMILY_PAGE = 256;
-/** A family cursor from a caller: `{ [domain]: { height, position } }` with whole numbers. */
+/** A family cursor from a caller: `{ [domain]: { receivedAtMs, factId } }` with whole numbers. */
 function familyCursor(after) {
   const out = {};
   if (!after || typeof after !== 'object') return out;
   for (const [domain, place] of Object.entries(after)) {
-    if (Number.isSafeInteger(place?.height) && Number.isSafeInteger(place?.position)) out[domain] = { height: place.height, position: place.position };
+    if (Number.isSafeInteger(place?.receivedAtMs) && HEX64.test(place?.factId)) out[domain] = { receivedAtMs: place.receivedAtMs, factId: place.factId };
   }
   return out;
 }
@@ -197,7 +197,7 @@ async function dumpDatabase(app, dbRoot, rootHash, partition) {
  * What this device can copy of the page (`starter: 'state'`), or nothing (`'clean'`): each topic
  * it can read, as a seed command. Topics of key groups it does not hold start empty in the copy.
  */
-export async function captureForkSeed(app, { starter = 'state', parentUrl = null } = {}) {
+export async function captureForkSeed(app, { starter = 'state', parentUrl = null, publicWrite = false } = {}) {
   if (!['state', 'clean'].includes(starter)) throw refused('PAGE_FORK_STARTER_INVALID', 'Start a copy from the current data or clean.');
   const seeds = {}, skipped = [], publicBindings = {}, casHashes = new Set();
   let total = 0;
@@ -255,6 +255,7 @@ export async function captureForkSeed(app, { starter = 'state', parentUrl = null
     seeds,
     skipped,
     ...(parentUrl && publicCasRoots.length > 0 ? { parentUrl, publicCasRoots, publicBindings } : {}),
+    ...(publicWrite ? { publicAccess: { guestWrites: { who: 'anyone', topics: null }, derivationDeciders: { roles: ['writer'], guests: 'anyone' } } } : {}),
   };
 }
 
@@ -267,8 +268,8 @@ export function familyPlace(app) {
   const place = {};
   for (const { domain, label } of app.genesis.domains) {
     if (label !== 'public') continue;
-    const tip = app.session.chainTipOf(domain);
-    if (tip) place[domain] = { height: tip.height, position: tip.to };
+    const tip = app.session.watermarkOf(domain);
+    if (tip) place[domain] = { receivedAtMs: tip.throughMs, factId: 'f'.repeat(64) };
   }
   return place;
 }
@@ -283,7 +284,7 @@ export async function forkOrigin(seed) {
   return {
     parentLogId: seed.parentLogId,
     ...(root !== seed.parentLogId ? { familyRootLogId: root } : {}),
-    parentHeight: 0,
+    parentThroughMs: 0,
     bootstrapDerivationHash: bytesToHex(digest),
     forkMode: 'clean-fork',
   };
@@ -371,6 +372,16 @@ export async function seedForkLog(app, store, seed, { contentImports, parentUrl 
     await store.put(seedKey(app.logId), textEncoder.encode(encodeLogWire(pending)));
     seeded.push(topic);
   }
+  if (pending.publicAccess && !pending.publicAccessApplied && app.can?.('admin')) {
+    if (typeof app.setGuestWrites === 'function' && pending.publicAccess.guestWrites) {
+      await app.setGuestWrites(pending.publicAccess.guestWrites);
+    }
+    if (typeof app.setDerivationDeciders === 'function' && pending.publicAccess.derivationDeciders) {
+      await app.setDerivationDeciders(pending.publicAccess.derivationDeciders);
+    }
+    pending.publicAccessApplied = true;
+    await store.put(seedKey(app.logId), textEncoder.encode(encodeLogWire(pending)));
+  }
   return { seeded, finish: () => store.delete(seedKey(app.logId)) };
 }
 
@@ -428,11 +439,12 @@ export function forkExtensions(app, { configuration = null, store, fetch: doFetc
           throw refused('PAGE_FORK_FOLLOW_PRIVATE', 'A copy of a private page cannot follow it: its writes stay under its own keys. Make an independent copy.');
         }
         const starter = request.starter === 'follow' ? 'state' : request.starter ?? 'state';
-        const key = `${request.requestId}/${request.publicKey}/${starter}`;
+        const publicWrite = request.publicWrite === true;
+        const key = `${request.requestId}/${request.publicKey}/${starter}/${publicWrite ? 'pw' : 'ro'}`;
         if (!prepared.has(key)) {
           prepared.set(key, (async () => {
             const parentUrl = configuration?.page_url ? new URL('/', configuration.page_url).href : null;
-            const seed = await captureForkSeed(app, { starter, ...(parentUrl ? { parentUrl } : {}) });
+            const seed = await captureForkSeed(app, { starter, ...(parentUrl ? { parentUrl } : {}), ...(publicWrite ? { publicWrite: true } : {}) });
             // The family place is no secret (heights and positions): a following copy starts after it
             return { sealed: await sealForkSeed(seed, request.wrapKey, `${request.requestId}/${request.publicKey}`), skipped: seed.skipped,
               parentLogId: seed.parentLogId, familyPlace: seed.familyPlace };

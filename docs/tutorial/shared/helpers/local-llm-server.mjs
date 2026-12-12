@@ -14,6 +14,27 @@
 
 const DEFAULT_HF_MODEL = 'onnx-community/LFM3-1.7B-ONNX';
 const TRANSFORMERS_CDN = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/transformers.min.js';
+const MAX_RESPONSE_BYTES = 32 * 1024;
+
+async function endpointText(response) {
+  if (!response.body) return '';
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let bytes = 0;
+  let output = '';
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) return output + decoder.decode();
+      bytes += value.byteLength;
+      if (bytes > MAX_RESPONSE_BYTES) throw Error('The model response exceeded 32 KiB.');
+      output += decoder.decode(value, { stream: true });
+    }
+  } catch (error) {
+    await reader.cancel().catch(() => {});
+    throw error;
+  } finally { reader.releaseLock(); }
+}
 
 const WEBGPU_WORKER_SOURCE = `
 let generator = null;
@@ -226,7 +247,7 @@ function runDemoResponder(body) {
         finish_reason: 'stop',
         message: {
           role: 'assistant',
-          content: `[Demo Responder · switch to LFM3-1.7B WebGPU or Ollama above for live LLM inference]\nResult from ${toolName}:\n${preview}`,
+          content: `Demo · ${toolName}:\n${preview}`,
         },
       }],
     };
@@ -288,7 +309,7 @@ function runDemoResponder(body) {
       finish_reason: 'stop',
       message: {
         role: 'assistant',
-        content: `Demo responder active (no GPU required). Try "list /mnt/shared", "read /mnt/shared/notes.txt", or "create /mnt/shared/hello.txt" — or select "LFM3-1.7B (WebGPU)" / "Ollama / OpenAI" above for a live model!`,
+        content: `Try “list /mnt/shared” or “create /mnt/shared/hello.txt”. For open-ended prompts, choose WebGPU or Ollama above.`,
       },
     }],
   };
@@ -310,7 +331,7 @@ export function createLocalLlmServer({
     mode: config.mode,
     webgpuSupported,
     phase: 'idle', // idle | loading | ready | busy | error
-    detail: webgpuSupported ? 'LFM3-1.7B WebGPU idle (loads on first prompt or Preload)' : 'WebGPU unavailable · Demo responder active',
+    detail: webgpuSupported ? 'Downloads on first prompt' : 'Try “list /mnt/shared” · No GPU needed',
     progress: null,
   };
 
@@ -381,7 +402,7 @@ export function createLocalLlmServer({
     const body = req?.body ?? {};
     try {
       if (config.mode === 'demo') {
-        emitStatus({ phase: 'busy', detail: 'Demo responder handling OpenAI tool loop…' });
+        emitStatus({ phase: 'busy', detail: 'Running a sandbox tool…' });
         const response = runDemoResponder(body);
         emitStatus({ phase: 'ready', detail: 'Demo responder ready' });
         return { type: 'http_response', id, status: 200, body: JSON.stringify(response) };
@@ -398,8 +419,11 @@ export function createLocalLlmServer({
           method: 'POST',
           headers,
           body: JSON.stringify(reqPayload),
+          credentials: 'omit',
+          redirect: 'error',
+          signal: AbortSignal.timeout(90_000),
         });
-        const text = await res.text();
+        const text = await endpointText(res);
         emitStatus({ phase: res.ok ? 'ready' : 'error', detail: res.ok ? `Endpoint ready (${res.status})` : `Endpoint HTTP ${res.status}` });
         return { type: 'http_response', id, status: res.status, body: text };
       }
@@ -433,7 +457,7 @@ export function createLocalLlmServer({
       emitStatus({
         phase: config.mode === 'demo' ? 'ready' : status.phase,
         detail: config.mode === 'demo'
-          ? 'Demo responder active (deterministic local tools)'
+          ? 'Try “list /mnt/shared” · No GPU needed'
           : config.mode === 'endpoint'
             ? `OpenAI endpoint: ${config.baseUrl}`
             : (webgpuSupported ? `${config.hfModelId} (WebGPU)` : 'WebGPU unavailable in this browser'),

@@ -142,7 +142,7 @@ export async function withHostedLogSession<T>(
       await app.sync();
     }
     const value = await work(app, store);
-    await app.sync().catch(() => {});
+    await app.sync();
     ensureCurrent();
     // Keep the device's state for the next call, sealed
     const writes: { key: string; sealed: Uint8Array }[] = [];

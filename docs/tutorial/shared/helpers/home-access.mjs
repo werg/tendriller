@@ -164,7 +164,7 @@ export function mountConnectedPageAccess(session, { root, pages, document: doc =
       const followLine = h('div', { dataset: { section: 'follow-home', following: follows ? 'true' : 'false' }, style: 'display:grid;gap:.35rem' },
         h('strong', `Follows your Home's list: ${follows ? 'on' : 'off'}`),
         h('p.ds-muted', { style: 'margin:0;font-size:.86rem' }, follows
-          ? `People on your Home's list get their role here (up to ${follows.maxRole === 'admin' ? 'administrator' : follows.maxRole}); removing someone from Home removes them here. As of Home's list #${follows.height}${when ? ` (${when})` : ''}${follows.current === false ? ', an older list: the page catches up when the host or one of its devices next reaches it.' : '.'}`
+          ? `People on your Home's list get their role here (up to ${follows.maxRole === 'admin' ? 'administrator' : follows.maxRole}); removing someone from Home removes them here. ${when ? `List as of ${when}` : "Using Home's signed list"}${follows.current === false ? ', an older list: the page catches up when the host or one of its devices next reaches it.' : '.'}`
           : 'Only the access this page grants itself counts here. Turn it on to let your Home\'s list give people their roles on this page.'));
       if (managed) {
         const followToggle = button(h, follows ? 'Stop following' : 'Follow Home\'s list', async () => {

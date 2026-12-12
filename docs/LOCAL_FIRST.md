@@ -9,7 +9,7 @@ A page opens from two things the device already holds:
 | Layer | Where it lives | How it opens |
 | --- | --- | --- |
 | Code: the signed, immutable release | Service worker cache | A saved, complete release opens at once, online or offline. The network response only refreshes the cache for the next launch (stale-while-revalidate). |
-| Data: Chronolog state | IndexedDB: the device's log identity and keys, the signed facts and statements of the page's log that it has pulled, the last page info and genesis, and a materialized view snapshot | `createLiveView(session, derive, { persistKey, storage: liveViewStorage(profileId) })` stores each coherent snapshot in the profile's `chronolog-views:<profileId>` database. `shared/helpers/persisted-view.mjs` reads it at startup and paints it, marked stale, before the worker has opened. |
+| Data: Chronolog state | IndexedDB: the device's log identity and keys, the signed facts and timestamp receipts of the page's log that it has pulled, the last page info and genesis, and a materialized view snapshot | `createLiveView(session, derive, { persistKey, storage: liveViewStorage(profileId) })` stores each coherent snapshot in the profile's `chronolog-views:<profileId>` database. `shared/helpers/persisted-view.mjs` reads it at startup and paints it, marked stale, before the worker has opened. |
 
 The network never sits on the launch path. The only exceptions are the first visit, and an explicit forced refresh, which waits at most 3 s before falling back to the saved release. A device that already holds the page opens its session from the local copy without the host. An open that still fails for a transient reason (host unreachable, timeout, 429, 5xx) retries by itself with jittered backoff from 1 s doubling to 30 s, honouring Retry-After (`openBrowserOwner`'s `onRetry` reports each wait); permanent causes such as an expired sign-in or a missing page do not retry. A Worker script that fails to load (`WORKER_LOAD_FAILED`) or never reports ready (`BOOT_TIMEOUT`) is transient too: that Worker is terminated and a new one opens on the same backoff.
 
@@ -24,34 +24,28 @@ Keep optional work outside that path. Opening the page's log does no upstream up
 ### Opening the log (a device that holds the page vs. a new device)
 
 - **A device that already holds the page:** `openLogPage` opens its `LogApplicationSession` from the device's own store with no network round trip (it keeps the last page info and the genesis) and catches up in the background.
-- **A new device:** `GET _tendril/log/page` returns the log id, the log service's key and the caller's account and role, and `genesisOf` returns the genesis. The session's first sync then makes one `boot` call, which returns the latest authority settlement statement, the latest settlement statement of each readable domain, a **prolly-tree authority proof** (`authorityRoot`, verifiable in kilobytes of pure JS without SQLite WASM), the best acceptable checkpoint claim for the client's rules, the tail of entries after that checkpoint, and the device's lockboxes. State pages load lazily. A signed-in device joins with the host's attestation (`POST _tendril/log/attest`), and an invitee redeems its invite. If a passkey, Personal Home, invite or central-access keyring exists, the device takes its keys immediately with nobody else online; otherwise it reads what it can and unlocks as soon as an online member seals it the keys.
+- **A new device:** `GET _tendril/log/page` returns the log id, the log service's key and the caller's account and role, and `genesisOf` returns the genesis. The session's first sync then makes one `boot` call, which returns the notary's receipt-time watermark (`throughMs`), genesis, per-domain delta entries, eligible checkpoint claims, group epochs and the authenticated device’s lockboxes. State pages load lazily. A signed-in device joins with the host's attestation (`POST _tendril/log/attest`), and an invitee redeems its invite. If a passkey, Personal Home, invite or central-access keyring exists, the device can recover its keys without another device online once the required authority facts and lockboxes are available; otherwise it reads what it can and unlocks as soon as an online member seals it the keys.
 
 See [session bootstrap](SESSION_BOOTSTRAP.md#admission-wire-contract) for the wire details.
 
-### Sequenced catch-up, content-intrinsic Negentropy & offline rewrap retry
+### Receipt-time catch-up, content-intrinsic Negentropy & offline rewrap retry
 
 One sync protocol runs over the page's log service (`_tendril/log/<method>`):
 
-- **Sequenced cursor catch-up (`O(new facts)`):** `pullAfter` pulls facts after position `N` per domain with settlement statements and their prolly-tree `delta` roots as integrity checks (assertions first, then commands for readable labels, then content lazily by hash).
-- **Content-intrinsic Negentropy:** For unsequenced local edits (`reconcileUnsequenced`), reconciliation uses **Negentropy** keyed strictly by **content-intrinsic keys** — `(authorTime, factId)` — never by local or sequencer positions.
+- **Receipt cursor:** `pullAfter` pages by `(receivedAtMs, factId)`. A device verifies each receipt against `notaryPublicKeyHex` and checks the signed fact. `watermarkOf(domain).throughMs` tracks the settled receipt-time cut; a new write can be acknowledged before that watermark passes it (`watermarkLagMs`). A receipt is not a proof that a response included every fact.
+- **Content-intrinsic Negentropy:** reconciliation of local edits uses `(authorTime, factId)`, not the receipt cursor.
 - **Honest offline-writer rewrap retry (`minWriteEpoch`):** When an offline device reconnects with locally authored edits encrypted under an epoch superseded by a key rotation (`minWriteEpoch`), the client automatically fetches the new epoch key, **rewraps (re-encrypts)** those edits, and re-submits them so honest offline work is never lost.
-- **Pushed notices:** After each commit that appended statements the service pushes a `$log` notice over `_tendril/log/signals`. A session keeps one watch open, syncs on each notice and on reconnect, and polls only while no watch is up. Chronolog's notice subscriptions (Layer-1 wakeups, Layer-2 tags in signed outer notice headers) are service methods that pages do not use yet.
+- **Pushed notices and idle polling:** a live signal-room watch wakes sync after a change and on reconnect. Without a watch, idle foreground polling backs off exponentially to 60 s; a hidden, idle document polls at 5 min. Pending writes, keys and errors retry; even a visibility-triggered sync respects `Retry-After`.
 
 ### Checkpoints, late earlier facts, and independent verification
 
-A checkpoint is a derivation claim (`@chronolog/derivations`) covering a range of settled **positions** (not a time prefix):
-
-- Under **`authored` order with a contract** (the default), a late fact authored before the watermark is **clamped** to the current watermark by default (with its original `authorTime` kept for display), so offline work is reordered rather than lost and checkpoints taken at the watermark never rewind. (Strict domains such as ledgers may choose `reject` instead.)
-- Under **`arrival` order**, position is order, so nothing rewinds after settlement.
-- **Without a contract** (a clockless log, which the page log does not use), `index` principals keep a logarithmic **checkpoint ladder** so a late earlier fact rewinds in one fetch.
-
-Thin clients may trust service-claimed `authorityRoot`s and checkpoint claims for immediate first paint and verify them asynchronously in the background (with explicit provisional presentation while background replay runs). Chronolog's **Data Path** trust axis, set to Hardened in a log's genesis, refuses service-claimed roots and provisional candidates altogether, requiring independent local replay or trusted member claims; a page log does not set it (Paranoid mode is approval admission, see [Paranoid mode](SECURITY_SCENARIOS.md#paranoid-mode)).
+A checkpoint binds a domain's state root to matching receipt-time and authority cuts, never a sequence height. For an arrival-ordered domain, a later receipt follows the cut. For an authored domain (the page default), a later receipt may sort before the checkpoint's `lastAuthorKey`; the device discards that base and replays the retained bodies. Readers verify the claim and publisher’s authority before using it. Paranoid pages replay instead.
 
 The UI remains editable while `status.presentation === 'provisional'`. `syncState(status, { stale })` shows “Checking in background…”. Submission acknowledges durable storage immediately; do not await `materialized()` to clear an ordinary editing form during catch-up. Retain the original operation identity and draft until its replayed outcome is known. Controls, code installation, permissions, keys, receipts, outgoing messages, imports, and irreversible effects always use independently verified state. See [verified checkpoints](VERIFIED_CHECKPOINTS.md).
 
 #### Host storage and missing history
 
-The page's log service holds the log's signed facts, statements and content itself. There are no archive segments or mailbox: a device that needs history pulls it with `pullAfter`. A new device starts from the newest checkpoint and pulls only what came after it. Under the default retention (`auto`), the service may drop the content of old writes behind the page's second-newest checkpoint once the page is large. A device that comes back behind that point starts again from the newest checkpoint (`HISTORY_PRUNED`) and keeps its unsent writes ([how much history the service keeps](VERIFIED_CHECKPOINTS.md#how-much-history-the-service-keeps)). `tendril page retention <slug> all` keeps everything. A page at its storage limit refuses further writes with 413 `quota`. A completed sync describes what the service held, not what other devices hold.
+The stateless Worker reads and commits receipts, fact bodies and CAS nodes in R2 through a conditional per-page manifest. Ordinary log RPCs cost zero Durable Object invocations. The page object hosts live signals/WebRTC relay and lightweight admin operations, not the log. A new device can start from an eligible checkpoint and pull its tail. Default retention (`auto`) can discard old arrival-ordered bodies behind the previous checkpoint, but keeps authored-order bodies for replay. A device that comes back behind that point starts again from the newest checkpoint (`HISTORY_PRUNED`) and keeps its unsent writes ([how much history the service keeps](VERIFIED_CHECKPOINTS.md#how-much-history-the-service-keeps)). `tendril page retention <slug> all` keeps everything. A page at its storage limit refuses further writes with 413 `quota`. A completed sync describes what the service held, not what other devices hold.
 
 If the host loses its log (its copy of the page was deleted, or its store was lost), a device that kept the log (its signed history and the retained genesis) still opens it from its own store. An administrator's device, or an agent holding the whole verified history, gives the host its log back (`app.restoreHost()`); other devices open offline with `awaitingRestore` until then.
 
@@ -130,6 +124,8 @@ Only one tab needs to confirm. Every tab of the page shares one profile and one 
 
 Each page request (except pinned `_publications/<n>/` asset files, which have their own per-principal allowance) is charged to the page budget and to its owner account's budget (`PAGE_RATE`, `ACCOUNT_RATE`), shared by every device on the page. Device-signed log calls such as `pullAfter` and `submitEntries` charge only the page budget, never the owner account's. A refused request gets 429 `page_rate_limited` or `account_rate_limited` with `Retry-After: 5`.
 
+Page-object traffic has separate limits. Three daily UTC counters (requests, SQL rows read and rows written) are shared across a page owner’s pages under that account’s plan. A refused DO request returns 429 `do_daily_quota_exceeded` with `Retry-After` to the next UTC day. The page object also has short-term per-principal and page-wide `READ_BUDGET` and `WRITE_BUDGET` buckets. Respect `Retry-After` rather than polling through debt. Neither DO row budget applies to ordinary R2 log reads or writes.
+
 ### Nothing is written after the wipe starts
 
 From the moment a removal wipe starts (a confirmed removal, or **Sign out and remove this page's data from this device**), the document writes no more local data. A late `pagehide`, `visibilitychange`, or input handler cannot leave fresh data on a removed device.
@@ -148,8 +144,7 @@ Afterwards the device holds no `chronolog-*` IndexedDB database and no key of th
 
 A page that accepts anonymous writes (`--access write-anonymous`: anyone with the link reads and writes without signing in) takes them as guest writes (no join; each fact is signed by the visitor's key and checked by every replica), and the page's log service settles each write within the page's guest limits (`tendril page guests`).
 
-- **Late inputs.** Under `authored` order with clamping, late offline writes are placed at the current watermark; under strict `reject` policies, an omitted input stays inspectable as excluded.
-- **Coverage & retention.** Every statement commits its covered set by **prolly-tree root**, never an unbounded inline list.
+A receipt timestamps the accepted input; it does not close authored history or prove completeness. A later offline input can sort earlier and require replay, even after a checkpoint.
 
 ## Durable storage
 

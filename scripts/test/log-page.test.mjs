@@ -11,7 +11,7 @@ import {
   createBuiltinRuntime,
 } from '@chronolog/peer-session/log-service';
 import { bytesToHex, hexToBytes, keyFingerprint as chronologKeyFingerprint } from '@chronolog/peer-session';
-import { bindPageTopics, deviceLogIdentity, openLogPage, pageDerive, pageLogDomains, sameStringMap, watchAccountRoles } from '../../session/log-page.mjs';
+import { bindPageTopics, deviceLogIdentity, openLogPage as openPage, pageDerive, pageLogDomains, sameStringMap, watchAccountRoles } from '../../session/log-page.mjs';
 import { forkExtensions, openForkSeed } from '../../session/log-forks.mjs';
 import { openPublicLog } from '../../session/log-public-reader.mjs';
 import { admissionExtensions, groupExtensions } from '../../session/log-admission.mjs';
@@ -23,6 +23,9 @@ import { branchExtensions } from '../../session/publication.mjs';
 import { rollbackToRelease } from '../../session/upstream.mjs';
 import { sealKeyBytes } from '../../contract/key-envelope.mjs';
 import { homeSealSlot } from './helpers/home-seal.mjs';
+
+// Keep a positive receipt lag while exercising real watermark advancement.
+const openLogPage = options => openPage({ watermarkLagMs: 10, ...options });
 
 const BASE = 'https://page.test/';
 
@@ -75,7 +78,7 @@ function pageHost({ owner = 'acct:owner' } = {}) {
     const url = new URL(input instanceof URL ? input.href : typeof input === 'string' ? input : input.url);
     const request = new Request(url, init);
     if (url.pathname === '/_tendril/log/page') {
-      return Response.json({ logId, sequencerPublicKeyHex: identity.publicKeyHex, accountId: account, role: role ?? (account === owner ? 'owner' : account ? 'guest' : null),
+      return Response.json({ logId, notaryPublicKeyHex: identity.publicKeyHex, accountId: account, role: role ?? (account === owner ? 'owner' : account ? 'guest' : null),
         ...(account === owner ? { agents: [...agents].map(accountId => ({ accountId, role: managers.has(accountId) ? 'admin' : 'key-courier' })), homeInbox, homeSeal: homeSeal.hint() } : {}), ...(invitedGuests.has(account) ? { invite: invitedGuests.get(account) } : {}) });
     }
     if (url.pathname === '/_tendril/log/home-seal') {
@@ -104,7 +107,7 @@ function pageHost({ owner = 'acct:owner' } = {}) {
   // A granted agent asks through its page API: the same answers for account `agent:<id>`
   let claimedBy = null;
   const agentRoutes = agentId => ({
-    pageInfo: async () => ({ logId, sequencerPublicKeyHex: identity.publicKeyHex, accountId: `agent:${agentId}`, role: 'agent',
+    pageInfo: async () => ({ logId, notaryPublicKeyHex: identity.publicKeyHex, accountId: `agent:${agentId}`, role: 'agent',
       mayCreate: logId === null, ...(claimedBy ? { owner: claimedBy, homeInbox, homeSeal: homeSeal.hint() } : {}) }),
     homeSeal: homeSeal.route,
     attest: async deviceHex => service.issueJoinAttestation(logId, { deviceHex, accountId: `agent:${agentId}`, issuedAtMs: Date.now() }),
@@ -1278,9 +1281,9 @@ test('page access: the owner opens a public page to readers, to signed-in guests
     assert.equal(set.state.access, level);
   }
   // Setting the level the log already reads writes nothing
-  const before = page.app.session.authority.height;
+  const before = page.app.session.watermarkOf('authority').count;
   await access('private');
-  assert.equal(page.app.session.authority.height, before);
+  assert.equal(page.app.session.watermarkOf('authority').count, before);
   await assert.rejects(access('everyone'), { code: 'ACCESS_INPUT_INVALID' });
   await page.app.close();
 

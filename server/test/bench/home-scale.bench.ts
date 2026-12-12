@@ -154,11 +154,11 @@ async function ownPrivateLog(t: Tendril, owner: LogPrincipalIdentity) {
   const service = logServiceHost(t).service;
   const group = HEX(crypto.getRandomValues(new Uint8Array(32)));
   const key = generateEpochKey();
-  const sequencer = (await service.info()) as { sequencerPublicKeyHex?: string };
+  const sequencer = (await service.info()) as { notaryPublicKeyHex?: string };
   const genesis = await createLog(service, {
     creator: owner,
     domains: [{ domain: 'page', label: group, isDefaultDomain: true, topics: ['notes'], order: 'arrival' }],
-    admissionPreset: 'attestedAdmission', trustedIssuers: [sequencer.sequencerPublicKeyHex!], defaultSelfAdmitRole: 'writer',
+    admissionPreset: 'attestedAdmission', trustedIssuers: [sequencer.notaryPublicKeyHex!], defaultSelfAdmitRole: 'writer',
     initialGroups: [groupEpoch(group, key)],
   });
   t.db.set(LOG_KEY, genesis.logId);
@@ -199,9 +199,9 @@ async function rosterScenario(members: number, pages: number, failPercent = 0) {
     for (;;) {
       entries.push(...page.entries.filter(e => e.value !== null));
       if (page.next === null) break;
-      page = await service.readExportedView(rosterLogId, 'roster', { atHeight: cut.height, after: page.next });
+      page = await service.readExportedView(rosterLogId, 'roster', { cutTimeMs: cut.cutTimeMs, after: page.next });
     }
-    return { genesis: await service.genesisOf(rosterLogId), statement: cut.statement, takeovers: cut.takeovers, height: cut.height, grants: parseDelegationViewEntries(entries as never) };
+    return { genesis: await service.genesisOf(rosterLogId), cut: cut.cut, cutTimeMs: cut.cutTimeMs, grants: parseDelegationViewEntries(entries as never) };
   });
   // Pages of the team, each following the roster with the host's central keyring
   const follower = createLogIdentity({ accountId: owner });
@@ -225,7 +225,7 @@ async function rosterScenario(members: number, pages: number, failPercent = 0) {
       ]);
       await activateForeignImport(service, logId, {
         activator: follower, alias: 'roster', sourceLogId: rosterLogId, viewName: 'roster', sourceGenesis: source.genesis,
-        statement: source.statement, takeovers: source.takeovers, grants: { set: source.grants, removed: [] },
+        cut: source.cut, grants: { set: source.grants, removed: [] },
       });
       await submit(session, [{ relation: 'delegate', alias: 'roster', maxRole: 'admin' }, { relation: 'default_join_role', role: null }]);
       // Subscribed with Home below (as the page does once it follows)
@@ -249,13 +249,13 @@ async function rosterScenario(members: number, pages: number, failPercent = 0) {
   // The announce answers once the roster's cut is out and Home's own log moved; the pages move by
   // push (in this test isolate every object shares one thread: in production they run side by side)
   const movedNow = async () => {
-    const cut = await inDO(home.id, async t => (await (await import('../../src/log-service')).logServiceHost(t).service.readExportedView(rosterLogId, 'roster', { limit: 1 })).height);
+    const cut = await inDO(home.id, async t => (await (await import('../../src/log-service')).logServiceHost(t).service.readExportedView(rosterLogId, 'roster', { limit: 1 })).cutTimeMs);
     const heights = await Promise.all(pageIds.map(id => inDO(id, async t => {
       const service = (await import('../../src/log-service')).logServiceHost(t).service;
       const regs = await service.authorityRegisters(t.db.get<string>(LOG_KEY, ''));
-      return { height: regs.imports.get('roster')?.height ?? null, listed: regs.imports.get('roster')?.grants?.has(`account:${leaving}`) ?? null };
+      return { cutTimeMs: regs.imports.get('roster')?.cutTimeMs ?? null, listed: regs.imports.get('roster')?.grants?.has(`account:${leaving}`) ?? null };
     })));
-    return heights.filter(h => h.height === cut && h.listed === false).length;
+    return heights.filter(h => h.cutTimeMs === cut && h.listed === false).length;
   };
   const { behindFollowers, retryBehindFollowers } = await import('../../src/home-delegation');
   const behind = () => inDO(home.id, t => behindFollowers(t));

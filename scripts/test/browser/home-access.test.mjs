@@ -28,7 +28,7 @@ test('Home shows who holds access to each page, removes a device and switches ce
         // On Home's list: approved, it inherits the role Home gives it; not on it: nothing names it
         { publicKey: key('d'), accountId: 'friend@example.test', role: null, throughHome: true },
         { publicKey: key('9'), accountId: 'stranger@example.test', role: null },
-      ], quorum: null, follows: { sourceLogId: 'e'.repeat(64), maxRole: 'admin', height: 3, cutTimeMs: 1796000000000, grants: 2, homeHeight: 4, current: false } };
+      ], quorum: null, follows: { sourceLogId: 'e'.repeat(64), maxRole: 'admin', cutTimeMs: 1796000000000, grants: 2, homeCutTimeMs: 1796000001000, current: false } };
       const session = { extensions: { call: async (name, args) => {
         window.calls.push([name, ...args]);
         if (name === 'homeDevices.roster') return { accounts: [{ accountId: 'me@example.test', homeRole: 'owner', pageRole: 'admin', devices: [key('f')] }], pages: [] };
@@ -36,7 +36,7 @@ test('Home shows who holds access to each page, removes a device and switches ce
         if (name === 'homeCentral.set') { state.central = args[0] ? 'on' : 'off'; return {}; }
         if (name === 'homePages.access') return { logId: 'f'.repeat(64), admissionMode: 'attested', managedByHome: true, central: { state: state.central, onLog: true },
           requests: state.requests, members: state.members, followsHome: state.follows };
-        if (name === 'homePages.follow') { state.follows = args[1] ? { sourceLogId: 'e'.repeat(64), maxRole: 'admin', height: 4, cutTimeMs: 1796000000000, grants: 2, homeHeight: 4, current: true } : null; return { following: args[1] }; }
+        if (name === 'homePages.follow') { state.follows = args[1] ? { sourceLogId: 'e'.repeat(64), maxRole: 'admin', cutTimeMs: 1796000001000, grants: 2, homeCutTimeMs: 1796000001000, current: true } : null; return { following: args[1] }; }
         if (name === 'homePages.remove') { state.members = state.members.filter(m => m.publicKey !== args[1]); return true; }
         if (name === 'homePages.central') { state.central = args[1] ? 'on' : 'off'; return {}; }
         if (name === 'homePages.approve' || name === 'homePages.decline') { state.requests = state.requests.filter(r => r.publicKey !== args[1]); return true; }
@@ -79,7 +79,8 @@ test('Home shows who holds access to each page, removes a device and switches ce
 
     // Whether the page follows Home's list, as of which cut, and turning it off and on
     await page.getByText("Follows your Home's list: on").waitFor();
-    await page.getByText("As of Home's list #3", { exact: false }).waitFor();
+    const cut = await page.evaluate(() => new Date(1796000000000).toLocaleString());
+    await page.getByText(`List as of ${cut}`, { exact: false }).waitFor();
     await page.getByText('an older list', { exact: false }).waitFor();
     await page.locator('[data-action="page-follow-off"]').click();
     await page.getByText("Follows your Home's list: off").waitFor();

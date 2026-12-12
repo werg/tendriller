@@ -1,4 +1,6 @@
 // Worker environment shared by the service routes and per-tendril objects.
+import type { CloudAgentBinding } from './cloud-agent';
+
 export interface Env {
   TENDRIL: DurableObjectNamespace;
   ADMISSION: DurableObjectNamespace;
@@ -8,6 +10,13 @@ export interface Env {
   AGENT_RATE?: RateLimit;
   PAGE_RATE: RateLimit;
   ACCOUNT_RATE: RateLimit;
+  AI?: CloudAgentBinding;
+  /** Exact public page IDs, added by the operator after the current owner's explicit opt-in. */
+  CLOUD_AGENT_PAGE_IDS?: string;
+  /** Operator-funded test pages within the allowlist. No changes to account entitlements. */
+  CLOUD_AGENT_TRIAL_PAGE_IDS?: string;
+  /** Subset with explicit owner consent to allow signed-in Free participants to use the page quota. */
+  CLOUD_AGENT_SPONSORED_PAGE_IDS?: string;
   AUTH_RATE?: RateLimit;
   FAILED_AUTH_RATE?: RateLimit;
   REPORT_RATE?: RateLimit;
@@ -26,6 +35,9 @@ export interface Env {
   BRANCH_PREVIEW_SHA?: string;
   BRANCH_PREVIEW_BRANCH?: string;
   PUBLIC_CREATIONS_PER_HOUR?: string;
+  DO_GLOBAL_DAILY_REQUESTS?: string;
+  DO_GLOBAL_DAILY_ROWS_READ?: string;
+  DO_GLOBAL_DAILY_ROWS_WRITTEN?: string;
   PUBLIC_UNCLAIMED_CAP?: string;
   GITHUB_CLIENT_ID?: string;
   GITHUB_CLIENT_SECRET?: string;
@@ -60,6 +72,8 @@ export interface Env {
   VAPID_SUBJECT?: string;
   /** Host attestation signing identity JSON `{publicKey, privateKey}` (hex), a Worker secret. Pages pin its public key in their signed admission policy. */
   HOST_ATTESTATION_KEY?: string;
+  /** Stable master secret for per-page notaries (defaults to HOST_ATTESTATION_KEY). */
+  NOTARY_SECRET?: string;
   /** Optional ML-DSA-65 signing record JSON `{kid, alg, publicKey, seed}` for system broadcasts (falls back to D1 broadcast_keys). */
   BROADCAST_SIGNING_KEY?: string;
   /** Optional public ML-DSA-65 records JSON array `{kid, alg, publicKey}` for verifying system broadcasts. */

@@ -61,6 +61,8 @@ writeFileSync(join(engine, 'package.json'), JSON.stringify({
   exports: { '.': { types: './index.d.mts', import: './worker.mjs' }, './accounts-schema': './migrations/0001_accounts.sql', './agents-schema': './migrations/0002_agents.sql', './broadcasts-schema': './migrations/0003_broadcasts.sql', './limits-schema': './migrations/0004_account_limits.sql', './billing-schema': './migrations/0005_billing_and_tiers.sql', './oauth-groups-schema': './migrations/0006_oauth_connections_and_groups.sql', './custom-domains-schema': './migrations/0007_custom_domains.sql', './custom-subdomains-schema': './migrations/0008_custom_subdomains.sql',
     './premium-grants-schema': './migrations/0009_premium_grants.sql', './analytics-schema': './migrations/0010_operational_analytics.sql',
     './page-lifecycle-schema': './migrations/0011_page_lifecycle.sql',
+    './do-quotas-and-d1-offload-schema': './migrations/0031_do_quotas_and_d1_offload.sql',
+    './stateless-notary-log-schema': './migrations/0032_stateless_notary_log.sql',
     './testing': { types: './testing.d.mts', import: './testing.mjs' }, './testing-ratelimits': './testing-ratelimits.json', './provenance': './provenance.json',
     './authority-provenance': './authority-provenance.json' },
   files: ['worker.mjs', ...wasmAssets, 'wasm-assets.json', 'index.d.mts', 'migrations', 'testing.mjs', 'testing.d.mts', 'testing-ratelimits.json', 'provenance.json', 'authority-provenance.json', 'authority-inputs.json'], peerDependencies: { '@tendriller/core': CORE_RELEASE },

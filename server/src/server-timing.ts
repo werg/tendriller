@@ -21,6 +21,10 @@ export class ServerTiming {
     this.entries.push(`${name};dur=${Math.max(0, durationMs)}${description ? `;desc="${description}"` : ''}`);
   }
 
+  describe(name: string, description: string): void {
+    if (this.entries.length < 16) this.entries.push(`${name};desc="${description}"`);
+  }
+
   get empty(): boolean { return this.entries.length === 0; }
 
   /** Appends to the response's metrics, keeping any entries a Durable Object already set. */

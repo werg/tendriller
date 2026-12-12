@@ -80,32 +80,73 @@ function editedElement(event: Event): Element | null {
   return null;
 }
 
-/** True only when a control the person actively edited still holds unsent/unclear input. */
-function typedDraftPending(edited: Set<Element>): boolean {
+function isHiddenOrHelperControl(element: Element): boolean {
+  if (!isHtmlElement(element)) return false;
+  if (element.hidden || element.getAttribute("aria-hidden") === "true" || element.hasAttribute("data-tendril-ephemeral")) return true;
+  if (element.classList?.contains("xterm-helper-textarea")) return true;
+  if (typeof element.closest === "function" && element.closest("[hidden], [inert], [aria-hidden='true'], [data-tendril-ephemeral]")) return true;
+  return false;
+}
+
+function controlDraftLabel(element: Element): string | null {
+  if (!isHtmlElement(element)) return null;
+  const clip = (raw: string | null | undefined): string | null => {
+    const clean = String(raw ?? "").replace(/\s+/g, " ").trim();
+    if (!clean) return null;
+    return clean.length > 36 ? `${clean.slice(0, 35)}…` : clean;
+  };
+  const aria = clip(element.getAttribute("aria-label"));
+  if (aria) return aria;
+  const labels = "labels" in element && element.labels ? Array.from(element.labels as NodeListOf<HTMLLabelElement>) : [];
+  if (labels.length > 0) {
+    const labelText = clip(labels[0]?.textContent);
+    if (labelText) return labelText;
+  }
+  if ((isInput(element) || isTextArea(element)) && element.placeholder) {
+    const ph = clip(element.placeholder);
+    if (ph) return ph;
+  }
+  const name = clip(element.getAttribute("name"));
+  if (name) return name;
+  return null;
+}
+
+/** Returns a human-readable draft reason when a visible control holds an unsaved draft, or null. */
+function typedDraftPending(edited: Set<Element>): string | null {
   for (const element of [...edited]) {
-    if (!element.isConnected) { edited.delete(element); continue; }
+    if (!element.isConnected || isHiddenOrHelperControl(element)) { edited.delete(element); continue; }
+    let dirty = false;
     if (isInput(element)) {
-      if (["hidden", "button", "submit", "reset", "image", "range", "color"].includes(element.type)) { edited.delete(element); continue; }
+      if (element.disabled || element.readOnly) { edited.delete(element); continue; }
+      if (["hidden", "button", "submit", "reset", "image", "range", "color", "search"].includes(element.type)) { edited.delete(element); continue; }
       if (element.type === "file") {
-        if ((element.files?.length ?? 0) > 0) return true;
+        if ((element.files?.length ?? 0) > 0) dirty = true;
       } else if (element.type === "checkbox" || element.type === "radio") {
-        if (element.checked !== element.defaultChecked) return true;
-      } else if (element.value !== "" && element.value !== element.defaultValue) return true;
+        // Standalone UI toggles outside a <form> are live app controls, not unsaved text drafts.
+        if (element.form && element.checked !== element.defaultChecked) dirty = true;
+      } else if (element.value !== "" && element.value !== element.defaultValue) dirty = true;
     } else if (isTextArea(element)) {
-      if (element.value !== "" && element.value !== element.defaultValue) return true;
+      if (element.disabled || element.readOnly) { edited.delete(element); continue; }
+      if (element.value !== "" && element.value !== element.defaultValue) dirty = true;
     } else if (isSelect(element)) {
-      if ([...element.options].some(opt => opt.selected !== opt.defaultSelected)) return true;
+      if (element.disabled) { edited.delete(element); continue; }
+      // Standalone dropdowns outside a <form> are live app controls, not unsaved text drafts.
+      if (element.form && [...element.options].some(opt => opt.selected !== opt.defaultSelected)) dirty = true;
     } else if (isHtmlElement(element) && element.isContentEditable) {
       const host = editableHost(element);
       const doc = host.ownerDocument;
       const frameFocused = !doc || doc === document || doc.hasFocus();
       const root = host.getRootNode() as Document | ShadowRoot;
       const active = root && "activeElement" in root ? root.activeElement : null;
-      if (frameFocused && active && (active === host || host.contains(active) || active.contains(host))) return true;
+      if (frameFocused && active && (active === host || host.contains(active) || active.contains(host))) dirty = true;
+    }
+    if (dirty) {
+      const label = controlDraftLabel(element);
+      return label ? `Unsaved draft in “${label}”` : "Unsaved text draft";
     }
     edited.delete(element);
   }
-  return false;
+  return null;
 }
 
 export function explicitlyPinned(cfg: TendrilConfig, href = location.href): boolean {
@@ -185,7 +226,8 @@ export function watchPublicationUpdates(cfg: TendrilConfig, options: {
     }
     if (hasComposing()) reasons.push("Active text composition");
     if (hasActivePointer()) reasons.push("Active pointer gesture");
-    if (typedDraftPending(edited)) reasons.push("Unsaved text draft");
+    const draftReason = typedDraftPending(edited);
+    if (draftReason) reasons.push(draftReason);
     return reasons;
   };
 
@@ -361,16 +403,26 @@ export function watchPublicationUpdates(cfg: TendrilConfig, options: {
   };
 
   const afterEdit = (event: Event) => {
+    if (event.type === "submit" || event.type === "reset") {
+      const form = event.target;
+      if (form && typeof form === "object") {
+        for (const el of [...edited]) {
+          if ((isInput(el) || isTextArea(el) || isSelect(el)) && el.form === form) edited.delete(el);
+        }
+      }
+      scheduleAttempt();
+      return;
+    }
     if (event.type === "input" || event.type === "change" || event.type === "beforeinput") {
       const element = editedElement(event);
-      if (element && (event.isTrusted || ((event.type === "input" || event.type === "change") && isInput(element) && element.type === "file"))) {
+      if (element && !isHiddenOrHelperControl(element) && (event.isTrusted || ((event.type === "input" || event.type === "change") && isInput(element) && element.type === "file"))) {
         edited.add(isHtmlElement(element) && element.isContentEditable ? editableHost(element) : element);
       }
     }
     scheduleAttempt();
   };
 
-  const editEvents = ["beforeinput", "input", "change", "focusout", "reset"];
+  const editEvents = ["beforeinput", "input", "change", "focusout", "reset", "submit"];
 
   const attachDocument = (doc: Document | null) => {
     if (!doc || closed || attachedDocs.has(doc)) return;

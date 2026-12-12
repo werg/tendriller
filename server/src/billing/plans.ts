@@ -9,6 +9,9 @@ export type PlanId = "free" | "pro" | "team" | "unlimited";
 export type BillingInterval = "month" | "year";
 
 export interface PlanQuotas {
+  doDailyRequests: number | null;
+  doDailyRowsRead: number | null;
+  doDailyRowsWritten: number | null;
   /** Active pages per account (null = unlimited). Total pages are unlimited; archived pages do not count. */
   activePages: number | null;
   /** Permanent resident pages per account (null = unlimited). */
@@ -27,6 +30,8 @@ export interface PlanQuotas {
   mcpPages: number | null;
   /** Monthly hosted MCP calls included (null = unlimited). */
   mcpCallsPerMonth: number | null;
+  /** Included manually addressed coding requests per UTC day on opted-in public pages. */
+  cloudAgentDailyRequests: number;
   /** Per-page encrypted mcp_store byte limit (null = unlimited). */
   mcpStoreBytes: number | null;
   /** QuickJS-NG sandbox CPU timeout for hosted MCP calls. */
@@ -78,6 +83,9 @@ export const PLANS: Readonly<Record<PlanId, PlanSpec>> = Object.freeze({
     monthlyPriceCents: 0,
     yearlyPriceCents: 0,
     quotas: {
+      doDailyRequests: 15_000,
+      doDailyRowsRead: 1_000_000,
+      doDailyRowsWritten: 20_000,
       activePages: 20,
       residents: 20,
       storageBytes: 1 * GB,
@@ -87,6 +95,7 @@ export const PLANS: Readonly<Record<PlanId, PlanSpec>> = Object.freeze({
       versionRetention: DEFAULT_VERSION_RETENTION,
       mcpPages: 3,
       mcpCallsPerMonth: 2_500,
+      cloudAgentDailyRequests: 0,
       mcpStoreBytes: 50 * MB,
       mcpSandboxTimeoutMs: 50,
       mediaBytesPerMonth: 2 * GB, // 2 GB/mo TURN trial (~45 hrs audio or ~2 hrs 1:1 720p)
@@ -112,6 +121,9 @@ export const PLANS: Readonly<Record<PlanId, PlanSpec>> = Object.freeze({
     monthlyPriceCents: 1200,
     yearlyPriceCents: 10000,
     quotas: {
+      doDailyRequests: 200_000,
+      doDailyRowsRead: 10_000_000,
+      doDailyRowsWritten: 250_000,
       activePages: 100,
       residents: 100,
       storageBytes: 20 * GB,
@@ -121,6 +133,7 @@ export const PLANS: Readonly<Record<PlanId, PlanSpec>> = Object.freeze({
       versionRetention: DEFAULT_VERSION_RETENTION,
       mcpPages: 25,
       mcpCallsPerMonth: 50_000,
+      cloudAgentDailyRequests: 8,
       mcpStoreBytes: 500 * MB,
       mcpSandboxTimeoutMs: 150,
       mediaBytesPerMonth: 100 * GB,
@@ -146,6 +159,9 @@ export const PLANS: Readonly<Record<PlanId, PlanSpec>> = Object.freeze({
     monthlyPriceCents: 3900,
     yearlyPriceCents: 32000,
     quotas: {
+      doDailyRequests: 1_000_000,
+      doDailyRowsRead: 50_000_000,
+      doDailyRowsWritten: 1_000_000,
       activePages: 1000,
       residents: 1000,
       storageBytes: 100 * GB,
@@ -155,6 +171,7 @@ export const PLANS: Readonly<Record<PlanId, PlanSpec>> = Object.freeze({
       versionRetention: DEFAULT_VERSION_RETENTION,
       mcpPages: 100,
       mcpCallsPerMonth: 250_000,
+      cloudAgentDailyRequests: 8,
       mcpStoreBytes: 2 * GB,
       mcpSandboxTimeoutMs: 250,
       mediaBytesPerMonth: 500 * GB,
@@ -180,6 +197,9 @@ export const PLANS: Readonly<Record<PlanId, PlanSpec>> = Object.freeze({
     monthlyPriceCents: 0,
     yearlyPriceCents: 0,
     quotas: {
+      doDailyRequests: null,
+      doDailyRowsRead: null,
+      doDailyRowsWritten: null,
       activePages: null,
       residents: null,
       storageBytes: null,
@@ -189,6 +209,7 @@ export const PLANS: Readonly<Record<PlanId, PlanSpec>> = Object.freeze({
       versionRetention: DEFAULT_VERSION_RETENTION,
       mcpPages: null,
       mcpCallsPerMonth: null,
+      cloudAgentDailyRequests: 8,
       mcpStoreBytes: null,
       mcpSandboxTimeoutMs: 250,
       mediaBytesPerMonth: null,

@@ -1,9 +1,9 @@
 {
   "format": "tendriller-template/v1",
   "name": "desktop",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "title": "Chronolog Desktop",
-  "description": "A browser desktop with a Private Sandbox, shared apps, a SQL studio and signed mail. Browse app history, split a running app, or remix the whole workspace.",
+  "description": "A browser desktop with a Private Sandbox, shared apps, a SQL studio and signed mail. The desktop learns how actions interact as you work. Inspect evidence, rewind a process or fork the workspace.",
   "icon": "🖥️",
   "choose": [
     "a workspace that people can try privately before signing in to collaborate",

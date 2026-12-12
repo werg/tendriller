@@ -329,7 +329,44 @@ function getStaticLayer(canvas, frame, w, h, dpr) {
   return surface;
 }
 
-export function drawDisplayList(canvas, frame, ghost = null, remoteCursors = null, pendingOps = null) {
+function drawGhostOverlay(ctx, ghost, label = null) {
+  ctx.save();
+  ctx.setLineDash([5, 4]);
+  ctx.strokeStyle = ghost.color || '#f59e0b';
+  ctx.lineWidth = 2;
+  let tagX = null;
+  let tagY = null;
+  if (ghost.type === 'line') {
+    ctx.beginPath(); ctx.moveTo(ghost.x1, ghost.y1); ctx.lineTo(ghost.x2, ghost.y2); ctx.stroke();
+    tagX = ghost.x2; tagY = ghost.y2;
+  } else if (ghost.type === 'rect') {
+    ctx.strokeRect(ghost.x, ghost.y, ghost.w, ghost.h);
+    tagX = ghost.x + ghost.w; tagY = ghost.y;
+  } else if (ghost.type === 'circle') {
+    ctx.beginPath(); ctx.arc(ghost.x, ghost.y, ghost.r, 0, Math.PI * 2); ctx.stroke();
+    tagX = ghost.x + ghost.r; tagY = ghost.y;
+  } else if (ghost.type === 'polyline' && ghost.points?.length >= 2) {
+    ctx.beginPath();
+    ctx.moveTo(ghost.points[0][0], ghost.points[0][1]);
+    for (let i = 1; i < ghost.points.length; i++) ctx.lineTo(ghost.points[i][0], ghost.points[i][1]);
+    ctx.stroke();
+    const last = ghost.points[ghost.points.length - 1];
+    tagX = last[0]; tagY = last[1];
+  }
+  if (label && tagX !== null && tagY !== null) {
+    ctx.setLineDash([]);
+    ctx.font = '10.5px ui-monospace, monospace';
+    const text = `⚡ ${String(label).slice(0, 12)}`;
+    const tw = (ctx.measureText?.(text).width ?? text.length * 6.5) + 8;
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+    ctx.fillRect(tagX + 6, tagY - 14, tw, 15);
+    ctx.fillStyle = ghost.color || '#f59e0b';
+    ctx.fillText(text, tagX + 10, tagY - 3);
+  }
+  ctx.restore();
+}
+
+export function drawDisplayList(canvas, frame, ghost = null, remoteCursors = null, pendingOps = null, remoteDrafts = null) {
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
   const w = frame?.width || 640;
@@ -341,7 +378,7 @@ export function drawDisplayList(canvas, frame, ghost = null, remoteCursors = nul
   }
   ctx.save();
   ctx.scale(dpr, dpr);
-  const hasOverlay = Boolean(ghost) || (pendingOps && pendingOps.length > 0) || (remoteCursors && remoteCursors.size > 0);
+  const hasOverlay = Boolean(ghost) || (pendingOps && pendingOps.length > 0) || (remoteCursors && remoteCursors.size > 0) || (remoteDrafts && remoteDrafts.size > 0);
   const cachedLayer = hasOverlay && frame && typeof ctx.drawImage === 'function'
     ? getStaticLayer(canvas, frame, w, h, dpr)
     : null;
@@ -357,24 +394,16 @@ export function drawDisplayList(canvas, frame, ghost = null, remoteCursors = nul
     ctx.restore();
   }
 
-  if (ghost) {
-    ctx.save();
-    ctx.setLineDash([5, 4]);
-    ctx.strokeStyle = ghost.color || '#f59e0b';
-    ctx.lineWidth = 2;
-    if (ghost.type === 'line') {
-      ctx.beginPath(); ctx.moveTo(ghost.x1, ghost.y1); ctx.lineTo(ghost.x2, ghost.y2); ctx.stroke();
-    } else if (ghost.type === 'rect') {
-      ctx.strokeRect(ghost.x, ghost.y, ghost.w, ghost.h);
-    } else if (ghost.type === 'circle') {
-      ctx.beginPath(); ctx.arc(ghost.x, ghost.y, ghost.r, 0, Math.PI * 2); ctx.stroke();
-    } else if (ghost.type === 'polyline' && ghost.points?.length >= 2) {
-      ctx.beginPath();
-      ctx.moveTo(ghost.points[0][0], ghost.points[0][1]);
-      for (let i = 1; i < ghost.points.length; i++) ctx.lineTo(ghost.points[i][0], ghost.points[i][1]);
-      ctx.stroke();
+  if (remoteDrafts && remoteDrafts.size > 0) {
+    const now = Date.now();
+    for (const [id, entry] of remoteDrafts.entries()) {
+      if (!entry?.overlay || now - entry.at > 4_000) { remoteDrafts.delete(id); continue; }
+      drawGhostOverlay(ctx, entry.overlay, entry.label || 'peer');
     }
-    ctx.restore();
+  }
+
+  if (ghost) {
+    drawGhostOverlay(ctx, ghost);
   }
   if (remoteCursors && remoteCursors.size > 0) {
     const now = Date.now();
@@ -421,7 +450,7 @@ function spreadsheetCell(frame, point) {
   return letters + (row + 1);
 }
 
-export function createCanvasAppView(container, { appName = 'canvas-paint', onAction, onCursor = null, authorLabel = 'peer' } = {}) {
+export function createCanvasAppView(container, { appName = 'canvas-paint', onAction, onCursor = null, onDraftOverlay = null, authorLabel = 'peer' } = {}) {
   const isLife = appName === 'life-sim';
   const isCalc = appName === 'calc-grid';
   const isDiagram = appName === 'canvas-diagram';
@@ -443,6 +472,7 @@ export function createCanvasAppView(container, { appName = 'canvas-paint', onAct
   let playing = false;
   let playTimer = null;
   const remoteCursors = new Map();
+  const remoteDrafts = new Map();
 
   const wrap = document.createElement('div');
   wrap.className = 'canvas-app';
@@ -634,7 +664,7 @@ export function createCanvasAppView(container, { appName = 'canvas-paint', onAct
       canvas.style.imageRendering = 'pixelated';
     }
     const overlays = preview || !pendingOps.length ? null : pendingOps.map(item => item.op);
-    drawDisplayList(canvas, frame, preview ? null : ghost, preview ? null : remoteCursors, overlays);
+    drawDisplayList(canvas, frame, preview ? null : ghost, preview ? null : remoteCursors, overlays, preview ? null : remoteDrafts);
   }
 
   function scheduleRender() {
@@ -682,6 +712,7 @@ export function createCanvasAppView(container, { appName = 'canvas-paint', onAct
     arrowStart = null;
     freehandPts = [];
     ghost = null;
+    onDraftOverlay?.(null);
     renderScrubber();
     render();
   }
@@ -734,6 +765,7 @@ export function createCanvasAppView(container, { appName = 'canvas-paint', onAct
       const r = Math.max(10, Math.round(Math.hypot(p.x - dragStart.x, p.y - dragStart.y)));
       ghost = { type: 'circle', x: dragStart.x, y: dragStart.y, r, color };
     }
+    onDraftOverlay?.(ghost);
     scheduleRender();
   });
 
@@ -743,6 +775,7 @@ export function createCanvasAppView(container, { appName = 'canvas-paint', onAct
     dragStart = null;
     freehandPts = [];
     ghost = null;
+    onDraftOverlay?.(null);
     scheduleRender();
   });
 
@@ -754,6 +787,7 @@ export function createCanvasAppView(container, { appName = 'canvas-paint', onAct
     dragStart = null;
     freehandPts = [];
     ghost = null;
+    onDraftOverlay?.(null);
     let action;
     if (isCalc) {
       const cell = spreadsheetCell(currentFrame, p);
@@ -831,6 +865,11 @@ export function createCanvasAppView(container, { appName = 'canvas-paint', onAct
     setRemoteCursor(from, label, cursor) {
       if (!cursor) remoteCursors.delete(from);
       else remoteCursors.set(from, { label, cursor, at: Date.now() });
+      scheduleRender();
+    },
+    setRemoteDraft(from, label, overlay) {
+      if (!overlay) remoteDrafts.delete(from);
+      else remoteDrafts.set(from, { label, overlay, at: Date.now() });
       scheduleRender();
     },
     update(frame, proc) {

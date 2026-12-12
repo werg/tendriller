@@ -7,7 +7,7 @@ export interface PublicLogReader {
   readonly genesis: { readonly logId: string; readonly domains: readonly { readonly domain: string; readonly label: string }[] };
   /** The read-only session: `app.topic`, `app.session.settledCommands`, … */
   readonly app: LogApplicationSession;
-  /** Verify what came since; resolves once the reader holds the host's latest statement. */
+  /** Verify what came since; resolves once the reader holds the host's latest watermark. */
   sync(): Promise<void>;
   /** The log's settled commands for its fork family after `after`, as signed (`app.fetchFamilyFacts`: reaches before the reader's checkpoint). */
   familyFacts(after?: FamilyPlace, limit?: number): Promise<{ readonly facts: readonly { readonly domain: string; readonly factId: string; readonly fact: unknown }[]; readonly next: FamilyPlace }>;
@@ -17,7 +17,7 @@ export interface PublicLogReader {
 }
 /**
  * Open the public log `logId` of the page at `pageUrl` (its public address) over its
- * `/_tendril/log/<method>` route, with credentials omitted, and verify it to the latest statement.
+ * `/_tendril/log/<method>` route, with credentials omitted, and verify it to the latest watermark.
  */
 export declare function openPublicLog(pageUrl: string | URL, logId: string, options?: {
   readonly fetch?: typeof fetch;

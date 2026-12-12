@@ -1,3 +1,4 @@
+import { setNotaryPageState, invalidateNotaryPage } from './notary-log';
 /**
  * Page-object side of the page lifecycle (issue #168; see page-lifecycle.ts).
  *
@@ -24,6 +25,7 @@ import { notifyGrantedAgents } from './agent-grants';
 import { reserveActiveSlot } from './page-lifecycle';
 import { keepLocal } from './lifetime';
 import { DEFAULT_BRANCH } from './branch-delivery';
+import { notaryLogBytes } from './log-r2-store';
 import { abandonLostLog, evictLogServiceHost, pageLogId, pageLogRegisters } from './log-service';
 
 const ARCHIVED = 'archived_at';
@@ -71,10 +73,10 @@ export function connectedParticipants(t: Tendril): number {
 }
 
 /** Bytes this page holds on the host: published files (R2) plus its Durable Object SQLite. */
-export function hostBytes(t: Tendril): number {
+export async function hostBytes(t: Tendril): Promise<number> {
   let sqlBytes = 0;
   try { sqlBytes = t.ctx.storage.sql.databaseSize; } catch { /* unavailable in some runtimes */ }
-  return t.storageUsed() + sqlBytes;
+  return t.storageUsed() + sqlBytes + await notaryLogBytes(t.env,t.tid);
 }
 
 function closeEverything(t: Tendril, reason: string): void {
@@ -102,7 +104,7 @@ async function archive(t: Tendril, body: Record<string, unknown>): Promise<Respo
     }
   }
   const now = t.now();
-  const bytes = hostBytes(t);
+  const bytes = await hostBytes(t);
   const application = t.db.get<{ id?: string } | null>('application', null);
   // Local flag first: a crash before the index update leaves an archived page that the
   // next authenticated visit restores, never an index entry that still serves.
@@ -146,14 +148,14 @@ async function tombstoneOf(t: Tendril, archivedAt: number, bytes: number): Promi
 const FREED_META_PREFIXES = ['log_release:', 'log_bootstrap:'];
 const FREED_META = ['latest', 'current', 'authored_icon', 'authored_theme_color', 'log_service_log', 'log_releases_dirty'];
 const FREED_TABLES = ['mcp_store',
-  'version_files', 'versions', 'branch_versions', 'stored_files', 'trusted_versions', 'release_events', 'visitor_signals', 'log_store'];
+  'version_files', 'versions', 'branch_versions', 'stored_files', 'trusted_versions', 'release_events', 'visitor_signals'];
 
 async function purge(t: Tendril, body: Record<string, unknown>): Promise<Response> {
   const archivedAt = t.db.get<number | null>(ARCHIVED, null);
   if (archivedAt === null) throw new HttpError(409, 'not_archived', 'Archive the page before deleting its host data');
   if (hostDataDeleted(t)) return json({ id: t.tid, lifecycle: 'host_data_deleted' });
   const by = typeof body.by === 'string' ? body.by.slice(0, 120) : 'owner';
-  const bytes = hostBytes(t);
+  const bytes = await hostBytes(t);
   const tombstone = await tombstoneOf(t, archivedAt, bytes);
   // Published files and snapshot bundles first: a retried purge finds the same prefix.
   let cursor: string | undefined;
@@ -172,6 +174,8 @@ async function purge(t: Tendril, body: Record<string, unknown>): Promise<Respons
   });
   t.db.clearCache();
   evictLogServiceHost(t);
+  await setNotaryPageState(t.env,t.tid,{logId:null,...(tombstone.log_id ? {lost:tombstone.log_id} : {})});
+  invalidateNotaryPage(t.tid);
   await t.env.ACCOUNTS.prepare(`UPDATE tendrils SET reserved = 0, host_data_deleted_at = ?, host_bytes = ? WHERE id = ?`)
     .bind(tombstone.host_data_deleted_at, bytes, t.tid).run();
   notifyGrantedAgents(t, 'page-lifecycle', { lifecycle: 'host_data_deleted' });
@@ -263,7 +267,7 @@ export async function handleLifecycle(t: Tendril, req: Request, url: URL): Promi
   if (url.pathname === '/lifecycle/purge') return purge(t, body);
   if (url.pathname === '/lifecycle/restore') return json({ id: t.tid, ...restoreLocal(t, typeof body.by === 'string' ? body.by.slice(0, 120) : 'owner') });
   if (url.pathname === '/lifecycle/keep') return json(await keepLocal(t, typeof body.by === 'string' ? body.by.slice(0, 120) : 'owner'));
-  if (url.pathname === '/lifecycle/start-over') return json(startOver(t, typeof body.by === 'string' ? body.by.slice(0, 120) : 'owner'));
+  if (url.pathname === '/lifecycle/start-over') return json(await startOver(t, typeof body.by === 'string' ? body.by.slice(0, 120) : 'owner'));
   throw new HttpError(404, 'not_found');
 }
 
@@ -274,7 +278,7 @@ export async function handleLifecycle(t: Tendril, req: Request, url: URL): Promi
  * by its owner (or an agent that manages it) starts a new, empty log. The old log's data is gone
  * from the host; a device that kept it keeps its own copy.
  */
-function startOver(t: Tendril, by: string): { id: string; startedOver: true; abandonedLogId: string; lifecycle: 'active' } {
+async function startOver(t: Tendril, by: string): Promise<{ id: string; startedOver: true; abandonedLogId: string; lifecycle: 'active' }> {
   if (isArchived(t)) throw new HttpError(409, 'page_archived', 'Restore the page before starting it over');
   const abandoned = t.transaction(() => {
     const logId = abandonLostLog(t);
@@ -286,6 +290,7 @@ function startOver(t: Tendril, by: string): { id: string; startedOver: true; aba
   if (abandoned === null) throw new HttpError(409, 'nothing_to_start_over', 'This page is not waiting for a lost log to be restored');
   t.ctx.waitUntil(t.env.ACCOUNTS.prepare('UPDATE tendrils SET host_data_deleted_at = NULL WHERE id = ?').bind(t.tid).run()
     .then(() => undefined, () => undefined));
+  await setNotaryPageState(t.env,t.tid,{logId:null,deleted:abandoned});
   notifyGrantedAgents(t, 'page-lifecycle', { lifecycle: 'active', reseed: 'none', startedOver: true });
   return { id: t.tid, startedOver: true, abandonedLogId: abandoned, lifecycle: 'active' };
 }

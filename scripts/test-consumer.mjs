@@ -28,6 +28,10 @@ try {
   const core = JSON.parse(readFileSync(join(directory, 'node_modules/@tendriller/core/package.json')));
   const runtime = JSON.parse(readFileSync(join(directory, 'node_modules/@tendriller/runtime/package.json')));
   const engine = JSON.parse(readFileSync(join(directory, 'node_modules/@tendriller/engine/package.json')));
+  for (const [alias, file] of [['do-quotas-and-d1-offload', '0031_do_quotas_and_d1_offload.sql'], ['stateless-notary-log', '0032_stateless_notary_log.sql']]) {
+    assert.equal(engine.exports[`./${alias}-schema`], `./migrations/${file}`);
+    assert.deepEqual(readFileSync(join(directory, 'node_modules/@tendriller/engine/migrations', file)), readFileSync(join(root, 'server/migrations', file)));
+  }
   assert.equal(core.dependencies, undefined); assert.equal(runtime.dependencies, undefined);
   assert.deepEqual(engine.dependencies, { '@cloudflare/workers-types': workersTypes.version });
   assert.deepEqual(engine.peerDependencies, { '@tendriller/core': CORE_RELEASE });
@@ -217,7 +221,7 @@ application.inspectRecovery();
 operation.applied();
 `);
   writeFileSync(join(directory, 'worker.mts'), `
-import worker, {AdmissionS21, TendrilS21, AgentHubS21} from '@tendriller/engine';
+import worker, {Admission, AdmissionS21, TendrilS21, AgentHubS21} from '@tendriller/engine';
 void AgentHubS21;
 import {initializeTestService, createTestPage} from '@tendriller/engine/testing';
 void initializeTestService([{name:'empty.sql',queries:[]}]);
@@ -226,7 +230,7 @@ async function test() {
   await page.api('GET', ''); await page.asset('page.mjs'); await page.restart();
 }
 void test;
-export {AdmissionS21, TendrilS21};
+export {Admission, AdmissionS21, TendrilS21};
 export default {
   fetch(request, env, context) { return worker.fetch(request, env, context); },
   scheduled(event, env, context) { return worker.scheduled(event, env, context); },

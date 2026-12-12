@@ -1,0 +1,278 @@
+import { env } from 'cloudflare:workers';
+import { expect, it, vi } from 'vitest';
+import {
+  connectLogService,
+  LOG_SIGNAL_PROTOCOL,
+  decodeLogWire,
+  encodeLogWire,
+  createLog,
+  createLogIdentity,
+  groupEpoch,
+  generateEpochKey,
+  sealGroupLockbox,
+  LogSession,
+  publishCheckpointClaim,
+  signHostRequest,
+} from '@chronolog/peer-session/log-service';
+import { createAuthorityFact } from '@chronolog/peer-session';
+import { computeCasHash, encodeCasNode } from '@chronolog/peer-session/kernel';
+import { route } from '../src/router';
+import { createPureR2LogStore } from '../src/notary-log';
+import type { Env } from '../src/env';
+import { create, inDO, req } from './helpers';
+
+it('serves complete signed notary RPCs without obtaining a page DO stub', async () => {
+  const h = await create(),
+    owner = createLogIdentity({ accountId: h.account! });
+  const group = 'a'.repeat(64),
+    key = generateEpochKey();
+  const { logId, domains } = await createLog(connectLogService(`${h.page_url}_tendril/log`, { fetch: req }), {
+    creator: owner,
+    watermarkLagMs: 0,
+    initialGroups: [groupEpoch(group, key)],
+    domains: [{ domain: 'feed', label: 'public', isDefaultDomain: true, topics: ['feed'], order: 'arrival' }],
+  });
+  const get = vi.fn(() => {
+    throw Error('A notary RPC woke the page DO');
+  });
+  const e = { ...env, TENDRIL: { get, idFromName: (id: string) => id } } as unknown as Env;
+  const base = new URL('/_tendril/log', h.page_url).href;
+  const calls = new Set<string>();
+  const host = connectLogService(base, {
+    webSocket: false,
+    fetch: (url, init) => {
+      calls.add(new URL(url).pathname.split('/').pop()!);
+      return route(new Request(url, init), e);
+    },
+  });
+  expect((await host.info()).notaryPublicKeyHex).toMatch(/^[a-f0-9]+$/);
+  expect((await host.genesisOf(logId)).logId).toBe(logId);
+  expect((await host.boot({ logId })).genesis.logId).toBe(logId);
+  const topic = { hash: 'n'.repeat(64), reduce: () => ({ state: [] }) };
+  const session = new LogSession({
+    logId,
+    host,
+    identity: owner,
+    domains,
+    programs: [topic],
+    initialBindings: [{ domain: 'feed', topic: 'feed', programHash: topic.hash, initialState: [] }],
+  });
+  const fact = async (n: number) =>
+    (await session.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { n } })).fact;
+  expect((await host.submitEntry(logId, { domain: 'feed', publicFact: await fact(1) })).ok).toBe(true);
+  expect((await host.submitEntries(logId, { domain: 'feed', items: [{ publicFact: await fact(2) }] }))[0]?.ok).toBe(true);
+  expect(
+    (
+      await host.submitAuthorityFact(
+        logId,
+        createAuthorityFact({
+          logId,
+          author: owner,
+          authorTimeMs: Date.now(),
+          assertions: [{ relation: 'open_roles', roles: ['reader'] }],
+        }),
+      )
+    ).ok,
+  ).toBe(true);
+  expect((await host.pullAfter(logId, 'feed', 0)).entries).toHaveLength(2);
+  const data = new Uint8Array([5, 6, 7]),
+    hash = computeCasHash(data, []),
+    encoded = encodeCasNode(data, []);
+  const auth = { logId, signer: owner, issuedAtMs: Date.now() };
+  expect(
+    await host.putContent(
+      signHostRequest({
+        ...auth,
+        action: 'put_content',
+        body: { nodes: [{ hash, encoded, partition: 'public' as const }], roots: [hash] },
+      }),
+    ),
+  ).toMatchObject({ stored: 1 });
+  expect((await host.getContent(logId, [hash])).nodes[0]?.encoded).toEqual(encoded);
+  const throughMs = (await host.boot({ logId })).throughMs;
+  await publishCheckpointClaim(host, logId, {
+    domain: 'feed',
+    throughMs,
+    authorityThroughMs: throughMs,
+    stateRoot: hash,
+    signer: owner,
+  });
+  expect((await host.getLatestCheckpoint(logId, 'feed'))?.stateRoot).toBe(hash);
+  const box = await sealGroupLockbox({
+    logId,
+    group,
+    epoch: 1,
+    epochKey: key,
+    recipientPublicKeyHex: owner.publicKeyHex,
+    recipientWrapPublicKey: owner.wrapPublicKey,
+  });
+  expect(
+    (await host.storeLockboxes(logId, signHostRequest({ ...auth, action: 'store_lockboxes', body: { lockboxes: [box] } })))
+      .ok,
+  ).toBe(true);
+  expect((await host.fetchLockbox(logId, group, 1, owner.publicKeyHex))?.recipientHex).toBe(owner.publicKeyHex);
+  expect(
+    await host.listLockboxes(
+      logId,
+      signHostRequest({ ...auth, action: 'list_lockboxes', body: { recipientHex: owner.publicKeyHex } }),
+    ),
+  ).toHaveLength(1);
+  expect(
+    await host.lockboxPresence(logId, signHostRequest({ ...auth, action: 'lockbox_presence', body: { epochs: [] } })),
+  ).toEqual([]);
+  expect([...calls].sort()).toEqual(
+    [
+      'boot',
+      'fetchLockbox',
+      'genesisOf',
+      'getContent',
+      'getLatestCheckpoint',
+      'info',
+      'listLockboxes',
+      'lockboxPresence',
+      'publishCheckpoint',
+      'pullAfter',
+      'putContent',
+      'storeLockboxes',
+      'submitAuthorityFact',
+      'submitEntries',
+      'submitEntry',
+    ].sort(),
+  );
+  expect(get).toHaveBeenCalledTimes(0);
+  expect(await inDO(h.id, (t) => t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM log_store')!.n)).toBe(0);
+});
+
+it('publishes one atomic snapshot across concurrent R2 writers', async () => {
+  const a = createPureR2LogStore(env, 'cas-test'),
+    b = createPureR2LogStore(env, 'cas-test');
+  const next = Uint8Array.of(1);
+  const won = await Promise.all(
+    [a, b].map((s, i) =>
+      s.conditionalBatch!({ key: 'head', expected: null }, [
+        { key: 'head', value: next },
+        { key: `value/${i}`, value: next },
+      ]),
+    ),
+  );
+  expect(won.filter(Boolean)).toHaveLength(1);
+  expect(await a.keys!('value/')).toEqual([`value/${won.indexOf(true)}`]);
+});
+
+it('pushes one post-commit notice only to the live room, with no SQLite log writes', async () => {
+  const h = await create(),
+    owner = createLogIdentity({ accountId: h.account! });
+  const host = connectLogService(`${h.page_url}_tendril/log`, { fetch: req });
+  const { logId } = await createLog(host, { creator: owner });
+  const answer = await req(`${h.page_url}_tendril/log/signals`, {
+    headers: { Upgrade: 'websocket', 'Sec-WebSocket-Protocol': LOG_SIGNAL_PROTOCOL },
+  });
+  expect(answer.status).toBe(101);
+  const ws = answer.webSocket!;
+  ws.accept();
+  const frame = () =>
+    new Promise<{ signals: { topic: string }[] }>((resolve) =>
+      ws.addEventListener('message', (ev) => resolve(decodeLogWire(String(ev.data)) as { signals: { topic: string }[] }), {
+        once: true,
+      }),
+    );
+  const ready = frame();
+  ws.send(encodeLogWire(signHostRequest({ logId, signer: owner, action: 'signal_poll', issuedAtMs: Date.now(), body: {} })));
+  await ready;
+  try {
+    await inDO(h.id, (t) => {
+      for (const op of ['INSERT', 'UPDATE', 'DELETE'])
+        t.db.run(
+          `CREATE TRIGGER forbid_log_${op} BEFORE ${op} ON log_store BEGIN SELECT RAISE(ABORT,'unexpected SQLite log write'); END`,
+        );
+    });
+    const received = frame(),
+      paths: string[] = [];
+    const get = vi.fn((id: DurableObjectId) => ({
+      fetch: (url: string, init: RequestInit) => {
+        paths.push(new URL(url).pathname);
+        return env.TENDRIL.get(id).fetch(url, init);
+      },
+    }));
+    const e = { ...env, TENDRIL: { get, idFromName: (id: string) => env.TENDRIL.idFromName(id) } } as unknown as Env;
+    const api = connectLogService(new URL('/_tendril/log', h.page_url).href, {
+      webSocket: false,
+      fetch: (url, init) => route(new Request(url, init), e),
+    });
+    expect(
+      (
+        await api.submitAuthorityFact(
+          logId,
+          createAuthorityFact({
+            logId,
+            author: owner,
+            authorTimeMs: Date.now(),
+            assertions: [{ relation: 'open_roles', roles: ['reader'] }],
+          }),
+        )
+      ).ok,
+    ).toBe(true);
+    expect((await received).signals.map((s) => s.topic)).toEqual(['$log']);
+    expect(paths).toEqual(['/log/push-signal']);
+  } finally {
+    ws.close();
+  }
+});
+
+it('preserves authenticated read nonces and shares durable guest budgets across fact and content RPCs', async () => {
+  const h = await create(),
+    owner = createLogIdentity({ accountId: h.account! }),
+    guest = createLogIdentity();
+  const host = connectLogService(`${h.page_url}_tendril/log`, { fetch: req });
+  const { logId, domains } = await createLog(host, {
+    creator: owner,
+    domains: [{ domain: 'feed', topics: ['feed'], label: 'public', order: 'arrival', isDefaultDomain: true }],
+    initialAuthority: [
+      {
+        relation: 'guest_writes',
+        guestWrites: { who: 'anyone', topics: null, limits: { windowMs: 3600_000, perKey: 2, perLog: 10, perAccount: 2 } },
+      },
+    ],
+  });
+  const proof = signHostRequest({
+    logId,
+    signer: owner,
+    action: 'list_lockboxes',
+    issuedAtMs: Date.now(),
+    body: { recipientHex: owner.publicKeyHex },
+  });
+  expect(await host.listLockboxes(logId, proof)).toEqual([]);
+  await expect(host.listLockboxes(logId, proof)).rejects.toThrow(/REQUEST_REPLAYED/u);
+  const prog = { hash: 'n'.repeat(64), reduce: () => ({ state: [] }) };
+  const session = new LogSession({
+    logId,
+    identity: guest,
+    host,
+    domains,
+    programs: [prog],
+    initialBindings: [{ domain: 'feed', topic: 'feed', programHash: prog.hash, initialState: [] }],
+  });
+  const item = async (n: number) => ({
+    publicFact: (await session.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { n } })).fact,
+  });
+  const first = await item(1);
+  expect((await host.submitEntry(logId, { domain: 'feed', ...first })).ok).toBe(true);
+  const data = Uint8Array.of(9),
+    hash = computeCasHash(data, []);
+  const upload = () =>
+    host.putContent(
+      signHostRequest({
+        logId,
+        signer: guest,
+        issuedAtMs: Date.now(),
+        action: 'put_content',
+        body: { roots: [hash], nodes: [{ hash, encoded: encodeCasNode(data, []), partition: 'public' as const }] },
+      }),
+    );
+  expect(await upload()).toMatchObject({ stored: 1 });
+  expect(await host.submitEntries(logId, { domain: 'feed', items: [first, await item(2)] })).toMatchObject([
+    { ok: true },
+    { ok: false, code: 'INGRESS_RATE_LIMITED' },
+  ]);
+  await expect(upload()).rejects.toThrow(/CONTENT_RATE_LIMITED/u);
+});

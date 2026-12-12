@@ -292,7 +292,7 @@ export function privateReleaseHistory(app, { group = 'default', branch = 'main' 
         if (part.input.command === 'unpublish') revision = 0;
         else if (part.input.command === 'publish') {
           revision += 1;
-          out.push({ ...part.input.release, revision, publishedAtMs: command.authorTimeMs ?? command.statementTimeMs });
+          out.push({ ...part.input.release, revision, publishedAtMs: command.authorTimeMs ?? command.receivedAtMs });
         }
       }
     }

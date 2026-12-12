@@ -1,15 +1,15 @@
 // Device-local history. The branch and all owned payloads change together.
 // No snapshot, label, file content or keystroke is written to a shared topic.
+import {
+  encodeGuiCheckpoint as encode, decodeGuiCheckpoint as decodePoint, guiFingerprint as fingerprint,
+} from '@tendriller/kit/helpers/gui-runtime';
+
 const MiB = 1024 * 1024;
-const maxFrame = 32 * MiB;
 const maxBytes = 64 * MiB;
 const maxEntries = 48;
 const maxBranches = 24;
-const hex = bytes => Array.from(new Uint8Array(bytes), x => x.toString(16).padStart(2, '0')).join('');
-
-export async function fingerprint(bytes) {
-  return hex(await crypto.subtle.digest('SHA-256', bytes));
-}
+const maxRecoveries = 8;
+export { encode, decodePoint, fingerprint };
 
 const read = request => new Promise((resolve, reject) => {
   request.onsuccess = () => resolve(request.result);
@@ -33,18 +33,6 @@ async function transact(db, mode, task) {
   }
 }
 
-async function encode(bytes) {
-  if (!(bytes instanceof Uint8Array) || bytes.length < 1 || bytes.length > maxFrame)
-    throw Error('Unsupported checkpoint size.');
-  const digest = await fingerprint(bytes);
-  const raw = new Blob([bytes]);
-  if (bytes.length > 4096 && globalThis.CompressionStream) {
-    const compressed = await new Response(raw.stream().pipeThrough(new CompressionStream('gzip'))).blob();
-    if (compressed.size < raw.size * .95) return {digest, blob: compressed, gzip: true};
-  }
-  return {digest, blob: raw, gzip: false};
-}
-
 export function appSaves(page) {
   let connection;
   const open = () => {
@@ -63,11 +51,11 @@ export function appSaves(page) {
       const all = await transact(await open(), 'readonly', store => read(store.getAll()));
       return all.sort((a,b) => b.updated - a.updated);
     },
-    async save(branch, bytes, label, from, path) {
-      const {blob, gzip, digest} = await encode(bytes);
+    async save(branch, bytes, label, from, path, action, packed) {
+      const {blob, gzip, digest} = packed ?? await encode(bytes);
       const frame = {
         id: crypto.randomUUID(), time: Date.now(), path, parent: from || null,
-        digest, gzip, length: bytes.length, size: blob.size,
+        action, digest, gzip, length: bytes.length, size: blob.size,
         label: String(label || 'Checkpoint').slice(0,100),
       };
       return transact(await open(), 'readwrite', async (store, frames) => {
@@ -77,8 +65,13 @@ export function appSaves(page) {
         const entries = current?.entries || [];
         const last = entries.at(-1);
         if (last?.digest === digest && last.path === path) return current;
-        if (!current && await read(store.count()) >= maxBranches)
-          throw Error('Saved copies are full. Delete an unused copy in the Apps drawer.');
+        if (!current) {
+          const records = await read(store.getAll());
+          const count = records.filter(record => Boolean(record.recovery) === Boolean(branch.recovery)).length;
+          if (count >= (branch.recovery ? maxRecoveries : maxBranches))
+            throw Error(branch.recovery ? 'Recovery copies are full. Open Apps and delete an unused recovery before sharing.' :
+              'Saved copies are full. Delete an unused copy in the Apps drawer.');
+        }
         entries.push(frame);
         let size = (current?.size || 0) + blob.size;
         while (entries.length > maxEntries || size > maxBytes) {
@@ -92,29 +85,23 @@ export function appSaves(page) {
         return next;
       });
     },
+    async verdict(branch, entry, verdict, evidence) {
+      // A late verifier can annotate its own point only. Never replace a
+      // newer head, reinsert an evicted point, or revive a deleted branch.
+      await transact(await open(), 'readwrite', async store => {
+        const record = await read(store.get(branch.id));
+        const point = record?.entries.find(x => x.id === entry.id && x.digest === entry.digest);
+        if (!point?.action) return;
+        point.action.verdict = verdict;
+        if (evidence) point.action.evidence = evidence;
+        store.put(record);
+      });
+    },
     async load(branch, entry, app) {
       if (app.id !== branch.app || app.build !== branch.build || !branch.entries.some(x => x.id === entry.id))
         throw Error('This checkpoint needs its original application build.');
       const blob = await transact(await open(), 'readonly', (_, frames) => read(frames.get(entry.id)));
-      if (!blob || blob.size !== entry.size || entry.length > maxFrame)
-        throw Error('Checkpoint data is missing.');
-      const stream = entry.gzip ? blob.stream().pipeThrough(new DecompressionStream('gzip')) : blob.stream();
-      const bytes = new Uint8Array(entry.length);
-      const reader = stream.getReader();
-      let offset = 0;
-      for (;;) {
-        const {value, done} = await reader.read();
-        if (done) break;
-        if (offset + value.length > bytes.length) {
-          await reader.cancel();
-          throw Error('Invalid checkpoint length.');
-        }
-        bytes.set(value, offset);
-        offset += value.length;
-      }
-      if (offset !== bytes.length || await fingerprint(bytes) !== entry.digest)
-        throw Error('Checkpoint failed its integrity check.');
-      return bytes;
+      return decodePoint(blob,entry);
     },
     async remove(branch) {
       return transact(await open(), 'readwrite', async (store, frames) => {

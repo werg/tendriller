@@ -446,6 +446,7 @@ export function mountUtility(api: RuntimeApi): () => void {
   let lastVoiceRecording = false;
   let lastDockErrorKind: "voice" | "chat" = "voice";
   const applyTalkDockState = (st: TalkDockState) => {
+    talkPill.hidden = Boolean(st.hideTalkPill);
     setData(talkPill, "glow", String(st.glowing));
     setData(talkPill, "recording", String(st.recording));
     setData(talkPill, "working", String(st.working && !st.recording));
@@ -454,7 +455,8 @@ export function mountUtility(api: RuntimeApi): () => void {
     setData(talkBtn, "glow", String(st.glowing));
     // The page cannot take a chat message: the talk button still opens the chat (it explains why); dictation is off.
     setData(talkBtn, "unavailable", String(st.assistantUnavailable));
-    talkBtn.title = st.assistantUnavailable ? "Assistant unavailable on this page" : "Assistant chat";
+    const isCustomChat = Boolean(st.chatTitle && st.chatTitle !== "Assistant");
+    talkBtn.title = st.assistantUnavailable ? "Assistant unavailable on this page" : (isCustomChat ? st.chatTitle : "Assistant chat");
     voiceBtn.disabled = st.assistantUnavailable && !st.recording && !st.working;
     setData(voiceBtn, "recording", String(st.recording));
     setData(voiceBtn, "working", String(st.working && !st.recording));
@@ -469,9 +471,13 @@ export function mountUtility(api: RuntimeApi): () => void {
       voiceBtn.title = st.recording ? "Finish voice input" : "Tap to dictate · Hold to talk";
     }
 
-    talkBadge.hidden = st.unreadCount <= 0;
+    talkBadge.hidden = !st.pingCount && st.unreadCount <= 0;
     if (st.unreadCount > 0) talkBadge.textContent = st.unreadCount > 9 ? "9+" : String(st.unreadCount);
-    talkDot.hidden = st.unreadCount > 0 || (st.presenceStatus !== "online" && st.presenceStatus !== "busy" && !st.wakeActive);
+    if (st.pingCount) {
+      talkBadge.textContent = "@";
+      talkBtn.title += " · " + st.pingCount + " mentions or replies";
+    }
+    talkDot.hidden = !!st.pingCount || st.unreadCount > 0 || (st.presenceStatus !== "online" && st.presenceStatus !== "busy" && !st.wakeActive);
     setData(talkDot, "tone", st.presenceStatus === "busy" ? "busy" : "online");
 
     const showChip = Boolean(st.statusChip) && activeModal !== "chat";
@@ -651,18 +657,18 @@ export function mountUtility(api: RuntimeApi): () => void {
   };
   let updateLater = parseNotice(readSession(updateLaterKey));
   let updateNotice: UpdateNotice | null = null;
-  // A deferred update switches by itself at a safe point while the person is mid-work, so it
-  // starts collapsed: the Page options dot, its accessible name and one polite announcement,
-  // never a card over the page. Only a pinned update (the person must act) expands, with Later.
+  // Show a persistent, dismissible floating toast whenever a new publication is waiting
+  // (deferred or pinned). "Later" (or Escape) collapses it for that version and phase in
+  // this tab session while keeping the Page options dot and menu banner reachable.
   let announcedUpdate = "";
   const renderUpdateCard = () => {
     const putAway = !!updateNotice && !!updateLater
       && updateLater.version === updateNotice.version && updateLater.phase === updateNotice.phase;
-    updateCard.hidden = !updateNotice || updateNotice.phase === "deferred" || putAway;
+    updateCard.hidden = !updateNotice || putAway;
     const key = updateNotice ? `${updateNotice.version}:${updateNotice.phase}` : "";
     if (key && key !== announcedUpdate && !putAway) {
       announce(updateNotice!.phase === "deferred"
-        ? "New version published. It opens when your current work finishes; Page options has Update now."
+        ? `New version published. ${updateCardDetail.textContent}`
         : `New version published. ${updateCardDetail.textContent}`);
     }
     announcedUpdate = key;

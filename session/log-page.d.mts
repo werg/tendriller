@@ -9,7 +9,7 @@ import type {
 /** What the page host tells a device about the page's log. */
 export interface PageLogInfo {
   readonly logId: string | null;
-  readonly sequencerPublicKeyHex: string;
+  readonly notaryPublicKeyHex: string;
   readonly accountId: string | null;
   readonly role: string | null;
   readonly mayCreate?: boolean;
@@ -46,6 +46,8 @@ export interface OpenLogPageOptions {
   readonly fetch?: typeof fetch;
   readonly signal?: AbortSignal;
   readonly syncIntervalMs?: number;
+  /** Receipt-time lag in the genesis of a new log. Reopening retains its existing policy. */
+  readonly watermarkLagMs?: number;
   readonly identity?: LogPrincipalIdentity;
   readonly pageInfo?: () => Promise<PageLogInfo>;
   readonly attest?: (deviceHex: string) => Promise<unknown>;

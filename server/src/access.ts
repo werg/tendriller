@@ -7,7 +7,18 @@ import { readPageSessionCookie } from "./accounts/local-auth";
 import { applyPageSessionRevocation, synchronizePageOwner, pageOwnershipFence } from './page-session-revocation';
 
 export const AGENT_SCOPES = ['host:read', 'host:manage', 'participants:connect', 'control:write', 'publication:write', 'notifications:send'] as const;
+/** Deploy/operator scopes for agent-less or publish-only pages (no participant/chat connection). */
+export const OPERATOR_AGENT_SCOPES = ['host:read', 'host:manage', 'control:write', 'publication:write'] as const;
 export type AgentScope = typeof AGENT_SCOPES[number];
+export type AgentGrantRole = 'participant' | 'operator';
+export function isParticipantGrant(scopes: readonly string[]): boolean {
+  return scopes.includes('participants:connect');
+}
+export function scopesForAgentRole(role: unknown): AgentScope[] {
+  if (role === undefined || role === 'participant') return [...AGENT_SCOPES];
+  if (role === 'operator') return [...OPERATOR_AGENT_SCOPES];
+  throw new HttpError(400, 'invalid_agent_role', 'role must be "participant" or "operator".');
+}
 /** Internal headers the service router (or an agent hub) sets after its D1 grant check. */
 export const AGENT_HEADER = 'x-tendril-agent';
 export const AGENT_SCOPES_HEADER = 'x-tendril-agent-scopes';
@@ -196,7 +207,8 @@ export function participantIdentity(t: Tendril, principal: Principal): { route: 
   return { route: `account:${current.accountId}`, budget: `account:${current.accountId}` };
 }
 
-export async function authenticateLocalPage(t: Tendril, req: Request, link: Link, options?: { bare?: boolean }): Promise<{ principal: PagePrincipal; session: PageSession | null }> {
+export async function authenticateLocalPage(t: Tendril, req: Request, link: Link,
+  options?: { bare?: boolean; keepPublicSession?: boolean }): Promise<{ principal: PagePrincipal; session: PageSession | null }> {
   const session = link.role === "display" ? null : await browserSession(t, req);
   if (options?.bare) {
     if (session?.role === "owner") {
@@ -222,8 +234,10 @@ export async function authenticateLocalPage(t: Tendril, req: Request, link: Link
     linkId: link.id, sessionHash: session?.hash ?? null });
   if (principal) return { principal, session };
   if (link.role !== "display" && t.db.get<boolean>("open_readers", false)) {
-    const openPrincipal = localPagePrincipal(t, { role: "guest", accountId: null, linkId: link.id, sessionHash: null, openPublic: true });
-    if (openPrincipal) return { principal: openPrincipal, session: null };
+    const guest = options?.keepPublicSession && session?.role === "guest" ? session : null;
+    const openPrincipal = localPagePrincipal(t, { role: "guest", accountId: guest?.account_id ?? null,
+      linkId: link.id, sessionHash: guest?.hash ?? null, openPublic: true });
+    if (openPrincipal) return { principal: openPrincipal, session: guest };
   }
   throw new HttpError(401, "unauthorized", "Page sign-in required");
 }

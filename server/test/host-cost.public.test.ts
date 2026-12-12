@@ -51,8 +51,8 @@ describe('host request cost', () => {
       await response.arrayBuffer();
       perRequest.push(router.d1.length);
     }
-    // Cold keyed: named-subdomain miss. Cold bare: page existence. Warm: none.
-    expect(perRequest).toEqual([1, 0, 1, 0]);
+    // Cold keyed: named-subdomain miss and daily quota. Cold bare: page existence. Warm: none.
+    expect(perRequest).toEqual([2, 0, 1, 0]);
 
     const unknown = barePageUrl(env, 'abcdefghijkl');
     router.d1.length = 0; router.objects.length = 0;
@@ -62,7 +62,7 @@ describe('host request cost', () => {
     const unknownKeyed = pageUrl(env, 'abcdefghijkl', 'a'.repeat(26));
     router.d1.length = 0;
     await (await router.fetch(unknownKeyed)).arrayBuffer();
-    expect(router.d1).toHaveLength(0);
+    expect(router.d1).toHaveLength(1); // daily quota check on a cold keyed route
   });
 
   it('answers HTML revalidation before any byte read and renders an unchanged document once', async () => {

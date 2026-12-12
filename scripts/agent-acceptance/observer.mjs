@@ -8,10 +8,10 @@ import { MeasurementError, need, same, at, loadObserverConfig, recordFile, proce
 import { hash, now, checks } from './evidence.mjs';
 import { mcpDiscovery, domainDiscovery } from './discovery.mjs';
 
-/** A page log's writes are final once its sequencer settles them: the sequencer the pinned genesis names, and its takeover clause. */
+/** The pinned genesis identifies the notary that signs receipt times; a receipt alone does not establish finality. */
 function policyEvidence(authority) {
   if (!authority) return null;
-  return { kind: authority.finality.kind, sequencer: authority.finality.sequencer, takeover: authority.finality.takeover };
+  return { ...authority.finality };
 }
 function token(text, value) {
   return text.split(/[^A-Za-z0-9_.:-]+/u).includes(value);

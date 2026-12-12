@@ -47,7 +47,7 @@ async function host(t, { mode = 'open' } = {}) {
       // The host adopts the exact application identity of the retained creation intent.
       const requested = JSON.parse(body);
       const page = { id: PAGE, name: requested.name, page_url: `https://${PAGE}.pages.test/s/${'d'.repeat(26)}/`,
-        application: { id: requested.application.id }, scopes: ['host:read', 'publication:write'] };
+        application: { id: requested.application.id }, scopes: ['host:read', 'publication:write', 'participants:connect'] };
       pages.push(page); return json(201, page);
     }
     if (request.url.startsWith('/api/agent/pages')) {
@@ -121,7 +121,7 @@ export async function openPage(context) {
   let genesis;
   if (existsSync(genesisFile)) genesis = log.decodeLogWire(readFileSync(genesisFile, 'utf8'));
   else {
-    genesis = await log.createLog(host, { creator: identity, domains: [{ domain: 'app', label: 'public', isDefaultDomain: true, topics: ['notes'], order: 'arrival' }] });
+    genesis = await log.createLog(host, { creator: identity, watermarkLagMs: 20, domains: [{ domain: 'app', label: 'public', isDefaultDomain: true, topics: ['notes'], order: 'arrival' }] });
     const cas = new log.ContentAddressedStore({ store });
     const setup = new log.LogSession({ logId: genesis.logId, identity, host, domains: genesis.domains, modules: { cas, sandbox: new log.QuickJsSandbox() } });
     await setup.bootFromHost();
@@ -129,7 +129,7 @@ export async function openPage(context) {
     if (!(await setup.bindTopic({ domain: 'app', topic: 'notes', module, initialState: { notes: [] } })).ok) throw Error('FIXTURE_BIND_FAILED');
     writeFileSync(genesisFile, log.encodeLogWire(genesis), { mode: 0o600 });
   }
-  const app = await log.LogApplicationSession.open({ genesis, identity, host, store, syncIntervalMs: 0 });
+  const app = await log.LogApplicationSession.open({ genesis, identity, host, store, syncIntervalMs: 50 });
   await app.sync();
   const extensions = pageOwnerExtensions(app, { definition });
   context.report({ state: 'fixture_opened', hostPage: context.host.base });

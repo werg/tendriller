@@ -32,7 +32,10 @@ test('checked-in Wrangler configs carry no runtime ID; the generated deploy conf
 
 test('every Worker config binds exactly the live, exported Durable Object classes; every other migrated class is deleted and unexported', async () => {
   const entry = readFileSync(new URL('../../server/src/index.ts', import.meta.url), 'utf8');
-  const exported = new Set([...entry.matchAll(/^export \{ (\w+)(?: as (\w+))? \}/gm)].map(match => match[2] ?? match[1]));
+  const exported = new Set([...entry.matchAll(/^export \{ ([^}]+) \} from/gm)].flatMap(([, names]) =>
+    names.split(',').map(name => name.trim().split(/\s+as\s+/).at(-1))));
+  // Admission is also a public API export; it is not an additional migrated class.
+  assert.ok(exported.delete('Admission'), 'the packaged Worker keeps its unversioned Admission export');
   // The Worker exports the classes named for its storage revision, and the engine package declares them
   // (the local dev host and branch previews bind the same names)
   assert.deepEqual([...exported].sort(), Object.values(durableObjectClasses(await requiredStorageSchema())).sort());

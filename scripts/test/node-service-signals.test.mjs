@@ -18,7 +18,7 @@ test('the Node service pushes notices of new facts on its signal socket: a reade
   const host = log.connectLogService(`${server.url}/log`, { fetch: counted });
   try {
     const owner = log.createLogIdentity(), bob = log.createLogIdentity();
-    const genesis = await log.createLog(host, { creator: owner, domains: [{ domain: 'notes', label: 'public', isDefaultDomain: true, topics: ['notes'], order: 'arrival' }] });
+    const genesis = await log.createLog(host, { creator: owner, watermarkLagMs: 20, domains: [{ domain: 'notes', label: 'public', isDefaultDomain: true, topics: ['notes'], order: 'arrival' }] });
     const cas = new log.ContentAddressedStore({ store: new MemoryBytesStore() });
     const setup = new log.LogSession({ logId: genesis.logId, identity: owner, host, domains: genesis.domains, modules: { cas, sandbox: new log.QuickJsSandbox() } });
     await setup.bootFromHost();
@@ -42,13 +42,22 @@ test('the Node service pushes notices of new facts on its signal socket: a reade
       assert.equal(delivered?.payload, 'up');
       assert.equal(delivered.authorId, owner.publicKeyHex, 'The service names the authenticated sender');
       const settledAtB = n => poll(() => b.topic('notes').length, n);
-      await (await a.write('notes', 'add', { text: 'pushed' })).finalized();
+      const write = async text => {
+        const op = await a.write('notes', 'add', { text });
+        // Both readers have deliberately slow idle timers. Only the writer advances its
+        // watermark explicitly; the other device must still learn the write by push.
+        await a.sync();
+        await sleep(genesis.watermarkLagMs + 1);
+        await a.sync();
+        await op.finalized({ signal: AbortSignal.timeout(5000) });
+      };
+      await write('pushed');
       await settledAtB(1);
       // Quiet while nothing settles: no timer pulls
       const before = pulls;
       await sleep(500);
       assert.equal(pulls, before, 'A reader with an open signal socket does not poll');
-      await (await a.write('notes', 'add', { text: 'again' })).finalized();
+      await write('again');
       await settledAtB(2);
     } finally { await a.close(); await b.close(); }
   } finally { await server.close(); }
@@ -76,4 +85,37 @@ test('the Node signal socket refuses a missing protocol and an unsigned watch', 
     assert.equal(answer.code, 1008);
     assert.match(answer.frames[0], /error/);
   } finally { await server.close(); }
+});
+
+test('a bystander signal socket skips device-addressed setup in catch-up and live traffic', {timeout:20000}, async t=>{
+  const server=await createNodeLogServiceServer({port:0,host:'127.0.0.1'});
+  t.after(()=>server.close());
+  const host=log.connectLogService(server.url+'/log');
+  const [owner,bob,observer]=Array.from({length:3},()=>log.createLogIdentity());
+  const genesis=await log.createLog(host,{creator:owner,domains:[{domain:'notes',label:'public',isDefaultDomain:true,topics:['notes'],order:'arrival'}]});
+  const open=identity=>log.LogApplicationSession.open({genesis,identity,host,store:new MemoryBytesStore(),syncIntervalMs:600000});
+  const a=await open(owner);
+  try {
+    await a.sync();
+    for(const peer of [bob,observer]) await a.admitMember({principalHex:peer.publicKeyHex,role:'writer'});
+    await a.signals.send('setup','catch-up',{to:bob.publicKeyHex});
+    const receivers=await Promise.all([bob,observer].map(open));
+    try {
+      const stop=new AbortController();
+      const captures=receivers.map(app=>{
+        const wire=[];
+        const watching=app.session.watchSignals({},batch=>wire.push(...batch.signals.map(s=>s.topic)),stop.signal).catch(e=>{if(!stop.signal.aborted)throw e});
+        return {wire,watching};
+      });
+      try {
+        await a.signals.send('barrier','ready');
+        for(const c of captures)await poll(()=>c.wire.includes('barrier'),true);
+        await a.signals.send('setup','live',{to:bob.publicKeyHex});
+        await a.signals.send('done','done');
+        for(const c of captures)await poll(()=>c.wire.includes('done'),true);
+        assert.equal(captures[0].wire.filter(t=>t==='setup').length,2);
+        assert.equal(captures[1].wire.filter(t=>t==='setup').length,0,'bystander must receive zero directed frames on the wire');
+      } finally {stop.abort();await Promise.all(captures.map(c=>c.watching));}
+    } finally {await Promise.all(receivers.map(app=>app.close()));}
+  } finally {await a.close();}
 });

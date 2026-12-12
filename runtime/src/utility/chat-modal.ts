@@ -9,6 +9,7 @@ import type {
 import { createChatFeed } from "../../../session/chat-feed.mjs";
 import type { ChatFeed, ChatFeedSnapshot, ChatReadiness } from "../../../session/chat-feed.mjs";
 import { btn, clearChildren, el, handleColor, iconEl, renderMentionText, setData } from "./dom";
+import { addressedDraft, roomThreads, codeBlock, proposalLocation, renderRoomText, roomAgentTarget, roomCopy, roomDay, roomExcerpt, roomReactions } from "./group-chat";
 
 type VoiceModule = typeof import("../voice/index");
 type VoiceAdapter = ReturnType<VoiceModule["createVoice"]>;
@@ -17,6 +18,7 @@ const LANGUAGES = [
   ["en-US", "English"], ["de-DE", "Deutsch"], ["fr-FR", "Français"],
   ["es-ES", "Español"], ["it-IT", "Italiano"], ["nl-NL", "Nederlands"], ["pl-PL", "Polski"],
 ] as const;
+let chatModalSequence = 0;
 
 const STATUS_LABELS: Record<NonNullable<RuntimeChatMessage["status"]>, string> = {
   sending: "Sending…",
@@ -48,6 +50,7 @@ function normalizeKeyHex(raw: string | null | undefined): string | null {
 
 export interface TalkDockState {
   unreadCount: number;
+  pingCount?: number;
   glowing: boolean;
   recording: boolean;
   working: boolean;
@@ -61,6 +64,10 @@ export interface TalkDockState {
   talkBackAndWake: boolean;
   /** The page cannot take a chat message (no `agentMessage` command or chat topic binding); dictation is disabled. */
   assistantUnavailable: boolean;
+  /** True when the page has no chat enabled (no chat provider, no ready built-in pipe, and no conversational agents). */
+  hideTalkPill: boolean;
+  /** Human-friendly label for the floating chat button (e.g., "Room Chat" or "Assistant chat"). */
+  chatTitle: string;
 }
 
 export interface ChatModalController {
@@ -148,24 +155,35 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   };
 
   const waitingForKeys = "Waiting for the page key. Keep a device or agent that holds the key online. You can keep typing while you wait.";
-  const pageSendBlock = (): string | null => {
+  const pageSendBlockInfo = (): { message: string; signInUrl?: string } | null => {
     // A custom provider owns its own authorization. The built-in feed writes
     // data on this device and must not confuse control-log authoring with data access.
     if (!api.application?.available || api.chat?.hasProvider) return null;
     const status = api.application.backend.status;
     if (!status) return null;
-    if (status.phase === "closed") return "This page connection closed. Reopen the page before sending. Your draft stays here.";
+    if (status.phase === "closed") return { message: "This page connection closed. Reopen the page before sending. Your draft stays here." };
     const keyState = "keyState" in status ? status.keyState : undefined;
-    if (status.phase === "awaiting-keys" || keyState === "pending-unseal" || keyState === "missing-keys") return waitingForKeys;
+    if (status.phase === "awaiting-keys" || keyState === "pending-unseal" || keyState === "missing-keys") return { message: waitingForKeys };
     if (keyState === "missing-lockbox") {
       const progress = status.connectedPeers === 0 ? " No page device or agent is connected to this browser yet." : "";
-      return `Waiting for this browser to join. Keep an admitted device or the page’s agent online to approve it and share the key.${progress} You can keep typing while you wait.`;
+      return { message: `Waiting for this browser to join. Keep an admitted device or the page’s agent online to approve it and share the key.${progress} You can keep typing while you wait.` };
     }
     const canAuthorData = "canAuthorData" in status ? status.canAuthorData : status.canAuthor;
-    if (canAuthorData === false) return "This browser cannot send messages with its current page access. Check Devices & access. Your draft stays here.";
+    if (canAuthorData === false) {
+      const viewerRole = rosterSnap().viewer?.role;
+      const isAnonymousGuest = viewerRole === "guest" || (status as { openPublic?: boolean }).openPublic === true;
+      const signInUrl = api.local?.signInUrl;
+      if (isAnonymousGuest && typeof signInUrl === "string" && /^(?:https?:\/\/|\/)/i.test(signInUrl)) {
+        return { message: "Sign in to send messages on this page. Your draft stays here.", signInUrl };
+      }
+      return { message: "This browser cannot send messages with its current page access. Check Devices & access. Your draft stays here." };
+    }
     return null;
   };
+  const pageSendBlock = (): string | null => pageSendBlockInfo()?.message ?? null;
   const canAutoSendVoice = () => autoSendVoice && !assistantBlocked() && !pageSendBlock()
+    && !(api.chat?.hasProvider && chatSnap()?.composerNotice?.disableComposer)
+    && !(roomGroup() && (threadRoot || conversation || replyDraft || roomAgentTarget(textarea.value)))
     && Boolean(api.chat?.hasProvider || api.application?.available);
   let offPageStatus = () => {};
 
@@ -281,6 +299,20 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   let localTarget: string | null | "*" = null;
   let localUserHandle = "you";
   let sessionFeedStarted = false;
+  let threadRoot: string | null = null;
+  let conversation: "cloud" | "local" | null = null;
+  let threads = roomThreads([]);
+  let replyDraft: RuntimeChatMessage | null = null;
+  let roomPending: RuntimeChatMessage | null = null;
+  let roomPendingBase = new Set<string>();
+  let lastRoomMessages: ReadonlySet<string> | null = null;
+  let unreadInView = 0;
+  let reactionPicker: string | null = null;
+  const reacting = new Set<string>();
+  const applying = new Set<string>();
+  const applied = new Set<string>();
+  const reviewing = new Map<string, HTMLDetailsElement>();
+  const roomRows = new Map<string, HTMLElement>();
 
   // Mention autocomplete state
   type MentionCandidate = { handle: string; kind: "agent" | "person" | "all"; badge?: string; meta?: string };
@@ -290,6 +322,11 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
 
   const rosterSnap = () => api.agents?.snapshot?.() ?? { primary_agent_id: null, agents: [], live: {} };
   const chatSnap = () => api.chat?.snapshot?.() ?? null;
+  const roomGroup = () => chatSnap()?.group;
+  const acceptsImages = () => {
+    const group = roomGroup();
+    return !group || group.attachments === true;
+  };
 
   const currentUserHandle = () => {
     const fromStore = chatSnap()?.userHandle;
@@ -314,7 +351,12 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
 
   const effectiveMessages = (): readonly RuntimeChatMessage[] => {
     const snap = chatSnap();
-    if (snap && (snap.connected || snap.messages.length > 0)) return snap.messages;
+    if (snap && (snap.connected || snap.messages.length > 0)) {
+      const pending = roomPending;
+      if (snap.group && pending && !snap.messages.some(msg => !roomPendingBase.has(msg.id) && msg.isSelf &&
+          msg.text === pending.text && msg.replyTo === pending.replyTo)) return [...snap.messages, pending];
+      return snap.messages;
+    }
     const merged = [...sessionMessages];
     for (const item of optimistic.values()) {
       if (!merged.some(m => m.id === item.id)) merged.push(item);
@@ -388,8 +430,14 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
       : (willSend ? "Listening… tap mic to send" : "Dictating… tap mic to review");
     else if (work) statusChip = voiceDetail || "Transcribing…";
     else if (wakeActive) statusChip = `Wake word: “${wakePhrase}”`;
+    const blocked = assistantBlocked();
+    const hasProvider = Boolean(api.chat?.hasProvider);
+    const hasAgents = rosterSnap().agents.length > 0;
+    const hideTalkPill = blocked && !hasProvider && !hasAgents && !rec && !work && !wakeActive;
+    const chatTitle = chatSnap()?.title || "Assistant";
     return {
       unreadCount: unread,
+      pingCount: chatSnap()?.pingIds?.length,
       glowing: !isOpen && unread > 0,
       recording: rec,
       working: work,
@@ -401,7 +449,9 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
       errorMessage: voiceError,
       errorKind: captureState === "error" ? "voice" : errorKind,
       talkBackAndWake: Boolean(autoSpeak && (keepWakeAfterSpeech || pendingWakeArm || wakeActive)),
-      assistantUnavailable: assistantBlocked(),
+      assistantUnavailable: blocked,
+      hideTalkPill,
+      chatTitle,
     };
   };
 
@@ -556,8 +606,16 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
 
   // Feed
   const feed = el("div", undefined, "chat-feed");
+  const scrollChatToLatest = () => { feed.scrollTop = feed.scrollHeight; };
   feed.setAttribute("role", "log");
   feed.setAttribute("aria-live", "polite");
+  feed.setAttribute("aria-label", "Conversation");
+  const roomNav = el("div", undefined, "room-nav");
+  roomNav.hidden = true;
+  const jumpLatest = btn("Jump to latest", "room-text-button room-latest");
+  roomNav.append(jumpLatest);
+  const roomAnnounce = el("div", undefined, "room-sr-only");
+  roomAnnounce.setAttribute("role", "status");
 
   // Agent activity backchannel
   const activityDetails = el("details", undefined, "chat-activity");
@@ -591,10 +649,56 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   pageSendNotice.hidden = true;
   pageSendNotice.setAttribute("role", "status");
   pageSendNotice.setAttribute("data-chat-page-access", "true");
+  const pageSendNoticeText = el("span");
+  const pageSendNoticeLink = el("a", "", "btn sm primary");
+  pageSendNoticeLink.hidden = true;
+  pageSendNoticeLink.target = "_top";
+  pageSendNoticeLink.rel = "noopener";
+  pageSendNotice.append(pageSendNoticeText, pageSendNoticeLink);
+  const providerNotice = el("div", undefined, "chat-status");
+  providerNotice.hidden = true;
+  providerNotice.setAttribute("role", "status");
+  providerNotice.setAttribute("data-chat-provider-notice", "true");
+  const providerNoticeText = el("span");
+  const providerNoticeLink = el("a", "", "btn sm primary");
+  providerNoticeLink.hidden = true;
+  providerNoticeLink.target = "_top";
+  providerNoticeLink.rel = "noopener";
+  providerNotice.append(providerNoticeText, providerNoticeLink);
 
   // Composer (unified, context-adaptive single-action bar — zero dead buttons)
   const composer = el("div", undefined, "chat-composer");
+  const roomBar = el("div", undefined, "room-thread-bar");
+  const backToRoom = btn("← Room", "room-text-button");
+  const threadLabel = el("strong");
+  const pingButton = btn("", "room-text-button room-agent");
+  pingButton.setAttribute("aria-live", "polite");
+  roomBar.append(backToRoom, threadLabel, pingButton);
+  const roomTools = el("div", undefined, "room-tools");
+  roomTools.hidden = true;
+  const cloudBtn = btn("@cloud", "room-text-button room-agent");
+  const localBtn = btn("@local", "room-text-button room-agent");
+  const connectAgentBtn = btn("", "room-text-button room-connect");
+  connectAgentBtn.append(iconEl("agents"), el("span", "Connect your agent"));
+  roomTools.append(cloudBtn, localBtn, connectAgentBtn);
+  const routeNotice = el("p", undefined, "room-route-notice");
+  routeNotice.hidden = true;
+  routeNotice.setAttribute("role", "status");
+  const replyTray = el("div", undefined, "room-reply-tray");
+  replyTray.hidden = true;
+  const replyLabel = el("strong");
+  const replyExcerpt = el("span");
+  const replyCopy = el("div");
+  replyCopy.append(replyLabel, replyExcerpt);
+  const cancelReply = btn("", "room-text-button");
+  cancelReply.setAttribute("aria-label", "Cancel reply");
+  cancelReply.append(iconEl("close"));
+  replyTray.append(replyCopy, cancelReply);
+  const roomActionNotice = el("div", undefined, "room-action-notice");
+  roomActionNotice.hidden = true;
+  roomActionNotice.setAttribute("role", "status");
   const mentionMenu = el("div", undefined, "mention-menu");
+  mentionMenu.id = `chat-mentions-${++chatModalSequence}`;
   mentionMenu.setAttribute("role", "listbox");
   mentionMenu.setAttribute("aria-label", "Mention an agent or person");
   mentionMenu.hidden = true;
@@ -618,6 +722,8 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   textarea.rows = 1; textarea.maxLength = 8000; textarea.value = "";
   textarea.placeholder = "Message or tap mic…";
   textarea.setAttribute("aria-label", "Message");
+  textarea.setAttribute("aria-controls", mentionMenu.id);
+  textarea.setAttribute("aria-autocomplete", "list");
   try {
     const saved = sessionStorage.getItem(draftKey);
     if (saved) textarea.value = saved;
@@ -660,9 +766,10 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   voiceFinishBtn.append(iconEl("send"), el("span", "Send"));
   voiceBar.append(voiceCancelBtn, voiceWaveWrap, voiceUpgradeBtn, voiceFinishBtn);
 
-  composer.append(mentionMenu, pendingAttTray, composerRow, voiceBar);
+  composer.append(mentionMenu, replyTray, pendingAttTray, composerRow, voiceBar, roomTools, routeNotice);
 
-  body.append(voiceOutBar, rosterPanel, configPanel, feed, activityDetails, statusStrip, assistantNotice, pageSendNotice, composer);
+  body.append(voiceOutBar, rosterPanel, configPanel, roomBar, feed, roomNav, roomAnnounce, activityDetails, statusStrip,
+    roomActionNotice, assistantNotice, pageSendNotice, providerNotice, composer);
 
   // ── Voice Engine (Strictly Lazy!) ─────────────────────────────────────
   const clearHandsFree = () => {
@@ -820,7 +927,8 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
           holdRecordingActive = false;
           voiceError = "";
           errorKind = "voice";
-          if (permittedAtFinish !== false && canAutoSendVoice() && !sending) {
+          const needsRouteReview = roomGroup() && roomAgentTarget(trimmed);
+          if (!needsRouteReview && permittedAtFinish !== false && canAutoSendVoice() && !sending) {
             void sendMessage(trimmed, "voice");
           } else {
             restoreDraftWithoutOverwrite(trimmed);
@@ -897,6 +1005,12 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
 
   const startHoldVoice = () => {
     if (disposed) return;
+    const activeProviderNotice = api.chat?.hasProvider ? chatSnap()?.composerNotice : undefined;
+    if (activeProviderNotice?.disableComposer) {
+      if (!isOpen) callbacks.onRequestOpen();
+      renderControls();
+      return;
+    }
     if (assistantBlocked()) { voiceError = assistantSummary(); renderControls(); emitDockState(); return; }
     clearHandsFree();
     voiceError = "";
@@ -1327,7 +1441,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     typeof url === "string" && (/^(?:blob:|https:\/\/)/i.test(url) || /^data:image\/(?:png|jpeg|webp|gif|avif);base64,/i.test(url));
 
   const stageImageFiles = (list: Iterable<File> | FileList | null | undefined) => {
-    if (!list || disposed) return;
+    if (!list || disposed || !acceptsImages()) return;
     let added = 0;
     let rejectedReason = "";
     for (const file of Array.from(list)) {
@@ -1392,7 +1506,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
 
   const sendMessage = async (text: string, via: "text" | "voice") => {
     const trimmed = text.trim();
-    const staged = via === "text" ? [...pendingImages] : [];
+    const staged = via === "text" && acceptsImages() ? [...pendingImages] : [];
     if ((!trimmed && staged.length === 0) || disposed) return;
     if (pageSendBlock()) {
       // Check again at the actual send boundary, including Enter and voice.
@@ -1401,6 +1515,13 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
       if (!isOpen) callbacks.onRequestOpen();
       renderControls();
       emitDockState();
+      return;
+    }
+    const activeProviderNotice = api.chat?.hasProvider ? chatSnap()?.composerNotice : undefined;
+    if (activeProviderNotice?.disableComposer) {
+      if (via === "voice") restoreDraftWithoutOverwrite(trimmed);
+      if (!isOpen) callbacks.onRequestOpen();
+      renderControls();
       return;
     }
     if (assistantBlocked()) {
@@ -1424,7 +1545,10 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     sending = true;
     voiceError = "";
     errorKind = "voice";
-    const messageText = trimmed || (staged.length === 1 ? "Sent an image" : `Sent ${staged.length} images`);
+    const messageText = addressedDraft(trimmed, via === "text" && roomGroup() ? conversation : null) || (staged.length === 1 ? "Sent an image" : `Sent ${staged.length} images`);
+    const group = roomGroup();
+    const reply = group?.replies && via === "text"
+      ? replyDraft ?? effectiveMessages().find(m => m.id === threadRoot) ?? null : null;
     const target = currentTarget();
     const to = parseAddressing(messageText);
     const feed = api.application?.available && !api.chat?.hasProvider ? feedFor() : null;
@@ -1440,6 +1564,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
 
     if (via === "text") {
       textarea.value = "";
+      if (reply) replyDraft = null;
       autoResize();
       try { sessionStorage.removeItem(draftKey); } catch { /* ignore */ }
       if (staged.length > 0) {
@@ -1450,11 +1575,22 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     renderControls();
     try {
       if (api.chat?.hasProvider) {
+        if (group) {
+          roomPendingBase = new Set(chatSnap()?.messages.map(msg => msg.id));
+          roomPending = {
+            id: `pending:${operationId}`, role: "user", text: messageText, isSelf: true,
+            status: "sending", senderHandle: currentUserHandle(), at: Date.now(),
+            ...(reply && { replyTo: reply.id }),
+          };
+          renderMessages();
+          scrollChatToLatest();
+        }
         await api.chat.send({
           text: messageText,
           via,
           target,
           to,
+          ...(reply && { replyTo: reply.id }),
           ...(staged.length > 0 ? { files: staged.map(s => s.file) } : {}),
         });
         for (const item of staged) revokeManagedUrl(item.previewUrl);
@@ -1526,6 +1662,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
         // feed.send already confirmed any operation that was stored despite the error.
         setChatError(formatSendError(err));
         if (trimmed) restoreDraftWithoutOverwrite(trimmed);
+        if (reply && !replyDraft) replyDraft = reply;
         if (staged.length > 0) {
           pendingImages = [...staged, ...pendingImages].slice(0, MAX_PENDING_IMAGES);
           renderPendingAttachments();
@@ -1535,6 +1672,11 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
       }
     } finally {
       sending = false;
+      if (roomPending) {
+        roomPending = null;
+        roomPendingBase.clear();
+        renderMessages();
+      }
       renderControls();
     }
   };
@@ -1544,6 +1686,15 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     const out: MentionCandidate[] = [];
     const seen = new Set<string>();
     const roster = rosterSnap();
+    const group = roomGroup();
+    if (group?.cloud) {
+      seen.add("cloud");
+      out.push({ handle: "cloud", kind: "agent", badge: "Workers AI" });
+    }
+    if (group?.local) {
+      seen.add("local");
+      out.push({ handle: "local", kind: "agent", badge: "Paired agent" });
+    }
     for (const a of roster.agents) {
       const h = a.handle.toLowerCase();
       if (seen.has(h)) continue;
@@ -1571,6 +1722,12 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
       seen.add(selfHandle.toLowerCase());
       out.push({ handle: selfHandle, kind: "person", badge: "You", meta: "Person" });
     }
+    if (group) for (const msg of chatSnap()?.messages ?? []) {
+      const handle = msg.senderHandle;
+      if (!handle || !/^[a-z][a-z0-9_-]{1,31}$/i.test(handle) || seen.has(handle.toLowerCase())) continue;
+      seen.add(handle.toLowerCase());
+      out.push({ handle, kind: msg.role === "agent" ? "agent" : "person" });
+    }
     if (out.length > 1) {
       out.push({ handle: "all", kind: "all", badge: "Broadcast", meta: "Everyone on this page" });
     }
@@ -1581,6 +1738,8 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     mentionMatches = [];
     mentionStart = -1;
     mentionMenu.hidden = true;
+    textarea.removeAttribute?.("aria-activedescendant");
+    textarea.setAttribute("aria-expanded", "false");
     clearChildren(mentionMenu);
   };
 
@@ -1595,6 +1754,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     textarea.setSelectionRange?.(nextPos, nextPos);
     closeMentionMenu();
     autoResize();
+    try { sessionStorage.setItem(draftKey, textarea.value); } catch { /* ignore */ }
     renderControls();
     textarea.focus();
   };
@@ -1605,7 +1765,9 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     const match = /(?:^|\s)@([a-z0-9_-]*)$/i.exec(before);
     if (!match) { closeMentionMenu(); return; }
     const query = (match[1] ?? "").toLowerCase();
-    const candidates = allMentionCandidates().filter(item => item.handle.toLowerCase().startsWith(query));
+    const leading = before.slice(0, caret - (match[1]?.length ?? 0) - 1).trim() === "";
+    const candidates = allMentionCandidates().filter(item => item.handle.toLowerCase().startsWith(query) &&
+      (leading || !((item.handle === "cloud" && roomGroup()?.cloud) || (item.handle === "local" && roomGroup()?.local))));
     if (candidates.length === 0) { closeMentionMenu(); return; }
     mentionStart = caret - (match[1]?.length ?? 0) - 1;
     mentionMatches = candidates;
@@ -1614,6 +1776,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     candidates.forEach((item, idx) => {
       const opt = btn("", "mention-opt");
       opt.setAttribute("role", "option");
+      opt.id = `${mentionMenu.id}-${idx}`;
       opt.setAttribute("aria-selected", String(idx === mentionIndex));
       const dot = el("span", undefined, "pdot");
       dot.style.background = item.kind === "all" ? "var(--t-accent)" : handleColor(item.handle, item.kind === "person");
@@ -1625,6 +1788,8 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
       mentionMenu.append(opt);
     });
     mentionMenu.hidden = false;
+    textarea.setAttribute("aria-expanded", "true");
+    textarea.setAttribute("aria-activedescendant", `${mentionMenu.id}-${mentionIndex}`);
   };
 
   // ── Rendering ─────────────────────────────────────────────────────────
@@ -1636,11 +1801,18 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   const renderRoster = () => {
     if (disposed) return;
     const roster = rosterSnap();
-    const pres = presenceSummary();
+    const snap = chatSnap();
+    const pres = (snap?.group && snap.presence) || presenceSummary();
     setData(presenceDot, "status", pres.status);
+    setData(presenceBtn, "room", String(Boolean(snap?.group)));
     const target = currentTarget();
     const primary = roster.agents.find(a => a.id === roster.primary_agent_id || a.is_primary) ?? null;
-    if (target === "*" && roster.agents.length > 0) {
+    if (snap?.group) {
+      const suffix = ` · ${snap.title}`;
+      const label = snap.presence?.label || "People & agents";
+      presenceText.textContent = `${label.endsWith(suffix) ? label.slice(0, -suffix.length) : label} ▾`;
+      textarea.placeholder = conversation ? "Message @" + conversation + "…" : threadRoot ? "Reply in thread…" : "Message the room…";
+    } else if (target === "*" && roster.agents.length > 0) {
       presenceText.textContent = `To @all · ${roster.agents.length} agents ▾`;
       textarea.placeholder = "Message @all…";
     } else if (roster.agents.length > 0) {
@@ -1653,7 +1825,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
       presenceText.textContent = `${pres.label} ▾`;
       textarea.placeholder = "Message or tap mic…";
     }
-    headerTitle.textContent = chatSnap()?.title || "Assistant";
+    headerTitle.textContent = snap?.title || "Assistant";
     handleInput.value = currentUserHandle();
 
     rosterPanel.hidden = !rosterOpen;
@@ -1759,38 +1931,291 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     }
   };
 
+  const messageHandle = (msg: RuntimeChatMessage) => msg.senderHandle || (msg.role === "agent" ? "agent" : msg.isSelf ? currentUserHandle() : "member");
+  const roomAuthor = (msg: RuntimeChatMessage) => {
+    const handle = messageHandle(msg);
+    return /^[a-z][a-z0-9_-]{1,31}$/i.test(handle) ? `@${handle}` : handle;
+  };
+  const nearLatest = () => feed.scrollHeight - feed.scrollTop - feed.clientHeight < 72;
+  const updateRoomNav = () => {
+    const atLatest = nearLatest();
+    if (atLatest) unreadInView = 0;
+    roomNav.hidden = !roomGroup() || atLatest;
+    jumpLatest.textContent = unreadInView ? `${unreadInView} new ${unreadInView === 1 ? "message" : "messages"} ↓` : "Jump to latest ↓";
+  };
+  const showRoomAction = (message: string, error = false) => {
+    roomActionNotice.textContent = message;
+    roomActionNotice.hidden = !message;
+    setData(roomActionNotice, "error", String(error));
+  };
+
+  const drawRoomActions = (row: HTMLElement, msg: RuntimeChatMessage) => {
+    const group = roomGroup();
+    if (!group || msg.role === "system" || msg.status === "sending") return;
+    const actions = el("div", undefined, "room-msg-actions");
+    const disabled = chatSnap()?.composerNotice?.disableComposer;
+    if (group.replies) {
+      const reply = btn("Reply", "room-text-button");
+      reply.dataset.chatAction = "reply";
+      reply.setAttribute("aria-label", `Reply to ${roomAuthor(msg)}`);
+      reply.disabled = Boolean(disabled);
+      reply.addEventListener("click", () => { if (msg.role !== "agent") conversation = null; replyDraft = msg; renderControls(); textarea.focus(); });
+      actions.append(reply);
+      const root = threads.roots.get(msg.id);
+      if (!threadRoot && root) {
+        const count = threads.counts.get(root) ?? 0;
+        const open = btn(count ? (count === 1 ? "1 reply" : count + " replies") : "Thread", "room-text-button room-thread-link");
+        open.dataset.chatAction = "thread";
+        open.addEventListener("click", () => selectThread(root, msg.id));
+        actions.append(open);
+      }
+      if (!msg.isSelf && msg.role === "user" && roomAuthor(msg).startsWith("@")) {
+        const ping = btn("Ping", "room-text-button");
+        ping.disabled = Boolean(disabled);
+        ping.setAttribute("aria-label", "Ping " + roomAuthor(msg));
+        ping.addEventListener("click", () => {
+          conversation = null;
+          textarea.value = roomAuthor(msg) + " " + textarea.value;
+          textarea.dispatchEvent(new Event("input", { bubbles: true }));
+          textarea.focus();
+        });
+        actions.append(ping);
+      }
+    }
+    const react = async (emoji: string) => {
+      if (reacting.has(msg.id) || !api.chat?.react) return;
+      reacting.add(msg.id);
+      reactionPicker = null;
+      const active = !msg.reactions?.some(item => item.emoji === emoji && item.isSelf);
+      renderMessages();
+      try { await api.chat.react({ messageId: msg.id, emoji, active }); }
+      catch (err) { if (!disposed) showRoomAction(err instanceof Error ? err.message : "Could not update reaction.", true); }
+      finally { reacting.delete(msg.id); renderMessages(); }
+    };
+    for (const reaction of msg.reactions ?? []) {
+      if (!Number.isSafeInteger(reaction.count) || reaction.count < 1) continue;
+      const chip = btn(`${reaction.emoji} ${reaction.count}`, "room-text-button room-reaction");
+      chip.dataset.chatAction = `reaction:${reaction.emoji}`;
+      chip.setAttribute("aria-label", `${reaction.emoji}, ${reaction.count} ${reaction.count === 1 ? "reaction" : "reactions"}`);
+      chip.setAttribute("aria-pressed", String(Boolean(reaction.isSelf)));
+      chip.disabled = !group.reactions || Boolean(disabled) || reacting.has(msg.id);
+      chip.addEventListener("click", () => void react(reaction.emoji));
+      actions.append(chip);
+    }
+    if (group.reactions && !disabled) {
+      const pickerOpen = reactionPicker === msg.id;
+      const open = btn("☺+", "room-text-button room-react-toggle");
+      open.dataset.chatAction = "pick-reaction";
+      open.setAttribute("aria-label", "Add reaction");
+      open.setAttribute("aria-expanded", String(pickerOpen));
+      open.disabled = reacting.has(msg.id);
+      const picker = el("div", undefined, "room-reaction-picker");
+      picker.setAttribute("role", "group");
+      picker.setAttribute("aria-label", "Choose a reaction");
+      picker.hidden = !pickerOpen;
+      for (const emoji of roomReactions) {
+        const option = btn(emoji, "room-text-button");
+        option.dataset.chatAction = `pick:${emoji}`;
+        option.setAttribute("aria-label", `React with ${emoji}`);
+        option.addEventListener("click", () => void react(emoji));
+        picker.append(option);
+      }
+      open.addEventListener("click", () => {
+        reactionPicker = reactionPicker === msg.id ? null : msg.id;
+        for (const el of feed.querySelectorAll(".room-reaction-picker")) (el as HTMLElement).hidden = el !== picker || !reactionPicker;
+        for (const el of feed.querySelectorAll(".room-react-toggle")) el.setAttribute("aria-expanded", String(el === open && Boolean(reactionPicker)));
+        if (reactionPicker) (picker.firstElementChild as HTMLButtonElement | null)?.focus();
+      });
+      picker.addEventListener("keydown", event => {
+        if (event.key !== "Escape") return;
+        event.preventDefault();
+        event.stopPropagation();
+        open.click();
+        open.focus();
+      });
+      actions.append(open, picker);
+    }
+    if (actions.childElementCount) row.append(actions);
+  };
+
+  const drawProposal = (row: HTMLElement, msg: RuntimeChatMessage, previouslyOpen: ReadonlySet<string>) => {
+    const proposal = msg.proposal;
+    if (!proposal) return;
+    const card = el("section", undefined, "room-proposal");
+    card.dataset.proposalId = proposal.id;
+    const location = proposalLocation(proposal.title, proposal.path);
+    card.append(el("strong", location.title));
+    if (location.path) {
+      const pathRow = el("div", undefined, "room-proposal-path");
+      const path = el("code", location.path);
+      const { copy, feedback } = roomCopy("path", location.path);
+      pathRow.append(path, copy, feedback);
+      card.append(pathRow);
+    }
+    if (proposal.summary) card.append(el("p", proposal.summary));
+    const key = `${msg.id}:${proposal.id}`;
+    const status = proposal.status === "rejected" ? "Rejected" : proposal.status === "applied" || applied.has(key) ? "Applied" : "";
+    let details: HTMLDetailsElement | undefined;
+    if (proposal.preview) {
+      details = el("details");
+      details.open = previouslyOpen.has(key);
+      details.append(el("summary", "Review code"), codeBlock(proposal.preview.code, proposal.preview.language));
+      reviewing.set(key, details);
+      card.append(details);
+    }
+    if (status) card.append(el("span", status, "room-proposal-status"));
+    else if (roomGroup()?.proposals && api.chat?.applyProposal) {
+      const apply = btn(applying.has(key) ? "Applying…" : proposal.applyLabel || "Apply proposal", "btn sm primary room-apply");
+      apply.dataset.chatAction = "apply";
+      apply.disabled = applying.has(key) || Boolean(chatSnap()?.composerNotice?.disableComposer);
+      apply.addEventListener("click", async () => {
+        if ((details && !details.open) || applying.has(key) || applied.has(key)) return;
+        applying.add(key);
+        showRoomAction("");
+        renderMessages();
+        try {
+          await api.chat!.applyProposal!({ messageId: msg.id, proposalId: proposal.id });
+          applied.add(key);
+          if (!disposed) showRoomAction("Proposal applied.");
+        } catch (err) {
+          if (!disposed) showRoomAction(err instanceof Error ? err.message : "Could not apply proposal.", true);
+        } finally { applying.delete(key); renderMessages(); }
+      });
+      (details ?? card).append(apply);
+    }
+    row.append(card);
+  };
+
+  function selectThread(root: string | null, focusId?: string) {
+    if (sending) return;
+    threadRoot = root;
+    conversation = null;
+    replyDraft = null;
+    reactionPicker = null;
+    renderMessages();
+    renderControls();
+    const row = focusId && roomRows.get(focusId);
+    if (row) {
+      row.scrollIntoView({block:"center"});
+      row.focus({preventScroll:true});
+    } else scrollChatToLatest();
+  }
+  backToRoom.addEventListener("click", () => selectThread(null, threadRoot ?? undefined));
+  pingButton.addEventListener("click", () => {
+    const id = chatSnap()?.pingIds?.[0];
+    if (!id || sending) return;
+    api.chat?.acknowledgePing?.(id);
+    selectThread(threads.roots.get(id) ?? null, id);
+  });
+
   const renderMessages = () => {
     if (disposed) return;
-    const nearBottom = (feed.scrollHeight - feed.scrollTop - feed.clientHeight) < 72;
+    const group = roomGroup();
+    const nearBottom = nearLatest();
+    const scrollPosition = feed.scrollTop;
+    const active = group ? (feed.getRootNode() as Document | ShadowRoot).activeElement as HTMLElement | null : null;
+    const activeMessage = active && feed.contains(active) ? active.closest<HTMLElement>("[data-message-id]")?.dataset.messageId : undefined;
+    const activeAction = active?.dataset.chatAction;
+    const openReviews = new Set([...reviewing].filter(([, details]) => details.open).map(([key]) => key));
+    reviewing.clear();
+    roomRows.clear();
     clearChildren(feed);
-    const msgs = effectiveMessages();
-    const streams = effectiveStreams();
+    const all = effectiveMessages();
+    threads = roomThreads(all);
+    if (!group || (threadRoot && !threads.roots.has(threadRoot))) {
+      threadRoot = null;
+      conversation = null;
+      replyDraft = null;
+    }
+    const pings = chatSnap()?.pingIds ?? [];
+    const rootMessage = all.find(m => m.id === threadRoot);
+    roomBar.hidden = !group || (!threadRoot && !pings.length);
+    backToRoom.hidden = !threadRoot;
+    threadLabel.textContent = rootMessage ? "Thread · " + roomExcerpt(rootMessage.text) : "Mentions & replies";
+    pingButton.hidden = !pings.length;
+    pingButton.textContent = pings.length === 1 ? "1 ping ↗" : pings.length + " pings ↗";
+    const msgs = threadRoot ? all.filter(m => threads.roots.get(m.id) === threadRoot || m.role === "system") : all;
+    const streams = threadRoot ? [] : effectiveStreams();
+    feed.setAttribute("aria-live", group ? "off" : "polite");
+    if (group) {
+      const next = new Set(msgs.map(msg => msg.id));
+      const incoming = lastRoomMessages && msgs.filter(msg => !lastRoomMessages?.has(msg.id) && !msg.isSelf && msg.role !== "system");
+      if (isOpen && incoming?.length) {
+        if (!nearBottom) unreadInView += incoming.length;
+        roomAnnounce.textContent = incoming.length === 1 ? `New message from ${messageHandle(incoming[0]!)}` : `${incoming.length} new messages`;
+      }
+      lastRoomMessages = next;
+    } else lastRoomMessages = null;
     if (msgs.length === 0 && streams.length === 0) {
       const empty = el("div", undefined, "chat-empty");
+      const customTitle = api.chat?.hasProvider ? chatSnap()?.title : null;
       empty.append(
-        iconEl("sparkles"),
-        el("strong", "Start a conversation"),
-        el("p", "Type a message, use @handle to mention any agent or person, or press and hold the mic button to talk immediately.", "muted"),
+        iconEl(group ? "users" : "sparkles"),
+        el("strong", customTitle && customTitle !== "Assistant" ? `Welcome to ${customTitle}` : "Start a conversation"),
+        el("p", group ? "Say hello to everyone in the room." : customTitle && customTitle !== "Assistant"
+          ? "Chat live with everyone exploring this workspace. Messages sync through the shared Chronolog log."
+          : "Type a message, use @handle to mention any agent or person, or press and hold the mic button to talk immediately.", "muted"),
       );
       feed.append(empty);
+      updateRoomNav();
       return;
     }
+    const byId = group ? new Map(msgs.map(msg => [msg.id, msg])) : null;
+    let previous: RuntimeChatMessage | undefined;
+    let day = "";
     for (const msg of msgs) {
-      const isSelf = msg.role === "user" && msg.isSelf !== false;
+      const isSelf = group ? msg.isSelf === true : msg.role === "user" && msg.isSelf !== false;
       const cls = msg.role === "system" ? "chat-msg system" : isSelf ? "chat-msg self" : "chat-msg other";
       const row = el("article", undefined, cls);
+      if (group) {
+        const date = roomDay(msg.at);
+        if (date && date !== day) {
+          feed.append(el("div", date, "room-day"));
+          day = date;
+          previous = undefined;
+        }
+        row.tabIndex = -1;
+        row.dataset.messageId = msg.id;
+        roomRows.set(msg.id, row);
+        if (pings.includes(msg.id)) row.classList.add("room-ping");
+      }
       if (msg.role !== "system") {
         const isUser = msg.role === "user";
-        const displayHandle = msg.senderHandle || (isUser ? currentUserHandle() : "agent");
+        const displayHandle = group ? messageHandle(msg) : msg.senderHandle || (isUser ? currentUserHandle() : "agent");
         const tag = el("span", undefined, "handle-tag");
         tag.style.setProperty?.("--h-color", handleColor(displayHandle, isUser));
-        tag.append(el("span", `@${displayHandle}`));
-        const roleChip = msg.isPrimary ? "Primary" : isSelf ? "You" : msg.senderRole === "owner" ? "Owner" : msg.senderRole === "guest" ? "Guest" : "";
+        tag.append(el("span", group ? roomAuthor(msg) : `@${displayHandle}`));
+        const roleChip = group ? (isSelf ? "You" : "") : msg.isPrimary ? "Primary" : isSelf ? "You" :
+          msg.senderRole === "owner" ? "Owner" : msg.senderRole === "guest" ? "Guest" : "";
         if (roleChip) tag.append(el("span", roleChip, "handle-role"));
+        if (group) {
+          const contiguous = !msg.replyTo && previous?.role !== "system" && previous?.isSelf === msg.isSelf &&
+            previous?.at !== undefined && msg.at !== undefined && msg.at >= previous.at && msg.at - previous.at < 180000 &&
+            (previous.senderId || messageHandle(previous)) === (msg.senderId || displayHandle);
+          if (contiguous) row.classList.add("room-contiguous");
+          else {
+            const avatar = el("span", Array.from(displayHandle).slice(0, 2).join("").toUpperCase(), "room-avatar");
+            avatar.style.setProperty("--h-color", handleColor(displayHandle, isUser));
+            avatar.setAttribute("aria-hidden", "true");
+            row.append(avatar);
+          }
+        }
         row.append(tag);
       }
       const bubble = el("div", undefined, "chat-bubble");
-      if (typeof document.createTextNode === "function") renderMentionText(bubble, msg.text);
+      if (group && msg.replyTo) {
+        const original = byId?.get(msg.replyTo);
+        const quote = btn(original ? `${roomAuthor(original)} · ${roomExcerpt(original.text)}` : "Earlier message", "room-quote");
+        quote.disabled = !original;
+        if (original) quote.addEventListener("click", () => {
+          const target = roomRows.get(original.id);
+          target?.scrollIntoView({ block: "center" });
+          target?.focus({ preventScroll: true });
+        });
+        bubble.append(quote);
+      }
+      if (group) renderRoomText(bubble, msg.text);
+      else if (typeof document.createTextNode === "function") renderMentionText(bubble, msg.text);
       else bubble.textContent = msg.text;
       if (msg.attachments?.length) {
         const attWrap = el("div", undefined, "chat-attachments");
@@ -1817,10 +2242,11 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
         bubble.append(attWrap);
       }
       row.append(bubble);
+      if (group) drawProposal(row, msg, openReviews);
       const metaParts: string[] = [];
       if (msg.toHandles?.length) metaParts.push(`to ${msg.toHandles.map(h => h === "*" ? "@all" : `@${h}`).join(", ")}`);
       if (msg.at) metaParts.push(new Date(msg.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
-      if (msg.status && STATUS_LABELS[msg.status]) metaParts.push(STATUS_LABELS[msg.status]);
+      if (msg.status && STATUS_LABELS[msg.status]) metaParts.push(group && msg.status === "delivered" ? "Sent" : STATUS_LABELS[msg.status]);
       if (metaParts.length || (msg.role === "agent" && msg.text.trim())) {
         const metaRow = el("span", metaParts.join(" · "), "chat-meta");
         if (msg.role === "agent" && msg.text.trim()) {
@@ -1833,7 +2259,9 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
         }
         row.append(metaRow);
       }
+      if (group) drawRoomActions(row, msg);
       feed.append(row);
+      previous = msg;
     }
     for (const stream of streams) {
       if (!stream.text?.trim()) continue;
@@ -1845,7 +2273,14 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
       row.append(tag, bubble, el("span", "Thinking…", "chat-meta"));
       feed.append(row);
     }
-    if (nearBottom) feed.scrollTop = feed.scrollHeight;
+    feed.scrollTop = nearBottom ? feed.scrollHeight : scrollPosition;
+    const activeRow = activeMessage && roomRows.get(activeMessage);
+    if (activeRow) {
+      const restored = Array.from(activeRow.querySelectorAll<HTMLElement>("[data-chat-action]"))
+        .find(node => node.dataset.chatAction === activeAction && !node.matches(":disabled") && !node.closest("[hidden]"));
+      (restored ?? activeRow).focus({ preventScroll: true });
+    }
+    updateRoomNav();
   };
 
   const renderActivity = () => {
@@ -1864,6 +2299,31 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   let lastVoiceFinishMode: "" | "send" | "draft" = "";
   const renderControls = () => {
     if (disposed) return;
+    const group = roomGroup();
+    setData(body, "room", String(Boolean(group)));
+    roomTools.hidden = !group;
+    cloudBtn.hidden = !group?.cloud;
+    localBtn.hidden = !group?.local;
+    if (conversation && !group?.[conversation]) conversation = null;
+    for (const [target, button] of [["cloud",cloudBtn],["local",localBtn]] as const) {
+      button.setAttribute("aria-pressed", String(conversation === target));
+      button.textContent = conversation === target ? "End @" + target + " chat ×" : "Talk to @" + target;
+    }
+    if (group) textarea.placeholder = conversation ? "Message @" + conversation + "…" : threadRoot ? "Reply in thread…" : "Message the room…";
+    const draftAgent = group ? roomAgentTarget(textarea.value) ?? conversation : undefined;
+    routeNotice.hidden = !draftAgent;
+    routeNotice.textContent = draftAgent === "cloud"
+      ? "Only this message goes to Workers AI. Everyone in the room sees the answer."
+      : draftAgent === "local" ? "@local sends this message to your paired agent. Replies are shared." : "";
+    if (conversation) routeNotice.textContent = "Every send addresses @" + draftAgent + ". Shared with the room. Only the current message is sent to the agent.";
+    if (!routeNotice.hidden) textarea.setAttribute("aria-describedby", routeNotice.id);
+    else textarea.removeAttribute?.("aria-describedby");
+    replyTray.hidden = !group?.replies || !replyDraft;
+    if (!replyTray.hidden && replyDraft) {
+      replyLabel.textContent = `Replying to ${roomAuthor(replyDraft)}`;
+      replyExcerpt.textContent = roomExcerpt(replyDraft.text);
+    }
+    roomActionNotice.hidden = !group || !roomActionNotice.textContent;
     stopSpeakBtn.hidden = !speaking;
     speakToggleBtn.setAttribute("aria-pressed", String(autoSpeak));
     setData(speakToggleBtn, "state", outputState === "error" ? "error" : autoSpeak ? "on" : "off");
@@ -1914,24 +2374,34 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     modeDraftBtn.setAttribute("aria-selected", String(!autoSendVoice));
 
     const hasText = Boolean((textarea.value ?? "").trim());
-    const hasContent = hasText || pendingImages.length > 0;
+    const imageEnabled = acceptsImages();
+    const hasContent = hasText || (imageEnabled && pendingImages.length > 0);
+    attachBtn.hidden = !imageEnabled;
+    pendingAttTray.hidden = !imageEnabled || pendingImages.length === 0;
     const voiceBusy = captureState === "recording" || captureState === "working";
-    const sendBlock = pageSendBlock();
+    const sendBlockInfo = pageSendBlockInfo();
+    const sendBlock = sendBlockInfo?.message ?? null;
     const willInstantSend = canAutoSendVoice();
 
     composerRow.hidden = voiceBusy;
     voiceBar.hidden = !voiceBusy;
 
+    const activeProviderNotice = api.chat?.hasProvider ? chatSnap()?.composerNotice : undefined;
+    const providerDisabled = Boolean(activeProviderNotice?.disableComposer);
+    cloudBtn.disabled = providerDisabled;
+    localBtn.disabled = providerDisabled;
     if (!voiceBusy) {
-      const blocked = assistantBlocked();
+      const blocked = assistantBlocked() || providerDisabled;
       attachBtn.disabled = sending || blocked;
       textarea.disabled = blocked;
-      if (blocked) textarea.placeholder = "Assistant unavailable on this page";
+      if (providerDisabled && activeProviderNotice?.message) textarea.placeholder = activeProviderNotice.message;
+      else if (assistantBlocked()) textarea.placeholder = "Assistant unavailable on this page";
       micBtn.disabled = blocked;
       micBtn.className = hasContent ? "mic-btn" : "mic-btn primary-mic";
       micBtn.setAttribute("aria-label", hasText ? "Dictate more" : "Tap or hold to speak");
       micBtn.title = hasText ? "Dictate into draft" : (willInstantSend ? "Tap or hold to speak (sends immediately)" : "Tap or hold to dictate into box");
-      sendBtn.hidden = !hasContent;
+      sendBtn.hidden = !hasContent && !group;
+      sendBtn.setAttribute("aria-busy", String(sending));
       sendBtn.disabled = sending || !hasContent || blocked || Boolean(sendBlock);
     } else {
       setData(voiceBar, "state", captureState);
@@ -1972,7 +2442,26 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     assistantNotice.hidden = !assistantBlocked();
     assistantNoticeText.textContent = assistantHint();
     pageSendNotice.hidden = !sendBlock;
-    if (pageSendNotice.textContent !== (sendBlock ?? "")) pageSendNotice.textContent = sendBlock ?? "";
+    if (pageSendNoticeText.textContent !== (sendBlock ?? "")) pageSendNoticeText.textContent = sendBlock ?? "";
+    const safePageSignIn = sendBlockInfo?.signInUrl ?? "";
+    pageSendNoticeLink.hidden = !safePageSignIn;
+    if (safePageSignIn) {
+      pageSendNoticeLink.textContent = "Sign in";
+      pageSendNoticeLink.href = safePageSignIn;
+    } else if (pageSendNoticeLink.textContent) {
+      pageSendNoticeLink.textContent = "";
+    }
+    providerNotice.hidden = !activeProviderNotice;
+    if (activeProviderNotice) {
+      providerNoticeText.textContent = activeProviderNotice.message;
+      const safeHref = activeProviderNotice.actionUrl && /^(?:https?:\/\/|\/)/i.test(activeProviderNotice.actionUrl)
+        ? activeProviderNotice.actionUrl : "";
+      providerNoticeLink.hidden = !(safeHref && activeProviderNotice.actionLabel);
+      if (safeHref && activeProviderNotice.actionLabel) {
+        providerNoticeLink.textContent = activeProviderNotice.actionLabel;
+        providerNoticeLink.href = safeHref;
+      }
+    }
 
     if (voiceError) {
       statusStrip.hidden = false;
@@ -1996,6 +2485,30 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   };
 
   // ── Event Wiring ──────────────────────────────────────────────────────
+  routeNotice.id = `${mentionMenu.id}-route`;
+  const toggleConversation = (target: "local" | "cloud") => {
+    conversation = conversation === target ? null : target;
+    renderControls();
+    textarea.focus();
+  };
+  cloudBtn.addEventListener("click", () => toggleConversation("cloud"));
+  localBtn.addEventListener("click", () => toggleConversation("local"));
+  connectAgentBtn.addEventListener("click", async () => {
+    if (!roomGroup()?.connectAgent || !api.chat?.connectAgent) { callbacks.onOpenAgentsModal(); return; }
+    connectAgentBtn.disabled = true;
+    showRoomAction("");
+    try { await api.chat.connectAgent(); }
+    catch (err) { if (!disposed) showRoomAction(err instanceof Error ? err.message : "Could not connect your agent.", true); }
+    finally { connectAgentBtn.disabled = false; }
+  });
+  cancelReply.addEventListener("click", () => { replyDraft = null; renderControls(); textarea.focus(); });
+  feed.addEventListener("scroll", updateRoomNav, { passive: true });
+  jumpLatest.addEventListener("click", () => {
+    feed.scrollTop = feed.scrollHeight;
+    unreadInView = 0;
+    updateRoomNav();
+    textarea.focus();
+  });
   presenceBtn.addEventListener("click", () => {
     rosterOpen = !rosterOpen;
     if (rosterOpen) configOpen = false;
@@ -2104,6 +2617,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   body.addEventListener("dragenter", (e: DragEvent) => {
     if (e.dataTransfer?.types && !Array.from(e.dataTransfer.types).includes("Files")) return;
     e.preventDefault();
+    if (!acceptsImages()) return;
     dragDepth++;
     body.classList?.add("drag-over");
   });
@@ -2288,6 +2802,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     renderControls();
   });
   textarea.addEventListener("keydown", (e: KeyboardEvent) => {
+    if (e.isComposing || e.keyCode === 229) return;
     if (!mentionMenu.hidden && mentionMatches.length > 0) {
       if (e.key === "ArrowDown") { e.preventDefault(); mentionIndex = (mentionIndex + 1) % mentionMatches.length; updateMentionMenu(); return; }
       if (e.key === "ArrowUp") { e.preventDefault(); mentionIndex = (mentionIndex - 1 + mentionMatches.length) % mentionMatches.length; updateMentionMenu(); return; }
@@ -2297,6 +2812,11 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
       void sendMessage(textarea.value, "text");
+    } else if (e.key === "Escape" && replyDraft && roomGroup()) {
+      e.preventDefault();
+      e.stopPropagation();
+      replyDraft = null;
+      renderControls();
     }
   });
   sendBtn.addEventListener("click", () => { void sendMessage(textarea.value, "text"); });
@@ -2352,9 +2872,11 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
       renderControls();
       emitDockState();
       feed.scrollTop = feed.scrollHeight;
+      updateRoomNav();
       void checkAssistant();
     },
     onClose() {
+      conversation = null;
       isOpen = false;
       rosterOpen = false;
       configOpen = false;
@@ -2366,6 +2888,10 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     },
     closeSubpanel() {
       if (!mentionMenu.hidden) { closeMentionMenu(); return true; }
+      if (reactionPicker) { reactionPicker = null; renderMessages(); return true; }
+      if (replyDraft && roomGroup()) { replyDraft = null; renderControls(); return true; }
+      if (conversation) { conversation = null; renderControls(); return true; }
+      if (threadRoot) { selectThread(null, threadRoot); return true; }
       if (rosterOpen || configOpen) {
         rosterOpen = false;
         configOpen = false;

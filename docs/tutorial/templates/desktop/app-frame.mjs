@@ -1,35 +1,27 @@
 // An iframe owns one private MessagePort per loaded document. A request can
 // only complete on the port where it originated, even across a navigation.
-import { fingerprint } from './app-saves.mjs';
+import { guiCheckpointBytes, guiCommand, guiDigest, guiRestoreReply } from '@tendriller/kit/helpers/gui-runtime';
 
-let bundled;
-export async function builtin() {
-  if (!bundled) bundled = (async () => {
-    const response = await fetch(new URL('./fifteen.json', import.meta.url));
-    if (!response.ok) throw Error('Fifteen is missing from this Desktop build.');
-    const {digest, data} = await response.json();
-    const gzip = Uint8Array.from(atob(data), c => c.charCodeAt(0));
-    const stream = new Blob([gzip]).stream().pipeThrough(new DecompressionStream('gzip'));
-    const bytes = new Uint8Array(await new Response(stream).arrayBuffer());
-    if (await fingerprint(bytes) !== digest) throw Error('The bundled app failed its integrity check.');
-    return {id: 'fifteen', title: 'Fifteen', build: digest, document: new TextDecoder().decode(bytes)};
-  })().catch(error => { bundled = null; throw error; });
-  return bundled;
-}
+export { builtin } from './app-assets.mjs';
 
 export function createAppFrame(stage, app, branch, path, callbacks) {
+  if (typeof app.document !== 'string' || !app.document) throw Error('Expected a bundled application document.');
   const frame = document.createElement('iframe');
   const token = crypto.randomUUID();
   const protocol = 'chronolog-desktop/1';
-  const origin = app.document ? 'null' : new URL(app.src).origin;
-  if (!app.document && origin === location.origin) throw Error('This app needs a separate origin.');
-  frame.name = JSON.stringify({ protocol, token, branch, origin: location.origin });
+  const origin = 'null';
+  const theme = () => document.documentElement.dataset.theme;
+  frame.name = JSON.stringify({ protocol, token, branch, origin: location.origin, theme: theme() });
   frame.title = app.title;
   frame.referrerPolicy = 'no-referrer';
-  frame.sandbox = app.document ? 'allow-scripts allow-downloads' :
-    'allow-scripts allow-same-origin allow-downloads allow-modals';
+  frame.sandbox = 'allow-scripts allow-downloads';
   const pending = new Map();
-  let port, sequence = 0, closed = false, currentPath = path;
+  let manual = false, port, sequence = 0, closed = false, currentPath = path;
+  function appearance() {
+    frame.style.colorScheme = theme() || 'normal';
+    port?.postMessage({type:'appearance', theme:theme()});
+  }
+  const observer = new MutationObserver(appearance);
   function detach() {
     port?.close();
     port = null;
@@ -38,16 +30,20 @@ export function createAppFrame(stage, app, branch, path, callbacks) {
   }
   function hello(event) {
     if (closed || event.source !== frame.contentWindow || event.origin !== origin ||
-        event.data?.protocol !== protocol || event.data.token !== token || event.ports.length !== 1) return;
-    const route = app.document ? '/' : event.data.path;
-    if (typeof route !== 'string' || !/^\/(?:[a-zA-Z0-9._-]+\/)*[a-zA-Z0-9._-]*$/.test(route)) return;
-    currentPath = route;
+        event.data?.protocol !== protocol || event.data.token !== token) return;
+    if (event.data.type === 'idle') {
+      if (port && manual) callbacks.idle?.();
+      return;
+    }
+    if (event.ports.length !== 1) return;
+    currentPath = '/';
     detach();
     callbacks.navigate();
     const active = port = event.ports[0];
+    appearance();
     active.onmessage = ({ data }) => {
       if (closed || port !== active || !data) return;
-      if (data.type === 'ready') callbacks.ready(data);
+      if (data.type === 'ready') { manual = !!data.manual; callbacks.ready(data); }
       else if (data.type === 'changed') callbacks.changed();
       else if (data.type === 'focus') callbacks.focus();
       else if (pending.has(data.id)) {
@@ -58,21 +54,42 @@ export function createAppFrame(stage, app, branch, path, callbacks) {
       }
     };
   }
-  if (app.document) frame.srcdoc = app.document;
-  else {
-    const url = new URL(path || app.src, app.src);
-    if (url.origin !== origin) throw Error('Checkpoint route changed origin.');
-    frame.src = url.href;
-  }
+  // Manual adapters expose only save/restore. Ask for a save after a
+  // quiet input burst. No keys or pointer data cross the frame boundary.
+  // The adapter's own observation and save still decide if it is safe.
+  frame.srcdoc = app.document + (callbacks.idle ? `<script>
+    (() => {
+      const {protocol, token, origin} = JSON.parse(window.name);
+      let timer;
+      function settle(event) {
+        if (!event.isTrusted) return;
+        clearTimeout(timer);
+        timer = setTimeout(() => parent.postMessage({protocol,token,type:'idle'},origin),650);
+      }
+      for (const type of ['keyup','pointerup','compositionend']) addEventListener(type,settle,true);
+      for (const type of ['keydown','pointerdown','compositionstart']) addEventListener(type,()=>clearTimeout(timer),true);
+    })();
+  </script>` : '');
   window.addEventListener('message', hello);
+  observer.observe(document.documentElement, {attributes:true, attributeFilter:['data-theme']});
+  appearance();
   stage.append(frame);
   return {
     frame,
     get path() { return currentPath; },
-    request(type, bytes) {
-      if (!port) return Promise.reject(Error('Application is not ready.'));
+    async request(type, bytes, expected, command) {
+      if (!port) throw Error('Application is not ready.');
+      if (expected != null && !guiDigest(expected)) throw Error('Invalid application observation.');
+      if (type === 'restore') {
+        guiCheckpointBytes(bytes);
+        if (!(bytes.buffer instanceof ArrayBuffer) || bytes.byteOffset || bytes.byteLength !== bytes.buffer.byteLength)
+          bytes = new Uint8Array(bytes);
+      } else if (type === 'perform') {
+        command = guiCommand(command);
+        if (!command) throw Error('Invalid application command.');
+      } else if (type !== 'save') throw Error('Unknown application operation.');
       const id = ++sequence;
-      return new Promise((resolve, reject) => {
+      const reply = await new Promise((resolve, reject) => {
         const timer = setTimeout(() => {
           pending.delete(id);
           reject(Error('The app did not finish. Try again when it is idle.'));
@@ -81,11 +98,23 @@ export function createAppFrame(stage, app, branch, path, callbacks) {
           resolve(value) { clearTimeout(timer); resolve(value); },
           reject(error) { clearTimeout(timer); reject(error); },
         });
-        port.postMessage({id, type, bytes}, bytes ? [bytes.buffer] : []);
+        try {
+          port.postMessage({id, type, bytes, expected, command}, type === 'restore' ? [bytes.buffer] : []);
+        } catch (error) {
+          pending.delete(id);
+          clearTimeout(timer);
+          reject(error);
+        }
       });
+      if (type !== 'save') return guiRestoreReply(reply, expected);
+      guiCheckpointBytes(reply.bytes);
+      if (reply.action?.observed != null && !guiDigest(reply.action.observed))
+        throw Error('Invalid application observation.');
+      return reply;
     },
     destroy() {
       closed = true;
+      observer.disconnect();
       window.removeEventListener('message', hello);
       detach();
       frame.remove();

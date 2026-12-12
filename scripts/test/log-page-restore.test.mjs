@@ -1,4 +1,4 @@
-// Host loss (`session/log-page.mjs`): the page's host keeps its sequencer key but loses its copy
+// Host loss (`session/log-page.mjs`): the page's host keeps its notary key but loses its copy
 // of the page log (its host copy deleted, or its store lost). A device that kept the whole
 // verified history and administers the log gives it back as it opens the page; other devices
 // wait for one, and none starts a new log over the lost one.
@@ -30,11 +30,11 @@ const topics = { notes: { module: 'app/notes', initialState: [] } };
 
 /**
  * A page host whose log service can lose the page's log: `loseLog({ forget })` swaps in a service
- * with the same sequencer key over an empty store (`forget`: the page record drops its log id and
+ * with the same notary key over an empty store (`forget`: the page record drops its log id and
  * names it as the log to restore, as a deleted host copy's tombstone does).
  */
 function pageHost({ owner = 'acct:owner' } = {}) {
-  const identity = createLogIdentity({ accountId: 'page-sequencer' });
+  const identity = createLogIdentity({ accountId: 'page-notary' });
   let service = new LogService({ identity, store: new MemoryBytesStore() });
   const handler = createLogServiceHandler({ call: (method, args) => service[method](...args) }, { prefix: '/_tendril/log' });
   let logId = null, restoreLogId = null, deletedLogId = null;
@@ -45,7 +45,7 @@ function pageHost({ owner = 'acct:owner' } = {}) {
     const method = url.pathname.slice('/_tendril/log/'.length);
     calls.push(method);
     if (method === 'page') {
-      return Response.json({ logId, ...(restoreLogId ? { restoreLogId } : {}), ...(logId === null && deletedLogId ? { deletedLogId } : {}), sequencerPublicKeyHex: identity.publicKeyHex, accountId: account,
+      return Response.json({ logId, ...(restoreLogId ? { restoreLogId } : {}), ...(logId === null && deletedLogId ? { deletedLogId } : {}), notaryPublicKeyHex: identity.publicKeyHex, accountId: account,
         role: account === owner ? 'owner' : account ? 'guest' : null });
     }
     if (method === 'attest') {
@@ -74,10 +74,14 @@ function pageHost({ owner = 'acct:owner' } = {}) {
 
 const notesOf = app => app.topic('notes').map(n => n.text);
 
-test('a page whose host copy was deleted is restored by the owner\'s device that kept it; others wait, none starts a new log', { timeout: 180_000 }, async () => {
+test('a page whose host copy was deleted is restored by the owner\'s device that kept it; others wait, none starts a new log', { timeout: 180_000 }, async t => {
   const host = pageHost();
   const builtins = createBuiltinRuntime();
-  const open = (account, store) => openLogPage({ base: BASE, store, imports, topics, fetch: host.fetchAs(account), builtins, syncIntervalMs: 0 });
+  const open = async (account, store) => {
+    const page = await openLogPage({ watermarkLagMs: 10, base: BASE, store, imports, topics, fetch: host.fetchAs(account), builtins, syncIntervalMs: 0 });
+    t.after(() => page.app.close());
+    return page;
+  };
   const ownerStore = new MemoryBytesStore(), guestStore = new MemoryBytesStore();
   const first = await open('acct:owner', ownerStore);
   assert.equal(first.created, true);
@@ -137,7 +141,7 @@ test('a page whose host copy was deleted is restored by the owner\'s device that
 test('a host whose store lost the page log while its record kept the log id is restored the same way', { timeout: 120_000 }, async () => {
   const host = pageHost();
   const builtins = createBuiltinRuntime();
-  const open = (account, store) => openLogPage({ base: BASE, store, imports, topics, fetch: host.fetchAs(account), builtins, syncIntervalMs: 0 });
+  const open = (account, store) => openLogPage({ watermarkLagMs: 10, base: BASE, store, imports, topics, fetch: host.fetchAs(account), builtins, syncIntervalMs: 0 });
   const ownerStore = new MemoryBytesStore();
   const first = await open('acct:owner', ownerStore);
   await (await first.app.write('notes', 'add', { command: 'add', arguments: { text: 'one' } })).finalized();
@@ -158,7 +162,7 @@ test('a host whose store lost the page log while its record kept the log id is r
 test('with no device holding the lost log, the owner starts the page over: a new log, and the old one is not brought back', { timeout: 180_000 }, async () => {
   const host = pageHost();
   const builtins = createBuiltinRuntime();
-  const open = (account, store) => openLogPage({ base: BASE, store, imports, topics, fetch: host.fetchAs(account), builtins, syncIntervalMs: 0 });
+  const open = (account, store) => openLogPage({ watermarkLagMs: 10, base: BASE, store, imports, topics, fetch: host.fetchAs(account), builtins, syncIntervalMs: 0 });
   const ownerStore = new MemoryBytesStore(), guestStore = new MemoryBytesStore();
   const first = await open('acct:owner', ownerStore);
   const lost = host.logId;
@@ -196,7 +200,7 @@ test('public pages can seed a builder quorum, audit and re-open as deferred work
   const identities = [createLogIdentity(), createLogIdentity(), createLogIdentity()];
   const keys = identities.map(id => id.publicKeyHex);
   const builders = { builders: keys, threshold: 2 };
-  const opts = { base: BASE, store, imports, topics, fetch: host.fetchAs('acct:owner'), builtins: createBuiltinRuntime(), syncIntervalMs: 0 };
+  const opts = { base: BASE, watermarkLagMs: 10, store, imports, topics, fetch: host.fetchAs('acct:owner'), builtins: createBuiltinRuntime(), syncIntervalMs: 0 };
   await assert.rejects(openLogPage({ ...opts, builders }), { code: 'PAGE_COMPUTE_PRIVATE' });
   await assert.rejects(openLogPage({ ...opts, builders: { ...builders, builders: [keys[0], keys[0]] } }), { code: 'PAGE_BUILDERS_INVALID' });
   await assert.rejects(openLogPage({ ...opts, compute: 'worker', derive: 'submitters' }), { code: 'PAGE_COMPUTE_INVALID' });
@@ -246,6 +250,7 @@ test('governed publication checks bytes, independent audits and the latest sanct
   const host = pageHost(), store = new MemoryBytesStore();
   const [one, two, audit] = [createLogIdentity(), createLogIdentity(), createLogIdentity()];
   const { app } = await openLogPage({
+    watermarkLagMs: 10,
     base: BASE, store, imports, topics, fetch: host.fetchAs('acct:owner'), builtins: createBuiltinRuntime(),
     syncIntervalMs: 0, privateLog: false, builders: { builders: [one.publicKeyHex, two.publicKeyHex],
       auditors: [audit.publicKeyHex], threshold: 2, requireAudit: true },

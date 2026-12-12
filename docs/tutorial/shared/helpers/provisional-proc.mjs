@@ -1,0 +1,1220 @@
+// SPDX-License-Identifier: MIT
+/**
+ * Coalesce input into replaceable previews and submit one frozen process
+ * operation per batch. A shared tab can observe and recover its original
+ * attempt without signing that intent again under another identity.
+ */
+
+import { procBasis, processNotSent, sameProcBasis } from './proc-operation.mjs';
+export { submitProcessWindow, createProcOutbox, planProcOperation, procBasis, processRefusal } from './proc-operation.mjs';
+
+export const PROVISIONAL_SIGNAL_FORMAT = 'chronolog-provisional-proc/v1';
+
+export const provisionalTopicFor = pid => `os-proc-provisional:${pid}`;
+
+const DRAWABLE_CANVAS_TYPES = new Set([
+  'line', 'polyline', 'rect', 'circle', 'box', 'sticky', 'arrow', 'text',
+]);
+
+const RETRYABLE_CONFLICT_PATTERNS = [
+  'proc:http_pending',
+  'proc:inbox_full',
+  'proc:continuation_fenced',
+  'assumption_failed',
+  'ASSUMPTION_FAILED',
+  'proc:deadline_not_due',
+];
+
+export function isRetryableConflictReason(reason) {
+  const text = String(reason ?? '');
+  return RETRYABLE_CONFLICT_PATTERNS.some(code => text.includes(code));
+}
+
+/**
+ * Compact `incomingOp` into an uncommitted provisional op list.
+ * Preserve the order of terminal interactions while reducing redundant draft updates:
+ * - Adjacent `stdin` chunks concatenate into a single atomic burst.
+ * - Consecutive resizes replace one another. Across terminal input, preserve both.
+ * - Ops carrying `replaceKey` (e.g. `cell:A1`, `view:filter`) overwrite earlier pending ops
+ *   with the same key.
+ * - In canvas/diagram apps, `clear` supersedes earlier uncommitted shapes and `undo` cancels
+ *   an immediately preceding uncommitted drawable shape locally.
+ */
+export function compactProvisionalOps(existingOps, incomingOp, { appName = '', orderedInput = false } = {}) {
+  const ops = Array.isArray(existingOps) ? existingOps.map(op => ({ ...op })) : [];
+  if (!incomingOp || typeof incomingOp !== 'object') return ops;
+
+  const op = { ...incomingOp };
+
+  // 1. Coalesce consecutive raw stdin keystrokes into one atomic burst
+  if (op.opKind === 'stdin') {
+    const prev = ops[ops.length - 1];
+    if (prev && prev.opKind === 'stdin') {
+      ops[ops.length - 1] = {
+        ...prev,
+        data: `${String(prev.data ?? '')}${String(op.data ?? '')}`,
+        flushVfs: Boolean(prev.flushVfs || op.flushVfs),
+        barrier: Boolean(prev.barrier || op.barrier),
+        updatedAtMs: op.createdAtMs ?? prev.updatedAtMs ?? prev.createdAtMs,
+      };
+      return ops;
+    }
+    ops.push(op);
+    return ops;
+  }
+
+  // 2. Latest-wins TTY resize replacement
+  if (op.opKind === 'resize') {
+    if (orderedInput) {
+      if (ops.at(-1)?.opKind === 'resize') ops.pop();
+      return [...ops, op];
+    }
+    return [...ops.filter(item => item.opKind !== 'resize'), op];
+  }
+
+  // 3. Explicit replacement key (e.g. calc-grid cell edit, data-explorer filter/sort)
+  if (typeof op.replaceKey === 'string' && op.replaceKey.length > 0) {
+    const filtered = ops.filter(item => item.replaceKey !== op.replaceKey);
+    filtered.push(op);
+    return filtered;
+  }
+
+  // 4. Canvas / diagram local compaction (`clear` supersedes earlier uncommitted shapes;
+  //    `undo` cancels a trailing uncommitted drawable shape in the same burst)
+  const isCanvasFamily = appName === 'canvas-paint' || appName === 'canvas-diagram';
+  if (isCanvasFamily && op.opKind === 'message' && op.data && typeof op.data === 'object') {
+    const msgType = op.data.type;
+    if (msgType === 'clear') {
+      const kept = ops.filter(item => !(item.opKind === 'message' && item.data && (DRAWABLE_CANVAS_TYPES.has(item.data.type) || item.data.type === 'undo' || item.data.type === 'clear')));
+      kept.push(op);
+      return kept;
+    }
+    if (msgType === 'undo') {
+      const last = ops[ops.length - 1];
+      if (last && last.opKind === 'message' && last.data && DRAWABLE_CANVAS_TYPES.has(last.data.type)) {
+        ops.pop();
+        return ops;
+      }
+    }
+  }
+
+  ops.push(op);
+  return ops;
+}
+
+/**
+ * Convert a compacted provisional op list into Chronolog `procs` topic updates.
+ * - `stepMode: 'final'` packs all ops into one multi-part update where intermediate ops queue
+ *   into `proc.inbox` (`step: false`) and the final op runs one continuation quantum (`step: true`).
+ * - `stepMode: 'each'` emits an array of single-op update arrays (each with `step: true`) for
+ *   incremental per-op conflict probing.
+ */
+export function buildProcUpdates(pid, ops, { topic = 'procs', stepMode = 'final' } = {}) {
+  const list = Array.isArray(ops) ? ops : [];
+  const toUpdate = (op, step) => {
+    if (op.opKind === 'resize') {
+      return {
+        topic,
+        command: 'resize',
+        input: { command: 'resize', arguments: { pid, cols: op.cols, rows: op.rows, step } },
+      };
+    }
+    if (op.opKind === 'signal') {
+      const sig = op.signal || 'SIGINT';
+      return {
+        topic,
+        command: 'signal',
+        input: { command: 'signal', arguments: { pid, signal: sig, ...(sig === 'SIGKILL' ? {} : { step }) } },
+      };
+    }
+    const kind = op.opKind === 'stdin' ? 'stdin' : 'message';
+    const data = typeof op.data === 'string' ? op.data : JSON.stringify(op.data ?? {});
+    return {
+      topic,
+      command: 'deliver',
+      input: { command: 'deliver', arguments: { pid, kind, data, step } },
+    };
+  };
+
+  if (stepMode === 'each') {
+    return list.map(op => [toUpdate(op, true)]);
+  }
+  return list.map((op, idx) => toUpdate(op, idx === list.length - 1));
+}
+
+/**
+ * Deterministic ordering of concurrent provisional batches across all peers so every replica
+ * folds multi-author overlays in the exact same order.
+ */
+export function orderProvisionalBatches(batches) {
+  return [...batches].sort((a, b) =>
+    (Number(a.baseStep ?? 0) - Number(b.baseStep ?? 0))
+    || (Number(a.createdAtMs ?? 0) - Number(b.createdAtMs ?? 0))
+    || String(a.authorId ?? '').localeCompare(String(b.authorId ?? ''))
+    || String(a.batchId ?? '').localeCompare(String(b.batchId ?? '')));
+}
+
+function summarizeBatchOps(ops) {
+  let keys = 0;
+  let actions = 0;
+  let resizes = 0;
+  for (const op of ops) {
+    if (op.opKind === 'stdin') keys += String(op.data ?? '').length;
+    else if (op.opKind === 'resize') resizes += 1;
+    else actions += 1;
+  }
+  if (keys > 0 && actions === 0) return `${keys} key${keys === 1 ? '' : 's'}`;
+  if (actions > 0 && keys === 0) return `${actions} op${actions === 1 ? '' : 's'}`;
+  if (keys > 0 && actions > 0) return `${keys}k+${actions}op`;
+  if (resizes > 0) return 'resize';
+  return '0 ops';
+}
+
+function filterObsoleteOps(ops, committedProc, batchBaseStep) {
+  if (!committedProc) return ops;
+  const moved = Number(committedProc.step ?? 0) > Number(batchBaseStep ?? 0);
+  const tty = committedProc.tty;
+  return ops.filter(op => {
+    if (op.dropIfStale && moved) return false;
+    if (op.opKind === 'resize' && tty && tty.cols === op.cols && tty.rows === op.rows) return false;
+    return true;
+  });
+}
+
+function reachedPreview(proc, preview) {
+  return Number(proc.step ?? 0) > Number(preview.committedStep ?? 0) ||
+    Number(proc.step ?? 0) === Number(preview.committedStep ?? 0) &&
+      (!preview.committedBasis || sameProcBasis(preview.committedBasis, procBasis(proc)));
+}
+
+function defaultMakeId() {
+  if (typeof globalThis.crypto?.randomUUID === 'function') {
+    return globalThis.crypto.randomUUID().replace(/-/gu, '');
+  }
+  return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+}
+
+/**
+ * Create a provisional-to-cascade input controller for one interactive process (`pid`).
+ */
+export function createProvisionalProcController({
+  pid,
+  mode = 'shared',
+  appName = '',
+  topic = 'procs',
+  authorId,
+  authorLabel = 'peer',
+  signals = null,
+  canWrite = () => true,
+  getCommittedProc,
+  previewProvisional,
+  resolveConflict,
+  commitUpdates,
+  operationJournal = null,
+  prepareOperation = null,
+  orderedInput = false,
+  allowOrdered = () => false,
+  holdForBarrier = false,
+  refreshCommitted = null,
+  onDisplayProc,
+  onStatus = null,
+  onRemoteDraft = null,
+  onError = null,
+  debounceMs = 300,
+  maxWaitMs = 1100,
+  previewDebounceMs = 0,
+  previewMaxWaitMs = 160,
+  maxOpsPerBatch = 40,
+  signalThrottleMs = 40,
+  remoteTtlMs = 8_000,
+  noticeTtlMs = 2_800,
+  now = () => Date.now(),
+  makeId = defaultMakeId,
+} = {}) {
+  const signalTopic = provisionalTopicFor(pid);
+  const batchKey = (author, id) => JSON.stringify([author, id]);
+  const signalAc = new AbortController();
+
+  let destroyed = false;
+  let localDraft = null;        // Active mutable provisional batch (`status: 'provisional'`)
+  let committingBatch = null;   // Frozen batch currently promoting to a cascade commit
+  let deferredOps = [];         // Retryable ops temporarily blocked (e.g. `proc:http_pending`)
+  let localDraftOverlay = null; // Live mid-drag canvas ghost
+  const finishedBatches = new Map();
+  const remoteBatches = new Map(); // key `${authorId}:${batchId}` -> latest remote batch message
+  const remoteDrafts = new Map();  // authorId -> { label, overlay, updatedAtMs }
+
+  let debounceTimer = null;
+  let maxWaitTimer = null;
+  let previewDebounceTimer = null;
+  let previewMaxWaitTimer = null;
+  let signalTimer = null;
+  let lastSignalSentAt = 0;
+  let remotePruneTimer = null;
+  let noticeTimer = null;
+  let transientNotice = null;   // { kind: 'rebased' | 'conflict' | 'queued', text: string }
+
+  let previewInFlight = false;
+  let previewDirty = false;
+  let lastPreviewSig = '';
+  let lastDisplayedKey = '';
+
+  let commitInFlight = false;
+  let commitWaiters = [];
+  let recoveryTimer;
+  let staleDraft = false;
+  let suspendedBatch = null;
+  let retrySuspended = false;
+
+  const committedBaseKey = proc => `${proc?.stateRoot ?? ''}:${proc?.step ?? -1}:${proc?.checkpointRoot ?? ''}:${proc?.stdout?.length ?? 0}:${proc?.frame?.count ?? 0}:${proc?.tty?.cols ?? 0}x${proc?.tty?.rows ?? 0}`;
+
+  const emitStatus = () => {
+    if (!onStatus || destroyed) return;
+    const activeRemotes = [...remoteBatches.values()].filter(b => b.status === 'provisional' || b.status === 'committing');
+    const remoteAuthors = [...new Set(activeRemotes.map(b => b.authorLabel || b.authorId))];
+    const localOps = [...(committingBatch?.ops ?? []), ...(suspendedBatch?.ops ?? []), ...(localDraft?.ops ?? [])];
+    const hasLocal = localOps.length > 0;
+    const isCommitting = Boolean(committingBatch);
+    const deferredCount = deferredOps.length;
+    const hasConflict = activeRemotes.some(b => b.conflict) || Boolean(localDraft?.conflict);
+
+    const delivery = operationJournal?.status();
+    let phase = 'idle';
+    let text = '';
+    if (delivery?.unreadable || delivery?.unknown) {
+      phase = 'conflict';
+      text = delivery.unreadable ? 'Saved input unavailable' : 'Receipt unknown · retry delivery';
+    } else if (suspendedBatch) {
+      phase = 'conflict';
+      text = 'Input unsent · retry send';
+    } else if (staleDraft) {
+      phase = 'conflict';
+      text = 'Prompt changed · discard the pending input';
+    } else if (isCommitting) {
+      phase = 'committing';
+      text = `↑ Committing ${summarizeBatchOps(committingBatch.ops)}…`;
+    } else if (hasLocal) {
+      phase = hasConflict ? 'conflict' : 'provisional';
+      text = `⚡ Provisional · ${summarizeBatchOps(localOps)}${remoteAuthors.length ? ` · +${remoteAuthors.length} peer${remoteAuthors.length === 1 ? '' : 's'}` : ''}`;
+    } else if (transientNotice) {
+      phase = transientNotice.kind;
+      text = transientNotice.text;
+    } else if (deferredCount > 0) {
+      phase = 'queued';
+      text = `⏳ ${deferredCount} op${deferredCount === 1 ? '' : 's'} queued (busy)`;
+    } else if (delivery?.pending) {
+      phase = 'queued';
+      text = 'Saved locally · awaiting settlement';
+    } else if (remoteAuthors.length > 0) {
+      phase = 'remote';
+      const who = remoteAuthors.slice(0, 2).join(', ');
+      text = `⚡ ${who} editing…`;
+    }
+
+    onStatus({
+      phase,
+      text,
+      localRev: localDraft?.rev ?? committingBatch?.rev ?? 0,
+      localOpCount: localOps.length,
+      deferredCount,
+      remoteAuthors,
+      hasConflict,
+      canFlushNow: Boolean(!delivery?.unreadable && (delivery?.unknown || !staleDraft && (suspendedBatch || localDraft?.ops.length) && !isCommitting)),
+      hasDraft: Boolean(suspendedBatch || localDraft?.ops.length),
+      receiptUnknown: Boolean(delivery?.unknown),
+      pendingReceipts: delivery?.pending ?? 0,
+    });
+  };
+
+  const setNotice = (kind, text) => {
+    clearTimeout(noticeTimer);
+    transientNotice = text ? { kind, text } : null;
+    emitStatus();
+    if (text) {
+      noticeTimer = setTimeout(() => {
+        transientNotice = null;
+        emitStatus();
+      }, noticeTtlMs);
+    }
+  };
+
+  const sendSignalNow = payload => {
+    if (destroyed || mode !== 'shared' || !signals?.available) return;
+    lastSignalSentAt = now();
+    void signals.send(signalTopic, {
+      format: PROVISIONAL_SIGNAL_FORMAT,
+      pid,
+      authorId,
+      authorLabel,
+      ...payload,
+    }).catch(() => {});
+  };
+
+  const broadcastCurrentState = ({ immediate = false, release = false } = {}) => {
+    if (destroyed || mode !== 'shared' || !signals?.available) return;
+    const emit = () => {
+      clearTimeout(signalTimer);
+      signalTimer = null;
+      const active = staleDraft ? null : localDraft ?? committingBatch;
+      if (active) {
+        sendSignalNow({
+          batchId: active.batchId,
+          rev: active.rev,
+          baseStep: active.baseStep,
+          baseCheckpointRoot: active.baseCheckpointRoot,
+          baseBasis: active.baseBasis,
+          parentBatchId: active.parentBatchId ?? null,
+          authorTimeMs: active.authorTimeMs,
+          createdAtMs: active.createdAtMs,
+          updatedAtMs: active.updatedAtMs,
+          status: active.status,
+          ops: active.ops,
+          draftOverlay: localDraftOverlay,
+        });
+      } else if (release || localDraftOverlay !== null) {
+        sendSignalNow({
+          batchId: `draft-${authorId}`,
+          rev: now(),
+          baseStep: getCommittedProc?.()?.step ?? 0,
+          createdAtMs: now(),
+          updatedAtMs: now(),
+          status: 'draft',
+          ops: [],
+          draftOverlay: localDraftOverlay,
+        });
+      }
+    };
+    if (immediate) {
+      emit();
+      return;
+    }
+    const elapsed = now() - lastSignalSentAt;
+    if (elapsed >= signalThrottleMs) {
+      emit();
+    } else if (!signalTimer) {
+      signalTimer = setTimeout(emit, Math.max(0, signalThrottleMs - elapsed));
+    }
+  };
+
+  const collectActiveOverlayBatches = () => {
+    const t = now();
+    const list = [];
+    for (const [key, remote] of remoteBatches.entries()) {
+      if (t - remote.receivedAt > remoteTtlMs) {
+        remoteBatches.delete(key);
+        continue;
+      }
+      if ((remote.status === 'provisional' || remote.status === 'committing' || remote.status === 'committed') && Array.isArray(remote.ops) && remote.ops.length > 0) {
+        list.push(remote);
+      }
+    }
+    if (committingBatch && committingBatch.ops.length > 0) list.push(committingBatch);
+    if (localDraft && localDraft.ops.length > 0) list.push(localDraft);
+    const ordered = orderProvisionalBatches(list);
+    const current = procBasis(getCommittedProc?.());
+    const available = new Set();
+    return ordered.filter(batch => {
+      if (batch === localDraft && staleDraft) return false;
+      const matching = !batch.baseBasis || sameProcBasis(batch.baseBasis, current);
+      if (batch.parentBatchId ? !available.has(batchKey(batch.authorId, batch.parentBatchId)) : !matching && (orderedInput || batch.authorId !== authorId)) return false;
+      available.add(batchKey(batch.authorId, batch.batchId));
+      return true;
+    });
+  };
+
+  const computeOverlaySig = (committed, batches) => [
+    committedBaseKey(committed),
+    ...batches.map(b => `${b.authorId}:${b.batchId}:r${b.rev}:${b.status}:${b.ops.length}`),
+  ].join('|');
+
+  const clearPreviewTimers = () => {
+    clearTimeout(previewDebounceTimer);
+    previewDebounceTimer = null;
+    clearTimeout(previewMaxWaitTimer);
+    previewMaxWaitTimer = null;
+  };
+
+  const schedulePreview = ({ immediate = true } = {}) => {
+    if (destroyed) return;
+    if (immediate || previewDebounceMs <= 0) {
+      clearPreviewTimers();
+      if (previewInFlight) {
+        previewDirty = true;
+        return;
+      }
+      void runPreviewLoop();
+      return;
+    }
+    clearTimeout(previewDebounceTimer);
+    previewDebounceTimer = setTimeout(() => {
+      clearPreviewTimers();
+      if (!destroyed) schedulePreview({ immediate: true });
+    }, previewDebounceMs);
+    if (!previewMaxWaitTimer) {
+      previewMaxWaitTimer = setTimeout(() => {
+        clearPreviewTimers();
+        if (!destroyed) schedulePreview({ immediate: true });
+      }, previewMaxWaitMs);
+    }
+  };
+
+  const runPreviewLoop = async () => {
+    if (previewInFlight || destroyed) return;
+    previewInFlight = true;
+    try {
+      do {
+        previewDirty = false;
+        const committed = getCommittedProc?.();
+        const batches = collectActiveOverlayBatches();
+        if (!committed) break;
+        if (batches.length === 0) {
+          lastPreviewSig = '';
+          const key = `C:${committedBaseKey(committed)}`;
+          if (key !== lastDisplayedKey) {
+            lastDisplayedKey = key;
+            onDisplayProc?.(committed, { provisional: false, remoteCount: 0, localCount: 0 });
+          }
+          emitStatus();
+          break;
+        }
+        const sig = computeOverlaySig(committed, batches);
+        if (sig === lastPreviewSig) {
+          emitStatus();
+          break;
+        }
+        lastPreviewSig = sig;
+        const expectedLocalBatchId = localDraft?.batchId ?? null;
+        const expectedLocalRev = localDraft?.rev ?? 0;
+        const payloadBatches = batches.map(b => ({
+          batchId: batchKey(b.authorId, b.batchId),
+          authorId: b.authorId,
+          operationId: b.authorId === authorId ? `proc.${b.batchId}` : undefined,
+          authorTimeMs: Number.isSafeInteger(b.authorTimeMs) && b.authorTimeMs >= 0 ? b.authorTimeMs : undefined,
+          dependsOn: b.parentBatchId ? [batchKey(b.authorId, b.parentBatchId)] : [],
+          updates: buildProcUpdates(pid, b.ops, { topic, stepMode: 'final' }),
+        }));
+        try {
+          const res = await previewProvisional({ mode, pid, topic, batches: payloadBatches });
+          if (destroyed) break;
+          // Track per-batch conflict flags for live UI indicator
+          const byId = new Map((res?.batchResults ?? []).map(r => [r.batchId, r]));
+          for (const b of batches) {
+            const br = byId.get(batchKey(b.authorId, b.batchId));
+            if (br) b.conflict = Boolean(br.conflict);
+          }
+          // Mosh Epoch Guard: if the user typed newer locally-echoed keystrokes while this
+          // Wasm preview was in flight, do NOT overwrite their instant local echo with a stale
+          // older preview — let the next loop pass reconcile once caught up!
+          const staleAgainstEcho = Boolean(
+            localDraft
+            && localDraft.lastPredicted
+            && (localDraft.batchId !== expectedLocalBatchId || localDraft.rev > expectedLocalRev),
+          );
+          if (staleAgainstEcho) {
+            previewDirty = true;
+            emitStatus();
+            continue;
+          }
+          const latestCommitted = getCommittedProc?.();
+          const activeBatches = collectActiveOverlayBatches();
+          const stillHasBatches = activeBatches.length > 0;
+          // Reconciliation can replace a checkpoint without advancing its
+          // step. An older batch revision can also finish after a replacement.
+          if (stillHasBatches && sig !== computeOverlaySig(latestCommitted,activeBatches)) {
+            previewDirty = true;
+            continue;
+          }
+          if (res?.proc && latestCommitted && stillHasBatches) {
+            lastDisplayedKey = `P:${sig}`;
+            onDisplayProc?.(res.proc, {
+              provisional: true,
+              localCount: (localDraft?.ops?.length ?? 0) + (committingBatch?.ops?.length ?? 0),
+              remoteCount: batches.filter(b => b.authorId !== authorId).length,
+              hasConflict: batches.some(b => b.conflict),
+            });
+          } else if (!stillHasBatches && latestCommitted) {
+            const key = `C:${committedBaseKey(latestCommitted)}`;
+            lastDisplayedKey = key;
+            onDisplayProc?.(latestCommitted, { provisional: false, remoteCount: 0, localCount: 0 });
+          }
+        } catch (err) {
+          onError?.(err);
+        }
+        emitStatus();
+      } while (previewDirty && !destroyed);
+    } finally {
+      previewInFlight = false;
+      if (previewDirty && !destroyed) void runPreviewLoop();
+    }
+  };
+
+  const clearDebounceTimers = () => {
+    clearTimeout(debounceTimer);
+    debounceTimer = null;
+    clearTimeout(maxWaitTimer);
+    maxWaitTimer = null;
+  };
+
+  const resolveWaiters = () => {
+    if (committingBatch || commitInFlight) return;
+    if (localDraft && !suspendedBatch && !staleDraft && !operationJournal?.status().unknown) return;
+    const waiters = commitWaiters.splice(0, commitWaiters.length);
+    for (const resolve of waiters) resolve();
+  };
+
+  function interruptAttempt(batch, err, operationId) {
+    if (err?.unsent) {
+      suspendedBatch = batch;
+      retrySuspended = false;
+      setNotice('conflict', 'Input unsent · retry send');
+      onError?.(err, { operationId });
+      return true;
+    }
+    // A transport exception can arrive after the operation is durable.
+    if (mode !== 'shared' || err?.outcome === 'rejected') return false;
+    setNotice('conflict', 'Receipt unknown · retry delivery');
+    sendSignalNow({batchId:batch.batchId,rev:batch.rev+1,status:'dropped',ops:[]});
+    if (orderedInput && localDraft?.parentBatchId === batch.batchId) staleDraft = true;
+    onError?.(err, {operationId});
+    return true;
+  }
+
+  const submitAttempt = async (batch, ops, suffix = '', expected = batch.baseBasis) => {
+    const operationId = `proc.${batch.batchId}${suffix}`;
+    const updates = buildProcUpdates(pid, ops, { topic, stepMode: 'final' });
+    if (prepareOperation) {
+      let prepared;
+      try {
+        prepared = await prepareOperation({ operationId, updates, expected,
+          effectFree:suffix==='.r1' && orderedInput,
+          ordered: orderedInput && ops.some(op => op.opKind === 'stdin' || op.opKind === 'signal'),
+          authorTimeMs: batch.authorTimeMs,
+          dependsOn: operationJournal?.dependencies() ?? [] });
+      } catch (error) {
+        throw error?.outcome === 'rejected' ? error : processNotSent(error);
+      }
+      if (suffix==='.r1' && orderedInput && ops.some(op=>op.opKind==='stdin') && !allowOrdered())
+        throw Error('Input policy changed.');
+      if (operationJournal) await operationJournal.send(prepared);
+      else await commitUpdates(prepared.intent.submission);
+      return prepared.intent.projection;
+
+    }
+    return commitUpdates({ updates, operationId, authorTimeMs: batch.authorTimeMs, flushVfs: ops.some(op => op.flushVfs) });
+  };
+
+  function advancePipelined(batch, previous, next, projection) {
+    if (!localDraft || !next || localDraft.baseStep !== batch.baseStep ||
+        next.step !== (previous?.step ?? 0) + 1) return;
+    if (orderedInput && projection && !sameProcBasis(projection, procBasis(next))) {
+      staleDraft = true;
+      return;
+    }
+    localDraft.baseStep = next.step;
+    localDraft.baseCheckpointRoot = next.checkpointRoot ?? null;
+    localDraft.baseBasis = procBasis(next);
+    localDraft.dependsOn = operationJournal?.dependencies() ?? [];
+    localDraft.parentBatchId = null;
+  }
+
+  const commitBatchWithFallback = async batch => {
+    let committed = getCommittedProc?.();
+    let ops = filterObsoleteOps(batch.ops, committed, batch.baseStep);
+    if (ops.length === 0) {
+      sendSignalNow({ batchId: batch.batchId, rev: batch.rev + 1, status: 'committed', committedStep: committed?.step ?? batch.baseStep, ops: [] });
+      return;
+    }
+    const baseMoved = Boolean(
+      committed
+      && (committed.step !== batch.baseStep
+        || (batch.baseCheckpointRoot && committed.checkpointRoot && committed.checkpointRoot !== batch.baseCheckpointRoot)),
+    );
+
+    // 1. Fast path when committed base has not moved
+    if (!baseMoved) {
+      try {
+        const projection = await submitAttempt(batch, ops);
+        const nextCommitted = (await refreshCommitted?.().catch(() => null)) ?? getCommittedProc?.();
+        const nextStep = nextCommitted?.step ?? ((committed?.step ?? 0) + 1);
+        // Pipelined next draft opened while this batch was committing: advance its base smoothly
+        // if only our own batch landed so it takes the zero-conflict cached fast path.
+        advancePipelined(batch, committed, nextCommitted, projection);
+        sendSignalNow({
+          batchId: batch.batchId,
+          rev: batch.rev + 1,
+          status: 'committed',
+          committedStep: nextStep,
+          committedBasis: procBasis(nextCommitted),
+          ops: [],
+        });
+        return;
+      } catch (fastErr) {
+        if (interruptAttempt(batch,fastErr,`proc.${batch.batchId}`)) return;
+        // Fall through into smart conflict / rebase resolution!
+        batch.lastError = String(fastErr?.message ?? fastErr);
+      }
+    }
+
+    // 2. Smart Conflict / Rebase Path
+    committed = (await refreshCommitted?.().catch(() => null)) ?? getCommittedProc?.();
+    if (committed && (committed.status === 'exited' || committed.status === 'killed')) {
+      setNotice('conflict', `Process ended · ${ops.length} unsent`);
+      sendSignalNow({ batchId: batch.batchId, rev: batch.rev + 1, status: 'dropped', ops: [] });
+      return;
+    }
+
+    // Plain typing may move to the next cursor. Return, escape sequences,
+    // prompts, saves and signals must stay at the original boundary.
+    const needsReview=orderedInput && ops.some(op=>op.opKind==='stdin' || op.opKind==='signal');
+    const mayRetype=needsReview && allowOrdered() && prepareOperation && !holdForBarrier &&
+      committed?.incarnation!=null && committed.incarnation===batch.baseBasis?.incarnation &&
+      committed.step>batch.baseStep && committed.stepHistory?.some(p=>p.step===batch.baseStep &&
+        p.checkpointRoot===batch.baseCheckpointRoot) &&
+      ops.every(op=>op.opKind==='resize' || (op.opKind==='stdin' && !op.flushVfs && !op.barrier &&
+        typeof op.data==='string' && !/[\x00-\x1f\x7f-\x9f]/u.test(op.data)));
+    if (needsReview && !mayRetype) {
+      if (!localDraft) localDraft = { ...batch, status: 'provisional' };
+      staleDraft = true;
+      setNotice('conflict', 'Input refused · review the terminal before continuing');
+      sendSignalNow({ batchId: batch.batchId, rev: batch.rev + 1, status: 'dropped', ops: [] });
+      return;
+    }
+
+    ops = filterObsoleteOps(ops, committed, batch.baseStep);
+    if (ops.length === 0) {
+      sendSignalNow({ batchId: batch.batchId, rev: batch.rev + 1, status: 'committed', committedStep: committed?.step ?? 0, ops: [] });
+      return;
+    }
+
+    // 2a. Try rebasing the entire batch cleanly onto the new committed state
+    const rebasedUpdates = buildProcUpdates(pid, ops, { topic, stepMode: 'final' });
+    let wholeRebaseAccepted = false, refusal;
+    try {
+      const probe = await previewProvisional({
+        mode,
+        pid,
+        topic,
+        batches: [{ batchId: `${batch.batchId}-rebase`, authorId, authorTimeMs: batch.authorTimeMs, updates: rebasedUpdates }],
+      });
+      wholeRebaseAccepted = Boolean(probe?.batchResults?.[0]?.accepted);
+      refusal = probe?.batchResults?.[0]?.reason;
+    } catch {
+      wholeRebaseAccepted = false;
+    }
+
+    if (wholeRebaseAccepted) {
+      try {
+        const projection = await submitAttempt(batch, ops, '.r1', procBasis(committed));
+        const nextCommitted = (await refreshCommitted?.().catch(() => null)) ?? getCommittedProc?.();
+        const nextStep = nextCommitted?.step ?? ((committed?.step ?? 0) + 1);
+        // Pipelined next draft opened while this batch was committing: advance its base smoothly
+        // if only our own batch landed so it takes the zero-conflict cached fast path.
+        advancePipelined(batch, committed, nextCommitted, projection);
+        sendSignalNow({
+          batchId: batch.batchId,
+          rev: batch.rev + 1,
+          status: 'committed',
+          committedStep: nextStep,
+          committedBasis: procBasis(nextCommitted),
+          ops: [],
+        });
+        if (baseMoved || batch.lastError) {
+          setNotice('rebased', `↻ Rebased ${summarizeBatchOps(ops)}`);
+        }
+        return;
+      } catch (rebaseErr) {
+        if (interruptAttempt(batch,rebaseErr,`proc.${batch.batchId}.r1`)) return;
+        batch.lastError = String(rebaseErr?.message ?? rebaseErr);
+      }
+    }
+
+    if(mayRetype){
+      if(!localDraft)localDraft={...batch,status:'provisional'};
+      staleDraft=true;
+      setNotice('conflict','Input held · review the terminal before continuing');
+      sendSignalNow({batchId:batch.batchId,rev:batch.rev+1,status:'dropped',ops:[]});
+      return;
+    }
+    // Terminal bytes, resizes and signals are ordered. Executing a suffix
+    // after losing its prefix can submit a different command at the prompt.
+    if (ops.some(op=>op.opKind==='stdin' || op.opKind==='signal')) {
+      const queued = isRetryableConflictReason(refusal ?? batch.lastError);
+      if (queued) deferredOps.push(...ops);
+      setNotice(queued ? 'queued':'conflict', queued
+        ? 'Terminal busy · interaction queued' : 'Terminal input refused · check the prompt');
+      sendSignalNow({batchId:batch.batchId,rev:batch.rev+1,status:'dropped',ops:[]});
+      return;
+    }
+
+    // 2b. Incremental Per-Op Partial Fallback ("falling back to what CAN go through")
+    const perOpUpdates = buildProcUpdates(pid, ops, { topic, stepMode: 'each' });
+    let resolved = { acceptedIndices: [], rejected: [] };
+    try {
+      const preceding = new Map(ops.map((op, index) => [op.id, index]));
+      const dependencies = ops.map(op => (op.dependsOn ?? []).map(id => preceding.get(id)).filter(index => index !== undefined));
+      resolved = await resolveConflict({ mode, pid, topic, opUpdates: perOpUpdates, authorTimeMs: batch.authorTimeMs, dependencies });
+    } catch (err) {
+      // If conflict resolution itself failed transiently, defer retryable ops or report cleanly
+      const reason = String(err?.message ?? err);
+      if (isRetryableConflictReason(reason) || isRetryableConflictReason(batch.lastError)) {
+        deferredOps.push(...ops);
+        setNotice('queued', `⏳ Queued ${deferredOps.length} op${deferredOps.length === 1 ? '' : 's'} (busy)`);
+      } else {
+        setNotice('conflict', `⚠ Conflict: ${reason.slice(0, 40)}`);
+        onError?.(err);
+      }
+      sendSignalNow({ batchId: batch.batchId, rev: batch.rev + 1, status: 'dropped', ops: [] });
+      return;
+    }
+
+    const acceptedOps = (resolved.acceptedIndices ?? []).map(i => ops[i]).filter(Boolean);
+    const retryableOps = [];
+    const droppedOps = [];
+    for (const rej of resolved.rejected ?? []) {
+      const op = ops[rej.index];
+      if (!op) continue;
+      if (isRetryableConflictReason(rej.reason)) retryableOps.push(op);
+      else droppedOps.push({ op, reason: rej.reason });
+    }
+
+    let committedCount = 0;
+    if (acceptedOps.length > 0) {
+      try {
+        const projection = await submitAttempt(batch, acceptedOps, '.fb', procBasis(committed));
+        committedCount = acceptedOps.length;
+        const nextCommitted = (await refreshCommitted?.().catch(() => null)) ?? getCommittedProc?.();
+        const nextStep = nextCommitted?.step ?? ((committed?.step ?? 0) + 1);
+        // Pipelined next draft opened while this batch was committing: advance its base smoothly
+        // if only our own batch landed so it takes the zero-conflict cached fast path.
+        advancePipelined(batch, committed, nextCommitted, projection);
+        sendSignalNow({
+          batchId: batch.batchId,
+          rev: batch.rev + 1,
+          status: 'committed',
+          committedStep: nextStep,
+          committedBasis: procBasis(nextCommitted),
+          ops: [],
+        });
+      } catch (fbErr) {
+        if (interruptAttempt(batch,fbErr,`proc.${batch.batchId}.fb`)) return;
+        const fbReason = String(fbErr?.message ?? fbErr);
+        if (isRetryableConflictReason(fbReason)) retryableOps.unshift(...acceptedOps);
+        else onError?.(fbErr);
+        sendSignalNow({ batchId: batch.batchId, rev: batch.rev + 1, status: 'dropped', ops: [] });
+      }
+    } else {
+      sendSignalNow({ batchId: batch.batchId, rev: batch.rev + 1, status: 'dropped', ops: [] });
+    }
+
+    if (retryableOps.length > 0) {
+      deferredOps.push(...retryableOps);
+    }
+
+    if (committedCount > 0 && (droppedOps.length > 0 || retryableOps.length > 0)) {
+      const detail = retryableOps.length > 0
+        ? `${retryableOps.length} waiting`
+        : `${droppedOps.length} skipped`;
+      setNotice('rebased', `↻ Applied ${committedCount}/${ops.length} (${detail})`);
+    } else if (retryableOps.length > 0) {
+      setNotice('queued', `⏳ Queued ${retryableOps.length} op${retryableOps.length === 1 ? '' : 's'} (busy)`);
+    } else if (droppedOps.length > 0) {
+      const firstReason = String(droppedOps[0].reason ?? 'conflict').replace(/^proc:/u, '');
+      setNotice('conflict', `⚠ Skipped ${droppedOps.length} (${firstReason})`);
+    }
+  };
+
+  const runCommitLoop = async () => {
+    if (destroyed) return;
+    // A debounce or maximum-wait deadline can expire while the previous
+    // batch is awaiting its receipt. Remember that deadline across the await.
+    if (commitInFlight) {
+      if (localDraft) localDraft.forceImmediate = true;
+      return;
+    }
+    commitInFlight = true;
+    try {
+      while (!destroyed && !staleDraft && (suspendedBatch ? retrySuspended : localDraft?.ops.length) &&
+             !operationJournal?.status().unknown && !operationJournal?.status().unreadable) {
+        clearDebounceTimers();
+        if (suspendedBatch) {
+          committingBatch = suspendedBatch;
+          suspendedBatch = null;
+          retrySuspended = false;
+        } else {
+          committingBatch = { ...localDraft, status: 'committing' };
+          localDraft = null;
+        }
+        emitStatus();
+        broadcastCurrentState({ immediate: true });
+        try {
+          await commitBatchWithFallback(committingBatch);
+        } finally {
+          committingBatch = null;
+        }
+        lastPreviewSig = '';
+        emitStatus();
+        schedulePreview();
+        pollRecovery();
+        // If new input arrived during commit, respect its debounce unless already marked barrier
+        if (suspendedBatch || localDraft && !localDraft.forceImmediate) break;
+      }
+    } finally {
+      commitInFlight = false;
+      emitStatus();
+      resolveWaiters();
+    }
+  };
+
+  const scheduleCommitTimers = () => {
+    if (!localDraft || localDraft.ops.length === 0) return;
+    if (holdForBarrier && !localDraft.forceImmediate && localDraft.ops.some(op => op.opKind === 'stdin')) {
+      clearDebounceTimers();
+      return;
+    }
+    clearTimeout(debounceTimer);
+    debounceTimer = setTimeout(() => {
+      debounceTimer = null;
+      if (!destroyed && localDraft) void runCommitLoop();
+    }, debounceMs);
+    if (!maxWaitTimer) {
+      const remaining = Math.max(0, maxWaitMs - (now() - localDraft.createdAtMs));
+      maxWaitTimer = setTimeout(() => {
+        maxWaitTimer = null;
+        if (!destroyed && localDraft) void runCommitLoop();
+      }, remaining);
+    }
+  };
+
+  // Subscribe to remote peers' ephemeral provisional ops & live drag overlays
+  if (mode === 'shared' && signals?.available) {
+    const prune = () => {
+      if (destroyed) return;
+      const t = now();
+      let changed = false;
+      for (const [key, remote] of remoteBatches.entries()) {
+        if (t - remote.receivedAt > remoteTtlMs) {
+          remoteBatches.delete(key);
+          changed = true;
+        }
+      }
+      for (const [key,at] of finishedBatches) if (t-at>remoteTtlMs) finishedBatches.delete(key);
+      for (const [who, entry] of remoteDrafts.entries()) {
+        if (t - entry.updatedAtMs > 4_000) {
+          remoteDrafts.delete(who);
+          onRemoteDraft?.(who, entry.label, null);
+        }
+      }
+      if (changed) {
+        lastPreviewSig = '';
+        schedulePreview();
+        emitStatus();
+      }
+      if (!remoteBatches.size && !remoteDrafts.size && !finishedBatches.size) {
+        clearInterval(remotePruneTimer);
+        remotePruneTimer = null;
+      }
+    };
+
+    void (async () => {
+      try {
+        for await (const sig of signals.subscribe({ topics: [signalTopic], signal: signalAc.signal })) {
+          if (destroyed) break;
+          const msg = sig?.payload;
+          if (!msg || msg.format !== PROVISIONAL_SIGNAL_FORMAT || msg.pid !== pid || msg.authorId === authorId) continue;
+
+          if (sig.peerId !== undefined && msg.authorId !== sig.peerId) continue;
+          if (typeof msg.authorId !== 'string' || typeof msg.batchId !== 'string' || msg.batchId.length > 128 ||
+              !Number.isSafeInteger(msg.rev) || msg.rev < 0 ||
+              !['draft', 'provisional', 'committing', 'committed', 'dropped'].includes(msg.status) ||
+              !Array.isArray(msg.ops) || msg.ops.length > maxOpsPerBatch) continue;
+          const key = batchKey(msg.authorId, msg.batchId);
+          const prev = remoteBatches.get(key);
+          // Keep the terminal revision for one signal lifetime even after the
+          // overlay has disappeared. Datagram delivery can be out of order.
+          if (finishedBatches.has(key) || (prev && Number(msg.rev)<Number(prev.rev))) continue;
+          if (msg.status==='dropped' || msg.status==='committed') {
+            finishedBatches.set(key,now());
+            if (finishedBatches.size>1024) finishedBatches.delete(finishedBatches.keys().next().value);
+          }
+          if (!remotePruneTimer) {
+            remotePruneTimer = setInterval(prune, Math.max(1000, Math.min(2500, Math.floor(remoteTtlMs / 3))));
+            remotePruneTimer.unref?.();
+          }
+          // Live canvas drag ghost overlay (even without committed/provisional ops)
+          if ('draftOverlay' in msg) {
+            if (msg.draftOverlay) {
+              remoteDrafts.set(msg.authorId, { label: msg.authorLabel || msg.authorId, overlay: msg.draftOverlay, updatedAtMs: now() });
+              onRemoteDraft?.(msg.authorId, msg.authorLabel || msg.authorId, msg.draftOverlay);
+            } else if (remoteDrafts.delete(msg.authorId)) {
+              onRemoteDraft?.(msg.authorId, msg.authorLabel || msg.authorId, null);
+            }
+          }
+          if (msg.status === 'draft') continue;
+
+
+          // Monotonic Replace-By-Revision: ignore stale / out-of-order signals
+          if (prev && Number(msg.rev ?? 0) <= Number(prev.rev ?? 0)) continue;
+
+          if (msg.status === 'dropped') {
+            remoteBatches.delete(key);
+          } else if (msg.status === 'committed') {
+            const committed = getCommittedProc?.();
+            if (committed && reachedPreview(committed, msg)) {
+              remoteBatches.delete(key);
+            } else {
+              remoteBatches.set(key, { ...msg, ops: prev?.ops ?? [], receivedAt: now() });
+            }
+          } else if (Array.isArray(msg.ops) && msg.ops.length > 0) {
+            remoteBatches.set(key, { ...msg, conflict: false, receivedAt: now() });
+          } else {
+            remoteBatches.delete(key);
+          }
+          lastPreviewSig = '';
+          schedulePreview();
+          emitStatus();
+        }
+      } catch {}
+    })();
+  }
+
+  function pollRecovery() {
+    if (destroyed || !operationJournal) return;
+    clearTimeout(recoveryTimer);
+    void operationJournal.recover().catch(error => onError?.(error)).finally(() => {
+      if (destroyed) return;
+      emitStatus();
+      if (operationJournal.status().pending) recoveryTimer = setTimeout(pollRecovery, 1500);
+    });
+  }
+  if (operationJournal) queueMicrotask(pollRecovery);
+
+  return {
+    /** Enqueue a user input op into the active replaceable provisional batch. */
+    enqueue(rawOp) {
+      if (destroyed || staleDraft) return;
+      if (mode === 'shared' && !canWrite()) return;
+      const t = now();
+      const committed = getCommittedProc?.();
+      const op = { ...rawOp, id: rawOp.id ?? makeId(), createdAtMs: rawOp.createdAtMs ?? t };
+
+      if (!localDraft) {
+        localDraft = {
+          batchId: makeId(),
+          authorId,
+          authorLabel,
+          rev: 1,
+          baseStep: committed?.step ?? 0,
+          baseCheckpointRoot: committed?.checkpointRoot ?? null,
+          baseBasis: procBasis(committed),
+          parentBatchId: committingBatch?.batchId ?? suspendedBatch?.batchId ?? null,
+          dependsOn: operationJournal?.dependencies() ?? [],
+          createdAtMs: t,
+          updatedAtMs: t,
+          authorTimeMs: t,
+          status: 'provisional',
+          conflict: false,
+          forceImmediate: false,
+          lastPredicted: Boolean(op.predicted),
+          ops: compactProvisionalOps([], op, { appName, orderedInput }),
+        };
+      } else {
+        localDraft.ops = compactProvisionalOps(localDraft.ops, op, { appName, orderedInput });
+        localDraft.rev += 1;
+        localDraft.updatedAtMs = t;
+        localDraft.authorTimeMs = t;
+        localDraft.lastPredicted = Boolean(op.predicted);
+      }
+
+      // If local compaction cancelled all ops (e.g. `undo` cancelled the sole uncommitted shape):
+      if (localDraft.ops.length === 0) {
+        const cancelled = localDraft;
+        localDraft = null;
+        clearDebounceTimers();
+        sendSignalNow({ batchId: cancelled.batchId, rev: cancelled.rev + 1, status: 'dropped', ops: [] });
+        lastPreviewSig = '';
+        schedulePreview();
+        emitStatus();
+        resolveWaiters();
+        return;
+      }
+
+      const hitBarrier = Boolean(op.barrier) || !holdForBarrier && localDraft.ops.length >= maxOpsPerBatch;
+      lastPreviewSig = '';
+      schedulePreview({ immediate: hitBarrier || !op.predicted });
+      broadcastCurrentState({ immediate: hitBarrier });
+      emitStatus();
+
+      if (hitBarrier) {
+        localDraft.forceImmediate = true;
+        clearDebounceTimers();
+        void runCommitLoop();
+      } else {
+        scheduleCommitTimers();
+      }
+    },
+
+    /** Update and broadcast a live ephemeral drag overlay (e.g. canvas pen/line/rect ghost). */
+    setDraftOverlay(overlay) {
+      if (destroyed) return;
+      const had = localDraftOverlay !== null;
+      localDraftOverlay = overlay ?? null;
+      if (overlay || had) {
+        broadcastCurrentState({ immediate: overlay === null, release: overlay === null });
+      }
+    },
+
+    /** Notify the controller that the authoritative committed `proc` state updated. */
+    onCommittedProc(proc) {
+      if (destroyed || !proc) return;
+      for (const [key, remote] of remoteBatches.entries()) {
+        if (remote.status === 'committed' && reachedPreview(proc, remote)) {
+          remoteBatches.delete(key);
+        } else if (Number(proc.step ?? 0) > Number(remote.baseStep ?? 0) && now() - remote.receivedAt > 2_500) {
+          remoteBatches.delete(key);
+        }
+      }
+      // Retry deferred ops once transient blocker (e.g. `httpRequest`) clears!
+      if (deferredOps.length > 0 && !proc.httpRequest && proc.status !== 'exited' && proc.status !== 'killed') {
+        const retry = deferredOps.splice(0, deferredOps.length);
+        for (const [i,op] of retry.entries()) this.enqueue({ ...op, barrier: i===retry.length-1 });
+        return;
+      }
+      lastPreviewSig = '';
+      if (!localDraft && !committingBatch && collectActiveOverlayBatches().length === 0) {
+        const key = `C:${committedBaseKey(proc)}`;
+        if (key !== lastDisplayedKey) {
+          lastDisplayedKey = key;
+          onDisplayProc?.(proc, { provisional: false, remoteCount: 0, localCount: 0 });
+        }
+        emitStatus();
+      } else {
+        schedulePreview();
+      }
+    },
+
+    /** Discard only the unsigned draft. An in-flight fact cannot be cancelled here. */
+    discardDraft() {
+      if (!localDraft && !suspendedBatch) return false;
+      for (const draft of [localDraft, suspendedBatch]) {
+        if (draft) sendSignalNow({ batchId: draft.batchId, rev: draft.rev + 1, status: 'dropped', ops: [] });
+      }
+      localDraft = null;
+      suspendedBatch = null;
+      retrySuspended = false;
+      staleDraft = false;
+      clearDebounceTimers();
+      lastPreviewSig = '';
+      schedulePreview();
+      emitStatus();
+      resolveWaiters();
+      return true;
+    },
+
+    onOperationSettled(receipt) {
+      if (destroyed) return;
+      if (receipt.status !== 'accepted') {
+        if (localDraft && orderedInput) {
+          const parent = localDraft.parentBatchId ? `proc.${localDraft.parentBatchId}` : null;
+          if (localDraft.dependsOn?.some(id => receipt.affected.includes(id)) ||
+              parent && (receipt.id === parent || receipt.id.startsWith(parent + '.'))) staleDraft = true;
+        }
+        setNotice('conflict', receipt.status === 'excluded'
+          ? 'Process input was excluded by settlement'
+          : receipt.status === 'conflicted' ? 'Process input conflicted at settlement' : 'Process input was rejected at settlement');
+        lastPreviewSig = '';
+        schedulePreview();
+      } else {
+        setNotice('settled', 'Process input settled');
+      }
+    },
+
+    /** Force-promote all active provisional ops to committed cascade operations now. */
+    async flush({ requireReceipt = false } = {}) {
+      async function waitForReceipts() {
+        // Materialization can precede finality. Only inspect the original IDs.
+        for (let attempt=0; operationJournal?.status().pending; attempt++) {
+          if (destroyed || attempt>=10 || operationJournal.status().unknown || operationJournal.status().unreadable)
+            throw Error('Wait for the process input to settle before continuing.');
+          if (attempt) await new Promise(resolve=>setTimeout(resolve,Math.min(500,25*2**attempt)));
+          await operationJournal.recover();
+        }
+      }
+      if (destroyed) return;
+      if (requireReceipt && holdForBarrier && localDraft?.ops.some(op => op.opKind === 'stdin') && !localDraft.forceImmediate) {
+        throw Error('Submit or discard the current prompt before continuing.');
+      }
+      if (operationJournal?.status().unknown) {
+        try {
+          await operationJournal.recover({ resend: true });
+          await refreshCommitted?.();
+        } catch (error) {
+          if (requireReceipt) throw error;
+          onError?.(error);
+        } finally {
+          pollRecovery();
+        }
+      }
+      if (staleDraft || operationJournal?.status().unknown || operationJournal?.status().unreadable) {
+        if (requireReceipt) throw Error('Resolve the pending process input before continuing.');
+        return;
+      }
+      if (!localDraft && !suspendedBatch && !committingBatch && !commitInFlight) {
+        if (requireReceipt) await waitForReceipts();
+        return;
+      }
+      if (localDraft) {
+        localDraft.forceImmediate = true;
+        clearDebounceTimers();
+      }
+      retrySuspended = Boolean(suspendedBatch);
+      const p = new Promise(resolve => commitWaiters.push(resolve));
+      void runCommitLoop();
+      await p;
+      if (requireReceipt && (suspendedBatch || staleDraft || operationJournal?.status().unknown)) {
+        throw Error('Resolve the pending process input before continuing.');
+      }
+      if (requireReceipt) await waitForReceipts();
+    },
+
+    /** Inspect current controller state (for debugging, status badges, and tests). */
+    getState() {
+      return {
+        localDraft: localDraft ? { ...localDraft, ops: [...localDraft.ops] } : null,
+        committingBatch: committingBatch ? { ...committingBatch, ops: [...committingBatch.ops] } : null,
+        deferredCount: deferredOps.length,
+        pendingReceipts: operationJournal?.status().pending ?? 0,
+        staleDraft,
+        remoteCount: remoteBatches.size,
+      };
+    },
+
+    destroy() {
+      if (destroyed) return;
+      destroyed = true;
+      clearDebounceTimers();
+      clearPreviewTimers();
+      clearTimeout(signalTimer);
+      clearTimeout(noticeTimer);
+      clearInterval(remotePruneTimer);
+      clearTimeout(recoveryTimer);
+      if (localDraft && mode === 'shared' && signals?.available) {
+        void signals.send(signalTopic, {
+          format: PROVISIONAL_SIGNAL_FORMAT,
+          pid,
+          authorId,
+          authorLabel,
+          batchId: localDraft.batchId,
+          rev: localDraft.rev + 1,
+          status: 'dropped',
+          ops: [],
+          draftOverlay: null,
+        }).catch(() => {});
+      }
+      signalAc.abort();
+      remoteBatches.clear();
+      remoteDrafts.clear();
+      const waiters = commitWaiters.splice(0, commitWaiters.length);
+      for (const resolve of waiters) resolve();
+    },
+  };
+}

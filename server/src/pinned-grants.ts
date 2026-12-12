@@ -4,7 +4,7 @@
 // and each used to wait for its own page-object check (~50 ms on top of the request). The page
 // object now answers one `claim/publication-files` check with the version's whole file map for
 // that principal (the same sign-in, policy and asset-lane rules, charged once); this isolate keeps
-// it for GRANT_TTL_MS, long enough for one visit's burst of file requests (about 1–3 s), and
+// it for GRANT_TTL_MS (PUBLIC_GRANT_TTL_MS for open-reader visitor grants), and
 // resolves the visit's other files locally (`resolvePinnedFile`).
 // Only settled values are shared, never a check in flight: a Worker promise belongs to the request
 // whose I/O settles it, and a request that awaited another's load would continue in that request's
@@ -16,17 +16,18 @@
 // the version, so a grant never answers for a different principal.
 //
 // Trade-off: a revocation (sign-out, removal, page disabled, release withdrawn) reaches the
-// immutable files of a version this isolate granted in the last GRANT_TTL_MS only when the grant
+// immutable files of a version this isolate recently granted only when the grant
 // expires. Documents, data, sync and every other path are still checked on each request.
 import type { PinnedGrant } from "./files";
 import { sha256Hex } from "./ids";
 
+export const PUBLIC_GRANT_TTL_MS = 60_000;
 export const GRANT_TTL_MS = 5_000;
 /** The grants' clock (tests move it). */
 export const grantClock = { now: () => Date.now() };
 const MAX_GRANTS = 512;
 
-type Loaded = { grant: PinnedGrant | null } | { response: Response };
+type Loaded = { grant: PinnedGrant | null; publicRead?: boolean } | { response: Response };
 const kept = new Map<string, { until: number; grant: PinnedGrant | null }>();
 
 export function pinnedGrantKey(input: { id: string; key: string; bare?: boolean; cookie: string; version: number }): Promise<string> {
@@ -42,16 +43,16 @@ export async function pinnedGrant(key: string, load: () => Promise<Loaded>, now 
   if (hit && hit.until > now) return { grant: hit.grant };
   if (hit) kept.delete(key);
   const result = await load();
-  if ("grant" in result) remember(key, result.grant, now);
+  if ("grant" in result) remember(key, result.grant, now, result.publicRead ? PUBLIC_GRANT_TTL_MS : GRANT_TTL_MS);
   return result;
 }
 
-function remember(key: string, grant: PinnedGrant | null, now: number): void {
+function remember(key: string, grant: PinnedGrant | null, now: number, ttl: number): void {
   if (kept.size >= MAX_GRANTS) {
     for (const [name, entry] of kept) if (entry.until <= now) kept.delete(name);
     while (kept.size >= MAX_GRANTS) kept.delete(kept.keys().next().value!);
   }
-  kept.set(key, { until: now + GRANT_TTL_MS, grant });
+  kept.set(key, { until: now + ttl, grant });
 }
 
 /** Tests: forget every kept grant. */

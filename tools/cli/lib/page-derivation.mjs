@@ -32,7 +32,7 @@ let chronolog;
 const kernel = () => chronolog ??= Promise.all([import('@chronolog/peer-session/kernel'), import('@tendriller/core/source')])
   .then(([k, source]) => ({ ...k, readPublicSourceTree: source.readPublicSourceTree }));
 
-export const PAGE_BUILD_PROTOCOL = 'tendriller-page-build/v2';
+export const PAGE_BUILD_PROTOCOL = 'tendriller-page-build/v5';
 export const PAGE_LOCK_FORMAT = 'tendriller-page-lock/v1';
 
 const encoder = new TextEncoder();
@@ -226,8 +226,8 @@ async function bundlePage(files, params, esbuild, plugin, imports, htmlEntry = '
     }
   };
   const [page, worker] = await Promise.all([
-    esbuild.build({ ...options, entryPoints: { page: entries.page } }),
-    esbuild.build({ ...options, entryPoints: { worker: entries.worker } }),
+    esbuild.build({ ...options, splitting: options.splitting && !params.compactPage, entryPoints: { page: entries.page } }),
+    esbuild.build({ ...options, splitting: options.splitting && !params.compactWorker, entryPoints: { worker: entries.worker } }),
   ]);
   add(page); add(worker);
   // Standalone modules (hot-swappable facets/slots): each bundled alone, never split.
@@ -719,6 +719,22 @@ start().catch(err => {
  * - `externalBlobs`: explicitly declared `encryptedBlobs` fetched on-demand by hash.
  * - `encryptedParams`: private template params (stripped out of public `configuration.json`).
  */
+export const BUNDLE_RECEIPT_PATH = 'tendriller-build.json';
+
+// The encrypted release authenticates this publisher statement with the files.
+// A native engine is explicitly identified. No claim of Wasm fuel equivalence.
+export async function bundleReceipt(files, {engine, version, source = null}) {
+  const {createHash}=await import('node:crypto');
+  const seen=new Set([BUNDLE_RECEIPT_PATH]);
+  const outputs=files.map(({path,bytes})=>{
+    if(seen.has(path)) throw Error('Duplicate or reserved bundle path '+path);
+    seen.add(path);
+    return {path,size:bytes.byteLength,sha256:createHash('sha256').update(bytes).digest('hex')};
+  }).sort((a,b)=>a.path<b.path?-1:1);
+  return {format:'tendriller/bundle-receipt/v1',authority:'release-publisher',engine,version,
+    source:typeof source==='string'?source:null,outputs};
+}
+
 export async function buildTwoLayerPrivatePage({
   workspaceRoot,
   pageDir,
@@ -732,9 +748,10 @@ export async function buildTwoLayerPrivatePage({
   params = {},
   publication = {},
   paranoid = false,
-  esbuild: providedEsbuild,
+  sourceDerivation = null,
 } = {}) {
-  const esbuild = providedEsbuild ?? await localEsbuild(resolve(workspaceRoot));
+  const esbuild = paranoid ? (await loadPageBuilder()).esbuild : await localEsbuild(resolve(workspaceRoot));
+  const engine = nativeBuilders.has(esbuild) ? 'native-esbuild' : 'esbuild-wasm';
   const resolvedSharedDir = sharedDir ? resolve(sharedDir) : null;
   const publicBranding = paranoid ? false : (publication.publicBranding ?? false);
   const publicDeps = paranoid ? false : (publication.publicDependencies !== false);
@@ -964,7 +981,10 @@ export async function buildTwoLayerPrivatePage({
     }
   }
 
+  const receipt=await bundleReceipt(encryptedFiles,{engine,version:esbuild.version,source:sourceDerivation});
+  addEncryptedFile(BUNDLE_RECEIPT_PATH,encoder.encode(JSON.stringify(receipt)+'\n'),'application/json');
   return {
+    receipt,
     publicFiles: new Map([...publicFiles].sort(([a], [b]) => (a < b ? -1 : 1))),
     encryptedFiles,
     externalBlobs,

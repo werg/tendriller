@@ -196,7 +196,7 @@ async function pageOpen() {
     const path = new URL(request.url).pathname.replace(/^\/_tendril\/log\/?/u, '') || 'page';
     requests[path] = (requests[path] ?? 0) + 1;
     if (path === 'page') {
-      return Response.json({ logId, sequencerPublicKeyHex: sequencer.publicKeyHex, accountId: owner, role: 'owner', agents: [], hosted: [], homeInbox: inbox,
+      return Response.json({ logId, notaryPublicKeyHex: sequencer.publicKeyHex, accountId: owner, role: 'owner', agents: [], hosted: [], homeInbox: inbox,
         homeLogId: homeApp.logId, rosterLogId, centralAccess: { keyring: central.publicKeyHex, wrapKey: bytesToHex(central.wrapPublicKey) },
         homeSeal: seal.hint(),
         ...(definition ? { definitionDigest: definition } : {}) });

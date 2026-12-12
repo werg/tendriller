@@ -17,6 +17,7 @@
 
 import { isOsRunModifying } from '@chronolog/wasm-os/browser';
 import { buildPageOnSandbox, publishSandboxBuild } from './sandbox-build.mjs';
+export { shellQuote };
 import { shellQuote } from '../contract/sandbox-tools.mjs';
 import {
   PRESENCE_SIGNAL_FORMAT,
@@ -122,6 +123,17 @@ export function createOsBridge(session, {
     }
   };
 
+  const acceptedWrite = done => {
+    if (done?.outcome !== 'accepted') throw Error('vfs_write_rejected:' + (done?.rejectionCode ?? done?.outcome ?? 'unknown'));
+    return done;
+  };
+  const guard = ({expectedVersion, expectedPageRoot}) => {
+    if (!Number.isSafeInteger(expectedVersion) || expectedVersion < 0) throw Error('vfs:invalid_version');
+    return {expectedVersion, onConflict:'reject', ...(expectedPageRoot === undefined ? {} : {expectedPageRoot})};
+  };
+  const revision = entry => guard(entry === null ? {expectedVersion:0} :
+    {expectedVersion:entry.version, expectedPageRoot:entry.pageRoot});
+
   const ensureParentDirs = async vfsPaths => {
     const list = Array.isArray(vfsPaths) ? vfsPaths : [vfsPaths];
     const candidates = [];
@@ -146,7 +158,7 @@ export function createOsBridge(session, {
     const view = await session.readView();
     try {
       const stats = await Promise.all(
-        candidates.map(acc => view.query(vfsTopic, { query: 'stat', arguments: { path: acc } }).catch(() => null)),
+        candidates.map(acc => view.query(vfsTopic, { query: 'stat', arguments: { path: acc } })),
       );
       for (let i = 0; i < candidates.length; i++) {
         if (stats[i]) knownDirs.add(candidates[i]);
@@ -162,12 +174,12 @@ export function createOsBridge(session, {
         operationId: `vfs.mkdir.${crypto.randomUUID()}`,
         updates: missing.map(path => ({ topic: vfsTopic, command: 'mkdir', input: { command: 'mkdir', arguments: { path } } })),
       });
-      await op.materialized().catch(() => {});
+      acceptedWrite(await op.materialized());
       for (const acc of missing) knownDirs.add(acc);
       return;
     }
     for (const acc of missing) {
-      await (await session.write(vfsTopic, 'mkdir', { command: 'mkdir', arguments: { path: acc } })).materialized().catch(() => {});
+      acceptedWrite(await (await session.write(vfsTopic, 'mkdir', { command: 'mkdir', arguments: { path: acc } })).materialized());
       knownDirs.add(acc);
     }
   };
@@ -175,58 +187,90 @@ export function createOsBridge(session, {
   /** Write multiple VFS files in size-bounded consensus batches (<= 44 KiB/op) and verify acceptance.
    * Any single file larger than 30 KiB raw bytes is automatically chunked into `writeFile` + `append`
    * operations using raw byte slices (UTF-8 safe) so every op stays strictly under 64 KiB wire limits. */
-  const writeFiles = async entries => {
+  const writeFiles = async (entries, {settle=false,signal}={}) => {
+    signal?.throwIfAborted();
+    if(settle && !session.submit) throw Error('Settled VFS writes require a signed session.');
     if (!Array.isArray(entries) || entries.length === 0) return null;
     const normalized = entries.map(e => ({ ...e, path: normalizeVfsPath(e.path) }));
-    await ensureParentDirs(normalized.map(e => e.path));
+    // VFS creates parents in the same update. Pin all implicit bases to one read view.
+    const implicit = normalized.filter(e => e.expectedVersion === undefined);
+    if (implicit.length) {
+      const view = await session.readView();
+      try {
+        for (let i=0;i<implicit.length;i+=16) {
+          const batch = implicit.slice(i,i+16);
+          const stats = await Promise.allSettled(batch.map(async ({path}) =>
+            view.query(vfsTopic,{query:'stat',arguments:{path}})));
+          for (const [index,stat] of stats.entries()) {
+            if (stat.status === 'rejected') throw stat.reason;
+            Object.assign(batch[index],revision(stat.value));
+          }
+        }
+      } finally { view.release?.(); }
+    }
     const MAX_RAW_CHUNK = 30 * 1024;
     const MAX_BATCH_BYTES = 44 * 1024;
     const MAX_BATCH_FILES = 16;
-    const expandEntry = ({ path, text, bytes, mediaType }) => {
+    const versions = new Map();
+    const expandEntry = ({ path, text, bytes, mediaType, expectedVersion, expectedPageRoot }) => {
+      const base = versions.get(path) ?? expectedVersion;
+      const chunks = [];
       const rawBytes = bytes !== undefined
         ? (bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes))
         : TEXT_ENCODER.encode(String(text ?? ''));
       const mime = mediaType ?? (bytes !== undefined ? 'application/octet-stream' : 'text/plain');
+      const makeUpdate = (cmd, args) => {
+        const check = guard({expectedVersion:base + chunks.length,
+          expectedPageRoot: chunks.length || versions.has(path) ? undefined : expectedPageRoot});
+        args = {...args, ...check};
+        const update = { topic: vfsTopic, command: cmd, input: { command: cmd, arguments: args } };
+        return { update, approxBytes: TEXT_ENCODER.encode(JSON.stringify(update)).byteLength + 1 };
+      };
       if (rawBytes.byteLength <= MAX_RAW_CHUNK) {
         const args = bytes !== undefined
           ? { path, base64: bytesToBase64(rawBytes), mediaType: mime }
           : { path, text: String(text ?? ''), mediaType: mime };
-        const approxBytes = (args.text?.length ?? args.base64?.length ?? 0) + path.length + 128;
-        return [{ approxBytes, update: { topic: vfsTopic, command: 'writeFile', input: { command: 'writeFile', arguments: args } } }];
+        const single = makeUpdate('writeFile', args);
+        if (single.approxBytes <= MAX_BATCH_BYTES) return [single];
       }
-      const chunks = [];
-      for (let off = 0; off < rawBytes.byteLength; off += MAX_RAW_CHUNK) {
-        const slice = rawBytes.subarray(off, Math.min(rawBytes.byteLength, off + MAX_RAW_CHUNK));
-        const b64 = bytesToBase64(slice);
+      // Smaller slices share an operation, including the preceding file's tail. Plain text
+      // avoids base64 expansion; a slice through a UTF-8 code point stays lossless as bytes.
+      const sliceSize = typeof session.submit === 'function' ? 14 * 1024 : MAX_RAW_CHUNK;
+      const decoder = bytes === undefined ? new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }) : null;
+      for (let off = 0; off < rawBytes.length; off += sliceSize) {
+        const slice = rawBytes.subarray(off, off + sliceSize);
         const cmd = off === 0 ? 'writeFile' : 'append';
-        const args = off === 0
-          ? { path, base64: b64, mediaType: mime }
-          : { path, base64: b64 };
-        chunks.push({
-          approxBytes: b64.length + path.length + 128,
-          update: { topic: vfsTopic, command: cmd, input: { command: cmd, arguments: args } },
-        });
+        const args = off === 0 ? {path, mediaType: mime} : {path};
+        if (decoder) {
+          try {
+            const item = makeUpdate(cmd, {...args, text: decoder.decode(slice)});
+            if (item.approxBytes <= MAX_BATCH_BYTES) { chunks.push(item); continue; }
+          } catch { /* A split code point uses the binary form. */ }
+        }
+        chunks.push(makeUpdate(cmd, {...args, base64: bytesToBase64(slice)}));
       }
       return chunks;
     };
 
+    const updates = normalized.flatMap(entry => {
+      const items = expandEntry(entry);
+      versions.set(entry.path, (versions.get(entry.path) ?? entry.expectedVersion) + items.length);
+      return items;
+    });
     if (typeof session.submit === 'function') {
-      const updates = normalized.flatMap(expandEntry);
       let last = null;
       let batch = [];
       let batchBytes = 0;
       const flush = async () => {
         if (batch.length === 0) return;
+        signal?.throwIfAborted();
         const op = await session.submit({
           domain,
           operationId: `vfs.batch.${crypto.randomUUID()}`,
           updates: batch,
         });
-        const done = await op.materialized();
-        if (done && done.outcome && done.outcome !== 'accepted') {
-          throw new Error(`vfs_write_rejected:${done.rejectionCode ?? done.outcome}`);
-        }
-        last = done;
+        const done = await (settle ? op.finalized({signal}) : op.materialized());
+        last = acceptedWrite(done);
         batch = [];
         batchBytes = 0;
       };
@@ -241,62 +285,61 @@ export function createOsBridge(session, {
       return last;
     }
     let last = null;
-    for (const e of normalized) {
-      for (const item of expandEntry(e)) {
-        const op = await session.write(vfsTopic, item.update.command, item.update.input);
-        last = await op.materialized();
-      }
+    for (const {update} of updates) {
+      const op = await session.write(vfsTopic, update.command, update.input);
+      last = acceptedWrite(await op.materialized());
     }
     return last;
   };
 
-  /** Reactive direct-VFS file handle (zero shell overhead!). */
   const file = rawPath => {
     const path = normalizeVfsPath(rawPath);
+    const stat = () => queryWithView(vfsTopic, {query:'stat', arguments:{path}});
+    const read = async encoding => {
+      const view = await session.readView();
+      try {
+        const res = await view.query(vfsTopic, {query:'readRange', arguments:{path,encoding}});
+        if (res === null && await view.query(vfsTopic, {query:'stat', arguments:{path}}) === null) return null;
+        if (typeof res?.text !== 'string' && !(encoding === 'base64' && typeof res?.base64 === 'string'))
+          throw Error('vfs:unreadable_file:' + path);
+        return res;
+      } finally { view.release?.(); }
+    };
+    const write = async (data, options) => {
+      const check = options.expectedVersion === undefined ? revision(await stat()) : guard(options);
+      const op = await session.write(vfsTopic, 'writeFile', {
+        command:'writeFile', arguments:{path, ...data, ...check},
+      });
+      const done = acceptedWrite(await (op.finalized ? op.finalized() : op.materialized()));
+      return {...done, version:check.expectedVersion + 1};
+    };
     return {
-      path,
-      async stat() {
-        return queryWithView(vfsTopic, { query: 'stat', arguments: { path } }).catch(() => null);
+      path, stat,
+      async readSnapshot() {
+        const entry = await read('utf8');
+        return {text:entry?.text ?? null, ...revision(entry)};
       },
-      async readText() {
-        const res = await queryWithView(vfsTopic, { query: 'readRange', arguments: { path, encoding: 'utf8' } }).catch(() => null);
-        return res?.text ?? null;
-      },
+      async readText() { return (await read('utf8'))?.text ?? null; },
       async readBytes() {
-        const res = await queryWithView(vfsTopic, { query: 'readRange', arguments: { path, encoding: 'base64' } }).catch(() => null);
-        if (typeof res?.base64 === 'string') return base64ToBytes(res.base64);
-        if (typeof res?.text === 'string') return TEXT_ENCODER.encode(res.text);
-        return null;
+        const res = await read('base64');
+        if (res === null) return null;
+        return typeof res.base64 === 'string' ? base64ToBytes(res.base64) : TEXT_ENCODER.encode(res.text);
       },
-      async writeText(text, { mediaType = 'text/plain' } = {}) {
-        await ensureParentDirs(path);
-        const op = await session.write(vfsTopic, 'writeFile', {
-          command: 'writeFile',
-          arguments: { path, text: String(text), mediaType },
-        });
-        return op.materialized();
+      writeText(text, options = {}) {
+        return write({text:String(text),mediaType:options.mediaType ?? 'text/plain'}, options);
       },
-      async writeBytes(bytes, { mediaType = 'application/octet-stream' } = {}) {
-        await ensureParentDirs(path);
-        const data = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-        const op = await session.write(vfsTopic, 'writeFile', {
-          command: 'writeFile',
-          arguments: { path, base64: bytesToBase64(data), mediaType },
-        });
-        return op.materialized();
+      writeBytes(bytes, options = {}) {
+        return write({base64:bytesToBase64(new Uint8Array(bytes)),mediaType:options.mediaType ?? 'application/octet-stream'}, options);
       },
       async remove() {
-        const op = await session.write(vfsTopic, 'delete', {
-          command: 'delete',
-          arguments: { path },
-        });
-        return op.materialized();
+        const op = await session.write(vfsTopic, 'delete', {command:'delete', arguments:{path}});
+        return acceptedWrite(await (op.finalized ? op.finalized() : op.materialized()));
       },
     };
   };
 
   const listDirWithView = async (view, dir) => {
-    const raw = await view.query(vfsTopic, { query: 'readdir', arguments: { path: dir } }).catch(() => null);
+    const raw = await view.query(vfsTopic, { query: 'readdir', arguments: { path: dir } });
     const entries = Array.isArray(raw) ? raw : (Array.isArray(raw?.entries) ? raw.entries : []);
     return entries
       .map(e => {
@@ -358,9 +401,14 @@ export function createOsBridge(session, {
     json = false,
     attest = true,
     authorTimeMs = Date.now(),
+    operationId = 'os.run.' + crypto.randomUUID(),
+    consume = null,
+    journal = null,
   } = {}) => {
+    if (journal && (consume || mode !== 'commit')) throw Error('A journal requires a standalone commit.');
+    if (consume && (mode !== 'commit' || attest !== true)) throw Error('A derived consumer requires an attested commit.');
     if (!['auto', 'ephemeral', 'commit'].includes(mode)) throw new Error(`Unknown OS run mode: ${mode}`);
-    const operationId = `os.run.${crypto.randomUUID()}`;
+
     const envOpt = env && typeof env === 'object' && Object.keys(env).length > 0 ? { env } : {};
     const buildUpdates = topics => [
       { topic, command: 'run', input: { command: { cmd: String(cmd), cwd, ...envOpt }, ...(topics.length ? { writes: topics } : {}) } },
@@ -373,9 +421,14 @@ export function createOsBridge(session, {
       activeWriteTopics = filtered.length < activeWriteTopics.length ? filtered : [];
     };
     const execute = async () => {
-      const updates = buildUpdates(activeWriteTopics);
+      const updates = buildUpdates(consume ? [] : activeWriteTopics);
+      if (consume) updates.push({topic:consume.topic,command:consume.command,
+        input:{command:consume.command,arguments:consume.args}});
+      if (journal) updates.push({topic:journal.topic,command:'record',
+        input:{command:'record', arguments:{stream:journal.stream}}});
       const submission = { domain, operationId, authorTimeMs, updates };
       const formatResult = (ok, out, reason, ephemeral) => {
+        if (ok && !Number.isInteger(out?.exitCode)) throw Error('OS result missing exit code');
         const stdout = out?.stdout ?? '';
         const stderr = out?.stderr ?? '';
         let parsed = null;
@@ -409,7 +462,7 @@ export function createOsBridge(session, {
         const ownedBranch = simulate ? null : branch ?? await session.branch({ domain, follow: false });
         try {
           const before = mode === 'auto'
-            ? await (ownedBranch ? ownedBranch.query(topic, { query: 'accountCount' }) : queryWithView(topic, { query: 'accountCount' })).catch(() => null)
+            ? await (ownedBranch ? ownedBranch.query(topic, { query: 'accountCount' }) : queryWithView(topic, { query: 'accountCount' }))
             : null;
           const res = simulate ? await session.simulate(submission) : await ownedBranch.submit({ updates, authorTimeMs });
           const outcomes = res.outcomes ?? [];
@@ -426,18 +479,28 @@ export function createOsBridge(session, {
       }
 
       const op = await session.submit({ ...submission, attest });
-      const done = await op.materialized();
-      const matched = done.outcome === 'accepted'
-        ? await queryWithView(topic, { query: 'result', operationId }).catch(() => null)
-        : null;
-      return formatResult(done.outcome === 'accepted', matched?.result, done.rejectionCode, false);
+      let done, matched;
+      try {
+        done = await (consume ? op.finalized() : op.materialized());
+        if (done.outcome === 'accepted') {
+          matched = await queryWithView(topic, {query:'result', operationId});
+          if (!Number.isInteger(matched?.result?.exitCode) || matched.operationId !== operationId)
+            throw Error('Committed OS result no longer retained.');
+        }
+      } catch (cause) {
+        const accepted = done?.outcome === 'accepted';
+        throw Object.assign(Error((accepted ? 'Command accepted, output unavailable' : 'Command status unknown') +
+          ' (' + operationId + '). Check history before retrying. ' + cause.message, {cause}), {operationId, accepted});
+      }
+      return { ...formatResult(done.outcome === 'accepted', matched?.result, done.rejectionCode, false),
+        operationId, usage: matched?.result?.usage };
     };
 
     for (let attempt = 0; attempt <= writeTopics.length; attempt++) {
       try {
         return await execute();
       } catch (err) {
-        if (activeWriteTopics.length === 0 || !isCrossDomainOrUnknown(err)) throw err;
+        if (err.operationId || activeWriteTopics.length === 0 || !isCrossDomainOrUnknown(err)) throw err;
         dropIncompatibleWriteTopics(err);
       }
     }
@@ -456,21 +519,27 @@ export function createOsBridge(session, {
    * Defaults to `attest: true` so interactive inputs (`deliver`, `resize`, `signal`) fold
    * provisionally locally in ~25ms and carry a signed claim for zero-exec sync to peers, rather
    * than blocking every keystroke on a remote sequencer roundtrip (`attest: 'deferred'`). */
-  const procSubmit = async (updates, { attest = true } = {}) => {
+  const procSubmit = async (updates, { attest = true, operationId = null, authorTimeMs = undefined, assumes = undefined } = {}) => {
     const op = await session.submit({
       domain,
-      operationId: `proc.${crypto.randomUUID()}`,
+      operationId: operationId ?? `proc.${crypto.randomUUID()}`,
+      ...(authorTimeMs !== undefined ? { authorTimeMs } : {}),
+      ...(assumes !== undefined && assumes.length > 0 ? { assumes } : {}),
       attest,
       updates,
     });
     const done = await op.materialized();
-    if (done.outcome !== 'accepted') throw new Error(done.rejectionCode ?? 'proc_refused');
+    if (done.outcome !== 'accepted') {
+      const error = new Error(done.rejectionCode ?? 'proc_refused');
+      error.outcome = done.outcome;
+      throw error;
+    }
     return done;
   };
 
   const job = {
     async list() {
-      const res = await queryWithView(procTopic, { query: 'list', arguments: {} }).catch(() => null);
+      const res = await queryWithView(procTopic, { query: 'list', arguments: {} });
       return res?.procs ?? {};
     },
     async spawn({ pid, descriptorRef, tty = null, maxFuel = 4_000_000, quantumFuel = 2_000_000, args = [], env = {}, attest = true }) {
@@ -495,14 +564,26 @@ export function createOsBridge(session, {
       }], { attest });
       return pid;
     },
-    deliver: (pid, { kind = 'message', data, step = true, attest = true } = {}) => procSubmit([{
+    deliver: (pid, { kind = 'message', data, step = true, attest = true, operationId = null, authorTimeMs = undefined } = {}) => procSubmit([{
       topic: procTopic,
       command: 'deliver',
       input: {
         command: 'deliver',
         arguments: { pid, kind, data: typeof data === 'string' ? data : JSON.stringify(data), step },
       },
-    }], { attest }),
+    }], { attest, operationId, authorTimeMs }),
+    deliverBatch: (pid, items, { attest = true, operationId = null, authorTimeMs = undefined } = {}) => procSubmit(
+      items.map(({ kind = 'message', data, step = true }) => ({
+        topic: procTopic,
+        command: 'deliver',
+        input: {
+          command: 'deliver',
+          arguments: { pid, kind, data: typeof data === 'string' ? data : JSON.stringify(data), step },
+        },
+      })),
+      { attest, operationId, authorTimeMs },
+    ),
+    submitBatch: (updates, opts = {}) => procSubmit(updates, opts),
     flushVfs: async () => {
       try {
         await procSubmit([{
@@ -560,7 +641,7 @@ export function createOsBridge(session, {
     const clean = normalizeVfsPath(vfsPath);
     const st = await file(clean).stat();
     if (!st) return null;
-    const key = `${clean}:${st.size ?? 0}:${st.hash ?? st.blobRef ?? ''}:${mime ?? ''}`;
+    const key = `${clean}:${st.size ?? 0}:${st.pageRoot ?? st.version ?? st.hash ?? st.blobRef ?? ''}:${mime ?? ''}`;
     if (blobCache.has(key)) return blobCache.get(key);
     const bytes = await file(clean).readBytes();
     if (!bytes) return null;
@@ -634,12 +715,12 @@ export function createOsBridge(session, {
       const view = await session.readView();
       try {
         const stats = await Promise.all(
-          targets.map(p => view.query(vfsTopic, { query: 'stat', arguments: { path: p } }).catch(() => null)),
+          targets.map(p => view.query(vfsTopic, { query: 'stat', arguments: { path: p } })),
         );
         for (let i = 0; i < targets.length; i++) {
           const p = targets[i];
           const st = stats[i];
-          const sig = st ? `${st.size ?? 0}:${st.hash ?? st.blobRef ?? ''}:${st.mtimeMs ?? ''}` : 'missing';
+          const sig = st ? `${st.size ?? 0}:${st.pageRoot ?? st.version ?? st.hash ?? st.blobRef ?? ''}:${st.mtimeMs ?? ''}` : 'missing';
           if (seen.has(p) && seen.get(p) !== sig) changed.push(p);
           seen.set(p, sig);
         }
@@ -694,7 +775,11 @@ export function createOsBridge(session, {
           for await (const sig of session.signals.subscribe({ topics: [presenceTopic], signal: ac.signal })) {
             const msg = sig?.payload;
             if (!msg || msg.format !== PRESENCE_SIGNAL_FORMAT) continue;
-            presencePeers.set(msg.from, { ...msg, receivedAt: Date.now() });
+            if (msg.phase === 'offline') {
+              presencePeers.delete(msg.from);
+            } else {
+              presencePeers.set(msg.from, { ...msg, receivedAt: Date.now() });
+            }
             prune();
             onUpdate([...presencePeers.values()]);
           }
@@ -708,7 +793,38 @@ export function createOsBridge(session, {
     peers() { return [...presencePeers.values()]; },
   };
 
+  const installPackage = async (pkgName, { bytes = null, ref = null, description = '' } = {}) => {
+    if (bytes && typeof session.extensions?.call === 'function') {
+      try {
+        return await session.extensions.call('os.installWasiTool', [{ name: pkgName, bytes: bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes), description }]);
+      } catch (err) {
+        if (!/admin|not_found|unknown_method|forbidden|denied/iu.test(String(err?.message ?? err))) throw err;
+      }
+    }
+    if (ref && typeof ref === 'string' && ref.startsWith('cas:sha256-')) {
+      const op = await session.submit({
+        domain,
+        operationId: `os.installPkg.${pkgName}.${globalThis.crypto.randomUUID()}`,
+        updates: [{
+          topic,
+          command: 'installPackage',
+          input: { name: pkgName, ref, ...(description ? { description } : {}) },
+        }],
+      });
+      const settled = await op.materialized();
+      if (settled.outcome === 'accepted') return { name: pkgName, ref };
+      if (settled.rejectionCode !== 'os:admin_only') throw new Error(settled.rejectionCode ?? 'os:install_rejected');
+    }
+    if (bytes) {
+      const vfsPath = `/shared/packages/wasi/${pkgName}.wasm`;
+      await file(vfsPath).writeBytes(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
+      return { name: pkgName, ref: ref ?? vfsPath, vfsPath, scope: 'shared-vfs' };
+    }
+    throw new Error(`Unable to install package "${pkgName}": provide bytes or admin cas:sha256 ref`);
+  };
+
   return {
+    applicationId: session.applicationId,
     topic,
     procTopic,
     vfsTopic,
@@ -717,6 +833,8 @@ export function createOsBridge(session, {
     tree,
     run,
     execBin,
+    installPackage,
+    environment: () => queryWithView(topic, {query:'environment'}),
     job,
     importFile,
     blobUrl,

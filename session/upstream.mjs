@@ -205,7 +205,7 @@ async function fetchTendrilUpstream(upstream, { fetcher, signal }) {
       kind: 'tendril',
       logId,
       branch: upstream.branch,
-      revision: reader.app.session.authority?.latest().height ?? null,
+      revision: reader.app.session.authority?.latestTimeMs ?? null,
       version: null,
       sourceCommit: null,
       bundleHash: await publicationFileHash(encoder.encode(JSON.stringify(files.map(f => [f.path, f.hash])))),

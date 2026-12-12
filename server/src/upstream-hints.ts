@@ -471,7 +471,7 @@ export async function handleUpstreamNotify(t: Tendril, req: Request): Promise<Re
  * Lightweight per-page upstream update summary for Home's `/account/summary` aggregation.
  * Strictly returns `{ paranoid: true, hasUpdate: false, hints: [] }` in Paranoid Mode.
  */
-export async function readCachedUpstreamSummary(t: Tendril): Promise<{
+export async function readCachedUpstreamSummary(t: Tendril, cachedOnly = false): Promise<{
   paranoid: boolean;
   watchCount: number;
   hasUpdate: boolean;
@@ -486,7 +486,7 @@ export async function readCachedUpstreamSummary(t: Tendril): Promise<{
   if (!watches.length) {
     return { paranoid: false, watchCount: 0, hasUpdate: false, latestVersion: null, latestRev: null, upstreamUrl: null };
   }
-  const { hints } = await collectUpstreamHints(t);
+  const hints = cachedOnly ? [] : (await collectUpstreamHints(t)).hints;
   const cached = t.db.get<Record<string, UpstreamHintRecord>>(LAST_HINTS_KEY, {});
   for (const w of watches) {
     const h = hints.find(x => x.sourceId === w.id) ?? cached[w.id] ?? null;

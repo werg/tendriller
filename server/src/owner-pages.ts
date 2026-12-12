@@ -1,3 +1,4 @@
+import { cancelAnonymousCreation, releaseAnonymousCreation, reserveAnonymousCreation } from './creation-gate';
 /**
  * Owner-direct page allocation: forks (`allocateFork`).
  *
@@ -103,11 +104,8 @@ export async function createOwnerPage(
     if (collidesSub) continue;
     const now = Date.now();
     const expiresAt = ephemeral ? now + EPHEMERAL_TTL : null;
-    const admission = env.ADMISSION.get(env.ADMISSION.idFromName('global'));
-    const allowed = await admission.fetch(new Request('https://admission.internal/reserve', {
-      method: 'POST',
-      headers: { 'x-tendril-id': id },
-    }));
+
+    const allowed = await reserveAnonymousCreation(env, id);
     if (!allowed.ok) {
       const body = await allowed.json().catch(() => null) as { error?: { code?: string; message?: string } } | null;
       throw new HttpError(allowed.status, body?.error?.code ?? 'admission_denied', body?.error?.message ?? 'Creation temporarily unavailable');
@@ -122,10 +120,7 @@ export async function createOwnerPage(
       try {
         if (indexed) await env.ACCOUNTS.prepare('DELETE FROM tendrils WHERE id = ?').bind(id).run();
       } finally {
-        const cancelled = await admission.fetch(new Request('https://admission.internal/cancel', {
-          method: 'POST',
-          headers: { 'x-tendril-id': id },
-        }));
+        const cancelled = await cancelAnonymousCreation(env, id);
         await cancelled.body?.cancel();
       }
     };
@@ -135,9 +130,9 @@ export async function createOwnerPage(
       // At the active-page limit the least recently active idle page is archived first,
       // except for a tryout: it never displaces the account's real pages.
       await reserveActiveSlot(env, accountId, () => env.ACCOUNTS.prepare(
-        `INSERT INTO tendrils (id, owner_account, intended_owner, creator_ip, created_at, claimed_at, lifetime, name, last_active_at, application_id, expires_at)
-          VALUES (?, ?, NULL, NULL, ?, ?, 'ad_hoc', ?, ?, ?, ?)`,
-      ).bind(id, accountId, now, now, (options.name ?? 'New Page').slice(0, 100), now, options.applicationId ?? null, expiresAt).run(),
+        `INSERT INTO tendrils (id, owner_account, intended_owner, creator_ip, created_at, claimed_at, lifetime, name, last_active_at, application_id, expires_at, open_readers)
+          VALUES (?, ?, NULL, NULL, ?, ?, 'ad_hoc', ?, ?, ?, ?, ?)`,
+      ).bind(id, accountId, now, now, (options.name ?? 'New Page').slice(0, 100), now, options.applicationId ?? null, expiresAt, options.publicRead === true ? 1 : 0).run(),
       { makeRoom: !ephemeral });
       indexed = true;
 
@@ -177,10 +172,7 @@ export async function createOwnerPage(
         throw new HttpError(res.status, errBody?.error?.code ?? 'create_failed', errBody?.error?.message ?? 'Could not create page');
       }
       settled = true;
-      const released = await admission.fetch(new Request('https://admission.internal/release', {
-        method: 'POST',
-        headers: { 'x-tendril-id': id },
-      }));
+      const released = await releaseAnonymousCreation(env, id);
       await released.body?.cancel();
       return await res.json() as AllocatedOwnerPage;
     } catch (err) {

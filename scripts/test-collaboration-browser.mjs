@@ -29,14 +29,14 @@ await build({
 
 // The page's log service, in memory for this run
 const logService = await createNodeLogServiceHandler();
-const sequencerPublicKeyHex = logService.host.service.identity.publicKeyHex;
+const notaryPublicKeyHex = logService.host.service.identity.publicKeyHex;
 const body = req => new Promise((done, fail) => { const parts = []; req.on('data', part => parts.push(part)); req.on('end', () => done(Buffer.concat(parts))); req.on('error', fail); });
 
 // Transient host faults: the next N requests for the owner Worker script answer 503.
 const workerFaults = { remaining: 0, requests: 0 };
 const server = createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost'), path = url.pathname;
-  if (path === '/fixture/sequencer') { res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify({ sequencerPublicKeyHex })); return; }
+  if (path === '/fixture/notary') { res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify({ notaryPublicKeyHex })); return; }
   if (path.startsWith('/_tendril/log/')) {
     const payload = req.method === 'POST' ? await body(req) : undefined;
     const response = await logService.handle(new Request(`http://localhost/log/${path.slice('/_tendril/log/'.length)}${url.search}`, { method: req.method, headers: { 'content-type': 'application/json' }, ...(payload ? { body: payload } : {}) }));

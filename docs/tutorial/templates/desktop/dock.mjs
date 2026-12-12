@@ -7,6 +7,7 @@ export function closeDesktopDock() {
 
 export function mountDesktopDock({ configuration, os, canWrite, launchProcApp, launchDemoWorkspace,
   wmCommand, openLocalWorkspaceApp, openFileInWorkspace, focusAnyWindow, syncWindows, reportError = () => {},
+  openConnectAgent = () => {},
   getTour, setTour, setFocused, getWindows, getSnapshot, onFullscreenToggle = () => {}, toggleLayout, toggleFollow }) {
   $('open-studio').onclick = () => {
     setTour(false);
@@ -34,7 +35,8 @@ export function mountDesktopDock({ configuration, os, canWrite, launchProcApp, l
   if ($('open-kilo')) $('open-kilo').onclick = () => void launchProcApp('kilo', { kind: 'tui', tty: { cols: 72, rows: 15, raw: true }, args: ['kilo', '/mnt/shared/notes.txt'] });
   if ($('open-pi')) $('open-pi').onclick = () => void launchProcApp('pi', { kind: 'tui', tty: { cols: 72, rows: 16, raw: true }, args: ['pi', '/mnt/shared'] });
   if ($('open-files')) $('open-files').onclick = () => { setTour(false); openLocalWorkspaceApp('local-files', 'File Explorer', 'file-explorer'); };
-  if ($('open-packages')) $('open-packages').onclick = () => { setTour(false); openLocalWorkspaceApp('local-packages', 'Packages (Nix-CAS)', 'packages'); };
+  if ($('open-packages')) $('open-packages').onclick = () => { setTour(false); openLocalWorkspaceApp('local-packages', 'Packages & Build Studio', 'packages'); };
+  if ($('open-build-studio')) $('open-build-studio').onclick = () => { setTour(false); openLocalWorkspaceApp('local-packages', 'Packages & Build Studio', 'packages'); };
   $('open-canvas').onclick = () => void launchProcApp('canvas-paint', { kind: 'canvas' });
   $('open-life').onclick = () => void launchProcApp('life-sim', { kind: 'canvas' });
   if ($('open-chip8')) $('open-chip8').onclick = () => void launchProcApp('chip8', { kind: 'canvas' });
@@ -54,7 +56,10 @@ export function mountDesktopDock({ configuration, os, canWrite, launchProcApp, l
     closeDesktopDock();
     openLocalWorkspaceApp('local-forks-gallery', 'Remix Workspace', 'forks-gallery');
   };
+  if (typeof window !== 'undefined') window.__tendrilOpenForks = openForksGallery;
   if ($('open-forks')) $('open-forks').onclick = openForksGallery;
+  if ($('open-connect-agent')) $('open-connect-agent').onclick = () => openConnectAgent();
+  if ($('open-connect-agent-side')) $('open-connect-agent-side').onclick = () => openConnectAgent();
   $('sidebar').addEventListener('click', event => {
     if (event.target.closest('button[id^="open-"]')) closeDesktopDock();
   });
@@ -134,7 +139,9 @@ export function mountDesktopDock({ configuration, os, canWrite, launchProcApp, l
       const target = card.getAttribute('data-quick-exp');
       $('computer-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       const wins = getWindows();
-      if (target === 'pi') {
+      if (target === 'connect') {
+        openConnectAgent();
+      } else if (target === 'pi') {
         const existing = wins.find(w => w.appName === 'pi');
         if (existing) focusAnyWindow(existing);
         else $('open-pi')?.click();
@@ -173,7 +180,7 @@ export function mountDesktopDock({ configuration, os, canWrite, launchProcApp, l
   let paletteSeq = 0;
 
   function buildStaticPaletteItems() {
-    const items = [...document.querySelectorAll('#sidebar button[id^="open-"], #open-forks, #launch-demo, #layout-toggle, #follow-toggle')]
+    const items = [...document.querySelectorAll('#sidebar button[id^="open-"], #open-forks, #open-connect-agent, #launch-demo, #layout-toggle, #follow-toggle')]
       .filter(button => !button.hidden && !button.disabled)
       .map(button => ({
         cat: 'App',

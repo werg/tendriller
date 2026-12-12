@@ -1,0 +1,74 @@
+import { fingerprint } from './app-saves.mjs';
+import { catalog } from './gui-catalog.mjs';
+
+const loading = new Map();
+async function asset(name, progress = () => {}) {
+  const response = await fetch(new URL(name + '.json', import.meta.url));
+  if (!response.ok) throw Error('Missing published asset ' + name);
+  if (!response.body) return response.json();
+  const total = Number(response.headers.get('content-length'));
+  let received = 0;
+  const stream = response.body.pipeThrough(new TransformStream({
+    transform(chunk, controller) {
+      received += chunk.length;
+      progress(received,total);
+      controller.enqueue(chunk);
+    },
+  }));
+  return new Response(stream).json();
+}
+export async function unpackAsset(name, parts, report = () => {}) {
+  const sizes = new Map();
+  const fetchPart = part => asset(part, bytes => {
+    sizes.set(part, bytes);
+    const kb = Math.ceil([...sizes.values()].reduce((sum,n)=>sum+n,0)/1024);
+    report('Downloaded ' + kb.toLocaleString() + ' KiB');
+  });
+  const pack = await fetchPart(name);
+  if (pack.parts !== parts) throw Error('Application manifest mismatch.');
+  const data = parts
+    ? (await Promise.all(Array.from({ length: parts }, (_, i) => fetchPart(name + '-' + i)))).join('')
+    : pack.data;
+  report('Unpacking…');
+  const gzip = Uint8Array.fromBase64
+    ? Uint8Array.fromBase64(data)
+    : Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
+  const stream = new Blob([gzip]).stream().pipeThrough(new DecompressionStream('gzip'));
+  const bytes = new Uint8Array(await new Response(stream).arrayBuffer());
+  report('Checking the build…');
+  if ((await fingerprint(bytes)) !== pack.digest) throw Error('The bundled app failed its integrity check.');
+  return { bytes, digest: pack.digest };
+}
+async function load(spec,report) {
+  const { id, parts } = spec;
+  if (spec.runtime === 'fixed') {
+    // Defer fetching the actual assets until a reader explicitly joins.
+    const [{ digest }, { digest: engine }] = await Promise.all([asset(id), asset(spec.engine)]);
+    const build = await fingerprint(new TextEncoder().encode(JSON.stringify([spec, digest, engine])));
+    return { ...spec, build, digest, engineDigest: engine };
+  }
+  const { bytes, digest } = await unpackAsset(id, parts,report);
+  return { ...spec, build: digest, document: new TextDecoder().decode(bytes) };
+}
+export async function builtin(id = 'fifteen', report = () => {}) {
+  const spec = catalog.find((app) => app.id === id);
+  if (!spec) throw Error('This build does not include that application.');
+  let job = loading.get(id);
+  if (!job) {
+    // Reuse a verified document when the shared window mounts and on reopen.
+    // Keep at most three completed documents, irrespective of active downloads.
+    const listeners = new Set();
+    job = {listeners};
+    loading.set(id,job);
+    job.promise = load(spec, text => { for (const listener of listeners) listener(text); })
+      .then(app => {
+        job.done = true;
+        const ready = [...loading].filter(([,v])=>v.done);
+        if (ready.length > 3) loading.delete(ready[0][0]);
+        return app;
+      }, error => { loading.delete(id); throw error; });
+  }
+  job.listeners.add(report);
+  try { return await job.promise; }
+  finally { job.listeners.delete(report); }
+}

@@ -16,12 +16,49 @@ import {
   casRef,
   putBlobDag,
   putPackageDag,
+  putTreeDag,
   putWasiProcV3Descriptor,
   putWasmContinuationProgram,
   seedStandardModules,
   WASI_PROC_V3_DESCRIPTOR_FORMAT,
   WASI_PROC_V3_PROFILE,
 } from '@chronolog/peer-session/kernel';
+import { inflateRawSync } from 'node:zlib';
+
+function extractLibZip(zipBytes) {
+  const buf = Buffer.from(zipBytes.buffer, zipBytes.byteOffset, zipBytes.byteLength);
+  let eocd = -1;
+  for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65557); i--) {
+    if (buf.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
+  }
+  if (eocd < 0) throw new Error('Invalid tool lib.zip archive (missing EOCD)');
+  const cdCount = buf.readUInt16LE(eocd + 10);
+  let pos = buf.readUInt32LE(eocd + 16);
+  const files = Object.create(null);
+  for (let i = 0; i < cdCount; i++) {
+    if (buf.readUInt32LE(pos) !== 0x02014b50) break;
+    const method = buf.readUInt16LE(pos + 10);
+    const compSize = buf.readUInt32LE(pos + 20);
+    const nameLen = buf.readUInt16LE(pos + 28);
+    const extraLen = buf.readUInt16LE(pos + 30);
+    const commentLen = buf.readUInt16LE(pos + 32);
+    const localOff = buf.readUInt32LE(pos + 42);
+    const name = buf.subarray(pos + 46, pos + 46 + nameLen).toString('utf8');
+    pos += 46 + nameLen + extraLen + commentLen;
+    if (!name || name.endsWith('/') || name.includes('..') || name.startsWith('/')) continue;
+    if (buf.readUInt32LE(localOff) !== 0x04034b50) continue;
+    const lNameLen = buf.readUInt16LE(localOff + 26);
+    const lExtraLen = buf.readUInt16LE(localOff + 28);
+    const dataStart = localOff + 30 + lNameLen + lExtraLen;
+    const raw = buf.subarray(dataStart, dataStart + compSize);
+    files[name] = method === 0 ? new Uint8Array(raw) : new Uint8Array(inflateRawSync(raw));
+  }
+  return files;
+}
+
+function tryWasmOsArtifact(wasmOsDir, name) {
+  try { return wasmOsArtifact(wasmOsDir, name); } catch { return null; }
+}
 
 const require = createRequire(import.meta.url);
 
@@ -131,13 +168,20 @@ export async function seedVfsFiles(app, files, { vfsTopic = 'vfs', domain = 'os'
   }
 }
 
-/** Install a single WASI tool binary (`.wasm`) as a hot `/pkg/<pkgName>` package on an `os/<name>` topic. */
-export async function installWasiToolPackage(app, { topic, domain = 'os', pkgName, wasmPath, description = '' }) {
+/** Install a single WASI tool binary (`.wasm`) and optional `.lib.zip` as a hot `/pkg/<pkgName>` package on an `os/<name>` topic. */
+export async function installWasiToolPackage(app, { topic, domain = 'os', pkgName, wasmPath, libZipPath = null, description = '' }) {
   const state = await app.query(topic, null).catch(() => null);
   if (state?.packages?.[pkgName]) return false;
   const bytes = new Uint8Array(readFileSync(wasmPath));
   const entry = `${pkgName}.wasm`;
   const { hash } = await putBlobDag(app.cas, bytes, 'public');
+  let libRoot = null;
+  if (libZipPath && existsSync(libZipPath)) {
+    const libFiles = extractLibZip(new Uint8Array(readFileSync(libZipPath)));
+    if (Object.keys(libFiles).length > 0) {
+      libRoot = (await putTreeDag(app.cas, libFiles, 'public')).ref;
+    }
+  }
   const pkg = await putPackageDag(app.cas, {
     name: `@chronolog/${pkgName}`,
     version: '0.3.0',
@@ -145,13 +189,13 @@ export async function installWasiToolPackage(app, { topic, domain = 'os', pkgNam
     exports: { '.': entry },
     fileRefs: { [entry]: casRef(hash) },
     wasm: { entry, abi: 'wasi-proc-v3' },
-    tool: { bin: { [pkgName]: entry }, description },
+    tool: { bin: { [pkgName]: entry }, ...(libRoot ? { libRoot } : {}), description },
   }, 'public');
   const op = await app.submit({
     domain,
     operationId: `pkg.${pkgName}.${globalThis.crypto.randomUUID()}`,
     attest: true,
-    updates: [{ topic, command: 'installPackage', input: { name: pkgName, ref: pkg.ref } }],
+    updates: [{ topic, command: 'installPackage', input: { name: pkgName, ref: pkg.ref, ...(description ? { description } : {}) } }],
   });
   await op.materialized();
   return true;
@@ -206,6 +250,14 @@ export async function ensureWasmOsTopic(app, {
         const bytes = new Uint8Array(readFileSync(wasmPath));
         const entry = `${pkgName}.wasm`;
         const { hash } = await putBlobDag(app.cas, bytes, 'public');
+        const libZipPath = tryWasmOsArtifact(wasmOsDir, `${pkgName}.lib.zip`);
+        let libRoot = null;
+        if (libZipPath) {
+          const libFiles = extractLibZip(new Uint8Array(readFileSync(libZipPath)));
+          if (Object.keys(libFiles).length > 0) {
+            libRoot = (await putTreeDag(app.cas, libFiles, 'public')).ref;
+          }
+        }
         const pkg = await putPackageDag(app.cas, {
           name: `@chronolog/${pkgName}`,
           version: '0.3.0',
@@ -213,15 +265,19 @@ export async function ensureWasmOsTopic(app, {
           exports: { '.': entry },
           fileRefs: { [entry]: casRef(hash) },
           wasm: { entry, abi: 'wasi-proc-v3' },
-          tool: { bin: { [pkgName]: entry }, description },
+          tool: { bin: { [pkgName]: entry }, ...(libRoot ? { libRoot } : {}), description },
         }, 'public');
-        return { pkgName, ref: pkg.ref };
+        return { pkgName, ref: pkg.ref, description };
       }));
       const op = await app.submit({
         domain,
         operationId: `pkg.batch.${globalThis.crypto.randomUUID()}`,
         attest: true,
-        updates: prepared.map(({ pkgName, ref }) => ({ topic, command: 'installPackage', input: { name: pkgName, ref } })),
+        updates: prepared.map(({ pkgName, ref, description }) => ({
+          topic,
+          command: 'installPackage',
+          input: { name: pkgName, ref, ...(description ? { description } : {}) },
+        })),
       });
       await op.materialized();
     }
@@ -279,6 +335,8 @@ export async function ensureProcTreeTopic(app, {
     descriptors.push(item.descriptorRef);
     registeredApps.push(item);
   }
+  const { putProcTreeProgram } = await import(pathToFileURL(join(wasmOsDir ?? resolveWasmOsDir(), 'src', 'proc-tree.mjs')).href);
+  const module = await putProcTreeProgram(app.cas);
   const existing = app.session.authority?.latest().registers.bindings?.get(topic) ?? null;
   if (!existing) {
     const config = descriptors.length > 0
@@ -287,20 +345,20 @@ export async function ensureProcTreeTopic(app, {
     const bound = await app.session.bindTopic({
       domain,
       topic,
-      module: std['chronolog/proc-tree'],
+      module,
       imports: std,
       ...(config ? { config } : {}),
     });
     if (!bound.ok) throw new Error(`PROC_TREE_BIND_FAILED:${bound.code ?? 'refused'}`);
-  } else if (descriptors.length > 0) {
+  } else {
     const currentDescs = Array.isArray(existing.config?.derive?.descriptors) ? existing.config.derive.descriptors : [];
     const missingDescs = descriptors.filter(d => !currentDescs.includes(d));
-    if (missingDescs.length > 0) {
+    if (missingDescs.length > 0 || existing.module !== module) {
       const merged = [...new Set([...currentDescs, ...descriptors])];
       const bound = await app.session.bindTopic({
         domain,
         topic,
-        module: std['chronolog/proc-tree'],
+        module,
         imports: std,
         config: {
           ...(existing.config ?? {}),

@@ -12,7 +12,10 @@
 // - while an enrollment runs, and after one failed, the log already names the keyring: the
 //   admission state marks it `settingUp` (`keyringsSettingUp`), so views keep "Setting up…" (or offer
 //   to try again) instead of "on".
+import { sealGroupLockbox } from '@chronolog/peer-session/log-service';
+
 const refused = (code, message) => Object.assign(new Error(message), { code });
+const hexBytes = hex => Uint8Array.from(hex.match(/../gu) ?? [], b => parseInt(b, 16));
 
 /** Per session: keyrings this device started enrolling and has not confirmed yet, and who listens. */
 const pending = new WeakMap();
@@ -60,17 +63,42 @@ export async function settingUpKeyring(app, principalHex, work) {
  */
 export async function confirmMemberKeys(app, principalHex) {
   const registers = () => app.session.authority?.latest().registers;
-  await app.sync();
+  if (!registers()?.wrapKeys.get(principalHex)) await app.sync();
   const regs = registers();
-  if (!regs?.wrapKeys.get(principalHex)) throw refused('MEMBER_KEYS_NOT_STORED', 'The host does not have the keyring\'s key yet. Check your connection and try again.');
+  const wrapKeyHex = regs?.wrapKeys.get(principalHex);
+  if (!wrapKeyHex) throw refused('MEMBER_KEYS_NOT_STORED', 'The host does not have the keyring\'s key yet. Check your connection and try again.');
   const wanted = [];
   for (const [group, g] of regs.groups) {
-    if (app.holdsGroup(group, principalHex) && app.session.getGroupKey(group, g.currentEpoch) !== null) {
-      wanted.push({ group, epoch: g.currentEpoch, recipientHex: principalHex });
+    if (!app.holdsGroup(group, principalHex)) continue;
+    for (let epoch = 1; epoch <= g.currentEpoch; epoch++) {
+      if (app.session.getGroupKey(group, epoch) !== null) wanted.push({ group, epoch, recipientHex: principalHex });
     }
   }
   if (wanted.length === 0) return;
-  const held = await app.session.lockboxPresence(wanted);
+  let held = await app.session.lockboxPresence(wanted);
+  const missing = wanted.filter(w => !held.has(`${w.group}@${w.epoch}:${w.recipientHex}`));
+  if (missing.length > 0 && app.status?.syncError) {
+    throw refused('MEMBER_KEYS_NOT_STORED', `The host did not take the page keys yet (${app.status.syncError}). Check your connection and try again.`);
+  }
+  if (missing.length > 0 && (app.can('admit') || app.can('deliver_keys'))) {
+    const wrapPublicKey = hexBytes(wrapKeyHex);
+    const boxes = [];
+    for (const { group, epoch } of missing) {
+      const key = app.session.getGroupKey(group, epoch);
+      if (!key) continue;
+      boxes.push(await sealGroupLockbox({
+        logId: app.logId, group, epoch, epochKey: key.key,
+        recipientPublicKeyHex: principalHex, recipientWrapPublicKey: wrapPublicKey,
+      }));
+    }
+    if (boxes.length > 0) {
+      try { await app.session.storeLockboxes(boxes); } catch (error) {
+        const cause = error instanceof Error ? error.message : String(error);
+        throw Object.assign(refused('MEMBER_KEYS_NOT_STORED', `The host did not take the page keys yet (${cause}). Check your connection and try again.`), { cause: error });
+      }
+      held = await app.session.lockboxPresence(wanted);
+    }
+  }
   if (wanted.some(w => !held.has(`${w.group}@${w.epoch}:${w.recipientHex}`))) {
     throw refused('MEMBER_KEYS_NOT_STORED', 'The host does not hold the page keys for it yet. Check your connection and try again.');
   }

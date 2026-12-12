@@ -192,27 +192,7 @@ export async function buildPublicArtifacts() {
     mkdirSync(dirname(destination), { recursive: true });
     copyFileSync(join(root, 'docs/tutorial/templates/commons', file), destination);
   }
-  for (const file of [
-    'agent.mjs',
-    'agent-studio.mjs',
-    'app-frame.mjs',
-    'app-saves.mjs',
-    'app-timeline.mjs',
-    'build.mjs',
-    'dock.mjs',
-    'domain.mjs',
-    'fifteen.json',
-    'inbox.mjs',
-    'index.html',
-    'local-apps.mjs',
-    'page.mjs',
-    'process-views.mjs',
-    'scrubber.mjs',
-    'setup.mjs',
-    'template.json',
-    'worker.mjs',
-    'workspace-apps.mjs',
-  ]) {
+  for (const file of readdirSync(join(root, 'docs/tutorial/templates/desktop')).filter(f => /\.(mjs|html|json|png|webp)$/u.test(f)).sort()) {
     const destination = join(kit, 'templates/desktop', file);
     mkdirSync(dirname(destination), { recursive: true });
     copyFileSync(join(root, 'docs/tutorial/templates/desktop', file), destination);
@@ -228,6 +208,8 @@ export async function buildPublicArtifacts() {
     'fd.wasm',
     'tree-sitter.wasm',
     'wasm-tools.wasm',
+    'wcc.wasm',
+    'wcc.lib.zip',
     'tui-repl.continuation.wasm',
     'tui-repl.continuation.json',
     'tui-edit.continuation.wasm',
@@ -255,6 +237,24 @@ export async function buildPublicArtifacts() {
     copyFileSync(src, destination);
   }
   cpSync(join(wasmOsSource, 'src'), join(kit, 'wasm-os/src'), { recursive: true });
+  const interaction = join(kit, 'helpers/interaction.mjs');
+  writeFileSync(interaction, readFileSync(interaction, 'utf8')
+    .replace("'@chronolog/wasm-os/interaction'", "'../wasm-os/src/interaction.mjs'")
+    .replace("'@chronolog/wasm-os/persistent-surface'", "'../wasm-os/src/persistent-surface.mjs'"));
+  const kitPkgRegistry = join(kit, 'helpers/pkg-registry.mjs');
+  if (existsSync(kitPkgRegistry)) {
+    writeFileSync(
+      kitPkgRegistry,
+      readFileSync(kitPkgRegistry, 'utf8').replace("'@chronolog/wasm-os/trust-policy'", "'../wasm-os/src/trust-policy.mjs'"),
+    );
+  }
+  const kitNativeJets = join(kit, 'helpers/native-jets.mjs');
+  if (existsSync(kitNativeJets)) {
+    writeFileSync(
+      kitNativeJets,
+      readFileSync(kitNativeJets, 'utf8').replace("'@chronolog/wasm-os/jets'", "'../wasm-os/src/jets.mjs'"),
+    );
+  }
   writeJson(join(kit, "package.json"), {
     name: "@tendriller/kit",
     version: CORE_RELEASE,
@@ -514,12 +514,19 @@ export async function buildSharedSdkBundle(sdkDir, kitDir, runtimeId) {
     "kit-connection": resolvePkgExport(kitDir, kitPkg, "connection"),
     "kit-page-worker": resolvePkgExport(kitDir, kitPkg, "helpers/page-worker"),
     "kit-view-renderer": resolvePkgExport(kitDir, kitPkg, "helpers/view-renderer"),
+    "kit-gui-reconcile": resolvePkgExport(kitDir, kitPkg, "helpers/gui-reconcile"),
     "kit-xterm-terminal": resolvePkgExport(kitDir, kitPkg, "helpers/xterm-terminal"),
     "kit-code-editor": resolvePkgExport(kitDir, kitPkg, "helpers/code-editor"),
     "kit-local-llm-server": resolvePkgExport(kitDir, kitPkg, "helpers/local-llm-server"),
     "kit-pkg-registry": resolvePkgExport(kitDir, kitPkg, "helpers/pkg-registry"),
+    "kit-wasm-builder": resolvePkgExport(kitDir, kitPkg, "helpers/wasm-builder"),
+    "kit-rust-starter": resolvePkgExport(kitDir, kitPkg, "helpers/rust-starter"),
+    "kit-provisional-proc": resolvePkgExport(kitDir, kitPkg, "helpers/provisional-proc"),
     "kit-canvas-view": resolvePkgExport(kitDir, kitPkg, "helpers/canvas-view"),
     "kit-vfs-bridge": resolvePkgExport(kitDir, kitPkg, "helpers/vfs-bridge"),
+    "kit-room-chat": resolvePkgExport(kitDir, kitPkg, "helpers/room-chat"),
+    "kit-room-agents": resolvePkgExport(kitDir, kitPkg, "helpers/room-agents"),
+    "kit-agent-connect": resolvePkgExport(kitDir, kitPkg, "helpers/agent-connect"),
     "kit-boot-fetch": resolvePkgExport(kitDir, kitPkg, "helpers/boot-fetch"),
     "kit-browser-profile": resolvePkgExport(kitDir, kitPkg, "helpers/browser-profile"),
     "kit-page-element": resolvePkgExport(kitDir, kitPkg, "helpers/page-element"),
@@ -530,6 +537,8 @@ export async function buildSharedSdkBundle(sdkDir, kitDir, runtimeId) {
     "kit-page-storage": resolvePkgExport(kitDir, kitPkg, "helpers/page-storage"),
     "kit-persisted-view": resolvePkgExport(kitDir, kitPkg, "helpers/persisted-view"),
     "kit-submission-state": resolvePkgExport(kitDir, kitPkg, "helpers/submission-state"),
+    "kit-interaction": resolvePkgExport(kitDir, kitPkg, "helpers/interaction"),
+    "kit-operation": resolvePkgExport(kitDir, kitPkg, "helpers/operation"),
     "kit-operation-view": resolvePkgExport(kitDir, kitPkg, "helpers/operation-view"),
     "kit-devices-view": resolvePkgExport(kitDir, kitPkg, "helpers/devices-view"),
     "kit-forks-view": resolvePkgExport(kitDir, kitPkg, "helpers/forks-view"),
@@ -572,12 +581,19 @@ export async function buildSharedSdkBundle(sdkDir, kitDir, runtimeId) {
       "@tendriller/kit/connection": "/_tendril/sdk/kit-connection.mjs",
       "@tendriller/kit/helpers/page-worker": "/_tendril/sdk/kit-page-worker.mjs",
       "@tendriller/kit/helpers/view-renderer": "/_tendril/sdk/kit-view-renderer.mjs",
+      "@tendriller/kit/helpers/gui-reconcile": "/_tendril/sdk/kit-gui-reconcile.mjs",
       "@tendriller/kit/helpers/xterm-terminal": "/_tendril/sdk/kit-xterm-terminal.mjs",
       "@tendriller/kit/helpers/code-editor": "/_tendril/sdk/kit-code-editor.mjs",
       "@tendriller/kit/helpers/local-llm-server": "/_tendril/sdk/kit-local-llm-server.mjs",
       "@tendriller/kit/helpers/pkg-registry": "/_tendril/sdk/kit-pkg-registry.mjs",
+      "@tendriller/kit/helpers/wasm-builder": "/_tendril/sdk/kit-wasm-builder.mjs",
+      "@tendriller/kit/helpers/rust-starter": "/_tendril/sdk/kit-rust-starter.mjs",
+      "@tendriller/kit/helpers/provisional-proc": "/_tendril/sdk/kit-provisional-proc.mjs",
       "@tendriller/kit/helpers/canvas-view": "/_tendril/sdk/kit-canvas-view.mjs",
       "@tendriller/kit/helpers/vfs-bridge": "/_tendril/sdk/kit-vfs-bridge.mjs",
+      "@tendriller/kit/helpers/room-chat": "/_tendril/sdk/kit-room-chat.mjs",
+      "@tendriller/kit/helpers/room-agents": "/_tendril/sdk/kit-room-agents.mjs",
+      "@tendriller/kit/helpers/agent-connect": "/_tendril/sdk/kit-agent-connect.mjs",
       "@tendriller/kit/helpers/boot-fetch": "/_tendril/sdk/kit-boot-fetch.mjs",
       "@tendriller/kit/helpers/browser-profile": "/_tendril/sdk/kit-browser-profile.mjs",
       "@tendriller/kit/helpers/page-element": "/_tendril/sdk/kit-page-element.mjs",
@@ -588,6 +604,8 @@ export async function buildSharedSdkBundle(sdkDir, kitDir, runtimeId) {
       "@tendriller/kit/helpers/page-storage": "/_tendril/sdk/kit-page-storage.mjs",
       "@tendriller/kit/helpers/persisted-view": "/_tendril/sdk/kit-persisted-view.mjs",
       "@tendriller/kit/helpers/submission-state": "/_tendril/sdk/kit-submission-state.mjs",
+      "@tendriller/kit/helpers/interaction": "/_tendril/sdk/kit-interaction.mjs",
+      "@tendriller/kit/helpers/operation": "/_tendril/sdk/kit-operation.mjs",
       "@tendriller/kit/helpers/operation-view": "/_tendril/sdk/kit-operation-view.mjs",
       "@tendriller/kit/helpers/devices-view": "/_tendril/sdk/kit-devices-view.mjs",
       "@tendriller/kit/helpers/forks-view": "/_tendril/sdk/kit-forks-view.mjs",

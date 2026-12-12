@@ -19,9 +19,8 @@
 import { HttpError, isPlainObject } from './http';
 import { sha256Hex } from './ids';
 import { base64url } from './accounts/oauth-support';
-import { unbase64url } from './mcp-crypto';
 import { pageLogId } from './log-service';
-import { humanMemberKeyTest, lastLogPosition, logDomains, scanAuthors } from './owner-writes';
+import { humanMemberKeyTest, lastReceipt, logDomains, scanAuthors } from './owner-writes';
 import type { Env } from './env';
 import type { Tendril } from './tendril';
 
@@ -48,7 +47,7 @@ const LOG_TAG_BYTES = 6;
 /** Sentinel cursor for a brand-new page whose log has not been opened yet (6 zero bytes, base64url). */
 const PRE_LOG_CURSOR = 'AAAAAAAA';
 const SCAN_MAX = 2_048;
-const MEMO_KEY = 'mcp_wait_tasks';
+const MEMO_KEY = 'mcp_wait_receipts';
 const MEMO_MAX = 128;
 /** Claude polls a task for up to 7 days; a memo outlives that a little. */
 const MEMO_TTL_MS = 8 * 24 * 3_600_000;
@@ -114,41 +113,24 @@ export const unknownTask = () => new HttpError(400, 'unknown_task', 'Unknown tas
 
 // ── Cursor (page) ──
 
-interface Cursor { readonly tag: string; readonly positions: number[] }
+interface Cursor { readonly tag: string; readonly receipts: string[] }
 
 const logTag = async (logId: string) => (await sha256Hex(`tendriller-wait-log:${logId}`)).slice(0, LOG_TAG_BYTES * 2);
 
-function encodeCursor(tag: string, positions: readonly number[]): string {
-  const bytes: number[] = [];
-  for (let i = 0; i < LOG_TAG_BYTES; i++) bytes.push(parseInt(tag.slice(i * 2, i * 2 + 2), 16));
-  for (const position of positions) {
-    // LEB128 of position + 1 (an empty domain is 0)
-    let value = position + 1;
-    do { let b = value % 128; value = Math.floor(value / 128); if (value > 0) b |= 128; bytes.push(b); } while (value > 0);
-  }
-  return base64url(Uint8Array.from(bytes));
+async function encodeCursor(t: Tendril,tag: string, receipts: readonly string[]): Promise<string> {
+  const body = JSON.stringify({tag,receipts});
+  const digest = await sha256Hex(body);
+  await t.env.FILES.put(`t/${t.tid}/wait-cursors/${digest}`,body,{onlyIf:{etagDoesNotMatch:'*'}});
+  return digest;
 }
 
-function decodeCursor(cursor: string, domains: number): Cursor | null {
-  let bytes: Uint8Array;
-  try { bytes = unbase64url(cursor); } catch { return null; }
-  if (bytes.length < LOG_TAG_BYTES) return null;
-  const tag = [...bytes.subarray(0, LOG_TAG_BYTES)].map(b => b.toString(16).padStart(2, '0')).join('');
-  const positions: number[] = [];
-  let i = LOG_TAG_BYTES;
-  while (i < bytes.length) {
-    let value = 0, scale = 1, b: number;
-    do {
-      if (i >= bytes.length || scale > 2 ** 49) return null;
-      b = bytes[i++]!;
-      if (scale > 1 && b === 0) return null;
-      value += (b & 127) * scale;
-      if (!Number.isSafeInteger(value)) return null;
-      scale *= 128;
-    } while (b & 128);
-    positions.push(value - 1);
-  }
-  return positions.length === domains ? { tag, positions } : null;
+async function decodeCursor(t: Tendril, cursor: string, domains: number): Promise<Cursor | null> {
+  if (!/^[0-9a-f]{64}$/u.test(cursor)) return null;
+  const object = await t.env.FILES.get(`t/${t.tid}/wait-cursors/${cursor}`);
+  if (!object) return null;
+  const body = await object.text(); if (await sha256Hex(body)!==cursor) return null;
+  const value = JSON.parse(body) as Cursor;
+  return value.receipts.length === domains ? value : null;
 }
 
 function pageName(t: Tendril): string {
@@ -170,49 +152,49 @@ export async function startOwnerWait(t: Tendril, params: Record<string, unknown>
   const domains = await logDomains(t, logId);
   const tag = await logTag(logId);
   let cursor: string | null = null;
-  let afterPositions: number[] | null = null;
+  let afterReceipts: string[] | null = null;
   if (params.after !== undefined) {
     if (typeof params.after !== 'string' || !CURSOR_RE.test(params.after)) throw new HttpError(400, 'invalid_arguments', '`after` must be a cursor from wait_for_owner.');
     if (params.after === PRE_LOG_CURSOR) {
-      afterPositions = domains.map(() => -1);
-      cursor = encodeCursor(tag, afterPositions);
+      afterReceipts = domains.map(() => '');
+      cursor = await encodeCursor(t,tag, afterReceipts);
     } else {
-      const decoded = decodeCursor(params.after, domains.length);
+      const decoded = await decodeCursor(t,params.after, domains.length);
       if (!decoded) throw new HttpError(400, 'invalid_arguments', '`after` is not a cursor of this page.');
       // A cursor of a replaced log waits from now
       if (decoded.tag === tag) {
         cursor = params.after;
-        afterPositions = decoded.positions;
+        afterReceipts = decoded.receipts;
       }
     }
   }
-  if (cursor === null || afterPositions === null) {
-    cursor = encodeCursor(tag, domains.map(d => lastLogPosition(t, logId, d)));
+  if (cursor === null || afterReceipts === null) {
+    cursor = await encodeCursor(t,tag, await Promise.all(domains.map(d => lastReceipt(t, logId, d))));
     return { pageId: t.tid, name: pageName(t), after: cursor, ownerWrote: false };
   }
-  const found = await firstHumanWrite(t, logId, domains, afterPositions, SCAN_MAX);
+  const found = await firstHumanWrite(t, logId, domains, afterReceipts, SCAN_MAX);
   return {
     pageId: t.tid,
     name: pageName(t),
     after: cursor,
     ownerWrote: found.write !== null,
-    ...(found.write !== null ? { next: encodeCursor(tag, domains.map(d => lastLogPosition(t, logId, d))) } : {}),
+    ...(found.write !== null ? { next: await encodeCursor(t,tag, await Promise.all(domains.map(d => lastReceipt(t, logId, d)))) } : {}),
   };
 }
 
-async function firstHumanWrite(t: Tendril, logId: string, domains: readonly string[], after: readonly number[], max: number) {
+async function firstHumanWrite(t: Tendril, logId: string, domains: readonly string[], after: readonly string[], max: number) {
   // Fast path on idle polls: avoid loading authority registers when no domain has moved past `after`.
-  const hasNewEntries = domains.some((d, i) => lastLogPosition(t, logId, d) > (after[i] ?? -1));
-  if (!hasNewEntries) return { write: null, positions: domains.map((_, i) => after[i] ?? -1), truncated: false };
+  const last = await Promise.all(domains.map(d=>lastReceipt(t,logId,d)));
+  if (!last.some((c,i)=>c>(after[i]??''))) return {write:null,receipts:[...after],truncated:false};
   const isHuman = await humanMemberKeyTest(t);
-  const scan = scanAuthors(t, logId, domains, after, max, isHuman ?? undefined);
-  return { write: scan.matched, positions: scan.positions, truncated: scan.truncated };
+  const scan = await scanAuthors(t, logId, domains, after, max, isHuman ?? undefined);
+  return { write: scan.matched, receipts: scan.receipts, truncated: scan.truncated };
 }
 
 interface Memo {
   readonly touched: number;
   readonly logId?: string;
-  readonly positions: number[];
+  readonly receipts: string[];
   readonly done: { readonly at: number; readonly mark: string; readonly next: string; readonly name: string } | null;
   readonly cancelledAt?: number;
 }
@@ -251,25 +233,25 @@ export async function checkOwnerWait(t: Tendril, params: Record<string, unknown>
   }
   const domains = await logDomains(t, logId);
   const tag = await logTag(logId);
-  let basePositions: number[];
+  let baseReceipts: string[];
   if (cursor === PRE_LOG_CURSOR) {
-    basePositions = domains.map(() => -1);
+    baseReceipts = domains.map(() => '');
   } else {
-    const decoded = decodeCursor(cursor, domains.length);
+    const decoded = await decodeCursor(t,cursor, domains.length);
     if (!decoded || decoded.tag !== tag) {
       throw new HttpError(409, 'wait_log_replaced', 'The page log this task waited on was replaced. Call wait_for_owner again.');
     }
-    basePositions = decoded.positions;
+    baseReceipts = decoded.receipts;
   }
-  const from = memo && (!memo.logId || memo.logId === logId) && memo.positions.length === domains.length ? memo.positions : basePositions;
+  const from = memo && (!memo.logId || memo.logId === logId) && memo.receipts.length === domains.length ? memo.receipts : baseReceipts;
   const found = await firstHumanWrite(t, logId, domains, from, SCAN_MAX);
   if (found.write) {
-    const done = { at: now, mark: `${found.write.domain}:${found.write.position}`, next: encodeCursor(tag, domains.map(d => lastLogPosition(t, logId, d))), name: pageName(t) };
-    saveMemo(t, memos, memoKey, { touched: now, logId, positions: found.positions, done }, now);
+    const done = { at: now, mark: `${found.write.domain}:${found.write.receipt}`, next: await encodeCursor(t,tag, await Promise.all(domains.map(d => lastReceipt(t, logId, d)))), name: pageName(t) };
+    saveMemo(t, memos, memoKey, { touched: now, logId, receipts: found.receipts, done }, now);
     return { status: 'completed' as const, pageId: t.tid, ...done };
   }
-  if (!memo || memo.logId !== logId || found.positions.some((p, i) => p !== from[i]) || now - memo.touched > 60_000) {
-    saveMemo(t, memos, memoKey, { touched: now, logId, positions: found.positions, done: null }, now);
+  if (!memo || memo.logId !== logId || found.receipts.some((p, i) => p !== from[i]) || now - memo.touched > 60_000) {
+    saveMemo(t, memos, memoKey, { touched: now, logId, receipts: found.receipts, done: null }, now);
   }
   return { status: 'working' as const, pageId: t.tid, name: pageName(t), behind: found.truncated };
 }
@@ -286,7 +268,7 @@ export async function cancelOwnerWait(t: Tendril, params: Record<string, unknown
   const memo = memos[memoKey];
   if (memo?.done) return { status: 'completed' as const, pageId: t.tid, ...memo.done };
   if (memo?.cancelledAt !== undefined) return { status: 'cancelled' as const, pageId: t.tid, at: memo.cancelledAt };
-  saveMemo(t, memos, memoKey, { touched: now, positions: memo?.positions ?? [], done: null, cancelledAt: now }, now);
+  saveMemo(t, memos, memoKey, { touched: now, receipts: memo?.receipts ?? [], done: null, cancelledAt: now }, now);
   return { status: 'cancelled' as const, pageId: t.tid, at: now };
 }
 

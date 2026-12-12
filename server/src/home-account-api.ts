@@ -1,3 +1,4 @@
+import { ownedPageSummaries } from './page-summary-cache';
 /**
  * Same-origin account management API served ONLY on an account's canonical Personal Home Tendril
  * (`/_tendril/account/*`). Lets the Home Tendril act as the user's complete E2EE Dashboard
@@ -181,15 +182,17 @@ export async function handleHomeAccountRequest(
 
     const ent = billing?.ent ?? null;
     const subPlanAllowed = Boolean(ent && subdomainPlanAllowed(ent));
+    const cached = await ownedPageSummaries(t.env, accountId, active.pages.map(p => p.id));
     const pages = await Promise.all(active.pages.map(async p => {
-      let summary: Record<string, unknown> | null = null;
+      let summary: Record<string, unknown> | null = cached.get(p.id) ?? null;
       try {
-        const res = await t.env.TENDRIL.get(t.env.TENDRIL.idFromName(p.id)).fetch(new Request('https://tendril.internal/account/summary', {
-          headers: { 'x-account-id': accountId },
-          signal: AbortSignal.timeout(3000),
-        }));
-        if (res.ok) {
-          summary = await res.json() as Record<string, unknown>;
+        if (!summary) {
+          const res = await t.env.TENDRIL.get(t.env.TENDRIL.idFromName(p.id)).fetch(new Request('https://tendril.internal/account/summary', {
+            headers: { 'x-account-id': accountId, 'x-tendril-summary-backfill': '1' }, signal: AbortSignal.timeout(3000),
+          }));
+          if (res.ok) summary = await res.json() as Record<string, unknown>;
+        }
+        if (summary) {
           const sub = typeof summary.subdomain === 'string' ? summary.subdomain : null;
           const semantic = isSemanticPageSubdomain(sub, p.id);
           summary.subdomain_semantic = semantic;
