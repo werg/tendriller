@@ -9,6 +9,7 @@
 
 import { createChronologView } from '@tendriller/kit/helpers/view-renderer';
 import { createCodeEditor } from '@tendriller/kit/helpers/code-editor';
+import { installNpmPackage, installPypiPackage } from '@tendriller/kit/helpers/pkg-registry';
 
 function cardDoc(title, subtitle, children) {
   return {
@@ -275,7 +276,7 @@ export function createMarkdownStudio(container, { os, initialPath = '/shared/not
   const splitWrap = document.createElement('div');
   splitWrap.className = 'studio-pane';
   const split = document.createElement('div');
-  split.style.cssText = 'display:grid;grid-template-columns:1fr 1fr;gap:8px;flex:1;min-height:0;overflow:hidden';
+  split.className = 'md-split';
   const editorHost = document.createElement('div');
   editorHost.style.cssText = 'min-height:0;height:100%;overflow:hidden';
   const previewHost = document.createElement('div');
@@ -891,4 +892,347 @@ export function createFileExplorer(container, {
       disposeEditor();
     },
   };
+}
+
+const TOOL_METADATA = Object.freeze({
+  js: { desc: 'QuickJS-NG ES2023 JavaScript runtime', sample: 'js -e "console.log({ os: \'chronolog\', answer: 6 * 7 })"' },
+  py: { desc: 'Python Wasm interpreter', sample: 'py -c "print([x * x for x in range(6)])"' },
+  sqlite3: { desc: 'SQLite 3 CLI over /mnt VFS', sample: 'sqlite3 --version' },
+  jq: { desc: 'jaq JSON query & transform processor', sample: 'jq . /mnt/shared/app/tendril.json' },
+  rg: { desc: 'ripgrep fast recursive code search', sample: 'rg -n Oxc /mnt/shared' },
+  fd: { desc: 'fd fast recursive file finder', sample: 'fd . /mnt/shared' },
+  'tendril-build': { desc: 'Oxc TypeScript/JSX bundler', sample: 'ls -la /pkg/tendril-build' },
+  'tree-sitter': { desc: 'tree-sitter incremental AST parser', sample: 'tree-sitter --version' },
+  'wasm-tools': { desc: 'WebAssembly binary inspector & WAT tool', sample: 'wasm-tools --version' },
+});
+
+/** Nix-style Content-Addressed Package & Sandbox Environment Explorer. */
+export function createPackageManager(container, {
+  os,
+  getSnapshot = () => ({}),
+  canWrite = () => false,
+  onRunCommand = null,
+  onLaunchApp = null,
+} = {}) {
+  const root = document.createElement('div');
+  root.className = 'pkg-wrap';
+
+  const hero = document.createElement('div');
+  hero.className = 'pkg-hero';
+  hero.innerHTML = [
+    '<div class="pkg-hero-head">',
+    '  <span class="pkg-badge">NIX-STYLE CAS STORE</span>',
+    '  <strong>Reproducible, content-addressed dev environment</strong>',
+    '</div>',
+    '<p>Every CLI tool under <code>/pkg/*</code> and every resumable POSIX app is pinned by its immutable <code>cas:sha256-...</code> hash in one declarative manifest — zero <code>apt-get</code> drift, instant 1-fact hot install, identical across every agent and browser tab.</p>',
+  ].join('');
+
+  const body = document.createElement('div');
+  body.className = 'pkg-body';
+
+  // Live npm & PyPI Package Installer (fetches over CORS -> commits to CAS VFS!)
+  const installSec = document.createElement('section');
+  installSec.className = 'pkg-section';
+  const installHead = document.createElement('div');
+  installHead.className = 'pkg-sec-head';
+  const installTitle = document.createElement('h4');
+  installTitle.textContent = 'Install npm & PyPI Packages (into Shared CAS VFS)';
+  const installCount = document.createElement('span');
+  installCount.className = 'pkg-count';
+  installCount.textContent = 'zero-install for peers · works in shell & agents';
+  installHead.append(installTitle, installCount);
+
+  const installBar = document.createElement('div');
+  installBar.className = 'pkg-install-bar';
+  const installRow = document.createElement('div');
+  installRow.className = 'pkg-install-row';
+  const ecoSelect = document.createElement('select');
+  ecoSelect.dataset.pkgEco = '1';
+  ecoSelect.innerHTML = '<option value="npm">npm (JS / ESM)</option><option value="pip">pip (Python wheel)</option>';
+  const specInput = document.createElement('input');
+  specInput.type = 'text';
+  specInput.placeholder = 'e.g. marked, ms, zod, or tabulate';
+  specInput.dataset.pkgSpec = '1';
+  const installBtn = document.createElement('button');
+  installBtn.type = 'button';
+  installBtn.className = 'primary';
+  installBtn.dataset.pkgInstall = '1';
+  installBtn.textContent = 'Install';
+  installRow.append(ecoSelect, specInput, installBtn);
+
+  const chipsRow = document.createElement('div');
+  chipsRow.className = 'pkg-chips';
+  const chipsLabel = document.createElement('span');
+  chipsLabel.textContent = 'Quick try:';
+  chipsRow.append(chipsLabel);
+  const quickSpecs = [
+    { eco: 'npm', spec: 'marked', sample: `node -e "import { marked } from 'marked'; console.log(marked('# Hello from Chronolog!'))"` },
+    { eco: 'npm', spec: 'ms', sample: `node -e "import ms from 'ms'; console.log('2 days =', ms('2 days'), 'ms')"` },
+    { eco: 'pip', spec: 'tabulate', sample: `py -c "from tabulate import tabulate; print(tabulate([['Chronolog','Wasm'],['P2P','CAS']], headers=['Layer','Engine']))"` },
+    { eco: 'pip', spec: 'jinja2', sample: `py -c "import jinja2; print(jinja2.Template('Hello {{ who }}!').render(who='Chronolog'))"` },
+  ];
+  const sampleByPkg = new Map(quickSpecs.map(q => [`${q.eco}:${q.spec}`, q.sample]));
+  const installStatus = document.createElement('div');
+  installStatus.className = 'pkg-status';
+  installStatus.textContent = 'Or run `npm install <pkg>` / `pip install <pkg>` directly in any Shell.';
+
+  const installedGrid = document.createElement('div');
+  installedGrid.className = 'pkg-grid';
+
+  let installing = false;
+  const refreshInstalled = async () => {
+    const cards = [];
+    try {
+      const pkgJsonText = await os.file('/shared/package.json').readText().catch(() => null);
+      if (pkgJsonText) {
+        const parsed = JSON.parse(pkgJsonText);
+        for (const [name, ver] of Object.entries(parsed.dependencies ?? {})) {
+          const sample = sampleByPkg.get(`npm:${name}`) ?? `node -e "import * as m from '${name}'; console.log(Object.keys(m))"`;
+          cards.push({ eco: 'npm', name, version: String(ver), sample });
+        }
+      }
+    } catch {}
+    try {
+      const reqText = await os.file('/shared/requirements.lock').readText().catch(() => null);
+      if (reqText) {
+        for (const line of reqText.split('\n')) {
+          const clean = line.split('#')[0].trim();
+          const m = /^([A-Za-z0-9._-]+)==([^\s]+)$/u.exec(clean);
+          if (!m) continue;
+          const [, name, ver] = m;
+          const modName = name.toLowerCase().replace(/-/gu, '_');
+          const sample = sampleByPkg.get(`pip:${name.toLowerCase()}`) ?? `py -c "import ${modName}; print(${modName})"`;
+          cards.push({ eco: 'pip', name, version: ver, sample });
+        }
+      }
+    } catch {}
+    if (cards.length === 0) {
+      installedGrid.replaceChildren();
+      return;
+    }
+    installedGrid.replaceChildren(...cards.map(item => {
+      const card = document.createElement('div');
+      card.className = 'pkg-card';
+      const top = document.createElement('div');
+      top.className = 'pkg-card-top';
+      const title = document.createElement('strong');
+      title.textContent = `${item.eco}:${item.name}`;
+      const badge = document.createElement('code');
+      badge.textContent = item.version;
+      top.append(title, badge);
+      const desc = document.createElement('p');
+      desc.textContent = item.eco === 'npm'
+        ? 'Committed in /shared/node_modules + .chronolog/js-modules.json'
+        : 'Committed in /shared/.venv/site-packages + requirements.lock';
+      card.append(top, desc);
+      if (onRunCommand) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.textContent = 'Test in Shell';
+        btn.onclick = () => void onRunCommand(item.sample);
+        card.appendChild(btn);
+      }
+      return card;
+    }));
+  };
+
+  const runInstall = async (eco, spec) => {
+    if (installing || !canWrite()) return;
+    const cleanSpec = String(spec ?? '').trim();
+    if (!cleanSpec) return;
+    installing = true;
+    installBtn.disabled = true;
+    installStatus.dataset.tone = '';
+    installStatus.textContent = `Installing ${eco}:${cleanSpec}…`;
+    try {
+      const result = eco === 'pip'
+        ? await installPypiPackage(os, cleanSpec, { onProgress: m => { installStatus.textContent = m; } })
+        : await installNpmPackage(os, cleanSpec, { onProgress: m => { installStatus.textContent = m; } });
+      installStatus.dataset.tone = 'ok';
+      installStatus.textContent = `✓ Installed ${result.name}@${result.version} (${result.fileCount} files, ${(result.totalBytes / 1024).toFixed(1)} KiB) into shared CAS VFS!`;
+      specInput.value = '';
+      await refreshInstalled();
+    } catch (err) {
+      installStatus.dataset.tone = 'err';
+      installStatus.textContent = `Install failed: ${err?.message ?? err}`;
+    } finally {
+      installing = false;
+      installBtn.disabled = !canWrite();
+    }
+  };
+
+  for (const q of quickSpecs) {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.textContent = `+ ${q.eco} ${q.spec}`;
+    chip.onclick = () => {
+      ecoSelect.value = q.eco;
+      specInput.value = q.spec;
+      void runInstall(q.eco, q.spec);
+    };
+    chipsRow.append(chip);
+  }
+  installBtn.onclick = () => void runInstall(ecoSelect.value, specInput.value);
+  specInput.onkeydown = ev => {
+    if (ev.key === 'Enter') { ev.preventDefault(); void runInstall(ecoSelect.value, specInput.value); }
+  };
+
+  installBar.append(installRow, chipsRow, installStatus);
+  installSec.append(installHead, installBar, installedGrid);
+
+  const toolsSec = document.createElement('section');
+  toolsSec.className = 'pkg-section';
+  const toolsHead = document.createElement('div');
+  toolsHead.className = 'pkg-sec-head';
+  const toolsTitle = document.createElement('h4');
+  toolsTitle.textContent = 'Installed /pkg/* CLI Tools';
+  const toolsCount = document.createElement('span');
+  toolsCount.className = 'pkg-count';
+  toolsHead.append(toolsTitle, toolsCount);
+  const toolsGrid = document.createElement('div');
+  toolsGrid.className = 'pkg-grid';
+  toolsSec.append(toolsHead, toolsGrid);
+
+  const appsSec = document.createElement('section');
+  appsSec.className = 'pkg-section';
+  const appsHead = document.createElement('div');
+  appsHead.className = 'pkg-sec-head';
+  const appsTitle = document.createElement('h4');
+  appsTitle.textContent = 'Resumable POSIX Apps (Asyncify Continuations)';
+  const appsCount = document.createElement('span');
+  appsCount.className = 'pkg-count';
+  appsHead.append(appsTitle, appsCount);
+  const appsGrid = document.createElement('div');
+  appsGrid.className = 'pkg-grid';
+  appsSec.append(appsHead, appsGrid);
+
+  const lockSec = document.createElement('section');
+  lockSec.className = 'pkg-section';
+  const lockHead = document.createElement('div');
+  lockHead.className = 'pkg-sec-head';
+  const lockTitle = document.createElement('h4');
+  lockTitle.textContent = 'Declarative Environment Lockfile (chronolog-env/v1)';
+  const lockBtns = document.createElement('div');
+  lockBtns.className = 'pkg-lock-btns';
+  const copyBtn = document.createElement('button');
+  copyBtn.type = 'button';
+  copyBtn.textContent = 'Copy JSON';
+  const saveLockBtn = document.createElement('button');
+  saveLockBtn.type = 'button';
+  saveLockBtn.className = 'primary';
+  saveLockBtn.textContent = 'Export to /shared/chronolog-env.json';
+  const lockStatus = document.createElement('span');
+  lockStatus.className = 'pkg-count';
+  lockBtns.append(copyBtn, saveLockBtn, lockStatus);
+  lockHead.append(lockTitle, lockBtns);
+  const lockPre = document.createElement('pre');
+  lockPre.className = 'pkg-lock';
+  lockSec.append(lockHead, lockPre);
+
+  body.append(installSec, toolsSec, appsSec, lockSec);
+  root.append(hero, body);
+  container.replaceChildren(root);
+
+  let latestManifestJson = '{}';
+
+  const shortRef = ref => {
+    const s = String(ref ?? '');
+    const m = /^cas:sha256-([a-f0-9]+)/u.exec(s);
+    return m ? `sha256:${m[1].slice(0, 12)}…` : (s.slice(0, 22) || 'pinned');
+  };
+
+  const render = () => {
+    const snap = getSnapshot() ?? {};
+    const osEnv = snap.os ?? {};
+    const rawPkgs = osEnv.packages && typeof osEnv.packages === 'object' ? osEnv.packages : {};
+    const pkgNames = Object.keys(rawPkgs).sort();
+    toolsCount.textContent = `${pkgNames.length} packages · + 35 POSIX coreutils & CAS git`;
+
+    toolsGrid.replaceChildren(...pkgNames.map(name => {
+      const entry = rawPkgs[name];
+      const ref = typeof entry === 'string' ? entry : (entry?.ref ?? entry?.descriptorRef ?? entry?.hash ?? '');
+      const meta = TOOL_METADATA[name] ?? { desc: 'Content-addressed wasm32-wasip1 binary', sample: `${name} --help` };
+      const card = document.createElement('div');
+      card.className = 'pkg-card';
+      const top = document.createElement('div');
+      top.className = 'pkg-card-top';
+      const title = document.createElement('strong');
+      title.textContent = `/pkg/${name}`;
+      const hash = document.createElement('code');
+      hash.textContent = shortRef(ref);
+      hash.title = String(ref);
+      top.append(title, hash);
+      const desc = document.createElement('p');
+      desc.textContent = meta.desc;
+      card.append(top, desc);
+      if (onRunCommand) {
+        const tryBtn = document.createElement('button');
+        tryBtn.type = 'button';
+        tryBtn.textContent = `Run: ${meta.sample.slice(0, 32)}${meta.sample.length > 32 ? '…' : ''}`;
+        tryBtn.onclick = () => void onRunCommand(meta.sample);
+        card.appendChild(tryBtn);
+      }
+      return card;
+    }));
+
+    const apps = Object.values(snap.wm?.apps ?? {}).sort((a, b) => String(a.name).localeCompare(String(b.name)));
+    appsCount.textContent = `${apps.length} apps`;
+    appsGrid.replaceChildren(...apps.map(app => {
+      const card = document.createElement('div');
+      card.className = 'pkg-card';
+      const top = document.createElement('div');
+      top.className = 'pkg-card-top';
+      const title = document.createElement('strong');
+      title.textContent = app.name;
+      const hash = document.createElement('code');
+      hash.textContent = shortRef(app.descriptorRef);
+      hash.title = String(app.descriptorRef ?? '');
+      top.append(title, hash);
+      const desc = document.createElement('p');
+      desc.textContent = `${app.kind} · resumable 4 KiB paged continuation`;
+      card.append(top, desc);
+      if (onLaunchApp) {
+        const launchBtn = document.createElement('button');
+        launchBtn.type = 'button';
+        launchBtn.textContent = `Launch ${app.name}`;
+        launchBtn.onclick = () => void onLaunchApp(app.name, app.kind);
+        card.appendChild(launchBtn);
+      }
+      return card;
+    }));
+
+    const manifest = {
+      format: 'chronolog-env/v1',
+      runtime: 'wasm32-wasip1 (native) + rv64/arm64 (emulated)',
+      packages: Object.fromEntries(pkgNames.map(n => [n, rawPkgs[n]])),
+      apps: Object.fromEntries(apps.map(a => [a.name, { kind: a.kind, descriptorRef: a.descriptorRef }])),
+    };
+    latestManifestJson = JSON.stringify(manifest, null, 2);
+    lockPre.textContent = latestManifestJson;
+    saveLockBtn.disabled = !canWrite();
+    installBtn.disabled = installing || !canWrite();
+    void refreshInstalled();
+  };
+
+  copyBtn.onclick = () => {
+    void navigator.clipboard?.writeText(latestManifestJson).then(() => {
+      lockStatus.textContent = '✓ Copied';
+      setTimeout(() => { lockStatus.textContent = ''; }, 2000);
+    }).catch(() => {});
+  };
+  saveLockBtn.onclick = async () => {
+    if (!canWrite()) return;
+    saveLockBtn.disabled = true;
+    try {
+      await os.file('/shared/chronolog-env.json').writeText(`${latestManifestJson}\n`, { mediaType: 'application/json' });
+      lockStatus.textContent = '✓ Saved /shared/chronolog-env.json';
+    } catch (err) {
+      lockStatus.textContent = `Error: ${err?.message ?? err}`;
+    } finally {
+      saveLockBtn.disabled = !canWrite();
+    }
+  };
+
+  render();
+  return { update: render, destroy() {} };
 }

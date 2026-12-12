@@ -1,75 +1,218 @@
 import { createCanvasAppView } from '@tendriller/kit/helpers/canvas-view';
 import { createChronologView } from '@tendriller/kit/helpers/view-renderer';
 import { createTerminalWidget } from '@tendriller/kit/helpers/xterm-terminal';
+import { createLocalLlmServer } from '@tendriller/kit/helpers/local-llm-server';
 
 export function desktopProcessViews({ session, pageId, tabId, shortWho, canWrite, isFocused, procOf, jobFor, refreshFor, scrubberFor }) {
   function mountTuiBody(win, body) {
     let keyBuf = '';
     let keyTimer = null;
-    let flushing = false;
-    const flushRawKeys = async () => {
-      if (flushing) return;
-      if (!keyBuf || scrubber.historical) { keyBuf = ''; return; }
-      flushing = true;
+    let pendingResize = null;
+    let opRunning = false;
+    let destroyed = false;
+    let scrubber;
+    const isRawTui = win.appName === 'tui-edit' || win.appName === 'kilo' || win.appName === 'pi';
+    const isPiAgent = win.appName === 'pi';
+    let llmServer = null;
+    let llmStatusEl = null;
+    let thisTabInteracted = Boolean(win.isLocal);
+    const handledHttpReqs = new Set();
+
+    const termMount = document.createElement('div');
+    termMount.style.cssText = 'flex:1;min-height:0;display:flex;flex-direction:column';
+    if (isPiAgent) {
+      const llmBar = document.createElement('div');
+      llmBar.className = 'llm-bar';
+      const tag = document.createElement('span');
+      tag.className = 'llm-tag';
+      tag.textContent = 'http://llm.local/v1';
+
+      const modeSel = document.createElement('select');
+      modeSel.setAttribute('aria-label', 'Virtual OpenAI backend');
+      modeSel.innerHTML = [
+        '<option value="webgpu">LFM3-1.7B (WebGPU)</option>',
+        '<option value="endpoint">Ollama / OpenAI URL</option>',
+        '<option value="demo">Demo Responder (No GPU)</option>',
+      ].join('');
+
+      const preloadBtn = document.createElement('button');
+      preloadBtn.type = 'button';
+      preloadBtn.textContent = 'Load Model';
+      preloadBtn.title = 'Download & warm onnx-community/LFM3-1.7B-ONNX (q4f16) in local WebGPU';
+
+      const epWrap = document.createElement('span');
+      epWrap.className = 'llm-ep';
+      epWrap.hidden = true;
+      const urlIn = document.createElement('input');
+      urlIn.type = 'text';
+      urlIn.value = 'http://127.0.0.1:11434/v1';
+      urlIn.placeholder = 'Local LLM Base URL';
+      urlIn.setAttribute('aria-label', 'Local LLM Base URL');
+      const modelIn = document.createElement('input');
+      modelIn.type = 'text';
+      modelIn.value = 'qwen2.5-coder:1.5b';
+      modelIn.placeholder = 'Model';
+      modelIn.style.width = '130px';
+      modelIn.setAttribute('aria-label', 'Model name');
+      const keyIn = document.createElement('input');
+      keyIn.type = 'text';
+      keyIn.autocomplete = 'off';
+      keyIn.spellcheck = false;
+      keyIn.style.cssText = 'width:118px;-webkit-text-security:disc';
+      keyIn.placeholder = 'Bearer token';
+      keyIn.setAttribute('aria-label', 'Tab-only bearer token');
+      epWrap.append(urlIn, modelIn, keyIn);
+
+      llmStatusEl = document.createElement('span');
+      llmStatusEl.className = 'llm-status';
+
+      llmServer = createLocalLlmServer({
+        onStatus: st => {
+          if (!llmStatusEl) return;
+          llmStatusEl.textContent = st.detail;
+          llmStatusEl.dataset.phase = st.phase;
+          preloadBtn.disabled = st.phase === 'loading' || st.phase === 'busy' || !st.webgpuSupported;
+          if (st.phase === 'ready' && st.mode === 'webgpu') preloadBtn.textContent = '✓ WebGPU Ready';
+        },
+        onToken: chunk => {
+          if (!llmStatusEl) return;
+          const clean = String(chunk ?? '').replace(/\s+/gu, ' ');
+          if (clean.trim()) llmStatusEl.textContent = `Streaming: …${clean.slice(-36)}`;
+        },
+      });
+      const initialSt = llmServer.getStatus();
+      modeSel.value = initialSt.mode;
+      llmStatusEl.textContent = initialSt.detail;
+      preloadBtn.hidden = initialSt.mode !== 'webgpu';
+      preloadBtn.disabled = !initialSt.webgpuSupported;
+
+      const syncConfig = () => {
+        const mode = modeSel.value;
+        preloadBtn.hidden = mode !== 'webgpu';
+        epWrap.hidden = mode !== 'endpoint';
+        llmServer.setConfig({ mode, baseUrl: urlIn.value, endpointModel: modelIn.value, apiKey: keyIn.value });
+      };
+      modeSel.onchange = syncConfig;
+      urlIn.onchange = syncConfig;
+      modelIn.onchange = syncConfig;
+      keyIn.onchange = syncConfig;
+      preloadBtn.onclick = () => void llmServer.preload().catch(() => {});
+
+      llmBar.append(tag, modeSel, preloadBtn, epWrap, llmStatusEl);
+      body.replaceChildren(llmBar, termMount);
+    } else {
+      body.replaceChildren(termMount);
+    }
+
+    const drainQueue = async () => {
+      if (opRunning || destroyed) return;
+      opRunning = true;
       try {
-        while (keyBuf && !scrubber.historical) {
-          const chunk = keyBuf;
-          keyBuf = '';
-          clearTimeout(keyTimer);
-          keyTimer = null;
-          await jobFor(win).deliver(win.pid, { kind: 'stdin', data: chunk, step: true }).catch(() => {});
-          await refreshFor(win);
+        while (!destroyed && !scrubber?.historical && (pendingResize || keyBuf)) {
+          if (pendingResize) {
+            const target = pendingResize;
+            pendingResize = null;
+            const cur = procOf(win)?.tty;
+            if (!cur || cur.cols !== target.cols || cur.rows !== target.rows) {
+              try {
+                await jobFor(win).resize(win.pid, target.cols, target.rows, { step: true });
+                await refreshFor(win);
+              } catch (err) {
+                console.error('[tui resize failed]', win.pid, target, err);
+              }
+            }
+          }
+          if (keyBuf && !scrubber?.historical) {
+            const chunk = keyBuf;
+            keyBuf = '';
+            clearTimeout(keyTimer);
+            keyTimer = null;
+            const shouldFlushVfs = (win.appName === 'kilo' && chunk.includes('\x13'))
+              || (isPiAgent && (chunk.includes('\r') || chunk.includes('\n')));
+            try {
+              await jobFor(win).deliver(win.pid, { kind: 'stdin', data: chunk, step: true });
+              if (shouldFlushVfs) await jobFor(win).flushVfs?.().catch(() => {});
+              await refreshFor(win);
+            } catch (err) {
+              console.error('[tui stdin failed]', win.pid, err);
+            }
+          }
         }
       } finally {
-        flushing = false;
+        opRunning = false;
+        if (!destroyed && (pendingResize || keyBuf)) void drainQueue();
       }
     };
-    let scrubber;
-    const isRawTui = win.appName === 'tui-edit' || win.appName === 'kilo';
-    let lastResizeSent = '';
-    const syncTtySize = ({ force = false } = {}) => {
-      if (scrubber?.historical || (!win.isLocal && !canWrite())) return;
+
+    const fulfillVirtualHttpIfNeeded = proc => {
+      if (!isPiAgent || !llmServer || destroyed || scrubber?.historical) return;
+      if (!win.isLocal && (!canWrite() || !thisTabInteracted)) return;
+      const frame = proc?.frame;
+      if (frame?.format !== 'chronolog-virtual-http/v1' || !frame.request?.id) return;
+      const req = frame.request;
+      if (handledHttpReqs.has(req.id)) return;
+      handledHttpReqs.add(req.id);
+      void (async () => {
+        const response = await llmServer.handleVirtualHttpRequest(req);
+        if (destroyed) return;
+        try {
+          await jobFor(win).deliver(win.pid, { kind: 'message', data: response, step: true });
+          await jobFor(win).flushVfs?.().catch(() => {});
+          await refreshFor(win);
+        } catch (err) {
+          console.error('[pi virtual http deliver failed]', win.pid, req.id, err);
+        }
+      })();
+    };
+
+    const queueResize = ({ cols, rows, force = false } = {}) => {
+      if (destroyed || scrubber?.historical || (!win.isLocal && !canWrite())) return;
       if (!force && !isFocused(win.id)) return;
-      const { cols, rows } = term.getSize?.() ?? {};
       if (!cols || !rows) return;
       const cur = procOf(win)?.tty;
       if (cur && cur.cols === cols && cur.rows === rows) return;
-      const key = `${cols}x${rows}:${procOf(win)?.step ?? 0}`;
-      if (key === lastResizeSent) return;
-      lastResizeSent = key;
-      void jobFor(win).resize(win.pid, cols, rows, { step: true }).then(() => refreshFor(win)).catch(() => {});
+      pendingResize = { cols, rows };
+      void drainQueue();
     };
-    const term = createTerminalWidget(body, {
+
+    const syncTtySize = ({ force = false } = {}) => {
+      const size = term.getSize?.();
+      if (size?.cols && size?.rows) queueResize({ cols: size.cols, rows: size.rows, force });
+    };
+
+    const term = createTerminalWidget(termMount, {
       mode: isRawTui ? 'tui' : 'shell',
       rawKeys: isRawTui,
       historyKey: `desktop-tui:${pageId}:${win.pid}`,
       prompt: () => `${win.pid}>`,
       onRawData: data => {
         if (scrubber.historical || (!win.isLocal && !canWrite())) return;
-        syncTtySize({ force: true });
+        thisTabInteracted = true;
         keyBuf += data;
         if (
-          keyBuf.length >= 24 ||
+          keyBuf.length >= 32 ||
           data.includes('\r') || data.includes('\n') || data.startsWith('\x1b') ||
           data === '\x13' || data === '\x11' || data === '\x06' || data === '\x7f' || data === '\b'
         ) {
-          void flushRawKeys();
+          clearTimeout(keyTimer);
+          keyTimer = null;
+          void drainQueue();
         } else {
           clearTimeout(keyTimer);
-          keyTimer = setTimeout(() => void flushRawKeys(), 75);
+          keyTimer = setTimeout(() => void drainQueue(), 90);
         }
       },
       onInterrupt: async () => {
         if (scrubber.historical || (!win.isLocal && !canWrite())) return;
-        await jobFor(win).signal(win.pid, 'SIGINT', { step: true }).catch(() => {});
-        await refreshFor(win);
+        try {
+          await jobFor(win).signal(win.pid, 'SIGINT', { step: true });
+          await refreshFor(win);
+        } catch (err) {
+          console.error('[tui signal failed]', win.pid, err);
+        }
       },
       onResize: ({ cols, rows }) => {
-        if (scrubber?.historical || (!win.isLocal && !canWrite()) || !isFocused(win.id)) return;
-        const cur = procOf(win)?.tty;
-        if (cur && cur.cols === cols && cur.rows === rows) return;
-        lastResizeSent = `${cols}x${rows}:${procOf(win)?.step ?? 0}`;
-        void jobFor(win).resize(win.pid, cols, rows, { step: true }).then(() => refreshFor(win)).catch(() => {});
+        queueResize({ cols, rows, force: false });
       },
       onSubmit: async line => {
         if (scrubber.historical || (!win.isLocal && !canWrite())) return;
@@ -86,18 +229,26 @@ export function desktopProcessViews({ session, pageId, tabId, shortWho, canWrite
       const text = proc.stdout ?? '';
       if (text !== lastText) { lastText = text; term.setAnsiText(text); }
       if (isRawTui && isFocused(win.id)) syncTtySize();
+      fulfillVirtualHttpIfNeeded(proc);
     });
     return {
+      fit() {
+        term.fit();
+        if (isRawTui) syncTtySize({ force: true });
+      },
       update() {
         const proc = procOf(win);
         if (!proc) return;
-        const sig = `${proc.step}:${proc.checkpointRoot ?? ''}:${proc.status ?? ''}:${proc.stdout?.length ?? 0}:${proc.stepHistory?.length ?? 0}`;
+        const reqId = proc.frame?.request?.id ?? '';
+        const sig = `${proc.step}:${proc.checkpointRoot ?? ''}:${proc.status ?? ''}:${proc.stdout?.length ?? 0}:${proc.stepHistory?.length ?? 0}:${proc.tty?.cols ?? 0}x${proc.tty?.rows ?? 0}:${reqId}`;
         if (sig === lastProcSig) return;
         lastProcSig = sig;
         scrubber.update(proc);
       },
       destroy() {
+        destroyed = true;
         clearTimeout(keyTimer);
+        llmServer?.destroy();
         term.destroy();
       },
     };

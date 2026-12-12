@@ -104,7 +104,10 @@ async function world(directory) {
     await node([join(app, 'setup.mjs'), 'deploy', 'desktop']);
     const record = await jsonFile(join(app, '.tendriller/pages', page.id, 'page.json'));
     const claim = await fetch(record.open_url, { redirect: 'manual', headers: { Cookie: `__Host-tendriller=${FIXTURE_OWNER.token}` } });
-    assert.equal(claim.status, 303, 'claim the prepared page through its owner-only open link');
+    if (claim.status !== 303) {
+      const body = await claim.text().catch(() => '');
+      assert.equal(claim.status, 303, `claim failed (${record.open_url}): ${body.slice(0, 400)}`);
+    }
     await claim.body?.cancel();
     const ownership = await host.accounts.prepare('SELECT owner_account FROM tendrils WHERE id = ?').bind(page.id).first();
     assert.equal(ownership?.owner_account, FIXTURE_OWNER.account);
@@ -164,7 +167,7 @@ test('Desktop WM E2E: ephemeral local shell, multiplayer Asyncify TUI, multiplay
       await anon.goto(w.publicUrl);
       await anon.locator('#status a', { hasText: 'Sign in' }).waitFor({ timeout: 60_000 });
       await anon.locator('#sandbox-pill:not([hidden])').waitFor({ timeout: 15_000 });
-      await anon.locator('.tour-hero h2', { hasText: 'A shared computer' }).waitFor({ timeout: 15_000 });
+      await anon.locator('.tour-hero h2', { hasText: 'A shared Linux-style sandbox' }).waitFor({ timeout: 15_000 });
       await anon.locator('#launch-demo').waitFor({ timeout: 15_000 });
       await anon.waitForFunction(() => document.getElementById('open-canvas')?.disabled === false, null, { timeout: 60_000 });
       // Click the primary demo CTA as an anonymous visitor on the bare public URL: must open Canvas, Life, and Private Shell with zero errors.
@@ -174,8 +177,8 @@ test('Desktop WM E2E: ephemeral local shell, multiplayer Asyncify TUI, multiplay
         document.querySelectorAll('.wm-window.local[data-win-kind="terminal"]').length >= 1
       ), null, { timeout: 60_000 });
       // Close demo windows so the remaining single-canvas drawing & fork proof starts clean.
-      while (await anon.locator('.wm-window button[data-action="close"]').count() > 0) {
-        await anon.locator('.wm-window button[data-action="close"]').first().click();
+      while (await anon.locator('.wm-window:not([hidden]) button[data-action="close"]').count() > 0) {
+        await anon.locator('.wm-window:not([hidden]) button[data-action="close"]').first().click();
       }
       await anon.locator('#open-canvas').click();
       const anonCanvas = anon.locator('.wm-window.local[data-win-kind="canvas"]').first();
@@ -247,8 +250,12 @@ test('Desktop WM E2E: ephemeral local shell, multiplayer Asyncify TUI, multiplay
     // Tab B must NOT see Tab A's private local ephemeral window!
     assert.equal(await tabB.locator('.wm-window').count(), 0, 'ephemeral local window must stay strictly in Tab A');
 
-    await tabA.locator('#sidebar details').nth(0).locator('summary').click();
-    await tabA.locator('#sidebar details').nth(1).locator('summary').click();
+    if (!(await tabA.locator('#more-apps-drawer').evaluate(el => Boolean(el.open)))) {
+      await tabA.locator('#more-apps-drawer summary').click();
+    }
+    if (!(await tabA.locator('#tools-drawer').evaluate(el => Boolean(el.open)))) {
+      await tabA.locator('#tools-drawer summary').click();
+    }
 
     // Area 2's signed shell entries reach the shared inbox; approval never executes the request.
     await tabB.click('#open-shared-shell');
@@ -410,7 +417,7 @@ test('Desktop WM E2E: ephemeral local shell, multiplayer Asyncify TUI, multiplay
     await sqliteWin.locator('button[data-sqlite-action="seed"]').click();
     await sqliteWin.locator('.cview-table td', { hasText: 'Review the shared workspace' }).first().waitFor({ timeout: 45_000 });
 
-    await tabB.locator('#sidebar details').nth(1).locator('summary').click();
+    await tabB.locator('#tools-drawer summary').click();
     await tabB.click('#open-sqlite');
     const sqliteB = tabB.locator('[data-win-kind="sqlite-studio"]').first();
     await sqliteB.locator('[data-sqlite-action="tasks"]').click();
@@ -434,6 +441,16 @@ test('Desktop WM E2E: ephemeral local shell, multiplayer Asyncify TUI, multiplay
     await mdWin.locator('.cm-editor').waitFor({ timeout: 15_000 });
     await mdWin.locator('h1, .cview-heading', { hasText: 'Chronolog Workspace Notes' }).first().waitFor({ timeout: 15_000 });
 
+    // Nix-style Packages & Environment explorer (plus npm/pip installer bar)
+    const toolsOpen = await tabA.locator('#tools-drawer').evaluate(el => Boolean(el.open));
+    if (!toolsOpen) await tabA.locator('#tools-drawer summary').click();
+    await tabA.click('#open-packages');
+    const pkgWin = tabA.locator('[data-win-kind="packages"]').first();
+    await pkgWin.waitFor({ timeout: 15_000 });
+    await pkgWin.locator('[data-pkg-install="1"]').waitFor({ timeout: 15_000 });
+    await pkgWin.locator('.pkg-card', { hasText: '/pkg/tree-sitter' }).waitFor({ timeout: 15_000 });
+    await pkgWin.locator('.pkg-card', { hasText: '/pkg/wasm-tools' }).waitFor({ timeout: 15_000 });
+
     // Dedicated VFS File Explorer (tree + CodeMirror 6 + CAS media preview + create file)
     await tabA.click('#open-files');
     const feWin = tabA.locator('[data-win-kind="file-explorer"]').first();
@@ -454,11 +471,23 @@ test('Desktop WM E2E: ephemeral local shell, multiplayer Asyncify TUI, multiplay
     await forksWin.locator('input[placeholder*="description" i]').waitFor({ timeout: 15_000 });
     await forksWin.locator('label', { hasText: 'Make my fork public' }).waitFor({ timeout: 15_000 });
 
-    // 9. All packaged continuation apps are present in the standalone kit.
+    // 9. All packaged continuation apps are present in the standalone kit (including pi coding agent!).
     await tabA.locator('#open-chip8:not([hidden]):not([disabled])').waitFor({ timeout: 15_000 });
     await tabA.locator('#open-calc:not([hidden]):not([disabled])').waitFor({ timeout: 15_000 });
     await tabA.locator('#open-diagram:not([hidden]):not([disabled])').waitFor({ timeout: 15_000 });
     await tabA.locator('#open-kilo:not([hidden]):not([disabled])').waitFor({ timeout: 15_000 });
+    await tabA.locator('#open-pi:not([disabled])').waitFor({ timeout: 15_000 });
+    await tabA.click('#open-pi');
+    const piWin = tabA.locator('.wm-window.shared[data-app-name="pi"]').first();
+    await piWin.waitFor({ timeout: 60_000 });
+    await piWin.locator('.llm-bar').waitFor({ timeout: 15_000 });
+    await piWin.locator('.cterm-screen', { hasText: /pi\s+model:/i }).waitFor({ state: 'attached', timeout: 45_000 });
+    await piWin.locator('.llm-bar select').selectOption('demo');
+    await piWin.locator('.xterm').click();
+    await tabA.waitForTimeout(150);
+    await tabA.keyboard.type('create /mnt/shared/pi-e2e.txt', { delay: 10 });
+    await tabA.keyboard.press('Enter');
+    await piWin.locator('.cterm-screen', { hasText: /wrote .* bytes to \/mnt\/shared\/pi-e2e\.txt/i }).waitFor({ state: 'attached', timeout: 45_000 });
     await tabA.click('#open-calc');
     const calcWin = tabA.locator('.wm-window.shared[data-app-name="calc-grid"]').first();
     await calcWin.waitFor({ timeout: 60_000 });

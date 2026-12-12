@@ -404,3 +404,46 @@ test('os.job.deliver defaults to attest: true for instant local provisional fold
   assert.equal(submissions[1].attest, 'deferred');
   assert.equal(submissions[2].updates.some(u => u.command === 'mkdir' && u.input.arguments.path === '/shared/demo-folder'), true);
 });
+
+test('pkg-registry parseTar and parseZip extract package entries cleanly', async () => {
+  const { parseTar, parseZip } = await import('../../docs/tutorial/shared/helpers/pkg-registry.mjs');
+  // Build a minimal 1024-byte USTAR tar containing package/index.mjs -> "export const x = 42;\n"
+  const payload = new TextEncoder().encode('export const x = 42;\n');
+  const tar = new Uint8Array(1536);
+  const nameBytes = new TextEncoder().encode('package/index.mjs');
+  tar.set(nameBytes, 0);
+  const sizeOct = payload.byteLength.toString(8).padStart(11, '0');
+  tar.set(new TextEncoder().encode(sizeOct), 124);
+  tar[156] = 48; // '0' regular file
+  tar.set(payload, 512);
+  const tarFiles = parseTar(tar);
+  assert.equal(tarFiles.length, 1);
+  assert.equal(tarFiles[0].name, 'package/index.mjs');
+  assert.equal(new TextDecoder().decode(tarFiles[0].bytes), 'export const x = 42;\n');
+
+  // Build a minimal stored ZIP containing demo/__init__.py -> "VAL = 7\n"
+  const pyBytes = new TextEncoder().encode('VAL = 7\n');
+  const zName = new TextEncoder().encode('demo/__init__.py');
+  const localLen = 30 + zName.length + pyBytes.length;
+  const cdLen = 46 + zName.length;
+  const zip = new Uint8Array(localLen + cdLen + 22);
+  const dv = new DataView(zip.buffer);
+  dv.setUint32(0, 0x04034b50, true);
+  dv.setUint16(26, zName.length, true);
+  zip.set(zName, 30);
+  zip.set(pyBytes, 30 + zName.length);
+  dv.setUint32(localLen, 0x02014b50, true);
+  dv.setUint32(localLen + 20, pyBytes.length, true);
+  dv.setUint16(localLen + 28, zName.length, true);
+  dv.setUint32(localLen + 42, 0, true);
+  zip.set(zName, localLen + 46);
+  const eocdOff = localLen + cdLen;
+  dv.setUint32(eocdOff, 0x06054b50, true);
+  dv.setUint16(eocdOff + 10, 1, true);
+  dv.setUint32(eocdOff + 12, cdLen, true);
+  dv.setUint32(eocdOff + 16, localLen, true);
+  const zipFiles = await parseZip(zip);
+  assert.equal(zipFiles.length, 1);
+  assert.equal(zipFiles[0].name, 'demo/__init__.py');
+  assert.equal(new TextDecoder().decode(zipFiles[0].bytes), 'VAL = 7\n');
+});
