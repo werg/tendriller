@@ -477,9 +477,18 @@ test('os.writeFiles chunks large batches under 48 KiB and throws on rejected out
     { path: '/shared/b.js', text: 'b'.repeat(30_000) },
     { path: '/shared/c.js', text: 'c'.repeat(5_000) },
   ]);
-  assert.equal(batches.length, 2, '30K + 30K + 5K must split across 2 <=48K batches');
+  assert.equal(batches.length, 2, '30K + 30K + 5K must split across 2 <=44K batches');
   assert.equal(batches[0].length, 1);
   assert.equal(batches[1].length, 2);
+
+  // Single file > 30 KiB (like tabulate/__init__.py at 108 KiB) must chunk into writeFile + append ops!
+  batches.length = 0;
+  await os.writeFiles([{ path: '/shared/big.py', text: 'p'.repeat(108_000) }]);
+  assert.equal(batches.length, 4, '108 KiB single file must chunk into 4 <=44K ops');
+  assert.equal(batches[0][0].command, 'writeFile');
+  assert.equal(batches[1][0].command, 'append');
+  assert.equal(batches[2][0].command, 'append');
+  assert.equal(batches[3][0].command, 'append');
 
   rejectNext = true;
   await assert.rejects(
