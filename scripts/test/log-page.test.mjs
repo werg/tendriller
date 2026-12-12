@@ -1350,12 +1350,14 @@ test('a signed-in visitor of a write page writes as a guest under its account wi
   const owner = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports: guestImports, topics: guestTopics, privateLog: false, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0 });
   const admission = admissionExtensions(owner.app).methods;
   await admission['admission.access']('write');
+  await new Promise(r => setTimeout(r, 2));
   await admission['admission.guests']({ limits: { perAccount: 2 } });
 
   const visitor = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports: guestImports, topics: guestTopics, privateLog: false, fetch: host.fetchAs('acct:visitor'), builtins, syncIntervalMs: 0 });
   assert.equal(visitor.joined, false);
   assert.equal(visitor.app.isMember(), false);
-  await (await visitor.app.write('book', 'sign', { text: 'hello' })).finalized();
+  const firstWrite = await (await visitor.app.write('book', 'sign', { text: 'hello' })).finalized();
+  assert.equal(firstWrite.outcome, 'accepted', firstWrite.rejectionCode);
   await owner.app.sync();
   assert.deepEqual(await owner.app.query('book', null), [{ text: 'hello', by: 'acct:visitor' }]);
   // No device record for the visitor on the log
