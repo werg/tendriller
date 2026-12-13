@@ -1037,8 +1037,10 @@ async function checkFabric(a, b) {
     await launch(a, '#open-data');
     await shared(a).first().waitFor({ timeout: 60000 });
     await shared(b).first().waitFor({ timeout: 60000 });
-    // The visitor's Worker did try to pull meanwhile: the window came over its link
-    assert.ok(held.length > 0, 'no fact pull was held back');
+    // The visitor's Worker does try to pull (the service's change notice follows the write), and
+    // every pull since the route went up is held: the window came over its link. The link usually
+    // wins the race with the notice, so the held pull may come just after the window.
+    await expect.poll(() => held.length, { message: 'no fact pull was held back', timeout: 30000 }).toBeGreaterThan(0);
     console.log('Fact over the peer link OK', { heldPulls: held.length });
     await shared(a).first().locator('[data-action="close"]').click();
   } finally {
@@ -1101,11 +1103,12 @@ async function checkLiveCanvas(a, b, reconnect) {
     await b.mouse.up();
     const two = page => win(page).locator('.canvas-meta',{hasText:'2 shapes · step 2'}).waitFor({timeout:45000});
     await Promise.all([two(a),two(b)]);
-    const pixels = await surface(a).evaluate(c=>c.toDataURL());
     await b.reload();
     await two(b);
     for (const page of [a, b]) await viewers(page).filter({ hasText: '👥 1' }).waitFor({ timeout: 60000 });
-    assert.ok(await surface(b).evaluate((c,pixels)=>c.toDataURL()===pixels,pixels),'both strokes survive reload');
+    // a draws b's group cursor over the strokes until it fades (8 s); then both canvases match
+    await expect.poll(async () => await surface(b).evaluate(c=>c.toDataURL()) === await surface(a).evaluate(c=>c.toDataURL()),
+      { message: 'both strokes survive reload', timeout: 20000 }).toBe(true);
   }
   await win(a).locator('[data-action="close"]').click();
   for (const page of [a, b]) await win(page).waitFor({ state: 'detached' });
