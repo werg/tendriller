@@ -7,8 +7,9 @@
 //             desktop.session-ready) on a cold device (a visitor's private sandbox), then "Sign in"
 //             until the shared launchers enable (`canWrite`: admitted, holding keys), and a warm reload
 //   window    launcher click -> window frame, and -> terminal ready (.xterm), for the private
-//             shell (local, no log write) and the shared shell (a process + window on the log:
-//             submitProcessWindow, which today waits for finality: see finality-guard.mjs)
+//             shell (local, no log write) and the shared shell (a wm openWindow on the log); and
+//             click -> window frame for a shared app (Terminal REPL: process + window in one
+//             operation, submitProcessWindow)
 //   command   `echo` round trip in each shell: Enter -> the output line on screen
 //   peer      a second device's view of the shared shell output (shared process across members)
 //
@@ -152,6 +153,12 @@ try {
     }));
     const sharedWin = page.locator('.wm-window.shared[data-win-kind="terminal"]').last();
     for (let k = 0; k < commands; k++) run.samples.push(await timed('shared echo', async () => ({ roundTripMs: await roundTrip(page, sharedWin, 'shared') })));
+    // A shared app (the TUI REPL): its process and window are one operation (submitProcessWindow).
+    run.samples.push(await timed('shared app window', async () => {
+      const before = await page.locator('.wm-window.shared[data-win-kind="tui"]').count();
+      await (await drawer(page, '#open-tui')).click();
+      await page.waitForFunction(before => document.querySelectorAll('.wm-window.shared[data-win-kind="tui"]').length > before, before, { timeout: 180_000, polling: 50 });
+    }));
     // Another device of the room sees the shared shell's output.
     if (shared) run.samples.push(await timed('shared echo seen by peer', async () => {
       const marker = `peer-${randomUUID().slice(0, 8)}`;
