@@ -256,7 +256,7 @@ export async function handleOsPreview(session, {
   }
   await authorize();
   const [{ readPreviewTree }, { releaseFileRecord, uploadReleaseAssets }, { assertPublicSourceSafe }] = await Promise.all([
-    import('./wasm-os-preview.mjs'), import('./publication.mjs'), import('../contract/source.mjs'),
+    import('@chronolog/wasm-os/preview'), import('./publication.mjs'), import('../contract/source.mjs'),
   ]);
   const staged = await readPreviewTree(session, { osName, branch });
   const paths = Object.keys(staged.files);
