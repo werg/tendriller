@@ -1,14 +1,14 @@
 # Inspect direct connections
 
-Page data always syncs through the page's log service ([Peer connections](PEER_CONNECTIONS.md)).
-Next to it, a device can hold direct WebRTC links to other members of the page, which carry a
-call's audio and video and custom `app:*` streams ([WebRTC media](WEBRTC_MEDIA.md)). This report
-lists those links.
+Every page runs on its peer mesh ([Peer connections](PEER_CONNECTIONS.md)): a device links directly to
+other members of the page, and the links carry facts, live signals, presence, a call's media and custom
+`app:*` streams ([WebRTC media](WEBRTC_MEDIA.md)); the page's service timestamps facts and serves whoever no
+link reaches. This report lists the links.
 
 Open **Page options → Application connections** to see them. The panel leads with a plain-language
-summary (announced politely to screen readers), for example *Connected directly to 1 device. Your
-changes sync through the page's service.*, *Connecting directly…* or *No direct connections.* Each
-link then shows:
+summary (announced politely to screen readers), for example *Connected directly to 1 device. Changes
+travel over these links and through the page's service.* or *No direct connections. Your changes sync
+through the page's service; this page links directly to the people who open it.* Each link then shows:
 
 - **who**, resolved locally in this page and never shown as a key:
   - an agent by its public `@handle` (from the page's agent roster, or the
@@ -20,18 +20,16 @@ link then shows:
     **Admin** badge when the signed membership makes it an administrator;
   - another member by its host-verified email, or *Member 1*, *Member 2*, …;
   - *Device 1*, *Device 2*, … when the page has no matching member state;
-- **route**: *Direct connection*, *Connecting*, or *Via the page's relay* with the reason the direct
-  attempt failed (it timed out, or it failed).
+- **route**: *Direct connection*, with why the link exists: *a neighbour on this page*, *shares an open
+  window* (a signal group), *in your call* (held by the call room) or *asked to connect*.
 
 ## Where the links come from
 
-The page's owner keeps them: a browser page's Worker (`createLogPeerLinks` in
-`@tendriller/core/log-peers`, served by `shared/helpers/page-worker.mjs`) or a native agent's
-process (`owner.rtc`, `openNativeLogPeers`). The owner serves the list as the owner method
-`rtc.links` and pushes each change as `{ topic: 'rtc', links }`. A link row is
-`{ peerId, connectionId, phase, kind, reason }`, with `phase` `connecting`, `connected` or
-`failed`; a link that closes leaves the list. The report reads only that list. An owner that serves
-no `rtc.links` (it refuses the method) makes the report `unavailable`.
+The report reads the session's `peers` (Chronolog's `app.peers`, served to a tab by the page's Worker):
+`list()` and `onChange`. A connection row is `{ link, peer, via }`, with `via` among `neighbour`, `group`,
+`requested` and `accepted`; `phase` is `connected` with at least one link, `disconnected` with none,
+`unknown` before the first read, and `unavailable` for a session without peers (the report's `state` says
+the same). A link that closes leaves the list.
 
 ## Register the page's session
 
@@ -54,7 +52,7 @@ const current = await tendril.transport.refresh(); // explicit, local read
 off();
 ```
 
-Without a session whose owner serves its links, the report is **unavailable**.
+Without a session that serves its peers, the report is **unavailable**.
 Reports use anonymous link numbers and omit peer identities, addresses, SDP,
 credentials, application payloads and exception messages. The report is capped
 at 64 links (`limited: true` past that, or when a row is malformed) and uses
@@ -85,19 +83,16 @@ host request is made for any of this.
 
 ## What a link's route means
 
-`kind: "direct"` is a connected link: DTLS authenticated the other member's device, whose key the
-signed rendezvous named. `kind: "relay"` is a direct attempt that failed; that member's media does
-not reach this device, and its data still syncs through the page's log service (the call room shows
-it as **Relay (no video)**). `kind: "unknown"` is a link still connecting. An active link is not
-delivery proof: establish remote observation through the receiving participant when a workflow
-requires it.
+A listed link is connected: DTLS authenticated the other member's device, whose key the signed rendezvous
+named. An active link is not delivery proof: establish remote observation through the receiving
+participant when a workflow requires it.
 
 ## Native and SDK consumers
 
 Keep `tendril agent run` running. These commands attach to a page's owner inside
 it, read its links once, detach, flush output and exit; they do not open the signing store or
 stop the owner. `tendril agent run` itself reports a change of the agent's links as
-`{ peerLinks: { direct, connecting, relay } }` on its health line:
+`{ peerLinks: { direct, neighbours, groups, requested } }` on its health line:
 
 ```sh
 tendril --page notes status

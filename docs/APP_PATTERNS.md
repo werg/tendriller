@@ -292,7 +292,7 @@ best first. Each value must be ready to drop into the field as-is. Answer in any
 
 The browser parses `data`, then a fenced or bare JSON object in `text`, then a bulleted list as a last resort.
 Suggestions are shown as chips and applied only when the person picks one. The "✨ Suggest" button appears only
-while an agent's `agent/presence` card is live (an agent advertising the `suggest` capability is preferred,
+while an agent's card is live in the page presence (its `agent` section) (an agent advertising the `suggest` capability is preferred,
 then the primary agent). Requests time out silently after 20 s. Offline, local suggestions keep working.
 
 ## Durable agent requests and worker presence
@@ -491,7 +491,7 @@ const agent = followCall(owner.session, {
 
 Call speakers (tiles, captions, notes, `utterance.displayName` in agents) are labelled with the page's member names (`session.members()[].displayName`); the call stores only author keys, and a member without a name shows as `Anonymous · <alias>`.
 
-Direct peer links negotiate mid-session RTP tracks and `app:*` DataChannels in-band via W3C Perfect Negotiation; a participant without one keeps page data, chat and on-device per-person transcripts running through the page's log service, and the call shows it as Relay (no video).
+Direct peer links negotiate mid-session RTP tracks and `app:*` DataChannels in-band via W3C Perfect Negotiation; the call starts as a mesh over held links and moves to the page's SFU past six video senders or after a failed link, when the host has one; a participant no link reaches keeps page data, chat and on-device per-person transcripts, and the call shows it as *No direct connection*.
 
 ## On-device speech recognition from page code
 

@@ -708,9 +708,6 @@
     .saved-app-row small, .saved-app-row strong { display:block; text-overflow:ellipsis; overflow:hidden; }
     .saved-app-row small, #local-app-status { color:var(--deck-muted); font:11px/1.5 var(--mono); }
     #local-app-status { padding:5px; overflow-wrap:anywhere; }
-    .live-previews {display:flex;align-items:center;gap:8px;padding:4px 8px;flex-wrap:wrap;font:11px/1.4 var(--mono);color:var(--deck-muted);}
-    .live-previews button {font:inherit;color:inherit;background:transparent;border:1px solid currentColor;border-radius:6px;padding:3px 7px;cursor:pointer}
-    .live-previews button[aria-pressed=true] {background:var(--deck-hover);color:var(--mint)}
     .portable-view {display:flex;flex-direction:column;flex:1;min-height:0;background:var(--deck-bg);color:var(--deck-ink);font:12px/1.5 var(--mono);}
     .portable-view main {flex:1;min-height:0;display:grid;place-items:center;overflow:hidden;background:radial-gradient(ellipse,var(--cyan-soft),var(--deck-bg))}
     .portable-view canvas {image-rendering:pixelated;max-height:100%;max-width:100%;height:100%;width:100%;cursor:crosshair;object-fit:contain}
@@ -913,6 +910,8 @@
     .wm-badge { display: inline-flex; align-items: center; gap: 5px; margin-right: 4px; font: 600 11px var(--sans); color: var(--deck-muted); white-space: nowrap; }
     .wm-badge::before { content: ""; width: 7px; height: 7px; border-radius: 99px; background: var(--mint); }
     .wm-badge.shared::before { background: var(--accent); }
+    .wm-viewers { margin-right: 4px; font: 600 11px var(--sans); color: var(--deck-muted); white-space: nowrap; }
+    .wm-viewers[hidden] { display: none; }
     .wm-titlebar button, .wm-titlebar button:hover:not(:disabled) {
       height: 28px; min-width: 28px; padding: 0 8px; display: inline-flex; align-items: center; justify-content: center; gap: 5px;
       border: 0; border-radius: 8px; background: transparent; color: var(--deck-muted); font-size: 12px; font-weight: 600;

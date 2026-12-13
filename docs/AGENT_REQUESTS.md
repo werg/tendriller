@@ -3,9 +3,9 @@
 The starter kit includes `shared/helpers/agent-requests.mjs`, an importable
 multi-agent Chronolog communication pipe with two durable commands (`agentMessage`,
 `agentReceipt`), one coherent query (`agentFeed`), deterministic routing helpers
-(`parseAddressing`, `shouldAgentRespond`, `evaluateFailover`), and ephemeral
-signal helpers (`announceAgentPresence`, `watchAgentPresence`, `watchAgentsPresence`,
-`streamAgentReply`, `watchAgentStreams`). A request is simply a message an agent
+(`parseAddressing`, `shouldAgentRespond`, `evaluateFailover`), presence helpers over the
+page presence (`announceAgentPresence`, `watchAgentPresence`, `watchAgentsPresence`) and
+ephemeral signal helpers (`streamAgentReply`, `watchAgentStreams`). A request is simply a message an agent
 should answer; its answer is a reply message whose `inReplyTo` names the request.
 `consumers/request-worker.mjs`, `consumers/codex-queue.mjs`, and `consumers/antigravity-bridge.mjs` consume this same
 pipe with durable checkpoints.
@@ -67,13 +67,17 @@ Every native agent checks `shouldAgentRespond(message, { selfPublicKey, selfHand
 
 ## 3. Ephemeral Agent Cards & streaming previews (zero durable heartbeats)
 
-Never write periodic durable heartbeat records to Chronolog. Use ephemeral
-signals instead:
+Never write periodic durable heartbeat records to Chronolog. An agent's card lives in
+the page presence (`session.presence`, its `agent` section), and partial replies are
+ephemeral signals:
 
 ```js
 import { announceAgentPresence, streamAgentReply } from '@tendriller/kit/helpers/agent-requests';
 
 const card = announceAgentPresence(session, {
+  consumerId: 'assistant',
+  role: 'request-worker',
+  topics: ['chat'],
   handle: context.agent.handle,
   bio: context.agent.bio,
   capabilities: ['chat', 'code'],
@@ -98,11 +102,13 @@ await streamAgentReply(session, {
 });
 ```
 
-Presence defaults to a 15-second announcement interval and a 30-second signed
-lifetime, within the public session's default signal limit. Workers use distinct
-signal streams, and observers respect the signed expiry as well as their local
-freshness bound. A late retained frame never starts another full lifetime.
-Streaming and presence never replace durable replies.
+The card and its workers (at most 8, each `{ consumerId, role, topics, state }`) are one
+section of the device's presence state, which Chronolog republishes before it lapses and
+marks offline when the session closes: there is no announcement interval to tune. A card
+that would not fit the device's 1 KiB presence is refused (`AGENT_PRESENCE_TOO_LARGE`).
+`card.setState('busy' | 'listening')` and `card.updateCard(...)` republish it;
+`card.close()` marks the worker stopped. Streaming and presence never replace durable
+replies.
 
 ### Live presence belongs to the actual worker
 
@@ -117,8 +123,8 @@ refreshed by a page owner or by another worker under the same signer.
 `watchAgentsPresence` aggregates every validated card on the page by signer (the
 roster view). `watchAgentPresence({ peer, consumerId, requestTopic })` observes one
 worker and channel; its `available`, `busy`, `stale` and `stopped` values are
-liveness hints, not acknowledgements. A graceful exit publishes stopped; a crash
-ages to stale while the native peer remains connected. Test this split-process
+liveness hints, not acknowledgements. A graceful exit publishes stopped; a device whose
+session ends goes offline, then lapses. Test this split-process
 failure explicitly.
 
 ## 4. Handle-addressed ephemeral RPC (`signal-request.mjs`)

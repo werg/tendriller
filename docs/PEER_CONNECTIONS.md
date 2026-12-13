@@ -1,48 +1,69 @@
 # Peer connections
 
-The target design, where peers replicate facts to each other and the log service is one more
-peer, is in `docs/design/PEER_TO_PEER.md`. This page describes what exists today.
+Every page runs on Chronolog's peer fabric: its members' devices link to each other directly and
+exchange facts, live signals and presence over those links, and the page's log service is one more
+peer that timestamps facts and serves whoever no link reaches. `docs/design/PEER_TO_PEER.md` has the
+design and its status.
 
-## Facts and signals go through the page's log service
+## The page mesh
 
-On a page log, every write is a signed fact that the device stores, folds provisionally and sends
-to the page's log service (`/_tendril/log/<method>`). The service timestamps it, and every device
-pulls the settled entries after its cursor (`pullAfter`) and reconciles the rest with
-content-intrinsic Negentropy. Notices and live signals arrive over the `_tendril/log/signals`
-WebSocket, which relays signed signal frames to the members listening on the page
-([Live application signals](APPLICATION_SIGNALS.md)). A session needs no other peer to author, read
-or catch up, and no device relays facts for another: the log service is the only peer
-(`session.status.connectedPeers` is 1 while it is reachable, 0 otherwise). See
-[Session bootstrap](SESSION_BOOTSTRAP.md) and [Local-first page loading](LOCAL_FIRST.md).
+`openLogPage` (`@tendriller/core/log-page`, used by the page Worker, `openNativePage` and every agent)
+opens the page's `LogApplicationSession` with `peers` on: the mesh is on for every page, with no
+option to turn it off. A device dials its neighbours (the online members its presence lists), the
+members that share a signal group with it (a shared window, a call) and any member it asks for, over
+one WebRTC connection per pair, signalled through the log's own signed live signals (topic `rtc`).
 
-Facts never travel over a direct link today.
+Over a link the two devices:
 
-## Direct links: `connectLogPeer`
+- push each other the facts they author and receive, so a write reaches a linked member even while
+  its pull from the log service is slow or failing (the service still timestamps every fact and
+  stays the durable record and the catch-up path);
+- route live signals of the topics both joined, and presence frames
+  ([Live application signals](APPLICATION_SIGNALS.md));
+- carry media tracks and `app:*` streams for an application that asks for a link
+  ([WebRTC media, custom streams & calls](WEBRTC_MEDIA.md)).
 
-A page's direct link is Chronolog's `connectLogPeer`: one WebRTC connection between two current
-members of the page log, signalled over the log's own signed live signals (topic `rtc`), for media
-tracks and custom `app:*` streams. In a browser the page's Worker signs the rendezvous
-(`connectWorkerLogPeer`) and the tab that opened it holds the `RTCPeerConnection`
-(`createWorkerRtcOpener` and `startTabRtcHost` in `session/browser-rtc.mjs`,
-[multi-tab](MULTI_TAB.md)); a native page holds both (`openNativeLogPeers`). The Worker and the
-native page keep one link per member with `createLogPeerLinks` (`@tendriller/core/log-peers`), and a
-link comes up only when both members ask for it. Tab code sees the links as `attachment.rtc`
-(`peers()`, `getPeer`, `onPeer`, `connect(peerKey)`). The call room asks for one to each participant
-it sends media to ([WebRTC media, custom streams & calls](WEBRTC_MEDIA.md)). A member without a
-link stays on the page's log service, which carries its signals but no media.
+`app.peers.list()` names each link with why it exists (`neighbour`, `group:<topic>`, `requested`,
+`accepted`) and its fact counters; the transport inspector shows it
+([Transport diagnostics](TRANSPORT_DIAGNOSTICS.md)). A device that has no link to anyone still
+authors, reads and catches up through the log service alone.
 
-A selected `direct` or `relay` state is diagnostic metadata, not evidence that a peer
-authenticated or that bytes moved; verify actual transfer.
+In a browser the page's Worker holds the session and signs the rendezvous, and the tab holds the
+`RTCPeerConnection`s (`createWorkerRtcEndpoint` and `tabLogPeers` in `session/browser-rtc.mjs`,
+[multi-tab](MULTI_TAB.md)); a native page holds both (`nativePeerHandles` in
+`@tendriller/core/log-peers`, Werift). Tabs of one browser profile are one device: they share its
+key, so they never link to each other.
 
-## The one ICE source: `peers/ice`
+## Asking for a link: `attachment.rtc`
+
+Tab code sees the page's links as `attachment.rtc` (`owner.rtc` natively):
+
+- `peers()`, `getPeer(peerKey)`, `onPeer(listener)`: the open links, with their `media` and `streams`;
+- `connect(peerKey)`: hold a link to a member (resolves once it is open; rejects when it could not be
+  made even through TURN, or `LOG_PEERS_DISABLED` without a mesh) and `release(peerKey)` to let it go;
+- `ice()`, `onIce(listener)`, `iceConfiguration()`: the page's ICE policy status
+  (`{ turn, sfuAvailable, expiresAtMs, mediaQuota, error }`) and its current `RTCConfiguration`.
+
+The call room holds a link to each participant it exchanges media with
+([WebRTC media](WEBRTC_MEDIA.md)). A selected `direct` or `relay` candidate is diagnostic metadata,
+not evidence that a peer authenticated or that bytes moved; verify actual transfer.
+
+## The one ICE policy: `peers/ice`
 
 `POST /_tendril/peers/ice` (an admitted participant, or an agent with `participants:connect`)
-answers `{ iceServers, turnEnabled, mediaQuota }`: Cloudflare's public STUN server, plus short-lived
-Cloudflare TURN credentials when the host has TURN keys configured and the page owner's plan has
-media allowance left. It never fails for an exhausted quota; it answers STUN only. It is the only
-ICE policy the host serves. No page code fetches it yet, so a browser link uses the browser's
-default `RTCPeerConnection` configuration until pages pass this answer as `configuration` to
-`connectLogPeer`.
+answers `{ iceServers, turnEnabled, expiresAtMs, sfuAvailable, mediaQuota }`: Cloudflare's public
+STUN server, plus short-lived Cloudflare TURN credentials when the host has TURN keys configured and
+the page owner's plan has media allowance left; `expiresAtMs` is when the credentials lapse (a
+STUN-only answer stands ten minutes); `sfuAvailable` says whether the deployment has Cloudflare
+Realtime SFU credentials (`CF_REALTIME_*`) and the owner's plan allows it. An exhausted quota is
+never an error: the answer is STUN only.
+
+`createIcePolicy` (`session/ice-policy.mjs`) is the page session's only ICE source: Chronolog's mesh
+calls its `ice()` before every dial, so links, the call room's media and the SFU connection all use
+it. It caches the answer until five minutes before it lapses; when the host cannot be asked, dials
+get the last answer's STUN servers without TURN, `status().error` says why, and the host is asked
+again after 15 seconds.
 
 The host keeps no other peer service: no discovery directory, invitation listener, SDP rendezvous
-socket or WebSocket packet relay, and the page runtime has no `host.peers`.
+socket or packet relay. The SFU control plane (`/_tendril/peers/sfu/*`) serves calls only, when
+`sfuAvailable`.

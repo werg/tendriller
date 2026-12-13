@@ -10,6 +10,7 @@ import { createLogIdentity } from '@chronolog/peer-session/log-service';
 import { createNativeAudioTrack, createNativePeerConnection } from '@chronolog/peer-session/webrtc-native';
 import { nativePeerHandles } from '../../session/log-peers.mjs';
 import { followCall } from '../../docs/tutorial/shared/media/call-agent.mjs';
+import { joinWindowGroup } from '../../docs/tutorial/shared/helpers/window-group.mjs';
 import { createRtpAudioPublisher } from '../../docs/tutorial/shared/media/native-audio.mjs';
 import { pageClient, pageLogHost } from './page-log-fixture.mjs';
 
@@ -79,6 +80,29 @@ test('a held link is to members only, never this device; native handles carry me
   // Asking again while linked is a no-op
   await ownerPeers.connect(agent.app.publicKeyHex);
   assert.equal(ownerPeers.peers().length, 1);
+});
+
+test('two members with a shared window open are each other\'s viewers, linked by its group, and its drafts cross', { timeout: 120_000 }, async t => {
+  const { owner, agent } = await twoMembers(t);
+  const mine = joinWindowGroup(pageClient(owner), { id: 'w-notes' }), theirs = joinWindowGroup(pageClient(agent), { id: 'w-notes' });
+  t.after(() => { mine.close(); theirs.close(); });
+  mine.open(); theirs.open();
+  // The page presence lists each in the window's group, and the mesh links them for it
+  await until(() => mine.viewers().some(viewer => viewer.device === agent.app.publicKeyHex), 'the owner sees the agent viewing the window', 60_000);
+  await until(() => theirs.viewers().some(viewer => viewer.device === owner.app.publicKeyHex), 'the agent sees the owner viewing the window', 60_000);
+  await until(() => owner.app.peers.list().find(info => info.peer === agent.app.publicKeyHex)?.reasons.includes(`group:${mine.topic}`), 'a link for the window group', 60_000);
+
+  const stop = new AbortController();
+  t.after(() => stop.abort());
+  const drafts = [];
+  void (async () => { for await (const item of theirs.signals.subscribe({ topics: ['draft'], signal: stop.signal })) drafts.push(item); })();
+  await until(async () => { await mine.signals.send('draft', { text: 'typing…' }); return drafts.length > 0; }, 'the draft reaches the agent', 30_000);
+  assert.equal(drafts[0].authorId, owner.app.publicKeyHex);
+  assert.deepEqual(drafts[0].payload, { text: 'typing…' });
+
+  // Hiding the window leaves its group: the other side no longer lists this device
+  theirs.hide();
+  await until(() => !mine.viewers().some(viewer => viewer.device === agent.app.publicKeyHex), 'the agent left the window group', 60_000);
 });
 
 test('a native call agent in audio mode receives a person\'s audio over its link and opens a data stream to them', { timeout: 120_000 }, async t => {
