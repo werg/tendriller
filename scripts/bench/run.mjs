@@ -51,7 +51,7 @@ const USAGE = `Usage: npm run bench -- [options]
   --large-runs N      cold loads per large-page variant (desktop, phone; default --runs)
   --large-ops N, --large-notes N, --large-deletes N, --large-records N, --large-state-bytes N, --large-seed N
                       the large page's fixture (scripts/bench/large-page.mjs; defaults 5000 ops,
-                      ~5 MiB of notes, 4 records of 50-200 KB)
+                      ~5 MiB of notes of at most 2,000 characters)
   --large-phone-cpu N CPU slowdown of the phone variant (default 4; viewport 390x844)
   --skip-cold-object  skip the large page's cold page-object visit (restarts the local host)
   --headed            show the browser

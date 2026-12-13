@@ -4,17 +4,21 @@
 //
 // The page gets, interleaved over its history the way a real page accumulates them, notes
 // created (`putNote`), many edited again (`putNote` on an existing note), a few deleted
-// (`deleteNote`), and a few large inline records (one note of 50-200 KB each), all through
-// `window.tendril.application.backend.submit` in the owner tab.
+// (`deleteNote`), and optionally large inline records, all through
+// `window.tendril.application.backend.submit` in the owner tab. Every note's text fits the notes
+// app's `putNote` limit (`maxNoteBytes`, 2,000 characters): the app refuses longer text.
 //
 // Plan parameters (`planLargePage`, all optional; defaults give the full-size page):
 //   ops            application operations in total (default 5000)
 //   notes          distinct notes created (default 60% of ops)
 //   deletes        notes deleted again (default 1% of ops)
-//   largeRecords   inline records of largeRecordBytes (default 4)
-//   largeRecordBytes [min, max] bytes of those records, spread evenly (default [51200, 204800])
+//   largeRecords   inline records of largeRecordBytes (default 0: the notes app holds no
+//                  record above maxNoteBytes)
+//   largeRecordBytes [min, max] bytes of those records, spread evenly (default [2000, 2000])
+//   maxNoteBytes   the longest note text the app accepts (default 2000, `putNote`'s limit)
 //   stateBytes     target bytes of note text alive at the end, large records included
-//                  (default 5 MiB; small notes are log-uniform 120 B-6 KB scaled to it)
+//                  (default 5 MiB; small notes are log-uniform 120 B-6 KB scaled to it, then
+//                  capped at maxNoteBytes, the scale chosen so the capped total still hits it)
 //   seed           PRNG seed: note ids, sizes, text and order are deterministic (default 1)
 // The rest of the ops are edits. `ops` must cover notes + deletes + largeRecords.
 //
@@ -29,8 +33,8 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 
 export const LARGE_PAGE_DEFAULTS = Object.freeze({
-  ops: 5000, notes: null, deletes: null, largeRecords: 4, largeRecordBytes: Object.freeze([50 * 1024, 200 * 1024]),
-  stateBytes: 5 * 1024 * 1024, seed: 1,
+  ops: 5000, notes: null, deletes: null, largeRecords: 0, largeRecordBytes: Object.freeze([2000, 2000]),
+  maxNoteBytes: 2000, stateBytes: 5 * 1024 * 1024, seed: 1,
 });
 const SMALL_MIN = 120, SMALL_MAX = 6_000;
 const WORDS = ('meeting notes follow up draft review budget quarterly invoice schedule travel itinerary recipe garden ' +
@@ -55,12 +59,13 @@ export function largePageOptions(input = {}) {
   value.notes ??= Math.round(value.ops * 0.6);
   value.deletes ??= Math.round(value.ops * 0.01);
   value.largeRecordBytes = [...value.largeRecordBytes];
-  for (const key of ['ops', 'notes', 'deletes', 'largeRecords', 'stateBytes', 'seed'])
+  for (const key of ['ops', 'notes', 'deletes', 'largeRecords', 'maxNoteBytes', 'stateBytes', 'seed'])
     if (!Number.isSafeInteger(value[key]) || value[key] < 0) throw Error(`large page: ${key} must be a non-negative integer`);
   if (value.ops < value.notes + value.deletes + value.largeRecords) throw Error('large page: ops must cover notes + deletes + largeRecords');
   if (value.deletes > value.notes) throw Error('large page: deletes must not exceed notes');
   const [min, max] = value.largeRecordBytes;
   if (!(Number.isSafeInteger(min) && Number.isSafeInteger(max) && min > 0 && max >= min)) throw Error('large page: largeRecordBytes is [min, max]');
+  if (value.largeRecords > 0 && max > value.maxNoteBytes) throw Error(`large page: largeRecordBytes above maxNoteBytes (${value.maxNoteBytes}) would be refused by the notes app`);
   return value;
 }
 
@@ -100,8 +105,14 @@ export function planLargePage(input = {}) {
   // Small notes: log-uniform sizes, scaled so the notes expected to survive fill the rest of stateBytes.
   const raw = Array.from({ length: notes }, () => SMALL_MIN * (SMALL_MAX / SMALL_MIN) ** next());
   const survivors = Math.max(1, notes - deletes);
-  const scale = Math.max(0, options.stateBytes - largeBytes) / (raw.reduce((sum, size) => sum + size, 0) * survivors / Math.max(1, notes));
-  const sizes = raw.map(size => Math.max(16, Math.round(size * scale)));
+  // Capped at maxNoteBytes: bisect the scale so the capped sizes still fill the target.
+  const cap = options.maxNoteBytes, target = Math.max(0, options.stateBytes - largeBytes) / (survivors / Math.max(1, notes));
+  const capped = scale => raw.reduce((sum, size) => sum + Math.min(cap, Math.max(16, Math.round(size * scale))), 0);
+  if (notes > 0 && cap * notes < target) throw Error(`large page: ${notes} notes of at most ${cap} bytes cannot hold stateBytes ${options.stateBytes}; add notes or lower stateBytes`);
+  let low = 0, high = 1;
+  while (notes > 0 && capped(high) < target) high *= 2;
+  for (let step = 0; step < 60 && notes > 0; step++) { const middle = (low + high) / 2; if (capped(middle) < target) low = middle; else high = middle; }
+  const sizes = raw.map(size => Math.min(cap, Math.max(16, Math.round(size * high))));
   // Large records are note ids after the small ones.
   for (const size of largeSizes) sizes.push(size);
 
