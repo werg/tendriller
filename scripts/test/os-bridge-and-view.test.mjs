@@ -1198,7 +1198,7 @@ test('wasm-builder compiles C (wcc) & WAT (wasm-tools) inside real Chronolog OS,
   }
 });
 
-test('Nix export reuses exact recipe bytes, separates policies and repairs torn files', async () => {
+test('Nix export reuses exact recipe bytes, separates attributes and repairs torn files', async () => {
   const { exportNixpkgsPort } = await import('../../docs/tutorial/shared/helpers/pkg-registry.mjs');
   const files = new Map(), writes = [];
   const os = {
@@ -1211,14 +1211,16 @@ test('Nix export reuses exact recipe bytes, separates policies and repairs torn 
       }
     },
   };
-  const save = policy => exportNixpkgsPort(os,'nixpkgs#cmark',{policy});
-  const first = await save('local-only');
+  // A recipe names what to build, never whom to trust: the same attribute is the same recipe
+  const save = attr => exportNixpkgsPort(os,`nixpkgs#${attr}`);
+  const first = await save('cmark');
   assert.ok(first.drvPath.includes(first.drvHash));
-  assert.equal((await save('local-only')).reused,true);
-  const next = await save('signed-channel');
+  assert.equal('trustPolicy' in first.drv,false);
+  assert.equal((await save('cmark')).reused,true);
+  const next = await save('xxd');
   assert.notEqual(first.drvPath,next.drvPath);
   files.set(first.drvPath,Uint8Array.of(0));
-  assert.equal((await save('local-only')).reused,false);
+  assert.equal((await save('cmark')).reused,false);
   assert.deepEqual(writes,[first.drvPath,next.drvPath,first.drvPath]);
   await assert.rejects(exportNixpkgsPort(os,'../oops'),/Invalid nixpkgs/);
 });

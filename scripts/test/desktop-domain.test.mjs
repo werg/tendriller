@@ -728,45 +728,41 @@ test('a publisher cannot self-certify a compiler result',async t=>{
 });
 
 
-test('chronolog/registry search and all 4 global-cache trust policies enforce verification strictly', async () => {
+test('chronolog/registry search, kit-pinned binaries and verified registry releases', async () => {
   const pkgReg = await import('../../docs/tutorial/shared/helpers/pkg-registry.mjs');
   const hits = pkgReg.searchRegistryPackages('cmark');
   assert.equal(hits[0].name, 'cmark');
   assert.equal(pkgReg.getRegistryPackageInfo('xxd')?.nixpkgsAttr, 'xxd');
   assert.equal(pkgReg.getRegistryPackageInfo('brotli')?.casRef, 'cas:sha256-7cc24c054564aec58e58b794fd474a1de289ed60598e95c890adf41e9f295dbb');
 
-  const sample = {
-    name: 'cmark',
-    abi: 'wasi-proc-v3',
-    publisher: 'chronolog-official',
-    publisherKey: 'mldsa65:chronolog-official-v1',
-    drvHash: '1'.repeat(64),
-    outputSha256: '2'.repeat(64),
-    verdict: 'active',
-    attestations: [
-      { builder: 'builder-a', outputSha256: '2'.repeat(64) },
-      { builder: 'builder-b', outputSha256: '2'.repeat(64) },
-    ],
+  // The kit's catalog: a binary it pins by digest installs; an entry without one exports a recipe
+  assert.deepEqual(pkgReg.packageTrust(pkgReg.getRegistryPackageInfo('cmark')), { allowed: true, reason: 'kit-pinned' });
+  assert.deepEqual(pkgReg.packageTrust(pkgReg.getRegistryPackageInfo('typst')), { allowed: false, reason: 'unpinned' });
+  assert.equal(pkgReg.REGISTRY_CATALOG.some(item => 'attestations' in item), false, 'the catalog asserts no builder signatures');
+
+  // A release from a chronolog/registry log goes through Chronolog OS's verifyRelease
+  const key = n => n.repeat(3904);
+  const [publisher, builderA, builderB, stranger] = ['a', 'b', 'c', 'd'].map(key);
+  const release = {
+    name: 'cmark', pkgRef: 'cas:sha256-' + '2'.repeat(64), publisher, drvRef: 'cas:sha256-' + '1'.repeat(64), runtime: 'wasi-proc-v3',
+    attestations: [builderA, builderB].map(signer => ({ kind: 'build', signer, drvRef: 'cas:sha256-' + '1'.repeat(64), runtime: 'wasi-proc-v3' })),
   };
+  const trust = { publishers: [publisher], builders: [builderA, builderB], quorum: 2 };
+  assert.deepEqual(pkgReg.packageTrust(release, trust), { allowed: true, reason: 'release-verified', builders: [builderA, builderB] });
+  assert.equal(pkgReg.packageTrust(release, { ...trust, publishers: [stranger] }).reason, 'untrusted-publisher');
+  assert.equal(pkgReg.packageTrust({ ...release, attestations: release.attestations.slice(0, 1) }, trust).reason, 'rebuild-quorum');
+  assert.equal(pkgReg.packageTrust({ ...release, attestations: [...release.attestations, { kind: 'build', signer: stranger, drvRef: release.drvRef, runtime: release.runtime }] },
+    { ...trust, quorum: 3 }).reason, 'rebuild-quorum', 'an unlisted builder never counts');
+  assert.equal(pkgReg.packageTrust({ ...release, revoked: true }, trust).reason, 'revoked');
+  assert.equal(pkgReg.packageTrust({ ...release, attestations: release.attestations.map(a => ({ ...a, drvRef: 'cas:sha256-' + '9'.repeat(64) })) }, trust).reason,
+    'rebuild-quorum', 'a rebuild of another recipe never counts');
 
-  // 1. local-only refuses external binary cache without matching localOutputSha256
-  assert.equal(pkgReg.evaluatePackageTrust(sample, { policy: 'local-only' }).allowed, false);
-  assert.equal(pkgReg.evaluatePackageTrust({ ...sample, localOutputSha256: '2'.repeat(64) }, { policy: 'local-only' }).allowed, true);
-
-  // 2. reproducible-quorum accepts >= 2 distinct builders, rejects 1 builder or duplicate builder
-  assert.equal(pkgReg.evaluatePackageTrust(sample, { policy: 'reproducible-quorum', quorum: 2 }).allowed, true);
-  assert.equal(pkgReg.evaluatePackageTrust({ ...sample, attestations: [{ builder: 'builder-a', outputSha256: '2'.repeat(64) }, { builder: 'builder-a', outputSha256: '2'.repeat(64) }] }, { policy: 'reproducible-quorum', quorum: 2 }).allowed, false);
-
-  // 3. signed-channel accepts trusted publisher, rejects untrusted or revoked
-  assert.equal(pkgReg.evaluatePackageTrust(sample, { policy: 'signed-channel', trustedPublishers: ['chronolog-official'] }).allowed, true);
-  assert.equal(pkgReg.evaluatePackageTrust(sample, { policy: 'signed-channel', trustedPublishers: ['other-org'] }).allowed, false);
-  assert.equal(pkgReg.evaluatePackageTrust({ ...sample, verdict: 'revoked' }, { policy: 'signed-channel', trustedPublishers: ['chronolog-official'] }).allowed, false);
-
-  // 4. optimistic-audit accepts single-builder ABI-sandboxed binary with auditRequired, rejects fault challenge
-  const optOk = pkgReg.evaluatePackageTrust({ ...sample, attestations: [{ builder: 'builder-a', outputSha256: '2'.repeat(64) }] }, { policy: 'optimistic-audit' });
-  assert.equal(optOk.allowed, true);
-  assert.equal(optOk.auditRequired, true);
-  assert.equal(pkgReg.evaluatePackageTrust(sample, { policy: 'optimistic-audit', faultChallenges: ['1'.repeat(64)] }).allowed, false);
+  // Nothing trusted by default: a workspace without releaseTrust installs no registry release
+  const os = { file: () => ({ readText: async () => null }) };
+  assert.deepEqual(await pkgReg.readEnvReleaseTrust(os), { publishers: [], builders: [], quorum: 1 });
+  assert.equal(pkgReg.packageTrust(release, await pkgReg.readEnvReleaseTrust(os)).allowed, false);
+  const configured = { file: () => ({ readText: async () => JSON.stringify({ releaseTrust: { publishers: [publisher.toUpperCase()], builders: [builderA], quorum: 1 } }) }) };
+  assert.equal(pkgReg.packageTrust(release, await pkgReg.readEnvReleaseTrust(configured)).allowed, true);
 });
 
 test('process promotion refuses a split domain before exporting private bytes',async()=>{

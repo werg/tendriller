@@ -781,9 +781,9 @@ const boot = async () => {
                 `\x1b[1m${info.name}@${info.version}\x1b[0m (${info.category})`,
                 `  Description : ${info.description}`,
                 `  ABI / Tier  : ${info.abi} · Tier ${info.tier}`,
-                `  Publisher   : ${info.publisher}${info.publisherKey ? ` (${info.publisherKey})` : ''}`,
+                `  Publisher   : ${info.publisher}`,
                 `  Nixpkgs     : nixpkgs#${info.nixpkgsAttr || info.name}`,
-                `  Attestations: ${info.attestations?.length ?? 0} builder signature(s) · verdict: ${info.verdict}`,
+                `  Binary      : ${info.casRef ? `pinned by the kit (${info.casRef.slice(0, 22)}…)` : 'none yet · install exports a recipe'}`,
                 `  Status      : ${info.installed ? `installed at /pkg/${info.name} (${info.installedRef || 'pinned'})` : 'available via chronolog/registry or `pkg port`'}`,
               ];
               term.appendBlock({ command: cmd, text: lines.join('\n'), meta: 'chronolog/registry', promptLabel: beforePrompt });
@@ -818,7 +818,7 @@ const boot = async () => {
               text: [
                 'Usage: pkg <command>',
                 '  pkg search <query>        Search chronolog/registry WASI packages',
-                '  pkg info <name>           Inspect package ABI, publisher & attestations',
+                '  pkg info <name>           Inspect package ABI, publisher & binary',
                 '  pkg install <name>        Install into /pkg/*',
                 '  pkg port nixpkgs#<attr>   Export Nixpkgs pkgsCross.wasi32 port derivation',
               ].join('\n'),
