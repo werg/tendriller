@@ -16,10 +16,6 @@ export const hostedComputerTools = [
   { name: 'page_vfs_read', kind: 'query', operation: 'readRange', topicKind: 'vfs', description: 'Read a file from the page VFS through an approved page query.' },
   { name: 'page_vfs_tree', kind: 'query', operation: 'readdir', topicKind: 'vfs', description: 'List directory entries in the page VFS through an approved page query.' },
   { name: 'page_vfs_write', kind: 'command', operation: 'writeFile', topicKind: 'vfs', description: 'Write a file to the page VFS through an approved page command.' },
-  { name: 'page_proposal_list', kind: 'query', operation: 'state', topicKind: 'wm', description: 'List live agent proposals and workspace state through an approved wm query.' },
-  { name: 'page_proposal_open', kind: 'command', operation: 'openProposal', topicKind: 'wm', description: 'Open a staged agent edit proposal on the shared workspace.' },
-  { name: 'page_proposal_accept', kind: 'command', operation: 'acceptProposal', topicKind: 'wm', description: 'Accept an open proposal on the shared workspace.' },
-  { name: 'page_proposal_reject', kind: 'command', operation: 'rejectProposal', topicKind: 'wm', description: 'Reject an open proposal on the shared workspace.' },
 ] as const;
 
 type ComputerTool = (typeof hostedComputerTools)[number];
@@ -29,7 +25,6 @@ const TOPIC_SPEC: Record<ComputerTool['topicKind'], { defaultTopic: string; patt
   os: { defaultTopic: 'os/dev', pattern: /^os\/[a-z0-9][a-z0-9._-]{0,63}$/u },
   procs: { defaultTopic: 'procs', pattern: /^procs?(?:\/[a-zA-Z0-9._-]{1,64})?$/u },
   vfs: { defaultTopic: 'vfs', pattern: /^vfs(?:\/[a-zA-Z0-9._-]{1,64})?$/u },
-  wm: { defaultTopic: 'wm', pattern: /^wm(?:\/[a-zA-Z0-9._-]{1,64})?$/u },
 };
 
 /** Let describe_application identify each shortcut and its approved route, including
@@ -98,9 +93,6 @@ export function validComputerInput(tool: ComputerTool, input: unknown): boolean 
     const validPath = typeof path === 'string' && path.startsWith('/') && path.length <= 512 && !path.split('/').includes('..');
     if (tool.operation === 'writeFile') return validPath && typeof obj.text === 'string';
     return validPath;
-  }
-  if (tool.topicKind === 'wm') {
-    return typeof obj.id === 'string' && /^[a-zA-Z0-9._-]{1,128}$/u.test(obj.id);
   }
   return true;
 }
