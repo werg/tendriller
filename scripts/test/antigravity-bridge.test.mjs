@@ -25,6 +25,7 @@ import {
 } from '../../docs/tutorial/consumers/antigravity-bridge.mjs';
 import { openConsumerCheckpoint } from '../../docs/tutorial/shared/helpers/agent-consumer.mjs';
 import { feedQuery } from './helpers/feed-view.mjs';
+import { presenceNetwork } from './presence-fixture.mjs';
 
 const execFileAsync = promisify(execFile);
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -40,6 +41,8 @@ function makeFakeSession({ events = [], feed = { messages: [], activity: [], rec
   let currentFeed = structuredClone(feed);
   const listeners = new Set();
   const signalFrames = [];
+  // The page's one presence (session.presence), where the bridge publishes its agent card
+  const network = presenceNetwork(), presenceRaw = network.raw(AGENT_KEY), presence = network.presence(AGENT_KEY);
   const statusListeners = new Set();
   const stop = new AbortController();
 
@@ -52,6 +55,7 @@ function makeFakeSession({ events = [], feed = { messages: [], activity: [], rec
     identity: { publicKey: AGENT_KEY },
     signal: stop.signal,
     status: { connectedPeers: 1, connectionRevision: 1 },
+    presence,
     describe() {
       return supported
         ? { queries: ['agentFeed'], commands: ['agentMessage', 'agentReceipt'] }
@@ -125,6 +129,8 @@ function makeFakeSession({ events = [], feed = { messages: [], activity: [], rec
   return {
     session,
     signalFrames,
+    /** Whether a published presence lists one of this device's agent workers as stopped. */
+    agentStopped: () => presenceRaw.sets.some(state => state?.agent?.workers?.some(worker => worker.state === 'stopped')),
     pushEvent(event) {
       currentEvents.push(event);
       currentFeed.messages.push({
@@ -299,7 +305,7 @@ test('readAntigravityConversationState and liveness probe map live runState and 
       await liveness.probe();
       assert.equal(liveness.snapshot().state, 'unavailable');
       assert.ok(events.some(e => e.state === 'conversation_liveness_lost'));
-      assert.ok(fake.signalFrames.some(f => f.payload.state === 'stopped'));
+      assert.ok(fake.agentStopped());
     } finally {
       await liveness.close();
     }
@@ -437,7 +443,7 @@ test('wait mode returns immediately on pending work, persists delivered set, and
     assert.equal(res1.matched.length, 1);
     assert.equal(res1.matched[0].request.messageOperationId, 'op-wait-1');
     assert.equal(res1.notice.kind, 'antigravity_wake_notice');
-    assert.ok(fake.signalFrames.some(f => f.payload.state === 'stopped'), 'Presence closes on waiter exit');
+    assert.ok(fake.agentStopped(), 'Presence closes on waiter exit');
 
     // Re-arming before op-wait-1 is answered must NOT re-trigger op-wait-1; it waits for op-wait-2.
     const waitPromise2 = runAntigravityBridge({
