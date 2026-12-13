@@ -30,6 +30,7 @@ heavy-load number** (the load at start and end is in each result's `environment`
 | ab-int-1 | `node scripts/bench/run.mjs --root ~/tendriller-perf --runs 5` | 16.3 -> 16.7 |
 | ab-base-2 | the same with `--cpu-profile` (profiles of the first cold load, warm reload and fresh-large load) | 18.9 -> 16.2 |
 | ab-int-2 | the same on int | failed in setup: disk full (`SQLITE_FULL`) |
+| ab-int-2b, ab-base-2b | the profiled pair again, back to back when the machine was quietest | 6.4 -> 11.9, 7.4 -> 6.1 |
 | mesh-int | `node scripts/bench/mesh.mjs --members 2,6,12 --idle-minutes 3 --active-minutes 3` | 12.6 -> 54.5 |
 | mesh-int-nolinks | `node scripts/bench/mesh.mjs --members 6 --no-links --formation-timeout 30` | queued, not run (disk full) |
 | mesh-base | `node scripts/bench/mesh.mjs --root ~/tendriller-perf-base --members 2,6 --formation-timeout 30` | queued, not run (disk full) |
@@ -67,6 +68,21 @@ Medians of 5 runs per side (converge and agent: 10 operations), interleaved, und
 | cold-agent | dataRendered | 11684 ms | 11429 ms | -2 % | n.s. |
 | cold-agent | host requests | 128 | 148 | +16 % | sig. |
 | all loads | bytes transferred (compressed) | 2.26 MB | 2.30 MB | +1.6 % | sig. |
+
+The quietest pair (ab-int-2b then ab-base-2b, load 6-12, with the CPU profiler on the first cold,
+warm and fresh-large load) shows the same shape with less noise:
+
+| Scenario | Metric | base | int | Change | |
+|---|---|---:|---:|---:|---|
+| converge | write -> visible on the other browser | 651 ms | 146 ms | -78 % | sig. |
+| warm | tendrilReady | 1657 ms | 2448 ms | +48 % | sig. (p 0.008) |
+| warm | `worker:log-open` span | 1194 ms | 1722 ms | +44 % | sig. |
+| warm | worker CPU busy / of it ML-DSA signing (profile) | 1119 / 145 ms | 1532 / 409 ms | +413 / +264 ms | |
+| cold | dataRendered | 7232 ms | 8951 ms | +24 % | sig. |
+| cold-agent | tendrilReady | 3032 ms | 4916 ms | +62 % | sig. |
+| fresh-large | dataRendered | 10487 ms | 13704 ms | +31 % | p 0.056 |
+| fresh-large | worker CPU busy (profile) | 3254 ms | 5882 ms | +81 % | |
+| fresh-large | ... in the reducer (`reduce`) / CBOR `decode` | 528 / 506 ms | 1480 / 953 ms | +952 / +447 ms | |
 
 The mesh does what it is for: writes reach other members 4x faster and before the writer's own
 CLI returns. Page opens pay for it: a warm reload is 1.3 s slower and makes twice the host
@@ -132,10 +148,10 @@ above; wall-time gains were measured under heavy load and scale down on a quiet 
   4.83 -> 5.66 MB. Fresh device on a 200-note page: 0 -> 29 POSTs, 788 KB up. Desktop, 2 devices,
   one session: 176 `sendSignal` POSTs, 4.7 MB up (27 KB each), 17 answered 400. In the warm
   waterfall the first POST leaves 33 ms after `log/boot` and the rest interleave with the log
-  open's own requests, with CPU gaps of 150-500 ms between them. Base's warm reload profile (worker,
-  3.0 s busy) already spends 593 ms (20 %) in ML-DSA signing; at the ~40 ms per signature bench-os
-  measured under load, int's 15 extra POSTs (30 signatures) are 1.2 s of worker CPU, the size of the
-  regression. (int's own profiled run failed on a full disk; see "Not measured".)
+  open's own requests, with CPU gaps of 150-500 ms between them. Profiles of the
+  first warm reload at load 6-12: the worker is busy 1119 ms on base and 1532 ms on int, and
+  ML-DSA signing accounts for 264 ms of the 413 ms difference (145 -> 409 ms); the rest is CBOR and
+  SHA-256 around the same frames. Under load 14-21 the same work cost 1.2 s of log open.
 - **Why.** The mesh starts dialling as soon as the session exists. `transport-webrtc`
   negotiation trickles ICE by default (`negotiation.ts:43`); each SDP and each candidate is a
   signal frame (`log-application.ts:2973` `relay`) sent as `LogSession.sendSignal`
@@ -172,9 +188,10 @@ above; wall-time gains were measured under heavy load and scale down on a quiet 
 - **Evidence.** fresh-large (200 notes): `dataRendered - tendrilReady` is 8-9 s on both builds
   under load; int runs the reducer 200 times with 199 QuickJS image restores (`vm.reduce`,
   `vm.image.restore`), base 0. Cold load decodes 4.7 MB of CBOR and hashes 6.0 MB per visit on
-  both builds. Base fresh-large worker profile, 6.0 s busy: CBOR 1.30 s, QuickJS fold 1.08 s,
-  SHA-256 0.92 s, ML-DSA signing 0.48 s (the worker bundle is minified, so the profile names
-  categories, not source lines).
+  both builds. Profiles of the first fresh-large load at load 6-12: worker busy 3254 ms on base,
+  5882 ms on int; the reducer (`reduce`) 528 -> 1480 ms and CBOR `decode` 506 -> 953 ms account
+  for 1.4 s of the 2.6 s difference (the page worker is minified, so the profile names
+  functions such as `reduce`, `decode`, `sign`, not source lines).
 - **Fix.** Fold a batch of ops in one VM context instead of restoring the image per op; serve a
   verifiable checkpoint (the fold root the members already sign) so a fresh device starts from it
   and replays only the tail; keep the warm device's fold and skip re-verifying facts it already
@@ -328,9 +345,10 @@ extensions".
 
 ## Not measured, and how to finish
 
-- **Disk full.** From about 23:05 the machine's only filesystem had 0.6-0.7 GB free of 926 GB
-  (not this track's files). The profiled int run failed in setup (`SQLITE_FULL`), so there is no
-  int CPU profile; the remaining runs are queued behind a 5 GB free-space gate in
+- **Disk full.** From about 23:05 to 23:18 the machine's only filesystem had 0.6-0.7 GB free of
+  926 GB (not this track's files). The first profiled int run failed in setup (`SQLITE_FULL`) and
+  was repeated (ab-int-2b) once space came back; the remaining runs were queued behind a 5 GB
+  free-space gate in
   `ab.sh`: mesh without WebRTC (`--no-links`), mesh on base, the reduced large page with phone
   throttling on both builds, the mesh run with the push-counting cost model (to refresh the USD
   budgets and the 12-member formation time), the 3-run desktop A/B, and kept-world warm profiles
@@ -341,7 +359,9 @@ extensions".
 - **Gate status today.** `bench:gate` on ab-int-1 fails 3 counter budgets: warm
   `mldsa65.verify` 124 / 90 and fresh-large `mldsa65.verify` 646 / 387 and `mldsa65.memo` 130 / 113
   (maxima over runs),
-  the cost of finding 1. The budgets were left as they are: the gate is right.
+  the cost of finding 1; on the quiet pair it fails warm `mldsa65.verify` 114 / 90 and cold
+  `cbor.decode` 165 / 164. The budgets were left as they are: the gate is right. On base the
+  finality guard fails the three waits fixed here (base still has them).
 - Wall times are all from a loaded machine; budgets for times stay report-only until a quiet
   baseline exists.
 
