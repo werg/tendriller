@@ -1162,23 +1162,6 @@ export async function readEnvTrustPolicy(os) {
   }
 }
 
-/** Persist workspace trust policy to `/shared/chronolog.env.json`. */
-export async function writeEnvTrustPolicy(os, nextPolicy, extra = {}) {
-  const policy = normalizeTrustPolicy(nextPolicy);
-  const base = await os.file('/shared/chronolog.env.json').readSnapshot();
-  const doc = { format:'chronolog-env/v1', ...(base.text === null ? {} : JSON.parse(base.text)) };
-  doc.trustPolicy = {
-    policy,
-    quorum: Math.max(2, Number(extra.quorum ?? doc.trustPolicy?.quorum ?? 2) || 2),
-    trustedPublishers: Array.isArray(extra.trustedPublishers)
-      ? extra.trustedPublishers
-      : (Array.isArray(doc.trustPolicy?.trustedPublishers) ? doc.trustPolicy.trustedPublishers : ['chronolog-official']),
-    globalCache: policy !== 'local-only',
-  };
-  await os.file('/shared/chronolog.env.json').writeText(`${JSON.stringify(doc, null, 2)}\n`, { ...base, mediaType: 'application/json' });
-  return doc.trustPolicy;
-}
-
 /** Save a port recipe in the workspace. It never schedules a host command. */
 export async function exportNixpkgsPort(os, rawAttr, { policy = DEFAULT_TRUST_POLICY } = {}) {
   const clean = String(rawAttr ?? '').trim().replace(/^nixpkgs#/u, '').replace(/^wasi\./u, '');
