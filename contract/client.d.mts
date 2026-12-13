@@ -38,9 +38,8 @@ export interface RequestOptions { method?: string; body?: unknown; signal?: Abor
 export interface PageClient {
   readonly id: string;
   readonly base: string;
-  readonly peers: import('./peers.mjs').PeersClient;
   request<T = unknown>(path: string, options?: RequestOptions): Promise<T>;
-  /** A hub stream onto one page socket endpoint (setup/watch, peers/*, assistant/adapter). */
+  /** A hub stream onto one page socket endpoint (setup/watch). */
   socket(path: string, protocols?: readonly string[]): HubSocket;
   /** Authenticated raw fetch confined to this page's routes, for helpers that take a fetch. */
   /** Accepts a URL string or URL; a Request object is refused. */

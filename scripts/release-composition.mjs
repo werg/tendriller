@@ -53,7 +53,7 @@ const writeJson = (path, value) => writeFileSync(path, JSON.stringify(value, nul
 const fail = message => { throw Error(message); };
 const sha = /^[0-9a-f]{40}$/;
 const roles = ['sdk', 'runtime', 'engine', 'tools', 'kit'];
-export const REQUIRED_SDK_EXPORTS = ['.', './contract', './onboarding', './setup', './authority', './application', './signals', './peers',
+export const REQUIRED_SDK_EXPORTS = ['.', './contract', './onboarding', './setup', './authority', './application', './signals',
   './archive', './release-verify', './probe', './serverless',
   './browser-owner', './worker-owner', './log-page', './log-admission', './page-session', './native-owner', './ipc',
   './transport-diagnostics', './diagnostics', './schema'];

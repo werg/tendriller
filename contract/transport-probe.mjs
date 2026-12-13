@@ -122,8 +122,8 @@ async function probeHttpEndpoint(url, { fetcher = globalThis.fetch, timeoutMs = 
 }
 
 /**
- * Probe HTTPS, WebSocket (wss://), and WebRTC capabilities independently.
- * Never infers WebSocket or WebRTC availability from a passing HTTPS check.
+ * Probe HTTPS and WebRTC capabilities independently.
+ * Never infers WebRTC availability from a passing HTTPS check.
  */
 export async function probeTransports({ serviceOrigin, npmRegistryUrl, releaseAssetsUrl, fetcher = globalThis.fetch, timeoutMs = 4000, signal } = {}) {
   const origin = serviceOrigin ? serviceOrigin.replace(/\/+$/u, '') : null;
@@ -131,16 +131,11 @@ export async function probeTransports({ serviceOrigin, npmRegistryUrl, releaseAs
   const gatewayCheck = origin ? await probeHttpEndpoint(`${origin}/.well-known/oauth-protected-resource/mcp`, { fetcher, timeoutMs, signal }) : 'unknown';
   const npmCheck = npmRegistryUrl ? await probeHttpEndpoint(npmRegistryUrl, { fetcher, timeoutMs, signal }) : 'unknown';
   const releaseCheck = releaseAssetsUrl ? await probeHttpEndpoint(releaseAssetsUrl, { fetcher, timeoutMs, signal }) : 'unknown';
-  // /api/service is HTTP discovery, not an authenticated relay upgrade.
-  // Its WebSocket rejection says nothing about the participant's relay path.
-  const wssCheck = 'unknown';
   const webrtcGlobal = typeof globalThis.RTCPeerConnection === 'function';
   return Object.freeze({
     proxy: detectProxyEnvironment(),
     https443: httpsCheck,
     httpsGateway: gatewayCheck,
-    wssRelay443: wssCheck,
-    wssRelayProbe: 'requires-authenticated-relay-target',
     webrtcDirect: webrtcGlobal ? 'runtime-available' : 'unknown',
     npmRegistry: npmCheck,
     releaseAssets: releaseCheck,
@@ -174,7 +169,6 @@ export async function probeCapabilities({
       proxy: detectProxyEnvironment(),
       https443: 'unknown',
       httpsGateway: 'unknown',
-      wssRelay443: 'unknown',
       webrtcDirect: typeof globalThis.RTCPeerConnection === 'function' ? 'runtime-available' : 'unknown',
       npmRegistry: 'unknown',
       releaseAssets: 'unknown',

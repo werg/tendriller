@@ -4,17 +4,13 @@ import { releaseAnonymousCreation } from './creation-gate';
 import { readSocketAttachment, pruneSocketAttachments } from './socket-state';
 import { reconcilePageSessionRevocation } from './page-session-revocation';
 import { cleanupPageCustomDomain } from './custom-domains';
-import { isDiscoverySocket, closeDiscoverySocket, openDiscoveryHubStream, closeDiscoveryHubStream, type DiscoveryState } from './discovery';
 import { releaseBlobRef, releaseTreeRoot, setVersionTreeRoot, versionTreeRoot } from './release-tree';
 import { isSetupWatch, notifySetupChanged, openSetupHubStream } from './setup-watch';
 import { resolveBranchDeliveryForAccount } from './branch-delivery';
 import { requireParanoidFor } from './paranoid';
 import { isPublicationWatch, notifyPublicationWatchers } from "./publication-watch";
 import { EXPIRES as LIFETIME_EXPIRES, ephemeralExpiry, lifetimeChangePending, recoverLifetimeChange } from './lifetime';
-import { isPeerSocket, handlePeerMessage, closePeer, nextPeerDeadline, expirePeers, openRendezvousHubStream, handlePeerHubData, closePeerHubStream, type PeerState } from './peers';
-import { isRelaySocket, handleRelayMessage, closeRelay, nextRelayDeadline, expireRelays } from './peer-relay';
-import { closeInvitationSocket, isInvitationSocket, handleInvitationMessage, openInvitationHubStream, handleInvitationHubData, type InvitationState } from './peer-invitations';
-import { closeAllHubSubscribers, deleteHubSubscriber, getHubSubscriber, hubStreamKey, listHubSubscribers, type HubStreamDataResult, type HubStreamOpenResult, type HubStreamRef, type HubSubscriber } from './hub-streams';
+import { closeAllHubSubscribers, deleteHubSubscriber, getHubSubscriber, hubStreamKey, listHubSubscribers, type HubStreamDataResult, type HubStreamOpenResult, type HubStreamRef } from './hub-streams';
 import { applicationSelection } from '../../contract/application.mjs';
 import { selectedApplication } from './application';
 import { RESOURCE_LIMITS } from '../../contract/limits.mjs';
@@ -54,7 +50,7 @@ import { serveIconBlob } from './page-icon';
 import { isEmojiIcon } from './pwa';
 import { enforceOrgDepartureOnPage, matchingPageGroupRule } from './groups/org-groups';
 import { agentPageApi, barePageUrl, openPageUrl, pageUrl, publicBase } from './urls';
-import { AGENT_HEADER, AGENT_SCOPES, AGENT_SCOPES_HEADER, accountIsPageMember, agentScopes, authenticateAgent, authenticateLocalPage, currentPrincipal, pagePolicy, readPageSession, requireAgentScope } from './access';
+import { AGENT_HEADER, AGENT_SCOPES, AGENT_SCOPES_HEADER, accountIsPageMember, agentScopes, authenticateAgent, authenticateLocalPage, currentPrincipal, pagePolicy, readPageSession } from './access';
 import { agentPageSummary } from './agent';
 import { claimCreatorAgents } from './agents';
 import { reserveActiveSlot, runQuotaCheck } from './page-lifecycle';
@@ -479,11 +475,7 @@ export class Tendril extends DurableObject<Env> {
       if (!AGENT_ID_RE.test(agentId) || !connId) throw new HttpError(400, 'bad_request');
       const filter = Array.isArray(body.streams) ? new Set(body.streams.filter((v: unknown): v is number => Number.isInteger(v))) : null;
       const rows = listHubSubscribers(this).filter(sub => sub.agentId === agentId && sub.connId === connId && (!filter || filter.has(sub.streamId)));
-      for (const sub of rows) {
-        deleteHubSubscriber(this, sub.key);
-        if (sub.kind === 'peer-discovery') closeDiscoveryHubStream(this, sub as HubSubscriber<DiscoveryState>);
-        else if (sub.kind === 'rendezvous') closePeerHubStream(this, sub as HubSubscriber<PeerState>);
-      }
+      for (const sub of rows) deleteHubSubscriber(this, sub.key);
       return json({ closed: rows.length });
     }
     if (url.pathname === '/hub/stream/data') {
@@ -495,41 +487,9 @@ export class Tendril extends DurableObject<Env> {
       const key = hubStreamKey(agentId, connId, s as number);
       const sub = getHubSubscriber(this, key);
       if (!sub) return json({ close: { code: 1011, reason: 'stream_unknown' } } satisfies HubStreamDataResult);
-      if (sub.kind === 'peer-discovery') {
-        deleteHubSubscriber(this, sub.key);
-        closeDiscoveryHubStream(this, sub as HubSubscriber<DiscoveryState>);
-        return json({ close: { code: 1008, reason: 'Discovery watch is receive-only' } } satisfies HubStreamDataResult);
-      }
-      if (sub.kind === 'setup-watch') {
-        deleteHubSubscriber(this, sub.key);
-        return json({ close: { code: 1008, reason: 'Setup watch is receive-only' } } satisfies HubStreamDataResult);
-      }
-      try { await this.admitTraffic('agent'); }
-      catch {
-        deleteHubSubscriber(this, sub.key);
-        if (sub.kind === 'rendezvous') closePeerHubStream(this, sub as HubSubscriber<PeerState>);
-        return json({ close: { code: 1013, reason: 'Page traffic limit reached; reconnect shortly' } } satisfies HubStreamDataResult);
-      }
-      if (typeof body.text !== 'string') {
-        deleteHubSubscriber(this, sub.key);
-        if (sub.kind === 'rendezvous') closePeerHubStream(this, sub as HubSubscriber<PeerState>);
-        return json({
-          close: {
-            code: 1009,
-            reason: sub.kind === 'peer-invitations'
-              ? 'Invitations accept bounded acknowledgements'
-              : 'Rendezvous accepts bounded SDP/ICE signaling only',
-          },
-        } satisfies HubStreamDataResult);
-      }
-      if (sub.kind === 'peer-invitations') {
-        return json(handleInvitationHubData(this, sub as HubSubscriber<InvitationState>, body.text));
-      }
-      if (sub.kind === 'rendezvous') {
-        return json(await handlePeerHubData(this, sub as HubSubscriber<PeerState>, body.text));
-      }
+      // Every hub stream (setup watch) is receive-only.
       deleteHubSubscriber(this, sub.key);
-      return json({ close: { code: 1008, reason: 'Unsupported participant transport' } } satisfies HubStreamDataResult);
+      return json({ close: { code: 1008, reason: 'Setup watch is receive-only' } } satisfies HubStreamDataResult);
     }
     if (url.pathname === '/hub/stream/open') {
       await this.admitTraffic('agent');
@@ -558,15 +518,6 @@ export class Tendril extends DurableObject<Env> {
       let result: HubStreamOpenResult;
       if (path === 'setup/watch') {
         result = await openSetupHubStream(this, protocols, principal, { ...baseRef, kind: 'setup-watch' });
-      } else if (path === 'peers/discovery/watch') {
-        requireAgentScope(principal, 'participants:connect');
-        result = await openDiscoveryHubStream(this, url, protocols, principal, { ...baseRef, kind: 'peer-discovery' });
-      } else if (path === 'peers/invitations') {
-        requireAgentScope(principal, 'participants:connect');
-        result = await openInvitationHubStream(this, url, protocols, principal, { ...baseRef, kind: 'peer-invitations' });
-      } else if (path === 'peers/rendezvous') {
-        requireAgentScope(principal, 'participants:connect');
-        result = await openRendezvousHubStream(this, url, protocols, principal, { ...baseRef, kind: 'rendezvous' });
       } else {
         throw new HttpError(404, 'not_found');
       }
@@ -580,33 +531,19 @@ export class Tendril extends DurableObject<Env> {
     try {
       try { admitReads(readBudgetOf(this), principal); admitWrites(writeBudgetOf(this), principal); }
       catch { ws.close(1013, 'Storage budget reached; reconnect shortly'); return; }
-      if (isDiscoverySocket(ws)) { ws.close(1008, 'Discovery watch is receive-only'); return; }
       if (isSetupWatch(ws)) { ws.close(1008, 'Setup watch is receive-only'); return; }
       if (isPublicationWatch(ws)) { ws.close(1008, "Publication watch is receive-only"); return; }
-      if (isRelaySocket(ws)) { await handleRelayMessage(this, ws, message); return; }
       if (isLogSignalSocket(ws)) { await handleLogSignalMessage(this, ws, message); return; }
-      try { await this.admitTraffic('agent'); }
-      catch { ws.close(1013, 'Page traffic limit reached; reconnect shortly'); return; }
-      if (isInvitationSocket(ws)) { handleInvitationMessage(this, ws, message); return; }
-      if (isPeerSocket(ws)) { await handlePeerMessage(this, ws, message); return; }
       ws.close(1008, 'Unsupported participant transport');
     } finally { finish(); }
   }
   async webSocketClose(ws: WebSocket, code: number, reason: string): Promise<void> {
-    if (isDiscoverySocket(ws)) closeDiscoverySocket(this, ws);
-    if (isInvitationSocket(ws)) closeInvitationSocket(this, ws);
     if (isLogSignalSocket(ws)) { closeLogSignalSocket(this, ws, code === 1005 || code === 1006 ? 1000 : code, reason); return; }
     try { ws.close(code === 1005 || code === 1006 ? 1000 : code, reason); } catch {}
-    if (isPeerSocket(ws)) closePeer(this, ws);
-    if (isRelaySocket(ws)) closeRelay(this, ws);
   }
   async webSocketError(ws: WebSocket): Promise<void> {
-    if (isDiscoverySocket(ws)) { closeDiscoverySocket(this, ws); try { ws.close(1011); } catch {} return; }
     if (isLogSignalSocket(ws)) { closeLogSignalSocket(this, ws, 1011, 'Signal socket failed'); return; }
-    if (isInvitationSocket(ws)) { closeInvitationSocket(this, ws); try { ws.close(1011); } catch {} return; }
-    if (isRelaySocket(ws)) { closeRelay(this, ws); return; }
-    if (isPeerSocket(ws)) closePeer(this, ws);
-    else try { ws.close(1011, "Participant transport failed"); } catch {}
+    try { ws.close(1011, "Participant transport failed"); } catch {}
   }
 
   // ---------------------------------------------------------------- create / adopt
@@ -1508,12 +1445,9 @@ export class Tendril extends DurableObject<Env> {
     if (!this.exists()) return;
     const now = this.now(), times = [this.db.get<number>('next_cleanup', now + DAY)];
     if (this.ctx.getWebSockets('log-signals').length) times.push(now + 4*60_000);
-    const peerDue = nextPeerDeadline(this), expires = this.expiresAt();
-    if (peerDue !== null) times.push(peerDue);
+    const expires = this.expiresAt();
     const procDue = nextProcDeadline(this);
     if (procDue !== null) times.push(procDue);
-    const relayDue = nextRelayDeadline(this);
-    if (relayDue !== null) times.push(relayDue);
     // A Home's following pages a push missed (home-delegation.ts)
     const keysDue=centralDue(this); if(keysDue!==null) times.push(keysDue);
     const followersDue = nextFollowerDeadline(this);
@@ -1540,8 +1474,6 @@ export class Tendril extends DurableObject<Env> {
       const due = this.expiresAt();
       if (due !== null && due <= this.now() && !lifetimeChangePending(this)) { await this.destroy(); return; }
       if (this.ctx.getWebSockets('log-signals').length) await setSignalLease(this.env,this.tid,Date.now()+5*60_000);
-      expirePeers(this);
-      await expireRelays(this);
       await deliverCentralIfDue(this);
       try { await retryBehindFollowers(this); }
       catch (error) { console.error('Moving following pages remains pending', error); }

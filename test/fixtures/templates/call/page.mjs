@@ -71,7 +71,6 @@ async function connect() {
       runtime: window.tendril,
       session,
       attachment,
-      peers: window.tendril.host.peers,
       container: root,
       title: document.title || 'Call room',
       transcription: 'model',
