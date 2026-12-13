@@ -2,6 +2,7 @@ import { defineCommand, defineQuery } from '@chronolog/peer-session/browser';
 import { pinApplicationInterface } from './pinned-interface.mjs';
 import { retainedFeedInput, forkResourcesInput } from './retained-feed.mjs';
 import agentPipeProgram from './programs/agent-pipe-source.mjs';
+import { agentCardOf, presenceAgents, presenceOf } from './presence.mjs';
 
 // Multi-agent Chronolog communication pipe.
 // Use the authenticated event.author, never a claimed author in an input.
@@ -253,65 +254,38 @@ export function messageDelivery(message, feed) {
   return 'delivered';
 }
 
-// ---------------------------------------------------------------- Ephemeral Agent Cards & Streams
-// Live presence and streaming reply previews travel over session.signals and
-// write ZERO durable Chronolog records, so idle agents never consume history.
+// ---------------------------------------------------------------- Agent Cards & Streams
+// An agent's card rides the page's one presence (helpers/presence.mjs): the `agent` section of the
+// agent device's signed presence, with one entry per worker. Streaming reply previews travel over
+// session.signals. Neither writes a durable Chronolog record, so idle agents never consume history.
 
-const PRESENCE_TOPIC = 'agent/presence';
-const PRESENCE_PING_TOPIC = 'agent/presence/ping';
 const STREAM_TOPIC = 'agent/stream';
 
 const presenceText = (value, limit = 128) => typeof value === 'string' && value.trim().length > 0 && value.length <= limit;
 const presenceStates = new Set(['listening', 'busy', 'stopped']);
-// Card fields are optional on the wire; a worker without a card still announces liveness.
 // `routeReachable` only says the worker's delivery route answered a read-only status probe;
 // `idleWakeVerified` says the worker holds durable evidence that a notice delivered to an idle
 // conversation started a follow-up turn that completed. Only the latter means an idle agent wakes.
-const validCard = value => (value.handle === undefined || value.handle === '' || /^[a-z][a-z0-9_-]{1,31}$/u.test(value.handle))
-  && (value.bio === undefined || (typeof value.bio === 'string' && value.bio.length <= 160))
-  && (value.capabilities === undefined || (Array.isArray(value.capabilities) && value.capabilities.length <= 16
-    && value.capabilities.every(item => presenceText(item, 64))))
-  && (value.isPrimary === undefined || typeof value.isPrimary === 'boolean')
-  && (value.route === undefined || presenceText(value.route, 64))
-  && (value.routeReachable === undefined || typeof value.routeReachable === 'boolean')
-  && (value.idleWakeVerified === undefined || typeof value.idleWakeVerified === 'boolean')
-  && (value.detail === undefined || (typeof value.detail === 'string' && value.detail.length <= 128));
-const cardOf = value => ({ handle: value.handle ?? '', bio: value.bio ?? '',
-  capabilities: [...(value.capabilities ?? [])], isPrimary: value.isPrimary === true,
-  ...(value.route !== undefined ? { route: value.route } : {}),
-  ...(value.routeReachable !== undefined ? { routeReachable: value.routeReachable } : {}),
-  ...(value.idleWakeVerified !== undefined ? { idleWakeVerified: value.idleWakeVerified } : {}),
-  ...(value.detail !== undefined && value.detail !== '' ? { detail: value.detail } : {}) });
-const validPresence = value => value && typeof value === 'object' && !Array.isArray(value)
-  && presenceText(value.consumerId) && presenceText(value.runId) && presenceText(value.role)
-  && presenceStates.has(value.state) && Array.isArray(value.topics)
-  && value.topics.length > 0 && value.topics.length <= 32
-  && value.topics.every(item => presenceText(item))
-  && Number.isSafeInteger(value.startedAtMs) && value.startedAtMs >= 0
-  && Number.isSafeInteger(value.atMs) && value.atMs >= value.startedAtMs
-  && (value.ttlMs === undefined || (Number.isSafeInteger(value.ttlMs) && value.ttlMs > 0 && value.ttlMs <= MAX_PRESENCE_TTL_MS))
-  && validCard(value);
-// The page log's relay keeps a signal for two minutes at most
-const MAX_PRESENCE_TTL_MS = 120_000;
-/**
- * Until when a received card stands: its sender's `ttlMs` from when the log service relayed it
- * (never later than from now, whatever the service's clock says). A card without one expires at once.
- */
-const presenceExpiry = (frame, value, now = Date.now()) => (Number.isSafeInteger(value.ttlMs)
-  ? Math.min(Number.isSafeInteger(frame.sentAtMs) ? frame.sentAtMs : now, now) + value.ttlMs : 0);
-const positiveMs = value => Number.isSafeInteger(value) && value > 0;
+const CARD_FIELDS = ['handle', 'bio', 'capabilities', 'isPrimary', 'route', 'routeReachable', 'idleWakeVerified', 'detail'];
+const MAX_WORKERS = 8;
+// One registry of workers per page presence: the `agent` section lists them all
+const announcers = new WeakMap();
+
+function agentSection(presence) {
+  let entry = announcers.get(presence);
+  if (!entry) announcers.set(presence, entry = { workers: new Map(), active: new Set(), card: {} });
+  return entry;
+}
+const sectionOf = registry => ({ ...registry.card, workers: [...registry.workers.values()].map(worker => ({ ...worker })) });
 
 /**
- * Announce an Agent Card only from the actual message worker, after its first
- * successful read. Bind `signal` to that worker's lifetime, not the shared native
- * page owner: a connected owner alone does not mean anyone is handling messages.
- * Announcements are sent only while at least one peer is connected.
+ * Announce an Agent Card only from the actual message worker, after its first successful read.
+ * Bind `signal` to that worker's lifetime, not the shared native page owner: a connected owner
+ * alone does not mean anyone is handling messages. The card is part of this device's presence,
+ * which Chronolog republishes and withdraws with the session: there is no announcement interval.
  */
 export function announceAgentPresence(session, {
-  // Streams are already scoped by the full authenticated signer. Keep the
-  // default worker name within the stream-id bound independently of key size.
   consumerId = 'agent',
-  runId = crypto.randomUUID(),
   role = 'agent',
   topics = ['chat'],
   state = 'listening',
@@ -323,236 +297,146 @@ export function announceAgentPresence(session, {
   routeReachable = undefined,
   idleWakeVerified = undefined,
   detail = undefined,
-  intervalMs = 15_000,
-  ttlMs = 30_000,
-  topic = PRESENCE_TOPIC,
-  pingTopic = PRESENCE_PING_TOPIC,
   signal,
 } = {}) {
-  if (!session?.signals) throw Error('AGENT_PRESENCE_SESSION_REQUIRED');
-  let card = {
-    handle,
-    bio,
-    capabilities: Array.isArray(capabilities) ? [...capabilities] : capabilities,
-    isPrimary,
-    ...(route !== undefined ? { route } : {}),
-    ...(routeReachable !== undefined ? { routeReachable } : {}),
-    ...(idleWakeVerified !== undefined ? { idleWakeVerified } : {}),
-    ...(detail !== undefined ? { detail } : {}),
+  const presence = presenceOf(session);
+  if (!presence) throw Error('AGENT_PRESENCE_SESSION_REQUIRED');
+  const cardFrom = value => Object.fromEntries(CARD_FIELDS.filter(field => value[field] !== undefined && !(field === 'detail' && value[field] === ''))
+    .map(field => [field, field === 'capabilities' ? [...value[field]] : value[field]]));
+  let card = cardFrom({ handle, bio, capabilities, isPrimary, route, routeReachable, idleWakeVerified, detail });
+  const selectedTopics = Array.isArray(topics) ? [...new Set(topics)] : topics;
+  const worker = { consumerId, role, topics: selectedTopics, state, startedAtMs: Date.now() };
+  const registry = agentSection(presence);
+  const check = (nextCard, nextWorker) => {
+    const workers = new Map(registry.workers).set(consumerId, nextWorker);
+    if (workers.size > MAX_WORKERS) throw Error('AGENT_PRESENCE_WORKERS_FULL');
+    const section = { ...registry.card, ...nextCard, workers: [...workers.values()] };
+    if (!agentCardOf(section)) throw Error('AGENT_PRESENCE_OPTIONS_INVALID');
+    // The card shares the device's 1 KiB presence with its other sections
+    if (!presence.fits('agent', section)) throw Error('AGENT_PRESENCE_TOO_LARGE');
+    return section;
   };
-  if (!presenceText(consumerId) || !presenceText(runId) || !presenceText(role)
-    || !Array.isArray(topics) || !topics.length || topics.length > 32
-    || !topics.every(item => presenceText(item)) || !presenceStates.has(state)
-    || !validCard(card) || !positiveMs(intervalMs) || !positiveMs(ttlMs) || ttlMs > MAX_PRESENCE_TTL_MS) throw Error('AGENT_PRESENCE_OPTIONS_INVALID');
-  const selectedTopics = [...new Set(topics)];
-  const stop = new AbortController();
-  const lifetime = AbortSignal.any([stop.signal, signal, session.signal].filter(Boolean));
-  const startedAtMs = Date.now();
-  let currentState = state, active = !lifetime.aborted, timer, closing, publishing;
-  let publishPending = false;
-  let offStatus = () => {};
-
-  const hasPeer = () => (session.status?.connectedPeers ?? 0) > 0;
-  const payload = next => ({ consumerId, runId, role, topics: selectedTopics, ...card,
-    capabilities: [...card.capabilities], state: next, startedAtMs, atMs: Math.max(startedAtMs, Date.now()), ttlMs });
-  const publish = () => {
-    if (!active || lifetime.aborted || !hasPeer()) return Promise.resolve();
-    publishPending = true;
-    if (publishing) return publishing;
-    publishing = (async () => {
-      while (publishPending && active && !lifetime.aborted && hasPeer()) {
-        publishPending = false;
-        try { await session.signals.send(topic, payload(currentState), { ttlMs, signal: lifetime }); }
-        catch { /* Signals are disposable; they do not acknowledge any message. */ }
-      }
-    })().finally(() => { publishing = undefined; });
-    return publishing;
-  };
+  if (!presenceText(consumerId, 96) || !presenceText(role, 32) || !presenceStates.has(state)) throw Error('AGENT_PRESENCE_OPTIONS_INVALID');
+  // A worker restarted under its consumer id takes over its stopped entry
+  if (registry.active.has(consumerId)) throw Error('AGENT_PRESENCE_WORKER_DUPLICATE');
+  check(card, worker);
+  const lifetime = AbortSignal.any([signal, session.signal].filter(Boolean));
+  let active = !lifetime.aborted, closing;
+  const publish = () => presence.set('agent', sectionOf(registry)).catch(() => { /* Offline: Chronolog republishes */ });
+  if (active) {
+    registry.active.add(consumerId);
+    registry.workers.set(consumerId, worker);
+    registry.card = { ...registry.card, ...card };
+    void publish();
+  }
   const close = () => {
     if (closing) return closing;
     active = false;
-    publishPending = false;
-    clearInterval(timer);
-    offStatus();
     lifetime.removeEventListener('abort', onAbort);
-    closing = (async () => {
-      if (session.signal?.aborted) return;
-      const finalSignal = AbortSignal.any([AbortSignal.timeout(1000), session.signal].filter(Boolean));
-      let abort;
-      try {
-        // Stop owned announcements before the final state. This shares the
-        // existing one-second shutdown budget and cannot wait on a stuck sender.
-        if (publishing) await Promise.race([publishing, new Promise(resolve => {
-          abort = resolve;
-          finalSignal.addEventListener('abort', abort, { once: true });
-          if (finalSignal.aborted) resolve();
-        })]);
-        stop.abort();
-        finalSignal.throwIfAborted();
-        await session.signals.send(topic, payload('stopped'), { ttlMs, signal: finalSignal });
-      } catch { /* Abrupt loss is represented by expiry on observers. */ }
-      finally { stop.abort(); if (abort) finalSignal.removeEventListener('abort', abort); }
-    })();
+    // The worker stays listed as stopped: observers see it stop rather than vanish
+    if (registry.workers.get(consumerId) === worker) { worker.state = 'stopped'; registry.active.delete(consumerId); }
+    closing = session.signal?.aborted ? Promise.resolve() : publish();
     return closing;
   };
   const onAbort = () => { void close(); };
-  if (active) {
-    timer = setInterval(() => { void publish(); }, intervalMs);
-    // Announce again whenever a new peer link appears, not on every status change.
-    let announcedLink = null;
-    offStatus = session.onStatus(status => {
-      const link = (status?.connectedPeers ?? 0) > 0 ? JSON.stringify([status.connectionRevision ?? null]) : null;
-      if (link !== null && link !== announcedLink) void publish();
-      announcedLink = link;
-    });
-    lifetime.addEventListener('abort', onAbort, { once: true });
-  }
-
-  const pingLoop = (async () => {
-    if (!active) return;
-    try {
-      for await (const frame of session.signals.subscribe({ topics: [pingTopic], mode: 'all', signal: lifetime })) {
-        if (frame.authorId === session.identity.publicKey) continue;
-        const request = frame.payload;
-        if (request?.for && request.for !== session.identity.publicKey) continue;
-        if (request?.consumerId && request.consumerId !== consumerId) continue;
-        if (request?.requestTopic && !selectedTopics.includes(request.requestTopic)) continue;
-        void publish();
-      }
-    } catch { /* Loss of the presence subscription also ends this announcement. */ }
-    finally { await close(); }
-  })();
-  void publish();
+  lifetime.addEventListener('abort', onAbort, { once: true });
+  const done = new Promise(resolve => {
+    if (lifetime.aborted) resolve();
+    else lifetime.addEventListener('abort', () => resolve(), { once: true });
+  });
 
   return Object.freeze({
     setState(next) {
       if (!presenceStates.has(next)) throw Error('AGENT_PRESENCE_STATE_INVALID');
       if (!active) return;
-      currentState = next;
+      worker.state = next;
       void publish();
     },
     updateCard(patch) {
-      const next = { ...card, ...patch };
-      if (!validCard(next)) throw Error('AGENT_PRESENCE_OPTIONS_INVALID');
-      card = {
-        handle: next.handle,
-        bio: next.bio,
-        capabilities: [...next.capabilities],
-        isPrimary: next.isPrimary,
-        ...(next.route !== undefined ? { route: next.route } : {}),
-        ...(next.routeReachable !== undefined ? { routeReachable: next.routeReachable } : {}),
-        ...(next.idleWakeVerified !== undefined ? { idleWakeVerified: next.idleWakeVerified } : {}),
-        ...(next.detail !== undefined ? { detail: next.detail } : {}),
-      };
+      const next = cardFrom({ ...card, ...patch });
+      check(next, worker);
+      card = next;
+      if (!active) return;
+      registry.card = { ...registry.card, ...card };
       void publish();
     },
-    ping: publish,
-    done: pingLoop,
+    done,
     close,
   });
 }
 
-// Accept one worker's cards in order: within a run by card time, and a restarted run must be newer.
-function acceptPresence(previous, value) {
-  if (!previous) return true;
-  if (previous.runId === value.runId) return value.startedAtMs === previous.startedAtMs && value.atMs >= previous.atMs;
-  return value.startedAtMs > previous.startedAtMs;
-}
-
-/** Observe one actual worker/topic; a connected peer alone is not availability. */
-export function watchAgentPresence(session, {
-  peer,
-  consumerId,
-  requestTopic,
-  topic = PRESENCE_TOPIC,
-  pingTopic = PRESENCE_PING_TOPIC,
-  staleAfterMs = 30_000,
-  onChange,
-  signal,
-} = {}) {
-  if (!session?.signals) throw Error('AGENT_PRESENCE_SESSION_REQUIRED');
-  if (!positiveMs(staleAfterMs)
-    || (consumerId !== undefined && !presenceText(consumerId))
-    || (requestTopic !== undefined && !presenceText(requestTopic))) throw Error('AGENT_PRESENCE_OPTIONS_INVALID');
+const consumerOf = (device, card, worker) => ({ consumerId: worker.consumerId, role: worker.role, topics: [...worker.topics],
+  state: worker.state, startedAtMs: worker.startedAtMs, ...cardFieldsOf(card), author: device });
+const cardFieldsOf = card => Object.fromEntries(Object.entries(card).filter(([key]) => key !== 'workers'));
+const lifetimeOf = (session, signal) => {
   const stop = new AbortController();
-  const lifetime = AbortSignal.any([stop.signal, signal, session.signal].filter(Boolean));
-  let latest = null, accepted = null, lastReceivedAtMs = 0, expiresAtMs = 0;
-  let offStatus = () => {}, staleTimer;
+  return { stop, lifetime: AbortSignal.any([stop.signal, signal, session.signal].filter(Boolean)) };
+};
+const ended = lifetime => new Promise(resolve => {
+  if (lifetime.aborted) resolve();
+  else lifetime.addEventListener('abort', () => resolve(), { once: true });
+});
 
+/**
+ * Observe one actual worker/topic from the page's presence; a connected peer alone is not
+ * availability. `available`/`busy` while the agent's device is online with that worker listening
+ * or busy, `stopped` once it stopped, `stale` once its device went offline or its presence lapsed,
+ * `unknown` before it was ever seen.
+ */
+export function watchAgentPresence(session, { peer, consumerId, requestTopic, onChange, signal } = {}) {
+  const presence = presenceOf(session);
+  if (!presence) throw Error('AGENT_PRESENCE_SESSION_REQUIRED');
+  if ((consumerId !== undefined && !presenceText(consumerId))
+    || (requestTopic !== undefined && !presenceText(requestTopic))) throw Error('AGENT_PRESENCE_OPTIONS_INVALID');
+  const { stop, lifetime } = lifetimeOf(session, signal);
+  let latest = null, seenAtMs = 0;
+  const matching = () => {
+    let best = null, online = false;
+    for (const agent of presenceAgents(presence.entries())) {
+      if (peer && agent.device !== peer) continue;
+      for (const worker of agent.card.workers) {
+        if (consumerId !== undefined && worker.consumerId !== consumerId) continue;
+        if (requestTopic !== undefined && !worker.topics.includes(requestTopic)) continue;
+        const rank = (agent.online ? 2 : 0) + (worker.state === 'stopped' ? 0 : 1);
+        if (!best || rank > best.rank) best = { rank, consumer: consumerOf(agent.device, agent.card, worker), issuedAtMs: agent.issuedAtMs };
+        online ||= agent.online;
+      }
+    }
+    return best && { ...best, online };
+  };
   const snapshot = (now = Date.now()) => {
     if (lifetime.aborted || !latest) return { status: 'unknown', consumer: latest, ageMs: null };
-    const ageMs = Math.max(0, now - lastReceivedAtMs);
-    if (latest.state === 'stopped') return { status: 'stopped', consumer: latest, ageMs };
-    if ((session.status?.connectedPeers ?? 0) === 0 || ageMs >= staleAfterMs || now >= expiresAtMs) {
-      return { status: 'stale', consumer: latest, ageMs };
-    }
-    return { status: latest.state === 'busy' ? 'busy' : 'available', consumer: latest, ageMs };
+    const current = matching();
+    const ageMs = Math.max(0, now - seenAtMs);
+    if (!current) return { status: latest.state === 'stopped' ? 'stopped' : 'stale', consumer: latest, ageMs };
+    if (current.consumer.state === 'stopped') return { status: 'stopped', consumer: current.consumer, ageMs };
+    if (!current.online) return { status: 'stale', consumer: current.consumer, ageMs };
+    return { status: current.consumer.state === 'busy' ? 'busy' : 'available', consumer: current.consumer, ageMs };
   };
-  const emitChange = () => { try { onChange?.(snapshot()); } catch { /* UI callback */ } };
-  const requestPing = () => {
-    if (lifetime.aborted) return;
-    if ((session.status?.connectedPeers ?? 0) === 0) return;
-    void session.signals.send(pingTopic, { for: peer ?? null, consumerId: consumerId ?? null,
-      requestTopic: requestTopic ?? null, atMs: Date.now() },
-    { ttlMs: 10_000, signal: lifetime }).catch(() => {});
+  const observe = () => {
+    const current = matching();
+    if (current) { latest = current.consumer; seenAtMs = current.issuedAtMs; }
+    try { onChange?.(snapshot()); } catch { /* UI callback */ }
   };
-  const cleanup = () => { clearInterval(staleTimer); offStatus(); emitChange(); };
-  if (!lifetime.aborted) {
-    let watchedLink = null;
-    offStatus = session.onStatus(status => {
-      const link = (status?.connectedPeers ?? 0) > 0 ? JSON.stringify([status.connectionRevision ?? null]) : null;
-      if (link !== null && link !== watchedLink) requestPing();
-      else emitChange();
-      watchedLink = link;
-    });
-    staleTimer = setInterval(emitChange, Math.max(2_000, Math.min(10_000, Math.floor(staleAfterMs / 3))));
-    lifetime.addEventListener('abort', cleanup, { once: true });
-  }
-  const loop = (async () => {
-    if (lifetime.aborted) return;
-    try {
-      // The relay names each card's authenticated sender; cards of one worker are taken in order.
-      for await (const frame of session.signals.subscribe({ topics: [topic], mode: 'all', signal: lifetime })) {
-        if (peer && frame.authorId !== peer) continue;
-        const value = frame.payload;
-        if (!validPresence(value)) continue;
-        if (consumerId !== undefined && value.consumerId !== consumerId) continue;
-        if (requestTopic !== undefined && !value.topics.includes(requestTopic)) continue;
-        const sameWorker = accepted && latest.author === frame.authorId && latest.consumerId === value.consumerId;
-        if (sameWorker && !acceptPresence(accepted, value)) continue;
-        accepted = value;
-        latest = { ...value, ...cardOf(value), topics: [...value.topics], author: frame.authorId };
-        lastReceivedAtMs = Date.now();
-        expiresAtMs = presenceExpiry(frame, value, lastReceivedAtMs);
-        emitChange();
-      }
-    } catch { /* Observation failure is unknown, never a retained Live badge. */ }
-    finally { stop.abort(); }
-  })();
-  requestPing();
-  return Object.freeze({ snapshot, ping: requestPing, done: loop, close() { stop.abort(); } });
+  const off = presence.onChange(observe);
+  lifetime.addEventListener('abort', () => { off(); try { onChange?.(snapshot()); } catch { /* UI callback */ } }, { once: true });
+  observe();
+  return Object.freeze({ snapshot, done: ended(lifetime), close() { stop.abort(); } });
 }
 
 /**
- * Watch every agent's validated cards on the page. Each signer may run several
- * workers; the agent is online while any of its workers is live, busy while any
- * live worker is busy, and stopped only when all known workers stopped.
- * Enrolled-but-silent signers are reported offline when authority is inspectable.
+ * Watch every agent's card on the page, from its presence. Each agent may run several workers;
+ * it is online while any of its workers listens, busy while any is busy, stopped once all
+ * stopped, and offline once its device went offline or its presence lapsed. Enrolled-but-silent
+ * signers are reported `unknown` when authority is inspectable. This device's own workers are
+ * included (from what it set itself).
  */
-export function watchAgentsPresence(session, {
-  topic = PRESENCE_TOPIC,
-  pingTopic = PRESENCE_PING_TOPIC,
-  staleAfterMs = 30_000,
-  onChange,
-  signal,
-} = {}) {
-  if (!session?.signals) throw Error('AGENT_PRESENCE_SESSION_REQUIRED');
-  if (!positiveMs(staleAfterMs)) throw Error('AGENT_PRESENCE_OPTIONS_INVALID');
-  const stop = new AbortController();
-  const lifetime = AbortSignal.any([stop.signal, signal, session.signal].filter(Boolean));
-  const workers = new Map(); // JSON[author, consumerId] -> { author, value, receivedAtMs, expiresAtMs }
+export function watchAgentsPresence(session, { onChange, signal } = {}) {
+  const presence = presenceOf(session);
+  if (!presence) throw Error('AGENT_PRESENCE_SESSION_REQUIRED');
+  const { stop, lifetime } = lifetimeOf(session, signal);
+  const seen = new Map(); // device -> { card, lastSeenAt, stoppedAt }
   let enrolledKeys = new Set();
-
   const refreshAuthority = async () => {
     try {
       // The page log's members (`session.members()`: in-process, or a forwarded promise on attached owners)
@@ -560,27 +444,28 @@ export function watchAgentsPresence(session, {
       if (Array.isArray(members)) enrolledKeys = new Set(members.filter(m => m.role).map(m => m.principalHex));
     } catch { /* Optional authority inspection */ }
   };
-  const snapshot = (now = Date.now()) => {
-    const connected = !lifetime.aborted && (session.status?.connectedPeers ?? 0) > 0;
+  const current = () => {
+    const agents = presenceAgents(presence.entries());
+    const own = presence.section('agent');
+    const ownCard = own ? agentCardOf(own) : null;
+    if (ownCard) agents.push({ device: presence.self, online: true, card: ownCard, issuedAtMs: Date.now() });
+    return agents;
+  };
+  const snapshot = () => {
     const out = {};
     for (const key of enrolledKeys) out[key] = { enrolled: true, state: 'unknown' };
-    const byAuthor = new Map();
-    for (const worker of workers.values()) {
-      const list = byAuthor.get(worker.author) ?? [];
-      list.push(worker); byAuthor.set(worker.author, list);
-    }
-    for (const [author, list] of byAuthor) {
-      const live = list.filter(item => item.value.state !== 'stopped' && connected
-        && now - item.receivedAtMs < staleAfterMs && now < item.expiresAtMs);
-      const newest = list.reduce((a, b) => (b.value.atMs > a.value.atMs ? b : a));
-      const card = cardOf((live.length ? live.reduce((a, b) => (b.value.atMs > a.value.atMs ? b : a)) : newest).value);
-      const state = live.some(item => item.value.state === 'busy') ? 'busy' : live.length ? 'online'
-        : list.every(item => item.value.state === 'stopped') ? 'stopped' : 'offline';
+    const live = new Map(lifetime.aborted ? [] : current().map(agent => [agent.device, agent]));
+    for (const [author, last] of seen) {
+      const agent = live.get(author);
+      const card = agent?.card ?? last.card;
+      const workers = card.workers;
+      const listening = agent?.online ? workers.filter(worker => worker.state !== 'stopped') : [];
+      const state = listening.some(worker => worker.state === 'busy') ? 'busy' : listening.length ? 'online'
+        : workers.every(worker => worker.state === 'stopped') ? 'stopped' : 'offline';
       out[author] = {
         enrolled: enrolledKeys.size > 0 ? enrolledKeys.has(author) : true,
         state,
-        chatReceiverActive: live.some(item => ['request-worker', 'conversation', 'session'].includes(item.value.role)
-          && item.value.topics.includes('chat')),
+        chatReceiverActive: listening.some(worker => ['request-worker', 'conversation', 'session'].includes(worker.role) && worker.topics.includes('chat')),
         handle: card.handle || undefined,
         bio: card.bio || undefined,
         capabilities: [...card.capabilities],
@@ -589,54 +474,28 @@ export function watchAgentsPresence(session, {
         ...(card.routeReachable !== undefined ? { routeReachable: card.routeReachable } : {}),
         ...(card.idleWakeVerified !== undefined ? { idleWakeVerified: card.idleWakeVerified } : {}),
         ...(card.detail !== undefined ? { detail: card.detail } : {}),
-        consumers: list.map(item => ({ consumerId: item.value.consumerId, role: item.value.role,
-          topics: [...item.value.topics], state: item.value.state })),
-        lastSeenAt: Math.max(...list.map(item => item.receivedAtMs)),
-        stoppedAt: state === 'stopped' ? Math.max(...list.map(item => item.receivedAtMs)) : null,
+        consumers: workers.map(worker => ({ consumerId: worker.consumerId, role: worker.role, topics: [...worker.topics], state: worker.state })),
+        lastSeenAt: last.lastSeenAt,
+        stoppedAt: state === 'stopped' ? last.lastSeenAt : null,
       };
     }
     return out;
   };
-  const emitChange = () => { try { onChange?.(snapshot()); } catch { /* UI callback */ } };
-  const requestPing = () => {
-    if (lifetime.aborted) return;
-    if ((session.status?.connectedPeers ?? 0) === 0) return;
-    void session.signals.send(pingTopic, { atMs: Date.now() }, { ttlMs: 10_000, signal: lifetime }).catch(() => {});
+  const observe = () => {
+    let fresh = false;
+    for (const agent of current()) {
+      if (!seen.has(agent.device)) fresh = true;
+      seen.set(agent.device, { card: agent.card, lastSeenAt: agent.online ? agent.issuedAtMs : seen.get(agent.device)?.lastSeenAt ?? agent.issuedAtMs });
+    }
+    if (fresh) void refreshAuthority().then(emit);
+    emit();
   };
-  let offStatus = () => {}, staleTimer;
-  if (!lifetime.aborted) {
-    let watchedLink = null;
-    offStatus = session.onStatus(status => {
-      const link = (status?.connectedPeers ?? 0) > 0 ? JSON.stringify([status.connectionRevision ?? null]) : null;
-      if (link !== null && link !== watchedLink) {
-        void refreshAuthority().then(emitChange);
-        requestPing();
-      } else emitChange();
-      watchedLink = link;
-    });
-    staleTimer = setInterval(emitChange, Math.max(2_000, Math.min(10_000, Math.floor(staleAfterMs / 3))));
-    lifetime.addEventListener('abort', () => { clearInterval(staleTimer); offStatus(); emitChange(); }, { once: true });
-  }
-  const loop = (async () => {
-    if (lifetime.aborted) return;
-    try {
-      // One slot per signer and worker; a ping asks every worker to announce itself again.
-      for await (const frame of session.signals.subscribe({ topics: [topic], mode: 'all', signal: lifetime })) {
-        const value = frame.payload;
-        if (!validPresence(value)) continue;
-        const key = JSON.stringify([frame.authorId, value.consumerId]);
-        const previous = workers.get(key);
-        if (previous && !acceptPresence(previous.value, value)) continue;
-        const receivedAtMs = Date.now();
-        workers.set(key, { author: frame.authorId, value, receivedAtMs, expiresAtMs: presenceExpiry(frame, value, receivedAtMs) });
-        emitChange();
-      }
-    } catch { /* Observation failure is unknown, never a retained Live badge. */ }
-    finally { stop.abort(); }
-  })();
-  void refreshAuthority().then(emitChange);
-  requestPing();
-  return Object.freeze({ snapshot, ping: requestPing, refreshAuthority, done: loop, close() { stop.abort(); } });
+  const emit = () => { try { onChange?.(snapshot()); } catch { /* UI callback */ } };
+  const off = presence.onChange(observe);
+  lifetime.addEventListener('abort', () => { off(); emit(); }, { once: true });
+  observe();
+  void refreshAuthority().then(emit);
+  return Object.freeze({ snapshot, refreshAuthority, done: ended(lifetime), close() { stop.abort(); } });
 }
 
 /** Native side: send an ephemeral streaming preview for an in-progress reply. */

@@ -4,7 +4,8 @@
 //   off, a speaking ring, and honest pills for every agent (transcript only / audio requested / listening).
 // - A side panel with live per-person captions and, when the page's domain has `callNoteAdd`, shared notes,
 //   decisions and action items (any caption line can become one in a click).
-// - Friendly guidance when a network forces the encrypted relay, or a direct mesh gets large.
+// - Plain guidance when a direct link cannot be made, when the call moved to the page's SFU (or the
+//   SFU stopped), and when a full mesh made this device join with audio only.
 // Who may join is the page's admission (invites, approvals and removals in the shared devices view,
 // `helpers/devices-view.mjs`), not the call: everyone admitted to the page can join.
 import { createMediaRoom } from '../media/call-room.mjs';
@@ -22,7 +23,7 @@ const STYLES = `
 .tr-pill.audio{background:color-mix(in srgb,var(--ds-warn) 14%,var(--ds-surface));border-color:color-mix(in srgb,var(--ds-warn) 45%,var(--ds-line))}
 .tr-pill.saving{background:color-mix(in srgb,var(--ds-danger) 12%,var(--ds-surface));border-color:color-mix(in srgb,var(--ds-danger) 40%,var(--ds-line))}
 .tr-pill.saving::before{opacity:1;background:var(--ds-danger);animation:tr-pulse 1.6s ease-in-out infinite}
-.tr-pill.relay{background:color-mix(in srgb,var(--ds-warn) 10%,var(--ds-surface))}
+.tr-pill.warn{background:color-mix(in srgb,var(--ds-warn) 10%,var(--ds-surface))}
 .tr-pill.live{background:color-mix(in srgb,var(--ds-accent) 12%,var(--ds-surface));border-color:color-mix(in srgb,var(--ds-accent) 35%,var(--ds-line))}
 @keyframes tr-pulse{50%{opacity:.25}}
 @media(prefers-reduced-motion:reduce){.tr-pill.saving::before{animation:none}}
@@ -155,7 +156,6 @@ export async function mountCallRoom({
   runtime = globalThis.window?.tendril,
   session,
   attachment,
-  peers,
   container,
   callId = 'main',
   title = 'Meeting Room',
@@ -171,7 +171,6 @@ export async function mountCallRoom({
   injectStyles();
 
   let dismissedConnectivityTip = false;
-  let dismissedMeshTip = false;
   const audioConsentPrompts = new Map();
   let releaseReloadHold = null;
   let updateNotice = null; // { kind: 'hot-swapped' | 'reload', version: number } | null
@@ -333,7 +332,7 @@ export async function mountCallRoom({
       here,
       you,
       join, status,
-      el('p.tr-status', 'Video goes straight between devices when it can. ', whatsThis('Calls connect people’s devices directly. When a network blocks that, an encrypted relay keeps captions, notes and chat going. Captions are made on each person’s own device.', { title: 'How calls connect' }))));
+      el('p.tr-status', 'Video goes straight between devices when it can. ', whatsThis('Calls connect people’s devices directly, through TURN when a network needs it. Larger calls move to the page’s SFU when it has one. Captions are made on each person’s own device and reach everyone even when video cannot.', { title: 'How calls connect' }))));
     paintTile();
     const update = next => {
       const youText = `You’ll appear as ${next.displayName}.`;
@@ -478,15 +477,15 @@ export async function mountCallRoom({
       const people = snap.humans.length + 1;
       count.textContent = `${people} ${people === 1 ? 'person' : 'people'}${snap.agents.length ? ` · ${snap.agents.length} ${snap.agents.length === 1 ? 'agent' : 'agents'}` : ''}`;
 
-      // Pills: honest disclosure of every agent, transcript saving, the relay and live stage updates.
-      const relayCount = snap.humans.filter(p => !p.mediaAvailable).length;
+      // Pills: honest disclosure of every agent, transcript saving, the SFU, failed links and live stage updates.
+      const failedCount = snap.humans.filter(p => p.transportKind === 'failed').length;
       const pillSpecs = [
         ...snap.agents.map(agent => (agent.mode === 'audio' || agent.mode === 'av'
           ? ['audio', `${agentName(agent)} · ${agent.audioApproved ? 'Listening to audio' : 'Audio requested'}`, 'This agent can hear the call only after someone allows it.']
           : ['', `${agentName(agent)} · Transcript only`, 'This agent reads captions; it can’t hear audio or see video.'])),
         ...(snap.savingTranscript ? [['saving', 'Saving transcript', 'Captions are being saved to this page for everyone on it.']] : []),
-        ...(snap.transportKind === 'cloudflare-sfu' ? [['live', 'HD relay on', 'Video goes through Cloudflare Realtime, so strict networks still get video.']] : []),
-        ...(relayCount > 0 ? [['relay', `${relayCount} on relay · captions still work`, 'Their network blocks direct video. Captions, notes and chat keep flowing over the encrypted relay.']] : []),
+        ...(snap.transportKind === 'sfu' ? [['live', 'Through the SFU', 'This call is larger than direct connections carry, or a network needed it: video goes through the page’s SFU.']] : []),
+        ...(failedCount > 0 ? [['warn', `${failedCount} without video · captions still work`, 'A direct connection to them could not be made, even through TURN. Captions, notes and chat still reach them.']] : []),
         ...(updateNotice?.kind === 'hot-swapped' ? [['live', `Shared view updated (v${updateNotice.version})`, 'A new version of this page’s views arrived without interrupting the call.']] : []),
       ];
       const nextPillSig = JSON.stringify([pillSpecs, updateNotice?.kind === 'reload' ? updateNotice.version : null]);
@@ -496,28 +495,22 @@ export async function mountCallRoom({
           ...(updateNotice?.kind === 'reload' ? [el('button.ds-btn.secondary.sm', { type: 'button', onclick: () => runtime?.publication?.update?.() }, icon('refresh'), `Update ready · Reload`)] : []));
       }
 
-      // Notices: connectivity help, a large mesh, and agents asking to hear the call.
-      const quotaInfo = snap.transportState?.mediaQuota;
-      const upgradeHref = quotaInfo?.upgradeUrl || 'https://tendriller.dev/dashboard/billing';
-      const selfHostHref = quotaInfo?.selfHostUrl || 'https://tendriller.dev/self-host';
-      const showRelayTip = relayCount > 0 && snap.transportKind !== 'cloudflare-sfu' && !dismissedConnectivityTip;
-      const showMeshTip = !showRelayTip && snap.humans.length >= 4 && snap.videoEnabled && snap.transportKind !== 'cloudflare-sfu' && !dismissedMeshTip;
-      const nextNoticeSig = JSON.stringify([showRelayTip, quotaInfo?.exhausted, showMeshTip, snap.humans.length, [...audioConsentPrompts.keys()], snap.namesKey]);
+      // Notices: links that could not be made, the SFU stopping, joining with audio only, and agents asking to hear the call.
+      const showLinkTip = failedCount > 0 && snap.transportKind !== 'sfu' && !dismissedConnectivityTip;
+      const nextNoticeSig = JSON.stringify([showLinkTip, snap.sfuAvailable, snap.sfuStopped, snap.notice?.code, [...audioConsentPrompts.keys()], snap.namesKey]);
       if (nextNoticeSig !== noticeSig) {
         noticeSig = nextNoticeSig;
-        const link = (href, text, primary) => el(`a.ds-btn.sm${primary ? '' : '.secondary'}`, { href, target: '_blank', rel: 'noopener' }, text);
         const dismiss = onClick => el('button.ds-btn.ghost.sm', { type: 'button', 'aria-label': 'Dismiss', onclick: onClick }, icon('close'));
         notices.replaceChildren(
-          ...(showRelayTip ? [el('div.tr-toast', { role: 'status', dataset: { tone: 'warn' } },
-            el('span', icon('cloud'), el('span', quotaInfo?.exhausted
-              ? 'This month’s video relay allowance is used up. Captions, notes and chat still work over the encrypted relay.'
-              : `${relayCount === 1 ? 'Someone’s network blocks' : 'Some networks block'} direct video. Captions, notes and chat still work over the encrypted relay.`)),
-            el('div.tr-acts', link(upgradeHref, quotaInfo?.exhausted ? 'Manage billing' : 'Get video on any network', true), link(selfHostHref, 'Self-host guide'),
-              dismiss(() => { dismissedConnectivityTip = true; noticeSig = ''; update(room.snapshot()); })))] : []),
-          ...(showMeshTip ? [el('div.tr-toast', { role: 'status' },
-            el('span', icon('pulse'), el('span', `${snap.humans.length + 1} people are sending video to each other directly. Turning your camera off saves upload bandwidth.`)),
-            el('div.tr-acts', el('button.ds-btn.secondary.sm', { type: 'button', onclick: () => { void room.setVideoEnabled(false); } }, icon('camera-off'), 'Audio-only'), link(upgradeHref, 'Use the HD relay', true),
-              dismiss(() => { dismissedMeshTip = true; noticeSig = ''; update(room.snapshot()); })))] : []),
+          ...(snap.notice ? [el('div.tr-toast', { role: 'status', dataset: { tone: 'warn' } },
+            el('span', icon('camera-off'), el('span', snap.notice.message)))] : []),
+          ...(snap.sfuStopped ? [el('div.tr-toast', { role: 'status', dataset: { tone: 'warn' } },
+            el('span', icon('cloud'), el('span', snap.sfuStopped === 'usage'
+              ? 'This page’s SFU allowance is used up for this month, so the call went back to direct connections.'
+              : 'The page’s SFU stopped answering, so the call went back to direct connections.')))] : []),
+          ...(showLinkTip ? [el('div.tr-toast', { role: 'status', dataset: { tone: 'warn' } },
+            el('span', icon('cloud'), el('span', `${failedCount === 1 ? 'A direct connection to someone' : 'Direct connections to some people'} could not be made, even through TURN. Captions, notes and chat still reach everyone.`)),
+            el('div.tr-acts', dismiss(() => { dismissedConnectivityTip = true; noticeSig = ''; update(room.snapshot()); })))] : []),
           ...[...audioConsentPrompts.values()].map(req => el('div.tr-toast', { role: 'alert', dataset: { tone: 'ask' } },
             el('span', icon('mic'), el('span', el('b', `${room.labelFor(req.agentKey, { handle: req.handle })} wants to hear the call. `), 'It reads captions now; allowing audio lets it listen live.')),
             el('div.tr-acts',
@@ -536,7 +529,7 @@ export async function mountCallRoom({
         keep.add(peer.peerId);
         const t = tileFor(peer.peerId);
         paintTile(t, { stream: peer.stream, key: peer.peerId, name: peer.displayName,
-          label: `${peer.displayName}${peer.muted ? ' · Muted' : ''}${peer.mediaAvailable ? '' : ' · Relay (no video)'}`,
+          label: `${peer.displayName}${peer.muted ? ' · Muted' : ''}${peer.transportKind === 'failed' ? ' · No direct connection' : peer.mediaAvailable ? '' : ' · Connecting'}`,
           speaking: peer.speaking, muted: peer.muted, showVideo: Boolean(peer.stream) && (peer.cameraOn || peer.screenSharing) && peer.mediaAvailable });
         order.push(t.tile);
       }

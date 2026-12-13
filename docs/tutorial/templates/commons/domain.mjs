@@ -11,7 +11,7 @@ import { defineApplication, defineCommand, defineQuery } from '@chronolog/peer-s
  *   device): `/home/ada` is the home of whoever is the user `ada` there. Claiming a home takes
  *   that user in the same fact; the drive keeps only what a home has besides its owner.
  * - `wall`: short messages everyone sees, newest first.
- * - live presence: ephemeral `os.presence/v1` signals over `session.signals` (zero log writes).
+ * - who is around: the page's one presence (`session.presence`, each device's `who`; zero log writes).
  */
 const driveSource = `
 import { vfsComponent } from 'chronolog/vfs';

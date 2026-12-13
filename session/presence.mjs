@@ -1,0 +1,96 @@
+// One presence per page: Chronolog's `app.presence`, as the page session serves it
+// (`session.presence`). Each device publishes one signed state of at most 1 KiB, which Chronolog
+// republishes before its TTL lapses and withdraws when the session closes; every other member keeps
+// the latest unexpired state of each device, with the signal topics it joined (the shared windows
+// it has open) and its links. Nothing here sends a heartbeat or a ping, and nothing writes the log.
+//
+// A page's parts each own one section of the device's state and set only that section:
+//
+//   who       { label, kind: 'human' | 'agent' }                      the desktop, chat, any page
+//   activity  { phase, path?, summary? }                               what the person or agent is doing
+//   call      { id, mode, sfu? }                                       the call room (kit media/call-room.mjs)
+//   agent     { handle, bio, capabilities, isPrimary, ..., workers }   agent workers (kit helpers/agent-requests.mjs)
+//
+// `pagePresence` is the one instance per session that merges them. The kit's
+// helpers/presence.mjs reads what peers published (untrusted: every field is checked) for each
+// "who is here" view.
+//
+// Two tabs of one browser profile are one device (they share its key): the device's presence is
+// whichever tab published last, and a tab does not see its sibling in the list.
+
+export const PRESENCE_SECTIONS = Object.freeze(['who', 'activity', 'call', 'agent']);
+/** Chronolog's bound on one device's presence state, in bytes of its JSON. */
+export const MAX_PRESENCE_STATE_BYTES = 1024;
+
+const instances = new WeakMap();
+const presenceError = (code, message) => Object.assign(Error(message), { code });
+// A log application session names its key `publicKeyHex` (its `identity.publicKey` is bytes); a page session `identity.publicKey`
+const selfOf = session => typeof session?.publicKeyHex === 'string' ? session.publicKeyHex
+  : typeof session?.identity?.publicKey === 'string' ? session.identity.publicKey : '';
+
+/**
+ * The page's presence for a log application `session` (one per session, however often it is asked for):
+ * `set(section, value)` replaces this device's section (null removes it) and publishes the merged
+ * state; `entries()`/`online()` are the other devices; `onChange(fn)` hears every change.
+ * Without `session.presence` it is unavailable: the lists stay empty and `set` refuses.
+ */
+export function pagePresence(session) {
+  const source = session?.presence;
+  // Already the page's presence (a page session wrapped again)
+  if (typeof source?.section === 'function') return source;
+  if (!source || typeof source.set !== 'function' || typeof source.list !== 'function') {
+    return Object.freeze({
+      available: false, self: selfOf(session), ttlMs: null,
+      entries: () => [], online: () => [], get: () => undefined, section: () => null, fits: () => false, onChange: () => () => {},
+      set: () => Promise.reject(presenceError('PRESENCE_UNAVAILABLE', 'This session has no presence: it is not a page log session')),
+    });
+  }
+  const existing = instances.get(source);
+  if (existing) return existing;
+  const sections = new Map();
+  let publishing = null;
+  const state = (map = sections) => map.size ? Object.fromEntries([...map].sort(([a], [b]) => a < b ? -1 : 1)) : null;
+  const bytesWith = (section, value) => {
+    const next = new Map(sections);
+    if (value === null || value === undefined) next.delete(section); else next.set(section, value);
+    return new TextEncoder().encode(JSON.stringify(state(next))).byteLength;
+  };
+  const publish = () => {
+    // Coalesce the sections set in one turn into one signed frame
+    publishing ??= Promise.resolve().then(() => { publishing = null; return source.set(state()); });
+    return publishing;
+  };
+  const self = selfOf(session);
+  const presence = Object.freeze({
+    available: true,
+    self,
+    get ttlMs() { return source.ttlMs ?? null; },
+    /** Replace this device's `section` (null removes it) and publish. */
+    set(section, value) {
+      if (!PRESENCE_SECTIONS.includes(section)) return Promise.reject(presenceError('PRESENCE_SECTION_UNKNOWN', `Unknown presence section "${section}"`));
+      const bytes = bytesWith(section, value);
+      if (bytes > MAX_PRESENCE_STATE_BYTES) {
+        return Promise.reject(presenceError('PRESENCE_STATE_TOO_LARGE', `This device's presence would be ${bytes} bytes; Chronolog carries at most ${MAX_PRESENCE_STATE_BYTES}. Shorten the "${section}" section.`));
+      }
+      if (value === null || value === undefined) sections.delete(section); else sections.set(section, value);
+      return publish();
+    },
+    /** Whether this device's state would stay within Chronolog's 1 KiB with `section` set to `value`. */
+    fits: (section, value) => PRESENCE_SECTIONS.includes(section) && bytesWith(section, value) <= MAX_PRESENCE_STATE_BYTES,
+    /** This device's own section, as last set here. */
+    section: name => sections.get(name) ?? null,
+    /** Every other device's latest unexpired presence (offline ones until they expire). */
+    entries: () => source.list().filter(entry => entry.device !== self),
+    /** Online devices other than this one. */
+    online: () => source.list().filter(entry => entry.online && entry.device !== self),
+    get: device => source.get?.(device),
+    onChange(listener) {
+      // Listening takes part: this device publishes (an empty state at least) and hears the others
+      source.start?.();
+      return source.onChange(() => { try { listener(presence.entries()); } catch { /* A listener's failure is its own */ } });
+    },
+  });
+  instances.set(source, presence);
+  return presence;
+}
+

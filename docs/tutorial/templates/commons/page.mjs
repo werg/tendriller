@@ -6,6 +6,7 @@ import { createLiveView } from '@chronolog/peer-session/browser';
 import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
 import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
 import { untilLocalOpen } from '@tendriller/kit/helpers/page-element';
+import { presencePeople } from '@tendriller/kit/helpers/presence';
 
 const $ = id => document.getElementById(id);
 const node = (tag, props = {}, ...children) => {
@@ -13,8 +14,6 @@ const node = (tag, props = {}, ...children) => {
   el.append(...children.filter(c => c !== null && c !== undefined));
   return el;
 };
-const PRESENCE_EVERY_MS = 45_000;
-const PRESENCE_TTL_MS = 100_000;
 const FILE_NAME = /^[A-Za-z0-9._-]{1,120}$/;
 const HOME_NAME = /^[a-z][a-z0-9-]{1,30}$/;
 const COMMONS = 'commons';
@@ -86,8 +85,6 @@ async function boot() {
     return null;
   };
   // Live ephemeral presence over session.signals (zero log writes!)
-  const presenceId = crypto.randomUUID();
-  const livePresence = new Map();
   const stored = (key, fallback) => { try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; } };
   // The commands this browser ran, by operation id: shown while they run, and with their text
   // where the machine keeps only results
@@ -279,11 +276,8 @@ async function boot() {
   function render() {
     showProcesses(data.processes, member);
     showStatus();
-    const now = Date.now();
-    for (const [k, { at }] of livePresence) {
-      if (now - at > PRESENCE_TTL_MS) livePresence.delete(k);
-    }
-    const online = new Set([...livePresence.values()].map(peer => peer.label));
+    // Who is around: the page's one presence (each device's `who`), never a heartbeat of its own
+    const online = new Set(presencePeople(session.presence.entries()).map(peer => peer.label).filter(Boolean));
     if (myName && document.visibilityState === 'visible') online.add(myName);
     $('online-count').textContent = `· ${online.size} around now`;
     const people = data.homes.slice().sort((a, b) => Number(online.has(b.name)) - Number(online.has(a.name)) || a.name.localeCompare(b.name));
@@ -522,44 +516,11 @@ async function boot() {
     render();
   }).catch(() => {});
 
-  // Who is around: ephemeral peer signals over session.signals (zero log writes!).
-  const watch = new AbortController();
-  if (session.signals?.available) void (async () => {
-    try {
-      for await (const {payload} of session.signals.subscribe({topics:['os-presence'], signal:watch.signal})) {
-        if (payload?.format !== 'os.presence/v1' || !payload.label) continue;
-        const id = payload.from ?? payload.actor ?? payload.label, now = Date.now();
-        if (id === presenceId) continue;
-        const joined = now - (livePresence.get(id)?.at ?? 0) > PRESENCE_TTL_MS;
-        if (payload.phase === 'offline') livePresence.delete(id);
-        else {
-          livePresence.set(id, {label:payload.label, at:now});
-          if (joined) announce();
-        }
-        render();
-      }
-    } catch { /* Presence is best-effort while offline. */ }
-  })();
-  function announce(phase = 'active') {
-    if (!myName || (phase !== 'offline' && document.visibilityState !== 'visible')) return;
-    livePresence.set(presenceId, {label:myName, at:Date.now()});
-    if (session.signals?.send) {
-      void session.signals.send('os-presence', {
-        format: 'os.presence/v1',
-        actor: myPrincipal ?? myName,
-        from: presenceId,
-        label: myName,
-        kind: 'human',
-        phase,
-        updatedAtMs: Date.now(),
-      }, { bestEffort: true }).catch(() => {});
-    }
-  };
-  const heartbeat = setInterval(() => {
-    if ([...livePresence].some(([id, peer]) => id !== presenceId && Date.now() - peer.at <= PRESENCE_TTL_MS)) announce();
-  }, PRESENCE_EVERY_MS);
-  window.addEventListener('focus', () => announce());
-  window.addEventListener('pagehide', () => { clearInterval(heartbeat); announce('offline'); watch.abort(); }, { capture: true, once: true });
+  // This device's home name in the page's presence; Chronolog republishes it while the page is open
+  function announce() {
+    if (myName) void session.presence.set('who', { label: myName, kind: 'human' }).catch(() => {});
+  }
+  session.presence.onChange(() => render());
   announce();
   $('claim').addEventListener('submit', async event => {
     event.preventDefault();

@@ -1,5 +1,5 @@
 // Explicit, supervised bridge from one already-owned page to an operator-approved HTTPS host.
-import { createHash, createHmac, randomUUID } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -91,7 +91,7 @@ export async function runSignedWebhook(session, {
       // Let the shared consumer rescan on EVENT_CURSOR_STALE. Preserve skipped
       // baseline, settled and accepted-but-not-receipted IDs across every scan.
       onReady({ signal: connection }) {
-        if (!init) presence = announceAgentPresence(session, { consumerId, runId: randomUUID(), role: 'conversation',
+        if (!init) presence = announceAgentPresence(session, { consumerId, role: 'conversation',
           topics: ['chat'], route: 'signed-webhook', signal: connection });
       },
       async commitBatch(batch, { signal: batchSignal }) {

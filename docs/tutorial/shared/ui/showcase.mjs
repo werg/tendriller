@@ -36,12 +36,11 @@ const card = item => ({
 
 // ─────────────────────────────────────────────── in-memory session + simulated agent
 function createGallerySession() {
-  const subs = new Set(), statusListeners = new Set(), changeListeners = new Set();
-  let latestPresence = null, seq = 0;
+  const subs = new Set(), statusListeners = new Set(), changeListeners = new Set(), presenceListeners = new Set();
+  let agentEntry = null, seq = 0;
   const status = { canAuthor: true, phase: 'ready', database: 'ready', connectedPeers: 1, pendingOperations: 0, materializationError: null, extensions: { history: 'current' } };
   const emit = (topic, payload, authorId) => {
     const frame = { topic, payload, authorId, sessionId: 's-' + authorId.slice(0, 6), sequence: ++seq, issuedAtMs: Date.now(), expiresAtMs: Date.now() + 60_000 };
-    if (topic === 'agent/presence') latestPresence = frame;
     for (const s of subs) if (s.topics.includes(topic)) s.push(frame);
   };
   const feed = { messages: [], activity: [], rooms: {}, receipts: {} };
@@ -58,12 +57,18 @@ function createGallerySession() {
       if (agentOnline && input.to?.includes(AGENT)) answer(input, operationId);
       return { operationId, materialized: async () => ({ outcome: 'applied' }) };
     },
+    // The page's presence (as a page session serves it): the simulated agent's device and its card
+    presence: {
+      available: true, self: ME, ttlMs: 30_000,
+      async set() {}, section: () => null, fits: () => true, get: device => (agentEntry?.device === device ? agentEntry : undefined),
+      entries: () => (agentEntry ? [agentEntry] : []), online: () => (agentEntry?.online ? [agentEntry] : []),
+      onChange(fn) { presenceListeners.add(fn); return () => presenceListeners.delete(fn); },
+    },
     signals: {
-      async send(topic, payload) { emit(topic, payload, ME); if (topic === 'agent/presence/ping' && agentOnline) announce(); },
-      subscribe({ topics = [], includeLatest, signal } = {}) {
+      async send(topic, payload) { emit(topic, payload, ME); },
+      subscribe({ topics = [], signal } = {}) {
         const queue = [], waiters = [];
         const sub = { topics, push: frame => (waiters.length ? waiters.shift()({ value: frame, done: false }) : queue.push(frame)) };
-        if (includeLatest && latestPresence && topics.includes('agent/presence')) queue.push(latestPresence);
         subs.add(sub);
         signal?.addEventListener('abort', () => { subs.delete(sub); for (const w of waiters.splice(0)) w({ done: true }); }, { once: true });
         return { [Symbol.asyncIterator]: () => ({ next: () => (queue.length ? Promise.resolve({ value: queue.shift(), done: false }) : signal?.aborted ? Promise.resolve({ done: true }) : new Promise(r => waiters.push(r))) }) };
@@ -71,9 +76,13 @@ function createGallerySession() {
     },
   };
   // The simulated agent: what `tendril agent run` or an LLM agent would answer.
-  let agentOnline = params.get('agent') !== 'off', beat, replies = 0;
-  const announce = () => emit('agent/presence', { consumerId: 'pantry', runId: 'r1', role: 'agent', topics: ['chat'], state: agentOnline ? 'listening' : 'stopped',
-    handle: 'pantry-helper', bio: 'Knows what is in the pantry', capabilities: ['chat', 'suggest'], isPrimary: true, startedAtMs: now, atMs: Date.now() }, AGENT);
+  let agentOnline = params.get('agent') !== 'off', replies = 0;
+  const announce = () => {
+    agentEntry = { device: AGENT, online: true, topics: [], links: [], issuedAtMs: Date.now(), expiresAtMs: Date.now() + 30_000,
+      state: { agent: { handle: 'pantry-helper', bio: 'Knows what is in the pantry', capabilities: ['chat', 'suggest'], isPrimary: true,
+        workers: [{ consumerId: 'pantry', role: 'agent', topics: ['chat'], state: agentOnline ? 'listening' : 'stopped', startedAtMs: now }] } } };
+    for (const fn of presenceListeners) fn(session.presence.entries());
+  };
   const answer = (input, operationId) => {
     const { suggest } = JSON.parse(input.data);
     const name = String(suggest.context?.values?.name ?? suggest.context?.name ?? suggest.partial ?? '').toLowerCase();
@@ -92,7 +101,7 @@ function createGallerySession() {
       else { feed.activity.push({ author: AGENT, operationId: crypto.randomUUID(), channel: 'chat', room: 'suggest', text: reply, inReplyTo: { author: ME, operationId } }); for (const fn of changeListeners) fn(); }
     }, 650);
   };
-  const setAgent = on => { agentOnline = on; announce(); clearInterval(beat); if (on) beat = setInterval(announce, 10_000); };
+  const setAgent = on => { agentOnline = on; announce(); };
   queueMicrotask(() => setAgent(agentOnline));
   return { session, setAgent, get agentOnline() { return agentOnline; } };
 }

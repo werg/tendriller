@@ -57,7 +57,7 @@ export async function runRequestWorker(session, {
       topics: ['agent/message'], signal: lifetime,
       loadCursor: () => state.cursor,
       onReady({ signal: observationSignal }) {
-        presence = announceAgentPresence(session, { ...card, consumerId, runId,
+        presence = announceAgentPresence(session, { ...card, consumerId,
           role: 'request-worker', topics: selectedTopics, signal: observationSignal });
       },
       async commitBatch(batch, { signal: batchSignal }) {

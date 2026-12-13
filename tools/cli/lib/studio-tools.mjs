@@ -4,7 +4,7 @@
  *
  * Connects external agents directly into the multiplayer browser workspace:
  * - `page_vfs_read` / `page_vfs_tree` / `page_vfs_write`: direct VFS I/O (zero shell spawn)
- * - `page_presence_announce`: ephemeral `os.presence/v1` status pills over `session.signals`
+ * - `page_presence_announce`: what the agent is doing, in its device's presence (`session.presence`)
  * - `page_proposal_create` / `page_proposal_list` / `page_proposal_decide`:
  *   branch-staged edits -> `/pkg/tendril-build` Oxc Wasm compile -> colored unified diff +
  *   sandboxed preview HTML -> live review card in every connected browser tab for 1-click Accept.
@@ -45,19 +45,18 @@ export const studioTools = [
   ),
   tool(
     'page_presence_announce',
-    'Broadcast an ephemeral os.presence/v1 agent status pill into connected browsers via session.signals (0 log facts).',
+    'Show what this agent is doing in the page\'s presence (the people list of every open browser); signed, republished while the agent is connected, 0 log facts.',
     {
       phase: oneOf('idle', 'reading', 'editing', 'compiling', 'ready', 'accepted', 'rejected', 'focused'),
       label: str(64),
-      summary: str(160),
+      summary: str(128),
       targetPath: vfsPath,
-      ttlMs: { type: 'integer', minimum: 1000, maximum: 120000 },
     },
     ['phase'],
   ),
   tool(
     'page_proposal_create',
-    'Stage an agentic app edit under /shared/proposals/<id>, compile it with /pkg/tendril-build (Oxc Wasm), emit live os.presence/v1 signals, and open a live review card (diff + preview iframe) in connected browsers for 1-click Accept & Hot-Publish.',
+    'Stage an agentic app edit under /shared/proposals/<id>, compile it with /pkg/tendril-build (Oxc Wasm), show its progress in the page presence, and open a live review card (diff + preview iframe) in connected browsers for 1-click Accept & Hot-Publish.',
     {
       title: str(160),
       summary: str(500),
@@ -224,21 +223,13 @@ async function writeVfsFile(session, path, text, { vfsTopic = 'vfs', domain = 'o
   return op.materialized();
 }
 
-async function sendPresence(session, { phase, label = 'MCP Agent', summary = '', targetPath = null, ttlMs = 30_000 }) {
-  if (!session.signals?.send) return false;
-  const { makePresenceSignal } = await import('@tendriller/core/view-protocol');
-  const from = typeof session.identity?.publicKey === 'string'
-    ? `agent-${session.identity.publicKey.slice(0, 10)}`
-    : 'mcp-agent';
-  const payload = makePresenceSignal({
-    from,
-    label,
-    kind: 'agent',
-    phase,
-    path: targetPath,
-    summary,
-  });
-  await session.signals.send('os-presence', payload, { ttlMs }).catch(() => {});
+/** Set this agent device's `who` and `activity` presence sections (the page session's one presence). */
+async function sendPresence(session, { phase, label = 'MCP Agent', summary = '', targetPath = null }) {
+  if (session.presence?.available !== true || typeof session.presence.section !== 'function') return false;
+  await Promise.all([
+    session.presence.set('who', { label: String(label).slice(0, 64), kind: 'agent' }),
+    session.presence.set('activity', { phase, ...(targetPath ? { path: targetPath } : {}), ...(summary ? { summary: String(summary).slice(0, 128) } : {}) }),
+  ]).catch(() => {});
   return true;
 }
 

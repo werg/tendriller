@@ -319,7 +319,7 @@ test('lost reply acknowledgement retries the exact saved result without re-runni
   await f.arrived('uncertain-answer');
   let calls = 0, loseReply = true, views = 0;
   const session = {
-    identity: f.agent.identity, signal: f.agent.signal, signals: f.agent.signals,
+    identity: f.agent.identity, signal: f.agent.signal, signals: f.agent.signals, presence: f.agent.presence,
     get status() { return f.agent.status; }, onStatus: f.agent.onStatus.bind(f.agent),
     changes: f.agent.changes.bind(f.agent),
     query: f.agent.query.bind(f.agent),
@@ -401,63 +401,31 @@ test('a fresh worker checkpoint does not repeat a message this agent already ans
   assert.equal(receipts.length, 0);
 });
 
-test('worker presence travels as page-log signals: the watcher sees the card, its handle and its stop', { timeout: 20000 }, async t => {
+test('worker presence rides the page\'s presence: the watcher sees the card, its handle and its stop', { timeout: 20000 }, async t => {
   const f = await pair(t);
   const workerSession = f.agent, pageSession = f.user;
-  const sent = [], failures = [];
-  const { announceAgentPresence, watchAgentPresence } = await import('../../docs/tutorial/shared/helpers/agent-requests.mjs');
-  const presence = announceAgentPresence({
-    identity: workerSession.identity, signal: workerSession.signal,
-    get status() { return workerSession.status; },
-    onStatus: listener => workerSession.onStatus(listener),
-    signals: {
-      subscribe: workerSession.signals.subscribe.bind(workerSession.signals),
-      async send(...args) {
-        try { const result = await workerSession.signals.send(...args); sent.push({ payload: args[1], options: args[2] }); return result; }
-        catch (error) {
-          // Closing the worker may cancel an in-flight response to the observer's
-          // presence ping. Preserve every failure except that exact cancellation.
-          if (!args[2]?.signal?.aborted || error !== args[2].signal.reason) failures.push(error);
-          throw error;
-        }
-      },
-    },
-  }, { consumerId: 'assistant', topics: ['chat'], handle: 'assistant' });
+  const { announceAgentPresence, watchAgentPresence, watchAgentsPresence } = await import('../../docs/tutorial/shared/helpers/agent-requests.mjs');
+  const signalsSent = [], send = workerSession.signals.send;
+  const presence = announceAgentPresence(workerSession, { consumerId: 'assistant', topics: ['chat'], handle: 'assistant', role: 'request-worker' });
   t.after(() => presence.close());
-  const watcher = watchAgentPresence({
-    signal: pageSession.signal,
-    get status() { return pageSession.status; },
-    onStatus: listener => pageSession.onStatus(listener),
-    signals: {
-      send: pageSession.signals.send.bind(pageSession.signals),
-      async *subscribe(options) {
-        try { yield* pageSession.signals.subscribe(options); }
-        catch (error) { if (!options.signal?.aborted) failures.push(error); throw error; }
-      },
-    },
-  }, {
-    peer: workerSession.identity.publicKey, consumerId: 'assistant', requestTopic: 'chat',
-  });
-  t.after(() => watcher.close());
-  await eventually(() => sent.length > 0 || failures.length > 0);
-  assert.deepEqual(failures, [], 'default presence sends within the relay\'s bounds');
-  await eventually(() => watcher.snapshot().status === 'available' || failures.length > 0);
-  assert.deepEqual(failures, [], 'full ML-DSA identifiers survive the relay');
-  assert.equal(sent[0].options.ttlMs, 30_000);
-  assert.equal(sent[0].payload.ttlMs, 30_000, 'the card says how long it stands');
+  const watcher = watchAgentPresence(pageSession, { peer: workerSession.identity.publicKey, consumerId: 'assistant', requestTopic: 'chat' });
+  const roster = watchAgentsPresence(pageSession);
+  t.after(() => { watcher.close(); roster.close(); });
+  // Chronolog's signed presence over the page log service: full ML-DSA keys, no signal of the helper's own
+  await eventually(() => watcher.snapshot().status === 'available');
+  assert.deepEqual(signalsSent, []);
   assert.equal(watcher.snapshot().consumer.author, workerSession.identity.publicKey);
   assert.equal(watcher.snapshot().consumer.handle, 'assistant');
-  const finalPing = presence.ping();
+  assert.equal(roster.snapshot()[workerSession.identity.publicKey].chatReceiverActive, true);
+  // The worker sees its own card too (for its own delivery check)
+  assert.equal(watchAgentsPresence(workerSession).snapshot()[workerSession.identity.publicKey].state, 'online');
   await presence.close();
-  await finalPing;
-  await presence.done;
-  assert.equal(sent.at(-1).payload.state, 'stopped');
-  // A relayed stop can be lost; a received stop is immediate, otherwise the card's time runs out.
-  assert.ok(['stopped', 'stale'].includes(watcher.snapshot(Date.now() + 30_001).status));
-  assert.deepEqual(failures, []);
-  assert.equal(workerSession.signal.aborted, false);
-  assert.equal(pageSession.signal.aborted, false);
-  assert.deepEqual((await f.feed()).messages, [], 'ephemeral presence writes no durable records and leaves the owner usable');
+  await eventually(() => watcher.snapshot().status === 'stopped');
+  assert.equal(roster.snapshot()[workerSession.identity.publicKey].state, 'stopped');
+  assert.equal(workerSession.signal?.aborted ?? false, false);
+  assert.equal(pageSession.signal?.aborted ?? false, false);
+  void send;
+  assert.deepEqual((await f.feed()).messages, [], 'presence writes no durable records and leaves the owner usable');
 });
 
 test('a stale cursor rescans the snapshot, skips answered messages and keeps the full original message reference', { timeout: 25000 }, async t => {

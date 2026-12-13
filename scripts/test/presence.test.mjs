@@ -1,0 +1,112 @@
+// The page's one presence (core session/presence.mjs) and the kit's adapters over it
+// (helpers/presence.mjs): each "who is here" view reads its section of the devices' states.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { MAX_PRESENCE_STATE_BYTES, pagePresence } from '../../session/presence.mjs';
+import { agentCardOf, callParticipants, presenceAgents, presenceOf, presencePeople, presenceViewers } from '../../docs/tutorial/shared/helpers/presence.mjs';
+import { presenceNetwork } from './presence-fixture.mjs';
+
+const entry = (device, state, extra = {}) => ({ device, online: true, state, topics: [], links: [], issuedAtMs: 1, expiresAtMs: 2, ...extra });
+
+test('pagePresence merges sections into one coalesced state, refuses unknown sections and states past 1 KiB', async () => {
+  const net = presenceNetwork();
+  const raw = net.raw('me');
+  const presence = pagePresence({ publicKeyHex: 'me', presence: raw });
+  assert.equal(pagePresence({ publicKeyHex: 'me', presence: raw }), presence, 'one presence per session');
+  assert.equal(pagePresence({ presence }), presence, 'a page session wrapped again keeps it');
+  assert.equal(presence.self, 'me');
+
+  // Two sections set in one turn go out as one frame
+  await Promise.all([presence.set('who', { label: 'Avery' }), presence.set('activity', { phase: 'editing', path: '/notes.md' })]);
+  assert.deepEqual(raw.sets, [{ activity: { phase: 'editing', path: '/notes.md' }, who: { label: 'Avery' } }]);
+  await presence.set('activity', null);
+  assert.deepEqual(raw.sets.at(-1), { who: { label: 'Avery' } });
+  assert.deepEqual(presence.section('who'), { label: 'Avery' });
+  await presence.set('who', null);
+  assert.equal(raw.sets.at(-1), null, 'no sections publish an empty state');
+
+  await assert.rejects(presence.set('mood', 'happy'), { code: 'PRESENCE_SECTION_UNKNOWN' });
+  const big = { label: 'x'.repeat(MAX_PRESENCE_STATE_BYTES) };
+  assert.equal(presence.fits('who', big), false);
+  assert.equal(presence.fits('who', { label: 'ok' }), true);
+  await assert.rejects(presence.set('who', big), { code: 'PRESENCE_STATE_TOO_LARGE' });
+  assert.equal(raw.sets.length, 3, 'a refused section publishes nothing');
+
+  // The others' entries, never this device's own
+  await net.presence('bob').set('who', { label: 'Bob' });
+  assert.deepEqual(presence.entries().map(item => item.device), ['bob']);
+  const heard = [];
+  const off = presence.onChange(list => heard.push(list.map(item => item.device)));
+  net.offline('bob');
+  assert.deepEqual(heard, [['bob']]);
+  assert.deepEqual(presence.online(), []);
+  off();
+
+  const none = pagePresence({ publicKeyHex: 'x' });
+  assert.equal(none.available, false);
+  assert.equal(presenceOf({ presence: none }), null);
+  await assert.rejects(none.set('who', {}), { code: 'PRESENCE_UNAVAILABLE' });
+});
+
+test('presencePeople lists the online devices newest first with checked labels and activity', () => {
+  const people = presencePeople([
+    entry('a', { who: { label: 'Avery' }, activity: { phase: 'editing', path: '/a.md', summary: 'fixing typos' } }, { issuedAtMs: 5, topics: ['window:/a.md'] }),
+    entry('b', { who: { label: 'x'.repeat(65) }, agent: { handle: 'scribe', workers: [] } }, { issuedAtMs: 9 }),
+    entry('c', { who: { label: 'Gone' } }, { online: false }),
+    entry('d', null, { issuedAtMs: 3 }),
+  ]);
+  assert.deepEqual(people.map(p => [p.device, p.kind, p.label, p.phase]), [
+    ['b', 'agent', '@scribe', 'online'],
+    ['a', 'human', 'Avery', 'editing'],
+    ['d', 'human', null, 'online'],
+  ]);
+  assert.equal(people[1].path, '/a.md');
+  assert.equal(people[1].summary, 'fixing typos');
+});
+
+test('presenceViewers lists who joined a shared window\'s signal group', () => {
+  const entries = [
+    entry('a', { who: { label: 'A' } }, { topics: ['window:notes', 'window:chat'] }),
+    entry('b', { who: { label: 'B' } }, { topics: ['window:chat'] }),
+    entry('c', { who: { label: 'C' } }, { topics: ['window:notes'], online: false }),
+  ];
+  assert.deepEqual(presenceViewers(entries, 'window:notes').map(p => p.device), ['a']);
+  assert.deepEqual(presenceViewers(entries, 'window:chat').map(p => p.device).sort(), ['a', 'b']);
+  assert.deepEqual(presenceViewers(entries, 'window:other'), []);
+});
+
+test('callParticipants reads the call section of each online device, and a malformed one as absent', () => {
+  const list = callParticipants([
+    entry('b', { call: { id: 'main', mode: 'av', camera: true, muted: true, screen: 'scr-1', speaking: true, saving: true, sfu: { session: 's-1', tracks: ['t-1'] } } }),
+    entry('a', { who: { kind: 'agent' }, call: { id: 'main', mode: 'transcript', handle: 'scribe' } }),
+    entry('c', { call: { id: 'other', mode: 'av' } }),
+    entry('d', { call: { id: 'main', mode: 'lobby' } }),
+    entry('e', { call: { id: 'main', mode: 'av' } }, { online: false }),
+    entry('f', { call: { id: 'main', mode: 'audio', handle: 'Not A Handle', sfu: { session: 's', tracks: 'nope' } } }),
+  ], 'main');
+  assert.deepEqual(list.map(p => p.peerId), ['a', 'b', 'f']);
+  assert.deepEqual(list[0], { peerId: 'a', kind: 'agent', handle: 'scribe', mode: 'transcript', muted: false, cameraOn: false, screenStreamId: null,
+    speaking: false, savingTranscript: false, sfu: null, issuedAtMs: 1 });
+  assert.deepEqual({ ...list[1], sfu: { ...list[1].sfu, tracks: [...list[1].sfu.tracks] } }, { peerId: 'b', kind: 'human', handle: null, mode: 'av', muted: true, cameraOn: true,
+    screenStreamId: 'scr-1', speaking: true, savingTranscript: true, sfu: { session: 's-1', tracks: ['t-1'] }, issuedAtMs: 1 });
+  assert.equal(list[2].handle, null);
+  assert.equal(list[2].sfu, null);
+});
+
+test('agentCardOf checks every field of an agent card, and presenceAgents keeps only valid ones', () => {
+  const worker = { consumerId: 'c1', role: 'reviewer', state: 'listening', topics: ['agent/request'], startedAtMs: 1 };
+  const card = { handle: 'scribe', bio: 'Takes notes', capabilities: ['notes'], isPrimary: true, workers: [worker] };
+  assert.deepEqual(JSON.parse(JSON.stringify(agentCardOf(card))), card);
+  for (const bad of [
+    { ...card, handle: 'Bad Handle' },
+    { ...card, bio: 'x'.repeat(161) },
+    { ...card, workers: [{ ...worker, state: 'sleeping' }] },
+    { ...card, workers: [{ ...worker, topics: [] }] },
+    { ...card, workers: Array.from({ length: 9 }, (_, i) => ({ ...worker, consumerId: `c${i}` })) },
+    { ...card, isPrimary: 'yes' },
+    { ...card, workers: undefined },
+    [],
+  ]) assert.equal(agentCardOf(bad), null, JSON.stringify(bad).slice(0, 80));
+  const agents = presenceAgents([entry('a', { agent: card }), entry('b', { agent: { ...card, handle: '!' } }), entry('c', { who: { label: 'C' } })]);
+  assert.deepEqual(agents.map(agent => agent.device), ['a']);
+});

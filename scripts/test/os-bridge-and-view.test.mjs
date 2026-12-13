@@ -3,16 +3,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   VIEW_PROTOCOL_FORMAT,
-  PRESENCE_SIGNAL_FORMAT,
   computeUnifiedDiff,
   isChronologView,
-  makePresenceSignal,
   parseChronologViewFromOutput,
   validateChronologView,
 } from '../../contract/view-protocol.mjs';
 import { createOsBridge, previewSandbox, withPreviewBaseHref } from '../../session/os-bridge.mjs';
 
-test('chronolog-view/v1 protocol validation, parsing, unified diff, and presence signals', () => {
+test('chronolog-view/v1 protocol validation, parsing and unified diff', () => {
   const doc = {
     format: VIEW_PROTOCOL_FORMAT,
     root: {
@@ -38,11 +36,6 @@ test('chronolog-view/v1 protocol validation, parsing, unified diff, and presence
 
   const extracted = parseChronologViewFromOutput(`log line 1\n${JSON.stringify(doc)}\n`);
   assert.equal(extracted?.format, VIEW_PROTOCOL_FORMAT);
-
-  const sig = makePresenceSignal({ from: 'agent-1', label: 'Agent', kind: 'agent', phase: 'building', path: '/shared/app/page.tsx' });
-  assert.equal(sig.format, PRESENCE_SIGNAL_FORMAT);
-  assert.equal(sig.kind, 'agent');
-  assert.equal(sig.phase, 'building');
 });
 
 /** Apply a computeUnifiedDiff patch to `before` (checking every context and removed line). */

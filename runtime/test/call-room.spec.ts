@@ -166,8 +166,23 @@ test.beforeAll(async () => {
     const stop = new AbortController();
     const aliceSignals = makeSignals(aliceKey);
     const bobSignals = makeSignals(bobKey);
-    const scribeSignals = makeSignals(scribeKey);
-    const coachSignals = makeSignals(coachKey);
+    // The page's presence (core session/presence.mjs): the others' states, with a \`call\` section while in the call
+    const presenceEntries = new Map(), presenceListeners = new Set(), ownSections = new Map();
+    const announce = (device, state) => {
+      if (state) presenceEntries.set(device, { device, online: true, state, topics: [], links: [], issuedAtMs: Date.now(), expiresAtMs: Date.now() + 30_000 });
+      else presenceEntries.delete(device);
+      for (const fn of presenceListeners) fn([...presenceEntries.values()]);
+    };
+    const presence = {
+      available: true, self: aliceKey, ttlMs: 30_000,
+      async set(section, value) { if (value == null) ownSections.delete(section); else ownSections.set(section, value); },
+      section: name => ownSections.get(name) ?? null,
+      fits: () => true,
+      entries: () => [...presenceEntries.values()],
+      online: () => [...presenceEntries.values()],
+      get: device => presenceEntries.get(device),
+      onChange(fn) { presenceListeners.add(fn); return () => presenceListeners.delete(fn); },
+    };
     window.commands = [];
     window.bobReceivedData = [];
     window.bobReceivedTracks = 0;
@@ -196,6 +211,9 @@ test.beforeAll(async () => {
         peers: () => [bobPeerHandle],
         getPeer: id => (id === bobKey ? bobPeerHandle : undefined),
         onPeer(fn) { fn({ type: 'connected', peer: bobPeerHandle }); return () => {}; },
+        // Bob's link is already open: holding it resolves at once
+        async connect() {},
+        release() {},
       },
     };
     const sensorListeners = new Map();
@@ -219,6 +237,7 @@ test.beforeAll(async () => {
       identity: { publicKey: aliceKey },
       signal: stop.signal,
       signals: aliceSignals,
+      presence,
       async command(name, input) { window.commands.push({ name, input }); return {}; },
       // The page's members name the speakers: Alice chose a name, Bob did not (anonymous).
       async members() { return [{ principalHex: aliceKey, displayName: 'Alice', capabilities: ['writer'] }, { principalHex: bobKey, capabilities: ['writer'] }]; },
@@ -235,10 +254,10 @@ test.beforeAll(async () => {
     });
     window.ui = ui;
 
-    // Announce Bob + two agents (scribe=transcript, coach=audio) + waiting guest Carol.
-    await bobSignals.send('call/presence', { callId: 'main', everyMs: 5_000, kind: 'human', joined: true, muted: false, cameraOn: true });
-    await scribeSignals.send('call/presence', { callId: 'main', everyMs: 5_000, kind: 'agent', handle: 'scribe', mode: 'transcript', joined: true });
-    await coachSignals.send('call/presence', { callId: 'main', everyMs: 5_000, kind: 'agent', handle: 'coach', mode: 'audio', joined: true });
+    // Bob and two agents (scribe=transcript, coach=audio) are in the call.
+    announce(bobKey, { call: { id: 'main', mode: 'av', muted: false, camera: true } });
+    announce(scribeKey, { who: { kind: 'agent', label: '@scribe' }, call: { id: 'main', mode: 'transcript', handle: 'scribe' } });
+    announce(coachKey, { who: { kind: 'agent', label: '@coach' }, call: { id: 'main', mode: 'audio', handle: 'coach' } });
 
     window.triggerTranscript = async () => {
       await bobSignals.send('call/transcript.final', {
@@ -246,7 +265,7 @@ test.beforeAll(async () => {
         text: 'Hey @scribe, note that we shipped trickle ICE.', startedAtMs: Date.now(), endedAtMs: Date.now() + 1500,
       });
     };
-    window.bobLeaves = () => bobSignals.send('call/presence', { callId: 'main', everyMs: 5_000, kind: 'human', joined: false, mode: 'left' });
+    window.bobLeaves = () => announce(bobKey, null);
     window.tileLabels = () => [...document.querySelectorAll('.tr-tile-label')].map(node => node.textContent);
 
     window.sendWhiteboardBytes = () => {

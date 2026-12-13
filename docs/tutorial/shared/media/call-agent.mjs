@@ -1,20 +1,22 @@
 // High-level native agent API for following a Tendriller video/audio call:
 // - mode: 'transcript' (default) -> zero RTP tracks, exact per-person speaker attribution,
 //   works over direct WebRTC, relay fallback, offline catchup, and multi-agent @handles.
-// - mode: 'audio' (opt-in) -> asks for a direct link to each person in the call (the page's
-//   direct peers, `owner.rtc` of `openNativePage`: Werift in the agent's own process) and receives
-//   their audio once they approve it, exposing per-speaker `.rtp`, `.pcm({ sampleRate })`,
+// - mode: 'audio' (opt-in) -> holds a direct link to each person in the call (the page's peer
+//   mesh, `owner.rtc` of `openNativePage`: Werift in the agent's own process) and receives their
+//   audio once they approve it, exposing per-speaker `.rtp`, `.pcm({ sampleRate })`,
 //   `.utterances({ vad })`, plus `publishAudio()` and `openDataStream()`.
+// The agent is in the call through the page's one presence (its `call` section, read by the room
+// with helpers/presence.mjs `callParticipants`), and reads who else is in it the same way.
 import { callSignalTopics, mergeUtterances } from '../helpers/call-domain.mjs';
 import { parseAddressing, shouldAgentRespond } from '../helpers/agent-requests.mjs';
 import { createRtpAudioPublisher, createRtpAudioReceiver } from './native-audio.mjs';
-import { PRESENCE_EVERY_MS, PRESENCE_TTL_MS, presenceExpiresAt } from './call-presence.mjs';
+import { callParticipants, presenceOf } from '../helpers/presence.mjs';
 import { anonymousLabel, memberLabel } from '../helpers/member-names.mjs';
 
 // A participant who is not (yet) among the page's members re-reads the members at most this often.
 const MEMBERS_REFRESH_EVERY_MS = 5_000;
-// An attempt at a direct link that failed (the person has not approved this agent's audio yet, or
-// their network refuses direct WebRTC) is tried again after this long, as the call room does.
+// An attempt at a direct link that failed (their network refuses direct WebRTC even with TURN) is
+// tried again after this long, as the call room does.
 const DIRECT_RETRY_MS = 15_000;
 
 export function followCall(session, {
@@ -35,20 +37,21 @@ export function followCall(session, {
   if (!session) throw Error('followCall requires an opened Chronolog session');
   if (!['transcript', 'audio'].includes(mode)) throw Error('followCall mode must be "transcript" or "audio"');
   if (mode === 'audio' && typeof rtc?.connect !== 'function') throw Error('followCall mode "audio" needs the page\'s direct peers (rtc: owner.rtc)');
+  const presence = presenceOf(session);
+  if (!presence) throw Error('followCall needs a page session with presence');
 
   const stop = new AbortController();
   const lifetime = AbortSignal.any([stop.signal, signal, session.signal].filter(Boolean));
   const myKey = session.identity?.publicKey ?? '';
 
-  const participants = new Map();
+  let participants = new Map(); // peerId -> callParticipants entry
   const seenUtterances = new Set();
   const liveUtterances = [];
   const audioReceivers = new Map(); // peerId -> receiver
   const directLinks = new Map();    // peerId -> direct peer handle (`rtc.peers()`)
-  const directAttempts = new Map(); // peerId -> { at, pending }
+  const held = new Map();           // peerId -> { pending, failedAt }
   const publishedTracks = [];       // tracks from publishAudio(), sent on every link
   let durableUtterances = [];
-  let presenceTimer = null;
   let offPeers = null;
 
   // Speakers are named by the page's members (`session.members()[].displayName`, the name each
@@ -106,60 +109,36 @@ export function followCall(session, {
     try { onUtterance?.(enriched); } catch {}
   };
 
-  const publishPresence = async (override = {}) => {
-    if (lifetime.aborted || !session.signals) return;
-    if ((session.status?.connectedPeers ?? 0) === 0 && !override.force) return;
-    try {
-      await session.signals.send(callSignalTopics.presence, {
-        callId,
-        kind: 'agent',
-        handle,
-        bio,
-        mode,
-        joined: true,
-        muted: true,
-        cameraOn: false,
-        screenSharing: false,
-        // People in the call ask for a direct link to an audio agent once they approve it
-        direct: mode === 'audio',
-        atMs: Date.now(),
-        everyMs: PRESENCE_EVERY_MS,
-        ...override,
-      }, { ttlMs: PRESENCE_TTL_MS, signal: lifetime });
-    } catch {}
+  // This agent's `call` section (and who it is): set once, republished by Chronolog while the
+  // session is open and withdrawn when it closes
+  void presence.set('who', { label: handle ? `@${handle}` : 'Agent', kind: 'agent' }).catch(() => {});
+  void presence.set('call', { id: callId, mode, ...(handle ? { handle } : {}) }).catch(() => {});
+
+  // Who else is in the call, from the page's presence
+  const readParticipants = async () => {
+    participants = new Map(callParticipants(presence.entries(), callId).map(info => [info.peerId, info]));
+    // A newcomer's name is read before its first utterance is labelled (bounded wait).
+    if ([...participants.keys()].some(key => !membersByKey.has(key.toLowerCase())) && Date.now() - membersReadAt >= MEMBERS_REFRESH_EVERY_MS) {
+      await Promise.race([refreshMembers(), new Promise(resolve => setTimeout(resolve, 2_000).unref?.())]);
+    }
+    connectDirect();
+    try { onRosterChange?.([...participants.values()]); } catch {}
   };
+  const offPresence = presence.onChange(() => { void readParticipants(); });
+  void readParticipants();
 
-  const offStatus = session.onStatus(status => {
-    if ((status?.connectedPeers ?? 0) > 0) void publishPresence();
-  });
-  presenceTimer = setInterval(() => { void publishPresence(); }, PRESENCE_EVERY_MS);
-  presenceTimer.unref?.();
-  void publishPresence();
-
-  // Observe live signals (presence + live utterances).
+  // Observe live utterances.
   const signalLoop = (async () => {
     if (!session.signals) return;
     try {
       for await (const frame of session.signals.subscribe({
-        topics: [callSignalTopics.presence, callSignalTopics.final],
+        topics: [callSignalTopics.final],
         mode: 'all',
         signal: lifetime,
       })) {
         const payload = frame.payload;
         if (!payload || typeof payload !== 'object' || payload.callId !== callId) continue;
-        if (frame.topic === callSignalTopics.presence) {
-          // Our own presence comes back over the same subscription: we are not a participant of ourselves.
-          if (frame.authorId === myKey) continue;
-          if (payload.joined === false) participants.delete(frame.authorId);
-          else {
-            participants.set(frame.authorId, { ...payload, peerId: frame.authorId, receivedAtMs: Date.now() });
-            // A newcomer's name is read before its first utterance is labelled (bounded wait).
-            if (!membersByKey.has(frame.authorId.toLowerCase()) && Date.now() - membersReadAt >= MEMBERS_REFRESH_EVERY_MS) {
-              await Promise.race([refreshMembers(), new Promise(resolve => setTimeout(resolve, 2_000).unref?.())]);
-            }
-          }
-          try { onRosterChange?.([...participants.values()]); } catch {}
-        } else if (frame.topic === callSignalTopics.final && payload.text) {
+        if (frame.topic === callSignalTopics.final && payload.text) {
           deliverUtterance({
             utteranceId: String(payload.utteranceId ?? crypto.randomUUID()),
             callId,
@@ -222,23 +201,26 @@ export function followCall(session, {
       });
     }
   };
-  // Ask for a link to each person in the call whose browser can open one; they connect back once
-  // they approve this agent's audio.
-  const connectDirect = () => {
+  // Hold a link to each person in the call (they send audio once they approve this agent's), and
+  // let it go when they leave.
+  function connectDirect() {
     if (mode !== 'audio' || lifetime.aborted) return;
     const now = Date.now();
+    for (const [peerId, hold] of held) {
+      if (participants.has(peerId) || hold.pending) continue;
+      held.delete(peerId);
+      rtc.release?.(peerId);
+    }
     for (const info of participants.values()) {
       const peerId = info.peerId;
-      if (info.kind === 'agent' || info.direct !== true || info.joined === false || info.mode === 'lobby' || info.mode === 'left') continue;
-      if (now >= presenceExpiresAt(info) || directLinks.has(peerId)) continue;
-      const last = directAttempts.get(peerId);
-      if (last && (last.pending || now - last.at < DIRECT_RETRY_MS)) continue;
-      const attempt = { at: now, pending: true };
-      directAttempts.set(peerId, attempt);
-      void Promise.resolve().then(() => rtc.connect(peerId)).catch(() => {})
-        .finally(() => { attempt.pending = false; attempt.at = Date.now(); });
+      if (info.kind === 'agent') continue;
+      const hold = held.get(peerId);
+      if (hold && (hold.pending || hold.failedAt === null || now - hold.failedAt < DIRECT_RETRY_MS)) continue;
+      const next = { pending: true, failedAt: null };
+      held.set(peerId, next);
+      void Promise.resolve().then(() => rtc.connect(peerId)).then(() => { next.pending = false; }, () => { next.pending = false; next.failedAt = Date.now(); });
     }
-  };
+  }
   let directTimer = null;
   if (mode === 'audio') {
     offPeers = rtc.onPeer(({ type, peer }) => {
@@ -246,7 +228,6 @@ export function followCall(session, {
       // A replaced link's late `disconnected` must not drop its successor.
       else if (directLinks.get(peer.peerId) === peer) {
         directLinks.delete(peer.peerId);
-        directAttempts.delete(peer.peerId);
         audioReceivers.get(peer.peerId)?.close();
         audioReceivers.delete(peer.peerId);
       }
@@ -257,9 +238,7 @@ export function followCall(session, {
 
   return Object.freeze({
     mode,
-    participants: () => [...participants.values()]
-      .filter(info => info.receivedAtMs === undefined || Date.now() < presenceExpiresAt(info))
-      .map(info => ({ ...info, displayName: speakerName(info.peerId) })),
+    participants: () => [...participants.values()].map(info => ({ ...info, displayName: speakerName(info.peerId) })),
     transcript: () => mergeUtterances(durableUtterances, liveUtterances).map(u => ({ ...u, displayName: speakerName(u.author) })),
     /** The label for a key: its page member name, an agent's `@handle`, else "Anonymous · <alias>". */
     labelFor: speakerName,
@@ -295,11 +274,12 @@ export function followCall(session, {
     },
     done: signalLoop,
     async close() {
-      if (presenceTimer) { clearInterval(presenceTimer); presenceTimer = null; }
       if (directTimer) { clearInterval(directTimer); directTimer = null; }
-      await publishPresence({ force: true, joined: false, mode: 'left' });
+      offPresence();
+      await presence.set('call', null).catch(() => {});
+      for (const peerId of held.keys()) rtc?.release?.(peerId);
+      held.clear();
       stop.abort(new Error('CALL_FOLLOWER_CLOSED'));
-      offStatus?.();
       offChanges?.();
       offPeers?.();
       for (const r of audioReceivers.values()) r.close();

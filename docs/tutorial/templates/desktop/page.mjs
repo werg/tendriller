@@ -7,6 +7,7 @@ import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
 import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
 import { openPageStorage } from '@tendriller/kit/helpers/page-storage';
 import { untilLocalOpen } from '@tendriller/kit/helpers/page-element';
+import { presencePeople } from '@tendriller/kit/helpers/presence';
 import { closeDesktopDock, mountDesktopDock } from './dock.mjs';
 import { mountProcessScrubber } from './scrubber.mjs';
 import { mountDesktopShell } from './desktop-shell.mjs';
@@ -400,148 +401,56 @@ const boot = async () => {
   let remotePeerCount = 0;
   let revision;
 
-  // Shared checkpoints carry the same per-tab tag as presence signals.
-  // Count newly observed edits even if ephemeral signals are unavailable.
-  const writers = new Map();
-  const sameProfilePeers = new Map();
-  let signalPeers = [];
-  let observed = false, expiry;
-  const knownPresenceIds = new Set();
-  let presenceChannel;
-  let lastPresenceReplyAt = 0;
+  // Who is here: the page's one presence (`session.presence`, read with the kit's
+  // helpers/presence.mjs). This device publishes who it is and what it is doing; Chronolog
+  // republishes it and withdraws it when the tab closes, so there is no heartbeat here.
+  let people = [];
+  const followed = new Map(); // device -> the window it last focused
 
   function announceSelf(phase = 'online', { path = localFocusedId, summary = '' } = {}) {
     if (!workspaceReady) return;
-    const label = shortWho();
-    os.presence.announce(phase, { label, path, summary });
-    try {
-      presenceChannel?.postMessage({ from: tabId, label, kind: 'human', phase, path, summary, at: Date.now() });
-    } catch {}
+    void session.presence.set('who', { label: shortWho(), kind: 'human' }).catch(() => {});
+    void session.presence.set('activity', { phase, ...(path ? { path: String(path).slice(0, 256) } : {}),
+      ...(summary ? { summary: String(summary).slice(0, 128) } : {}) }).catch(() => {});
   }
 
   function renderPresenceList() {
-    const now = Date.now();
-    const byId = new Map();
-    for (const p of signalPeers) {
-      if (p.phase !== 'offline' && (p.from !== tabId || p.kind === 'agent')) byId.set(p.from, p);
-    }
-    for (const [id, p] of sameProfilePeers) {
-      if (now - p.receivedAt > 65_000) { sameProfilePeers.delete(id); continue; }
-      if (id !== tabId && !byId.has(id)) byId.set(id, p);
-    }
-    const visible = [...byId.values()];
-    if (!visible.length) {
+    if (!people.length) {
       presenceEl.textContent = 'No remote activity yet';
-      return visible;
+      return;
     }
-    presenceEl.replaceChildren(...visible.map(p => {
+    presenceEl.replaceChildren(...people.map(p => {
       const div = document.createElement('div');
       div.className = `presence-pill${p.kind === 'agent' ? ' agent' : ''}`;
-      div.textContent = `${p.kind === 'agent' ? '🤖' : '👤'} ${p.label}: ${p.phase}${p.summary ? ` · ${p.summary}` : ''}`;
+      div.textContent = `${p.kind === 'agent' ? '🤖' : '👤'} ${p.label ?? (p.kind === 'agent' ? 'Agent' : 'Member')}: ${p.phase}${p.summary ? ` · ${p.summary}` : ''}`;
       return div;
     }));
-    return visible;
   }
 
-  function countPeers() {
-    clearTimeout(expiry);
-    const now = Date.now();
-    for (const [id, until] of writers) if (until <= now) writers.delete(id);
-    for (const [id, p] of sameProfilePeers) if (now - p.receivedAt > 65_000) sameProfilePeers.delete(id);
-    const nextExp = [
-      ...writers.values(),
-      ...[...sameProfilePeers.values()].map(p => p.receivedAt + 65_000),
-    ];
-    if (nextExp.length) expiry = setTimeout(countPeers, Math.max(100, Math.min(...nextExp) - now));
-    const visible = renderPresenceList();
-    const count = new Set([...visible.map(p => p.from), ...writers.keys()]).size;
-    if (count !== remotePeerCount) {
-      remotePeerCount = count;
+  function showPeople() {
+    people = presencePeople(session.presence.entries());
+    renderPresenceList();
+    if (people.length !== remotePeerCount) {
+      remotePeerCount = people.length;
       updateRoomPills();
       syncRoomChat();
     }
+    // Follow mode: go to the window someone focused most recently
+    let moved = null;
+    for (const p of people) {
+      if (p.phase === 'focused' && p.path && followed.get(p.device) !== p.path) moved = p;
+      followed.set(p.device, p.phase === 'focused' ? p.path : null);
+    }
+    if (followPeers && moved && localFocusedId !== moved.path) {
+      localFocusedId = moved.path;
+      syncWindows();
+    }
   }
-  function observeWriters(before, after) {
-    if (observed) for (const w of after.list) {
-      const p = w.points?.at(-1);
-      if (p && p.tabId !== tabId && /^[a-f0-9]{8}$/.test(p.tabId) &&
-          !p.id.startsWith('fork-') && before.windows?.[w.id]?.points?.at(-1)?.id !== p.id) {
-        writers.set(p.tabId, Date.now() + 5 * 60000);
-      }
-    }
-    observed = true;
-    countPeers();
-  }
-
-  const replyIfNewPeers = peers => {
-    let sawNew = false;
-    for (const p of peers) {
-      if (p.from && p.from !== tabId && p.phase !== 'offline' && !knownPresenceIds.has(p.from)) {
-        knownPresenceIds.add(p.from);
-        sawNew = true;
-      }
-    }
-    if (sawNew && Date.now() - lastPresenceReplyAt > 2_000) {
-      lastPresenceReplyAt = Date.now();
-      announceSelf('online', { summary: 'in workspace' });
-    }
-  };
 
   function startPresence() {
-    if (presenceChannel) {
-      presenceChannel.onmessage = event => {
-        const msg = event.data;
-        if (!msg || typeof msg.from !== 'string' || msg.from === tabId) return;
-        if (msg.phase === 'offline') {
-          sameProfilePeers.delete(msg.from);
-          knownPresenceIds.delete(msg.from);
-        } else {
-          sameProfilePeers.set(msg.from, { ...msg, receivedAt: Date.now() });
-          replyIfNewPeers([msg]);
-        }
-        countPeers();
-      };
-    }
-
-    // Live human & agent presence via os.presence (session.signals — 0 log facts!)
-    os.presence.subscribe(peers => {
-      signalPeers = peers.filter(p => p.from !== tabId || p.kind === 'agent');
-      for (const id of [...knownPresenceIds]) {
-        if (!signalPeers.some(p => p.from === id) && !sameProfilePeers.has(id)) knownPresenceIds.delete(id);
-      }
-      replyIfNewPeers(signalPeers);
-      countPeers();
-      if (followPeers) {
-        const latestFocus = [...signalPeers]
-          .filter(p => p.phase === 'focused' && p.path)
-          .sort((a, b) => (b.receivedAt ?? 0) - (a.receivedAt ?? 0))[0];
-        if (latestFocus?.path && localFocusedId !== latestFocus.path) {
-          localFocusedId = latestFocus.path;
-          syncWindows();
-        }
-      }
-    }, { ttlMs: 100_000 });
-
-    // Announce presence immediately on boot, heartbeat only while visible peers are around, and clean up on close.
     announceSelf('online', { summary: 'in workspace' });
-    const presenceHeartbeat = setInterval(() => {
-      if ((signalPeers.some(p => p.phase !== 'offline') || sameProfilePeers.size > 0) && document.visibilityState !== 'hidden') {
-        announceSelf('online', { summary: 'in workspace' });
-      }
-    }, 45_000);
-    window.addEventListener('focus', () => announceSelf('online', { summary: 'in workspace' }));
-    let offlineSent = false;
-    const sendOfflineOnce = () => {
-      if (offlineSent) return;
-      offlineSent = true;
-      clearInterval(presenceHeartbeat);
-      announceSelf('offline');
-      presenceChannel?.close?.();
-    };
-    // Fire on beforeunload and in capture phase of pagehide so the signal reaches the worker
-    // BEFORE connectTabWorkerOwner's bubble-phase `pagehide: 'retire'` closes the worker port.
-    window.addEventListener('beforeunload', sendOfflineOnce);
-    window.addEventListener('pagehide', sendOfflineOnce, { capture: true });
+    session.presence.onChange(showPeople);
+    showPeople();
   }
 
   function activeWindowId(all) {
@@ -2019,7 +1928,7 @@ const boot = async () => {
     member = Boolean(session.status?.canAuthor);
     os = createOsBridge(session, {
       topic: OS_TOPIC, procTopic: PROCS_TOPIC, vfsTopic: 'vfs',
-      writeTopics: ['mail', 'sudo'], domain: 'os', actorId: tabId, actorLabel: shortWho(),
+      writeTopics: ['mail', 'sudo'], domain: 'os',
     });
     ({mountTuiBody, mountCanvasBody, mountViewBody} = desktopProcessViews({
       allowOrdered: rebasing.enabled,
@@ -2102,7 +2011,6 @@ const boot = async () => {
     });
     live.subscribe(snap => {
       if (snap?.value) {
-        observeWriters(snapshot.wm,snap.value.wm);
         snapshot = snap.value;
         revision = snap.revision;
         index.record(snapshot.wm?.list);
@@ -2113,9 +2021,6 @@ const boot = async () => {
           localApps.setMergeRecovery(record => gui.reconcileRecovery(record));
           $('open-room-chat').disabled = !window.tendril?.chat?.hasProvider;
           performance.mark('desktop.session-ready');
-          presenceChannel = typeof BroadcastChannel === 'function'
-            ? new BroadcastChannel(`chronolog-os-presence:${configuration.pageId || configuration.applicationId || 'desktop'}`)
-            : null;
           startPresence();
           dock.updateConfiguration(configuration);
           document.removeEventListener('click', queueLaunch, true);

@@ -11,19 +11,15 @@
  *   `signal`, `fork`, `kill`).
  * - `os.buildPreview` / `os.mountPreviewIframe` run in-browser `/pkg/tendril-build` (Oxc Wasm)
  *   and mount sandboxed live previews.
- * - `os.presence` broadcasts and observes `os.presence/v1` human & agent live activity over
- *   `session.signals`.
+ *
+ * Who is active where is the page's one presence (`session.presence`), not part of this bridge.
  */
 
 import { isOsRunModifying } from '@chronolog/wasm-os/browser';
 import { buildPageOnSandbox, publishSandboxBuild } from './sandbox-build.mjs';
 export { shellQuote };
 import { shellQuote } from '../contract/sandbox-tools.mjs';
-import {
-  PRESENCE_SIGNAL_FORMAT,
-  makePresenceSignal,
-  parseChronologViewFromOutput,
-} from '../contract/view-protocol.mjs';
+import { parseChronologViewFromOutput } from '../contract/view-protocol.mjs';
 
 function normalizeVfsPath(raw) {
   let p = String(raw || '/').trim();
@@ -103,9 +99,6 @@ export function createOsBridge(session, {
   vfsTopic = 'vfs',
   writeTopics = [],
   domain = 'os',
-  presenceTopic = 'os-presence',
-  actorId = null,
-  actorLabel = null,
 } = {}) {
   const blobCache = new Map(); // key: `${path}:${size}:${hash}` -> objectUrl
   const activeUrls = new Set();
@@ -737,62 +730,6 @@ export function createOsBridge(session, {
     };
   };
 
-  /** Standardized live human & agent presence over `session.signals` (`os.presence/v1`). */
-  const presencePeers = new Map();
-  const presence = {
-    announce(phase, { kind = 'human', path = null, summary = '', branchId = null, label = null, from = null } = {}) {
-      if (!session.signals?.available) return;
-      const payload = makePresenceSignal({
-        from: from ?? actorId ?? session.publicKeyHex?.slice(0, 12) ?? 'local',
-        label: label ?? actorLabel ?? 'peer',
-        kind,
-        phase,
-        path,
-        summary,
-        branchId,
-      });
-      void session.signals.send(presenceTopic, payload).catch(() => {});
-    },
-    subscribe(onUpdate, { ttlMs = 30_000, signal = null } = {}) {
-      if (!session.signals?.available) return () => {};
-      const ac = new AbortController();
-      if (signal) signal.addEventListener('abort', () => ac.abort(), { once: true });
-      const prune = () => {
-        const now = Date.now();
-        let changed = false;
-        for (const [k, v] of presencePeers.entries()) {
-          if (now - v.receivedAt > ttlMs) {
-            presencePeers.delete(k);
-            changed = true;
-          }
-        }
-        if (changed) onUpdate([...presencePeers.values()]);
-      };
-      const timer = setInterval(prune, Math.max(2_000, Math.min(5_000, Math.floor(ttlMs / 3))));
-      if (typeof timer.unref === 'function') timer.unref();
-      void (async () => {
-        try {
-          for await (const sig of session.signals.subscribe({ topics: [presenceTopic], signal: ac.signal })) {
-            const msg = sig?.payload;
-            if (!msg || msg.format !== PRESENCE_SIGNAL_FORMAT) continue;
-            if (msg.phase === 'offline') {
-              presencePeers.delete(msg.from);
-            } else {
-              presencePeers.set(msg.from, { ...msg, receivedAt: Date.now() });
-            }
-            prune();
-            onUpdate([...presencePeers.values()]);
-          }
-        } catch {}
-      })();
-      return () => {
-        clearInterval(timer);
-        ac.abort();
-      };
-    },
-    peers() { return [...presencePeers.values()]; },
-  };
-
   const installPackage = async (pkgName, { bytes = null, ref = null, description = '' } = {}) => {
     if (bytes && typeof session.extensions?.call === 'function') {
       try {
@@ -843,6 +780,5 @@ export function createOsBridge(session, {
     mountPreviewIframe,
     publishPreview,
     watch,
-    presence,
   };
 }

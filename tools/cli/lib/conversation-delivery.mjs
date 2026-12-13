@@ -7,7 +7,7 @@ const safeSlug = /^[a-z0-9][a-z0-9_-]{0,47}$/u;
 const safePageId = /^[a-z2-7]{12}$/u;
 const checkFailures = Object.freeze({
   'presence-module': 'The receiver check could not load its presence helper. Install the matching @tendriller/kit in this workspace (or use the standalone Tendril binary) and restart the agent.',
-  'signal-unavailable': 'This agent session cannot observe authenticated receiver signals. Open a signal-capable session and restart the agent.',
+  'presence-unavailable': 'This agent session has no page presence, so it cannot see its own receivers announce themselves. Open the page as a page log session and restart the agent.',
   'subscription-ended': 'The authenticated receiver signal stream ended. Inspect the agent session and restart it before claiming receiver readiness.',
 });
 const recipes = Object.freeze({
@@ -181,7 +181,7 @@ export function monitorConversationDelivery(session, { root, pageId, slug, decla
     }).catch(() => {});
   };
   return (async () => {
-    if (!session.signals) { publish(false, 'signal-unavailable'); return writer; }
+    if (session.presence?.available !== true) { publish(false, 'presence-unavailable'); return writer; }
     let watchAgentsPresence;
     try {
       ({ watchAgentsPresence } = await loadPresence(root));
@@ -191,12 +191,9 @@ export function monitorConversationDelivery(session, { root, pageId, slug, decla
     try {
       const watcher = watchAgentsPresence(session, { signal, onChange(live) {
         if (checkEnded) return;
-        // When no remote peer is connected (`connectedPeers === 0`), `watchAgentsPresence` reports
-        // all workers offline even though local IPC receivers are healthy; avoid falsely degrading
-        // an idle workspace until a live peer connection observes absence.
+        // This device's own workers, from its own presence: a peer or an arbitrary enrolled
+        // browser is not proof of our receiver.
         const active = live?.[session.identity?.publicKey]?.chatReceiverActive === true;
-        if (!active && (session.status?.connectedPeers ?? 0) === 0 && last === true) return;
-        // A peer or an arbitrary enrolled browser is not proof of our receiver.
         publish(active);
       } });
       // The helper emits an empty final snapshot when its stream ends. Keep the
