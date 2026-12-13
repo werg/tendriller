@@ -9,6 +9,22 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
 
 ## Unreleased
 
+- **Breaking: the host meters call media itself.** SFU usage is no longer what clients report.
+  Each pulled SFU track is charged at its bitrate ceiling while pulled (audio 128 kbps, video
+  2.5 Mbps at 720p or 4.5 Mbps at 1080p), prepaid a minute ahead. The SDP answers the host returns
+  cap senders at the same rates. `peers/sfu/usage` is replaced by `peers/sfu/heartbeat`
+  (`{ sessionId, receivedBytes? }`, diagnostics only), which a session must call every 15 s. The
+  page's alarm closes sessions that stop heartbeating, or whose owner ran out of media, at
+  Cloudflare, and charges them up to the close. Pulls are limited to tracks published in the same
+  page's call (`403 track_not_in_call`). SFU session state now lives in page storage instead of
+  isolate memory.
+  - TURN relay is metered. Every credential `peers/ice` issues carries a random Cloudflare
+    `customIdentifier` recorded against the owner (D1 migration `0033_turn_metering.sql`). The cron
+    charges Cloudflare's TURN analytics per identifier (`CF_ANALYTICS_API_TOKEN`) and revokes the
+    credentials of owners who went over quota. Without analytics, TURN is served only to owners
+    with unlimited media.
+  - When `peers/ice` answers STUN only, it now gives a reason: `turnUnavailable: { reason, message }`.
+  - See [How media is metered](docs/PRICING.md#how-media-is-metered).
 - **Concurrent coding sessions share one workspace safely.** Every update of the workspace's
   `tendriller.json` (`page new`, `page grant`, `page handle`, session starts and the running agent
   program) is serialized by a cross-process lock, so concurrent registrations no longer drop each
