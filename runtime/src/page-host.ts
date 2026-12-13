@@ -1,4 +1,3 @@
-import { createPeersClient } from "../../contract/peers.mjs";
 import type { HostServices } from "../../contract/index.mjs";
 import type { TendrilConfig } from "./types";
 
@@ -26,9 +25,5 @@ export function createPageHost(cfg: TendrilConfig): HostServices {
     if (result === null && text) throw Object.assign(new Error("The host answered with a non-JSON body"), { code: "invalid_host_response", status: response.status });
     return result;
   };
-  return Object.freeze({
-    request,
-    peers: createPeersClient({ base: new URL(cfg.base + "_tendril", location.href).href, request, initialBootstrap: cfg.peerBootstrap }),
-
-  });
+  return Object.freeze({ request });
 }

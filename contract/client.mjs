@@ -1,5 +1,4 @@
 import { assertValid, CONTRACT_VERSION, validate } from './index.mjs';
-import { createPeersClient, PEER_RENDEZVOUS_PROTOCOL } from './peers.mjs';
 import { createAgentHub } from './hub.mjs';
 import { fetchBroadcastKeys, fetchBroadcasts, fetchChangelog, validateClientVersions } from './broadcasts.mjs';
 export { createAgentHub, HUB_PROTOCOL, HUB_LIMITS, HUB_PATHS, HubError, validateHubPath } from './hub.mjs';
@@ -80,14 +79,8 @@ export function createAgentClient({ service, token }, { fetch: fetcher = globalT
     if (pages.has(key)) return pages.get(key);
     const base = `${origin}/api/agent/pages/${id}`;
     const pageRequest = (path, options, schema) => call(base + path, options, schema);
-    // Control streams share the hub; relay lanes carry application data and stay direct.
+    // Control streams share the hub.
     const socket = (path, protocols = []) => getHub().socket(id, path, protocols);
-    const peerSocket = (url, protocols) => {
-      const target = new URL(url);
-      const path = target.pathname.slice(new URL(base).pathname.length + 1) + target.search;
-      if (path.startsWith('peers/relay?')) return new Socket(url, [...protocols, token]);
-      return socket(path, protocols);
-    };
     // A raw authenticated transport for helpers that take a fetch (pairing); confined to this page.
     const pageFetch = (url, init = {}) => {
       // A Request would carry its own method, headers and body; helpers pass a URL and init.
@@ -101,7 +94,6 @@ export function createAgentClient({ service, token }, { fetch: fetcher = globalT
     };
     const value = Object.freeze({
       id, base, fetch: pageFetch,
-      peers: createPeersClient({ base, request: (path, options) => pageRequest('/' + path, options), protocols: [PEER_RENDEZVOUS_PROTOCOL], socket: peerSocket }),
       request: pageRequest,
       socket,
       info: () => pageRequest('', undefined, 'objectResponse'),

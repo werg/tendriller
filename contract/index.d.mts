@@ -167,8 +167,6 @@ export type RuntimeConfiguration = {
   application: import("./application.mjs").ApplicationSelection;
   /** Published branch metadata for this document load. */
   branch?: BranchRuntimeInfo;
-  /** Public resident introduction addresses supplied with the initial page. */
-  peerBootstrap?: import("./peers.mjs").PeerBootstrap;
   /** Owner pages only: draw the page's icon SVGs into 512px PNGs for Android home-screen installs. */
   iconRaster?: { key: string };
   /** Trusted service ML-DSA-65 public keys for verifying signed system broadcasts. */
@@ -545,7 +543,6 @@ export interface RuntimeBroadcasts {
 }
 /** Explicit hosted operations. Constructing these services starts no connection or request. */
 export interface HostServices {
-  readonly peers: import("./peers.mjs").PeersClient;
   request<T = unknown>(path: string, options?: { method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"; body?: unknown; signal?: AbortSignal }): Promise<T>;
 }
 export interface RuntimeServices {

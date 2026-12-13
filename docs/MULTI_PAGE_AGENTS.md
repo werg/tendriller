@@ -25,8 +25,8 @@ and page access by grant.
   automatically (and the first granted agent becomes the page's default primary
   agent). Existing pages need an explicit owner grant. Each page has at most one
   primary agent (`PUT _tendril/agents/primary`, Manage page, or Dashboard).
-- **One connection for control traffic only:** setup notices, discovery,
-  invitations and WebRTC rendezvous share the hub connection, and live roster
+- **One connection for control traffic only:** setup notices use the hub
+  connection, and live roster
   changes arrive as `'agents-changed'` hub events. Application facts reach a page
   only through its log service (`_tendril/log/<method>`): signed facts the service
   sequences and settles, with live notices pushed over `_tendril/log/signals`.
@@ -116,7 +116,7 @@ One `AgentHub` Durable Object per agent (`idFromName(agentId)`).
 
   | Direction | Frame |
   |---|---|
-  | agent → hub | `{t:"open", s, page, path, protocols}` — `path` is one of `setup/watch`, `peers/discovery/watch`, `peers/invitations`, `peers/rendezvous` |
+  | agent → hub | `{t:"open", s, page, path, protocols}` — `path` is `setup/watch` |
   | agent → hub | `{t:"data", s, text}` or `{t:"data", s, base64}` |
   | agent → hub | `{t:"close", s, code?, reason?}` |
   | hub → agent | `{t:"opened", s, protocol}` / `{t:"data", s, …}` / `{t:"closed", s, code, reason}` |
@@ -125,7 +125,7 @@ One `AgentHub` Durable Object per agent (`idFromName(agentId)`).
 
 - `s` is a client-chosen stream id (1–2^31). The hub checks the grant in D1 on
   every `open`, then opens a WebSocket to the page object with the internal
-  agent headers. `peers/relay` is not available through the hub.
+  agent headers.
 - Limits: 64 streams per agent connection, 1 MiB per frame.
 - Page objects send events with `POST https://hub.internal/event` to each
   granted agent's hub. A hub with no connection drops events; the agent
@@ -135,18 +135,18 @@ One `AgentHub` Durable Object per agent (`idFromName(agentId)`).
 
 ### Limits
 
-Rate limits and peer budgets are keyed per agent and per account, not per page
+Rate limits are keyed per agent and per account, not per page
 token. `list` results are paged listings.
 
 ## Client contract (`contract/`)
 
 - `createAgentClient({ service, token })` returns:
   - `pages.list()`, `pages.create(body)`, `self()`;
-  - `page(id)` — a page client (`request`, `peers`, `info`,
+  - `page(id)` — a page client (`request`, `socket`, `fetch`, `info`,
     `service`), based at `/api/agent/pages/<id>`;
   - `hub` — one multiplexed connection with `socket(page, path, protocols)`,
     a WebSocket-compatible object for the existing `openSocket` and `socket`
-    factories (`setup-watch`, `discovery-watch`, `peers`, `assistant`), and
+    factories (`setup-watch`), and
     `events(listener)`.
 
 ## Local program and workspace
@@ -208,10 +208,9 @@ my-pages/
 - `mergeSessionChanges(sessions)` combines change feeds with a cursor per
   application; the per-session exit listener is removed.
 
-## Cross-page federated queries (Hosted MCP & local workspaces)
+## Cross-page federated queries (Hosted MCP)
 
 - **Hosted MCP (`/mcp`):** Call `describe_application` to inspect the page log's topic bindings and automatic `sqlSchemas` (`tables`, `columns`, `policies`) for every `chronolog/sql` topic without a separate bundle. Use `query_sql` (or `POST /v1/apps/:appId/sql`) for read-only parameterized SQL, or `query_multiple_applications` to fan out up to 8 read-only SQL or declared queries across opted-in pages in one parallel turn with per-page capability and grant isolation.
-- **Local workspace agents:** Import `queryMultipleSessions` from `shared/helpers/multi-page.mjs` to query multiple local pages concurrently with bounded concurrency, revision attribution, and per-page error isolation.
 
 ## One conversation, several pages
 

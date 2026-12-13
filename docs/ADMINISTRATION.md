@@ -195,14 +195,7 @@ after expiry or revocation, including revocation in the same millisecond. An
 ordinary admission is not reclassified by a later grant. The accounting month
 and analytics day use the fresh metering time so queued calls are not backdated
 into a closed usage period that reconciliation no longer reads.
-SFU reports contain a coalesced byte count. The server retains each session's last
-usage-report time and whether complimentary access was active at interval start; if
-any grant overlaps that interval (including same-millisecond revocation), the whole
-report is complimentary. This deliberately favors the account holder because the server
-cannot split client-reported bytes across the exact expiry instant. Subsequent
-intervals entirely after the grant ends use ordinary billing. Client timestamps
-cannot select the exemption interval. Reporting/relay measurement limits remain
-as described below. Grants do not reset the monthly usage period. During a grant,
+Grants do not reset the monthly usage period. During a grant,
 total usage is compared with the granted allowance; after it ends, exempt MCP/media
 units are excluded from the underlying plan's usage allowance and charge calculation.
 
@@ -244,9 +237,7 @@ logs, query application tables, or contact page Durable Objects to take snapshot
 | Metric | Source and meaning |
 | --- | --- |
 | `mcpCalls` | Metered hosted-participant attempts, including some that later fail; not all gateway tools or successful application operations |
-| `relayMs` | Metered host relay activity time |
-| `relayBytes` | Bytes recorded by the existing relay meter |
-| `mediaBytes` | Client-reported SFU receive bytes; excludes TURN usage and provider-measured egress |
+| `relayMs`, `relayBytes`, `mediaBytes` | Retained usage columns; the host has no relay or SFU that writes them |
 | Account counts | Total and accounts not suspended/deleting; not daily active users |
 | Page counts | Total, active service records (archived pages excluded), and active resident pages; no page IDs |
 | Agent counts | Registered and unrevoked agents; not proof that a process is online |
@@ -286,11 +277,8 @@ backfill or assertion that a sample means the entire day was measured.
 
 Collection failures never fail an ordinary user operation. They produce only a
 fixed warning code. An unavailable analytics schema/read returns `503` rather
-than a misleading empty success. The counters are operational estimates: the
-existing relay meter buffers data in memory and may undercount after hibernation
-or eviction, including resumed sockets until they reconnect; SFU volume is
-client-reported. Daily attribution uses metering time: execution-time metering
-for MCP and reporting/flush time for media and relay.
+than a misleading empty success. The counters are operational estimates.
+Daily attribution uses metering time: execution-time metering for MCP.
 This API does not claim authoritative costs, complete request traffic, CPU,
 latency, actual D1/R2 disk usage, or unique visitors. Those remain Cloudflare
 provider metrics; the existing `scripts/idle-soak/cloudflare.mjs` adapter can

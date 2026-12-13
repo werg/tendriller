@@ -47,7 +47,7 @@ test('capability probe never infers a working SQL engine from WebAssembly presen
   const report=await probeCapabilities({projectPath:directory,checkNetwork:false});
   assert.equal(report.runtime.sqlEngineValidated,false);
   assert.equal(report.runtime.sqlDefaultEngine,typeof WebAssembly==='object'?'unknown':'unavailable');
-  assert.equal(report.networking.wssRelay443,'unknown');assert.equal(report.networking.https443,'unknown');
+  assert.equal(report.networking.https443,'unknown');
 });
 
 test('failed IPC descriptor publication closes the listening socket',async t=>{
@@ -65,14 +65,14 @@ test('failed IPC descriptor publication closes the listening socket',async t=>{
   assert.equal(servers(),before);
 });
 
-test('HTTP service discovery is never mistaken for a WebSocket relay endpoint',async()=>{
+test('the transport probe opens no WebSocket',async()=>{
   const {probeTransports}=await import('../../contract/transport-probe.mjs');
   const original=globalThis.WebSocket;let sockets=0;
   globalThis.WebSocket=class{constructor(){sockets++;throw Error('must not probe HTTP-only route');}};
   try {
     const report=await probeTransports({serviceOrigin:'https://service.test',fetcher:async()=>new Response('{}')});
     assert.equal(report.https443.reachable,true);
-    assert.equal(report.wssRelay443,'unknown');assert.equal(report.wssRelayProbe,'requires-authenticated-relay-target');
+    assert.equal('wssRelay443' in report,false);
     assert.equal(sockets,0);
   }finally{globalThis.WebSocket=original;}
 });

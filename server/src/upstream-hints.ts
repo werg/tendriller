@@ -10,7 +10,6 @@
  */
 import { allows, hasAgentScope, type Principal } from './access';
 import { pageLogId, pageLogParanoid, pageLogRegisters } from './log-service';
-import { broadcastUpstreamHint } from './discovery';
 import type { Env } from './env';
 import { servedVersion } from './files';
 import { HttpError, isPlainObject, json, readJson } from './http';
@@ -412,7 +411,7 @@ export async function handleUpstreamSubscribe(t: Tendril, req: Request): Promise
 
 /**
  * Internal: receive a pushed untrusted wake-up hint from a watched same-host upstream DO,
- * cache it for Home overview summaries, and broadcast to open discovery sockets.
+ * and cache it for Home overview summaries.
  * Strictly rejected & dropped if this watcher is in Paranoid Mode.
  */
 export async function handleUpstreamNotify(t: Tendril, req: Request): Promise<Response> {
@@ -422,7 +421,7 @@ export async function handleUpstreamNotify(t: Tendril, req: Request): Promise<Re
   const body = await readJson(req, 4096);
   if (!isPlainObject(body)) throw new HttpError(400, 'bad_request', 'Expected JSON object.');
   const watches = listUpstreamWatches(t);
-  if (!watches.length) return json({ delivered: 0, matched: false }, 200, HEADERS);
+  if (!watches.length) return json({ matched: false }, 200, HEADERS);
 
   const incomingLogId = typeof body.logId === 'string' && LOG_ID_RE.test(body.logId) ? body.logId : null;
   const sourceTid = typeof body.sourceTendrilId === 'string' && TENDRIL_ID_RE.test(body.sourceTendrilId) ? body.sourceTendrilId : null;
@@ -437,7 +436,7 @@ export async function handleUpstreamNotify(t: Tendril, req: Request): Promise<Re
       if (resolved === sourceTid) { matchedWatch = w; break; }
     }
   }
-  if (!matchedWatch) return json({ delivered: 0, matched: false }, 200, HEADERS);
+  if (!matchedWatch) return json({ matched: false }, 200, HEADERS);
 
   const hint: UpstreamHintRecord = {
     sourceId: matchedWatch.id,
@@ -455,16 +454,7 @@ export async function handleUpstreamNotify(t: Tendril, req: Request): Promise<Re
   const cached = t.db.get<Record<string, UpstreamHintRecord>>(LAST_HINTS_KEY, {});
   t.db.set(LAST_HINTS_KEY, { ...cached, [matchedWatch.id]: hint });
 
-  const delivered = await broadcastUpstreamHint(t, {
-    sourceId: hint.sourceId,
-    ...(hint.latestRev !== null ? { latestRev: hint.latestRev } : {}),
-    ...(hint.commitSha ? { commitSha: hint.commitSha } : {}),
-    ...(hint.treeRoot ? { treeRoot: hint.treeRoot } : {}),
-    ...(hint.version ? { version: hint.version } : {}),
-    observedAtMs: hint.observedAtMs,
-  });
-
-  return json({ delivered, matched: true, sourceId: matchedWatch.id }, 200, HEADERS);
+  return json({ matched: true, sourceId: matchedWatch.id }, 200, HEADERS);
 }
 
 /**

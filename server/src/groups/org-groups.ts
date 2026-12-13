@@ -18,7 +18,6 @@ import { addActivity } from '../activity';
 import { isLogAdministrator } from '../branch-delivery';
 import { logBranchState, pageLogId } from '../log-service';
 import { selectedApplication } from '../application';
-import { notifyDiscoveryWatchers } from '../discovery';
 import { HttpError, json, readBody } from '../http';
 import { TENDRIL_ID_RE } from '../ids';
 import { serviceSession } from '../accounts/auth';
@@ -299,7 +298,6 @@ export async function enforceOrgDepartureOnPage(
     summary: `Gated access & queued key rotation after member left ${affectedGroup}`,
     by: 'host:org-sync',
   });
-  notifyDiscoveryWatchers(t, 'a');
   return { gated: true, departures: signedDepartures };
 }
 

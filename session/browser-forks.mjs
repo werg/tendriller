@@ -59,11 +59,10 @@ export async function receiveForkSeed({ configuration, identity, signal, timeout
     return await new Promise((resolve, reject) => {
       let opening = false, settled = false;
       const finish = (error, seed) => {
-        if (settled) return; settled = true; clearInterval(retry); clearTimeout(deadline); signal?.removeEventListener('abort', aborted);
+        if (settled) return; settled = true; clearTimeout(deadline); signal?.removeEventListener('abort', aborted);
         if (error) reject(error); else resolve(seed);
       };
       const aborted = () => finish(signal.reason ?? failure('PAGE_FORK_CANCELLED'));
-      const retry = setInterval(() => channel.postMessage(keys), 500);
       const deadline = setTimeout(() => finish(failure('PAGE_FORK_SOURCE_REQUIRED', 'The source page did not send the copy. Return there and retry this same copy.')), timeoutMs);
       channel.onmessage = async ({ data }) => {
         if (opening || data?.protocol !== PROTOCOL || data.type !== 'package' || data.requestId !== handoff.requestId || data.applicationId !== configuration.applicationId) return;
@@ -76,6 +75,8 @@ export async function receiveForkSeed({ configuration, identity, signal, timeout
         } catch (error) { finish(error); }
       };
       signal?.addEventListener('abort', aborted, { once: true });
+      // One send suffices: this tab's receiver (openForkHandoffReceiver) listens on the channel
+      // before its Worker starts, and the source tab listens before it navigates the pop-up here.
       if (signal?.aborted) aborted(); else channel.postMessage(keys);
     });
   } finally { channel.close(); }

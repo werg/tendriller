@@ -3,8 +3,6 @@ import { env } from 'cloudflare:workers';
 import { applyD1Migrations } from 'cloudflare:test';
 import { api, create, inDO, ownerHeaders, req } from './helpers';
 import { sha256Hex } from '../src/ids';
-import { PEER_RENDEZVOUS_PROTOCOL, PEER_INVITATION_PROTOCOL, PEER_RELAY_PROTOCOL } from '../../contract/peers.mjs';
-import { testPeerSocket, type TestHostTraffic } from './fixture-peer-socket';
 
 export async function initializeTestService(migrations: Parameters<typeof applyD1Migrations>[1]): Promise<void> {
   await applyD1Migrations(env.ACCOUNTS, migrations);
@@ -19,8 +17,7 @@ export async function createTestPage(options: { application?: { id: string }; li
     const response = await api(handle, 'PATCH', '', { lifetime });
     if (!response.ok) throw new Error(`Resident test page setup failed: ${response.status} ${await response.text()}`);
   }
-  const traffic: TestHostTraffic = { httpRequests: 0, requestBodyBytes: 0, rendezvousUpgrades: 0, rendezvousSentBytes: 0, rendezvousReceivedBytes: 0,
-    discoveryUpgrades: 0, discoverySentBytes: 0, discoveryReceivedBytes: 0, invitationUpgrades: 0, invitationSentBytes: 0, invitationReceivedBytes: 0, relayUpgrades: 0, relaySentBytes: 0, relayReceivedBytes: 0 };
+  const traffic = { httpRequests: 0, requestBodyBytes: 0 };
   const request = (url: string, init: RequestInit) => {
     traffic.httpRequests++;
     if (init.body !== undefined && init.body !== null) {
@@ -28,8 +25,6 @@ export async function createTestPage(options: { application?: { id: string }; li
       else if (init.body instanceof ArrayBuffer || ArrayBuffer.isView(init.body)) traffic.requestBodyBytes += init.body.byteLength;
       else throw new TypeError('The public test fixture accepts JSON, text or binary request bodies');
     }
-    if (new Headers(init.headers).get('Upgrade')?.toLowerCase() === 'websocket')
-      traffic[new URL(url).pathname.endsWith('/peers/discovery/watch') ? 'discoveryUpgrades' : new URL(url).pathname.endsWith('/peers/invitations') ? 'invitationUpgrades' : new URL(url).pathname.endsWith('/peers/relay') ? 'relayUpgrades' : 'rendezvousUpgrades']++;
     return req(url, init);
   };
   const pageApi = (url: string, headers: Record<string, string>) => (method: string, path: string, body?: unknown) => request(
@@ -42,26 +37,10 @@ export async function createTestPage(options: { application?: { id: string }; li
       ...(body === undefined ? {} : { body: raw ? body as BodyInit : JSON.stringify(body) }),
     });
   };
-  const rendezvous = (base: string, headers: Record<string, string>) => (channel: string, peerId: string) => testPeerSocket(() => request(
-    `${base}peers/rendezvous?${new URLSearchParams({ channel, peerId })}`, { headers: { ...headers, Upgrade: 'websocket', 'Sec-WebSocket-Protocol': PEER_RENDEZVOUS_PROTOCOL } }), traffic, 'rendezvous');
-  const invitations = (base: string, headers: Record<string, string>) => (peerId: string, instance = 'tab-aaaaaaaa') => testPeerSocket(() => request(
-    `${base}peers/invitations?${new URLSearchParams({ peerId, instance })}`, { headers: { ...headers, Upgrade: 'websocket', 'Sec-WebSocket-Protocol': PEER_INVITATION_PROTOCOL } }), traffic, 'invitation');
-  const discovery = (base: string, headers: Record<string, string>) => (peerId: string, instance = 'tab-aaaaaaaa') => testPeerSocket(() => request(
-    `${base}peers/discovery/watch?${new URLSearchParams({ peerId, instance })}`, { headers: { ...headers, Upgrade: 'websocket', 'Sec-WebSocket-Protocol': 'tendriller.discovery.v1' } }), traffic, 'discovery');
-  const relay = (base: string, headers: Record<string, string>) => (channel: string, peerId: string, remotePeerId: string, lane: 'reliable' | 'live', extra: Record<string, string> = {}) => testPeerSocket(() => request(
-    `${base}peers/relay?${new URLSearchParams({ channel, peerId, remotePeerId, lane, ...extra })}`, { headers: { ...headers, Upgrade: 'websocket', 'Sec-WebSocket-Protocol': PEER_RELAY_PROTOCOL } }), traffic, 'relay');
   return {
     pageUrl: handle.page_url,
-    /** Exact observed requests/frame bytes, excluding synthetic identity/page setup. */
+    /** Exact observed requests and request body bytes, excluding synthetic identity/page setup. */
     get hostTraffic() { return Object.freeze({ ...traffic }); },
-    rendezvousSocket: rendezvous(handle.api + '/', { Authorization: `Bearer ${handle.token}` }),
-    ownerRendezvousSocket: rendezvous(handle.page_url + '_tendril/', ownerHeaders(handle.page_url)),
-    discoverySocket: discovery(handle.api + '/', { Authorization: `Bearer ${handle.token}` }),
-    ownerDiscoverySocket: discovery(handle.page_url + '_tendril/', ownerHeaders(handle.page_url)),
-    invitationSocket: invitations(handle.api + '/', { Authorization: `Bearer ${handle.token}` }),
-    ownerInvitationSocket: invitations(handle.page_url + '_tendril/', ownerHeaders(handle.page_url)),
-    relaySocket: relay(handle.api + '/', { Authorization: `Bearer ${handle.token}` }),
-    ownerRelaySocket: relay(handle.page_url + '_tendril/', ownerHeaders(handle.page_url)),
     ownerApi: pageApi(handle.page_url, ownerHeaders(handle.page_url)),
     api: agentApi,
     asset(path = '') {
@@ -78,10 +57,7 @@ export async function createTestPage(options: { application?: { id: string }; li
         return t.renderLink(invitation);
       });
       const headers = { Cookie: `__Host-tendril=${secret}`, Origin: new URL(link.url).origin };
-      return { account, api: pageApi(link.url, headers),
-        discoverySocket: discovery(link.url + '_tendril/', headers),
-        rendezvousSocket: rendezvous(link.url + '_tendril/', headers), invitationSocket: invitations(link.url + '_tendril/', headers),
-        relaySocket: relay(link.url + '_tendril/', headers) };
+      return { account, api: pageApi(link.url, headers) };
     },
     async advance(milliseconds: number) {
       if (!Number.isFinite(milliseconds) || milliseconds < 0) throw new TypeError('Advance by a finite nonnegative duration');

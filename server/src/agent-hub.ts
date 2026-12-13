@@ -1,7 +1,6 @@
 /**
  * One AgentHub Durable Object per agent multiplexes its control traffic: setup
- * notices, discovery, invitations, and WebRTC rendezvous become virtual streams
- * backed by stateless DO-to-DO POSTs to page objects.
+ * notices become virtual streams backed by stateless DO-to-DO POSTs to page objects.
  *
  * AgentHub holds ONLY its hibernatable inbound agent WebSocket — zero outbound
  * WebSockets and zero long-lived in-memory stream tables — so both AgentHub and
@@ -15,8 +14,8 @@ import { listActiveBroadcasts, recordAgentVersions } from './broadcasts';
 import { HttpError, json, readJson, toErrorResponse } from './http';
 import { AGENT_ID_RE, AGENT_TOKEN_RE, TENDRIL_ID_RE } from './ids';
 
-/** Page socket endpoints reachable through the hub. `peers/relay` stays a direct per-page socket. */
-export const HUB_PATHS = new Set(['setup/watch', 'peers/discovery/watch', 'peers/invitations', 'peers/rendezvous']);
+/** Page socket endpoints reachable through the hub. */
+export const HUB_PATHS = new Set(['setup/watch']);
 export const HUB_LIMITS = Object.freeze({ streams: 64, pathBytes: 8192, frameBytes: 1024 * 1024, protocols: 8, queuedFrames: 256 });
 const AGENT_TAG = 'agent';
 const PROTOCOL_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]{1,256}$/;

@@ -44,7 +44,7 @@ fixture's page identities and would deliver their work into the next run's host.
 | `--steps N` / `--duration 10m` | Number of chaos actions (default 60), or a wall-clock bound (`ms`, `s`, `m`, `h`) |
 | `--browsers N` | Maximum number of browser profiles. One is enrolled first; `browser.enroll` adds the rest (default 3) |
 | `--pages N` | Number of notes pages in the workspace, 1–4 (default 2) |
-| `--transport direct\|relay` | Real RTC, or RTC disabled in the browser so the relay fallback carries application traffic |
+| `--transport direct\|relay` | Real RTC, or RTC disabled in the browser so the page log service carries all traffic |
 | `--heal-every N`, `--heal-deadline 120s` | Heal phase frequency and liveness deadline |
 | `--first-app-archive PATH` | Kit to test (default `dist/tendriller-first-app-VERSION.tgz`, which must match `dist/manifest.json`) |
 | `--report PATH` | Report file (default `.results/chaos/chaos-SEED.json`). Evidence goes in the sibling directory of the same name |
@@ -236,8 +236,8 @@ plan exactly what they planned before. `media` makes participants open the call,
 shows the page member's name, shared by one account's devices, and names its device key, which the
 harness matches against the key each call tab recorded), toggle camera, microphone and screen share, reload, close and leave, under
 dropped sockets, offline spells, shaping, agent kills and host restarts. One call tab in five
-cannot create `RTCPeerConnection`s (a strict-NAT stand-in: there is no TURN/SFU locally), so the
-relay path is exercised too. At each heal every call tab is observed (`test/chaos/media.mjs`): a
+cannot create `RTCPeerConnection`s (a strict-NAT stand-in: there is no TURN locally), so the
+no-link path (captions and chat, no media) is exercised too. At each heal every call tab is observed (`test/chaos/media.mjs`): a
 tile counts as receiving media only if frames of the stream it shows are actually rendered
 (`requestVideoFrameCallback` on a probe fed the tile's own `MediaStream`), its brightness tells a
 live camera from a disabled one, and inbound audio packets and energy come from the receivers of

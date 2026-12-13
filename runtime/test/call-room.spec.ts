@@ -236,9 +236,9 @@ test.beforeAll(async () => {
     window.ui = ui;
 
     // Announce Bob + two agents (scribe=transcript, coach=audio) + waiting guest Carol.
-    await bobSignals.send('call/presence', { callId: 'main', kind: 'human', joined: true, muted: false, cameraOn: true });
-    await scribeSignals.send('call/presence', { callId: 'main', kind: 'agent', handle: 'scribe', mode: 'transcript', joined: true });
-    await coachSignals.send('call/presence', { callId: 'main', kind: 'agent', handle: 'coach', mode: 'audio', joined: true });
+    await bobSignals.send('call/presence', { callId: 'main', everyMs: 5_000, kind: 'human', joined: true, muted: false, cameraOn: true });
+    await scribeSignals.send('call/presence', { callId: 'main', everyMs: 5_000, kind: 'agent', handle: 'scribe', mode: 'transcript', joined: true });
+    await coachSignals.send('call/presence', { callId: 'main', everyMs: 5_000, kind: 'agent', handle: 'coach', mode: 'audio', joined: true });
 
     window.triggerTranscript = async () => {
       await bobSignals.send('call/transcript.final', {
@@ -246,7 +246,7 @@ test.beforeAll(async () => {
         text: 'Hey @scribe, note that we shipped trickle ICE.', startedAtMs: Date.now(), endedAtMs: Date.now() + 1500,
       });
     };
-    window.bobLeaves = () => bobSignals.send('call/presence', { callId: 'main', kind: 'human', joined: false, mode: 'left' });
+    window.bobLeaves = () => bobSignals.send('call/presence', { callId: 'main', everyMs: 5_000, kind: 'human', joined: false, mode: 'left' });
     window.tileLabels = () => [...document.querySelectorAll('.tr-tile-label')].map(node => node.textContent);
 
     window.sendWhiteboardBytes = () => {

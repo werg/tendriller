@@ -75,7 +75,6 @@ assert.equal(onboardingDescriptor('https://example.test').firstApp.release.manif
   'https://github.com/werg/tendriller/releases/download/source-${hostProof.source}/manifest.json');
 import { createSignalBinding } from '@tendriller/core/signals';
 import { authorityRecord, authorityRecordBytes } from '@tendriller/core/authority';
-import { createPeerIntroductions } from '@tendriller/core/peers';
 import { generateBroadcastKeyPair, signBroadcastPayload, verifyBroadcastSignature, evaluateBroadcastMatch } from '@tendriller/core/broadcasts';
 import { attachPage } from '@tendriller/tools/workspace';
 import { startRuntime } from '@tendriller/runtime/kernel';
@@ -139,12 +138,7 @@ for (const method of ['fetch', 'info', 'request', 'setSubdomain', 'socket'])
 assert.equal(client.id, 'aaaaaaaaaaaa');
 assert.equal(client.base, 'https://host.test/api/agent/pages/aaaaaaaaaaaa');
 assert.equal(requests, 0);
-const introductions = createPeerIntroductions({ peers: client.peers, identity: '34'.repeat(1952), instance: '56'.repeat(16),
-  openDirectConnection: async () => ({ close() {} }), openRelayConnection: async () => ({ close() {} }) });
-assert.equal(typeof introductions.discovery.invitations, 'function');
-assert.equal(typeof introductions.transport.open, 'function');
-assert.equal(requests, 0);
-for (const name of ['exchange', 'participant', 'syncControl', 'syncEndpoint', 'enroll']) assert.equal(client.peers[name], undefined, 'Facts travel on the page log');
+assert.equal(client.peers, undefined, 'The host serves no peer client');
 assert.deepEqual(authorityRecordBytes(authorityRecord(Uint8Array.of(0))), Uint8Array.of(0));
 assert.throws(() => authorityRecordBytes({record:'zz'}), {code:'authority_record_invalid'});
 assert.equal(requests, 0);
@@ -162,7 +156,6 @@ import type {ApplicationBackend, ApplicationOperation} from '@tendriller/core/ap
 import {createApplicationBinding} from '@tendriller/core/application';
 import {startRuntime} from '@tendriller/runtime/kernel';
 import {createVoice, mountVoiceControls, type WakeState, type VoiceConsent} from '@tendriller/runtime/voice';
-import {createPeerIntroductions} from '@tendriller/core/peers';
 import type {AuthorityRecord} from '@tendriller/core/authority';
 declare const application: ApplicationBackend;
 declare const runtime: RuntimeApi;
@@ -199,13 +192,9 @@ const origin: string = requireServiceOrigin('https://host.test');
 const readiness: ServiceReadiness = await describeReadiness(origin, {signal:new AbortController().signal});
 const ready: ServiceReadiness = requireCreationReady(readiness, {service:origin});
 void ready;
-void client.peers.discover();
-void client.peers.discover({ signal: new AbortController().signal });
-const introductions = createPeerIntroductions({ peers: client.peers, identity: '34'.repeat(1952), instance: '56'.repeat(16),
-  openDirectConnection: async options => { const role:'offerer'|'answerer'=options.role; void role; return { kind:'raw' as const, close() {} }; },
-  openRelayConnection: async options => { await options.relay.ready; return { kind:'raw' as const, close() {} }; } });
-const raw = await introductions.transport.open({ peer: { identity:'56'.repeat(1952), instance: '78'.repeat(16), route:{kind:'invitation',peerId:'56'.repeat(1952),instance:'78'.repeat(16)} } }, { signal: new AbortController().signal });
-const kind:'raw'=raw.kind; void kind;
+void client.info();
+// @ts-expect-error The host serves no peer client; direct links are Chronolog log peers.
+void client.peers;
 
 void registerAgent('https://host.test', {owner:'owner@example.test',handle:'laptop',publicKey:'A'.repeat(2603),wrapKey:'c'.repeat(2368)});
 declare const message: AuthorityRecord;
