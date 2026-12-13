@@ -543,9 +543,13 @@ export async function runAgent(workspace, {
       report({ page: id, slug: entry.slug, ...(entry.handle ? { handle: entry.handle } : {}), state: 'running', publicKey: profile.publicKey, applicationId: profile.applicationId,
         definition: { id: owner.session.definition.id, version: owner.session.definition.version } });
       // The page's direct links (the mesh's neighbours, groups and held links), as counts when they change
-      const reportLinks = peerLinkReporter(value => report({ page: id, slug: entry.slug, ...value }));
-      reportLinks(owner.app.peers.list());
-      entry.stopPeerLinks = owner.app.peers.onChange(reportLinks);
+      // (none for a page module whose owner exposes no Chronolog application, like proc timers).
+      const meshPeers = owner.app?.peers;
+      if (meshPeers) {
+        const reportLinks = peerLinkReporter(value => report({ page: id, slug: entry.slug, ...value }));
+        reportLinks(meshPeers.list());
+        entry.stopPeerLinks = meshPeers.onChange(reportLinks);
+      }
       // `canAuthor` is data authoring (writer + epoch key). Chronolog's combined flag is also true
       // for a publisher that can only author control ops, which made agents report ready (and
       // commands fail with EPOCH_KEY_MISSING) before their page keys arrived. Deduplicate identical
