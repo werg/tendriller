@@ -27,10 +27,11 @@ function plannedLog(preset, seed, model, steps = 300) {
 const digest = log => createHash('sha256').update(JSON.stringify(log)).digest('hex').slice(0, 16);
 
 test('existing presets replay exactly as before the media actions existed (pinned plan digests)', () => {
-  // Digests of 300 planned entries (re-recorded 2026-12-08: network shaping targets the page log's
-  // routes instead of the retired sync and enrollment routes; the planned actions are unchanged).
-  const pinned = { 'chaos/1': '2a60a3bfee03cdae', 'chaos/77': '362625688a27870c', 'membership/2': '060b666217dc52a6',
-    'network/3': 'b74056795e83f9c9', 'stress/1': '9cc8dfadbdf6c867' };
+  // Digests of 300 planned entries (re-recorded 2026-12-13: network shaping targets the page log's
+  // attest route instead of the removed host peer routes; mapping those route strings back gives the
+  // 2026-12-08 digests, so the planned actions are unchanged).
+  const pinned = { 'chaos/1': '5e0e937fc22d9574', 'chaos/77': 'fa3316307a254015', 'membership/2': '397397abebddae9a',
+    'network/3': 'e514dbf53a1e133c', 'stress/1': 'b267527e656b258d' };
   for (const [key, value] of Object.entries(pinned)) {
     const [preset, seed] = key.split('/');
     assert.equal(digest(plannedLog(preset, Number(seed), createModel({ pages: ['notes', 'journal'], browsers: 4, accounts: true, shaping: true, skew: true }))), value, key);
