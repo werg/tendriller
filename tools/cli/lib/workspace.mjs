@@ -822,7 +822,7 @@ export async function openWorkspace({ root = findWorkspace(), fetch: fetcher, We
       });
     },
     // A template instance runs its template's agent.mjs; a declarative tendril.json page uses
-    // @tendriller/kit's default openNativePage(context, { definition }) without boilerplate agent.mjs.
+    // @tendriller/kit's default openNativePage(context, { definition, observations }) without boilerplate agent.mjs.
     pageModule: async page => {
       const source = await pageSource(root, page.slug);
       const agentPath = join(source.directory, 'agent.mjs');
@@ -834,7 +834,9 @@ export async function openWorkspace({ root = findWorkspace(), fetch: fetcher, We
         const nativeMod = existsSync(localNative)
           ? await import(pathToFileURL(localNative).href)
           : await import('@tendriller/kit/native-page');
-        return { openPage: context => nativeMod.openNativePage(context, { ...(domain.definition ? { definition: domain.definition } : {}) }) };
+        // Verified observations the page declares (domain.mjs `observations`, else tendril.json "observations")
+        const observations = domain.observations ?? source.manifest.observations ?? null;
+        return { openPage: context => nativeMod.openNativePage(context, { ...(domain.definition ? { definition: domain.definition } : {}), ...(observations ? { observations } : {}) }) };
       }
       return import(pathToFileURL(agentPath).href);
     },

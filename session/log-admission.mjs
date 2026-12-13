@@ -12,6 +12,7 @@ import { governanceExtensions, governed } from './log-governance.mjs';
 import { approvalRole, homeListsAccount } from './log-home-delegation.mjs';
 import { recoveryExtensions } from './log-recovery.mjs';
 import { nameExtensions } from './log-names.mjs';
+import { observationExtensions } from './log-observations.mjs';
 import { keyringsSettingUp, onKeyringSetup, settingUpKeyring } from './log-member-keys.mjs';
 
 const INVITE_FRAGMENT = /^invite=([0-9a-f]{64})$/u;
@@ -572,11 +573,15 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
 }
 
 /**
- * Everything a page Worker serves beside its session: the `admission.*`, `log.*`, `groups.*`, `source.*` and `recovery.*` methods and, when the
+ * Everything a page Worker serves beside its session: the `admission.*`, `log.*`, `groups.*`, `source.*`,
+ * `recovery.*`, `observations.*` and `outbox.*` methods and, when the
  * page has one, its application definition (`app.definition`), which the tab binds so
  * `session.command(name, input)` and `session.query(name, input)` follow its routes.
+ * `observations` is the page's declaration of verified observations (exports, connections,
+ * outbox; session/log-observations.mjs), applied on open; `store` is the device store the
+ * owner opened the session over, where connections keep their source page's address.
  */
-export function pageOwnerExtensions(app, { definition = null, onJoined, inviteEmail, signIn, names = null } = {}) {
+export function pageOwnerExtensions(app, { definition = null, onJoined, inviteEmail, signIn, names = null, observations = null, store = null } = {}) {
   const admission = admissionExtensions(app, { onJoined, inviteEmail, ...(names ? { joinName: names.joinName } : {}) });
   const naming = names ? nameExtensions(names) : { methods: {}, access: {} };
   const governance = governanceExtensions(app);
@@ -585,6 +590,7 @@ export function pageOwnerExtensions(app, { definition = null, onJoined, inviteEm
   const source = sourceExtensions(app);
   const content = contentExtensions(app);
   const recovery = recoveryExtensions(app, { signIn });
+  const observed = observationExtensions(app, { declared: observations, store });
   const plain = definition ? JSON.parse(JSON.stringify(definition)) : null;
   const checkpointMethods = {
     async 'log.checkpoint'(domain) {
@@ -610,9 +616,12 @@ export function pageOwnerExtensions(app, { definition = null, onJoined, inviteEm
     },
   };
   return {
-    methods: { ...admission.methods, ...governance.methods, ...bindings.methods, ...groups.methods, ...source.methods, ...content.methods, ...recovery.methods, ...naming.methods, ...checkpointMethods, 'app.definition': () => plain },
-    access: { ...admission.access, ...governance.access, ...bindings.access, ...groups.access, ...source.access, ...content.access, ...recovery.access, ...naming.access, 'log.checkpoint': 'admin', 'log.checkpointStatus': 'read', 'app.definition': 'read' },
-    subscribe: admission.subscribe,
+    methods: { ...admission.methods, ...governance.methods, ...bindings.methods, ...groups.methods, ...source.methods, ...content.methods, ...recovery.methods, ...naming.methods, ...observed.methods, ...checkpointMethods, 'app.definition': () => plain },
+    access: { ...admission.access, ...governance.access, ...bindings.access, ...groups.access, ...source.access, ...content.access, ...recovery.access, ...naming.access, ...observed.access, 'log.checkpoint': 'admin', 'log.checkpointStatus': 'read', 'app.definition': 'read' },
+    subscribe: emit => { const stopAdmission = admission.subscribe(emit), stopObserved = observed.subscribe(emit); return () => { stopAdmission(); stopObserved(); }; },
+    /** The observation declaration applied (exports defined, connections followed). */
+    observationsReady: observed.ready,
+    close: () => observed.close(),
   };
 }
 
