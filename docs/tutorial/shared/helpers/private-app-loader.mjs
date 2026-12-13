@@ -105,8 +105,9 @@ export async function waitForEncryptedPublication(session, { timeoutMs = 60_000,
       checking = false;
     };
     const timer = setTimeout(() => finish(null), timeoutMs);
-    const poll = setInterval(probe, 5000);
-    submit(() => { clearTimeout(timer); clearInterval(poll); });
+    submit(() => clearTimeout(timer));
+    // A release becomes readable only through a fold (onChange: new facts, or the group key that
+    // decrypts them), a status change or an admission step; each one probes again.
     submit(session.onChange?.(probe));
     submit(session.onStatus?.(probe));
     submit(session.extensions?.subscribe?.(message => {
