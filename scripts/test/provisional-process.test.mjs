@@ -22,7 +22,7 @@ function webStorage() {
   return { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) };
 }
 
-async function makeLog(t, { kilo = false } = {}) {
+async function makeLog(t, { kilo = false, others = {} } = {}) {
   const identity = createLogIdentity();
   const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
   const genesis = await createLog(host, {
@@ -81,7 +81,7 @@ async function makeLog(t, { kilo = false } = {}) {
     const bytes = new TextEncoder().encode(source);
     const module = 'cas:sha256-' + await app.cas.put(bytes, [], 'public');
     assert.equal((await app.session.bindTopic({ domain: 'os', topic: 'procs', module,
-      initialState: { procs: { term: { incarnation: 1, step: 0, checkpointRoot: 'checkpoint-0', stdout: '' } } },
+      initialState: { procs: { term: { incarnation: 1, step: 0, checkpointRoot: 'checkpoint-0', stdout: '' }, ...others } },
     })).ok, true);
     await app.sync();
   }
@@ -468,4 +468,147 @@ test('a gesture over a peer preview waits for its signed base and cancels cleanl
       assert.deepEqual(sent,outcome==='closed'?[]:[2]);
     } finally {stopped.resolve(); ctrl.destroy();}
   }
+});
+
+// The Desktop wiring (templates/desktop/process-views.mjs) on a real log: one
+// ordered terminal, its journal and a second device of the same member.
+async function sharedTerminal(t, { interleave = null } = {}) {
+  const log = await makeLog(t, { others: { other: { incarnation: 1, step: 0, checkpointRoot: 'other-0', stdout: '' } } });
+  const { app } = log;
+  const peer = await log.open(log.identity, new MemoryBytesStore());
+  let committed = (await read(app)).proc;
+  let autoSync = false;
+  const submitted = [];
+  const statuses = [];
+  const settled = [];
+  let ctrl;
+  const journal = outbox(app, webStorage(), async submission => {
+    submitted.push(submission.operationId);
+    const ref = await app.submit({ ...submission, attest: true });
+    const done = await ref.materialized();
+    if (done.outcome !== 'accepted') throw Object.assign(Error(done.rejectionCode), { outcome: done.outcome });
+    if (autoSync) await app.sync();
+    return done;
+  }, event => {
+    settled.push([event.id, event.status, event.reason]);
+    ctrl.onOperationSettled(event);
+  });
+  let plans = 0;
+  ctrl = createProvisionalProcController({
+    pid, authorId: 'tab', orderedInput: true, operationJournal: journal,
+    getCommittedProc: () => committed,
+    refreshCommitted: async () => (committed = (await read(app)).proc),
+    previewProvisional: async ({ batches }) => ({ proc: committed,
+      batchResults: batches.map(batch => ({ batchId: batch.batchId, accepted: true })) }),
+    async prepareOperation({ operationId: id, ...attempt }) {
+      const task = await planProcOperation({ ...attempt, id, scope: app.applicationId, pid,
+        read: () => read(app), simulate: submission => app.simulate(submission) });
+      if (plans++ === 0) await interleave?.();
+      return task;
+    },
+    onStatus: status => statuses.push(status.text),
+  });
+  t.after(() => ctrl.destroy());
+  // The peer's write lands at the log service ahead of ours.
+  let peerWrites = 0;
+  const peerWrite = async (target, data) => {
+    const ref = await peer.write('procs', 'deliver', { command: 'deliver', arguments: { pid: target, data, step: true } },
+      { operationId: `peer.${target}.${++peerWrites}`, attest: true });
+    await peer.sync();
+    assert.equal((await ref.finalized()).outcome, 'accepted');
+  };
+  const procOf = async (instance, target) => instance.query('procs', { query: 'get', arguments: { pid: target } });
+  return { log, app, peer, ctrl, journal, submitted, statuses, settled, peerWrite, procOf,
+    sync: async () => { autoSync = true; await app.sync(); } };
+}
+
+const until = async (check, ms = 5000) => {
+  const deadline = Date.now() + ms;
+  while (!check()) {
+    if (Date.now() > deadline) throw Error('condition not reached');
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+};
+
+test('terminal input refused at settlement because another process moved the topic is planned again and runs once', { timeout: 60_000 }, async t => {
+  const { log, app, ctrl, journal, submitted, statuses, settled, peerWrite, procOf, sync } = await sharedTerminal(t);
+  ctrl.enqueue({ opKind: 'stdin', data: 'calc 6 * 7\r', barrier: true });
+  await until(() => journal.status().pending === 1);
+  const [original] = submitted;
+  // A different process steps meanwhile. Its write reaches the log service first.
+  await peerWrite('other', 'unrelated\r');
+  await sync();
+  await ctrl.flush({ requireReceipt: true });
+
+  assert.deepEqual(submitted, [original, original + '.a1']);
+  assert.deepEqual(settled.map(([id, status]) => [id, status]), [[original, 'rejected'], [original + '.a1', 'accepted']]);
+  assert.match(settled[0][2], /ASSUMPTION_FAILED/u);
+  assert.ok(statuses.includes('↻ Resending input after a concurrent change…'));
+  assert.equal(ctrl.getState().staleDraft, false);
+  assert.equal(journal.status().pending, 0);
+  const term = await procOf(app, pid);
+  assert.equal(term.stdout, 'calc 6 * 7\r', 'the input runs exactly once');
+  assert.equal(term.step, 1);
+  assert.equal((await procOf(app, 'other')).stdout, 'unrelated\r');
+  assert.equal((await app.query('vfs', { query: 'readRange', arguments: { path: '/saved.txt', encoding: 'utf8' } })).text, 'calc 6 * 7\r');
+  // An executing replica that never saw the refused attempt folds the same state.
+  const replica = await log.open(createLogIdentity(), new MemoryBytesStore());
+  assert.deepEqual(await procOf(replica, pid), term);
+});
+
+test('a dependent terminal batch follows its replanned predecessor in typing order', { timeout: 60_000 }, async t => {
+  const { app, ctrl, journal, submitted, settled, peerWrite, procOf, sync } = await sharedTerminal(t);
+  ctrl.enqueue({ opKind: 'stdin', data: 'set city Paris\r', barrier: true });
+  await until(() => journal.status().pending === 1);
+  ctrl.enqueue({ opKind: 'stdin', data: 'calc 6 * 7\r', barrier: true });
+  await until(() => journal.status().pending === 2);
+  const [first, second] = submitted;
+  await peerWrite('other', 'unrelated\r');
+  await sync();
+  await ctrl.flush({ requireReceipt: true });
+
+  assert.deepEqual(submitted, [first, second, first + '.a1', second + '.a1']);
+  assert.deepEqual(settled.filter(([, status]) => status === 'accepted').map(([id]) => id), [first + '.a1', second + '.a1']);
+  assert.equal((await procOf(app, pid)).stdout, 'set city Paris\rcalc 6 * 7\r');
+  assert.equal(ctrl.getState().staleDraft, false);
+});
+
+test('a write the session refuses locally after the topic moved waits for settlement, then is planned again', { timeout: 60_000 }, async t => {
+  let env;
+  const shared = await sharedTerminal(t, { interleave: async () => {
+    await env.peerWrite('other', 'unrelated\r');
+    await env.sync();
+  } });
+  env = shared;
+  const { app, ctrl, journal, submitted, statuses, settled, procOf } = shared;
+  ctrl.enqueue({ opKind: 'stdin', data: 'calc 6 * 7\r', barrier: true });
+  await until(() => submitted.length === 1 && !ctrl.getState().committingBatch);
+  // Custody is established; the input is not reported as an unknown receipt.
+  assert.equal(journal.status().unknown, false);
+  assert.ok(!statuses.includes('Receipt unknown · retry delivery'));
+  // Input typed meanwhile is not signed ahead of the refused attempt.
+  ctrl.enqueue({ opKind: 'stdin', data: 'two\r', barrier: true });
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.equal(submitted.length, 1);
+  await ctrl.flush({ requireReceipt: true });
+  const [original, , next] = submitted;
+  assert.deepEqual(submitted, [original, original + '.a1', next]);
+  assert.deepEqual(settled.map(([id, status]) => [id, status]),
+    [[original, 'rejected'], [original + '.a1', 'accepted'], [next, 'accepted']]);
+  assert.equal((await procOf(app, pid)).stdout, 'calc 6 * 7\rtwo\r');
+  assert.equal(ctrl.getState().staleDraft, false);
+});
+
+test('input refused because its own terminal changed is held for review, never replanned', { timeout: 60_000 }, async t => {
+  const { app, ctrl, journal, submitted, statuses, peerWrite, procOf, sync } = await sharedTerminal(t);
+  ctrl.enqueue({ opKind: 'stdin', data: 'rm -rf build\r', barrier: true });
+  await until(() => journal.status().pending === 1);
+  await peerWrite(pid, 'cd /\r');
+  await sync();
+  await ctrl.flush({ requireReceipt: true });
+  assert.equal(submitted.length, 1, 'a changed prompt is not signed again');
+  assert.equal((await procOf(app, pid)).stdout, 'cd /\r');
+  assert.equal(ctrl.getState().staleDraft, true);
+  assert.equal(statuses.at(-1), 'Prompt changed · discard the pending input');
+  assert.equal(journal.status().pending, 0);
 });
