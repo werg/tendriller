@@ -1,5 +1,5 @@
 /** Canonical Tendriller plan definitions, quotas, and PAYG overage rates. */
-import { HOUR, MB } from "../limits";
+import { MB } from "../limits";
 
 export const GB = 1024 * MB;
 /** Short uniform host-side publication cache window (current + 2 prior versions). */
@@ -44,12 +44,6 @@ export interface PlanQuotas {
   sfuMaxPeers: number;
   /** Max SFU video height hint (0 = P2P mesh only). */
   sfuMaxHeight: number;
-  /** Monthly DO WebSocket relay active duration in ms (null = unlimited). */
-  relayMsPerMonth: number | null;
-  /** Concurrent DO WebSocket relay sessions per account (null = unlimited). */
-  relayConcurrentSessions: number | null;
-  /** Single DO relay session lifetime in ms. */
-  relayLifetimeMs: number;
   /** Whether opt-in pay-as-you-go metered overage is permitted. */
   paygAllowed: boolean;
   /** PAYG rate: cents per GB of media egress over included allowance. */
@@ -102,9 +96,6 @@ export const PLANS: Readonly<Record<PlanId, PlanSpec>> = Object.freeze({
       sfuEnabled: false,
       sfuMaxPeers: 0,
       sfuMaxHeight: 0,
-      relayMsPerMonth: 5 * HOUR,
-      relayConcurrentSessions: 8,
-      relayLifetimeMs: HOUR,
       paygAllowed: false,
       paygMediaCentsPerGb: 0,
       paygMcpCentsPer10k: 0,
@@ -117,7 +108,7 @@ export const PLANS: Readonly<Record<PlanId, PlanSpec>> = Object.freeze({
   pro: {
     id: "pro",
     name: "Pro",
-    tagline: "Named subdomains, group video calls, reliable cloud relay, and full hosted MCP.",
+    tagline: "Named subdomains, group video calls, and full hosted MCP.",
     monthlyPriceCents: 1200,
     yearlyPriceCents: 10000,
     quotas: {
@@ -140,9 +131,6 @@ export const PLANS: Readonly<Record<PlanId, PlanSpec>> = Object.freeze({
       sfuEnabled: true,
       sfuMaxPeers: 12,
       sfuMaxHeight: 720,
-      relayMsPerMonth: 50 * HOUR,
-      relayConcurrentSessions: 16,
-      relayLifetimeMs: 2 * HOUR,
       paygAllowed: true,
       paygMediaCentsPerGb: 10, // $0.10/GB
       paygMcpCentsPer10k: 200, // $2.00 per 10k calls
@@ -178,9 +166,6 @@ export const PLANS: Readonly<Record<PlanId, PlanSpec>> = Object.freeze({
       sfuEnabled: true,
       sfuMaxPeers: 50,
       sfuMaxHeight: 1080,
-      relayMsPerMonth: 250 * HOUR,
-      relayConcurrentSessions: 64,
-      relayLifetimeMs: 4 * HOUR,
       paygAllowed: true,
       paygMediaCentsPerGb: 8, // $0.08/GB
       paygMcpCentsPer10k: 150, // $1.50 per 10k calls
@@ -216,9 +201,6 @@ export const PLANS: Readonly<Record<PlanId, PlanSpec>> = Object.freeze({
       sfuEnabled: true,
       sfuMaxPeers: 50,
       sfuMaxHeight: 1080,
-      relayMsPerMonth: null,
-      relayConcurrentSessions: null,
-      relayLifetimeMs: 4 * HOUR,
       paygAllowed: false,
       paygMediaCentsPerGb: 0,
       paygMcpCentsPer10k: 0,
