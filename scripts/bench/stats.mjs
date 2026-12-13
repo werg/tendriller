@@ -97,3 +97,17 @@ export function flattenPerf(perf) {
   for (const [name, value] of Object.entries(perf.spans ?? {})) { out[`span ${name}`] = value.ms; out[`span ${name}@start`] = value.start; }
   return out;
 }
+
+/**
+ * A desktop result (`desktop-os.mjs`, format tendriller-bench-desktop-os-v1) as bench-shaped
+ * scenarios: one scenario per step, one run per sample, its numeric fields and marks as metrics.
+ */
+export function desktopScenarios(result) {
+  const scenarios = {};
+  for (const run of result.runs ?? []) for (const sample of run.samples ?? []) {
+    const metrics = {};
+    for (const [key, value] of Object.entries({ ...sample, ...(sample.marks ?? {}) })) if (Number.isFinite(value)) metrics[key] = value;
+    (scenarios[sample.name] ??= { runs: [] }).runs.push({ metrics });
+  }
+  return scenarios;
+}
