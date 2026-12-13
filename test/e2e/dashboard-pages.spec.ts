@@ -235,8 +235,9 @@ test('the requested private Tendril links itself to Home at first setup; a new d
     await mobile.goto(url);
     await mobile.getByLabel('Local dev email (no password)').fill(email);
     await mobile.getByRole('button', {name:'Continue locally'}).click();
-    // The notebook says why it is empty here, and brings Home's button forward
-    await expect(mobile.locator('[data-state="waiting-keys"]')).toBeAttached({timeout:90_000});
+    // The page's app is a sealed release this device cannot read yet, so the page's shell says why
+    // it waits and brings Home's button forward
+    await expect(mobile.getByRole('status').filter({hasText:'Waiting for a device or agent that holds the page keys'})).toBeVisible({timeout:90_000});
     const open = mobile.getByRole('button', {name:'Open via Home'});
     const main = mobile.getByRole('button', {name:'Open with Home'});
     await expect(open.or(main).first()).toBeVisible({timeout:30_000});

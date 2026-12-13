@@ -678,7 +678,10 @@ async function start() {
     unlockDevicesHost = null;
   };
   const maybeMountUnlockDevices = st => {
-    const needsUnlock = st && (st.phase === 'waiting-admission' || st.phase === 'waiting-approval' || st.phase === 'waiting-keys' || st.phase === 'removed');
+    // An admitted device still without the page keys (the Home-unlock case) needs the access view too:
+    // the sealed app cannot load to say so
+    const needsUnlock = st && (st.phase === 'waiting-admission' || st.phase === 'waiting-approval' || st.phase === 'waiting-keys' || st.phase === 'removed' ||
+      (st.phase === 'admitted' && (st.waitingForKeys === true || st.homeUnlock === true)));
     if (!needsUnlock) {
       cleanupUnlockDevices();
       return;
