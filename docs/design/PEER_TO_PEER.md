@@ -1,0 +1,133 @@
+# Peer-to-peer pages
+
+Status: plan, 2026-12-13. Branch `p2p-pages` in chronolog, tendriller and chronolog-os.
+
+Chronolog OS calls itself a peer-to-peer OS. Today a page is not. Every fact and every signal goes
+through the page's log service, and the only direct links carry call media. Live previews and
+Freedoom co-op use a second WebRTC stack in the kit that refuses everything but host candidates,
+so they work on one LAN at most. This document is the target and the removal list.
+
+## Principles
+
+1. Peers replicate facts to each other. The log service is one more peer: it notarizes, stores
+   and relays for members who have no link. It never has to be in the path between two members
+   who can reach each other.
+2. One mechanism per job: one link, one fact protocol, one signal protocol, one presence, one ICE
+   policy, one registry, one approval mechanism.
+3. Topic groups are local in the topic tree. Only the members subscribed to a topic (for example,
+   the members who have a window open) exchange its high-rate traffic, over links among themselves.
+   Local never means local network.
+4. Everything signed end to end. A relay, the service included, can drop or delay, never forge.
+5. No pretend features. The UI states what happened.
+
+## The peer fabric (chronolog `peer-session`)
+
+### Links
+
+- One `LogPeerConnection` per pair of members, from `connectLogPeer` (signed rendezvous over the
+  log's `rtc` signals, unchanged).
+- New: the mesh dials links itself. Each device keeps a ring neighbourhood of at most 8 online
+  readers, ordered by key (full mesh up to 9), as pages did before the December redesign
+  (tendriller e396703d). Dials are queued, three at once, with jittered backoff.
+- New: topic links. When two members subscribe to the same group topic, the mesh links them too,
+  bounded per group, so a group's traffic never crosses members outside it.
+- Each link carries three lanes: the existing renegotiation lane, a new reliable `facts` channel,
+  and the existing unreliable `live` lane.
+- One ICE policy: `peers/ice` (STUN, plus TURN within the owner's plan), fetched once per page and
+  cached under the credential TTL, passed as `configuration` to every `connectLogPeer`.
+
+### Facts
+
+- On link open, the two sides reconcile over the `facts` channel with Negentropy
+  (`LogSession.exportNegentropyItems`), exchanging `StoredLogEntry` values: the public fact or the
+  encrypted envelope, plus its notary receipt when it has one. A member sends only labels the
+  other may read.
+- New local facts, and facts received from a neighbour, are pushed to the other neighbours, with
+  per-link de-duplication. This is the overlay forwarding pages had before December.
+- Ingest: a receipted entry is checked against the notary key pinned in genesis
+  (`validReceiptedEntry`) and settles exactly as if pulled from the service. An unreceipted entry
+  is checked against its author's signature, folds provisionally, and is forwarded to the service
+  (`submitEntries` accepts relayed facts).
+- Finality still needs the service's watermark. New: the notary signs its `throughMs` frontier,
+  so a peer can carry it too.
+
+### Signals and groups
+
+- One frame format: the signed `SignalChannel` frame (ML-DSA-65, replay-bounded), for every
+  signal on every path. The service relay carries the same signed frames, so a receiver never
+  trusts the relay's `from`.
+- Frames travel over `live` lanes to the subscribed neighbours. A frame for a group topic goes
+  only to members of that group.
+- The service relay is the path for a member with no link yet, and the rendezvous.
+
+### Presence
+
+- One presence topic with latest-value semantics: each member's current state, signed, with a TTL.
+  A neighbour gives a late joiner the current set when the link opens; no heartbeat-and-reply
+  protocol.
+- Everything that shows who is here reads it: the desktop people list, window viewers, call
+  participants, agent presence.
+
+## Chronolog OS on the fabric
+
+- Window groups: opening a shared window subscribes to its group topic; closing it leaves. Input
+  drafts, cursors and the Freedoom co-op lockstep run in the group automatically. No join button.
+- Durable input stays a signed fact, as now.
+
+## Root by consensus (chronolog-os)
+
+There is no uid 0; privilege is the log's administrator capability. Root is synthesized from a
+vote instead of granted by the owner:
+
+- `sudo <command>` in a shared terminal writes a request to a vote topic. Everyone present sees a
+  prompt and votes. The request passes when yes votes reach a majority of the members present when
+  it was made, counted one per account in the reducer.
+- The requester's browser then runs the command in one fact that names the passed request.
+  Chronolog OS reducers accept that fact where they now require an administrator, once.
+- The old sudo ledger, whose approvals execute nothing, goes.
+
+## Packages
+
+Everything the desktop ships is installed at creation. The package manager installs converted
+nixpkgs packages: a convertibility check, a reproducible build, an ABI validation, a signed
+registry entry in `chronolog/registry`, and an install for everyone. (Details follow the build
+experiments.) The hard-coded catalog, the client-side trust policies, the made-up attestations and
+the recipe-only `pkg port` go.
+
+## Removal list
+
+From the conformance audit (2026-12-13). Each item goes or is replaced by the primitive named.
+
+- Kit `topic-affinity.mjs` and its users' LAN path → group topics on the fabric.
+- `contract/transport-policy.mjs`, hard-coded STUN in `sfu-transport.mjs`, `iceServers: []` →
+  the one ICE policy.
+- Host peer stack nobody uses: `contract/{client,hub,peers,introductions,discovery,
+  discovery-watch,invitations,relay,transport-policy,transport-probe}.mjs`,
+  `server/src/{peers,peer-relay,peer-invitations,discovery}.ts` (keeping `peers/ice`),
+  `host.peers`.
+- Unwired SFU transport.
+- Seven presence paths (os.presence heartbeat, BroadcastChannel, writer inference, call presence,
+  agent presence, discovery advertisements, chat presence status) → one presence topic.
+- Sudo ledger and the signed mail ledger with its inbox → consensus root; Room Chat keeps its own
+  feed.
+- Registry catalog, fake attestations, client-side trust policies, recipe-only port, the
+  "installed" message for a file that only reached the drive, and the parallel install paths →
+  one registry and one install.
+- Replay evidence lab and trials (keeping "Verify replay", which re-runs the reducer).
+- Tab-local "Timeline", the second localStorage outbox, demo lock and reset inside the window
+  reducer, polling where a notification exists, dead kit helpers, compatibility shims, stale docs.
+
+## Open decision
+
+Native background services in the desktop's `agent.mjs` (`tendril agent run`: process driver,
+HTTP egress gateway, compute provider, Rust build server), the extra process schedulers, and
+compute runners that execute other people's steps. These conflict with "browsers run and attest
+their own operations" (2026-12-10). AI agents taking part through Room Chat or MCP are a separate
+question and stay.
+
+## Verification
+
+Each phase lands with tests that compare the same outcome over the service only, over links only,
+and over a mix (a member that loses its link mid-stream), with a stable operation ID across
+retries, after reopening. Two browsers on different networks (TURN) is the acceptance test for
+groups.
