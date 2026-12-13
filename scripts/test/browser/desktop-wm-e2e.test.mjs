@@ -584,9 +584,13 @@ test(scenarioName, { timeout: 420_000 }, async () => {
     const boxFork = await surfaceFork.boundingBox();
     await tabB.mouse.click(boxFork.x + 120, boxFork.y + 100);
     await forkedWinB.locator('.canvas-meta', { hasText: '2 shapes' }).waitFor({ timeout: 60_000 });
-    // Wait for the debounced provisional stroke to promote to a durable checkpoint before reload!
+    // The forked window is usable on provisional state: the stroke shows at once and the
+    // pill clears as soon as the debounced stroke is signed into the session (saved, so it
+    // survives the reload below). Nothing waits for settlement, and the pill never says so.
     await forkedWinB.locator('.scrubber-bar:not([hidden])').waitFor({ timeout: 15_000 });
     await forkedWinB.locator('.wm-sync-pill').waitFor({ state: 'hidden', timeout: 15_000 });
+    assert.ok(!(await tabB.evaluate(() => window.fixtureNotices)).some(text => /settlement/u.test(text)),
+      'saved input is never shown as awaiting settlement');
     await canvasWinA.locator('.canvas-meta', { hasText: '1 shape' }).waitFor({ timeout: 15_000 });
 
     // Time-Travel Frame Scrubber: scrub forked window back to 1 shape locally (0 log facts) and return to Live!

@@ -268,10 +268,12 @@ export function roomProcessPermissions(guests, rules = {
 
 // A process and its initial window have one fate. A domain mismatch cannot
 // be repaired by publishing the process first and opening its window later.
+// The window opens on the session's own fold of the write, without waiting for
+// settlement; a later refusal removes it like any refused write.
 export async function submitProcessWindow(session, proc, window, operationId) {
   const open = { topic: 'wm', command: 'openWindow', input: { command: 'openWindow', arguments: window } };
   const ref = await session.submit({ domain: 'os', operationId, attest: true, updates: [proc, open] });
-  const result = await ref.finalized();
+  const result = await ref.materialized();
   if (result.outcome !== 'accepted' || result.conflictRecorded) {
     throw processRefusal(result.rejectionCode ?? 'Shared app creation was refused.');
   }
