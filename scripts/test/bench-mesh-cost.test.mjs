@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { awake, pageCost, reachesObject } from '../bench/cost-model.mjs';
-import { checkMesh, meshBudgetsFrom, meshMetrics } from '../bench/gate.mjs';
+import { checkDesktop, checkMesh, desktopBudgetsFrom, meshBudgetsFrom, meshMetrics } from '../bench/gate.mjs';
 import { checkFinality, finalityCallSites } from '../bench/finality-guard.mjs';
 
 test('an object hibernates after 10 s without events; each wake starts a new awake stretch', () => {
@@ -67,6 +67,29 @@ test('mesh budgets fail on a missed delivery, a link shortfall or more requests,
   assert.ok(checkMesh({ ...baseline, sizes: {} }, budgets).some(row => row.metric === 'present' && !row.ok && row.enforced));
   assert.ok(checkMesh({ ...baseline, options: { sizes: [2] }, sizes: {} }, budgets).every(row => row.ok));
   assert.deepEqual(Object.keys(meshMetrics({}).counts), []);
+});
+
+test('desktop budgets fail on a failed step or more host requests, and gate times only on request', () => {
+  const sample = (name, extra) => ({ name, ms: 500, hostRequests: 2, ...extra });
+  const result = (localRequests, failed = false, appMs = 500) => ({
+    format: 'tendriller-bench-desktop-os-v1',
+    runs: [{ samples: [sample('local echo', { roundTripMs: 300, hostRequests: localRequests }), sample('shared app window', { ms: appMs, ...(failed ? { ms: null, error: 'Timeout' } : {}) })] }],
+    summary: {
+      'local echo': { hostRequests: { median: localRequests }, roundTripMs: { median: 300 } },
+      'shared app window': { hostRequests: { median: 2 }, ...(failed ? {} : { ms: { median: appMs } }) },
+    },
+  });
+  const budgets = { desktop: desktopBudgetsFrom(result(0)) };
+  assert.deepEqual(budgets.desktop.counts, { failedSamples: 0, 'local echo.hostRequests': 2, 'shared app window.hostRequests': 4 });
+  assert.deepEqual(budgets.desktop.times, { 'local echo.roundTripMs': 1300, 'shared app window.ms': 1500 });
+  assert.ok(checkDesktop(result(2), budgets).every(row => row.ok));
+  const more = checkDesktop(result(3), budgets).filter(row => !row.ok);
+  assert.deepEqual(more.map(row => [row.metric, row.enforced]), [['local echo.hostRequests', true]]);
+  const broken = checkDesktop(result(0, true), budgets).filter(row => !row.ok);
+  assert.deepEqual(broken.map(row => row.metric).sort(), ['failedSamples', 'shared app window.ms']);
+  const slow = checkDesktop(result(0, false, 9000), budgets).filter(row => !row.ok);
+  assert.deepEqual(slow.map(row => [row.metric, row.enforced]), [['shared app window.ms', false]]);
+  assert.equal(checkDesktop(result(0, false, 9000), budgets, { enforceTimes: true }).filter(row => !row.ok && row.enforced).length, 1);
 });
 
 test('the finality guard fails an unlisted finalized() call and counts listed debt', () => {

@@ -20,6 +20,8 @@
 // fail on scheduling noise). Add or refresh only them, keeping every other budget:
 //   node scripts/bench/gate.mjs --result <large-baseline.json> --write-budgets --scenarios large,large-warm,large-phone,large-phone-warm
 // Exit 1 when an enforced budget is exceeded or a scenario is missing; the report goes to stdout.
+// Desktop results (`node scripts/bench/desktop-os.mjs`) are gated against `budgets.desktop`: no
+// failed step and host requests per step always; desktop times only with --enforce-times.
 // Peer mesh results (`node scripts/bench/mesh.mjs`, format tendriller-bench-mesh-v1) are gated
 // against `budgets.mesh` per member count: link shortfalls, missed deliveries, host requests per
 // write and per member-minute, sockets per member and the modelled USD per page-month are
@@ -194,6 +196,57 @@ export function checkMesh(result, budgets, { enforceTimes = false } = {}) {
   return rows;
 }
 
+/** The gated numbers of a desktop result (`desktop-os.mjs`): `counts` (always enforced) and `times`. */
+export function desktopMetrics(result) {
+  const summary = result.summary ?? {};
+  const median = (sample, key) => summary[sample]?.[key]?.median;
+  const counts = {
+    'failedSamples': (result.runs ?? []).reduce((n, run) => n + run.samples.filter(sample => sample.error).length, 0),
+    'local echo.hostRequests': median('local echo', 'hostRequests'),
+    'shared echo.hostRequests': median('shared echo', 'hostRequests'),
+    'shared shell window.hostRequests': median('shared shell window', 'hostRequests'),
+    'shared app window.hostRequests': median('shared app window', 'hostRequests'),
+    'warm reload.hostRequests': median('warm reload', 'hostRequests'),
+  };
+  const times = {
+    'cold load.desktop.interactive': median('cold load', 'desktop.interactive'),
+    'sign in to shared.canWrite': median('sign in to shared', 'canWrite'),
+    'local echo.roundTripMs': median('local echo', 'roundTripMs'),
+    'shared echo.roundTripMs': median('shared echo', 'roundTripMs'),
+    'shared app window.ms': median('shared app window', 'ms'),
+    'shared echo seen by peer.visibleMs': median('shared echo seen by peer', 'visibleMs'),
+    'warm reload.desktop.session-ready': median('warm reload', 'desktop.session-ready'),
+  };
+  const known = values => Object.fromEntries(Object.entries(values).filter(([, value]) => Number.isFinite(value)));
+  return { counts: known(counts), times: known(times) };
+}
+
+/** Desktop budgets from a baseline: no failed step, host requests at 1.5x (+2), times at 2x (+1 s). */
+export function desktopBudgetsFrom(result) {
+  const { counts, times } = desktopMetrics(result);
+  return {
+    measuredOn: { gitHead: result.environment?.build?.source ?? null, loadAverageAtStart: result.environment?.loadAverageAtStart },
+    counts: Object.fromEntries(Object.entries(counts).map(([key, value]) => [key, key === 'failedSamples' ? 0 : Math.round(Math.max(value * 1.5, value + 2))])),
+    times: Object.fromEntries(Object.entries(times).map(([key, value]) => [key, Math.round(Math.max(value * 2, value + 1000))])),
+  };
+}
+
+/** Rows for a desktop result against `budgets.desktop`. */
+export function checkDesktop(result, budgets, { enforceTimes = false } = {}) {
+  const rows = [];
+  if (result.error) rows.push({ scenario: 'desktop', kind: 'scenario', metric: 'completed', value: false, budget: true, ok: false, enforced: true });
+  const { counts, times } = desktopMetrics(result);
+  for (const [metric, limit] of Object.entries(budgets.desktop?.counts ?? {})) {
+    const value = counts[metric] ?? null;
+    rows.push({ scenario: 'desktop', kind: 'count', metric, value, budget: limit, ok: value !== null && value <= limit, enforced: true });
+  }
+  for (const [metric, limit] of Object.entries(budgets.desktop?.times ?? {})) {
+    const value = times[metric] ?? null;
+    rows.push({ scenario: 'desktop', kind: 'time', metric, value, budget: limit, ok: value !== null && value <= limit, enforced: enforceTimes });
+  }
+  return rows;
+}
+
 /** Whether two large-page fixtures seed the same page (the number of measured runs may differ). */
 export function sameFixture(a, b) {
   if (!a || !b) return false;
@@ -216,11 +269,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   } });
   if (!values.result) throw Error('--result <bench.json> is required');
   const result = JSON.parse(readFileSync(values.result, 'utf8'));
-  const mesh = result.format === 'tendriller-bench-mesh-v1';
-  if (mesh && values['write-budgets']) {
+  const mesh = result.format === 'tendriller-bench-mesh-v1', desktop = result.format === 'tendriller-bench-desktop-os-v1';
+  if ((mesh || desktop) && values['write-budgets']) {
     const budgets = existsSync(values.budgets) ? JSON.parse(readFileSync(values.budgets, 'utf8')) : {};
-    writeFileSync(values.budgets, JSON.stringify({ ...budgets, mesh: meshBudgetsFrom(result) }, null, 2) + '\n');
-    console.log(`perf gate: wrote mesh budgets to ${values.budgets}`);
+    const added = mesh ? { mesh: meshBudgetsFrom(result) } : { desktop: desktopBudgetsFrom(result) };
+    writeFileSync(values.budgets, JSON.stringify({ ...budgets, ...added }, null, 2) + '\n');
+    console.log(`perf gate: wrote ${Object.keys(added)[0]} budgets to ${values.budgets}`);
   } else if (values['write-budgets']) {
     // --scenarios: add or refresh only these, keeping the file's other budgets.
     const only = values.scenarios?.split(',').map(name => name.trim()).filter(Boolean);
@@ -230,7 +284,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.log(`perf gate: wrote budgets to ${values.budgets}`);
   } else {
     const budgets = JSON.parse(readFileSync(values.budgets, 'utf8'));
-    const rows = mesh ? checkMesh(result, budgets, { enforceTimes: values['enforce-times'] }) : check(result, budgets, { enforceTimes: values['enforce-times'] });
+    const gate = mesh ? checkMesh : desktop ? checkDesktop : check;
+    const rows = gate(result, budgets, { enforceTimes: values['enforce-times'] });
     // The measured checkout's shipped code must not add a finality wait.
     if (budgets.finalityWaits) rows.push(...checkFinality(resolve(result.environment?.measuredRoot ?? new URL('../..', import.meta.url).pathname), budgets).filter(row => !row.ok || row.kind === 'count'));
     const failed = rows.filter(row => !row.ok && row.enforced), over = rows.filter(row => !row.ok && !row.enforced);
