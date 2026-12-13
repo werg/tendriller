@@ -1,52 +1,139 @@
 # Verified sharing between Tendrils
 
-A Tendril can use a limited result from another Chronolog without trusting a publisher or host to compute it correctly. Each participant verifies signed history from genesis. Source governance decides what facts and exports exist; the receiving Tendril decides what they permit locally. Native authority, replay and encrypted messaging use the same observation protocol. Sequence-proof qualification remains a separate, incomplete matrix.
+A Tendril can use a result computed from another page's log without trusting that page's
+devices, its host or any service to compute it. The receiving device checks the result itself: it
+re-folds the signed facts the result came from with the source page's own programs (replay), or it
+checks a sequence proof with a pinned verifier. Anyone can check a shared result the same way in a
+browser, with no account, at the service's static verifier (`/verify/`).
 
-Scope on the page log: `session.observations`, `session.outbox` and `followObservation` are Chronolog's standalone session API (`createApplicationSession` from `@chronolog/peer-session`). A Tendriller page's session is a `LogApplicationSession`, which has no `observations` or `outbox`, so a page does not share verified results with another log through them yet. Home no longer uses receive bridges: it links pages with keyrings and a delegation (see [Home links](#home-links)). Copies follow their parent through family command facts ([page forks](PAGE_FORKS.md)).
+This is Chronolog's page-log observation protocol (`docs/PAGE_OBSERVATIONS.md` in Chronolog), served
+by every page owner (the browser Worker and the agent's native page) as `observations.*` and
+`outbox.*` and exposed to page code as `session.observations` and `session.outbox`
+(`session/log-observations.mjs`, `@tendriller/core/log-observations`).
 
-## General sharing
+## The pieces
 
-The public session API exposes `session.observations`: `defineExport`, `prepareExport`, `prepare`, `readNodes`, `verifyStep`, `receiveStep`, `share`, `export`, `verify`, `receive`, `connect`, `get`, `disconnect`, `withdrawExport` and `reconcile`. Prepared transfers have explicit `releasePrepared` ownership; resumable verification has `cancelVerification` cleanup. `followObservation` from `@chronolog/peer-session` adds a transport-independent bridge with retry and explicit cleanup.
+- **Export**: a named projection of one topic of the page, either the topic program's answer to a
+  query (`{ topic, query }`) or the topic state at a JSON path (`{ topic, path }`). An export is
+  configuration of the device that shares it; a page declares its exports so every device that
+  opens it defines them.
+- **Packet**: a certificate and every node needed to check it (`chronolog-page-observation-packet/v1`,
+  JSON text). A replay certificate names the source log, its domain, the projection, the result and
+  the exact set of signed facts it covers (the authority domain plus the observed domain, in authored
+  order). The packet carries the log's genesis, those facts and the programs. A proof certificate
+  carries ML-DSA authentication and projection receipts instead of facts.
+- **Outbox**: a topic of a public page (`chronolog.outbox`, bound by an administrator) where the page
+  writes one delivery fact per target page: `{ to, name, certificate }`. The packet's nodes are
+  public content of the page log, so any reader of the page can fetch them.
+- **Connection**: what a receiving page expects of a source under a local name: the source log id,
+  its domain (`app`, a page's own topics, by default) and the projection, plus the source page's
+  address to follow it.
+- **Verdict**: per connection, on each device: `verified` (a certificate covers every fact of the
+  source domain this device learned from any verified certificate), `behind` or `incomparable` (none
+  does), `pending` (nothing verified yet) or `conflict` (two certificates over the same facts
+  disagree, which a correct fold never produces). Evidence is kept per device and verified again when
+  the session first reads it after opening. No device writes a verdict into a log for others to trust.
+
+## Declare it
 
 ```js
-const projection = {kind: 'query', topic: '$directory', input: {kind: 'summary'}};
-await source.observations.defineExport({
-  name: 'summary', projection, recipients: [target.logId], disclosure: 'full-replay',
-});
-await target.observations.connect({
-  name: 'directory', source: source.logId, projection, exportName: 'summary',
-});
-await target.observations.receive(await source.observations.share('summary', target.logId));
-const result = await target.observations.get('directory');
+// domain.mjs
+export const observations = {
+  exports: [{ name: 'tally', topic: 'poll', query: { query: 'tally', arguments: null } }],
+  outbox: true, // a public page: its administrator installs the outbox in the page's public domain
+  connections: [{ name: 'other-poll', source: '<64-hex log id>', page: 'https://<other page>/', topic: 'poll', query: { query: 'tally', arguments: null } }],
+};
+// worker.mjs
+servePageWorker({ definition, imports, topics, observations });
+// agent.mjs
+export const openPage = context => openNativePage(context, { definition, imports, topics, observations });
 ```
 
-A small projection can have a large verification witness. Replay exports disclose their complete public history/code/CAS closure. They do not hide private application data merely because the returned result is small. Private Tendrils can share their public control partition with this profile.
+A declarative page without its own `agent.mjs` takes `observations` from `domain.mjs` or `tendril.json`
+`"observations"` in the agent program; its generated browser Worker does not, so its page code calls
+`session.observations.connect(...)` itself when its devices should show a result.
 
-Evidence joins across all observed projections of a source. A result is usable only when its verified coverage includes all source facts the receiver already knows. Incomparable coverage remains reconciling until replay or a new proof covers the union. Older proofs cannot erase newer knowledge. Receiving new evidence can retract maintained permissions and dependent reducer outcomes; it cannot erase previously delivered plaintext or keys.
+## Use it from a page
 
-Native authority and generic replay use canonical 64-operation CAS pages, compact
-coverage commitments and bounded verification steps. Maintained sharing supports
-up to 1,000,000 operations under the current exact knowledge-set profile; cold
-verification remains linear in original history. `prepare` and `prepareExport`
-return bounded packets, and `readNodes` supplies missing pages. A pending result
-with no missing hashes means local work remains. Full `share`/`export` are bounded
-conveniences; continuous `followObservation` uses paged transfer and releases its
-leases and verification handles explicitly.
+```js
+import { mountObservation, downloadObservation, verifierUrl } from '@tendriller/kit/helpers/verified-observations';
 
-Replay supports root public logs or the public-control partition of private logs,
-metered execution and observation-only dependency contexts. One verification
-graph bounds depth, work and cycles across composed claims. Inline reducer proof
-verification retains an aggregate work budget; a large maintained observation is
-verified outside the reducer through scheduled continuations. Verified prefix
-caches bind the complete source authority and external context, so a revocation
-cannot reuse state computed under older authority. The verifier tracks observation
-reads, including absent results, and new upstream evidence invalidates dependent
-claims independently of intermediary delivery.
+// Share: a packet anyone can verify, and a delivery to another page through this page's outbox
+const shared = await session.observations.share('tally');        // { certificate, source, result, packet }
+await session.outbox.send('tally', '<target page log id>');      // administrators and writers
+await downloadObservation(session, 'tally');                     // saves tally.observation.json
 
-No profile accepts signed state as a computation shortcut. Foreign snapshots stay
-pending until original history reproduces the result; serialized caches currently
-replay retained originals too. A small output does not imply a small cold witness.
+// Receive: follow a public page and show its result with this device's verdict
+await session.observations.connect({ name: 'poll', source: '<poll log id>', page: 'https://<poll page>/', topic: 'poll', query: { query: 'tally', arguments: null } });
+mountObservation(element, session, 'poll', { render: tally => `${tally.counts.Yes} yes` });
+const state = await session.observations.get('poll');           // { status, result, evidence, coverage, rejected }
 
+// A packet from anywhere (a download, a message): check it, or keep it as evidence
+await session.observations.verify(packetText);
+await session.observations.receive(packetText);
+```
+
+The [verified-poll template](tutorial/templates/verified-poll/domain.mjs) puts this together: one ballot per
+voter on a public page log, the tally as an export, delivery to other pages, following other polls,
+and a link to the static verifier.
+
+## Following is peer to peer over page logs
+
+A receiving page's owner follows each connection that names a source page: it reads the source's
+public log at `<page>/_tendril/log/*` as a signed-out visitor does (a throwaway device key,
+credentials omitted), takes the outbox deliveries addressed to its own log id, fetches each packet's
+nodes from the source log's content, and verifies them on this device. It polls every minute while
+the page is open, and on `observations.follow(name)` ("Check again"). The source's log service is an
+untrusted store: it can withhold or delay a delivery, never change a result. The receiving page's
+own service sees nothing of it.
+
+A private page has no public domain, so it has no outbox and cannot be followed. It shares packets
+directly: `observations.share(name)` on a device that holds the domain, carried by any channel
+(a download, an MCP result, a message), and `observations.receive(packet)` on the other side.
+
+## The static verifier
+
+`<service>/verify/` is a static page (`verifier/`, built into `server/public/verify/`). A visitor pastes
+or opens a packet; the browser re-folds a replay certificate's facts in a QuickJS sandbox, or checks a
+proof with the pinned sequence verifier WASM served beside the page (its hash is checked against
+`SEQUENCE_VERIFIER_CAS_REF` before use), and shows the source log, the coverage and the result. Its
+Content-Security-Policy lets it fetch only its own files: nothing pasted leaves the browser, and the
+service verifies nothing on anyone's behalf. Programs use `verifyPageObservation` from
+`@chronolog/peer-session/proofs` for the same check.
+
+## Agents
+
+The MCP tools `page_observations`, `page_observation_export`, `page_observation_share` (with `to`, a
+delivery through the outbox), `page_observation_verify` (`keep: true` keeps it as evidence) and
+`page_observation_connect` call the same owner extensions on the agent's own device.
+
+## What a verified result establishes, and what it does not
+
+- It establishes that the source log's genesis, these exact signed facts and the source's pinned
+  programs produce this result: every fact is signed by a key the log's authority admits at its
+  author time, and the fold is recomputed here.
+- It does not establish that the source has no later facts. Coverage is exact; a newer certificate
+  that covers more supersedes an older one on each device that has seen both.
+- It does not establish that the source consented to a recipient: exports are local configuration,
+  not an on-log disclosure policy.
+- Replay discloses the facts it covers. A packet of a private domain carries that domain's inner
+  facts in the clear to whoever holds it, so the outbox refuses to publish one.
+- Authority positions are author times. The live page fold on the current pin orders authority by
+  receipt time, so in rare edge cases (a grant and a use written in the same instant from two
+  devices) a certificate and the live view can differ until Chronolog's authored-order authority
+  lands everywhere.
+- Derivations, foreign imports and private content reads are not supported in a replayed domain.
+
+## Proofs
+
+Sequence proofs (`risc0-sequence/v1`) verify through the pinned verifier, in Node and in the browser.
+Chronolog's current guests prove statements about its earlier operation format, not page facts, so a
+page cannot prove its own results yet: replay is the evidence pages use. A proof certificate whose
+source the existing guests cover verifies on any page that holds the verifier and at `/verify/`.
+Proving stays an explicit, owner-run native job (`tools/prove-sequence.mjs` in Chronolog); a session
+never proves on its own, and an owner attaches receipts it proved (`app.observations.attachProof`).
+A secret ballot or a private tally needs a page-fact guest pair, a re-pinned verifier and fresh
+receipts; see Chronolog's `docs/PAGE_OBSERVATIONS.md` for that requirement.
 
 ## Home links
 
@@ -84,73 +171,8 @@ creator a key of its own instead of Home's inbox key; in the default mode the ho
 for the account's devices, so this adds no trust in it. Removing the page's `keyring:home` member rotates its keys and ends the link; removing
 Home's bookmark does not. Paranoid pages have no keyrings, so Home cannot open their keys; they still follow Home's list of people for roles.
 
-## Proof-backed projections
+Home does not use observations: it publishes its list of people as a Chronolog delegation that
+linked pages follow. Copies follow their parent through family command facts ([page forks](PAGE_FORKS.md)).
 
-The `risc0-sequence/v1` observation profile links reusable ML-DSA authentication receipts to a bounded attribute, authorization or records-snapshot projection. It uses a locally pinned transparent STARK verifier. The old device-only observation proof profile is rejected. Authenticating signed inputs does not by itself prove acceptance by arbitrary reducers; the selected profile determines that claim.
-
-Historical authority receipts describe their original guest semantics. Current authority proof observations fail with `OBSERVATION_AUTHORITY_PROOF_UNQUALIFIED`, including authority programs wrapped in generic sequence projections. The current pinned authority, interpretation, admission and request-ledger composition needs matching guest images and receipts before that path is enabled. Qualified closed records and signed-update proof profiles remain available. Historical receipts do not qualify changed images, and a clean Home integration package does not establish complete ZK or release qualification.
-
-Home no longer uses a sealed authority program, replay exports for group and bridge queries, or an outbox for delivery. It publishes its list of people as a Chronolog delegation that linked pages follow, and links pages with keyrings (see Home links). Full replay discloses its verification witness; it does not offer private-witness confidentiality. Enabling the optional proof path requires real ML-DSA-65 receipts, a pinned verifier, equivalent replay results, malformed-proof rejection, proof-system parameter review and measured Node/browser/workerd verification with fuel and memory bounds.
-
-Observation verification distinguishes missing CAS pages from missing original signed inputs. `pending` can request bounded CAS chunks or continue local work. `requires-inputs` names the source and required fact IDs when its pinned interpretation cannot execute the current cut. The source must obtain those facts and prepare new evidence; browser and native flows surface that requirement and release the old verification lease instead of retrying an immutable incomplete packet.
-
-The page's log service does not retain observation or key-exposure facts: a page's session has no `observations` yet. Host operational quotas still bound retained data and do not establish global completeness.
-
-## Prerelease runtime boundary
-
-The deterministic context is pinned by `quickjs-ng@0.32.0-chronolog.4`. This unpublished application changes its signing and wrapping formats directly and creates fresh roots. It provides no compatibility decoder or migration path for prior development data.
-
-See the [reviewed design and implementation ledger](design/VERIFIABLE_INFORMATION_SHARING.md) for the precise contract, trade-offs and roadmap for broader proof programs and composition.
-
-## Sequence-based private proofs
-
-Chronolog's `docs/SEQUENCE_PROOFS.md` specifies private computation over original
-signed operation sequences. Its `@chronolog/peer-session/kernel` API provides
-`createSequenceProofVerifier`, `createSequenceRecordsGenesis`, and
-`sequenceSnapshotCommitment`. Authentication receipts are reusable across narrow
-queries; each query receipt must be linked to every required authentication
-receipt. A computed snapshot is an independently proved derivative of operations,
-not a state assertion trusted because an administrator signed it.
-
-Separate evidence verification from use: `verifyEvidence` authenticates a bundle
-against the selected source and program; retain its coverage in the source-wide
-union even when incomplete, then require a result covering that union. `verify`
-also checks an explicit coverage requirement for one-shot callers. No clock or
-individual checkpoint authority supplies completeness.
-
-Qualified observation profiles cover authored-content predicates and bounded
-records queries and snapshots. Historical authority guest source implements its
-original queries and snapshots. Current authority uses independent replay of its
-pinned program and interpretation; its proof admission path awaits matching guest
-and receipt qualification.
-Authored signatures alone do not prove source acceptance. Record snapshots are
-not native execution checkpoints. These standalone APIs do not automatically
-activate Home admission, replace key custody, or accept arbitrary QuickJS/SQLite
-or encrypted-history proofs. Consult Chronolog's implementation report for actual
-proof qualification and measured costs before selecting a proof profile.
-
-## Group messages and private invitations
-
-This section describes Chronolog's standalone session API; a page's `LogApplicationSession`
-has no `outbox` (see the scope note at the top).
-
-`session.outbox` uses one authenticated, encrypted batch format for individual
-devices and group epochs. A replay-verified `$keys` `currentEpoch` projection
-supplies the group's derived ML-KEM `recipientKey`; `sendToGroup` checks it against
-known evidence, and `open(packet, {group})` decrypts inside the owning Worker.
-Rotation changes that key. Former holders retain access to old ciphertext, and a
-sender cannot know an unseen rotation while offline.
-
-Chronolog's exact-recipient invitation capsule pairs a target-admin receive
-permit with encrypted epoch keys and maintained, independently replayed authority evidence. It
-permits receiving specific keys before membership, then lets the named device
-author its own admission and durable key receipt with administrators offline.
-The permit grants no ordinary write or read capability. Potential key exposure
-is retained before delivering the capsule, so revocation can create rotation debt.
-The current profile supports visible-history envelope groups; bearer invitations
-and offline rotation by nonadministrators are not implied. Tendriller pages do not use
-receive bridges or capsules: Home's receive bridges are removed, and an invite on a private
-page carries the page's keys in an invite keyring (`keyring:invite:<inviteId>`, derived from
-the link's token), so the invitee opens the page with nobody online
-([Session bootstrap](SESSION_BOOTSTRAP.md)). Release qualification is recorded
-separately from these protocol guarantees.
+See the [design record](design/VERIFIABLE_INFORMATION_SHARING.md) for the decisions behind this and
+what remains.

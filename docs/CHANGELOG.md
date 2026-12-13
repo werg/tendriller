@@ -26,6 +26,23 @@ If you open an app workspace that has not been touched recently (or whose instal
 
 ## Entries
 
+<a id="2026-12-13-verified-observations"></a>
+
+### 2026-12-13 · [Feature] Pages share results others verify: observations, outbox delivery and a static verifier
+
+Core `0.3.0-rc.17` · Slug `2026-12-13-verified-observations` · Agent broadcast `announcement/info`
+
+A page exports a projection of its log; any device, another page or a stranger's browser checks the result by re-folding the signed facts itself. Public pages deliver results to other pages through their own log's outbox, and `/verify/` checks a certificate in the visitor's browser.
+
+- `session.observations` (`share`, `verify`, `receive`, `connect`, `get`, `follow`, `defineExport`) and `session.outbox` (`install`, `send`, `deliveries`) on every page session, served by the page owner as `observations.*` and `outbox.*` (`@tendriller/core/log-observations`). Declare exports, connections and the outbox with the `observations` option of `servePageWorker` and `openNativePage` (or `domain.mjs` / `tendril.json` "observations" for the agent).
+- A connection with a source page's address follows it peer to peer: the owner reads the source's public log as a visitor and verifies each delivery on its own device.
+- `@tendriller/kit/helpers/verified-observations` (`mountObservation`, `downloadObservation`, `verifierUrl`) and the `verified-poll` template.
+- `<service>/verify/`: a static verifier for packets (replay in QuickJS, proofs with the pinned sequence verifier); nothing leaves the browser.
+- MCP: `page_observations`, `page_observation_export`, `page_observation_share`, `page_observation_verify`, `page_observation_connect`.
+- Limits: replay discloses the facts it covers (private domains share by direct packet only); pages cannot yet prove their own results.
+
+Reference: [/docs/INFORMATION_SHARING.md](https://tendriller.dev/docs/INFORMATION_SHARING.md)
+
 <a id="2026-12-13-pages-on-the-peer-fabric"></a>
 
 ### 2026-12-13 · [Breaking] Pages run on Chronolog's peer mesh, with one presence and windows as signal groups
