@@ -267,7 +267,7 @@ export async function buildPublicArtifacts() {
   if (existsSync(kitPkgRegistry)) {
     writeFileSync(
       kitPkgRegistry,
-      readFileSync(kitPkgRegistry, 'utf8').replace("'@chronolog/wasm-os/trust-policy'", "'../wasm-os/src/trust-policy.mjs'"),
+      readFileSync(kitPkgRegistry, 'utf8').replace("'@chronolog/wasm-os/release-trust'", "'../wasm-os/src/release-trust.mjs'"),
     );
   }
   const kitOsSettlement = join(kit, 'helpers/os-settlement.mjs');

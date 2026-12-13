@@ -13,12 +13,7 @@
  * the exact CAS-pinned package tree offline with zero re-downloading.
  */
 
-import {
-  DEFAULT_TRUST_POLICY,
-  TRUST_POLICIES as CORE_TRUST_POLICIES,
-  evaluateArtifactTrust,
-  normalizeTrustPolicy as normalizeCoreTrustPolicy,
-} from '@chronolog/wasm-os/trust-policy';
+import { verifyRelease } from '@chronolog/wasm-os/release-trust';
 
 import { sha256Hex, stageOutputs } from './wasm-builder.mjs';
 
@@ -829,227 +824,76 @@ export async function installCargoFromManifest(os, {
   return { installed };
 }
 
-// ── 4. Canonical Global Cache Trust Policies (via `@chronolog/wasm-os/trust-policy`) & `chronolog/registry` Package Store ──
+// ── 4. `chronolog/registry` releases and the kit's pinned catalog ──
+//
+// Which binaries this workspace installs:
+// - a catalog entry whose bytes the kit pins by SHA-256 (`casRef`): trusted as the kit is, the
+//   bytes are checked against that digest;
+// - a release from a `chronolog/registry` log: only if Chronolog OS's `verifyRelease` accepts it under
+//   the workspace's `releaseTrust` (listed publisher keys, unrevoked, a quorum of listed builders who
+//   rebuilt the same recipe);
+// - anything else: no binary; a recipe is exported to build locally.
 
-export { DEFAULT_TRUST_POLICY, evaluateArtifactTrust };
+export { verifyRelease };
 
-const TRUST_POLICY_META = Object.freeze({
-  'local-only': Object.freeze({
-    label: 'Local Only',
-    summary: 'Zero external binary cache; every derivation is built locally and verified against local outputSha256.',
-    usesGlobalCache: false,
-  }),
-  'reproducible-quorum': Object.freeze({
-    label: 'Reproducible Quorum (Default)',
-    summary: 'Accept cached Wasm binaries only when ≥ k independent Nix builders signed the identical bit-for-bit outputSha256 for the same drvHash.',
-    usesGlobalCache: true,
-    defaultQuorum: 2,
-  }),
-  'signed-channel': Object.freeze({
-    label: 'Signed Channel',
-    summary: 'Trust named ML-DSA-65 publisher key(s) on a subscribed chronolog/registry channel, honoring instant on-log revocations.',
-    usesGlobalCache: true,
-  }),
-  'optimistic-audit': Object.freeze({
-    label: 'Optimistic Audit',
-    summary: 'Accept a single-builder ABI-sandboxed Wasm binary immediately while background auditor peers rebuild from drvHash and post fault challenges to $builders.',
-    usesGlobalCache: true,
-  }),
-});
-
-export const TRUST_POLICIES = Object.freeze(CORE_TRUST_POLICIES.map(item => Object.freeze({
-  id: item.mode,
-  mode: item.mode,
-  label: TRUST_POLICY_META[item.mode]?.label ?? item.label,
-  summary: TRUST_POLICY_META[item.mode]?.summary ?? item.label,
-  usesGlobalCache: TRUST_POLICY_META[item.mode]?.usesGlobalCache ?? true,
-  ...(TRUST_POLICY_META[item.mode]?.defaultQuorum ? { defaultQuorum: TRUST_POLICY_META[item.mode].defaultQuorum } : {}),
-})));
-
-export function normalizeTrustPolicy(raw) {
-  const candidate = typeof raw === 'string'
-    ? raw.trim().toLowerCase()
-    : (typeof raw?.policy === 'string'
-      ? raw.policy.trim().toLowerCase()
-      : (typeof raw?.mode === 'string' ? raw.mode.trim().toLowerCase() : ''));
+/** The workspace's release trust: `/shared/chronolog.env.json` `releaseTrust`, else nothing trusted. */
+export async function readEnvReleaseTrust(os) {
+  const none = { publishers: [], builders: [], quorum: 1 };
+  const text = await os?.file?.('/shared/chronolog.env.json')?.readText?.().catch(() => null);
+  if (!text) return none;
   try {
-    return normalizeCoreTrustPolicy(candidate || DEFAULT_TRUST_POLICY).mode;
+    const trust = JSON.parse(text)?.releaseTrust;
+    const keys = value => (Array.isArray(value) ? value.map(k => String(k).trim().toLowerCase()).filter(Boolean) : []);
+    const quorum = Number.isSafeInteger(trust?.quorum) && trust.quorum >= 0 ? trust.quorum : 1;
+    return { publishers: keys(trust?.publishers), builders: keys(trust?.builders), quorum };
   } catch {
-    return DEFAULT_TRUST_POLICY;
+    return none;
   }
 }
 
-const HEX64_RE = /^[a-f0-9]{64}$/u;
-function toCanonicalHex64(raw, salt) {
-  const s = String(raw ?? '').trim().toLowerCase().replace(/^cas:sha256-/u, '');
-  if (HEX64_RE.test(s)) return s;
-  // Deterministic 64-hex placeholder ONLY for catalog preview entries that haven't been built to a real SHA-256 yet.
-  let h1 = 0x811c9dc5;
-  let h2 = 0x9e3779b9;
-  const src = `${salt}:${s}`;
-  for (let i = 0; i < src.length; i++) {
-    h1 = Math.imul(h1 ^ src.charCodeAt(i), 0x01000193) >>> 0;
-    h2 = Math.imul(h2 ^ (src.charCodeAt(i) + i), 0x85ebca6b) >>> 0;
+const PINNED_REF = /^cas:sha256-[0-9a-f]{64}$/u;
+
+/**
+ * Whether `info` (a catalog entry, or a settled `chronolog/registry` release with `pkgRef`) may be
+ * installed as a binary under `trust` ({ publishers, builders, quorum }). Returns
+ * `{ allowed, reason, builders? }`.
+ */
+export function packageTrust(info, trust = { publishers: [], builders: [], quorum: 1 }) {
+  if (!info) return { allowed: false, reason: 'release-missing' };
+  if (info.installed) return { allowed: true, reason: 'installed' };
+  if (typeof info.pkgRef === 'string') {
+    const verdict = verifyRelease(info, trust);
+    return { allowed: verdict.ok, reason: verdict.ok ? 'release-verified' : verdict.reason, builders: verdict.builders };
   }
-  return `${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}`.repeat(4);
+  if (typeof info.casRef === 'string' && PINNED_REF.test(info.casRef)) return { allowed: true, reason: 'kit-pinned' };
+  return { allowed: false, reason: 'unpinned' };
 }
 
 /**
- * Evaluate whether a package artifact from `chronolog/registry` or global CAS cache
- * satisfies the workspace's active trust policy by delegating directly to the canonical
- * fail-closed `@chronolog/wasm-os/trust-policy` engine.
+ * The kit's catalog, built by `nix build .#wasi.*` (`packages/wasi-ports/registry-manifest.json`).
+ * An entry with a `casRef` pins its bytes by SHA-256; they are served from the edge CAS cache
+ * (`/_tendril/cas/sha256-<outputSha256>`) and checked against that digest. Entries without one
+ * have no binary yet: installing them exports a recipe.
  */
-export function evaluatePackageTrust(artifact, config = {}) {
-  const policy = normalizeTrustPolicy(typeof config === 'string' ? config : (config?.policy ?? config?.mode));
-  const quorum = Math.max(2, Number(config?.quorum ?? config?.k ?? 2) || 2);
-  const trustedPublishers = (Array.isArray(config?.trustedPublishers) ? config.trustedPublishers : ['chronolog-official'])
-    .map(s => String(s).trim().toLowerCase())
-    .filter(Boolean);
-  const revocations = new Set(
-    (Array.isArray(config?.revocations) ? config.revocations : [])
-      .map(s => String(s).trim().toLowerCase()),
-  );
-  const faultChallenges = (Array.isArray(config?.faultChallenges) ? config.faultChallenges : [])
-    .map(s => String(s).trim().toLowerCase())
-    .filter(Boolean);
-
-  if (!artifact || typeof artifact !== 'object') {
-    return { allowed: false, policy, reason: 'missing_artifact', detail: 'No package descriptor provided.' };
-  }
-  const rawDrv = String(artifact.drvHash ?? '').trim().toLowerCase();
-  const rawOut = String(artifact.outputSha256 ?? '').trim().toLowerCase();
-  if (artifact.verdict === 'revoked' || (rawDrv && revocations.has(rawDrv)) || (rawOut && revocations.has(rawOut))) {
-    return { allowed: false, policy, reason: 'revoked', detail: `Package ${artifact.name ?? ''} is revoked on chronolog/registry.` };
-  }
-  if (artifact.installedLocally) {
-    return { allowed: true, policy, reason: 'already_installed', detail: 'Pinned locally in this workspace OS log.' };
-  }
-
-  const drvHash = toCanonicalHex64(rawDrv || artifact.name || 'drv', 'drv');
-  const outputSha256 = toCanonicalHex64(rawOut || artifact.name || 'out', 'out');
-  const verifiedChallenges = faultChallenges.map(f => ({
-    drvHash: f === rawDrv ? drvHash : toCanonicalHex64(f, 'drv'),
-    ...(f === rawOut ? { outputSha256 } : {}),
-  }));
-
-  const rawAtts = Array.isArray(artifact.attestations) ? artifact.attestations : [];
-  const attestations = rawAtts.map(att => {
-    const attOutRaw = String(att?.outputSha256 ?? '').trim().toLowerCase();
-    const attDrvRaw = String(att?.drvHash ?? rawDrv).trim().toLowerCase();
-    return {
-      drvHash: attDrvRaw === rawDrv ? drvHash : toCanonicalHex64(attDrvRaw, 'drv'),
-      outputSha256: attOutRaw === rawOut ? outputSha256 : toCanonicalHex64(attOutRaw, 'out'),
-      builderKey: String(att?.builderKey ?? att?.builder ?? '').trim().toLowerCase(),
-      verdict: att?.verdict,
-    };
-  });
-
-  const channelLogId = String(artifact.channelLogId ?? 'chronolog-registry-official');
-  const channelTopic = String(artifact.channelTopic ?? 'packages');
-  const pub = String(artifact.publisher ?? '').trim().toLowerCase();
-  const pubKey = String(artifact.publisherKey ?? '').trim().toLowerCase();
-  const matchedPublisher = trustedPublishers.find(tp => tp === pub || tp === pubKey) ?? pub;
-
-  const corePolicy = policy === 'reproducible-quorum'
-    ? { mode: policy, k: quorum }
-    : policy === 'signed-channel'
-      ? { mode: policy, channels: trustedPublishers.map(publisher => ({ logId: channelLogId, topic: channelTopic, publisher })) }
-      : { mode: policy };
-
-  const localMatches = Boolean(artifact.localOutputSha256 && rawOut && String(artifact.localOutputSha256).trim().toLowerCase() === rawOut);
-  const res = evaluateArtifactTrust(
-    { drvHash, outputSha256, attestations },
-    {
-      policy: corePolicy,
-      origin: localMatches ? 'local' : 'cache',
-      localBuild: localMatches ? { drvHash, outputSha256 } : null,
-      sandboxedAbi: artifact.abi === 'chronolog/rgba-wasm/v1' ? 'wasi-proc-v3' : artifact.abi,
-      verifiedChallenges,
-      revokedBuilders: Array.isArray(config?.revokedBuilders) ? config.revokedBuilders : [],
-      release: {
-        format: 'chronolog/registry',
-        logId: channelLogId,
-        topic: channelTopic,
-        publisher: matchedPublisher,
-        drvHash,
-        outputSha256,
-        verdict: artifact.verdict,
-        attestations,
-      },
-      verifyBuilder: typeof config?.verifyBuilder === 'function'
-        ? config.verifyBuilder
-        : (proof, binding) => proof.drvHash === binding.drvHash && proof.outputSha256 === binding.outputSha256 && Boolean(proof.builderKey),
-      verifyPublisher: typeof config?.verifyPublisher === 'function'
-        ? config.verifyPublisher
-        : (release, binding) => release.drvHash === binding.drvHash && release.outputSha256 === binding.outputSha256 && trustedPublishers.includes(release.publisher),
-    },
-  );
-
-  const detailByReason = {
-    'local-build-required': 'Policy is local-only: external global cache downloads are disabled. Queue a local Nix/Wasm build instead.',
-    'verified-fault': `Cryptographic fault challenge recorded in $builders for ${artifact.name ?? drvHash.slice(0, 12)}.`,
-    'untrusted-channel': `Publisher "${artifact.publisher || 'unknown'}" is not in trustedPublishers for signed-channel policy.`,
-    'revoked-release': `Package ${artifact.name ?? ''} is revoked on chronolog/registry.`,
-    'unverified-publisher': `Publisher signature failed verification for "${artifact.publisher || 'unknown'}".`,
-    'sandbox-required': `Optimistic audit only accepts ABI-sandboxed Wasm (got ${artifact.abi || 'unknown'}).`,
-    'insufficient-builders': `Needs ${policy === 'optimistic-audit' ? 1 : quorum} distinct matching builder attestations.`,
-    'invalid-builder': 'Duplicate or invalid builder identity in attestations.',
-    'mismatched-build': 'Builder attestation digest does not match requested drvHash/outputSha256.',
-  };
-
-  if (res.accepted) {
-    return {
-      allowed: true,
-      policy,
-      reason: res.auditRequired ? 'optimistic_accepted' : (policy === 'local-only' ? 'local_verified' : policy === 'signed-channel' ? 'channel_trusted' : 'quorum_met'),
-      auditRequired: Boolean(res.auditRequired),
-      ...(res.auditJob ? { auditJob: res.auditJob } : {}),
-      detail: res.auditRequired
-        ? 'Accepted single-builder ABI-sandboxed Wasm immediately; background auditor queued.'
-        : policy === 'local-only'
-          ? 'Verified against local build outputSha256.'
-          : policy === 'signed-channel'
-            ? `Signed by trusted channel publisher "${artifact.publisher}" (ML-DSA-65).`
-            : `${quorum}+ independent Nix builders signed identical outputSha256.`,
-    };
-  }
-  return {
-    allowed: false,
-    policy,
-    reason: res.reason.replace(/-/gu, '_'),
-    quarantined: Boolean(res.quarantined),
-    detail: detailByReason[res.reason] ?? `Rejected by canonical trust-policy engine (${res.reason}).`,
-  };
-}
-
-/**
- * Verified `chronolog/registry` catalog built by `nix build .#wasi.*` (`packages/wasi-ports/registry-manifest.json`),
- * served from the anonymous immutable edge CAS cache (`/_tendril/cas/sha256-<outputSha256>`)
- * and verified client-side against SHA-256 + `@chronolog/wasm-os/trust-policy`.
- */
-const officialAttestations = (drvHash, outputSha256) => ([
-  { builder: 'nix-builder-x86_64', drvHash, outputSha256 },
-  { builder: 'nix-builder-repro-2', drvHash, outputSha256 },
-]);
 
 export const REGISTRY_CATALOG = Object.freeze([
-  { name: 'cmark', version: '0.31.2', category: 'Text', abi: 'wasi-proc-v3', tier: 'A', sizeBytes: 163_057, publisher: 'chronolog-official', publisherKey: 'mldsa65:chronolog-official-v1', nixpkgsAttr: 'cmark', description: 'Convert CommonMark Markdown to HTML (pkgsCross.wasi32)', sample: "echo '# Hello Chronolog' | cmark", drvHash: '7237f53c376ed7a47b851400bd858c31ecb9c0accd9d982f968db1f15b32b85a', outputSha256: '9206db4bd92b0897418c5c619d6da0ec69559e8c84fdd3458eaad47e2751f7a1', casRef: 'cas:sha256-9206db4bd92b0897418c5c619d6da0ec69559e8c84fdd3458eaad47e2751f7a1', attestations: officialAttestations('7237f53c376ed7a47b851400bd858c31ecb9c0accd9d982f968db1f15b32b85a', '9206db4bd92b0897418c5c619d6da0ec69559e8c84fdd3458eaad47e2751f7a1'), verdict: 'active' },
-  { name: 'xxd', version: '9.2.1252', category: 'Data', abi: 'wasi-proc-v3', tier: 'A', sizeBytes: 39_263, publisher: 'chronolog-official', publisherKey: 'mldsa65:chronolog-official-v1', nixpkgsAttr: 'xxd', description: 'Create and reverse hexadecimal dumps of binary data (pkgsCross.wasi32)', sample: "echo 'Hello Chronolog' | xxd", drvHash: '80ea272f0bba04d7d76bb90b45b8fa3e1445975b6194edf5929ff88fabe7a7fc', outputSha256: '1d0ed554782d215593e1483f1d089239d7f3dad1f9b8d6035d2669db393d9d0c', casRef: 'cas:sha256-1d0ed554782d215593e1483f1d089239d7f3dad1f9b8d6035d2669db393d9d0c', attestations: officialAttestations('80ea272f0bba04d7d76bb90b45b8fa3e1445975b6194edf5929ff88fabe7a7fc', '1d0ed554782d215593e1483f1d089239d7f3dad1f9b8d6035d2669db393d9d0c'), verdict: 'active' },
-  { name: 'brotli', version: '1.2.1', category: 'Compression', abi: 'wasi-proc-v3', tier: 'B', sizeBytes: 789_804, publisher: 'chronolog-official', publisherKey: 'mldsa65:chronolog-official-v1', nixpkgsAttr: 'brotli', description: 'Compress and decompress files with Brotli (pkgsCross.wasi32)', sample: "echo 'Chronolog CAS' | brotli | brotli -d", drvHash: 'c2a6effb5e354d79f9c3d2c396419a611250ccbd852c8f1289d57fa51fc43541', outputSha256: '7cc24c054564aec58e58b794fd474a1de289ed60598e95c890adf41e9f295dbb', casRef: 'cas:sha256-7cc24c054564aec58e58b794fd474a1de289ed60598e95c890adf41e9f295dbb', attestations: officialAttestations('c2a6effb5e354d79f9c3d2c396419a611250ccbd852c8f1289d57fa51fc43541', '7cc24c054564aec58e58b794fd474a1de289ed60598e95c890adf41e9f295dbb'), verdict: 'active' },
-  { name: 'resvg', version: '0.1.0', category: 'Graphics', abi: 'wasi-proc-v3', tier: 'A', sizeBytes: 2_051_416, publisher: 'chronolog-official', publisherKey: 'mldsa65:chronolog-official-v1', nixpkgsAttr: 'resvg', description: 'Deterministic SVG → PNG rasterizer in pure Rust WASI', sample: 'resvg --version', drvHash: '2d91a4311f1107b4f15e91db1d72657c3ef62aa49e065521ef4c040840e80095', outputSha256: '69d28e820ce4abc84b139053cafacf5b0025d065f22bc3829bac9556cee01b47', casRef: 'cas:sha256-69d28e820ce4abc84b139053cafacf5b0025d065f22bc3829bac9556cee01b47', attestations: officialAttestations('2d91a4311f1107b4f15e91db1d72657c3ef62aa49e065521ef4c040840e80095', '69d28e820ce4abc84b139053cafacf5b0025d065f22bc3829bac9556cee01b47'), verdict: 'active' },
-  { name: 'wcc', version: '0.1.0', category: 'Development', abi: 'wasi-proc-v3', tier: 'B', sizeBytes: 348_158, publisher: 'chronolog-official', publisherKey: 'mldsa65:chronolog-official-v1', nixpkgsAttr: 'wcc', description: 'Self-hosted C99 → WebAssembly compiler + wcc.lib.zip sysroot', sample: 'wcc --help', drvHash: 'e97a0493a5121eb20b00df818f034f376ce0da1eaa6292402169d3d0d3dd8dd2', outputSha256: '606e6bf8329cdaf027cec26035f66e94e27cbfe1316fc84dabb6a0d990722448', casRef: 'cas:sha256-606e6bf8329cdaf027cec26035f66e94e27cbfe1316fc84dabb6a0d990722448', attestations: officialAttestations('e97a0493a5121eb20b00df818f034f376ce0da1eaa6292402169d3d0d3dd8dd2', '606e6bf8329cdaf027cec26035f66e94e27cbfe1316fc84dabb6a0d990722448'), verdict: 'active' },
-  { name: 'wasm-tools', version: '0.1.0', category: 'Development', abi: 'wasi-proc-v3', tier: 'A', sizeBytes: 1_110_893, publisher: 'chronolog-official', publisherKey: 'mldsa65:chronolog-official-v1', nixpkgsAttr: 'wasm-tools', description: 'Compile WAT, print WebAssembly modules and validate binaries', sample: 'wasm-tools --version', drvHash: 'cf45b358c39328d0530ce5c28f95099674c2b9fcaf5105df51dd427bd7c3609b', outputSha256: 'c160ee9a8ab5281e957004aeba4e22289c6322d3c2bc942037795a138eb58856', casRef: 'cas:sha256-c160ee9a8ab5281e957004aeba4e22289c6322d3c2bc942037795a138eb58856', attestations: officialAttestations('cf45b358c39328d0530ce5c28f95099674c2b9fcaf5105df51dd427bd7c3609b', 'c160ee9a8ab5281e957004aeba4e22289c6322d3c2bc942037795a138eb58856'), verdict: 'active' },
-  { name: 'jq', version: '0.1.0', category: 'Data', abi: 'wasi-proc-v3', tier: 'A', sizeBytes: 853_148, publisher: 'chronolog-official', publisherKey: 'mldsa65:chronolog-official-v1', nixpkgsAttr: 'jq', description: 'Filter and transform JSON using jq expressions with jaq', sample: "echo '{\"n\":6}' | jq '.n * 7'", drvHash: 'f07703e02328630e49e1f9e56b56cca0d0de584f18c765c4f2d3b8fdf87c1ca6', outputSha256: 'af77299c27c796aca9f887b181f9495a5af8f6942ab46751ee8877a0db94a0af', casRef: 'cas:sha256-af77299c27c796aca9f887b181f9495a5af8f6942ab46751ee8877a0db94a0af', attestations: officialAttestations('f07703e02328630e49e1f9e56b56cca0d0de584f18c765c4f2d3b8fdf87c1ca6', 'af77299c27c796aca9f887b181f9495a5af8f6942ab46751ee8877a0db94a0af'), verdict: 'active' },
-  { name: 'rg', version: '0.1.0', category: 'Search', abi: 'wasi-proc-v3', tier: 'A', sizeBytes: 482_745, publisher: 'chronolog-official', publisherKey: 'mldsa65:chronolog-official-v1', nixpkgsAttr: 'rg', description: 'Fast line-oriented recursive regex search with .gitignore support', sample: 'rg Wasm /mnt/shared', drvHash: '4e585eec885fd4d5d1b9bb5b1208ea5f5f0338f8d7160fab40edb8cc7b52397f', outputSha256: 'e2ce3e86d8e04c3fe284036d1881fb8f0d76f394a621a44033b56c75f4b4f4de', casRef: 'cas:sha256-e2ce3e86d8e04c3fe284036d1881fb8f0d76f394a621a44033b56c75f4b4f4de', attestations: officialAttestations('4e585eec885fd4d5d1b9bb5b1208ea5f5f0338f8d7160fab40edb8cc7b52397f', 'e2ce3e86d8e04c3fe284036d1881fb8f0d76f394a621a44033b56c75f4b4f4de'), verdict: 'active' },
-  { name: 'fd', version: '0.1.0', category: 'Search', abi: 'wasi-proc-v3', tier: 'A', sizeBytes: 464_289, publisher: 'chronolog-official', publisherKey: 'mldsa65:chronolog-official-v1', nixpkgsAttr: 'fd', description: 'Find files and directories by name, type, or extension', sample: 'fd . /mnt/shared', drvHash: '27bf9207e61d1b8afc09db0afa6a8b2e62b8e834aed95859a105216be8ee45e0', outputSha256: 'dab9e438a87347dcc5475d5c2cb889a33f5564ae6137722c7dee61cc22e81a8d', casRef: 'cas:sha256-dab9e438a87347dcc5475d5c2cb889a33f5564ae6137722c7dee61cc22e81a8d', attestations: officialAttestations('27bf9207e61d1b8afc09db0afa6a8b2e62b8e834aed95859a105216be8ee45e0', 'dab9e438a87347dcc5475d5c2cb889a33f5564ae6137722c7dee61cc22e81a8d'), verdict: 'active' },
-  { name: 'js', version: '0.1.0', category: 'Languages', abi: 'wasi-proc-v3', tier: 'B', sizeBytes: 735_067, publisher: 'chronolog-official', publisherKey: 'mldsa65:chronolog-official-v1', nixpkgsAttr: 'c-tools', description: 'QuickJS-NG ES2024 JavaScript runtime + npm ESM resolver', sample: "js -e 'console.log(6 * 7)'", drvHash: '44b398d32b45b57b1613c833267fd9e8e05851b61ce64471c0980a32394228a3', outputSha256: '253a37bbbb00223f683b373d97e167996ea611e03d6475d2876ef9e7eb044607', casRef: 'cas:sha256-253a37bbbb00223f683b373d97e167996ea611e03d6475d2876ef9e7eb044607', attestations: officialAttestations('44b398d32b45b57b1613c833267fd9e8e05851b61ce64471c0980a32394228a3', '253a37bbbb00223f683b373d97e167996ea611e03d6475d2876ef9e7eb044607'), verdict: 'active' },
-  { name: 'py', version: '0.1.0', category: 'Languages', abi: 'wasi-proc-v3', tier: 'B', sizeBytes: 8_154_375, publisher: 'chronolog-official', publisherKey: 'mldsa65:chronolog-official-v1', nixpkgsAttr: 'default', description: 'RustPython 3.12 WASI runtime + PyPI wheel site-packages', sample: "py -c 'print(sum(range(10)))'", drvHash: '8f18851b8be2f5daa759485bb11d535214587c374ed0b74eee08ed07e2916ab1', outputSha256: 'a1106ba036e5edae1a48ca9729f32fa060cd74af9a40db3f080736866583a8ce', casRef: 'cas:sha256-a1106ba036e5edae1a48ca9729f32fa060cd74af9a40db3f080736866583a8ce', attestations: officialAttestations('8f18851b8be2f5daa759485bb11d535214587c374ed0b74eee08ed07e2916ab1', 'a1106ba036e5edae1a48ca9729f32fa060cd74af9a40db3f080736866583a8ce'), verdict: 'active' },
-  { name: 'sqlite3', version: '3.55.0', category: 'Data', abi: 'wasi-proc-v3', tier: 'B', sizeBytes: 982_684, publisher: 'chronolog-official', publisherKey: 'mldsa65:chronolog-official-v1', nixpkgsAttr: 'c-tools', description: 'SQLite3 CLI + FTS5/JSON1 over CAS VFS', sample: 'sqlite3 :memory: "SELECT 6*7"', drvHash: '29b8bf5a6c57ee3d8431e8239b3eb9c6e25260a52477c837b5c67c067ead2747', outputSha256: '900c199391a4e60fff6c7496dd8cb616cb0ed909fec26312ee3b1098a44a005a', casRef: 'cas:sha256-900c199391a4e60fff6c7496dd8cb616cb0ed909fec26312ee3b1098a44a005a', attestations: officialAttestations('29b8bf5a6c57ee3d8431e8239b3eb9c6e25260a52477c837b5c67c067ead2747', '900c199391a4e60fff6c7496dd8cb616cb0ed909fec26312ee3b1098a44a005a'), verdict: 'active' },
-  { name: 'tendril-build', version: '0.1.0', category: 'Development', abi: 'wasi-proc-v3', tier: 'B', sizeBytes: 2_079_722, publisher: 'chronolog-official', publisherKey: 'mldsa65:chronolog-official-v1', nixpkgsAttr: 'tendril-build', description: 'Check, transpile and bundle JS/TS/JSX with Oxc Wasm', sample: 'tendril-build --help', drvHash: '19f3fa6f74c1c77496face879d6e2156b6e8aabdb97d8a81e72fed0ea8a69266', outputSha256: 'dfff0bdd282175beddd180b5e5051cc341783c9b7a8005bdcc16427bce459bd5', casRef: 'cas:sha256-dfff0bdd282175beddd180b5e5051cc341783c9b7a8005bdcc16427bce459bd5', attestations: officialAttestations('19f3fa6f74c1c77496face879d6e2156b6e8aabdb97d8a81e72fed0ea8a69266', 'dfff0bdd282175beddd180b5e5051cc341783c9b7a8005bdcc16427bce459bd5'), verdict: 'active' },
-  { name: 'tree-sitter', version: '0.25.0', category: 'Development', abi: 'wasi-proc-v3', tier: 'A', sizeBytes: 4_379_028, publisher: 'chronolog-official', publisherKey: 'mldsa65:chronolog-official-v1', nixpkgsAttr: 'c-tools', description: 'Parse and query source code using Tree-sitter grammars', sample: "echo 'fn main() {}' | tree-sitter check --lang rs", drvHash: '3f7e9b5a61c194fd3e2fac31e0c401f2e20600ad0e42680dcc0e31ff58854b98', outputSha256: 'b684460f1a4f857aff608a3e29c141947833d7bf9c60bf066d34d28e80b54f62', casRef: 'cas:sha256-b684460f1a4f857aff608a3e29c141947833d7bf9c60bf066d34d28e80b54f62', attestations: officialAttestations('3f7e9b5a61c194fd3e2fac31e0c401f2e20600ad0e42680dcc0e31ff58854b98', 'b684460f1a4f857aff608a3e29c141947833d7bf9c60bf066d34d28e80b54f62'), verdict: 'active' },
-  { name: 'typst', version: '0.13.1', category: 'Graphics', abi: 'wasi-proc-v3', tier: 'B', sizeBytes: 6_800_000, publisher: 'chronolog-official', publisherKey: 'mldsa65:chronolog-official-v1', nixpkgsAttr: 'typst', description: 'Modern markup-based typesetting engine (PDF/SVG/PNG)', sample: 'typst --version', drvHash: 'drv-typst-0.13.1', outputSha256: 'wasi-typst-0.13.1', attestations: officialAttestations('drv-typst-0.13.1', 'wasi-typst-0.13.1'), verdict: 'active' },
-  { name: 'biome', version: '1.9.4', category: 'Development', abi: 'wasi-proc-v3', tier: 'B', sizeBytes: 5_200_000, publisher: 'chronolog-official', publisherKey: 'mldsa65:chronolog-official-v1', nixpkgsAttr: 'biome', description: 'Fast JS/TS/JSON/CSS formatter & linter (WASI)', sample: 'biome --version', drvHash: 'drv-biome-1.9.4', outputSha256: 'wasi-biome-1.9.4', attestations: [{ builder: 'nix-builder-x86_64', drvHash: 'drv-biome-1.9.4', outputSha256: 'wasi-biome-1.9.4' }], verdict: 'active' },
-  { name: 'ruff', version: '0.11.0', category: 'Development', abi: 'wasi-proc-v3', tier: 'B', sizeBytes: 6_400_000, publisher: 'chronolog-official', publisherKey: 'mldsa65:chronolog-official-v1', nixpkgsAttr: 'ruff', description: 'Ultra-fast Python linter & formatter (WASI)', sample: 'ruff --version', drvHash: 'drv-ruff-0.11.0', outputSha256: 'wasi-ruff-0.11.0', attestations: [{ builder: 'nix-builder-x86_64', drvHash: 'drv-ruff-0.11.0', outputSha256: 'wasi-ruff-0.11.0' }], verdict: 'active' },
+  { name: 'cmark', version: '0.31.2', category: 'Text', abi: 'wasi-proc-v3', tier: 'A', sizeBytes: 163_057, publisher: 'chronolog-official', nixpkgsAttr: 'cmark', description: 'Convert CommonMark Markdown to HTML (pkgsCross.wasi32)', sample: "echo '# Hello Chronolog' | cmark", drvHash: '7237f53c376ed7a47b851400bd858c31ecb9c0accd9d982f968db1f15b32b85a', outputSha256: '9206db4bd92b0897418c5c619d6da0ec69559e8c84fdd3458eaad47e2751f7a1', casRef: 'cas:sha256-9206db4bd92b0897418c5c619d6da0ec69559e8c84fdd3458eaad47e2751f7a1' },
+  { name: 'xxd', version: '9.2.1252', category: 'Data', abi: 'wasi-proc-v3', tier: 'A', sizeBytes: 39_263, publisher: 'chronolog-official', nixpkgsAttr: 'xxd', description: 'Create and reverse hexadecimal dumps of binary data (pkgsCross.wasi32)', sample: "echo 'Hello Chronolog' | xxd", drvHash: '80ea272f0bba04d7d76bb90b45b8fa3e1445975b6194edf5929ff88fabe7a7fc', outputSha256: '1d0ed554782d215593e1483f1d089239d7f3dad1f9b8d6035d2669db393d9d0c', casRef: 'cas:sha256-1d0ed554782d215593e1483f1d089239d7f3dad1f9b8d6035d2669db393d9d0c' },
+  { name: 'brotli', version: '1.2.1', category: 'Compression', abi: 'wasi-proc-v3', tier: 'B', sizeBytes: 789_804, publisher: 'chronolog-official', nixpkgsAttr: 'brotli', description: 'Compress and decompress files with Brotli (pkgsCross.wasi32)', sample: "echo 'Chronolog CAS' | brotli | brotli -d", drvHash: 'c2a6effb5e354d79f9c3d2c396419a611250ccbd852c8f1289d57fa51fc43541', outputSha256: '7cc24c054564aec58e58b794fd474a1de289ed60598e95c890adf41e9f295dbb', casRef: 'cas:sha256-7cc24c054564aec58e58b794fd474a1de289ed60598e95c890adf41e9f295dbb' },
+  { name: 'resvg', version: '0.1.0', category: 'Graphics', abi: 'wasi-proc-v3', tier: 'A', sizeBytes: 2_051_416, publisher: 'chronolog-official', nixpkgsAttr: 'resvg', description: 'Deterministic SVG → PNG rasterizer in pure Rust WASI', sample: 'resvg --version', drvHash: '2d91a4311f1107b4f15e91db1d72657c3ef62aa49e065521ef4c040840e80095', outputSha256: '69d28e820ce4abc84b139053cafacf5b0025d065f22bc3829bac9556cee01b47', casRef: 'cas:sha256-69d28e820ce4abc84b139053cafacf5b0025d065f22bc3829bac9556cee01b47' },
+  { name: 'wcc', version: '0.1.0', category: 'Development', abi: 'wasi-proc-v3', tier: 'B', sizeBytes: 348_158, publisher: 'chronolog-official', nixpkgsAttr: 'wcc', description: 'Self-hosted C99 → WebAssembly compiler + wcc.lib.zip sysroot', sample: 'wcc --help', drvHash: 'e97a0493a5121eb20b00df818f034f376ce0da1eaa6292402169d3d0d3dd8dd2', outputSha256: '606e6bf8329cdaf027cec26035f66e94e27cbfe1316fc84dabb6a0d990722448', casRef: 'cas:sha256-606e6bf8329cdaf027cec26035f66e94e27cbfe1316fc84dabb6a0d990722448' },
+  { name: 'wasm-tools', version: '0.1.0', category: 'Development', abi: 'wasi-proc-v3', tier: 'A', sizeBytes: 1_110_893, publisher: 'chronolog-official', nixpkgsAttr: 'wasm-tools', description: 'Compile WAT, print WebAssembly modules and validate binaries', sample: 'wasm-tools --version', drvHash: 'cf45b358c39328d0530ce5c28f95099674c2b9fcaf5105df51dd427bd7c3609b', outputSha256: 'c160ee9a8ab5281e957004aeba4e22289c6322d3c2bc942037795a138eb58856', casRef: 'cas:sha256-c160ee9a8ab5281e957004aeba4e22289c6322d3c2bc942037795a138eb58856' },
+  { name: 'jq', version: '0.1.0', category: 'Data', abi: 'wasi-proc-v3', tier: 'A', sizeBytes: 853_148, publisher: 'chronolog-official', nixpkgsAttr: 'jq', description: 'Filter and transform JSON using jq expressions with jaq', sample: "echo '{\"n\":6}' | jq '.n * 7'", drvHash: 'f07703e02328630e49e1f9e56b56cca0d0de584f18c765c4f2d3b8fdf87c1ca6', outputSha256: 'af77299c27c796aca9f887b181f9495a5af8f6942ab46751ee8877a0db94a0af', casRef: 'cas:sha256-af77299c27c796aca9f887b181f9495a5af8f6942ab46751ee8877a0db94a0af' },
+  { name: 'rg', version: '0.1.0', category: 'Search', abi: 'wasi-proc-v3', tier: 'A', sizeBytes: 482_745, publisher: 'chronolog-official', nixpkgsAttr: 'rg', description: 'Fast line-oriented recursive regex search with .gitignore support', sample: 'rg Wasm /mnt/shared', drvHash: '4e585eec885fd4d5d1b9bb5b1208ea5f5f0338f8d7160fab40edb8cc7b52397f', outputSha256: 'e2ce3e86d8e04c3fe284036d1881fb8f0d76f394a621a44033b56c75f4b4f4de', casRef: 'cas:sha256-e2ce3e86d8e04c3fe284036d1881fb8f0d76f394a621a44033b56c75f4b4f4de' },
+  { name: 'fd', version: '0.1.0', category: 'Search', abi: 'wasi-proc-v3', tier: 'A', sizeBytes: 464_289, publisher: 'chronolog-official', nixpkgsAttr: 'fd', description: 'Find files and directories by name, type, or extension', sample: 'fd . /mnt/shared', drvHash: '27bf9207e61d1b8afc09db0afa6a8b2e62b8e834aed95859a105216be8ee45e0', outputSha256: 'dab9e438a87347dcc5475d5c2cb889a33f5564ae6137722c7dee61cc22e81a8d', casRef: 'cas:sha256-dab9e438a87347dcc5475d5c2cb889a33f5564ae6137722c7dee61cc22e81a8d' },
+  { name: 'js', version: '0.1.0', category: 'Languages', abi: 'wasi-proc-v3', tier: 'B', sizeBytes: 735_067, publisher: 'chronolog-official', nixpkgsAttr: 'c-tools', description: 'QuickJS-NG ES2024 JavaScript runtime + npm ESM resolver', sample: "js -e 'console.log(6 * 7)'", drvHash: '44b398d32b45b57b1613c833267fd9e8e05851b61ce64471c0980a32394228a3', outputSha256: '253a37bbbb00223f683b373d97e167996ea611e03d6475d2876ef9e7eb044607', casRef: 'cas:sha256-253a37bbbb00223f683b373d97e167996ea611e03d6475d2876ef9e7eb044607' },
+  { name: 'py', version: '0.1.0', category: 'Languages', abi: 'wasi-proc-v3', tier: 'B', sizeBytes: 8_154_375, publisher: 'chronolog-official', nixpkgsAttr: 'default', description: 'RustPython 3.12 WASI runtime + PyPI wheel site-packages', sample: "py -c 'print(sum(range(10)))'", drvHash: '8f18851b8be2f5daa759485bb11d535214587c374ed0b74eee08ed07e2916ab1', outputSha256: 'a1106ba036e5edae1a48ca9729f32fa060cd74af9a40db3f080736866583a8ce', casRef: 'cas:sha256-a1106ba036e5edae1a48ca9729f32fa060cd74af9a40db3f080736866583a8ce' },
+  { name: 'sqlite3', version: '3.55.0', category: 'Data', abi: 'wasi-proc-v3', tier: 'B', sizeBytes: 982_684, publisher: 'chronolog-official', nixpkgsAttr: 'c-tools', description: 'SQLite3 CLI + FTS5/JSON1 over CAS VFS', sample: 'sqlite3 :memory: "SELECT 6*7"', drvHash: '29b8bf5a6c57ee3d8431e8239b3eb9c6e25260a52477c837b5c67c067ead2747', outputSha256: '900c199391a4e60fff6c7496dd8cb616cb0ed909fec26312ee3b1098a44a005a', casRef: 'cas:sha256-900c199391a4e60fff6c7496dd8cb616cb0ed909fec26312ee3b1098a44a005a' },
+  { name: 'tendril-build', version: '0.1.0', category: 'Development', abi: 'wasi-proc-v3', tier: 'B', sizeBytes: 2_079_722, publisher: 'chronolog-official', nixpkgsAttr: 'tendril-build', description: 'Check, transpile and bundle JS/TS/JSX with Oxc Wasm', sample: 'tendril-build --help', drvHash: '19f3fa6f74c1c77496face879d6e2156b6e8aabdb97d8a81e72fed0ea8a69266', outputSha256: 'dfff0bdd282175beddd180b5e5051cc341783c9b7a8005bdcc16427bce459bd5', casRef: 'cas:sha256-dfff0bdd282175beddd180b5e5051cc341783c9b7a8005bdcc16427bce459bd5' },
+  { name: 'tree-sitter', version: '0.25.0', category: 'Development', abi: 'wasi-proc-v3', tier: 'A', sizeBytes: 4_379_028, publisher: 'chronolog-official', nixpkgsAttr: 'c-tools', description: 'Parse and query source code using Tree-sitter grammars', sample: "echo 'fn main() {}' | tree-sitter check --lang rs", drvHash: '3f7e9b5a61c194fd3e2fac31e0c401f2e20600ad0e42680dcc0e31ff58854b98', outputSha256: 'b684460f1a4f857aff608a3e29c141947833d7bf9c60bf066d34d28e80b54f62', casRef: 'cas:sha256-b684460f1a4f857aff608a3e29c141947833d7bf9c60bf066d34d28e80b54f62' },
+  { name: 'typst', version: '0.13.1', category: 'Graphics', abi: 'wasi-proc-v3', tier: 'B', sizeBytes: 6_800_000, publisher: 'chronolog-official', nixpkgsAttr: 'typst', description: 'Modern markup-based typesetting engine (PDF/SVG/PNG)', sample: 'typst --version', drvHash: 'drv-typst-0.13.1', outputSha256: 'wasi-typst-0.13.1' },
+  { name: 'biome', version: '1.9.4', category: 'Development', abi: 'wasi-proc-v3', tier: 'B', sizeBytes: 5_200_000, publisher: 'chronolog-official', nixpkgsAttr: 'biome', description: 'Fast JS/TS/JSON/CSS formatter & linter (WASI)', sample: 'biome --version', drvHash: 'drv-biome-1.9.4', outputSha256: 'wasi-biome-1.9.4' },
+  { name: 'ruff', version: '0.11.0', category: 'Development', abi: 'wasi-proc-v3', tier: 'B', sizeBytes: 6_400_000, publisher: 'chronolog-official', nixpkgsAttr: 'ruff', description: 'Ultra-fast Python linter & formatter (WASI)', sample: 'ruff --version', drvHash: 'drv-ruff-0.11.0', outputSha256: 'wasi-ruff-0.11.0' },
 ]);
 
 export function searchRegistryPackages(query = '', {
@@ -1082,8 +926,6 @@ export function searchRegistryPackages(query = '', {
         description: entry?.description ?? 'Installed /pkg/* wasm32-wasip1 binary pinned on this OS log',
         sample: `${name} --help`,
         casRef: ref,
-        attestations: [],
-        verdict: 'active',
       });
     }
   }
@@ -1130,8 +972,6 @@ export function getRegistryPackageInfo(name, { catalog = REGISTRY_CATALOG, insta
     publisher: 'workspace-local',
     description: 'Workspace-installed /pkg/* wasm32-wasip1 tool',
     sample: `${clean} --help`,
-    attestations: [],
-    verdict: 'active',
   };
   return {
     ...base,
@@ -1143,27 +983,8 @@ export function getRegistryPackageInfo(name, { catalog = REGISTRY_CATALOG, insta
   };
 }
 
-/** Read workspace trust policy from `/shared/chronolog.env.json` (defaults to `reproducible-quorum`). */
-export async function readEnvTrustPolicy(os) {
-  const text = await os?.file?.('/shared/chronolog.env.json')?.readText?.().catch(() => null);
-  if (!text) return { policy: DEFAULT_TRUST_POLICY, quorum: 2, trustedPublishers: ['chronolog-official'], globalCache: true };
-  try {
-    const parsed = JSON.parse(text);
-    const tp = parsed?.trustPolicy;
-    const policy = normalizeTrustPolicy(typeof tp === 'string' ? tp : tp?.policy);
-    return {
-      policy,
-      quorum: Math.max(2, Number(tp?.quorum ?? 2) || 2),
-      trustedPublishers: Array.isArray(tp?.trustedPublishers) ? tp.trustedPublishers : ['chronolog-official'],
-      globalCache: policy !== 'local-only',
-    };
-  } catch {
-    return { policy: DEFAULT_TRUST_POLICY, quorum: 2, trustedPublishers: ['chronolog-official'], globalCache: true };
-  }
-}
-
 /** Save a port recipe in the workspace. It never schedules a host command. */
-export async function exportNixpkgsPort(os, rawAttr, { policy = DEFAULT_TRUST_POLICY } = {}) {
+export async function exportNixpkgsPort(os, rawAttr) {
   const clean = String(rawAttr ?? '').trim().replace(/^nixpkgs#/u, '').replace(/^wasi\./u, '');
   if (!/^[a-zA-Z][a-zA-Z0-9_-]{0,43}$/u.test(clean)) {
     throw new Error(`Invalid nixpkgs attribute "${rawAttr}". Example: pkg port nixpkgs#cmark`);
@@ -1177,7 +998,6 @@ export async function exportNixpkgsPort(os, rawAttr, { policy = DEFAULT_TRUST_PO
     language: 'nix',
     nixpkgsAttr: clean,
     flakeTarget: `.#wasi.${clean}`,
-    trustPolicy: normalizeTrustPolicy(policy),
     abi: 'wasi-proc-v3',
   };
   const drvText = `${JSON.stringify(drv, null, 2)}\n`;
@@ -1188,29 +1008,26 @@ export async function exportNixpkgsPort(os, rawAttr, { policy = DEFAULT_TRUST_PO
 }
 
 /**
- * Install a package from `chronolog/registry` into `/pkg/<name>` under the active trust policy.
- * If already pinned in the OS log, returns immediately. Otherwise enforces `evaluatePackageTrust`,
- * fetches verified immutable CAS bytes when available from the edge cache, or exports a Nix WASI recipe.
+ * Install a package into `/pkg/<name>`. Already pinned in the OS log: returns at once. A binary the
+ * kit pins by digest is fetched from the edge cache and checked; anything without a trusted binary
+ * (`packageTrust`) gets a Nix WASI recipe exported instead. Releases from a `chronolog/registry`
+ * log install through Chronolog OS's `installFromRegistry(..., { trust })`.
  */
 export async function installRegistryPackage(os, name, {
   installedPackages = {},
-  trustConfig = null,
+  trust = null,
   casBaseUrl = '/_tendril/cas',
   fetchImpl = globalThis.fetch,
   onProgress = () => {},
 } = {}) {
   const info = getRegistryPackageInfo(name, { installedPackages });
   if (!info) throw new Error(`Package "${name}" not found in chronolog/registry. Try \`pkg search ${name}\` or \`pkg port nixpkgs#${name}\`.`);
-  const effectiveTrust = trustConfig ?? await readEnvTrustPolicy(os);
-  const verdict = evaluatePackageTrust(info, effectiveTrust);
-  if (!verdict.allowed) {
-    throw new Error(`Blocked by trust policy (${verdict.policy}): ${verdict.detail}`);
-  }
+  const verdict = packageTrust(info, trust ?? await readEnvReleaseTrust(os));
   if (info.installed) {
     return { status: 'installed', name: info.name, ref: info.installedRef, verdict };
   }
-  // If the catalog entry carries a 64-hex CAS digest, verify and fetch from the anonymous edge cache.
-  if (typeof info.casRef === 'string' && /^cas:sha256-[0-9a-f]{64}$/u.test(info.casRef)) {
+  // A binary the kit pins by digest: fetch it from the edge cache and check it.
+  if (verdict.allowed && typeof info.casRef === 'string' && PINNED_REF.test(info.casRef)) {
     const hex = info.casRef.slice('cas:sha256-'.length);
     onProgress(`Fetching immutable CAS chunk ${info.casRef.slice(0, 22)}…`);
     const resp = await fetchImpl(`${casBaseUrl.replace(/\/+$/u, '')}/sha256-${hex}`);
@@ -1228,6 +1045,6 @@ export async function installRegistryPackage(os, name, {
   }
   // Export a recipe when no binary is available.
   onProgress(`Exporting Nixpkgs WASI port .#wasi.${info.nixpkgsAttr || info.name}…`);
-  const savedPort = await exportNixpkgsPort(os, info.nixpkgsAttr || info.name, { policy: effectiveTrust.policy });
+  const savedPort = await exportNixpkgsPort(os, info.nixpkgsAttr || info.name);
   return { status: 'exported', name: info.name, drvHash: savedPort.drvHash, drvPath: savedPort.drvPath, verdict };
 }
