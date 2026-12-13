@@ -13,7 +13,7 @@ directly between two members' devices over a WebRTC connection opened with Chron
 | **Identity & admission** | The page log's membership (`session.members()`) | Who may join: everyone admitted to the page can join its call, and the call template mounts the shared devices view (`helpers/devices-view.mjs`) for invites, approvals and removals. A direct connection is made only with a current member, and a removed member is no longer taken | A device removed from the page can no longer sign into the call |
 | **Durable state** | `session.command` / `session.query` (authored-time CRDT, topic `call`) | Saved meeting notes (`callNoteAdd`), opt-in saved transcript utterances (`callTranscriptAppend`), the `callState` query | Full local read and write offline; the page's log service settles it when the device reconnects |
 | **Live signals** | `session.signals`, relayed by the page's log service over its `_tendril/log/signals` socket (signed, TTL-bounded, never stored; on a private log the service relays ciphertext) | Live captions (`call/transcript.interim` and `.final`), participant presence (`call/presence`: a heartbeat every 5 s; *Leave call* is announced at once and a silent participant drops out after three missed heartbeats, or 5 s after its direct link closes), `call/media.resend`, consent prompts | Dropped while offline; presence expires by itself |
-| **Live media & binary streams** | A direct connection per pair of members: `connectLogPeer` (`@chronolog/peer-session/webrtc`), `connectNativeLogPeer` for Node (`/webrtc-native`) | RTP audio/video tracks (`media.addTrack` / `media.onTrack`) and custom `app:*` data streams (`streams.open` / `streams.onStream`), renegotiated in-band over the connection itself; disposable frames on `live` | Direct, or the opt-in SFU transport below. A participant without a media link shows as **Relay (no video)**; media is never silently routed through the host |
+| **Live media & binary streams** | A direct connection per pair of members: `connectLogPeer` (`@chronolog/peer-session/webrtc`), `connectNativeLogPeer` for Node (`/webrtc-native`) | RTP audio/video tracks (`media.addTrack` / `media.onTrack`) and custom `app:*` data streams (`streams.open` / `streams.onStream`), renegotiated in-band over the connection itself; disposable frames on `live` | Direct only. A participant without a media link shows as **Relay (no video)**; media is never silently routed through the host |
 
 ## Direct links: `connectLogPeer`
 
@@ -113,7 +113,6 @@ const callUi = await mountCallRoom({
   runtime: window.tendril,
   session,
   attachment,
-  peers: window.tendril.host.peers,
   container: root,
   title: 'Team Standup',
   transcription: 'model',   // continuous on-device speech-to-text ('model' | 'off')
@@ -274,18 +273,9 @@ link.session.media.addTrack(outboundAudio.raw);
 link.signal.addEventListener('abort', () => { /* the connection ended */ });
 ```
 
-## Hybrid media transport (Cloudflare Realtime SFU/TURN)
-
-`createMediaRoom({ transport })` accepts any `MediaTransport`. On Pro, Team or self-hosted deployments with
-Cloudflare Realtime credentials configured, `createHybridMediaTransport` (`shared/media/sfu-transport.mjs`)
-queries the host's `peers/ice` route for short-lived TURN credentials and promotes a room from direct mesh
-to Cloudflare Realtime SFU (`peers/sfu/*`) when strict NAT blocks direct media or video participants exceed
-4, degrading back to audio-only or direct media if a monthly media budget is exhausted. Captions, notes and
-saved transcripts never depend on the media transport.
-
 ## Guardrails & limits
 
-- **Connection cap**: each member you call is one connection. A tab hosts at most **16** at a time for its Worker (`MAX_CONNECTIONS`), and one connection carries at most **16** `app:*` streams. Full-mesh A/V video works comfortably for small-group calls; larger rooms can disable video, use the SFU transport, or keep text and transcript sync active over the page log.
+- **Connection cap**: each member you call is one connection. A tab hosts at most **16** at a time for its Worker (`MAX_CONNECTIONS`), and one connection carries at most **16** `app:*` streams. Full-mesh A/V video works comfortably for small-group calls; larger rooms can disable video or keep text and transcript sync active over the page log.
 - **Channel namespace**: Custom stream labels must start with `app:` (e.g. `app:audio-meta`, `app:canvas`, `app:file-transfer`). The connection's reliable lane carries only in-band renegotiation and `live` is for disposable frames; neither is a place for application data.
 - **No durable writes for media**: Never write raw video frames, PCM audio, or cursor ticks into page commands. Carry live streams over RTP tracks or `app:*` streams, and commit only reviewed artifacts, notes, or explicitly saved transcript utterances to the page log.
 - **Lifecycle cleanup**: Stop local `MediaStreamTrack`s on `pagehide` or leave, and always verify camera/mic/screen capture in a real browser at desktop and 320px phone widths (see [Sensors](SENSORS.md) and [Delivery](AGENT_DELIVERY.md)).

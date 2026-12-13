@@ -70,7 +70,7 @@ Open **Page options** on any published page to add it to your Home Screen (nativ
 - [Authority records and publications](docs/AUTHORITY_AND_PUBLICATIONS.md) — height-stratified clocks, takeover fences, `authority-jet.wasm`, releases, and derivations
 - [Local-first page loading](docs/LOCAL_FIRST.md) — opening from the device, boot and catch-up, intrinsic Negentropy, offline rewrap retry, and removal wipes
 - [Deploy guide](docs/DEPLOYMENT_GUIDE.md) — agent runtime hosts and the self-hosted Node 22+ Log Service (`deploy/Dockerfile.node-service`, `deploy/tendriller-node-service.service`)
-- [Peer connections](docs/PEER_CONNECTIONS.md) — discovery, invitations, direct WebRTC, and relay fallback
+- [Peer connections](docs/PEER_CONNECTIONS.md) — the page log, direct WebRTC links, and the ICE policy
 - [CLI and preview](docs/tools/CLI.md) — public session CLI and authored-file preview
 - [Development](docs/DEVELOPMENT.md) — building, testing, and artifact provenance
 - [Changelog](CHANGELOG.md) — version tags and source releases

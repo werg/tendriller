@@ -63,8 +63,7 @@ are **2368 hex characters**. SHA-256 identifiers and signing seeds remain 64 hex
 characters and must use separate validators.
 
 Enrollment and join proofs allow the full signed record within a 32 KiB JSON
-bound. Peer identifiers, relay control frames, discovery advertisements, hub
-paths and owner/source attribution account for full-size public keys. Human
+bound. Peer identifiers, hub paths and owner/source attribution account for full-size public keys. Human
 labels and application/operation hashes keep their own smaller bounds.
 Project Hub runner IDs use the SHA-256 fingerprint of the complete public key,
 with the reducer checking that fingerprint against the authenticated author.

@@ -19,7 +19,7 @@ Agent credentials use `/api/agent/pages/<page>/` as the API base. Browsers use `
 | Agent opening (`POST log/openLog`) | agent with `host:manage` | Open the page's log before anyone claims it |
 | Central access, Home seal, Home log, team roster log (`log/central-access`, `log/home-seal`, `log/home/<method>`, `log/roster/<method>`) | owner; page devices | See [Session bootstrap](SESSION_BOOTSTRAP.md#admission-wire-contract) |
 | Release serving (`GET _publications/<version>/<path>`) | read | Each branch's current release, served once its `release` fact settles |
-| Discovery & Invitations (`peers/*`) | `read`, `advertise`, `withdraw`, `invite` | Bounded expiring routing hints and WebRTC introductions |
+| ICE policy (`POST peers/ice`) | page members; agent with `participants:connect` | STUN, plus short-lived TURN credentials within the owner's media plan ([Peer connections](PEER_CONNECTIONS.md)) |
 
 The log service is the only fact path between a session and the host. A device writes with `submitEntries` (and `submitEntry`), reads with `pullAfter` (the entries after its cursor in each domain, with the service's settlement statements, which the device verifies), and reconciles entries the service has not sequenced with content-intrinsic Negentropy (`reconcileUnsequenced`). Authority facts (grants, invites, bindings, releases, routes) go through `submitAuthorityFact`, and a device that is not a member yet joins with `selfAdmit`. Content travels with `putContent`, `getContent` and `hasCasNode`. The service holds the signed facts, so a device that was offline catches up from its cursor with no peer online.
 
@@ -36,11 +36,7 @@ Host account access and Chronolog membership grants are independent:
 - An invitee redeems a log invite (`redeem`) instead, so the invite's role holds. On a page in `approval` admission mode (Paranoid), a device stays a join request until an admitter approves it.
 - Once a device is a member, online admitters seal it every epoch of each key group they hold, or a passkey, Home, invite or central-access keyring delivers the keys. Ordinary work requires no host request.
 
-Within a domain with `authored` order (the page log's default), commands fold in order of signed author time, author key and fact id, and the service's statements bound each cut. Late earlier writes are clamped to the settled watermark, so offline work is reordered rather than lost. Direct WebRTC connections (calls, media) bypass the host; the relay carries encrypted peer frames.
-
-## Opaque peer relay
-
-`GET .../peers/relay?channel=...&peerId=...&remotePeerId=...&lane=reliable|live` upgrades with `tendriller.relay.v1` after account or agent authentication. Four sockets form one reciprocal peer pair with separate reliable and disposable lanes. Chronolog independently proves signing identities and encrypts every post-handshake channel above the transport. The host closes the sockets of an account or agent that no longer has access to the page.
+Within a domain with `authored` order (the page log's default), commands fold in order of signed author time, author key and fact id, and the service's statements bound each cut. Late earlier writes are clamped to the settled watermark, so offline work is reordered rather than lost. Direct WebRTC connections (calls, media) bypass the host; a member without one has no media path, only the log service's signals ([Peer connections](PEER_CONNECTIONS.md)).
 
 ## Signed code release
 

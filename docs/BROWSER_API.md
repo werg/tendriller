@@ -40,7 +40,6 @@ Safari device-qualification guarantee.
 | --- | --- |
 | `application` | Matching single-session backend binding |
 | `signals` | Independent ephemeral send/subscribe binding |
-| `host.peers` | Filtered participant exchange, discovery, bootstrap hints and bounded introductions |
 | `host.request(path,options)` | Explicit relative host lifecycle request with the page account session |
 | `identity` | Page/version/publication identity, base, management URL, plus optional `role` (`owner` \| `guest` \| `display`) and invite `defaultView` |
 | `ready()` | Authored UI readiness |

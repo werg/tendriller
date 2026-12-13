@@ -57,11 +57,10 @@ separately admitted device for that.
 ## Capacity
 
 Capacity belongs to the agent and its account, not to a page credential. All
-agents and the signed-in human owner share the account's discovery
-advertisements, invitation listeners and relay sessions, so adding agents or
-rotating tokens cannot multiply them. The account's allowance grows only with its
-devices admitted on the page ([Traffic budgets](OPERATIONS.md#traffic-budgets-and-free-tier-operation)).
-Revoking an agent withdraws only its own advertisements and sockets; sibling routes remain usable.
+agents and the signed-in human owner share the account's request budget, so adding
+agents or rotating tokens cannot multiply it
+([Traffic budgets](OPERATIONS.md#traffic-budgets-and-free-tier-operation)).
+Revoking an agent closes only its own sockets.
 
 ## One local program
 

@@ -23,8 +23,7 @@ Start free and build freely: **offline work and direct peer-to-peer sync stay fr
 | Agents | 5 | 25 | 100 | Unlimited |
 | Guests per page | 10 | 50 | 250 | Unlimited |
 | Direct P2P WebRTC sync | Unlimited | Unlimited | Unlimited | Unlimited |
-| Cloudflare Realtime SFU & TURN | 2 GB/mo TURN trial (no SFU) | 100 GB/mo SFU+TURN (up to 12 peers, 720p) | 500 GB/mo SFU+TURN (up to 50 peers, 1080p + screen) | Unlimited (your CF keys; 1 TB/mo free from CF) |
-| Encrypted WebSocket relay fallback | 8 concurrent · 5 active hrs/mo · 1 hr session | 16 concurrent · 50 active hrs/mo · 2 hr session | 64 concurrent · 250 active hrs/mo · 4 hr session | Unlimited |
+| Cloudflare Realtime TURN for direct links (`peers/ice`) | 2 GB/mo trial | 100 GB/mo | 500 GB/mo | Unlimited (your CF keys; 1 TB/mo free from CF) |
 | Hosted MCP (`/mcp`) | 3 pages · 2,500 calls/mo · 50 MB sync store | 25 pages · 50,000 calls/mo · 500 MB/page | 100 pages · 250,000 calls/mo · 2 GB/page | Unlimited |
 | Outbound OAuth & org tie-ins | Tier A (`agent-held`, zero-trust) | + Tier B **host-brokered personal OAuth** | + **Team OAuth tie-ins** (GitHub Org/Team & Google Workspace admission, auto-offboarding & shared page-custody OAuth) | All enabled |
 | Named page subdomains (`/dashboard/domains#subdomains`) | — (generated ID) | **25** pages (`my-app.tendriller.dev`) | **100** pages (`my-app.tendriller.dev`) | Unlimited |
@@ -67,7 +66,7 @@ Downgrades keep every page; pages above the new active limit stay active until i
 2. **Choose free local paths first when they fit:**
    - Prefer direct P2P WebRTC and local `tendril agent run` over hosted `/mcp` or relay whenever a local machine/runtime is available.
    - Only opt a page into hosted `/mcp` when remote cloud assistants (such as ChatGPT or Claude remote MCP) actually need access while the user's laptop is asleep.
-   - For multi-party video calls, use `createHybridMediaTransport` (`shared/media/sfu-transport.mjs`): it keeps direct P2P free on small open-NAT calls and uses `_tendril/peers/ice` / `_tendril/peers/sfu/*` only when strict NAT or >4 video peers require it.
+   - Calls run over direct links between members (`connectLogPeer`); `_tendril/peers/ice` supplies STUN, plus short-lived TURN credentials within the owner's plan.
 3. **Handle `429` / `413` `quota_exceeded` errors honestly:**
    - Every quota rejection returns structured fields: `quota`, `plan`, `used`, `limit`, `resetsAt`, `localAlternative`, `upgradeUrl`, `pricingUrl`, and `selfHostUrl`.
    - **Never** create a replacement account, duplicate workspace, or delete user data to work around a quota.
