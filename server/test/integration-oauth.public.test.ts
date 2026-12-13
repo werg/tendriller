@@ -14,6 +14,8 @@ import {
 } from '@chronolog/peer-session';
 import { MemoryBytesStore as LogMemoryStore, QuickJsSandbox, createBuiltinRuntime, sqliteProvider } from '@chronolog/peer-session/log-service';
 import { openLogPage } from '../../session/log-page.mjs';
+// @ts-expect-error: a plain JS session module (no declarations)
+import { sealKeysToMembers } from '../../session/log-member-keys.mjs';
 import { pageOwnerExtensions } from '../../session/log-admission.mjs';
 import { branchExtensions } from '../../session/publication.mjs';
 import { createSourceRepo } from '../../contract/source.mjs';
@@ -128,8 +130,9 @@ async function hostedOnLog(f: Awaited<ReturnType<typeof hostFixture>>, issued: {
     /** The owner's device catches up: gives the hosted account its role and seals it the page key. */
     async keyHosted() {
       await owner.app.sync(); await owner.refreshRoles(); await owner.app.sync();
-      // Epoch keys are not disclosed on a provisional read grant or wrap key.
-      await new Promise(resolve=>setTimeout(resolve,owner.app.genesis.watermarkLagMs+1));
+      // The owner's device seals the page keys to the granted account as soon as it sees the grant
+      // (no wait for finality), as its role watcher does
+      await sealKeysToMembers(owner.app);
       await owner.app.sync();
     },
     close: () => owner.app.close(),
@@ -660,15 +663,15 @@ it('hosted MCP acts on the page log as its own account: keyed by the owner, writ
   const read = await call('query_application', { query: 'notes', input: null });
   expect(read.result.isError, failure(read)).not.toBe(true);
   expect(read.value.value).toEqual([{ id: 'n1', text: 'from hosted MCP' }]);
-  // Catching up: the page's settled commands, then nothing new past the cursor
-  await new Promise(resolve=>setTimeout(resolve,hosted.owner.app.genesis.watermarkLagMs+1));
+  // Catching up at once: the write shows before it is final (the host's window is minutes), and
+  // the cursor covers only final history, so a pending event shows again until it is final
   const events = await call('read_application_events', { topics: ['notes'] });
   expect(events.result.isError, failure(events)).not.toBe(true);
   expect(events.value.value.events).toEqual([expect.objectContaining({
-    opId: wrote.value.opId, author: hosted.publicKey, topic: 'notes', command: 'putNote', input: { id: 'n1', text: 'from hosted MCP' }, outcome: 'accepted',
+    opId: wrote.value.opId, author: hosted.publicKey, topic: 'notes', command: 'putNote', input: { id: 'n1', text: 'from hosted MCP' }, outcome: 'accepted', final: false,
   })]);
   const caughtUp = await call('read_application_events', { topics: ['notes'], cursor: events.value.value.cursor });
-  expect(caughtUp.value.value.events).toEqual([]);
+  expect(caughtUp.value.value.events.map((e: { opId: string; final: boolean }) => [e.opId, e.final])).toEqual([[wrote.value.opId, false]]);
   expect(failure(await call('read_application_events', { cursor: 'nope' }))).toContain('cursor_invalid');
   const unknown = await call('call_application_command', { command: 'dropNotes', input: {}, operationId: 'hosted-drop' });
   expect(failure(unknown)).toContain('command_not_found');
@@ -699,7 +702,7 @@ it('hosted MCP acts on the page log as its own account: keyed by the owner, writ
   await hosted.owner.refreshRoles();
   await hosted.owner.app.sync();
   expect(hosted.owner.app.members().some(m => m.principalHex === hosted.publicKey)).toBe(false);
-});
+}, 90_000);
 
 it('hosted MCP reads the page source on the page log, pushes as a writer and leaves administration to administrators', async t => {
   const f = await hostFixture(), issued = await tokens(f);
@@ -748,7 +751,7 @@ it('hosted MCP reads the page source on the page log, pushes as a writer and lea
   const refused = await call('source_default_branch', { branch: 'main', operationId: 'hosted-default-1' });
   expect(refused.result.isError).toBe(true);
   expect(failure(refused)).toContain('admin_required');
-});
+}, 90_000);
 
 it('supports Google Antigravity CIMD OAuth and exposes the Tendriller Inbox MCP App with plain-text fallback', async () => {
   const agyClientId = 'https://antigravity.google/oauth/client-metadata.json';

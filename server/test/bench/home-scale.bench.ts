@@ -154,12 +154,11 @@ async function ownPrivateLog(t: Tendril, owner: LogPrincipalIdentity) {
   const service = logServiceHost(t).service;
   const group = HEX(crypto.getRandomValues(new Uint8Array(32)));
   const key = generateEpochKey();
-  const sequencer = (await service.info()) as { notaryPublicKeyHex?: string };
+  const { issuerPublicKeyHex } = await service.info();
   const genesis = await createLog(service, {
     creator: owner,
-    watermarkLagMs: 0,
-    domains: [{ domain: 'page', label: group, isDefaultDomain: true, topics: ['notes'], order: 'arrival' }],
-    admissionPreset: 'attestedAdmission', trustedIssuers: [sequencer.notaryPublicKeyHex!], defaultSelfAdmitRole: 'writer',
+    domains: [{ domain: 'page', label: group, isDefaultDomain: true, topics: ['notes'] }],
+    admissionPreset: 'attestedAdmission', trustedIssuers: [issuerPublicKeyHex], defaultSelfAdmitRole: 'writer',
     initialGroups: [groupEpoch(group, key)],
   });
   t.db.set(LOG_KEY, genesis.logId);

@@ -7,7 +7,7 @@ import { setNotaryPageState, invalidateNotaryPage } from './notary-log';
  * when the account has active headroom.
  *
  * Host data deleted: the page keeps a tombstone (its identity, links, grants, owner, its
- * log's id and a publication pointer) and its log service's sequencer key, and frees its log,
+ * log's id and a publication pointer) and frees its log,
  * CAS, snapshots and published files. Re-seeding is Chronolog's restore: an administrator's
  * device (or the agent) holding the log's whole verified history gives it back
  * (`LogApplicationSession.restoreHost`; the page routes only the tombstone's log, see

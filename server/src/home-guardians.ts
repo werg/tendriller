@@ -304,7 +304,7 @@ export async function handleGuardianInternal(t: Tendril, req: Request, url: URL)
 }
 
 /**
- * A settled authority change on a Personal Home's log: each new recovery request leaves a notice
+ * An authority change on a Personal Home's log: each new recovery request leaves a notice
  * for the Home's accepted contacts ("<owner> asks for your help getting back into their Home"),
  * which their Homes show. Best effort, after the change.
  */

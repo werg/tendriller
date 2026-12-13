@@ -45,7 +45,7 @@ import { centralDue, deliverCentralIfDue } from './central-access';
 import { handleHomeDelegationInternal, nextFollowerDeadline, retryBehindFollowers } from "./home-delegation";
 import { handleGuardianInternal } from "./home-guardians";
 import { grantedNotaryAccounts, openStatelessLogHost, setSignalLease } from './notary-log';
-import { logWire, pushSignal, handleNotaryControl, refreshNotaryProjection, checkLogInvite, logBranchState, pageLogId, pageLogParanoid, sweepPageLogContent, closeLogSignalSocket, evictLogServiceHost, handleLogService, handleLogSignalMessage, handleOwnerLogProxy, isLogSignalSocket } from './log-service';
+import { logWire, pushSignal, handleNotaryControl, refreshNotaryProjection, checkLogInvite, logBranchState, pageLogId, pageLogParanoid, sweepPageLogContent, closeLogSignalSocket, evictLogServiceHost, handleLogService, handleLogSignalMessage, handleOwnerLogProxy, isLogSignalSocket, anchorDutyDue, runPageAnchorDuty } from './log-service';
 import { serveIconBlob } from './page-icon';
 import { isEmojiIcon } from './pwa';
 import { enforceOrgDepartureOnPage, matchingPageGroupRule } from './groups/org-groups';
@@ -245,7 +245,7 @@ export class Tendril extends DurableObject<Env> {
         throw new HttpError(404, "not_found", "No such tendril");
       }
       await refreshNotaryProjection(this);
-      if (['/log/check-link','/log/check-session','/log/sync-authority'].includes(url.pathname)) return await handleNotaryControl(this,req,url.pathname);
+      if (['/log/check-link','/log/check-session','/log/sync-authority','/log/anchor-due'].includes(url.pathname)) return await handleNotaryControl(this,req,url.pathname);
       if (kind === "lifecycle") return await handleLifecycle(this, req, url);
       if (kind === "steward" && url.pathname === "/steward/bootstrap" && req.method === "POST") {
         return await bootstrapStewardPage(this, req);
@@ -1449,6 +1449,8 @@ export class Tendril extends DurableObject<Env> {
     if (procDue !== null) times.push(procDue);
     // A Home's following pages a push missed (home-delegation.ts)
     const keysDue=centralDue(this); if(keysDue!==null) times.push(keysDue);
+    // The host's anchoring duty on a page with host finality (log-anchors.ts)
+    const anchorDue = anchorDutyDue(this); if (anchorDue !== null) times.push(anchorDue);
     const followersDue = nextFollowerDeadline(this);
     if (followersDue !== null) times.push(followersDue);
     // Call SFU leases and quiet sessions (realtime.ts): media is never left running unmetered
@@ -1477,6 +1479,8 @@ export class Tendril extends DurableObject<Env> {
       if (due !== null && due <= this.now() && !lifetimeChangePending(this)) { await this.destroy(); return; }
       if (this.ctx.getWebSockets('log-signals').length) await setSignalLease(this.env,this.tid,Date.now()+5*60_000);
       await deliverCentralIfDue(this);
+      try { await runPageAnchorDuty(this); }
+      catch (error) { console.error('Anchoring the page log remains pending', error); }
       try { await retryBehindFollowers(this); }
       catch (error) { console.error('Moving following pages remains pending', error); }
       try { await sweepSfuSessions(this); }

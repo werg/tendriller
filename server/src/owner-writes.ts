@@ -1,7 +1,7 @@
 import { lastNotaryKey, createPureR2LogStore } from './log-r2-store';
 // Owner writes on the page log, read by envelope only.
 //
-// Who signed the page log's settled entries, and whether one of them was a device of the page's
+// Who signed the page log's stored entries, and whether one of them was a device of the page's
 // owner account. Content-free: each entry is decoded only for its envelope author (the public
 // fact's signer or the sealed envelope's named author); nothing is decrypted, and no topic, channel
 // or text is read. Used by the hosted MCP wait task (mcp-wait.ts).
@@ -14,16 +14,19 @@ import { lastNotaryKey, createPureR2LogStore } from './log-r2-store';
 import { logServiceHost, logWire, pageLogRegisters } from './log-service';
 import type { Tendril } from './tendril';
 
-/** The store key prefix of a domain's settled entries (Chronolog's log store layout). */
-const entryPrefix = (logId: string, domain: string) => `log/${logId}/r/${encodeURIComponent(domain)}/`;
+/**
+ * The store key prefix of a domain's entries in the order the service stored them (Chronolog's log
+ * store layout): an unsigned paging order, which is all a wake-up scan needs.
+ */
+const entryPrefix = (logId: string, domain: string) => `log/${logId}/d/${encodeURIComponent(domain)}/e/`;
 /** The page log's application domains (not `authority`), in genesis order. A genesis never changes. */
 export async function logDomains(t: Tendril, logId: string): Promise<string[]> {
   const genesis = await logServiceHost(t).service.genesisOf(logId);
   return genesis.domains.map((d) => d.domain).filter((d) => d !== 'authority');
 }
 
-/** Sortable receipt cursor: the zero-padded timestamp and the fact id (empty before the first receipt). */
-export async function lastReceipt(t: Tendril, logId: string, domain: string): Promise<string> {
+/** Sortable storage cursor: the entry's zero-padded storage sequence (empty before the first entry). */
+export async function lastEntryCursor(t: Tendril, logId: string, domain: string): Promise<string> {
   const prefix = entryPrefix(logId, domain);
   return (await lastNotaryKey(t.env, t.tid, prefix))?.slice(prefix.length) ?? '';
 }
@@ -53,12 +56,12 @@ function entryAuthor(value: ArrayBuffer | Uint8Array): string | null {
 export interface AuthorEntry {
   readonly key: string;
   readonly domain: string;
-  readonly receipt: string;
+  readonly cursor: string;
 }
 
 export interface AuthorScan {
-  /** The last receipt read per domain (the scan's new cursor). */
-  readonly receipts: string[];
+  /** The last storage cursor read per domain (the scan's new cursor). */
+  readonly cursors: string[];
   /** Each entry read that names an author, in scan order. */
   readonly authors: readonly AuthorEntry[];
   /** First entry accepted by `match`, when provided and found; scan stops immediately upon match. */
@@ -70,7 +73,7 @@ export interface AuthorScan {
 const SCAN_PAGE = 256;
 
 /**
- * Read the settled entries after `after` (one receipt cursor per domain of `domains`, empty for none), at
+ * Read the stored entries after `after` (one storage cursor per domain of `domains`, empty for none), at
  * most `max` of them, by envelope author only. Scans domains round-robin so a busy domain cannot
  * starve another, and stops immediately when `match` returns true.
  */
@@ -82,7 +85,7 @@ export async function scanAuthors(
   max: number,
   match?: (key: string) => boolean,
 ): Promise<AuthorScan> {
-  const receipts = domains.map((_, i) => after[i] ?? '');
+  const cursors = domains.map((_, i) => after[i] ?? '');
   const store = createPureR2LogStore(t.env, t.tid);
   const authors: AuthorEntry[] = [];
   let active = domains.map((_, i) => i);
@@ -101,15 +104,15 @@ export async function scanAuthors(
       const domain = domains[i]!;
       const prefix = entryPrefix(logId, domain);
       let count = 0;
-      for await (const row of store.iteratePrefix!(prefix, { after: prefix + receipts[i], limit })) {
-        const receipt = row.key.slice(prefix.length);
-        receipts[i] = receipt;
+      for await (const row of store.iteratePrefix!(prefix, { after: prefix + cursors[i], limit })) {
+        const cursor = row.key.slice(prefix.length);
+        cursors[i] = cursor;
         count++;
         const key = entryAuthor(row.value);
         if (key) {
-          const item = { key, domain, receipt };
+          const item = { key, domain, cursor };
           authors.push(item);
-          if (match?.(key)) return { receipts, authors, matched: item, truncated: false };
+          if (match?.(key)) return { cursors, authors, matched: item, truncated: false };
         }
       }
       read += count;
@@ -118,9 +121,9 @@ export async function scanAuthors(
     active = nextActive;
   }
   const truncated = (
-    await Promise.all(active.map(async (i) => (await lastReceipt(t, logId, domains[i]!)) > receipts[i]!))
+    await Promise.all(active.map(async (i) => (await lastEntryCursor(t, logId, domains[i]!)) > cursors[i]!))
   ).some(Boolean);
-  return { receipts, authors, matched: null, truncated };
+  return { cursors, authors, matched: null, truncated };
 }
 
 /**

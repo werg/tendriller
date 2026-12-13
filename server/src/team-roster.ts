@@ -2,7 +2,7 @@
 // Home follows the host's roster").
 //
 // The team's Home object hosts one Chronolog log per team, next to Home's own log on the same
-// service (same sequencer). Its only member is its creator, an identity the host derives from a
+// service. Its only member is its creator, an identity the host derives from a
 // 32-byte secret it keeps in Home's object (like central access's keyring secret). Whenever the
 // team's roster changes (teams.ts: a member joins, leaves, changes role, the team is deleted, an
 // account is deleted), the host publishes that log's delegation view (`roster`, entries

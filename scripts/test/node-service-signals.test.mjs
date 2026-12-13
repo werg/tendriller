@@ -18,7 +18,9 @@ test('the Node service pushes notices of new facts on its signal socket: a reade
   const host = log.connectLogService(`${server.url}/log`, { fetch: counted });
   try {
     const owner = log.createLogIdentity(), bob = log.createLogIdentity();
-    const genesis = await log.createLog(host, { creator: owner, watermarkLagMs: 20, domains: [{ domain: 'notes', label: 'public', isDefaultDomain: true, topics: ['notes'], order: 'arrival' }] });
+    // The service anchors the log on its own timers, as a page's host does (docs/TIME_AND_FINALITY.md)
+    const { anchorKeyHex } = await host.info();
+    const genesis = await log.createLog(host, { creator: owner, settlement: log.notaryPolicy(anchorKeyHex, { slackMs: 3_000, intervalMs: 20 }), domains: [{ domain: 'notes', label: 'public', isDefaultDomain: true, topics: ['notes'] }] });
     const cas = new log.ContentAddressedStore({ store: new MemoryBytesStore() });
     const setup = new log.LogSession({ logId: genesis.logId, identity: owner, host, domains: genesis.domains, modules: { cas, sandbox: new log.QuickJsSandbox() } });
     await setup.bootFromHost();
@@ -44,16 +46,16 @@ test('the Node service pushes notices of new facts on its signal socket: a reade
       const settledAtB = n => poll(() => b.topic('notes').length, n);
       const write = async text => {
         const op = await a.write('notes', 'add', { text });
-        // Both readers have deliberately slow idle timers. Only the writer advances its
-        // watermark explicitly; the other device must still learn the write by push.
+        // Both readers have deliberately slow idle timers. Only the writer syncs explicitly and
+        // waits for the service's anchors; the other device must still learn the write by push.
         await a.sync();
-        await sleep(genesis.watermarkLagMs + 1);
-        await a.sync();
-        await op.finalized({ signal: AbortSignal.timeout(5000) });
+        await op.finalized({ signal: AbortSignal.timeout(10_000) });
       };
       await write('pushed');
       await settledAtB(1);
-      // Quiet while nothing settles: no timer pulls
+      // Quiet while nothing changes: no timer pulls. (The host's closing anchor statements, signed
+      // one window after the last write, are changes too: let them pass first.)
+      await sleep(4_500);
       const before = pulls;
       await sleep(500);
       assert.equal(pulls, before, 'A reader with an open signal socket does not poll');
@@ -92,7 +94,7 @@ test('a bystander signal socket skips device-addressed setup in catch-up and liv
   t.after(()=>server.close());
   const host=log.connectLogService(server.url+'/log');
   const [owner,bob,observer]=Array.from({length:3},()=>log.createLogIdentity());
-  const genesis=await log.createLog(host,{creator:owner,domains:[{domain:'notes',label:'public',isDefaultDomain:true,topics:['notes'],order:'arrival'}]});
+  const genesis=await log.createLog(host,{creator:owner,domains:[{domain:'notes',label:'public',isDefaultDomain:true,topics:['notes']}]});
   const open=identity=>log.LogApplicationSession.open({genesis,identity,host,store:new MemoryBytesStore(),syncIntervalMs:600000});
   const a=await open(owner);
   try {

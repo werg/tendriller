@@ -1,9 +1,9 @@
-import { scheduleCentralAt } from './central-access';
 import { NotarySignalRoom } from './notary-signals';
-import { openStatelessLogHost, notaryIdentityForPage, setSignalLease, notaryPageState, setNotaryPageState, invalidateNotaryPage } from './notary-log';
+import { openStatelessLogHost, serviceIdentityForPage, setSignalLease, notaryPageState, setNotaryPageState, invalidateNotaryPage } from './notary-log';
+import { anchorDutyDue, handleFinalitySetting, hostAnchorsLog, noteAnchorDue, pageFinality, recordLogFinality, refuseSettlement, runAnchorDutyIfDue } from './log-anchors';
 import { notaryLogBytes } from './log-r2-store';
 import { forSignalSocket } from '../../contract/signal-delivery.mjs';
-// Page-owner, attestation and ephemeral relay operations beside the Worker/R2 notary.
+// Page-owner, attestation and ephemeral relay operations beside the Worker/R2 log service.
 
 import {
   createLog,
@@ -19,11 +19,12 @@ import {
   parseDelegationViewEntries,
   activateForeignImport,
   delegationViewEntries,
-  signHostRequest,
+  publishExportedView as publishSignedView,
   LOG_SERVICE_MAX_BODY_BYTES,
   LOG_SERVICE_METHODS,
   LOG_SIGNAL_PROTOCOL,
   openLogServiceHost,
+  type DomainLogGenesis,
   type LogPrincipalIdentity,
   type RelayedSignal,
   type LogServiceApi,
@@ -108,9 +109,9 @@ export function abandonLostLog(tendril: Tendril): string | null {
  * Why restoring `logId` onto this page is refused, or null. A page has one log: a restore brings
  * back the one it lost (its tombstone's, or the log it still names when its store lost the log),
  * never a log its administrators deleted, and never a second log beside the page's own. Chronolog
- * checks the rest: the history is the log's own (every statement signed by this page's sequencer
- * key, which the page keeps through a host-copy deletion), and only an administrator of the
- * restored log opens it (`completeRestore`).
+ * checks the rest: the history is the log's own (its genesis hashes to the log id, every fact and
+ * anchor statement verifies), and only an owner or administrator of the restored log opens it
+ * (`completeRestore`).
  */
 function refuseRestore(tendril: Tendril, logId: string): string | null {
   const current = tendril.db.get<string | null>(LOG_KEY, null);
@@ -304,7 +305,7 @@ const MAX_PAGE_ATTESTATION_SKEW_MS = 24 * 60 * 60 * 1000;
  * attests and no one else's (another issuer could attest anyone as the owner's account), and a
  * log an agent opens starts with nothing but its key groups and their policies.
  */
-function refuseOpenLog(param: unknown, accountId: string, serviceKeyHex: string): string | null {
+function refuseOpenLog(param: unknown, accountId: string, serviceKeyHex: string, finality: 'owners' | 'host'): string | null {
   const p = param as { readonly genesis?: Record<string, unknown>; readonly facts?: readonly { readonly parts?: readonly { readonly kind?: unknown; readonly relation?: unknown }[] }[] } | null;
   const genesis = p?.genesis;
   if (genesis === undefined || genesis === null) return null; // openLog refuses it itself
@@ -312,6 +313,9 @@ function refuseOpenLog(param: unknown, accountId: string, serviceKeyHex: string)
   const issuers = genesis.trustedIssuers;
   if (!Array.isArray(issuers) || issuers.some(k => k !== serviceKeyHex)) return "a page log trusts sign-ins from this page's service only";
   if (typeof genesis.maxAttestationSkewMs === 'number' && genesis.maxAttestationSkewMs > MAX_PAGE_ATTESTATION_SKEW_MS) return 'sign-in attestations may last a day at most';
+  // A page whose owners keep the host out of finality gets no log the host would sign for (log-anchors.ts)
+  const settlement = refuseSettlement(genesis as Parameters<typeof refuseSettlement>[0], serviceKeyHex, finality);
+  if (settlement !== null) return settlement;
   if (accountId.startsWith(AGENT_ACCOUNT_PREFIX)) {
     for (const fact of p?.facts ?? []) {
       for (const part of fact.parts ?? []) {
@@ -341,7 +345,7 @@ async function ownerLogCall(tendril: Tendril, req: Request, method: LogServiceMe
     try { args = decodeLogWire(text); } catch { return wire(400, { error: 'LOG_WIRE_MALFORMED' }); }
     if (!Array.isArray(args)) return wire(400, { error: `LOG_WIRE_MALFORMED: ${method} takes an argument list` });
     if (method === 'openLog') {
-      const refused = refuseOpenLog(args[0], accountId, notaryIdentityForPage(tendril.env, tendril.tid).publicKeyHex);
+      const refused = refuseOpenLog(args[0], accountId, serviceIdentityForPage(tendril.env, tendril.tid).publicKeyHex, pageFinality(tendril));
       if (refused !== null) return wire(403, { error: `FORBIDDEN: ${refused}` });
     }
     const host = logServiceHost(tendril);
@@ -349,6 +353,7 @@ async function ownerLogCall(tendril: Tendril, req: Request, method: LogServiceMe
     // The page's log is the one it opened, or the one an adoption completed
     if (method === 'openLog') {
       tendril.db.set(LOG_KEY, (result as { readonly logId: string }).logId);
+      recordLogFinality(tendril, (args[0] as { readonly genesis: DomainLogGenesis }).genesis, serviceKeys(tendril).anchorKeyHex);
       await setNotaryPageState(tendril.env,tendril.tid,{logId:pageLogId(tendril)});
       await tendril.env.ACCOUNTS.prepare('UPDATE tendrils SET log_id=? WHERE id=?').bind(pageLogId(tendril),tendril.tid).run();
       invalidateNotaryPage(tendril.tid);
@@ -387,7 +392,7 @@ const DELIVERY_CHECKS_MAX = 65_536;
 
 /**
  * The keyring's session on the page log, kept while the object runs: booted once, each later use
- * only catches up with what the log settled since (a fresh boot replays the log's whole authority).
+ * only catches up with what the log gained since (a fresh boot replays the log's whole authority).
  */
 const keyringSessions = new WeakMap<Tendril, { readonly key: string; readonly host: LogServiceHost; readonly session: LogSession; readonly identity: LogPrincipalIdentity }>();
 
@@ -418,11 +423,12 @@ export async function deliverKeyringKeys(tendril: Tendril, secretHex: string, ac
   const host = logServiceHost(tendril);
   const [regs, genesis] = await Promise.all([host.service.authorityRegisters(logId), host.service.genesisOf(logId)]);
   const session = await keyringSession(tendril, logId, secretHex, accountId);
-  const {response} = await session.bootFromHost();
+  await session.bootFromHost();
   const view=session.authority;
   if (!view) return 0;
-  const settled=view.atTime(response.throughMs).registers;
-  if (view.latestTimeMs>response.throughMs) scheduleCentralAt(tendril,view.latestTimeMs+genesis.watermarkLagMs+1);
+  // Keys go out as soon as an admission is seen and valid, provisionally: a new member never waits
+  // for finality. Should the log later refuse the admission (late), the member is not one at the
+  // final cut and the next key rotation leaves it out (docs/TIME_AND_FINALITY.md).
   const keyringHex = session.identity.publicKeyHex;
   // Devices a delegation (Home's list) let in hold keys too
   const recipients = [...new Set([...regs.roles.keys(), ...regs.settledJoins.keys(), ...regs.openJoins.keys(), ...(regs.delegatedJoins?.keys() ?? [])])].filter(pk => {
@@ -433,9 +439,7 @@ export async function deliverKeyringKeys(tendril: Tendril, secretHex: string, ac
   if (!recipients.length) return 0;
   const wanted: { group: string; epoch: number; recipientHex: string }[] = [];
   for (const [group, g] of regs.groups) {
-    const admitted = recipients.filter(pk => groupAdmits(regs, genesis, group, pk) &&
-      view.can(pk,'read',logId,response.throughMs) && groupAdmits(settled,genesis,group,pk) &&
-      regs.wrapKeys.get(pk)===settled.wrapKeys.get(pk));
+    const admitted = recipients.filter(pk => groupAdmits(regs, genesis, group, pk) && view.can(pk, 'read', logId, view.latestTimeMs));
     for (let epoch = 1; epoch <= g.currentEpoch && wanted.length < DELIVERY_CHECKS_MAX; epoch++) {
       const hidden = epoch === g.currentEpoch && (g.pseudonyms.get(epoch)?.size ?? 0) > 0;
       for (const pk of admitted) {
@@ -488,9 +492,9 @@ export async function readViewChanges(source: Pick<LogServiceApi, 'readExportedV
  * As a keyring whose secret the host keeps (central access): move the page log's import `alias` (a
  * delegation, Home's list or the team's roster) to the source's latest cut. The keyring is a member,
  * and a member may relay a cut: the import fact carries what changed in the cut's grants since the
- * cut the log holds, which the log checks against the source sequencer's signed root. `pushed`, the
+ * cut the log holds, which the log checks against the source creator's signed cut. `pushed`, the
  * changes a source's object sent with its push, saves reading them back when they start at the
- * held cut. One fact, signed and settled with no session (a session would replay the log's whole
+ * held cut. One fact, signed and submitted with no session (a session would replay the log's whole
  * authority first); a change too large for one fact, or a held cut the source no longer serves,
  * goes through the keyring's session. Returns the import's cutTimeMs, or null when the page has no
  * such import.
@@ -533,15 +537,19 @@ export async function advanceDelegationAsKeyring(tendril: Tendril, secretHex: st
 /**
  * A log on this object's service whose only member is a keyring the host keeps (`secretHex` derives
  * it over `saltHex`, contract/keyring.mjs): its creator, an owner. One public domain, `domain`; no
- * one joins (the host issues sign-in attestations only for the page's own log). Returns its id.
+ * one joins (the host issues sign-in attestations only for the page's own log), and no one anchors
+ * it (settlement `'none'`). Returns its id.
  */
 export async function createKeyringLog(tendril: Tendril, secretHex: string, saltHex: string, accountId: string, domain: string): Promise<string> {
   const identity = await keyringOf(secretHex, saltHex, accountId);
   try {
     const genesis = await createLog(logServiceHost(tendril).service, {
       creator: identity,
-      domains: [{ domain, label: 'public', isDefaultDomain: true, topics: [domain], order: 'arrival' }],
+      domains: [{ domain, label: 'public', isDefaultDomain: true, topics: [domain] }],
       admissionPreset: 'attestedAdmission',
+      // Its one member is the host-kept keyring and nothing reads its finality: its views' cuts are
+      // signed by their creator (the keyring), which is what an importing page checks
+      settlement: 'none',
       defaultSelfAdmitRole: 'reader',
     });
     return genesis.logId;
@@ -576,7 +584,8 @@ export async function publishDelegationAsKeyring(
     : { domain: log.domain, viewName: log.viewName, entries: wanted, keyMode: 'order-keyed' as const };
   const identity = await keyringOf(log.secretHex, log.saltHex, log.accountId);
   try {
-    const view = await host.service.publishExportedView(log.logId, signHostRequest({ action: 'publish_export', logId: log.logId, body, issuedAtMs: tendril.now(), signer: identity }));
+    // The keyring created the log, so it signs the cut importers check
+    const view = await publishSignedView(host.service, log.logId, identity, body, { nowMs: () => tendril.now() });
     return { cutTimeMs: view.cutTimeMs, published: true, since: cut?.cutTimeMs ?? null };
   } finally { wipeIdentity(identity); }
 }
@@ -864,7 +873,7 @@ export async function handleAgentLog(tendril: Tendril, req: Request, rest: strin
     // A team's page or Home: catch up with a roster change its Home did not take yet
     catchUpTeamRoster(tendril);
     return json({
-      logId, notaryPublicKeyHex: notaryIdentityForPage(tendril.env, tendril.tid).publicKeyHex, accountId, role: 'agent',
+      logId, ...serviceKeys(tendril), accountId, role: 'agent',
       // An agent appears under its handle on the page, with no prompt
       name: agentNameInfo(tendril, agent.agentId),
       // A lost log is restored from a device that holds it, never replaced by a new one
@@ -899,6 +908,11 @@ export async function handleAgentLog(tendril: Tendril, req: Request, rest: strin
   if (rest === 'log/definition') {
     if (!agent.manage) throw new HttpError(403, 'forbidden', 'Stating the application definition needs the host:manage scope');
     return handleDefinition(tendril, req);
+  }
+  if (rest === 'log/finality') {
+    if (req.method !== 'GET' && !agent.manage) throw new HttpError(403, 'forbidden', "Choosing who anchors the page log needs the host:manage scope");
+    if (req.method !== 'GET') await requireWritesOpen(tendril.env);
+    return handleFinalitySetting(tendril, req, logId !== null);
   }
   if (rest === 'log/invite-email') {
     if (!agent.manage) throw new HttpError(403, 'forbidden', 'Email invites need the host:manage scope');
@@ -954,6 +968,8 @@ export function logServiceHost(tendril: Tendril): LogServiceHost {
   if (host === undefined) {
     host = openStatelessLogHost(tendril.env, tendril.tid, {
       now: () => tendril.now(), signalRoom:signalRoom(tendril),
+      // A write through the object to a log the host anchors (host finality): its duty is due
+      onAnchorDue: genesis => { if (hostAnchorsLog(genesis, serviceKeys(tendril).anchorKeyHex)) noteAnchorDue(tendril, hostInterval(genesis)); },
       // An agent or hosted connection whose grant is gone (revoked, or removed from the page) is
       // refused at once, before an owner device removes its keys on the log. (An account Home's list
       // dropped needs nothing here: on a page that follows Home it holds no role on the log itself.)
@@ -964,7 +980,7 @@ export function logServiceHost(tendril: Tendril): LogServiceHost {
     // Relayed signals go straight to the page's hibernating signal sockets
     const pushTo = host;
     host.service.signalListener = (logId, signal) => { void pushSignal(tendril, pushTo, logId, signal); };
-    // A settled authority fact that changes a branch's release: served before the call returns
+    // An authority fact that changes a branch's release: served before the call returns
     host.service.authorityListener = (logId, change) => {
       if (logId !== tendril.db.get<string | null>(LOG_KEY, null)) return;
       noteLogAuthorityChange(tendril, change.before, change.after);
@@ -1060,8 +1076,10 @@ export const LOG_SERVICE_READ_ONLY = new Set<LogServiceMethod>([
   'getGroupEpochInfo',
   'getLatestCheckpoint',
   'pullAfter',
+  'anchorsAfter',
   'reconcileUnsequenced',
   'getEntriesByFactIds',
+  'draftExportedView',
   'canNotify',
   'badNoticeStatus',
   'proveExportedViewLookup',
@@ -1091,7 +1109,8 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
   }
 
   // What a page's Worker needs to open its log: the log's id (null before the owner creates it),
-  // the page's sequencer key (the log's attestation issuer), and who is asking.
+  // the page's service key (the sign-in attestation issuer, and the anchoring key on a page with
+  // host finality), who anchors a log the page creates, and who is asking.
   if (subPath === '/page') {
     if (req.method !== 'GET') return wire(405, { error: 'LOG_METHOD_NOT_ALLOWED: use GET' });
     await admitPageTraffic(tendril.env, tendril.tid, null);
@@ -1113,7 +1132,7 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
       ...(toRestore !== null ? { restoreLogId: toRestore } : {}),
       // The log its administrators deleted last: a device that kept it does not bring it back
       ...(logId === null && tendril.db.get<string | null>(LAST_DELETED_LOG_KEY, null) ? { deletedLogId: tendril.db.get<string>(LAST_DELETED_LOG_KEY, '') } : {}),
-      notaryPublicKeyHex: notaryIdentityForPage(tendril.env, tendril.tid).publicKeyHex,
+      ...serviceKeys(tendril),
       accountId: principal?.accountId ?? null,
       role: principal?.role ?? null,
       // The name the signed-in person shows here (page-names.ts): joins carry it, the name line offers it
@@ -1133,6 +1152,15 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
       ...(principal?.role === 'owner' ? { centralAccess: await centralAccessOffer(tendril) } : {}),
       ...(principal?.role === 'owner' ? openerHints(tendril) : {}),
     });
+  }
+
+  // Who anchors the page log (log-anchors.ts): the page owner chooses before the log exists
+  if (subPath === '/finality') {
+    if (req.method === 'GET') { await admitPageTraffic(tendril.env, tendril.tid, null); return handleFinalitySetting(tendril, req, pageLogId(tendril) !== null); }
+    const principal = await pagePrincipal(tendril, req);
+    if (principal.role !== 'owner' || !principal.accountId) throw new HttpError(403, 'forbidden', "Only the page's owner chooses who anchors its log");
+    await requireWritesOpen(tendril.env);
+    return handleFinalitySetting(tendril, req, pageLogId(tendril) !== null);
   }
 
   // Central access (central-access.ts): its status, and the owner turning it off or on again
@@ -1224,8 +1252,7 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
   if (req.method !== 'POST' && !(req.method === 'GET' && (method === 'pullAfter' || method === 'getContent'))) return wire(405, { error: 'LOG_METHOD_NOT_ALLOWED: use POST' });
 
   if (OWNER_METHODS.has(method)) {
-    // A page has one log, which its signed-in owner opens, or adopts page by page from another
-    // sequencer after a takeover that names this page's service (`transferLog` drives the steps).
+    // A page has one log, which its signed-in owner opens.
     const principal = await pagePrincipal(tendril, req);
     if (principal.role !== 'owner' || !principal.accountId) throw new HttpError(403, 'forbidden', 'Only the page owner opens or adopts its log');
     await admitPageTraffic(tendril.env, tendril.tid, null);
@@ -1288,10 +1315,31 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
   }
   // A checkpoint that thinned older ones released their content: the daily cleanup sweeps it
   if (method === 'publishCheckpoint' && res.ok) tendril.db.set(LOG_SWEEP_DUE_KEY, true);
-  // A settled release is served before its publisher hears back
+  // A published release is served before its publisher hears back
   await serveSettledReleases(tendril);
   return res;
 }
+
+/** The page's service key, as a page opens or creates its log: issuer and (with host finality) anchoring key. */
+function serviceKeys(tendril: Tendril): { issuerPublicKeyHex: string; anchorKeyHex: string; finality: 'owners' | 'host' } {
+  const key = serviceIdentityForPage(tendril.env, tendril.tid).publicKeyHex;
+  return { issuerPublicKeyHex: key, anchorKeyHex: key, finality: pageFinality(tendril) };
+}
+
+/** The anchor interval of the host's policy in a genesis (Chronolog's default when it names none). */
+function hostInterval(genesis: { settlement?: unknown }): number {
+  const p = genesis.settlement as { intervalMs?: number } | 'none' | undefined;
+  return typeof p === 'object' && p !== null && typeof p.intervalMs === 'number' ? p.intervalMs : 60_000;
+}
+
+/**
+ * The host's anchoring duty for the page log, on the object's alarm (log-anchors.ts): only on a page
+ * whose log names the service key, and only when a write made it due.
+ */
+export async function runPageAnchorDuty(tendril: Tendril): Promise<number> {
+  return runAnchorDutyIfDue(tendril, pageLogId(tendril), logServiceHost(tendril).service, serviceKeys(tendril).anchorKeyHex);
+}
+export { anchorDutyDue };
 
 const LOG_SWEEP_DUE_KEY = 'log_sweep_due';
 
@@ -1429,6 +1477,15 @@ export async function refreshNotaryProjection(t: Tendril) {
 
 export async function handleNotaryControl(t: Tendril, req: Request, path: string) {
   if (path === '/log/check-link') { await requirePageLink(t,req); return new Response(null,{status:204}); }
+  // The stateless Worker took a write to a log the host anchors (log-anchors.ts): run the duty on the alarm
+  if (path === '/log/anchor-due') {
+    const logId = pageLogId(t);
+    if (logId !== null) {
+      const genesis = await logServiceHost(t).service.genesisOf(logId);
+      if (hostAnchorsLog(genesis, serviceKeys(t).anchorKeyHex)) noteAnchorDue(t, hostInterval(genesis));
+    }
+    return json({ok:true});
+  }
   if (path === '/log/check-session') {
     const {view,logId} = await readJson<{view:boolean;logId:string}>(req,1024);
     const p = await pagePrincipal(t,req);

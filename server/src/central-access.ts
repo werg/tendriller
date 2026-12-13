@@ -95,7 +95,7 @@ export async function setCentralAccess(t: Tendril, on: boolean): Promise<void> {
 }
 
 /**
- * After a settled authority change: forget the secret once its keyring left the log (removed by the
+ * After an authority change: forget the secret once its keyring left the log (removed by the
  * owner, or by paranoid mode), and otherwise seal keys to devices that joined without them.
  */
 export function noteCentralAuthority(t: Tendril, after: { readonly revoked: ReadonlySet<string> }): void {

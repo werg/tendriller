@@ -76,8 +76,8 @@ async function benchNodeLogService() {
     const genesis = await createLog(api, {
       creator: owner,
       domains: [
-        { domain: 'feed', label: 'public', isDefaultDomain: true, topics: ['feed'], order: 'arrival' },
-        { domain: 'team', label: group, isDefaultDomain: true, topics: ['notes'], order: 'arrival' },
+        { domain: 'feed', label: 'public', isDefaultDomain: true, topics: ['feed'] },
+        { domain: 'team', label: group, isDefaultDomain: true, topics: ['notes'] },
       ],
       initialGroups: [groupEpoch(group, key1, 1, [memberPseudo.publicKey])],
     });
@@ -156,7 +156,7 @@ async function benchNodeLogService() {
     const pullTimes = [];
     for (let i = 0; i < iters; i++) {
       const t0 = performance.now();
-      const pulled = await api.pullAfter(genesis.logId, 'feed', 0);
+      const pulled = await api.pullAfter(genesis.logId, 'feed', '');
       pullTimes.push(performance.now() - t0);
       if (pulled.entries.length !== iters) throw new Error(`expected ${iters} entries, got ${pulled.entries.length}`);
     }

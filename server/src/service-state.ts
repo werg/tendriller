@@ -55,7 +55,7 @@ export async function serviceMode(env: Env): Promise<ServiceMode> {
 /**
  * The host attestation key (`HOST_ATTESTATION_KEY`) signs organization group attestations and is
  * needed to provision a Home. Sign-ins to a page log do not use it: each page's log service
- * attests its own joins with the page's sequencer key, which the page's genesis pins.
+ * attests its own joins with the page's service key, which the page's genesis trusts as its issuer.
  */
 async function attestationReadiness(env: Env) {
   const available = await loadHostAttestationIdentity(env) !== null;

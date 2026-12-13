@@ -102,7 +102,7 @@ describe('Log Service HTTP Wire Fuzzing, Concurrency & Persistent Cold-Wake Chao
     const owner = createLogIdentity({ accountId: h.account! });
     const genesis = await createLog(api, {
       creator: owner,
-      domains: [{ domain: 'feed', label: 'public', isDefaultDomain: true, topics: ['feed'], order: 'arrival' }],
+      domains: [{ domain: 'feed', label: 'public', isDefaultDomain: true, topics: ['feed'] }],
     });
     const booted = await api.boot({ logId: genesis.logId });
     expect(booted.genesis.logId).toBe(genesis.logId);
@@ -122,8 +122,8 @@ describe('Log Service HTTP Wire Fuzzing, Concurrency & Persistent Cold-Wake Chao
     const genesis = await createLog(api, {
       creator: owner,
       domains: [
-        { domain: 'feed', label: 'public', isDefaultDomain: true, topics: ['feed'], order: 'arrival' },
-        { domain: 'team', label: group, isDefaultDomain: true, topics: ['notes'], order: 'arrival' },
+        { domain: 'feed', label: 'public', isDefaultDomain: true, topics: ['feed'] },
+        { domain: 'team', label: group, isDefaultDomain: true, topics: ['notes'] },
       ],
       initialGroups: [groupEpoch(group, key1, 1, [aliceP1.publicKey, bobP1.publicKey])],
     });
@@ -200,7 +200,7 @@ describe('Log Service HTTP Wire Fuzzing, Concurrency & Persistent Cold-Wake Chao
 
     // Final sync so both sessions hold all 3 team notes + 1 feed note, and verify Bob auto-rewrapped his 2 epoch-1 offline ops!
     // A retry can wrap directly with the now-known epoch, without an in-call rewrap counter.
-    const received = await api.pullAfter(genesis.logId,'team',0,{reader:signHostRequest({logId:genesis.logId,signer:bob,issuedAtMs:Date.now(),action:'pull',body:{domain:'team'}})});
+    const received = await api.pullAfter(genesis.logId,'team','',{reader:signHostRequest({logId:genesis.logId,signer:bob,issuedAtMs:Date.now(),action:'pull',body:{domain:'team'}})});
     expect(received.entries.map(e=>e.encryptedEnvelope?.epoch)).toEqual([2,2,2]);
     await Promise.all([aliceS.syncWithHost(), bobS.syncWithHost()]);
     expect((aliceS.getEngine('team').getTopicState('notes') as unknown[]).length).toBe(3);
