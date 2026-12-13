@@ -40,7 +40,9 @@ export const schemas = Object.freeze({
   agentPageCreate: object({ name: { type: 'string', minLength: 1, maxLength: 200 }, slug: { type: 'string', minLength: 1, maxLength: 64, pattern: '^[a-z0-9][a-z0-9._-]{0,63}$' }, mode: { enum: ['interactive', 'dashboard'] }, role: { enum: ['participant', 'operator'] }, application, subdomain: pageSubdomain, semantic_subdomain: { type: 'boolean' }, icon: pageIcon, theme_color: pageThemeColor, agent_handle: agentHandle, agent_bio: agentBio }),
   pageForkRequest: object({ requestId: { type: 'string', pattern: '^[A-Za-z0-9-]{8,96}$' },
     name: { type: 'string', minLength: 1, maxLength: 100 }, description: { type: 'string', maxLength: 240 },
-    mode: { enum: ['closed', 'open'] }, announce: { type: 'boolean' }, publicRead: { type: 'boolean' }, keepParentWriters: { type: 'boolean' },
+    mode: { enum: ['closed', 'open'] }, announce: { type: 'boolean' }, publicRead: { type: 'boolean' },
+    // A public fork's guests may write; the source page seals that into the copy's seed (never sent to the host)
+    publicWrite: { type: 'boolean' }, keepParentWriters: { type: 'boolean' },
     lifetime: { enum: ['ephemeral', 'ad_hoc'] }, starter: { enum: ['clean', 'state', 'follow'] } }, ['requestId', 'name', 'mode', 'announce', 'keepParentWriters']),
   pageForkHandoff: object({ requestId: { type: 'string', pattern: '^[A-Za-z0-9-]{8,96}$' },
     sourceOrigin: string, parentLogId: hexKey, mode: { enum: ['closed', 'open'] }, label: { type: 'string', maxLength: 100 }, description: { type: 'string', maxLength: 240 },
