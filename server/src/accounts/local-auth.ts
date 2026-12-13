@@ -1,7 +1,7 @@
 import type { Env } from "../env";
 import { errorResponse, readBody } from "../http";
 import { safeEqual } from "../ids";
-import { publicBase } from "../urls";
+import { pageOriginForHost, publicBase } from "../urls";
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+$/;
 const HASH_RE = /^pbkdf2_sha256\$([1-9][0-9]{4,6})\$([A-Za-z0-9_-]{16,64})\$([A-Za-z0-9_-]{32,128})$/;
@@ -44,9 +44,8 @@ export function authFormAction(env: Env, customOrigin?: string | null): string {
   const extra = customOrigin ? ` ${customOrigin}` : "";
   const domain = (env.PAGE_BASE_DOMAIN ?? "").trim().toLowerCase();
   if (!domain || /[^a-z0-9.-]/.test(domain)) return `'self'${extra}`;
-  const port = new URL(publicBase(env)).port;
-  const scheme = usesPlainHttpLoopback(env) ? "http" : "https";
-  return `'self' ${scheme}://*.${domain}${port ? `:${port}` : ""}${extra}`;
+  // The same scheme and port as every page origin: only a loopback service puts its own port on page hosts.
+  return `'self' ${pageOriginForHost(env, `*.${domain}`)}${extra}`;
 }
 
 /**
