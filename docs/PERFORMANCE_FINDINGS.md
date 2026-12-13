@@ -33,7 +33,7 @@ heavy-load number** (the load at start and end is in each result's `environment`
 | ab-int-2b, ab-base-2b | the profiled pair again, back to back when the machine was quietest | 6.4 -> 11.9, 7.4 -> 6.1 |
 | mesh-int | `node scripts/bench/mesh.mjs --members 2,6,12 --idle-minutes 3 --active-minutes 3` | 12.6 -> 54.5 |
 | mesh-int-nolinks | `node scripts/bench/mesh.mjs --members 6 --no-links --idle-minutes 3 --active-minutes 3 --formation-timeout 30` | 6.1 -> 7.7 |
-| mesh-base | `node scripts/bench/mesh.mjs --root ~/tendriller-perf-base --members 2,6 --formation-timeout 30` | queued, not run (disk full) |
+| mesh-base | `node scripts/bench/mesh.mjs --root ~/tendriller-perf-base --members 2,6 --idle-minutes 3 --active-minutes 3 --formation-timeout 30` | 7.7 -> 3.7 |
 | desktop smoke (int) | `node scripts/bench/desktop-os.mjs --runs 2 --commands 1` | 13.1 -> 17.2 |
 | desktop-int, desktop-base | `node scripts/bench/desktop-os.mjs [--root ...] --runs 3 --commands 5` | queued, not run (disk full) |
 | large-base, large-int | `node scripts/bench/run.mjs --scenarios large --runs 1 --large-runs 2 --large-ops 2000 --large-state-bytes 2097152` (reduced fixture: 2000 ops, 2 MiB state, instead of the default) | queued, not run (disk full) |
@@ -113,6 +113,21 @@ messages 20:1, hibernated objects free).
 | ... of which `pullAfter` | 86 % | 93 % | 96 % |
 | modelled $/page-month, idle / active | 0.017 / 0.18 | 0.052 / 1.17 | 0.095 / 3.50 |
 
+Base (`mesh-base`, no mesh, the cost model counting the object's pushes; load 2-8, the quietest
+run of the session):
+
+| base | 2 members | 6 members |
+|---|---:|---:|
+| write -> visible on all (median / p90) | 381 / 539 ms | 613 / 656 ms |
+| host requests per write | 7 | 15 |
+| group signal (median, relay) | 53 ms | 194 ms |
+| idle requests / member-minute, $/page-month | 0.67, $0.017 | 0.67, $0.052 |
+| active requests / member-minute | 8 | 15.1 |
+| active: object awake, $/page-month | 33 %, $1.62 | 97 %, $5.29 |
+
+At 6 members the server sees as many requests per member-minute on int as on base (15): the
+mesh removed the relayed signals but not the pulls. MESHCOST_NOTE
+
 The mesh carries everything: links-only writes reach every member with nothing missed, signals and
 presence never touched the relay. The server still pays per write as if there were no mesh: each
 receiver pulls the public (GET) and the private (POST) domain after every change notice, so active
@@ -150,21 +165,28 @@ above; wall-time gains were measured under heavy load and scale down on a quiet 
   member-minute, $26.82. A write takes **7.8 s** median (p90 10.6 s) to reach the other members
   (with links 0.4 s; base's relay 0.65-0.84 s) and costs 281 host requests, 263 of them
   rendezvous POSTs. Signals arrive in 2.1 s and presence in 1.2 s through the relay.
-- **Likely why** (from reading the code; not traced). `LogPeerMesh#heardDial`
-  (`log-peer-mesh.ts`, chronolog 771ba027) answers every
-  rendezvous `hello` with an immediate `#dial(peer, true)`; it checks links, dials in flight and
-  the in-flight cap but not `#holds`, so the redial backoff that `#dial`'s failures set is
-  bypassed. Every dialler's hellos make each peer answer, fail and hold, while the peer's own
-  dial fails and holds, and the next hello starts it again: a loop through the relay, each
-  frame a signed POST (finding 2). The worker spends its time signing and the object verifying,
-  so the ordinary relay path (change notice -> pull) is 10x slower than on base.
-- **Fix.** (a) Feature-detect: with no `RTCPeerConnection` (or after repeated ICE failures with
-  every peer) do not send or answer hellos; fall back to the relay quietly. (b) `#heardDial`
-  honours `#holds` and the failure count (answer at most once per backoff window per peer).
-  (c) Test it with the bench's `--no-links` and a chronolog test where `connect` always fails:
-  rendezvous frames per peer per minute must stay bounded.
-- **Gain.** Idle cost of a WebRTC-less page from $35.50 to ~$0.05 per month; writes back to the
-  relay's ~0.7 s for those users; and it removes the worst case from the server's load.
+- **Why** (reproduced in chronolog, `~/chronolog-worktrees/perf` 48a973ba). An answer to a
+  rendezvous `hello` is itself a dial, whose hello the peer answers in turn. `LogPeerMesh#heardDial`
+  (`log-peer-mesh.ts`) answered every hello without looking at `#holds`, so a pair whose links
+  always fail ping-pongs hellos through the relay as fast as it carries them. The mesh's own
+  dials do back off: in a 20 s in-process run with 3 unlinkable members, 13 dials failed against
+  1,137 answers, for 1,200-1,300 rendezvous signals. In the browser each signal is a signed POST
+  (finding 2), so the worker spends its time signing and the object verifying, and the ordinary
+  relay path (change notice -> pull) runs 10x slower than on base.
+- **Fixed in chronolog** (48a973ba, on chronolog's `perf-harness`, not in Tendriller's pin): a peer
+  held after a failure is answered once per hold window. The first answer stays immediate, since
+  both ends must dial. In-process: 1,200-1,300 -> 54 rendezvous signals in 20 s. Test:
+  `log-peer-mesh-unlinkable.test.ts`; applying the mutation by hand brings back 1,216 signals and
+  the test fails. The existing mesh, fact and signal tests pass. **Not yet measured in the
+  browser:** that needs a Tendriller pin bump. **Still to do:** (a) a page with no
+  `RTCPeerConnection` should not send or answer hellos at all. The tab knows; the worker opens
+  `peers: { endpoint }` regardless (`docs/tutorial/shared/helpers/page-worker.mjs`,
+  `session/worker.mjs`). (b) Track the bench's `--no-links` request rate in `budgets.mesh`.
+- **Gain.** With the chronolog fix, the redial backoff bounds rendezvous: 54 signals per
+  member-minute at the test fixture's 1-8 s backoff, fewer at the 1-60 s default. With (a), an
+  idle WebRTC-less page drops from $35.50 to about $0.05 per month. Writes go back to the relay's
+  ~0.7 s for those users, and the server loses its worst case. Pairs whose ICE never connects
+  (strict NATs without TURN) hit the same loop, so this matters even where WebRTC exists.
 
 ### 2. WebRTC rendezvous goes out as one signed HTTP POST per ICE candidate, during log open
 
@@ -363,7 +385,20 @@ uses); add a counter there.
 | 64955482 | Desktop file writes and removes (`os-bridge.mjs` `file.write`, `remove`) resolve on the local fold; `{settle: true}` still waits | every file save waited for the notary's anchor (never, with no notary) -> resolves when the local fold accepts it; finality debt 16 -> 14 call sites | `os-bridge-and-view.test.mjs` "file writes and removes resolve on the local fold": the operation never finalizes, `finalized()` is not called; settle still waits |
 | 21aba284 | A shared app's window (`submitProcessWindow`: launch, fork, share) opens on `materialized()` | opening a shared app waited for finality (hung with no notary) -> opens on the local fold; debt 14 -> 13 | `os-bridge-and-view.test.mjs` "... never waits for finality": fails with the old `await ref.finalized()` (pending promise), passes after; refusals still reject |
 
-Neither is in the measured int `dist` (the A/B measured the integration build as it is); the
+Chronolog (`~/chronolog-worktrees/perf`, `perf-harness`; none in Tendriller's pin yet):
+
+| Commit | Change | Before -> after | Test |
+|---|---|---|---|
+| 48a973ba | The mesh answers a held peer's hello once per hold (finding 1) | 3 unlinkable members: 1,200-1,300 -> 54 rendezvous signals in 20 s | `log-peer-mesh-unlinkable.test.ts`; hand-applied mutation brings back 1,216 |
+| 3ab2fc7b | A domain waiting for a key asks for the key, not the same page again | 5 syncs: 15 -> 11 pulls, 76.7 -> 16.1 KB | `log-session-robustness.test.ts` |
+| ed99ca29 | Signals are not forwarded inside a full mesh | 6 members idle: 150 -> 30 frames per member-minute | `log-signals.test.ts` |
+| 20925f62, 0df64bed | Authority folds extend instead of refolding | admission at 50 members: 164.5 -> 3 verifications, 3.88 MB -> 285 KB hashed | `log-service.test.ts`, `log-authority-view.test.ts` |
+
+Bench fix: 68874ce9 caps the large-page fixture's notes at the notes app's 2,000-character
+`putNote` limit. Before it, every `--scenarios large` run failed in setup (498 of 2,000 ops
+refused, `schema:max_length`).
+
+Neither Tendriller change is in the measured int `dist` (the A/B measured the integration build as it is); the
 desktop bench's `shared app window` step measures the second once `dist` is rebuilt. The harness
 fixes found on the way (cost model ignoring pushes, mesh overlay expectation) are in "Harness
 extensions".
