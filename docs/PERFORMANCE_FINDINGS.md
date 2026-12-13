@@ -39,7 +39,8 @@ shared with other agents. The load at start and end is in each result's `environ
 | mesh-base | `node scripts/bench/mesh.mjs --root ~/tendriller-perf-base --members 2,6 --idle-minutes 3 --active-minutes 3 --formation-timeout 30` | 7.7 -> 3.7 |
 | mesh-int-cost | `node scripts/bench/mesh.mjs --members 2,6,12 --idle-minutes 2 --active-minutes 2` (push-counting cost model) | 6.2 -> 16.4 |
 | desktop smoke (int) | `node scripts/bench/desktop-os.mjs --runs 2 --commands 1` | 13.1 -> 17.2 |
-| desktop-int, desktop-base | `node scripts/bench/desktop-os.mjs [--root ...] --runs 3 --commands 5` | queued, not run (disk full) |
+| desktop-int | `node scripts/bench/desktop-os.mjs --runs 3 --commands 5` | 5.9 -> 4.6 |
+| desktop-base | the same with `--root ~/tendriller-perf-base` | see the desktop A/B |
 | large-base, large-int | `node scripts/bench/run.mjs --scenarios large --runs 1 --large-runs 2 --large-ops 2000 --large-state-bytes 2097152` (reduced fixture: 2000 ops, 2 MiB state, instead of the default) | queued, not run (disk full) |
 | bench-os | chronolog-os `node scripts/bench-os.mjs --engines wasm,interp,jit --vm` (see chronolog-os `docs/PERFORMANCE.md`) | 18-50 |
 
@@ -301,27 +302,31 @@ above; wall-time gains were measured under heavy load and scale down on a quiet 
   hibernating socket per page, the target architecture); reconnect it, don't re-upgrade.
 - **Gain.** Half the held sockets and one upgrade (one object request) less per open.
 
-### 7. Desktop: signing in, warm session-ready and private shells that talk to the host
+### 7. Desktop: warm reloads re-upload content and redial everyone; private shells talk to the host
 
-- **Evidence** (`desktop-os.mjs` smoke, 2 fresh owner devices, 1 command each, load 13-22; the
-  3-run A/B is under "Not measured"). A visitor's private desktop is interactive in 0.84 s and
-  session-ready in 3.5 s. "Sign in" until the shared launchers enable: 8.0-11.2 s and 71-100 host
-  requests. Private shell window 0.5 s; private `echo` round trip 0.81 s, yet it caused 3-26 host
-  requests. Shared shell window 0.5 s, shared `echo` 0.80-0.84 s, a second device sees it in 0.99 s.
-  Warm reload: interactive in 0.19-0.56 s but session-ready only after 4.8-9.6 s and 55-103 host
-  requests. Whole session (setup excluded): 275 `pullAfter`, 176 `sendSignal` (4.7 MB up, 17
-  answered 400), 37 browser `putContent` (11.8 MB up), 21 `submitAuthorityFact`.
-- **Why.** Sign-in is admission (attest, the agent admits, keys arrive) plus the rendezvous storm
-  of finding 2. Content: `LogSession.publishContent` skips only what `#hostHolds` says this
-  session already sent (`log-session.ts:1172`), so a fresh device re-uploads content the host
-  already holds (the shell and process images the agent published). Warm session-ready waits for
-  the full log open of finding 4.
-- **Fix.** Ask the host which hashes it lacks before uploading (one request returning the
-  missing set, or a per-root "held" answer from `putContent` itself); findings 2 and 4 for
-  sign-in and warm session-ready; find what the private shell's echo requests are (the next
-  desktop run records routes per step) and keep a private shell off the host entirely.
-- **Gain.** Up to ~5 MB upload per fresh device per session; sign-in and warm session-ready by
-  the same seconds as findings 2 and 4.
+- **Evidence** (`desktop-int`: 3 fresh devices, 5 commands each, load 5-10; per-step routes are
+  per-sample averages). A visitor's private desktop is interactive in 0.20 s (p90 0.45 s) and
+  session-ready in 2.5 s. "Sign in" to shared write: 2.9 s median, 5.7 s p90, 42 host requests
+  (27 `pullAfter`, 15 `sendSignal`). Private shell `echo` round trip 30 ms median (p90 286 ms),
+  yet **3.9 `sendSignal` POSTs per private command** (p90 12 host requests). Shared `echo`
+  181 ms; a second device sees it in 295 ms; it costs 5 requests (3.3 pulls, 1 `putContent`).
+  Shared app window 0.50 s. **Warm reload: interactive in 0.24 s, but session-ready only after
+  7.2 s and 121 host requests: 40.7 `sendSignal`, 31.3 `pullAfter` and 11.7 `putContent` per
+  reload.** Whole run: 273 `sendSignal` (7.5 MB up, **25 answered 400**), 99 browser
+  `putContent` (12.9 MB up), 396 `pullAfter`.
+- **Why.** Content: `LogSession.publishContent` skips only what `#hostHolds` says this session
+  already sent (`log-session.ts:1172`). Every reopened session therefore uploads again content the
+  host already holds: about 4 MB per warm reload. Rendezvous: the reload dials every online
+  device (finding 2), and the private shell's commands trigger rendezvous too (presence or
+  group signals as the window changes). The 400s were not explained. The front now records
+  refusal bodies (9dff78c6) so the next run can say why.
+- **Fix.** Ask the host which hashes it lacks before uploading: one request returning the missing
+  set, or `putContent` answering "held" from the hash before the body is sent. Persist
+  `#hostHolds` with the device's store so a reopen does not start empty. Findings 2 and 4 cover
+  rendezvous and log open. A private shell should send nothing to the host: make that the desktop
+  budget's target (`budgets.desktop`, `local echo.hostRequests`, now 4).
+- **Gain.** About 4 MB and 12 requests per warm reload; most of the 40 rendezvous POSTs; warm
+  session-ready from 7.2 s towards the 0.24 s interactive mark.
 
 ### 8. Chronolog OS (in-process; chronolog-os `docs/PERFORMANCE.md`)
 
