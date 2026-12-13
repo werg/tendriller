@@ -15,8 +15,7 @@ import { forkExtensions, openForkSeed } from '@tendriller/core/log-forks';
 import { privateReleaseExtensions } from '@tendriller/core/private-publication';
 import { branchExtensions, releaseFileRecord, uploadReleaseAssets } from '@tendriller/core/publication';
 import { pageSession } from '@tendriller/core/page-session';
-import { logPeerExtensions } from '@tendriller/core/log-peers';
-import { openNativeLogPeers } from '@tendriller/core/log-peers/native';
+import { logPeerExtensions, nativePeerHandles } from '@tendriller/core/log-peers';
 
 /** What an attached terminal may call: its binding's capabilities, as owner-port access. */
 function attachAccess(policy) {
@@ -39,6 +38,8 @@ function agentPageRoutes(context) {
   const host = context.host;
   return {
     pageInfo: () => host.request('/log/page'),
+    // The page's one ICE policy, through the agent's page API (`participants:connect`)
+    fetchIce: () => host.request('/peers/ice', { method: 'POST', body: {} }),
     attest: deviceHex => host.request('/log/attest', { method: 'POST', body: { deviceHex } }),
     stateDefinition: body => host.request('/log/definition', { method: 'PUT', body }),
     inviteEmail: body => host.request('/log/invite-email', { method: 'POST', body }),
@@ -107,7 +108,10 @@ export async function openNativePage(context, { definition, imports, topics, pri
     const identity = await agentLogIdentity(context);
     // A copy of another page (`tendril page fork`): the source sealed its data to this agent
     const kept = context.readPrivate ? await context.readPrivate('fork-seed.json', true).catch(() => null) : null;
+    // The agent is a member like any device: its session links peers over Werift (Node has no RTCPeerConnection)
+    const { createNativePeerConnection } = await import('@chronolog/peer-session/webrtc-native');
     opened = await openLogPage({
+      peers: { createPeerConnection: configuration => createNativePeerConnection(configuration) },
       base: new URL(context.page.pageUrl.endsWith('/') ? context.page.pageUrl : `${context.page.pageUrl}/`).href,
       store,
       imports: definition?.imports ?? imports,
@@ -149,11 +153,11 @@ export async function openNativePage(context, { definition, imports, topics, pri
       context.report({ admission: notice.kind, subject: notice.subject, publicKey: notice.publicKey });
     }
   });
-  // Direct WebRTC links to other members (a call's audio, data streams), opened in this process,
-  // which holds the signing key: `owner.rtc.connect(peerKey)`, `peers()`, `onPeer()`
-  const rtc = openNativeLogPeers(app);
-  // An attached terminal reads them (`tendril --page <slug> status`); only the agent opens them
-  const links = logPeerExtensions(rtc);
+  // The mesh's links, held in this process with the signing key (a call's audio, data streams):
+  // `owner.rtc.connect(peerKey)` holds one more, `peers()`, `onPeer()`
+  const rtc = nativePeerHandles(app, { ice: opened.ice });
+  // An attached terminal reads the ICE policy (`tendril --page <slug> status`); links come with the session (`peers`)
+  const links = logPeerExtensions(app, { ice: opened.ice });
   const builderPolicy = async () => {
     const policy = await readPageBuilderPolicy(app);
     return {
@@ -161,8 +165,8 @@ export async function openNativePage(context, { definition, imports, topics, pri
       disputed: [...policy.disputed], disputedDerivations: [...policy.disputedDerivations],
     };
   };
-  const served = { ...extensions, methods: { ...extensions.methods, 'rtc.links': links.methods['rtc.links'], 'builders.policy': builderPolicy },
-    access: { ...extensions.access, 'rtc.links': 'read', 'builders.policy': 'read' },
+  const served = { ...extensions, methods: { ...extensions.methods, 'peers.ice': links.methods['peers.ice'], 'builders.policy': builderPolicy },
+    access: { ...extensions.access, 'peers.ice': 'read', 'builders.policy': 'read' },
     subscribe: emit => { const stopPage = extensions.subscribe(emit), stopLinks = links.subscribe(emit); return () => { stopPage(); stopLinks(); }; } };
   const localExtensions = Object.freeze({
     async call(name, args = []) {
@@ -187,7 +191,8 @@ export async function openNativePage(context, { definition, imports, topics, pri
     close: () => closing ??= (async () => {
       stopRoles();
       stopNotices?.();
-      await rtc.close();
+      rtc.close();
+      links.close();
       try { await app.close(); } finally { await store.close?.(); }
     })(),
   };

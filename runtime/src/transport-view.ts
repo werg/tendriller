@@ -1,9 +1,9 @@
 import type { RuntimeTransport, TransportDiagnosticConnection, TransportDiagnosticReport } from '../../contract/transport-diagnostics.mjs';
 
-const route = (link: TransportDiagnosticConnection) => link.kind === 'direct' ? 'Direct connection'
-  : link.kind === 'relay' ? link.reason === 'direct_timeout' ? 'Via the page\'s relay (a direct connection timed out)'
-    : link.reason === 'direct_failed' ? 'Via the page\'s relay (a direct connection could not be made)' : 'Via the page\'s relay'
-  : 'Connecting directly…';
+const VIA: Record<TransportDiagnosticConnection['via'][number], string> = {
+  neighbour: 'a neighbour on this page', group: 'shares an open window', requested: 'in your call', accepted: 'asked to connect',
+};
+const route = (link: TransportDiagnosticConnection) => `Direct connection${link.via.length ? ` · ${link.via.map(via => VIA[via]).join(', ')}` : ''}`;
 
 /** Who a link reaches, from the report's bounded peer description; numbered when anonymous. */
 export function peerName(link: TransportDiagnosticConnection, counters: { member: number; device: number }): string {
@@ -20,10 +20,9 @@ export function connectionSummary(report: TransportDiagnosticReport): string {
   let text = report.state === 'closed' ? 'Connection details are paused.'
     : report.state === 'unavailable' ? 'This page makes no direct connections. Your changes sync through the page\'s service.'
     : count === null ? 'Checking for direct connections…'
-    : count > 0 ? `Connected directly to ${count} ${count === 1 ? 'device' : 'devices'}. Your changes sync through the page's service.`
-    : report.phase === 'connecting' ? 'Connecting directly… Your changes sync through the page\'s service.'
-    : 'No direct connections. Your changes sync through the page\'s service; a call connects directly to the people in it.';
-  if (report.error) text += report.error === 'timed_out' ? ' Reading connection details took too long; select Refresh to try again.' : ' Connection details could not be read; select Refresh to try again.';
+    : count > 0 ? `Connected directly to ${count} ${count === 1 ? 'device' : 'devices'}. Changes travel over these links and through the page's service.`
+    : 'No direct connections. Your changes sync through the page\'s service; this page links directly to the people who open it.';
+  if (report.error) text += ' Connection details could not be read; select Refresh to try again.';
   if (report.limited) text += ' Some connections were left out.';
   return text;
 }
@@ -38,7 +37,7 @@ export function mountTransportInspector(transport: RuntimeTransport): { element:
   const summary = make('p', 'muted'); summary.setAttribute('aria-live', 'polite'); summary.setAttribute('aria-atomic', 'true');
   const list = make('ul', 'conn-list'); list.setAttribute('aria-label', 'Direct connections');
   const refresh = make('button', 'btn full', 'Refresh'); refresh.type = 'button'; refresh.setAttribute('aria-label', 'Refresh connection details');
-  const scope = make('p', 'muted', 'Direct connections carry a call\'s audio, video and data between members, peer to peer. Read on this device; nothing is polled or probed over the network.');
+  const scope = make('p', 'muted', 'Direct connections carry this page\'s changes, live input and calls between members, peer to peer; the page\'s service notarizes and relays what no link reaches. Read on this device; nothing is polled or probed over the network.');
   section.append(heading, summary, list, scope, refresh);
   let disposed = false, reading = false;
   const render = (report: TransportDiagnosticReport) => {

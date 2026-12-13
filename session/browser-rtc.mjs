@@ -1,4 +1,4 @@
-import { connectWorkerLogPeer, serveWorkerWebRtcConnections } from '@chronolog/peer-session/webrtc';
+import { serveWorkerWebRtcConnections } from '@chronolog/peer-session/webrtc';
 
 export const BROWSER_RTC_PROTOCOL = 'tendriller/browser-rtc-provider/v2';
 export const MAX_RTC_MESSAGE_BYTES = 2 * 1024 * 1024 + 65536;
@@ -120,11 +120,11 @@ export function startTabRtcHost(port, { signal, createPeerConnection, onNetworkC
 }
 
 /**
- * Worker side of the tab's RTC host: `connectLogPeer(app, options)` opens a direct link to another
- * member of the page log (Chronolog `connectWorkerLogPeer`): the Worker signs and signals, the
- * tab connects. The tab's network changes wake the Worker.
+ * Worker side of the tab's RTC host: the endpoint the page session's peer mesh opens its links
+ * over (`openLogPage({ peers: { endpoint } })`, Chronolog `connectWorkerLogPeer`): the Worker signs
+ * and signals, the tab connects. The tab's network changes wake the Worker.
  */
-export function createWorkerRtcOpener(scope, { signal, onNetworkChange } = {}) {
+export function createWorkerRtcEndpoint(scope, { signal, onNetworkChange } = {}) {
   const endpoint = createTabRtcEndpoint(scope, { signal });
   const onMessage = ({ data }) => {
     if (data?.protocol === BROWSER_RTC_PROTOCOL && data.type === 'network-change') {
@@ -137,21 +137,19 @@ export function createWorkerRtcOpener(scope, { signal, onNetworkChange } = {}) {
     endpoint.close();
   };
   signal?.addEventListener('abort', close, { once: true });
-  return {
-    connectLogPeer: (app, options) => connectWorkerLogPeer(app, endpoint, options),
-    close,
-  };
+  return { endpoint, close };
 }
 
 /** How long the tab waits for its Worker to open a link (the Worker's own attempt is bounded at 30 s). */
 const CONNECT_CALL_MS = 45_000;
 
 /**
- * The page's direct peers as tab code sees them (`attachment.rtc`): the connections the tab holds
- * (`peers()`, `getPeer`, `onPeer`, each with `media` and `streams`), and `connect(peerKey)`, which
- * asks the Worker that owns `session` to open a link (`rtc.connect`, `session/log-peers.mjs`).
- * It resolves once the tab holds the connection and rejects with the Worker's reason
- * (`LOG_RTC_NOT_A_MEMBER`, `LOG_RTC_SELF`, a timeout) when the peer stays on the relay.
+ * The page's direct peers as tab code sees them (`attachment.rtc`): every connection the tab holds
+ * for the page session's mesh (`peers()`, `getPeer`, `onPeer`, each with `media` and `streams`),
+ * `connect(peerKey)`, which asks the Worker to hold a link to that member beside the mesh's own
+ * (`peers.connect`, `session/log-peers.mjs`) and resolves once the tab holds the connection, and
+ * `release(peerKey)`. `ice()` / `iceConfiguration()` / `onIce(listener)` read the page's ICE
+ * policy (TURN, whether the call SFU is available, and why the host's policy is unavailable).
  */
 export function tabLogPeers(host, session) {
   const whenListed = (peerId, signal) => new Promise(resolve => {
@@ -164,9 +162,13 @@ export function tabLogPeers(host, session) {
     getPeer: peerId => host.getPeer(peerId),
     onPeer: listener => host.onPeer(listener),
     async connect(peerId) {
-      await session.extensions.call('rtc.connect', [peerId], { timeoutMs: CONNECT_CALL_MS });
+      await session.extensions.call('peers.connect', [peerId], { timeoutMs: CONNECT_CALL_MS });
       // The Worker's answer and the tab's connection arrive over different channels
       await whenListed(peerId, AbortSignal.timeout(5_000));
     },
+    release: peerId => session.extensions.call('peers.release', [peerId]).catch(() => {}),
+    ice: () => session.extensions.call('peers.ice', []),
+    iceConfiguration: () => session.extensions.call('peers.iceConfiguration', []),
+    onIce: listener => session.extensions.subscribe(message => { if (message?.topic === 'peers.ice') listener(message.status); }),
   });
 }

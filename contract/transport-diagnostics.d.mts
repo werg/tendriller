@@ -17,30 +17,36 @@ export type TransportPeerDescription =
   | { readonly role: 'agent'; readonly handle?: string | null; readonly administrator?: boolean | null }
   | { readonly role: 'own-device'; readonly label?: string | null; readonly administrator?: boolean | null }
   | { readonly role: 'member'; readonly email?: string | null; readonly administrator?: boolean | null };
-/** One direct link of this device to another member of the page log. */
+/** One direct link of this device to another member of the page log (the page's peer mesh). */
 export interface TransportDiagnosticConnection {
   readonly link: number;
   /** Who is on the other end, from the local `describePeer` lookup; `unknown` without one. Never the key. */
   readonly peer: TransportPeer;
-  /** `direct` once connected; `relay` when the direct attempt failed (the peer stays on the page's relay); `unknown` while connecting. */
-  readonly kind: 'direct' | 'relay' | 'unknown';
-  /** Why a relay link fell back from direct, when known. Always null otherwise. */
-  readonly reason: 'direct_failed' | 'direct_timeout' | null;
+  /**
+   * Why the link is held: a ring `neighbour` of the mesh, a member of a topic `group` this device
+   * joined (a shared window), a link this device `requested` (a call), or one the peer asked for (`accepted`).
+   */
+  readonly via: readonly ('neighbour' | 'group' | 'requested' | 'accepted')[];
 }
 export interface TransportDiagnosticReport {
-  readonly protocol: 'tendriller.transport-diagnostics.v1';
-  /** `unavailable` when the page's owner serves no direct links. */
+  readonly protocol: 'tendriller.transport-diagnostics.v2';
+  /** `unavailable` when the page's session runs no peer mesh. */
   readonly state: 'available' | 'unavailable' | 'closed';
-  /** `connected` while any link is direct, `connecting` while one is being opened, `disconnected` otherwise. */
-  readonly phase: 'unknown' | 'connecting' | 'connected' | 'disconnected' | 'unavailable' | 'closed';
+  /** `connected` while any link is open, `disconnected` otherwise. */
+  readonly phase: 'unknown' | 'connected' | 'disconnected' | 'unavailable' | 'closed';
   /** Members this device has a direct link to; null before the first read. */
   readonly authenticatedPeers: number | null;
   readonly limited: boolean;
-  readonly error: 'timed_out' | 'invalid_diagnostics' | 'read_failed' | null;
+  readonly error: 'invalid_diagnostics' | 'read_failed' | null;
   readonly connections: readonly TransportDiagnosticConnection[];
 }
-/** The page's session: its owner serves the links (`rtc.links`, pushed as `{ topic: 'rtc' }`) and the signed admission state that names them. */
+/** The page's session: its peer mesh's links (`peers`) and the owner's signed admission state that names them. */
 export interface TransportDiagnosticSource {
+  readonly peers?: {
+    readonly enabled: boolean;
+    list(): readonly { readonly peer: string; readonly reasons: readonly string[] }[];
+    onChange(listener: (peers: readonly { readonly peer: string; readonly reasons: readonly string[] }[]) => void): () => void;
+  };
   readonly extensions?: {
     call(name: string, args?: readonly unknown[]): Promise<unknown>;
     subscribe(listener: (notice: unknown) => void): () => void;
@@ -48,14 +54,12 @@ export interface TransportDiagnosticSource {
 }
 export interface TransportDiagnosticOptions {
   readonly signal?: AbortSignal;
-  /** Local read deadline in milliseconds (1–30000, default 5000). */
-  readonly timeoutMs?: number;
   /** Describes an authenticated signing key (agent, own device or member), or null. Evaluated locally on each status read. */
   readonly describePeer?: (peerId: string) => TransportPeerDescription | null | undefined;
 }
 export interface TransportDiagnostics {
   status(): TransportDiagnosticReport;
-  /** Coalesced, bounded local read. Never invokes host requests or peer negotiation. */
+  /** Local read. Never invokes host requests or peer negotiation. */
   refresh(): Promise<TransportDiagnosticReport>;
   onChange(listener: (report: TransportDiagnosticReport) => void): () => void;
   /** Detaches observation; never closes the participant or its links. */

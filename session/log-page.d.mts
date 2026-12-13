@@ -61,11 +61,23 @@ export interface OpenLogPageOptions {
   /** A copy of another page: its seed (session/log-forks.mjs), asked for once, before the log is created. */
   /** The host's `_tendril/log/name` route (GET without a body; POST a choice). */
   readonly fetchName?: (body?: { readonly choice: 'account' | 'page' | 'anonymous'; readonly name?: string }) => Promise<import('./log-names.mjs').PageNameInfo>;
+  /**
+   * The peer mesh's link factory: `{ endpoint }` in a page Worker (the tab holds the connections),
+   * `{ createPeerConnection }` natively; `false` keeps the session on the log service alone. The
+   * mesh runs whenever a factory (or the realm's RTCPeerConnection) is there.
+   */
+  readonly peers?: false | Omit<NonNullable<import('@chronolog/peer-session/log-service').OpenLogApplicationOptions['peers']>, 'ice'>;
+  /** The page's `peers/ice` answer (default: the page origin's `_tendril/peers/ice`). */
+  readonly fetchIce?: () => Promise<unknown>;
+  /** How long a published presence lives (`app.presence`, default 30 s). */
+  readonly presenceTtlMs?: number;
   readonly forkSeed?: (context: { readonly identity: { readonly publicKeyHex: string; readonly wrapPublicKey: Uint8Array; readonly wrapSecretKey: Uint8Array } }) => Promise<import('./log-forks.mjs').ForkSeed | null>;
 }
 
 export interface OpenedLogPage {
   readonly app: LogApplicationSession;
+  /** The page's one ICE policy: every link the mesh dials takes its configuration. */
+  readonly ice: import('./ice-policy.mjs').IcePolicy;
   readonly created: boolean;
   readonly joined: boolean;
   readonly identity: LogPrincipalIdentity;

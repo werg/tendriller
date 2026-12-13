@@ -1,5 +1,5 @@
 import { isReducerWorkerScope, serveTabWorkerOwner } from '@chronolog/peer-session/worker';
-import { createWorkerRtcOpener } from './browser-rtc.mjs';
+import { createWorkerRtcEndpoint } from './browser-rtc.mjs';
 import { mark, onTimeline, span, timeline } from './timeline.mjs';
 
 const TAB_OWNER_PROTOCOL = 'tendriller/tab-owner';
@@ -10,9 +10,9 @@ const NAMESPACE = 'tendriller';
  * (direct transferred MessagePort to the page's log application session, `serveLogApplication`;
  * `tendriller:sync:<profileId>` BroadcastChannel store sync; every tab networks for itself,
  * docs/MULTI_TAB.md) plus Tendriller's Worker services:
- * - `services`: direct links to other members of the page log, signed and signalled here and
- *   connected by the tab's RTC host (`context.connectLogPeer(app, options)`, which
- *   `session/log-peers.mjs` drives); tab network changes wake the Worker.
+ * - `services`: the endpoint the page session's peer mesh opens its links over
+ *   (`context.rtcEndpoint`, for `openLogPage({ peers: { endpoint } })`): signed and signalled
+ *   here, connected by the tab's RTC host; tab network changes wake the Worker.
  * - wake: resync from the shared store, then the session's own `onWake`.
  * - the Worker's boot/admission timeline is posted to the tab in microtask batches
  *   (`{ type: 'timeline', entries }`).
@@ -66,8 +66,8 @@ export function serveBrowserOwner(options) {
     protocol: TAB_OWNER_PROTOCOL,
     namespace: NAMESPACE,
     services: ({ scope: workerScope, signal, wake }) => {
-      const rtc = createWorkerRtcOpener(workerScope, { signal, onNetworkChange: wake });
-      return { context: { connectLogPeer: rtc.connectLogPeer }, close: () => rtc.close() };
+      const rtc = createWorkerRtcEndpoint(workerScope, { signal, onNetworkChange: wake });
+      return { context: { rtcEndpoint: rtc.endpoint }, close: () => rtc.close() };
     },
     ...(typeof options.load === 'function'
       ? { load: async ctx => configure(await span('worker:config', () => options.load(ctx))) }

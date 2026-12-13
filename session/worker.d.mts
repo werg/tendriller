@@ -1,14 +1,12 @@
 import type { TabWorkerOwnedSession, TabWorkerOwnerHandle } from '@chronolog/peer-session/worker';
-import type { ConnectWorkerLogPeerOptions, WorkerLogPeerConnection } from '@chronolog/peer-session/webrtc';
-import type { LogApplicationSession } from '@chronolog/peer-session/log-service';
 
 export interface BrowserOwnerConfiguration {
   profileId: string;
   /** Open the page's log application session (`openLogPage`) and what the Worker serves beside it. */
   openSession: (options: {
     signal: AbortSignal;
-    /** A direct link to another member of the page log: signed and signalled in this Worker, connected by the tab (Chronolog `connectWorkerLogPeer`). */
-    connectLogPeer: (app: LogApplicationSession, options: ConnectWorkerLogPeerOptions) => Promise<WorkerLogPeerConnection>;
+    /** The endpoint the page session's peer mesh opens its links over (`openLogPage({ peers: { endpoint } })`): signed and signalled in this Worker, connected by the tab. */
+    rtcEndpoint: EventTarget & { postMessage(message: unknown): void; close(): void };
   }) => Promise<TabWorkerOwnedSession>;
   createIdentity?: (options: { signal: AbortSignal }) => Promise<string>;
 }

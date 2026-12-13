@@ -12,7 +12,7 @@ test('classifyAgentReport detects critical and warning faults across hub, grants
   assert.equal(classifyAgentReport({ broadcast_rejected: { reason: 'bad_sig' } }).severity, 'critical');
   assert.equal(classifyAgentReport({ state: 'grants_unavailable', code: 'page_unavailable' }).severity, 'warn');
   assert.equal(classifyAgentReport({ page: 'p1', slug: 'notes', error: 'host_unreachable' }).severity, 'warn');
-  assert.equal(classifyAgentReport({ page: 'p1', slug: 'notes', peerLinks: { direct: 0, connecting: 0, relay: 2 } }), null);
+  assert.equal(classifyAgentReport({ page: 'p1', slug: 'notes', peerLinks: { direct: 0, neighbours: 0, groups: 0, requested: 0 } }), null);
   assert.equal(classifyAgentReport({ hub: 'reconnecting', retryInMs: 16000 }).severity, 'warn');
   assert.equal(classifyAgentReport({ hub: 'reconnecting', retryInMs: 1000 }), null);
   assert.deepEqual(classifyAgentReport({ hub: 'connected' }), { kind: 'healthy', source: 'hub', page: null });
@@ -79,15 +79,15 @@ test('createAgentHealthTracker alerts immediately on critical faults, debounces 
 test('direct peer links are reported as counts when they change, and never as a fault', () => {
   const notices = [];
   const report = peerLinkReporter(value => notices.push(value));
-  const link = (phase, n) => ({ peerId: String(n), connectionId: `link-${n}`, phase });
-  report([link('connecting', 1)]);
-  report([link('connecting', 1)]);
-  report([link('connected', 1), link('failed', 2)]);
+  const link = (n, ...reasons) => ({ peer: String(n), since: 0, reasons, facts: {} });
+  report([link(1, 'neighbour')]);
+  report([link(1, 'neighbour')]);
+  report([link(1, 'neighbour', 'group:window:7'), link(2, 'requested')]);
   report([]);
   assert.deepEqual(notices, [
-    { peerLinks: { direct: 0, connecting: 1, relay: 0 } },
-    { peerLinks: { direct: 1, connecting: 0, relay: 1 } },
-    { peerLinks: { direct: 0, connecting: 0, relay: 0 } },
+    { peerLinks: { direct: 1, neighbours: 1, groups: 0, requested: 0 } },
+    { peerLinks: { direct: 2, neighbours: 1, groups: 1, requested: 1 } },
+    { peerLinks: { direct: 0, neighbours: 0, groups: 0, requested: 0 } },
   ]);
   for (const notice of notices) assert.equal(classifyAgentReport({ ...notice, slug: 'call' }), null);
 });

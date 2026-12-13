@@ -11,6 +11,8 @@ import { openLogPage } from '../../session/log-page.mjs';
 import { pageSession } from '../../session/page-session.mjs';
 
 export const PAGE_BASE = 'https://page.test/';
+/** Log service calls that pull facts (Chronolog's mesh tests pause the same ones). */
+const FACT_PULLS = new Set(['pullAfter', 'getEntriesByFactIds', 'reconcileUnsequenced', 'boot']);
 
 let runtime = null;
 /** The process's heavy builtins (SQLite-CAS from the installed file), shared by every device a test opens. */
@@ -37,9 +39,19 @@ export function pageLogHost({ owner = 'acct:owner' } = {}) {
      * the log with `imports`, `topics` and `groups`, private unless `privateLog: false`. A device
      * syncs when told to (`syncAll`, `app.sync()`), or every `syncIntervalMs`.
      */
-    async open({ account = owner, imports = {}, topics = {}, groups, definition, privateLog = true, store = new MemoryBytesStore(), syncIntervalMs = 0 } = {}) {
+    async open({ account = owner, imports = {}, topics = {}, groups, definition, privateLog = true, store = new MemoryBytesStore(), syncIntervalMs = 0, peers, fetchIce, gate } = {}) {
+      // `gate.paused` refuses this device's fact pulls from the service (as Chronolog's mesh tests
+      // do), so whatever it gets meanwhile came over its links
+      const gated = gate ? async (input, init) => {
+        const method = new URL(input instanceof URL ? input.href : typeof input === 'string' ? input : input.url).pathname.split('/').at(-1);
+        if (gate.paused && FACT_PULLS.has(method)) { gate.refused = (gate.refused ?? 0) + 1; return new Response(JSON.stringify({ error: 'PULL_PAUSED' }), { status: 503 }); }
+        return fetch(input, init);
+      } : fetch;
       const page = await openLogPage({
-        base: PAGE_BASE, store, imports, topics, privateLog, watermarkLagMs: 20, fetch, webSocket: false, syncIntervalMs,
+        base: PAGE_BASE, store, imports, topics, privateLog, watermarkLagMs: 20, fetch: gated, webSocket: false, syncIntervalMs,
+        ...(peers !== undefined ? { peers } : {}),
+        // The page host's ICE policy (`peers/ice`): none here, unless a test gives one
+        fetchIce: fetchIce ?? (async () => ({ iceServers: [], turnEnabled: false, sfuAvailable: false })),
         ...(groups ? { groups } : {}),
         ...(definition ? { definition } : {}),
         builtins: testBuiltins(),

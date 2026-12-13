@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { openWorkerWebRtcConnection } from '@chronolog/peer-session/webrtc';
 import {
   BROWSER_RTC_PROTOCOL, checkRtcMessage, createTabRtcEndpoint,
-  createWorkerRtcOpener, MAX_RTC_MESSAGE_BYTES, startTabRtcHost,
+  createWorkerRtcEndpoint, MAX_RTC_MESSAGE_BYTES, startTabRtcHost,
 } from '../../session/browser-rtc.mjs';
 
 test('opaque binary RTC messages enforce finite bounds and reject cycles/non-plain prototypes', () => {
@@ -14,7 +14,7 @@ test('opaque binary RTC messages enforce finite bounds and reject cycles/non-pla
   assert.throws(() => checkRtcMessage(new Map()), /RTC_MESSAGE_INVALID/);
 });
 
-test('1:1 tab RTC host and worker RTC opener demultiplex isolated RTC messages and forward network changes', async () => {
+test('1:1 tab RTC host and worker RTC endpoint demultiplex isolated RTC messages and forward network changes', async () => {
   const left = new EventTarget(), right = new EventTarget();
   left.postMessage = data => queueMicrotask(() => right.dispatchEvent(new MessageEvent('message', { data })));
   right.postMessage = data => queueMicrotask(() => left.dispatchEvent(new MessageEvent('message', { data })));
@@ -31,9 +31,9 @@ test('1:1 tab RTC host and worker RTC opener demultiplex isolated RTC messages a
   assert.deepEqual(received, [{ hello: 'rtc' }]);
 
   let networkChanges = 0;
-  const opener = createWorkerRtcOpener(right, { signal: stop.signal, onNetworkChange: () => { networkChanges++; } });
+  const opener = createWorkerRtcEndpoint(right, { signal: stop.signal, onNetworkChange: () => { networkChanges++; } });
   const host = startTabRtcHost(left, { signal: stop.signal });
-  assert.equal(typeof opener.connectLogPeer, 'function');
+  assert.equal(typeof opener.endpoint.postMessage, 'function');
   assert.deepEqual(host.peers(), []);
   left.postMessage({ protocol: BROWSER_RTC_PROTOCOL, type: 'network-change' });
   await new Promise(r => setTimeout(r, 15));
