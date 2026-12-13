@@ -421,7 +421,7 @@ export async function handleStdioMcpMessage(pages, message, { signal } = {}) {
     return err(-32600, 'Invalid JSON-RPC request');
   }
   if (message.id === undefined) return null;
-  const timeout = (buildTools.some(tool => tool.name === message.params?.name) || message.params?.name === 'page_proposal_create') ? 300_000 : 30_000;
+  const timeout = buildTools.some(tool => tool.name === message.params?.name) ? 300_000 : 30_000;
   const lifetime = AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(timeout)]);
   signal = lifetime;
 

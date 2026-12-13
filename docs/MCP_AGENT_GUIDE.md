@@ -230,9 +230,8 @@ Chronolog OS checkout. See [Wasm OS & Desktop](WASM_OS_INTEGRATION.md) for
 `--template desktop --param demoMode=true`, `localSandbox: true`, and Named Forks
 (`tendril page fork --description --announce`).
 
-Local MCP also exposes studio VFS, presence, and live proposal tools:
-`page_vfs_read`, `page_vfs_tree`, `page_vfs_write`, `page_presence_announce`,
-`page_proposal_create`, `page_proposal_list`, and `page_proposal_decide`.
+Local MCP also exposes VFS and presence tools:
+`page_vfs_read`, `page_vfs_tree`, `page_vfs_write` and `page_presence_announce`.
 
 1. Inspect `page_env_inspect`. Call `page_env_lock` with
    `{"page":"demo","manifest":{"format":"chronolog-env/v1","packages":{"jq":"starter:jq"}}}`.
@@ -294,11 +293,10 @@ connection its owner limited to some queries cannot use the tools that name
 their own topic, command or SQL (`page_tool_run`, `page_build`, `query_sql`,
 `list_conflicts`, `read_application_events`, `source_*`), and one limited to
 some commands cannot write with them; both answer `operation_not_approved`.
-`page_env_inspect`, `page_proc_list`, `page_vfs_read`, `page_vfs_tree`, and
-`page_proposal_list` require the corresponding declared queries (`environment`,
-`tree`, `readRange`, `readdir`, `state`). Process, VFS write, and proposal
-commands (`page_proc_*`, `page_vfs_write`, `page_proposal_open`,
-`page_proposal_accept`, `page_proposal_reject`) use `applicationId` and the
+`page_env_inspect`, `page_proc_list`, `page_vfs_read` and `page_vfs_tree`
+require the corresponding declared queries (`environment`, `tree`, `readRange`,
+`readdir`). Process and VFS write commands (`page_proc_*`, `page_vfs_write`)
+use `applicationId` and the
 declared `input`, for example `{"applicationId":"…","input":{"pid":"watcher","data":"refresh"}}`.
 Pass `topic` if it differs from the default, and the public `route` name if
 multiple approved routes match. Writes simulate until you add `preview:false`

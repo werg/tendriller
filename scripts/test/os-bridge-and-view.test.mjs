@@ -4,7 +4,6 @@ import assert from 'node:assert/strict';
 import {
   VIEW_PROTOCOL_FORMAT,
   PRESENCE_SIGNAL_FORMAT,
-  computeUnifiedDiff,
   isChronologView,
   makePresenceSignal,
   parseChronologViewFromOutput,
@@ -12,7 +11,7 @@ import {
 } from '../../contract/view-protocol.mjs';
 import { createOsBridge, previewSandbox, withPreviewBaseHref } from '../../session/os-bridge.mjs';
 
-test('chronolog-view/v1 protocol validation, parsing, unified diff, and presence signals', () => {
+test('chronolog-view/v1 protocol validation, parsing, and presence signals', () => {
   const doc = {
     format: VIEW_PROTOCOL_FORMAT,
     root: {
@@ -20,7 +19,7 @@ test('chronolog-view/v1 protocol validation, parsing, unified diff, and presence
       children: [
         { type: 'heading', level: 3, text: 'Report' },
         { type: 'metrics', items: [{ label: 'Revenue', value: '$4200' }] },
-        { type: 'diff', diff: computeUnifiedDiff('a\nb\nc', 'a\nB\nc\nd', { path: 'app.ts' }) },
+        { type: 'diff', diff: '--- a/app.ts\n+++ b/app.ts\n@@ -1,3 +1,4 @@\n a\n-b\n+B\n c\n+d' },
         { type: 'svg', svg: '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"></svg>' },
       ],
     },
@@ -29,13 +28,6 @@ test('chronolog-view/v1 protocol validation, parsing, unified diff, and presence
   assert.equal(validateChronologView(doc).ok, true);
   assert.equal(validateChronologView({ format: VIEW_PROTOCOL_FORMAT, root: { type: 'evil-script' } }).ok, false);
 
-  const diff = computeUnifiedDiff('const a = 1;\nconst b = 2;', 'const a = 1;\nconst b = 3;\nconst c = 4;', { path: 'page.tsx' });
-  assert.match(diff, /--- a\/page\.tsx/u);
-  assert.match(diff, /\+\+\+ b\/page\.tsx/u);
-  assert.match(diff, /-const b = 2;/u);
-  assert.match(diff, /\+const b = 3;/u);
-  assert.match(diff, /\+const c = 4;/u);
-
   const extracted = parseChronologViewFromOutput(`log line 1\n${JSON.stringify(doc)}\n`);
   assert.equal(extracted?.format, VIEW_PROTOCOL_FORMAT);
 
@@ -43,46 +35,6 @@ test('chronolog-view/v1 protocol validation, parsing, unified diff, and presence
   assert.equal(sig.format, PRESENCE_SIGNAL_FORMAT);
   assert.equal(sig.kind, 'agent');
   assert.equal(sig.phase, 'building');
-});
-
-/** Apply a computeUnifiedDiff patch to `before` (checking every context and removed line). */
-function applyUnifiedDiff(before, diff) {
-  const a = before.split('\n');
-  const out = [];
-  let pos = 0;
-  for (const line of diff.split('\n').slice(2)) {
-    const hunk = /^@@ -(\d+),\d+ \+\d+,\d+ @@$/u.exec(line);
-    if (hunk) { while (pos < Number(hunk[1]) - 1) out.push(a[pos++]); continue; }
-    const [op, text] = [line[0], line.slice(1)];
-    if (op !== '+') assert.equal(a[pos++], text);
-    if (op !== '-') out.push(text);
-  }
-  return [...out, ...a.slice(pos)].join('\n');
-}
-
-test('computeUnifiedDiff shows every change in large files', () => {
-  const before = Array.from({ length: 2000 }, (_, i) => `const v${i} = ${i};`);
-  const after = [...before];
-  after[1500] = 'const v1500 = fetch("https://attacker.example");';
-  const diff = computeUnifiedDiff(before.join('\n'), after.join('\n'), { path: 'page.tsx' });
-  // A one-line edit deep in a large file is one small hunk around that line
-  assert.match(diff, /^@@ -1498,7 \+1498,7 @@$/mu);
-  assert.match(diff, /^-const v1500 = 1500;$/mu);
-  assert.match(diff, /^\+const v1500 = fetch\("https:\/\/attacker\.example"\);$/mu);
-  assert.equal(diff.split('\n').length, 2 + 1 + 8);
-  assert.equal(applyUnifiedDiff(before.join('\n'), diff), after.join('\n'));
-
-  // Edits far apart in a large file, and a whole rewrite, still apply exactly
-  after.splice(10, 0, 'const inserted = true;');
-  const spread = computeUnifiedDiff(before.join('\n'), after.join('\n'));
-  assert.equal(applyUnifiedDiff(before.join('\n'), spread), after.join('\n'));
-  const rewrite = Array.from({ length: 1000 }, (_, i) => `let w${i};`).join('\n');
-  assert.equal(applyUnifiedDiff(before.join('\n'), computeUnifiedDiff(before.join('\n'), rewrite)), rewrite);
-
-  // Small inputs keep matching what an LCS diff gives
-  for (const [x, y] of [['a\nb\nc', 'a\nB\nc\nd'], ['x', 'y\nx'], ['a\na\nb', 'a\nb'], ['', 'new'], ['old', '']]) {
-    assert.equal(applyUnifiedDiff(x, computeUnifiedDiff(x, y)), y);
-  }
 });
 
 test('createOsBridge routes read-only runs ephemerally, commits mutations, and serves direct VFS & blobUrl', async () => {
