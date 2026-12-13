@@ -341,10 +341,15 @@ through the tab's port stayed 0 even when links delivered every write, so they a
 not used.
 
 `npm run bench:desktop-os` (`desktop-os.mjs`) publishes the desktop template in the same kind of
-world and measures, per fresh owner device: the desktop's marks (`desktop.shell-visible`,
-`desktop.interactive`, `desktop.session-ready`) and when the shared launchers enable (`canWrite`),
-the private and the shared shell's window and `echo` round trips, a second device seeing the shared
-shell's output, and a warm reload, each with the host requests it caused.
+world (created `--access write`, as the desktop e2e does: the owner claims it and the creating
+workspace agent runs to admit devices) and measures, per fresh owner device: the desktop's marks
+(`desktop.shell-visible`, `desktop.interactive`, `desktop.session-ready`) as a visitor's private
+sandbox, "Sign in" until the shared launchers enable (`canWrite`), the private and the shared
+shell's window and `echo` round trips, opening a shared app (Terminal REPL: process and window in
+one operation), a second device seeing the shared shell's output, and a warm reload. Each step
+records the host requests and routes it caused; a failed step leaves a screenshot next to the
+result. `bench:gate` gates a desktop result against `budgets.desktop` (no failed step and host
+requests per step always; times with `--enforce-times`).
 
 `npm run bench:finality` (`finality-guard.mjs`) lists every `.finalized(` call in shipped code
 (session, runtime, contract, CLI, templates). Each must be in `budgets.json` `finalityWaits` as
