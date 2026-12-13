@@ -77,8 +77,8 @@ async function bundles() {
             get status() { return { ...status }; },
             onStatus(fn) { statusListeners.add(fn); fn({ ...status }); return () => statusListeners.delete(fn); },
             onChange(fn) { changeListeners.add(fn); return () => changeListeners.delete(fn); },
-            // The transport observer is sampled only when a user asks for diagnostics.
-            async diagnostics() { window.transportReads++; return []; },
+            // The page's peer mesh (the transport observer reads its link list locally): no links
+            peers: { enabled: true, list: () => [], onChange: () => () => {} },
             async readView() {
               if (mode.hold) await readGate;
               if (mode.failRead) throw Error('Read unavailable');
@@ -182,7 +182,6 @@ async function open(t, { failOpen = false, viewport = { width: 390, height: 844 
   page.setDefaultTimeout(8000);
   page.on('pageerror', error => errors.push(error.message));
   const runtimeFixture = () => {
-    window.transportReads = 0;
     window.tendril = { transport: FixtureTransport.createTransportBinding().api, application: { install() {} }, signals: { install() {} }, on: () => () => {},
       host: { peers: { application: async () => ({ authority: null }), challenge: async () => { throw Error('not used'); } } },
       publication: { saveOffline: async () => ({ id: 'fixture-publication' }) }, ready() { window.tendrilReady = true; },
@@ -229,8 +228,9 @@ test('Save depends only on local signer/storage: it works offline with a held or
   await page.waitForFunction(() => document.querySelector('#view-error').textContent.includes('Read unavailable'));
   assert.match(await page.locator('#view-error').textContent(), /you can keep writing/);
   assert.equal(await enabled(page, '#submit'), true);
-  assert.equal(await page.evaluate(() => window.transportReads), 0, 'registration and Save never sample or probe the participant');
-  assert.equal(await page.evaluate(() => window.tendril.transport.status().state), 'available');
+  // The transport report is the mesh's own local link list: available, and no links here
+  assert.deepEqual(await page.evaluate(() => { const { state, phase } = window.tendril.transport.status(); return { state, phase }; }),
+    { state: 'available', phase: 'disconnected' });
   assert.deepEqual(errors, []);
 });
 
