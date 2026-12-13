@@ -62,7 +62,6 @@ export function desktopProcessViews({
       lookup: id => session.operations.get(id),
       retry: id => session.operations.retry(id),
       submit,
-      refresh: () => session.sync(),
       onSettled: event => controller?.onOperationSettled(event),
     });
     controller = createProvisionalProcController({
