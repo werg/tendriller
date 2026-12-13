@@ -19,15 +19,6 @@ import { createFirstAppWebsocketProxyWorker } from '../first-app-websocket-host.
 /** Shaping configuration with nothing injected. */
 export const NO_SHAPING = Object.freeze({ latencyMs: 0, jitterMs: 0, failRate: 0, truncateRate: 0, routes: null, seed: 1 });
 
-/** Route classes for `routes` (a regular expression source over the request path). */
-export const ROUTE_CLASSES = Object.freeze({
-  all: null,
-  log: '/_tendril/log(/|$)',
-  discovery: '/peers/discovery$',
-  bootstrap: '/peers/bootstrap$',
-  api: '/(_tendril|peers|api)/',
-});
-
 /**
  * Front Worker source. `trackSockets` wraps every forwarded WebSocket (needed for
  * `/__bench/sockets/drop`); without it only latency shaping wraps sockets.
@@ -164,23 +155,6 @@ export default {
     const item = { seq: ++benchSeq, t: Date.now(), method: request.method, route: benchRoute(url), ws: websocket };
     // Which participant (peer id prefix) a peer route belongs to, for attributing reconnect churn.
     const peer = url.searchParams.get('peerId'); if (peer) item.peer = peer.slice(0, 12);
-    // The action-multiplexed peers/discovery route aggregates per action.
-    if (request.method === 'POST' && url.pathname.endsWith('/peers/discovery') && /json/.test(request.headers.get('Content-Type') ?? '')) {
-      try {
-        const text = await request.clone().text();
-        item.requestBytes = text.length;
-        const action = JSON.parse(text)?.action;
-        if (typeof action === 'string' && /^[a-z_-]{1,40}$/i.test(action)) item.route += ' ' + action;
-      } catch {}
-    }
-    // Invitations: which peer is invited by whom (prefixes), to attribute failed invitations.
-    if (request.method === 'POST' && url.pathname.endsWith('/peers/invite')) {
-      try {
-        const body = JSON.parse(await request.clone().text());
-        if (typeof body?.peerId === 'string') item.target = body.peerId.slice(0, 12);
-        if (typeof body?.requesterPeerId === 'string') item.peer = body.requesterPeerId.slice(0, 12);
-      } catch {}
-    }
     if (benchLog.length === BENCH_MAX) benchLog.shift();
     benchLog.push(item);
     if (url.pathname.startsWith('/__first_app')) return innerWorker.fetch(request, env, ctx);
