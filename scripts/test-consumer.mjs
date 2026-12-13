@@ -296,8 +296,9 @@ void admissionState;
 const inspector=createTransportDiagnostics(attached.session);
 const transportReport:TransportDiagnosticReport=await inspector.refresh();
 const oneShot:TransportDiagnosticReport=await readTransportDiagnostics(attached.session);
-// @ts-expect-error A bare log session has no owner extensions: links are read from the page's owner session.
-void readTransportDiagnostics(app);
+// A bare log session runs the peer mesh itself (\`app.peers\`), so it is a diagnostics source too.
+const bareReport:TransportDiagnosticReport=await readTransportDiagnostics(app);
+void bareReport;
 window.tendril.transport.install(attached.session);
 void transportReport;void oneShot;inspector.close();
 await attached.detach();
