@@ -311,12 +311,13 @@ above; wall-time gains were measured under heavy load and scale down on a quiet 
   yet **3.9 `sendSignal` POSTs per private command** (p90 12 host requests). Shared `echo`
   181 ms; a second device sees it in 295 ms; it costs 5 requests (3.3 pulls, 1 `putContent`).
   Shared app window 0.50 s. **Warm reload: interactive in 0.24 s, but session-ready only after
-  7.2 s and 121 host requests: 40.7 `sendSignal`, 31.3 `pullAfter` and 11.7 `putContent` per
-  reload.** Whole run: 273 `sendSignal` (7.5 MB up, **25 answered 400**), 99 browser
-  `putContent` (12.9 MB up), 396 `pullAfter`.
+  7.2 s and 121 host requests: 40.7 `sendSignal` (1.16 MB up), 31.3 `pullAfter` and 11.7
+  `putContent` (0.26 MB) per reload.** Whole run: 273 `sendSignal` (7.5 MB up, **25 answered 400**), 99 browser
+  `putContent` (12.9 MB up, most of it outside the measured steps, during setup and admission),
+  396 `pullAfter`.
 - **Why.** Content: `LogSession.publishContent` skips only what `#hostHolds` says this session
   already sent (`log-session.ts:1172`). Every reopened session therefore uploads again content the
-  host already holds: about 4 MB per warm reload. Rendezvous: the reload dials every online
+  host already holds: 11.7 requests per warm reload. Rendezvous: the reload dials every online
   device (finding 2), and the private shell's commands trigger rendezvous too (presence or
   group signals as the window changes). The 400s were not explained. The front now records
   refusal bodies (9dff78c6) so the next run can say why.
@@ -325,8 +326,9 @@ above; wall-time gains were measured under heavy load and scale down on a quiet 
   `#hostHolds` with the device's store so a reopen does not start empty. Findings 2 and 4 cover
   rendezvous and log open. A private shell should send nothing to the host: make that the desktop
   budget's target (`budgets.desktop`, `local echo.hostRequests`, now 4).
-- **Gain.** About 4 MB and 12 requests per warm reload; most of the 40 rendezvous POSTs; warm
-  session-ready from 7.2 s towards the 0.24 s interactive mark.
+- **Gain.** Per warm reload: 12 `putContent` requests, and most of the 40 rendezvous POSTs
+  (1.2 MB up, 80 signatures). Warm session-ready should move from 7.2 s towards the 0.24 s
+  interactive mark.
 
 ### 8. Chronolog OS (in-process; chronolog-os `docs/PERFORMANCE.md`)
 
