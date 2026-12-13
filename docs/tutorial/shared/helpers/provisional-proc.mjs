@@ -345,9 +345,6 @@ export function createProvisionalProcController({
     } else if (deferredCount > 0) {
       phase = 'queued';
       text = `⏳ ${deferredCount} op${deferredCount === 1 ? '' : 's'} queued (busy)`;
-    } else if (delivery?.pending) {
-      phase = 'queued';
-      text = 'Saved locally · not shared yet';
     } else if (remoteAuthors.length > 0) {
       phase = 'remote';
       const who = remoteAuthors.slice(0, 2).join(', ');
@@ -1020,7 +1017,8 @@ export function createProvisionalProcController({
       lastPreviewSig = '';
       schedulePreview();
     } else {
-      setNotice('settled', 'Process input settled');
+      // Accepted as it was shown: nothing to tell. Saved input was never presented as pending.
+      emitStatus();
     }
   }
 
@@ -1036,8 +1034,11 @@ export function createProvisionalProcController({
     }
     if (receipt.status === 'accepted') {
       signedBatches.splice(index, 1);
-      if (entry.held) rebaseDrafts([entry.expected], entry.projection);
-      setNotice('settled', 'Process input settled');
+      // Input held after a local refusal went through after all
+      if (entry.held) {
+        rebaseDrafts([entry.expected], entry.projection);
+        setNotice('settled', 'Process input settled');
+      } else emitStatus();
     } else if (receipt.status === 'rejected' && isAssumptionFailure(receipt.reason) &&
                entry.attempt < MAX_ASSUMPTION_RETRIES) {
       entry.retry = true;
@@ -1365,19 +1366,15 @@ export function createProvisionalProcController({
 
     onOperationSettled: operationSettled,
 
-    /** Force-promote all active provisional ops to committed cascade operations now. */
-    async flush({ requireReceipt = false } = {}) {
-      async function waitForReceipts() {
-        // Materialization can precede finality. Only inspect the original IDs.
-        for (let attempt=0; operationJournal?.status().pending || signedBatches.length; attempt++) {
-          if (destroyed || attempt>=60 || operationJournal.status().unknown || operationJournal.status().unreadable)
-            throw Error('Wait for the process input to settle before continuing.');
-          if (attempt) await new Promise(resolve=>setTimeout(resolve,Math.min(500,25*2**attempt)));
-          await operationJournal.recover();
-        }
-      }
+    /**
+     * Force-promote all active provisional ops to committed cascade operations now.
+     * `requireSaved` (fork, share, close): throw unless every draft is signed and in the
+     * session's custody. It never waits for settlement: the session folds signed input
+     * at once and sends it on its own, and a later refusal arrives as a notice.
+     */
+    async flush({ requireSaved = false } = {}) {
       if (destroyed) return;
-      if (requireReceipt && holdForBarrier && localDraft?.ops.some(op => op.opKind === 'stdin') && !localDraft.forceImmediate) {
+      if (requireSaved && holdForBarrier && localDraft?.ops.some(op => op.opKind === 'stdin') && !localDraft.forceImmediate) {
         throw Error('Submit or discard the current prompt before continuing.');
       }
       if (operationJournal?.status().unknown) {
@@ -1385,20 +1382,17 @@ export function createProvisionalProcController({
           await operationJournal.recover({ resend: true });
           await refreshCommitted?.();
         } catch (error) {
-          if (requireReceipt) throw error;
+          if (requireSaved) throw error;
           onError?.(error);
         } finally {
           pollRecovery();
         }
       }
       if (staleDraft || operationJournal?.status().unknown || operationJournal?.status().unreadable) {
-        if (requireReceipt) throw Error('Resolve the pending process input before continuing.');
+        if (requireSaved) throw Error('Resolve the pending process input before continuing.');
         return;
       }
-      if (!localDraft && !suspendedBatch && !committingBatch && !commitInFlight) {
-        if (requireReceipt) await waitForReceipts();
-        return;
-      }
+      if (!localDraft && !suspendedBatch && !committingBatch && !commitInFlight) return;
       if (localDraft) {
         localDraft.forceImmediate = true;
         clearDebounceTimers();
@@ -1407,10 +1401,9 @@ export function createProvisionalProcController({
       const p = new Promise(resolve => commitWaiters.push(resolve));
       void runCommitLoop();
       await p;
-      if (requireReceipt && (suspendedBatch || staleDraft || operationJournal?.status().unknown)) {
+      if (requireSaved && (suspendedBatch || staleDraft || operationJournal?.status().unknown)) {
         throw Error('Resolve the pending process input before continuing.');
       }
-      if (requireReceipt) await waitForReceipts();
     },
 
     /** Inspect current controller state (for debugging, status badges, and tests). */
@@ -1420,6 +1413,8 @@ export function createProvisionalProcController({
         committingBatch: committingBatch ? { ...committingBatch, ops: [...committingBatch.ops] } : null,
         deferredCount: deferredOps.length,
         pendingReceipts: operationJournal?.status().pending ?? 0,
+        // Signed input the session refused against its own order, waiting to be planned again
+        heldInputs: signedBatches.filter(entry => entry.retry || entry.held).length,
         staleDraft,
         remoteCount: remoteBatches.size,
       };

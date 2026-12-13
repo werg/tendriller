@@ -67,6 +67,16 @@ export function sharedGui({
       retryTimer;
     let opening = openings.get(win.id);
     openings.delete(win.id);
+    // A shared save shows at once; its device copy stays until the save settles. Accepted: drop the
+    // copy. Refused later: an ordinary rejection, and the copy is offered back (Apps -> Resume).
+    function settledHeld(held, final) {
+      if (final?.outcome === 'accepted') { void deviceSaves.remove(held).catch(() => {}); return; }
+      if (closed) return;
+      recovery = { record:held, text:'The shared checkpoint changed. Your edit is saved on this device.',
+        phase:'conflict', open:() => resumeRecovery(held) };
+      error = true;
+      status({ phase:'conflict', text:'Edit kept in Apps → Resume' });
+    }
     const saves = {
       async verdict() {}, // Verification is independent on each replica.
       load: (branch, point) => win.pkg ? readStep(session,branch,point) : readPoint(os, win.build, branch, point),
@@ -79,11 +89,12 @@ export function sharedGui({
         let held, captured, failure, format;
         const savePoint = (record, payload, title, ancestor, proposal, pointId, packed) => writePoint({
           os, session, win, branch:record, bytes:payload, label:title, parent:ancestor,
-          route, action:proposal, tabId, term, closed:() => closed, id:pointId, packed, settle:!!held,
-          onPending:() => status({phase:'provisional',text:'Saved on this device · waiting for the room…'}),
+          route, action:proposal, tabId, term, closed:() => closed, id:pointId, packed,
+          onSettled: held ? final => settledHeld(held, final) : null,
         });
         async function accepted(record, point) {
-          if (held) await deviceSaves.remove(held).catch(() => {});
+          // Nothing new was written: the device copy has nothing left to cover
+          if (held && !point) await deviceSaves.remove(held).catch(() => {});
           error = false;
           if (!point) return record;
           applied = point.id;
@@ -154,14 +165,12 @@ export function sharedGui({
           }
           const text = failure.code === 'wm:gui_stale' ? 'The shared checkpoint changed.' : failure.message;
           recovery = { record:held, text:`${text} Your edit is saved on this device.`,
-            phase:failure.code==='wm:gui_pending'?'provisional':'conflict',
-            open:() => resumeRecovery(held) };
+            phase:'conflict', open:() => resumeRecovery(held) };
           error = true;
           throw Error(recovery.text);
         } finally {
           writing = false;
-          status(recovery && failure ? {phase:recovery.phase,
-            text:recovery.phase==='provisional'?'Not shared yet · device copy saved':'Edit kept in Apps → Resume'} : hold ?
+          status(recovery && failure ? {phase:recovery.phase, text:'Edit kept in Apps → Resume'} : hold ?
             {phase:'conflict',text:'Recovery storage unavailable · edit still open'} : null);
           setTimeout(sync, 0);
         }
@@ -273,8 +282,7 @@ export function sharedGui({
         () => focus(latest)
       );
       if (error) {
-        status({ phase:recovery.phase, text:recovery.phase==='provisional'?
-          'Not shared yet · device copy saved' : 'Edit kept in Apps → Resume' });
+        status({ phase:recovery.phase, text:'Edit kept in Apps → Resume' });
         error = null;
       }
     }

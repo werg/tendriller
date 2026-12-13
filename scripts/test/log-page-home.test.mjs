@@ -1,0 +1,315 @@
+// Home recovery and Home keyrings on the page log, against the in-process page host
+// (helpers/log-page-host.mjs).
+// The page log tests are split so that no file nears the 120 s per-file limit of test:ci:
+// log-page (joining, groups, agents, keyrings), log-page-copies (copies, releases, public reading),
+// log-page-home (Home recovery and keyrings), log-page-scale (a 300-write checkpoint).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { MemoryBytesStore, createLogIdentity, createBuiltinRuntime } from '@chronolog/peer-session/log-service';
+import { bytesToHex, hexToBytes } from '@chronolog/peer-session';
+import { admissionExtensions } from '../../session/log-admission.mjs';
+import { HOME_INBOX_ENTRY, homeExtensions } from '../../session/log-home.mjs';
+import { sealKeyBytes } from '../../contract/key-envelope.mjs';
+import { BASE, imports, openLogPage, pageHost, topics, handKeys } from './helpers/log-page-host.mjs';
+
+test('Home recovery: a code kept with the account opens Home and its owner-only group on a new device with nobody online', { timeout: 120_000 }, async () => {
+  const host = pageHost();
+  const builtins = createBuiltinRuntime();
+  const homeImports = { ...imports, 'app/vault': imports['app/notes'] };
+  const homeTopics = { ...topics, vault: { module: 'app/vault', initialState: [] } };
+  const groups = { access: { members: ['owner', 'home-recovery'], agents: false, topics: ['vault'] } };
+  const open = (account = 'acct:owner') => openLogPage({ base: BASE, store: new MemoryBytesStore(), imports: homeImports, topics: homeTopics, groups, fetch: host.fetchAs(account), builtins, syncIntervalMs: 0 });
+  // The account's copies, as the host keeps them: sealed to a device of the account on Home's log
+  const copies = new Map();
+  let devices = null;
+  const backup = async input => {
+    if (!input) return { accountStorage: true, passkeyStorage: true, hosted: copies.has('hosted'), passkey: copies.has('passkey') };
+    if (input.action === 'save-hosted') { copies.set('hosted', { enrollment: input.enrollment, seed: input.seed }); return { saved: true }; }
+    if (input.action === 'forget') { copies.clear(); return { removed: true }; }
+    if (input.action === 'open-hosted') {
+      const copy = copies.get('hosted');
+      assert.equal(copy?.enrollment, input.enrollment);
+      const wrapKey = devices.get(input.publicKey);
+      const box = await sealKeyBytes(wrapKey, hexToBytes(copy.seed), 'tendriller/home-recovery/v1', JSON.stringify([devices.logId, input.enrollment, input.publicKey]));
+      return { box };
+    }
+    throw Error(`unexpected ${input.action}`);
+  };
+  const first = await open();
+  const home = homeExtensions(first.app, { identity: first.identity, backup });
+  await (await first.app.write('vault', 'add', { command: 'add', arguments: { text: 'bank login' } })).finalized();
+  const code = 'ef'.repeat(32);
+  const { enrollment } = await home.methods['homeRecovery.enable'](code, { hosted: true });
+  assert.match(enrollment, /^[0-9a-f]{64}$/u);
+  assert.equal((await admissionExtensions(first.app).methods['admission.state']()).homeRecoveryEnabled, true);
+  // A second enable with the same code changes nothing; a different code replaces the keyring
+  assert.equal((await home.methods['homeRecovery.enable'](code, {})).enrollment, enrollment);
+  await first.app.close(); // nobody who holds a key is online
+
+  const phone = await open();
+  assert.equal(phone.joined, true);
+  devices = Object.assign(new Map([[phone.app.publicKeyHex, bytesToHex(phone.identity.wrapPublicKey)]]), { logId: phone.app.logId });
+  const mine = homeExtensions(phone.app, { identity: phone.identity, backup });
+  await assert.rejects(mine.methods['homeRecovery.open']('01'.repeat(32)), { code: 'HOME_RECOVERY_CODE_STALE' });
+  const recovered = await mine.methods['homeRecovery.openHosted']();
+  assert.equal(recovered.recovered, true);
+  assert.deepEqual(phone.app.topic('vault').map(n => n.text), ['bank login'], 'the owner-only group opens too');
+  await (await phone.app.write('vault', 'add', { command: 'add', arguments: { text: 'from the phone' } })).finalized();
+  // Turning recovery off removes the keyring and forgets the account copy
+  await mine.methods['homeRecovery.disable']();
+  assert.equal((await admissionExtensions(phone.app).methods['admission.state']()).homeRecoveryEnabled, false);
+  assert.equal(copies.size, 0);
+  await phone.app.close();
+});
+
+test('Home recovery on an approval-required Home: the private code approves its own new device and opens Home with nobody online', { timeout: 120_000 }, async () => {
+  const host = pageHost();
+  const builtins = createBuiltinRuntime();
+  const homeImports = { ...imports, 'app/vault': imports['app/notes'] };
+  const homeTopics = { ...topics, vault: { module: 'app/vault', initialState: [] } };
+  const groups = { access: { members: ['owner', 'home-recovery'], agents: false, topics: ['vault'] } };
+  const open = (account = 'acct:owner') => openLogPage({ base: BASE, store: new MemoryBytesStore(), imports: homeImports, topics: homeTopics, groups, fetch: host.fetchAs(account), builtins, syncIntervalMs: 0 });
+  const backup = async input => { if (!input) return { accountStorage: false, passkeyStorage: false }; throw Error(`unexpected ${input.action}`); };
+  const first = await open();
+  const admission = admissionExtensions(first.app);
+  await admission.methods['admission.paranoid'](true);
+  const home = homeExtensions(first.app, { identity: first.identity, backup });
+  await (await first.app.write('vault', 'add', { command: 'add', arguments: { text: 'bank login' } })).finalized();
+  const code = '7a'.repeat(32);
+  await assert.rejects(home.methods['homeRecovery.enable'](code, { hosted: true }), { code: 'HOME_RECOVERY_PRIVATE_ONLY' });
+  await home.methods['homeRecovery.enable']('7b'.repeat(32), {});
+  await home.methods['homeRecovery.enable'](code, {}); // replaces the earlier code
+  const kit = (await admission.methods['admission.state']()).members.filter(m => m.accountId === 'keyring:recovery');
+  assert.equal(kit.length, 1);
+  assert.equal(kit[0].administrator, true, 'The code may approve devices');
+  await first.app.close(); // nobody who holds a key is online
+
+  // A new device of the account waits for approval; the code approves it and opens Home
+  const phone = await open();
+  assert.equal(phone.app.isMember(), false);
+  assert.equal((await admissionExtensions(phone.app).methods['admission.state']()).phase, 'waiting-approval');
+  const mine = homeExtensions(phone.app, { identity: phone.identity, backup });
+  await assert.rejects(mine.methods['homeRecovery.open']('7b'.repeat(32)), { code: 'HOME_RECOVERY_CODE_STALE' });
+  const recovered = await mine.methods['homeRecovery.open'](code);
+  assert.equal(recovered.recovered, true);
+  assert.equal(phone.app.isMember(), true);
+  assert.ok(phone.app.can('admin'), 'The owner account device joins with its role');
+  assert.deepEqual(phone.app.topic('vault').map(n => n.text), ['bank login']);
+  await (await phone.app.write('vault', 'add', { command: 'add', arguments: { text: 'from the phone' } })).finalized();
+  // Another account's device on the same Home is not the code's to approve
+  const stranger = await open('acct:guest');
+  await assert.rejects(homeExtensions(stranger.app, { identity: stranger.identity, backup }).methods['homeRecovery.open'](code), { code: 'HOME_RECOVERY_APPROVAL' });
+  for (const s of [phone, stranger]) await s.app.close();
+});
+
+test('the Home template on the log: the owner links a page and prepares its access entry; an agent reads the directory, never the access group', { timeout: 120_000 }, async () => {
+  const home = await import('../../docs/tutorial/templates/home/domain.mjs');
+  const host = pageHost();
+  const builtins = createBuiltinRuntime();
+  const open = (fetchAs, extra = {}) => openLogPage({ base: BASE, store: new MemoryBytesStore(), imports: home.imports, topics: home.topics, groups: home.groups,
+    definition: home.definition, builtins, syncIntervalMs: 0, ...fetchAs, ...extra });
+  const owner = await open({ fetch: host.fetchAs('acct:owner') });
+  assert.deepEqual(owner.app.genesis.domains.map(d => d.domain), ['app', 'g-access']);
+  const target = { id: 'notes', title: 'Notes', url: 'https://notes.example.test/', origin: 'https://notes.example.test', logId: 'ab'.repeat(32) };
+  await (await owner.app.write('home', 'connect_link', { command: 'connect_link', arguments: target })).finalized();
+  const directory = await owner.app.query('home', { query: 'directory', arguments: {} });
+  assert.deepEqual(directory.links.map(l => [l.id, l.logId ?? l.log_id]), [['notes', target.logId]]);
+  const homeOwner = homeExtensions(owner.app, { identity: owner.identity, backup: async () => ({}) }).methods;
+  const { secret } = await homeOwner['homeLink.prepare']({ logId: target.logId, origin: target.origin, pageId: 'notes' });
+  assert.match(secret, /^[0-9a-f]{64}$/u);
+  assert.equal((await homeOwner['homeLink.prepare']({ logId: target.logId, origin: target.origin, pageId: 'notes' })).secret, secret, 'linking again keeps the secret');
+  assert.deepEqual(await owner.app.query('homeAccess', { query: 'entry', arguments: { logId: target.logId } }), { logId: target.logId, pageId: 'notes', origin: target.origin, linkedAtMs: owner.app.topic('homeAccess')[target.logId].linkedAtMs });
+  assert.equal((await homeOwner['homeLink.secret']({ logId: target.logId, origin: target.origin })).secret, secret);
+  await assert.rejects(homeOwner['homeLink.secret']({ logId: target.logId, origin: 'https://evil.example.test' }), { code: 'HOME_LINK_UNKNOWN' });
+  // A granted agent (an admin) reads Home's directory but never holds its access group
+  host.agents.add('agent:helper');
+  const agent = await open({ fetch: host.fetchAs(null) }, { identity: createLogIdentity(), ...host.agentRoutes('helper') });
+  await owner.app.sync();
+  const roles = await open({ fetch: host.fetchAs('acct:owner') });
+  await roles.app.sync();
+  await handKeys(owner);
+  await agent.app.sync();
+  assert.equal(agent.app.holdsGroup(agent.app.groupOfTopic('homeAccess')), false);
+  assert.deepEqual((await agent.app.query('home', { query: 'directory', arguments: {} })).links.map(l => l.id), ['notes']);
+  await assert.rejects(agent.app.write('homeAccess', 'unlink', { command: 'unlink', arguments: { logId: target.logId } }), { code: 'GROUP_NOT_HELD' });
+  for (const s of [agent, roles, owner]) await s.app.close();
+});
+
+test('a page linked to Home: Home\'s secret enrolls keyring:home, and opens the page on a new device of the account with nobody online', { timeout: 120_000 }, async () => {
+  const host = pageHost();
+  const builtins = createBuiltinRuntime();
+  const groups = { journal: { members: ['owner'], agents: false, topics: ['journal'] } };
+  const open = () => openLogPage({ base: BASE, store: new MemoryBytesStore(), imports: { ...imports, 'app/journal': imports['app/notes'] },
+    topics: { ...topics, journal: { module: 'app/journal', initialState: [] } }, groups, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0 });
+  const first = await open();
+  const page = admissionExtensions(first.app).methods;
+  await (await first.app.write('journal', 'add', { command: 'add', arguments: { text: 'owner only' } })).finalized();
+  const before = await page['admission.state']();
+  assert.equal(before.canConnectHome, true);
+  assert.equal(before.homeSharing, false);
+  const secret = '5a'.repeat(32); // Home's secret for this page log
+  assert.equal((await page['admission.keyring.enroll'](secret, { scope: 'home' })).created, true);
+  const linked = await page['admission.state']();
+  assert.equal(linked.homeSharing, true);
+  assert.equal(linked.members.find(m => m.subject === 'keyring')?.label, 'Personal Home');
+  await first.app.close();
+
+  const phone = await open();
+  const mine = admissionExtensions(phone.app).methods;
+  const waiting = await mine['admission.state']();
+  assert.equal(waiting.waitingForKeys, true);
+  assert.equal(waiting.homeSharing, true, 'the devices view offers to open the page with Home');
+  assert.equal(waiting.passkeyUnlock, false, 'a Home link is not a passkey');
+  const unlocked = await mine['admission.keyring.unlock'](secret);
+  assert.equal(unlocked.state.waitingForKeys, false);
+  assert.deepEqual(phone.app.topic('journal').map(n => n.text), ['owner only'], 'the owner-only group opens too');
+  await phone.app.close();
+});
+
+test('Home stands in for a keyring: an agent-created private page links itself to the owner\'s Home while Home is closed; Home later opens it on a new device with nobody online', { timeout: 180_000 }, async () => {
+  const home = await import('../../docs/tutorial/templates/home/domain.mjs');
+  const builtins = createBuiltinRuntime();
+  // The owner's Home makes and publishes its inbox key
+  const homeHost = pageHost();
+  const homeDevice = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports: home.imports, topics: home.topics, groups: home.groups,
+    definition: home.definition, builtins, syncIntervalMs: 0, fetch: homeHost.fetchAs('acct:owner') });
+  let published = null;
+  const homeMethods = homeExtensions(homeDevice.app, { identity: homeDevice.identity, backup: async () => ({}),
+    inbox: async input => { if (input) published = input.wrapKeyHex; return { wrapKeyHex: published }; } }).methods;
+  const { inbox } = await homeMethods['homeInbox.ensure']();
+  assert.equal(published, inbox);
+  assert.equal((await homeMethods['homeInbox.ensure']()).inbox, inbox, 'Home keeps one inbox key');
+  assert.equal(homeDevice.app.topic('homeAccess')[HOME_INBOX_ENTRY].pageId, 'home-inbox');
+
+  // An agent creates a private page for the claimed owner; Home is closed
+  const host = pageHost();
+  host.claim('acct:owner');
+  host.agents.add('agent:helper');
+  host.setHomeInbox(inbox);
+  const agent = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, builtins, syncIntervalMs: 0,
+    fetch: host.fetchAs(null), identity: createLogIdentity(), ...host.agentRoutes('helper') });
+  await (await agent.app.write('notes', 'add', { command: 'add', arguments: { text: 'written by the agent' } })).finalized();
+  assert.ok(host.homeSeal, 'the agent sealed the page\'s Home keyring secret to Home');
+  assert.ok(agent.app.members().some(m => m.accountId === 'keyring:home'), 'and admitted the keyring');
+  assert.equal((await host.service.authorityRegisters(agent.app.logId)).roles.get(host.homeSeal.keyring), 'owner', 'the host holds the keyring\'s admission');
+  // Opening again does not link twice
+  await agent.refreshRoles();
+  assert.equal(agent.app.members().filter(m => m.accountId === 'keyring:home').length, 1);
+  await agent.app.close();
+
+  // A new device of the owner's account: nobody else online
+  const phone = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, builtins, syncIntervalMs: 0, fetch: host.fetchAs('acct:owner') });
+  const mine = admissionExtensions(phone.app).methods;
+  const waiting = await mine['admission.state']();
+  assert.equal(waiting.waitingForKeys, true);
+  assert.equal(waiting.homeUnlock, true, 'the page offers to open with Home');
+  // Home opens the seal (only for the page log and keyring it names) and keeps the secret
+  await assert.rejects(homeMethods['homeLink.secret']({ logId: 'cd'.repeat(32), origin: 'https://notes.example.test', pageId: 'notes', seal: host.homeSeal }));
+  const { secret } = await homeMethods['homeLink.secret']({ logId: host.logId, origin: 'https://notes.example.test', pageId: 'notes', seal: host.homeSeal });
+  assert.equal((await homeMethods['homeLink.secret']({ logId: host.logId, origin: 'https://notes.example.test' })).secret, secret, 'Home keeps the page\'s secret');
+  const unlocked = await mine['admission.keyring.unlock'](secret);
+  assert.equal(unlocked.state.waitingForKeys, false);
+  assert.deepEqual(phone.app.topic('notes').map(n => n.text), ['written by the agent']);
+  await phone.app.close();
+  await homeDevice.app.close();
+});
+
+test('Home stands in for a keyring when the owner\'s device links the page right after joining, before it holds the page keys', { timeout: 180_000 }, async () => {
+  const builtins = createBuiltinRuntime();
+  const { createWrapKeyPair } = await import('@chronolog/peer-session');
+  const inbox = await createWrapKeyPair();
+  const host = pageHost();
+  host.claim('acct:owner');
+  host.agents.add('agent:helper');
+  const agent = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, builtins, syncIntervalMs: 0,
+    fetch: host.fetchAs(null), identity: createLogIdentity(), ...host.agentRoutes('helper') });
+  await (await agent.app.write('notes', 'add', { command: 'add', arguments: { text: 'before Home' } })).finalized();
+  assert.equal(host.homeSeal, null, 'no Home yet');
+  // Home now exists; the owner's first device opens the page while the agent runs
+  host.setHomeInbox(inbox.publicKey);
+  const laptop = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, builtins, syncIntervalMs: 0, fetch: host.fetchAs('acct:owner') });
+  assert.equal(host.homeSeal, null, 'the laptop waits for its own keys before linking');
+  for (let i = 0; i < 20 && !host.homeSeal; i++) { await handKeys(agent); await laptop.app.sync(); await laptop.refreshRoles(); await new Promise(r => setTimeout(r, 200)); }
+  assert.ok(host.homeSeal, 'the page linked itself to Home once the laptop held the keys');
+  await agent.app.close();
+  await laptop.app.close();
+  const phone = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, builtins, syncIntervalMs: 0, fetch: host.fetchAs('acct:owner') });
+  const { openHomeSeal } = await import('../../session/log-home-keyring.mjs');
+  const secret = await openHomeSeal({ logId: host.logId, seal: host.homeSeal, inbox });
+  const unlocked = await admissionExtensions(phone.app).methods['admission.keyring.unlock'](bytesToHex(secret));
+  assert.equal(unlocked.state.waitingForKeys, false);
+  assert.deepEqual(phone.app.topic('notes').map(n => n.text), ['before Home']);
+  await phone.app.close();
+});
+
+test('Home has one keyring per page: an agent and the owner\'s browser linking at once agree on the host\'s seal, and opening twice in one session links once', { timeout: 180_000 }, async () => {
+  const builtins = createBuiltinRuntime();
+  const { createWrapKeyPair } = await import('@chronolog/peer-session');
+  const host = pageHost();
+  host.claim('acct:owner');
+  host.agents.add('agent:helper');
+  const agent = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, builtins, syncIntervalMs: 0,
+    fetch: host.fetchAs(null), identity: createLogIdentity(), ...host.agentRoutes('helper') });
+  await (await agent.app.write('notes', 'add', { command: 'add', arguments: { text: 'before Home' } })).finalized();
+  const laptop = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, builtins, syncIntervalMs: 0, fetch: host.fetchAs('acct:owner') });
+  for (let i = 0; i < 20 && laptop.app.status.awaitingKeys; i++) { await handKeys(agent); await laptop.app.sync(); }
+  assert.equal(laptop.app.can('admin'), true);
+  assert.equal(laptop.app.status.awaitingKeys, false, 'both devices hold the page keys');
+  // Home appears: both administrators link at the same moment, the browser twice (open and a role refresh)
+  host.setHomeInbox((await createWrapKeyPair()).publicKey);
+  await Promise.all([agent.refreshRoles(), laptop.refreshRoles(), laptop.refreshRoles()]);
+  for (let i = 0; i < 3; i++) { await agent.app.sync(); await laptop.app.sync(); }
+  await Promise.all([agent.refreshRoles(), laptop.refreshRoles()]);
+  await agent.app.sync(); await laptop.app.sync();
+  // Keys by their first 8 hex digits, as the devices view shows them
+  const keyrings = app => app.members().filter(m => m.accountId === 'keyring:home').map(m => m.principalHex.slice(0, 8));
+  const sealed = host.homeSeal.keyring.slice(0, 8);
+  assert.deepEqual(keyrings(agent.app), [sealed], 'one keyring, the one the host\'s seal names');
+  assert.deepEqual(keyrings(laptop.app), [sealed]);
+  assert.equal(laptop.app.members().find(m => m.principalHex === host.homeSeal.keyring).role, 'owner');
+  await agent.app.close();
+  await laptop.app.close();
+});
+
+test('a page with stray Home keyrings keeps only the one the host\'s seal names on its next open, and a removed one is replaced', { timeout: 180_000 }, async () => {
+  const builtins = createBuiltinRuntime();
+  const { createWrapKeyPair } = await import('@chronolog/peer-session');
+  const { homeKeyringIdentity } = await import('../../session/log-home-keyring.mjs');
+  const host = pageHost();
+  host.claim('acct:owner');
+  host.agents.add('agent:helper');
+  host.setHomeInbox((await createWrapKeyPair()).publicKey);
+  const agentStore = new MemoryBytesStore(), agentIdentity = createLogIdentity();
+  const openAgent = () => openLogPage({ base: BASE, store: agentStore, imports, topics, builtins, syncIntervalMs: 0,
+    fetch: host.fetchAs(null), identity: agentIdentity, ...host.agentRoutes('helper') });
+  let agent = await openAgent();
+  await (await agent.app.write('notes', 'add', { command: 'add', arguments: { text: 'linked' } })).finalized();
+  const sealed = host.homeSeal.keyring;
+  const keyrings = app => app.members().filter(m => m.accountId === 'keyring:home').map(m => m.principalHex).sort();
+  assert.deepEqual(keyrings(agent.app), [sealed]);
+  // Two keyrings no seal names, as concurrent links left them before linking converged
+  const strays = [];
+  for (const fill of ['11', '22']) {
+    const stray = await homeKeyringIdentity(hexToBytes(fill.repeat(32)), agent.app.logId);
+    await agent.app.admitMember({ principalHex: stray.publicKeyHex, role: 'owner', accountId: 'keyring:home', wrapKeyHex: bytesToHex(stray.wrapPublicKey) });
+    strays.push(stray.publicKeyHex);
+  }
+  assert.equal(keyrings(agent.app).length, 3);
+  const [group] = [...agent.app.session.authority.latest().registers.groups.keys()];
+  const epoch = () => agent.app.session.authority.latest().registers.groups.get(group).currentEpoch;
+  const before = epoch();
+  await agent.app.close();
+  // The next open removes them, each removal rotating the page keys
+  agent = await openAgent();
+  assert.deepEqual(keyrings(agent.app), [sealed]);
+  assert.equal(host.homeSeal.keyring, sealed, 'the seal stays');
+  assert.equal(epoch(), before + strays.length);
+  const regs = await host.service.authorityRegisters(agent.app.logId);
+  for (const stray of strays) assert.ok(regs.revoked.has(stray), 'the host holds each removal');
+  // Disconnected from Home (its keyring removed): the next link seals and admits a new one in its place
+  await agent.app.removeMember(sealed);
+  await agent.refreshRoles();
+  assert.notEqual(host.homeSeal.keyring, sealed);
+  assert.deepEqual(keyrings(agent.app), [host.homeSeal.keyring]);
+  await agent.app.close();
+});

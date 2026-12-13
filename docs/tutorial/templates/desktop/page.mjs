@@ -313,7 +313,7 @@ const boot = async () => {
 
   async function forkProcWindow(win, step = null) {
     if (!win.pid || (!win.isLocal && !canWrite())) return;
-    await mounted.get(win.id)?.controller?.flush?.({ requireReceipt: true });
+    await mounted.get(win.id)?.controller?.flush?.({ requireSaved: true });
     const childPid = `${win.pid.slice(0, 40)}-f${crypto.randomUUID().slice(0, 5)}`;
     const args = { pid: win.pid, childPid, ...(step ? { fromStep: step.step, fromCheckpointRoot: step.checkpointRoot } : {}) };
     const window = {
@@ -331,7 +331,7 @@ const boot = async () => {
   }
 
   async function shareProcWindow(win) {
-    await mounted.get(win.id)?.controller?.flush?.({ requireReceipt: true });
+    await mounted.get(win.id)?.controller?.flush?.({ requireSaved: true });
     const pid = `${win.pid.slice(0, 40)}-s${crypto.randomUUID().slice(0, 5)}`;
     localFocusedId = `win-${pid}`;
     await session.extensions.call('sandbox.shareDesktopProcess', [{ sourcePid: win.pid, control: 'room-writers', window: {
@@ -1390,7 +1390,7 @@ const boot = async () => {
           closeBtn.textContent = '…';
           closeBtn.title = 'Waiting for saves before closing';
           try {
-            await mounted.get(win.id)?.controller?.flush?.({ requireReceipt: true });
+            await mounted.get(win.id)?.controller?.flush?.({ requireSaved: true });
             if (win.isLocal) {
               localWindows.delete(win.id);
               if (localFocusedId === win.id) localFocusedId = null;

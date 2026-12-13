@@ -38,10 +38,7 @@ export async function writePoint({
   closed,
   id = crypto.randomUUID(),
   packed,
-  settle = false,
-  noticeMs = 8000,
-  onPending,
-  settleMs = 45000,
+  onSettled = null,
 }) {
   const { blob, digest, gzip } = packed ?? await encode(bytes);
   if (branch.entries.at(-1)?.digest === digest) return null;
@@ -69,7 +66,7 @@ export async function writePoint({
       path: path(id, i), expectedVersion:0,
       bytes: new Uint8Array(await blob.slice(i * chunk, (i + 1) * chunk).arrayBuffer()),
     });
-  if (entries.length > 1) await os.writeFiles(entries,{push:true});
+  if (entries.length > 1) await os.writeFiles(entries);
   else
     updates.push({
       topic: 'vfs',
@@ -105,27 +102,16 @@ export async function writePoint({
   try { op = await submit(updates); }
   catch (error) {
     if (updates.length !== 2 || !/^CROSS_DOMAIN_WRITE:vfs,wm$/.test(error.message)) throw error;
-    await os.writeFiles(entries,{push:true});
+    await os.writeFiles(entries);
     if (closed()) throw Error('Window closed.');
     op = await submit(updates.slice(1));
   }
-  // Shown at once from the local fold; `settle` also hands it to the room's host before resolving
-  // (others see it on arrival). Nothing waits for finality. A slow push is not a failed save: keep
-  // the device copy and the same operation, and never submit another move.
+  // The save holds as soon as the session folds it; nothing waits for settlement. A caller that
+  // keeps a device copy (`onSettled`) drops it, or offers it back, once the save settles.
   const done = await op.materialized();
-  if (settle && done.outcome === 'accepted' && typeof session?.sync === 'function') {
-    const notice = onPending && setTimeout(() => { if (!closed()) onPending(); }, noticeMs);
-    let timer;
-    try {
-      await Promise.race([session.sync(), new Promise((_, reject) => {
-        timer = setTimeout(() => reject(Object.assign(Error('The shared copy has not reached the room yet.'), {
-          code:'wm:gui_pending',
-        })), settleMs);
-      })]);
-    } finally { clearTimeout(notice); clearTimeout(timer); }
-  }
   if (done.outcome !== 'accepted') throw Object.assign(Error(done.rejectionCode || 'Shared edit refused.'), {
     code: done.rejectionCode, rejected: done.outcome === 'rejected',
   });
+  if (onSettled) void Promise.resolve().then(() => op.finalized()).then(onSettled, () => {});
   return point;
 }
