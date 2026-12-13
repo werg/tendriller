@@ -294,6 +294,13 @@ describe("Call SFU metering", () => {
     // The page alarm is armed for the sessions' quiet deadline
     expect(await inDO(h.id, t => nextSfuDeadline(t))).toBe(t0 + 45_000);
     expect(await inDO(h.id, t => t.ctx.storage.getAlarm())).not.toBeNull();
+    // From here the test runs each sweep itself. The real alarm is re-armed for "now" whenever the fake
+    // clock passes a deadline, so under load it swept between two steps, after the close was allowed
+    // but before the clock moved, and closed the sessions within time already paid for.
+    await inDO(h.id, async t => {
+      t.ctx.storage.setAlarm = async () => {};
+      await t.ctx.storage.deleteAlarm();
+    });
 
     // Nobody heartbeats; Cloudflare is unreachable at the first sweep: the session stays, prepaid another lease
     fake.failClose = true;
