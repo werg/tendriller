@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 // Chronolog Desktop in a real browser, on the bench's isolated packed host: a published desktop
-// page (docs/tutorial/templates/desktop, created like scripts/test/browser/desktop-wm-e2e.test.mjs)
-// opened by fresh owner devices. Measures what a desktop user waits for:
+// page (docs/tutorial/templates/desktop, created like scripts/test/browser/desktop-wm-e2e.test.mjs,
+// with the creating workspace agent online to admit devices) opened by fresh owner devices. Measures what a desktop user waits for:
 //
 //   load      the desktop's own marks (desktop.shell-visible, desktop.interactive,
-//             desktop.session-ready) on a cold device, and again on a warm reload; `canWrite`: when
-//             the shared launchers enabled (this device admitted and holding keys)
+//             desktop.session-ready) on a cold device (a visitor's private sandbox), then "Sign in"
+//             until the shared launchers enable (`canWrite`: admitted, holding keys), and a warm reload
 //   window    launcher click -> window frame, and -> terminal ready (.xterm), for the private
 //             shell (local, no log write) and the shared shell (a process + window on the log:
 //             submitProcessWindow, which today waits for finality: see finality-guard.mjs)
@@ -22,11 +22,11 @@ import { cpus, freemem, loadavg, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { setGlobalDispatcher } from 'undici';
-import { FIXTURE_OWNER, createLocalDispatcher, localCertificatePin } from '../first-app-fixture.mjs';
+import { FIXTURE_OWNER, chooseSeparateAccess, createLocalDispatcher, localCertificatePin, startAgentProgram } from '../first-app-fixture.mjs';
 import { hostLog as createHostLog } from './host.mjs';
 import { buildIdentity, prepareWorld } from './workspace.mjs';
 import { launchBrowser, newProfile } from './browser.mjs';
-import { aggregateRoutes, summarize, table } from './stats.mjs';
+import { aggregateRoutes, flattenPerf, perfCounters, summarize, table } from './stats.mjs';
 
 const root = resolve(import.meta.dirname, '../..');
 const { values } = parseArgs({ options: {
@@ -47,6 +47,9 @@ async function drawer(page, selector) {
   return page.locator(selector);
 }
 const desktopMarks = page => page.evaluate(names => Object.fromEntries(names.filter(name => name.startsWith('desktop.')).map(name => [name, performance.getEntriesByName(name)[0]?.startTime ?? null])), MARKS);
+/** The page's boot timeline (`tendril.perf()`): phases and Chronolog's work counters. */
+const bootPerf = page => page.evaluate(() => { try { const perf = window.tendril?.perf?.(); return perf ? JSON.parse(JSON.stringify(perf)) : null; } catch { return null; } })
+  .then(perf => perf ? { phases: flattenPerf(perf), counters: perfCounters(perf) } : null, () => null);
 const waitMark = (page, name, timeout) => page.waitForFunction(name => performance.getEntriesByName(name).length > 0, name, { timeout, polling: 50 });
 
 const result = {
@@ -56,15 +59,20 @@ const result = {
 };
 const checkpoint = async () => { await mkdir(resolve(outPath, '..'), { recursive: true }); await writeFile(outPath, JSON.stringify(result, null, 2) + '\n'); };
 const directory = await mkdtemp(join(tmpdir(), 'tbd-'));
-let world, browser, front;
+let world, browser, front, agent;
 const contexts = [];
 try {
-  world = await prepareWorld({ root: measured, directory, port, pages: [{ slug: 'desktop', template: 'desktop', access: 'write' }], log, rateLimit: Number(values['rate-limit']) });
+  world = await prepareWorld({ root: measured, directory, port, pages: [{ slug: 'desktop', template: 'desktop', browserFirst: false, access: 'write' }], log, rateLimit: Number(values['rate-limit']) });
   const page0 = world.pages.desktop;
-  // The owner claims the page (as the e2e does) before any device opens it.
+  // As the desktop e2e does: the owner claims the page, and the workspace agent that created its
+  // genesis (`--access write`) runs to admit each new browser device. (A browser-first desktop
+  // opened as "workspace unavailable" here, integration b03d1ad7.)
   const claim = await fetch(page0.open_url, { redirect: 'manual', headers: { Cookie: `__Host-tendriller=${FIXTURE_OWNER.token}` } });
   await claim.body?.cancel();
   if (claim.status !== 303) throw Error(`desktop claim: HTTP ${claim.status}`);
+  const agentEvents = [];
+  agent = startAgentProgram({ cwd: world.app, preload: world.preload, cli: world.cli, events: agentEvents });
+  await agent.waitFor(value => value.page === page0.id && value.canAuthor === true, 'agent online for the desktop', 240_000);
   const hostLog = createHostLog(world.service);
   if (values.block) await hostLog.shape({ failRate: 1, routes: values.block });
   const { startH2Front } = await import('../harness/h2-front.mjs');
@@ -72,10 +80,16 @@ try {
   browser = await launchBrowser({ certificatePin: front.certificatePin ?? await localCertificatePin(port), port, frontPort: front.port, headless: !values.headed });
   result.environment.chromium = browser.version();
 
+  let current = null;
   const timed = async (name, work) => {
     const seq = await hostLog.seq(), started = Date.now();
     try { const detail = await work(); return { name, ms: Date.now() - started, hostRequests: (await hostLog.since(seq)).length, ...(detail ?? {}) }; }
-    catch (error) { return { name, ms: null, error: String(error?.message ?? error).split('\n')[0].slice(0, 200), hostRequests: (await hostLog.since(seq)).length }; }
+    catch (error) {
+      // A screenshot of the failing step, next to the result.
+      const screenshot = outPath.replace(/\.json$/, '') + `-${name.replace(/\W+/g, '-')}-${Date.now()}.png`;
+      await current?.screenshot({ path: screenshot }).catch(() => {});
+      return { name, ms: null, error: String(error?.message ?? error).split('\n')[0].slice(0, 200), url: current?.url?.(), screenshot, hostRequests: (await hostLog.since(seq)).length };
+    }
   };
   /** Type a line into a terminal window and wait until `expect` appears on its screen. */
   const roundTrip = async (page, win, expect) => {
@@ -94,17 +108,23 @@ try {
     log(`desktop: cold device ${index + 1}/${runs} (load ${loadavg()[0].toFixed(1)})`);
     const profile = await newProfile(browser, { label: `desktop-${index}` });
     contexts.push(profile.context);
-    const page = await profile.context.newPage();
+    const page = current = await profile.context.newPage();
     const run = { index, samples: [] };
+    // A visitor first gets the private sandbox; "Sign in" (as the desktop e2e does) makes this
+    // device a signed member, admitted by the agent, and enables the shared launchers.
     const load = await timed('cold load', async () => {
       await page.goto(page0.page_url, { waitUntil: 'commit', timeout: 120_000 });
       await waitMark(page, 'desktop.interactive', 180_000);
-      await waitMark(page, 'desktop.session-ready', 180_000).catch(() => {});
-      // The shared launchers enable once this device can write (admitted, keys held).
-      await page.waitForFunction(() => document.getElementById('open-shared-shell')?.disabled === false, null, { timeout: 240_000, polling: 50 });
-      return { marks: { ...await desktopMarks(page), canWrite: await page.evaluate(() => performance.now()) } };
+      await waitMark(page, 'desktop.session-ready', 60_000).catch(() => {});
+      return { marks: await desktopMarks(page), perf: await bootPerf(page) };
     });
     run.samples.push(load);
+    run.samples.push(await timed('sign in to shared', async () => {
+      const link = page.locator('#status a', { hasText: 'Sign in' });
+      if (await link.count()) { await link.click(); await chooseSeparateAccess(page); }
+      await page.waitForFunction(() => !document.querySelector('#status a') && document.getElementById('open-shared-shell')?.disabled === false, null, { timeout: 180_000, polling: 50 });
+      return { marks: { ...await desktopMarks(page), canWrite: await page.evaluate(() => performance.now()) }, perf: await bootPerf(page) };
+    }));
     // Private shell: a local window, nothing on the log.
     run.samples.push(await timed('local shell window', async () => {
       await (await drawer(page, '#open-local-shell')).click();
@@ -142,7 +162,7 @@ try {
       await page.reload({ waitUntil: 'commit' });
       await waitMark(page, 'desktop.interactive', 180_000);
       await waitMark(page, 'desktop.session-ready', 180_000).catch(() => {});
-      return { marks: await desktopMarks(page) };
+      return { marks: await desktopMarks(page), perf: await bootPerf(page) };
     }));
     run.errors = profile.errors.slice(0, 10);
     result.runs.push(run);
@@ -175,6 +195,7 @@ try {
   for (const context of contexts) await context.close().catch(() => {});
   await browser?.close().catch(() => {});
   await front?.close().catch(() => {});
+  if (agent) await agent.stop().catch(() => {});
   await world?.host.dispose().catch(() => {});
   if (!values.keep) await rm(directory, { recursive: true, force: true }).catch(() => {});
   await dispatcher.close().catch(() => {});
