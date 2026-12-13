@@ -387,6 +387,12 @@ test(scenarioName, { timeout: 420_000 }, async () => {
       const savedCopy = (await privateApp.getAttribute('data-win-id')).slice('local-app-'.length);
       await privateApp.locator('[data-action="close"]').click();
       if (startupTest) {
+        // The first tab warms the page's offline Service Worker once it is ready; a page it
+        // controls gets configuration.json from it, past this page's route. Retire it first:
+        // an unregistered worker controls no new navigation.
+        await anon.evaluate(async () => {
+          for (const registration of await navigator.serviceWorker.getRegistrations()) await registration.unregister();
+        });
         const unavailable = await anonCtx.newPage();
         let rejectConfiguration;
         const rejectGate = new Promise(resolve => { rejectConfiguration = resolve; });
