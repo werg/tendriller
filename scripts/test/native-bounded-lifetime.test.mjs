@@ -24,8 +24,11 @@ test('cancelled bounded opening disposes a late owner and does not return it',as
 test('the supervisor scopes operation IDs only for log owner methods that author by one', async () => {
   const { OWNER_OPERATION_OPTIONS } = await import('../../session/native.mjs');
   const { serveLogApplication } = await import('@chronolog/peer-session/log-service');
-  // A stub log session: whatever method the owner protocol serves answers; refused ones say so
-  const session = new Proxy({}, { get: (_, key) => key === 'operations' ? { get: async () => null, retry: async () => null } : key === 'then' ? undefined : () => null });
+  // A stub log session: whatever method the owner protocol serves answers; refused ones say so.
+  // The owner also follows the session's presence and peer links.
+  const live = { onChange: () => () => {}, list: () => [], entries: () => [], enabled: false };
+  const session = new Proxy({}, { get: (_, key) => key === 'operations' ? { get: async () => null, retry: async () => null }
+    : key === 'presence' || key === 'peers' ? live : key === 'then' ? undefined : () => null });
   const replies = new Map();
   const port = { postMessage: m => { if (m?.id) replies.set(m.id, m); }, addEventListener() {}, removeEventListener() {}, start() {} };
   let onMessage;
