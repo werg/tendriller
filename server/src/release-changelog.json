@@ -42,6 +42,36 @@
       }
     },
     {
+      "slug": "2026-12-13-proved-observations",
+      "date": "2026-12-13",
+      "category": "feature",
+      "core_version": "0.3.0-rc.17",
+      "title": "Secret ballots, public verified tallies: proved observations and on-log consent",
+      "summary": "A page proves a program over the signed facts of a private key-group domain, and anyone verifies the result without seeing a fact. Every shared result carries the source log's signed consent, and receivers outside it refuse it.",
+      "body": "- Proved exports: `{ topic, projection: { kind: 'page-sequence', program } }`, a Chronolog `PageSequenceProgram` (signed updates or records; authors, filter, distinct, count/sum/tally/snapshot...) over one domain's signed facts. The owner's agent proves it natively with MCP `page_observation_prove` (Chronolog's `tools/prove-page-observation.mjs`; `prover` or `CHRONOLOG_PAGE_PROVER`); share and send then give a proof certificate with receipts and no facts.\n- Consent on the log: `session.observations.consent(name, to)` / `withdrawConsent` / `consentOf` (administrators), `to` in declared exports, MCP `page_observation_consent`. Delivery and receipt need consent covering the receiver.\n- Verdicts report `evidence: 'page-proof'` and the consent; `/verify/` shows both. Workers fetch the pinned verifier from `/_tendril/sequence-verifier.wasm` when a proof first needs it.\n- The generated browser Worker of a page without `worker.mjs` passes `domain.observations` to `servePageWorker`.\n- `verified-poll` 2.0.0: ballots in the `ballots` key group (writers only), the tally proved and delivered to the page itself, so every visitor verifies it.\n- Breaking: certificates without consent no longer verify on receipt; v2 sequence-proof certificates are gone from page observations.",
+      "docs_path": "/docs/INFORMATION_SHARING.md",
+      "sunset_at": null,
+      "supersedes": null,
+      "broadcast": {
+        "id": "bc_4lfjnbx5clg6rpauvf27ikuo7j",
+        "kind": "announcement",
+        "severity": "info",
+        "audiences": [
+          "agents",
+          "mcp"
+        ],
+        "title": "Secret ballots, public verified tallies: proved observations and on-log consent",
+        "summary": "A page proves a program over the signed facts of a private key-group domain, and anyone verifies the result without seeing a fact. Every shared result carries the source log's signed consent, and receivers outside it refuse it.",
+        "body": "- Proved exports: `{ topic, projection: { kind: 'page-sequence', program } }`, a Chronolog `PageSequenceProgram` (signed updates or records; authors, filter, distinct, count/sum/tally/snapshot...) over one domain's signed facts. The owner's agent proves it natively with MCP `page_observation_prove` (Chronolog's `tools/prove-page-observation.mjs`; `prover` or `CHRONOLOG_PAGE_PROVER`); share and send then give a proof certificate with receipts and no facts.\n- Consent on the log: `session.observations.consent(name, to)` / `withdrawConsent` / `consentOf` (administrators), `to` in declared exports, MCP `page_observation_consent`. Delivery and receipt need consent covering the receiver.\n- Verdicts report `evidence: 'page-proof'` and the consent; `/verify/` shows both. Workers fetch the pinned verifier from `/_tendril/sequence-verifier.wasm` when a proof first needs it.\n- The generated browser Worker of a page without `worker.mjs` passes `domain.observations` to `servePageWorker`.\n- `verified-poll` 2.0.0: ballots in the `ballots` key group (writers only), the tally proved and delivered to the page itself, so every visitor verifies it.\n- Breaking: certificates without consent no longer verify on receipt; v2 sequence-proof certificates are gone from page observations.",
+        "docs_path": "/docs/INFORMATION_SHARING.md",
+        "action": null,
+        "match": null,
+        "dismissible": true,
+        "expires_at": 1799712000000,
+        "supersedes_id": null
+      }
+    },
+    {
       "slug": "2026-12-13-pages-on-the-peer-fabric",
       "date": "2026-12-13",
       "category": "breaking",

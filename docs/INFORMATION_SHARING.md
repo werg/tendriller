@@ -3,8 +3,10 @@
 A Tendril can use a result computed from another page's log without trusting that page's
 devices, its host or any service to compute it. The receiving device checks the result itself: it
 re-folds the signed facts the result came from with the source page's own programs (replay), or it
-checks a sequence proof with a pinned verifier. Anyone can check a shared result the same way in a
-browser, with no account, at the service's static verifier (`/verify/`).
+checks a zero-knowledge proof over those signed facts with a pinned verifier, without seeing them
+(proof). Every shared result carries the source log's signed consent to share it with the receiver.
+Anyone can check a shared result the same way in a browser, with no account, at the service's static
+verifier (`/verify/`).
 
 This is Chronolog's page-log observation protocol (`docs/PAGE_OBSERVATIONS.md` in Chronolog), served
 by every page owner (the browser Worker and the agent's native page) as `observations.*` and
@@ -14,16 +16,23 @@ by every page owner (the browser Worker and the agent's native page) as `observa
 ## The pieces
 
 - **Export**: a named projection of one topic of the page, either the topic program's answer to a
-  query (`{ topic, query }`) or the topic state at a JSON path (`{ topic, path }`). An export is
-  configuration of the device that shares it; a page declares its exports so every device that
-  opens it defines them.
+  query (`{ topic, query }`), the topic state at a JSON path (`{ topic, path }`), or a page program
+  over the signed facts of the topic's domain (`{ topic, projection: { kind: 'page-sequence', program } }`),
+  which is shared only with a proof. An export is configuration of the device that shares it; a page
+  declares its exports so every device that opens it defines them.
+- **Consent**: the source page's signed declaration, on its log, that an export may go to some pages
+  (`to`: page log ids, or `*` for anyone). Only an administrator writes it (the outbox program's
+  `consent` command); every certificate links a replay of it, and receivers refuse a result whose
+  consent does not cover them, names another export, or was withdrawn.
 - **Packet**: a certificate and every node needed to check it (`chronolog-page-observation-packet/v1`,
   JSON text). A replay certificate names the source log, its domain, the projection, the result and
   the exact set of signed facts it covers (the authority domain plus the observed domain, in authored
   order). The packet carries the log's genesis, those facts and the programs. A proof certificate
-  carries ML-DSA authentication and projection receipts instead of facts.
+  carries the page-fact authentication and projection receipts, the program and the covered fact
+  ids' commitment instead of facts, and the consent's replay certificate (its consent facts only).
 - **Outbox**: a topic of a public page (`chronolog.outbox`, bound by an administrator) where the page
-  writes one delivery fact per target page: `{ to, name, certificate }`. The packet's nodes are
+  writes one delivery fact per target page (`{ to, name, certificate }`, refused unless the export's
+  consent covers `to`) and its consents. The packet's nodes are
   public content of the page log, so any reader of the page can fetch them.
 - **Connection**: what a receiving page expects of a source under a local name: the source log id,
   its domain (`app`, a page's own topics, by default) and the projection, plus the source page's
@@ -39,7 +48,8 @@ by every page owner (the browser Worker and the agent's native page) as `observa
 ```js
 // domain.mjs
 export const observations = {
-  exports: [{ name: 'tally', topic: 'poll', query: { query: 'tally', arguments: null } }],
+  // `to`: the log's signed consent, written by the first administrator device that opens the page
+  exports: [{ name: 'tally', topic: 'poll', query: { query: 'tally', arguments: null }, to: '*' }],
   outbox: true, // a public page: its administrator installs the outbox in the page's public domain
   connections: [{ name: 'other-poll', source: '<64-hex log id>', page: 'https://<other page>/', topic: 'poll', query: { query: 'tally', arguments: null } }],
 };
@@ -49,9 +59,9 @@ servePageWorker({ definition, imports, topics, observations });
 export const openPage = context => openNativePage(context, { definition, imports, topics, observations });
 ```
 
-A declarative page without its own `agent.mjs` takes `observations` from `domain.mjs` or `tendril.json`
-`"observations"` in the agent program; its generated browser Worker does not, so its page code calls
-`session.observations.connect(...)` itself when its devices should show a result.
+A declarative page without its own `worker.mjs` or `agent.mjs` takes `observations` from `domain.mjs`
+(or `tendril.json` `"observations"` in the agent program): its generated browser Worker passes
+`domain.observations` to `servePageWorker`.
 
 ## Use it from a page
 
@@ -60,6 +70,7 @@ import { mountObservation, downloadObservation, verifierUrl } from '@tendriller/
 
 // Share: a packet anyone can verify, and a delivery to another page through this page's outbox
 const shared = await session.observations.share('tally');        // { certificate, source, result, packet }
+await session.observations.consent('tally', ['<target page log id>']); // administrators; or `to` in the declaration
 await session.outbox.send('tally', '<target page log id>');      // administrators and writers
 await downloadObservation(session, 'tally');                     // saves tally.observation.json
 
@@ -73,9 +84,10 @@ await session.observations.verify(packetText);
 await session.observations.receive(packetText);
 ```
 
-The [verified-poll template](tutorial/templates/verified-poll/domain.mjs) puts this together: one ballot per
-voter on a public page log, the tally as an export, delivery to other pages, following other polls,
-and a link to the static verifier.
+The [verified-poll template](tutorial/templates/verified-poll/domain.mjs) puts this together with proofs:
+a public question, ballots in a key group only the poll's writers hold, the tally as a proved export
+consented to anyone, delivered through the page's outbox to the page itself so every visitor's device
+verifies it without seeing a ballot, following other polls, and a link to the static verifier.
 
 ## Following is peer to peer over page logs
 
@@ -89,22 +101,26 @@ own service sees nothing of it.
 
 A private page has no public domain, so it has no outbox and cannot be followed. It shares packets
 directly: `observations.share(name)` on a device that holds the domain, carried by any channel
-(a download, an MCP result, a message), and `observations.receive(packet)` on the other side.
+(a download, an MCP result, a message), and `observations.receive(packet)` on the other side. A
+public page with private key-group domains shares their proved exports through its outbox: the
+proof certificate discloses no fact.
 
 ## The static verifier
 
 `<service>/verify/` is a static page (`verifier/`, built into `server/public/verify/`). A visitor pastes
 or opens a packet; the browser re-folds a replay certificate's facts in a QuickJS sandbox, or checks a
 proof with the pinned sequence verifier WASM served beside the page (its hash is checked against
-`SEQUENCE_VERIFIER_CAS_REF` before use), and shows the source log, the coverage and the result. Its
+`SEQUENCE_VERIFIER_CAS_REF` before use), and shows the source log, the coverage, the consent and the
+result. Its
 Content-Security-Policy lets it fetch only its own files: nothing pasted leaves the browser, and the
 service verifies nothing on anyone's behalf. Programs use `verifyPageObservation` from
 `@chronolog/peer-session/proofs` for the same check.
 
 ## Agents
 
-The MCP tools `page_observations`, `page_observation_export`, `page_observation_share` (with `to`, a
-delivery through the outbox), `page_observation_verify` (`keep: true` keeps it as evidence) and
+The MCP tools `page_observations`, `page_observation_export` (`program` for a proved export),
+`page_observation_consent`, `page_observation_prove`, `page_observation_share` (with `to`, a delivery
+through the outbox), `page_observation_verify` (`keep: true` keeps it as evidence) and
 `page_observation_connect` call the same owner extensions on the agent's own device.
 
 ## What a verified result establishes, and what it does not
@@ -114,10 +130,12 @@ delivery through the outbox), `page_observation_verify` (`keep: true` keeps it a
   author time, and the fold is recomputed here.
 - It does not establish that the source has no later facts. Coverage is exact; a newer certificate
   that covers more supersedes an older one on each device that has seen both.
-- It does not establish that the source consented to a recipient: exports are local configuration,
-  not an on-log disclosure policy.
+- It establishes that the source log's administrator consented, on the log, to share this export
+  with the receiver. A packet carried by another channel still reaches whoever holds it; consent
+  says whom the source meant, and receivers outside it refuse the result.
 - Replay discloses the facts it covers. A packet of a private domain carries that domain's inner
-  facts in the clear to whoever holds it, so the outbox refuses to publish one.
+  facts in the clear to whoever holds it, so the outbox refuses to publish one; prove the export
+  instead.
 - Authority positions are author times. The live page fold on the current pin orders authority by
   receipt time, so in rare edge cases (a grant and a use written in the same instant from two
   devices) a certificate and the live view can differ until Chronolog's authored-order authority
@@ -126,14 +144,26 @@ delivery through the outbox), `page_observation_verify` (`keep: true` keeps it a
 
 ## Proofs
 
-Sequence proofs (`risc0-sequence/v1`) verify through the pinned verifier, in Node and in the browser.
-Chronolog's current guests prove statements about its earlier operation format, not page facts, so a
-page cannot prove its own results yet: replay is the evidence pages use. A proof certificate whose
-source the existing guests cover verifies on any page that holds the verifier and at `/verify/`.
-Proving stays an explicit, owner-run native job (`tools/prove-sequence.mjs` in Chronolog); a session
-never proves on its own, and an owner attaches receipts it proved (`app.observations.attachProof`).
-A secret ballot or a private tally needs a page-fact guest pair, a re-pinned verifier and fresh
-receipts; see Chronolog's `docs/PAGE_OBSERVATIONS.md` for that requirement.
+A proved export is a page program (Chronolog's `PageSequenceProgram`: the `signed-updates` or
+`records` profile, an optional author set, a filter, a `distinct` key and an output such as `count`,
+`sum`, `tally` or `snapshot`) over the signed facts of one domain in authored order. Chronolog's
+page-fact guests prove two statements: these facts carry valid ML-DSA signatures of their authors for
+this log and label (authentication), and the program gives this output over exactly them
+(projection). Receivers check both receipts with the pinned verifier: Workers fetch it from their
+page host (`/_tendril/sequence-verifier.wasm`), agents read it from the pinned package, and the
+session refuses bytes other than the pinned ones.
+
+Proving is an explicit, owner-run native job (RISC Zero; minutes, several GiB of memory); a session
+never proves on its own. The owner's agent runs `page_observation_prove`: it reads the export's facts
+on its own device (`observations.witnesses`), runs Chronolog's `tools/prove-page-observation.mjs`
+(`prover`, or `CHRONOLOG_PAGE_PROVER`, in a Chronolog checkout with built proof artifacts), deletes
+the facts and traces, verifies the receipts and attaches them (`observations.attachProof`). After
+that, `share` and `send` give the proof certificate.
+
+What a proof does not establish: that the source's topic programs accepted each covered fact (the
+program sees signed facts, not the fold's verdicts), or that each author held a role at its author
+time; restrict `authors` or design the program so a signature is enough. Members of a key group can
+read each other's facts; a proof hides them from everyone else.
 
 ## Home links
 

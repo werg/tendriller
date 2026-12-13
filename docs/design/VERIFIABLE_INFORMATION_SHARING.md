@@ -54,20 +54,21 @@ seen; newer evidence supersedes older evidence on each device.
 | Knowledge | Per-device evidence, union per source domain, `verified` / `behind` / `incomparable` / `pending` / `conflict` | Same tests; a device that first sees an older certificate moves to the newer one |
 | Outbox and follow | Outbox program bound in a public domain; follower reads the source with a throwaway key, credentials omitted; incremental refold of a new suffix | Chronolog follow test; Tendriller `scripts/test/log-observations.test.mjs` with two page hosts |
 | Page session | `observations.*` and `outbox.*` owner extensions; `session.observations` / `session.outbox`; declarations applied on open; reopen re-verifies and resumes following | Tendriller `scripts/test/log-observations.test.mjs` |
-| Proof verification | `risc0-sequence/v1` certificates through the pinned verifier WASM in Node and browser | Chronolog `page-observation-proof.test.ts` (checked-in receipts: outsider verify, rebinding rejected, page receive); `/verify/` checked in Chromium under its CSP |
+| Proof verification | `page-proof/v1` certificates (`risc0-page/v1`: page-fact authentication and projection receipts) through the pinned verifier WASM in Node and browser | Chronolog `page-observation-proof.test.ts` (checked-in receipts of a real page's key-group ballots: outsider verify with no fact bytes, tampering and rebinding rejected, attach/consent/deliver/receive end to end); `/verify/` not yet re-checked in a browser for page proofs |
+| Consent | Outbox `consent`/`withdraw` (administrator only); every certificate links a replay of it; receive and send require it to cover the receiver | Chronolog `log-observations.test.ts` (unconsented, other recipients, voter-written and forged consent refused) |
 | Outsider verifier | Static `/verify/`; replay in a QuickJS sandbox, proof with the pinned verifier; fetches only its own files | Chromium check against replay, forged and proof packets |
-| Agents | MCP `page_observations`, `page_observation_export`, `page_observation_share`, `page_observation_verify`, `page_observation_connect` | `tools/cli/test/mcp-stdio.test.mjs` |
-| Example | `verified-poll` template | Its tally export verifies in `scripts/test/log-observations.test.mjs` |
+| Agents | MCP `page_observations`, `page_observation_export`, `page_observation_consent`, `page_observation_prove`, `page_observation_share`, `page_observation_verify`, `page_observation_connect` | `tools/cli/test/mcp-stdio.test.mjs` |
+| Example | `verified-poll` template: key-group ballots, proved tally delivered to the page itself | `scripts/test/log-observations.test.mjs` (consent declared, witnesses, share refused without a proof; proving itself not run in tests) |
 
 ## What is not
 
-- **Page-fact proofs.** Chronolog's sequence guests parse its earlier operation format (signature
-  domain, source hash and ordering differ from page facts). A page-fact authentication guest, a
-  projection guest for the `records` profile, a re-pinned verifier and fresh receipts are needed
-  before a page can prove a result without disclosing its facts (a secret ballot, a private tally).
-  Chronolog's own qualification of the existing guest images is also outstanding.
-- **On-log disclosure policy.** A source does not yet bind which recipients an export is for; an
-  exports topic whose state the same replay proves is the planned form.
+- **Fold-checked proofs.** The page-fact guests prove a declarative program over signed facts, not
+  the topic program's fold: a proof does not show that the topic program accepted each fact, nor
+  that its author held a role at its author time (`authors` restricts keys, unbound to the authority
+  domain). The `records` profile has no positive end-to-end test yet. Chronolog's qualification of
+  the page images is outstanding.
+- **Proving in the browser.** Proving is a native owner-run job (RISC Zero, minutes, several GiB);
+  a page without an agent cannot prove its exports.
 - **Completeness.** A certificate says nothing about facts after its coverage. Chronolog's anchor
   statements and final cut can add a `cut` to certificates once they land.
 - **Authority order.** Certificates check authority at author time. The live page fold on the current
@@ -79,8 +80,7 @@ seen; newer evidence supersedes older evidence on each device.
 
 ## Roadmap
 
-1. Page-fact guest pair and verifier re-pin in Chronolog, generated from the same fold semantics, with
-   differential tests against replay; then `evidence: 'proof'` for page exports.
-2. On-log exports (`$exports`-style topic) so a receiver checks the source's consent.
+1. Bind proved programs to the authority domain (role at author time) and to the topic fold.
+2. Scheduled proving by the owner's agent when a proved export's domain changes.
 3. Anchored certificates (`cut: { throughMs, anchors }`) for completeness claims.
 4. Packet pages and resumable verification for large domains.
