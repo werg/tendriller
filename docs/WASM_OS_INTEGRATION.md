@@ -113,7 +113,7 @@ On a public page with the new shell and `tendril-build`, run `chronolog preview 
 
 The owner checks the manifest, file sizes, hashes, release tree, visibility and default route before publication. A changed tree requires a fresh review. A release uses the existing log signer and asset route. Private pages use the encrypted workspace workflow.
 
-The bundled preview reader in `session/wasm-os-preview.mjs` comes from `@chronolog/wasm-os/src/preview.mjs` in [the companion pull request](https://github.com/werg/chronolog-os/pull/5). Refresh it with the bundled Commons shell when updating that protocol.
+The preview reader is `@chronolog/wasm-os/preview` from the pinned Chronolog OS package; `@tendriller/core` bundles it at build time, so SDK consumers need not install the OS runtime.
 
 ## Inspect processes
 
