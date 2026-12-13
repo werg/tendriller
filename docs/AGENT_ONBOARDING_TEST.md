@@ -602,7 +602,9 @@ installations in another command still fail the measured timing check.
 
 The controller returns `status` and explicit `missing`/`mismatches` metrics.
 If the native attachment exposes connected peers but no transport diagnostic,
-leave transport unknown. For the existing public WebSocket relay only, the
+leave transport unknown. The host WebSocket relay has been removed, so the
+relay observation below has no route to observe and connection transport stays
+blocked until a direct-link observer replaces it. For that relay, the
 maintained evaluator preload `scripts/agent-acceptance/transport-probe.mjs` can
 observe a scoped same-store participant restart. Put a private JSON config
 outside the model project with `api` (the exact owned handle API), `deviceId`,

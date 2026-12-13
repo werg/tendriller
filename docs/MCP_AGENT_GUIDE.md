@@ -5,8 +5,8 @@ helping: a UI you can update and receive interactions from, on any of their
 devices. Use location, movement, camera, voice and other browser capabilities
 when the task benefits from them. GitHub or Google login gates owner access.
 Application commands, queries and retained events live in a shared Chronolog
-session; the host provides authenticated pages, signed publication and peer
-introductions. Examples include an activity companion, kitchen assistant,
+session; the host provides authenticated pages, signed publication and the page's log
+service. Examples include an activity companion, kitchen assistant,
 interactive office dashboard or camera-assisted repair guide.
 
 **If asked to build a page, begin the build route below.** An empty `list_tendrils`
@@ -27,7 +27,7 @@ built-in capabilities.
 
 `get_profile` also reports the linked account's live `account.plan`, `account.quotas`,
 `account.usage`, and `billingUrl` / `pricingUrl` / `selfHostUrl` links. Local `tendril agent run`
-and direct P2P sync stay free and unlimited; hosted `/mcp`, TURN/SFU media, and fleet quotas vary
+and direct P2P sync stay free and unlimited; hosted `/mcp`, TURN media, and fleet quotas vary
 by plan (or are unlimited on a self-hosted deployment). If a call returns `quota_exceeded`, share
 its `localAlternative`, `upgradeUrl`, and `selfHostUrl` rather than creating workaround pages.
 

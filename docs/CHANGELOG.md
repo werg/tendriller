@@ -26,6 +26,23 @@ If you open an app workspace that has not been touched recently (or whose instal
 
 ## Entries
 
+<a id="2026-12-13-host-peer-stack-removed"></a>
+
+### 2026-12-13 · [Breaking] The host's peer stack, WebSocket relay and SFU are gone; peers/ice stays
+
+Core `0.3.0-rc.17` · Slug `2026-12-13-host-peer-stack-removed` · Agent broadcast `upgrade/urgent`
+
+Pages already reach each other through the page log and Chronolog direct links. The host no longer serves discovery, invitations, SDP rendezvous, the WebSocket packet relay or the Cloudflare SFU, and the SDK drops the clients for them. POST _tendril/peers/ice is the one peer route left.
+
+Breaking for agents, kits and self-hosters:
+- Removed routes: `peers/bootstrap`, `peers/discovery`, `peers/discovery/watch`, `peers/invite`, `peers/invitations`, `peers/rendezvous`, `peers/relay` and `peers/sfu/*`. They answer 404. The agent hub accepts only `setup/watch`.
+- Removed from `@tendriller/core`: the `./peers` export, the page client's `peers` property, and the `discovery`, `discovery-watch`, `introductions`, `invitations`, `relay` and `transport-policy` modules. The page runtime has no `host.peers`, and the page configuration has no `peerBootstrap`.
+- `peers/ice` answers `{ iceServers, turnEnabled, mediaQuota }` without the SFU fields. Self-hosters can drop the `CF_REALTIME_APP_ID` and `CF_REALTIME_API_TOKEN` secrets; TURN still uses `CF_TURN_KEY_ID` and `CF_TURN_API_TOKEN`.
+- `@tendriller/engine/testing` `createTestPage` no longer has rendezvous, discovery, invitation or relay sockets, and `hostTraffic` counts only HTTP requests and body bytes.
+- Removed kit helpers with no users: `device-groups`, `mobile-media`, `rust-starter`, `allowances`, `data-feed`, `view-bindings`, `multi-page` and `media/sfu-transport`. Call presence frames must carry `everyMs`, and room events no longer translate older message kinds.
+
+Reference: [/docs/PEER_CONNECTIONS.md](https://tendriller.dev/docs/PEER_CONNECTIONS.md)
+
 <a id="2026-12-10-lazy-builtins"></a>
 
 ### 2026-12-10 · [Breaking] SQL and the Linux machine load when a page needs them, with a loading line

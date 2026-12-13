@@ -60,7 +60,7 @@ One Tendriller page can expose multiple URL-addressable views (**facets**) over 
 }
 ```
 
-Optional `defaultFor` rules (`device:<id>`, `participant:<id>`, `role:<r>+form:<f>`, `role:<r>`, `form:<f>`) and per-facet `roles` let one page route different participants, roles, or form factors to dedicated views automatically; see [Dedicated UIs per participant, role, or device](#dedicated-uis-per-participant-role-or-device-facets) for invite-link target views and live Chronolog view bindings (`shared/helpers/view-bindings.mjs`). When participants need genuinely separate UI codebases or independent personal UI evolution over the same Chronolog state (for example, preparing a `supervisor` overview branch before inviting a supervisor, or giving each collaborator a personal agent-editable branch with read/write ACLs), use **Published Branch Views** (`P~<branch>/`, `window.tendril.identity.branch`, `sessionBranch()`, `mountBranchSwitcher` from `@tendriller/kit`; see [Self-hosted source & Published Branch Views](SELF_HOSTED_SOURCE.md#4-published-branch-views-pbranch-participant-routing--branch-acls)).
+Optional `defaultFor` rules (`device:<id>`, `participant:<id>`, `role:<r>+form:<f>`, `role:<r>`, `form:<f>`) and per-facet `roles` let one page route different participants, roles, or form factors to dedicated views automatically; see [Dedicated UIs per participant, role, or device](#dedicated-uis-per-participant-role-or-device-facets) for invite-link target views. When participants need genuinely separate UI codebases or independent personal UI evolution over the same Chronolog state (for example, preparing a `supervisor` overview branch before inviting a supervisor, or giving each collaborator a personal agent-editable branch with read/write ACLs), use **Published Branch Views** (`P~<branch>/`, `window.tendril.identity.branch`, `sessionBranch()`, `mountBranchSwitcher` from `@tendriller/kit`; see [Self-hosted source & Published Branch Views](SELF_HOSTED_SOURCE.md#4-published-branch-views-pbranch-participant-routing--branch-acls)).
 
 ### 2. Write a facet or slot module (`facets/stage.mjs`)
 
@@ -432,44 +432,30 @@ History admission (closing author time behind a signed frontier or quorum) is no
 
 Camera/file preview and analysis are separate stages. Keep explicit consent before sharing content with a named inference provider, permit cancellation, and let the person edit suggestions before a declared domain command. Missing agents disable only their tools/analysis. Session signals are disposable previews/progress; they do not persist domain state or establish exclusivity. Provisional claims are not authority for irreversible effects. See [reviewed input](AI_INPUT.md), [sensors](SENSORS.md), [signals](APPLICATION_SIGNALS.md), and optional `shared/ui/`/`shared/media/` modules.
 
-## Full-duplex dashboards and data feeds
+## Full-duplex dashboards
 
 For dashboards where an agent runs on a cloud server or home server and the user
 opens the page on a phone, tablet or laptop, compose `shared/ui/dashboard.mjs`,
-`shared/helpers/data-feed.mjs`, `shared/ui/chat-session.mjs`, and `shared/helpers/dev-telemetry.mjs`:
+`shared/ui/chat-session.mjs` and `shared/helpers/dev-telemetry.mjs`. Live readings
+travel as signals ([Live application signals](APPLICATION_SIGNALS.md)); on-demand or
+larger answers use `shared/helpers/signal-request.mjs`.
 
 ```js
-// Agent program (secrets & local API access stay strictly native; optional for ordinary browser Save):
-import { serveDataFeeds } from '@tendriller/kit/helpers/data-feed';
-const feeds = serveDataFeeds(session, {
-  cpu: { pollMs: 5_000, fetch: async () => readHostMetrics() },
-  orders: { maxAgeMs: 10_000, fetch: async (query) => fetchPrivateApi(query) },
-});
-
-// Browser page:
-import { useDataFeed } from '@tendriller/kit/helpers/data-feed';
-import { mountDashboardShell, mountMetricCard, mountFeedbackCard } from '@tendriller/kit/ui/dashboard';
+import { mountDashboardShell, mountMetricCard } from '@tendriller/kit/ui/dashboard';
 import { mountDevTelemetry } from '@tendriller/kit/helpers/dev-telemetry';
 
-const shell = mountDashboardShell(document.querySelector('#app'), {
-  title: 'Home Server', session,
-  onRefresh: () => cpuFeed.refresh(),
-});
+const shell = mountDashboardShell(document.querySelector('#app'), { title: 'Home Server', session });
 const cpuCard = mountMetricCard(shell.grid, {
   title: 'CPU Load', unit: '%',
   onAskAgent: ({ title, latest }) => { chat.setContext({ label: title, data: latest }); chat.open(); },
 });
-const cpuFeed = useDataFeed(session, {
-  peer: configuration.nativeDeviceId, feed: 'cpu',
-  onUpdate: state => state.data && cpuCard.update({ value: state.data.pct, fetchedAtMs: state.fetchedAtMs }),
-});
+for await (const reading of session.signals.subscribe({ topics: ['metrics/cpu'], mode: 'latest', signal })) {
+  cpuCard.update({ value: reading.payload.pct, fetchedAtMs: reading.payload.atMs });
+}
 const telemetry = mountDevTelemetry({ session, runtime: window.tendril });
 ```
 
-`serveDataFeeds` polls only while a peer is connected, skips unchanged snapshots,
-caches in RAM, broadcasts deltas over `session.signals` (`feed/<name>`), and serves
-on-demand or large (>10 KiB, up to 4 MiB) pulls via `shared/helpers/signal-request.mjs`—all
-with **zero durable Chronolog writes**. Reserve Chronolog commands for durable user
+Signals carry **zero durable Chronolog writes**. Reserve Chronolog commands for durable user
 decisions, chat turns, and retained observations.
 
 These are optional presentation/live-signal consumers, not a second persistence framework. Bind them to current coherent snapshots and explicitly approved agent scopes. No agent program is necessary for independent browser authoring.
@@ -483,7 +469,7 @@ For video/audio calls, screen sharing, or low-latency binary streams (`app:*` Da
 // continuous on-device per-person captions, and explicit agent audio consent.
 import { mountCallRoom } from '@tendriller/kit/ui/call-room';
 const ui = await mountCallRoom({
-  runtime: window.tendril, session, attachment, peers: window.tendril.host.peers,
+  runtime: window.tendril, session, attachment,
   container: document.querySelector('#call-root'),
   transcription: 'model', persistTranscript: false, agentAudio: 'ask',
 });
@@ -527,7 +513,7 @@ const { text } = await transcribeAudio(window.tendril, audioFile, { language: 'e
 
 ## Dedicated UIs per participant, role, or device (facets)
 
-Publish multiple view modules over one Chronolog session with `facets.json` and `tendril.publication.mountFacets(...)`. Combine declarative `defaultFor` rules (role, form factor, participant, device), invite-link target views (`POST _tendril/links` with `view` or Share & invite → Target view), and optional Chronolog view bindings from `shared/helpers/view-bindings.mjs`:
+Publish multiple view modules over one Chronolog session with `facets.json` and `tendril.publication.mountFacets(...)`. Combine declarative `defaultFor` rules (role, form factor, participant, device), invite-link target views (`POST _tendril/links` with `view` or Share & invite → Target view):
 
 ```json
 {
@@ -547,20 +533,10 @@ Publish multiple view modules over one Chronolog session with `facets.json` and 
 ```
 
 ```js
-import { createViewBindingSource } from '@tendriller/kit/helpers/view-bindings';
-
-const bindings = createViewBindingSource(session, {
-  deviceId: session.status.deviceId,
-  participantId: session.status.accountId,
-  role: window.tendril.identity.role,
-});
-
 const facets = await window.tendril.publication.mountFacets(document.querySelector('#app'), {
-  bindings,
   deviceId: session.status.deviceId,
   participantId: session.status.accountId,
   context: { session },
 });
-// Render switcher tabs from facets.visible() so role-scoped facets stay clean;
-// any remote setViewBinding() Chronolog event hot-swaps the mounted view live.
+// Render switcher tabs from facets.visible() so role-scoped facets stay clean.
 ```
