@@ -132,7 +132,17 @@ export function createProcOutbox({ storage, key, scope, pid, author, lookup, ret
     onSettled({ id: entry.task.id, status, affected, ordered: entry.task.intent.ordered,
       reason: inspection?.materialized?.rejectionCode ?? null });
   };
-  let running;
+  // inspect() reads a local snapshot. On an otherwise quiet pushed log
+  // only an explicit finality waiter schedules a pull past the watermark.
+  // Follow one receipt per journal. The session coalesces its sync work.
+  // Always re-inspect before changing the journal, including after a timeout.
+  let running, following;
+  function follow(ref) {
+    if (following || typeof ref.finalized !== 'function') return;
+    following = Promise.resolve().then(() => ref.finalized()).catch(() => {
+      // The next recovery pass checks the original operation again.
+    }).finally(() => { following = undefined; });
+  }
   const observe = async entry => {
     if (!entry) return null;
     const { task } = entry;
@@ -143,8 +153,10 @@ export function createProcOutbox({ storage, key, scope, pid, author, lookup, ret
     if (status === 'unknown') throw Error('Process receipt scope mismatch.');
     if (['accepted', 'rejected', 'excluded', 'conflicted'].includes(status)) {
       settle(entry, status, inspection);
-    } else if (entry.phase !== 'stored') {
-      set(task.id, { phase: 'stored', task: operation({ ...task, intent: { pid, ordered: task.intent.ordered } }) });
+    } else {
+      follow(ref);
+      if (entry.phase !== 'stored')
+        set(task.id, { phase: 'stored', task: operation({ ...task, intent: { pid, ordered: task.intent.ordered } }) });
     }
     return { status, inspection };
   };
@@ -233,6 +245,21 @@ function validSubmission(task) {
       }
       return topic === 'procs' && input.arguments?.pid === pid && ['deliver', 'resize', 'signal'].includes(command);
     });
+}
+
+// Process permissions apply after the log admits a command. Its "writers"
+// rule excludes guests even on a public writable topic. Only open interactive
+// input and its compute step to the admitted audience of a shared window.
+export function roomProcessPermissions(guests, rules = {
+  compute:'writers', deliver:'writers', signal:'writers', fork:'writers',
+}) {
+  const permissions = {...rules};
+  if (['anyone','signed-in'].includes(guests?.who) &&
+      (guests.topics === null || Array.isArray(guests.topics) && guests.topics.includes('procs'))) {
+    for (const action of ['compute','deliver'])
+      if (permissions[action] === 'writers') permissions[action] = 'anyone';
+  }
+  return permissions;
 }
 
 // A process and its initial window have one fate. A domain mismatch cannot

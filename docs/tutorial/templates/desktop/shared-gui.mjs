@@ -54,7 +54,7 @@ export function sharedGui({
       throw error;
     }
   }
-  function mount(body, win, status) {
+  function mount(body, win, status, setFork = () => {}) {
     const lifetime=new AbortController();
     let simulation,
       advancing = false,
@@ -232,6 +232,7 @@ export function sharedGui({
             record,
             onPoint,
             fork,
+            setFork,
           });
           controller = simulation;
         } else simulation.update(latest);
@@ -273,7 +274,7 @@ export function sharedGui({
         );
       controller = mountLocalApp(
         body,
-        { app, saves, branch, lab:trials?.(win),refresh() {}, fork, shared: true, canWrite, recovery:() => recovery,
+        { app, saves, branch, lab:trials?.(win),refresh() {}, fork, setFork, shared: true, canWrite, recovery:() => recovery,
           tour: !head && opening?.tour },
         () => focus(latest),
         onPoint

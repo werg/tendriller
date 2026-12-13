@@ -673,3 +673,16 @@ test("peer-recovered assets are served only for a SHA-256 declared by a retained
   assert.equal(recovered.headers.get("X-Tendril-Source"), "p2p");
   assert.equal(await recovered.text(), "app-1");
 });
+
+test("the offline save waits for an actual SQL request before retaining its Wasm", async () => {
+  const page = release("1"), path = "assets/sqlite-cas-ABCDEF.wasm";
+  const url = page.publication.base + path;
+  page.publication.assets.push({path,sha256:sha("sql"),type:"application/wasm"});
+  page.resources.set(url, () => new Response("sql", {headers:{"Content-Type":"application/wasm"}}));
+  const net = network(page), sw = await worker(net);
+  await sw.install(); await sw.announce("a",page.publication);
+  assert.equal(net.calls.includes(url),false);
+  assert.equal(await (await sw.request(url,"a")).text(),"sql");
+  net.online=false;
+  assert.equal(await (await sw.request(url,"a")).text(),"sql");
+});

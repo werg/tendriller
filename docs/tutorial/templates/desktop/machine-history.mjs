@@ -43,7 +43,7 @@ export function mountMachineHistory({read, forkProc, canWrite, demo}) {
   const stat = (name,value) => {
     const text = number.format(value);
     const el = $('stat-' + name);
-    if (el.textContent !== text) el.textContent = text;
+    if (el && el.textContent !== text) el.textContent = text;
   };
 
   function capture() {
@@ -91,8 +91,8 @@ export function mountMachineHistory({read, forkProc, canWrite, demo}) {
     frames.push(frame);
     byteCount += bytes;
     while (frames.length > 120 || (frames.length > 1 && byteCount > 16*1024*1024)) byteCount -= frames.shift().bytes;
-    $('stat-moments').textContent = number.format(frames.length);
-    $('open-machine').disabled = $('show-machine').disabled = false;
+    $('open-machine').disabled = false;
+    $('open-machine').title = `Timeline · ${number.format(frames.length)} recent changes`;
     if (dialog.open) {
       if (!selected) show();
       else $('machine-live').textContent = 'Live · +' + (serial-selected.serial);
@@ -267,7 +267,7 @@ export function mountMachineHistory({read, forkProc, canWrite, demo}) {
     inspect(item);
   }
   function live() { stop(); pinned = selected = chosen = null; show(); }
-  for (const id of ['open-machine','show-machine']) $(id).onclick = () => { dialog.showModal(); live(); };
+  $('open-machine').onclick = () => { dialog.showModal(); live(); };
   $('machine-close').onclick = () => dialog.close();
   dialog.onclose = () => { stop(); clearPreview(); pinned = selected = chosen = null; };
   range.oninput = () => {stop();select(Number(range.value));};

@@ -347,3 +347,21 @@ test('high trust keeps remote changes outside a later edit and refuses ambiguous
   other.project.piskel.width=3;
   assert.match((await merge()).conflicts[0],/geometry changed/);
 });
+
+test('desktop startup caches a bounded display index only and ignores corrupt storage', async () => {
+  const { desktopIndex, canWarm } = await import('../../docs/tutorial/templates/desktop/startup.mjs');
+  const storage=new Map();
+  const index=desktopIndex({getItem:key=>storage.get(key),setItem:(key,v)=>storage.set(key,v)});
+  index.record([{id:'first',title:'private project',kind:'terminal',secret:'data'},
+    {id:'second',kind:'gui',appName:'fifteen'},...Array(90).fill({kind:'terminal',id:'a'})]);
+  assert.equal(index.read().length,3);
+  assert.deepEqual(index.read()[0],{id:'first',label:'Terminal'});
+  assert.equal(index.read()[1].label,'Fifteen');
+  assert.doesNotMatch([...storage.values()].join(''),/private project|secret/);
+  storage.set([...storage.keys()][0],'{bad');
+  assert.deepEqual(index.read(),[]);
+  assert.equal(canWarm({size:512,visible:true,connection:{}}),true);
+  assert.equal(canWarm({size:512,visible:true,connection:{saveData:true}}),false);
+  assert.equal(canWarm({size:512,visible:false}),false);
+  assert.equal(canWarm({size:5000000,visible:true}),false);
+});

@@ -13,7 +13,6 @@ import { allPageBases, extractAuthoredBranding } from "./page-icon";
 import { MAX_FILES_PER_VERSION } from "./limits";
 import { isHtmlType, servedFileType } from "./mime";
 import { BOOT_HINTS_PATH, bootLinks, parseBootHints, runtimeBoot, type BootHints } from "./boot-hints";
-import { pageBuiltins } from "./log-builtins";
 import { viewerParanoiaNotice } from "./paranoid";
 import { assetResponse, etagMatches, immutableObject, type CacheContext } from "./immutable-cache";
 import type { Env } from "./env";
@@ -434,7 +433,7 @@ export function pinnedPublicationFile(t: Tendril, version: number, path: string,
   if (index.riskScore >= 5) return role === "owner" ? { document: true } : { restricted: true };
   const file = path === "" || path.endsWith("/") ? null : index.files.get(path) ?? null;
   if (!file || isHtmlType(file.type)) return path === "" || path.endsWith("/") || file ? { document: true } : { missing: true };
-  const branchPublic = !control || branchReadMode(control, index.branch) === 'all';
+  const branchPublic = t.db.get<boolean>('open_readers', false) && (!control || branchReadMode(control, index.branch) === 'all');
   return { file, finalized, branchPublic };
 }
 
@@ -444,7 +443,7 @@ export function pinnedPublicationFile(t: Tendril, version: number, path: string,
  * `pinnedPublicationFile`) instead of one page-object check per file. `null` when the version
  * has too many files for one grant (each file is then checked on its own).
  */
-export type PinnedGrant = { missing: true } | { restricted: true } | { branchForbidden: true } | { document: true } | { files: Record<string, VersionFile>; finalized: boolean; branchPublic?: boolean };
+export type PinnedGrant = { missing: true } | { restricted: true } | { branchForbidden: true } | { document: true } | { files: Record<string, VersionFile>; finalized: boolean; branchPublic: boolean };
 export const MAX_PINNED_GRANT_FILES = 4_000;
 
 export function pinnedPublicationGrant(t: Tendril, version: number, role: string, finalized = false,
@@ -459,7 +458,7 @@ export function pinnedPublicationGrant(t: Tendril, version: number, role: string
   if (index.files.size > MAX_PINNED_GRANT_FILES) return null;
   const files: Record<string, VersionFile> = {};
   for (const [path, file] of index.files) files[path] = file;
-  const branchPublic = !control || branchReadMode(control, index.branch) === 'all';
+  const branchPublic = t.db.get<boolean>('open_readers', false) && (!control || branchReadMode(control, index.branch) === 'all');
   return { files, finalized, branchPublic };
 }
 
@@ -471,7 +470,7 @@ export function resolvePinnedFile(grant: PinnedGrant, path: string):
   const file = Object.hasOwn(grant.files, path) ? grant.files[path]! : null;
   if (!file) return { missing: true };
   // An HTML file, like a directory, is answered by the full page path.
-  return isHtmlType(file.type) ? { document: true } : { file, finalized: grant.finalized, branchPublic: grant.branchPublic !== false };
+  return isHtmlType(file.type) ? { document: true } : { file, finalized: grant.finalized, branchPublic: grant.branchPublic === true };
 }
 
 export function listVersions(t: Tendril) {
@@ -682,9 +681,7 @@ export async function servePageFile(t: Tendril, req: Request, base: string, rest
   const pubManifest = publicationManifest(t, version, base);
   // The build's boot hints apply to the document they were computed for (the entry).
   const boot = index?.boot && index.boot.document === path ? index.boot : null;
-  // A page whose programs use SQL (or run a machine) compiles SQLite-CAS from the document too
-  const usedBuiltins = boot && Object.keys(boot.builtins ?? {}).length ? await pageBuiltins(t).catch(() => []) : [];
-  const runtimeBootHints = boot ? runtimeBoot(boot, usedBuiltins) : undefined;
+  const runtimeBootHints = boot ? runtimeBoot(boot) : undefined;
   const rasterIcon = rasterFavicon(t, base);
   const brand = branding();
   const rasterReq = iconRasterRequest(t, role);
@@ -711,8 +708,8 @@ export async function servePageFile(t: Tendril, req: Request, base: string, rest
   if (!paranoia) headers.set("ETag", htmlTag);
   // Only what the document itself certainly fetches first: the runtime, the first stylesheets
   // and the build's boot hints (configuration, the entry module graph, and the WASM the runtime
-  // compiles for the page Worker it starts). The Worker's own modules get none: a document
-  // preload never matches a Worker's module fetch, so it would be "preloaded but not used".
+  // compiles for the page Worker it starts). Worker dependencies can be prefetched for
+  // the HTTP cache without creating a document preload.
   const preloadLinks = [`<${pubManifest.runtime.base}tendril.js>; rel=preload; as=script`];
   let cssPreloads = 0;
   for (const asset of pubManifest.assets) {
@@ -727,7 +724,7 @@ export async function servePageFile(t: Tendril, req: Request, base: string, rest
   // seconds". Send `rel=modulepreload` to Firefox; keep `as=script; crossorigin` for Chromium/
   // Safari and Cloudflare 103 Early Hints (which drops `modulepreload`).
   const isFirefox = /\bFirefox\//i.test(req.headers.get("User-Agent") ?? "");
-  if (boot) preloadLinks.push(...bootLinks(boot, pubManifest.base, usedBuiltins, { modulePreload: isFirefox }));
+  if (boot) preloadLinks.push(...bootLinks(boot, pubManifest.base, { modulePreload: isFirefox }));
   headers.set("Link", preloadLinks.join(", "));
   if (!paranoia && etagMatches(req.headers.get("If-None-Match"), htmlTag)) return new Response(null, { status: 304, headers });
   const remembered = paranoia ? undefined : injectedHtml.get(t)?.get(htmlTag);
@@ -745,10 +742,9 @@ export async function servePageFile(t: Tendril, req: Request, base: string, rest
 }
 
 /**
- * The Worker's response for an authorized pinned publication file. The bytes come from the
- * named immutable byte cache keyed by page and content hash (`t/<page>/files/<sha256>`), so a
- * key never spans pages, and only the page's own authorization check (which resolved this
- * file from a retained, non-withdrawn version) can name it.
+ * The Worker's response for an authorized pinned publication file. Public source bytes
+ * share an edge cache entry by digest. Private source bytes use a page-scoped entry.
+ * Only the page's authorization check can resolve a file from a retained version.
  */
 export async function pinnedAssetResponse(env: Env, req: Request, pageId: string, version: number, file: VersionFile,
   context?: CacheContext, options?: { readonly isPublic?: boolean; readonly finalized?: boolean }): Promise<Response> {
@@ -766,7 +762,8 @@ export async function pinnedAssetResponse(env: Env, req: Request, pageId: string
   });
   if (etagMatches(req.headers.get("If-None-Match"), headers.get("ETag")!)) return new Response(null, { status: 304, headers });
   const obj = await immutableObject(env, `t/${pageId}/files/${file.hash}`, {
-    head: req.method === "HEAD", sha256: file.hash, expectedBytes: file.size, context });
+    head: req.method === "HEAD", sha256: file.hash, expectedBytes: file.size, context,
+    sharedPublicContent: options?.isPublic === true });
   if (!obj) return new Response("File content missing", { status: 500, headers: { "Cache-Control": "no-store" } });
   headers.set("Content-Length", String(file.size));
   return assetResponse(req, new Response(obj.body, { headers }));

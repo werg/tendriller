@@ -1,4 +1,3 @@
-import { inspectGuiPair } from './gui-experiments.mjs';
 import { probesAvailable, planAction, verifyAction, reconstruct, tilePath } from './app-actions.mjs';
 import { mountJournal } from './app-journal.mjs';
 import { createAppFrame } from './app-frame.mjs';
@@ -8,6 +7,7 @@ import { guiCheckpointFormat, guiSameCheckpoint } from '@tendriller/kit/helpers/
 export function mountLocalApp(body, win, focus, onPoint = () => {}) {
   const { app, saves, refresh, fork, source } = win;
   let branch = win.branch;
+  let onReady = win.onReady;
   let current = null, candidate = null, selected = branch.entries.length - 1;
   let busy = false, disposed = false, waiting = false, unsaved = false;
   let ready = false, manual = false, warning = '', advice = '', timeout, version = 0, interacted = false;
@@ -24,7 +24,6 @@ export function mountLocalApp(body, win, focus, onPoint = () => {}) {
       <input type="range" min="0" max="0" value="0" aria-label="Local history">
       <output></output>
       <button data-step="latest">Latest</button>
-      <button data-step="fork" title="Open a separate copy at this checkpoint">Fork here</button>
       <button data-step="undo" hidden>Undo my edit</button>
       <button data-step="recover" hidden>Open recovered copy</button>
     </div>
@@ -85,7 +84,13 @@ export function mountLocalApp(body, win, focus, onPoint = () => {}) {
     action('save').disabled = locked || !ready || readOnly;
     action('back').textContent = playing ? 'Stop' : '↶';
     action('back').setAttribute('aria-label', playing ? 'Stop playback' : 'Previous checkpoint');
-    action('fork').disabled = locked || !entry || readOnly;
+    const forkEntry = branch.entries[selected];
+    win.setFork?.({
+      label: forkEntry && selected < count - 1 ? 'Fork step ' + (selected + 1) : 'Fork',
+      title: forkEntry ? 'Open a separate copy at ' + (forkEntry.action?.summary || forkEntry.label) : '',
+      enabled: !locked && !!forkEntry && !readOnly,
+      run: () => fork(branch, selected),
+    });
     const recovery = win.recovery?.();
     action('recover').hidden = !recovery;
     action('undo').hidden = !saves.undoTarget?.(branch);
@@ -110,7 +115,11 @@ export function mountLocalApp(body, win, focus, onPoint = () => {}) {
     const next = result.saved ?? result;
     if (next.head !== branch.head && !disposed) {
       check(next,next.entries.at(-1));
-      inspectGuiPair({lab:win.lab,app,branch:next,saves,stage,validate:validateCheckpoint});
+      if (win.lab && next.entries.length >= 3) {
+        void import('./gui-experiments.mjs').then(({inspectGuiPair}) => {
+          if (!disposed) inspectGuiPair({lab:win.lab,app,branch:next,saves,stage,validate:validateCheckpoint});
+        }).catch(error => win.lab.note('Replay check unavailable · ' + error.message));
+      }
     }
     branch = next;
     selected = next.entries.length - 1;
@@ -219,6 +228,8 @@ export function mountLocalApp(body, win, focus, onPoint = () => {}) {
           mode = info.mode === 'controls' ? 'Control history' : info.mode === 'replay' ? 'Control replay' : info.mode === 'text' ? 'GTK text' : manual ? (win.shared ? 'Shares after an idle turn' : 'Manual save') :
             info.mode === 'wasm' ? 'Wasm checkpoint' : win.shared ? 'Shared history' : 'Local history';
           render();
+          onReady?.();
+          onReady = null;
           if (!resuming && !manual) void capture();
           if (resuming && !playing && record.id === branch.id && !checking) check(branch,entry);
         } catch (error) { failed(view, error); }
@@ -353,7 +364,6 @@ export function mountLocalApp(body, win, focus, onPoint = () => {}) {
   action('back').onclick = () => playing ? void play() : void seek(branch, selected - 1);
   action('latest').onclick = () => void seek(branch, branch.entries.length - 1);
   action('save').onclick = () => void capture(true);
-  action('fork').onclick = () => fork(branch, selected);
   action('recover').onclick = () => win.recovery?.()?.open().catch(error => { warning = error.message; render(); });
   action('undo').onclick = async () => {
     if (!saves.undo || busy || !ready || !win.canWrite() || selected !== branch.entries.length - 1) return;

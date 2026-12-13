@@ -128,7 +128,7 @@ describe('boot hint parsing and WASM type (unit)', () => {
     ]);
   });
 
-  it('prefetches the Worker\'s first module wave (into the HTTP cache its own fetches hit), never twice, only JavaScript files', () => {
+  it('prefetches only the Worker dependencies that are absent from the document module graph', () => {
     const files = new Map([
       ['index.html', { path: 'index.html', type: 'text/html', size: 1 }],
       ['page.mjs', { path: 'page.mjs', type: 'text/javascript', size: 1 }],
@@ -142,12 +142,11 @@ describe('boot hint parsing and WASM type (unit)', () => {
     expect(bootLinks(hints, '/_publications/3/')).toEqual([
       '</_publications/3/page.mjs>; rel=preload; as=script; crossorigin',
       '</_publications/3/x.wasm>; rel=preload; as=fetch; crossorigin',
-      '</_publications/3/worker.mjs>; rel=prefetch',
       '</_publications/3/chunks/a.mjs>; rel=prefetch',
     ]);
   });
 
-  it('preloads and compiles a lazy builtin\'s WASM from the document only for a page whose programs use it', () => {
+  it('leaves lazy builtin WASM to the Worker even if the build also lists it as startup WASM', () => {
     const files = new Map([
       ['index.html', { path: 'index.html', type: 'text/html', size: 1 }],
       ['worker.mjs', { path: 'worker.mjs', type: 'text/javascript', size: 1 }],
@@ -155,20 +154,13 @@ describe('boot hint parsing and WASM type (unit)', () => {
       ['assets/sqlite-cas-1a2b.wasm', { path: 'assets/sqlite-cas-1a2b.wasm', type: 'application/octet-stream', size: 1 }],
       ['page.mjs', { path: 'page.mjs', type: 'text/javascript', size: 1 }],
     ]);
-    const hints = parseBootHints(JSON.stringify({ format: 'tendriller-boot/v1', worker: 'worker.mjs', wasm: ['quickjs.wasm'],
+    const hints = parseBootHints(JSON.stringify({ format: 'tendriller-boot/v1', worker: 'worker.mjs', wasm: ['quickjs.wasm', 'assets/sqlite-cas-1a2b.wasm'],
       // Unknown builtins, missing files and non-WASM files are dropped
       builtins: { 'chronolog:sqlite': 'assets/sqlite-cas-1a2b.wasm', 'chronolog:machine': 'quickjs.wasm', other: 'page.mjs' } }), files, 'index.html')!;
     expect(hints.builtins).toEqual({ 'chronolog:sqlite': 'assets/sqlite-cas-1a2b.wasm' });
-    // A page whose programs do not use SQL: nothing of SQLite at boot
+    // The document preloads QuickJS for Worker startup. The Worker can fetch SQLite on demand.
     expect(bootLinks(hints, '/_publications/4/')).toEqual(['</_publications/4/quickjs.wasm>; rel=preload; as=fetch; crossorigin']);
     expect(runtimeBoot(hints)).toEqual({ worker: 'worker.mjs', wasm: ['quickjs.wasm'] });
-    expect(runtimeBoot(hints, ['chronolog:machine'])).toEqual({ worker: 'worker.mjs', wasm: ['quickjs.wasm'] });
-    // A SQL page: the document preloads SQLite-CAS and hands the compiled module to the Worker
-    expect(bootLinks(hints, '/_publications/4/', ['chronolog:sqlite'])).toEqual([
-      '</_publications/4/quickjs.wasm>; rel=preload; as=fetch; crossorigin',
-      '</_publications/4/assets/sqlite-cas-1a2b.wasm>; rel=preload; as=fetch; crossorigin',
-    ]);
-    expect(runtimeBoot(hints, ['chronolog:sqlite'])).toEqual({ worker: 'worker.mjs', wasm: ['quickjs.wasm', 'assets/sqlite-cas-1a2b.wasm'] });
     // No Worker: no builtin either
     expect(parseBootHints(JSON.stringify({ format: 'tendriller-boot/v1', modules: ['page.mjs'], builtins: { 'chronolog:sqlite': 'assets/sqlite-cas-1a2b.wasm' } }), files, 'index.html')!.builtins).toEqual({});
   });

@@ -6,7 +6,7 @@
  */
 
 import { procBasis, processNotSent, sameProcBasis } from './proc-operation.mjs';
-export { submitProcessWindow, createProcOutbox, planProcOperation, procBasis, processRefusal } from './proc-operation.mjs';
+export { roomProcessPermissions, submitProcessWindow, createProcOutbox, planProcOperation, procBasis, processRefusal } from './proc-operation.mjs';
 
 export const PROVISIONAL_SIGNAL_FORMAT = 'chronolog-provisional-proc/v1';
 
@@ -236,6 +236,7 @@ export function createProvisionalProcController({
   const signalAc = new AbortController();
 
   let destroyed = false;
+  let releasePeerWait;
   let localDraft = null;        // Active mutable provisional batch (`status: 'provisional'`)
   let committingBatch = null;   // Frozen batch currently promoting to a cascade commit
   let deferredOps = [];         // Retryable ops temporarily blocked (e.g. `proc:http_pending`)
@@ -290,6 +291,9 @@ export function createProvisionalProcController({
     } else if (staleDraft) {
       phase = 'conflict';
       text = 'Prompt changed · discard the pending input';
+    } else if (releasePeerWait) {
+      phase = 'queued';
+      text = 'Waiting for the previous edit to sync…';
     } else if (isCommitting) {
       phase = 'committing';
       text = `↑ Committing ${summarizeBatchOps(committingBatch.ops)}…`;
@@ -618,6 +622,23 @@ export function createProvisionalProcController({
   }
 
   const commitBatchWithFallback = async batch => {
+    // A gesture may be based on a frame we just rendered from a peer's
+    // preview. Give its signed update time to arrive before choosing a base.
+    // The preview itself cannot advance our checkpoint or block us indefinitely.
+    if (batch.waitForPeer && getCommittedProc?.()?.step === batch.baseStep) {
+      await new Promise(resolve => {
+        const done = () => {
+          clearTimeout(timer);
+          releasePeerWait = null;
+          resolve();
+        };
+        const timer = setTimeout(done, Math.min(remoteTtlMs, 8000));
+        releasePeerWait = done;
+        emitStatus();
+      });
+      if (destroyed) return;
+      emitStatus();
+    }
     let committed = getCommittedProc?.();
     let ops = filterObsoleteOps(batch.ops, committed, batch.baseStep);
     if (ops.length === 0) {
@@ -962,7 +983,7 @@ export function createProvisionalProcController({
             if (committed && reachedPreview(committed, msg)) {
               remoteBatches.delete(key);
             } else {
-              remoteBatches.set(key, { ...msg, ops: prev?.ops ?? [], receivedAt: now() });
+              remoteBatches.set(key, { ...prev, ...msg, ops: prev?.ops ?? [], receivedAt: now() });
             }
           } else if (Array.isArray(msg.ops) && msg.ops.length > 0) {
             remoteBatches.set(key, { ...msg, conflict: false, receivedAt: now() });
@@ -1005,6 +1026,9 @@ export function createProvisionalProcController({
           rev: 1,
           baseStep: committed?.step ?? 0,
           baseCheckpointRoot: committed?.checkpointRoot ?? null,
+          waitForPeer: mode === 'shared' && !orderedInput && op.opKind === 'message'
+            && lastDisplayedKey.startsWith('P:') && collectActiveOverlayBatches().some(
+              b => b.authorId !== authorId && b.baseStep === committed?.step),
           baseBasis: procBasis(committed),
           parentBatchId: committingBatch?.batchId ?? suspendedBatch?.batchId ?? null,
           dependsOn: operationJournal?.dependencies() ?? [],
@@ -1066,6 +1090,7 @@ export function createProvisionalProcController({
     /** Notify the controller that the authoritative committed `proc` state updated. */
     onCommittedProc(proc) {
       if (destroyed || !proc) return;
+      if (proc.step > committingBatch?.baseStep) releasePeerWait?.();
       for (const [key, remote] of remoteBatches.entries()) {
         if (remote.status === 'committed' && reachedPreview(proc, remote)) {
           remoteBatches.delete(key);
@@ -1120,7 +1145,7 @@ export function createProvisionalProcController({
         }
         setNotice('conflict', receipt.status === 'excluded'
           ? 'Process input was excluded by settlement'
-          : receipt.status === 'conflicted' ? 'Process input conflicted at settlement' : 'Process input was rejected at settlement');
+          : receipt.status === 'conflicted' ? 'Process input conflicted at settlement' : 'Process input was rejected at settlement' + (receipt.reason ? ' · ' + receipt.reason : ''));
         lastPreviewSig = '';
         schedulePreview();
       } else {
@@ -1133,7 +1158,7 @@ export function createProvisionalProcController({
       async function waitForReceipts() {
         // Materialization can precede finality. Only inspect the original IDs.
         for (let attempt=0; operationJournal?.status().pending; attempt++) {
-          if (destroyed || attempt>=10 || operationJournal.status().unknown || operationJournal.status().unreadable)
+          if (destroyed || attempt>=60 || operationJournal.status().unknown || operationJournal.status().unreadable)
             throw Error('Wait for the process input to settle before continuing.');
           if (attempt) await new Promise(resolve=>setTimeout(resolve,Math.min(500,25*2**attempt)));
           await operationJournal.recover();
@@ -1191,6 +1216,7 @@ export function createProvisionalProcController({
     destroy() {
       if (destroyed) return;
       destroyed = true;
+      releasePeerWait?.();
       clearDebounceTimers();
       clearPreviewTimers();
       clearTimeout(signalTimer);

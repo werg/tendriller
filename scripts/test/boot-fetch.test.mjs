@@ -24,3 +24,37 @@ test('a 404 is final and other 4xx are not retried', async () => {
 test('the Worker attempt fails transiently with a host code the owner retries', async () => {
   await assert.rejects(fetchBootJsonOnce('https://page.example/configuration.json', {}, { fetch: answers([new Response('', { status: 502 })]).fetch }), { code: 'host_unavailable', transient: true, status: 502 });
 });
+
+test('overlap one opening lookup with compilation and refresh the identity on the next call', async () => {
+  const { startPageLookup } = await import('../../docs/tutorial/shared/helpers/boot-fetch.mjs');
+  let calls = 0;
+  const lookup = startPageLookup(async () => ++calls);
+  assert.equal(calls,1);
+  assert.equal(await lookup(),1);
+  assert.equal(await lookup(),2);
+  const retry = startPageLookup(async () => { if (++calls===3) throw Error('offline'); return calls; });
+  await assert.rejects(retry(), /offline/);
+  assert.equal(await retry(),4);
+});
+test('only same-log unsigned immutable content GETs may reuse the HTTP cache', async () => {
+  const { pageRequestCache } = await import('../../docs/tutorial/shared/helpers/boot-fetch.mjs');
+  const base='https://page.test/s/path/';
+  const content=base+'_tendril/log/getContent?a=data';
+  assert.equal(pageRequestCache(base, content, 'GET'), 'default');
+  for(const [url,method] of [[content,'POST'],[content.replace('/path/','/other/'),'GET'],
+      [content.replace('page.test','example.com'),'GET'],[content.replace('getContent','pullAfter'),'GET']])
+    assert.equal(pageRequestCache(base,url,method),'no-store');
+});
+
+test('repeat public pulls can advance finality without a new notice', async () => {
+  const { pageRequestUrl } = await import('../../docs/tutorial/shared/helpers/boot-fetch.mjs');
+  const base = 'https://room.example/';
+  const pull = base+'_tendril/log/pullAfter?a=wire&s=notice.1';
+  const route = (url,now,method='GET') => pageRequestUrl(base,url,method,now);
+  assert.equal(route(pull,1000),route(pull,1200),'peers in one wave share the response');
+  assert.notEqual(route(pull,1000),route(pull,6000),'a past watermark cannot mask the next settlement');
+  assert.equal(new URL(route(pull,6000)).searchParams.get('a'),'wire');
+  for(const url of [pull.split('&')[0],pull.replace('room','elsewhere'),pull.replace('pullAfter','getContent')])
+    assert.equal(route(url,6000),url);
+  assert.equal(route(pull,6000,'POST'),pull);
+});

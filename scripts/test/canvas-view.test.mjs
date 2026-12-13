@@ -207,7 +207,7 @@ test('calc-grid maps a canvas click to a cell and sends formula and toolbar acti
   control('Sample').onclick();
   assert.deepEqual(actions, [
     { type: 'set_cell', cell: 'B2', expr: '=A1+1' },
-    { type: 'export_csv' }, { type: 'sample' },
+    { type: 'export_csv', path:actions[1].path }, { type: 'sample' },
   ]);
 });
 
@@ -323,4 +323,48 @@ test('optimistic canvas shape renders immediately on pointerup, clears on next s
   calls.length = 0;
   view.update({ width: 640, height: 360, step: 2, grid: false, ops: [] });
   assert.ok(!calls.some(([method, x, y]) => method === 'lineTo' && x === 50 && y === 50));
+});
+
+test('idle canvas removes disconnected cursors without another pointer or process update', t => {
+  t.mock.timers.enable({apis:['Date','setTimeout']});
+  const {view,calls} = mockView(t,'canvas-paint');
+  view.update({grid:false,ops:[]});
+  view.setRemoteCursor('a','Ada',{x:10,y:15});
+  t.mock.timers.tick(5000);
+  view.setRemoteCursor('b','Bob',{x:30,y:20});
+  calls.length=0;
+  t.mock.timers.tick(3001);
+  assert.deepEqual(calls.filter(([op])=>op==='fillText').map(([,label])=>label),['Bob']);
+  calls.length=0;
+  t.mock.timers.tick(5000);
+  assert.ok(calls.some(([op])=>op==='fillRect'),'repaint after the last cursor expires');
+  assert.ok(!calls.some(([op])=>op==='fillText'));
+  view.setRemoteCursor('a','Ada',{x:5,y:2});
+  view.destroy();
+  calls.length=0;
+  t.mock.timers.tick(10000);
+  assert.equal(calls.length,0);
+});
+
+test('Calc Grid v2 uses the guest selection, ignores headers and retains in-progress formulas', t => {
+  const {actions,clickAt,control,input,view} = mockView(t,'calc-grid');
+  const frame = {app:'calc-grid',format:'chronolog-canvas/v2',width:960,height:520,
+    selected:'A1',selectedExpr:'=7*6',values:{A1:42},ops:[]};
+  const formula = input('text');
+  view.update(frame);
+  assert.equal(formula.value,'=7*6');
+  clickAt(10,65);
+  assert.deepEqual(actions,[]);
+  clickAt(390,185);
+  assert.deepEqual(actions,[{type:'select',cell:'H16'}]);
+  view.update({...frame,selected:'H16',selectedExpr:'=A1'});
+  assert.equal(formula.value,'=A1');
+  formula.value='=A1+1';
+  formula.oninput();
+  view.update({...frame,selectedExpr:'24'});
+  assert.equal(formula.value,'=A1+1');
+  control('Apply').onclick();
+  assert.deepEqual(actions.at(-1),{type:'set_cell',cell:'H16',expr:'=A1+1'});
+  control('Export CSV').onclick();
+  assert.match(actions.at(-1).path,/^\/mnt\/shared\/sheet-[a-f0-9-]+\.csv$/);
 });

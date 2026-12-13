@@ -121,3 +121,38 @@ export function loadPublicConfiguration({ url = new URL('./configuration.json', 
   }
   return fetchBootJson(url, options);
 }
+
+/** Start one read alongside the device store and Wasm compilation. A later
+ * role refresh must always ask the host again, even after an offline open. */
+export function startPageLookup(read) {
+  let first = read();
+  // Compilation may fail before the caller can consume the pending lookup.
+  first.catch(() => {});
+  return () => {
+    const pending = first;
+    first = null;
+    return pending ?? read();
+  };
+}
+
+/** The log service makes only complete, unsigned public content responses
+ * cacheable. Let the browser enforce its Cache-Control and Vary headers.
+ * Preserve fresh host reads for identity, authority and mutable tails. */
+export function pageRequestCache(base, input, method) {
+  if (method !== 'GET') return 'no-store';
+  const url = new URL(input,base);
+  const content = new URL('_tendril/log/getContent',base);
+  return url.origin === content.origin && url.pathname === content.pathname ? 'default' : 'no-store';
+}
+
+// A notary notice identifies a set of facts, not the current time watermark.
+// Even the authority pull with no new facts must advance for a save to finish.
+// Keep coalescing simultaneous public reads on hosts with a long edge TTL.
+export function pageRequestUrl(base, input, method, now = Date.now()) {
+  if (method !== 'GET') return input;
+  const url = new URL(input,base);
+  const pull = new URL('_tendril/log/pullAfter',base);
+  if (url.origin !== pull.origin || url.pathname !== pull.pathname || !url.searchParams.has('s')) return input;
+  url.searchParams.set('s',url.searchParams.get('s')+'.'+Math.floor(now/1000));
+  return url.href;
+}

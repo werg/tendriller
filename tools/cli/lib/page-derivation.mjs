@@ -215,6 +215,22 @@ async function bundlePage(files, params, esbuild, plugin, imports, htmlEntry = '
   const out = new Map();
   const vfs = new Map(files);
   if (!params.workerEntry) vfs.set(`${params.root}/${GENERATED_WORKER}`, encoder.encode(generatedWorkerSource));
+  // The pinned session SDK itself ships dozens of tiny ESM import()
+  // boundaries. Lower only its bundled, synchronous module graph to lazy
+  // initializers. The page's real feature imports must remain split, as
+  // must native modules/external URLs. The resolver still uses the lock.
+  if (params.sharedRuntime && params.runtimeGroups === 1 && !imports) {
+    await Promise.all([...vfs].map(async ([path, bytes]) => {
+      if (!/^node_modules\/(?:@chronolog\/|@jitl\/|quickjs-emscripten|@tendriller\/core\/).*\.mjs$/u.test(path)) return;
+      const source = new TextDecoder().decode(bytes);
+      if (!source.includes('import(') || /\bimport\(\s*['"](?:node:|https?:|data:)/u.test(source)) return;
+      const { code } = await esbuild.transform(source, {
+        format: 'esm', target: 'es2022', supported: { 'dynamic-import': false },
+        legalComments: 'none', charset: 'utf8',
+      });
+      vfs.set(path, new TextEncoder().encode(code));
+    }));
+  }
   const entries = entriesOf(params);
   const options = { ...BUNDLER, absWorkingDir: '/', outdir: '/dist', splitting: !imports, plugins: [plugin(vfs)] };
   const add = result => {
@@ -225,11 +241,17 @@ async function bundlePage(files, params, esbuild, plugin, imports, htmlEntry = '
       out.set(path, file.contents);
     }
   };
-  const [page, worker] = await Promise.all([
+  // Keep shared chunks beside both entries so import.meta.url also resolves copied assets.
+  // Let esbuild assign one content-addressed URL to code needed by both
+  // realms. SDK externals require flat entries with their original base URL.
+  const combined = options.splitting && params.sharedRuntime
+    ? await esbuild.build({ ...options, chunkNames: 'runtime-[name]-[hash]', entryPoints: { page: entries.page, worker: entries.worker } })
+    : null;
+  const [page, worker] = combined ? [combined, combined] : await Promise.all([
     esbuild.build({ ...options, splitting: options.splitting && !params.compactPage, entryPoints: { page: entries.page } }),
     esbuild.build({ ...options, splitting: options.splitting && !params.compactWorker, entryPoints: { worker: entries.worker } }),
   ]);
-  add(page); add(worker);
+  add(page); if (!combined) add(worker);
   // Standalone modules (hot-swappable facets/slots): each bundled alone, never split.
   for (const module of params.modules ?? []) {
     add(await esbuild.build({ ...options, splitting: false, entryPoints: { [module.replace(/\.(?:m?js)$/u, '')]: `${params.root}/${module}` } }));
@@ -241,13 +263,13 @@ async function bundlePage(files, params, esbuild, plugin, imports, htmlEntry = '
     out.set(file, bytes);
   }
   const pageOutputs = outputsOf(page.metafile), workerOutputs = outputsOf(worker.metafile);
-  const eager = sessionChunks(workerOutputs, 'worker.mjs');
+  const eager = combined ? [] : sessionChunks(workerOutputs, 'worker.mjs');
   if (eager.length) out.set('worker.mjs', encoder.encode(eager.map(path => `import"./${path}";`).join('') + decoder.decode(out.get('worker.mjs'))));
   const modules = firstLevelImports(pageOutputs, 'page.mjs');
   const graph = staticGraph(workerOutputs, 'worker.mjs', eager);
   out.set(BOOT_HINTS_FILE, encoder.encode(JSON.stringify({
     format: 'tendriller-boot/v1', document: 'index.html', configuration: 'configuration.json', modules,
-    worker: 'worker.mjs', wasm: graph.wasm, builtins: graph.builtins, workerModules: graph.modules,
+    worker: 'worker.mjs', wasm: graph.wasm, builtins: combined ? {} : graph.builtins, workerModules: graph.modules,
   }) + '\n'));
   // Key order is canonical: params round-trip through the drv node's canonical CBOR.
   out.set('configuration.json', encoder.encode(JSON.stringify(sortKeys(params.configuration), null, 2) + '\n'));

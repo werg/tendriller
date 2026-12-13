@@ -9,8 +9,7 @@ import { defineApplication, defineCommand, defineQuery } from '@chronolog/peer-s
 /**
  * Chronolog Workspace:
  * - `wm` topic (same `os` domain as its drive): shared multiplayer window roster, registered Wasm interactive
- *   apps, and shared agentic edit proposals (`openProposal`, `acceptProposal`, `rejectProposal`)
- *   with live `appRevision`. Focus and Split/Focus layout live per-tab locally (with opt-in
+ *   apps. Focus and maximize live per-tab locally (with opt-in
  *   ephemeral `os.presence` Follow mode — 0 log writes).
  * - `vfs` topic (domain `os`): shared demand-paged `chronolog/vfs` mounted at `/mnt` by `os/desktop`
  *   and `procs` (`chronolog/proc-tree`), provisioned via `DESKTOP_SANDBOX` in `setup.mjs`.
@@ -69,11 +68,8 @@ const profiles = ${JSON.stringify(Object.fromEntries(catalog.map(app=>[app.id,ap
 const WM_FORMAT = 'chronolog-wm/v4';
 const MAX_WINDOWS = 16;
 const MAX_WINDOWS_PER_USER = 10;
-const MAX_PROPOSALS = 24;
-const MAX_PROPOSALS_PER_USER = 6;
-const PROPOSAL_COOLDOWN_MS = 2000;
 const ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
-const KINDS = new Set(['gui', 'terminal', 'tui', 'canvas', 'view', 'editor', 'agent-studio', 'preview', 'procs', 'sqlite-studio', 'git-viewer', 'markdown-studio']);
+const KINDS = new Set(['gui', 'terminal', 'tui', 'canvas', 'view', 'editor', 'procs', 'sqlite-studio', 'git-viewer', 'markdown-studio']);
 
 const isAdmin = (ctx, tx) => Boolean(ctx && typeof ctx.can === 'function' && ctx.can('administrator', tx.author));
 
@@ -88,23 +84,21 @@ function normalize(state) {
     return {
       format: WM_FORMAT,
       nextOrder: 1,
-      appRevision: 1,
       demoLock: false,
       windows: {},
       apps: {}, packages: {},
       requests:{},builds: {},
-      trialRevision:0, trials:{}, experience:{}, proposals: {},
+      trialRevision:0, trials:{}, experience:{},
     };
   }
   return {
     format: WM_FORMAT,
     nextOrder: Number.isSafeInteger(state.nextOrder) && state.nextOrder > 0 ? state.nextOrder : 1,
-    appRevision: Number.isSafeInteger(state.appRevision) && state.appRevision > 0 ? state.appRevision : 1,
     demoLock: Boolean(state.demoLock),
     windows: { ...(state.windows ?? {}) },
     apps: { ...(state.apps ?? {}) }, packages: { ...(state.packages ?? {}) },
     requests:{...state.requests},builds: { ...(state.builds ?? {}) },
-    trialRevision:state.trialRevision??0, trials:{...state.trials}, experience:{...state.experience}, proposals: { ...(state.proposals ?? {}) },
+    trialRevision:state.trialRevision??0, trials:{...state.trials}, experience:{...state.experience},
   };
 }
 
@@ -286,9 +280,6 @@ const implementation = {
       if (!admin) return { ok: false, code: 'wm:admin_only' };
       for (const [id, w] of Object.entries(cur.windows)) {
         if (!w.pinned) delete cur.windows[id];
-      }
-      for (const [id, p] of Object.entries(cur.proposals)) {
-        if (p.status !== 'accepted') delete cur.proposals[id];
       }
       return { ok: true, state: cur };
     }
@@ -473,64 +464,6 @@ const implementation = {
       return { ok: true, state: cur };
     }
 
-    if (input.action === 'openProposal') {
-      const id = typeof input.id === 'string' && ID_RE.test(input.id) ? input.id : ('prop-' + String(tx.opId).slice(0, 10));
-      if (!admin && !Object.hasOwn(cur.proposals, id)) {
-        const mine = Object.values(cur.proposals).filter(p => p.owner === who);
-        const openMine = mine.filter(p => p.status === 'open');
-        if (openMine.length >= MAX_PROPOSALS_PER_USER) return { ok: false, code: 'wm:proposal_limit' };
-        const latestAt = mine.reduce((max, p) => Math.max(max, Number(p.createdAtMs || 0)), 0);
-        if (latestAt > 0 && at > 0 && at - latestAt < PROPOSAL_COOLDOWN_MS) return { ok: false, code: 'wm:rate_limited' };
-      }
-      const keys = Object.keys(cur.proposals);
-      if (!Object.hasOwn(cur.proposals, id) && keys.length >= MAX_PROPOSALS) {
-        const oldest = keys.sort((a, b) => (cur.proposals[a].createdAtMs ?? 0) - (cur.proposals[b].createdAtMs ?? 0))[0];
-        if (oldest) delete cur.proposals[oldest];
-      }
-      const targetPath = typeof input.targetPath === 'string' ? input.targetPath.slice(0, 256) : '/shared/app/page.tsx';
-      const stagingDir = typeof input.stagingDir === 'string' ? input.stagingDir.slice(0, 256) : '';
-      const rawBuild = input.build && typeof input.build === 'object' ? input.build : null;
-      const build = rawBuild ? {
-        ok: Boolean(rawBuild.ok),
-        totalBytes: Number.isFinite(Number(rawBuild.totalBytes)) ? Number(rawBuild.totalBytes) : 0,
-        treeRoot: typeof rawBuild.treeRoot === 'string' ? rawBuild.treeRoot.slice(0, 128) : '',
-        diagnostics: typeof rawBuild.diagnostics === 'string' ? rawBuild.diagnostics.slice(0, 1000) : '',
-      } : null;
-      cur.proposals[id] = {
-        id,
-        title: typeof input.title === 'string' && input.title.trim() ? input.title.trim().slice(0, 120) : 'Agent Proposal',
-        summary: typeof input.summary === 'string' ? input.summary.slice(0, 400) : '',
-        author: typeof input.author === 'string' && input.author.trim() ? input.author.trim().slice(0, 64) : who,
-        owner: who,
-        targetPath,
-        stagingDir,
-        status: 'open',
-        build,
-        createdAtMs: at,
-        updatedAtMs: at,
-      };
-      return { ok: true, state: cur };
-    }
-
-    if (input.action === 'acceptProposal') {
-      if (cur.demoLock && !admin) return { ok: false, code: 'wm:demo_locked' };
-      const id = typeof input.id === 'string' ? input.id : '';
-      const existing = cur.proposals[id];
-      if (!existing) return { ok: false, code: 'unknown_proposal' };
-      cur.proposals[id] = { ...existing, status: 'accepted', acceptedBy: who, updatedAtMs: at };
-      cur.appRevision += 1;
-      return { ok: true, state: cur };
-    }
-
-    if (input.action === 'rejectProposal') {
-      const id = typeof input.id === 'string' ? input.id : '';
-      const existing = cur.proposals[id];
-      if (!existing) return { ok: false, code: 'unknown_proposal' };
-      if (cur.demoLock && existing.owner !== who && !admin) return { ok: false, code: 'wm:demo_locked' };
-      cur.proposals[id] = { ...existing, status: 'rejected', rejectedBy: who, updatedAtMs: at };
-      return { ok: true, state: cur };
-    }
-
     return { ok: false, code: 'unknown_action' };
   },
 
@@ -548,19 +481,16 @@ const implementation = {
       try {return file.readBase64(0,point.length)} finally {file.close()}
     }
     const list = Object.values(cur.windows).sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-    const proposalList = Object.values(cur.proposals).sort((a, b) => (b.createdAtMs ?? 0) - (a.createdAtMs ?? 0));
     const buildList = Object.values(cur.builds).sort((a, b) => (b.createdAtMs ?? 0) - (a.createdAtMs ?? 0));
     return {
       format: cur.format,
-      appRevision: cur.appRevision, trialRevision:cur.trialRevision,
+      trialRevision:cur.trialRevision,
       demoLock: cur.demoLock,
       windows: cur.windows,
       list,
       apps: cur.apps, packages:cur.packages,
       requests:cur.requests,builds: cur.builds,
       buildList,
-      proposals: cur.proposals,
-      proposalList,
     };
   },
 };
@@ -591,7 +521,7 @@ export const definition = defineApplication({
     requestExecution: defineCommand({ description: 'Request one action at the current execution head.', input: anyObj, topic: 'wm', command: 'requestExecution' }),
     registerApp: defineCommand({ description: 'Register a pre-compiled proc-tree Wasm app descriptor (admin only).', input: anyObj, topic: 'wm', command: 'registerApp' }),
     setDemoLock: defineCommand({ description: 'Toggle public-demo lock protecting live app promotion and /shared/app writes (admin only).', input: anyObj, topic: 'wm', command: 'setDemoLock' }),
-    resetDemo: defineCommand({ description: 'Close non-pinned shared windows and clear open/rejected proposals (admin only).', input: anyObj, topic: 'wm', command: 'resetDemo' }),
+    resetDemo: defineCommand({ description: 'Close non-pinned shared windows (admin only).', input: anyObj, topic: 'wm', command: 'resetDemo' }),
     openWindow: defineCommand({ description: 'Open a shared multiplayer window in the workspace.', input: anyObj, topic: 'wm', command: 'openWindow' }),
     setSeat: defineCommand({ description: 'Claim or release a control slot at the expected session epoch.', input: anyObj, topic: 'wm', command: 'setSeat' }),
     recordTrial: defineCommand({description:'Record a bounded observation at a retained process checkpoint.',input:anyObj,topic:'wm',command:'recordTrial'}),
@@ -599,9 +529,6 @@ export const definition = defineApplication({
     commitStep: defineCommand({description:'Advance a window from the current signed derivation.',input:anyObj,topic:'wm',command:'commitStep'}),
     saveGui: defineCommand({ description: 'Append a shared application checkpoint at the expected parent.', input: anyObj, topic: 'wm', command: 'saveGui' }),
     closeWindow: defineCommand({ description: 'Close a shared window.', input: anyObj, topic: 'wm', command: 'closeWindow' }),
-    openProposal: defineCommand({ description: 'Open a branch-previewed agentic edit proposal with unified diff.', input: anyObj, topic: 'wm', command: 'openProposal' }),
-    acceptProposal: defineCommand({ description: 'Accept a proposal and bump live appRevision across all connected peers.', input: anyObj, topic: 'wm', command: 'acceptProposal' }),
-    rejectProposal: defineCommand({ description: 'Reject a proposal without modifying shared app files.', input: anyObj, topic: 'wm', command: 'rejectProposal' }),
     vfsWrite: defineCommand({ description: 'Write a UTF-8 file directly to the shared VFS.', input: anyObj, topic: 'vfs', command: 'writeFile' }),
     vfsMkdir: defineCommand({ description: 'Create a directory in the shared VFS.', input: anyObj, topic: 'vfs', command: 'mkdir' }),
     vfsDelete: defineCommand({ description: 'Delete a file or directory in the shared VFS.', input: anyObj, topic: 'vfs', command: 'delete' }),
@@ -610,7 +537,7 @@ export const definition = defineApplication({
     trials: defineQuery({description:'Read the operation classes observed for a build.',input:anyObj,topic:'wm',query:'trials'}),
     experience: defineQuery({description:'Read bounded control observations for this build and grant.',input:anyObj,topic:'wm',query:'experience'}),
     image: defineQuery({description:'Read the exact bytes of a derived checkpoint.',input:anyObj,topic:'wm',query:'image'}),
-    wm: defineQuery({ description: 'All shared windows, registered Wasm apps, and live edit proposals.', input: { anyOf: [{ type: 'null' }, anyObj] }, topic: 'wm', query: 'wm' }),
+    wm: defineQuery({ description: 'All shared windows and registered Wasm apps.', input: { anyOf: [{ type: 'null' }, anyObj] }, topic: 'wm', query: 'wm' }),
     vfsRead: defineQuery({ description: 'Read a range of bytes/text from the shared VFS.', input: anyObj, topic: 'vfs', query: 'readRange' }),
     vfsList: defineQuery({ description: 'List entries in a shared VFS directory.', input: anyObj, topic: 'vfs', query: 'readdir' }),
     vfsStat: defineQuery({ description: 'Stat a path in the shared VFS.', input: anyObj, topic: 'vfs', query: 'stat' }),

@@ -1,4 +1,3 @@
-import { compareSuccessors } from './operation.mjs';
 // The host retains checkpoints independently of command replay. Applications
 // interpret their own commands and report an observation of their settled state.
 export const GUI_CHECKPOINT_LIMIT = 32 * 1024 * 1024;
@@ -89,6 +88,7 @@ export async function replayGuiCommand(view, { observed, command }) {
 }
 
 export async function compareGuiSuccessors(replayed, retained, steps, initial) {
+  const { compareSuccessors } = await import('./operation.mjs');
   const describe = async (view, step) => {
     try {
       const { observed } = guiRestoreReply(await view.request('perform',null,null,step.command));

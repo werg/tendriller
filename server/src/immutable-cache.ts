@@ -14,14 +14,20 @@ export async function immutableObject(env: Env, key: string, options: {
   sha256?: string;
   expectedBytes?: number;
   javascriptSha256?: string;
+  sharedPublicContent?: boolean;
   context?: CacheContext;
 } = {}): Promise<Response | null> {
   // A named cache and an unrouted key keep private bytes out of the public CDN
   // response cache. No visitor-supplied URL, cookie, or header becomes identity.
   // PUBLIC_BASE separates production, staging, and isolated preview storage.
-  const verification = options.sha256 ? `sha256:${options.sha256}`
-    : options.javascriptSha256 ? `javascript-sha256:${options.javascriptSha256}` : 'trusted-object';
-  const cacheKey = new Request(new URL('/_tendril/_cached-bytes/v1/' + encodeURIComponent(verification) + '/' + key.split('/').map(encodeURIComponent).join('/'), env.PUBLIC_BASE));
+  // Only an authorized public publication can opt in, and only bytes verified
+  // against the complete SHA-256 can fill the shared key.
+  const publicHash = options.sharedPublicContent ? options.sha256 : undefined;
+  const verification = publicHash ? `public-publication-sha256:${publicHash}`
+    : options.sha256 ? `sha256:${options.sha256}`
+      : options.javascriptSha256 ? `javascript-sha256:${options.javascriptSha256}` : 'trusted-object';
+  const identity = [verification, ...(publicHash ? [] : key.split('/'))].map(encodeURIComponent).join('/');
+  const cacheKey = new Request(new URL('/_tendril/_cached-bytes/v1/' + identity, env.PUBLIC_BASE));
   let cache: Cache | undefined;
   try {
     cache = await caches.open(CACHE_NAME);
@@ -42,7 +48,10 @@ export async function immutableObject(env: Env, key: string, options: {
     if ('body' in object) await (object as R2ObjectBody).body.cancel();
     throw new HttpError(503, 'integrity_mismatch', 'Immutable content length does not match the publication');
   }
-  const headers = objectHeaders(object);
+  const headers = publicHash ? new Headers({
+    'Cache-Control': CACHE_CONTROL,
+    'Content-Length': String(object.size),
+  }) : objectHeaders(object);
   if (options.head) return new Response(null, { headers });
 
   const stored = object as R2ObjectBody;

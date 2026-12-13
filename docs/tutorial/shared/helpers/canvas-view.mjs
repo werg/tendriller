@@ -366,6 +366,8 @@ function drawGhostOverlay(ctx, ghost, label = null) {
   ctx.restore();
 }
 
+const cursorLifetime = 8000;
+
 export function drawDisplayList(canvas, frame, ghost = null, remoteCursors = null, pendingOps = null, remoteDrafts = null) {
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
@@ -408,7 +410,7 @@ export function drawDisplayList(canvas, frame, ghost = null, remoteCursors = nul
   if (remoteCursors && remoteCursors.size > 0) {
     const now = Date.now();
     for (const [id, entry] of remoteCursors.entries()) {
-      if (!entry?.cursor || now - entry.at > 8_000) { remoteCursors.delete(id); continue; }
+      if (!entry?.cursor || now - entry.at >= cursorLifetime) { remoteCursors.delete(id); continue; }
       const { x, y, color: c = '#22d3ee' } = entry.cursor;
       ctx.save();
       ctx.fillStyle = c;
@@ -436,8 +438,14 @@ function button(label, handler) {
   return element;
 }
 
+// The bundled Calc Grid v2 guest draws its grid at these logical coordinates
+// and publishes only the selected cell's formula. A supplied layout takes precedence.
+const calcLayout = {x:64,y:48,columns:8,rows:16,cellWidth:110,cellHeight:28};
+const selectedFormula = (frame,cell) => frame?.selected === cell
+  ? frame.selectedExpr ?? '' : frame?.cells?.[cell]?.expr ?? '';
+
 function spreadsheetCell(frame, point) {
-  const { columns = 8, rows = 12, x = 0, y = 0, cellWidth, cellHeight } = frame?.cellGrid ?? {};
+  const { columns = 8, rows = 12, x = 0, y = 0, cellWidth, cellHeight } = frame?.cellGrid ?? (frame?.app === 'calc-grid' ? calcLayout : {});
   const width = cellWidth ?? ((frame?.width || 640) - x) / columns;
   const height = cellHeight ?? ((frame?.height || 360) - y) / rows;
   let col = Math.floor((point.x - x) / width);
@@ -472,6 +480,21 @@ export function createCanvasAppView(container, { appName = 'canvas-paint', onAct
   let playing = false;
   let playTimer = null;
   const remoteCursors = new Map();
+  // One deadline per view. A moving pointer updates its stamp without
+  // creating a new timer per packet. An idle view still clears stale ink.
+  let cursorTimer;
+  function expireCursors() {
+    cursorTimer = undefined;
+    const now = Date.now();
+    let next = Infinity;
+    for (const [id,entry] of remoteCursors) {
+      const remaining = entry.at + cursorLifetime - now;
+      if (remaining <= 0) remoteCursors.delete(id);
+      else next = Math.min(next,remaining);
+    }
+    if (next !== Infinity) cursorTimer = setTimeout(expireCursors,next);
+    scheduleRender();
+  }
   const remoteDrafts = new Map();
 
   const wrap = document.createElement('div');
@@ -491,6 +514,7 @@ export function createCanvasAppView(container, { appName = 'canvas-paint', onAct
   let cellBadge;
   let formula;
   let formulaDirty = false;
+  let calcStatus, exportPath;
   const heldKeys = new Set();
   let chipQueue = Promise.resolve();
   let playStepPending = false;
@@ -595,8 +619,14 @@ export function createCanvasAppView(container, { appName = 'canvas-paint', onAct
         apply();
       }
     };
+    calcStatus = document.createElement('span');
+    calcStatus.setAttribute('role','status');
     bar.append(cellBadge, formula, button('Apply', apply),
-      actionButton('Export CSV', 'export_csv'), actionButton('Sample', 'sample'));
+      button('Export CSV', () => {
+        exportPath = '/mnt/shared/sheet-' + crypto.randomUUID() + '.csv';
+        calcStatus.textContent = 'Export requested · ' + exportPath;
+        void send({type:'export_csv',path:exportPath});
+      }), actionButton('Sample', 'sample'),calcStatus);
   } else {
     const tools = isDiagram ? ['box', 'sticky', 'circle', 'arrow'] : ['pen', 'line', 'rect', 'circle'];
     const toolBtns = tools.map(t => {
@@ -795,7 +825,8 @@ export function createCanvasAppView(container, { appName = 'canvas-paint', onAct
         selectedCell = cell;
         cellBadge.textContent = cell;
         formulaDirty = false;
-        formula.value = currentFrame?.cells?.[cell]?.expr ?? '';
+        formula.value = selectedFormula(currentFrame,cell);
+        if (currentFrame?.selected !== undefined) void send({type:'select',cell});
       }
       return;
     }
@@ -864,7 +895,10 @@ export function createCanvasAppView(container, { appName = 'canvas-paint', onAct
     canvas,
     setRemoteCursor(from, label, cursor) {
       if (!cursor) remoteCursors.delete(from);
-      else remoteCursors.set(from, { label, cursor, at: Date.now() });
+      else {
+        remoteCursors.set(from, { label, cursor, at: Date.now() });
+        cursorTimer ??= setTimeout(expireCursors,cursorLifetime);
+      }
       scheduleRender();
     },
     setRemoteDraft(from, label, overlay) {
@@ -879,7 +913,14 @@ export function createCanvasAppView(container, { appName = 'canvas-paint', onAct
       }
       currentFrame = frame;
       liveStep = nextStep;
-      if (isCalc && !formulaDirty) formula.value = frame?.cells?.[selectedCell]?.expr ?? '';
+      if (isCalc) {
+        if (!formulaDirty) {
+          selectedCell = frame?.selected ?? selectedCell;
+          cellBadge.textContent = selectedCell;
+          formula.value = selectedFormula(frame,selectedCell);
+        }
+        calcStatus.textContent = frame?.status || (exportPath ? 'Export requested · '+exportPath : '');
+      }
       render();
       renderScrubber();
       const count = frame?.count ?? 0;
@@ -901,6 +942,7 @@ export function createCanvasAppView(container, { appName = 'canvas-paint', onAct
       else renderScrubber();
     },
     destroy() {
+      clearTimeout(cursorTimer);
       if (rafId !== null && typeof cancelAnimationFrame === 'function') {
         cancelAnimationFrame(rafId);
         rafId = null;

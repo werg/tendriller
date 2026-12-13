@@ -37,12 +37,14 @@ export function appSaves(page) {
   let connection;
   const open = () => {
     if (!connection) {
-      const request = indexedDB.open('chronolog.desktop.checkpoints.v1.' + page, 1);
-      request.onupgradeneeded = () => {
-        request.result.createObjectStore('branches', {keyPath: 'id'});
-        request.result.createObjectStore('frames');
-      };
-      connection = read(request);
+      connection = Promise.resolve(page).then(scope => {
+        const request = indexedDB.open('chronolog.desktop.checkpoints.v1.' + scope, 1);
+        request.onupgradeneeded = () => {
+          request.result.createObjectStore('branches', {keyPath: 'id'});
+          request.result.createObjectStore('frames');
+        };
+        return read(request);
+      });
     }
     return connection;
   };

@@ -17,7 +17,7 @@ import {
   sqliteProvider,
 } from '@chronolog/peer-session/log-service';
 import { serveBrowserOwner } from '@tendriller/core/worker-owner';
-import { deviceLogIdentity, openLogPage, watchAccountRoles } from '@tendriller/core/log-page';
+import { deviceLogIdentity, fetchPageLog, openLogPage, watchAccountRoles } from '@tendriller/core/log-page';
 import { forkExtensions } from '@tendriller/core/log-forks';
 import { privateReleaseExtensions } from '@tendriller/core/private-publication';
 import { branchExtensions } from '@tendriller/core/publication';
@@ -29,7 +29,7 @@ import { mark, span } from '@tendriller/core/timeline';
 import { browserProfileId } from './browser-profile.mjs';
 import { pageApiBase } from './page-api.mjs';
 import { localSandboxExtensions } from './local-sandbox.mjs';
-import { fetchBootJsonOnce, fetchBootResponse } from './boot-fetch.mjs';
+import { fetchBootJsonOnce, fetchBootResponse, startPageLookup, pageRequestUrl, pageRequestCache } from './boot-fetch.mjs';
 
 // A Worker the page runtime started from the document (runtime/src/prestart.ts) gets the WASM
 // compiled there, from the document's preloaded responses: first `wasm-plan` (the URLs it will
@@ -89,7 +89,7 @@ let quickJsWasmPromise = (REDUCER_WORKER || !IN_WORKER_SCOPE) ? null : span('wor
 
 /**
  * The SQLite-CAS module, when a program first needs it or a hint asks: the module the document
- * compiled for this Worker (the host preloads it for a page whose programs use SQL), else fetched
+ * compiled for this Worker if supplied by an earlier host, else fetched
  * here with byte progress (the tab shows it while a fold waits on it).
  */
 async function loadSqliteWasm(context) {
@@ -125,6 +125,7 @@ export function servePageWorker({
   configUrl = './configuration.json',
   derive = undefined, builders, compute,
   localSandbox = false,
+  prefetch,
 } = {}) {
   return serveBrowserOwner({
     async load({ signal, configuration: inlineConfig }) {
@@ -143,13 +144,16 @@ export function servePageWorker({
           try { return (await deviceLogIdentity(store)).publicKeyHex; } finally { store.close?.(); }
         },
         async openSession({ signal: openSignal, connectLogPeer }) {
+          const base = pageApiBase(configuration);
+          const pageInfo = startPageLookup(() => fetchPageLog(base, { signal: openSignal }));
           const store = await openStore();
           try {
             quickJsWasmPromise ??= span('worker:quickjs-compile', () => compileWasm(quickJsWasmUrl));
             const builtins = workerBuiltins();
             const sandbox = new QuickJsSandbox({ wasmModule: await quickJsWasmPromise, builtins });
             const opened = await span('worker:log-open', () => openLogPage({
-              base: pageApiBase(configuration),
+              base, pageInfo, prefetch,
+              fetch: (url, init) => fetch(pageRequestUrl(base,url,init?.method), { ...init, cache: pageRequestCache(base, url, init?.method) }),
               store,
               imports: definition?.imports ?? imports,
               topics: definition?.topics ?? topics,

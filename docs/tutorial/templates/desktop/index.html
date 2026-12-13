@@ -101,7 +101,6 @@
       font: 15px/1.55 var(--sans);
       -webkit-font-smoothing: antialiased;
     }
-    body.deck-expanded { overflow: hidden; }
 
     button, input, textarea, select { font: inherit; color: inherit; border-radius: 10px; }
     button {
@@ -113,46 +112,7 @@
     }
     button:disabled { opacity: .42; cursor: not-allowed; }
 
-    /* Sticky Tendriller-style site header */
-    #site-nav {
-      position: sticky; top: 0; z-index: 60;
-      display: flex; align-items: center; gap: .75rem; flex-wrap: wrap;
-      padding: .65rem clamp(1rem, 3vw, 2.2rem);
-      background: color-mix(in srgb, var(--paper) 88%, transparent);
-      backdrop-filter: blur(12px);
-      border-bottom: 1px solid var(--line);
-    }
-    .nav-brand {
-      display: inline-flex; align-items: center; gap: .55rem;
-      text-decoration: none; color: var(--ink); font-weight: 760; font-size: .98rem; letter-spacing: -.02em;
-    }
-    .nav-logo { width:36px; height:36px; flex:none; }
-    .deck-logo { width:25px; height:25px; flex:none; }
     .brand-art { width:100%; height:auto; max-width:570px; justify-self:center; filter: drop-shadow(0 10px 12px #48240116); }
-    @media(max-width:420px) { .nav-badge {display:none} }
-    .nav-badge {
-      font: 600 11px/1 var(--mono); padding: .22rem .5rem; border-radius: 999px;
-      background: var(--green-soft); color: var(--green);
-      border: 1px solid color-mix(in srgb, var(--green) 24%, transparent);
-    }
-    .nav-links { display: inline-flex; align-items: center; gap: .2rem; margin-left: .5rem; }
-    .nav-links a {
-      text-decoration: none; color: var(--muted); font-size: .88rem; font-weight: 600;
-      padding: .34rem .68rem; border-radius: 8px;
-      transition: background .14s, color .14s;
-    }
-    .nav-links a:hover { background: var(--surface-2); color: var(--ink); }
-    .nav-spacer { flex: 1; }
-    .nav-meta { display: inline-flex; align-items: center; gap: .55rem; flex-wrap: wrap; }
-    .sandbox-pill {
-      font-family: var(--mono); font-size: 11px; font-weight: 600; padding: .22rem .58rem;
-      border-radius: 999px; border: 1px solid color-mix(in srgb, var(--green) 35%, transparent);
-      color: var(--green); background: var(--green-soft);
-    }
-    #status { color: var(--muted); font-size: 12.5px; font-family: var(--mono); }
-    #status a { color: var(--orange); text-decoration: none; font-weight: 700; }
-    #status a:hover { text-decoration: underline; }
-
     /* Editorial project hero section */
     .page-wrap { max-width: 1280px; margin: 0 auto; padding: clamp(1rem, 2.4vw, 1.8rem) clamp(1rem, 3vw, 2rem) 0; }
     .project-hero {
@@ -212,49 +172,6 @@
       text-decoration: none;
     }
     .btn-hero-sec:hover:not(:disabled) { border-color: var(--green); background: var(--surface); }
-
-    /* Interactive Shared Experience Launcher Card in Hero */
-    .hero-launcher {
-      grid-column:1 / -1;
-      background: var(--deck-bg); color: var(--deck-ink);
-      border: 1px solid var(--deck-line-strong); border-radius: 18px;
-      padding: 1.05rem 1.15rem;
-      box-shadow: var(--panel-shadow);
-      display: flex; flex-direction: column; gap: .75rem;
-    }
-    .hero-launcher-head {
-      display: flex; align-items: center; gap: .45rem; padding-bottom: .6rem;
-      border-bottom: 1px solid var(--deck-line); font: 11px/1 var(--mono); color: var(--deck-muted);
-    }
-    .led { width: 8px; height: 8px; border-radius: 999px; }
-    .led.g { background: var(--mint); box-shadow: 0 0 8px var(--mint); }
-    .led.a { background: var(--accent); }
-    .led.c { background: var(--coral); }
-    #hero-room-badge { margin-left: auto; color: var(--mint); }
-    .exp-grid { display: grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap: .55rem; }
-    .exp-card {
-      display: flex; flex-direction: column; align-items: flex-start; gap: .2rem;
-      padding: .72rem .8rem; border-radius: 12px; text-align: left;
-      background: var(--deck-surface); border: 1px solid var(--deck-line);
-      color: var(--deck-ink);
-    }
-    .exp-card:hover:not(:disabled) {
-      background: rgba(110, 211, 159, .1); border-color: var(--mint); transform: translateY(-1px);
-    }
-    .exp-card .exp-kicker {
-      font: 650 10px/1 var(--mono); letter-spacing: .06em; text-transform: uppercase; color: var(--mint);
-    }
-    .exp-card.warm .exp-kicker { color: var(--accent); }
-    .exp-card strong { font-size: .88rem; font-weight: 700; color: var(--deck-ink); }
-    .exp-card span:last-child { font-size: 11.5px; line-height: 1.35; color: var(--deck-muted); font-weight: 450; }
-    .hero-launcher-foot {
-      display: flex; align-items: center; justify-content: space-between; gap: .6rem;
-      padding-top: .45rem; border-top: 1px solid var(--deck-line);
-      font: 11.2px/1.3 var(--mono); color: var(--deck-subtle);
-    }
-    #tour-palette {font:inherit;color:var(--mint);background:transparent;border:1px solid var(--deck-line);border-radius:7px;padding:.4rem .65rem;cursor:pointer}
-    #tour-palette:hover {border-color:currentColor}
-    .hero-launcher-foot b { color: var(--accent); font-weight: 600; }
 
     /* Compact 3-pillar story strip */
     .story-strip {
@@ -339,48 +256,10 @@
       .explain-nav {column-gap:.88rem}
     }
 
-    /* Futuristic Computer Deck Section */
-    #computer-section {
-      max-width: 1520px; margin: 0 auto;
-      padding: 0 clamp(.75rem, 2.2vw, 1.5rem) 2.6rem;
-      scroll-margin-top: 4rem;
-    }
-    .deck-intro {
-      display: flex; align-items: flex-end; justify-content: space-between; gap: 1rem; flex-wrap: wrap;
-      margin-bottom: .75rem; padding: 0 .25rem;
-    }
-    .deck-intro h3 {
-      margin: 0; font-size: 1.25rem; font-weight: 780; letter-spacing: -.025em;
-      display: inline-flex; align-items: center; gap: .55rem;
-    }
-    .deck-intro p { margin: .12rem 0 0; font-size: .88rem; color: var(--muted); }
-    .deck-shortcuts {
-      display: inline-flex; align-items: center; gap: .45rem; font: 11.5px/1 var(--mono); color: var(--faint);
-    }
-    .deck-shortcuts kbd {
-      padding: .16rem .38rem; border-radius: 5px; background: var(--surface); border: 1px solid var(--line-strong);
-      color: var(--ink); font: inherit;
-    }
-
-    /* Futuristic Computer Chassis */
-    #computer-chassis {
-      display: grid; grid-template-rows: auto auto 1fr;
-      height: min(calc(100vh - 80px), 880px); min-height: 580px;
-      border-radius: 20px; overflow: hidden;
-      background: var(--deck-bg); color: var(--deck-ink);
-      border: 1px solid var(--deck-line-strong);
-      box-shadow: var(--panel-shadow);
-      font-size: 13.5px;
-    }
-    body.deck-expanded #computer-chassis {
-      position: fixed; inset: 0; z-index: 200;
-      height: 100vh; min-height: 100vh; border-radius: 0; border: 0;
-    }
-
-    #computer-chassis button,
-    #computer-chassis input,
-    #computer-chassis textarea,
-    #computer-chassis select {
+    :where(#computer-chassis) button,
+    :where(#computer-chassis) input,
+    :where(#computer-chassis) textarea,
+    :where(#computer-chassis) select{
       color: var(--deck-ink); background: var(--deck-surface-2);
       border: 1px solid var(--deck-line); border-radius: 8px; padding: .3rem .58rem;
     }
@@ -392,212 +271,18 @@
       padding: .15rem .2rem !important; box-shadow: none !important;
     }
     #computer-chassis .xt-input:focus-visible { outline: none; }
-    #computer-chassis button { font-size: 12.5px; font-weight: 560; }
-    #computer-chassis button:hover:not(:disabled) {
+    :where(#computer-chassis) button{ font-size: 12.5px; font-weight: 560; }
+    :where(#computer-chassis) button:hover:not(:disabled){
       background: var(--deck-hover); border-color: var(--deck-line-strong);
     }
-    #computer-chassis button.primary {
+    :where(#computer-chassis) button.primary{
       background: var(--mint); border-color: transparent; color: var(--on-mint); font-weight: 700;
     }
-    #computer-chassis button.primary:hover:not(:disabled) { background: var(--green-2); }
-    #computer-chassis button.ghost { background: transparent; border-color: transparent; color: var(--deck-muted); }
-    #computer-chassis button.ghost:hover:not(:disabled) { background: rgba(110, 211, 159, .09); color: var(--deck-ink); }
-    #computer-chassis button.on { border-color: rgba(110, 211, 159, .45); color: var(--mint); background: var(--mint-soft); }
+    :where(#computer-chassis) button.primary:hover:not(:disabled){ background: var(--green-2); }
+    :where(#computer-chassis) button.ghost{ background: transparent; border-color: transparent; color: var(--deck-muted); }
+    :where(#computer-chassis) button.ghost:hover:not(:disabled){ background: rgba(110, 211, 159, .09); color: var(--deck-ink); }
+    :where(#computer-chassis) button.on{ border-color: rgba(110, 211, 159, .45); color: var(--mint); background: var(--mint-soft); }
 
-    /* Deck Top Bezel */
-    #topbar {
-      display: flex; align-items: center; gap: .3rem; flex-wrap: wrap;
-      min-height: 46px; padding: .4rem .85rem;
-      background: linear-gradient(180deg, var(--deck-surface-2), var(--deck-surface));
-      border-bottom: 1px solid var(--deck-line);
-    }
-    #topbar h1 {
-      margin: 0 .45rem 0 0; font-size: .86rem; font-weight: 700; font-family: var(--mono);
-      letter-spacing: -.01em; display: inline-flex; align-items: center; gap: .46rem; color: var(--deck-ink);
-    }
-    #topbar .spacer { flex: 1; }
-    #open-palette {
-      background: var(--deck-bg) !important; border-color: var(--deck-line-strong) !important;
-      color: var(--deck-muted) !important; font-size: 12px !important;
-      display: inline-flex; align-items: center; gap: .48rem; padding: .26rem .62rem !important;
-    }
-    #open-palette:hover { color: var(--deck-ink) !important; border-color: var(--mint) !important; }
-    #open-palette kbd {
-      font: 10.5px/1 var(--mono); padding: .14rem .34rem; border-radius: 4px;
-      background: rgba(110, 211, 159, .14); color: var(--mint);
-    }
-    #room-pill {
-      display: inline-flex; align-items: center; gap: .4rem;
-      font: 600 11px/1 var(--mono); padding: .24rem .62rem; border-radius: 999px;
-      background: var(--accent-soft); border: 1px solid rgba(243, 181, 68, .35); color: var(--accent);
-    }
-    #room-pill.local { background: var(--mint-soft); border-color: rgba(110, 211, 159, .32); color: var(--mint); }
-    #room-pill a { color: inherit; text-decoration: underline; }
-
-    /* Live Window Tab Strip (zero ugly scrollbar, touch-swipeable) */
-    #window-tabs {
-      display: flex; align-items: center; gap: .34rem; overflow-x: auto;
-      padding: .36rem .75rem; background: var(--deck-surface-2); border-bottom: 1px solid var(--deck-line);
-      min-height: 40px; scrollbar-width: none; -webkit-overflow-scrolling: touch;
-    }
-    #window-tabs::-webkit-scrollbar { display: none; }
-    .wtab-empty { font: 11.5px/1 var(--mono); color: var(--deck-subtle); padding: .2rem .3rem; }
-    .wtab {
-      display: inline-flex; align-items: center; gap: .42rem; flex: none;
-      padding: .28rem .66rem !important; border-radius: 999px !important;
-      background: rgba(255, 255, 255, .04) !important; border: 1px solid transparent !important;
-      font: 560 11.8px/1.2 var(--mono) !important; color: var(--deck-muted) !important;
-    }
-    .wtab:hover { background: rgba(255, 255, 255, .08) !important; color: var(--deck-ink) !important; }
-    .wtab.staged { background: rgba(255, 255, 255, .07) !important; border-color: var(--deck-line-strong) !important; color: var(--deck-ink) !important; }
-    .wtab.active.shared { background: var(--accent-soft) !important; border-color: rgba(243, 181, 68, .48) !important; color: var(--deck-ink) !important; }
-    .wtab.active.local { background: var(--mint-soft) !important; border-color: rgba(110, 211, 159, .48) !important; color: var(--deck-ink) !important; }
-    .wtab-dot { width: 6px; height: 6px; border-radius: 999px; }
-    .wtab-dot.shared { background: var(--accent); }
-    .wtab-dot.local { background: var(--mint); }
-
-    #shell-layout { display: grid; grid-template-columns: 236px 1fr; height: 100%; min-height: 0; position: relative; }
-
-    /* Compact OS App Dock Sidebar (fits cleanly without scrollbar by default) */
-    #sidebar {
-      display: flex; flex-direction: column; gap: .62rem; padding: .68rem .62rem;
-      background: var(--deck-surface); border-right: 1px solid var(--deck-line);
-      overflow-y: auto; overflow-x: hidden;
-      scrollbar-width: thin; scrollbar-color: rgba(110, 211, 159, .22) transparent;
-    }
-    #sidebar::-webkit-scrollbar { width: 5px; }
-    #sidebar::-webkit-scrollbar-thumb { background: rgba(110, 211, 159, .22); border-radius: 99px; }
-    #sidebar::-webkit-scrollbar-track { background: transparent; }
-    .dock-grid {
-      display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .34rem;
-    }
-    .dock-grid button {
-      display: flex; flex-direction: column; align-items: flex-start; gap: .26rem;
-      padding: .5rem .56rem !important; border-radius: 10px !important;
-      background: rgba(255, 255, 255, .035) !important; border: 1px solid var(--deck-line) !important;
-      color: var(--deck-ink) !important; font-size: 12px !important; font-weight: 600 !important;
-      text-align: left; min-width: 0;
-    }
-    .dock-grid button span:first-child {
-      width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-    }
-    .dock-grid button:hover:not(:disabled) {
-      background: rgba(110, 211, 159, .11) !important; border-color: rgba(110, 211, 159, .36) !important;
-    }
-    .dock-grid button.featured-ai {
-      background: linear-gradient(135deg, rgba(110, 211, 159, .14), rgba(243, 181, 68, .08)) !important;
-      border-color: rgba(110, 211, 159, .32) !important;
-    }
-    .scope-wrap { display: flex; flex-direction: column; gap: .32rem; }
-    .scope-segmented {
-      display: grid; grid-template-columns: 1fr 1fr; gap: 3px; padding: 3px;
-      border-radius: 9px; background: var(--deck-bg); border: 1px solid var(--deck-line);
-    }
-    .scope-seg {
-      padding: .3rem .4rem !important; font: 640 11.5px/1 var(--sans) !important;
-      border-radius: 6px !important; border: 0 !important; background: transparent !important;
-      color: var(--deck-muted) !important; text-align: center;
-    }
-    .scope-seg.active[data-scope="shared"] { background: var(--accent-soft) !important; color: var(--accent) !important; }
-    .scope-seg.active[data-scope="private"] { background: var(--mint-soft) !important; color: var(--mint) !important; }
-    .scope-select-sr {
-      position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); pointer-events: none;
-    }
-    .dock-group { display: flex; flex-direction: column; gap: .18rem; }
-    .dock-group label, .dock-group summary {
-      font: 650 10.5px/1.2 var(--mono); letter-spacing: .07em; text-transform: uppercase;
-      color: var(--deck-subtle); padding: .14rem .36rem; user-select: none;
-    }
-    .dock-group summary { cursor: pointer; list-style: none; display: flex; align-items: center; justify-content: space-between; }
-    .dock-group summary::-webkit-details-marker { display: none; }
-    .dock-group summary::after { content: "+"; font-family: var(--mono); font-size: 12px; color: var(--deck-subtle); }
-    .dock-group[open] summary::after { content: "−"; color: var(--mint); }
-    #inspector-data {
-      margin: .3rem 0 0; padding: .48rem; border-radius: 8px; background: var(--deck-bg);
-      white-space: pre-wrap; overflow-wrap: anywhere; font: 11px/1.45 var(--mono); color: var(--deck-muted);
-    }
-    .dock-list { display: flex; flex-direction: column; gap: 2px; }
-    .dock-list button {
-      width: 100%; padding: .38rem .52rem; font-size: 12.5px; text-align: left;
-      background: transparent !important; border-color: transparent !important; color: var(--deck-ink);
-      border-radius: 8px; display: flex; align-items: center; justify-content: space-between; gap: .4rem;
-      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-    }
-    .dock-list button:hover:not(:disabled) { background: rgba(110, 211, 159, .09) !important; }
-    .app-tag {
-      font: 10px/1 var(--mono); color: var(--deck-subtle);
-      padding: .12rem .34rem; border-radius: 4px; background: rgba(255, 255, 255, .045);
-    }
-    .side-section { display: flex; flex-direction: column; gap: .28rem; padding-top: .55rem; border-top: 1px solid var(--deck-line); }
-    .side-head {
-      display: flex; align-items: center; justify-content: space-between; padding: 0 .36rem;
-      font: 650 10.5px/1.2 var(--mono); letter-spacing: .07em; text-transform: uppercase; color: var(--deck-subtle);
-    }
-    #win-list { display: flex; flex-direction: column; gap: 2px; }
-    .win-nav-item {
-      display: flex; align-items: center; gap: .45rem; width: 100%; text-align: left;
-      padding: .32rem .48rem; border-radius: 7px; background: transparent !important; border: 1px solid transparent !important;
-      font-family: var(--mono); font-size: 11.5px; color: var(--deck-muted) !important;
-    }
-    .win-nav-item:hover { background: rgba(255, 255, 255, .05) !important; color: var(--deck-ink) !important; }
-    .win-nav-item.active { background: var(--accent-soft) !important; color: var(--deck-ink) !important; border-color: rgba(243, 181, 68, .35) !important; }
-    .win-nav-item.local.active { background: var(--mint-soft) !important; color: var(--deck-ink) !important; border-color: rgba(110, 211, 159, .35) !important; }
-    .win-nav-label { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .win-nav-dot { width: 6px; height: 6px; border-radius: 999px; flex: none; }
-    .win-nav-dot.local { background: var(--mint); box-shadow: 0 0 6px var(--mint); }
-    .win-nav-dot.shared { background: var(--accent); box-shadow: 0 0 6px var(--accent); }
-    #presence-list, #inbox-list {
-      display: flex; flex-direction: column; gap: .28rem; padding: 0 .36rem;
-      font-size: 11.5px; color: var(--deck-subtle);
-    }
-    .presence-pill {
-      padding: .24rem .44rem; border-radius: 7px; background: rgba(255, 255, 255, .04);
-      font-family: var(--mono); font-size: 11px; color: var(--deck-muted);
-    }
-    .presence-pill.agent { background: var(--mint-soft); color: var(--mint); }
-    .inbox-card {
-      padding: .42rem .5rem; border-radius: 8px; border: 1px solid var(--deck-line);
-      background: var(--deck-bg); display: flex; flex-direction: column; gap: .28rem;
-      font-family: var(--mono); font-size: 11px; color: var(--deck-ink);
-    }
-    .inbox-card.sudo { border-color: rgba(243, 181, 68, .48); }
-    .inbox-card .inbox-actions { display: flex; gap: .3rem; }
-    .inbox-card button { padding: .16rem .46rem !important; font-size: 11px !important; }
-
-    /* True Viewport-Fitted Tiling Surface (zero outer #desktop scrollbars!) */
-    #desktop {
-      --split-left: 50%;
-      display: grid; gap: .68rem; padding: .68rem; height: 100%; min-height: 0; overflow: hidden;
-      grid-template-columns: minmax(260px, var(--split-left)) minmax(260px, 1fr);
-      grid-template-rows: 1fr;
-      position: relative;
-      background:
-        radial-gradient(520px circle at 18% 12%, rgba(110, 211, 159, .08), transparent 65%),
-        radial-gradient(540px circle at 84% 88%, rgba(243, 181, 68, .07), transparent 65%),
-        radial-gradient(rgba(110, 211, 159, .14) 1px, transparent 1px),
-        var(--deck-bg);
-      background-size: auto, auto, 24px 24px, auto;
-    }
-    #desktop.layout-focus, #desktop.layout-single { grid-template-columns: 1fr; grid-template-rows: 1fr; }
-    #split-resizer {
-      position: absolute; top: .68rem; bottom: .68rem; width: 10px;
-      left: calc(var(--split-left) - 5px); z-index: 25; cursor: col-resize;
-      display: grid; place-items: center;
-    }
-    #split-resizer::after {
-      content: ""; width: 3px; height: 38px; border-radius: 99px;
-      background: rgba(110, 211, 159, .22); transition: background .15s ease, height .15s ease;
-    }
-    #split-resizer:hover::after, #split-resizer.dragging::after {
-      background: var(--mint); height: 64px;
-    }
-    #desktop.layout-focus #split-resizer, #desktop.layout-single #split-resizer { display: none; }
-    .wm-window.drag-over {
-      outline: 2px dashed var(--mint); outline-offset: -3px;
-      box-shadow: 0 0 0 4px rgba(110, 211, 159, .16);
-    }
-    .wm-titlebar { cursor: grab; }
-    .wm-titlebar:active { cursor: grabbing; }
     .wm-sync-pill {
       display: inline-flex; align-items: center; gap: .28rem;
       padding: .14rem .46rem !important; border-radius: 999px !important;
@@ -629,32 +314,8 @@
       border-color: rgba(251, 113, 133, .42) !important;
       color: var(--warn) !important;
     }
-    .wtab { cursor: grab; }
-    button.fullscreen-btn {
-      background: rgba(110, 211, 159, .12) !important;
-      border-color: rgba(110, 211, 159, .34) !important;
-      color: var(--mint) !important;
-      font-weight: 650 !important;
-    }
-    button.fullscreen-btn:hover { background: rgba(110, 211, 159, .22) !important; }
     .md-split { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; flex: 1; min-height: 0; overflow: hidden; }
     @media (max-width: 720px) { .md-split { grid-template-columns: 1fr; grid-template-rows: 1fr 1fr; } }
-
-    #empty-hint { grid-column: 1 / -1; display: grid; place-items: center; padding: 2rem; text-align: center; }
-    .deck-standby {
-      max-width: 480px; display: flex; flex-direction: column; align-items: center; gap: .85rem;
-      padding: 1.8rem 2rem; border-radius: 18px;
-      background: var(--deck-surface); backdrop-filter: blur(8px);
-      border: 1px solid var(--deck-line-strong);
-    }
-    .standby-glyph {
-      width: 42px; height: 42px; border-radius: 12px; display: grid; place-items: center;
-      background: var(--mint-soft); border: 1px solid rgba(110, 211, 159, .32);
-      color: var(--mint); font: 700 18px/1 var(--mono);
-    }
-    .deck-standby h4 { margin: 0; font-size: 1.05rem; font-weight: 700; color: var(--deck-ink); }
-    .deck-standby p { margin: 0; font-size: .88rem; color: var(--deck-muted); line-height: 1.5; }
-    .standby-actions { display: flex; gap: .5rem; flex-wrap: wrap; justify-content: center; margin-top: .2rem; }
 
     /* Shell quick-command starter bar */
     .shell-quickbar {
@@ -773,40 +434,11 @@
     .scrubber-bar input[type="range"] { flex: 1; padding: 0 !important; height: 18px; accent-color: var(--mint); border: 0 !important; background: transparent !important; }
     .scrubber-bar.historical { border-top-color: rgba(243, 181, 68, .55); color: var(--accent); }
 
-    .wm-window {
-      display: grid; grid-template-rows: auto 1fr; min-height: 0; min-width: 0; height: 100%;
-      background: var(--deck-surface); border: 1px solid var(--deck-line); border-radius: 13px;
-      overflow: hidden; box-shadow: 0 14px 36px rgba(0, 0, 0, .42);
-    }
-    .wm-window[hidden] { display: none; }
-    .wm-window.wide { grid-column: 1 / -1; }
-    .wm-window.focused { border-color: rgba(243, 181, 68, .52); box-shadow: 0 0 0 1px rgba(243, 181, 68, .22), 0 16px 38px rgba(0, 0, 0, .48); }
-    .wm-window.local.focused { border-color: rgba(110, 211, 159, .52); box-shadow: 0 0 0 1px rgba(110, 211, 159, .22), 0 16px 38px rgba(0, 0, 0, .48); }
-    .wm-titlebar {
-      display: flex; align-items: center; gap: .42rem; padding: .42rem .68rem; user-select: none;
-      background: rgba(255, 255, 255, .025); border-bottom: 1px solid var(--deck-line); user-select: none;
-    }
-    .wm-title {
-      font-weight: 640; font-size: 12.5px; font-family: var(--mono);
-      white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1;
-    }
-    .wm-badge {
-      font-size: 10px; font-family: var(--mono); padding: .12rem .46rem; border-radius: 999px;
-      color: var(--deck-muted); background: rgba(255, 255, 255, .05);
-    }
-    .wm-badge.local { color: var(--mint); background: var(--mint-soft); }
-    .wm-badge.shared { color: var(--accent); background: var(--accent-soft); }
-    .wm-titlebar button {
-      padding: .16rem .48rem !important; font-size: 11.2px !important; border-radius: 6px !important;
-      background: transparent !important; border-color: transparent !important; color: var(--deck-muted) !important;
-    }
-    .wm-titlebar button:hover:not(:disabled) { background: rgba(255, 255, 255, .08) !important; color: var(--deck-ink) !important; }
-    .wm-titlebar button.primary { background: var(--mint) !important; color: var(--on-mint) !important; }
     .wm-body iframe {color-scheme:inherit}
     .wm-body { position: relative; overflow: hidden; display: flex; flex-direction: column; min-height: 0; }
 
     /* Canvas app */
-    .canvas-app { display: grid; grid-template-rows: auto 1fr; height: 100%; background: var(--deck-bg); }
+    .canvas-app { display: grid; grid-template-columns: minmax(0,1fr); grid-template-rows: auto minmax(0,1fr); min-height: 0; height: 100%; background: var(--deck-bg); }
     .canvas-toolbar {
       display: flex; align-items: center; gap: .35rem; flex-wrap: wrap;
       padding: .38rem .58rem; border-bottom: 1px solid var(--deck-line); background: var(--deck-surface);
@@ -815,7 +447,7 @@
     .canvas-toolbar .swatch { width: 18px; height: 18px; padding: 0 !important; border-radius: 999px !important; border: 2px solid transparent !important; }
     .canvas-toolbar .swatch.on { border-color: var(--deck-ink) !important; transform: scale(1.12); }
     .canvas-meta { margin-left: auto; color: var(--deck-muted); font-family: var(--mono); font-size: 11px; }
-    .canvas-surface { display: block; width: 100%; height: 100%; cursor: crosshair; touch-action: none; }
+    .canvas-surface { display: block; min-width: 0; min-height: 0; width: 100%; height: 100%; max-height: 100%; cursor: crosshair; touch-action: none; }
 
     /* Views, Agent Studio, Editor, Procs */
     .pane-pad { padding: .75rem; display: grid; gap: .55rem; height: 100%; overflow: auto; align-content: start; }
@@ -829,9 +461,8 @@
     .proc-table th { color: var(--deck-muted); font-weight: 600; }
 
     .studio-wrap { display: grid; grid-template-rows: auto 1fr; height: 100%; min-height: 0; }
-    .studio-tabs { display: flex; gap: .35rem; flex-wrap: wrap; padding: .42rem .6rem; border-bottom: 1px solid var(--deck-line); background: var(--deck-surface); }
+    .connect-pane { padding: .75rem; overflow: auto; height: 100%; }
     .studio-pane { padding: .75rem; display: flex; flex-direction: column; gap: .6rem; overflow: auto; min-height: 0; }
-    .studio-proposals, .studio-file-list { display: flex; flex-direction: column; gap: .55rem; }
     .connect-intro strong { display: block; font-size: .92rem; color: var(--deck-ink); margin-bottom: .18rem; }
     .connect-intro p { margin: 0; font-size: 12.2px; color: var(--deck-muted); line-height: 1.45; }
     .connect-grid { display: flex; flex-direction: column; gap: .65rem; }
@@ -981,44 +612,17 @@
       display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap;
     }
 
-    #dock-toggle { display: none; }
     @media (max-width: 960px) {
       .tour-hero { grid-template-columns: minmax(0,1fr); }
       .brand-art { grid-row:1; max-width:380px; }
-      .exp-grid {grid-template-columns:1fr 1fr}
       .story-strip { grid-template-columns: 1fr; }
     }
     @media (max-width: 860px) {
-      .nav-links { display: none; }
       .page-wrap { padding: .85rem .8rem 0; }
       .project-hero { padding: 1.25rem 1.05rem; border-radius: 18px; }
       .tour-actions { flex-direction: column; align-items: stretch; }
       .btn-hero-primary, .btn-hero-sec { justify-content: center; min-height: 44px; }
-      .hero-launcher-head,.hero-launcher-foot {flex-wrap:wrap;line-height:1.35}
       .hero-pill {line-height:1.3}
-      .hero-launcher {padding:.8rem}
-      #computer-section { padding: 0 .45rem 1.6rem; }
-      .deck-shortcuts { display: none; }
-      #topbar { padding: .42rem .55rem; gap: .3rem; }
-      #topbar h1 { margin-right: auto; font-size: .88rem; }
-      #open-palette span, #layout-toggle, #follow-toggle, #open-tour { display: none; }
-      #expand-deck { padding: .28rem .58rem !important; font-size: 11.5px !important; }
-      #split-resizer { display: none !important; }
-      #dock-toggle { display: inline-flex; align-items: center; min-height: 34px; padding: .28rem .65rem !important; }
-      #computer-chassis { height: calc(100dvh - 64px); min-height: 480px; border-radius: 14px; }
-      #window-tabs { padding: .35rem .55rem; min-height: 42px; }
-      .wtab { padding: .34rem .72rem !important; font-size: 12px !important; }
-      #shell-layout { grid-template-columns: 1fr; position: relative; }
-      #sidebar {
-        display: none; position: absolute; inset: 0 auto 0 0; width: min(286px, 88vw);
-        z-index: 40; box-shadow: 0 18px 50px rgba(0, 0, 0, .74);
-      }
-      #sidebar.dock-open { display: flex; }
-      #desktop { grid-template-columns: 1fr; padding: .45rem .45rem 4.6rem; }
-      .wm-titlebar { padding: .42rem .55rem; gap: .32rem; }
-      .wm-titlebar button { min-height: 30px; min-width: 30px; }
-      .wm-sync-pill { max-width: 120px; min-height: 24px !important; min-width: 0 !important; }
-      .wm-badge { display: none; }
       .llm-bar { padding: .36rem .48rem; }
       .llm-status { max-width: 100%; width: 100%; margin-left: 0; }
     }
@@ -1124,7 +728,6 @@
     #room-packages .saved-app-row button {width:auto;display:block;}
     #room-packages .saved-app-row button:first-child {min-width:0;white-space:normal;overflow-wrap:anywhere}
     #room-packages small {margin-top:3px}
-    #package-note {font:11px/1.5 var(--mono);color:var(--deck-muted);padding:4px;}
     .sim-view { display:flex; flex:1; min-height:0; flex-direction:column; background:var(--deck-bg); color:var(--deck-ink); font:12px/1.5 var(--mono); }
     .sim-view :is(.sim-bar,.sim-help,.sim-readout) {display:flex; flex-wrap:wrap; align-items:center; gap:6px; padding:8px 12px;}
     .sim-view strong,.sim-view output,.sim-view .sim-help span {margin-right:auto;}
@@ -1141,17 +744,8 @@
     .sim-view .sim-readout {color:var(--mint);justify-content:space-between}
     .sim-view .sim-help {font-size:11px;color:var(--deck-muted);border-top:1px solid var(--deck-line-strong);}
     .sim-view [hidden] {display:none!important}
-    #rebase-mode {width:100%;margin:.3rem 0;padding:.36rem;border-radius:.45rem;background:var(--surface);color:inherit;border:1px solid var(--line-strong)}
     #rebase-help {display:block;line-height:1.35;color:var(--deck-subtle);font-size:.76rem}
-    #sidebar .sim-launch {color:var(--mint);font-weight:bold;}
-    #open-fifteen { margin-top:.4rem; border:1px solid var(--deck-line)!important; background:var(--deck-hover)!important; }
-    #open-fifteen .app-tag { color:var(--mint); }
-    /* Keep the actions clear of the floating chat launcher at the lower right. */
-    @container (min-width:535px) {
-      .local-history, .local-detail { padding-inline-end:100px; }
-    }
     @container (width < 535px) {
-      .local-detail { padding-bottom:55px; }
       .local-history { padding:5px; gap:3px; flex-wrap:wrap; }
       .local-history input { order:-2; flex:1 0 70%; }
       .local-history output { order:-1; padding-right:8px; }
@@ -1162,11 +756,6 @@
     [data-theme=dark] .history-invite small {color:#b4d2bf}
     [data-theme=dark] .sample-actions button {color:#daf6e7;background:#193627;border-color:#4b8668}
     [data-theme=dark] .sample-actions #watch-history {background:#94e9b6;color:#10271d}
-    [data-theme=light] .wm-titlebar {background:linear-gradient(180deg, #f8f5ec, var(--deck-surface-2))}
-    [data-theme=light] #open-palette {background:#fff!important}
-    [data-theme=light] #computer-chassis .fullscreen-btn {background:#165c43!important;color:#fff!important}
-    [data-theme=light] #computer-chassis .wm-window {box-shadow:0 6px 20px #17382710}
-    [data-theme=light] #computer-chassis .wm-window.focused {border-color:#468967;box-shadow:0 0 0 1px #468967}
     .gui-showcase {margin:16px 0;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px}
     .gui-showcase button {display:grid;gap:4px;padding:8px;text-align:left;background:var(--surface);border:1px solid var(--line);border-radius:14px;color:var(--ink);font:inherit;cursor:pointer}
     .gui-showcase button:hover {border-color:var(--accent);box-shadow:0 6px 16px #1329421c}
@@ -1177,15 +766,6 @@
     .gui-intro span {font-size:14px;color:var(--muted)}
     @media(max-width:850px){.gui-showcase {grid-template-columns:repeat(3,minmax(0,1fr))}}
     @media(max-width:520px){.gui-showcase {grid-template-columns:repeat(2,minmax(0,1fr))}}
-    #machine-strip {display:flex;align-items:center;gap:12px;padding:14px 18px;margin:16px 0;border-radius:16px;background:var(--surface);border:1px solid var(--line)}
-    .machine-stats {display:grid;grid-template-columns:repeat(6,1fr);flex:1}
-    .machine-stats span {text-align:center;display:grid;gap:3px;color:var(--muted);font:600 11px/1.35 var(--mono);border-right:1px solid var(--line)}
-    .machine-stats b {font:700 clamp(19px,2vw,27px)/1.1 var(--mono);letter-spacing:-.04em;color:var(--ink)}
-    #stat-peers {color:var(--green)}
-    #stat-peers::before {content:'';display:inline-block;width:8px;height:8px;background:#28ad74;border-radius:50%;vertical-align:middle;margin:0 8px 4px 0;box-shadow:0 0 0 4px #28ad741b}
-    #show-machine {background:var(--green-soft);color:var(--green);border:1px solid var(--line);padding:.65rem .85rem;display:flex;align-items:center;justify-content:center;gap:10px;font-size:14px}
-    #show-machine small {font:12px var(--mono)}
-    #open-machine {color:var(--mint)!important;white-space:nowrap}
     #machine-history {width:min(1100px,96vw);max-width:96vw;max-height:92dvh;background:var(--surface);color:var(--ink);border:1px solid var(--line-strong);padding:clamp(12px,2vw,24px);border-radius:20px;box-shadow:var(--panel-shadow);overscroll-behavior:contain}
     #machine-history::backdrop {background:var(--scrim);backdrop-filter:blur(6px)}
     #machine-history button {color:var(--ink);background:var(--surface-2);border:1px solid var(--line-strong);padding:7px 12px;font-size:13px}
@@ -1216,29 +796,379 @@
     #machine-preview pre {overflow:auto;width:100%;height:100%;margin:0;text-align:left;white-space:pre-wrap;font:12px/1.4 var(--mono)}
     #machine-caption {font:12px/1.5 var(--mono);color:var(--muted);overflow-wrap:anywhere}
     @media(max-width:900px) {
-      #machine-strip {display:grid;gap:14px}
-      .machine-stats span:last-child {border:0}
       #machine-history header p {font-size:12px}
     }
     @media(max-width:620px) {
-      :root { --tendril-utility-inset-bottom: calc(12px + env(safe-area-inset-bottom, 0px)); }
-      .exp-grid {grid-template-columns:minmax(0,1fr)}
       .brand-art {max-width:290px}
-      #site-nav {gap:.4rem;padding:.45rem .8rem}
-      .nav-meta {width:100%;justify-content:space-between}
-      .nav-meta #status {font-size:10px}
-      #machine-strip {padding:12px}
-      .machine-stats {grid-template-columns:repeat(3,1fr);row-gap:14px}
-      .machine-stats span:nth-child(3){border:0}
       .machine-inspector {grid-template-columns:1fr}
       #machine-items {max-height:125px}
       #machine-slider {flex-basis:100%;order:-1}
       #machine-root {display:none}
       #machine-history header #machine-demo {display:none}
-      #topbar h1 {display:none}
-      #desktop {padding-bottom:calc(62px + var(--tendril-utility-inset-bottom, 12px))}
-      .wm-body {padding-bottom:calc(48px + env(safe-area-inset-bottom, 0px))}
-      .pkg-body, .studio-pane, .fe-wrap {padding-bottom:calc(64px + env(safe-area-inset-bottom, 0px))}
+    }
+
+    /* ===== Desktop shell: wallpaper, status bar, taskbar, app drawer ===== */
+    :root {
+      --sb-h: 34px; --tb-h: 66px; --gap: 12px; --win-r: 12px;
+      /* Tendriller's chat and page dock sits at the right end of the taskbar. */
+      --tendril-utility-inset-bottom: 0px; --tendril-utility-inset-right: 0px; --tray-reserve: 124px;
+      --wallpaper: url(./wallpaper-light.webp);
+      --wall-color: #cfe3d8;
+      --glass: color-mix(in srgb, var(--deck-surface) 70%, transparent);
+      --glass-strong: color-mix(in srgb, var(--deck-surface) 88%, transparent);
+      --glass-line: color-mix(in srgb, var(--deck-ink) 13%, transparent);
+      --hover: color-mix(in srgb, var(--deck-ink) 8%, transparent);
+      --press: color-mix(in srgb, var(--deck-ink) 13%, transparent);
+      --win-shadow: 0 24px 54px -22px rgba(9, 34, 25, .5), 0 6px 16px -8px rgba(9, 34, 25, .28);
+      --pop-shadow: 0 28px 70px -20px rgba(9, 34, 25, .5), 0 0 0 1px var(--glass-line);
+    }
+    :root[data-theme=dark] {
+      --wallpaper: url(./wallpaper-dark.webp);
+      --wall-color: #0b1712;
+      --win-shadow: 0 28px 64px -22px rgba(0, 0, 0, .8), 0 6px 18px -8px rgba(0, 0, 0, .55);
+      --pop-shadow: 0 30px 80px -20px rgba(0, 0, 0, .8), 0 0 0 1px var(--glass-line);
+    }
+    html, body { height: 100%; overflow: hidden; }
+    #computer-section { position: fixed; inset: 0; }
+    #computer-chassis {
+      position: relative; display: grid; grid-template-rows: var(--sb-h) minmax(0, 1fr) var(--tb-h);
+      height: 100%; overflow: hidden; color: var(--deck-ink); font-size: 13.5px;
+      background: var(--wall-color) var(--wallpaper) center bottom / cover no-repeat;
+    }
+    #computer-chassis svg:not(.app-icon svg) { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+
+    /* App icons: a gradient tile with a white glyph. */
+    .app-icon {
+      --s: 32px; display: inline-grid; place-items: center; flex: none;
+      width: var(--s); height: var(--s); border-radius: calc(var(--s) * .27);
+      background: linear-gradient(150deg, var(--a, #7f9a8c), var(--b, #3d5a4c)); color: #fff;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, .3), inset 0 -1px 0 rgba(0, 0, 0, .12), 0 2px 6px -2px rgba(0, 0, 0, .35);
+    }
+    .app-icon svg { width: 58%; height: 58%; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+    .app-icon[data-mono]::before { content: attr(data-mono); font: 800 calc(var(--s) * .44)/1 var(--sans); }
+
+    /* Status bar */
+    #topbar {
+      position: relative; z-index: 80; display: flex; align-items: center; gap: 4px; min-width: 0;
+      padding: 0 8px; white-space: nowrap; font-size: 12.5px;
+      background: var(--glass-strong); backdrop-filter: blur(20px) saturate(1.5); -webkit-backdrop-filter: blur(20px) saturate(1.5);
+      border-bottom: 1px solid var(--glass-line);
+    }
+    #topbar button, #topbar button:hover:not(:disabled) {
+      height: 26px; display: inline-flex; align-items: center; gap: 6px; padding: 0 8px;
+      background: transparent; border: 0; border-radius: 7px; color: var(--deck-ink); font-size: 12.5px; font-weight: 560;
+    }
+    #topbar button:hover:not(:disabled), #topbar button:focus-visible, #topbar button[aria-expanded=true] { background: var(--hover); }
+    #topbar .sb-brand { font-weight: 760; letter-spacing: -.01em; }
+    .sb-brand img { width: 20px; height: 20px; }
+    #topbar h1 { margin: 0 2px; font: 560 12.5px var(--sans); color: var(--deck-muted); overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+    #topbar h1::before { content: "·"; margin-right: 6px; color: var(--deck-subtle); }
+    .sb-focus { color: var(--deck-ink); font-weight: 650; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+    .sb-focus:not(:empty)::before { content: "›"; margin: 0 6px 0 2px; color: var(--deck-subtle); font-weight: 400; }
+    .sb-tray { display: flex; align-items: center; gap: 2px; margin-left: auto; min-width: 0; }
+    #status { color: var(--deck-muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; max-width: 38ch; margin-right: 4px; }
+    #status a { color: var(--accent); font-weight: 700; text-decoration: none; }
+    #status a:hover { text-decoration: underline; }
+    #room-pill {
+      display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 9px; margin-right: 4px;
+      border-radius: 999px; font: 650 11.5px var(--sans); color: var(--accent);
+      background: var(--accent-soft); border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
+    }
+    #room-pill.local { color: var(--mint); background: var(--mint-soft); border-color: color-mix(in srgb, var(--mint) 30%, transparent); }
+    #room-pill a { color: inherit; }
+    #topbar .sb-icon { padding: 0 7px; position: relative; color: var(--deck-muted); }
+    #topbar .sb-icon:hover:not(:disabled) { color: var(--deck-ink); }
+    .sb-icon svg { width: 16px; height: 16px; }
+    .sb-icon b { font: 650 11px var(--sans); color: var(--deck-muted); }
+    #sb-inbox b { position: absolute; top: 1px; right: 1px; min-width: 15px; height: 15px; padding: 0 4px; border-radius: 99px; display: grid; place-items: center; background: var(--coral); color: #fff; font-size: 9.5px; }
+    #sb-inbox[data-count="0"] b { display: none; }
+    .sb-clock { font: 650 12.5px var(--sans); font-variant-numeric: tabular-nums; padding: 0 6px 0 8px; color: var(--deck-ink); }
+
+    /* Status bar popovers */
+    .sb-pop {
+      position: fixed; inset: auto; top: calc(var(--sb-h) + 6px); right: 8px; margin: 0;
+      width: min(340px, calc(100vw - 16px)); max-height: min(70vh, 560px); overflow: auto;
+      padding: 14px; border: 0; border-radius: 14px; color: var(--deck-ink); font-size: 13px;
+      background: var(--glass-strong); backdrop-filter: blur(24px) saturate(1.5); -webkit-backdrop-filter: blur(24px) saturate(1.5);
+      box-shadow: var(--pop-shadow);
+    }
+    .sb-pop h3 { margin: 0 0 10px; font-size: 13px; font-weight: 720; display: flex; flex-direction: column; gap: 2px; }
+    .sb-pop h3 small, .pop-switch small { font: 450 11.5px var(--sans); color: var(--deck-muted); }
+    .sb-pop button, .sb-pop select {
+      color: var(--deck-ink); background: var(--deck-surface-2); border: 1px solid var(--deck-line); border-radius: 8px;
+      padding: .32rem .65rem; font-size: 12.5px; font-weight: 600;
+    }
+    .sb-pop button:hover:not(:disabled) { background: var(--deck-hover); }
+    .pop-row, .pop-switch { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 0; border-top: 1px solid var(--deck-line); }
+    .pop-switch span { display: flex; flex-direction: column; gap: 2px; font-weight: 600; }
+    .pop-stack { flex-direction: column; align-items: stretch; gap: 6px; }
+    .pop-stack label { font-weight: 600; }
+    #rebase-help { color: var(--deck-muted); font-size: 11.5px; line-height: 1.4; }
+    #workspace-inspector { border-top: 1px solid var(--deck-line); padding-top: 10px; }
+    #workspace-inspector summary { cursor: pointer; font-weight: 600; color: var(--deck-muted); }
+    #inspector-data { margin: 8px 0 0; padding: 8px; border-radius: 8px; background: var(--deck-bg); white-space: pre-wrap; overflow-wrap: anywhere; font: 11px/1.45 var(--mono); color: var(--deck-muted); }
+    #presence-list, #inbox-list { display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; color: var(--deck-muted); margin-bottom: 6px; }
+    .presence-pill { padding: 6px 9px; border-radius: 8px; background: var(--deck-surface-2); color: var(--deck-ink); font-size: 12.5px; }
+    .presence-pill.agent { background: var(--mint-soft); color: var(--mint); }
+    .inbox-card { padding: 9px 10px; border-radius: 10px; border: 1px solid var(--deck-line); background: var(--deck-surface-2); display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; color: var(--deck-ink); }
+    .inbox-card.sudo { border-color: color-mix(in srgb, var(--accent) 50%, transparent); }
+    .inbox-card .inbox-actions { display: flex; gap: 6px; }
+
+    /* Desktop: tiles sit on the wallpaper with gaps. */
+    #shell-layout { position: relative; min-height: 0; }
+    #desktop {
+      --split-left: 50%; position: relative; height: 100%; min-height: 0; overflow: hidden;
+      display: grid; gap: var(--gap); padding: var(--gap);
+      grid-template-columns: minmax(260px, var(--split-left)) minmax(260px, 1fr); grid-template-rows: minmax(0, 1fr);
+    }
+    #desktop.layout-focus, #desktop.layout-single { grid-template-columns: minmax(0, 1fr); }
+    #desktop.layout-focus { padding: 8px; }
+    #split-resizer { position: absolute; top: var(--gap); bottom: var(--gap); left: var(--split-left); width: var(--gap); z-index: 25; cursor: col-resize; display: grid; place-items: center; }
+    #split-resizer::after { content: ""; width: 4px; height: 44px; border-radius: 99px; background: color-mix(in srgb, #fff 55%, transparent); box-shadow: 0 1px 4px rgba(0, 0, 0, .3); transition: height .15s, background .15s; }
+    #split-resizer:hover::after, #split-resizer.dragging::after { background: #fff; height: 72px; }
+    #desktop.layout-focus #split-resizer, #desktop.layout-single #split-resizer { display: none; }
+
+    /* Windows */
+    @keyframes wm-in { from { opacity: 0; transform: translateY(8px) scale(.985); } }
+    .wm-window {
+      position: relative; display: grid; grid-template-rows: auto minmax(0, 1fr); min-width: 0; min-height: 0; height: 100%;
+      background: var(--deck-surface); border-radius: var(--win-r); overflow: hidden;
+      box-shadow: var(--win-shadow), 0 0 0 1px color-mix(in srgb, var(--deck-ink) 16%, transparent);
+      animation: wm-in .2s cubic-bezier(.2, .8, .2, 1);
+    }
+    .wm-window[hidden] { display: none; }
+    .wm-window.wide { grid-column: 1 / -1; }
+    .wm-window.focused { box-shadow: var(--win-shadow), 0 0 0 1px color-mix(in srgb, var(--mint) 55%, transparent), 0 0 0 4px color-mix(in srgb, var(--mint) 14%, transparent); }
+    .wm-window.shared.focused { box-shadow: var(--win-shadow), 0 0 0 1px color-mix(in srgb, var(--accent) 60%, transparent), 0 0 0 4px color-mix(in srgb, var(--accent) 14%, transparent); }
+    .wm-window.drag-over { outline: 2px dashed var(--mint); outline-offset: -4px; }
+    .wm-titlebar {
+      display: flex; align-items: center; gap: 4px; height: 40px; padding: 0 6px 0 10px; min-width: 0;
+      user-select: none; cursor: grab;
+      background: linear-gradient(var(--deck-surface), var(--deck-surface-2));
+      border-bottom: 1px solid var(--deck-line);
+    }
+    .wm-titlebar:active { cursor: grabbing; }
+    .wm-window:not(.focused) .wm-titlebar { background: var(--deck-surface-2); }
+    .wm-window:not(.focused) :is(.wm-title, .wm-titlebar .app-icon) { opacity: .62; }
+    .wm-titlebar .app-icon { --s: 20px; margin-right: 4px; }
+    .wm-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 650 13px var(--sans); letter-spacing: -.01em; margin: 0; }
+    .wm-badge { display: inline-flex; align-items: center; gap: 5px; margin-right: 4px; font: 600 11px var(--sans); color: var(--deck-muted); white-space: nowrap; }
+    .wm-badge::before { content: ""; width: 7px; height: 7px; border-radius: 99px; background: var(--mint); }
+    .wm-badge.shared::before { background: var(--accent); }
+    .wm-titlebar button, .wm-titlebar button:hover:not(:disabled) {
+      height: 28px; min-width: 28px; padding: 0 8px; display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+      border: 0; border-radius: 8px; background: transparent; color: var(--deck-muted); font-size: 12px; font-weight: 600;
+    }
+    .wm-titlebar button:hover:not(:disabled) { background: var(--hover); color: var(--deck-ink); }
+    .wm-titlebar button.primary { background: var(--mint); color: var(--on-mint); }
+    .wm-titlebar button.primary:hover:not(:disabled) { background: var(--green-2); color: var(--on-mint); }
+    .wm-titlebar button[data-action]::before, .wm-ctl::before {
+      content: ""; width: 15px; height: 15px; flex: none; background: currentColor;
+      -webkit-mask: var(--glyph) center / contain no-repeat; mask: var(--glyph) center / contain no-repeat;
+    }
+    .wm-titlebar button.wm-sync-pill::before { content: none; }
+    .wm-titlebar button[data-action=evidence] { --glyph: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='M21 21l-5-5M8 11l2 2 4-4'/%3E%3C/svg%3E"); }
+    .wm-titlebar button[data-action=share] { --glyph: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 15V3M7 8l5-5 5 5M5 14v6h14v-6'/%3E%3C/svg%3E"); }
+    .wm-titlebar button[data-action=fork] { --glyph: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='6' cy='5' r='2'/%3E%3Ccircle cx='18' cy='5' r='2'/%3E%3Ccircle cx='12' cy='19' r='2'/%3E%3Cpath d='M6 7c0 5 6 4 6 10M18 7c0 5-6 4-6 10'/%3E%3C/svg%3E"); }
+    .wm-titlebar button[data-action=maximize], .wm-ctl[data-ctl=maximize] { --glyph: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linejoin='round'%3E%3Crect x='5' y='5' width='14' height='14' rx='2.5'/%3E%3C/svg%3E"); }
+    .wm-titlebar button[data-action=maximize][data-state=restore] { --glyph: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linejoin='round'%3E%3Crect x='4' y='8' width='12' height='12' rx='2'/%3E%3Cpath d='M8 8V6a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2'/%3E%3C/svg%3E"); }
+    .wm-titlebar button[data-action=close], .wm-ctl[data-ctl=close] { --glyph: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round'%3E%3Cpath d='M6 6l12 12M18 6L6 18'/%3E%3C/svg%3E"); }
+    .wm-titlebar button[data-action=close]:hover:not(:disabled), .wm-ctl[data-ctl=close]:hover { background: #d9463b; color: #fff; }
+    .wm-titlebar button:is([data-action=maximize], [data-action=close], [data-action=evidence]) { padding: 0; width: 30px; font-size: 0; }
+    .wm-titlebar button[data-action=maximize] { margin-left: 4px; }
+    .wm-sync-pill {
+      display: inline-flex; align-items: center; gap: .28rem; max-width: 195px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .wm-titlebar .wm-sync-pill, .wm-titlebar .wm-sync-pill:hover:not(:disabled) {
+      height: 22px; padding: 0 8px; border-radius: 99px; font: 600 11px var(--sans);
+      background: var(--accent-soft); border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent); color: var(--accent);
+    }
+    .wm-titlebar .wm-sync-pill[hidden] { display: none; }
+    .wm-titlebar .wm-sync-pill[data-phase="committing"] { background: var(--mint-soft); border-color: color-mix(in srgb, var(--mint) 40%, transparent); color: var(--mint); }
+    .wm-titlebar .wm-sync-pill:is([data-phase="remote"], [data-phase="rebased"]) { background: var(--cyan-soft); border-color: color-mix(in srgb, var(--cyan) 40%, transparent); color: var(--cyan); }
+    .wm-titlebar .wm-sync-pill[data-phase="queued"] { background: color-mix(in srgb, var(--violet) 14%, transparent); border-color: color-mix(in srgb, var(--violet) 40%, transparent); color: var(--violet); }
+    .wm-titlebar .wm-sync-pill[data-phase="conflict"] { background: color-mix(in srgb, var(--warn) 14%, transparent); border-color: color-mix(in srgb, var(--warn) 42%, transparent); color: var(--warn); }
+
+    /* Empty desktop: icons and a clock widget on the wallpaper. */
+    #empty-hint { grid-column: 1 / -1; display: flex; justify-content: space-between; align-items: flex-start; gap: 24px; min-height: 0; padding: 2px; }
+    .desk-icons { display: flex; flex-direction: column; flex-wrap: wrap; align-content: flex-start; gap: 4px; max-height: 100%; min-width: 0; }
+    #computer-chassis .desk-icon, #computer-chassis .desk-icon:hover:not(:disabled) {
+      width: 92px; padding: 8px 4px 6px; display: flex; flex-direction: column; align-items: center; gap: 6px;
+      background: transparent; border: 1px solid transparent; border-radius: 12px; color: var(--deck-ink);
+    }
+    #computer-chassis .desk-icon:hover:not(:disabled), #computer-chassis .desk-icon:focus-visible { background: color-mix(in srgb, var(--deck-surface) 38%, transparent); border-color: color-mix(in srgb, #fff 40%, transparent); }
+    .desk-icon .app-icon { --s: 50px; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .3), 0 8px 18px -8px rgba(0, 0, 0, .55); }
+    .desk-icon span:last-child {
+      max-width: 100%; padding: 1px 7px; border-radius: 6px; font: 600 12px/1.3 var(--sans); text-align: center;
+      background: color-mix(in srgb, var(--deck-surface) 74%, transparent); backdrop-filter: blur(6px);
+    }
+    .desk-widget {
+      width: 300px; display: flex; flex-direction: column; gap: 4px; padding: 18px 20px; border-radius: 18px;
+      background: var(--glass); backdrop-filter: blur(22px) saturate(1.5); -webkit-backdrop-filter: blur(22px) saturate(1.5);
+      border: 1px solid color-mix(in srgb, #fff 35%, transparent); box-shadow: var(--win-shadow);
+    }
+    .widget-time { font: 760 46px/1 var(--sans); letter-spacing: -.04em; font-variant-numeric: tabular-nums; }
+    .widget-date { font: 600 13px var(--sans); color: var(--deck-muted); }
+    .desk-widget p { margin: 12px 0 6px; font-size: 13px; line-height: 1.5; color: var(--deck-muted); }
+    .standby-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+    #computer-chassis .standby-actions button { padding: .45rem .8rem; border-radius: 9px; font-size: 13px; font-weight: 650; }
+
+    /* Welcome window */
+    #welcome {
+      position: fixed; inset: calc(var(--sb-h) + var(--gap)) var(--gap) calc(var(--tb-h) + var(--gap)); z-index: 40; max-width: 1180px; margin: 0 auto;
+      display: flex; flex-direction: column; overflow: hidden; border-radius: 14px;
+      background: var(--paper); color: var(--ink); font-size: 15px;
+      box-shadow: var(--win-shadow), 0 0 0 1px color-mix(in srgb, var(--deck-ink) 16%, transparent);
+      animation: wm-in .22s cubic-bezier(.2, .8, .2, 1);
+    }
+    body:has(#welcome:not([hidden])) .desk-widget { visibility: hidden; }
+    .welcome-bar { display: flex; align-items: center; gap: 8px; height: 44px; padding: 0 8px 0 12px; flex: none; background: var(--deck-surface); border-bottom: 1px solid var(--deck-line); }
+    .welcome-bar .app-icon { --s: 22px; }
+    .welcome-bar .wm-title { flex: 0 1 auto; color: var(--deck-ink); }
+    .welcome-nav { display: flex; gap: 2px; margin-left: auto; }
+    .welcome-nav a { padding: 5px 10px; border-radius: 8px; color: var(--deck-muted); font-size: 13px; font-weight: 600; text-decoration: none; }
+    .welcome-nav a:hover { background: var(--hover); color: var(--deck-ink); }
+    .wm-ctl { width: 30px; height: 30px; display: grid; place-items: center; border: 0; border-radius: 8px; background: transparent; color: var(--deck-muted); padding: 0; }
+    .wm-ctl:hover { background: var(--hover); color: var(--deck-ink); }
+    .welcome-scroll { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; scroll-behavior: smooth; }
+    .welcome-scroll .page-wrap { padding-top: clamp(1rem, 2.4vw, 1.6rem); }
+    .welcome-scroll :is(#featured-apps, .crdt-section, #chronolog-crdt) { scroll-margin-top: 1rem; }
+    #featured-apps { margin-bottom: 1.6rem; }
+
+    /* Taskbar */
+    #taskbar {
+      position: relative; z-index: 80; display: flex; align-items: center; gap: 6px; min-width: 0; padding: 0 var(--tray-reserve) 0 8px;
+      background: var(--glass); backdrop-filter: blur(26px) saturate(1.6); -webkit-backdrop-filter: blur(26px) saturate(1.6);
+      border-top: 1px solid var(--glass-line);
+    }
+    #taskbar svg { width: 18px; height: 18px; }
+    #taskbar #dock-toggle, #taskbar #dock-toggle:hover:not(:disabled) {
+      height: 42px; display: inline-flex; align-items: center; gap: 8px; padding: 0 14px 0 11px; flex: none;
+      border: 0; border-radius: 12px; background: var(--mint); color: var(--on-mint); font-size: 13.5px; font-weight: 720;
+      box-shadow: 0 6px 16px -8px color-mix(in srgb, var(--mint) 80%, transparent);
+    }
+    #taskbar #dock-toggle:hover:not(:disabled) { filter: brightness(1.07); }
+    #taskbar #dock-toggle svg { fill: currentColor; stroke: none; }
+    #taskbar #open-palette, #taskbar #open-palette:hover:not(:disabled) {
+      height: 40px; display: inline-flex; align-items: center; gap: 8px; padding: 0 10px; width: 210px; flex: none;
+      border: 1px solid var(--glass-line); border-radius: 11px; background: color-mix(in srgb, var(--deck-surface) 70%, transparent);
+      color: var(--deck-muted); font-size: 13px; font-weight: 500;
+    }
+    #taskbar #open-palette:hover:not(:disabled) { background: var(--deck-surface); color: var(--deck-ink); }
+    #open-palette kbd { margin-left: auto; font: 600 10.5px var(--sans); padding: 3px 6px; border-radius: 6px; background: var(--hover); }
+    .tb-pinned { display: flex; gap: 2px; flex: none; padding: 0 6px; border-right: 1px solid var(--glass-line); }
+    #taskbar .tb-pinned button, #taskbar .tb-pinned button:hover:not(:disabled) { width: 42px; height: 42px; padding: 0; display: grid; place-items: center; border: 0; border-radius: 11px; background: transparent; }
+    #taskbar .tb-pinned button:hover:not(:disabled) { background: var(--hover); }
+    #taskbar .tb-pinned button:disabled { opacity: .45; }
+    .tb-pinned .app-icon { --s: 30px; transition: transform .15s; }
+    .tb-pinned button:hover:not(:disabled) .app-icon { transform: translateY(-2px); }
+    #window-tabs { flex: 1; min-width: 0; height: 100%; display: flex; align-items: center; gap: 4px; overflow-x: auto; scrollbar-width: none; padding: 0 2px; }
+    #window-tabs::-webkit-scrollbar { display: none; }
+    .wtab-empty { font-size: 12.5px; color: var(--deck-muted); padding: 0 8px; white-space: nowrap; }
+    #window-tabs .wtab, #window-tabs .wtab:hover:not(:disabled) {
+      position: relative; height: 42px; max-width: 210px; min-width: 0; flex: 0 1 auto; display: inline-flex; align-items: center; gap: 8px;
+      padding: 0 12px 0 8px; border: 1px solid transparent; border-radius: 11px; background: transparent; cursor: grab;
+      color: var(--deck-ink); font: 600 12.5px var(--sans);
+    }
+    #window-tabs .wtab:hover:not(:disabled) { background: var(--hover); }
+    #window-tabs .wtab span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #window-tabs .wtab .app-icon { --s: 26px; }
+    #window-tabs .wtab::after { content: ""; position: absolute; left: 50%; bottom: 3px; width: 6px; height: 3px; border-radius: 99px; transform: translateX(-50%); background: var(--deck-subtle); opacity: .6; transition: width .15s; }
+    #window-tabs .wtab.staged { background: color-mix(in srgb, var(--deck-surface) 55%, transparent); }
+    #window-tabs .wtab.active { background: var(--deck-surface); border-color: var(--glass-line); box-shadow: 0 2px 8px -4px rgba(0, 0, 0, .3); }
+    #window-tabs .wtab.active::after, #window-tabs .wtab.staged::after { width: 18px; opacity: 1; background: var(--mint); }
+    #window-tabs .wtab.shared.active::after, #window-tabs .wtab.shared.staged::after { background: var(--accent); }
+    .tb-tray { display: flex; align-items: center; gap: 8px; flex: none; padding: 0 8px 0 10px; border-left: 1px solid var(--glass-line); border-right: 1px solid var(--glass-line); }
+    .scope-wrap { display: flex; align-items: center; gap: 8px; }
+    .scope-label { font: 600 11.5px var(--sans); color: var(--deck-muted); white-space: nowrap; }
+    .scope-segmented { display: grid; grid-template-columns: 1fr 1fr; gap: 2px; padding: 3px; border-radius: 10px; background: color-mix(in srgb, var(--deck-ink) 8%, transparent); }
+    #taskbar .scope-seg, #taskbar .scope-seg:hover:not(:disabled) { padding: 5px 11px; border: 0; border-radius: 7px; background: transparent; color: var(--deck-muted); font: 650 12px var(--sans); }
+    #taskbar .scope-seg:hover:not(:disabled) { color: var(--deck-ink); }
+    #taskbar .scope-seg.active[data-scope="private"] { background: var(--deck-surface); color: var(--mint); box-shadow: 0 1px 4px rgba(0, 0, 0, .15); }
+    #taskbar .scope-seg.active[data-scope="shared"] { background: var(--deck-surface); color: var(--accent); box-shadow: 0 1px 4px rgba(0, 0, 0, .15); }
+    .scope-select-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); pointer-events: none; }
+
+    /* App drawer */
+    @keyframes drawer-in { from { opacity: 0; transform: translateY(10px) scale(.98); } }
+    #sidebar {
+      position: absolute; left: 8px; bottom: 8px; z-index: 70; width: min(720px, calc(100% - 16px)); max-height: calc(100% - 16px);
+      display: none; flex-direction: column; overflow: hidden; border-radius: 18px; transform-origin: bottom left;
+      background: var(--glass-strong); backdrop-filter: blur(30px) saturate(1.6); -webkit-backdrop-filter: blur(30px) saturate(1.6);
+      box-shadow: var(--pop-shadow); animation: drawer-in .16s ease-out;
+    }
+    #sidebar.dock-open { display: flex; }
+    .drawer-head { padding: 14px 16px 8px; }
+    .drawer-search { position: relative; display: flex; align-items: center; }
+    .drawer-search svg { position: absolute; left: 12px; width: 17px; height: 17px; color: var(--deck-muted); pointer-events: none; }
+    #computer-chassis #drawer-search { width: 100%; height: 40px; padding: 0 12px 0 38px; border-radius: 11px; font-size: 14px; background: var(--deck-surface); border: 1px solid var(--deck-line-strong); }
+    #computer-chassis #drawer-search:focus-visible { outline: 2px solid var(--mint); outline-offset: 0; }
+    .drawer-body { flex: 1; min-height: 0; overflow: auto; padding: 2px 12px 12px; scrollbar-width: thin; }
+    .drawer-cat { padding: 6px 4px 4px; }
+    .drawer-cat[hidden] { display: none; }
+    .drawer-cat > h3, .drawer-cat > summary { margin: 4px 4px 4px; display: flex; align-items: center; gap: 8px; font: 700 12px var(--sans); letter-spacing: .02em; color: var(--deck-muted); }
+    .drawer-cat > summary { cursor: pointer; list-style: none; }
+    .cat-count { font-weight: 600; padding: 1px 7px; border-radius: 99px; background: var(--hover); }
+    .cat-count:empty, .cat-count:is([data-n="0"]) { display: none; }
+    .dock-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 2px; }
+    .dock-grid:empty { display: none; }
+    #computer-chassis .dock-grid > button, #computer-chassis .dock-grid > button:hover:not(:disabled) {
+      position: relative; display: flex; flex-direction: column; align-items: center; gap: 7px; min-width: 0;
+      padding: 10px 4px 8px; border: 0; border-radius: 12px; background: transparent; color: var(--deck-ink);
+      font: 600 12px/1.25 var(--sans); text-align: center;
+    }
+    #computer-chassis .dock-grid > button:hover:not(:disabled), #computer-chassis .dock-grid > button:focus-visible { background: var(--hover); }
+    #computer-chassis .dock-grid > button:active:not(:disabled) { background: var(--press); }
+    #computer-chassis .dock-grid > button:disabled { opacity: .4; }
+    .dock-grid > button .app-icon { --s: 44px; }
+    .dock-grid .app-name { max-width: 100%; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+    .app-badge { position: absolute; top: 4px; right: 14px; padding: 1px 6px; border-radius: 99px; background: var(--coral); color: #fff; font: 700 10px/1.4 var(--sans); }
+    .app-badge:empty, .app-badge:is(:not(:empty)):where([data-quiet]) { display: none; }
+    .drawer-sub { margin: 4px 4px 0; }
+    .drawer-sub > summary { cursor: pointer; padding: 8px 8px; border-radius: 10px; font: 600 12.5px var(--sans); color: var(--deck-ink); }
+    .drawer-sub > summary:hover { background: var(--hover); }
+    .drawer-sub .dock-grid { margin-top: 4px; }
+    #room-packages { display: flex; flex-direction: column; gap: 4px; margin: 0 4px; }
+    #package-note, .drawer-empty { margin: 4px 8px; font-size: 12px; line-height: 1.45; color: var(--deck-muted); }
+    .cat-actions:has(> :not([hidden])) { margin: 4px; }
+    .drawer-foot { padding: 8px 16px 10px; border-top: 1px solid var(--deck-line); }
+    #local-app-status { display: block; color: var(--deck-muted); font: 12px/1.45 var(--sans); overflow-wrap: anywhere; }
+    #sidebar mark { background: var(--accent-soft); color: inherit; border-radius: 3px; }
+
+    @media (max-width: 1100px) {
+      #topbar h1, .scope-label { display: none; }
+      #taskbar #open-palette { width: auto; }
+      #taskbar #open-palette span, #open-palette kbd { display: none; }
+    }
+    @media (max-width: 860px) {
+      :root { --gap: 8px; }
+      #status { max-width: 22ch; }
+      .sb-focus, .sb-brand span, #sb-people b { display: none; }
+      .tb-pinned { display: none; }
+      #sidebar { left: 6px; right: 6px; width: auto; }
+      #split-resizer { display: none !important; }
+      .desk-widget { display: none; }
+      .desk-icons { flex-direction: row; max-height: none; }
+      #welcome { inset: var(--sb-h) 0 var(--tb-h); border-radius: 0; }
+      .welcome-nav { display: none; }
+      #window-tabs .wtab, #window-tabs .wtab:hover:not(:disabled) { max-width: 150px; padding-right: 8px; }
+      .wm-titlebar .wm-badge { display: none; }
+      .wm-titlebar button { min-height: 32px; }
+      #taskbar #dock-toggle span { display: none; }
+      #taskbar #dock-toggle, #taskbar #dock-toggle:hover:not(:disabled) { padding: 0 11px; }
+    }
+    @media (max-width: 600px) {
+      :root { --tray-reserve: 112px; }
+      #taskbar { gap: 4px; padding-left: 6px; }
+      #taskbar #open-palette { display: none; }
+      .wtab-empty { display: none; }
+      #window-tabs .wtab span:last-child { display: none; }
+      #window-tabs .wtab, #window-tabs .wtab:hover:not(:disabled) { padding: 0 7px; }
+      .tb-tray { padding: 0 6px; }
+      #taskbar .scope-seg, #taskbar .scope-seg:hover:not(:disabled) { padding: 5px 7px; font-size: 11.5px; }
+    }
+    @media (max-width: 520px) {
+      #room-pill, #expand-deck, .sb-clock { display: none; }
+      #status { max-width: none; }
     }
   </style>
 <style>
@@ -1278,103 +1208,239 @@
       <div><div id="machine-preview"></div><div id="machine-caption" role="status"></div></div>
     </div>
   </dialog>
-  <nav id="site-nav" aria-label="Primary">
-    <a class="nav-brand" href="#overview">
-      <img class="nav-logo" src="./chronolog-icon.png" alt="" width="36" height="36" />
-      <span>Chronolog OS</span>
-    </a>
-    <span class="nav-badge">on Tendriller</span>
-    <div class="nav-links">
-      <a href="#overview">Overview</a>
-      <a href="#computer-section">Desktop demo</a>
-      <a href="#chronolog-crdt">How it works</a>
-    </div>
-    <span class="nav-spacer"></span>
-    <button type="button" data-theme-toggle>☾ Dark</button>
-    <div class="nav-meta">
-      <span id="sandbox-pill" class="sandbox-pill" hidden>Private Sandbox</span>
-      <span id="status">Opening…</span>
-    </div>
-  </nav>
+  <div id="computer-section" aria-label="Chronolog OS">
+    <div id="computer-chassis">
+      <header id="topbar" aria-label="Status bar">
+        <button type="button" id="open-tour" class="sb-brand" title="Welcome to Chronolog OS"><img class="deck-logo" src="./chronolog-icon.png" alt="" width="22" height="22" /><span>Chronolog OS</span></button>
+        <h1 class="sb-workspace"><span id="title">Chronolog Workspace</span></h1>
+        <span class="sb-focus" id="sb-focus"></span>
+        <div class="sb-tray">
+          <span id="status" role="status">Opening private desktop…</span>
+          <span id="room-pill" class="local">Connecting…</span>
+          <button type="button" class="sb-icon" id="sb-people" popovertarget="people-pop" title="People in this workspace" aria-label="People"><svg viewBox="0 0 24 24"><path d="M9 4.8a3.2 3.2 0 1 1 0 6.4 3.2 3.2 0 0 1 0-6.4zM3 20c0-3.3 2.7-6 6-6s6 2.7 6 6M16 4.5a3.2 3.2 0 0 1 0 6.2M21 20c0-2.6-1.6-4.8-4-5.6"/></svg><b id="people-count">1</b></button>
+          <button type="button" class="sb-icon" id="sb-inbox" popovertarget="inbox-pop" title="Inbox" aria-label="Inbox"><svg viewBox="0 0 24 24"><path d="M3 13l3-8h12l3 8v6H3zM3 13h5l1 2h6l1-2h5"/></svg><b id="inbox-count">0</b></button>
+          <button type="button" class="sb-icon" id="open-machine" disabled title="Timeline: recent changes in this tab" aria-label="Timeline"><svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l3 2"/></svg></button>
+          <button type="button" class="sb-icon" id="sb-settings" popovertarget="settings-pop" title="Settings" aria-label="Settings"><svg viewBox="0 0 24 24"><path d="M12 9a3 3 0 1 1 0 6 3 3 0 0 1 0-6z"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
+          <button type="button" class="sb-icon" id="expand-deck" title="Full screen" aria-label="Full screen"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg></button>
+          <time class="sb-clock" id="sb-clock"></time>
+        </div>
+      </header>
 
-  <div class="page-wrap" id="overview">
-    <section class="project-hero">
-      <div class="tour-hero">
-        <div class="hero-copy">
-          <span class="hero-pill"><span class="live-dot" aria-hidden="true"></span>Chronolog OS · Peer-to-peer UNIX</span>
-          <h2>A P2P shared UNIX sandbox for AI agents &amp; humans.</h2>
-          <p class="tour-lead">A coding agent can run UNIX tools inside your browser. Open the same workspace to inspect its files, run a command or make a copy of a program while it’s running. <a href="#chronolog-crdt" class="inline-anchor">How it works ↓</a></p>
-          <div class="tour-actions">
-            <button type="button" data-quick-exp="pi" disabled class="btn-hero-primary">Launch Pi ↓</button>
-            <button type="button" id="hero-agent" data-quick-exp="connect" class="btn-hero-sec">Pair a chat agent</button>
-            <button type="button" id="launch-demo" class="btn-hero-sec">Try the desktop ↓</button>
-            <button type="button" id="hero-chat" class="btn-hero-sec" disabled>Room Chat ↗</button>
-            <button type="button" id="close-tour" class="btn-hero-sec" hidden>Back to Windows</button>
-          </div>
-          <div class="history-invite">
-            <svg width="42" height="42" viewBox="0 0 42 42" aria-hidden="true">
-              <g fill="#22694e"><rect x="1" y="1" width="18" height="18" rx="4"/><rect x="22" y="1" width="18" height="18" rx="4"/><rect x="1" y="22" width="18" height="18" rx="4"/></g>
-              <path d="M37 24v4c0 5-3 7-7 7h-5m5-5-5 5 5 5" stroke="#cf5327" stroke-width="2.6" stroke-linecap="round" fill="none"/>
-              <g fill="#fffdf8" font-size="12" font-weight="700" text-anchor="middle"><text x="10" y="14">1</text><text x="31" y="14">2</text><text x="10" y="35">3</text></g>
-            </svg>
-            <div><strong>Try time travel with a puzzle</strong>
-              <small>Play three moves in Fifteen, rewind one and choose Fork. You can play on from there and keep the original board.</small>
-              <div class="sample-actions">
-                <button type="button" id="watch-history" disabled>▶ Play the demo</button>
-                <button type="button" id="try-history" disabled>Try it yourself →</button>
+      <div id="people-pop" class="sb-pop" popover aria-label="People">
+        <h3>In this workspace</h3>
+        <div id="presence-list">Just you</div>
+        <label class="pop-switch"><span>Follow others<small>Jump to the shared window a collaborator is using.</small></span><button type="button" id="follow-toggle">Follow: Off</button></label>
+      </div>
+      <div id="inbox-pop" class="sb-pop" popover aria-label="Inbox">
+        <h3>Inbox <small>Visible to everyone in the workspace</small></h3>
+        <div id="inbox-list">No messages yet</div>
+      </div>
+      <div id="settings-pop" class="sb-pop" popover aria-label="Settings">
+        <h3>Settings</h3>
+        <div class="pop-row"><span>Appearance</span><button type="button" data-theme-toggle>☾ Dark</button></div>
+        <div class="pop-row pop-stack">
+          <label for="rebase-mode">When my edits conflict</label>
+          <select id="rebase-mode" aria-describedby="rebase-help">
+            <option value="auto">Workspace default</option>
+            <option value="ordered">Apply them in order</option>
+            <option value="strict">Ask me to review</option>
+          </select>
+          <small id="rebase-help"></small>
+        </div>
+        <div class="pop-row pop-admin" id="admin-row" hidden><span>Demo (admin)</span>
+          <button type="button" id="demo-lock-toggle" hidden title="Lock live app promotion and /shared/app writes">Demo Unlocked</button>
+          <button type="button" id="demo-reset" hidden title="Close unpinned shared windows">Reset</button>
+        </div>
+        <details id="workspace-inspector">
+          <summary>Debug details</summary>
+          <pre id="inspector-data"></pre>
+        </details>
+      </div>
+
+      <div id="shell-layout">
+        <main id="desktop">
+          <div id="split-resizer" role="separator" aria-orientation="vertical" aria-label="Resize panes" title="Drag to resize · double-click to reset"></div>
+          <div id="empty-hint">
+            <nav class="desk-icons" aria-label="Desktop shortcuts">
+              <button type="button" class="desk-icon" data-open-welcome><span class="app-icon" data-icon="home"></span><span>Welcome</span></button>
+              <button type="button" class="desk-icon" data-launch="open-local-shell"><span class="app-icon" data-icon="terminal"></span><span>Terminal</span></button>
+              <button type="button" class="desk-icon" data-launch="open-files"><span class="app-icon" data-icon="folder"></span><span>Files</span></button>
+              <button type="button" class="desk-icon" data-launch="open-pi"><span class="app-icon" data-icon="pi"></span><span>Pi Agent</span></button>
+              <button type="button" class="desk-icon" data-launch="open-canvas"><span class="app-icon" data-icon="paint"></span><span>Canvas Paint</span></button>
+              <button type="button" class="desk-icon" data-launch="open-fifteen"><span class="app-icon" data-icon="fifteen"></span><span>Fifteen</span></button>
+            </nav>
+            <section class="desk-widget deck-standby" aria-label="Clock and quick start">
+              <time class="widget-time" id="widget-time"></time>
+              <span class="widget-date" id="widget-date"></span>
+              <p>Pick an app from <b>Apps</b> or the desktop, or open a few windows to look around.</p>
+              <div class="standby-actions">
+                <button type="button" id="deck-launch-demo" class="primary">Try the demo</button>
+                <button type="button" data-open-apps>Browse apps</button>
               </div>
-            </div>
+            </section>
           </div>
-        </div>
-        <img class="brand-art" src="./chronolog-os.webp" alt="Chronolog OS — a smiling computer with rewind buttons and a branching cable" width="1152" height="768" fetchpriority="high" />
-        <div class="hero-launcher" aria-label="Quick launch shared experiences">
-          <div class="hero-launcher-head">
-            <span class="led g"></span><span class="led a"></span><span class="led c"></span>
-            <span>chronolog-os // live sandbox demo</span>
-            <span id="hero-room-badge">BOOTING…</span>
-          </div>
-          <div class="exp-grid">
-            <button type="button" class="exp-card warm" data-quick-exp="pi" disabled>
-              <span class="exp-kicker">01 / Ask Pi</span>
-              <strong>Explore the files</strong>
-              <span>Ask Pi to list the files in <code>/mnt/shared</code>.</span>
-            </button>
-            <button type="button" class="exp-card" data-quick-exp="shell">
-              <span class="exp-kicker">02 / Run a command</span>
-              <strong>Open a terminal</strong>
-              <span>Start with <code>ls /mnt/shared</code>. Try Python, jq or SQLite.</span>
-            </button>
-            <button type="button" class="exp-card warm" data-quick-exp="packages">
-              <span class="exp-kicker">03 / Build</span>
-              <strong>Compile a program</strong>
-              <span>Compile a C example and see which tools produced the result.</span>
-            </button>
-            <button type="button" class="exp-card" data-quick-exp="canvas">
-              <span class="exp-kicker">04 / Play together</span>
-              <strong>Share a canvas</strong>
-              <span>Draw with a friend. Rewind a stroke and branch the drawing.</span>
-            </button>
-          </div>
-          <div class="hero-launcher-foot">
-            <span>Each browser runs its own copy of the shared programs.</span>
-            <button type="button" id="tour-palette">Browse all apps · ⌘K</button>
-          </div>
-        </div>
-      </div>
-    </section>
+        </main>
 
-    <section id="machine-strip" aria-label="Live machine statistics">
-      <div class="machine-stats">
-        <span title="This tab plus peers active within five minutes"><b id="stat-peers">1</b>Active peers</span>
-        <span title="Shared and private windows"><b id="stat-windows">–</b>Windows</span>
-        <span title="Shared and private process records"><b id="stat-procs">–</b>Processes</span>
-        <span title="Sum of the current step numbers of all processes"><b id="stat-steps">–</b>Process steps</span>
-        <span title="Checkpoints retained by open GUI windows"><b id="stat-saves">–</b>App saves</span>
-        <span title="Registered process applications"><b id="stat-apps">–</b>Programs</span>
+
+        <aside id="sidebar" aria-label="Apps">
+          <div class="drawer-head">
+            <label class="drawer-search"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 4a7 7 0 1 1 0 14 7 7 0 0 1 0-14zM20 20l-4-4"/></svg><input id="drawer-search" type="search" placeholder="Search apps" aria-label="Search apps" autocomplete="off" spellcheck="false" data-tendril-ephemeral></label>
+          </div>
+          <div class="drawer-body">
+            <details class="drawer-cat" id="app-copies-group" hidden open>
+              <summary>Recent · <span id="app-copy-count"></span></summary>
+              <div id="app-copies"></div>
+            </details>
+            <section class="drawer-cat" aria-labelledby="cat-essentials">
+              <h3 id="cat-essentials">Essentials</h3>
+              <div class="dock-grid">
+                <button type="button" id="open-local-shell"><span class="app-icon" data-icon="terminal"></span><span class="app-name">Terminal</span></button>
+                <button type="button" id="open-shared-shell" disabled><span class="app-icon" data-icon="shared"></span><span class="app-name">Shared Terminal</span></button>
+                <button type="button" id="open-files"><span class="app-icon" data-icon="folder"></span><span class="app-name">Files</span></button>
+                <button type="button" id="open-pi" disabled><span class="app-icon" data-icon="pi"></span><span class="app-name">Pi Agent</span></button>
+                <button type="button" id="open-room-chat" disabled><span class="app-icon" data-icon="chat"></span><span class="app-name">Room Chat</span><span class="app-badge" id="room-chat-tag"></span></button>
+                <button type="button" id="open-connect-agent"><span class="app-icon" data-icon="link"></span><span class="app-name">Connect an agent</span></button>
+                <button type="button" id="open-markdown"><span class="app-icon" data-icon="doc"></span><span class="app-name">Notes</span></button>
+              </div>
+            </section>
+            <section class="drawer-cat" aria-labelledby="cat-create">
+              <h3 id="cat-create">Create</h3>
+              <div class="dock-grid" id="create-apps">
+                <button type="button" id="open-canvas" disabled><span class="app-icon" data-icon="paint"></span><span class="app-name">Canvas Paint</span></button>
+                <button type="button" id="open-diagram" hidden disabled><span class="app-icon" data-icon="diagram"></span><span class="app-name">Diagram</span></button>
+                <button type="button" id="open-calc" hidden disabled><span class="app-icon" data-icon="table"></span><span class="app-name">Calc Grid</span></button>
+              </div>
+            </section>
+            <section class="drawer-cat" aria-labelledby="cat-games">
+              <h3 id="cat-games">Games &amp; simulations</h3>
+              <div class="dock-grid" id="local-launchers">
+                <button type="button" id="open-fifteen" disabled><span class="app-icon" data-icon="fifteen"></span><span class="app-name">Fifteen</span></button>
+                <button type="button" id="open-life" disabled><span class="app-icon" data-icon="life"></span><span class="app-name">Game of Life</span></button>
+                <button type="button" id="open-chip8" hidden disabled><span class="app-icon" data-icon="gamepad"></span><span class="app-name">CHIP-8</span></button>
+              </div>
+              <details class="drawer-sub" id="puzzle-group">
+                <summary>Puzzle collection</summary>
+                <div class="dock-grid" id="puzzle-launchers"></div>
+              </details>
+            </section>
+            <section class="drawer-cat" aria-labelledby="cat-dev">
+              <h3 id="cat-dev">Developer</h3>
+              <div class="dock-grid">
+                <button type="button" id="open-editor" disabled><span class="app-icon" data-icon="code"></span><span class="app-name">Code Editor</span></button>
+                <button type="button" id="open-tui-edit" disabled><span class="app-icon" data-icon="edit"></span><span class="app-name">Text Editor</span></button>
+                <button type="button" id="open-kilo" hidden disabled><span class="app-icon" data-icon="edit"></span><span class="app-name">Kilo Editor</span></button>
+                <button type="button" id="open-tui" disabled><span class="app-icon" data-icon="repl"></span><span class="app-name">Terminal REPL</span></button>
+                <button type="button" id="open-sqlite"><span class="app-icon" data-icon="database"></span><span class="app-name">SQLite Studio</span></button>
+                <button type="button" id="open-git"><span class="app-icon" data-icon="git"></span><span class="app-name">Git History</span></button>
+                <button type="button" id="open-data" disabled><span class="app-icon" data-icon="chart"></span><span class="app-name">Data Explorer</span></button>
+              </div>
+            </section>
+            <section class="drawer-cat" id="package-shelf" aria-labelledby="cat-room">
+              <h3 id="cat-room">Workspace apps <span class="cat-count" id="package-count">0</span></h3>
+              <div class="dock-list" id="room-packages"></div>
+              <input id="package-file" type="file" accept=".json" hidden>
+              <div class="cat-actions">
+                <button type="button" id="package-install" hidden>Upload package…</button>
+              </div>
+              <p id="package-note" role="status">Apps an administrator installs here open for everyone in the workspace.</p>
+            </section>
+            <section class="drawer-cat" aria-labelledby="cat-system">
+              <h3 id="cat-system">System</h3>
+              <div class="dock-grid">
+                <button type="button" id="open-procs"><span class="app-icon" data-icon="activity"></span><span class="app-name">Process Manager</span></button>
+                <button type="button" data-launch="open-machine"><span class="app-icon" data-icon="git"></span><span class="app-name">Timeline</span></button>
+                <button type="button" id="open-forks"><span class="app-icon" data-icon="remix"></span><span class="app-name">Remix workspace</span></button>
+                <button type="button" data-open-welcome><span class="app-icon" data-icon="home"></span><span class="app-name">Welcome</span></button>
+              </div>
+            </section>
+            <p class="drawer-empty" id="drawer-empty" hidden>No apps match your search.</p>
+          </div>
+          <footer class="drawer-foot">
+            <small id="local-app-status" role="status">Shared windows are visible to everyone in the workspace. Private windows stay in this browser.</small>
+          </footer>
+        </aside>
       </div>
-      <button id="show-machine" disabled>↶ Machine history <small id="stat-moments">0</small></button>
-    </section>
-    <section aria-label="Featured desktop apps">
+
+      <footer id="taskbar">
+        <button type="button" id="dock-toggle" aria-label="Apps" aria-controls="sidebar" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h3v3H5zM10.5 4h3v3h-3zM16 4h3v3h-3zM5 10.5h3v3H5zM10.5 10.5h3v3h-3zM16 10.5h3v3h-3zM5 17h3v3H5zM10.5 17h3v3h-3zM16 17h3v3h-3z"/></svg><span>Apps</span></button>
+        <button type="button" id="open-palette" title="Search apps, windows and files (Ctrl+K)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 4a7 7 0 1 1 0 14 7 7 0 0 1 0-14zM20 20l-4-4"/></svg><span>Search</span><kbd>⌘K</kbd></button>
+        <div class="tb-pinned" aria-label="Pinned apps">
+          <button type="button" data-launch="open-local-shell" title="Terminal" aria-label="Terminal"><span class="app-icon" data-icon="terminal"></span></button>
+          <button type="button" data-launch="open-files" title="Files" aria-label="Files"><span class="app-icon" data-icon="folder"></span></button>
+          <button type="button" data-launch="open-pi" title="Pi Agent" aria-label="Pi Agent"><span class="app-icon" data-icon="pi"></span></button>
+          <button type="button" data-launch="open-room-chat" title="Room Chat" aria-label="Room Chat"><span class="app-icon" data-icon="chat"></span></button>
+        </div>
+        <div id="window-tabs" aria-label="Open windows"><span class="wtab-empty">No open windows</span></div>
+        <div class="tb-tray">
+          <div class="scope-wrap" title="Where new windows open">
+            <span class="scope-label">New windows</span>
+            <div class="scope-segmented" role="group" aria-label="Where new windows open">
+              <button type="button" class="scope-seg active" data-scope="private" id="scope-btn-private">Private</button>
+              <button type="button" class="scope-seg" data-scope="shared" id="scope-btn-shared" disabled>Shared</button>
+            </div>
+            <select id="app-scope" class="scope-select-sr" aria-label="Where new windows open" tabindex="-1"><option value="private">Private Sandbox</option><option value="shared" disabled>Shared Workspace</option></select>
+          </div>
+        </div>
+      </footer>
+    </div>
+        <section id="welcome" aria-labelledby="welcome-title" hidden>
+          <header class="welcome-bar">
+            <span class="app-icon" data-icon="home"></span>
+            <h2 class="wm-title" id="welcome-title">Welcome to Chronolog OS</h2>
+            <nav class="welcome-nav" aria-label="Welcome sections">
+              <a href="#overview">Start</a><a href="#featured-apps">Apps</a><a href="#chronolog-crdt">How it works</a>
+            </nav>
+            <button type="button" class="wm-ctl" id="welcome-close" data-ctl="close" aria-label="Close welcome window"></button>
+          </header>
+          <div class="welcome-scroll">
+            <div class="page-wrap" id="overview">
+              <section class="project-hero">
+                <div class="tour-hero">
+                  <div class="hero-copy">
+                    <span class="hero-pill"><span class="live-dot" aria-hidden="true"></span>Peer-to-peer UNIX in your browser</span>
+                    <h2>A P2P shared UNIX sandbox for AI agents &amp; humans.</h2>
+                    <p class="tour-lead">A coding agent can run UNIX tools inside your browser. Open the same workspace to inspect its files, run a command or make a copy of a program while it’s running. <a href="#chronolog-crdt" class="inline-anchor">How it works ↓</a></p>
+                    <div class="tour-actions">
+                      <button type="button" id="launch-demo" class="btn-hero-primary">Try the desktop</button>
+                      <button type="button" data-quick-exp="pi" disabled class="btn-hero-sec">Ask Pi</button>
+                      <button type="button" id="hero-agent" data-quick-exp="connect" class="btn-hero-sec">Pair your coding agent</button>
+                    </div>
+                    <div class="history-invite">
+                      <svg width="42" height="42" viewBox="0 0 42 42" aria-hidden="true">
+                        <g fill="#22694e"><rect x="1" y="1" width="18" height="18" rx="4"/><rect x="22" y="1" width="18" height="18" rx="4"/><rect x="1" y="22" width="18" height="18" rx="4"/></g>
+                        <path d="M37 24v4c0 5-3 7-7 7h-5m5-5-5 5 5 5" stroke="#cf5327" stroke-width="2.6" stroke-linecap="round" fill="none"/>
+                        <g fill="#fffdf8" font-size="12" font-weight="700" text-anchor="middle"><text x="10" y="14">1</text><text x="31" y="14">2</text><text x="10" y="35">3</text></g>
+                      </svg>
+                      <div><strong>Try time travel with a puzzle</strong>
+                        <small>Play three moves in Fifteen, rewind one and choose Fork. You can play on from there and keep the original board.</small>
+                        <div class="sample-actions">
+                          <button type="button" id="watch-history" disabled>▶ Play the demo</button>
+                          <button type="button" id="try-history" disabled>Try it yourself →</button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                  <img class="brand-art" src="./chronolog-os.webp" alt="Chronolog OS — a smiling computer with rewind buttons and a branching cable" width="1152" height="768" fetchpriority="high" />
+                </div>
+              </section>
+              <section class="story-strip" aria-label="Three things to try">
+                <div class="story-item">
+                  <span class="story-num">01 · Ask Pi</span>
+                  <strong>Make a file</strong>
+                  <span>Open Pi and choose Demo responder. Type <code>create /mnt/shared/hello.txt</code>. The reply is scripted and the file is real.</span>
+                </div>
+                <div class="story-item">
+                  <span class="story-num">02 · Inspect</span>
+                  <strong>Check the result</strong>
+                  <span>Open a Terminal and run <code>cat /mnt/shared/hello.txt</code>. A friend in a shared window can read it too.</span>
+                </div>
+                <div class="story-item">
+                  <span class="story-num">03 · Collaborate</span>
+                  <strong>Bring your coding agent</strong>
+                  <span>Pair Claude Code or Codex for Room Chat. Ask for a script, review the proposal and save it to run in the sandbox.</span>
+                </div>
+              </section>
+<section id="featured-apps" aria-label="Featured desktop apps">
       <div class="gui-intro"><strong>The same sandbox runs desktop apps</strong><span id="gui-scope">Run apps in your browser. Choose Shared on the desktop to work together.</span></div>
       <div class="gui-showcase">
         <button disabled data-studio="vector"><svg aria-hidden="true" viewBox="0 0 180 84">
@@ -1399,184 +1465,8 @@
         </svg><strong>NetHack</strong><small>Explore a dungeon</small></button>
       </div>
     </section>
-    <section class="story-strip" aria-label="Three things to try">
-      <div class="story-item">
-        <span class="story-num">01 · Ask Pi</span>
-        <strong>Make a file</strong>
-        <span>Launch Pi and choose Demo responder. Type <code>create /mnt/shared/hello.txt</code>. The reply is scripted and the file is real.</span>
-      </div>
-      <div class="story-item">
-        <span class="story-num">02 · Inspect</span>
-        <strong>Check the result</strong>
-        <span>Open a terminal in the same workspace and run <code>cat /mnt/shared/hello.txt</code>. A friend in a shared window can read it too.</span>
-      </div>
-      <div class="story-item">
-        <span class="story-num">03 · Collaborate</span>
-        <strong>Bring your coding agent</strong>
-        <span>Pair Claude Code or Codex for Room Chat. Ask for a script, review the proposal and save it to run in the sandbox.</span>
-      </div>
-    </section>
-  </div>
-
-  <section id="computer-section" aria-label="Chronolog OS Computer">
-    <div class="deck-intro">
-      <div>
-        <h3>Desktop demo</h3>
-        <p>Choose Shared to work in the same window as a friend. Choose Private for a window only you can see.</p>
-      </div>
-      <div class="deck-shortcuts">
-        <button type="button" id="intro-expand-deck" class="btn-hero-sec" style="padding:.36rem .75rem;font-size:.82rem">Full Screen ⤢</button>
-        <span><kbd>⌘K</kbd> palette</span>
-        <span>·</span>
-        <span>drag titlebar or tab to split</span>
-      </div>
-    </div>
-
-    <div id="computer-chassis">
-      <header id="topbar">
-        <button type="button" id="dock-toggle" class="ghost" aria-label="Toggle app dock" aria-controls="sidebar" aria-expanded="false">☰ Apps</button>
-        <h1><img class="deck-logo" src="./chronolog-icon.png" alt="" width="25" height="25" /><span id="title">Chronolog Workspace</span></h1>
-        <button type="button" id="open-palette" title="Quick Command Palette (Ctrl+K / Cmd+K)"><span>Search apps…</span><kbd>⌘K</kbd></button>
-        <button id="open-machine" disabled>↶ Machine history</button>
-        <button data-theme-toggle>☾ Dark</button>
-        <button type="button" id="layout-toggle" class="ghost" title="Toggle Split/Focus layout">Layout: Split</button>
-        <button type="button" id="follow-toggle" class="ghost" title="Follow remote peer focus signals">Follow: Off</button>
-        <button type="button" id="open-forks" class="ghost" title="Remix this workspace into a new page or browse forks">Remix</button>
-        <button type="button" id="open-connect-agent" class="ghost" title="Connect Pi Agent, Claude Code, Codex, Cursor, or MCP">Connect Agent</button>
-        <button type="button" id="open-tour" class="ghost" title="Scroll to project overview">Overview</button>
-        <button type="button" id="expand-deck" class="fullscreen-btn" title="Expand computer to full screen (Esc to exit)">Full Screen ⤢</button>
-        <button type="button" id="demo-lock-toggle" class="ghost" hidden title="Admin: lock live app promotion & /shared/app writes">Demo Unlocked</button>
-        <button type="button" id="demo-reset" class="ghost" hidden title="Admin: close unpinned windows & clear pending proposals">Reset</button>
-        <span class="spacer"></span>
-        <span id="room-pill" class="local">Connecting…</span>
-      </header>
-      <div id="window-tabs" aria-label="Open windows">
-        <span class="wtab-empty">No windows open yet — pick an app or click Enter Live Computer</span>
-      </div>
-      <div id="shell-layout">
-        <aside id="sidebar">
-          <div class="scope-wrap">
-            <label for="app-scope" style="font:650 10.5px/1.2 var(--mono);letter-spacing:.07em;text-transform:uppercase;color:var(--deck-subtle);padding:0 .36rem">New apps open in</label>
-            <div class="scope-segmented" role="group" aria-label="Scope for new apps">
-              <button type="button" class="scope-seg active" data-scope="private" id="scope-btn-private">Private</button>
-              <button type="button" class="scope-seg" data-scope="shared" id="scope-btn-shared" disabled>Shared</button>
-            </div>
-            <select id="app-scope" class="scope-select-sr"><option value="private">Private Sandbox</option><option value="shared" disabled>Shared Workspace</option></select>
-            <details><summary>Concurrent edits</summary>
-              <label for="rebase-mode">My inputs on this device</label>
-              <select id="rebase-mode" aria-describedby="rebase-help">
-                <option value="auto">Workspace default</option>
-                <option value="ordered">High trust · apply in order</option>
-                <option value="strict">Strict · review conflicts</option>
-              </select>
-              <small id="rebase-help"></small>
-            </details>
-          </div>
-          <div class="dock-group">
-            <label>Quick launch</label>
-            <div class="dock-grid">
-              <button type="button" id="open-pi" class="featured-ai" disabled><span>Pi Agent</span><span class="app-tag">ai</span></button>
-              <button type="button" id="open-canvas" disabled><span>Canvas Paint</span><span class="app-tag">draw</span></button>
-              <button type="button" id="open-life" disabled><span>Game of Life</span><span class="app-tag">sim</span></button>
-              <button type="button" id="open-files"><span>Files</span><span class="app-tag">vfs</span></button>
-              <button type="button" id="open-local-shell"><span>Terminal</span><span class="app-tag">private</span></button>
-              <button type="button" id="open-shared-shell" disabled><span>Terminal</span><span class="app-tag">shared</span></button>
-            </div>
-          </div>
-          <div class="dock-list">
-            <button type="button" id="open-fifteen" disabled><span>Fifteen</span><span class="app-tag">↶ Fork</span></button>
-          </div>
-          <details class="dock-group" id="package-shelf" open>
-            <summary>Room apps · <span id="package-count">0</span></summary>
-            <div class="dock-list" id="room-packages"></div>
-            <input id="package-file" type="file" accept=".json" hidden>
-            <button type="button" id="open-build-studio">＋ Build &amp; publish Wasm app</button>
-            <button type="button" id="package-install" hidden>＋ Upload .json package</button>
-            <div id="package-note" role="status">Build a Wasm app here and everyone in the room can run it.</div>
-          </details>
-          <details class="dock-group" id="app-copies-group" hidden>
-            <summary>Resume · <span id="app-copy-count"></span></summary>
-            <div id="app-copies"></div>
-          </details>
-          <details class="dock-group" id="more-apps-drawer">
-            <summary>More OS apps</summary>
-            <div class="dock-list">
-              <button type="button" id="open-kilo" hidden disabled><span>Kilo Editor</span><span class="app-tag">edit</span></button>
-              <button type="button" id="open-data" disabled><span>Data Explorer</span><span class="app-tag">view</span></button>
-              <button type="button" id="open-tui" disabled><span>Terminal REPL</span><span class="app-tag">tui</span></button>
-              <button type="button" id="open-tui-edit" disabled><span>Terminal Editor</span><span class="app-tag">tui</span></button>
-              <button type="button" id="open-chip8" hidden disabled><span>CHIP-8</span><span class="app-tag">emu</span></button>
-              <button type="button" id="open-calc" hidden disabled><span>Calc Grid</span><span class="app-tag">grid</span></button>
-              <button type="button" id="open-diagram" hidden disabled><span>Diagram</span><span class="app-tag">vec</span></button>
-              <button type="button" id="open-js-repl"><span>JavaScript Shell</span><span class="app-tag">js</span></button>
-              <button type="button" id="open-py-repl"><span>Python Shell</span><span class="app-tag">py</span></button>
-            </div>
-          </details>
-          <details class="dock-group" id="tools-drawer">
-            <summary>Workspace tools</summary>
-            <div class="dock-list">
-              <button type="button" id="open-packages"><span>Packages &amp; Build Studio</span><span class="app-tag">nix</span></button>
-              <button type="button" id="open-room-chat" disabled><span>Room Chat</span><span class="app-tag" id="room-chat-tag">people</span></button>
-              <button type="button" id="open-studio"><span>Agent Studio</span><span class="app-tag">live</span></button>
-              <button type="button" id="open-connect-agent-side"><span>Connect Agent</span><span class="app-tag">mcp</span></button>
-              <button type="button" id="open-editor" disabled><span>Code Editor</span><span class="app-tag">oxc</span></button>
-              <button type="button" id="open-sqlite"><span>SQLite Studio</span><span class="app-tag">sql</span></button>
-              <button type="button" id="open-git"><span>Git History</span><span class="app-tag">cas</span></button>
-              <button type="button" id="open-markdown"><span>Markdown</span><span class="app-tag">md</span></button>
-            </div>
-          </details>
-          <details class="dock-group" id="local-app-group">
-            <summary>GUI apps</summary>
-            <div class="dock-list">
-              <small id="local-app-status" role="status">Choose Shared to open a window everyone in the room can use. Private copies stay in this browser.</small>
-            </div>
-            <div class="dock-list" id="local-launchers"></div>
-          </details>
-          <details class="dock-group" id="puzzle-group">
-            <summary>Portable Puzzles</summary>
-            <div class="dock-list" id="puzzle-launchers"></div>
-          </details>
-          <details class="dock-group" id="workspace-inspector">
-            <summary>Inspector</summary>
-            <div class="dock-list">
-              <button type="button" id="open-procs"><span>Process Manager</span><span class="app-tag">ps</span></button>
-            </div>
-            <pre id="inspector-data"></pre>
-          </details>
-          <details class="dock-group" id="room-drawer">
-            <summary><span>Room &amp; Windows (<span id="win-count">0</span>)</span></summary>
-            <div class="side-section" style="border-top:0;padding-top:.25rem">
-              <div id="win-list"></div>
-            </div>
-            <div class="side-section">
-              <div class="side-head"><span>Presence</span></div>
-              <div id="presence-list">Just you</div>
-            </div>
-            <div class="side-section">
-              <div class="side-head"><span title="Mail and requests are visible to the workspace">Inbox &amp; Sudo</span><span id="inbox-count">0</span></div>
-              <div id="inbox-list">No messages yet</div>
-            </div>
-          </details>
-        </aside>
-        <main id="desktop">
-          <div id="split-resizer" role="separator" aria-orientation="vertical" aria-label="Resize split panes" title="Drag to resize split panes (double-click to reset)"></div>
-          <div id="empty-hint">
-            <div class="deck-standby">
-              <div class="standby-glyph" aria-hidden="true">▸_</div>
-              <h4>Your workspace is ready</h4>
-              <p>Open Pi or a terminal from Quick Launch, or try the demo with a few windows already open.</p>
-              <div class="standby-actions">
-                <button type="button" id="deck-launch-demo" class="primary">Launch Demo Apps</button>
-                <button type="button" id="deck-open-shell">Open Shell</button>
-              </div>
-            </div>
-          </div>
-        </main>
-      </div>
-    </div>
-  </section>
-
-  <section id="chronolog-crdt" class="crdt-section" aria-labelledby="crdt-heading">
+                </div>
+<section id="chronolog-crdt" class="crdt-section" aria-labelledby="crdt-heading">
     <div class="crdt-card">
       <nav class="explain-nav" aria-label="Inside Chronolog OS">
         <span class="crdt-kicker">Inside Chronolog OS</span>
@@ -1671,7 +1561,7 @@
           <h3>Building the tools</h3>
           <p>The project uses Nix to pin the sources and compilers for UNIX tools. Here’s how to build <code>cmark</code>, a Markdown parser, on a development machine.</p>
           <pre>$ nix build .#wasi.cmark</pre>
-          <p>To compile a program in the browser, open <strong>Packages &amp; Build Studio</strong>. The build record identifies the source, compiler and output. A peer can accept a trusted builder’s signed result or rebuild and compare hashes.</p>
+          <p>A build record identifies the source, compiler and output. A peer can accept a trusted builder’s signed result or rebuild and compare hashes.</p>
         </div>
         <div class="crdt-head">
           <h3>Running the shared computer</h3>
@@ -1681,15 +1571,18 @@
       </section>
       <div class="crdt-foot">
         <a class="inline-anchor" href="https://github.com/werg/chronolog-os">Explore Chronolog OS on GitHub ↗</a>
-        <a href="#computer-section" class="btn-hero-sec" style="padding:.42rem .85rem;font-size:.82rem">Back to the desktop ↑</a>
+        <button type="button" class="btn-hero-sec" data-close-welcome>Back to the desktop</button>
       </div>
     </div>
   </section>
 
-  <footer class="site-foot">
-    <span>Chronolog OS · Built on Chronolog and Tendriller</span>
-    <span>Shared windows sync with the room. Private windows stay in your browser.</span>
-  </footer>
+            <footer class="site-foot">
+              <span>Chronolog OS · Built on Chronolog and Tendriller</span>
+              <span>Shared windows sync with the room. Private windows stay in your browser.</span>
+            </footer>
+          </div>
+        </section>
+  </div>
 
   <div id="cmd-palette" hidden role="dialog" aria-label="Quick Command Palette">
     <div class="palette-box">

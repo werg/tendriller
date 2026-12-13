@@ -9,6 +9,8 @@ servePageWorker({
   topics,
   derive: 'submitters',
   localSandbox: true,
+  // The desktop binds SQL and machine tools even in rooms that never run them.
+  prefetch: false,
   extensions: ({ app }) => ({
     methods: {
       'compute.grant': (bytes) => grantStep(app, bytes),

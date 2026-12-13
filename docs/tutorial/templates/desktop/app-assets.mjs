@@ -2,6 +2,7 @@ import { fingerprint } from './app-saves.mjs';
 import { catalog } from './gui-catalog.mjs';
 
 const loading = new Map();
+export const builtinIsReady = id => loading.get(id)?.done === true;
 async function asset(name, progress = () => {}) {
   const response = await fetch(new URL(name + '.json', import.meta.url));
   if (!response.ok) throw Error('Missing published asset ' + name);
@@ -63,6 +64,7 @@ export async function builtin(id = 'fifteen', report = () => {}) {
     job.promise = load(spec, text => { for (const listener of listeners) listener(text); })
       .then(app => {
         job.done = true;
+        performance.mark('desktop.app-cached', {detail: {id}});
         const ready = [...loading].filter(([,v])=>v.done);
         if (ready.length > 3) loading.delete(ready[0][0]);
         return app;
