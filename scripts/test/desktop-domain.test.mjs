@@ -233,7 +233,8 @@ test('desktop scratchpad faults in cold CAS, keeps all nodes local, and shares o
   assert.match(selected.stdout, /Oslo/);
   assert.equal(await owner.cas.get(selected.checkpointRoot.slice(11), 'public'), null);
   await writable.methods['sandbox.shareDesktopProcess']({ ...share, control: 'room-writers' });
-  assert.equal((await (await owner.operations.get('proc.share.shared-copy')).inspect()).finalized, true);
+  // The shared copy opens on the session's own fold; nothing waited for settlement
+  assert.equal((await (await owner.operations.get('proc.share.shared-copy')).inspect()).materialized?.outcome, 'accepted');
   const copy = await owner.query('procs', procQuery('shared-copy'));
   assert.deepEqual(copy.permissions, { compute: 'writers', deliver: 'writers', signal: 'writers', fork: 'writers' });
   assert.equal(copy.checkpointRoot, selected.checkpointRoot);
@@ -992,7 +993,7 @@ test('split-domain GUI saves stage bytes before the conditional pointer and neve
   const input = {
     os:{writeFiles:async (files,options)=>{
       assert.equal(files[0].expectedVersion,0);
-      assert.equal(options.settle,true);
+      assert.notEqual(options?.settle,true,'staged bytes never wait for settlement');
       calls.push(files[0].path);
     }},
     session:{submit:async ({operationId,updates})=>{
