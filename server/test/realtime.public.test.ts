@@ -2,284 +2,397 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { env } from "cloudflare:workers";
 import { applyPlanToAccount, getAccountEntitlements, recordAccountUsage } from "../src/billing/entitlements";
 import { GB } from "../src/billing/plans";
-import { createPremiumGrant, revokePremiumGrant } from "../src/billing/premium-grants";
-import { handleRealtimeIce, handleRealtimeSfu } from "../src/realtime";
+import { createPremiumGrant } from "../src/billing/premium-grants";
+import { reconcileTurnUsage, TURN_USAGE_LAG_MS } from "../src/billing/turn-usage";
+import {
+  capSdpBandwidth, handleRealtimeIce, handleRealtimeSfu, loadSfuSessions, nextSfuDeadline, sdpKindsByMid,
+  SFU_AUDIO_CEILING_BPS, SFU_LEASE_MS, sweepSfuSessions,
+} from "../src/realtime";
 import { PEER_ROUTE, handlePeers } from "../src/peers";
-import { agentPrincipal, create, inDO } from "./helpers";
+import type { Tendril } from "../src/tendril";
+import { agentPrincipal, create, inDO, type Handle } from "./helpers";
 
 afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("Cloudflare Realtime TURN & SFU brokering and entitlements", () => {
-  it("mints short-lived TURN credentials within budget and degrades cleanly to STUN when exhausted", async () => {
+const SFU_ENV = { CF_REALTIME_APP_ID: "app_sfu_1", CF_REALTIME_API_TOKEN: "sfu_tok_1" };
+const TURN_ENV = { CF_TURN_KEY_ID: "turn_key_1", CF_TURN_API_TOKEN: "turn_tok_1" };
+const METERING_ENV = { CLOUDFLARE_ACCOUNT_ID: "cf_account_1", CF_ANALYTICS_API_TOKEN: "analytics_tok_1", CF_ANALYTICS_API_BASE: "https://analytics.test/graphql" };
+const PRO_VIDEO_BPS = 2_500_000; // Pro's 720p ceiling
+const bytesFor = (bps: number, ms: number) => Math.ceil(ms * bps / 8000);
+const OFFER = "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\na=mid:0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\nc=IN IP4 0.0.0.0\r\na=mid:1\r\n";
+const ANSWER = "v=0\r\no=- 3 4 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\nb=AS:9999\r\na=mid:0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\nc=IN IP4 0.0.0.0\r\na=mid:1\r\n";
+
+/** Gives the page's object Cloudflare credentials for the whole test, so alarms see them too. */
+function configure(h: Handle, extra: Record<string, string> = {}) {
+  return inDO(h.id, t => { t.env = { ...t.env, ...SFU_ENV, ...extra }; });
+}
+
+/** Pins the page's clock (and keeps its alarms in step with it). */
+function setClock(h: Handle, at: number) {
+  return inDO(h.id, t => { t.now = () => at; t.skew = at - Date.now(); });
+}
+
+interface FakeCloudflare {
+  calls: Array<{ method: string; url: string; body: any }>;
+  closes: () => Array<{ session: string; mids: string[]; force: boolean }>;
+  failClose: boolean;
+}
+
+/** A fake Cloudflare Realtime SFU and TURN service behind `fetch`. */
+function fakeCloudflare(): FakeCloudflare {
+  const fake: FakeCloudflare = {
+    calls: [],
+    failClose: false,
+    closes: () => fake.calls.filter(call => call.url.endsWith("/tracks/close")).map(call => ({
+      session: call.url.split("/sessions/")[1]!.split("/")[0]!, mids: call.body.tracks.map((tr: any) => tr.mid), force: call.body.force,
+    })),
+  };
+  let sessions = 0, mids = 100;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const url = String(input), method = init?.method ?? "GET";
+    const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+    fake.calls.push({ method, url, body });
+    if (url.includes("/turn/keys/turn_key_1/credentials/generate-ice-servers")) {
+      return new Response(JSON.stringify({ iceServers: [{ urls: ["stun:stun.cloudflare.com:3478"] }, {
+        urls: ["turn:turn.cloudflare.com:3478?transport=udp"], username: `u_${body.customIdentifier}`, credential: "c_dynamic",
+      }] }), { status: 201 });
+    }
+    if (url.includes("/turn/keys/turn_key_1/credentials/") && url.endsWith("/revoke")) return new Response(null, { status: 204 });
+    if (url.endsWith("/apps/app_sfu_1/sessions/new")) return new Response(JSON.stringify({ sessionId: `cf_sess_${++sessions}` }), { status: 201 });
+    if (url.endsWith("/tracks/new")) {
+      const tracks = body.tracks.map((tr: any) => tr.location === "local"
+        ? { mid: tr.mid, trackName: tr.trackName }
+        : { mid: String(++mids), trackName: tr.trackName, sessionId: tr.sessionId });
+      const local = body.tracks.some((tr: any) => tr.location === "local");
+      return new Response(JSON.stringify(local
+        ? { sessionDescription: { type: "answer", sdp: ANSWER }, tracks }
+        : { requiresImmediateRenegotiation: true, sessionDescription: { type: "offer", sdp: OFFER }, tracks }), { status: 200 });
+    }
+    if (url.endsWith("/tracks/close")) {
+      return fake.failClose ? new Response("upstream down", { status: 500 }) : new Response(JSON.stringify({ tracks: [] }), { status: 200 });
+    }
+    if (url.endsWith("/renegotiate")) return new Response(JSON.stringify({}), { status: 200 });
+    if (method === "GET" && /\/apps\/app_sfu_1\/sessions\/[^/]+$/.test(url)) return new Response(JSON.stringify({ tracks: [] }), { status: 200 });
+    return new Response(`unexpected ${method} ${url}`, { status: 404 });
+  });
+  return fake;
+}
+
+function sfu(h: Handle) {
+  return async (action: string, body?: unknown, method = body === undefined ? "GET" : "POST", query = "") => {
+    const res = await inDO(h.id, async t => {
+      const url = new URL(`https://tendril.internal/peers/sfu/${action}${query}`);
+      return handleRealtimeSfu(t, new Request(url, {
+        method,
+        ...(body !== undefined ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {}),
+      }), url, action, agentPrincipal(t, h));
+    });
+    return { status: res.status, body: await res.json() as any };
+  };
+}
+
+function ice(h: Handle) {
+  return inDO(h.id, async t => (await handleRealtimeIce(t, new Request("https://tendril.internal/peers/ice", { method: "POST" }), agentPrincipal(t, h))).json() as Promise<any>);
+}
+
+const mediaBytes = async (h: Handle) => (await getAccountEntitlements(env, h.account!)).usage.mediaBytes;
+
+/** A Pro page where session A publishes audio and video and session B pulls both. */
+async function callWithPull(h: Handle, at: number) {
+  await applyPlanToAccount(env, h.account!, "pro");
+  await configure(h);
+  await setClock(h, at);
+  const run = sfu(h);
+  const a = await run("sessions", { callId: "standup", peerId: "aa".repeat(1952) });
+  const b = await run("sessions", { callId: "standup", peerId: "bb".repeat(1952) });
+  expect([a.status, b.status]).toEqual([201, 201]);
+  const published = await run("tracks", {
+    sessionId: a.body.sessionId,
+    sessionDescription: { type: "offer", sdp: OFFER },
+    tracks: [{ location: "local", mid: "0", trackName: "a-mic" }, { location: "local", mid: "1", trackName: "a-cam" }],
+  });
+  expect(published.status).toBe(200);
+  // Publishing costs nothing: only what the SFU sends out is charged.
+  expect(await mediaBytes(h)).toBe(0);
+  const pulled = await run("tracks", {
+    sessionId: b.body.sessionId,
+    tracks: [{ location: "remote", sessionId: a.body.sessionId, trackName: "a-mic" }, { location: "remote", sessionId: a.body.sessionId, trackName: "a-cam" }],
+  });
+  expect(pulled.status).toBe(200);
+  return { run, a: a.body.sessionId as string, b: b.body.sessionId as string, published, pulled };
+}
+
+describe("TURN credentials for direct links", () => {
+  it("records every credential against the owner, and answers STUN only with a reason when TURN cannot be metered or paid for", async () => {
     const h = await create();
+    const fake = fakeCloudflare();
+    await inDO(h.id, t => { t.env = { ...t.env, ...TURN_ENV, ...SFU_ENV, ...METERING_ENV }; });
 
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-      const url = String(input);
-      if (url.includes("/turn/keys/turn_key_1/credentials/generate-ice-servers")) {
-        return new Response(JSON.stringify({
-          iceServers: {
-            urls: ["turn:turn.cloudflare.com:3478?transport=udp", "turns:turn.cloudflare.com:5349?transport=tcp"],
-            username: "u_dynamic",
-            credential: "c_dynamic",
-          },
-        }), { status: 200 });
-      }
-      return new Response("not found", { status: 404 });
-    });
+    const free = await ice(h);
+    expect(free.turnEnabled).toBe(true);
+    expect(free.turnUnavailable).toBeNull();
+    expect(free.sfuAvailable).toBe(false);
+    expect(free.expiresAtMs).toBeGreaterThan(Date.now() + 50 * 60_000);
+    expect(free.mediaQuota.limitBytes).toBe(2 * GB);
+    const mint = fake.calls.find(call => call.url.includes("generate-ice-servers"))!;
+    expect(mint.body.customIdentifier).toMatch(/^[0-9a-f]{32}$/);
+    const row = await env.ACCOUNTS!.prepare("SELECT account_id, page_id, usernames FROM turn_credentials WHERE ident = ?").bind(mint.body.customIdentifier).first<any>();
+    expect(row).toMatchObject({ account_id: h.account, page_id: h.id });
+    expect(JSON.parse(row.usernames)).toEqual([`u_${mint.body.customIdentifier}`]);
+    expect(free.iceServers.some((s: any) => s.username === `u_${mint.body.customIdentifier}`)).toBe(true);
 
-    // Free account with 2 GB/mo TURN trial gets TURN credentials, but sfuAvailable is false
-    const freeRes = await inDO(h.id, async t => {
-      const prevEnv = t.env;
-      t.env = {
-        ...prevEnv,
-        CF_TURN_KEY_ID: "turn_key_1",
-        CF_TURN_API_TOKEN: "turn_tok_1",
-        CF_REALTIME_APP_ID: "app_sfu_1",
-        CF_REALTIME_API_TOKEN: "sfu_tok_1",
-      };
-      try {
-        return await handleRealtimeIce(t, new Request("https://tendril.internal/peers/ice", { method: "POST" }), agentPrincipal(t, h));
-      } finally {
-        t.env = prevEnv;
-      }
-    });
-    expect(freeRes.status).toBe(200);
-    const freeBody = await freeRes.json() as any;
-    expect(freeBody.turnEnabled).toBe(true);
-    expect(freeBody.sfuAvailable).toBe(false);
-    // TURN credentials are minted for an hour: the answer says when they lapse
-    expect(freeBody.expiresAtMs).toBeGreaterThan(Date.now() + 50 * 60_000);
-    expect(freeBody.expiresAtMs).toBeLessThanOrEqual(Date.now() + 60 * 60_000);
-    expect(freeBody.iceServers.some((s: any) => JSON.stringify(s.urls).includes("turn.cloudflare.com"))).toBe(true);
-    expect(freeBody.mediaQuota.limitBytes).toBe(2 * GB);
+    // The page's peers share the credential set: no second mint, no second record
+    await ice(h);
+    expect(fake.calls.filter(call => call.url.includes("generate-ice-servers"))).toHaveLength(1);
 
-    // Exhaust the 2 GB Free trial -> degrades cleanly to STUN-only (still 200, never breaks direct P2P!)
+    // Over quota: STUN only, with the reason, and still a 200 (direct links keep working)
     await recordAccountUsage(env, h.account!, { mediaBytes: 2 * GB });
-    const exhaustedRes = await inDO(h.id, async t => {
-      const prevEnv = t.env;
-      t.env = { ...prevEnv, CF_TURN_KEY_ID: "turn_key_1", CF_TURN_API_TOKEN: "turn_tok_1" };
-      try {
-        return await handleRealtimeIce(t, new Request("https://tendril.internal/peers/ice", { method: "POST" }), agentPrincipal(t, h));
-      } finally {
-        t.env = prevEnv;
-      }
-    });
-    expect(exhaustedRes.status).toBe(200);
-    const exBody = await exhaustedRes.json() as any;
-    expect(exBody.turnEnabled).toBe(false);
-    expect(exBody.mediaQuota.exhausted).toBe(true);
-    expect(exBody.iceServers).toEqual([{ urls: "stun:stun.cloudflare.com:3478" }]);
-    // A STUN-only answer is asked again within minutes (TURN may come back)
-    expect(exBody.expiresAtMs).toBeGreaterThan(Date.now());
-    expect(exBody.expiresAtMs).toBeLessThanOrEqual(Date.now() + 10 * 60_000);
+    const exhausted = await ice(h);
+    expect(exhausted.turnEnabled).toBe(false);
+    expect(exhausted.turnUnavailable.reason).toBe("media_quota_exhausted");
+    expect(exhausted.mediaQuota.exhausted).toBe(true);
+    expect(exhausted.iceServers).toEqual([{ urls: "stun:stun.cloudflare.com:3478" }]);
+    expect(exhausted.expiresAtMs).toBeLessThanOrEqual(Date.now() + 10 * 60_000);
   });
 
+  it("relays without analytics only for owners whose media is unlimited", async () => {
+    const h = await create();
+    fakeCloudflare();
+    await inDO(h.id, t => { t.env = { ...t.env, ...TURN_ENV }; });
+    const unmetered = await ice(h);
+    expect(unmetered.turnEnabled).toBe(false);
+    expect(unmetered.turnUnavailable.reason).toBe("turn_unmetered");
+    await applyPlanToAccount(env, h.account!, "unlimited");
+    expect((await ice(h)).turnEnabled).toBe(true);
+  });
+
+  it("charges Cloudflare's TURN analytics to the credential's owner once per window and revokes an over-quota owner's credentials", async () => {
+    const h = await create();
+    const fake = fakeCloudflare();
+    await inDO(h.id, t => { t.env = { ...t.env, ...TURN_ENV, ...METERING_ENV }; });
+    expect((await ice(h)).turnEnabled).toBe(true);
+    const ident = fake.calls.find(call => call.url.includes("generate-ice-servers"))!.body.customIdentifier;
+    const issued = (await env.ACCOUNTS!.prepare("SELECT issued_at FROM turn_credentials WHERE ident = ?").bind(ident).first<{ issued_at: number }>())!.issued_at;
+    await env.ACCOUNTS!.prepare("DELETE FROM turn_usage_reconciled").run();
+    await env.ACCOUNTS!.prepare("UPDATE turn_credentials SET issued_at = ? WHERE ident != ?").bind(issued, ident).run();
+
+    const analytics: any[] = [];
+    const meteringEnv = { ...env, ...TURN_ENV, ...METERING_ENV };
+    vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+      const url = String(input);
+      const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+      fake.calls.push({ method: init?.method ?? "GET", url, body });
+      if (url === METERING_ENV.CF_ANALYTICS_API_BASE) {
+        analytics.push(body);
+        return new Response(JSON.stringify({ data: { viewer: { accounts: [{ callsTurnUsageAdaptiveGroups: [
+          { dimensions: { customIdentifier: ident }, sum: { egressBytes: 3 * GB } },
+          { dimensions: { customIdentifier: "not-ours" }, sum: { egressBytes: 5 } },
+        ] }] } }, errors: null }), { status: 200 });
+      }
+      if (url.endsWith("/revoke")) return new Response(null, { status: 204 });
+      return new Response("unexpected", { status: 404 });
+    });
+
+    const now = issued + TURN_USAGE_LAG_MS + 5 * 60_000;
+    const first = await reconcileTurnUsage(meteringEnv, now);
+    expect(first).toMatchObject({ chargedBytes: 3 * GB, unattributedBytes: 5, accounts: 1, revoked: 1 });
+    expect(analytics[0].variables).toMatchObject({ accountTag: "cf_account_1", keyId: "turn_key_1" });
+    expect(Date.parse(analytics[0].variables.end)).toBe(first!.windowEnd);
+    expect(await mediaBytes(h)).toBe(3 * GB);
+    // The free owner is now over its 2 GB: its outstanding credential is revoked at Cloudflare
+    expect(fake.calls.some(call => call.url.endsWith(`/credentials/u_${ident}/revoke`))).toBe(true);
+    expect((await env.ACCOUNTS!.prepare("SELECT revoked_at FROM turn_credentials WHERE ident = ?").bind(ident).first<any>()).revoked_at).toBe(now);
+
+    // The same window is never charged twice
+    expect(await reconcileTurnUsage(meteringEnv, now)).toBeNull();
+    expect(await mediaBytes(h)).toBe(3 * GB);
+    // And the page now answers STUN only
+    expect((await ice(h)).turnUnavailable.reason).toBe("media_quota_exhausted");
+  });
+});
+
+describe("Call SFU metering", () => {
   it("routes peers/ice and peers/sfu/* through the page's peer routes and reports the SFU only where it is configured", async () => {
     const h = await create();
     await applyPlanToAccount(env, h.account!, "pro");
     expect(PEER_ROUTE.test("peers/ice")).toBe(true);
     expect(PEER_ROUTE.test("peers/sfu/sessions")).toBe(true);
-    expect(PEER_ROUTE.test("peers/relay")).toBe(false);
-    const ice = (realtime: boolean) => inDO(h.id, async t => {
+    expect(PEER_ROUTE.test("peers/sfu/heartbeat")).toBe(true);
+    expect(PEER_ROUTE.test("peers/sfu/usage")).toBe(false);
+    const peersIce = (realtime: boolean) => inDO(h.id, async t => {
       const prevEnv = t.env;
-      t.env = realtime ? { ...prevEnv, CF_REALTIME_APP_ID: "app_sfu_1", CF_REALTIME_API_TOKEN: "sfu_tok_1" } : prevEnv;
+      t.env = realtime ? { ...prevEnv, ...SFU_ENV } : prevEnv;
       try {
         const url = new URL("https://tendril.internal/peers/ice");
-        const res = await handlePeers(t, new Request(url, { method: "POST" }), url, "peers/ice", agentPrincipal(t, h));
-        return await res.json() as any;
+        return await (await handlePeers(t, new Request(url, { method: "POST" }), url, "peers/ice", agentPrincipal(t, h))).json() as any;
       } finally { t.env = prevEnv; }
     });
-    expect((await ice(false)).sfuAvailable).toBe(false);
-    expect((await ice(true)).sfuAvailable).toBe(true);
-    // Without SFU credentials the control plane answers 503, never a session
+    expect((await peersIce(false)).sfuAvailable).toBe(false);
+    expect((await peersIce(true)).sfuAvailable).toBe(true);
     await expect(inDO(h.id, async t => {
       const url = new URL("https://tendril.internal/peers/sfu/sessions");
       return handlePeers(t, new Request(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ callId: "main", peerId: "aa".repeat(1952) }) }), url, "peers/sfu/sessions", agentPrincipal(t, h));
     })).rejects.toMatchObject({ status: 503, code: "sfu_unconfigured" });
   });
 
-  it("gates SFU sessions to Pro/Team, proxies Cloudflare Realtime tracks, and accounts egress usage", async () => {
+  it("charges pulled tracks at their ceiling from the server's clock while the client reports receiving nothing", async () => {
     const h = await create();
-    const peerId = "aa".repeat(1952);
+    const fake = fakeCloudflare();
+    const t0 = Date.now();
+    // Free plans have no SFU
+    await configure(h);
+    await expect(sfu(h)("sessions", { callId: "standup", peerId: "aa".repeat(1952) })).rejects.toMatchObject({ status: 402, extra: expect.objectContaining({ quota: "sfu" }) });
 
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-      const url = String(input);
-      if (url.endsWith("/apps/app_sfu_1/sessions/new")) {
-        return new Response(JSON.stringify({ sessionId: "cf_sess_1" }), { status: 201 });
-      }
-      if (url.endsWith("/apps/app_sfu_1/sessions/cf_sess_1/tracks/new")) {
-        return new Response(JSON.stringify({
-          sessionDescription: { type: "answer", sdp: "v=0..." },
-          tracks: [{ mid: "0", trackName: "main-cam" }],
-        }), { status: 200 });
-      }
-      if (url.endsWith("/apps/app_sfu_1/sessions/cf_sess_1/renegotiate")) {
-        return new Response(JSON.stringify({ sessionDescription: { type: "answer", sdp: "v=0..." } }), { status: 200 });
-      }
-      if (url.endsWith("/apps/app_sfu_1/sessions/cf_sess_1/tracks/close")) {
-        return new Response(JSON.stringify({ tracks: [] }), { status: 200 });
-      }
-      return new Response(`unexpected ${init?.method} ${url}`, { status: 404 });
-    });
+    const { run, a, b, published } = await callWithPull(h, t0);
+    // The host caps the publisher's answer at what it charges
+    expect(published.body.sessionDescription.sdp).toContain(`m=video 9 UDP/TLS/RTP/SAVPF 96\r\nc=IN IP4 0.0.0.0\r\nb=AS:${PRO_VIDEO_BPS / 1000}\r\nb=TIAS:${PRO_VIDEO_BPS}\r\n`);
+    expect(published.body.sessionDescription.sdp).toContain(`b=AS:${SFU_AUDIO_CEILING_BPS / 1000}`);
+    expect(published.body.sessionDescription.sdp).not.toContain("b=AS:9999");
+    // Kinds come from the publisher's offer, not from the client's track names
+    const stored = await inDO(h.id, t => loadSfuSessions(t));
+    expect(stored.find(s => s.sessionId === a)!.published.map(tr => [tr.trackName, tr.kind])).toEqual([["a-mic", "audio"], ["a-cam", "video"]]);
+    expect(stored.find(s => s.sessionId === b)!.pulled.map(tr => tr.mid)).toEqual(["101", "102"]);
 
-    const runSfu = (action: string, method: string, body?: unknown, query = "") =>
-      inDO(h.id, async t => {
-        const prevEnv = t.env;
-        t.env = { ...prevEnv, CF_REALTIME_APP_ID: "app_sfu_1", CF_REALTIME_API_TOKEN: "sfu_tok_1" };
-        try {
-          const url = new URL(`https://tendril.internal/peers/sfu/${action}${query}`);
-          return await handleRealtimeSfu(t, new Request(url.toString(), {
-            method,
-            headers: body !== undefined ? { "Content-Type": "application/json" } : undefined,
-            ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-          }), url, action, agentPrincipal(t, h));
-        } finally {
-          t.env = prevEnv;
-        }
-      });
+    // The pull is prepaid one lease ahead
+    const rate = PRO_VIDEO_BPS + SFU_AUDIO_CEILING_BPS;
+    expect(await mediaBytes(h)).toBe(bytesFor(PRO_VIDEO_BPS, SFU_LEASE_MS) + bytesFor(SFU_AUDIO_CEILING_BPS, SFU_LEASE_MS));
 
-    // Free plan -> 402 quota_exceeded (quota: 'sfu')
-    await expect(runSfu("sessions", "POST", { callId: "standup", peerId })).rejects.toMatchObject({
-      status: 402,
-      code: "quota_exceeded",
-      extra: expect.objectContaining({ quota: "sfu", plan: "free" }),
-    });
+    // A heartbeat reporting 0 bytes received still extends (and pays for) the lease
+    await setClock(h, t0 + 15_000);
+    const beat = await run("heartbeat", { sessionId: b, receivedBytes: 0 });
+    expect(beat.body).toMatchObject({ ok: true, continueSfu: true, paidUntil: t0 + 15_000 + SFU_LEASE_MS });
+    const afterBeat = bytesFor(PRO_VIDEO_BPS, SFU_LEASE_MS + 15_000) + bytesFor(SFU_AUDIO_CEILING_BPS, SFU_LEASE_MS + 15_000);
+    expect(await mediaBytes(h)).toBe(afterBeat);
+    // The publisher's heartbeats cost nothing; neither does an inflated report raise or a zero report lower anything
+    await run("heartbeat", { sessionId: a, receivedBytes: 400 * 1024 * 1024 });
+    expect(await mediaBytes(h)).toBe(afterBeat);
+    expect(Math.abs(afterBeat - bytesFor(rate, SFU_LEASE_MS + 15_000))).toBeLessThanOrEqual(1);
 
-    // Upgrade to Pro -> creates session, publishes track, lists room, meters usage
-    await applyPlanToAccount(env, h.account!, "pro");
-    const created = await runSfu("sessions", "POST", { callId: "standup", peerId });
-    expect(created.status).toBe(201);
-    expect(await created.json()).toMatchObject({ sessionId: "cf_sess_1", maxPeers: 12, maxHeight: 720 });
+    // Pulling a track that is not published in this page's call is refused, before Cloudflare is asked
+    await expect(run("tracks", { sessionId: b, tracks: [{ location: "remote", sessionId: "someone_elses_session", trackName: "cam" }] }))
+      .rejects.toMatchObject({ status: 403, code: "track_not_in_call" });
+    expect(fake.calls.filter(call => call.url.endsWith("/tracks/new"))).toHaveLength(2);
 
-    const trackRes = await runSfu("tracks", "POST", {
-      sessionId: "cf_sess_1",
-      sessionDescription: { type: "offer", sdp: "v=0..." },
-      tracks: [{ location: "local", mid: "0", trackName: "main-cam", kind: "video" }],
-    });
-    expect(trackRes.status).toBe(200);
+    // The publisher withdrawing its camera stops the camera pull's charge at once
+    await setClock(h, t0 + 20_000);
+    await run("close", { sessionId: a, endSession: false, tracks: [{ mid: "1" }], sessionDescription: { type: "offer", sdp: OFFER } }, "PUT");
+    const left = await inDO(h.id, t => loadSfuSessions(t).find(s => s.sessionId === b)!);
+    expect(left.pulled.map(tr => tr.trackName)).toEqual(["a-mic"]);
+    await setClock(h, t0 + 30_000);
+    await run("heartbeat", { sessionId: b, receivedBytes: 0 });
+    expect(await mediaBytes(h)).toBe(afterBeat + bytesFor(SFU_AUDIO_CEILING_BPS, 15_000));
+  });
 
-    const roomRes = await runSfu("room", "GET", undefined, "?callId=standup");
-    expect(roomRes.status).toBe(200);
-    const room = await roomRes.json() as any;
-    expect(room.peers).toHaveLength(1);
-    expect(room.peers[0].tracks[0].trackName).toBe("main-cam");
+  it("closes a session whose heartbeats stop at Cloudflare from the page alarm and charges it up to the close", async () => {
+    const h = await create();
+    const fake = fakeCloudflare();
+    const t0 = Date.now();
+    const { b, a } = await callWithPull(h, t0);
+    const prepaid = await mediaBytes(h);
+    // The page alarm is armed for the sessions' quiet deadline
+    expect(await inDO(h.id, t => nextSfuDeadline(t))).toBe(t0 + 45_000);
+    expect(await inDO(h.id, t => t.ctx.storage.getAlarm())).not.toBeNull();
 
-    // Spoofed/unknown SFU sessionId on usage endpoint -> 403 forbidden
-    await expect(runSfu("usage", "POST", { sessionId: "cf_sess_unknown", bytesReceivedDelta: 1024 })).rejects.toMatchObject({
-      status: 403,
-      code: "forbidden",
-    });
+    // Nobody heartbeats; Cloudflare is unreachable at the first sweep: the session stays, prepaid another lease
+    fake.failClose = true;
+    await setClock(h, t0 + SFU_LEASE_MS + 1000);
+    await inDO(h.id, t => sweepSfuSessions(t));
+    const pending = await inDO(h.id, t => loadSfuSessions(t));
+    expect(pending.map(s => [s.sessionId, s.ending])).toEqual([[a, true], [b, true]]);
+    const rate = PRO_VIDEO_BPS + SFU_AUDIO_CEILING_BPS;
+    // One second of arrears past the paid lease, then another lease while the close is retried
+    const charged = await mediaBytes(h);
+    expect(charged - prepaid).toBeGreaterThanOrEqual(bytesFor(rate, 1000 + SFU_LEASE_MS) - 2);
+    expect(charged - prepaid).toBeLessThanOrEqual(bytesFor(rate, 1000 + SFU_LEASE_MS) + 2);
+    // A heartbeat now is told to leave
+    expect((await sfu(h)("heartbeat", { sessionId: b })).body).toMatchObject({ continueSfu: false, reason: "session_ended" });
 
-    // Report 50 MB received -> persisted into usage_periods.media_bytes
-    const usageRes = await runSfu("usage", "POST", { sessionId: "cf_sess_1", bytesReceivedDelta: 50 * 1024 * 1024 });
-    expect(usageRes.status).toBe(200);
-    expect(await usageRes.json()).toMatchObject({ ok: true, continueSfu: true });
+    // The retry reaches Cloudflare: every recorded track is force-closed and the sessions are gone
+    fake.failClose = false;
+    await setClock(h, t0 + 2 * SFU_LEASE_MS + 2000);
+    await inDO(h.id, t => sweepSfuSessions(t));
+    expect(await inDO(h.id, t => loadSfuSessions(t))).toEqual([]);
+    expect(await inDO(h.id, t => nextSfuDeadline(t))).toBeNull();
+    // The publisher's tracks are force-closed (so nothing reaches the pulls any more), the pulls with them
+    const closes = fake.closes().filter(close => close.force);
+    expect(closes.filter(close => close.session === a).at(-1)?.mids.sort()).toEqual(["0", "1"]);
+    expect(closes.filter(close => close.session === b)[0]?.mids.sort()).toEqual(["101", "102"]);
+    // Charged up to the close, no further
+    const final = await mediaBytes(h);
+    expect(final).toBeGreaterThan(charged);
+    await setClock(h, t0 + 10 * SFU_LEASE_MS);
+    await inDO(h.id, t => sweepSfuSessions(t));
+    expect(await mediaBytes(h)).toBe(final);
+  });
 
-    const ent = await getAccountEntitlements(env, h.account!);
-    expect(ent.usage.mediaBytes).toBe(50 * 1024 * 1024);
-
-    // Exhaust Pro 100 GB without PAYG -> usage endpoint signals continueSfu: false
+  it("refuses new sessions, pulls and TURN once the owner is over quota, and ends live sessions at the next heartbeat", async () => {
+    const h = await create();
+    const fake = fakeCloudflare();
+    const t0 = Date.now();
+    const { run, a, b } = await callWithPull(h, t0);
+    await inDO(h.id, t => { t.env = { ...t.env, ...TURN_ENV, ...METERING_ENV }; });
     await recordAccountUsage(env, h.account!, { mediaBytes: 100 * GB });
-    const overRes = await runSfu("usage", "POST", { sessionId: "cf_sess_1", bytesReceivedDelta: 1024 });
-    expect(await overRes.json()).toMatchObject({ ok: true, continueSfu: false });
 
-    // Close session cleans up room
-    const closeRes = await runSfu("close", "PUT", { sessionId: "cf_sess_1", tracks: [{ mid: "0" }], endSession: true });
-    expect(closeRes.status).toBe(200);
+    await expect(run("sessions", { callId: "standup", peerId: "cc".repeat(1952) })).rejects.toMatchObject({ status: 429, extra: expect.objectContaining({ quota: "media_bytes" }) });
+    await expect(run("tracks", { sessionId: b, tracks: [{ location: "remote", sessionId: a, trackName: "a-mic" }] })).rejects.toMatchObject({ status: 429 });
+    const answer = await ice(h);
+    expect(answer).toMatchObject({ turnEnabled: false, sfuAvailable: false, turnUnavailable: { reason: "media_quota_exhausted" } });
+    expect(fake.calls.some(call => call.url.includes("generate-ice-servers"))).toBe(false);
+
+    // The heartbeat is the server's check: it ends the session at Cloudflare and says so
+    await setClock(h, t0 + 15_000);
+    const beat = await run("heartbeat", { sessionId: b, receivedBytes: 0 });
+    expect(beat.body).toMatchObject({ ok: true, continueSfu: false, reason: "media_quota_exhausted" });
+    expect(fake.closes().some(close => close.session === b && close.force)).toBe(true);
+    expect((await inDO(h.id, t => loadSfuSessions(t))).map(s => s.sessionId)).toEqual([a]);
+    // A client that ignores it and keeps going is refused
+    await expect(run("heartbeat", { sessionId: b })).rejects.toMatchObject({ status: 403 });
+    // The alarm ends whatever is left, heartbeat or not
+    await inDO(h.id, t => sweepSfuSessions(t));
+    expect(await inDO(h.id, t => loadSfuSessions(t))).toEqual([]);
   });
 
-  it("waives SFU report and close intervals spanning grant revocation without exempting later paid traffic", async () => {
+  it("charges nothing for a mesh-only call: ICE answers, published-but-unpulled SFU tracks and empty TURN analytics", async () => {
     const h = await create();
+    fakeCloudflare();
     await applyPlanToAccount(env, h.account!, "pro");
-    const id = crypto.randomUUID();
-    const now = await inDO(h.id, t => t.now());
-    await createPremiumGrant(env, "operator:testing", { id, accountId: h.account!, plan: "team", reason: "Video testing", expiresAt: now + 60_000 }, now);
-    vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(JSON.stringify({ sessionId: "cf_test_session" }), { status: 201 }));
-    const advance = (ms: number) => inDO(h.id, t => { t.skew += ms; return t.now(); });
-    const run = (action: string, body: unknown) => inDO(h.id, async t => {
-      const previous = t.env;
-      t.env = { ...previous, CF_REALTIME_APP_ID: "test-app", CF_REALTIME_API_TOKEN: "test-token" };
-      try {
-        const url = new URL(`https://tendril.internal/peers/sfu/${action}`);
-        return await handleRealtimeSfu(t, new Request(url, { method: "POST", body: JSON.stringify(body), headers: { "Content-Type": "application/json" } }), url, action, agentPrincipal(t, h));
-      } finally { t.env = previous; }
-    });
-    expect((await run("sessions", { peerId: "ab".repeat(1952), callId: "test-call" })).status).toBe(201);
-    await revokePremiumGrant(env, "operator:testing", id, "Testing complete", await advance(1000));
-    await advance(1000);
-    const overlap = await run("usage", { sessionId: "cf_test_session", bytesReceivedDelta: 1000 });
-    expect(await overlap.json()).toMatchObject({ continueSfu: true }); // Underlying paid Pro remains valid.
-    await advance(1000);
-    await run("usage", { sessionId: "cf_test_session", bytesReceivedDelta: 2000 });
-    let ent = await getAccountEntitlements(env, h.account!);
-    expect(ent.usage.mediaBytes).toBe(3000);
-    expect(ent.usage.complimentaryMediaBytes).toBe(1000);
-
-    const secondId = crypto.randomUUID(), secondAt = await advance(1000);
-    await createPremiumGrant(env, "operator:testing", { id: secondId, accountId: h.account!, plan: "team", reason: "Final video test", expiresAt: secondAt + 60_000 }, secondAt);
-    await revokePremiumGrant(env, "operator:testing", secondId, "Complete", await advance(1000));
-    await advance(1000);
-    expect((await run("close", { sessionId: "cf_test_session", bytesReceivedDelta: 500, endSession: true })).status).toBe(200);
-    await expect.poll(async () => (await getAccountEntitlements(env, h.account!)).usage.mediaBytes).toBe(3500);
-    ent = await getAccountEntitlements(env, h.account!);
-    expect(ent.usage.complimentaryMediaBytes).toBe(1500);
+    await inDO(h.id, t => { t.env = { ...t.env, ...SFU_ENV, ...TURN_ENV, ...METERING_ENV }; });
+    expect((await ice(h)).turnEnabled).toBe(true);
+    const run = sfu(h);
+    const a = await run("sessions", { callId: "solo", peerId: "aa".repeat(1952) });
+    await run("tracks", { sessionId: a.body.sessionId, sessionDescription: { type: "offer", sdp: OFFER }, tracks: [{ location: "local", mid: "1", trackName: "cam" }] });
+    await inDO(h.id, (t: Tendril) => { t.skew += 15_000; });
+    await run("heartbeat", { sessionId: a.body.sessionId, receivedBytes: 0 });
+    await run("close", { sessionId: a.body.sessionId }, "PUT");
+    vi.mocked(globalThis.fetch).mockImplementation(async () => new Response(JSON.stringify({ data: { viewer: { accounts: [{ callsTurnUsageAdaptiveGroups: [] }] } } }), { status: 200 }));
+    await env.ACCOUNTS!.prepare("DELETE FROM turn_usage_reconciled").run();
+    await reconcileTurnUsage({ ...env, ...TURN_ENV, ...METERING_ENV }, Date.now() + TURN_USAGE_LAG_MS + 5 * 60_000);
+    expect(await mediaBytes(h)).toBe(0);
   });
 
-  it("keeps late SFU test bytes complimentary at expiry and tells a Free account to stop SFU", async () => {
+  it("makes SFU charges taken while a premium grant is active complimentary", async () => {
     const h = await create();
-    const now = await inDO(h.id, t => t.now());
-    await createPremiumGrant(env, "operator:testing", { id: crypto.randomUUID(), accountId: h.account!, plan: "pro", reason: "Short video test", expiresAt: now + 1000 }, now);
-    vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(JSON.stringify({ sessionId: "cf_expiry_test" }), { status: 201 }));
-    const run = (action: string, body: unknown) => inDO(h.id, async t => {
-      const previous = t.env;
-      t.env = { ...previous, CF_REALTIME_APP_ID: "test-app", CF_REALTIME_API_TOKEN: "test-token" };
-      try {
-        const url = new URL(`https://tendril.internal/peers/sfu/${action}`);
-        return await handleRealtimeSfu(t, new Request(url, { method: "POST", body: JSON.stringify(body), headers: { "Content-Type": "application/json" } }), url, action, agentPrincipal(t, h));
-      } finally { t.env = previous; }
-    });
-    expect((await run("sessions", { peerId: "cd".repeat(1952), callId: "expiry-test" })).status).toBe(201);
-    await inDO(h.id, t => { t.skew += 2000; });
-    const report = await run("usage", { sessionId: "cf_expiry_test", bytesReceivedDelta: 1024 });
-    expect(await report.json()).toMatchObject({ continueSfu: false });
-    expect((await getAccountEntitlements(env, h.account!)).usage).toMatchObject({ mediaBytes: 1024, complimentaryMediaBytes: 1024 });
+    fakeCloudflare();
+    const t0 = Date.now();
+    await createPremiumGrant(env, "operator:testing", { id: crypto.randomUUID(), accountId: h.account!, plan: "team", reason: "Video testing", expiresAt: t0 + 60 * 60_000 }, t0 - 1000);
+    const { run, b } = await callWithPull(h, t0);
+    await setClock(h, t0 + 15_000);
+    await run("heartbeat", { sessionId: b });
+    const usage = (await getAccountEntitlements(env, h.account!)).usage;
+    expect(usage.mediaBytes).toBeGreaterThan(0);
+    expect(usage.complimentaryMediaBytes).toBe(usage.mediaBytes);
   });
+});
 
-  it("preserves complimentary SFU coverage across same-millisecond revocation and resists backward clock steps", async () => {
-    const h = await create();
-    await applyPlanToAccount(env, h.account!, "pro");
-    const id = crypto.randomUUID();
-    const now = await inDO(h.id, t => t.now());
-    await createPremiumGrant(env, "operator:testing", { id, accountId: h.account!, plan: "team", reason: "Same-ms SFU test", expiresAt: now + 60_000 }, now);
-    vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(JSON.stringify({ sessionId: "cf_same_ms_test" }), { status: 201 }));
-    const run = (action: string, body: unknown) => inDO(h.id, async t => {
-      const previous = t.env;
-      t.env = { ...previous, CF_REALTIME_APP_ID: "test-app", CF_REALTIME_API_TOKEN: "test-token" };
-      try {
-        const url = new URL(`https://tendril.internal/peers/sfu/${action}`);
-        return await handleRealtimeSfu(t, new Request(url, { method: "POST", body: JSON.stringify(body), headers: { "Content-Type": "application/json" } }), url, action, agentPrincipal(t, h));
-      } finally { t.env = previous; }
-    });
-    // Pin t.now() to `now` so session admission and revocation occur in the exact same millisecond.
-    await inDO(h.id, t => { t.now = () => now; });
-    try {
-      expect((await run("sessions", { peerId: "ef".repeat(1952), callId: "same-ms-call" })).status).toBe(201);
-      await revokePremiumGrant(env, "operator:testing", id, "Immediate revoke", now);
-      await inDO(h.id, t => { t.now = () => now + 1000; });
-      const firstReport = await run("usage", { sessionId: "cf_same_ms_test", bytesReceivedDelta: 2048 });
-      expect(firstReport.status).toBe(200);
-      // Subsequent interval starts after revocation, and even if the clock steps backward slightly it is still recorded as billable.
-      await inDO(h.id, t => { t.now = () => now + 995; });
-      const secondReport = await run("usage", { sessionId: "cf_same_ms_test", bytesReceivedDelta: 4096 });
-      expect(secondReport.status).toBe(200);
-      expect((await getAccountEntitlements(env, h.account!, now + 1000)).usage).toMatchObject({
-        mediaBytes: 6144,
-        complimentaryMediaBytes: 2048,
-      });
-    } finally {
-      await inDO(h.id, t => { Reflect.deleteProperty(t, "now"); });
-    }
+describe("SDP helpers", () => {
+  it("reads each mid's media kind and caps audio and video sections in place of any existing bandwidth", () => {
+    expect([...sdpKindsByMid(OFFER)]).toEqual([["0", "audio"], ["1", "video"]]);
+    const capped = capSdpBandwidth(ANSWER, 1_200_000);
+    expect(capped.split("\r\n").filter(line => line.startsWith("b="))).toEqual(["b=AS:128", "b=TIAS:128000", "b=AS:1200", "b=TIAS:1200000"]);
+    // No connection line in a section: the cap goes right after m=
+    const bare = capSdpBandwidth("v=0\nm=video 9 RTP/AVP 96\na=mid:0\nm=application 9 DTLS/SCTP 5000\na=mid:1\n", 1_000_000);
+    expect(bare).toBe("v=0\nm=video 9 RTP/AVP 96\nb=AS:1000\nb=TIAS:1000000\na=mid:0\nm=application 9 DTLS/SCTP 5000\na=mid:1\n");
   });
 });

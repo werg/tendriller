@@ -43,6 +43,9 @@ npx wrangler secret put HOST_ATTESTATION_KEY --config server/wrangler.my-tendril
 # Optional: Cloudflare Realtime TURN (NAT traversal for direct links, served by peers/ice)
 npx wrangler secret put CF_TURN_KEY_ID --config server/wrangler.my-tendriller.jsonc
 npx wrangler secret put CF_TURN_API_TOKEN --config server/wrangler.my-tendriller.jsonc
+# TURN is metered from Cloudflare's TURN analytics: an API token with Account Analytics read
+# (plus the CLOUDFLARE_ACCOUNT_ID var). Without it, TURN is served only to unlimited owners.
+npx wrangler secret put CF_ANALYTICS_API_TOKEN --config server/wrangler.my-tendriller.jsonc
 
 # Optional: Cloudflare Realtime SFU (calls larger than the direct video mesh, peers/sfu/*)
 npx wrangler secret put CF_REALTIME_APP_ID --config server/wrangler.my-tendriller.jsonc

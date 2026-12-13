@@ -9,7 +9,7 @@ import { handleRealtimeIce, handleRealtimeSfu } from './realtime';
  * whether the call SFU is available) and the call SFU's control plane (`peers/sfu/*`, Cloudflare
  * Realtime, used by the call room once a call outgrows its direct mesh).
  */
-export const PEER_ROUTE = /^peers\/(?:ice|sfu\/(?:room|sessions|tracks|renegotiate|close|usage))$/;
+export const PEER_ROUTE = /^peers\/(?:ice|sfu\/(?:room|sessions|tracks|renegotiate|close|heartbeat))$/;
 
 export async function handlePeers(t: Tendril, req: Request, url: URL, path: string, principal: Principal): Promise<Response> {
   try { participantIdentity(t, principal); }
