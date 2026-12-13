@@ -18,6 +18,23 @@ const postForm = (url: string, body: Record<string, string>, target: Env, header
   }), target);
 
 describe("local dev and self-hosted password sign-in", () => {
+  it.each([
+    ["http://localhost:8787", "pages.localhost", "http://*.pages.localhost:8787", "http://aaaaaaaaaaaa.pages.localhost:8787"],
+    ["https://service.localhost:8791", "pages.localhost", "https://*.pages.localhost:8791", "https://aaaaaaaaaaaa.pages.localhost:8791"],
+    // A non-loopback service on its own port still serves pages on the default HTTPS port.
+    ["https://service.example:8443", "pages.example", "https://*.pages.example", "https://aaaaaaaaaaaa.pages.example"],
+    ["http://service.example:8080", "pages.example", "https://*.pages.example", "https://aaaaaaaaaaaa.pages.example"],
+  ])("allows the real page origin in the sign-in form policy for %s", async (serviceOrigin, pageDomain, pageSource, pageOrigin) => {
+    const settings: Env = { ...env, PUBLIC_BASE: serviceOrigin, PAGE_BASE_DOMAIN: pageDomain };
+    expect(new URL(pageUrl(settings, "aaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbb")).origin).toBe(pageOrigin);
+    expect(authFormAction(settings)).toBe(`'self' ${pageSource}`);
+    // A verified custom domain is an exact additional origin, including its own port.
+    expect(authFormAction(settings, "https://verified.example:9443")).toBe(`'self' ${pageSource} https://verified.example:9443`);
+    const response = await route(new Request(`${serviceOrigin}/auth`), settings);
+    const csp = response.headers.get("Content-Security-Policy") ?? "";
+    expect(csp.split("; ").find(directive => directive.startsWith("form-action "))).toBe(`form-action 'self' ${pageSource}`);
+  });
+
   it("keeps an invitation on the service origin and remembers separate access across sign-ins", async () => {
     const origin = "http://localhost:8787";
     const local = { ...env, PUBLIC_BASE: origin, LOCAL_DEV_AUTH: "1" };
