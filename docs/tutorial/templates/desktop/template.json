@@ -3,7 +3,7 @@
   "name": "desktop",
   "version": "2.0.0",
   "title": "Chronolog Desktop",
-  "description": "A browser desktop with a Private Sandbox, shared apps, a SQL studio and signed mail. The desktop learns how actions interact as you work. Inspect evidence, rewind a process or fork the workspace.",
+  "description": "A browser desktop with a Private Sandbox, shared apps, a SQL studio and Room Chat. Rewind a process, verify a step by running it again or fork the workspace.",
   "icon": "🖥️",
   "choose": [
     "a workspace that people can try privately before signing in to collaborate",

@@ -1,5 +1,3 @@
-import { dispatchLatest } from './execution-provider.mjs';
-
 // A wakeup is a request to resume a specific continuation. The replicated
 // proc-tree checks the same fence at settlement, including after takeover.
 export function processWake(proc, now) {
@@ -68,38 +66,37 @@ export function processScheduler({
   };
 }
 
-// Sample one wake of each kind per build. The callback sees only the
-// projection of an isolated simulation and a retained step. It has no submit
-// capability. A refused, superseded or effectful wake produces no agreement.
-export function wakeObserver({simulate, onResult, limit=64}) {
-  const sampled=new Set();
-  return function prepare(proc,submission,scope) {
-    const {pid,fence,deadlineMs}=submission.updates[0].input.arguments;
-    if(!proc?.descriptorRef || proc.pid!==pid || proc.httpRequest || proc.frame?.request ||
-       proc.incarnation!==fence.incarnation || proc.checkpointRoot!==fence.expectedCheckpointRoot ||
-       proc.pendingContinuation?.stepId!==fence.consumedStepId)return;
-    const key=JSON.stringify([scope,proc.descriptorRef,deadlineMs!=null,proc.status]);
-    if(sampled.has(key)||sampled.size>=limit)return;
-    sampled.add(key);
-    const prediction=(async()=>{
-      const reply=await simulate(scope,submission);
-      const state=reply.states?.procs, next=state?.procs?.[pid];
-      if(reply.outcomes?.length!==1 || reply.outcomes[0].outcome!=='accepted' ||
-        !next?.checkpointRoot || next.step!==proc.step+1 || next.incarnation!==proc.incarnation ||
-        next.httpRequest || next.frame?.request || state.driveOutput?.commands?.length || state.staged)return;
-      return next.stepHistory?.find(p=>p.step===next.step && p.checkpointRoot===next.checkpointRoot);
-    })().catch(()=>null);
-    return async current=>{
-      const expected=await prediction;
-      if(!expected || current?.incarnation!==proc.incarnation || current.descriptorRef!==proc.descriptorRef)return;
-      const history=current.stepHistory??[];
-      const i=history.findIndex(p=>p.step===proc.step && p.checkpointRoot===proc.checkpointRoot);
-      const actual=history[i+1];
-      if(i<0 || actual?.step!==expected.step || actual.timeMs!==expected.timeMs)return;
-      const same=actual.checkpointRoot===expected.checkpointRoot && actual.ramRoot===expected.ramRoot &&
-        actual.stdout===expected.stdout && JSON.stringify(actual.frame)===JSON.stringify(expected.frame);
-      onResult({scope,pid,build:proc.descriptorRef,step:actual.step,point:actual.checkpointRoot,
-        pair:[deadlineMs==null?27:22,27],outcome:same?'replayed':'different'});
-    };
+// Run only the latest keyed dispatch. A new key aborts the previous one.
+function dispatchLatest(onError) {
+  let active,
+    last,
+    closed = false;
+  function cancel() {
+    active?.abort();
+    active = null;
+  }
+  return {
+    update(key, dispatch) {
+      if (closed) return;
+      if (key === last) return;
+      cancel();
+      last = key;
+      if (key === null) return;
+      const controller = (active = new AbortController());
+      const { signal } = controller;
+      void (async () => {
+        try {
+          await Promise.resolve();
+          signal.throwIfAborted();
+          await dispatch(signal);
+        } catch (e) {
+          if (!signal.aborted) onError(e);
+        }
+      })();
+    },
+    close() {
+      closed = true;
+      cancel();
+    },
   };
 }

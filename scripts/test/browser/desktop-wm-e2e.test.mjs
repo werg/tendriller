@@ -174,7 +174,7 @@ async function world(directory) {
             identity:session.identity, extensions:session.extensions, readView:(...args)=>session.readView(...args),
             async submit(update) {
             window.fixtureLastGuiUpdate = update;
-            if (guiGate && !['learn','recordTrial'].includes(update.updates?.[0]?.command)) {
+            if (guiGate) {
               const gate = guiGate;
               guiGate = null;
               window.fixtureGuiQueued = true;
@@ -251,7 +251,7 @@ const scenarioName = [
   [chatTest, 'Desktop room, two peers and reviewed assistant files'],
   [studio, 'Desktop studios, shared edits and private history'],
   [reconcileGui, 'Desktop GUI reconciliation and durable conflict recovery'],
-  [packageFile, 'Desktop package installation, delegation and recovery'],
+  [packageFile, 'Desktop package installation, own-browser steps and recovery'],
   [coop, 'Desktop WM E2E co-op, admission, replay and disconnect'],
   [true, 'Desktop WM E2E local shell, multiplayer TUI and Canvas, fork and Oxc builder'],
 ].find(([enabled]) => enabled)[1];
@@ -503,24 +503,9 @@ test(scenarioName, { timeout: 420_000 }, async () => {
     assert.equal(await tabB.locator('.wm-window').count(), 0, 'ephemeral local window must stay strictly in Tab A');
 
 
-    // Area 2's signed shell entries reach the shared inbox; approval never executes the request.
     await launch(tabB, '#open-shared-shell');
     const sharedShell = tabB.locator('.wm-window.shared[data-win-kind="terminal"]').first();
     await sharedShell.locator('.xterm').waitFor({ timeout: 15_000 });
-    await typeInTerm(tabB, sharedShell, 'chronolog mail send admin signed-desktop-mail');
-    await tabA.locator('#sb-inbox').click();
-    await tabA.locator('#inbox-list summary', { hasText: 'Mail from' }).click({ timeout: 45_000 });
-    await tabA.locator('#inbox-list p', { hasText: 'signed-desktop-mail' }).waitFor({ timeout: 10_000 });
-    await typeInTerm(tabB, sharedShell, 'chronolog sudo request touch /mnt/shared/must-not-run');
-    await sharedShell.locator('.cterm-screen', { hasText: 'sudo approval requested (staged)' }).waitFor({ timeout: 45_000 });
-    const request = tabA.locator('.inbox-card.sudo', { hasText: 'must-not-run' });
-    await request.waitFor({ timeout: 45_000 });
-    await tabA.locator('#demo-lock-toggle:not([hidden])').waitFor({ state: 'attached', timeout: 30_000 });
-    await request.locator('[data-sudo-action="approve"]').click({ timeout: 45_000 });
-    await request.getByText('Approved · not executed').waitFor({ timeout: 30_000 });
-    assert.equal(await tabB.locator('[data-sudo-action="approve"]').count(), 0);
-    await typeInTerm(tabB, sharedShell, 'test ! -e /mnt/shared/must-not-run && echo approved-not-run');
-    await tabB.waitForFunction(() => document.querySelector('.wm-window.shared[data-win-kind="terminal"] .cterm-screen')?.textContent.includes('\napproved-not-run\n'), null, { timeout: 25_000 });
 
     // 2. Shared Interactive ANSI TUI window (`tui-repl.wasm` blocking on WASI fd_read(0))
     await launch(tabA, '#open-tui');
@@ -744,8 +729,6 @@ test(scenarioName, { timeout: 420_000 }, async () => {
           })),
           localWins: document.querySelectorAll('.wm-window.local').length,
           studioStatus: document.querySelector('.studio-status')?.textContent ?? null,
-          admin: !document.getElementById('demo-lock-toggle')?.hidden,
-          inbox: document.querySelector('#inbox-list')?.textContent?.slice(0, 400),
           shell: document.querySelector('.wm-window.shared[data-win-kind="terminal"] .cterm-screen')?.textContent?.slice(-500),
           sql: document.querySelector('[data-win-kind="sqlite-studio"] .studio-wrap')?.textContent?.slice(0, 400),
           cards: document.querySelectorAll('.proposal-card').length,
@@ -941,14 +924,6 @@ async function checkCoop(a, b) {
     (d) => document.querySelector('.sim-view').dataset.saved === d, p.digest
   ).catch(async e=>{await states(); console.log('Missing save',await read(tab));throw e;});
 
-  await a.locator('.wm-window[data-app-name="freedoom"] [data-action="evidence"]').click();
-  await a.locator('.process-evidence p').filter({hasText:'Simulation fingerprint'}).waitFor({timeout:60000});
-  await a.locator('.process-evidence button[aria-label="Close evidence"]').click();
-  console.log('Replayed both input orders on disposable simulation workers');
-  await b.locator('.wm-window[data-app-name="freedoom"] [data-action="evidence"]').click();
-  await b.locator('.process-evidence section').filter({hasText:/Orders (agreed|differed).*room/}).waitFor({timeout:45000});
-  await b.locator('.process-evidence button[aria-label="Close evidence"]').click();
-  console.log('Independent reader observed the saved trial');
   await seat(b, 1).click();
   await control(b, 'replay').click();
   await b.waitForFunction(() => document.querySelector('.sim-view').dataset.verified ||
@@ -1121,55 +1096,30 @@ async function checkPackage(a,b) {
     const first=await digest(a);
     console.log('Cold launch',first);
     assert.ok((await launch(a).boundingBox()).width>80);
-    await control(a,'offer').click();
-
-    await control(a,'release').waitFor();
-    await control(b,'accept').click();
-    await a.waitForFunction(()=>document.querySelector('.portable-view').dataset.provider==='self');
-    const before=await view(b).getAttribute('data-executor');
+    // Each browser runs its own input. The room has no provider to hand it to.
+    assert.equal(await control(a,'offer').count(),0);
     await control(b,'action-0').click();
     for(const t of [a,b])await t.waitForFunction(d=>document.querySelector('.portable-view').dataset.digest!==d,first);
-    assert.notEqual(await view(b).getAttribute('data-executor'),before);
-    assert.equal(await view(b).getAttribute('data-executor'),await a.evaluate(()=>window.fixtureKey));
+    assert.equal(await view(a).getAttribute('data-executor'),await b.evaluate(()=>window.fixtureKey));
     assert.match(await view(b).innerText(),/Wasm ops/);
     assert.equal(await digest(a),await digest(b));
     const zoomed=await digest(a);
-    console.log('Provider OK');
-    await control(b,'verify').click();
-    await view(b).getByText(/state and pixels match/).waitFor();
-    assert.match(await view(b).innerText(),/fuel matches/);
+    console.log('Own-browser execution OK');
+    await control(a,'verify').click();
+    await view(a).getByText(/state and pixels match/).waitFor();
+    assert.match(await view(a).innerText(),/fuel matches/);
     console.log('Independent verified replay OK');
-    await control(b,'release').click();
-    await b.waitForFunction(()=>document.querySelector('.portable-view').dataset.provider==='local');
     await control(b,'action-2').click();
     await a.waitForFunction(d=>document.querySelector('.portable-view').dataset.digest===d,first);
     await a.locator('.portable-view').first().scrollIntoViewIfNeeded();
-    await control(a,'evidence').click();
-    await view(a).getByText(/1 shared pair/).waitFor({timeout:60000});
-    console.log('Executor learned the new pair before anyone requested a comparison');
     await control(b,'compare').click();
     const panel = view(b).locator('.pkg-comparison[data-match="different"]');
     await panel.waitFor({ timeout:60_000 });
     assert.match(await panel.innerText(), /Order changes the result/);
     assert.equal(await digest(a), first);
     assert.equal(await digest(b), first);
-    assert.doesNotMatch(await panel.innerText(),/New comparison shared/);
     await control(b,'hide-comparison').click();
-    await view(a).getByText(/1 shared pair/).waitFor();
-    const [download] = await Promise.all([
-      a.waitForEvent('download',{timeout:15000}),control(a,'export-evidence').click()
-    ]);
-    const data = JSON.parse(await readFile(await download.path(),'utf8'));
-    assert.equal(download.suggestedFilename(),'controls-'+data.digest+'.json');
-    assert.deepEqual(data.book.rows,[[1,3,2,[]]]);
-    const {packEvidence} = await import('../../../docs/tutorial/shared/helpers/interaction.mjs');
-    const imported = await packEvidence(data.book,{...data.book,rows:[[1,2,1,[]]]});
-    await view(a).locator('.pkg-comparison input').setInputFiles({
-      name:'observations.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(imported))
-    });
-    await view(a).getByText(/1 shared pair · 2 known here/).waitFor();
-    await control(a,'hide-comparison').click();
-    console.log('Both input orders probed independently without editing the shared window');
+    console.log('Both input orders ran on disposable copies without editing the shared window');
     // Delay the signed submit at the UI boundary. A peer changes the window
     // while this tab's command is still based on the original image.
     const race = async (local, remote, count=1) => {

@@ -766,45 +766,8 @@
     .gui-intro span {font-size:14px;color:var(--muted)}
     @media(max-width:850px){.gui-showcase {grid-template-columns:repeat(3,minmax(0,1fr))}}
     @media(max-width:520px){.gui-showcase {grid-template-columns:repeat(2,minmax(0,1fr))}}
-    #machine-history {width:min(1100px,96vw);max-width:96vw;max-height:92dvh;background:var(--surface);color:var(--ink);border:1px solid var(--line-strong);padding:clamp(12px,2vw,24px);border-radius:20px;box-shadow:var(--panel-shadow);overscroll-behavior:contain}
-    #machine-history::backdrop {background:var(--scrim);backdrop-filter:blur(6px)}
-    #machine-history button {color:var(--ink);background:var(--surface-2);border:1px solid var(--line-strong);padding:7px 12px;font-size:13px}
-    #machine-history button:hover:not(:disabled) {border-color:var(--green)}
-    #machine-history :is(h2,h3,p) {margin:0}
-    #machine-history header,.machine-controls,.machine-legend {display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-    #machine-history h2 {font-size:clamp(20px,3vw,27px);letter-spacing:-.05em;line-height:1.2}
-    #machine-history header p {font-size:13px;color:var(--muted)}
-    #machine-history header div {margin-right:auto;flex:1;min-width:220px}
-    #machine-history #machine-live,#machine-history #machine-fork {color:var(--surface);background:var(--green)}
-    .machine-plot {margin:16px 0 10px;padding:12px 14px;background:var(--deck-surface-2);border:1px solid var(--deck-line-strong);border-radius:13px;color:var(--deck-ink)}
-    .machine-legend {font:12px var(--mono);color:var(--deck-muted);justify-content:space-between}
-    #machine-graph {max-height:190px;overflow:auto;scrollbar-width:thin}
-    #machine-graph svg {font:12px var(--mono);display:block;cursor:crosshair}
-    .machine-controls {gap:6px}
-    #machine-slider {accent-color:var(--green);flex:1;min-width:80px}
-    #machine-stamp,#machine-root {font:12px var(--mono);color:var(--muted)}
-    .machine-inspector {display:grid;grid-template-columns:minmax(200px,32%) 1fr;gap:16px;margin-top:16px}
-    .machine-inspector h3 {font-size:17px;line-height:1.35;overflow-wrap:anywhere}
-    #machine-items {display:grid;gap:6px;margin:10px 0;max-height:240px;overflow:auto}
-    #machine-items button {text-align:left;overflow-wrap:anywhere}
-    #machine-items button[aria-pressed=true] {border-color:var(--green);background:var(--green-soft)}
-    #machine-items small {display:block;font:12px/1.5 var(--mono);color:var(--muted)}
-    #machine-fork {max-width:100%;overflow-wrap:anywhere}
-    #machine-preview {background:var(--paper-2);border:1px solid var(--line);height:clamp(205px,34dvh,350px);border-radius:12px;overflow:hidden;display:flex;align-items:center;justify-content:center;flex-direction:column;position:relative;text-align:center;padding:8px}
-    #machine-preview canvas {max-width:100%;max-height:100%;object-fit:contain}
-    #machine-preview iframe {width:140%;height:140%;border:0;position:absolute;transform:scale(.7142857);pointer-events:none}
-    #machine-preview pre {overflow:auto;width:100%;height:100%;margin:0;text-align:left;white-space:pre-wrap;font:12px/1.4 var(--mono)}
-    #machine-caption {font:12px/1.5 var(--mono);color:var(--muted);overflow-wrap:anywhere}
-    @media(max-width:900px) {
-      #machine-history header p {font-size:12px}
-    }
     @media(max-width:620px) {
       .brand-art {max-width:290px}
-      .machine-inspector {grid-template-columns:1fr}
-      #machine-items {max-height:125px}
-      #machine-slider {flex-basis:100%;order:-1}
-      #machine-root {display:none}
-      #machine-history header #machine-demo {display:none}
     }
 
     /* ===== Desktop shell: wallpaper, status bar, taskbar, app drawer ===== */
@@ -880,8 +843,6 @@
     #topbar .sb-icon:hover:not(:disabled) { color: var(--deck-ink); }
     .sb-icon svg { width: 16px; height: 16px; }
     .sb-icon b { font: 650 11px var(--sans); color: var(--deck-muted); }
-    #sb-inbox b { position: absolute; top: 1px; right: 1px; min-width: 15px; height: 15px; padding: 0 4px; border-radius: 99px; display: grid; place-items: center; background: var(--coral); color: #fff; font-size: 9.5px; }
-    #sb-inbox[data-count="0"] b { display: none; }
     .sb-clock { font: 650 12.5px var(--sans); font-variant-numeric: tabular-nums; padding: 0 6px 0 8px; color: var(--deck-ink); }
 
     /* Status bar popovers */
@@ -907,12 +868,9 @@
     #workspace-inspector { border-top: 1px solid var(--deck-line); padding-top: 10px; }
     #workspace-inspector summary { cursor: pointer; font-weight: 600; color: var(--deck-muted); }
     #inspector-data { margin: 8px 0 0; padding: 8px; border-radius: 8px; background: var(--deck-bg); white-space: pre-wrap; overflow-wrap: anywhere; font: 11px/1.45 var(--mono); color: var(--deck-muted); }
-    #presence-list, #inbox-list { display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; color: var(--deck-muted); margin-bottom: 6px; }
+    #presence-list { display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; color: var(--deck-muted); margin-bottom: 6px; }
     .presence-pill { padding: 6px 9px; border-radius: 8px; background: var(--deck-surface-2); color: var(--deck-ink); font-size: 12.5px; }
     .presence-pill.agent { background: var(--mint-soft); color: var(--mint); }
-    .inbox-card { padding: 9px 10px; border-radius: 10px; border: 1px solid var(--deck-line); background: var(--deck-surface-2); display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; color: var(--deck-ink); }
-    .inbox-card.sudo { border-color: color-mix(in srgb, var(--accent) 50%, transparent); }
-    .inbox-card .inbox-actions { display: flex; gap: 6px; }
 
     /* Desktop: tiles sit on the wallpaper with gaps. */
     #shell-layout { position: relative; min-height: 0; }
@@ -967,14 +925,13 @@
       -webkit-mask: var(--glyph) center / contain no-repeat; mask: var(--glyph) center / contain no-repeat;
     }
     .wm-titlebar button.wm-sync-pill::before { content: none; }
-    .wm-titlebar button[data-action=evidence] { --glyph: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='M21 21l-5-5M8 11l2 2 4-4'/%3E%3C/svg%3E"); }
     .wm-titlebar button[data-action=share] { --glyph: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 15V3M7 8l5-5 5 5M5 14v6h14v-6'/%3E%3C/svg%3E"); }
     .wm-titlebar button[data-action=fork] { --glyph: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='6' cy='5' r='2'/%3E%3Ccircle cx='18' cy='5' r='2'/%3E%3Ccircle cx='12' cy='19' r='2'/%3E%3Cpath d='M6 7c0 5 6 4 6 10M18 7c0 5-6 4-6 10'/%3E%3C/svg%3E"); }
     .wm-titlebar button[data-action=maximize], .wm-ctl[data-ctl=maximize] { --glyph: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linejoin='round'%3E%3Crect x='5' y='5' width='14' height='14' rx='2.5'/%3E%3C/svg%3E"); }
     .wm-titlebar button[data-action=maximize][data-state=restore] { --glyph: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linejoin='round'%3E%3Crect x='4' y='8' width='12' height='12' rx='2'/%3E%3Cpath d='M8 8V6a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2'/%3E%3C/svg%3E"); }
     .wm-titlebar button[data-action=close], .wm-ctl[data-ctl=close] { --glyph: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round'%3E%3Cpath d='M6 6l12 12M18 6L6 18'/%3E%3C/svg%3E"); }
     .wm-titlebar button[data-action=close]:hover:not(:disabled), .wm-ctl[data-ctl=close]:hover { background: #d9463b; color: #fff; }
-    .wm-titlebar button:is([data-action=maximize], [data-action=close], [data-action=evidence]) { padding: 0; width: 30px; font-size: 0; }
+    .wm-titlebar button:is([data-action=maximize], [data-action=close]) { padding: 0; width: 30px; font-size: 0; }
     .wm-titlebar button[data-action=maximize] { margin-left: 4px; }
     .wm-sync-pill {
       display: inline-flex; align-items: center; gap: .28rem; max-width: 195px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -1172,42 +1129,8 @@
     }
   </style>
 <style>
-.process-evidence{width:min(440px,92vw);max-height:76vh;overflow:auto;border:1px solid var(--deck-line-strong);border-radius:17px;padding:22px;background:var(--deck-surface);color:var(--deck-ink);box-shadow:var(--panel-shadow);font:14px/1.5 system-ui}
-.process-evidence::backdrop{background:var(--scrim)}
-.process-evidence header,.process-evidence section div{display:flex;align-items:center;justify-content:space-between;gap:12px}
-.process-evidence header{color:var(--mint);letter-spacing:2px;text-transform:uppercase;font:12px monospace}
-.process-evidence section div{border-top:1px solid #7bbf9e55;padding:12px 0;font-size:13px}
-.process-evidence button{color:inherit;background:#39836744;border:1px solid #67bf9355;border-radius:8px;padding:6px 12px;cursor:pointer}
-.process-evidence footer{opacity:.78;font-size:12px;margin-top:16px}
 </style></head>
 <body>
-  <dialog id="machine-history" aria-labelledby="machine-title">
-    <header>
-      <div><h2 id="machine-title">Machine history</h2>
-      <p>Explore the last 120 changes seen in this tab. Pick a window to fork. The live desktop keeps running.</p></div>
-      <button id="machine-demo">Play Fifteen demo</button>
-      <button id="machine-close" aria-label="Close machine history">✕</button>
-    </header>
-    <div class="machine-plot">
-      <div class="machine-legend"><span>● Change &nbsp; ┄ Fork</span><span id="machine-totals"></span></div>
-      <div id="machine-graph" aria-label="Activity by window"></div>
-    </div>
-    <div class="machine-controls">
-      <button id="machine-prev" aria-label="Previous machine state">‹</button>
-      <button id="machine-play">▶ Play</button>
-      <button id="machine-next" aria-label="Next machine state">›</button>
-      <input id="machine-slider" type="range" min="0" max="0" aria-label="Machine time">
-      <span id="machine-stamp"></span>
-      <button id="machine-live">● Live</button>
-    </div>
-    <div class="machine-inspector">
-      <div><h3 id="machine-event"></h3><span id="machine-root"></span>
-        <div id="machine-items"></div>
-        <button id="machine-fork" hidden>Fork</button>
-      </div>
-      <div><div id="machine-preview"></div><div id="machine-caption" role="status"></div></div>
-    </div>
-  </dialog>
   <div id="computer-section" aria-label="Chronolog OS">
     <div id="computer-chassis">
       <header id="topbar" aria-label="Status bar">
@@ -1218,8 +1141,6 @@
           <span id="status" role="status">Opening private desktop…</span>
           <span id="room-pill" class="local">Connecting…</span>
           <button type="button" class="sb-icon" id="sb-people" popovertarget="people-pop" title="People in this workspace" aria-label="People"><svg viewBox="0 0 24 24"><path d="M9 4.8a3.2 3.2 0 1 1 0 6.4 3.2 3.2 0 0 1 0-6.4zM3 20c0-3.3 2.7-6 6-6s6 2.7 6 6M16 4.5a3.2 3.2 0 0 1 0 6.2M21 20c0-2.6-1.6-4.8-4-5.6"/></svg><b id="people-count">1</b></button>
-          <button type="button" class="sb-icon" id="sb-inbox" popovertarget="inbox-pop" title="Inbox" aria-label="Inbox"><svg viewBox="0 0 24 24"><path d="M3 13l3-8h12l3 8v6H3zM3 13h5l1 2h6l1-2h5"/></svg><b id="inbox-count">0</b></button>
-          <button type="button" class="sb-icon" id="open-machine" disabled title="Timeline: recent changes in this tab" aria-label="Timeline"><svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l3 2"/></svg></button>
           <button type="button" class="sb-icon" id="sb-settings" popovertarget="settings-pop" title="Settings" aria-label="Settings"><svg viewBox="0 0 24 24"><path d="M12 9a3 3 0 1 1 0 6 3 3 0 0 1 0-6z"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
           <button type="button" class="sb-icon" id="expand-deck" title="Full screen" aria-label="Full screen"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg></button>
           <time class="sb-clock" id="sb-clock"></time>
@@ -1230,10 +1151,6 @@
         <h3>In this workspace</h3>
         <div id="presence-list">Just you</div>
         <label class="pop-switch"><span>Follow others<small>Jump to the shared window a collaborator is using.</small></span><button type="button" id="follow-toggle">Follow: Off</button></label>
-      </div>
-      <div id="inbox-pop" class="sb-pop" popover aria-label="Inbox">
-        <h3>Inbox <small>Visible to everyone in the workspace</small></h3>
-        <div id="inbox-list">No messages yet</div>
       </div>
       <div id="settings-pop" class="sb-pop" popover aria-label="Settings">
         <h3>Settings</h3>
@@ -1246,10 +1163,6 @@
             <option value="strict">Ask me to review</option>
           </select>
           <small id="rebase-help"></small>
-        </div>
-        <div class="pop-row pop-admin" id="admin-row" hidden><span>Demo (admin)</span>
-          <button type="button" id="demo-lock-toggle" hidden title="Lock live app promotion and /shared/app writes">Demo Unlocked</button>
-          <button type="button" id="demo-reset" hidden title="Close unpinned shared windows">Reset</button>
         </div>
         <details id="workspace-inspector">
           <summary>Debug details</summary>
@@ -1348,7 +1261,6 @@
               <h3 id="cat-system">System</h3>
               <div class="dock-grid">
                 <button type="button" id="open-procs"><span class="app-icon" data-icon="activity"></span><span class="app-name">Process Manager</span></button>
-                <button type="button" data-launch="open-machine"><span class="app-icon" data-icon="git"></span><span class="app-name">Timeline</span></button>
                 <button type="button" id="open-forks"><span class="app-icon" data-icon="remix"></span><span class="app-name">Remix workspace</span></button>
                 <button type="button" data-open-welcome><span class="app-icon" data-icon="home"></span><span class="app-name">Welcome</span></button>
               </div>
@@ -1543,7 +1455,6 @@
           <div class="crdt-pillar">
             <h4>Replay a puzzle move</h4>
             <p>Your partner can see a live cursor while you drag. The puzzle records the move as <code>["slide",9]</code>. Another browser can replay that action from the saved board, even on a different screen.</p>
-            <a class="inline-anchor" href="?demo=replay#fifteen=9.13.11" target="_blank" rel="noopener">Replay three moves ↗</a>
           </div>
           <div class="crdt-pillar">
             <h4>Merge a drawing in Piskel</h4>

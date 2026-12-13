@@ -187,19 +187,6 @@ function mountStatusBar() {
   };
   new MutationObserver(people).observe($('presence-list'), { childList: true, subtree: true });
   people();
-  const inbox = () => {
-    const n = $('inbox-count').textContent.trim() || '0';
-    if ($('sb-inbox').dataset.count !== n) $('sb-inbox').dataset.count = n;
-  };
-  new MutationObserver(inbox).observe($('inbox-count'), { childList: true, characterData: true, subtree: true });
-  inbox();
-  const admin = () => {
-    const hide = $('demo-lock-toggle').hidden && $('demo-reset').hidden;
-    if ($('admin-row').hidden !== hide) $('admin-row').hidden = hide;
-  };
-  const adminWatch = new MutationObserver(admin);
-  for (const id of ['demo-lock-toggle', 'demo-reset']) adminWatch.observe($(id), { attributes: true, attributeFilter: ['hidden'] });
-  admin();
   // Popovers open under their status bar button.
   for (const pop of document.querySelectorAll('.sb-pop')) {
     pop.addEventListener('beforetoggle', event => {

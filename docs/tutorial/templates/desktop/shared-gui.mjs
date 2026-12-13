@@ -1,5 +1,5 @@
 import { intervening } from './rebase.mjs';
-import { replayAtHead } from './gui-experiments.mjs';
+import { replayAtHead } from './gui-replay.mjs';
 import {readStep} from './step-program.mjs';
 import { mountPackage } from './package-view.mjs';
 import { mountSimulation } from './simulation-view.mjs';
@@ -17,17 +17,13 @@ export function sharedGui({
   session,
   tabId,
   canWrite,
-  admin,
-  command,
   refresh,
   setSeat,
   open,
   focus,
-  onPoint,
   page,
   resumeRecovery,
   processStorage,
-  trials,
   allowOrdered=()=>false,
   loadApp = builtin,
 }) {
@@ -221,7 +217,6 @@ export function sharedGui({
               status({ phase: 'conflict', text: e.message })
             );
           simulation = mountSimulation(body, {
-            lab:trials?.(win),
             app,
             win: latest,
             session,
@@ -230,7 +225,6 @@ export function sharedGui({
             setSeat,
             saves,
             record,
-            onPoint,
             fork,
             setFork,
           });
@@ -274,10 +268,9 @@ export function sharedGui({
         );
       controller = mountLocalApp(
         body,
-        { app, saves, branch, lab:trials?.(win),refresh() {}, fork, setFork, shared: true, canWrite, recovery:() => recovery,
+        { app, saves, branch, refresh() {}, fork, setFork, shared: true, canWrite, recovery:() => recovery,
           tour: !head && opening?.tour },
-        () => focus(latest),
-        onPoint
+        () => focus(latest)
       );
       if (error) {
         status({ phase:recovery.phase, text:recovery.phase==='provisional'?
@@ -294,12 +287,9 @@ export function sharedGui({
         os,
         tabId,
         canWrite,
-        admin,
-        command,
         record,
         saves,
         opening,
-        onPoint,
         fork: (source) => launch({ id: win.appName, build: win.build, title: win.pkg.title }, false, source),
       });
       return {

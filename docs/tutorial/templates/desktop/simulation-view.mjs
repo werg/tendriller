@@ -96,7 +96,7 @@ function controls(canvas, fields, send) {
 
 export function mountSimulation(
   body,
-  { app, win, session, tabId, canWrite, setSeat, saves, record, onPoint, fork, setFork = () => {}, lab }
+  { app, win, session, tabId, canWrite, setSeat, saves, record, fork, setFork = () => {} }
 ) {
   const root = document.createElement('section');
   root.className = 'sim-view';
@@ -230,7 +230,6 @@ export function mountSimulation(
         if (gen !== generation) return;
         branch = next;
         savedTick = snap.tick;
-        onPoint();
         refreshButtons();
       })
       .catch(report)
@@ -358,27 +357,6 @@ export function mountSimulation(
       if (valid()) report(e);
     }
   }
-  function inspectPause() {
-    const point=branch.entries.at(-1);
-    if(!lab || !point || runner.snapshot().runs.length<2)return;
-    const run=runner.snapshot();
-    // Bound background work on long recordings. Full replay stays available.
-    if(run.tick>app.hz*120){lab.note('Long recording · use Verify replay for the complete tape.');return;}
-    const kind=([,vectors])=>vectors.some(v=>v.some(Boolean))?23:22;
-    lab.submit({id:point.id,point:point.id,type:'fixed',build:app.build,pair:run.runs.slice(-2).map(kind),
-      branch:{...branch,entries:[point]}},async(job,signal)=>{
-      const [asset,bytes]=await Promise.all([unpackAsset(app.id,app.parts),saves.load(job.branch,job.branch.entries[0],app)]);
-      if(asset.digest!==app.digest)throw Error('Simulation data changed.');
-      const input=runtime.decodeRecording(job.build,bytes);
-      return runtime.compareRuns(job.build,input,()=>{
-        const copy=simulator(document.createElement('canvas'),()=>{});
-        const cancel=()=>copy.close();
-        signal.addEventListener('abort',cancel,{once:true});
-        return {advance:(runs,boot)=>copy.request(boot?{boot:{profile:app,seat:0,bytes:asset.bytes},runs}:{runs}),
-          close(){signal.removeEventListener('abort',cancel);copy.close()}};
-      },signal);
-    });
-  }
   btn('play').onclick = async () => {
     if (active) {
       btn('play').disabled = true;
@@ -386,7 +364,6 @@ export function mountSimulation(
         await runner.pause();
         await saving;
         await save();
-        if(runner && savedTick===runner.snapshot().tick)inspectPause();
       } finally {
         btn('play').disabled = false;
       }
@@ -405,7 +382,6 @@ export function mountSimulation(
     const head = w.points.at(-1)?.id ?? null;
     if (head !== branch.head) {
       branch = record(w);
-      onPoint();
     }
     if (epoch !== w.epoch) {
       epoch = w.epoch;
@@ -423,18 +399,6 @@ export function mountSimulation(
   return {
     update,
     flush: save,
-    machinePoint() {
-      if (!branch.head) return null;
-      const r = branch,
-        entry = r.entries.at(-1);
-      return {
-        entry,
-        count: r.entries.length,
-        app,
-        load: () => saves.load(r, entry, app),
-        fork: () => fork(r, r.entries.length - 1),
-      };
-    },
     destroy() {
       closed = true;
       cleanKeys();
