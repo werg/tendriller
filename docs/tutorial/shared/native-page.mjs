@@ -142,7 +142,9 @@ export async function openNativePage(context, { definition, imports, topics, pri
   const stopRoles = watchAccountRoles(app, opened.refreshRoles, {
     onError: error => context.report({ admission: 'roles_failed', code: error?.code ?? 'roles_failed' }),
   });
-  const owned = pageOwnerExtensions(app, { definition, onJoined: opened.bindTopics, inviteEmail: opened.inviteEmail, observations, store });
+  // The pinned sequence verifier ships with Chronolog's package (the session checks its hash)
+  const verifier = async () => new Uint8Array(await (await import('node:fs/promises')).readFile(new URL(import.meta.resolve('@chronolog/peer-session/sequence-verifier.wasm'))));
+  const owned = pageOwnerExtensions(app, { definition, onJoined: opened.bindTopics, inviteEmail: opened.inviteEmail, observations, store, verifier });
   const forks = forkExtensions(app), releases = privateReleaseExtensions(app), branches = branchExtensions(app);
   const extensions = { ...owned, methods: { ...owned.methods, ...forks.methods, ...releases.methods, ...branches.methods }, access: { ...owned.access, ...forks.access, ...releases.access, ...branches.access } };
   // Report each device (or passkey) that joins while the agent runs; it seals them the page keys

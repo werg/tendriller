@@ -484,6 +484,13 @@ async function routeInner(
       if (brand) return asset(env, url, `/${rest}`, undefined, req);
     }
     const resource = /^_tendril\/assets\/([a-f0-9]{64})\/([A-Za-z0-9_-][A-Za-z0-9_.-]{0,199})$/.exec(rest);
+    // The pinned sequence verifier, for page Workers that verify proofs: the session refuses any
+    // bytes but the pinned ones, so this host can withhold it, never substitute it
+    if (rest === '_tendril/sequence-verifier.wasm' && publicRead) {
+      const verifier = await asset(env, url, '/verify/sequence-verifier.wasm', { 'Content-Type': 'application/wasm', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'public, max-age=86400' }, req);
+      if (req.method === 'HEAD') { await verifier.body?.cancel(); return new Response(null, verifier); }
+      return verifier;
+    }
     if (rest === '_tendril/sw.js' && publicRead) {
       const sw = await asset(env, url, '/_tendril/sw.js', { 'Service-Worker-Allowed': page.base, 'Cache-Control': 'private, max-age=300' }, req);
       if (req.method === 'HEAD') { await sw.body?.cancel(); return new Response(null, sw); }

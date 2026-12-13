@@ -14,7 +14,7 @@
 /** The words for a connection's state. */
 export function observationStatusLabel(state) {
   switch (state?.status) {
-    case 'verified': return state.evidence === 'sequence-proof' ? 'Verified by proof' : 'Verified by replay';
+    case 'verified': return state.evidence === 'page-proof' ? 'Verified by proof' : 'Verified by replay';
     case 'behind': return 'Verified, but older than what this device has seen';
     case 'incomparable': return 'Verified, but covers different facts than others seen';
     case 'conflict': return 'Conflicting results: do not rely on this';

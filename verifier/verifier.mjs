@@ -3,7 +3,8 @@
 // A visitor pastes or opens a packet (`chronolog-page-observation-packet/v1`, as a page's
 // "Download certificate" saves it). A replay certificate is checked by re-folding the signed facts
 // it carries with the page's own programs in a QuickJS sandbox; a proof certificate by the pinned
-// sequence verifier WASM, served beside this page and checked against its pinned hash before use.
+// sequence verifier WASM, served beside this page and checked against its pinned hash before use:
+// the visitor sees the result, the fact ids' commitment and the program, never the facts.
 // Nothing is sent anywhere: this page is static, and the service never verifies on anyone's behalf.
 import { decodePageObservationPacket, verifyPageObservation, SEQUENCE_VERIFIER_CAS_REF } from '@chronolog/peer-session/proofs';
 import { QuickJsSandbox, createBuiltinRuntime, fetchWasmModule, sqliteProvider } from '@chronolog/peer-session/log-service';
@@ -29,19 +30,21 @@ function show(verdict, packet) {
   const out = $('#result');
   out.replaceChildren();
   out.dataset.state = 'verified';
-  out.append(text('h2', verdict.evidence === 'sequence-proof' ? 'Verified by proof' : 'Verified by replay'));
+  out.append(text('h2', verdict.evidence === 'page-proof' ? 'Verified by proof' : 'Verified by replay'));
   const facts = document.createElement('dl');
   facts.append(
     ...row('Source log', verdict.source),
-    ...row('Domain', verdict.domain ?? '(proof: no source domain)'),
+    ...row('Domain', verdict.domain),
     ...row('Projection', JSON.stringify(verdict.projection)),
     ...row('Covers', `${verdict.coverage.count} signed fact${verdict.coverage.count === 1 ? '' : 's'} (${verdict.coverage.digest})`),
     ...row('Certificate', verdict.id),
+    ...row('Consent', verdict.consent === null ? 'none: the source did not declare consent to share this result'
+      : `${verdict.consent.to === '*' ? 'anyone' : verdict.consent.to.join(', ')} (declared on the source log, author time ${new Date(verdict.consent.at).toISOString()})`),
   );
   out.append(facts, text('h3', 'Result'), text('pre', JSON.stringify(verdict.result.present ? verdict.result.value : null, null, 2)));
   out.append(text('p', verdict.evidence === 'replay'
     ? `This browser re-folded the ${packet.nodes.length} content nodes the packet carries: the facts are signed by keys the log's genesis and authority admit, and the page's programs produce this result from exactly them. It does not show the source has no later facts.`
-    : 'The pinned sequence verifier checked the receipts against the statement. The receipts prove the statement about the source\'s authenticated facts, not that no later facts exist.', 'muted'));
+    : 'The pinned sequence verifier checked the receipts against the statement: these signed facts of the source log, by their authors\' keys, give this result under this program. This browser never saw the facts. It does not show the source has no later facts, nor that its programs accepted every fact.', 'muted'));
 }
 
 function refuse(error) {
@@ -57,7 +60,7 @@ async function verify(raw) {
   try {
     const packet = decodePageObservationPacket(raw.trim());
     const expected = $('#expect').value.trim().toLowerCase();
-    const proof = !('page' in packet.certificate);
+    const proof = 'proof' in packet.certificate;
     const verdict = await verifyPageObservation(packet, {
       sandbox: await sandboxReady(),
       ...(proof ? { verifierWasm: await verifierReady() } : {}),

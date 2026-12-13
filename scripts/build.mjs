@@ -364,7 +364,8 @@ export async function buildPublicArtifacts() {
 /**
  * The static outsider verifier at `/verify/` (verifier/): one page and its bundle, with the QuickJS,
  * SQLite-CAS and pinned sequence verifier WASM beside it. It verifies in the visitor's browser;
- * the service only serves these files.
+ * the service only serves these files. Page hosts serve the same verifier bytes at
+ * `/_tendril/sequence-verifier.wasm` for page Workers that receive proofs.
  */
 export async function buildVerifierPage(publicDir) {
   const target = join(publicDir, "verify");
@@ -376,6 +377,9 @@ export async function buildVerifierPage(publicDir) {
     minify: !watching && !process.env.NO_MINIFY, loader: { ".wasm": "file" }, logLevel: "warning",
   });
   copyFileSync(join(root, "verifier/index.html"), join(target, "index.html"));
+  // A stable name too: page Workers fetch it from their own host (`/_tendril/sequence-verifier.wasm`)
+  // when a proof first needs it, and check its pinned hash before use
+  copyFileSync(join(root, "node_modules/@chronolog/peer-session/wasm/sequence-verifier.wasm"), join(target, "sequence-verifier.wasm"));
 }
 
 export async function buildHomeBundle(sdkDir, kitDir, runtimeId) {
