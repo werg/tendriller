@@ -86,6 +86,9 @@ test('a topic that names a domain folds in a domain of its own, with the page\'s
   assert.deepEqual(pageLogDomains({ topics: split, privateLog: false }).map(d => [d.domain, d.label, d.isDefaultDomain, d.topics]),
     [['app', 'public', true, ['notes', 'source']], ['side', 'public', false, ['board']]]);
   assert.deepEqual(pageLogDomains({ topics: split, privateLog: true, group: 'k'.repeat(32) }).map(d => d.label), ['k'.repeat(32), 'k'.repeat(32)]);
+  // A public page's key group keeps its topics out of the public domain
+  assert.deepEqual(pageLogDomains({ topics: { notes: topics.notes, ballots: topics.notes }, privateLog: false, groups: { ballots: { label: 'ballots', topics: ['ballots'] } }, groupIds: { ballots: 'b'.repeat(64) } })
+    .map(d => [d.domain, d.label, d.topics]), [['app', 'public', ['notes', 'source']], ['g-ballots', 'b'.repeat(64), ['ballots']]]);
   for (const domain of ['app', 'g-x', 'Side', '', 7]) {
     assert.throws(() => pageLogDomains({ topics: { ...split, board: { ...split.board, domain } }, privateLog: false }), { code: 'PAGE_LOG_DOMAIN_INVALID' });
   }

@@ -179,13 +179,14 @@ export const PAGE_SOURCE_TOPIC = 'source';
 /**
  * The domains of a new page log: the app's topics in one domain, encrypted under one key group
  * unless the page is public, and each declared group's topics in a domain of their own
- * (`g-<label>`), encrypted under the group's key group (`groupIds[label]`).
+ * (`g-<label>`), encrypted under the group's key group (`groupIds[label]`), public page or not.
  */
 export function pageLogDomains({ topics, privateLog, group, groups = {}, groupIds = {} }) {
   const names = Object.keys(topics ?? {}).sort();
   if (names.length === 0) throw Object.assign(Error('A page log needs at least one topic'), { code: 'PAGE_LOG_NO_TOPICS' });
+  // A public page may declare key groups too: its app domain is public, each group's is not (a
+  // verified poll's ballots, say, beside its public question)
   const declared = Object.values(groups);
-  if (declared.length && !privateLog) throw Object.assign(Error('A public page has no key groups: declare groups on a private page'), { code: 'PAGE_LOG_GROUPS_PUBLIC' });
   for (const decl of declared) {
     for (const topic of decl.topics) {
       if (topic !== PAGE_SOURCE_TOPIC && !Object.hasOwn(topics, topic)) throw Object.assign(Error(`groups.${decl.label} names topic ${topic}, which the page does not define`), { code: 'PAGE_LOG_GROUP_TOPIC_UNKNOWN' });
@@ -529,10 +530,10 @@ export async function openLogPage({
     const policies = layout ? layout.policies : Object.values(groups).map(decl => ({ relation: 'group_policy', group: groupIds[decl.label], policy: logGroupPolicy(decl) }));
     // The creator keys the page's group and each declared group it is a member of; an excluded
     // creator (an agent, for an `agents: false` group) leaves that group to the owner's device
-    const keys = privateLog ? [
-      { group, key: generateEpochKey() },
+    const keys = [
+      ...(privateLog ? [{ group, key: generateEpochKey() }] : []),
       ...policies.filter(p => creatorHolds(identity, p.policy)).map(p => ({ group: p.group, key: generateEpochKey() })),
-    ] : [];
+    ];
     if (privateLog && (compute || builders)) throw Object.assign(Error('Compute pools require public domains.'), { code: 'PAGE_COMPUTE_PRIVATE' });
     const opener = openLog ? { info: () => host.info(), openLog } : host;
     genesis = await createLog(opener, {
