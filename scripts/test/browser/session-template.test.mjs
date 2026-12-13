@@ -65,6 +65,9 @@ async function bundles() {
               return { phase: 'admitted', publicKey: me, mode: 'attested', administrator: true, canAdmit: true, members: [{ publicKey: me, self: true, reader: true, writer: true, administrator: true, label: 'Browser device' }], pending: [], invites: [], notices: [] }; },
               subscribe() { return () => {}; } },
             signals: { async send() {}, subscribe({ signal }) { return { async *[Symbol.asyncIterator]() { await new Promise(resolve => signal?.addEventListener('abort', resolve)); } }; } },
+            // The page's one presence (session/presence.mjs \`pagePresence\`): nobody else here
+            presence: { available: true, self: me, ttlMs: null, entries: () => [], online: () => [], get: () => undefined, section: () => null,
+              fits: () => true, onChange: () => () => {}, async set() {} },
             get status() { return { ...status }; },
             onStatus(fn) { statusListeners.add(fn); fn({ ...status }); return () => statusListeners.delete(fn); },
             onChange(fn) { changeListeners.add(fn); return () => changeListeners.delete(fn); },
