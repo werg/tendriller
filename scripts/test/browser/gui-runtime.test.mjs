@@ -6,7 +6,7 @@ import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
 import test from 'node:test';
-import { chromium } from '@playwright/test';
+import { chromium, expect } from '@playwright/test';
 import { build } from 'esbuild';
 
 const desktop = new URL('../../../docs/tutorial/templates/desktop/',import.meta.url);
@@ -61,10 +61,22 @@ async function bundleApp(app) {
         const result = await fetch('/file?path='+encodeURIComponent(path));
         if (result.ok) return new Uint8Array(await result.arrayBuffer());
       }}}};
+      // ?settle=manual: settlement waits for window.settle(outcome), and a reloaded page finds its
+      // signed operations again (operations.get), as the session's persisted journal does.
+      const manual = new URL(location.href).searchParams.get('settle') === 'manual';
+      const settlements = window.settlements = new Map();
+      const settled = (operationId, done) => {
+        if (!manual) return Promise.resolve(done);
+        if (!settlements.has(operationId)) { let resolve; settlements.set(operationId, {promise:new Promise(r => { resolve = r; }), resolve}); }
+        return settlements.get(operationId).promise;
+      };
+      window.settle = outcome => { for (const entry of settlements.values()) entry.resolve(outcome); };
       const session = {async submit(intent) {
         const done = await json('/submit?tab='+tabId,intent);
-        return {materialized:async()=>done,finalized:async()=>done};
-      }};
+        return {materialized:async()=>done,finalized:()=>settled(intent.operationId,done)};
+      },operations:{async get(operationId) {
+        return manual ? {finalized:()=>settled(operationId)} : null;
+      }}};
       async function refresh() {
         const state = await json('/state');
         if (!state) return;
@@ -94,7 +106,7 @@ async function bundleApp(app) {
 
 // The leader only decides predecessor acceptance in this fixture. The app,
 // snapshots, MessagePorts, replay candidates and IndexedDB are all real.
-async function withStudio(app, check, initialize) {
+async function withStudio(app, check, initialize, {query = ''} = {}) {
   const script = await bundleApp(app);
   let windowState, heldTab, pending;
   let submissions = 0;
@@ -157,7 +169,7 @@ async function withStudio(app, check, initialize) {
     browser = await chromium.launch({executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined});
     const pages = await Promise.all(['alpha','bravo'].map(async tab => {
       const page = await browser.newPage({viewport:{width:950,height:700}});
-      await page.goto(`http://127.0.0.1:${server.address().port}/?tab=${tab}`);
+      await page.goto(`http://127.0.0.1:${server.address().port}/?tab=${tab}${query}`);
       return page;
     }));
     const errors = [];
@@ -228,6 +240,33 @@ test('an uncatalogued GUI merges text, refuses an invalid combined state and rec
     const recovered = JSON.parse(await b.evaluate(record=>fixture.read(record),after[0]));
     assert.deepEqual(recovered,{content:'bright sky below',panels:{left:true,right:false}});
   });
+});
+
+test('a shared save keeps its device copy out of Resume until it settles, across a reload; a later refusal offers it back',{timeout:60000},async () => {
+  const app = {id:'field-notebook-no-catalog-entry',title:'Field Notebook',build:digest(notebookDocument),document:notebookDocument};
+  await withStudio(app,async ({pages:[,b]}) => {
+    const text = frame(b).getByRole('textbox',{name:'Notebook'});
+    const copies = () => b.evaluate(()=>fixture.list());
+    await text.fill('bright sky above');
+    await count(b,'2 / 2');
+    // Shared at once; the device copy names the save that has yet to settle
+    await expect.poll(async () => (await copies()).map(copy => copy.recovery.pending)).toEqual([expect.stringMatching(/^gui\./u)]);
+    // A reload before settlement must not turn an accepted save into a recovered edit
+    await b.reload();
+    await count(b,'2 / 2');
+    assert.equal((await copies())[0]?.recovery.pending?.startsWith('gui.'),true);
+    // The reloaded window finds the save again and drops the copy once it settles
+    await b.waitForFunction(()=>window.settlements.size===1);
+    await b.evaluate(()=>window.settle({outcome:'accepted'}));
+    await expect.poll(copies).toEqual([]);
+    // A refusal after settlement is an ordinary rejection: the copy is offered back
+    await text.fill('bright sky below');
+    await count(b,'3 / 3');
+    await b.waitForFunction(()=>window.settlements.size===2);
+    await b.evaluate(()=>window.settle({outcome:'rejected',rejectionCode:'wm:gui_stale'}));
+    await expect.poll(async () => (await copies()).map(copy => copy.recovery.pending ?? null)).toEqual([null]);
+    await b.locator('#notice').filter({hasText:'Edit kept in Apps → Resume'}).waitFor();
+  },null,{query:'&settle=manual'});
 });
 
 test('the same format-neutral browser path round trips and merges published Piskel images',{timeout:60000},async () => {
