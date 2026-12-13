@@ -798,9 +798,9 @@ export async function discardPreviewBranch(session, { branch, encrypted = false,
 /**
  * Generalized cross-log upstream watcher (Phases 2 & 6).
  * Uses Chronolog's `createCrossLogWatcher`:
- * - Non-Paranoid pages use `hint-driven` mode (untrusted host hints + live WebSocket push frames
- *   wake up Layer-1 verification; automatically registers the host watch once on attach).
- * - Paranoid pages use `poll` mode (direct client checks, zero host watches, hints, or WS frames).
+ * - Non-Paranoid pages use `hint-driven` mode (untrusted host hints pulled on attach wake up
+ *   Layer-1 verification; automatically registers the host watch once on attach).
+ * - Paranoid pages use `poll` mode (direct client checks, zero host watches or hints).
  */
 export function createUpstreamWatcher(session, {
   upstream = null,
@@ -836,22 +836,6 @@ export function createUpstreamWatcher(session, {
   });
 
   const unsubscribe = onState ? watcher.subscribe(state => onState(state[sourceId] ?? null)) : () => {};
-
-  // Live WebSocket push hints over the existing discovery socket (strictly disabled in Paranoid mode).
-  let unsubscribePush = () => {};
-  if (!paranoid && typeof session?.extensions?.subscribe === 'function') {
-    unsubscribePush = session.extensions.subscribe(msg => {
-      if (msg?.topic !== 'upstream_hint' || !msg.hint) return;
-      const h = msg.hint;
-      watcher.notifyHint({
-        sourceId,
-        revision: typeof h.latestRev === 'number' ? h.latestRev : undefined,
-        commitSha: typeof h.commitSha === 'string' ? h.commitSha : undefined,
-        treeRoot: typeof h.treeRoot === 'string' ? h.treeRoot : undefined,
-        observedAtMs: typeof h.observedAtMs === 'number' ? h.observedAtMs : Date.now(),
-      });
-    });
-  }
 
   // Idempotently ensure the non-Paranoid host watch is registered so same-host push hints & Home badges work.
   async function ensureHostWatch() {
@@ -925,7 +909,6 @@ export function createUpstreamWatcher(session, {
     ensureHostWatch,
     stop() {
       unsubscribe();
-      unsubscribePush();
       watcher.stop();
     },
   });

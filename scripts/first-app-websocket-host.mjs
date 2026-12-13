@@ -27,23 +27,13 @@ export function createFirstAppRequestActivity() {
   function category(path) {
     // One agent program's multiplexed control connection for all of its pages.
     if (path === '/api/agent/hub') return 'agent-hub';
-    if (path.endsWith('/peers/discovery/watch')) return 'discovery-watch';
-    if (path.endsWith('/peers/rendezvous')) return 'rendezvous';
-    if (path.endsWith('/peers/invitations')) return 'invitations';
-    if (path.endsWith('/peers/relay')) return 'relay';
     if (path.endsWith('/setup/watch')) return 'setup-watch';
     if (path.endsWith('/publication-ready')) return 'publication-watch';
-    // Directory read/advertise/withdraw and invitation sends are facets of
-    // this same POST endpoint. Path-only evidence cannot distinguish actions.
-    if (path.endsWith('/peers/discovery')) return 'discovery';
-    if (path.endsWith('/peers/invite')) return 'invitation-send';
     // The page log service (`/_tendril/log/<method>`): sync, writes, attestation, adoption.
     if (/\/_tendril\/log(?:\/|$)/.test(path)) return 'page-log';
-    if (path.endsWith('/peers/bootstrap')) return 'peer-bootstrap';
     if (path.endsWith('/_tendril/icon-raster')) return 'icon-raster';
     if (path.includes('/_tendril/push/')) return 'push';
     if (path.includes('/_tendril/auth/')) return 'auth';
-    if (path.endsWith('/peers/pairing')) return 'peer-pairing';
     if (/^\/api\/agent\/pages\/[^/]+\/?$/.test(path)) return 'access-probe';
     if (path.endsWith('/_tendril/sw.js')) return 'service-worker';
     if (path.endsWith('/favicon.ico')) return 'favicon';
@@ -78,14 +68,13 @@ export function createFirstAppRequestActivity() {
   };
 }
 
-// The close-boundary worker in front of the packed host: request receipts and relay counters.
+// The close-boundary worker in front of the packed host: request receipts and counters.
 export function createFirstAppWebsocketProxyWorker() {
   return `
 const requests = (${createFirstAppRequestActivity.toString()})();
 const failures=[];
 const failed=value=>{if(failures.length===64)failures.shift();failures.push(value);};
-const traffic = { instance: null, httpRequests: 0, relayUpgrades: 0,
-  relayBinaryFrames: 0, relayBinaryBytes: 0 };
+const traffic = { instance: null, httpRequests: 0 };
 export default {
   async fetch(request, env) {
     traffic.instance ??= crypto.randomUUID();
@@ -93,7 +82,6 @@ export default {
       return Response.json({ ...traffic, requestActivity: requests.snapshot(), failures: failures.map(value=>({...value})) }, { headers: { 'Cache-Control': 'no-store' } });
     traffic.httpRequests++;
     const receipt=requests.record(request);
-    const relay = new URL(request.url).pathname.endsWith('/peers/relay');
     const response = await env.PACKED_HOST.fetch(request);
     if (!response.webSocket) {
       if(response.status>=400){
@@ -104,17 +92,11 @@ export default {
       return response;
     }
 
-    if (relay) traffic.relayUpgrades++;
     const upstream = response.webSocket;
     const [client, server] = Object.values(new WebSocketPair());
     upstream.binaryType = server.binaryType = 'arraybuffer';
     for (const [from, to] of [[upstream, server], [server, upstream]]) {
-      from.addEventListener('message', event => {
-        if (relay && typeof event.data !== 'string') {
-          traffic.relayBinaryFrames++; traffic.relayBinaryBytes += event.data.byteLength;
-        }
-        to.send(event.data);
-      });
+      from.addEventListener('message', event => to.send(event.data));
       from.addEventListener('close', event => {
         if(event.code!==1000)failed({sequence:receipt.sequence,category:receipt.category,webSocketClose:event.code});
         if (event.code === 1005) to.close();

@@ -13,8 +13,6 @@ function makeStudioFixture() {
   const dirs = new Set(['/', '/shared', '/shared/app']);
   // Each state this device's presence published (Chronolog's app.presence.set)
   const published = [];
-  const proposals = {};
-  let appRevision = 1;
 
   const listDir = dir => {
     const prefix = dir === '/' ? '/' : `${dir}/`;
@@ -63,16 +61,6 @@ function makeStudioFixture() {
           return listDir(p);
         }
       }
-      if (topic === 'wm') {
-        return {
-          appRevision,
-          proposals,
-          proposalList: Object.values(proposals),
-        };
-      }
-      if (topic === 'os/desktop') {
-        return { packages: { 'tendril-build': { ref: 'cas:sha256-' + '1'.repeat(64) } } };
-      }
       return null;
     },
     async simulate({ updates }) {
@@ -91,33 +79,22 @@ function makeStudioFixture() {
         materialized: async () => ({ outcome: 'accepted' }),
       };
     },
-    async command(cmd, args) {
-      if (cmd === 'openProposal') {
-        proposals[args.id] = { ...args, status: 'open', createdAtMs: Date.now(), updatedAtMs: Date.now() };
-      } else if (cmd === 'acceptProposal') {
-        proposals[args.id] = { ...proposals[args.id], status: 'accepted' };
-        appRevision += 1;
-      } else if (cmd === 'rejectProposal') {
-        proposals[args.id] = { ...proposals[args.id], status: 'rejected' };
-      }
-      return {
-        materialized: async () => ({ outcome: 'accepted' }),
-      };
-    },
     async sync() {},
   };
 
-  return { session, files, published, proposals, getRev: () => appRevision };
+  return { session, files, published };
 }
 
-test('studioTools exports and validates VFS, presence, and proposal tools', async () => {
-  assert.equal(studioTools.length, 7);
+test('studioTools exports and validates VFS and presence tools', async () => {
+  assert.equal(studioTools.length, 4);
   for (const name of [
     'page_vfs_read', 'page_vfs_tree', 'page_vfs_write',
-    'page_presence_announce', 'page_proposal_create', 'page_proposal_list', 'page_proposal_decide',
+    'page_presence_announce',
   ]) {
     assert.ok(isStudioTool(name), `expected ${name} to be registered`);
   }
+  // Agent Studio's proposal commands are gone from the window manager, so their tools are too
+  for (const name of ['page_proposal_create', 'page_proposal_list', 'page_proposal_decide']) assert.equal(isStudioTool(name), false);
 
   const { session, files, published } = makeStudioFixture();
 
@@ -156,63 +133,6 @@ test('studioTools exports and validates VFS, presence, and proposal tools', asyn
   }]);
 });
 
-test('page_proposal_create stages files, emits diff & presence, and page_proposal_decide promotes to live', async () => {
-  const { session, files, published, proposals, getRev } = makeStudioFixture();
-  const nextSource = 'const title: string = "v2 from MCP";\ndocument.getElementById("app").textContent = title;\n';
-
-  const created = await runStudioTool(session, 'page_proposal_create', {
-    title: 'Upgrade widget via MCP',
-    targetPath: '/shared/app/page.tsx',
-    content: nextSource,
-    actorLabel: 'Antigravity MCP',
-  });
-
-  assert.match(created.proposalId, /^prop-/);
-  assert.equal(created.targetPath, '/shared/app/page.tsx');
-  assert.match(created.diff, /-const title: string = "v1";/);
-  assert.match(created.diff, /\+const title: string = "v2 from MCP";/);
-  assert.equal(files.get(`${created.stagingDir}/page.tsx`), nextSource);
-  assert.ok(files.has(`${created.stagingDir}/diff.patch`));
-  assert.equal(proposals[created.proposalId].status, 'open');
-  // Original file must remain untouched until Accept!
-  assert.match(files.get('/shared/app/page.tsx'), /"v1"/);
-  for (const phase of ['editing', 'compiling', 'ready']) assert.ok(published.some(state => state.activity.phase === phase), phase);
-
-  const listed = await runStudioTool(session, 'page_proposal_list', {});
-  assert.equal(listed.appRevision, 1);
-  assert.equal(listed.proposals.length, 1);
-
-  const accepted = await runStudioTool(session, 'page_proposal_decide', {
-    proposalId: created.proposalId,
-    decision: 'accept',
-    actorLabel: 'Antigravity MCP',
-  });
-  assert.equal(accepted.decision, 'accept');
-  assert.equal(accepted.appRevision, 2);
-  assert.equal(getRev(), 2);
-  assert.equal(files.get('/shared/app/page.tsx'), nextSource);
-});
-
-test('page_proposal_decide promotes the staged target, not a sibling with the same file name', async () => {
-  const { session, files } = makeStudioFixture();
-  files.set('/shared/app/src/page.tsx', 'export const nested = "v1";\n');
-  const nextNested = 'export const nested = "v2";\n';
-  const created = await runStudioTool(session, 'page_proposal_create', {
-    title: 'Edit the nested page',
-    appDir: '/shared/app',
-    targetPath: '/shared/app/src/page.tsx',
-    content: nextNested,
-  });
-  // The staging tree mirrors appDir: the edit sits under src/, beside the untouched root page.tsx
-  assert.equal(created.stagedPath, `${created.stagingDir}/src/page.tsx`);
-  assert.equal(files.get(created.stagedPath), nextNested);
-  assert.match(files.get(`${created.stagingDir}/page.tsx`), /"v1"/);
-
-  await runStudioTool(session, 'page_proposal_decide', { proposalId: created.proposalId, decision: 'accept' });
-  assert.equal(files.get('/shared/app/src/page.tsx'), nextNested);
-  assert.match(files.get('/shared/app/page.tsx'), /"v1"/);
-});
-
 test('MCP stdio server lists and dispatches studio tools over JSON-RPC', async () => {
   const { session } = makeStudioFixture();
   const pages = {
@@ -221,7 +141,7 @@ test('MCP stdio server lists and dispatches studio tools over JSON-RPC', async (
   };
   const listed = await handleStdioMcpMessage(pages, { jsonrpc: '2.0', id: 1, method: 'tools/list' });
   const names = listed.result.tools.map(t => t.name);
-  assert.ok(names.includes('page_proposal_create'));
+  assert.ok(!names.some(name => name.startsWith('page_proposal_')));
   assert.ok(names.includes('page_vfs_read'));
   assert.ok(names.includes('page_presence_announce'));
 

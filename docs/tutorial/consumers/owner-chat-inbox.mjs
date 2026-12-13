@@ -28,7 +28,7 @@ async function catchUp(session, signal) {
 }
 
 /** Reconcile only the explicitly selected, locally retained native page. */
-export async function readOwnerInbox({ workspace, page, mode, checkpoint, transportMode = 'auto',
+export async function readOwnerInbox({ workspace, page, mode, checkpoint,
   waitMs = 0, deadline = Date.now() + waitMs + 22_000,
   trace = () => {}, signal: outerSignal, rescanMs = 5000 }) {
   if (!['init', 'check', 'wait'].includes(mode)) throw issue('INBOX_ARGUMENT_INVALID');
@@ -41,7 +41,7 @@ export async function readOwnerInbox({ workspace, page, mode, checkpoint, transp
   let owned;
   try {
     trace('opening');
-    const context = await workspace.pageContext(page, { signal, transportMode });
+    const context = await workspace.pageContext(page, { signal });
     const info = await context.host.info({ signal });
     const app = context.page.applicationId;
     if (info.id !== context.page.id || !info.owner_account_id || !app) throw issue('INBOX_IDENTITY_UNAVAILABLE');
@@ -103,13 +103,11 @@ export function parseInboxArgs(args) {
   const values = [...args];
   const page = values.shift();
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(page ?? '')) throw issue('INBOX_ARGUMENT_INVALID');
-  let transportMode = 'auto';
-  if (values[0] === '--transport') { values.shift(); transportMode = values.shift(); }
   const [mode, arg, ...extra] = values;
-  if (!['auto', 'relay'].includes(transportMode) || !['init', 'check', 'wait', 'ack'].includes(mode) ||
+  if (!['init', 'check', 'wait', 'ack'].includes(mode) ||
       extra.length || (mode === 'wait' && (!/^\d{1,3}$/.test(arg ?? '') || Number(arg) < 1 || Number(arg) > 270)))
     throw issue('INBOX_ARGUMENT_INVALID');
-  return { page, mode, arg, transportMode, waitMs: mode === 'wait' ? Number(arg) * 1000 : 0 };
+  return { page, mode, arg, waitMs: mode === 'wait' ? Number(arg) * 1000 : 0 };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

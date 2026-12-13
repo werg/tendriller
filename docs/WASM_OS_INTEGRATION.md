@@ -7,7 +7,7 @@ Tendriller ships `@chronolog/wasm-os` directly inside `@tendriller/kit` so any T
 Create a full multiplayer Wasm Desktop or public multi-user Commons in one command:
 
 ```sh
-# Multiplayer Wasm Desktop (9 resumable apps, xterm.js shell, Oxc Agent Studio, Named Forks gallery)
+# Multiplayer Wasm Desktop (resumable apps, xterm.js shell, Named Forks gallery)
 tendril page new my-desktop --template desktop --access write --param demoMode=true
 
 # Public tilde-club Commons (per-user /home/<name>, shared VFS, /pkg/* tools, wall)
@@ -86,13 +86,12 @@ servePageWorker({ definition, imports, topics, derive: 'submitters', localSandbo
 This exposes `sandbox.submit`, `sandbox.query`, `sandbox.state`, and `sandbox.reset` (`access: 'read'`). On first use, the Worker lazily forks a private in-memory `LogApplicationSession` owned by the visitor's browser key from the live domain's bindings, state, and public CAS blobs. **Unsigned-out visitors on any public page** can launch and play every Wasm app, Time-Travel scrub, O(1) Fork, and run Local Shell commands with **zero shared log writes** and zero sign-in friction. Signed-in users can click **Share** on a local Canvas window or **Publish (N)** on a Local Shell to promote work to the shared log.
 
 Desktop's `wm` and `vfs` reducers ([desktop/domain.mjs](https://github.com/werg/tendriller/blob/main/docs/tutorial/templates/desktop/domain.mjs)) enforce:
-- Window & proposal bounds (`MAX_WINDOWS = 16` with LRU eviction of unpinned windows, `MAX_WINDOWS_PER_USER = 10`, owner-only `closeWindow`, 2 s proposal cooldown, `/system/*` admin-only, 256 KiB per-file VFS cap)
+- Window bounds (`MAX_WINDOWS = 16` with LRU eviction of unpinned windows, `MAX_WINDOWS_PER_USER = 10`, owner-only `closeWindow`, `/system/*` admin-only, 256 KiB per-file VFS cap)
 
-## Self-Hosting Agent Studio & MCP tools
+## MCP tools
 
 Both local `tendril mcp-stdio` and Hosted `/mcp` expose direct sandbox & studio tools:
 - **VFS:** `page_vfs_read`, `page_vfs_tree`, `page_vfs_write` (preview by default; `preview: false` + stable `operationId` to commit)
-- **Live UI proposals:** `page_proposal_create` (stages files on an ephemeral branch, compiles TS/JSX in Wasm via `/pkg/tendril-build`, builds sandboxed preview HTML, and opens a live review card in every connected tab), `page_proposal_list`, `page_proposal_decide`
 - **Processes & builds:** `page_proc_list`, `page_proc_spawn`, `page_proc_deliver`, `page_proc_signal`, `page_proc_fork`, `page_presence_announce`, `page_build`, `page_tool_run`, `page_os_preview`
 - **Named Forks Gallery:** Click **🌿 Forks** in Desktop (or run `tendril page fork <src> <new> --name ... --description ... --announce`) to create a named fork with a description and optional public link (`publicRead: true`); public Desktop forks carry public CAS OS state directly from their parent. See [Page forks](PAGE_FORKS.md).
 
@@ -115,7 +114,7 @@ On a public page with the new shell and `tendril-build`, run `chronolog preview 
 
 The owner checks the manifest, file sizes, hashes, release tree, visibility and default route before publication. A changed tree requires a fresh review. A release uses the existing log signer and asset route. Private pages use the encrypted workspace workflow.
 
-The bundled preview reader in `session/wasm-os-preview.mjs` comes from `@chronolog/wasm-os/src/preview.mjs` in [the companion pull request](https://github.com/werg/chronolog-os/pull/5). Refresh it with the bundled Commons shell when updating that protocol.
+The preview reader is `@chronolog/wasm-os/preview` from the pinned Chronolog OS package; `@tendriller/core` bundles it at build time, so SDK consumers need not install the OS runtime.
 
 ## Inspect processes
 

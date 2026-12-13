@@ -427,54 +427,31 @@ test("rollback targets on a private page are the group's earlier private release
   assert.deepEqual((await listRollbackTargets(session, { encrypted: true })).map(t => t.treeRoot), [second.treeRoot]);
 });
 
-test('Item 6: live WebSocket upstream_hint extension events wake non-Paranoid watcher immediately and are ignored in Paranoid mode', async () => {
+test('Item 6: the upstream watcher wakes on explicit hints and subscribes to no host push stream', async () => {
   let requests = 0;
-  let rev = 1;
-  let extListener = null;
-  const mockSession = {
-    extensions: {
-      subscribe(fn) { extListener = fn; return () => { extListener = null; }; },
-    },
-  };
+  let subscribed = false;
+  const mockSession = { extensions: { subscribe() { subscribed = true; return () => {}; } } };
   const fetcher = async () => { requests++; return jsonRes({
     logId: 'c'.repeat(64),
-    control: { publications: { defaultBranch: 'main', revision: rev, current: { files: [], treeRoot: `cas:sha256-${String(rev).repeat(64)}`, opId: '1'.repeat(64) } } },
+    control: { publications: { defaultBranch: 'main', revision: 2, current: { files: [], treeRoot: `cas:sha256-${'2'.repeat(64)}`, opId: '1'.repeat(64) } } },
   }); };
   const upstream = { url: 'https://tpl.tendriller.site/', logId: 'c'.repeat(64), baseReleaseRev: 1, baseTreeRoot: `cas:sha256-${'1'.repeat(64)}` };
-
-  // Non-Paranoid: pushing an upstream_hint wakes verification immediately!
-  const states = [];
-  const watcher = createUpstreamWatcher(mockSession, {
-    upstream,
-    paranoid: false,
-    autoWatch: false,
-    fetcher,
-    onState: s => states.push(s),
-  });
-  await watcher.checkNow();
-  // The stub answers no page log: reading the upstream's release fails, and says so
-  assert.equal(watcher.snapshot()?.phase, 'error', 'an upstream page whose log cannot be read is an error');
-  const before = states.length;
-  rev = 2;
-  extListener?.({ topic: 'upstream_hint', hint: { sourceId: 'upstream', latestRev: 2, observedAtMs: Date.now() } });
-  await new Promise(r => setTimeout(r, 40));
-  assert.ok(states.length > before, 'the hint wakes a new independent verification attempt');
+  for (const paranoid of [false, true]) {
+    const states = [];
+    const watcher = createUpstreamWatcher(mockSession, { upstream, paranoid, autoWatch: false, fetcher, onState: s => states.push(s) });
+    await watcher.checkNow();
+    // The stub answers no page log: reading the upstream's release fails, and says so
+    assert.equal(watcher.snapshot()?.phase, 'error', 'an upstream page whose log cannot be read is an error');
+    if (!paranoid) {
+      const before = states.length;
+      watcher.notifyHint({ revision: 2, observedAtMs: Date.now() });
+      await new Promise(r => setTimeout(r, 40));
+      assert.ok(states.length > before, 'a hint wakes a new independent verification attempt');
+    }
+    watcher.stop();
+  }
   assert.ok(requests > 0, 'a Tendril page upstream is read from its page log');
-  assert.equal(watcher.snapshot()?.phase, 'error');
-  watcher.stop();
-
-  // Paranoid: never subscribes to extension upstream_hint push events
-  let paranoidSubscribed = false;
-  const pWatcher = createUpstreamWatcher({
-    extensions: { subscribe() { paranoidSubscribed = true; return () => {}; } },
-  }, {
-    upstream,
-    paranoid: true,
-    autoWatch: false,
-    fetcher,
-  });
-  assert.equal(paranoidSubscribed, false, 'Paranoid watcher must never subscribe to host-pushed upstream_hint frames');
-  pWatcher.stop();
+  assert.equal(subscribed, false, 'no host-pushed upstream_hint stream exists to subscribe to');
 });
 
 test('normalizeUpstreamSpec rejects unsafe protocols and strips credentials', () => {

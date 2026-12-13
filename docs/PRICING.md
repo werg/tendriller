@@ -41,7 +41,7 @@ Every plan keeps an unlimited number of pages. Two things are limited: how many 
 | `host_data_deleted` | A tombstone: id, title, owner, slug, subdomain reservation, created and last-active times, genesis (log id), size, member keys, publication pointer, links and agent grants. Log, envelopes, CAS, snapshots and published files are freed | ~0 |
 | `restoring` | Active again, waiting for a peer to re-seed the deleted host copy | Active pages |
 
-- **Auto-archive:** a page with no connected participant (no browser session, publication watch, relay or peer socket, and no sync, page, agent or MCP traffic) for 30 days is archived at the next quota check. Quota checks run when a page is created, once a day, and when an upload would exceed the storage quota.
+- **Auto-archive:** a page with no connected participant (no browser session, publication watch or signal socket, and no sync, page, agent or MCP traffic) for 30 days is archived at the next quota check. Quota checks run when a page is created, once a day, and when an upload would exceed the storage quota.
 - **Making room:** creating (or claiming, or restoring) a page at the active limit first archives the least recently active page that has been idle for at least an hour. If none is idle, the request fails with `429 quota_exceeded`, `quota: "active_pages"` and an `archiveHint`.
 - **Auto-delete (default on):** while the account is over its storage quota, the host copy of archived pages is deleted, oldest archive first; tombstones stay. Turn it off on the dashboard (`/dashboard#pages`) or with `PATCH /api/account/settings {"autoDeleteArchived": false}`.
 - **Pinned pages** are never archived or deleted automatically (`tendril page pin <slug>`, Pin on the dashboard).
@@ -64,7 +64,7 @@ Downgrades keep every page; pages above the new active limit stay active until i
    - **MCP agents:** `get_profile` returns the same `account` object alongside service readiness and discovery URLs; `list_pages`, `archive_page`, `restore_page` and `pin_page` manage pages.
    - **List and search pages:** `GET /api/agent/pages?search=&state=all|active|archived|host_data_deleted|pinned&sort=last_active|created|size&limit=&cursor=` (`tendril pages --archived --search TEXT`) returns `{ pages, next_cursor, total }`; the owner dashboard uses the same contract at `GET /api/account/pages`.
 2. **Choose free local paths first when they fit:**
-   - Prefer direct P2P WebRTC and local `tendril agent run` over hosted `/mcp` or relay whenever a local machine/runtime is available.
+   - Prefer direct P2P WebRTC and local `tendril agent run` over hosted `/mcp` whenever a local machine/runtime is available.
    - Only opt a page into hosted `/mcp` when remote cloud assistants (such as ChatGPT or Claude remote MCP) actually need access while the user's laptop is asleep.
    - Pages run on direct links between members (the page mesh) and calls start as a mesh; `_tendril/peers/ice` supplies STUN, plus short-lived TURN credentials within the owner's plan, and says when the call SFU is available.
 3. **Handle `429` / `413` `quota_exceeded` errors honestly:**

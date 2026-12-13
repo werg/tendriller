@@ -65,7 +65,7 @@ const MAX_CACHED_ENTRIES = 256;
  */
 export const PRELOADED_META_KEYS: readonly string[] = Object.freeze([
   'id', 'owner_account', 'disabled', 'current', 'latest', 'lifetime', 'last_access', 'name', 'short_name',
-  'theme_color', 'icon', 'subdomain', 'application', 'peer_bootstrap', 'owner_label', 'icon_raster',
+  'theme_color', 'icon', 'subdomain', 'application', 'owner_label', 'icon_raster',
   'open_readers', 'open_writers',
 ]);
 

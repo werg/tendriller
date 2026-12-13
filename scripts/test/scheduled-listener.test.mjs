@@ -110,7 +110,7 @@ function ownerFixture(t) {
   t.after(() => rmSync(checkpoint, { force: true, recursive: true }));
   const members = [{ principalHex: 'key', accountId: 'owner', role: 'writer', capabilities: ['read', 'write'], wrapKey: true }];
   const chat = operationId => ({ channel: 'chat', author: 'key', operationId, text: 'not sent' });
-  let messages = [chat('old')], id = 'page', nextChange = null, opens = 0, closes = 0, queries = 0, transport;
+  let messages = [chat('old')], id = 'page', nextChange = null, opens = 0, closes = 0, queries = 0, contextOptions;
   let sync = async () => {};
   const session = {
     sync: () => sync(),
@@ -123,9 +123,9 @@ function ownerFixture(t) {
   };
   const workspace = {
     async page(ref) { return { id: ref === 'example' ? id : ref }; },
-    async pageContext(ref, { transportMode }) {
+    async pageContext(ref, options) {
       assert(ref === 'example' || ref === 'page');
-      transport = transportMode;
+      contextOptions = Object.keys(options).sort();
       return { host: { async info() { return { id, owner_account_id: 'owner' }; } },
         page: { id, applicationId: 'app', slug: ref } };
     },
@@ -141,18 +141,17 @@ function ownerFixture(t) {
     changeIdentity() { id = 'replacement'; },
     onSync(fn) { sync = fn; },
     queries: () => queries,
-    opened: () => opens, closed: () => closes, transport: () => transport,
+    opened: () => opens, closed: () => closes, contextOptions: () => contextOptions,
   };
 }
 
 test('single native reader baselines old chat, catches a gap, and deduplicates after ack', async t => {
   const f = ownerFixture(t);
   assert.deepEqual(await f.run('init'), { initialized: true });
-  assert.equal(f.transport(), 'auto');
+  assert.deepEqual(f.contextOptions(), ['signal']);
   assert.deepEqual(await f.run('check'), { new: [] });
   f.add('gap');
-  const first = await f.run('check', { transportMode: 'relay' });
-  assert.equal(f.transport(), 'relay');
+  const first = await f.run('check');
   assert.match(first.new[0], /^[a-f0-9]{64}$/);
   assert(!JSON.stringify(first).includes('not sent'));
   assert.deepEqual(await f.run('check'), first);
@@ -187,9 +186,9 @@ test('broken native change stream fails closed and the same reader can retry ret
 });
 
 test('stock adapter exposes relay selection, keeps auto as default, and rejects legacy-like modes', () => {
-  assert.equal(parseInboxArgs(['example', 'wait', '270']).transportMode, 'auto');
-  assert.equal(parseInboxArgs(['example', '--transport', 'relay', 'check', '0']).transportMode, 'relay');
-  assert.throws(() => parseInboxArgs(['example', '--transport', 'old-reader', 'wait', '270']), { code: 'INBOX_ARGUMENT_INVALID' });
+  assert.deepEqual(parseInboxArgs(['example', 'wait', '270']), { page: 'example', mode: 'wait', arg: '270', waitMs: 270_000 });
+  // The removed relay transport option is an unknown argument
+  assert.throws(() => parseInboxArgs(['example', '--transport', 'relay', 'check', '0']), { code: 'INBOX_ARGUMENT_INVALID' });
   assert.throws(() => parseInboxArgs(['example', 'wait', '271']), { code: 'INBOX_ARGUMENT_INVALID' });
 });
 

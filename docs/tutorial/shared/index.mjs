@@ -44,7 +44,6 @@ export {
   searchRegistryPackages,
   getRegistryPackageInfo,
   readEnvTrustPolicy,
-  writeEnvTrustPolicy,
   exportNixpkgsPort,
   installRegistryPackage,
 } from './helpers/pkg-registry.mjs';

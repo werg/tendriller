@@ -171,28 +171,22 @@ test('isolated host forwards WebSocket ownership and finishes the cold hibernata
   assert.equal(retired.code, 1000);
   assert.equal(retired.reason, 'Owner completed cleanup');
 
-  // Independent counters include both physical directions and distinguish relay
-  // application frames from control/signaling traffic and unrelated sockets.
+  // Each upgrade is one counted request with a fixed category; reading the counters records nothing.
   const before = await (await fetch(new URL('/__first_app_transport', proxied))).json();
-  const relay = await open(proxied, 'measured-relay', '/peers/relay');
-  const binary = new Uint8Array([1,2,3,4,5,6]);
-  const echoed = new Promise(resolve => relay.socket.addEventListener('message', resolve, {once:true}));
-  relay.socket.send(binary); await deadline(echoed, 'Measured relay did not echo');
+  const watch = await open(proxied, 'measured-watch', '/setup/watch');
   const after = await (await fetch(new URL('/__first_app_transport', proxied))).json();
   assert.equal(after.instance, before.instance);
   assert.equal(after.httpRequests, before.httpRequests + 1);
+  assert.deepEqual(Object.keys(after).sort(), ['failures', 'httpRequests', 'instance', 'requestActivity']);
   const receipt = after.requestActivity.items.at(-1);
   assert.equal(receipt.sequence, after.httpRequests);
-  assert.equal(receipt.category, 'relay');
+  assert.equal(receipt.category, 'setup-watch');
   assert.equal(receipt.method, 'GET');
   assert.equal(typeof receipt.receivedAt, 'number');
   const repeatedMeasurement = await (await fetch(new URL('/__first_app_transport', proxied))).json();
   assert.deepEqual(repeatedMeasurement, after, 'Measurement reads must not count or record themselves');
-  assert.equal(after.relayUpgrades - before.relayUpgrades, 1);
-  assert.equal(after.relayBinaryFrames - before.relayBinaryFrames, 2);
-  assert.equal(after.relayBinaryBytes - before.relayBinaryBytes, binary.byteLength * 2);
-  relay.socket.close(1000, 'measurement finished');
-  await closedCleanly(relay, {code:1000,reason:'measurement finished'});
+  watch.socket.close(1000, 'measurement finished');
+  await closedCleanly(watch, {code:1000,reason:'measurement finished'});
 });
 
 
@@ -200,21 +194,17 @@ test('host activity keeps bounded receipt metadata, fixed labels and no private 
   const activity = createFirstAppRequestActivity();
   const paths = [
     ['/api/agent/hub', 'agent-hub'],
-    ['/api/agent/pages/private/peers/discovery/watch', 'discovery-watch'],
-    ['/api/agent/pages/private/peers/rendezvous', 'rendezvous'],
-    ['/api/agent/pages/private/peers/invitations', 'invitations'],
-    ['/api/agent/pages/private/peers/relay', 'relay'],
     ['/api/agent/pages/private/setup/watch', 'setup-watch'],
     ['/s/private/publication-ready', 'publication-watch'],
     ['/api/agent/pages/private/_tendril/log/sync', 'page-log'],
-    ['/api/agent/pages/private/peers/bootstrap', 'peer-bootstrap'],
     ['/s/private/_tendril/log/write', 'page-log'],
     ['/s/private/_tendril/log', 'page-log'],
     ['/s/private/_tendril/icon-raster', 'icon-raster'],
     ['/s/private/_tendril/push/subscribe', 'push'],
     ['/s/private/_tendril/auth/logout', 'auth'],
     ['/api/agent/hubs', 'api-control'], ['/api/agent/pages', 'api-control'],
-    ['/s/private/peers/pairing', 'peer-pairing'],
+    // The removed host peer routes have no category of their own
+    ['/api/agent/pages/private/peers/relay', 'api-control'], ['/s/private/peers/discovery', 'other'],
     ['/api/agent/pages/private', 'access-probe'],
     ['/s/private/_tendril/sw.js', 'service-worker'],
     ['/favicon.ico', 'favicon'],

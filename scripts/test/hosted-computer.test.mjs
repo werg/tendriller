@@ -15,7 +15,6 @@ const definition = {
     list: { topic: 'procs', query: 'tree' },
     vfsRead: { topic: 'vfs', query: 'readRange' },
     vfsList: { topic: 'vfs', query: 'readdir' },
-    wmState: { topic: 'wm', query: 'state' },
   },
   commands: {
     spawnDaemon: { topic: 'procs', command: 'spawn' },
@@ -23,9 +22,6 @@ const definition = {
     change: { topic: 'db', command: 'spawn' },
     send: { topic: 'procs', command: 'deliver' },
     vfsWrite: { topic: 'vfs', command: 'writeFile' },
-    openProposal: { topic: 'wm', command: 'openProposal' },
-    acceptProposal: { topic: 'wm', command: 'acceptProposal' },
-    rejectProposal: { topic: 'wm', command: 'rejectProposal' },
   },
 };
 const resolve = (name, input = {}, caps = {}) => computerRoute(hostedComputerTools.find(t => t.name === name),
@@ -46,14 +42,12 @@ test('hosted sandbox routes enforce declared topic, operation and grant together
   assert.equal(resolve('page_vfs_read'), 'vfsRead');
   assert.equal(resolve('page_vfs_tree'), 'vfsList');
   assert.equal(resolve('page_vfs_write'), 'vfsWrite');
-  assert.equal(resolve('page_vfs_write', {}, { commands: ['openProposal'] }), null);
-  assert.equal(resolve('page_proposal_list'), 'wmState');
-  assert.equal(resolve('page_proposal_open'), 'openProposal');
-  assert.equal(resolve('page_proposal_accept'), 'acceptProposal');
-  assert.equal(resolve('page_proposal_reject'), 'rejectProposal');
+  assert.equal(resolve('page_vfs_write', {}, { commands: ['send'] }), null);
+  // Agent Studio's window-manager proposal commands are gone, and so are their shortcuts
+  assert.deepEqual(hostedComputerTools.filter(t => t.name.startsWith('page_proposal_')), []);
 });
 
-test('hosted process, VFS, and proposal inputs validate strictly', () => {
+test('hosted process and VFS inputs validate strictly', () => {
   assert.ok(validProcessInput('signal', { pid: 'tool', signal: 'SIGTERM' }));
   assert.ok(!validProcessInput('signal', { pid: 'tool', signal: 'unknown' }));
   assert.ok(!validProcessInput('signal', { pid: 'tool' }));
@@ -67,6 +61,4 @@ test('hosted process, VFS, and proposal inputs validate strictly', () => {
   assert.ok(!validComputerInput(tool('page_vfs_read'), { path: 'relative/path' }));
   assert.ok(validComputerInput(tool('page_vfs_write'), { path: '/shared/a.txt', text: 'hi' }));
   assert.ok(!validComputerInput(tool('page_vfs_write'), { path: '/shared/a.txt' }));
-  assert.ok(validComputerInput(tool('page_proposal_open'), { id: 'prop-123' }));
-  assert.ok(!validComputerInput(tool('page_proposal_accept'), { id: '../bad' }));
 });

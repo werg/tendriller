@@ -107,7 +107,7 @@ test('native observer bounds fetch, emits numeric counters only and does not ext
     globalThis.WebSocket=class extends EventTarget{send(){} close(){this.dispatchEvent(new Event('close'));}};
     await import(${JSON.stringify(observer)});
     await fetch('https://invalid.example/api/agent/pages/PRIVATE_HANDLE/sync/control?token=PRIVATE_TOKEN',{headers:{Authorization:'Bearer PRIVATE_TOKEN'}});
-    const ws=new WebSocket('wss://invalid.example/api/agent/pages/PRIVATE_HANDLE/peers/discovery/watch?peerId=PRIVATE_ID', ['PRIVATE_TOKEN']);
+    const ws=new WebSocket('wss://invalid.example/api/agent/pages/PRIVATE_HANDLE/setup/watch?peerId=PRIVATE_ID', ['PRIVATE_TOKEN']);
     ws.dispatchEvent(new Event('open'));ws.send('PRIVATE_APP_DATA');
     ws.dispatchEvent(Object.assign(new Event('message'),{data:'PRIVATE_APP_DATA'}));ws.close();
     globalThis[Symbol.for('tendriller.idle-soak.record')]('wakeups',1,'PRIVATE_LABEL');
@@ -119,7 +119,7 @@ test('native observer bounds fetch, emits numeric counters only and does not ext
   assert(!JSON.stringify(messages).includes('PRIVATE_'));assert(messages.every(x=>Object.keys(x).sort().join(',')===(x.idleSoakActivity===1?'idleSoakActivity,pending,source':'category,count,idleSoak,kind,source')));
   assert.equal(messages.find(x=>x.kind==='requests').category,'control');
   for(const kind of ['socketsOpened','socketsClosed','framesSent','framesReceived','bytesSent','bytesReceived'])
-    assert.equal(messages.find(x=>x.kind===kind).category,'discovery-watch');
+    assert.equal(messages.find(x=>x.kind===kind).category,'setup-watch');
   assert.equal(messages.find(x=>x.kind==='wakeups').category,'other');
   assert.deepEqual(messages.filter(x=>x.idleSoakActivity===1).map(x=>x.pending),[1,0]);
 });

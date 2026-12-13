@@ -68,7 +68,7 @@ export async function qualifyFirstAppNetwork({ page, peer, expect, transportCoun
       const host = await transportCounters();
       // Reuse the required counter read: never add traffic or idle probes.
       hostTraffic = { observedAt: Date.now(), httpRequests: host.httpRequests, requestActivity: host.requestActivity };
-      return { instance: host.instance, hostRequests: host.httpRequests, relayBytes: host.relayBinaryBytes };
+      return { instance: host.instance, hostRequests: host.httpRequests };
     },
     /** Both devices sync with the log service again: the agent says so, and a native write reaches the browser. */
     async waitForSynced({ signal }) {

@@ -8,8 +8,7 @@
  *     via `@huggingface/transformers` inside a dedicated module Web Worker (zero backend compute!).
  *  2. `endpoint`: Any user-configured OpenAI-compatible URL (Ollama `http://127.0.0.1:11434/v1`,
  *     LM Studio, OpenRouter, OpenAI) using credentials that stay strictly private in the user's tab.
- *  3. `demo`: Deterministic zero-GPU tool-calling fallback so browsers without WebGPU and headless
- *     E2E tests can still exercise the full OpenAI `tool_calls` -> POSIX `/mnt` VFS loop.
+ * Without WebGPU or a configured endpoint there is no model: requests fail with a clear error.
  */
 
 const DEFAULT_HF_MODEL = 'onnx-community/LFM3-1.7B-ONNX';
@@ -227,101 +226,13 @@ self.onmessage = async ev => {
 };
 `;
 
-/** Deterministic zero-GPU responder exercising the full OpenAI tool_calls protocol. */
-function runDemoResponder(body) {
-  const messages = Array.isArray(body?.messages) ? body.messages : [];
-  const last = messages.at(-1) ?? {};
-  const lastUser = [...messages].reverse().find(m => m.role === 'user')?.content ?? '';
-  const low = String(lastUser).toLowerCase();
-
-  // If we already got a tool result back, summarize it cleanly!
-  if (last.role === 'tool') {
-    const toolName = last.name || 'tool';
-    const preview = String(last.content ?? '').trim().split('\n').slice(0, 6).join('\n');
-    return {
-      id: `chatcmpl-demo-${Date.now()}`,
-      object: 'chat.completion',
-      model: 'demo-local',
-      choices: [{
-        index: 0,
-        finish_reason: 'stop',
-        message: {
-          role: 'assistant',
-          content: `Demo · ${toolName}:\n${preview}`,
-        },
-      }],
-    };
-  }
-
-  // Otherwise emit a real OpenAI tool_call based on the prompt!
-  let toolCall = null;
-  const pathMatch = /(\/(?:mnt\/)?(?:shared|home)\/[^\s"']+)/u.exec(lastUser);
-  if (/\b(write|create)\b/u.test(low) && pathMatch) {
-    toolCall = {
-      id: 'call_demo_write',
-      type: 'function',
-      function: {
-        name: 'write',
-        arguments: JSON.stringify({ path: pathMatch[1], content: `Created by pi agent for prompt: ${lastUser}\n` }),
-      },
-    };
-  } else if (/\b(read|summarize|show|cat|inspect)\b/u.test(low)) {
-    const target = pathMatch ? pathMatch[1] : '/mnt/shared/notes.txt';
-    toolCall = {
-      id: 'call_demo_read',
-      type: 'function',
-      function: { name: 'read', arguments: JSON.stringify({ path: target, limit: 40 }) },
-    };
-  } else if (/\b(grep|search|find)\b/u.test(low)) {
-    const word = lastUser.split(/\s+/u).pop() || 'Oxc';
-    toolCall = {
-      id: 'call_demo_grep',
-      type: 'function',
-      function: { name: 'grep', arguments: JSON.stringify({ pattern: word, path: '/mnt/shared' }) },
-    };
-  } else if (/\b(list|ls|files|dir)\b/u.test(low)) {
-    toolCall = {
-      id: 'call_demo_ls',
-      type: 'function',
-      function: { name: 'ls', arguments: JSON.stringify({ path: pathMatch ? pathMatch[1] : '/mnt/shared' }) },
-    };
-  }
-
-  if (toolCall) {
-    return {
-      id: `chatcmpl-demo-${Date.now()}`,
-      object: 'chat.completion',
-      model: 'demo-local',
-      choices: [{
-        index: 0,
-        finish_reason: 'tool_calls',
-        message: { role: 'assistant', content: null, tool_calls: [toolCall] },
-      }],
-    };
-  }
-
-  return {
-    id: `chatcmpl-demo-${Date.now()}`,
-    object: 'chat.completion',
-    model: 'demo-local',
-    choices: [{
-      index: 0,
-      finish_reason: 'stop',
-      message: {
-        role: 'assistant',
-        content: `Try “list /mnt/shared” or “create /mnt/shared/hello.txt”. For open-ended prompts, choose WebGPU or Ollama above.`,
-      },
-    }],
-  };
-}
-
 export function createLocalLlmServer({
   onStatus = () => {},
   onToken = () => {},
 } = {}) {
   const webgpuSupported = typeof navigator !== 'undefined' && Boolean(navigator.gpu);
   const config = {
-    mode: webgpuSupported ? 'webgpu' : 'demo',
+    mode: webgpuSupported ? 'webgpu' : 'endpoint',
     hfModelId: DEFAULT_HF_MODEL,
     baseUrl: 'http://127.0.0.1:11434/v1',
     apiKey: '',
@@ -331,7 +242,7 @@ export function createLocalLlmServer({
     mode: config.mode,
     webgpuSupported,
     phase: 'idle', // idle | loading | ready | busy | error
-    detail: webgpuSupported ? 'Downloads on first prompt' : 'Try “list /mnt/shared” · No GPU needed',
+    detail: webgpuSupported ? 'Downloads on first prompt' : 'No WebGPU here: set an OpenAI-compatible URL',
     progress: null,
   };
 
@@ -401,13 +312,6 @@ export function createLocalLlmServer({
     const id = String(req?.id ?? `req-${Date.now()}`);
     const body = req?.body ?? {};
     try {
-      if (config.mode === 'demo') {
-        emitStatus({ phase: 'busy', detail: 'Running a sandbox tool…' });
-        const response = runDemoResponder(body);
-        emitStatus({ phase: 'ready', detail: 'Demo responder ready' });
-        return { type: 'http_response', id, status: 200, body: JSON.stringify(response) };
-      }
-
       if (config.mode === 'endpoint') {
         const base = config.baseUrl.trim().replace(/\/+$/u, '');
         if (!base) throw new Error('Set an OpenAI-compatible Base URL (e.g. http://127.0.0.1:11434/v1)');
@@ -429,11 +333,8 @@ export function createLocalLlmServer({
       }
 
       // Default: WebGPU LFM3-1.7B in private browser worker
-      if (!webgpuSupported) {
-        const response = runDemoResponder(body);
-        emitStatus({ phase: 'ready', detail: 'No WebGPU · fell back to Demo responder' });
-        return { type: 'http_response', id, status: 200, body: JSON.stringify(response) };
-      }
+      if (config.mode !== 'webgpu') throw new Error(`Unknown model provider: ${config.mode}`);
+      if (!webgpuSupported) throw new Error('WebGPU is not available in this browser. Choose an Ollama / OpenAI URL.');
       const w = ensureWorker();
       emitStatus({ phase: 'busy', detail: `Generating with ${config.hfModelId} (WebGPU)…` });
       const response = await new Promise((resolve, reject) => {
@@ -455,10 +356,8 @@ export function createLocalLlmServer({
     setConfig(patch) {
       Object.assign(config, patch ?? {});
       emitStatus({
-        phase: config.mode === 'demo' ? 'ready' : status.phase,
-        detail: config.mode === 'demo'
-          ? 'Try “list /mnt/shared” · No GPU needed'
-          : config.mode === 'endpoint'
+        phase: status.phase,
+        detail: config.mode === 'endpoint'
             ? `OpenAI endpoint: ${config.baseUrl}`
             : (webgpuSupported ? `${config.hfModelId} (WebGPU)` : 'WebGPU unavailable in this browser'),
       });

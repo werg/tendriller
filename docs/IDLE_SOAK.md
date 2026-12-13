@@ -92,12 +92,10 @@ marker itself is eventually evicted, `stopRequestedAt` still retains the latest
 attempt's boundary. Resuming starts a new stop boundary and preserves the earlier
 timeline, interruption history and measured overruns.
 
-Transport categories are `setup-watch`, `discovery-watch`, `invitations`,
-`rendezvous`, `relay`, `assistant-provider`, `publication-watch`, `agent-hub`,
+Transport categories are `setup-watch`, `publication-watch`, `agent-hub`,
 `control` and `other`. `agent-hub` is the agent program's one multiplexed
-`/api/agent/hub` connection: setup notices, discovery, invitations, rendezvous and
-other per-page streams travel inside it, so native frames on it
-cannot be attributed to one stream. Page routes classify the same under
+`/api/agent/hub` connection: per-page setup notices travel inside it, so native
+frames on it cannot be attributed to one page. Page routes classify the same under
 `/api/agent/pages/<id>/` and the browser's `/_tendril/` paths. Classification uses URL pathname only and retains no URL, query, method,
 body, identifier, token or arbitrary label. A category describes a path shape,
 not a verified transport cause. A delayed notification, renewal, reconnect and
