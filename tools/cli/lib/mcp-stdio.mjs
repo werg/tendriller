@@ -337,11 +337,11 @@ const TOOL_SPECS = [
   },
   {
     name: 'page_observation_prove',
-    description: 'Prove a page-program export (one defined with `program`) on this machine and attach the proof: the agent reads the export\'s signed facts, runs Chronolog\'s owner-run prover (`prover`: the path of tools/prove-page-observation.mjs in a Chronolog checkout with built proof artifacts, or CHRONOLOG_PAGE_PROVER; RISC Zero, minutes and several GiB of memory), verifies the receipts with the pinned verifier and keeps them for sharing. The facts and traces stay on this machine and are deleted afterwards. `bundle` attaches a proof made elsewhere instead. With `to` (`self` or a page log id), also delivers the proof certificate through the outbox. Administrator only.',
+    description: 'Prove a page-program export (one defined with `program`) on this machine and attach the proof: the agent reads the export\'s signed facts, runs Chronolog\'s owner-run prover (`prover`: the path of tools/prove-page-observation.mjs in a Chronolog checkout with built proof artifacts, or CHRONOLOG_PAGE_PROVER; RISC Zero, several GiB of memory, about 2.8M cycles per signed fact: CPU hours for a handful of facts, a GPU prover beyond a few dozen), verifies the receipts with the pinned verifier and keeps them for sharing. The facts and traces stay on this machine and are deleted afterwards. `bundle` attaches a proof made elsewhere instead. With `to` (`self` or a page log id), also delivers the proof certificate through the outbox. Administrator only.',
     inputSchema: { type: 'object', properties: {
       name: { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$' }, prover: { type: 'string', minLength: 1, maxLength: 4096 },
       bundle: { type: 'string', minLength: 2, maxLength: 67108864 }, to: { type: 'string', pattern: '^(?:self|[0-9a-f]{64})$' },
-      timeoutMinutes: { type: 'integer', minimum: 1, maximum: 720, default: 120 },
+      timeoutMinutes: { type: 'integer', minimum: 1, maximum: 2880, default: 720 },
     }, required: ['name'], additionalProperties: false },
   },
   {
@@ -419,7 +419,7 @@ async function provePageExport(session, args) {
     const keep = chunk => { process.stderr.write(chunk); tail = (tail + chunk).slice(-4000); };
     child.stdout.on('data', keep);
     child.stderr.on('data', keep);
-    const timer = setTimeout(() => child.kill('SIGTERM'), (args.timeoutMinutes ?? 120) * 60_000);
+    const timer = setTimeout(() => child.kill('SIGTERM'), (args.timeoutMinutes ?? 720) * 60_000);
     const [code] = await once(child, 'close').finally(() => clearTimeout(timer));
     if (code !== 0) throw Object.assign(new Error(`The prover failed (exit ${code}): ${tail.trim().split('\n').slice(-3).join(' ')}`), { code: 'page_proof_failed' });
     return await readFile(output, 'utf8');
