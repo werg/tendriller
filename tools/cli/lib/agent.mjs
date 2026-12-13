@@ -551,7 +551,7 @@ export async function runAgent(workspace, {
       let lastStatusKey = null;
       entry.stopStatus = owner.session.onStatus(status => {
         const payload = {
-          canAuthor: status.canAuthorData ?? status.canAuthor,
+          canAuthor: (status.canAuthorData ?? status.canAuthor) && status.keyState !== 'missing-keys',
           ...(status.canAuthorControl !== undefined ? { canAuthorControl: status.canAuthorControl } : {}),
           ...(status.keyState ? { keyState: status.keyState } : {}),
           database: status.database,

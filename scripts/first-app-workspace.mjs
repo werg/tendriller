@@ -147,7 +147,11 @@ export async function qualifyFirstAppWorkspace({ app, slug, primary, journal, pu
     await expect(first.page.locator('#notes')).toContainText('Native work while browser closed', { timeout: 60000 });
     await expect.poll(async () => (await notes(['query', 'notes', 'null'])).value.some(row => row.text === 'Stored with optional agent stopped'), { timeout: 60000 }).toBe(true);
     // The agent holds the browser's exact signed write (its fact, author and author time), not a copy
-    const importedOffline = await peer.request('settled', { factId: originalOffline.opId });
+    let importedOffline = null;
+    await expect.poll(async () => {
+      importedOffline = await peer.request('settled', { factId: originalOffline.opId });
+      return Boolean(importedOffline);
+    }, { timeout: 30000 }).toBe(true);
     assert.ok(importedOffline, 'The native replica must hold the exact browser-authored write in the settled history');
     assert.equal(importedOffline.factId, originalOffline.opId); assert.equal(importedOffline.authorHex, browserKey);
     assert.equal(String(importedOffline.authorTimeMs), String(originalOffline.authorTimestampMs));

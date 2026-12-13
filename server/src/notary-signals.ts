@@ -6,6 +6,11 @@ export class NotarySignalRoom {
   cursor = 0;
   private items: RelayedSignal[] = [];
   private waiters = new Set<() => void>();
+  leaseUntil = 0;
+
+  hasWaiters() {
+    return this.waiters.size > 0;
+  }
 
   append(signal: RelayedSignal) {
     const item = { ...signal, seq: ++this.cursor };

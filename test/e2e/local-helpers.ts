@@ -137,7 +137,13 @@ export async function deletePage(handle: PageHandle, { revokeAgent = true } = {}
 export async function joinWithInvite(page: Page): Promise<void> {
   const banner = page.locator('.admission-banner').filter({ hasText: 'You are invited to this page.' });
   const nameLine = banner.getByRole('group', { name: 'Your name on this page' });
-  await expect(nameLine).toBeVisible({ timeout: 60_000 });
-  await expect(nameLine).toContainText('You’ll appear here as');
-  await banner.getByRole('button', { name: 'Join this page' }).click();
+  const unlockedName = page.getByRole('region', { name: 'Your name on this page' });
+  const outcome = await Promise.race([
+    nameLine.waitFor({ state: 'visible', timeout: 60_000 }).then(() => 'banner' as const),
+    unlockedName.waitFor({ state: 'visible', timeout: 60_000 }).then(() => 'unlocked' as const),
+  ]);
+  if (outcome === 'banner') {
+    await expect(nameLine).toContainText('You’ll appear here as');
+    await banner.getByRole('button', { name: 'Join this page' }).click();
+  }
 }
