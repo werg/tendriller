@@ -346,23 +346,21 @@ test('late receipt writes preserve another mounted controller’s pending operat
   ]);
 });
 
-test('a process close waits for a delayed receipt without resending the input', async t=>{
-  let pending=0, attempts=0, unknown=false;
+test('closing or forking a window never waits for settlement, and saved input is not shown as pending', async t=>{
+  const statuses=[];
+  let recovers=0;
   const ctrl=createProvisionalProcController({pid,authorId:'tab',getCommittedProc:()=>({step:1}),
-    operationJournal:{status:()=>({pending,unknown}),async recover(opts){
-      assert.ok(!opts?.resend);
-      if(!pending)return;
-      if(++attempts===12)pending=0;
-      if(attempts===13)unknown=true;
-    }}});
+    onStatus:status=>statuses.push(status),
+    // One input the session holds and has not settled yet
+    operationJournal:{status:()=>({pending:1,unknown:false}),async recover(opts){assert.ok(!opts?.resend);recovers++;}}});
   t.after(()=>ctrl.destroy());
   await new Promise(resolve=>setImmediate(resolve)); // finish mount recovery
-  pending=1;
-  await ctrl.flush({requireReceipt:true});
-  assert.equal(attempts,12);
-  pending=1;
-  await assert.rejects(ctrl.flush({requireReceipt:true}),/settle before continuing/);
-  assert.equal(pending,1);
+  const before=recovers;
+  await ctrl.flush({requireSaved:true});
+  assert.equal(recovers,before,'nothing unsigned: the flush polls no receipt');
+  assert.ok(statuses.length>0);
+  assert.ok(statuses.every(status=>status.phase==='idle' && !status.text),'input in the session\'s custody is saved, not pending');
+  assert.equal(statuses.at(-1).pendingReceipts,1);
 });
 
 test('high trust retries printable typing once at a retained cursor and holds prompt submission',async t=>{
@@ -527,6 +525,21 @@ async function sharedTerminal(t, { interleave = null } = {}) {
     sync: async () => { autoSync = true; await app.sync(); } };
 }
 
+// These tests check what settlement decides (a refusal, a replanned attempt). The app
+// itself never waits for it: fork, share and close need only the input saved.
+const untilSettled = async (ctrl, journal, ms = 20_000) => {
+  await ctrl.flush({ requireSaved: true });
+  const deadline = Date.now() + ms;
+  for (;;) {
+    await journal.recover();
+    const state = ctrl.getState();
+    // A draft left after a refusal waits for review (staleDraft): settled as far as the log goes
+    if (!journal.status().pending && !state.heldInputs && !state.committingBatch && (state.staleDraft || !state.localDraft)) return;
+    if (Date.now() > deadline) throw Error('process input did not settle: ' + JSON.stringify({ pending: journal.status().pending, ...state }));
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+};
+
 const until = async (check, ms = 5000) => {
   const deadline = Date.now() + ms;
   while (!check()) {
@@ -545,7 +558,7 @@ test('terminal input and a later peer write to another process that reaches the 
   // A different process steps meanwhile. Its write reaches the log service first.
   await peerWrite('other', 'unrelated\r');
   await sync();
-  await ctrl.flush({ requireReceipt: true });
+  await untilSettled(ctrl, journal);
 
   assert.deepEqual(submitted, [original], 'never planned again');
   assert.deepEqual(settled.map(([id, status]) => [id, status]), [[original, 'accepted']]);
@@ -571,7 +584,7 @@ test('a dependent terminal batch follows its predecessor in typing order past a 
   const [first, second] = submitted;
   await peerWrite('other', 'unrelated\r');
   await sync();
-  await ctrl.flush({ requireReceipt: true });
+  await untilSettled(ctrl, journal);
 
   assert.deepEqual(submitted, [first, second]);
   assert.deepEqual(settled.map(([id, status]) => [id, status]), [[first, 'accepted'], [second, 'accepted']]);
@@ -599,11 +612,9 @@ test('a write the session refuses locally because the topic moved before it was 
   assert.equal(journal.status().unknown, false);
   assert.ok(!statuses.includes('Receipt unknown · retry delivery'));
   ctrl.enqueue({ opKind: 'stdin', data: 'two\r', barrier: true });
-  await ctrl.flush({ requireReceipt: true });
-  const [original] = submitted;
-  assert.deepEqual(submitted.slice(0, 2), [original, original + '.a1']);
-  assert.equal(submitted.length, 3);
-  const next = submitted[2];
+  await untilSettled(ctrl, journal);
+  const [original, , next] = submitted;
+  assert.deepEqual(submitted, [original, original + '.a1', next]);
   assert.deepEqual(settled.map(([id, status]) => [id, status]),
     [[original, 'rejected'], [original + '.a1', 'accepted'], [next, 'accepted']]);
   assert.match(settled[0][2] ?? '', /ASSUMPTION_FAILED/u);
@@ -618,7 +629,7 @@ test('input typed before a peer\'s input to the same terminal runs first; the pe
   await until(() => submitted.length === 1);
   await peerWrite(pid, 'cd /\r');
   await sync();
-  await ctrl.flush({ requireReceipt: true });
+  await untilSettled(ctrl, journal);
   assert.equal(submitted.length, 1, 'signed once');
   assert.equal((await procOf(app, pid)).stdout, 'rm -rf build\rcd /\r');
   assert.equal(ctrl.getState().staleDraft, false);
@@ -631,7 +642,7 @@ test('a peer\'s input to the same terminal authored earlier but arriving later r
   const typedAt = Date.now();
   ctrl.enqueue({ opKind: 'stdin', data: 'rm -rf build\r', barrier: true });
   await until(() => submitted.length === 1);
-  await ctrl.flush({ requireReceipt: true });
+  await untilSettled(ctrl, shared.journal);
   const [original] = submitted;
   // Settled on its local outcome (no finality wait)
   assert.deepEqual(settled.map(([id, status]) => [id, status]), [[original, 'accepted']]);

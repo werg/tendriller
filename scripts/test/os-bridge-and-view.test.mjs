@@ -1236,7 +1236,7 @@ test('the installed OS and Desktop kit use the pinned peer session operation imp
   }
 });
 
-test('opening a process and its window never falls back to two facts', async () => {
+test('opening a process and its window never falls back to two facts nor waits for settlement', async () => {
   const { submitProcessWindow } = await import('../../docs/tutorial/shared/helpers/proc-operation.mjs');
   const proc = { topic: 'procs', command: 'fork' };
   const window = { id: 'win-child', pid: 'child' };
@@ -1245,7 +1245,8 @@ test('opening a process and its window never falls back to two facts', async () 
   const session = { async submit(spec) {
     attempts.push(spec);
     if (!result) throw Error('CROSS_DOMAIN_WRITE');
-    return { materialized: async () => result };
+    // A forked or new window opens on the session's own fold of the write
+    return { materialized: async () => result, finalized: () => assert.fail('a new window never waits for settlement') };
   } };
   const send = () => submitProcessWindow(session, proc, window, 'proc.fork.child');
   await assert.rejects(send, /CROSS_DOMAIN_WRITE/);

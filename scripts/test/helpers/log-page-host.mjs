@@ -1,0 +1,123 @@
+// The in-process page host the page log tests run against (scripts/test/log-page*.test.mjs):
+// Chronolog's log service handler under `_tendril/log/*`, plus the host's `page` and `attest`
+// routes, with a signed-in account per request.
+import { LogService, MemoryBytesStore, createLogIdentity, createLogServiceHandler } from '@chronolog/peer-session/log-service';
+import { openLogPage as openPage } from '../../../session/log-page.mjs';
+import { homeSealSlot } from './home-seal.mjs';
+import { sealKeysToMembers } from '../../../session/log-member-keys.mjs';
+
+// Windows short enough for finality within a test, long enough that a write pushed after its
+// local fold still reaches the host's signer in time (a shorter window refuses it as late).
+export const openLogPage = options => openPage({ settlement: { slackMs: 3_000, intervalMs: 20 }, ...options });
+
+// A device that may admit hands the page keys to members that lack them, as soon as it sees them
+// (its role watcher does this in a page; Chronolog's own delivery waits for final admissions)
+export const handKeys = async page => { await page.app.sync(); await sealKeysToMembers(page.app); await page.app.sync(); };
+
+export const BASE = 'https://page.test/';
+
+/** The log service's store, keeping its keys so a test can read everything the host holds. */
+export class RecordingStore extends MemoryBytesStore {
+  seen = new Set();
+  async put(key, bytes) { this.seen.add(key); return super.put(key, bytes); }
+  async conditionalBatch(condition, changes, options) {
+    const ok = await super.conditionalBatch(condition, changes, options);
+    if (ok) for (const change of changes) if (change.value) this.seen.add(change.key);
+    return ok;
+  }
+  /** Whether any value the host holds contains `text`. */
+  async holds(text) {
+    const needle = new TextEncoder().encode(text);
+    for (const key of this.seen) {
+      const value = await this.get(key);
+      if (!value) continue;
+      outer: for (let i = 0; i + needle.length <= value.length; i++) {
+        for (let j = 0; j < needle.length; j++) if (value[i + j] !== needle[j]) continue outer;
+        return true;
+      }
+    }
+    return false;
+  }
+  /** Whether the host keeps anything under, or naming, the hash `hex` (a CAS node of it, or a reference to it). */
+  async names(hex) {
+    for (const key of this.seen) if (String(key).includes(hex)) return true;
+    return this.holds(hex);
+  }
+}
+
+export function pageHost({ owner = 'acct:owner' } = {}) {
+  const identity = createLogIdentity({ accountId: 'page-sequencer' });
+  const serviceStore = new RecordingStore();
+  const service = new LogService({ identity, store: serviceStore });
+  const host = { service, call: (method, args) => service[method](...args) };
+  const handler = createLogServiceHandler(host, { prefix: '/_tendril/log' });
+  let logId = null;
+  const agents = new Set();
+  // Agents granted `host:manage`: the host names them admins, every other agent a key courier
+  const managers = new Set();
+  // Email bindings of invites, and the invite a guest account came through (the service's invite route)
+  const emailBindings = new Map();
+  const invitedGuests = new Map();
+  // The owner's Home inbox key (set by a test) and the page's Home seal the host keeps
+  let homeInbox = null;
+  const homeSeal = homeSealSlot();
+  const fetchAs = (account, { role } = {}) => async (input, init = {}) => {
+    const url = new URL(input instanceof URL ? input.href : typeof input === 'string' ? input : input.url);
+    const request = new Request(url, init);
+    if (url.pathname === '/_tendril/log/page') {
+      return Response.json({ logId, issuerPublicKeyHex: identity.publicKeyHex, anchorKeyHex: identity.publicKeyHex, finality: 'host', accountId: account, role: role ?? (account === owner ? 'owner' : account ? 'guest' : null),
+        ...(account === owner ? { agents: [...agents].map(accountId => ({ accountId, role: managers.has(accountId) ? 'admin' : 'key-courier' })), homeInbox, homeSeal: homeSeal.hint() } : {}), ...(invitedGuests.has(account) ? { invite: invitedGuests.get(account) } : {}) });
+    }
+    if (url.pathname === '/_tendril/log/home-seal') {
+      if (request.method !== 'GET' && account !== owner) return Response.json({ error: 'forbidden' }, { status: 403 });
+      return homeSeal.respond(request);
+    }
+    if (url.pathname === '/_tendril/log/invite-email') {
+      if (account !== owner) return Response.json({ error: 'forbidden' }, { status: 403 });
+      const { inviteId, email } = await request.json();
+      emailBindings.set(inviteId, email);
+      return Response.json({ inviteId, email, link: `https://service.test/invite/page/${inviteId}` });
+    }
+    if (url.pathname === '/_tendril/log/attest') {
+      if (!account) return Response.json({ error: 'unauthorized' }, { status: 401 });
+      const { deviceHex } = await request.json();
+      return Response.json(service.issueJoinAttestation(logId, { deviceHex, accountId: account, issuedAtMs: Date.now() }));
+    }
+    if (url.pathname === '/_tendril/log/openLog' && account !== owner) return Response.json({ error: 'FORBIDDEN' }, { status: 403 });
+    const res = await handler(request);
+    if (url.pathname === '/_tendril/log/openLog' && res.ok) {
+      const body = await res.clone().text();
+      logId = JSON.parse(body).result?.logId ?? logId;
+    }
+    return res;
+  };
+  // A granted agent asks through its page API: the same answers for account `agent:<id>`
+  let claimedBy = null;
+  const agentRoutes = agentId => ({
+    pageInfo: async () => ({ logId, issuerPublicKeyHex: identity.publicKeyHex, anchorKeyHex: identity.publicKeyHex, finality: 'host', accountId: `agent:${agentId}`, role: 'agent',
+      mayCreate: logId === null, ...(claimedBy ? { owner: claimedBy, homeInbox, homeSeal: homeSeal.hint() } : {}) }),
+    homeSeal: homeSeal.route,
+    attest: async deviceHex => service.issueJoinAttestation(logId, { deviceHex, accountId: `agent:${agentId}`, issuedAtMs: Date.now() }),
+    openLog: async param => {
+      if (param.genesis?.creatorAccountId !== `agent:${agentId}`) throw Error('FORBIDDEN');
+      const result = await service.openLog(param);
+      logId = result.logId;
+      return result;
+    },
+  });
+  return { fetchAs, agents, managers, agentRoutes, emailBindings, invitedGuests, service, serviceStore, claim: account => { claimedBy = account; }, get logId() { return logId; },
+    setHomeInbox: key => { homeInbox = key; }, get homeSeal() { return homeSeal.seal; } };
+}
+
+export const imports = {
+  'app/notes': `export default {
+    reduce(state, tx, ctx) {
+      if (!ctx.can('writer', tx.author)) return { ok: false, code: 'writer_required' };
+      const notes = Array.isArray(state) ? state : [];
+      if (tx.payload?.command !== 'add') return { ok: false, code: 'unknown_command' };
+      return { ok: true, state: [...notes, { text: String(tx.payload.arguments.text), by: tx.author.slice(0, 8) }] };
+    },
+    query(state, input) { return input?.query === 'count' ? (Array.isArray(state) ? state.length : 0) : state; },
+  };`,
+};
+export const topics = { notes: { module: 'app/notes', initialState: [] } };
