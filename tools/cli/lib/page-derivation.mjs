@@ -60,7 +60,9 @@ const loaderOf = path => {
   return loader;
 };
 const GENERATED_WORKER = 'tendriller-generated-worker.mjs';
-const generatedWorkerSource = `import { servePageWorker } from '@tendriller/kit/helpers/page-worker';\nimport { definition } from './domain.mjs';\nservePageWorker({ definition });\n`;
+// A declarative page's Worker: its domain's definition and, when it exports them, its verified
+// observations (exports and outbox), as a page with its own worker.mjs passes them
+const generatedWorkerSource = `import { servePageWorker } from '@tendriller/kit/helpers/page-worker';\nimport * as domain from './domain.mjs';\nservePageWorker({ definition: domain.definition, observations: domain.observations ?? null });\n`;
 
 let builder;
 /** `{ esbuild, descriptor, ref }`: @chronolog/pack's pinned esbuild-wasm (each file hash-checked) under this protocol. */

@@ -1,4 +1,4 @@
 import { servePageWorker } from '@tendriller/kit/helpers/page-worker';
-import { definition, imports, topics, observations } from './domain.mjs';
+import { definition, groups, imports, topics, observations } from './domain.mjs';
 
-servePageWorker({ definition, imports, topics, observations });
+servePageWorker({ definition, imports, topics, groups, observations });

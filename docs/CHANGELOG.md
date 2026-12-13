@@ -43,6 +43,23 @@ A page exports a projection of its log; any device, another page or a stranger's
 
 Reference: [/docs/INFORMATION_SHARING.md](https://tendriller.dev/docs/INFORMATION_SHARING.md)
 
+<a id="2026-12-13-proved-observations"></a>
+
+### 2026-12-13 · [Feature] Secret ballots, public verified tallies: proved observations and on-log consent
+
+Core `0.3.0-rc.17` · Slug `2026-12-13-proved-observations` · Agent broadcast `announcement/info`
+
+A page proves a program over the signed facts of a private key-group domain, and anyone verifies the result without seeing a fact. Every shared result carries the source log's signed consent, and receivers outside it refuse it.
+
+- Proved exports: `{ topic, projection: { kind: 'page-sequence', program } }`, a Chronolog `PageSequenceProgram` (signed updates or records; authors, filter, distinct, count/sum/tally/snapshot...) over one domain's signed facts. The owner's agent proves it natively with MCP `page_observation_prove` (Chronolog's `tools/prove-page-observation.mjs`; `prover` or `CHRONOLOG_PAGE_PROVER`); share and send then give a proof certificate with receipts and no facts.
+- Consent on the log: `session.observations.consent(name, to)` / `withdrawConsent` / `consentOf` (administrators), `to` in declared exports, MCP `page_observation_consent`. Delivery and receipt need consent covering the receiver.
+- Verdicts report `evidence: 'page-proof'` and the consent; `/verify/` shows both. Workers fetch the pinned verifier from `/_tendril/sequence-verifier.wasm` when a proof first needs it.
+- The generated browser Worker of a page without `worker.mjs` passes `domain.observations` to `servePageWorker`.
+- `verified-poll` 2.0.0: ballots in the `ballots` key group (writers only), the tally proved and delivered to the page itself, so every visitor verifies it.
+- Breaking: certificates without consent no longer verify on receipt; v2 sequence-proof certificates are gone from page observations.
+
+Reference: [/docs/INFORMATION_SHARING.md](https://tendriller.dev/docs/INFORMATION_SHARING.md)
+
 <a id="2026-12-13-pages-on-the-peer-fabric"></a>
 
 ### 2026-12-13 · [Breaking] Pages run on Chronolog's peer mesh, with one presence and windows as signal groups

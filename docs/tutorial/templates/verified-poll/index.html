@@ -31,11 +31,11 @@ form{display:flex;gap:.5rem;flex-wrap:wrap}form input{flex:1 1 14rem}
   <ul id="tally"></ul>
   <small id="ballots"></small>
   <form id="ask-form" hidden><input id="ask-question" required maxlength="300" placeholder="Question" aria-label="Question"><input id="ask-options" required placeholder="Answers, comma separated" aria-label="Answers"><button>Ask</button></form>
-  <details id="ask"><summary class="muted">Ask a new question (starts a new count)</summary></details>
+  <details id="ask"><summary class="muted">Ask the question (once: the proved tally counts every ballot)</summary></details>
 </section>
 <section>
   <h2>Share the tally</h2>
-  <p class="muted">A certificate holds the signed ballots and this poll's program. Anyone re-folds them in their own browser to check the tally: nobody computes it for them.</p>
+  <p class="muted">Ballots are private to the poll's members. The tally is proved: a certificate holds receipts that these signed ballots give this count under this poll's program, and the poll's signed consent to share it. Anyone checks it in their own browser without seeing a ballot.</p>
   <form id="share" onsubmit="return false"><button type="button" id="download">Download certificate</button><a id="verifier" hidden target="_blank" rel="noopener">Open the verifier</a></form>
   <form id="deliver-form"><input id="deliver-target" required pattern="[0-9a-fA-F]{64}" placeholder="Log id of the page to deliver to" aria-label="Log id of the page to deliver to"><button>Deliver to a page</button></form>
 </section>

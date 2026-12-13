@@ -72,9 +72,13 @@ test('a poll page delivers its verified tally to a board page through its own lo
   await vote(poll.app, 'yes');
   await vote(poll.app, 'no');
   await vote(poll.app, 'yes');
-  // The poll page's declaration: an export of the tally and an outbox (its administrator installs it)
-  const source = pageOwnerExtensions(poll.app, { observations: { exports: [TALLY], outbox: true } });
+  const boardStore = new MemoryBytesStore();
+  const board = await boardHost.open({ store: boardStore, privateLog: true });
+  // The poll page's declaration: an export of the tally for the board page, and an outbox (its
+  // administrator installs it and writes the consent, signed, on the poll's log)
+  const source = pageOwnerExtensions(poll.app, { observations: { exports: [{ ...TALLY, to: board.app.logId }], outbox: true } });
   await source.observationsReady;
+  assert.deepEqual((await source.methods['observations.consentOf']('tally')).to, [board.app.logId]);
   assert.deepEqual((await source.methods['observations.exports']()).map(e => [e.name, e.domain, e.projection.kind]), [['tally', 'app', 'query']]);
 
   // A packet as text: anyone verifies it with nothing else; a changed result is refused
@@ -82,14 +86,19 @@ test('a poll page delivers its verified tally to a board page through its own lo
   assert.deepEqual(shared.result, { present: true, value: { yes: 2, no: 1 } });
   const verdict = await source.methods['observations.verify'](shared.packet);
   assert.deepEqual([verdict.source, verdict.domain, verdict.evidence, verdict.result.value], [poll.app.logId, 'app', 'replay', { yes: 2, no: 1 }]);
+  assert.deepEqual(verdict.consent.to, [board.app.logId]);
+  // Only the pages the consent names keep it as evidence: the poll page itself is not one of them
+  await assert.rejects(source.methods['observations.receive'](shared.packet), /PAGE_OBSERVATION_NOT_CONSENTED/u);
   const forged = JSON.parse(shared.packet);
   forged.certificate.result = { present: true, value: { yes: 3, no: 0 } };
   await assert.rejects(source.methods['observations.verify'](JSON.stringify(forged)), /PAGE_OBSERVATION_STATEMENT_MISMATCH/u);
 
-  const boardStore = new MemoryBytesStore();
-  const board = await boardHost.open({ store: boardStore, privateLog: true });
+  // No delivery without consent: withdrawn, the outbox refuses it; consented again, it delivers
+  await source.methods['observations.withdrawConsent']('tally');
+  await assert.rejects(source.methods['outbox.send']('tally', board.app.logId), /NOT_CONSENTED/u);
+  await source.methods['observations.consent']('tally', [board.app.logId]);
+  await assert.rejects(source.methods['outbox.send']('tally', 'c'.repeat(64)), /NOT_CONSENTED/u);
   const sent = await source.methods['outbox.send']('tally', board.app.logId);
-  assert.equal(sent.certificate, shared.certificate);
   assert.deepEqual((await source.methods['outbox.deliveries'](board.app.logId)).map(d => d.name), ['tally']);
 
   const target = observationExtensions(board.app, { store: boardStore, fetch: visitorFetch, followIntervalMs: 0 });
@@ -130,27 +139,35 @@ test('a poll page delivers its verified tally to a board page through its own lo
   await Promise.all([reopened.app.close(), poll.app.close()]);
 });
 
-test('the verified-poll template: one ballot per voter, a new question starts a new count, and its declared tally export verifies', { timeout: 300_000 }, async () => {
+test('the verified-poll template: ballots in a key group, the tally a proved export consented to anyone, never shared without a proof', { timeout: 300_000 }, async () => {
   const poll = await import('../../docs/tutorial/templates/verified-poll/domain.mjs');
   const host = pageHost('https://template.test/');
-  const opened = await openLogPage({ base: host.base, store: new MemoryBytesStore(), imports: poll.imports, topics: poll.topics, privateLog: false,
+  const opened = await openLogPage({ base: host.base, store: new MemoryBytesStore(), imports: poll.imports, topics: poll.topics, groups: poll.groups, privateLog: false,
     fetch: host.fetchAs('acct:owner'), webSocket: false, syncIntervalMs: 0, watermarkLagMs: 10, builtins, definition: poll.definition });
-  const write = async (command, input) => (await (await opened.app.submit({ updates: [{ topic: 'poll', command, input: { command, arguments: input } }] })).materialized()).outcome;
-  assert.equal(await write('ask', { question: 'Lunch?', options: ['Pizza', 'Soup', 'Pizza'] }), 'accepted');
-  assert.equal(await write('vote', { choice: 'Pizza' }), 'accepted');
-  assert.equal(await write('vote', { choice: 'Soup' }), 'accepted');
-  assert.equal(await write('vote', { choice: 'Tea' }), 'rejected');
+  const write = async (topic, command, input) => (await (await opened.app.submit({ updates: [{ topic, command, input: { command, arguments: input } }] })).materialized()).outcome;
+  assert.equal(await write('poll', 'ask', { question: 'Lunch?', options: ['Pizza', 'Soup', 'Pizza'] }), 'accepted');
+  assert.equal(await write('poll', 'ask', { question: 'Again?', options: ['A', 'B'] }), 'rejected');
+  assert.equal(await write('ballots', 'vote', { choice: 'Pizza' }), 'accepted');
+  assert.equal(await write('ballots', 'vote', { choice: 'Soup' }), 'accepted');
   await opened.app.sync();
+  // Ballots are in the ballots key group: not the page's public domain
+  const ballots = opened.app.session.domainOfTopic('ballots');
+  assert.notEqual(ballots, opened.app.session.domainOfTopic('poll'));
+  assert.notEqual(opened.app.genesis.domains.find(d => d.domain === ballots).label, 'public');
   const extensions = pageOwnerExtensions(opened.app, { observations: poll.observations });
   await extensions.observationsReady;
-  const shared = await extensions.methods['observations.share']('tally');
-  // The device changed its ballot: one ballot, the latest
-  assert.deepEqual(shared.result.value, { question: 'Lunch?', options: ['Pizza', 'Soup'], counts: { Pizza: 0, Soup: 1 }, ballots: 1 });
-  assert.deepEqual((await extensions.methods['observations.verify'](shared.packet)).result.value.counts, { Pizza: 0, Soup: 1 });
-  // The declaration installed the outbox in the page's public domain
+  const [tally] = await extensions.methods['observations.exports']();
+  assert.deepEqual([tally.name, tally.domain, tally.projection.kind], ['tally', ballots, 'page-sequence']);
+  // The declaration installed the outbox in the public domain and consented to share the tally with anyone
   assert.ok(opened.app.session.authority.latest().registers.bindings.has('chronolog.outbox'));
-  assert.equal(await write('ask', { question: 'Dinner?', options: ['Curry', 'Salad'] }), 'accepted');
-  assert.equal((await extensions.methods['observations.share']('tally')).result.value.ballots, 0);
+  assert.equal((await extensions.methods['observations.consentOf']('tally')).to, '*');
+  // A proved export is never shared by replay, and has no proof until the owner's agent attaches one
+  await assert.rejects(extensions.methods['observations.share']('tally', { evidence: 'replay' }));
+  await assert.rejects(extensions.methods['observations.share']('tally'), /PAGE_OBSERVATION_PROOF_UNAVAILABLE/u);
+  // The prover's input: both signed ballots of the group domain, for this log and label
+  const witnesses = await extensions.methods['observations.witnesses']('tally');
+  assert.deepEqual([witnesses.source, witnesses.domain, witnesses.authenticate.batches[0].facts.length], [opened.app.logId, ballots, 2]);
+  assert.deepEqual(witnesses.program, poll.TALLY_PROGRAM);
   await extensions.close();
   await opened.app.close();
 });

@@ -1,0 +1,15 @@
+{
+  "format": "tendriller-page/v1",
+  "name": "verified-poll",
+  "title": "{{title}}",
+  "groups": {
+    "ballots": {
+      "members": [
+        "role:writer"
+      ],
+      "topics": [
+        "ballots"
+      ]
+    }
+  }
+}
