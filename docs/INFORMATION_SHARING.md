@@ -153,8 +153,10 @@ this log and label (authentication), and the program gives this output over exac
 page host (`/_tendril/sequence-verifier.wasm`), agents read it from the pinned package, and the
 session refuses bytes other than the pinned ones.
 
-Proving is an explicit, owner-run native job (RISC Zero; minutes, several GiB of memory); a session
-never proves on its own. The owner's agent runs `page_observation_prove`: it reads the export's facts
+Proving is an explicit, owner-run native job (RISC Zero, several GiB of memory); a session never
+proves on its own. Its cost is linear in the covered facts, about 2.8M guest cycles of signature
+verification each: a handful of ballots takes a few CPU hours with lift and join on a 4-thread
+prover, and tallies beyond a few dozen ballots need a GPU prover. The owner's agent runs `page_observation_prove`: it reads the export's facts
 on its own device (`observations.witnesses`), runs Chronolog's `tools/prove-page-observation.mjs`
 (`prover`, or `CHRONOLOG_PAGE_PROVER`, in a Chronolog checkout with built proof artifacts), deletes
 the facts and traces, verifies the receipts and attaches them (`observations.attachProof`). After
