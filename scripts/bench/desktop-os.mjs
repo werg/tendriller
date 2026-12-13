@@ -47,6 +47,8 @@ async function drawer(page, selector) {
   return page.locator(selector);
 }
 const desktopMarks = page => page.evaluate(names => Object.fromEntries(names.filter(name => name.startsWith('desktop.')).map(name => [name, performance.getEntriesByName(name)[0]?.startTime ?? null])), MARKS);
+/** Which host routes a step caused (count, bytes down and up), largest first. */
+const briefRoutes = items => aggregateRoutes(items).slice(0, 8).map(({ endpoint, count, statuses, bytes, requestBytes }) => ({ endpoint, count, statuses, bytes, requestBytes }));
 /** The page's boot timeline (`tendril.perf()`): phases and Chronolog's work counters. */
 const bootPerf = page => page.evaluate(() => { try { const perf = window.tendril?.perf?.(); return perf ? JSON.parse(JSON.stringify(perf)) : null; } catch { return null; } })
   .then(perf => perf ? { phases: flattenPerf(perf), counters: perfCounters(perf) } : null, () => null);
@@ -83,7 +85,10 @@ try {
   let current = null;
   const timed = async (name, work) => {
     const seq = await hostLog.seq(), started = Date.now();
-    try { const detail = await work(); return { name, ms: Date.now() - started, hostRequests: (await hostLog.since(seq)).length, ...(detail ?? {}) }; }
+    try {
+      const detail = await work(), ms = Date.now() - started, items = await hostLog.since(seq);
+      return { name, ms, hostRequests: items.length, routes: briefRoutes(items), ...(detail ?? {}) };
+    }
     catch (error) {
       // A screenshot of the failing step, next to the result.
       const screenshot = outPath.replace(/\.json$/, '') + `-${name.replace(/\W+/g, '-')}-${Date.now()}.png`;
