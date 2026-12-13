@@ -67,7 +67,7 @@ function assertPreview(result, count) {
  * The signed session is the receipt source. The browser journal keeps only
  * enough intent to resume an interrupted submit with the same operation ID.
  */
-export function createProcOutbox({ storage, key, scope, pid, author, lookup, retry, submit, onSettled = () => {} }) {
+export function createProcOutbox({ storage, key, scope, pid, author, lookup, retry, submit, refresh = null, onSettled = () => {} }) {
   const load = () => {
     const raw = storage.getItem(key);
     const entries = raw ? JSON.parse(raw) : [];
@@ -136,12 +136,37 @@ export function createProcOutbox({ storage, key, scope, pid, author, lookup, ret
   // only an explicit finality waiter schedules a pull past the watermark.
   // Follow one receipt per journal. The session coalesces its sync work.
   // Always re-inspect before changing the journal, including after a timeout.
-  let running, following;
+  //
+  // The session paces that waiter's pulls from the end of its last sync (up
+  // to 5 s), not from the receipt, so finality can show 5 s after it became
+  // possible. Each recovery pass that still sees unsettled input asks for one
+  // more sync (`refresh`, one at a time), and a followed receipt that becomes
+  // final is settled at once rather than at the next pass.
+  let running, following, refreshing;
   function follow(ref) {
+    if (typeof refresh === 'function' && !refreshing) {
+      refreshing = Promise.resolve().then(() => refresh()).catch(() => {
+        // A failed sync leaves the session's own pacing in place.
+      }).finally(() => { refreshing = undefined; });
+    }
     if (following || typeof ref.finalized !== 'function') return;
-    following = Promise.resolve().then(() => ref.finalized()).catch(() => {
+    following = Promise.resolve().then(() => ref.finalized()).then(() => true, () => {
       // The next recovery pass checks the original operation again.
-    }).finally(() => { following = undefined; });
+      return false;
+    }).then(final => {
+      following = undefined;
+      if (final) void settleFinal();
+    });
+  }
+  // Re-inspect after the pass that is running, if any: it may have read the
+  // operation before it became final.
+  async function settleFinal() {
+    try {
+      while (running) await running.catch(() => {});
+      await recover();
+    } catch {
+      // The next recovery pass reports an unreadable journal.
+    }
   }
   const observe = async entry => {
     if (!entry) return null;
