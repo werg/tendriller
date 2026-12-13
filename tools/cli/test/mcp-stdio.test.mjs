@@ -108,6 +108,30 @@ test('seals_inspect reads the sealed actions and program hashes the page log bin
   assert.ok(!TOOLS.some(tool => ['seals_spec_set', 'verifications_audit'].includes(tool.name)));
 });
 
+test('observation tools call the page owner\'s observations and outbox, and deliver only when asked', async () => {
+  const calls = [];
+  const source = 'a'.repeat(64), target = 'b'.repeat(64);
+  const owned = { session: { extensions: { call: async (method, args) => {
+    calls.push([method, args]);
+    if (method === 'observations.share') return { name: 'tally', certificate: 'cas:sha256-' + 'c'.repeat(64), source, result: { present: true, value: 3 }, packet: '{"format":"x"}' };
+    if (method === 'observations.connect') return { name: 'poll', source, domain: 'app', projection: args[0].query, page: 'https://poll.test/' };
+    if (method === 'observations.get') return { name: args[0], status: 'verified' };
+    if (method === 'observations.verify') return { source, evidence: 'replay' };
+    return { ok: true };
+  } } } };
+  const shared = await mcp(owned, call('page_observation_share', { name: 'tally', includePacket: false }));
+  assert.deepEqual(shared.result.structuredContent, { page: 'notes', name: 'tally', certificate: 'cas:sha256-' + 'c'.repeat(64), source, result: { present: true, value: 3 } });
+  await mcp(owned, call('page_observation_share', { name: 'tally', to: target, install: true }));
+  await mcp(owned, call('page_observation_export', { name: 'tally', topic: 'poll', query: { query: 'tally', arguments: null } }));
+  const connected = await mcp(owned, call('page_observation_connect', { name: 'poll', source, sourcePage: 'https://poll.test', topic: 'poll', query: { kind: 'tally' } }));
+  assert.equal(connected.result.structuredContent.state.status, 'verified');
+  assert.deepEqual((await mcp(owned, call('page_observation_verify', { packet: '{"format":"x"}' }))).result.structuredContent, { page: 'notes', kept: false, verdict: { source, evidence: 'replay' } });
+  assert.deepEqual(calls.map(([method]) => method), ['observations.share', 'observations.share', 'outbox.install', 'outbox.send',
+    'observations.defineExport', 'observations.connect', 'observations.get', 'observations.verify']);
+  assert.deepEqual(calls[3][1], ['tally', target, {}]);
+  assert.deepEqual(calls[5][1], [{ name: 'poll', source, topic: 'poll', query: { kind: 'tally' }, page: 'https://poll.test' }]);
+});
+
 test('page_access reads and sets who reads and writes without an invite', async () => {
   const calls = [];
   const owned = { session: { extensions: { call: async (method, args) => {

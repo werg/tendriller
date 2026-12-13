@@ -308,6 +308,43 @@ const TOOL_SPECS = [
     inputSchema: { type: 'object', properties: { accountId: { type: 'string', minLength: 1, maxLength: 256 } }, required: ['accountId'], additionalProperties: false },
   },
   {
+    name: 'page_observations',
+    description: 'Verified observations on this page (docs/INFORMATION_SHARING.md): its exports (projections it shares), its connections (results it expects from other pages) with this device\'s verdict for each (verified, behind, incomparable, pending, conflict), and the evidence this device verified.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    name: 'page_observation_export',
+    description: 'Define an export: a named projection of one topic another page or anyone can verify (`query`: the topic program\'s answer to that input; else the topic state at `path`). Defined on this agent\'s device. `withdraw: true` removes it.',
+    inputSchema: { type: 'object', properties: {
+      name: { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$' }, topic: { type: 'string', minLength: 1, maxLength: 256 },
+      query: {}, path: { type: 'array', items: { anyOf: [{ type: 'string' }, { type: 'integer' }] }, maxItems: 64 },
+      domain: { type: 'string', minLength: 1, maxLength: 64 }, withdraw: { type: 'boolean' },
+    }, required: ['name'], additionalProperties: false },
+  },
+  {
+    name: 'page_observation_share',
+    description: 'Share an export\'s current result. Returns the certificate id, the result and the packet (text): anyone verifies it with page_observation_verify, the static verifier at <service>/verify/, or verifyPageObservation, with nothing else. With `to` (another page\'s 64-hex log id), also delivers it through this page\'s outbox (a public page; its administrator installs the outbox, `install: true`), where that page\'s devices take and verify it. Replay packets disclose the facts they cover.',
+    inputSchema: { type: 'object', properties: {
+      name: { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$' }, to: { type: 'string', pattern: '^[0-9a-f]{64}$' },
+      install: { type: 'boolean' }, includePacket: { type: 'boolean', default: true },
+    }, required: ['name'], additionalProperties: false },
+  },
+  {
+    name: 'page_observation_verify',
+    description: 'Verify a packet (as page_observation_share or a page\'s "Download certificate" gives it) on this agent\'s device: re-fold its signed facts, or check its proof with the pinned verifier. Returns what it establishes (source log, domain, projection, result, coverage, evidence). `keep: true` keeps it as this device\'s evidence of its source (it then counts for matching connections).',
+    inputSchema: { type: 'object', properties: { packet: { type: 'string', minLength: 2, maxLength: 67108864 }, keep: { type: 'boolean' } }, required: ['packet'], additionalProperties: false },
+  },
+  {
+    name: 'page_observation_connect',
+    description: 'Expect a result from another page under a local name: its 64-hex log id, the projection (`topic` with `query` or `path`) and, to follow its outbox, its page address (`sourcePage`, https). The agent reads that page\'s public log as any visitor can and verifies each delivery addressed to this page. `disconnect: true` removes the connection. Returns the connection\'s state.',
+    inputSchema: { type: 'object', properties: {
+      name: { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$' }, source: { type: 'string', pattern: '^[0-9a-f]{64}$' },
+      sourcePage: { type: 'string', maxLength: 2048 }, topic: { type: 'string', minLength: 1, maxLength: 256 },
+      query: {}, path: { type: 'array', items: { anyOf: [{ type: 'string' }, { type: 'integer' }] }, maxItems: 64 },
+      domain: { type: 'string', minLength: 1, maxLength: 64 }, disconnect: { type: 'boolean' },
+    }, required: ['name'], additionalProperties: false },
+  },
+  {
     name: 'seals_inspect',
     description: 'The actions sealed on this page\'s log and the program (content hash) each topic is bound to.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
@@ -671,6 +708,38 @@ export async function handleStdioMcpMessage(pages, message, { signal } = {}) {
       }
       if (name === 'device_remove') return toolOk(await session.extensions.call('admission.remove', [args.publicKey]));
       if (name === 'account_remove') return toolOk(await session.extensions.call('admission.removeAccount', [args.accountId]));
+      if (name === 'page_observations') {
+        const call = (method, list = []) => session.extensions.call(method, list);
+        const connections = await call('observations.connections');
+        return toolOk({ page: args.page, exports: await call('observations.exports'),
+          connections: await Promise.all(connections.map(async c => ({ ...c, state: await call('observations.get', [c.name]) }))),
+          evidence: await call('observations.evidence') });
+      }
+      if (name === 'page_observation_export') {
+        if (args.withdraw) { await session.extensions.call('observations.withdrawExport', [args.name]); return toolOk({ page: args.page, withdrawn: args.name }); }
+        if (typeof args.topic !== 'string') throw invalid('An export names its topic');
+        const spec = { name: args.name, topic: args.topic, ...(Object.hasOwn(args, 'query') ? { query: args.query } : { path: args.path ?? [] }), ...(args.domain ? { domain: args.domain } : {}) };
+        return toolOk({ page: args.page, export: await session.extensions.call('observations.defineExport', [spec]) });
+      }
+      if (name === 'page_observation_share') {
+        const shared = await session.extensions.call('observations.share', [args.name, {}]);
+        const out = { page: args.page, name: shared.name, certificate: shared.certificate, source: shared.source, result: shared.result, ...(args.includePacket === false ? {} : { packet: shared.packet }) };
+        if (args.to) {
+          if (args.install) Object.assign(out, { outbox: await session.extensions.call('outbox.install', []) });
+          Object.assign(out, { delivered: await session.extensions.call('outbox.send', [args.name, args.to, {}]) });
+        }
+        return toolOk(out);
+      }
+      if (name === 'page_observation_verify') {
+        return toolOk({ page: args.page, kept: args.keep === true, verdict: await session.extensions.call(args.keep ? 'observations.receive' : 'observations.verify', [args.packet]) });
+      }
+      if (name === 'page_observation_connect') {
+        if (args.disconnect) { await session.extensions.call('observations.disconnect', [args.name]); return toolOk({ page: args.page, disconnected: args.name }); }
+        if (args.source === undefined || typeof args.topic !== 'string') throw invalid('A connection names its source log id and topic');
+        const connection = await session.extensions.call('observations.connect', [{ name: args.name, source: args.source, topic: args.topic,
+          ...(Object.hasOwn(args, 'query') ? { query: args.query } : { path: args.path ?? [] }), ...(args.sourcePage ? { page: args.sourcePage } : {}), ...(args.domain ? { domain: args.domain } : {}) }]);
+        return toolOk({ page: args.page, connection, state: await session.extensions.call('observations.get', [args.name]) });
+      }
       if (name === 'seals_inspect') {
         const { logBindings } = await import('./reducer-publish.mjs');
         const { sealed, topics } = await logBindings(session);
