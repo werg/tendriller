@@ -117,13 +117,13 @@ From the conformance audit (2026-12-13). Each item goes or is replaced by the pr
 - Tab-local "Timeline", the second localStorage outbox, demo lock and reset inside the window
   reducer, polling where a notification exists, dead kit helpers, compatibility shims, stale docs.
 
-## Open decision
+## Decided: no background services for the room
 
-Native background services in the desktop's `agent.mjs` (`tendril agent run`: process driver,
-HTTP egress gateway, compute provider, Rust build server), the extra process schedulers, and
-compute runners that execute other people's steps. These conflict with "browsers run and attest
-their own operations" (2026-12-10). AI agents taking part through Room Chat or MCP are a separate
-question and stay.
+The desktop's `agent.mjs` (`tendril agent run`: process driver, HTTP egress gateway, compute
+provider, Rust build server), the extra process schedulers and the compute runners that execute
+other people's steps go (owner, 2026-12-13). Every browser runs and attests its own operations.
+Programs inside the OS lose internet access until egress has a peer-to-peer design. AI agents
+taking part through Room Chat or MCP are unaffected.
 
 ## Verification
 
