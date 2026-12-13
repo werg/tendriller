@@ -31,7 +31,7 @@ Or add a declarative `"sandbox"` block to any custom page's `tendril.json` — `
 
 ## Unified bidirectional bridge (`@tendriller/core/os-bridge`)
 
-Use `createOsBridge(session, { topic, procTopic, vfsTopic, domain, actorId, actorLabel })` from browsers or Node agents:
+Use `createOsBridge(session, { topic, procTopic, vfsTopic, domain })` from browsers or Node agents:
 
 ```js
 import { createOsBridge } from '@tendriller/core/os-bridge';
@@ -54,8 +54,9 @@ await os.job.spawn({ pid: 'paint-1', descriptorRef });
 await os.job.deliver('paint-1', { kind: 'message', data: { type: 'circle', x: 180, y: 150, r: 40, color: '#f59e0b' }, step: true });
 await os.job.fork('paint-1', 'paint-1-fork'); // O(1) CoW fork sharing 4 KiB Merkle-paged RAM
 
-// 4. Ephemeral human & agent presence pills (session.signals, 0 log facts)
-os.presence.announce('editing', { kind: 'agent', label: 'pilot', path: '/shared/app/page.tsx', summary: 'Refining layout' });
+// 4. Who is doing what: the page presence (0 log facts), shown as the desktop's presence pills
+await session.presence.set('who', { label: 'pilot', kind: 'agent' });
+await session.presence.set('activity', { phase: 'editing', path: '/shared/app/page.tsx', summary: 'Refining layout' });
 ```
 
 ## Interactive Wasm apps, UI widgets & Time-Travel

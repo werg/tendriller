@@ -1,4 +1,4 @@
-import { joinTopicAffinity, requireAffinityAccess } from '@tendriller/kit/helpers/topic-affinity';
+import { createOrderedLane, joinWindowGroup } from '@tendriller/kit/helpers/window-group';
 import { createSimulationRuntime } from '@tendriller/kit/helpers/simulation-runtime';
 import { unpackAsset } from './app-assets.mjs';
 
@@ -94,6 +94,14 @@ function controls(canvas, fields, send) {
   };
 }
 
+// Players exchange live input over the page's peer fabric, which carries live traffic only for
+// the page's members (a guest's edits are accepted without admitting it there). Check before
+// taking a player slot.
+async function requireMembership(session) {
+  if (typeof session?.isReader === 'function' && !(await session.isReader()))
+    throw Error('Live play requires page membership. Ask the owner for a writer invite and open it in this browser.');
+}
+
 export function mountSimulation(
   body,
   { app, win, session, tabId, canWrite, setSeat, saves, record, fork, setFork = () => {} }
@@ -118,7 +126,7 @@ export function mountSimulation(
   el('strong').textContent = app.title;
   el('b').textContent = app.seats + ' players · ' + app.hz + ' Hz';
   el('p').textContent =
-    'Join as a player in two browsers with page membership. P1 starts and pauses. Each player gets a separate view over a direct connection.';
+    'Join as a player in two browsers with page membership. P1 starts and pauses. Each player gets a separate view; the players exchange input directly.';
   canvas.setAttribute('aria-label', app.title + ' · ' + app.help);
   el('.sim-help span').textContent = 'Click the view for controls · ' + app.help;
   el('a').href = './' + app.licenses + '.json';
@@ -174,7 +182,7 @@ export function mountSimulation(
         b.disabled = true;
         try {
           const join = !s || (mine(s) && !here);
-          if (join) await requireAffinityAccess(session);
+          if (join) await requireMembership(session);
           if (!join && seat === 0) {
             await runner?.pause();
             await saving;
@@ -311,8 +319,9 @@ export function mountSimulation(
         return;
       }
       savedTick = initial.tick;
-      const index = (peer) =>
-        current.seats.findIndex((s) => s && s.author === peer.authorId && s.client === peer.id);
+      // The other players by device key: one seat each (a device's own tabs share its key)
+      const players = current.seats.map((s, i) => (i === seat || !s ? null : s.author));
+      const index = (authorId) => players.indexOf(authorId);
       runner = runtime.session({
         seat,
         epoch: term,
@@ -329,30 +338,37 @@ export function mountSimulation(
       status.textContent = 'P' + (seat + 1) + ' · Waiting for other players';
       if (current.seats.some((s) => !s)) return;
       memberController = new AbortController();
-      status.textContent = 'P' + (seat + 1) + ' · Connecting directly…';
-      const connection = await joinTopicAffinity(session, {
-        topic: 'window/' + win.id + '/' + term,
-        id: tabId,
-        signal: memberController.signal,
-        targets: current.seats.filter((_, i) => i !== seat).map((player) => player.author),
-        allowPeer: (peer) => index(peer) >= 0,
-        onPeer: ({ state, peer }) => {
-          if (!valid() || index(peer) < 0) return;
-          if (state === 'connected') runner.hello();
-          else runner.disconnect();
-        },
-        onMessage: ({ peer, data }) => {
-          if (valid()) runner.receive(index(peer), data);
-        },
+      const lifetime = memberController.signal;
+      status.textContent = 'P' + (seat + 1) + ' · Connecting…';
+      // The players meet in this game's group: Chronolog's mesh links them, and the lockstep runs
+      // on an ordered lane over the group's signals (a missed step would fail the game)
+      const group = joinWindowGroup(session, { id: win.id + '.coop.' + term });
+      group.open();
+      lifetime.addEventListener('abort', () => group.close(), { once: true });
+      const lane = createOrderedLane(group.signals, 'lockstep', {
+        signal: lifetime,
+        onMessage: (authorId, data) => { if (valid() && index(authorId) >= 0) runner.receive(index(authorId), data); },
       });
-      if (!valid()) return connection.close();
-      link = connection;
+      link = { send: (p) => lane.send(p), close: () => memberController?.abort() };
+      // A player is here while its device is in the group (the page's presence says so)
+      const present = new Set();
+      const follow = () => {
+        if (!valid() || lifetime.aborted) return;
+        const here = new Set(group.viewers().map((viewer) => viewer.device));
+        for (const author of players) {
+          if (!author) continue;
+          if (here.has(author) && !present.has(author)) { present.add(author); runner.hello(); }
+          else if (!here.has(author) && present.has(author)) { present.delete(author); lane.forget(author); runner.disconnect(); }
+        }
+      };
+      const offPresence = session.presence?.onChange?.(follow) ?? (() => {});
+      lifetime.addEventListener('abort', offPresence, { once: true });
+      follow();
       const timer = setTimeout(() => {
-        if (valid() && !link.peers().length)
-          status.textContent = 'Still connecting. Check page membership and try the same local network.';
+        if (valid() && !lifetime.aborted && present.size < players.filter(Boolean).length)
+          status.textContent = 'Still waiting for the other players to open this game.';
       }, 15000);
-      memberController.signal.addEventListener('abort', () => clearTimeout(timer), { once: true });
-      if (link.peers().length) runner.hello();
+      lifetime.addEventListener('abort', () => clearTimeout(timer), { once: true });
     } catch (e) {
       if (valid()) report(e);
     }

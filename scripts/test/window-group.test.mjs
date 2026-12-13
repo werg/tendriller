@@ -1,0 +1,203 @@
+// A shared window's live group (kit helpers/window-group.mjs): opening the window joins its
+// signal group and hiding or closing it leaves; drafts reach only the devices that have it open;
+// the co-op's ordered lane survives lost, duplicated and reordered group frames.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createOrderedLane, joinWindowGroup, windowGroupTopic } from '../../docs/tutorial/shared/helpers/window-group.mjs';
+import { presenceNetwork } from './presence-fixture.mjs';
+
+// Group signals as Chronolog serves them to a page: a frame of a topic reaches the other devices
+// that joined it (by `join` or by subscribing), and each device's presence lists its topics.
+function groupBus({ net = presenceNetwork(), deliver = (frame, push) => push(frame) } = {}) {
+  const devices = new Map();
+  const device = key => {
+    if (devices.has(key)) return devices.get(key);
+    const joins = new Map(), subscribers = new Set(), log = [];
+    // The device's presence lists the topics it is in
+    const publish = () => {
+      const listed = new Set(net.entry(key)?.topics ?? []);
+      for (const topic of listed) if (!joins.has(topic)) net.leave(key, topic);
+      for (const topic of joins.keys()) if (!listed.has(topic)) net.join(key, topic);
+    };
+    const join = topic => {
+      joins.set(topic, (joins.get(topic) ?? 0) + 1);
+      log.push(['join', topic]);
+      publish();
+      let left = false;
+      return () => {
+        if (left) return;
+        left = true;
+        log.push(['leave', topic]);
+        const count = joins.get(topic) - 1;
+        if (count) joins.set(topic, count); else joins.delete(topic);
+        publish();
+      };
+    };
+    const signals = {
+      available: true,
+      join: async topic => join(topic),
+      async send(topic, payload) {
+        const frame = { topic, payload, authorId: key, via: 'peer' };
+        for (const [other, peer] of devices) {
+          if (other === key || !peer.joins.has(topic)) continue;
+          for (const sub of peer.subscribers) if (sub.topics.includes(topic)) deliver(frame, item => sub.push(item));
+        }
+      },
+      subscribe({ topics, signal }) {
+        return { async *[Symbol.asyncIterator]() {
+          const leaves = topics.map(join);
+          const queue = [];
+          let wake = null;
+          const sub = { topics, push(item) { queue.push(item); wake?.(); } };
+          subscribers.add(sub);
+          const end = () => wake?.();
+          signal?.addEventListener('abort', end, { once: true });
+          try {
+            while (!signal?.aborted) {
+              if (queue.length) { yield queue.shift(); continue; }
+              await new Promise(resolve => { wake = resolve; });
+              wake = null;
+            }
+          } finally { subscribers.delete(sub); for (const leave of leaves) leave(); }
+        } };
+      },
+    };
+    const entry = { joins, subscribers, log, session: { signals, presence: net.presence(key) } };
+    devices.set(key, entry);
+    return entry;
+  };
+  return { net, device };
+}
+const tick = (ms = 5) => new Promise(resolve => setTimeout(resolve, ms));
+
+test('opening a shared window joins its group, hiding and closing leave, and drafts reach only who has it open', async () => {
+  const bus = groupBus();
+  const ada = bus.device('ada'), bob = bus.device('bob'), cy = bus.device('cy');
+  assert.equal(windowGroupTopic('w 1/x'), 'window/w_1_x');
+  const mine = joinWindowGroup(ada.session, { id: 'w1' });
+  const theirs = joinWindowGroup(bob.session, { id: 'w1' });
+  const elsewhere = joinWindowGroup(cy.session, { id: 'w2' });
+  assert.equal(mine.isOpen, false);
+  assert.equal(await mine.signals.send('draft', { text: 'nobody' }), 0, 'a window not open here sends nothing');
+
+  mine.open(); theirs.open(); elsewhere.open();
+  await tick();
+  assert.deepEqual(ada.log, [['join', 'window/w1']]);
+  assert.deepEqual(mine.viewers().map(person => person.device), ['bob'], 'the page presence lists who else has the window open');
+  assert.deepEqual(elsewhere.viewers(), []);
+
+  const got = [];
+  const stop = new AbortController();
+  const reading = (async () => { for await (const item of theirs.signals.subscribe({ topics: ['draft'], signal: stop.signal })) got.push(item); })();
+  const strays = [];
+  void (async () => { for await (const item of elsewhere.signals.subscribe({ topics: ['draft'], signal: stop.signal })) strays.push(item); })();
+  await tick();
+  assert.equal(await mine.signals.send('draft', { text: 'hello' }), 1);
+  await mine.signals.send('cursor', { x: 1 });
+  await tick();
+  assert.deepEqual(got.map(item => [item.topic, item.payload, item.authorId]), [['draft', { text: 'hello' }, 'ada']], 'one lane, from its device');
+  assert.deepEqual(strays, [], 'another window\'s viewers get nothing');
+
+  // Bob hides the window: he leaves its group (his subscription with it), so Ada sees no viewer
+  theirs.hide();
+  await tick();
+  assert.deepEqual(mine.viewers(), []);
+  assert.equal(bob.joins.size, 0, 'hidden: not in the group at all');
+  await mine.signals.send('draft', { text: 'unseen' });
+  theirs.open();
+  await tick();
+  await mine.signals.send('draft', { text: 'back' });
+  await tick();
+  assert.deepEqual(got.map(item => item.payload.text), ['hello', 'back'], 'nothing is buffered while hidden; reopening resubscribes');
+
+  // Closing ends the subscription and leaves for good
+  stop.abort();
+  await reading;
+  mine.close();
+  theirs.close();
+  await tick();
+  assert.deepEqual(ada.log, [['join', 'window/w1'], ['leave', 'window/w1']]);
+  assert.equal(bob.joins.size, 0);
+  mine.open();
+  assert.equal(mine.isOpen, false, 'a closed group stays closed');
+  elsewhere.close();
+});
+
+test('a page without live signals has no window group', () => {
+  assert.throws(() => joinWindowGroup({ signals: { available: false } }, { id: 'w' }), { code: 'WINDOW_GROUP_UNAVAILABLE' });
+  assert.throws(() => joinWindowGroup({ signals: { available: true, join() {}, subscribe() {}, send() {} } }, { id: '' }), /window id/);
+});
+
+test('the ordered lane delivers every packet once and in order across lost, duplicated and reordered frames', async () => {
+  // Every third frame is lost the first time, every frame is duplicated, and pairs arrive swapped
+  let count = 0, held = null;
+  const bus = groupBus({ deliver(frame, push) {
+    count++;
+    if (count % 3 === 0) return;
+    if (held) { const late = held; held = null; push(frame); late.push(late.frame); late.push(late.frame); return; }
+    held = { frame, push };
+    setTimeout(() => { if (held?.frame === frame) { held = null; push(frame); } }, 2);
+  } });
+  const a = joinWindowGroup(bus.device('a').session, { id: 'game' }), b = joinWindowGroup(bus.device('b').session, { id: 'game' });
+  a.open(); b.open();
+  const stop = new AbortController();
+  const atA = [], atB = [];
+  const laneA = createOrderedLane(a.signals, 'lockstep', { signal: stop.signal, resendMs: 10, onMessage: (from, data) => atA.push([from, data]) });
+  const laneB = createOrderedLane(b.signals, 'lockstep', { signal: stop.signal, resendMs: 10, onMessage: (from, data) => atB.push([from, data]) });
+  await tick(20);
+  // B speaks first, so A knows it before the run of ticks
+  laneB.send({ type: 'ready' });
+  await tick(40);
+  for (let i = 0; i < 40; i++) laneA.send({ type: 'tick', tick: i });
+  const deadline = Date.now() + 5_000;
+  while (atB.filter(([, data]) => data.type === 'tick').length < 40 && Date.now() < deadline) await tick(10);
+  assert.deepEqual(atA, [['b', { type: 'ready' }]]);
+  assert.deepEqual(atB.filter(([, data]) => data.type === 'tick').map(([from, data]) => [from, data.tick]), Array.from({ length: 40 }, (_, i) => ['a', i]));
+  stop.abort();
+  a.close(); b.close();
+});
+
+test('an ordered lane resends until acknowledged, and forgets a device that left', async () => {
+  const sent = [];
+  let deliver = null;
+  const signals = {
+    async send(lane, body) { sent.push(body); },
+    async *subscribe({ signal }) {
+      const queue = [];
+      let wake = null;
+      deliver = frame => { queue.push(frame); wake?.(); };
+      while (!signal.aborted) {
+        if (queue.length) { yield queue.shift(); continue; }
+        await new Promise(resolve => { wake = resolve; signal.addEventListener('abort', resolve, { once: true }); });
+      }
+    },
+  };
+  const stop = new AbortController();
+  const lane = createOrderedLane(signals, 'lockstep', { signal: stop.signal, resendMs: 10, onMessage() {} });
+  await tick();
+  // The peer answers on the lane (its own packet 1, acknowledging nothing of ours yet)
+  deliver({ authorId: 'peer', payload: { s: 'peer-stream', n: 1, d: 'hi', a: {} } });
+  await tick();
+  lane.send('step-1');
+  const own = sent.find(body => body.n === 1).s;
+  await tick(40);
+  const resends = sent.filter(body => body.n === 1 && body.d === 'step-1').length;
+  assert.ok(resends >= 2, `unacknowledged packets are resent (${resends})`);
+  assert.deepEqual(sent.find(body => body.d === 'step-1').a, { 'peer-stream': 1 }, 'acknowledgements ride along');
+  deliver({ authorId: 'peer', payload: { s: 'peer-stream', a: { [own]: 1 } } });
+  await tick(30);
+  const after = sent.length;
+  await tick(40);
+  assert.equal(sent.filter((body, i) => i >= after && body.n !== undefined).length, 0, 'an acknowledged packet is not resent');
+  // A device that left no longer holds packets back
+  deliver({ authorId: 'gone', payload: { s: 'gone-stream', a: { [own]: 0 } } });
+  lane.send('step-2');
+  await tick(30);
+  lane.forget('gone');
+  deliver({ authorId: 'peer', payload: { s: 'peer-stream', a: { [own]: 2 } } });
+  await tick(30);
+  const settled = sent.length;
+  await tick(40);
+  assert.equal(sent.filter((body, i) => i >= settled && body.n !== undefined).length, 0);
+  stop.abort();
+});

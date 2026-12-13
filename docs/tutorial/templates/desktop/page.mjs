@@ -8,6 +8,7 @@ import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
 import { openPageStorage } from '@tendriller/kit/helpers/page-storage';
 import { untilLocalOpen } from '@tendriller/kit/helpers/page-element';
 import { presencePeople } from '@tendriller/kit/helpers/presence';
+import { joinWindowGroup } from '@tendriller/kit/helpers/window-group';
 import { closeDesktopDock, mountDesktopDock } from './dock.mjs';
 import { mountProcessScrubber } from './scrubber.mjs';
 import { mountDesktopShell } from './desktop-shell.mjs';
@@ -427,9 +428,19 @@ const boot = async () => {
     }));
   }
 
+  // Who else has a shared window open: the window group's viewers, in its titlebar
+  function renderViewers(entry) {
+    if (!entry.viewersEl) return;
+    const viewers = entry.group?.isOpen ? entry.group.viewers() : [];
+    entry.viewersEl.hidden = !viewers.length;
+    entry.viewersEl.textContent = viewers.length ? `👥 ${viewers.length}` : '';
+    entry.viewersEl.title = viewers.length ? `Also here: ${viewers.map(p => p.label ?? (p.kind === 'agent' ? 'Agent' : 'Member')).join(', ')}` : '';
+  }
+
   function showPeople() {
     people = presencePeople(session.presence.entries());
     renderPresenceList();
+    for (const entry of mounted.values()) renderViewers(entry);
     if (people.length !== remotePeerCount) {
       remotePeerCount = people.length;
       updateRoomPills();
@@ -1234,6 +1245,7 @@ const boot = async () => {
     for (const [id, entry] of mounted.entries()) {
       if (!activeIds.has(id)) {
         entry.controller.destroy?.();
+        entry.group?.close();
         entry.el.remove();
         mounted.delete(id);
       }
@@ -1297,6 +1309,14 @@ const boot = async () => {
         badge.textContent = win.isLocal ? 'Private' : 'Shared';
         badge.title = win.isLocal ? 'Only you can see this window' : 'Everyone in the workspace sees this window';
         badge.hidden = tool;
+        // A shared window's live group: drafts, cursors and previews go to whoever else has it open
+        let group = null;
+        if (!win.isLocal && !tool) {
+          try { group = joinWindowGroup(session, { id: win.id }); } catch { /* No live signals: saves still sync */ }
+        }
+        const viewersEl = document.createElement('span');
+        viewersEl.className = 'wm-viewers';
+        viewersEl.hidden = true;
 
         const syncPill = document.createElement('button');
         syncPill.type = 'button';
@@ -1410,7 +1430,7 @@ const boot = async () => {
           }
         };
 
-        titlebar.append(createIcon(iconKey(win), displayTitle(win)), titleSpan, badge, syncPill, ...(shareBtn ? [shareBtn] : []), ...(forkBtn ? [forkBtn] : []), maxBtn, closeBtn);
+        titlebar.append(createIcon(iconKey(win), displayTitle(win)), titleSpan, badge, viewersEl, syncPill, ...(shareBtn ? [shareBtn] : []), ...(forkBtn ? [forkBtn] : []), maxBtn, closeBtn);
         const body = document.createElement('div');
         body.className = 'wm-body';
         el.append(titlebar, body);
@@ -1427,9 +1447,9 @@ const boot = async () => {
           });
         }
         else if (win.kind === 'terminal') controller = mountShellBody(win, body);
-        else if (win.kind === 'tui') controller = mountTuiBody(win, body, { onSyncStatus });
-        else if (win.kind === 'canvas') controller = mountCanvasBody(win, body, { onSyncStatus });
-        else if (win.kind === 'view') controller = mountViewBody(win, body, { onSyncStatus });
+        else if (win.kind === 'tui') controller = mountTuiBody(win, body, { onSyncStatus, group });
+        else if (win.kind === 'canvas') controller = mountCanvasBody(win, body, { onSyncStatus, group });
+        else if (win.kind === 'view') controller = mountViewBody(win, body, { onSyncStatus, group });
         else if (win.kind === 'forks-gallery') controller = mountLazyController(body, async () => {
           const { mountPageForks } = await loadForksView();
           const pad = document.createElement('div');
@@ -1491,7 +1511,7 @@ const boot = async () => {
         else controller = mountProcsBody(body);
 
         if (forkNotice) body.prepend(forkNotice);
-        entry = { el, titleSpan, controller, shareBtn, forkBtn, maxBtn, closeBtn };
+        entry = { el, titleSpan, controller, shareBtn, forkBtn, maxBtn, closeBtn, group, viewersEl };
         mounted.set(win.id, entry);
       }
 
@@ -1499,6 +1519,11 @@ const boot = async () => {
       const shouldHide = !visibleIds.has(win.id);
       entry.el.classList.toggle('focused', win.id === focused);
       entry.el.hidden = shouldHide;
+      // In the window's group while it is shown here
+      if (entry.group && entry.group.isOpen === shouldHide) {
+        if (shouldHide) entry.group.hide(); else entry.group.open();
+        renderViewers(entry);
+      }
       const slotIdx = stageOrder.indexOf(win.id);
       entry.el.style.order = slotIdx >= 0 ? String(slotIdx) : '';
       if (wasHidden && !shouldHide) {

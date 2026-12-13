@@ -438,10 +438,10 @@ test('a gesture over a peer preview waits for its signed base and cancels cleanl
       remoteTtlMs:outcome==='expired'?100:8000,
       onStatus:({text})=>notices.push(text),
       signals:{available:true,async send(){},async *subscribe(){
-        yield {peerId:'other',payload:{pid,authorId:'other',batchId:'other-action',
+        yield {authorId:'other-device',payload:{pid,authorId:'other',batchId:'other-action',
           format:PROVISIONAL_SIGNAL_FORMAT,rev:1,baseStep:1,status:'committing',
           ops:[{opKind:'message',data:{type:'rect'}}]}};
-        yield {peerId:'other',payload:{pid,authorId:'other',batchId:'other-action',
+        yield {authorId:'other-device',payload:{pid,authorId:'other',batchId:'other-action',
           format:PROVISIONAL_SIGNAL_FORMAT,rev:2,status:'committed',committedStep:2,ops:[]}};
         await stopped.promise;
       }},

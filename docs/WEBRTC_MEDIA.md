@@ -1,80 +1,59 @@
 # WebRTC video, audio, custom streams & agent call following
 
-A call is three things on a page log: durable state (notes, saved transcripts), live signals
-(presence, captions) that the page's log service relays, and media and binary streams that travel
-directly between two members' devices over a WebRTC connection opened with Chronolog's
-`connectLogPeer`. Start with [Build an app](BUILD_AN_APP.md), [Peer connections](PEER_CONNECTIONS.md),
+A call is three things on a page log: durable state (notes, saved transcripts), the page presence
+and live signals (who is in the call, captions), and media and binary streams that travel between
+members' devices over the page's peer links, or through the page's SFU once a call outgrows a mesh.
+Start with [Build an app](BUILD_AN_APP.md), [Peer connections](PEER_CONNECTIONS.md),
 [Multi-tab](MULTI_TAB.md) and [Session bootstrap](SESSION_BOOTSTRAP.md).
 
 ## What travels where
 
 | Layer | Owned by | What travels here | Offline behavior |
 | --- | --- | --- | --- |
-| **Identity & admission** | The page log's membership (`session.members()`) | Who may join: everyone admitted to the page can join its call, and the call template mounts the shared devices view (`helpers/devices-view.mjs`) for invites, approvals and removals. A direct connection is made only with a current member, and a removed member is no longer taken | A device removed from the page can no longer sign into the call |
-| **Durable state** | `session.command` / `session.query` (authored-time CRDT, topic `call`) | Saved meeting notes (`callNoteAdd`), opt-in saved transcript utterances (`callTranscriptAppend`), the `callState` query | Full local read and write offline; the page's log service settles it when the device reconnects |
-| **Live signals** | `session.signals`, relayed by the page's log service over its `_tendril/log/signals` socket (signed, TTL-bounded, never stored; on a private log the service relays ciphertext) | Live captions (`call/transcript.interim` and `.final`), participant presence (`call/presence`: a heartbeat every 5 s; *Leave call* is announced at once and a silent participant drops out after three missed heartbeats, or 5 s after its direct link closes), `call/media.resend`, consent prompts | Dropped while offline; presence expires by itself |
-| **Live media & binary streams** | A direct connection per pair of members: `connectLogPeer` (`@chronolog/peer-session/webrtc`), `connectNativeLogPeer` for Node (`/webrtc-native`) | RTP audio/video tracks (`media.addTrack` / `media.onTrack`) and custom `app:*` data streams (`streams.open` / `streams.onStream`), renegotiated in-band over the connection itself; disposable frames on `live` | Direct only. A participant without a media link shows as **Relay (no video)**; media is never silently routed through the host |
+| **Identity & admission** | The page log's membership (`session.members()`) | Who may join: everyone admitted to the page can join its call; the call template mounts the shared devices view (`helpers/devices-view.mjs`) for invites, approvals and removals. Links are made only with current members | A device removed from the page can no longer sign into the call |
+| **Durable state** | `session.command` / `session.query` (topic `call`) | Saved meeting notes (`callNoteAdd`), opt-in saved transcript utterances (`callTranscriptAppend`), the `callState` query | Full local read and write offline; settles when the device reconnects |
+| **Who is in the call** | The page presence's `call` section (`session.presence`, read with `callParticipants`) | `{ id, mode: 'av' \| 'audio' \| 'transcript', muted, camera, screen?, speaking, saving, handle?, sfu? }` per participant; leaving removes the section at once, a closed tab goes offline | Gone while offline; Chronolog republishes it on reconnection |
+| **Live signals** | `session.signals` (signed, TTL-bounded, never stored) | Live captions (`call/transcript.interim` and `.final`), `call/media.resend` | Dropped while offline |
+| **Media & binary streams** | Held peer links (`attachment.rtc.connect`), or the SFU | RTP audio/video tracks (`media.addTrack` / `media.onTrack`) and custom `app:*` data streams (`streams.open` / `streams.onStream`), renegotiated in-band | A participant no link reaches and no SFU serves shows **No direct connection**; captions, notes and chat still reach it |
 
-## Direct links: `connectLogPeer`
+## Mesh first, the SFU past it
 
-`connectLogPeer(app, { peer })` opens a WebRTC connection from this device to another member of the
-page. Both devices call it with each other's public key; the lower key offers. It resolves with
-`{ peer, session, live, signal, close() }` once DTLS and SCTP are up (`timeoutMs`, default 30 s, bounds
-the rendezvous and the negotiation together). `session.streams` opens `app:*` data channels,
-`session.media` adds and receives tracks, and `live` sends disposable frames. `connectNativeLogPeer`
-does the same on Node with the bundled `werift` (`native` passes the adapter's options).
+The call room (`createMediaRoom` in `shared/media/call-room.mjs`) starts every call as a direct mesh:
 
-The rendezvous runs over the log's live signals (topic `rtc`, `LOG_RTC_SIGNAL_TOPIC`), so a call needs
-no separate signalling service and no call token:
+- While joined it holds a link to each participant it exchanges media with (`attachment.rtc.connect`,
+  dialled with the page's ICE policy: STUN, plus TURN within the owner's plan) and releases it when they
+  leave. An agent in `audio` mode gets a link once this person approves its audio. A link that could not be
+  made even through TURN is asked for again after `DIRECT_RETRY_MS` (15 s) and shows as `failed`.
+- Past `MESH_VIDEO_SENDERS` (6) people sending video, or once a direct link failed, the call moves to the
+  SFU (`shared/media/sfu-transport.mjs`, Cloudflare Realtime through `/_tendril/peers/sfu/*`) **only if**
+  the page's ICE policy says `sfuAvailable` (the deployment has `CF_REALTIME_*` and the owner's plan allows
+  it). Each participant then publishes its tracks to the SFU and announces its SFU session in its `call`
+  section; the others pull them from there. When the owner's SFU allowance runs out, the call goes back
+  to the mesh and the room says so (`sfuStopped: 'usage'`).
+- Without an SFU, a person who joins a call that already has 6 video senders joins with audio only and is
+  told why (`snapshot().notice`, `{ code: 'mesh_full' }`); they still see and hear everyone.
+- Each sender's camera resolution follows how many devices receive it (`adaptiveVideoConstraints`):
+  720p for two, 480p up to four, 360p beyond.
 
-- a hello exchange fixes both sides' fresh nonces for this attempt;
-- every signalling message is signed with the sending device's ML-DSA-65 key and bound to the log, both
-  devices, both nonces and its sequence number, and is taken only from a current member of the page;
-- the signed SDP carries the DTLS fingerprints the connection authenticates against, so the log service
-  (which only relays) can stop or delay a connection, but cannot splice itself into one or replay an old
-  one;
-- later negotiations (adding a track, an ICE restart) go over the connection's own reliable lane, which
-  carries nothing else, so they are authenticated by DTLS and cost the service nothing.
-
-Diagnostics: `LOG_RTC_SELF` (the key is this device's own) and `LOG_RTC_NOT_A_MEMBER` (the peer is not a
-current member) are raised at once; `LOG_RTC_CLOSED` means the session closed before the peer answered,
-and a connection that does not come up within `timeoutMs` fails with the WebRTC transport's own timeout.
-Each of the `LOG_RTC_*` codes has a next action in `session/diagnostic-actions.mjs`. Replication stays with the log service: peers exchange application data
-and media directly and never relay each other's facts ([Peer connections](PEER_CONNECTIONS.md)).
+`snapshot()` reports `transportKind` (`direct` or `sfu`), `sfuAvailable`, `sfuStopped`, `notice`, and per
+participant `transportKind` (`direct`, `sfu`, `connecting` or `failed`).
 
 ### Where each piece runs
 
-A direct link needs the device's signing key (for the signed rendezvous) and an `RTCPeerConnection`
-(for the media). A browser keeps them apart, and a native agent holds both in one process:
-
 | Piece | Browser page | Native agent (`openNativePage`) |
 | --- | --- | --- |
-| Signed rendezvous (`logPeerSignaling`) and in-band renegotiation | The page's Worker, which holds the session and its key: `connectWorkerLogPeer(app, endpoint, { peer })` (`@chronolog/peer-session/webrtc`) | The owner process: `connectNativeLogPeer` |
-| `RTCPeerConnection`, tracks, `app:*` channels | The tab that opened the Worker (`serveWorkerWebRtcConnections`, started by `startTabRtcHost` in `session/browser-rtc.mjs`), because a Worker has neither WebRTC nor the tab's camera ([Multi-tab](MULTI_TAB.md)) | The same process, with `werift` |
-| Who to connect to, links' state | The Worker: `createLogPeerLinks` (`@tendriller/core/log-peers`), served to the tab as the owner methods `rtc.connect` and `rtc.links` and the `rtc` push topic | `owner.rtc`: `openNativeLogPeers(app)` (`@tendriller/core/log-peers/native`, which loads Werift on the first link) |
-| What page code reads | `attachment.rtc`: `peers()`, `getPeer(peerId)`, `onPeer(listener)` and `connect(peerId)` | `owner.rtc`: the same, plus `links()` and `onLinks(listener)` |
+| Signed rendezvous and in-band renegotiation | The page's Worker, which holds the session and its key (Chronolog's mesh) | The owner process |
+| `RTCPeerConnection`, tracks, `app:*` channels | The tab that opened the Worker (`createWorkerRtcEndpoint` / `tabLogPeers` in `session/browser-rtc.mjs`), because a Worker has neither WebRTC nor the tab's camera ([Multi-tab](MULTI_TAB.md)) | The same process, with `werift` (`nativePeerHandles` in `@tendriller/core/log-peers`) |
+| What page code reads | `attachment.rtc`: `peers()`, `getPeer`, `onPeer`, `connect`, `release`, `ice`, `onIce`, `iceConfiguration` | `owner.rtc`: the same |
 
-The Worker of the tutorial's page (`shared/helpers/page-worker.mjs`) builds the links from the
-`connectLogPeer` its services pass to `openSession` and serves them with `logPeerExtensions`.
-`createLogPeerLinks` keeps one link per member: a second `connect` while one is coming up waits for it, a
-member removed from the page loses its link, and a failed attempt is listed as a relay with `reason`
-`direct_timeout` or `direct_failed`. A link that drops leaves `peers()` at once; nothing reconnects it by
-itself.
+The rendezvous runs over the log's live signals (topic `rtc`): every signalling message is signed with
+the sending device's ML-DSA-65 key and bound to the log, both devices and fresh nonces, and the signed SDP
+carries the DTLS fingerprints, so the log service can delay a connection but cannot splice itself into
+one. Each `LOG_RTC_*` code has a next action in `session/diagnostic-actions.mjs`. The transport inspector
+and the `tendril agent run` health line report the links ([Transport diagnostics](TRANSPORT_DIAGNOSTICS.md)).
 
-Nothing connects on its own. Each side asks for the link it wants, and the connection comes up once both
-have asked (the rendezvous waits up to 30 s for the other side). That keeps a device's network addresses
-from members it is not in a call with:
-
-- **The call room** (`createMediaRoom`) asks, while joined, for a link to every participant in the call whose
-  presence says it can open one (`direct: true`): the people in the call, and an agent in `audio` mode once
-  this person approved its audio. It asks again after `DIRECT_RETRY_MS` (15 s) while there is no link.
-- **The call agent** (`followCall`, `mode: 'audio'`) asks for a link to every person in the call who can
-  open one, with the same retry. Its link comes up once the person approves its audio and the person's room
-  asks back.
-
-A participant without a link stays on the page's log service: presence, captions, notes and saved
-transcripts work, and the room shows it as **Relay (no video)**. The page's transport inspector and the
-`tendril agent run` health line report the links ([Transport diagnostics](TRANSPORT_DIAGNOSTICS.md)).
+The call agent (`followCall`, `mode: 'audio'`) holds a link to every person in the call the same way;
+its audio arrives once the person approves it.
 
 ## Quickstart: Video conferencing page with an AI agent
 
@@ -148,7 +127,7 @@ import { followCall } from '@tendriller/kit/media/call-agent';
 
 const owner = await openNativePage(context, { definition, imports, topics });
 
-// Default: follow per-person transcripts (no audio bandwidth; presence and captions arrive as signals)
+// Default: follow per-person transcripts (no audio bandwidth; who is in the call comes from presence, captions arrive as signals)
 const call = followCall(owner.session, {
   handle: 'scribe',
   bio: 'Following per-person call transcript',
@@ -275,7 +254,7 @@ link.signal.addEventListener('abort', () => { /* the connection ended */ });
 
 ## Guardrails & limits
 
-- **Connection cap**: each member you call is one connection. A tab hosts at most **16** at a time for its Worker (`MAX_CONNECTIONS`), and one connection carries at most **16** `app:*` streams. Full-mesh A/V video works comfortably for small-group calls; larger rooms can disable video or keep text and transcript sync active over the page log.
+- **Connection cap**: each member you call is one connection. A tab hosts at most **16** at a time for its Worker (`MAX_CONNECTIONS`), and one connection carries at most **16** `app:*` streams. The mesh carries up to 6 video senders; past that the call moves to the SFU when the page has one, and otherwise later joiners send audio only.
 - **Channel namespace**: Custom stream labels must start with `app:` (e.g. `app:audio-meta`, `app:canvas`, `app:file-transfer`). The connection's reliable lane carries only in-band renegotiation and `live` is for disposable frames; neither is a place for application data.
 - **No durable writes for media**: Never write raw video frames, PCM audio, or cursor ticks into page commands. Carry live streams over RTP tracks or `app:*` streams, and commit only reviewed artifacts, notes, or explicitly saved transcript utterances to the page log.
 - **Lifecycle cleanup**: Stop local `MediaStreamTrack`s on `pagehide` or leave, and always verify camera/mic/screen capture in a real browser at desktop and 320px phone widths (see [Sensors](SENSORS.md) and [Delivery](AGENT_DELIVERY.md)).

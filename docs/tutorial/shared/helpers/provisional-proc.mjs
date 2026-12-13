@@ -942,8 +942,6 @@ export function createProvisionalProcController({
           if (destroyed) break;
           const msg = sig?.payload;
           if (!msg || msg.format !== PROVISIONAL_SIGNAL_FORMAT || msg.pid !== pid || msg.authorId === authorId) continue;
-
-          if (sig.peerId !== undefined && msg.authorId !== sig.peerId) continue;
           if (typeof msg.authorId !== 'string' || typeof msg.batchId !== 'string' || msg.batchId.length > 128 ||
               !Number.isSafeInteger(msg.rev) || msg.rev < 0 ||
               !['draft', 'provisional', 'committing', 'committed', 'dropped'].includes(msg.status) ||

@@ -280,13 +280,14 @@ test(scenarioName, { timeout: 420_000 }, async () => {
       });
       await ctx.addCookies([{ name: '__Host-tendriller', value: token, domain: 'service.localhost', path: '/', secure: true, httpOnly: true, sameSite: 'Lax' }]);
       if (directTest) await ctx.addInitScript(()=>{
-        // Observe native sends without introducing a second transport.
-        window.peerTraffic = {sent:0, strokes:0};
+        // Observe native sends without introducing a second transport: group signals ride the
+        // peer links' live lane
+        window.peerTraffic = {sent:0, live:0};
         const send = RTCDataChannel.prototype.send;
         RTCDataChannel.prototype.send = function(data) {
           const result = send.call(this,data);
           window.peerTraffic.sent++;
-          if (typeof data==='string' && data.includes('polyline')) window.peerTraffic.strokes++;
+          if (this.label === 'chronolog.live') window.peerTraffic.live++;
           return result;
         };
       });
@@ -714,7 +715,7 @@ test(scenarioName, { timeout: 420_000 }, async () => {
           status: document.getElementById('status')?.textContent ?? null,
           traffic: window.peerTraffic,
           notices: window.fixtureNotices,
-          previews: [...document.querySelectorAll('.live-previews,.proc-status,.canvas-status')].map(e=>e.textContent),
+          previews: [...document.querySelectorAll('.wm-viewers,.proc-status,.canvas-status')].map(e=>e.textContent),
           canvasMeta: document.querySelector('.canvas-meta')?.textContent ?? null,
           wins: [...document.querySelectorAll('.wm-window')].map(el => ({
             pid: el.dataset.pid,
@@ -883,11 +884,12 @@ async function checkCoop(a, b) {
   await seat(a, 0).filter({ hasText: 'Leave' }).waitFor();
   await seat(b, 1).click();
   await view(b)
-    .getByText(/require page membership/)
+    .getByText(/requires page membership/)
     .waitFor();
   assert.match(await seat(b, 1).textContent(), /Join/);
   await a.evaluate((key) => window.fixtureAdmit(key), await b.evaluate(() => window.fixtureKey));
   await b.waitForFunction(() => window.fixtureReader());
+  await checkFabric(a, b);
   await checkDirectApps(a, b);
   await seat(b, 1).click();
   await seat(b, 1).filter({ hasText: 'Leave' }).waitFor();
@@ -896,6 +898,8 @@ async function checkCoop(a, b) {
   await states();
   await control(a, 'play').click();
   await view(b).locator('canvas').click();
+  // P2's input counts once P1's start reached it (a key pressed before that is dropped)
+  await b.waitForFunction(() => document.querySelector('.sim-view').dataset.playing === 'true');
   await b.keyboard.down('ArrowLeft');
   await b.waitForTimeout(500);
   await b.keyboard.up('ArrowLeft');
@@ -1009,13 +1013,38 @@ async function checkCalc(a,b) {
   console.log('Calc retained the local formula across a peer edit, reopened and exported the final sheet');
 }
 
+// The page's peer fabric between two browsers: each tab's presence shows the other, and a fact
+// reaches the visitor over its peer link while every fact pull of its Worker is held back.
+async function checkFabric(a, b) {
+  for (const page of [a, b]) await page.locator('#presence-list .presence-pill').first().waitFor({ state: 'attached', timeout: 60000 });
+  console.log('Presence shows both tabs OK');
+  const held = [];
+  const pulls = /\/_tendril\/log\/(?:.*\/)?(?:pullAfter|getEntriesByFactIds|reconcileUnsequenced|boot)(?:[/?]|$)/;
+  await b.context().route(pulls, route => { held.push(route); });
+  try {
+    const shared = page => page.locator('.wm-window.shared[data-win-kind="view"]');
+    assert.equal(await shared(b).count(), 0);
+    await launch(a, '#open-data');
+    await shared(a).first().waitFor({ timeout: 60000 });
+    await shared(b).first().waitFor({ timeout: 60000 });
+    // The visitor's Worker did try to pull meanwhile: the window came over its link
+    assert.ok(held.length > 0, 'no fact pull was held back');
+    console.log('Fact over the peer link OK', { heldPulls: held.length });
+    await shared(a).first().locator('[data-action="close"]').click();
+  } finally {
+    await b.context().unroute(pulls);
+    for (const route of held) await route.continue().catch(() => {});
+  }
+  await b.locator('.wm-window.shared[data-win-kind="view"]').waitFor({ state: 'detached', timeout: 60000 });
+}
+
 async function checkDirectApps(a, b, reconnect = false) {
   await checkLiveCanvas(a, b, reconnect);
   for (const [launcher, kind] of [['open-tui','tui'], ['open-data','view']]) {
     await launch(a, '#'+launcher);
     const win = page => page.locator('.wm-window.shared[data-win-kind="'+kind+'"]').first();
-    for (const page of [a,b]) await win(page).locator('[data-action="live-previews"]').click();
-    for (const page of [a,b]) await win(page).getByText(/1 direct/).waitFor();
+    // Both have the window open: each is in its group and sees the other as a viewer
+    for (const page of [a,b]) await win(page).locator('.wm-viewers',{hasText:'👥 1'}).waitFor({timeout:60000});
     if (kind === 'view') {
       await win(b).locator('form.cview-form button[type="submit"]', { hasText: 'Add Row' }).click();
       await win(a).locator('.view-meta',{hasText:'7 rows'}).waitFor();
@@ -1035,29 +1064,26 @@ async function checkLiveCanvas(a, b, reconnect) {
   await launch(a, '#open-canvas');
   const win = page => page.locator('.wm-window.shared[data-win-kind="canvas"]').first();
   const surface = page => win(page).locator('canvas.canvas-surface');
-  const join = page => win(page).locator('[data-action="live-previews"]');
-  for (const page of [a, b]) {
-    await win(page).locator('.canvas-meta', { hasText: '0 shapes' }).waitFor({ timeout: 60000 });
-    assert.equal(await join(page).getAttribute('aria-pressed'), 'false');
-    await join(page).click();
-  }
-  for (const page of [a, b]) await win(page).getByText(/1 direct/).waitFor();
+  const viewers = page => win(page).locator('.wm-viewers');
+  for (const page of [a, b]) await win(page).locator('.canvas-meta', { hasText: '0 shapes' }).waitFor({ timeout: 60000 });
+  // Opening the window is joining its group: no button, each sees the other as a viewer
+  for (const page of [a, b]) await viewers(page).filter({ hasText: '👥 1' }).waitFor({ timeout: 60000 });
   const before = await surface(b).evaluate(c => c.toDataURL());
+  const liveBefore = directTest ? await a.evaluate(()=>window.peerTraffic.live) : 0;
   await surface(a).evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}));
   await surface(a).click({position:{x:40,y:40},trial:true});
   const box = await surface(a).boundingBox();
   await a.mouse.move(box.x + 40, box.y + 40);
   await a.mouse.down();
   await a.mouse.move(box.x + 150, box.y + 90, { steps: 6 });
-  if (directTest) await a.waitForFunction(()=>window.peerTraffic.strokes>0);
   await b.waitForFunction(pixels => document.querySelector('canvas.canvas-surface').toDataURL() !== pixels, before);
+  // The draft crossed before the commit, and over a peer link's live lane
+  if (directTest) assert.ok(await a.evaluate(()=>window.peerTraffic.live) > liveBefore, 'the stroke draft went over a peer link');
   assert.equal(await win(b).locator('.canvas-meta', { hasText: '0 shapes' }).count(), 1);
   await a.mouse.up();
   await win(b).locator('.canvas-meta', { hasText: '1 shape · step 1' }).waitFor({ timeout: 60000 });
-  await join(b).click();
-  await win(a).getByText(/Waiting for another member/).waitFor();
   if (reconnect) {
-    // Opting out of drafts must not unsubscribe a participant from saves.
+    // Saves keep flowing beside the group, and a reload leaves the group and joins it again
     const point = await surface(b).boundingBox();
     await b.mouse.move(point.x+55,point.y+110);
     await b.mouse.down();
@@ -1068,7 +1094,7 @@ async function checkLiveCanvas(a, b, reconnect) {
     const pixels = await surface(a).evaluate(c=>c.toDataURL());
     await b.reload();
     await two(b);
-    assert.equal(await join(b).getAttribute('aria-pressed'),'false');
+    for (const page of [a, b]) await viewers(page).filter({ hasText: '👥 1' }).waitFor({ timeout: 60000 });
     assert.ok(await surface(b).evaluate((c,pixels)=>c.toDataURL()===pixels,pixels),'both strokes survive reload');
   }
   await win(a).locator('[data-action="close"]').click();

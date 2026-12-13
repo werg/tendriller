@@ -66,7 +66,7 @@ Downgrades keep every page; pages above the new active limit stay active until i
 2. **Choose free local paths first when they fit:**
    - Prefer direct P2P WebRTC and local `tendril agent run` over hosted `/mcp` or relay whenever a local machine/runtime is available.
    - Only opt a page into hosted `/mcp` when remote cloud assistants (such as ChatGPT or Claude remote MCP) actually need access while the user's laptop is asleep.
-   - Calls run over direct links between members (`connectLogPeer`); `_tendril/peers/ice` supplies STUN, plus short-lived TURN credentials within the owner's plan.
+   - Pages run on direct links between members (the page mesh) and calls start as a mesh; `_tendril/peers/ice` supplies STUN, plus short-lived TURN credentials within the owner's plan, and says when the call SFU is available.
 3. **Handle `429` / `413` `quota_exceeded` errors honestly:**
    - Every quota rejection returns structured fields: `quota`, `plan`, `used`, `limit`, `resetsAt`, `localAlternative`, `upgradeUrl`, `pricingUrl`, and `selfHostUrl`.
    - **Never** create a replacement account, duplicate workspace, or delete user data to work around a quota.

@@ -1,11 +1,27 @@
 # Peer-to-peer pages
 
-Status: plan, 2026-12-13. Branch `p2p-pages` in chronolog, tendriller and chronolog-os.
+Status, 2026-12-13: the fabric and Tendriller pages on it have landed (chronolog `771ba027`,
+tendriller `pages-on-fabric`). Root by consensus, packages and the Chronolog OS items below remain
+plans.
 
-Chronolog OS calls itself a peer-to-peer OS. Today a page is not. Every fact and every signal goes
-through the page's log service, and the only direct links carry call media. Live previews and
-Freedoom co-op use a second WebRTC stack in the kit that refuses everything but host candidates,
-so they work on one LAN at most. This document is the target and the removal list.
+Landed in Tendriller:
+
+- Every page meshes: facts, signals and presence go over links among members, and the log service
+  is one more peer (`docs/PEER_CONNECTIONS.md`).
+- One ICE policy (`session/ice-policy.mjs` over `peers/ice`) for every link, call media and the SFU.
+- One presence (`session.presence`, sections who/activity/call/agent) for the desktop people list,
+  window viewers, call participants and agent cards.
+- Shared windows are signal groups (`helpers/window-group.mjs`); drafts, cursors, previews and the
+  Freedoom co-op lockstep run on group signals. The kit's host-candidate-only WebRTC stack is gone.
+- Calls start as a mesh over held links and move to the SFU past six video senders or after a
+  failed direct link, when the host has one; otherwise later joiners send audio only.
+
+Not yet verified: two browsers on different networks through TURN (the acceptance test below);
+the end-to-end tests run both browsers on one machine.
+
+Before this work every fact and every signal went through the page's log service, the only direct
+links carried call media, and live previews and Freedoom co-op used a second WebRTC stack that
+refused everything but host candidates. This document is the target and the removal list.
 
 ## Principles
 
@@ -98,16 +114,17 @@ the recipe-only `pkg port` go.
 
 From the conformance audit (2026-12-13). Each item goes or is replaced by the primitive named.
 
-- Kit `topic-affinity.mjs` and its users' LAN path → group topics on the fabric.
+- Kit `topic-affinity.mjs` and its users' LAN path → group topics on the fabric. (Done.)
 - `contract/transport-policy.mjs`, hard-coded STUN in `sfu-transport.mjs`, `iceServers: []` →
   the one ICE policy.
 - Host peer stack nobody uses: `contract/{client,hub,peers,introductions,discovery,
   discovery-watch,invitations,relay,transport-policy,transport-probe}.mjs`,
   `server/src/{peers,peer-relay,peer-invitations,discovery}.ts` (keeping `peers/ice`),
   `host.peers`.
-- Unwired SFU transport.
+- Unwired SFU transport. (Wired instead: the call room's mesh-to-SFU promotion.)
 - Seven presence paths (os.presence heartbeat, BroadcastChannel, writer inference, call presence,
-  agent presence, discovery advertisements, chat presence status) → one presence topic.
+  agent presence, discovery advertisements, chat presence status) → one presence topic. (Done in
+  Tendriller.)
 - Sudo ledger and the signed mail ledger with its inbox → consensus root; Room Chat keeps its own
   feed.
 - Registry catalog, fake attestations, client-side trust policies, recipe-only port, the

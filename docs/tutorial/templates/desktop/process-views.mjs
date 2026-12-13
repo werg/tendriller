@@ -3,7 +3,6 @@ import { createChronologView } from '@tendriller/kit/helpers/view-renderer';
 import { createTerminalWidget } from '@tendriller/kit/helpers/xterm-terminal';
 import { createLocalLlmServer } from '@tendriller/kit/helpers/local-llm-server';
 import { createVirtualHttpEffects, matchesVirtualHttpEffect, virtualHttpEffect } from '@tendriller/kit/helpers/virtual-http-effects';
-import { liveTopicSignals } from '@tendriller/kit/helpers/topic-affinity';
 import {
   createProcOutbox, createProvisionalProcController, planProcOperation, provisionalTopicFor,
 } from '@tendriller/kit/helpers/provisional-proc';
@@ -25,39 +24,9 @@ export function desktopProcessViews({
   simulateSubmission,
   processStorage,
 }) {
-  // Joining preview traffic is independent of writing. A mounted, hidden or
-  // private window must never start a connection simply by being rendered.
-  function livePreviews(win, body, topics = []) {
-    if (win.isLocal) return null;
-    const bar = document.createElement('div');
-    bar.className = 'live-previews';
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.dataset.action = 'live-previews';
-    const note = document.createElement('span');
-    note.setAttribute('role', 'status');
-    bar.append(button, note);
-    body.append(bar);
-    let joined = false;
-    function update(state) {
-      joined = state.joined;
-      button.setAttribute('aria-pressed',String(joined));
-      button.textContent = joined ? 'Leave live preview' : 'Join live preview';
-      note.textContent = joined ? (state.peers ? state.peers+' direct · sharing drafts' : 'Waiting for another member…')
-        : 'Join to share drafts as you type';
-    }
-    const live = liveTopicSignals(session, {
-      topic: 'proc/' + win.pid, id: tabId, topics: [provisionalTopicFor(win.pid), ...topics], onChange: update,
-    });
-    update({joined:false});
-    button.onclick = async () => {
-      if (joined) return live.leave();
-      try { await live.join(); } catch(error) { note.textContent = error.message; }
-    };
-    return live;
-  }
-
-  const makeProvisional = (win, live, {
+  // A shared window's live drafts go to its group (helpers/window-group.mjs): the other devices
+  // that have the window open. A private window has none.
+  const makeProvisional = (win, group, {
     debounceMs = 280,
     maxWaitMs = 1100,
     previewDebounceMs = 0,
@@ -101,7 +70,7 @@ export function desktopProcessViews({
       appName: win.appName || win.kind || '',
       authorId: tabId,
       authorLabel: shortWho(),
-      signals: live?.signals,
+      signals: group?.signals ?? null,
       canWrite: () => Boolean(win.isLocal || canWrite()),
       getCommittedProc: () => procOf(win),
       previewProvisional,
@@ -137,7 +106,7 @@ export function desktopProcessViews({
     return controller;
   };
 
-  function mountTuiBody(win, body, { onSyncStatus = null } = {}) {
+  function mountTuiBody(win, body, { onSyncStatus = null, group = null } = {}) {
     let destroyed = false;
     let scrubber;
     let latestDisplayProc = null;
@@ -279,7 +248,6 @@ export function desktopProcessViews({
       });
     };
 
-    const live = livePreviews(win, body);
     const inputControl = document.createElement('div');
     // A draft indicator inside the terminal's layout changes its row count.
     // That resize creates another draft and can prevent a receipt barrier.
@@ -290,7 +258,7 @@ export function desktopProcessViews({
     discardInput.textContent = 'Discard draft';
     inputControl.append(discardInput);
     body.append(inputControl);
-    const provisional = makeProvisional(win, live, {
+    const provisional = makeProvisional(win, group, {
       debounceMs: 320,
       maxWaitMs: 1100,
       previewDebounceMs: isRawTui ? 70 : 0,
@@ -412,14 +380,13 @@ export function desktopProcessViews({
       destroy() {
         destroyed = true;
         provisional.destroy();
-        live?.close();
         llmServer?.destroy();
         term.destroy();
       },
     };
   }
 
-  function mountCanvasBody(win, body, { onSyncStatus = null } = {}) {
+  function mountCanvasBody(win, body, { onSyncStatus = null, group = null } = {}) {
     const cursorTopic = `os-canvas-cursor:${win.pid}`;
     let lastCursorSent = 0;
     let latestDisplayProc = null;
@@ -432,8 +399,7 @@ export function desktopProcessViews({
     const isCalc = win.appName === 'calc-grid';
     let scrubber;
 
-    const live = livePreviews(win, body, [cursorTopic]);
-    const provisional = makeProvisional(win, live, {
+    const provisional = makeProvisional(win, group, {
       debounceMs: isChip ? 110 : 170,
       maxWaitMs: 900,
       onDisplayProc: (proc, meta) => {
@@ -451,11 +417,11 @@ export function desktopProcessViews({
       appName: win.appName || 'canvas-paint',
       authorLabel: shortWho(),
       onCursor: cursor => {
-        if (!live?.stats()?.peers) return;
+        if (!group?.viewers().length) return;
         const now = Date.now();
         if (cursor && now - lastCursorSent < 45) return;
         lastCursorSent = now;
-        void live.signals.send(cursorTopic, { from: tabId, label: shortWho(), cursor }).catch(() => {});
+        void group.signals.send(cursorTopic, { from: tabId, label: shortWho(), cursor }).catch(() => {});
       },
       onDraftOverlay: overlay => {
         if (!win.isLocal) provisional.setDraftOverlay(overlay);
@@ -475,12 +441,12 @@ export function desktopProcessViews({
       if (target) view.update(target.frame, target);
     });
 
-    if (live) {
+    if (group) {
       void (async () => {
         try {
-          for await (const sig of live.signals.subscribe({ topics: [cursorTopic], signal: cursorAc.signal })) {
+          for await (const sig of group.signals.subscribe({ topics: [cursorTopic], signal: cursorAc.signal })) {
             const p = sig?.payload;
-            if (!p || p.from !== sig.peerId || p.from === tabId) continue;
+            if (!p || typeof p.from !== 'string' || p.from === tabId) continue;
             view.setRemoteCursor?.(p.from, p.label, p.cursor);
           }
         } catch {}
@@ -502,13 +468,12 @@ export function desktopProcessViews({
       destroy() {
         cursorAc.abort();
         provisional.destroy();
-        live?.close();
         view.destroy?.();
       },
     };
   }
 
-  function mountViewBody(win, body, { onSyncStatus = null } = {}) {
+  function mountViewBody(win, body, { onSyncStatus = null, group = null } = {}) {
     const pad = document.createElement('div');
     pad.className = 'pane-pad';
     pad.style.flex = '1';
@@ -532,8 +497,7 @@ export function desktopProcessViews({
       renderer.update(proc.frame);
     };
 
-    const live = livePreviews(win, body);
-    const provisional = makeProvisional(win, live, {
+    const provisional = makeProvisional(win, group, {
       debounceMs: 240,
       maxWaitMs: 950,
       onDisplayProc: (proc, metaInfo) => {
@@ -569,7 +533,6 @@ export function desktopProcessViews({
       },
       destroy() {
         provisional.destroy();
-        live?.close();
         renderer.destroy();
       },
     };
