@@ -84,8 +84,7 @@ describe("Pricing, self-host, and Polar.sh MoR billing", () => {
     expect(selfHost.status).toBe(200);
     const shHtml = await selfHost.text();
     expect(shHtml).toContain("scripts/provision.mjs");
-    expect(shHtml).toContain("CF_TURN_KEY_ID");
-    expect(shHtml).not.toContain("CF_REALTIME_APP_ID");
+    expect(shHtml).toContain("CF_REALTIME_APP_ID");
   });
 
   it("exposes live account plan, quotas, and usage on GET /api/agent", async () => {
