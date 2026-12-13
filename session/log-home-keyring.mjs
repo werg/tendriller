@@ -77,10 +77,10 @@ export function linkPageToHome(app, options) {
 }
 const linking = new WeakMap();
 
-async function linkOnce(app, { homeInbox, seal, sealHint, home = null, roster = null }) {
+async function linkOnce(app, { homeInbox, seal, sealHint, home = null, roster = null, expectAdmin = false }) {
   const delegation = home ? await delegateToHome(app, { homeLogId: home.logId, source: home.source }).catch(() => null) : null;
   const followsRoster = roster ? await delegateToRoster(app, { rosterLogId: roster.logId, source: roster.source }).catch(() => null) : null;
-  const linked = await linkKeyring(app, { homeInbox, seal, sealHint });
+  const linked = await linkKeyring(app, { homeInbox, seal, sealHint, expectAdmin });
   const out = { ...(linked ?? {}), ...(delegation ? { delegation } : {}), ...(followsRoster ? { roster: followsRoster } : {}) };
   return Object.keys(out).length ? out : null;
 }
@@ -92,10 +92,11 @@ export const homeKeyrings = app => app.members().filter(m => m.accountId === HOM
 // Per session: the sealed keyring this device waits to see admitted, and since when
 const awaitedKeyring = new WeakMap();
 
-async function linkKeyring(app, { homeInbox, seal, sealHint }) {
+async function linkKeyring(app, { homeInbox, seal, sealHint, expectAdmin = false }) {
   if (typeof homeInbox !== 'string' || !WRAP_KEY.test(homeInbox) || typeof seal !== 'function') return null;
   const groups = app.session.authority?.latest().registers.groups;
-  if (!groups?.size || !app.can('admin') || app.admissionMode === 'approval') return null;
+  if (!groups?.size || app.admissionMode === 'approval') return null;
+  if (!app.can('admin')) return expectAdmin ? { pending: true } : null;
   const holding = [...groups].filter(([group]) => app.holdsGroup(group));
   if (!holding.length || app.status.awaitingKeys || holding.some(([group, g]) => app.session.getGroupKey(group, g.currentEpoch) === null)) return { pending: true };
   const inbox = await homeInboxId(homeInbox);

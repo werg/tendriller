@@ -650,7 +650,8 @@ export async function openLogPage({
       if (!info?.homeInbox && !info?.homeLogId && !info?.rosterLogId) return;
       const home = info.homeLogId ? { logId: info.homeLogId, source: homeSource } : null;
       const roster = info.rosterLogId ? { logId: info.rosterLogId, source: rosterSource } : null;
-      const link = () => linkPageToHome(app, { homeInbox: info.homeInbox, seal: homeSeal, sealHint: info.homeSeal, home, roster }).catch(() => null);
+      const expectAdmin = info.role === 'owner' || info.role === 'agent';
+      const link = () => linkPageToHome(app, { homeInbox: info.homeInbox, seal: homeSeal, sealHint: info.homeSeal, home, roster, expectAdmin }).catch(() => null);
       if ((await link())?.pending !== true || linkRetry) return;
       linkRetry = (async () => {
         for (let tries = 0; tries < 200 && app.status.phase !== 'closed'; tries++) {
