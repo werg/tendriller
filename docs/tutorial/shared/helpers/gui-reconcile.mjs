@@ -1,4 +1,3 @@
-import { mergeFields } from './operation.mjs';
 
 const decoder = new TextDecoder('utf-8', { fatal: true });
 const encoder = new TextEncoder();
@@ -215,6 +214,7 @@ async function mergePng(base, mine, theirs, codec, ordered) {
 }
 
 async function mergeStructure(base, mine, theirs, codec, ordered) {
+  const { mergeFields } = await import('./operation.mjs');
   const conflicts = [];
   const reject = (path, reason, value) => {
     if (conflicts.length < 12) conflicts.push(path ? `${path} · ${reason}` : reason);

@@ -12,8 +12,7 @@
 //   (runtime/src/prestart.ts).
 // Only resources the document itself consumes are preloaded. The Worker graph is not: a document
 // preload never satisfies a Worker's own module fetch, so it would be "preloaded but not used".
-// A heavy builtin's WASM (`builtins`: SQLite-CAS) is loaded on demand: the document preloads and
-// compiles it only for a page whose programs use it (log-builtins.ts), never for every page.
+// The Worker loads heavy builtins such as SQLite-CAS when requested by the log or a program.
 
 /** Published path of the build's boot hints (`tendriller-boot/v1`). */
 export const BOOT_HINTS_PATH = "tendriller-boot.json";
@@ -37,15 +36,12 @@ export interface BootHints {
   wasm: string[];
   /**
    * WASM of heavy builtins the Worker loads when a program first needs one, by builtin
-   * (`chronolog:sqlite`). Preloaded and compiled from the document only for a page that uses it.
+   * (`chronolog:sqlite`). Kept separate from document startup WASM.
    */
   builtins: Partial<Record<LazyBuiltin, string>>;
   /**
-   * The Worker's first module wave (worker.mjs and its static imports), sent as `rel=prefetch`:
-   * the fetch fills the HTTP cache that the Worker's own module fetches then hit (these files are
-   * immutable), so the wave downloads beside the document's instead of after worker.mjs. Not
-   * `preload`: the document never consumes it, so Chrome warns "preloaded but not used"; not
-   * `modulepreload`: the document would parse code only the Worker runs.
+   * The Worker's first module wave. The runtime starts the entry directly. The remaining
+   * imports use `rel=prefetch` to warm the HTTP cache without parsing them in the document.
    */
   workerModules: string[];
 }
@@ -98,12 +94,10 @@ function lazyBuiltins(raw: unknown, wasmFile: (path: unknown) => string | undefi
   return out;
 }
 
-/** The lazy builtins' WASM a page whose programs use `used` builtins compiles from the document. */
-function usedBuiltinWasm(hints: BootHints, used: readonly string[]): string[] {
-  // Hints a version stored before `builtins` existed have none
-  const builtins = hints.builtins ?? {};
-  return LAZY_BUILTINS.filter(name => used.includes(name) && builtins[name]).map(name => builtins[name]!)
-    .filter(path => !hints.wasm.includes(path));
+/** Ignore lazy builtin paths also listed in the startup WASM of a stored publication. */
+function startupWasm(hints: BootHints): string[] {
+  const builtins = Object.values(hints.builtins ?? {});
+  return hints.wasm.filter(path => !builtins.includes(path));
 }
 
 const encodePath = (path: string) => path.split("/").map(encodeURIComponent).join("/");
@@ -119,7 +113,6 @@ const encodePath = (path: string) => path.split("/").map(encodeURIComponent).joi
 export function bootLinks(
   hints: BootHints,
   publicationBase: string,
-  usedBuiltins: readonly string[] = [],
   options: { readonly modulePreload?: boolean } = {},
 ): string[] {
   const url = (path: string) => `<${publicationBase}${encodePath(path)}>`;
@@ -127,15 +120,15 @@ export function bootLinks(
   return [
     ...(hints.configuration ? [`${url(hints.configuration)}; rel=preload; as=fetch; crossorigin`] : []),
     ...hints.modules.map(path => `${url(path)}; ${moduleHint}`),
-    ...[...hints.wasm, ...usedBuiltinWasm(hints, usedBuiltins)].map(path => `${url(path)}; rel=preload; as=fetch; crossorigin`),
-    ...hints.workerModules.filter(path => !hints.modules.includes(path)).map(path => `${url(path)}; rel=prefetch`),
+    ...startupWasm(hints).map(path => `${url(path)}; rel=preload; as=fetch; crossorigin`),
+    ...hints.workerModules.filter(path => path !== hints.worker && !hints.modules.includes(path)).map(path => `${url(path)}; rel=prefetch`),
   ];
 }
 
 /**
  * What the page runtime needs to start the Worker early (`__TENDRIL__.boot`): the Worker and the
- * WASM it compiles from the document, including a lazy builtin's when the page's programs use it.
+ * startup WASM it compiles from the document.
  */
-export function runtimeBoot(hints: BootHints, usedBuiltins: readonly string[] = []): { worker: string; wasm: string[] } | undefined {
-  return hints.worker ? { worker: hints.worker, wasm: [...hints.wasm, ...usedBuiltinWasm(hints, usedBuiltins)] } : undefined;
+export function runtimeBoot(hints: BootHints): { worker: string; wasm: string[] } | undefined {
+  return hints.worker ? { worker: hints.worker, wasm: startupWasm(hints) } : undefined;
 }

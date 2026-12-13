@@ -1,7 +1,7 @@
 // First-visit boot waterfall: the page runtime starts the page Worker from the document and
 // compiles the Worker's WASM from the document's preloaded responses, so neither waits for the
-// page's own modules. SQLite-CAS is a lazy builtin: the document preloads and compiles it only for a
-// page whose programs use SQL (the host names it, server/src/log-builtins.ts), as this one does. Served the way the host serves a starter page: the build's boot hints as
+// page's own modules. SQLite-CAS stays with the Worker until a log boot hint or program needs it.
+// Served the way the host serves a starter page: the build's boot hints as
 // Link headers (server/src/boot-hints.ts) and `__TENDRIL__.boot`, the build's own <link> hints
 // in the HTML, and the runtime's prestart (runtime/src/prestart.ts) ahead of the page module.
 // page.mjs is held back for PAGE_DELAY_MS, standing in for a slow page module graph.
@@ -81,17 +81,15 @@ test('the runtime starts the page Worker and its WASM compiles before page.mjs h
   const validated = host.parseBootHints(hintsText, fileMap, 'index.html');
   assert.deepEqual(validated.wasm, hints.wasm);
   assert.deepEqual(validated.builtins, hints.builtins);
-  // A page whose programs use no SQL: nothing of SQLite at boot
-  assert.equal(host.bootLinks(validated, '/').some(link => link.includes('sqlite-cas')), false);
-  assert.deepEqual(host.runtimeBoot(validated).wasm, hints.wasm);
-  // This page's programs use SQL: the document preloads SQLite-CAS and compiles it for the Worker
-  const used = ['chronolog:sqlite'];
-  const bootWasm = [...hints.wasm, hints.builtins['chronolog:sqlite']];
-  assert.deepEqual(host.runtimeBoot(validated, used).wasm, bootWasm);
-  const links = host.bootLinks(validated, '/', used).join(', ');
+  const sqliteWasm = hints.builtins['chronolog:sqlite'];
+  const boot = host.runtimeBoot(validated);
+  const bootWasm = boot.wasm;
+  assert.deepEqual(bootWasm, hints.wasm);
+  const links = host.bootLinks(validated, '/').join(', ');
+  assert.ok(!links.includes(sqliteWasm), 'the document leaves SQLite-CAS to the Worker');
   const prestart = await bundled(join(root, 'runtime/src/prestart.ts'), 'TendrilPrestart');
   const html = (await readFile(join(out, 'index.html'), 'utf8')).replace('<head>', '<head><base href="/">' +
-    `<script>window.__TENDRIL__=${JSON.stringify({ publication: { base: '/' }, documentPath: 'index.html', boot: host.runtimeBoot(validated, used) })};</script>` +
+    `<script>window.__TENDRIL__=${JSON.stringify({ publication: { base: '/' }, documentPath: 'index.html', boot })};</script>` +
     '<script defer src="/_runtime/prestart.js"></script>');
 
   const requests = new Map(), responded = new Map();
@@ -127,13 +125,13 @@ test('the runtime starts the page Worker and its WASM compiles before page.mjs h
   const pageLoaded = responded.get('page.mjs');
   assert.ok(requests.get('worker.mjs')[0] < pageLoaded - 1_000, 'worker.mjs was requested while page.mjs was still loading');
   for (const path of bootWasm) assert.ok(requests.get(path)[0] < pageLoaded - 1_000, `${path} was requested while page.mjs was still loading`);
-  // QuickJS came from the document (the Worker did not download it); SQLite-CAS waits there, compiled,
-  // until a program needs it
+  // The document handed the Worker its QuickJS module. This fixture has no program requesting SQLite.
   assert.equal((await page.evaluate(() => window.timeline)).filter(name => name.includes('wasm-from-document')).length, 1);
 
   // Chrome reports an unused preload a few seconds after the load event.
   await page.waitForTimeout(4_000);
   assert.deepEqual(warnings, [], 'no preload went unused or mismatched');
+  assert.equal(requests.has(sqliteWasm), false, 'startup alone never downloads SQLite-CAS');
   for (const path of ['configuration.json', ...hints.modules, hints.worker, ...bootWasm]) {
     assert.equal(requests.get(path)?.length, 1, `${path} fetched once (Link header and <link> share one request): ${requests.get(path)?.length}`);
   }

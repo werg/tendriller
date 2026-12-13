@@ -1,13 +1,14 @@
 import { env } from 'cloudflare:workers';
 import { afterAll, describe, expect, it } from 'vitest';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
+import { createAuthorityFact } from '@chronolog/peer-session';
 import {
   LogApplicationSession, MemoryBytesStore, QuickJsSandbox, connectLogService, createLog, createLogIdentity,
 } from '@chronolog/peer-session/log-service';
 import type { Env } from '../src/env';
 import { createVersion, servedVersion, storeContent } from '../src/files';
 import { route } from '../src/router';
-import { GRANT_TTL_MS, grantClock } from '../src/pinned-grants';
+import { GRANT_TTL_MS, PUBLIC_GRANT_TTL_MS, grantClock } from '../src/pinned-grants';
 import { create, inDO, ownerHeaders, req, type Handle } from './helpers';
 
 /** Count Worker -> DO requests and Worker-side R2 reads while keeping the real object. */
@@ -158,6 +159,49 @@ describe('pinned publication assets', () => {
     expect(router.reads.get).toBe(1);
   });
 
+  it('shares verified public bytes across tendrils and versions while retaining each publication’s response policy', async () => {
+    const [a, b, privatePage] = [await create(), await create(), await create()];
+    for (const page of [a, b]) {
+      await inDO(page.id, t => { t.db.set('open_readers', true); });
+      await env.ACCOUNTS!.prepare('UPDATE tendrils SET open_readers = 1, private_log = 0 WHERE id = ?').bind(page.id).run();
+    }
+    const source = `/* ${crypto.randomUUID()} */ self.shared = 1;`;
+    const document: [string, string, string] = ['index.html', 'text/html', '<main>shared</main>'];
+    await publishFiles(a, [document, ['app.js', 'text/javascript', source]]);
+    await publishFiles(b, [document, ['old.txt', 'text/plain', 'older publication']]);
+    await publishFiles(b, [document, ['shared.txt', 'text/plain', source]]);
+    await publishFiles(privatePage, [document, ['app.js', 'text/javascript', source]]);
+
+    const router = countedRouter();
+    const first = await router.fetch(a.page_url + '_publications/1/app.js');
+    expect(first.response.status).toBe(200);
+    expect(first.body).toBe(source);
+    expect(first.response.headers.get('Content-Type')).toBe('text/javascript');
+    expect(first.response.headers.get('Access-Control-Allow-Origin')).toBe('*');
+    expect(first.response.headers.get('Cache-Control')).toBe('public, max-age=300');
+    expect(router.reads.get).toBe(1);
+
+    const second = await router.fetch(b.page_url + '_publications/2/shared.txt', { headers: { Range: 'bytes=0-1' } });
+    expect(second.response.status).toBe(206);
+    expect(second.body).toBe('/*');
+    expect(second.response.headers.get('Content-Type')).toBe('text/plain');
+    expect(second.response.headers.get('ETag')).toBe(first.response.headers.get('ETag'));
+    expect(second.response.headers.get('X-Tendril-Publication')).toBe('2');
+    expect(router.reads.get).toBe(1);
+
+    expect((await router.fetch(b.page_url + '_publications/1/shared.txt')).response.status).toBe(404);
+    const privateUrl = privatePage.page_url + '_publications/1/app.js';
+    const denied = await router.fetch(privateUrl);
+    expect(denied.response.status).toBe(302);
+    expect(denied.body).not.toContain(source);
+    const own = await router.fetch(privateUrl, { headers: ownerHeaders(privatePage.page_url) });
+    expect(own.response.status).toBe(200);
+    expect(own.body).toBe(source);
+    expect(own.response.headers.get('Access-Control-Allow-Origin')).toBeNull();
+    expect(own.response.headers.get('Cache-Control')).toBe('private, max-age=300');
+    expect(router.reads.get).toBe(2);
+  });
+
   it('keeps pinned HTML and unknown files on their existing paths', async () => {
     const h = await create();
     await publishFiles(h, [['index.html', 'text/html', '<html><head></head><body>doc</body></html>'], ['app.js', 'text/javascript', '1']]);
@@ -178,6 +222,12 @@ async function publisher(h: Handle) {
   const genesis = await createLog(host, { creator: owner });
   const app = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0,
     sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }) });
+  const openRead = async () => {
+    const result = await host.submitAuthorityFact(genesis.logId, createAuthorityFact({
+      logId: genesis.logId, author: owner, authorTimeMs: Date.now(), assertions: [{ relation: 'open_roles', roles: ['reader'] }],
+    }));
+    expect(result).toMatchObject({ ok: true });
+  };
   const hex = async (data: Uint8Array) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', data)), x => x.toString(16).padStart(2, '0')).join('');
   const publish = async (text: string) => {
     const files = [['index.html', 'text/html', `<main>${text}</main>`], ['app.js', 'text/javascript', `self.release = ${JSON.stringify(text)};`]] as const;
@@ -192,7 +242,7 @@ async function publisher(h: Handle) {
       files: Object.fromEntries(encoded.map(f => [f.path, { hash: f.hash, size: f.data.length, type: f.type }])) });
     return { version: await inDO(h.id, t => servedVersion(t, 'main')) };
   };
-  return { app, publish };
+  return { app, publish, openRead };
 }
 
 describe('withdrawn releases', () => {
@@ -209,6 +259,27 @@ describe('withdrawn releases', () => {
       expect(withdrawn.body).not.toContain('provisional');
       const document = await router.fetch(`${h.page_url}_publications/${receipt.version}/index.html`, { headers: ownerHeaders(h.page_url) });
       expect(document.response.status).toBe(404);
+    } finally { await app.close(); }
+  });
+
+  it('refuses a withdrawn public release after authorization expires while its byte cache stays warm', async () => {
+    const h = await create(), { app, publish, openRead } = await publisher(h);
+    try {
+      await openRead();
+      const { version } = await publish('shared provisional release');
+      await env.ACCOUNTS!.prepare('UPDATE tendrils SET private_log = 0 WHERE id = ?').bind(h.id).run();
+      const router = countedRouter(), asset = `${h.page_url}_publications/${version}/app.js`;
+      const served = await router.fetch(asset);
+      expect(served.response.status).toBe(200);
+      expect(served.response.headers.get('Cache-Control')).toBe('public, max-age=300');
+      expect(served.body).toBe('self.release = "shared provisional release";');
+      expect(router.reads.get).toBe(1);
+      await app.unpublishRelease('main');
+      grantOffset += PUBLIC_GRANT_TTL_MS + 1;
+      const withdrawn = await router.fetch(asset);
+      expect(withdrawn.response.status).toBe(404);
+      expect(withdrawn.body).not.toContain('shared provisional release');
+      expect(router.reads.get).toBe(1);
     } finally { await app.close(); }
   });
 });

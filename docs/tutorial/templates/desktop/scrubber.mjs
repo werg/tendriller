@@ -1,5 +1,5 @@
 /** Read the bounded history supplied by proc-tree, rather than counting updates seen by this tab. */
-export function mountProcessScrubber(container, { render, forkAt, canFork, onError }) {
+export function mountProcessScrubber(container, { render, onSelect = () => {} }) {
   const bar = document.createElement('div');
   bar.className = 'scrubber-bar';
   bar.hidden = true;
@@ -8,15 +8,10 @@ export function mountProcessScrubber(container, { render, forkAt, canFork, onErr
   range.type = 'range';
   range.min = '0';
   range.setAttribute('aria-label', 'App history');
-  const fork = document.createElement('button');
-  fork.type = 'button';
-  fork.textContent = 'Fork Here';
-  fork.dataset.action = 'fork-here';
-  fork.title = 'Split this app from the selected step';
   const live = document.createElement('button');
   live.type = 'button';
   live.textContent = 'Back to Live';
-  bar.append(label, range, fork, live);
+  bar.append(label, range, live);
   container.append(bar);
 
   const keyOf = entry => `${entry.step}:${entry.stepId ?? entry.checkpointRoot ?? ''}`;
@@ -33,8 +28,8 @@ export function mountProcessScrubber(container, { render, forkAt, canFork, onErr
     label.textContent = selected ? `Step ${selected.step} of ${proc.step}` : `Live · Step ${proc.step}`;
     bar.classList.toggle('historical', Boolean(selected));
     live.hidden = !selected;
-    fork.hidden = !selected?.checkpointRoot || !canFork();
     render(selected ? { ...proc, ...selected } : proc);
+    onSelect(selected);
   };
   range.oninput = () => {
     const index = Number(range.value);
@@ -42,13 +37,6 @@ export function mountProcessScrubber(container, { render, forkAt, canFork, onErr
     show();
   };
   live.onclick = () => { pinned = null; show(); };
-  fork.onclick = async () => {
-    if (!selected?.checkpointRoot || !canFork()) return;
-    fork.disabled = true;
-    try { await forkAt(selected); }
-    catch (error) { onError(error); }
-    finally { fork.disabled = false; }
-  };
   return {
     get historical() { return pinned !== null; },
     update(next) {

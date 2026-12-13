@@ -1,27 +1,18 @@
+import { desktopIndex } from './startup.mjs';
 import { rebasePreference } from './rebase.mjs';
-import { shellObservation } from './process-experiments.mjs';
 import { replayLab } from './replay-lab.mjs';
-import { submitProcessWindow } from '@tendriller/kit/helpers/provisional-proc';
 import { processScheduler, wakeObserver } from '@tendriller/kit/helpers/process-scheduler';
-import {packageShelf,enablePackage} from './portable-apps.mjs';
-import { sharedGui } from './shared-gui.mjs';
 import { mountAppearance, mountMachineHistory } from './machine-history.mjs';
-import { connectLocalApps, mountLocalApp } from './local-apps.mjs';
-import { openBrowserOwner } from '@tendriller/core/browser-owner';
-import { createOsBridge, shellQuote } from '@tendriller/core/os-bridge';
-import { createLiveView } from '@chronolog/peer-session/browser';
+import { connectLocalApps, mountLocalApp, warmLocalApp } from './local-apps.mjs';
 import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
 import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
 import { openPageStorage } from '@tendriller/kit/helpers/page-storage';
 import { untilLocalOpen } from '@tendriller/kit/helpers/page-element';
-import { createChronologView } from '@tendriller/kit/helpers/view-renderer';
-import { createTerminalWidget } from '@tendriller/kit/helpers/xterm-terminal';
-import { roomAgents } from '@tendriller/kit/helpers/room-agents';
-import { mountRoomChat, reviewedRoomFile } from '@tendriller/kit/helpers/room-chat';
 import { closeDesktopDock, mountDesktopDock } from './dock.mjs';
-import { desktopProcessViews } from './process-views.mjs';
 import { mountProcessScrubber } from './scrubber.mjs';
 import { renderDesktopInbox } from './inbox.mjs';
+import { mountDesktopShell } from './desktop-shell.mjs';
+import { createIcon, displayTitle, iconKey } from './desktop-icons.mjs';
 
 // Lazy-loaded heavy desktop modules (kept off the initial boot bundle until opened).
 let _pkgRegPromise = null;
@@ -30,8 +21,6 @@ let _workspaceAppsPromise = null;
 const loadWorkspaceApps = () => (_workspaceAppsPromise ??= import('./workspace-apps.mjs'));
 let _codeEditorPromise = null;
 const loadCodeEditor = () => (_codeEditorPromise ??= import('@tendriller/kit/helpers/code-editor'));
-let _agentStudioPromise = null;
-const loadAgentStudio = () => (_agentStudioPromise ??= import('./agent-studio.mjs'));
 let _forksViewPromise = null;
 const loadForksView = () => (_forksViewPromise ??= import('@tendriller/kit/helpers/forks-view'));
 
@@ -83,34 +72,64 @@ const bytesToBase64 = bytes => {
 };
 
 mountAppearance();
+mountDesktopShell();
+requestAnimationFrame(() => requestAnimationFrame(() => performance.mark('desktop.shell-visible')));
 const boot = async () => {
-  const configuration = await loadPublicConfiguration({ url: new URL('./configuration.json', import.meta.url) });
   await untilLocalOpen();
-  const key = /\/s\/([a-z0-9]+)\//.exec(location.pathname)?.[1] ?? null;
-  const signInUrl = configuration.serviceOrigin && configuration.pageId
-    ? new URL(`/auth/page?tendril=${encodeURIComponent(configuration.pageId)}${key ? `&key=${key}&host=${encodeURIComponent(location.hostname)}` : '&bare=1'}`, configuration.serviceOrigin).href : null;
-
-  const profileId = browserProfileId(configuration.applicationId);
-  const attachment = await openBrowserOwner({
-    workerUrl: new URL('./worker.mjs', import.meta.url),
-    profileId,
-    applicationId: configuration.applicationId,
-    configuration,
-    timeoutMs: 90_000,
-    onRetry: ({ delayMs }) => { $('status').textContent = `Reconnecting in ${Math.ceil(delayMs / 1000)}s…`; },
+  const status = $('status');
+  let session, os, configuration, signInUrl, processStorage;
+  let roomProcessPermissions, submitProcessWindow, shellObservation, shellQuote, createTerminalWidget, createChronologView, mountTuiBody, mountCanvasBody, mountViewBody;
+  let gui, live, roomAgent, launchRoomPackage, syncRoomChat = () => {};
+  let workspaceReady = false;
+  const startup = new Map();
+  const applicationId = globalThis.__TENDRIL__?.application?.id;
+  const index = desktopIndex(/^[a-f0-9]{64}$/.test(applicationId ?? '') ?
+    openPageStorage({profileId:browserProfileId(applicationId)}).storage : null);
+  const lastWindows = index.read();
+  let restoreFocus;
+  const configurationReady = loadPublicConfiguration({
+    url: new URL('./configuration.json', import.meta.url),
+    notice: null,
+    onRetry: ({delayMs}) => showOpening(`retry in ${Math.ceil(delayMs / 1000)}s`),
   });
-  const session = attachment.session;
-  const processStorage = openPageStorage({ profileId });
-  const rebasing=rebasePreference($('rebase-mode'),$('rebase-help'),processStorage.storage,
-    configuration.applicationId,configuration.params?.demoMode===true);
+  const queuedControls = new Set([
+    'launch-demo', 'deck-launch-demo', 'open-local-shell', 'deck-open-shell', 'open-js-repl',
+    'open-py-repl', 'open-pi', 'open-canvas', 'open-life', 'open-data', 'open-tui', 'open-tui-edit',
+    'open-files', 'open-connect-agent',
+    'open-connect-agent-side', 'open-markdown', 'open-sqlite', 'open-git', 'open-forks',
+  ]);
+  let opening = 'connecting to workspace';
+  let failed = false;
+  function showOpening(next = opening) {
+    opening = next;
+    const queued = startup.size ? ` · ${startup.size} queued` : '';
+    status.textContent = 'Private desktop · ' + opening + queued;
+    $('room-pill').textContent = (failed ? 'Workspace unavailable' : 'Connecting…') + queued;
+  }
+  function queueLaunch(event) {
+    const button = event.target.closest?.('button');
+    if (!queuedControls.has(button?.id)) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (failed) return;
+    if (button.id === 'launch-demo' || button.id === 'deck-launch-demo') {
+      $('computer-section').scrollIntoView({block: 'start'});
+    }
+    const aliases = { 'deck-launch-demo': 'launch-demo', 'deck-open-shell': 'open-local-shell',
+      'open-connect-agent-side': 'open-connect-agent' };
+    startup.set(aliases[button.id] || button.id, button);
+    showOpening();
+  }
+  document.addEventListener('click', queueLaunch, true);
+  showOpening();
   const tabId = crypto.randomUUID().slice(0, 8);
   let names = null;
   let administrator = false;
   let publicWorkspace = false;
   let anonymousWrite = false;
-  let member = Boolean(session.status?.canAuthor);
+  let member = false;
   let snapshot = {
-    wm: { appRevision: 1, windows: {}, list: [], apps: {}, proposals: {}, proposalList: [] },
+    wm: { windows: {}, list: [], apps: {} },
     os: null,
     procs: {},
     chat: null,
@@ -118,19 +137,8 @@ const boot = async () => {
     sudo: [],
   };
   const signedIn = () => member || Boolean(names?.signedIn);
-  const canWrite = () => signedIn() ? (member || names?.mode === 'guest' || anonymousWrite) : anonymousWrite;
+  const canWrite = () => workspaceReady && (signedIn() ? (member || names?.mode === 'guest' || anonymousWrite) : anonymousWrite);
   const shortWho = () => (names?.name || names?.account || (anonymousWrite ? `guest-${tabId.slice(0, 4)}` : tabId)).slice(0, 14);
-
-  // Unified bidirectional Tendriller <-> chronolog-os bridge
-  const os = createOsBridge(session, {
-    topic: OS_TOPIC,
-    procTopic: PROCS_TOPIC,
-    vfsTopic: 'vfs',
-    writeTopics: ['mail', 'sudo'],
-    domain: 'os',
-    actorId: tabId,
-    actorLabel: shortWho(),
-  });
 
   // Per-client ephemeral windows & zero-sign-in local sandbox procs (0 log writes!)
   const localWindows = new Map();
@@ -274,8 +282,6 @@ const boot = async () => {
   const refreshFor = win => (win?.isLocal ? Promise.resolve() : refreshProc(win));
 
   const desktop = $('desktop');
-  const winListEl = $('win-list');
-  const winCountEl = $('win-count');
   const presenceEl = $('presence-list');
   const inboxEl = $('inbox-list');
   const inboxCountEl = $('inbox-count');
@@ -290,7 +296,7 @@ const boot = async () => {
       view.query('db', null).catch(() => null),
       view.query('os/journals',null),
     ]);
-    const wm = wmRaw ?? { appRevision: 1, windows: {}, list: [], apps: {}, proposals: {}, proposalList: [] };
+    const wm = wmRaw ?? { windows: {}, list: [], apps: {} };
     const allMail = Array.isArray(mail?.messages) ? mail.messages : [];
     const roomChat = allMail.filter(m => m.to === 'room').slice(-300);
     const inboxMail = allMail.filter(m => m.to !== 'room').slice(-16).reverse();
@@ -310,13 +316,11 @@ const boot = async () => {
         await live.refresh();
       },
     });
-    if ((snapshot.mail.length > 0 || snapshot.sudo.length > 0) && $('room-drawer')) {
-      $('room-drawer').open = true;
-    }
   };
 
   const command = (topic, name, args) => ({ topic, command: name, input: { command: name, arguments: args } });
   async function submitShared(updates) {
+    if (!workspaceReady) throw Error('The shared workspace is still opening.');
     const op = await session.submit({ domain: 'os', attest: true, updates });
     const done = await op.materialized();
     if (done.outcome !== 'accepted') throw new Error(done.rejectionCode ?? 'Shared update refused.');
@@ -324,11 +328,13 @@ const boot = async () => {
   }
 
   async function submitProcAndWindow(procCmd, windowArgs) {
+    if (!workspaceReady) throw Error('The shared workspace is still opening.');
     await submitProcessWindow(session, procCmd, windowArgs, `proc.${procCmd.command}.${windowArgs.pid}`);
     await live.refresh();
   }
 
   async function wmCommand(name, args) {
+    if (!workspaceReady) throw Error('The shared workspace is still opening.');
     const op = await session.command(name, args, { operationId: `wm.${name}.${crypto.randomUUID()}` });
     const done = await op.materialized();
     if (done.outcome !== 'accepted') throw new Error(done.rejectionCode ?? 'wm_refused');
@@ -364,19 +370,54 @@ const boot = async () => {
     await live.refresh();
   }
 
+  // Every window has one Fork action in its title bar. It copies what the window shows:
+  // the latest state, or the step selected in its history. Apps with their own
+  // timeline (GUI apps, simulations) report that point through setFork.
+  const forkSources = new Map();
+  const historicalSteps = new Map();
+  function renderFork(win) {
+    const entry = mounted.get(win.id);
+    const button = entry?.forkBtn;
+    if (!button || button.dataset.busy) return;
+    let source = forkSources.get(win.id);
+    if (!source && win.pid) {
+      const step = historicalSteps.get(win.id) ?? null;
+      const root = step ? step.checkpointRoot : procOf(win)?.checkpointRoot;
+      source = {
+        label: step ? `Fork step ${step.step}` : 'Fork',
+        title: step ? `Open an independent copy from step ${step.step}` : 'Open an independent copy of this app as it is now',
+        enabled: (win.isLocal || canWrite()) && Boolean(root),
+        run: () => forkProcWindow(win, step),
+      };
+    }
+    button.hidden = !source;
+    if (!source) return;
+    button.textContent = source.label;
+    button.title = source.title ?? '';
+    button.disabled = !source.enabled;
+    entry.forkRun = source.run;
+  }
+  const forkSetter = win => source => {
+    if (source) forkSources.set(win.id, source); else forkSources.delete(win.id);
+    renderFork(win);
+  };
+
   const scrubberFor = (win, body, render) => mountProcessScrubber(body, {
-    render, forkAt: entry => forkProcWindow(win, entry), canFork: () => win.isLocal || canWrite(), onError: reportError,
+    render,
+    onSelect: step => {
+      if (step) historicalSteps.set(win.id, step); else historicalSteps.delete(win.id);
+      renderFork(win);
+    },
   });
 
   const previewProvisional = params => session.extensions.call('sandbox.previewProvisional', [{ domain: 'os', ...params }]);
   const resolveConflict = params => session.extensions.call('sandbox.resolveConflict', [{ domain: 'os', ...params }]);
 
   const simulateSubmission = (mode, submission) => session.extensions.call('sandbox.simulate', [{ domain: 'os', mode, ...submission }]);
-  const trials = replayLab({session,processStorage,procOf,canWrite});
-  const { mountTuiBody, mountCanvasBody, mountViewBody } = desktopProcessViews({
-    trials, allowOrdered:rebasing.enabled,
-    session, pageId: configuration.pageId, tabId, shortWho, canWrite, isFocused: id => localFocusedId === id,
-    procOf, jobFor, refreshFor, scrubberFor, previewProvisional, resolveConflict, simulateSubmission, processStorage,
+  const trials = replayLab({
+    get session() { return session; },
+    get processStorage() { return processStorage; },
+    procOf, canWrite,
   });
 
   function normalizeMountPath(base, rawTarget) {
@@ -408,12 +449,11 @@ const boot = async () => {
   let signalPeers = [];
   let observed = false, expiry;
   const knownPresenceIds = new Set();
-  const presenceChannel = typeof BroadcastChannel === 'function'
-    ? new BroadcastChannel(`chronolog-os-presence:${configuration.pageId || configuration.applicationId || 'desktop'}`)
-    : null;
+  let presenceChannel;
   let lastPresenceReplyAt = 0;
 
   function announceSelf(phase = 'online', { path = localFocusedId, summary = '' } = {}) {
+    if (!workspaceReady) return;
     const label = shortWho();
     os.presence.announce(phase, { label, path, summary });
     try {
@@ -490,60 +530,62 @@ const boot = async () => {
     }
   };
 
-  if (presenceChannel) {
-    presenceChannel.onmessage = event => {
-      const msg = event.data;
-      if (!msg || typeof msg.from !== 'string' || msg.from === tabId) return;
-      if (msg.phase === 'offline') {
-        sameProfilePeers.delete(msg.from);
-        knownPresenceIds.delete(msg.from);
-      } else {
-        sameProfilePeers.set(msg.from, { ...msg, receivedAt: Date.now() });
-        replyIfNewPeers([msg]);
+  function startPresence() {
+    if (presenceChannel) {
+      presenceChannel.onmessage = event => {
+        const msg = event.data;
+        if (!msg || typeof msg.from !== 'string' || msg.from === tabId) return;
+        if (msg.phase === 'offline') {
+          sameProfilePeers.delete(msg.from);
+          knownPresenceIds.delete(msg.from);
+        } else {
+          sameProfilePeers.set(msg.from, { ...msg, receivedAt: Date.now() });
+          replyIfNewPeers([msg]);
+        }
+        countPeers();
+      };
+    }
+
+    // Live human & agent presence via os.presence (session.signals — 0 log facts!)
+    os.presence.subscribe(peers => {
+      signalPeers = peers.filter(p => p.from !== tabId || p.kind === 'agent');
+      for (const id of [...knownPresenceIds]) {
+        if (!signalPeers.some(p => p.from === id) && !sameProfilePeers.has(id)) knownPresenceIds.delete(id);
       }
+      replyIfNewPeers(signalPeers);
       countPeers();
-    };
-  }
-
-  // Live human & agent presence via os.presence (session.signals — 0 log facts!)
-  os.presence.subscribe(peers => {
-    signalPeers = peers.filter(p => p.from !== tabId || p.kind === 'agent');
-    for (const id of [...knownPresenceIds]) {
-      if (!signalPeers.some(p => p.from === id) && !sameProfilePeers.has(id)) knownPresenceIds.delete(id);
-    }
-    replyIfNewPeers(signalPeers);
-    countPeers();
-    if (followPeers) {
-      const latestFocus = [...signalPeers]
-        .filter(p => p.phase === 'focused' && p.path)
-        .sort((a, b) => (b.receivedAt ?? 0) - (a.receivedAt ?? 0))[0];
-      if (latestFocus?.path && localFocusedId !== latestFocus.path) {
-        localFocusedId = latestFocus.path;
-        syncWindows();
+      if (followPeers) {
+        const latestFocus = [...signalPeers]
+          .filter(p => p.phase === 'focused' && p.path)
+          .sort((a, b) => (b.receivedAt ?? 0) - (a.receivedAt ?? 0))[0];
+        if (latestFocus?.path && localFocusedId !== latestFocus.path) {
+          localFocusedId = latestFocus.path;
+          syncWindows();
+        }
       }
-    }
-  }, { ttlMs: 100_000 });
+    }, { ttlMs: 100_000 });
 
-  // Announce presence immediately on boot, heartbeat only while visible peers are around, and clean up on close.
-  announceSelf('online', { summary: 'in workspace' });
-  const presenceHeartbeat = setInterval(() => {
-    if ((signalPeers.some(p => p.phase !== 'offline') || sameProfilePeers.size > 0) && document.visibilityState !== 'hidden') {
-      announceSelf('online', { summary: 'in workspace' });
-    }
-  }, 45_000);
-  window.addEventListener('focus', () => announceSelf('online', { summary: 'in workspace' }));
-  let offlineSent = false;
-  const sendOfflineOnce = () => {
-    if (offlineSent) return;
-    offlineSent = true;
-    clearInterval(presenceHeartbeat);
-    announceSelf('offline');
-    presenceChannel?.close?.();
-  };
-  // Fire on beforeunload and in capture phase of pagehide so the signal reaches the worker
-  // BEFORE connectTabWorkerOwner's bubble-phase `pagehide: 'retire'` closes the worker port.
-  window.addEventListener('beforeunload', sendOfflineOnce);
-  window.addEventListener('pagehide', sendOfflineOnce, { capture: true });
+    // Announce presence immediately on boot, heartbeat only while visible peers are around, and clean up on close.
+    announceSelf('online', { summary: 'in workspace' });
+    const presenceHeartbeat = setInterval(() => {
+      if ((signalPeers.some(p => p.phase !== 'offline') || sameProfilePeers.size > 0) && document.visibilityState !== 'hidden') {
+        announceSelf('online', { summary: 'in workspace' });
+      }
+    }, 45_000);
+    window.addEventListener('focus', () => announceSelf('online', { summary: 'in workspace' }));
+    let offlineSent = false;
+    const sendOfflineOnce = () => {
+      if (offlineSent) return;
+      offlineSent = true;
+      clearInterval(presenceHeartbeat);
+      announceSelf('offline');
+      presenceChannel?.close?.();
+    };
+    // Fire on beforeunload and in capture phase of pagehide so the signal reaches the worker
+    // BEFORE connectTabWorkerOwner's bubble-phase `pagehide: 'retire'` closes the worker port.
+    window.addEventListener('beforeunload', sendOfflineOnce);
+    window.addEventListener('pagehide', sendOfflineOnce, { capture: true });
+  }
 
   function activeWindowId(all) {
     if (localFocusedId && all.some(w => w.id === localFocusedId)) return localFocusedId;
@@ -1266,14 +1308,12 @@ const boot = async () => {
 
     desktop.classList.toggle('layout-focus', layout === 'focus' || narrowViewport);
     desktop.classList.toggle('layout-single', visibleIds.size <= 1);
-    $('layout-toggle').textContent = layout === 'focus' ? 'Layout: Focus' : 'Layout: Split';
     if ($('follow-toggle')) $('follow-toggle').textContent = followPeers ? 'Follow: On' : 'Follow: Off';
     $('empty-hint').hidden = all.length > 0 && !forceTour;
     if ($('close-tour')) $('close-tour').hidden = true;
-    winCountEl.textContent = String(all.length);
     if ($('workspace-inspector').open) renderInspector(all.find(w => w.id === focused));
 
-    const navSig = `${focused ?? ''}|${stageOrder.join(',')}|${all.map(w => `${w.id}:${w.isLocal ? 'L' : 'S'}:${w.title}`).join('\n')}`;
+    const navSig = `${workspaceReady}:${focused ?? ''}|${stageOrder.join(',')}|${all.map(w => `${w.id}:${w.isLocal ? 'L' : 'S'}:${w.title}`).join('\n')}`;
     if (navSig !== lastNavSig) {
       lastNavSig = navSig;
       const tabBar = $('window-tabs');
@@ -1281,8 +1321,22 @@ const boot = async () => {
         if (!all.length) {
           const empty = document.createElement('span');
           empty.className = 'wtab-empty';
-          empty.textContent = 'No windows open yet — pick an app or click Enter Live Computer';
-          tabBar.replaceChildren(empty);
+          empty.textContent = 'No open windows';
+          if (!workspaceReady && lastWindows.length) {
+            empty.textContent = 'Last session · reconnecting';
+            tabBar.replaceChildren(empty,...lastWindows.map(({id,label}) => {
+              const button = document.createElement('button');
+              button.type = 'button';
+              button.className = 'wtab';
+              button.textContent = label;
+              button.title = 'Focus when the room connects';
+              button.onclick = () => {
+                restoreFocus = id;
+                for (const tab of tabBar.querySelectorAll('button')) tab.classList.toggle('active',tab===button);
+              };
+              return button;
+            }));
+          } else tabBar.replaceChildren(empty);
         } else {
           tabBar.replaceChildren(...all.map(win => {
             const tab = document.createElement('button');
@@ -1308,30 +1362,15 @@ const boot = async () => {
                 placeWindowIntoSlot(src, win.id);
               }
             };
-            const dot = document.createElement('span');
-            dot.className = `wtab-dot ${win.isLocal ? 'local' : 'shared'}`;
             const label = document.createElement('span');
-            label.textContent = win.title;
-            tab.append(dot, label);
+            label.textContent = displayTitle(win);
+            tab.title = `${displayTitle(win)} · ${win.isLocal ? 'Private' : 'Shared'}`;
+            tab.append(createIcon(iconKey(win), label.textContent), label);
             tab.onclick = () => focusAnyWindow(win);
             return tab;
           }));
         }
       }
-      winListEl.replaceChildren(...all.map(win => {
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = `win-nav-item ${win.isLocal ? 'local' : 'shared'}${win.id === focused ? ' active' : ''}`;
-        btn.dataset.navWinId = win.id;
-        const dot = document.createElement('span');
-        dot.className = `win-nav-dot ${win.isLocal ? 'local' : 'shared'}`;
-        const label = document.createElement('span');
-        label.className = 'win-nav-label';
-        label.textContent = win.title;
-        btn.append(dot, label);
-        btn.onclick = () => focusAnyWindow(win);
-        return btn;
-      }));
     }
 
     for (const [id, entry] of mounted.entries()) {
@@ -1363,7 +1402,7 @@ const boot = async () => {
         const titlebar = document.createElement('div');
         titlebar.className = 'wm-titlebar';
         titlebar.draggable = true;
-        titlebar.title = 'Drag onto another pane to swap · double-click to maximize';
+        titlebar.title = 'Drag onto the other pane to swap · double-click to maximize';
         titlebar.ondragstart = ev => {
           if (ev.target.closest('button')) { ev.preventDefault(); return; }
           dragWinId = win.id;
@@ -1393,10 +1432,14 @@ const boot = async () => {
         });
         const titleSpan = document.createElement('span');
         titleSpan.className = 'wm-title';
-        titleSpan.textContent = win.title;
+        titleSpan.textContent = displayTitle(win);
+        // Workspace tools are local windows over the shared drive: no scope tag.
+        const tool = ['sqlite-studio', 'connect-agent', 'markdown-studio', 'git-viewer', 'file-explorer', 'forks-gallery', 'procs'].includes(win.kind);
         const badge = document.createElement('span');
         badge.className = `wm-badge ${win.isLocal ? 'local' : 'shared'}`;
-        badge.textContent = win.isLocal && win.kind === 'local-app' ? 'Local app' : win.isLocal && !['sqlite-studio', 'agent-studio', 'markdown-studio', 'git-viewer', 'file-explorer', 'packages', 'forks-gallery', 'procs'].includes(win.kind) ? 'Private Sandbox' : 'Shared Workspace';
+        badge.textContent = win.isLocal ? 'Private' : 'Shared';
+        badge.title = win.isLocal ? 'Only you can see this window' : 'Everyone in the workspace sees this window';
+        badge.hidden = tool;
 
         const syncPill = document.createElement('button');
         syncPill.type = 'button';
@@ -1421,7 +1464,7 @@ const boot = async () => {
         let shareBtn = null;
         let forkBtn = null;
         let forkNotice = null;
-        if (win.pid) {
+        if (!tool) {
           forkNotice = document.createElement('p');
           forkNotice.className = 'cterm-meta pane-row';
           forkNotice.dataset.processForkStatus = '';
@@ -1430,27 +1473,34 @@ const boot = async () => {
           forkNotice.hidden = true;
           forkBtn = document.createElement('button');
           forkBtn.type = 'button';
-          forkBtn.textContent = 'Split App';
+          forkBtn.textContent = 'Fork';
           forkBtn.dataset.action = 'fork';
-          forkBtn.title = 'Open a separate copy of this running app';
+          forkBtn.hidden = true;
           forkBtn.onclick = async () => {
+            const run = mounted.get(win.id)?.forkRun;
+            if (!run) return;
             forkNotice.hidden = true;
+            forkBtn.disabled = true;
+            forkBtn.dataset.busy = '1';
             try {
-              await forkProcWindow(win);
+              await run();
             } catch (error) {
               const reason = error?.message ?? String(error);
               forkNotice.textContent = reason.includes('proc:fork_denied')
-                ? 'Ask the page owner for writer access to split this app.'
+                ? 'Ask the page owner for writer access to fork this app.'
                 : reason;
               forkNotice.hidden = false;
+            } finally {
+              delete forkBtn.dataset.busy;
+              renderFork(win);
             }
           };
-          if (win.isLocal) {
+          if (win.isLocal && win.pid) {
             shareBtn = document.createElement('button');
             shareBtn.type = 'button';
             shareBtn.className = 'primary';
-            shareBtn.textContent = 'Share App';
-            shareBtn.title = 'Copy this app into the Shared Workspace so room writers can control it';
+            shareBtn.textContent = 'Share';
+            shareBtn.title = 'Copy this app into the shared workspace so others can use it';
             shareBtn.dataset.action = 'share';
             shareBtn.onclick = async () => {
               shareBtn.disabled = true;
@@ -1460,27 +1510,11 @@ const boot = async () => {
             };
           }
         }
-        const wideBtn = document.createElement('button');
-        wideBtn.type = 'button';
-        wideBtn.textContent = '↔';
-        wideBtn.dataset.action = 'wide';
-        wideBtn.title = 'Expand window across full width (or restore)';
-        wideBtn.onclick = () => {
-          localFocusedId = win.id;
-          if (localLayout === 'focus') {
-            localLayout = 'grid';
-            el.classList.add('wide');
-          } else {
-            el.classList.toggle('wide');
-          }
-          syncWindows();
-          requestAnimationFrame(() => mounted.get(win.id)?.controller?.fit?.());
-        };
         const maxBtn = document.createElement('button');
         maxBtn.type = 'button';
-        maxBtn.textContent = '⤢';
         maxBtn.dataset.action = 'maximize';
-        maxBtn.title = 'Maximize window to fill the computer deck (or restore split view)';
+        maxBtn.title = 'Maximize';
+        maxBtn.setAttribute('aria-label', 'Maximize');
         const toggleMaximize = () => {
           localFocusedId = win.id;
           localLayout = localLayout === 'focus' ? 'grid' : 'focus';
@@ -1496,16 +1530,26 @@ const boot = async () => {
         closeBtn.type = 'button';
         closeBtn.textContent = '×';
         closeBtn.dataset.action = 'close';
+        closeBtn.setAttribute('aria-label', 'Close window');
         closeBtn.onclick = async () => {
-          try { await mounted.get(win.id)?.controller?.flush?.({ requireReceipt: true }); }
-          catch(error){ reportError(error);return; }
-          if (win.isLocal) {
-            localWindows.delete(win.id);
-            if (localFocusedId === win.id) localFocusedId = null;
+          entry.closing = true;
+          closeBtn.disabled = true;
+          closeBtn.textContent = '…';
+          closeBtn.title = 'Waiting for saves before closing';
+          try {
+            await mounted.get(win.id)?.controller?.flush?.({ requireReceipt: true });
+            if (win.isLocal) {
+              localWindows.delete(win.id);
+              if (localFocusedId === win.id) localFocusedId = null;
+              renderStatus();
+            } else {
+              await wmCommand('closeWindow', { id: win.id });
+            }
+          } catch (error) { reportError(error); }
+          finally {
+            entry.closing = false;
+            closeBtn.textContent = '×';
             syncWindows();
-            renderStatus();
-          } else {
-            void wmCommand('closeWindow', { id: win.id }).catch(reportError);
           }
         };
 
@@ -1514,9 +1558,11 @@ const boot = async () => {
         evidenceButton.type='button';
         evidenceButton.dataset.action='evidence';
         evidenceButton.title='Inspect replay evidence';
-        evidenceButton.textContent='Evidence';
+        evidenceButton.setAttribute('aria-label','Evidence');
+        // Only replayable apps collect comparisons.
+        evidenceButton.hidden=!(win.kind==='gui'||win.kind==='local-app'||win.pkg);
         evidenceButton.onclick=()=>lab.open();
-        titlebar.append(titleSpan, badge, syncPill, evidenceButton, ...(shareBtn ? [shareBtn] : []), ...(forkBtn ? [forkBtn] : []), wideBtn, maxBtn, closeBtn);
+        titlebar.append(createIcon(iconKey(win), displayTitle(win)), titleSpan, badge, syncPill, evidenceButton, ...(shareBtn ? [shareBtn] : []), ...(forkBtn ? [forkBtn] : []), maxBtn, closeBtn);
         const body = document.createElement('div');
         body.className = 'wm-body';
         el.append(titlebar, body);
@@ -1525,10 +1571,10 @@ const boot = async () => {
         let controller;
         if (win.kind === 'gui') {
           el.dataset.sharedApp = win.appName;
-          controller = gui.mount(body,win,onSyncStatus);
+          controller = gui.mount(body,win,onSyncStatus,forkSetter(win));
         } else if (win.isLocal && win.kind === 'local-app') {
           el.dataset.localApp = win.app.id;
-          controller = mountLocalApp(body, {...win,lab}, () => {
+          controller = mountLocalApp(body, {...win,lab,setFork:forkSetter(win)}, () => {
             if (localFocusedId !== win.id) focusAnyWindow(win);
           }, machine.schedule);
         }
@@ -1544,24 +1590,18 @@ const boot = async () => {
           const panel = mountPageForks({ root: pad, session, configuration });
           return { update() {}, destroy() { panel.close(); } };
         }, 'Loading Remix & Forks…');
-        else if (win.kind === 'agent-studio') controller = mountLazyController(body, async () => {
-          const { createAgentStudio } = await loadAgentStudio();
-          return createAgentStudio(body, {
-            os,
-            wmCommand,
-            getSnapshot: () => snapshot,
-            shortWho,
-            onRefresh: () => live.refresh(),
-            onOpenFile: path => void openFileInWorkspace(path),
-            configuration,
-            isAdmin: () => administrator,
-            initialTab: win.initialTab || 'agent',
-            roomAgent,
+        else if (win.kind === 'connect-agent') controller = mountLazyController(body, async () => {
+          const { createAgentConnectGuide } = await import('@tendriller/kit/helpers/agent-connect');
+          const pad = document.createElement('div');
+          pad.className = 'connect-pane';
+          const guide = createAgentConnectGuide({ document, roomAgent,
             onOpenChat: () => window.tendril?.chat?.open(),
             onLaunchPi: () => $('open-pi')?.click(),
-            onOpenForks: () => $('open-forks')?.click(),
-          });
-        }, 'Loading Agent Studio…');
+            onOpenForks: () => $('open-forks')?.click() });
+          pad.append(guide.element);
+          body.replaceChildren(pad);
+          return { update: () => guide.update(), destroy: () => guide.destroy() };
+        }, 'Loading…');
         else if (win.kind === 'sqlite-studio') controller = mountLazyController(body, async () => {
           const { createSqliteStudio } = await loadWorkspaceApps();
           const studio = createSqliteStudio(body, { session, canWrite });
@@ -1571,32 +1611,6 @@ const boot = async () => {
           const { createGitViewer } = await loadWorkspaceApps();
           return createGitViewer(body, { os });
         }, 'Loading Git History…');
-        else if (win.kind === 'packages') controller = mountLazyController(body, async () => {
-          const { createPackageManager } = await loadWorkspaceApps();
-          return createPackageManager(body, {
-            os,
-            session,
-            wmCommand,
-            getSnapshot: () => snapshot,
-            canWrite,
-            onOpenFile: path => void openFileInWorkspace(path),
-            onLaunchRoomApp: pkg => {
-              if (!pkg?.id) return;
-              void launchRoomPackage(pkg).catch(reportError);
-            },
-            onRunCommand: cmd => {
-              const id = `local-sh-${crypto.randomUUID().slice(0, 6)}`;
-              openLocalWorkspaceApp(id, 'Private Shell', 'terminal');
-              setTimeout(() => mounted.get(id)?.controller?.runCommand?.(cmd), 120);
-            },
-            onLaunchApp: (name, kind) => void launchProcApp(name, {
-              kind,
-              ...(kind === 'tui' ? { tty: { cols: 72, rows: 16, raw: true } } : {}),
-              ...(name === 'pi' ? { args: ['pi', '/mnt/shared'] } : {}),
-              ...(name === 'kilo' ? { args: ['kilo', '/mnt/shared/notes.txt'] } : {}),
-            }),
-          });
-        }, 'Loading Packages & Build Studio…');
         else if (win.kind === 'file-explorer') controller = mountLazyController(body, async () => {
           const { createFileExplorer } = await loadWorkspaceApps();
           return createFileExplorer(body, {
@@ -1629,7 +1643,7 @@ const boot = async () => {
         else controller = mountProcsBody(body);
 
         if (forkNotice) body.prepend(forkNotice);
-        entry = { el, lab, titleSpan, controller, shareBtn, forkBtn, wideBtn, maxBtn };
+        entry = { el, lab, titleSpan, controller, shareBtn, forkBtn, maxBtn, closeBtn };
         mounted.set(win.id, entry);
       }
 
@@ -1646,16 +1660,26 @@ const boot = async () => {
       if (wasHidden && !shouldHide) {
         requestAnimationFrame(() => entry.controller.fit?.());
       }
-      if (entry.maxBtn) {
-        entry.maxBtn.textContent = layout === 'focus' ? '⤡' : '⤢';
-        entry.maxBtn.title = layout === 'focus' ? 'Restore split layout' : 'Maximize window to fill the computer deck';
+      if (!entry.closing) {
+        const restricted = !win.isLocal && !administrator && (win.pinned ||
+          (win.owner && win.owner !== (names?.account || session?.publicKeyHex)));
+        entry.closeBtn.disabled = Boolean(restricted);
+        entry.closeBtn.title = restricted
+          ? (win.pinned ? 'Only a room administrator can close a pinned window'
+            : 'Only the person who opened this window or a room administrator can close it')
+          : win.isLocal ? 'Close window' : 'Close shared window for everyone';
+        entry.closeBtn.setAttribute('aria-label', entry.closeBtn.title);
       }
-      if (entry.wideBtn) entry.wideBtn.hidden = layout === 'focus' || narrowViewport;
-      entry.titleSpan.textContent = win.title;
+      if (entry.maxBtn) {
+        entry.maxBtn.dataset.state = layout === 'focus' ? 'restore' : 'max';
+        entry.maxBtn.title = layout === 'focus' ? 'Restore side-by-side tiles' : 'Maximize';
+        entry.maxBtn.setAttribute('aria-label', entry.maxBtn.title);
+      }
+      entry.titleSpan.textContent = displayTitle(win);
       const proc = procOf(win);
       if (entry.shareBtn) entry.shareBtn.hidden = !publicWorkspace || !canWrite() || !proc?.checkpointRoot ||
         Boolean(proc.httpRequest || (proc.frame?.format === 'chronolog-virtual-http/v1' && proc.frame.request));
-      if (entry.forkBtn) entry.forkBtn.disabled = (!win.isLocal && !canWrite()) || !proc?.checkpointRoot;
+      renderFork(win);
       entry.controller.update?.(win);
     }
     renderInspector(all.find(w => w.id === focused));
@@ -1710,22 +1734,18 @@ const boot = async () => {
     if (roomPill) {
       if (canWrite()) {
         roomPill.className = '';
-        roomPill.textContent = anonymousWrite && !signedIn()
-          ? `● Open Shared Room · ${remotePeerCount + 1} active`
-          : `● Shared Room · ${remotePeerCount + 1} active`;
-      } else if (signInUrl) {
-        roomPill.className = 'local';
-        const a = document.createElement('a');
-        a.href = signInUrl; a.textContent = 'Sign in';
-        roomPill.replaceChildren('● Private Sandbox · ', a, ' to share');
+        roomPill.textContent = `● Shared · ${remotePeerCount + 1} online`;
+        roomPill.title = 'You can open shared windows in this workspace';
       } else {
         roomPill.className = 'local';
-        roomPill.textContent = '● Private Sandbox';
+        roomPill.textContent = '● Private sandbox';
+        roomPill.title = 'Windows you open stay in this browser';
       }
     }
   }
 
   function renderStatus() {
+    if (!workspaceReady) return;
     const statusEl = $('status');
     const signed = signedIn();
     const sandboxPill = $('sandbox-pill');
@@ -1733,17 +1753,13 @@ const boot = async () => {
     if (!canWrite() && !signed && signInUrl) {
       const a = document.createElement('a');
       a.href = signInUrl; a.textContent = 'Sign in'; a.style.color = 'var(--accent)';
-      statusEl.replaceChildren(a, ' to join the Shared Workspace');
+      statusEl.replaceChildren(a, ' to collaborate');
     } else if (!signed && anonymousWrite && signInUrl) {
-      const procCount = Object.keys(snapshot.procs ?? {}).length + Object.keys(localProcs).length;
-      const winCount = (snapshot.wm?.list?.length ?? 0) + localWindows.size;
       const a = document.createElement('a');
       a.href = signInUrl; a.textContent = 'Sign in'; a.style.color = 'var(--accent)';
-      statusEl.replaceChildren(`Open Guest · ${winCount} win · ${procCount} proc${procCount === 1 ? '' : 's'} · `, a);
+      statusEl.replaceChildren('Guest · ', a);
     } else {
-      const procCount = Object.keys(snapshot.procs ?? {}).length + Object.keys(localProcs).length;
-      const winCount = (snapshot.wm?.list?.length ?? 0) + localWindows.size;
-      statusEl.textContent = `${shortWho()} · ${winCount} win · ${procCount} proc${procCount === 1 ? '' : 's'}`;
+      statusEl.textContent = shortWho();
     }
     const apps = snapshot.wm?.apps ?? {};
     const bindAppBtn = (id, appName, optional = false) => {
@@ -1766,7 +1782,6 @@ const boot = async () => {
     bindAppBtn('open-pi', 'pi');
     for (const launch of document.querySelectorAll('[data-quick-exp="pi"]')) launch.disabled = $('open-pi').disabled;
 
-    $('open-studio').disabled = false;
     $('open-shared-shell').disabled = !canWrite();
     const scope = $('app-scope');
     scope.querySelector('[value=shared]').disabled = !canWrite();
@@ -1774,7 +1789,6 @@ const boot = async () => {
     syncScopeButtons();
     updateRoomPills();
     $('open-editor').disabled = !canWrite();
-    $('layout-toggle').disabled = false;
 
     const lockBtn = $('demo-lock-toggle');
     const resetBtn = $('demo-reset');
@@ -1837,6 +1851,7 @@ const boot = async () => {
     const id = `win-${pid}`;
     localFocusedId = id;
     try {
+      const admission = await session.extensions.call('admission.state', []);
       await submitProcAndWindow(
         command(PROCS_TOPIC, 'spawn', {
           pid,
@@ -1845,7 +1860,7 @@ const boot = async () => {
           ...(tty ? { tty } : {}),
           ...(args.length ? { args } : {}),
           halt: { mode: 'quantum', fuelPolicy: 'per-transition', maxFuel: 12_000_000, quantumFuel: 6_000_000 },
-          permissions: { compute: 'writers', deliver: 'writers', signal: 'writers', fork: 'writers' },
+          permissions: roomProcessPermissions(admission.guests),
           entry: '_start',
           wasi: true,
         }),
@@ -1936,34 +1951,11 @@ const boot = async () => {
     openLocalWorkspaceApp(id, `Preview · ${clean.split('/').pop()}`, 'markdown-studio', { path: clean });
   }
 
-  const gui = sharedGui({os,session,tabId,processStorage,trials,allowOrdered:rebasing.enabled,canWrite,admin:()=>administrator,command:wmCommand,setSeat:args=>wmCommand('setSeat',args),refresh:()=>live.refresh(),onPoint:machine.schedule,
-    page:configuration.pageId || configuration.applicationId,
-    resumeRecovery: record => localApps.resume(record),
-    focus:win=>{if (localFocusedId!==win.id) focusAnyWindow(win);},
-    open:async args=>{
-      forceTour=false;
-      localFocusedId=args.id;
-      if (args.source) localLayout='grid';
-      closeDesktopDock();
-      $('computer-section').scrollIntoView({block:'start'});
-      await wmCommand('openWindow',args);
-    },
-  });
-  async function launchRoomPackage(pkg) {
-    return progress(pkg.title, async report => {
-      report('Checking the program…');
-      await enablePackage(session,os,{...pkg,name:pkg.id},administrator);
-      report('Opening the window…');
-      return gui.launch(pkg);
-    });
-  }
-  renderPackages=packageShelf({os,session,launch:launchRoomPackage,command:wmCommand,admin:()=>administrator,
-    shared:()=>canWrite() && $('app-scope').value==='shared',packages:()=>snapshot.wm?.packages??{}});
-  $('package-install').onclick=()=>$('package-file').click();
+  // The host injects the page ID in the HTML, before the configuration or owner is needed.
+  const pageId = globalThis.__TENDRIL__?.id || configurationReady.then(value => value.pageId || value.applicationId);
   const localApps = connectLocalApps({progress,
     shared:()=>canWrite() && $('app-scope').value==='shared' ? gui : null,
-    mergeRecovery: record => gui.reconcileRecovery(record),
-    page: configuration.pageId || configuration.applicationId,
+    page: pageId,
     open(...args) {
       forceTour = false;
       if (args[3].branch?.recovery) localLayout = 'focus';
@@ -2035,65 +2027,27 @@ const boot = async () => {
     scheduleProcesses();
     if (document.visibilityState === 'hidden') flushAllProvisional();
   });
-  const roomAgent = roomAgents({ configuration, onChange(group) {
-    window.tendril?.chat?.setGroup?.(group);
-
-  } });
-  let cloudChecked = false;
-  const roomChat = mountRoomChat({
-    chat: window.tendril?.chat ?? null,
-    session,
-    submit: submitShared,
-    osTopic: OS_TOPIC,
-    mailTopic: 'mail',
-    roomTo: 'room',
-    title: 'Room Chat',
-    agents: roomAgent,
-    onConnectAgent() { window.tendril?.chat?.close();openConnectAgent(); },
-    createFile: reviewedRoomFile({session, submit: submitShared, canWrite}),
-    isSignedIn: signedIn,
-    signInUrl,
-    getMessages: () => snapshot.chat,
-    getPeerCount: () => remotePeerCount,
-    getPreferredHandle: () => names?.name || names?.account || 'member',
-    tabId,
-  });
-  const syncRoomChat = () => roomChat.sync();
-  const roomPageTitle = document.title;
-  const showRoomPings = ({ pingIds, group }) => {
-    const count = pingIds?.length ?? 0;
-    const label = count === 1 ? '1 ping' : count + ' pings';
-    const title = count ? '(' + label + ') ' + roomPageTitle : roomPageTitle;
-    if (document.title !== title) document.title = title;
-    $('hero-chat').textContent = count ? 'Room Chat · ' + label : 'Room Chat ↗';
-    $('room-chat-tag').textContent = count ? label : group?.cloud ? '@cloud' : group?.local ? '@local' : 'people';
-  };
-  if (window.tendril?.chat) {
-    $('hero-chat').setAttribute('aria-live', 'polite');
-    showRoomPings(window.tendril.chat.snapshot());
-    window.tendril.chat.onChange(showRoomPings);
-  }
-  for (const id of ['hero-chat','open-room-chat']) {
-    const trigger = $(id);
-    trigger.disabled = !window.tendril?.chat?.hasProvider;
-    trigger.onclick = () => { closeDesktopDock(); window.tendril?.chat?.open(); };
-  }
-
   function openConnectAgent() {
+    if (!workspaceReady) {
+      if (!failed) {
+        startup.set('open-connect-agent', $('open-connect-agent'));
+        showOpening();
+      }
+      return;
+    }
     forceTour = false;
     closeDesktopDock();
-    const existing = allWindows().find(w => w.kind === 'agent-studio');
+    const existing = allWindows().find(w => w.kind === 'connect-agent');
     if (existing) {
       localFocusedId = existing.id;
       syncWindows();
-      mounted.get(existing.id)?.controller?.selectTab?.('connect');
       revealWindow(existing.id);
       return;
     }
-    openLocalWorkspaceApp('local-agent-studio', 'Agent Studio · Connect Agent', 'agent-studio', { initialTab: 'connect' });
+    openLocalWorkspaceApp('local-connect-agent', 'Connect an agent', 'connect-agent');
   }
 
-  mountDesktopDock({ configuration, os, canWrite, launchProcApp, launchDemoWorkspace,
+  const dock = mountDesktopDock({ getOs: () => os, canWrite, launchProcApp, launchDemoWorkspace,
     wmCommand, openLocalWorkspaceApp, openFileInWorkspace, focusAnyWindow, syncWindows, reportError,
     openConnectAgent,
     getTour: () => forceTour, setTour: value => { forceTour = value; }, setFocused: id => { localFocusedId = id; },
@@ -2103,72 +2057,223 @@ const boot = async () => {
     toggleFollow: () => { followPeers = !followPeers; syncWindows(); },
   });
 
-  let sandboxWarmed = false;
-  const live = createLiveView(session, derive, {
-    onError(err) { $('status').textContent = `Sync error: ${err?.message ?? err}`; },
-  });
-  live.subscribe(snap => {
-    if (snap?.value) {
-      observeWriters(snapshot.wm,snap.value.wm);
-      snapshot = snap.value;
-      revision = snap.revision;
-      if (!sandboxWarmed && Object.keys(snapshot.wm?.apps ?? {}).length > 0) {
-        sandboxWarmed = true;
-        const casRefs = ['canvas-paint', 'life-sim']
-          .map(name => snapshot.wm?.apps?.[name]?.descriptorRef)
-          .filter(Boolean);
-        void session.extensions.call('sandbox.warm', [{ domain: 'os', casRefs }]).catch(() => {});
+  for (const id of queuedControls) {
+    const button = $(id);
+    if (button && !button.hidden) button.disabled = false;
+  }
+  for (const launch of document.querySelectorAll('[data-quick-exp="pi"]')) launch.disabled = false;
+  syncWindows();
+  performance.mark('desktop.interactive');
+  void warmLocalApp('fifteen');
+
+  try {
+    const [openedConfiguration, runtime] = await Promise.all([configurationReady, import('./desktop-session.mjs')]);
+    await untilLocalOpen();
+    configuration = openedConfiguration;
+    const key = /\/s\/([a-z0-9]+)\//.exec(location.pathname)?.[1] ?? null;
+    signInUrl = configuration.serviceOrigin && configuration.pageId
+      ? new URL(`/auth/page?tendril=${encodeURIComponent(configuration.pageId)}${key ? `&key=${key}&host=${encodeURIComponent(location.hostname)}` : '&bare=1'}`, configuration.serviceOrigin).href : null;
+    const profileId = browserProfileId(configuration.applicationId);
+    const {
+      openBrowserOwner, createOsBridge, createLiveView, desktopProcessViews,
+      packageShelf, enablePackage, sharedGui, roomAgents, mountRoomChat, reviewedRoomFile,
+    } = runtime;
+    const attachment = await openBrowserOwner({
+      workerUrl: new URL('./worker.mjs', import.meta.url),
+      profileId,
+      applicationId: configuration.applicationId,
+      configuration,
+      timeoutMs: 90_000,
+      onRetry: ({delayMs}) => showOpening(`retry in ${Math.ceil(delayMs / 1000)}s`),
+    });
+    await untilLocalOpen();
+    session = attachment.session;
+    ({roomProcessPermissions, submitProcessWindow, shellObservation, shellQuote, createTerminalWidget, createChronologView} = runtime);
+    processStorage = openPageStorage({profileId});
+    const rebasing = rebasePreference($('rebase-mode'), $('rebase-help'), processStorage.storage,
+      configuration.applicationId, configuration.params?.demoMode === true);
+    member = Boolean(session.status?.canAuthor);
+    os = createOsBridge(session, {
+      topic: OS_TOPIC, procTopic: PROCS_TOPIC, vfsTopic: 'vfs',
+      writeTopics: ['mail', 'sudo'], domain: 'os', actorId: tabId, actorLabel: shortWho(),
+    });
+    ({mountTuiBody, mountCanvasBody, mountViewBody} = desktopProcessViews({
+      trials, allowOrdered: rebasing.enabled,
+      session, pageId: configuration.pageId, tabId, shortWho, canWrite, isFocused: id => localFocusedId === id,
+      procOf, jobFor, refreshFor, scrubberFor, previewProvisional, resolveConflict, simulateSubmission, processStorage,
+    }));
+    gui = sharedGui({os,session,tabId,processStorage,trials,allowOrdered:rebasing.enabled,canWrite,admin:()=>administrator,command:wmCommand,setSeat:args=>wmCommand('setSeat',args),refresh:()=>live.refresh(),onPoint:machine.schedule,
+      page:configuration.pageId || configuration.applicationId,
+      resumeRecovery: record => localApps.resume(record),
+      focus:win=>{if (localFocusedId!==win.id) focusAnyWindow(win);},
+      open:async args=>{
+        forceTour=false;
+        localFocusedId=args.id;
+        if (args.source) localLayout='grid';
+        closeDesktopDock();
+        $('computer-section').scrollIntoView({block:'start'});
+        await wmCommand('openWindow',args);
+      },
+    });
+    launchRoomPackage = async pkg => {
+      return progress(pkg.title, async report => {
+        report('Checking the program…');
+        await enablePackage(session,os,{...pkg,name:pkg.id},administrator);
+        report('Opening the window…');
+        return gui.launch(pkg);
+      });
+    };
+    renderPackages=packageShelf({os,session,launch:launchRoomPackage,command:wmCommand,admin:()=>administrator,
+      shared:()=>canWrite() && $('app-scope').value==='shared',packages:()=>snapshot.wm?.packages??{}});
+    $('package-install').onclick=()=>$('package-file').click();
+    roomAgent = roomAgents({ configuration, onChange(group) {
+      window.tendril?.chat?.setGroup?.(group);
+
+    } });
+    let cloudChecked = false;
+    const roomChat = mountRoomChat({
+      chat: window.tendril?.chat ?? null,
+      session,
+      submit: submitShared,
+      osTopic: OS_TOPIC,
+      mailTopic: 'mail',
+      roomTo: 'room',
+      title: 'Room Chat',
+      agents: roomAgent,
+      onConnectAgent() { window.tendril?.chat?.close();openConnectAgent(); },
+      createFile: reviewedRoomFile({session, submit: submitShared, canWrite}),
+      isSignedIn: () => workspaceReady && signedIn(),
+      signInUrl,
+      getMessages: () => snapshot.chat,
+      getPeerCount: () => remotePeerCount,
+      getPreferredHandle: () => names?.name || names?.account || 'member',
+      tabId,
+    });
+    syncRoomChat = () => { if (workspaceReady) roomChat.sync(); };
+    const roomPageTitle = document.title;
+    const showRoomPings = ({ pingIds, group }) => {
+      const count = pingIds?.length ?? 0;
+      const label = count === 1 ? '1 ping' : count + ' pings';
+      const title = count ? '(' + label + ') ' + roomPageTitle : roomPageTitle;
+      if (document.title !== title) document.title = title;
+      $('room-chat-tag').textContent = count ? String(count) : '';
+    };
+    if (window.tendril?.chat) {
+      showRoomPings(window.tendril.chat.snapshot());
+      window.tendril.chat.onChange(showRoomPings);
+    }
+    $('open-room-chat').onclick = () => { closeDesktopDock(); window.tendril?.chat?.open(); };
+
+
+    let sandboxWarmed = false;
+    live = createLiveView({
+      onChange: listener => session.onChange(listener),
+      onStatus: listener => session.onStatus(listener),
+      readView: options => session.readView(workspaceReady ? options : { ...options, provisional: false }),
+    }, derive, {
+      onError(err) {
+        if (!workspaceReady) showOpening('workspace sync interrupted');
+        else status.textContent = `Sync error: ${err?.message ?? err}`;
+      },
+    });
+    live.subscribe(snap => {
+      if (snap?.value) {
+        observeWriters(snapshot.wm,snap.value.wm);
+        snapshot = snap.value;
+        revision = snap.revision;
+        index.record(snapshot.wm?.list);
+        if (!workspaceReady) {
+          workspaceReady = true;
+          if (!localWindows.size && restoreFocus && snapshot.wm?.list?.some(w=>w.id===restoreFocus))
+            localFocusedId = restoreFocus;
+          localApps.setMergeRecovery(record => gui.reconcileRecovery(record));
+          $('open-room-chat').disabled = !window.tendril?.chat?.hasProvider;
+          performance.mark('desktop.session-ready');
+          presenceChannel = typeof BroadcastChannel === 'function'
+            ? new BroadcastChannel(`chronolog-os-presence:${configuration.pageId || configuration.applicationId || 'desktop'}`)
+            : null;
+          startPresence();
+          dock.updateConfiguration(configuration);
+          document.removeEventListener('click', queueLaunch, true);
+          // Keep launches requested in the private shell private across handoff.
+          if (startup.size) {
+            scopeChosen = true;
+            autoDemoStarted = true;
+          }
+          const launches = [...startup.values()];
+          startup.clear();
+          queueMicrotask(() => {
+            for (const button of launches) {
+              if (button.disabled) reportError(Error('A queued app is unavailable on the current machine.'));
+              else button.click();
+            }
+          });
+        }
+        if (!sandboxWarmed && Object.keys(snapshot.wm?.apps ?? {}).length > 0) {
+          sandboxWarmed = true;
+          const casRefs = ['canvas-paint', 'life-sim']
+            .map(name => snapshot.wm?.apps?.[name]?.descriptorRef)
+            .filter(Boolean);
+          void session.extensions.call('sandbox.warm', [{ domain: 'os', casRefs }]).catch(() => {});
+        }
+        if (resolveInitialSnapshot && Object.keys(snapshot.wm?.apps ?? {}).length > 0) {
+          resolveInitialSnapshot();
+          resolveInitialSnapshot = null;
+        }
+        syncWindows();
+        renderInbox();
+        syncRoomChat();
+        renderStatus();
+        const wantAutoDemo = !['history','replay'].includes(demoKind) && (Boolean(configuration.params?.demoMode) || demoKind === '1');
+        if (wantAutoDemo && !autoDemoStarted && Object.keys(snapshot.wm?.apps ?? {}).length > 0 && (snapshot.wm?.list?.length ?? 0) === 0 && localWindows.size === 0) {
+          autoDemoStarted = true;
+          void launchDemoWorkspace();
+        }
       }
-      if (resolveInitialSnapshot && Object.keys(snapshot.wm?.apps ?? {}).length > 0) {
-        resolveInitialSnapshot();
-        resolveInitialSnapshot = null;
+    });
+
+    session.onStatus?.(st => {
+      member = Boolean(st?.canAuthor);
+      void refreshAccess();
+    });
+
+    let announcedLabel;
+    async function refreshAccess() {
+      const [pageName, admission] = await Promise.all(['name.state', 'admission.state'].map(method => session.extensions.call(method, []).catch(() => null)));
+      names = pageName;
+      administrator = Boolean(admission?.administrator);
+      rebasing.update(admission);
+      publicWorkspace = Boolean(admission?.canOpenAccess);
+      if (publicWorkspace && signedIn() && !cloudChecked) {
+        cloudChecked = true;
+        void roomAgent.checkCloud();
       }
+      anonymousWrite = admission?.access === 'write-anonymous' || admission?.guests?.who === 'anyone';
       syncWindows();
       renderInbox();
       syncRoomChat();
       renderStatus();
-      const wantAutoDemo = !['history','replay'].includes(demoKind) && (Boolean(configuration.params?.demoMode) || demoKind === '1');
-      if (wantAutoDemo && !autoDemoStarted && Object.keys(snapshot.wm?.apps ?? {}).length > 0 && (snapshot.wm?.list?.length ?? 0) === 0 && localWindows.size === 0) {
-        autoDemoStarted = true;
-        void launchDemoWorkspace();
+      if (announcedLabel !== shortWho()) {
+        announcedLabel = shortWho();
+        announceSelf('online', { summary: 'in workspace' });
       }
     }
-  });
-
-  session.onStatus?.(st => {
-    member = Boolean(st?.canAuthor);
+    window.addEventListener('online', () => { if (publicWorkspace && signedIn()) void roomAgent.checkCloud(); });
+    window.addEventListener('pagehide', () => { if (roomAgent.isPaired()) roomAgent.onDisconnect(); });
     void refreshAccess();
-  });
-
-  let announcedLabel;
-  async function refreshAccess() {
-    const [pageName, admission] = await Promise.all(['name.state', 'admission.state'].map(method => session.extensions.call(method, []).catch(() => null)));
-    names = pageName;
-    administrator = Boolean(admission?.administrator);
-    rebasing.update(admission);
-    publicWorkspace = Boolean(admission?.canOpenAccess);
-    if (publicWorkspace && signedIn() && !cloudChecked) {
-      cloudChecked = true;
-      void roomAgent.checkCloud();
-    }
-    anonymousWrite = admission?.access === 'write-anonymous' || admission?.guests?.who === 'anyone';
     syncWindows();
     renderInbox();
-    syncRoomChat();
     renderStatus();
-    if (announcedLabel !== shortWho()) {
-      announcedLabel = shortWho();
-      announceSelf('online', { summary: 'in workspace' });
-    }
+    await live.refresh();
+    if (resolveInitialSnapshot) { resolveInitialSnapshot(); resolveInitialSnapshot = null; }
+  } catch (error) {
+    if (workspaceReady) { reportError(error); return; }
+    failed = true;
+    const discarded = startup.size;
+    startup.clear();
+    showOpening(discarded ? 'workspace unavailable · queued launches cancelled' : 'workspace unavailable');
+    status.title = error?.message ?? String(error);
   }
-  window.addEventListener('online', () => { if (publicWorkspace && signedIn()) void roomAgent.checkCloud(); });
-  window.addEventListener('pagehide', () => { if (roomAgent.isPaired()) roomAgent.onDisconnect(); });
-  void refreshAccess();
-  syncWindows();
-  renderInbox();
-  renderStatus();
-  await live.refresh();
-  if (resolveInitialSnapshot) { resolveInitialSnapshot(); resolveInitialSnapshot = null; }
 };
 
 void boot().catch(err => {

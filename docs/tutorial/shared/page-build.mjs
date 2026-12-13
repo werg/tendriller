@@ -61,6 +61,7 @@ function normalizePublicationConfig(publication, encryptedAssets, publicAssets) 
  *     encryptedAssets: ['briefing.md'],
  *   });
  *
+ * - `sharedRuntime`: share browser and worker chunks, defer heavy builtins until first use.
  * - `compactPage`: bundle dynamic page imports in the entry module to minimize requests.
  * - `label`: names the page in build errors.
  * - `configuration(context)`: extra public configuration.json fields.
@@ -72,8 +73,10 @@ function normalizePublicationConfig(publication, encryptedAssets, publicAssets) 
  * - `publication`: `'encrypted' | 'public' | { mode?, genericWorker?, publicBranding?, publicDependencies?, publicAssets?, encryptedAssets?, encryptedBlobs? }`.
  * - `encryptedAssets` / `publicAssets`: explicit asset partition lists.
  */
-export function defineStandardBuild({ label = 'Page', compactPage = false, configuration, modules = [], copy = [], publication, encryptedAssets = [], publicAssets = [], ...rest } = {}) {
+export function defineStandardBuild({ label = 'Page', compactPage = false, sharedRuntime = false, configuration, modules = [], copy = [], publication, encryptedAssets = [], publicAssets = [], ...rest } = {}) {
   if (typeof compactPage !== 'boolean') throw TypeError('compactPage must be a boolean');
+  if (typeof sharedRuntime !== 'boolean') throw TypeError('sharedRuntime must be a boolean');
+  if (sharedRuntime && compactPage) throw TypeError('sharedRuntime requires splitting. Remove compactPage.');
   const unknown = Object.keys(rest).filter(key => !OPTIONS.has(key));
   if (unknown.length) throw TypeError(`defineStandardBuild has no option ${unknown.join(', ')}`);
   if (configuration !== undefined && typeof configuration !== 'function') throw TypeError('configuration must be a function of the page context');
@@ -82,6 +85,7 @@ export function defineStandardBuild({ label = 'Page', compactPage = false, confi
   return Object.freeze({
     format: 'tendriller-standard-build/v1',
     label,
+    ...(sharedRuntime ? { sharedRuntime } : {}),
     ...(compactPage ? { compactPage } : {}),
     ...(configuration ? { configuration } : {}),
     modules: Object.freeze([...modules]),

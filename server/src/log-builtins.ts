@@ -1,11 +1,9 @@
 // The heavy builtins a page's programs use, as the host announces them before the page's Worker
 // asks: Chronolog loads `chronolog:sqlite` (SQLite-CAS, ~1.3 MB of WASM) and `chronolog:machine`
 // lazily, the first time a program needs one. For a page whose own programs use SQL or run a
-// machine, the host
-// - names them in the log's boot answer (`LogService({ prefetch })` -> `BootResponse.prefetch`), so
-//   the device starts loading them beside the boot, and
-// - preloads the SQLite module on the entry document (`Link: rel=preload; as=fetch; crossorigin`),
-//   and the page runtime compiles it there and hands it to the Worker (runtime/src/prestart.ts).
+// machine, the host names them in the log's boot answer
+// (`LogService({ prefetch })` -> `BootResponse.prefetch`), so the Worker can start loading
+// them beside the boot.
 // A page whose programs use neither never downloads them at boot; the device still loads them the
 // moment a binding needs one.
 //
@@ -90,7 +88,7 @@ export function knownPageBuiltins(t: Tendril): readonly ProvidedBuiltin[] {
 
 /**
  * The builtins the page's programs use now. Scanned again only when the log's bindings changed
- * (their program hashes are the key), so a page load or boot pays one register read.
+ * (their program hashes are the key), so a log boot pays one register read.
  */
 export async function pageBuiltins(t: Tendril): Promise<readonly ProvidedBuiltin[]> {
   const logId = pageLogId(t);

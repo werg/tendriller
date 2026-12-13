@@ -1,8 +1,33 @@
-import { builtin } from './app-frame.mjs';
+import { prepareAppFrame, preparedBranch } from './app-frame.mjs';
+import { builtin, builtinIsReady } from './app-assets.mjs';
 import { appSaves } from './app-saves.mjs';
 export { mountLocalApp } from './app-timeline.mjs';
 
 import { catalog } from './gui-catalog.mjs';
+
+import { canWarm } from './startup.mjs';
+
+// Drawer category for bundled apps; the rest are games and simulations.
+const CREATE = new Set(['vector', 'art', 'cad']);
+
+// Warm a single small document at a time. Hover intent and keyboard focus
+// can nominate the next one. Never speculate on multi-part apps or engines.
+let warming = false;
+export function warmLocalApp(id) {
+  const spec = catalog.find(app => app.id === id);
+  if (!spec || spec.parts || spec.engine || warming || builtinIsReady(id)) return;
+  const manifest = globalThis.__TENDRIL__?.publication?.assets;
+  const size = manifest?.find(asset=>asset.path===id+'.json')?.size ?? (!manifest && id==='fifteen' ? 180000 : 0);
+  const eligible = () => canWarm({size, visible:!document.hidden,connection:navigator.connection});
+  if (!eligible()) return;
+  const warm = () => {
+    if (warming || !eligible() || builtinIsReady(id)) return;
+    warming = true;
+    void builtin(id).then(app => { if (eligible()) prepareAppFrame(app); }).catch(() => {}).finally(() => { warming = false; });
+  };
+  if (typeof requestIdleCallback === 'function') requestIdleCallback(warm);
+  else setTimeout(warm, 50);
+}
 
 export function connectLocalApps({page, open, windows, focus, shared, mergeRecovery, progress}) {
   const get = id => document.getElementById(id);
@@ -14,7 +39,6 @@ export function connectLocalApps({page, open, windows, focus, shared, mergeRecov
   let copy = 0, renderId = 0;
   function showError(error) {
     status.textContent = error.message;
-    get('local-app-group').open = true;
   }
   async function refresh() {
     const id = ++renderId;
@@ -75,11 +99,15 @@ export function connectLocalApps({page, open, windows, focus, shared, mergeRecov
   function launch(id, record, source, tour = false) {
     if (pending.has(id)) return pending.get(id);
     const title = catalog.find(app=>app.id===id)?.title ?? id;
-    const run = progress(title, report=>openApp(id,record,source,tour,report));
+    const start = performance.now();
+    const cached = builtinIsReady(id);
+    const run = progress(title, report => openApp(id, record, source, tour, report, () => {
+      performance.mark('desktop.app-ready', {detail: {id, cached, elapsedMs: performance.now() - start}});
+    }));
     pending.set(id,run);
     return run.finally(()=>pending.delete(id));
   }
-  async function openApp(id, record, source, tour, report) {
+  async function openApp(id, record, source, tour, report, onReady) {
     const room = !source && !record && shared?.();
     if (!room && catalog.find(s=>s.id===id)?.seats)
       throw Error('Sign in and select Shared to play together.');
@@ -97,11 +125,11 @@ export function connectLocalApps({page, open, windows, focus, shared, mergeRecov
     const app = await builtin(id,report);
     if (record && app.build !== record.build) throw Error('This copy needs its original build.');
     const branch = record || {
-      id: crypto.randomUUID(), app: id, build: app.build, entries: [],
+      id: (!source && !tour && preparedBranch(app)) || crypto.randomUUID(), app: id, build: app.build, entries: [],
       title: source ? app.title + ' · fork ' + (++copy) : tour ? 'Fifteen · guided replay' : app.title,
     };
     const fork = (parent, index) => launch(id, null, {branch: parent, index}).catch(showError);
-    open('local-app-' + branch.id, branch.title, 'local-app', {app, branch, source, saves, refresh, fork, tour});
+    open('local-app-' + branch.id, branch.title, 'local-app', {app, branch, source, saves, refresh, fork, tour, onReady});
     get('sidebar').classList.remove('dock-open');
     get('dock-toggle').setAttribute('aria-expanded', 'false');
     get('computer-section').scrollIntoView({block:'start', behavior:'smooth'});
@@ -111,13 +139,18 @@ export function connectLocalApps({page, open, windows, focus, shared, mergeRecov
     const button=document.createElement('button');
     button.type='button';
     button.id='open-'+spec.id;
+    let hover;
+    button.onpointerenter = () => { hover = setTimeout(()=>warmLocalApp(spec.id),180); };
+    button.onpointerleave = () => clearTimeout(hover);
+    button.onfocus = () => warmLocalApp(spec.id);
     button.textContent=spec.title;
     if (spec.seats) {
       button.className='sim-launch';
       button.title='Open a shared simulation. Page members can join as players.';
     }
     button.onclick=()=>launch(spec.id).catch(showError);
-    (spec.id.startsWith('puzzle-') ? get('puzzle-launchers') : list).append(button);
+    const shelf = spec.id.startsWith('puzzle-') ? 'puzzle-launchers' : CREATE.has(spec.id) ? 'create-apps' : null;
+    (shelf ? get(shelf) : list).append(button);
   }
   for (const card of document.querySelectorAll('[data-studio]')) {
     const id = card.dataset.studio;
@@ -154,6 +187,9 @@ export function connectLocalApps({page, open, windows, focus, shared, mergeRecov
   get('open-fifteen').onclick = demo;
   get('try-history').disabled = get('open-fifteen').disabled = false;
   get('app-copies-group').ontoggle = () => { if (get('app-copies-group').open) void refresh(); };
+  get('sidebar').addEventListener('drawer:open', () => void refresh());
   void refresh();
-  return {demo,watch,resume: record => launch(record.app, record)};
+  return {demo,watch,resume: record => launch(record.app, record),
+    setMergeRecovery(merge) { mergeRecovery = merge; void refresh(); },
+  };
 }

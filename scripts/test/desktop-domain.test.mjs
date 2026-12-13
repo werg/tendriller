@@ -46,7 +46,7 @@ const tx = (author, command, args = {}, at = 10_000, opId = 'op-1') => ({
   payload: { command, arguments: args },
 });
 
-test('desktop wm guardrails protect pinned windows, enforce owner-only close, rate-limit proposals, and support admin demoLock + resetDemo', async () => {
+test('desktop wm guardrails protect pinned windows, enforce owner-only close, and support admin demoLock + resetDemo', async () => {
   const wm = await loadWm();
   let state = null;
 
@@ -79,30 +79,12 @@ test('desktop wm guardrails protect pinned windows, enforce owner-only close, ra
   }
   assert.equal(wm.reduce(state, tx('bob', 'openWindow', { id: 'win-bob-over', kind: 'terminal' }), ctx()).code, 'wm:window_limit');
 
-  // Proposal cooldown & demoLock
-  res = wm.reduce(state, tx('bob', 'openProposal', { id: 'prop-1', title: 'First' }, 10_000), ctx());
-  assert.equal(res.ok, true);
-  state = res.state;
-  assert.equal(wm.reduce(state, tx('bob', 'openProposal', { id: 'prop-2', title: 'Too fast' }, 10_500), ctx()).code, 'wm:rate_limited');
-  res = wm.reduce(state, tx('bob', 'openProposal', { id: 'prop-2', title: 'After cooldown' }, 13_000), ctx());
-  assert.equal(res.ok, true);
-  state = res.state;
-
-  // Admin locks live demo -> non-admin cannot acceptProposal, admin can
-  state = wm.reduce(state, tx('admin', 'setDemoLock', { lockLiveApp: true }), ctx({ admin: true })).state;
-  assert.equal(wm.reduce(state, tx('bob', 'acceptProposal', { id: 'prop-1' }), ctx()).code, 'wm:demo_locked');
-  res = wm.reduce(state, tx('admin', 'acceptProposal', { id: 'prop-1' }), ctx({ admin: true }));
-  assert.equal(res.ok, true);
-  state = res.state;
-
-  // Admin resetDemo preserves pinned windows and accepted proposals while clearing unpinned clutter
+  // Admin resetDemo preserves pinned windows while clearing unpinned clutter
   res = wm.reduce(state, tx('admin', 'resetDemo', {}), ctx({ admin: true }));
   assert.equal(res.ok, true);
   state = res.state;
   assert.ok(state.windows['win-starter']);
   assert.equal(state.windows['win-bob'], undefined);
-  assert.ok(state.proposals['prop-1']);
-  assert.equal(state.proposals['prop-2'], undefined);
 });
 
 const update = (topic, command, args) => ({ topic, command, input: { command, arguments: args } });
@@ -279,6 +261,7 @@ test('desktop scratchpad faults in cold CAS, keeps all nodes local, and shares o
     update('wm', 'openWindow', { id: 'win-writer-child', pid: 'writer-child', kind: 'tui', title: 'Child' }),
   ];
   assert.equal((await result(reader, ...fork)).rejectionCode, 'proc:fork_denied');
+  assert.equal((await result(reader, send('shared-copy', 'get city'))).rejectionCode, 'proc:deliver_denied');
   assert.equal(await reader.query('procs', procQuery('writer-child')), null);
   assert.equal((await reader.query('wm', null)).windows['win-writer-child'], undefined);
   const secondIdentity = createLogIdentity();

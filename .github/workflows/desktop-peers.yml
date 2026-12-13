@@ -1,0 +1,48 @@
+name: Desktop peer integration
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'docs/tutorial/templates/desktop/**'
+      - 'docs/tutorial/shared/**'
+      - 'scripts/test/browser/desktop-*.test.mjs'
+      - 'scripts/test-desktop-peers.mjs'
+      - 'session/**'
+      - 'server/src/**'
+      - 'runtime/src/**'
+      - 'scripts/test/provisional-process.test.mjs'
+      - 'scripts/test/desktop-domain.test.mjs'
+      - 'scripts/test/canvas-view.test.mjs'
+      - 'test/artifacts/chronolog-peer-session-*'
+      - '.github/workflows/desktop-peers.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-peers-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npx playwright install --with-deps chromium
+      - run: npm run build:artifacts
+      - run: node --test --test-concurrency=1 scripts/test/{desktop-domain,gui-runtime,provisional-process,canvas-view,boot-fetch,page-build-preload}.test.mjs
+      - run: npm run test:desktop-peers
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: desktop-peers
+          path: test-results/desktop-peers-*
+          retention-days: 7

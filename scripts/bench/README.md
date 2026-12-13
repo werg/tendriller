@@ -290,3 +290,25 @@ to the Python prompt and then each expression separately. The prompt appears
 before the interpreter bytes are needed. Counts include all getContent requests
 from that context during each interval, including unrelated room activity.
 Compare several runs on the same connection and record the publication version.
+
+## Desktop startup budgets
+
+```sh
+node scripts/bench/desktop-startup.mjs ./pages/desktop/dist
+node scripts/bench/desktop-startup.mjs https://YOUR-DESKTOP/
+```
+
+The first command serves the built page on loopback with gzip, emulates 40 Mbps
+down and 30 ms latency in Chromium, and exercises the independent desktop
+without an account or a working log server. The second includes the host, TLS,
+runtime and a real shared room. The check creates a fresh browser context,
+opens the desktop section twice in separate tabs and reshuffles a private
+Fifteen board. It requires the second checkpoint to appear on both visits.
+
+The limits are 500 ms to the shell's second animation frame, 2 seconds to
+local controls, 300 ms to those controls on return and 100 ms from a cached
+launch to the app's ready message. A miss returns exit code 1. Preparation
+time before clicking and the first verified shared view are separate
+measurements. The app budget applies to a prepared app, not any installed
+program or a first Wasm compilation. Other browsers can reuse a verified
+document even if they lack state-preserving iframe moves.

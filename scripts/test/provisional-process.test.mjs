@@ -8,7 +8,7 @@ import {
 } from '@chronolog/peer-session/kernel';
 import { resolveWasmArtifact } from '../../tools/cli/lib/wasm-os-runtime.mjs';
 import { putProcTreeProgram } from '@chronolog/wasm-os/proc-tree';
-import { createProvisionalProcController, buildProcUpdates } from '../../docs/tutorial/shared/helpers/provisional-proc.mjs';
+import { createProvisionalProcController, buildProcUpdates, PROVISIONAL_SIGNAL_FORMAT } from '../../docs/tutorial/shared/helpers/provisional-proc.mjs';
 import { createProcOutbox, planProcOperation, procBasis } from '../../docs/tutorial/shared/helpers/proc-operation.mjs';
 import { localSandboxExtensions } from '../../docs/tutorial/shared/helpers/local-sandbox.mjs';
 
@@ -361,16 +361,19 @@ test('Kilo compares two settled input batches on disposable historical forks',as
 });
 
 test('a process close can wait for delayed finality without resending the input', async t=>{
-  let pending=1, attempts=0, unknown=false;
+  let pending=0, attempts=0, unknown=false;
   const ctrl=createProvisionalProcController({pid,authorId:'tab',getCommittedProc:()=>({step:1}),
     operationJournal:{status:()=>({pending,unknown}),async recover(opts){
       assert.ok(!opts?.resend);
-      if(++attempts===2)pending=0;
-      if(attempts===3)unknown=true;
+      if(!pending)return;
+      if(++attempts===12)pending=0;
+      if(attempts===13)unknown=true;
     }}});
   t.after(()=>ctrl.destroy());
+  await new Promise(resolve=>setImmediate(resolve)); // finish mount recovery
+  pending=1;
   await ctrl.flush({requireReceipt:true});
-  assert.equal(attempts,2);
+  assert.equal(attempts,12);
   pending=1;
   await assert.rejects(ctrl.flush({requireReceipt:true}),/settle before continuing/);
   assert.equal(pending,1);
@@ -400,5 +403,89 @@ test('high trust retries printable typing once at a retained cursor and holds pr
     await assert.rejects(planProcOperation({id:'trial',scope:'log',pid,ordered:true,expected:procBasis(proc),
       effectFree:true,read:async()=>({proc}),updates:build('x'),simulate:async()=>({
         outcomes:[{outcome:'accepted'}],states:{procs:{procs:{[pid]:proc},...state}}})}),/effect_boundary/);
+  }
+});
+
+test('a quiet process waits for finality once without resending the signed input', async () => {
+  const scope = 'room';
+  const task = await planProcOperation({scope,pid,id:'proc.idle',updates:build('42'),
+    ordered:false,authorTimeMs:frozenNow,read:async()=>({proc:{step:0}})});
+  const gate = Promise.withResolvers();
+  let calls = 0, waits = 0, finalized = false;
+  const settled = [];
+  const ref = {
+    id:'signed-idle',
+    inspect:async()=>({applicationId:scope,operationId:task.id,opId:'signed-idle',
+      finalized,materialized:{outcome:finalized?'rejected':'accepted'}}),
+    async finalized() { waits++; await gate.promise; finalized=true; },
+  };
+  const outbox = createProcOutbox({scope,pid,storage:webStorage(),key,
+    submit:async()=>{calls++;return {outcome:'accepted'};},lookup:async()=>ref,
+    onSettled:r=>settled.push(r.status)});
+  await outbox.send(task);
+  await outbox.recover();
+  await outbox.recover();
+  assert.equal(waits,1);
+  assert.deepEqual(settled,[]);
+  gate.resolve();
+  await new Promise(resolve=>setImmediate(resolve));
+  await outbox.recover();
+  assert.equal(calls,1);
+  assert.deepEqual(settled,['rejected']);
+  assert.equal(outbox.status().pending,0);
+});
+
+test('room controls follow process input admission while signals and forks stay with writers', async () => {
+  const {roomProcessPermissions} = await import('../../docs/tutorial/shared/helpers/proc-operation.mjs');
+  const writers = {compute:'writers',deliver:'writers',signal:'writers',fork:'writers'};
+  for (const guests of [null,{who:'signed-in',topics:['wm']},{who:'anyone',topics:[]}])
+    assert.deepEqual(roomProcessPermissions(guests),writers);
+  for (const guests of [{who:'signed-in',topics:['procs']},{who:'anyone',topics:null}]) {
+    assert.deepEqual(roomProcessPermissions(guests),{...writers,compute:'anyone',deliver:'anyone'});
+    const restricted={...writers,compute:'admins',deliver:{principals:['one']}};
+    assert.deepEqual(roomProcessPermissions(guests,restricted),restricted);
+  }
+});
+
+test('a gesture over a peer preview waits for its signed base and cancels cleanly on close', { timeout: 5000 }, async () => {
+  for (const outcome of ['arrived','closed','expired']) {
+    const ready=Promise.withResolvers(), stopped=Promise.withResolvers();
+    const sent=[], notices=[];
+    let current={step:1,checkpointRoot:'one'};
+    const next={step:2,checkpointRoot:'two'};
+    const ctrl=createProvisionalProcController({
+      pid,authorId:'local',getCommittedProc:()=>current,
+      remoteTtlMs:outcome==='expired'?100:8000,
+      onStatus:({text})=>notices.push(text),
+      signals:{available:true,async send(){},async *subscribe(){
+        yield {peerId:'other',payload:{pid,authorId:'other',batchId:'other-action',
+          format:PROVISIONAL_SIGNAL_FORMAT,rev:1,baseStep:1,status:'committing',
+          ops:[{opKind:'message',data:{type:'rect'}}]}};
+        yield {peerId:'other',payload:{pid,authorId:'other',batchId:'other-action',
+          format:PROVISIONAL_SIGNAL_FORMAT,rev:2,status:'committed',committedStep:2,ops:[]}};
+        await stopped.promise;
+      }},
+      onDisplayProc(proc,meta){if(meta.remoteCount)ready.resolve();},
+      previewProvisional:async ({batches})=>({proc:next,batchResults:batches.map(b=>({batchId:b.batchId,accepted:true}))}),
+      commitUpdates:async()=>sent.push(current.step),
+    });
+    try {
+      await ready.promise;
+      await new Promise(resolve=>setImmediate(resolve)); // receive the terminal revision too
+      ctrl.enqueue({opKind:'message',data:{type:'circle'},barrier:true});
+      await new Promise(resolve=>setImmediate(resolve));
+      assert.deepEqual(sent,[],'never sign against the pre-preview checkpoint');
+      assert.ok(notices.includes('Waiting for the previous edit to sync…'));
+      if(outcome==='expired') {
+        await new Promise(resolve=>setTimeout(resolve,150));
+        assert.deepEqual(sent,[1],'an abandoned preview cannot stall local work');
+        continue;
+      }
+      if(outcome==='closed')ctrl.destroy();
+      current=next;
+      ctrl.onCommittedProc(next);
+      await new Promise(resolve=>setImmediate(resolve));
+      assert.deepEqual(sent,outcome==='closed'?[]:[2]);
+    } finally {stopped.resolve(); ctrl.destroy();}
   }
 });

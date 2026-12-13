@@ -96,14 +96,14 @@ function controls(canvas, fields, send) {
 
 export function mountSimulation(
   body,
-  { app, win, session, tabId, canWrite, setSeat, saves, record, onPoint, fork, lab }
+  { app, win, session, tabId, canWrite, setSeat, saves, record, onPoint, fork, setFork = () => {}, lab }
 ) {
   const root = document.createElement('section');
   root.className = 'sim-view';
   root.innerHTML = `
     <div class="sim-bar"><strong></strong><span class="sim-seats"></span>
       <button data-sim="play" hidden>Start</button><button data-sim="save" hidden>Save replay</button>
-      <button data-sim="replay" hidden>Verify replay</button><button data-sim="fork" hidden>Fork</button>
+      <button data-sim="replay" hidden>Verify replay</button>
     </div>
     <div class="sim-scene"><div class="sim-intro"><b></b><p></p></div>
       <canvas tabindex="0" hidden></canvas></div>
@@ -248,12 +248,14 @@ export function mountSimulation(
   function refreshButtons() {
     const point = branch.entries.at(-1);
     root.dataset.saved = point?.action?.observed ?? '';
-    btn('fork').title = point ? 'Fork from ' + point.label : '';
     btn('replay').title = point ? 'Verify ' + point.label : '';
     btn('replay').hidden = !branch.head || seat !== -1 || replaying;
-    btn('fork').hidden = !branch.head || !canWrite();
-    if (point && !active && !lastState?.failed && !replaying && seat >= 0)
-      btn('fork').textContent = 'Fork · ' + point.label.split(' · ')[0];
+    setFork(branch.head ? {
+      label: point ? 'Fork · ' + point.label.split(' · ')[0] : 'Fork',
+      title: point ? 'Fork from ' + point.label : '',
+      enabled: canWrite() && !!point && !replaying,
+      run: () => fork(branch, branch.entries.length - 1),
+    } : null);
   }
   function state(st) {
     lastState = st;
@@ -391,7 +393,6 @@ export function mountSimulation(
     } else if (runner.start()) canvas.focus({ preventScroll: true });
   };
   btn('save').onclick = () => void save();
-  btn('fork').onclick = () => fork(branch, branch.entries.length - 1);
   btn('replay').onclick = async () => {
     replaying = true;
     refreshButtons();

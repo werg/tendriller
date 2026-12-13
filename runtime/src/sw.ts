@@ -169,6 +169,9 @@ const CORE_JSON_ASSETS = new Set(['configuration.json', 'manifest.json', 'import
 function isLazyPublicationAsset(asset: PublicationAsset & { lazy?: boolean; bytes?: number }): boolean {
   if (asset.lazy === true) return true;
   const baseName = asset.path.split('/').pop() ?? asset.path;
+  // Match the build's on-demand SQLite provider. Precaching it here would
+  // undo the worker's choice and compete with the first room sync.
+  if (/^sqlite-cas-[^.]+\.wasm$/u.test(baseName)) return true;
   if (asset.path.endsWith('.json') && !CORE_JSON_ASSETS.has(baseName)) return true;
   if (typeof asset.bytes === 'number' && asset.bytes > 256 * 1024 && !/\.(?:html?|m?js|css|wasm)$/iu.test(asset.path)) return true;
   return false;

@@ -105,5 +105,46 @@ test('the Worker loads the session packages\' lazy chunks with its first wave; i
     assert.match(await readFile(join(out, statics[0]), 'utf8'), /session runtime/);
     assert.match(worker, /import\("\.\/chunks\/own-lazy-[^"]+\.mjs"\)/, 'the page\'s own lazy module stays an import()');
     assert.ok(!statics.some(path => path.includes('own-lazy')));
+    const grouped = join(dir,'grouped');
+    await buildPageDirectory({workspaceRoot:dir,pageDir:src,output:grouped,
+      params:{entry:'page.mjs',workerEntry:'worker.mjs',configuration:{},sharedRuntime:true,runtimeGroups:1}});
+    const bundled = await readFile(join(grouped,'worker.mjs'),'utf8');
+    assert.match(bundled,/session runtime/);
+    assert.match(bundled,/import\("\.\/runtime-own-lazy-/);
+    const previous = globalThis.self;
+    try {
+      globalThis.self = {};
+      await import(join(grouped,'worker.mjs'));
+      assert.equal(await self.open(),'session runtime');
+      assert.equal((await self.later()).default,'own');
+    } finally { if (previous === undefined) delete globalThis.self; else globalThis.self=previous; }
   } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('shared runtime builds ship one copy of the deferred runtime and wait for SQL demand', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'shared-build-'));
+  try {
+    const src = join(dir, 'src'), output = join(dir, 'out');
+    await mkdir(src); await mkdir(output);
+    for (const [file, body] of Object.entries({
+      'index.html': '<html><head></head><body></body></html>',
+      'page.mjs': 'document.onclick=()=>import("./session.mjs")',
+      'session.mjs': 'import {start} from "./engine.mjs";start()',
+      'engine.mjs': 'export const start=()=>console.log("one-engine")',
+      'worker.mjs': 'import {start} from "./engine.mjs";import sql from "./sqlite-cas.wasm";start();self.getSQL=()=>sql',
+      'sqlite-cas.wasm': new Uint8Array([0,97,115,109,1,0,0,0]),
+    })) await writeFile(join(src,file),body);
+    const {sharedRuntime} = defineStandardBuild({sharedRuntime:true});
+    await buildPageDirectory({workspaceRoot:dir,pageDir:src,output,
+      params:{entry:'page.mjs',workerEntry:'worker.mjs',configuration:{},sharedRuntime}});
+    const boot = JSON.parse(await readFile(join(output,'tendriller-boot.json'),'utf8'));
+    assert.deepEqual(boot.modules,['page.mjs']);
+    assert.deepEqual(boot.builtins,{});
+    const runtime = boot.workerModules.find(path=>path.startsWith('runtime-'));
+    assert.ok(runtime);
+    assert.match(await readFile(join(output,runtime),'utf8'),/one-engine/);
+    const lazy = /import\("\.\/(.*?)"\)/.exec(await readFile(join(output,'page.mjs'),'utf8'))[1];
+    assert.ok((await readFile(join(output,lazy),'utf8')).includes(runtime.split('/').pop()));
+    assert.throws(()=>defineStandardBuild({sharedRuntime:true,compactPage:true}),/compactPage/);
+  } finally { await rm(dir,{recursive:true,force:true}); }
 });

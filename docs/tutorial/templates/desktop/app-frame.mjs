@@ -6,6 +6,10 @@ export { builtin } from './app-assets.mjs';
 
 export function createAppFrame(stage, app, branch, path, callbacks) {
   if (typeof app.document !== 'string' || !app.document) throw Error('Expected a bundled application document.');
+  if (app === prepared?.app && branch === prepared.branch && !path && !callbacks.idle) {
+    const view = prepared.adopt(stage, callbacks);
+    if (view) return view;
+  }
   const frame = document.createElement('iframe');
   const token = crypto.randomUUID();
   const protocol = 'chronolog-desktop/1';
@@ -120,4 +124,50 @@ export function createAppFrame(stage, app, branch, path, callbacks) {
       frame.remove();
     },
   };
+}
+
+// A single, opt-in, local-only frame. Until adoption it has no storage,
+// history or room callbacks. The original branch ID, sandbox and private
+// MessagePort survive the atomic move. Other browsers use the document cache.
+let prepared;
+export function prepareAppFrame(app) {
+  if (!app.prestart || prepared || !document.body?.moveBefore) return;
+  const branch = crypto.randomUUID();
+  const host = document.createElement('div');
+  host.style.cssText = 'position:fixed;inset:0 auto auto 0;visibility:hidden;pointer-events:none';
+  host.inert = true;
+  document.body.append(host);
+  let ready;
+  const callbacks = {
+    navigate() { ready = null; }, changed() {}, focus() {},
+    ready(info) {
+      ready = info;
+      performance.mark('desktop.app-prepared',{detail:{id:app.id}});
+    },
+  };
+  const view = createAppFrame(host, app, branch, undefined, callbacks);
+  const expire = () => {
+    if (prepared?.view !== view) return;
+    prepared = null;
+    view.destroy();
+    host.remove();
+  };
+  const timer = setTimeout(expire, 60000);
+  prepared = {app,branch,view,adopt(stage,handlers) {
+    clearTimeout(timer);
+    try {
+      stage.moveBefore(view.frame,null);
+    } catch {
+      expire();
+      return null;
+    }
+    prepared = null;
+    host.remove();
+    Object.assign(callbacks,handlers);
+    if (ready) queueMicrotask(() => { if (ready && view.frame.isConnected) handlers.ready(ready); });
+    return view;
+  }};
+}
+export function preparedBranch(app) {
+  return prepared?.app === app ? prepared.branch : undefined;
 }

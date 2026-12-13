@@ -539,13 +539,15 @@ test('Desktop appearance reaches the launcher, windows, app panels and dialogs i
   });
   const check=async theme=>{
     const issues=await page.evaluate(theme=>{
-      const selectors=['body','.hero-launcher','.process-story','#computer-chassis','.deck-standby',
+      const selectors=['body','#welcome','.process-story','#computer-chassis','#sidebar',
         '.palette-box','#machine-history','.machine-plot','.action-journal','.journal-facts',
         '.portable-view','.pkg-comparison','.sim-view','.process-evidence','.fe-wrap','.cview-card','.cview-metric'];
       const errors=[];
       for(const selector of selectors){
         const css=getComputedStyle(document.querySelector(selector));
-        const [r,g,b]=css.backgroundColor.match(/\d+/g).map(Number);
+        // Glass surfaces compute to color(srgb r g b / a) with channels from 0 to 1.
+        const channels=css.backgroundColor.match(/[\d.]+/g).map(Number);
+        const [r,g,b]=css.backgroundColor.startsWith('color(')?channels.map(c=>c*255):channels;
         const light=.2126*r+.7152*g+.0722*b>150;
         if(light!==(theme==='light')||css.colorScheme!==theme)errors.push(selector+' '+css.backgroundColor+' '+css.colorScheme);
       }
@@ -553,7 +555,7 @@ test('Desktop appearance reaches the launcher, windows, app panels and dialogs i
     },theme);
     assert.deepEqual(issues,[]);
   };
-  await page.click('#show-machine');
+  await page.click('#open-machine');
   const label=page.locator('#machine-graph text').first();
   const fill=()=>label.evaluate(el=>getComputedStyle(el).fill);
   await check('light');
@@ -565,9 +567,10 @@ test('Desktop appearance reaches the launcher, windows, app panels and dialogs i
   await check('dark');
   await page.emulateMedia({colorScheme:'light'});
   await page.waitForSelector('html[data-theme=light]');
-  await page.locator('#site-nav [data-theme-toggle]').click();
+  await page.click('#sb-settings');
+  await page.locator('#settings-pop [data-theme-toggle]').click();
   await check('dark');
-  await page.locator('#computer-chassis [data-theme-toggle]').click();
+  await page.locator('#settings-pop [data-theme-toggle]').click();
   await check('light');
   await page.emulateMedia({colorScheme:'dark'});
   await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
@@ -580,6 +583,7 @@ test('the report example and the resume trace agree in both layouts',async t=>{
   t.after(()=>browser.close());
   const page=await browser.newPage();
   await page.setContent(html.replace('<script type="module" src="./page.mjs"></script>',''));
+  await page.evaluate(()=>{document.querySelector('#welcome').hidden=false;});
   const section=page.locator('#chronolog-crdt');
   for(const width of [1440,390,320]){
     await page.setViewportSize({width,height:900});
