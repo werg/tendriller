@@ -2,11 +2,9 @@
 /**
  * Pure portable codecs and validators for bidirectional Tendriller <-> chronolog-os protocols:
  * - `chronolog-view/v1`: declarative native HTML widget tree (metrics, tables, diffs, SVG, forms, buttons)
- * - `os.presence/v1`: ephemeral live human & agent presence signals over `session.signals`
  */
 
 export const VIEW_PROTOCOL_FORMAT = 'chronolog-view/v1';
-export const PRESENCE_SIGNAL_FORMAT = 'os.presence/v1';
 
 export const VIEW_NODE_TYPES = Object.freeze(new Set([
   'stack',
@@ -181,19 +179,4 @@ export function computeUnifiedDiff(beforeText = '', afterText = '', { path = 'fi
   }
   emitHunk(hunkStart, hunkEnd);
   return out.join('\n');
-}
-
-/** Build a normalized `os.presence/v1` signal payload. */
-export function makePresenceSignal({ from, label, kind = 'human', phase = 'idle', path = null, summary = '', branchId = null }) {
-  return {
-    format: PRESENCE_SIGNAL_FORMAT,
-    from: String(from || '').slice(0, 64),
-    label: String(label || from || 'peer').slice(0, 48),
-    kind: kind === 'agent' ? 'agent' : 'human',
-    phase: String(phase || 'idle').slice(0, 32),
-    path: typeof path === 'string' && path ? path.slice(0, 256) : null,
-    summary: String(summary || '').slice(0, 200),
-    branchId: typeof branchId === 'string' && branchId ? branchId.slice(0, 64) : null,
-    at: Date.now(),
-  };
 }

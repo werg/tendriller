@@ -94,9 +94,9 @@ test('a native call agent in audio mode receives a person\'s audio over its link
   });
   t.after(() => call.close());
 
-  // The person is in the call and approved the agent's audio: their room asks for the link too
+  // The person joins the call (its presence's `call` section) and approved the agent's audio: their room holds the link too
   const personSession = pageClient(owner);
-  await personSession.signals.send(callSignalTopics.presence, { callId: 'main', kind: 'human', mode: 'av', joined: true, direct: true, everyMs: 5_000, atMs: Date.now() }, { ttlMs: 15_000 });
+  await personSession.presence.set('call', { id: 'main', mode: 'av' });
   await until(() => call.participants().some(p => p.peerId === person), 'the agent sees the person in the call');
   await personPeers.connect(agent.app.publicKeyHex);
   await until(() => call.directPeers().includes(person), 'the agent holds a link to the person', 60_000);

@@ -9,11 +9,12 @@ import {
   streamAgentReply,
   watchAgentStreams,
 } from '../../docs/tutorial/shared/helpers/agent-requests.mjs';
+import { presenceNetwork } from './presence-fixture.mjs';
 
 /**
  * Two in-memory sessions with ONLY the current public session surface: `status` (a connected-peer count and
- * a connection revision), `onStatus`, `signals`, `identity` and `signal`. `link` is test control outside the
- * session (a network being connected or cut); it is not a session API and no nested participation object exists.
+ * a connection revision), `onStatus`, `signals`, `presence`, `identity` and `signal`. `link` and `net` are test
+ * control outside the session (a network being connected or cut, devices leaving); they are not session APIs.
  */
 function createMockSignalPair() {
   const subscribers = [];
@@ -21,6 +22,7 @@ function createMockSignalPair() {
   const ring = [];
   const RING_MS = 120_000;
   const state = new Map();
+  const net = presenceNetwork();
 
   const deliver = frame => {
     ring.push(frame);
@@ -69,6 +71,7 @@ function createMockSignalPair() {
     };
     // The public session identity is the signing public key; there is no separate device ID.
     return { identity: { publicKey: deviceId }, signal: controller.signal, close: () => controller.abort(), signals,
+      presence: net.presence(deviceId),
       get status() { return status(); },
       onStatus(fn) { listeners.add(fn); return () => listeners.delete(fn); } };
   };
@@ -86,6 +89,7 @@ function createMockSignalPair() {
     browser: makeSession(browserKey, nativeKey),
     link: { native: link(nativeKey), browser: link(browserKey) },
     deliver,
+    net,
   };
 }
 
@@ -151,9 +155,9 @@ test('mountDevTelemetry streams buffered and live runtime errors to collectDevTe
   await waitUntil(() => collector.entries().some(e => e.payload?.entry?.id === 'live-2'));
 });
 
-test('ephemeral agent presence and streaming previews work with zero durable journal records', async t => {
-  const { native, browser, link } = createMockSignalPair();
-  const announcer = announceAgentPresence(native, { handle: 'ops', bio: 'Ops monitor', intervalMs: 60_000 });
+test('agent presence and streaming previews work with zero durable journal records', async t => {
+  const { native, browser } = createMockSignalPair();
+  const announcer = announceAgentPresence(native, { handle: 'ops', bio: 'Ops monitor' });
 
   const watcher = watchAgentsPresence(browser);
   const streams = [];
@@ -166,10 +170,8 @@ test('ephemeral agent presence and streaming previews work with zero durable jou
 
   await streamAgentReply(native, { messageAuthor: browser.identity.publicKey, messageOperationId: 'op-1', handle: 'ops', text: 'Checking CPU…' });
   await waitUntil(() => streams.at(-1)?.[0]?.text === 'Checking CPU…');
-
-  link.browser.setPeers([]);
-  assert.equal(watcher.snapshot()[native.identity.publicKey]?.state, 'offline');
-  link.browser.setPeers([native.identity.publicKey]);
+  assert.equal(watcher.snapshot()[native.identity.publicKey].handle, 'ops');
+  assert.equal(watcher.snapshot()[native.identity.publicKey].bio, 'Ops monitor');
 
   await announcer.close();
   await waitUntil(() => watcher.snapshot()[native.identity.publicKey]?.state === 'stopped');
@@ -212,31 +214,31 @@ test('telemetry stays within its per-minute budget and reports health only when 
   assert(collector.entries().filter(item => item.payload?.kind === 'health').length <= before + 1);
 });
 
-test('agent presence is announced and watched on link changes only, and a cut link marks it offline', async t => {
-  const { native, browser, link } = createMockSignalPair();
-  link.native.setPeers([]);
-  const sent = [], send = native.signals.send;
-  native.signals.send = async (topic, payload, options) => { sent.push(payload.state); return send(topic, payload, options); };
-  const announcer = announceAgentPresence(native, { handle: 'ops', intervalMs: 60_000 });
+test('an agent is offline once its device leaves or its presence lapses, and nothing is sent to keep it alive', async t => {
+  const { native, browser, net } = createMockSignalPair();
+  const announcer = announceAgentPresence(native, { handle: 'ops' });
   const watcher = watchAgentsPresence(browser);
-  t.after(async () => { watcher.close(); await announcer.close(); native.close(); browser.close(); });
-  await new Promise(resolve => setTimeout(resolve, 60));
-  assert.deepEqual(sent, [], 'nothing is announced while no peer is connected');
-  assert.equal(watcher.snapshot()[native.identity.publicKey], undefined);
-  link.native.setPeers([browser.identity.publicKey]);
+  const single = watchAgentPresence(browser, { peer: native.identity.publicKey, requestTopic: 'chat' });
+  t.after(async () => { watcher.close(); single.close(); await announcer.close(); native.close(); browser.close(); });
   await waitUntil(() => watcher.snapshot()[native.identity.publicKey]?.state === 'online');
-  const announced = sent.length;
-  for (let index = 0; index < 5; index++) link.native.notify();
+  assert.equal(single.snapshot().status, 'available');
+  // One signed state, which Chronolog republishes: the helper sends no signal of its own
+  const sent = [], send = native.signals.send;
+  native.signals.send = async (...args) => { sent.push(args[0]); return send(...args); };
   await new Promise(resolve => setTimeout(resolve, 40));
-  assert.equal(sent.length, announced, 'status notices without a new link announce nothing');
-  link.browser.setPeers([]);
-  assert.equal(watcher.snapshot()[native.identity.publicKey]?.state, 'offline');
+  assert.deepEqual(sent, []);
+  net.offline(native.identity.publicKey);
+  assert.equal(watcher.snapshot()[native.identity.publicKey].state, 'offline');
+  assert.equal(single.snapshot().status, 'stale');
+  net.lapse(native.identity.publicKey);
+  assert.equal(watcher.snapshot()[native.identity.publicKey].state, 'offline', 'a lapsed agent is remembered as offline');
+  assert.equal(single.snapshot().status, 'stale');
 });
 
 test('presence follows the actual worker and its topic while the native owner stays connected', async t => {
   const { native, browser } = createMockSignalPair();
   const workerLifetime = new AbortController();
-  const fetcher = announceAgentPresence(native, { consumerId: 'fetcher', topics: ['fetch'], intervalMs: 60_000 });
+  const fetcher = announceAgentPresence(native, { consumerId: 'fetcher', topics: ['fetch'] });
   const watcher = watchAgentPresence(browser, {
     peer: native.identity.publicKey, consumerId: 'assistant', requestTopic: 'chat',
   });
@@ -246,31 +248,29 @@ test('presence follows the actual worker and its topic while the native owner st
   });
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(watcher.snapshot().status, 'unknown', 'a connected fetcher is not an assistant');
-  const invalid = { consumerId: 'assistant', runId: 'run', role: 'assistant',
-    topics: ['chat'], state: 'unexpected', startedAtMs: 1, atMs: 2 };
-  await native.signals.send('agent/presence', invalid, { stream: { streamId: 'assistant' } });
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(watcher.snapshot().status, 'unknown', 'malformed state cannot become available');
-  assistant = announceAgentPresence(native, { consumerId: 'assistant', topics: ['chat'],
-    signal: workerLifetime.signal, intervalMs: 60_000 });
+  // A device publishing a malformed card (straight to Chronolog's presence) is no agent
+  const forger = createMockSignalPair();
+  await forger.net.raw('c'.repeat(3904)).set({ agent: { workers: [{ consumerId: 'assistant', role: 'assistant', topics: ['chat'], state: 'unexpected', startedAtMs: 1 }] } });
+  assert.deepEqual(watchAgentsPresence(forger.browser).snapshot(), {}, 'malformed state cannot become available');
+  forger.native.close(); forger.browser.close();
+  assistant = announceAgentPresence(native, { consumerId: 'assistant', topics: ['chat'], signal: workerLifetime.signal });
   await waitUntil(() => watcher.snapshot().status === 'available');
   workerLifetime.abort(Error('Worker stopped'));
   await assistant.done;
   await waitUntil(() => watcher.snapshot().status === 'stopped');
   assert.equal(native.signal.aborted, false);
-  assert.equal(native.status.connectedPeers, 1);
-  await fetcher.ping();
+  fetcher.setState('busy');
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(watcher.snapshot().status, 'stopped', 'another worker cannot refresh the stopped assistant');
 });
 
-test('presence and streamed replies retain the authenticated frame author', async t => {
-  const { native, browser } = createMockSignalPair();
+test('presence and streamed replies retain the authenticated device and frame author', async t => {
+  const { native, browser, net } = createMockSignalPair();
   const watcher = watchAgentPresence(browser, { peer: native.identity.publicKey, consumerId: 'assistant', requestTopic: 'chat' });
   const chunks = [], stream = watchAgentStreams(browser, { peer: native.identity.publicKey, onChange: entries => chunks.splice(0, chunks.length, ...entries) });
   t.after(() => { watcher.close(); stream.close(); native.close(); browser.close(); });
-  await native.signals.send('agent/presence', { author: 'forged', consumerId: 'assistant',
-    runId: 'run', role: 'assistant', topics: ['chat'], state: 'listening', startedAtMs: 1, atMs: 2, ttlMs: 45_000 });
+  await net.raw(native.identity.publicKey).set({ agent: { author: 'forged', workers: [{ author: 'forged', consumerId: 'assistant',
+    role: 'assistant', topics: ['chat'], state: 'listening', startedAtMs: 1 }] } });
   await native.signals.send('agent/stream', { author: 'forged', text: 'Preview' });
   await waitUntil(() => watcher.snapshot().status === 'available' && chunks.length === 1);
   assert.equal(watcher.snapshot().consumer.author, native.identity.publicKey);
@@ -279,77 +279,31 @@ test('presence and streamed replies retain the authenticated frame author', asyn
   assert.equal(watcher.snapshot().status, 'unknown', 'a closed observer cannot keep a Live snapshot');
 });
 
-test('an already stopped worker never subscribes or starts a presence interval', async () => {
+test('an already stopped worker never publishes', async () => {
+  const { native, net } = createMockSignalPair();
   const lifetime = new AbortController(); lifetime.abort();
-  let sends = 0;
-  const presence = announceAgentPresence({ identity: { publicKey: 'worker' }, signals: {
-    send() { sends++; return Promise.resolve(); },
-    subscribe() { throw Error('Stopped worker must not subscribe'); },
-  } }, { signal: lifetime.signal, intervalMs: 5 });
+  const presence = announceAgentPresence(native, { signal: lifetime.signal });
   await presence.done;
-  assert.equal(sends, 0);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(net.entry(native.identity.publicKey), undefined);
   assert.throws(() => presence.setState('not-a-state'), /AGENT_PRESENCE_STATE_INVALID/);
+  native.close();
 });
 
-for (const scenario of ['same worker run', 'earlier worker run']) {
-  test('a reordered listening card from the ' + scenario + ' cannot revive a stopped worker', async t => {
-    const { native, browser, deliver } = createMockSignalPair();
-    const watcher = watchAgentPresence(browser, {
-      peer: native.identity.publicKey, consumerId: 'assistant', requestTopic: 'chat',
-    });
-    t.after(() => { watcher.close(); native.close(); browser.close(); });
-    const now = Date.now(), changedRun = scenario !== 'same worker run';
-    const earlier = {
-      topic: 'agent/presence', authorId: native.identity.publicKey, sentAtMs: now - 1000,
-      payload: { consumerId: 'assistant', runId: 'old-run', role: 'assistant', topics: ['chat'],
-        startedAtMs: now - 1000, atMs: now - 1000, state: 'listening', ttlMs: 45_000 },
-    };
-    const stopped = { ...earlier, sentAtMs: now,
-      payload: { ...earlier.payload, runId: changedRun ? 'new-run' : 'old-run',
-        startedAtMs: changedRun ? now : now - 1000, atMs: now, state: 'stopped' } };
-    // Distinct valid cards arrive out of order; the old listening card has
-    // never reached this receiver, so ordinary replay deduplication cannot help.
-    deliver(stopped);
-    await new Promise(resolve => setImmediate(resolve));
-    assert.equal(watcher.snapshot().status, 'stopped');
-    deliver(earlier);
-    await new Promise(resolve => setImmediate(resolve));
-    assert.equal(watcher.snapshot().status, 'stopped');
-    assert.equal(watcher.snapshot().consumer.runId, stopped.payload.runId);
-  });
-}
-
-test('a card replayed late expires its ttl after it was sent, not after it was received', async t => {
-  t.mock.timers.enable({ apis: ['Date'], now: 100_000 });
-  const { native, browser } = createMockSignalPair();
-  const frame = await native.signals.send('agent/presence', {
-    consumerId: 'assistant', runId: 'run', role: 'assistant', topics: ['chat'],
-    state: 'listening', startedAtMs: Date.now(), atMs: Date.now(), ttlMs: 45_000,
-  }, { ttlMs: 45_000 });
-  const expiresAtMs = frame.sentAtMs + 45_000;
-  t.mock.timers.setTime(expiresAtMs - 1);
-  const watcher = watchAgentPresence(browser, {
-    peer: native.identity.publicKey, consumerId: 'assistant', requestTopic: 'chat', staleAfterMs: 45_000,
-  });
-  t.after(() => { watcher.close(); native.close(); browser.close(); });
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(watcher.snapshot().status, 'available', 'the replayed card is still fresh at receipt');
-  t.mock.timers.setTime(expiresAtMs);
-  assert.equal(watcher.snapshot().status, 'stale', 'receipt cannot extend the card\'s ttl');
-  assert.equal(native.signal.aborted, false, 'transport owner remains connected');
+test('a card that would not fit the device\'s 1 KiB presence is refused up front', () => {
+  const { native } = createMockSignalPair();
+  assert.throws(() => announceAgentPresence(native, { bio: 'b'.repeat(160), capabilities: Array.from({ length: 16 }, (_, i) => `capability-${i}-${'x'.repeat(40)}`) }), /AGENT_PRESENCE_TOO_LARGE/);
+  assert.throws(() => announceAgentPresence({ identity: { publicKey: 'x' } }), /AGENT_PRESENCE_SESSION_REQUIRED/);
+  native.close();
 });
 
 test('latest presence preserves distinct workers sharing one signer before request-topic filtering', async t => {
   const { native, browser } = createMockSignalPair();
-  const assistant = announceAgentPresence(native, {
-    consumerId: 'assistant', runId: 'assistant-run', topics: ['chat'], intervalMs: 60_000,
-  });
-  const fetcher = announceAgentPresence(native, {
-    consumerId: 'fetcher', runId: 'fetcher-run', topics: ['fetch'], intervalMs: 60_000,
-  });
-  // Both workers publish before the observer subscribes; the relay replays both, and the watcher must
-  // keep separate streams instead of letting the fetcher replace the assistant.
-  await Promise.all([assistant.ping(), fetcher.ping()]);
+  const assistant = announceAgentPresence(native, { consumerId: 'assistant', topics: ['chat'] });
+  const fetcher = announceAgentPresence(native, { consumerId: 'fetcher', topics: ['fetch'] });
+  // Both workers are in the device's one card before the observer starts: the fetcher cannot replace the assistant
+  assert.throws(() => announceAgentPresence(native, { consumerId: 'fetcher' }), /AGENT_PRESENCE_WORKER_DUPLICATE/);
+  await new Promise(resolve => setImmediate(resolve));
   const watcher = watchAgentPresence(browser, { peer: native.identity.publicKey, requestTopic: 'chat' });
   t.after(async () => {
     await assistant.close(); await fetcher.close(); watcher.close(); native.close(); browser.close();

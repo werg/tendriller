@@ -78,7 +78,7 @@ test('first workspace status can use the initialized local page description befo
 
 test('monitor reports a missing presence helper instead of calling the receiver absent', async t => {
   const root = await workspace(t), pageId = 'aaaaaaaaaaaa', slug = 'review', events = [];
-  await monitorConversationDelivery({ signals: {} }, {
+  await monitorConversationDelivery({ presence: { available: true } }, {
     root, pageId, slug, declared: true, signal: new AbortController().signal, report: value => events.push(value),
     loadPresence: async path => {
       assert.equal(path, root);
@@ -99,7 +99,7 @@ test('monitor binds live evidence to the workspace signer and explains a closed 
   let stopped;
   const done = new Promise(resolve => { stopped = resolve; });
   let publish;
-  await monitorConversationDelivery({ identity: { publicKey: 'ours' }, signals: {} }, {
+  await monitorConversationDelivery({ identity: { publicKey: 'ours' }, presence: { available: true } }, {
     root, pageId, slug, declared: true, signal: lifetime.signal, report: value => events.push(value.conversationDelivery),
     loadPresence: async () => ({ watchAgentsPresence(_session, { onChange }) { publish = onChange; return { done }; } }),
   });

@@ -6,6 +6,7 @@
 // Read DESIGN.md beside this file for principles, voice and copy-paste examples.
 import { formatRouteHash, parseRouteHash } from '../helpers/router.mjs';
 import { anonymousLabel } from '../helpers/member-names.mjs';
+import { presenceAgents, presenceOf } from '../helpers/presence.mjs';
 
 // ───────────────────────────────────────────────────────────── tokens + base CSS
 const DARK = `--ds-paper:#0e1612;--ds-surface:#17241e;--ds-surface-2:#1d2d26;--ds-surface-3:#24362e;--ds-ink:#f3efe4;--ds-muted:#b3c6bc;--ds-faint:#93a99e;--ds-line:#2a3d34;--ds-line-strong:#3b5448;
@@ -1387,48 +1388,47 @@ export function parseSuggestionReply({ data, text } = {}, { want = 8 } = {}) {
 /**
  * Ask the page's connected agent for semantic suggestions over the agent request pipe
  * (`agentMessage` command + `agentFeed` query, see helpers/agent-pipe.mjs). Presence-aware
- * (`agent/presence` signals), never blocking: requests time out silently, offline yields [].
+ * (agents' cards in the page's presence), never blocking: requests time out silently, offline yields [].
  *
  *   const agent = createAgentSuggestions(session);
  *   mountSmartInput(box, { label: 'Category', providers: [localSuggestions(names), agent.provider({ want: 4 })] });
  *
- * Options: `timeoutMs` (20 s), `staleAfterMs` (30 s), `prefer` (handle), `fromHandle`, `room` ('suggest'), `presence`
+ * Options: `timeoutMs` (20 s), `prefer` (handle), `fromHandle`, `room` ('suggest'), `presence`
  * (`false` to feed `setPresence(watchAgentsPresence snapshot)` yourself).
  * Returns `{ available, agent, request(intent, {signal}) → Promise<suggestion[]>, provider(defaults) , subscribe(fn) → off, setPresence(map), destroy() }`.
  */
-export function createAgentSuggestions(session, { timeoutMs = 20_000, staleAfterMs = 30_000, prefer, fromHandle, room, presence = true } = {}) {
+export function createAgentSuggestions(session, { timeoutMs = 20_000, prefer, fromHandle, room, presence = true } = {}) {
   const life = new AbortController();
   const lifetime = AbortSignal.any([life.signal, session?.signal].filter(Boolean));
-  const agents = new Map(); // authorId -> { handle, isPrimary, capabilities, state, seenAt, expiresAt }
+  const agents = new Map(); // authorId -> { handle, isPrimary, capabilities, state }
   const listeners = new Set();
   let chosen = null;
   const me = () => String(session?.identity?.publicKey ?? '').toLowerCase();
-  const online = () => (typeof navigator === 'undefined' || navigator.onLine) && (session?.status?.connectedPeers ?? 1) > 0;
+  const online = () => typeof navigator === 'undefined' || navigator.onLine;
   const evaluate = () => {
-    const now = Date.now();
-    const live = [...agents.entries()].filter(([key, a]) => key !== me() && a.state !== 'stopped' && now - a.seenAt < staleAfterMs && (!a.expiresAt || now < a.expiresAt));
+    const live = [...agents.entries()].filter(([key, a]) => key !== me() && a.state !== 'stopped');
     const score = ([, a]) => (prefer && a.handle === prefer ? 8 : 0) + (a.capabilities?.includes('suggest') ? 4 : 0) + (a.isPrimary ? 2 : 0) + (a.state === 'busy' ? 0 : 1);
     const best = online() ? live.sort((x, y) => score(y) - score(x))[0] : null;
     const next = best ? { key: best[0], handle: best[1].handle || null, busy: best[1].state === 'busy' } : null;
     if (JSON.stringify(next) !== JSON.stringify(chosen)) { chosen = next; for (const fn of listeners) { try { fn(api.available, chosen); } catch { /* UI */ } } }
   };
-  const tick = setInterval(evaluate, 5_000);
-  lifetime.addEventListener('abort', () => clearInterval(tick), { once: true });
   const offStatus = session?.onStatus?.(evaluate) ?? (() => {});
   addEventListener('online', evaluate); addEventListener('offline', evaluate);
-  if (presence && session?.signals?.subscribe) {
-    void (async () => {
-      try {
-        void session.signals.send?.('agent/presence/ping', { atMs: Date.now() }, { ttlMs: 10_000, signal: lifetime })?.catch?.(() => {});
-        for await (const frame of session.signals.subscribe({ topics: ['agent/presence'], mode: 'latest', includeLatest: true, signal: lifetime })) {
-          const p = frame.payload;
-          if (!p || typeof p !== 'object' || typeof p.state !== 'string') continue;
-          agents.set(String(frame.authorId).toLowerCase(), { handle: typeof p.handle === 'string' ? p.handle : '', isPrimary: p.isPrimary === true,
-            capabilities: Array.isArray(p.capabilities) ? p.capabilities : [], state: p.state, seenAt: Date.now(), expiresAt: Number.isSafeInteger(frame.expiresAtMs) ? frame.expiresAtMs : 0 });
-          evaluate();
-        }
-      } catch { /* presence is optional; no agent means local suggestions only */ }
-    })();
+  // Agents' cards from the page's presence: an agent is there while its device is online with a listening worker
+  const pagePresence = presenceOf(session);
+  if (presence && pagePresence) {
+    const read = () => {
+      agents.clear();
+      for (const agent of presenceAgents(pagePresence.online())) {
+        const workers = agent.card.workers;
+        agents.set(agent.device.toLowerCase(), { handle: agent.card.handle, isPrimary: agent.card.isPrimary, capabilities: [...agent.card.capabilities],
+          state: workers.some(w => w.state === 'busy') ? 'busy' : workers.some(w => w.state === 'listening') ? 'listening' : 'stopped' });
+      }
+      evaluate();
+    };
+    const off = pagePresence.onChange(read);
+    lifetime.addEventListener('abort', off, { once: true });
+    read();
   }
   const waitForReply = (operationId, signal) => new Promise(resolve => {
     const stop = new AbortController();
@@ -1495,7 +1495,7 @@ export function createAgentSuggestions(session, { timeoutMs = 20_000, staleAfter
     setPresence(map) {
       for (const [key, a] of Object.entries(map ?? {})) {
         agents.set(key.toLowerCase(), { handle: a.handle ?? '', isPrimary: Boolean(a.isPrimary), capabilities: a.capabilities ?? [],
-          state: a.state === 'online' ? 'listening' : a.state === 'offline' || a.state === 'unknown' ? 'stopped' : a.state, seenAt: Date.now(), expiresAt: 0 });
+          state: a.state === 'online' ? 'listening' : a.state === 'offline' || a.state === 'unknown' ? 'stopped' : a.state });
       }
       evaluate();
     },

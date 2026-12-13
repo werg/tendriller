@@ -19,6 +19,7 @@ import {
   verifyBroadcastSignature,
 } from '../../contract/broadcasts.mjs';
 import { feedQuery } from './helpers/feed-view.mjs';
+import { presenceNetwork } from './presence-fixture.mjs';
 
 const threadId = '01234567-89ab-4cde-8fab-0123456789ab';
 const deviceId = '11'.repeat(1952);
@@ -58,6 +59,7 @@ function createMockSignalPair(agentPublicKey = deviceId) {
   const ring = { native: [], browser: [] };
   const statusListeners = { native: new Set(), browser: new Set() };
   const peers = { native: 1, browser: 1 };
+  const net = presenceNetwork();
 
   const makeSide = side => {
     const other = side === 'native' ? 'browser' : 'native';
@@ -66,6 +68,7 @@ function createMockSignalPair(agentPublicKey = deviceId) {
       identity: { publicKey: side === 'native' ? agentPublicKey : '99'.repeat(1952) },
       signal: stop.signal,
       get status() { return { connectedPeers: peers[side], connectionRevision: 1 }; },
+      presence: net.presence(side === 'native' ? agentPublicKey : '99'.repeat(1952)),
       onStatus(fn) { statusListeners[side].add(fn); return () => statusListeners[side].delete(fn); },
       // The page log's members
       members: () => [{ principalHex: agentPublicKey, role: 'writer', capabilities: ['read', 'write'], wrapKey: true }],
@@ -475,8 +478,8 @@ test('#144 wakes active and idle conversation for verified matching broadcasts (
 test('#149 one conversation liveness probe covers multiple pages, tracks active/idle/resumed/paused turns, expires on receiver failure while owner stays connected, and never fabricates receipts', async t => {
   const pageA = createMockSignalPair(deviceId);
   const pageB = createMockSignalPair(deviceId);
-  const watcherA = watchAgentsPresence(pageA.browser, { staleAfterMs: 5_000 });
-  const watcherB = watchAgentsPresence(pageB.browser, { staleAfterMs: 5_000 });
+  const watcherA = watchAgentsPresence(pageA.browser);
+  const watcherB = watchAgentsPresence(pageB.browser);
   t.after(() => {
     watcherA.close(); watcherB.close();
     pageA.native.close(); pageA.browser.close();
@@ -497,7 +500,6 @@ test('#149 one conversation liveness probe covers multiple pages, tracks active/
     handle: 'atlas',
     isPrimary: true,
     probeIntervalMs: 60_000,
-    ttlMs: 15_000,
     connect: async () => rpcFor({ snapshots: [currentMode], fail: currentMode.fail }).client,
   });
   t.after(() => liveness.close());
@@ -717,7 +719,7 @@ test('#163 presence claims idle wake only after a notice queued to the idle thre
   t.after(() => rm(dir, { recursive: true, force: true }));
   const scope = { kind: 'codex-idle-wake-v1', threadId, threadCwd: baseOptions.cwd, remote: 'unix://' };
   const page = createMockSignalPair(deviceId);
-  const watcher = watchAgentsPresence(page.browser, { staleAfterMs: 5_000 });
+  const watcher = watchAgentsPresence(page.browser);
   t.after(() => { watcher.close(); page.native.close(); page.browser.close(); });
 
   let cp = await openConsumerCheckpoint(join(dir, 'idle-wake.json'), { scope });

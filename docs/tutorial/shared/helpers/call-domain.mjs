@@ -9,7 +9,6 @@ export const callTopics = Object.freeze(['call']);
 export const callEventTopics = Object.freeze(['call/utterance', 'call/note']);
 
 export const callSignalTopics = Object.freeze({
-  presence: 'call/presence',
   interim: 'call/transcript.interim',
   final: 'call/transcript.final',
   frameRequest: 'call/frame.request',

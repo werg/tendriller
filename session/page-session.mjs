@@ -3,6 +3,8 @@
 // `identity.publicKey`, live signals, and a status whose `extensions.history` says whether the device has caught
 // up with the page (`awaiting-admission`, `catching-up`, `current`, `unknown`).
 
+import { pagePresence } from './presence.mjs';
+
 /** How far this device has caught up with the page, for zero-record copy and sync badges. */
 export function pageHistory(session, status = session.status) {
   if (!session.isMember()) return 'awaiting-admission';
@@ -108,6 +110,7 @@ export function pageSession(session, { applicationId = session.applicationId, de
       return { async *[Symbol.asyncIterator]() { for await (const signal of source) yield { ...signal, scope: applicationId }; } };
     },
   }) : unavailableSignals(session);
+  const presence = pagePresence(session);
   const methods = new Map();
   // The page's key groups, as its owner serves them (`groups.*`): who reads a topic, and whether this device does
   const groups = extensions?.call ? Object.freeze({
@@ -142,6 +145,8 @@ export function pageSession(session, { applicationId = session.applicationId, de
       if (property === 'applicationId') return applicationId;
       if (property === 'operations') return operations;
       if (property === 'signals') return signals;
+      // The page's one presence: this device's state in sections, merged (session/presence.mjs)
+      if (property === 'presence') return presence;
       if (property === 'extensions' && extensions) return extensions;
       if (property === 'groups' && groups) return groups;
       if (property === 'changes') return (options = {}) => changeStream(target, options);

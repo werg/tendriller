@@ -703,7 +703,6 @@ export function createCodexConversationLiveness({
   signal,
   onState = () => {},
   probeIntervalMs = 10_000,
-  ttlMs = 25_000,
   handle = '',
   bio = '',
   capabilities = ['chat'],
@@ -752,7 +751,7 @@ export function createCodexConversationLiveness({
     };
 
     for (const entry of sessions) {
-      if (!entry.session?.signals) continue;
+      if (!entry.session?.presence?.available) continue;
       let ann = activeAnnouncers.get(entry.page.id);
       if (!ann) {
         ann = announceAgentPresence(entry.session, {
@@ -761,8 +760,6 @@ export function createCodexConversationLiveness({
           topics: selected.requestTopics,
           state: next.state,
           ...cardPatch,
-          intervalMs: Math.max(2_000, Math.min(15_000, probeIntervalMs)),
-          ttlMs,
           signal: lifetime,
         });
         activeAnnouncers.set(entry.page.id, ann);

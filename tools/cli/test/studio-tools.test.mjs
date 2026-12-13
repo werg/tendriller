@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { isStudioTool, runStudioTool, studioTools } from '../lib/studio-tools.mjs';
 import { handleStdioMcpMessage } from '../lib/mcp-stdio.mjs';
+import { pagePresence } from '../../../session/presence.mjs';
 
 function makeStudioFixture() {
   const files = new Map([
@@ -10,7 +11,8 @@ function makeStudioFixture() {
     ['/shared/app/tendril.json', '{"entry":"page.tsx","html":"index.html"}'],
   ]);
   const dirs = new Set(['/', '/shared', '/shared/app']);
-  const signals = [];
+  // Each state this device's presence published (Chronolog's app.presence.set)
+  const published = [];
   const proposals = {};
   let appRevision = 1;
 
@@ -37,11 +39,9 @@ function makeStudioFixture() {
 
   const session = {
     identity: { publicKey: 'ab'.repeat(32) },
-    signals: {
-      async send(topic, payload, opts) {
-        signals.push({ topic, payload, opts });
-      },
-    },
+    presence: pagePresence({ publicKeyHex: 'ab'.repeat(32), presence: {
+      async set(state) { published.push(state); }, list: () => [], get: () => undefined, onChange: () => () => {},
+    } }),
     async query(topic, req) {
       if (topic === 'vfs') {
         const q = req?.query;
@@ -107,7 +107,7 @@ function makeStudioFixture() {
     async sync() {},
   };
 
-  return { session, files, signals, proposals, getRev: () => appRevision };
+  return { session, files, published, proposals, getRev: () => appRevision };
 }
 
 test('studioTools exports and validates VFS, presence, and proposal tools', async () => {
@@ -119,7 +119,7 @@ test('studioTools exports and validates VFS, presence, and proposal tools', asyn
     assert.ok(isStudioTool(name), `expected ${name} to be registered`);
   }
 
-  const { session, files, signals } = makeStudioFixture();
+  const { session, files, published } = makeStudioFixture();
 
   const tree = await runStudioTool(session, 'page_vfs_tree', { path: '/shared' });
   assert.ok(tree.entries.some(e => e.path === '/shared/app/page.tsx'));
@@ -143,21 +143,21 @@ test('studioTools exports and validates VFS, presence, and proposal tools', asyn
   assert.equal(liveWrite.preview, false);
   assert.equal(files.get('/shared/tmp.txt'), 'live-ok');
 
-  // Presence broadcasts over session.signals with zero log writes
+  // What the agent is doing goes into its device's presence, with zero log writes
   const pres = await runStudioTool(session, 'page_presence_announce', {
     phase: 'editing', label: 'Claude Code', summary: 'Updating widget', targetPath: '/shared/app/page.tsx',
   });
   assert.equal(pres.sent, true);
   assert.equal(pres.durable, false);
-  assert.equal(signals.length, 1);
-  assert.equal(signals[0].topic, 'os-presence');
-  assert.equal(signals[0].payload.format, 'os.presence/v1');
-  assert.equal(signals[0].payload.kind, 'agent');
-  assert.equal(signals[0].payload.label, 'Claude Code');
+  // Both sections coalesce into one signed state
+  assert.deepEqual(published, [{
+    activity: { phase: 'editing', path: '/shared/app/page.tsx', summary: 'Updating widget' },
+    who: { label: 'Claude Code', kind: 'agent' },
+  }]);
 });
 
 test('page_proposal_create stages files, emits diff & presence, and page_proposal_decide promotes to live', async () => {
-  const { session, files, signals, proposals, getRev } = makeStudioFixture();
+  const { session, files, published, proposals, getRev } = makeStudioFixture();
   const nextSource = 'const title: string = "v2 from MCP";\ndocument.getElementById("app").textContent = title;\n';
 
   const created = await runStudioTool(session, 'page_proposal_create', {
@@ -176,9 +176,7 @@ test('page_proposal_create stages files, emits diff & presence, and page_proposa
   assert.equal(proposals[created.proposalId].status, 'open');
   // Original file must remain untouched until Accept!
   assert.match(files.get('/shared/app/page.tsx'), /"v1"/);
-  assert.ok(signals.some(s => s.payload.phase === 'editing'));
-  assert.ok(signals.some(s => s.payload.phase === 'compiling'));
-  assert.ok(signals.some(s => s.payload.phase === 'ready'));
+  for (const phase of ['editing', 'compiling', 'ready']) assert.ok(published.some(state => state.activity.phase === phase), phase);
 
   const listed = await runStudioTool(session, 'page_proposal_list', {});
   assert.equal(listed.appRevision, 1);

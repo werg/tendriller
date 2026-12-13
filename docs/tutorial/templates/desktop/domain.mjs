@@ -7,8 +7,8 @@ import { defineApplication, defineCommand, defineQuery } from '@chronolog/peer-s
 /**
  * Chronolog Workspace:
  * - `wm` topic (same `os` domain as its drive): shared multiplayer window roster, registered Wasm interactive
- *   apps. Focus and maximize live per-tab locally (with opt-in
- *   ephemeral `os.presence` Follow mode — 0 log writes).
+ *   apps. Focus and maximize live per-tab locally (with an opt-in Follow mode that reads the
+ *   page's presence — 0 log writes).
  * - `vfs` topic (domain `os`): shared demand-paged `chronolog/vfs` mounted at `/mnt` by `os/desktop`
  *   and `procs` (`chronolog/proc-tree`), provisioned via `DESKTOP_SANDBOX` in `setup.mjs`.
  */
