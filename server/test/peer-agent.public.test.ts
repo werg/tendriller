@@ -30,8 +30,9 @@ it('has no hosted application, peer relay, workflow or unsigned code mutation pa
   expect(await inDO(h.id, t => ({ sockets: t.ctx.getWebSockets().length,
     tables: t.db.all("SELECT name FROM sqlite_schema WHERE name IN ('state','events','application_changes','record_log_entries','devices','socket_tickets','stream_records','workflow_receipts')") })))
     .toEqual({ sockets: 0, tables: [] });
-  // The host has no peer service besides the ICE policy.
-  for (const path of ['peers/bootstrap', 'peers/discovery/read', 'peers/discovery/watch', 'peers/invitations', 'peers/rendezvous', 'peers/relay', 'peers/sfu/room'])
+  // The host has no peer service besides the ICE policy and the call SFU's control plane.
+  for (const path of ['peers/bootstrap', 'peers/discovery/read', 'peers/discovery/watch', 'peers/invitations', 'peers/rendezvous', 'peers/relay', 'peers/sfu/unknown'])
     expect((await api(h, 'GET', path)).status, path).toBe(404);
   expect((await api(h, 'POST', 'peers/ice')).status).toBe(200);
+  expect((await api(h, 'GET', 'peers/sfu/room')).status).toBe(200);
 });
