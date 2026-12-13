@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { env } from 'cloudflare:workers';
 import {
   LogSession,
@@ -21,14 +21,23 @@ import {
   QuickJsSandbox,
 } from '@chronolog/peer-session/log-service';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
-import { createAuthorityFact, signHostRequest } from '@chronolog/peer-session';
-import { isUngrantedAccount, sweepPageLogContent } from '../src/log-service';
+import { createAuthorityFact, signHostRequest, signLogSignalFrame } from '@chronolog/peer-session';
+import { isUngrantedAccount, signalHostWarm, sweepPageLogContent } from '../src/log-service';
 import { api, apiJson, create, dashboard, inDO, req, type Handle } from './helpers';
 
 const notes = {
   hash: 'n'.repeat(64),
   reduce: (state: unknown, _command: string, input: unknown) => ({ state: [...(Array.isArray(state) ? state : []), input] }),
 };
+
+/** A signed signal frame on topic `ping` from `who`. */
+function signalFrame(logId: string, who: LogPrincipalIdentity, seq: number): Uint8Array {
+  const issuedAtMs = Date.now();
+  return signLogSignalFrame(who.signingSeed, {
+    logId, author: who.publicKeyHex, session: 'ab'.repeat(16), seq, issuedAtMs, expiresAtMs: issuedAtMs + 30_000,
+    topic: 'ping', to: null, body: { kind: 'clear', text: '{"hi":1}' },
+  }).bytes;
+}
 
 function logBase(h: Handle): string {
   const base = h.page_url.endsWith('/') ? h.page_url : `${h.page_url}/`;
@@ -221,12 +230,13 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     };
     const listening = await watch(h, genesis.logId, reader);
     expect(await listening.next(1)).toMatchObject({ signals: [] });
-    await api.sendSignal(signHostRequest({ action: 'signal', logId: genesis.logId, body: { topic: 'ping', payload: { hi: 1 }, to: null }, issuedAtMs: Date.now(), signer: owner }));
-    expect(await listening.next(2)).toMatchObject({ signals: [{ topic: 'ping', payload: { hi: 1 }, from: owner.publicKeyHex }] });
-    // Public-domain logs allow read-only signal watches (avoiding 2s polling) but refuse outsider sends.
+    const sent = signalFrame(genesis.logId, owner, 1);
+    await api.relaySignalFrame(genesis.logId, sent, null);
+    expect(await listening.next(2)).toMatchObject({ signals: [{ topic: 'ping', payload: { f: sent }, from: owner.publicKeyHex }] });
+    // Public-domain logs allow read-only signal watches but refuse outsider sends.
     const publicViewer = await watch(h, genesis.logId, outsider);
-    expect(await publicViewer.next(1)).toMatchObject({ signals: [{ topic: 'ping', payload: { hi: 1 }, from: owner.publicKeyHex }] });
-    await expect(api.sendSignal(signHostRequest({ action: 'signal', logId: genesis.logId, body: { topic: 'ping', payload: { hi: 2 }, to: null }, issuedAtMs: Date.now(), signer: outsider }))).rejects.toThrow(/SIGNAL_UNAUTHORIZED/u);
+    expect(await publicViewer.next(1)).toMatchObject({ signals: [{ topic: 'ping', payload: { f: sent }, from: owner.publicKeyHex }] });
+    await expect(api.relaySignalFrame(genesis.logId, signalFrame(genesis.logId, outsider, 1), null)).rejects.toThrow(/SIGNAL_UNAUTHORIZED/u);
     publicViewer.socket.close();
     listening.socket.close();
     // Private-domain logs refuse outsider watches outright.
@@ -235,6 +245,39 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     const privGenesis = await createLog(client(priv), { creator: privOwner, domains: [{ domain: 'app', label: 'private', isDefaultDomain: true, topics: ['app'] }] });
     const refused = await watch(priv, privGenesis.logId, outsider);
     expect(await refused.next(1)).toMatchObject({ error: expect.stringMatching(/SIGNAL_UNAUTHORIZED/u) });
+  });
+
+  it('answers readSignals at once from the page object, which relays without a log transaction until the authority changes', async () => {
+    const h = await create();
+    const api = client(h);
+    const owner = createLogIdentity({ accountId: h.account! });
+    const member = createLogIdentity();
+    const genesis = await createLog(api, { creator: owner, domains: [{ domain: 'feed', label: 'public', isDefaultDomain: true, topics: ['feed'] }] });
+    await admitPrincipal(api, genesis.logId, { admitter: owner, principalHex: member.publicKeyHex, role: 'writer' });
+    const read = (who: LogPrincipalIdentity, body: { ring: string | null; after: number } = { ring: null, after: 0 }) =>
+      api.readSignals(signHostRequest({ action: 'signal_poll', logId: genesis.logId, body, issuedAtMs: Date.now(), signer: who }));
+    // Nothing yet: answered at once, not held
+    const started = Date.now();
+    const empty = await read(owner);
+    expect(empty.signals).toEqual([]);
+    expect(Date.now() - started).toBeLessThan(5_000);
+    const first = signalFrame(genesis.logId, member, 1);
+    const relayed = await api.relaySignalFrame(genesis.logId, first, null);
+    expect(relayed).toMatchObject({ ring: empty.ring, seq: expect.any(Number) });
+    const got = await read(owner, { ring: empty.ring, after: empty.cursor });
+    expect(got.signals).toMatchObject([{ from: member.publicKeyHex, topic: 'ping', payload: { f: first } }]);
+    // From its cursor on, a read brings only what came after; the sender never hears its own frame
+    expect((await read(owner, { ring: got.ring, after: got.cursor })).signals).toEqual([]);
+    expect((await read(member)).signals).toEqual([]);
+    // The object relays from its memory copy of the log's head
+    expect(await inDO(h.id, t => signalHostWarm(t))).toBe(true);
+    // A member removed through the Worker is refused at once: the commit tells the object
+    const removal = createAuthorityFact({ logId: genesis.logId, author: owner, authorTimeMs: Date.now(), assertions: [{ relation: 'revoke_device', principalHex: member.publicKeyHex }] });
+    expect((await api.submitAuthorityFact(genesis.logId, removal)).ok).toBe(true);
+    let seq = 2;
+    await vi.waitFor(async () => {
+      await expect(api.relaySignalFrame(genesis.logId, signalFrame(genesis.logId, member, seq++), null)).rejects.toThrow(/SIGNAL_UNAUTHORIZED/u);
+    }, { timeout: 5_000, interval: 100 });
   });
 
   it('lets a granted agent join the page log as its agent account, and tells the owner its agents', async () => {

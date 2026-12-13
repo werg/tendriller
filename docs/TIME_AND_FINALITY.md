@@ -56,7 +56,11 @@ goes with Chronolog's `docs/FINALITY.md` (pinned at the `chronolog-batch3` merge
 
 - **Cloudflare Worker.** Each RPC runs on a fresh service, so `autoAnchor` is off. A write to a
   log the host signs for asks the page's Durable Object to run `LogService.anchor(logId)` on its
-  alarm (`server/src/log-anchors.ts`). Each isolate asks at most once per `intervalMs`.
+  alarm (`server/src/log-anchors.ts`). Each isolate asks at most once per `intervalMs`. After a
+  run that listed facts, the object runs once more an interval later (for writes an isolate did
+  not report inside its debounce) and once when the window behind the last listed fact passes (its
+  author time plus `slackMs`), which signs the closing statement. Then it schedules nothing until
+  the next write.
 - **Chronolog's own limits.** It signs only when the log changed, at most once per `intervalMs`
   per domain. After `slackMs` it signs one closing statement.
 - **The numbers.** About one statement every 5 s while a page is busy, one closing statement 5

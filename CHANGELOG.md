@@ -9,6 +9,15 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
 
 ## Unreleased
 
+- **Breaking: the page relay is `relaySignalFrame` and `readSignals`.** `pollSignals` (the long
+  poll) and `sendSignal` are gone with Chronolog's one relay path. A session holds the page's
+  hibernating signal socket and reads `readSignals` (answered at once) only while it cannot. The
+  page object relays and answers from a memory copy of the log's head: no log transaction per
+  frame. Each relay call the router forwards names the authority the Worker last committed (D1
+  migration `0034_relay_authority_mark.sql`), so a removed member is refused on its next call.
+  The listener lease renews every 20 minutes instead of every 4. The host notary signs its closing
+  statement when the window behind the last fact it listed passes, then schedules nothing.
+
 - **Breaking: the host meters call media itself.** SFU usage is no longer what clients report.
   Each pulled SFU track is charged at its bitrate ceiling while pulled (audio 128 kbps, video
   2.5 Mbps at 720p or 4.5 Mbps at 1080p), prepaid a minute ahead. The SDP answers the host returns

@@ -44,8 +44,7 @@ import { sweepNotaryGarbage } from './log-r2-store';
 import { centralDue, deliverCentralIfDue } from './central-access';
 import { handleHomeDelegationInternal, nextFollowerDeadline, retryBehindFollowers } from "./home-delegation";
 import { handleGuardianInternal } from "./home-guardians";
-import { grantedNotaryAccounts, openStatelessLogHost, setSignalLease } from './notary-log';
-import { logWire, pushSignal, handleNotaryControl, refreshNotaryProjection, checkLogInvite, logBranchState, pageLogId, pageLogParanoid, sweepPageLogContent, closeLogSignalSocket, evictLogServiceHost, handleLogService, handleLogSignalMessage, handleOwnerLogProxy, isLogSignalSocket, anchorDutyDue, runPageAnchorDuty } from './log-service';
+import { logWire, pushSignal, noteAuthorityMark, signalHostWarm, holdSignalLease, signalLeaseRenewAt, handleNotaryControl, refreshNotaryProjection, checkLogInvite, logBranchState, pageLogId, pageLogParanoid, sweepPageLogContent, closeLogSignalSocket, evictLogServiceHost, handleLogService, handleLogSignalMessage, handleOwnerLogProxy, isLogSignalSocket, anchorDutyDue, runPageAnchorDuty } from './log-service';
 import { serveIconBlob } from './page-icon';
 import { isEmojiIcon } from './pwa';
 import { enforceOrgDepartureOnPage, matchingPageGroupRule } from './groups/org-groups';
@@ -195,11 +194,12 @@ export class Tendril extends DurableObject<Env> {
   }
 
   async fetch(req: Request): Promise<Response> {
+    // The Worker names the page log's authority it last committed (internal: clients' x-tendril-*
+    // headers are stripped): the relay reloads its copy of the log's head on a change
+    noteAuthorityMark(this, req.headers.get('x-tendril-authority'));
     if (new URL(req.url).pathname === '/log/push-signal' && req.method === 'POST') {
-      const tid = req.headers.get('x-tendril-id')!;
-      const {logId,signal} = logWire.decode(await req.text()) as {logId:string;signal:Parameters<typeof pushSignal>[3]};
-      const host = openStatelessLogHost(this.env,tid,{suspendedAccount:await grantedNotaryAccounts(this.env,tid)});
-      await pushSignal(this,host,logId,signal);
+      const {logId,signal} = logWire.decode(await req.text()) as {logId:string;signal:Parameters<typeof pushSignal>[2]};
+      await pushSignal(this,logId,signal);
       return new Response(null,{status:204});
     }
     const timing = requestTiming(req);
@@ -244,7 +244,9 @@ export class Tendril extends DurableObject<Env> {
         if (kind === "page") return pageAccessDenied(401);
         throw new HttpError(404, "not_found", "No such tendril");
       }
-      await refreshNotaryProjection(this);
+      // Relay calls skip the R2 read while the relay host's copy of the log's head is fresh
+      const relayCall = url.pathname === '/log/relaySignalFrame' || url.pathname === '/log/readSignals';
+      if (!relayCall || !signalHostWarm(this)) await refreshNotaryProjection(this);
       if (['/log/check-link','/log/check-session','/log/sync-authority','/log/anchor-due'].includes(url.pathname)) return await handleNotaryControl(this,req,url.pathname);
       if (kind === "lifecycle") return await handleLifecycle(this, req, url);
       if (kind === "steward" && url.pathname === "/steward/bootstrap" && req.method === "POST") {
@@ -1443,7 +1445,7 @@ export class Tendril extends DurableObject<Env> {
   private scheduleCommittedAlarm(): Promise<void> | void {
     if (!this.exists()) return;
     const now = this.now(), times = [this.db.get<number>('next_cleanup', now + DAY)];
-    if (this.ctx.getWebSockets('log-signals').length) times.push(now + 4*60_000);
+    if (this.ctx.getWebSockets('log-signals').length) times.push(signalLeaseRenewAt(now));
     const expires = this.expiresAt();
     const procDue = nextProcDeadline(this);
     if (procDue !== null) times.push(procDue);
@@ -1477,7 +1479,7 @@ export class Tendril extends DurableObject<Env> {
       // records immediately before deletion would only add reads and writes.
       const due = this.expiresAt();
       if (due !== null && due <= this.now() && !lifetimeChangePending(this)) { await this.destroy(); return; }
-      if (this.ctx.getWebSockets('log-signals').length) await setSignalLease(this.env,this.tid,Date.now()+5*60_000);
+      if (this.ctx.getWebSockets('log-signals').length) await holdSignalLease(this);
       await deliverCentralIfDue(this);
       try { await runPageAnchorDuty(this); }
       catch (error) { console.error('Anchoring the page log remains pending', error); }

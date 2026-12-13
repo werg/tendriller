@@ -11,10 +11,12 @@
 //
 // The host's duty is debounced: a write to a log the host signs for asks the page's object, at most
 // once per anchor interval per isolate, to run `LogService.anchor(logId)` on its alarm. Chronolog
-// signs only when the log changed and never twice within `intervalMs`; the object runs the duty
-// again after `slackMs` so the window behind the last fact closes. An idle log costs nothing.
+// signs only when the log changed and never twice within `intervalMs`. After a run that listed
+// facts the object runs once more an interval later (writes an isolate did not report, inside its
+// debounce) and once when the window behind the last listed fact passes, which signs the closing
+// statement. After that the log costs nothing until the next write.
 
-import type { DomainLogGenesis, SettlementPolicy } from '@chronolog/peer-session/log-service';
+import type { AnchorStatement, DomainLogGenesis, SettlementPolicy } from '@chronolog/peer-session/log-service';
 import type { Env } from './env';
 import { HttpError, json, readJson } from './http';
 import type { Tendril } from './tendril';
@@ -25,6 +27,8 @@ export type PageFinality = 'owners' | 'host';
 const FINALITY_KEY = 'log_finality';
 const ANCHOR_DUE_KEY = 'log_anchor_due';
 const ANCHOR_RAN_KEY = 'log_anchor_ran';
+/** When the window behind the last fact the host listed passes: the closing statement is due. */
+const ANCHOR_CLOSE_KEY = 'log_anchor_close';
 
 /** Chronolog's defaults for a policy that does not name them (`DEFAULT_SETTLEMENT`). */
 const DEFAULT_INTERVAL_MS = 60_000;
@@ -121,22 +125,34 @@ export function noteAnchorDue(t: Tendril, intervalMs = DEFAULT_INTERVAL_MS): voi
 export async function runAnchorDutyIfDue(
   t: Tendril,
   logId: string | null,
-  service: { anchor(logId: string): Promise<readonly unknown[]>; genesisOf(logId: string): Promise<DomainLogGenesis> },
+  service: { anchor(logId: string): Promise<readonly Pick<AnchorStatement, 'atMs' | 'covers'>[]>; genesisOf(logId: string): Promise<DomainLogGenesis> },
   keyHex: string,
 ): Promise<number> {
   const due = anchorDutyDue(t);
-  if (due === null || due > t.now()) return 0;
+  const now = t.now();
+  if (due === null || due > now) return 0;
   t.db.del(ANCHOR_DUE_KEY);
-  if (logId === null) return 0;
+  if (logId === null) { t.db.del(ANCHOR_CLOSE_KEY); return 0; }
   const genesis = await service.genesisOf(logId);
-  if (!hostAnchorsLog(genesis, keyHex)) return 0;
+  if (!hostAnchorsLog(genesis, keyHex)) { t.db.del(ANCHOR_CLOSE_KEY); return 0; }
   const signed = await service.anchor(logId);
+  const pace = hostPace(genesis, keyHex);
   // A run that signed nothing (nothing new yet) does not hold the next write back
-  if (signed.length > 0) {
-    t.db.set(ANCHOR_RAN_KEY, t.now());
-    // One more run after the slack closes the window behind what it listed
-    scheduleAnchorDuty(t, t.now() + hostPace(genesis, keyHex).slackMs + 1_000);
+  if (signed.length > 0) t.db.set(ANCHOR_RAN_KEY, now);
+  const listed = signed.flatMap(s => s.covers.map(c => c[1] ?? s.atMs));
+  let close = t.db.get<number | null>(ANCHOR_CLOSE_KEY, null);
+  if (listed.length > 0) {
+    // The window behind the last fact listed closes a slack after it (Chronolog then signs the
+    // closing statement); a write an isolate did not report waits at most one more interval
+    close = Math.max(close ?? 0, Math.max(...listed) + pace.slackMs + 1_000);
+    t.db.set(ANCHOR_CLOSE_KEY, close);
+    scheduleAnchorDuty(t, now + pace.intervalMs);
+  } else if (close !== null && close <= now) {
+    // The closing run: nothing more is owed until the next write
+    t.db.del(ANCHOR_CLOSE_KEY);
+    close = null;
   }
+  if (close !== null) scheduleAnchorDuty(t, close);
   return signed.length;
 }
 
