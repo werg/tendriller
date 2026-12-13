@@ -30,6 +30,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { cpus, freemem, loadavg, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { setGlobalDispatcher } from 'undici';
 import { chooseSeparateAccess, createLocalDispatcher, localCertificatePin } from '../first-app-fixture.mjs';
@@ -62,6 +63,10 @@ const sleep = ms => new Promise(done => setTimeout(done, ms));
 const round = value => Number.isFinite(value) ? Math.round(value * 10) / 10 : null;
 /** Chronolog's ring neighbourhood (LogPeersOptions.maxNeighbours default). */
 const MAX_NEIGHBOURS = 8;
+// The measured build's own ring overlay (`wantedNeighbours`): past maxNeighbours + 1 members a
+// member links ring neighbours at a few distances, which can be fewer than maxNeighbours (7 at 12).
+const topology = await import(pathToFileURL(join(measured, 'node_modules/@chronolog/peer-session/index.mjs')).href)
+  .then(module => typeof module.wantedNeighbours === 'function' ? module.wantedNeighbours : null, () => null);
 const SIGNAL_TOPIC = 'bench-cursor';
 
 const dispatcher = createLocalDispatcher();
@@ -187,13 +192,18 @@ try {
       joiners.push(...await Promise.all(batch.map(index => join(index))));
     }
     const lastJoin = Date.now();
-    // Mesh formation: every member holds min(8, N-1) links.
-    const expected = Math.min(MAX_NEIGHBOURS, size - 1);
+    // Mesh formation: every member holds the links its build wants (the ring overlay over the
+    // members' keys, ordered as the build orders them; key prefixes order the same), else min(8, N-1).
+    const selves = members.map(member => member.probe?.self ?? null);
+    const overlay = topology && selves.every(Boolean)
+      ? selves.map(self => topology(self, selves, MAX_NEIGHBOURS).size) : null;
+    const expectedOf = index => overlay?.[index] ?? Math.min(MAX_NEIGHBOURS, size - 1);
+    const expected = Math.min(...members.map((_, index) => expectedOf(index)));
     let states = [], allFirst = null, allFull = null;
     while (Date.now() - lastJoin < formationTimeoutMs) {
       states = await Promise.all(members.map(member => linkState(member.page)));
       if (allFirst === null && states.every(state => state.links >= 1)) allFirst = Date.now() - lastJoin;
-      if (states.every(state => state.links >= expected)) { allFull = Date.now() - lastJoin; break; }
+      if (states.every((state, index) => state.links >= expectedOf(index))) { allFull = Date.now() - lastJoin; break; }
       await sleep(250);
     }
     for (const joiner of joiners) {
@@ -205,9 +215,9 @@ try {
       canAuthorMs: summarize(joiners.map(j => j.canAuthorMs)), firstLinkMs: summarize(joiners.map(j => j.firstLinkMs).filter(Number.isFinite)),
       joinersWithoutLink: joiners.filter(j => !Number.isFinite(j.firstLinkMs)).length, probe: joiners[0]?.probe,
     };
-    entry.formation = { expectedLinks: expected, allFirstLinkMs: allFirst, allExpectedLinksMs: allFull, timedOut: allFull === null,
-      links: summarize(linkCounts), membersShort: linkCounts.filter(count => count < expected).length,
-      missingLinkEnds: linkCounts.reduce((sum, count) => sum + Math.max(0, expected - count), 0),
+    entry.formation = { expectedLinks: expected, expectedFrom: overlay ? 'overlay' : 'min(8, N-1)', allFirstLinkMs: allFirst, allExpectedLinksMs: allFull, timedOut: allFull === null,
+      links: summarize(linkCounts), membersShort: linkCounts.filter((count, index) => count < expectedOf(index)).length,
+      missingLinkEnds: linkCounts.reduce((sum, count, index) => sum + Math.max(0, expectedOf(index) - count), 0),
       via: Object.entries(states.flatMap(state => state.via).reduce((counts, via) => ({ ...counts, [via]: (counts[via] ?? 0) + 1 }), {})).map(([via, count]) => `${via}:${count}`).join(' ') };
     log(`mesh ${size}: canAuthor median ${entry.join.canAuthorMs.median} ms, first link median ${entry.join.firstLinkMs.median ?? '-'} ms; all ${expected} links ${allFull ?? 'TIMEOUT'} ms (links ${linkCounts.join(',')})`);
     await checkpoint();
