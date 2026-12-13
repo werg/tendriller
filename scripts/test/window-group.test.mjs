@@ -142,8 +142,8 @@ test('the ordered lane delivers every packet once and in order across lost, dupl
   a.open(); b.open();
   const stop = new AbortController();
   const atA = [], atB = [];
-  const laneA = createOrderedLane(a.signals, 'lockstep', { signal: stop.signal, resendMs: 10, onMessage: (from, data) => atA.push([from, data]) });
-  const laneB = createOrderedLane(b.signals, 'lockstep', { signal: stop.signal, resendMs: 10, onMessage: (from, data) => atB.push([from, data]) });
+  const laneA = createOrderedLane(a.signals, 'lockstep', { signal: stop.signal, flushMs: 5, resendMs: 10, onMessage: (from, data) => atA.push([from, data]) });
+  const laneB = createOrderedLane(b.signals, 'lockstep', { signal: stop.signal, flushMs: 5, resendMs: 10, onMessage: (from, data) => atB.push([from, data]) });
   await tick(20);
   // B speaks first, so A knows it before the run of ticks
   laneB.send({ type: 'ready' });
@@ -157,7 +157,7 @@ test('the ordered lane delivers every packet once and in order across lost, dupl
   a.close(); b.close();
 });
 
-test('an ordered lane resends until acknowledged, and forgets a device that left', async () => {
+test('an ordered lane batches packets into few frames, resends until acknowledged, and forgets a device that left', async () => {
   const sent = [];
   let deliver = null;
   const signals = {
@@ -172,32 +172,35 @@ test('an ordered lane resends until acknowledged, and forgets a device that left
       }
     },
   };
+  const packetsOf = n => sent.filter(body => body.p?.some(([m]) => m === n)).length;
   const stop = new AbortController();
-  const lane = createOrderedLane(signals, 'lockstep', { signal: stop.signal, resendMs: 10, onMessage() {} });
+  const lane = createOrderedLane(signals, 'lockstep', { signal: stop.signal, flushMs: 5, resendMs: 10, onMessage() {} });
   await tick();
   // The peer answers on the lane (its own packet 1, acknowledging nothing of ours yet)
-  deliver({ authorId: 'peer', payload: { s: 'peer-stream', n: 1, d: 'hi', a: {} } });
+  deliver({ authorId: 'peer', payload: { s: 'peer-stream', p: [[1, 'hi']], a: {} } });
   await tick();
-  lane.send('step-1');
-  const own = sent.find(body => body.n === 1).s;
-  await tick(40);
-  const resends = sent.filter(body => body.n === 1 && body.d === 'step-1').length;
-  assert.ok(resends >= 2, `unacknowledged packets are resent (${resends})`);
-  assert.deepEqual(sent.find(body => body.d === 'step-1').a, { 'peer-stream': 1 }, 'acknowledgements ride along');
-  deliver({ authorId: 'peer', payload: { s: 'peer-stream', a: { [own]: 1 } } });
+  for (let i = 1; i <= 10; i++) lane.send(`step-${i}`);
+  await tick(8);
+  const first = sent.find(body => body.p);
+  assert.equal(first.p.length, 10, 'ten packets sent in the same turn go out as one frame');
+  assert.deepEqual(first.a, { 'peer-stream': 1 }, 'acknowledgements ride along');
+  const own = first.s;
+  await tick(60);
+  assert.ok(packetsOf(1) >= 2, `unacknowledged packets are resent (${packetsOf(1)})`);
+  deliver({ authorId: 'peer', payload: { s: 'peer-stream', a: { [own]: 10 } } });
   await tick(30);
   const after = sent.length;
-  await tick(40);
-  assert.equal(sent.filter((body, i) => i >= after && body.n !== undefined).length, 0, 'an acknowledged packet is not resent');
+  await tick(60);
+  assert.equal(sent.slice(after).filter(body => body.p).length, 0, 'acknowledged packets are not resent');
   // A device that left no longer holds packets back
   deliver({ authorId: 'gone', payload: { s: 'gone-stream', a: { [own]: 0 } } });
-  lane.send('step-2');
+  lane.send('step-11');
   await tick(30);
   lane.forget('gone');
-  deliver({ authorId: 'peer', payload: { s: 'peer-stream', a: { [own]: 2 } } });
+  deliver({ authorId: 'peer', payload: { s: 'peer-stream', a: { [own]: 11 } } });
   await tick(30);
   const settled = sent.length;
-  await tick(40);
-  assert.equal(sent.filter((body, i) => i >= settled && body.n !== undefined).length, 0);
+  await tick(60);
+  assert.equal(sent.slice(settled).filter(body => body.p).length, 0);
   stop.abort();
 });
