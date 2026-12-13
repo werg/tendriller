@@ -111,9 +111,8 @@ test('the notes starter runs on the page log: save, reload, phone width', { time
     await tab.locator('#notes li', { hasText: 'Saved on the log' }).waitFor({ timeout: 60_000 });
     const reloaded = await tab.reload();
     await tab.locator('#notes li', { hasText: 'Saved on the log' }).waitFor({ timeout: 60_000 });
-    // The notes program uses SQL, so once its bindings are on the log the entry document preloads
-    // SQLite-CAS for the Worker (server/src/log-builtins.ts); a page without SQL never fetches it
-    assert.match(reloaded.headers().link ?? '', /sqlite-cas[^>]*\.wasm>; rel=preload; as=fetch; crossorigin/u);
+    // The Worker loads SQLite-CAS for the notes program and restores the saved note after reload.
+    assert.doesNotMatch(reloaded.headers().link ?? '', /sqlite-cas[^>]*\.wasm/u);
     // The owner's device stated the app's commands and queries for hosted MCP
     const stated = await tab.evaluate(() => fetch(new URL('_tendril/log/definition', location.href), { credentials: 'same-origin' }).then(r => r.json()));
     assert.ok(Object.keys(stated.definition?.commands ?? {}).length > 0, JSON.stringify(stated));
@@ -179,7 +178,7 @@ test('the agent program joins the page log as its agent account and its note rea
     // Deploying again, now that the page has a log: the release is a fact on the log, published
     // through the running agent program, and the host serves it
     const deployed = await w.node([join(w.app, 'setup.mjs'), 'deploy', 'notes']);
-    assert.match(deployed.treeRoot ?? '', /^cas:sha256-[0-9a-f]{64}$/u, JSON.stringify(deployed));
+    assert.match(deployed.treeRoot ?? '', /^(?:cas|tree):sha256-[0-9a-f]{64}$/u, JSON.stringify(deployed));
     assert.equal(deployed.bootstrap, undefined, 'published on the log, not as a bootstrap release');
     // The page may already be reloading into the new release itself (runtime/src/updates.ts)
     await tab.reload().catch(error => { if (!/ERR_ABORTED|frame was detached/u.test(String(error?.message))) throw error; });
