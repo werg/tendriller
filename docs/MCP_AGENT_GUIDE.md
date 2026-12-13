@@ -219,8 +219,7 @@ the page's live application state.
 
 ### Local MCP
 
-Start `tendril agent run` (optionally with `DESKTOP_HTTP_ALLOWLIST=https://...`
-for fail-closed `await_http` receipts), then attach with `tendril mcp-stdio`. Pass
+Start `tendril agent run`, then attach with `tendril mcp-stdio`. Pass
 the same `page` slug on every call. Tendriller bundles `@chronolog/wasm-os`
 starter binaries (`chronolog-shell.wasm`, `tendril-build.wasm`, `js`, `py`,
 `sqlite3`, `jq`, `rg`, `fd`, `tree-sitter`, `wasm-tools`, and 9 pre-instrumented
