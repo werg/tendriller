@@ -331,6 +331,56 @@ it('relays a signed signal frame through the page object to its listeners, once'
   }
 });
 
+it('refuses a member removed through the Worker at once, with no notice to the page object', async () => {
+  const h = await create(),
+    owner = createLogIdentity({ accountId: h.account! }),
+    member = createLogIdentity();
+  const host = connectLogService(`${h.page_url}_tendril/log`, { fetch: req, webSocket: false });
+  const { logId } = await createLog(host, {
+    creator: owner,
+    domains: [{ domain: 'feed', label: 'public', isDefaultDomain: true, topics: ['feed'] }],
+    initialAuthority: [{ relation: 'admit', principalHex: member.publicKeyHex, role: 'writer' }],
+  });
+  const frame = (seq: number) => {
+    const issuedAtMs = Date.now();
+    return signLogSignalFrame(member.signingSeed, {
+      logId, author: member.publicKeyHex, session: 'cd'.repeat(16), seq, issuedAtMs, expiresAtMs: issuedAtMs + 30_000,
+      topic: 'chat', to: null, body: { kind: 'clear', text: '"hi"' },
+    }).bytes;
+  };
+  // The object relays the member's frames from its memory copy of the log's head
+  expect(await host.relaySignalFrame(logId, frame(1), null)).toMatchObject({ seq: expect.any(Number) });
+  // A Worker whose notices to the page object never arrive
+  const lost = new Set<string>();
+  const real = env.TENDRIL;
+  const e = {
+    ...env,
+    TENDRIL: {
+      idFromName: (name: string) => real.idFromName(name),
+      get: (id: DurableObjectId) => {
+        const stub = real.get(id);
+        return {
+          fetch: (input: string, init?: RequestInit) => {
+            const path = new URL(input).pathname;
+            if (path === '/log/log-changed' || path === '/log/push-signal') {
+              lost.add(path);
+              return Promise.resolve(new Response(null, { status: 503 }));
+            }
+            return stub.fetch(input, init);
+          },
+        };
+      },
+    },
+  } as unknown as Env;
+  const lossy = connectLogService(`${h.page_url}_tendril/log`, { webSocket: false, fetch: (url, init) => route(new Request(url, init), e) });
+  const removal = createAuthorityFact({ logId, author: owner, authorTimeMs: Date.now(), assertions: [{ relation: 'revoke_device', principalHex: member.publicKeyHex }] });
+  expect((await lossy.submitAuthorityFact(logId, removal)).ok).toBe(true);
+  // The Worker sends the object nothing for it (no listener holds a socket here)
+  expect([...lost]).toEqual([]);
+  // The next relay call names the committed authority: the object reads the head again first
+  await expect(host.relaySignalFrame(logId, frame(2), null)).rejects.toThrow(/SIGNAL_UNAUTHORIZED/u);
+}, 60_000);
+
 it('keeps a write dated too far ahead queued with a retry time instead of storing it', async () => {
   const h = await create(),
     owner = createLogIdentity({ accountId: h.account! });
