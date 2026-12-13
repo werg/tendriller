@@ -1,7 +1,7 @@
 # Time and finality on Tendriller pages
 
 This page covers who decides when a page's log is final, and how Tendriller pages use time. It
-goes with Chronolog's `docs/FINALITY.md` (pinned at `2207779f`), which defines the rules.
+goes with Chronolog's `docs/FINALITY.md` (pinned at the `chronolog-batch3` merge `33017f98`, ahead of Chronolog main), which defines the rules.
 
 **Rule: no normal page or app flow waits for finality.**
 
@@ -108,13 +108,14 @@ Clocks:
 | --- | --- | --- | --- |
 | Saves, edits, chat, notes, process input, VFS file writes, package installs, shared desktop points, derived commands, virtual HTTP receipts | authored | No | The UI reads `materialized()`. `writeFiles({ push: true })` and shared points push to the host before resolving but never wait for anchors. Process input is done for its journal once folded here. |
 | Claim of a shared model call (virtual HTTP, the Pi agent window) | authored | No | A model call is a paid external request that should run once. A final claim would hold every model turn for the whole window (two minutes on OS pages), so the claim is optimistic: the device pushes it, pulls once, and dispatches only if its claim still wins. Of two devices doing this, at least one sees the other, and the log admits one receipt. Only a backdated claim that arrives late can cause a second call, and its receipt is refused. |
-| Key delivery to new members (owner devices, agents, central access) | authored | No | Keys go out as soon as an admission is seen and valid. The admin device's role watcher seals keys to members that lack them (`sealKeysToMembers`), and the host's central keyring does the same (`deliverKeyringKeys`). If the log later refuses an admission as late, that device is no member at the final cut and the next rotation leaves it out. Chronolog's own delivery inside `LogApplicationSession` still keys only final admissions: an upstream follow-up. |
+| Key delivery to new members (owner devices, agents, central access) | authored | No | Keys go out as soon as an admission is folded: Chronolog's own delivery takes provisional admissions. The host's central keyring is also sealed its keys right at admission (`confirmMemberKeys`), since the host keys new devices with it. If the log later refuses an admission as late, Chronolog rotates the keys so that device is left out. |
 | Admission, sign-in attestations (`issuedAtMs` / `expiresAtMs`, ≤ 1 day) | host issues, authored use | No | The host signs the attestation with its clock, and the join is folded at once. |
 | Invites (`expiresAtMs`, uses) | authored | No | The reducer checks expiry at the redeeming fact's author time. A redemption can be backdated by at most the window. Retiring invite keyrings uses the device's log clock (`session.nowMs()`). |
 | Process timers (`TENDRIL_PROC_TIMERS`) | authored | No | They read the process tree as this device holds it and date the step with `session.nextAuthorTime(domain)`. The step's fence (incarnation, checkpoint, consumed step) makes a step that lost a race a no-op. The host alarm is only a hint. |
 | MCP `read_application_events` / `wait_for_events` | authored | No | It lists final commands in authored order, then the commands not final yet (`final: false`, listed again once final with the same `opId`). The cursor covers final history. |
 | `tendril watch` and `tendril watch --events` | authored / final | No / reads final history | `watch` streams each materialized change at once. `--events` streams the final command history from its cursor, so a command appears there only once final; use `watch` or MCP `read_application_events` (which adds `final: false` commands) to see it sooner. |
-| Fork follow places, the public reader, `app.history()` | final | Reads final history | `{ authorTimeMs, factId }` after the final cut. This is a background follow, not a wait in a page flow. |
+| Fork follow places, the public reader | final | Reads final history | `{ authorTimeMs, factId }` after the final cut. This is a background follow, not a wait in a page flow. A copy that keeps its parent's writers admits each where its facts are authored (`importFamilyFacts(facts, { admitAuthors: 'writer' })`), so it can follow its parent only within the log's backdating window. |
+| `app.history()` | authored | No | Lists final commands, then the provisional ones with `final: false` and their current outcomes. `history({ final: true })` lists final commands only; cursor-based streams (MCP events, `tendril events`, `watch --events`) use it so their cursors never move over a command that can still change. |
 | Checkpoints and compaction | final | Yes, by design | They need agreement. Shown as pending meanwhile. |
 | Page builder trust for public compute cache hits (`readPageBuilderPolicy`) | final | No (refuses instead) | A cache hit trusts only a final builder policy. Without one the build claim is not accepted (`PAGE_BUILDERS_UNSETTLED`), and nothing waits. |
 | Polls, votes, auctions and deadlines in apps | authored | Only to announce the result | Ballots show at once. An app that announces a result uses the opt-in hook and shows "pending" until then. |

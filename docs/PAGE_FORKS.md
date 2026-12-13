@@ -112,7 +112,9 @@ tendril page merge notes-next notes [--operations ID,…] [--dry-run]   # merge 
   is kept in the copy's private `fork-follow.json`) and moves its place on as it goes. Each page
   has its own device keys, so only authors the copy lets write get in: the agent's own commands
   (one signing key across its pages), and with `--keep-parent-writers` the parent's writers, which
-  the copy's administrator admits as writers as their commands arrive.
+  the copy's administrator admits as writers where their commands are authored. That works only
+  within the log's backdating window: a copy that falls further behind its parent cannot admit
+  writers for older commands.
 - `page merge` imports the copy's family commands into the target page under the target's rules.
   Without `--operations` it takes everything new since the last merge (`fork-merge.json`); with
   it, only the commands with those fact ids. A merge into a page whose owner has not admitted the
