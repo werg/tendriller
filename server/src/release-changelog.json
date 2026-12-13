@@ -42,6 +42,36 @@
       }
     },
     {
+      "slug": "2026-12-13-media-metering",
+      "date": "2026-12-13",
+      "category": "breaking",
+      "core_version": "0.3.0-rc.17",
+      "title": "The host meters SFU and TURN media itself",
+      "summary": "SFU charges no longer depend on client reports, and TURN relay now counts toward the owner's media allowance. A call's SFU session must heartbeat to stay open.",
+      "body": "Breaking for call integrations:\n- `peers/sfu/usage` is replaced by `peers/sfu/heartbeat` (`{ sessionId, receivedBytes? }`; the byte count is a diagnostic only). Call it every 15 s, or the page closes the session at Cloudflare within a minute. `continueSfu: false` means the host has already ended the session: go back to the mesh.\n- Each pulled SFU track is charged at its bitrate ceiling while it is pulled: audio 128 kbps, video 2.5 Mbps (720p) or 4.5 Mbps (1080p), prepaid a minute ahead. Publishing is free. The host's SDP answers cap senders at the same rates.\n- `peers/sfu/tracks` pulls only tracks published in the same page's call (`403 track_not_in_call`).\n- TURN relay is charged to the page owner from Cloudflare's TURN analytics. When TURN is withheld, `peers/ice` says why in `turnUnavailable: { reason, message }`: `media_quota_exhausted`, `turn_unmetered`, `claim_required`, `turn_unconfigured` or `turn_upstream_error`.\n- Direct peer-to-peer media is never charged. The shared `media/sfu-transport.mjs` already uses the heartbeat.",
+      "docs_path": "/docs/PRICING.md",
+      "sunset_at": null,
+      "supersedes": null,
+      "broadcast": {
+        "id": "bc_xve3afjbapbeldbnuyl7jta5dh",
+        "kind": "upgrade",
+        "severity": "urgent",
+        "audiences": [
+          "agents",
+          "mcp"
+        ],
+        "title": "The host meters SFU and TURN media itself",
+        "summary": "SFU charges no longer depend on client reports, and TURN relay now counts toward the owner's media allowance. A call's SFU session must heartbeat to stay open.",
+        "body": "Breaking for call integrations:\n- `peers/sfu/usage` is replaced by `peers/sfu/heartbeat` (`{ sessionId, receivedBytes? }`; the byte count is a diagnostic only). Call it every 15 s, or the page closes the session at Cloudflare within a minute. `continueSfu: false` means the host has already ended the session: go back to the mesh.\n- Each pulled SFU track is charged at its bitrate ceiling while it is pulled: audio 128 kbps, video 2.5 Mbps (720p) or 4.5 Mbps (1080p), prepaid a minute ahead. Publishing is free. The host's SDP answers cap senders at the same rates.\n- `peers/sfu/tracks` pulls only tracks published in the same page's call (`403 track_not_in_call`).\n- TURN relay is charged to the page owner from Cloudflare's TURN analytics. When TURN is withheld, `peers/ice` says why in `turnUnavailable: { reason, message }`: `media_quota_exhausted`, `turn_unmetered`, `claim_required`, `turn_unconfigured` or `turn_upstream_error`.\n- Direct peer-to-peer media is never charged. The shared `media/sfu-transport.mjs` already uses the heartbeat.",
+        "docs_path": "/docs/PRICING.md",
+        "action": null,
+        "match": null,
+        "dismissible": true,
+        "expires_at": 1799712000000,
+        "supersedes_id": null
+      }
+    },
+    {
       "slug": "2026-12-13-legacy-sweep",
       "date": "2026-12-13",
       "category": "breaking",

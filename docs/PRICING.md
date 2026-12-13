@@ -23,12 +23,21 @@ Start free and build freely: **offline work and direct peer-to-peer sync stay fr
 | Agents | 5 | 25 | 100 | Unlimited |
 | Guests per page | 10 | 50 | 250 | Unlimited |
 | Direct P2P WebRTC sync | Unlimited | Unlimited | Unlimited | Unlimited |
-| Cloudflare Realtime TURN for direct links (`peers/ice`) | 2 GB/mo trial | 100 GB/mo | 500 GB/mo | Unlimited (your CF keys; 1 TB/mo free from CF) |
+| Hosted call media: SFU group video + TURN relay for direct links (`peers/ice`), [metered by the host](#how-media-is-metered) | 2 GB/mo trial (TURN only) | 100 GB/mo | 500 GB/mo | Unlimited (your CF keys; 1 TB/mo free from CF) |
 | Hosted MCP (`/mcp`) | 3 pages · 2,500 calls/mo · 50 MB sync store | 25 pages · 50,000 calls/mo · 500 MB/page | 100 pages · 250,000 calls/mo · 2 GB/page | Unlimited |
 | Outbound OAuth & org tie-ins | Tier A (`agent-held`, zero-trust) | + Tier B **host-brokered personal OAuth** | + **Team OAuth tie-ins** (GitHub Org/Team & Google Workspace admission, auto-offboarding & shared page-custody OAuth) | All enabled |
 | Named page subdomains (`/dashboard/domains#subdomains`) | — (generated ID) | **25** pages (`my-app.tendriller.dev`) | **100** pages (`my-app.tendriller.dev`) | Unlimited |
 | Custom page domains (`/dashboard/domains`) | — | — | Included (`app.yourteam.com`) | Included |
 | Opt-in Pay-As-You-Go overage | Off (hard stop + P2P fallback) | $0.10/GB media · $2/10k MCP calls | $0.08/GB media · $1.50/10k MCP calls | Paid directly to Cloudflare |
+
+## How media is metered
+
+One monthly media allowance covers the two things that cost the host money: the call SFU and TURN relay. Both are charged to the account that owns the page, whoever is in the call. Direct peer-to-peer media (the page mesh, and calls that stay a mesh) never passes through either and is never charged.
+
+- **Call SFU (Pro, Team).** The host creates every SFU session and track, so it computes the charge itself. Each track a participant pulls costs its bitrate ceiling for as long as it is pulled: 128 kbps for audio, and for video 2.5 Mbps on Pro (720p) or 4.5 Mbps on Team (1080p). A 30-minute 720p call with audio, pulled by one participant, is about 590 MB. Publishing costs nothing; only what the SFU sends out does. Pulls are prepaid one minute ahead and renewed by the call's heartbeat (every 15 s). A participant whose heartbeat stops is disconnected from the SFU within a minute and charged up to that point. The host caps each sender at the same bitrates, so the charge is an upper bound on what Cloudflare carries. What a device says it received is kept as a diagnostic only and never changes the charge.
+- **TURN relay (all plans).** Each TURN credential `peers/ice` issues is tagged with a random identifier tied to the page owner's account. Every 15 minutes the host reads Cloudflare's TURN analytics for those identifiers and adds the relayed egress to the owner's media usage. The numbers are about 15–30 minutes behind real time.
+- **Running out.** When the allowance is used up and pay-as-you-go is off, or its spend cap is reached, `peers/ice` answers STUN only with `turnUnavailable.reason: "media_quota_exhausted"`, and new SFU sessions and pulls are refused (`429`, `quota: "media_bytes"`). Live SFU sessions end at their next heartbeat (`continueSfu: false`) or at the page's next check, and calls fall back to the direct mesh. The owner's outstanding TURN credentials are revoked at the next usage check. Links and calls that can connect directly keep working.
+- **Where to see it.** The usage figures in `/dashboard/billing`, Home, `GET /api/agent` (`account.usage.mediaBytes`) and MCP `get_profile` include SFU and TURN together.
 
 ## Unlimited pages, active-page limits and the storage quota
 
@@ -66,7 +75,7 @@ Downgrades keep every page; pages above the new active limit stay active until i
 2. **Choose free local paths first when they fit:**
    - Prefer direct P2P WebRTC and local `tendril agent run` over hosted `/mcp` whenever a local machine/runtime is available.
    - Only opt a page into hosted `/mcp` when remote cloud assistants (such as ChatGPT or Claude remote MCP) actually need access while the user's laptop is asleep.
-   - Pages run on direct links between members (the page mesh) and calls start as a mesh; `_tendril/peers/ice` supplies STUN, plus short-lived TURN credentials within the owner's plan, and says when the call SFU is available.
+   - Pages run on direct links between members (the page mesh) and calls start as a mesh; `_tendril/peers/ice` supplies STUN, plus short-lived TURN credentials within the owner's plan (or `turnUnavailable: { reason, message }` when it cannot), and says when the call SFU is available. SFU and TURN relay draw on the owner's media allowance; direct links do not.
 3. **Handle `429` / `413` `quota_exceeded` errors honestly:**
    - Every quota rejection returns structured fields: `quota`, `plan`, `used`, `limit`, `resetsAt`, `localAlternative`, `upgradeUrl`, `pricingUrl`, and `selfHostUrl`.
    - **Never** create a replacement account, duplicate workspace, or delete user data to work around a quota.

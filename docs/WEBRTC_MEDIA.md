@@ -30,6 +30,14 @@ The call room (`createMediaRoom` in `shared/media/call-room.mjs`) starts every c
   it). Each participant then publishes its tracks to the SFU and announces its SFU session in its `call`
   section; the others pull them from there. When the owner's SFU allowance runs out, the call goes back
   to the mesh and the room says so (`sfuStopped: 'usage'`).
+- The host meters the SFU itself: every pulled track costs its bitrate ceiling (audio 128 kbps; video
+  1.2, 2.5 or 4.5 Mbps for the plan's 480p, 720p or 1080p cap) while it is pulled, prepaid a minute
+  ahead, and the SDP answers it returns cap the publisher's encoder at the same rates. The transport
+  heartbeats every 15 s (`peers/sfu/heartbeat`); a session that stops heartbeating for 45 s is closed at
+  Cloudflare by the page's alarm and charged up to the close. The heartbeat answers
+  `continueSfu: false` (with the session already closed) once the owner is out of media; the bytes a
+  device reports are diagnostics only. Publishing, and direct mesh media, are never charged. See
+  [How media is metered](PRICING.md#how-media-is-metered).
 - Without an SFU, a person who joins a call that already has 6 video senders joins with audio only and is
   told why (`snapshot().notice`, `{ code: 'mesh_full' }`); they still see and hear everyone.
 - Each sender's camera resolution follows how many devices receive it (`adaptiveVideoConstraints`):

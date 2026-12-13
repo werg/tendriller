@@ -673,7 +673,7 @@
         },
         {
           "title": "Cloudflare Realtime SFU & TURN — 1,000 GB / month free",
-          "body": "Plug in your own `CF_REALTIME_APP_ID`, `CF_REALTIME_API_TOKEN`, `CF_TURN_KEY_ID`, and `CF_TURN_API_TOKEN` Worker secrets. Cloudflare includes 1 TB/mo free egress, then $0.05/GB."
+          "body": "Plug in your own `CF_REALTIME_APP_ID`, `CF_REALTIME_API_TOKEN`, `CF_TURN_KEY_ID`, and `CF_TURN_API_TOKEN` Worker secrets. Cloudflare includes 1 TB/mo free egress, then $0.05/GB. A host that sets media limits for its accounts also sets `CF_ANALYTICS_API_TOKEN`, so TURN relay is metered from Cloudflare's analytics."
         }
       ]
     },

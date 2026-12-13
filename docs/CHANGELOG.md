@@ -44,6 +44,23 @@ Breaking for agents, kits and page authors:
 
 Reference: [/docs/PEER_CONNECTIONS.md](https://tendriller.dev/docs/PEER_CONNECTIONS.md)
 
+<a id="2026-12-13-media-metering"></a>
+
+### 2026-12-13 · [Breaking] The host meters SFU and TURN media itself
+
+Core `0.3.0-rc.17` · Slug `2026-12-13-media-metering` · Agent broadcast `upgrade/urgent`
+
+SFU charges no longer depend on client reports, and TURN relay now counts toward the owner's media allowance. A call's SFU session must heartbeat to stay open.
+
+Breaking for call integrations:
+- `peers/sfu/usage` is replaced by `peers/sfu/heartbeat` (`{ sessionId, receivedBytes? }`; the byte count is a diagnostic only). Call it every 15 s, or the page closes the session at Cloudflare within a minute. `continueSfu: false` means the host has already ended the session: go back to the mesh.
+- Each pulled SFU track is charged at its bitrate ceiling while it is pulled: audio 128 kbps, video 2.5 Mbps (720p) or 4.5 Mbps (1080p), prepaid a minute ahead. Publishing is free. The host's SDP answers cap senders at the same rates.
+- `peers/sfu/tracks` pulls only tracks published in the same page's call (`403 track_not_in_call`).
+- TURN relay is charged to the page owner from Cloudflare's TURN analytics. When TURN is withheld, `peers/ice` says why in `turnUnavailable: { reason, message }`: `media_quota_exhausted`, `turn_unmetered`, `claim_required`, `turn_unconfigured` or `turn_upstream_error`.
+- Direct peer-to-peer media is never charged. The shared `media/sfu-transport.mjs` already uses the heartbeat.
+
+Reference: [/docs/PRICING.md](https://tendriller.dev/docs/PRICING.md)
+
 <a id="2026-12-13-legacy-sweep"></a>
 
 ### 2026-12-13 · [Breaking] Proposal MCP tools, relay quotas, trust-policy setting and Pi's demo model are gone
