@@ -44,13 +44,13 @@ describe("Service operational analytics", () => {
 
   it("preserves concurrent increments, uses UTC flush dates, and never sums inventory gauges", async () => {
     await Promise.all(Array.from({ length: 25 }, () => recordServiceUsage(env, {
-      mcpCalls: 1, relayMs: 25, relayBytes: 1024, mediaBytes: 2048,
+      mcpCalls: 1, mediaBytes: 2048,
     }, NOW)));
     await recordServiceUsage(env, { mcpCalls: 2 }, Date.parse("2026-11-26T23:59:59.999Z"));
     await recordServiceUsage(env, { mcpCalls: 3 }, Date.parse("2026-11-27T00:00:00.000Z"));
     await snapshotServiceInventory(env, NOW);
     const result = await queryServiceAnalytics(env, { from: "2026-11-25", to: TODAY }, NOW);
-    expect(result.totals).toEqual({ mcpCalls: 30, relayMs: 625, relayBytes: 25 * 1024, mediaBytes: 25 * 2048 });
+    expect(result.totals).toEqual({ mcpCalls: 30, mediaBytes: 25 * 2048 });
     expect(result.daily.map(day => [day.day, day.usage?.mcpCalls ?? null])).toEqual([
       ["2026-11-25", null], ["2026-11-26", 2], [TODAY, 28],
     ]);
@@ -139,9 +139,9 @@ describe("Service operational analytics", () => {
   it("records aggregate usage only after existing account metering succeeds", async () => {
     const account = crypto.randomUUID();
     await env.ACCOUNTS.prepare("INSERT INTO accounts(id,created_at) VALUES(?,?)").bind(account, NOW).run();
-    await recordAccountUsage(env, account, { mcpCalls: 2, relayBytes: 32 }, NOW);
+    await recordAccountUsage(env, account, { mcpCalls: 2, mediaBytes: 32 }, NOW);
     await recordAccountUsage(env, "missing-account", { mcpCalls: 10 }, NOW);
-    expect((await queryServiceAnalytics(env, { from: TODAY }, NOW)).totals).toEqual({ mcpCalls: 2, relayMs: 0, relayBytes: 32, mediaBytes: 0 });
+    expect((await queryServiceAnalytics(env, { from: TODAY }, NOW)).totals).toEqual({ mcpCalls: 2, mediaBytes: 32 });
   });
 
   it("reports missing service state instead of fabricating an empty inventory snapshot", async () => {

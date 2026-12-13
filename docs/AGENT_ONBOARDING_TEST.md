@@ -560,7 +560,7 @@ source identity if a separately forked probe changes after launch.
 | `native-reopen` | Supply the same operation fields and `command`, measure before and after an explicit same-store restart. Requires a new process birth token, identical store inode/device/signing identity and original signed-fact witness. No process is restarted by the observer. |
 | `lost-command-response` | `options.action: "submit-lost"` submits the configured operation, then deliberately interrupts its materialization waiter. This remains blocked until `action: "retry"` inspects/retries the same stable proposal and exact saved signed fact and sees one materialized result in native and browser rows. If a response won the interruption race, it reports that the loss was not established. |
 | `lost-publication-response` | Configure `publication.release` (a file reference to the saved release `{ entry, treeRoot, files }`) and `publication.assets` (its saved asset array from `preparePublication`). `options.action: "drop"` retains the release digest, publishes it again, discards the real acknowledgement, and retains only its witness digest. `action: "retry"` publishes the same release and must get the identical receipt and served version. This is evaluator-side acknowledgement loss before the page has a log, not a network partition or browser retry qualification. |
-| `connected` | Requires measured native connected-peer count plus a current transport record binding the browser's device, exact process details, the browser device's write grant as the native session holds the log's authority and a file reference `native.transport` containing the maintained relay probe’s complete current observation. Protocol, live PID/birth, page and both device identities, freshness, paired lanes and binary traffic are verified. A string label or configured desired transport is not evidence. WebRTC requires separately attributed external-host evidence. Many attachment facades do not expose participation status; report this check blocked rather than infer it. |
+| `connected` | Checks the measured native connected-peer count, exact process details and the browser device's write grant as the native session holds the log's authority, then stays blocked (`direct-link-transport-observer`): no evaluator probe yet observes which Chronolog direct link carries the connection. A string label or configured desired transport is not evidence. Many attachment facades do not expose participation status; report this check blocked rather than infer it. |
 | `unavailable-peer` | `phase: "before"` captures browser-local events and optionally the disposable native process. Externally disconnect the browser network or stop only that disposable peer, then author a **new** browser operation through ordinary UI. `phase: "offline"` with `operationId`, `author`, `marker` requires an actual observed outage, stored/materialized operation and new proposal-bound event. A later observation requires the unchanged proposal/timestamp and row. It does not require or invent an agent-waiting UI or equate an absent optional agent with network disconnection. This check establishes local availability, not convergence; independent participant round trips remain separate. |
 | `discovery` | Domain mode measures successful model terminal reads of same-origin service, discovery, readiness and build guide URLs. MCP mode measures an actual `tendril_guide` (`build`) result from the sole selected server, requiring trusted returned origin, exact deployment/build, open readiness and the same-origin build-guide URL/body; `get_profile` is optional. Both must precede any observed install. Arbitrary tools, opaque responses, wrong origin/build or late discovery cannot pass. |
 | `missing-setup` | Configure `missingSetup.report` to a separate actual harness run report and `expectedCode` to its prerequisite code. It must name this origin, a different attempt, blocked status and a concrete next action. |
@@ -602,32 +602,9 @@ installations in another command still fail the measured timing check.
 
 The controller returns `status` and explicit `missing`/`mismatches` metrics.
 If the native attachment exposes connected peers but no transport diagnostic,
-leave transport unknown. The host WebSocket relay has been removed, so the
-relay observation below has no route to observe and connection transport stays
-blocked until a direct-link observer replaces it. For that relay, the
-maintained evaluator preload `scripts/agent-acceptance/transport-probe.mjs` can
-observe a scoped same-store participant restart. Put a private JSON config
-outside the model project with `api` (the exact owned handle API), `deviceId`,
-`remoteDeviceId` (the measured browser key), `runDirectory`, and `output` (a
-private file inside that run). Start the participant's original resume command
-with `TENDRILLER_ACCEPTANCE_TRANSPORT_CONFIG=/private/probe.json` and Node's
-`--import /absolute/harness/scripts/agent-acceptance/transport-probe.mjs`.
-This is evaluator instrumentation; record the changed argv and restart, and do
-not send the config, preload, or implementation advice to the fresh model.
-The probe observes actual matching application/device relay sockets, both
-matching paired-lane handshakes, and sent/received binary traffic. Construction
-or a configured transport alone never establishes success. It records no
-authorization protocols, URLs, application payloads, or private channel values;
-a close/error clears the measured transport. Failure to persist an observation
-terminates the instrumented participant with exit 74, so an old positive file
-cannot qualify as a live process. Set `native.transport` to that complete file
-without a pointer. The observer validates its protocol, live PID/birth, exact
-page/native/browser identities, matching paired lanes and binary traffic. The
-observation must be at most five seconds old (with one second clock tolerance);
-observe immediately after an ordinary application command to produce activity,
-without background polling or heartbeat traffic. It cannot
-measure WebRTC or recover transport evidence from an earlier uninstrumented
-process. Keep those cases blocked.
+leave transport unknown. The host WebSocket relay that the evaluator used to
+observe is gone, and no probe observes a Chronolog direct link yet, so the
+`connected` check stays blocked.
 
 Missing files, unsupported attachment diagnostics, absent browser/session metrics
 and incomplete before/after sequences remain `blocked`; a mismatched measured

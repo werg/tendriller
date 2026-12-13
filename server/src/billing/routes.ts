@@ -42,11 +42,6 @@ function fmtBytes(bytes: number): string {
   return mb >= 10 ? `${Math.round(mb)} MB` : `${mb.toFixed(1)} MB`;
 }
 
-function fmtHours(ms: number): string {
-  const hrs = ms / 3_600_000;
-  return hrs >= 10 ? `${Math.round(hrs)} h` : `${hrs.toFixed(1)} h`;
-}
-
 function fmtDollars(cents: number): string {
   return `$${(cents / 100).toFixed(cents % 100 === 0 ? 0 : 2)}`;
 }
@@ -448,10 +443,9 @@ export function renderPricingPage(options: {
           ${compareRow("@cloud coding requests", [cell("Sponsored pages only"), cell(`${PLANS.pro.quotas.cloudAgentDailyRequests} / day`), cell(`${PLANS.team.quotas.cloudAgentDailyRequests} / day`)], "Opted-in public pages · shared page and service limits apply")}
           ${compareRow("Guests per page", [cell("10"), cell("50"), cell("250")])}
 
-          <tr class="cat-row"><th colspan="4">Sync, video calls &amp; relay</th></tr>
+          <tr class="cat-row"><th colspan="4">Sync &amp; video calls</th></tr>
           ${compareRow("Direct peer-to-peer sync", [cell("Unlimited"), cell("Unlimited"), cell("Unlimited")])}
           ${compareRow("Group video calls & firewall relay", [cell("2 GB / mo", "Trial for 1:1 & audio"), cell("100 GB / mo", "Up to 12 people · 720p"), cell("500 GB / mo", "Up to 50 people · 1080p + screen")])}
-          ${compareRow("Cloud relay fallback", [cell("5 hrs / mo", "8 concurrent · 1h sessions"), cell("50 hrs / mo", "16 concurrent · 2h sessions"), cell("250 hrs / mo", "64 concurrent · 4h sessions")])}
 
           <tr class="cat-row"><th colspan="4">Hosted MCP</th></tr>
           ${compareRow("Enabled pages", [cell("3 pages"), cell("25 pages"), cell("100 pages")])}
@@ -666,7 +660,6 @@ export function renderBillingDashboardContent(view: BillingDashboardView): { bod
     meterRow("Named page subdomains", String(subdomainsUsed), ent.quotas.customSubdomains === null ? "Unlimited" : ent.quotas.customSubdomains === 0 ? "Pro & Team" : String(ent.quotas.customSubdomains), ent.quotas.customSubdomains === 0 ? null : ratio(subdomainsUsed, ent.quotas.customSubdomains), `Replace generated page subdomains with memorable names in <a href="/dashboard/domains#subdomains">Domains</a>.`),
     meterRow("Hosted MCP opted-in pages", String(mcpPagesUsed), ent.quotas.mcpPages === null ? "Unlimited" : String(ent.quotas.mcpPages), ratio(mcpPagesUsed, ent.quotas.mcpPages)),
     meterRow("Hosted MCP calls (this month)", effectiveMcpCalls.toLocaleString("en-US"), ent.quotas.mcpCallsPerMonth === null ? "Unlimited" : ent.quotas.mcpCallsPerMonth.toLocaleString("en-US"), ratio(effectiveMcpCalls, ent.quotas.mcpCallsPerMonth), `Resets ${resetDate} UTC${mcpCompNote} · local <code>tendril agent run</code> is always unlimited.`),
-    meterRow("Host relay active time (this month)", fmtHours(ent.usage.relayMs), ent.quotas.relayMsPerMonth === null ? "Unlimited" : fmtHours(ent.quotas.relayMsPerMonth), ratio(ent.usage.relayMs, ent.quotas.relayMsPerMonth), `Resets ${resetDate} UTC · direct peer-to-peer sync uses 0 host relay time.`),
     meterRow("Group video & call relay (this month)", fmtBytes(effectiveMediaBytes), ent.quotas.mediaBytesPerMonth === null ? "Unlimited" : fmtBytes(ent.quotas.mediaBytesPerMonth), ratio(effectiveMediaBytes, ent.quotas.mediaBytesPerMonth), `Resets ${resetDate} UTC${mediaCompNote} · ${ent.quotas.sfuEnabled ? `Group video up to ${ent.quotas.sfuMaxPeers} peers (${ent.quotas.sfuMaxHeight}p)` : "TURN trial only; upgrade for multi-party video"}.`),
   ].join("");
 
@@ -801,7 +794,6 @@ export async function getAccountBillingData(env: Env, accountId: string, email: 
       subdomains: subdomainStats?.n ?? 0,
       storageBytes: storageStats?.reserved ?? 0,
       mcpCalls: effectiveMcpCalls,
-      relayMs: ent.usage.relayMs,
       mediaBytes: effectiveMediaBytes,
     },
     payg: {

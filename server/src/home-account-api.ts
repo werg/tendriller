@@ -245,7 +245,6 @@ export async function handleHomeAccountRequest(
           storageBytes: ent?.quotas.storageBytes ?? null,
           mcpPages: ent?.quotas.mcpPages ?? null,
           mcpCallsPerMonth: ent?.quotas.mcpCallsPerMonth ?? null,
-          relayMsPerMonth: ent?.quotas.relayMsPerMonth ?? null,
           mediaBytesPerMonth: ent?.quotas.mediaBytesPerMonth ?? null,
         },
         usage: {
@@ -253,7 +252,6 @@ export async function handleHomeAccountRequest(
           agents: billing?.usage.agents ?? agents.length,
           mcpPages: billing?.usage.mcpPages ?? 0,
           mcpCalls: billing?.usage.mcpCalls ?? 0,
-          relayMs: billing?.usage.relayMs ?? 0,
           mediaBytes: billing?.usage.mediaBytes ?? 0,
           storageBytes: billing?.usage.storageBytes ?? 0,
           resetsAt: billing?.usage.resetsAt ?? null,

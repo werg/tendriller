@@ -395,7 +395,6 @@ async function agentSelf(env: Env, agent: GrantedAgent) {
               resetsAt: ent.usage.resetsAt,
               mcpCalls: ent.usage.mcpCalls,
               mediaBytes: ent.usage.mediaBytes,
-              relayMs: ent.usage.relayMs,
               ...(pageUsage ? { activePages: pageUsage.activePages.used, totalPages: pageUsage.totalPages, archivedPages: pageUsage.archivedPages,
                 hostDataDeletedPages: pageUsage.hostDataDeletedPages, storageBytes: pageUsage.storage.used } : {}),
             },

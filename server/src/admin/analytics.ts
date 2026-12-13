@@ -5,20 +5,16 @@ import { HttpError } from "../http";
 const DAY_MS = 86_400_000;
 export const ANALYTICS_RETENTION_DAYS = 90;
 const DEFAULT_RANGE_DAYS = 30;
-const USAGE_FIELDS = ["mcpCalls", "relayMs", "relayBytes", "mediaBytes"] as const;
+const USAGE_FIELDS = ["mcpCalls", "mediaBytes"] as const;
 
 export interface ServiceUsage {
   mcpCalls: number;
-  relayMs: number;
-  relayBytes: number;
   mediaBytes: number;
 }
 
 interface UsageRow {
   day: string;
   mcp_calls: number;
-  relay_ms: number;
-  relay_bytes: number;
   media_bytes: number;
 }
 
@@ -58,7 +54,7 @@ function validCounter(value: unknown): value is number {
 /**
  * Best-effort metered deltas, dated when their existing billing meter flushes.
  * One aggregate write per successful existing meter flush; ordinary HTTP/page
- * views and individual relay packets add no writes. Uncertain writes are not retried.
+ * views add no writes. Uncertain writes are not retried.
  */
 export async function recordServiceUsage(env: Env, delta: Partial<ServiceUsage>, now = Date.now()): Promise<void> {
   try {
@@ -71,12 +67,10 @@ export async function recordServiceUsage(env: Env, delta: Partial<ServiceUsage>,
     const day = dayAt(now);
     if (values.every(value => value === 0)) return;
     if (!env.ACCOUNTS) throw new Error("analytics_unavailable");
-    const result = await env.ACCOUNTS.prepare(`INSERT INTO service_usage_daily (day, mcp_calls, relay_ms, relay_bytes, media_bytes)
-      VALUES (?, ?, ?, ?, ?)
+    const result = await env.ACCOUNTS.prepare(`INSERT INTO service_usage_daily (day, mcp_calls, media_bytes)
+      VALUES (?, ?, ?)
       ON CONFLICT(day) DO UPDATE SET
         mcp_calls = mcp_calls + excluded.mcp_calls,
-        relay_ms = relay_ms + excluded.relay_ms,
-        relay_bytes = relay_bytes + excluded.relay_bytes,
         media_bytes = media_bytes + excluded.media_bytes`)
       .bind(day, ...values).run();
     if (!result.success) throw new Error("analytics_unavailable");
@@ -144,7 +138,7 @@ export async function maintainServiceAnalytics(env: Env, now = Date.now()): Prom
 }
 
 function usageValue(row: UsageRow): ServiceUsage {
-  const value = { mcpCalls: row.mcp_calls, relayMs: row.relay_ms, relayBytes: row.relay_bytes, mediaBytes: row.media_bytes };
+  const value = { mcpCalls: row.mcp_calls, mediaBytes: row.media_bytes };
   if (!Object.values(value).every(validCounter)) throw new Error("invalid_analytics_storage");
   return value;
 }
@@ -188,7 +182,7 @@ export async function queryServiceAnalytics(
   try {
     if (!env.ACCOUNTS) throw new Error("analytics_unavailable");
     const results = await env.ACCOUNTS.batch([
-      env.ACCOUNTS.prepare("SELECT day, mcp_calls, relay_ms, relay_bytes, media_bytes FROM service_usage_daily WHERE day BETWEEN ? AND ? ORDER BY day").bind(from, to),
+      env.ACCOUNTS.prepare("SELECT day, mcp_calls, media_bytes FROM service_usage_daily WHERE day BETWEEN ? AND ? ORDER BY day").bind(from, to),
       env.ACCOUNTS.prepare("SELECT * FROM service_inventory_daily WHERE day BETWEEN ? AND ? ORDER BY day").bind(from, to),
       env.ACCOUNTS.prepare("SELECT * FROM service_inventory_daily WHERE day BETWEEN ? AND ? AND captured_at <= ? ORDER BY day DESC LIMIT 1").bind(earliest, today, now),
     ]);
@@ -198,7 +192,7 @@ export async function queryServiceAnalytics(
     const latestRow = results[2].results[0] as unknown as InventoryRow | undefined;
     const usageByDay = new Map(usageRows.map(row => [row.day, usageValue(row)]));
     const inventoryByDay = new Map(inventoryRows.map(row => [row.day, inventoryValue(row)]));
-    const totals: ServiceUsage | null = usageRows.length ? { mcpCalls: 0, relayMs: 0, relayBytes: 0, mediaBytes: 0 } : null;
+    const totals: ServiceUsage | null = usageRows.length ? { mcpCalls: 0, mediaBytes: 0 } : null;
     if (totals) for (const value of usageByDay.values()) for (const key of USAGE_FIELDS) {
       totals[key] += value[key];
       if (!validCounter(totals[key])) throw new Error("invalid_analytics_storage");
@@ -230,7 +224,7 @@ export async function queryServiceAnalytics(
       limitations: [
         "Missing days and totals without samples are null, not measured zeroes; collection has no historical backfill.",
         "Usage is dated when existing meters flush. MCP calls are metered hosted attempts, not successful operations or all gateway traffic.",
-        "Relay counters may undercount after hibernation or eviction. Media bytes are client-reported SFU receive bytes, not TURN or provider-measured egress.",
+        "Media bytes are client-reported SFU receive bytes, not TURN or provider-measured egress.",
         "Inventory snapshots are gauges, not live activity or unique users, and must not be summed across days.",
         "Storage is reserved capacity, not measured disk usage. Request counts, CPU, latency, and actual storage usage require Cloudflare provider metrics.",
       ],

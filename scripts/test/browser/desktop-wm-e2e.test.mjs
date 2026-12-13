@@ -1522,7 +1522,19 @@ async function checkPi(tabA){
       return screen.right<=box.right+1 && screen.bottom<=box.bottom+1;
     }), 'Pi screen fits within the split pane');
     if(process.env.DESKTOP_PI_PREVIEW)await piWin.screenshot({path:process.env.DESKTOP_PI_PREVIEW});
-    await piWin.locator('.llm-bar select').selectOption('demo');
+    // The page has no built-in model: point Pi at an OpenAI-compatible endpoint that this test answers.
+    // It asks to write the named file, then summarizes the tool result.
+    await tabA.route('http://127.0.0.1:11434/v1/chat/completions', async route => {
+      const body = route.request().postDataJSON();
+      const last = body.messages.at(-1);
+      const message = last.role === 'tool'
+        ? { role: 'assistant', content: `Done: ${String(last.content).split('\n')[0]}` }
+        : { role: 'assistant', content: null, tool_calls: [{ id: 'call_write', type: 'function', function: { name: 'write',
+          arguments: JSON.stringify({ path: '/mnt/shared/pi-e2e.txt', content: 'Created by pi agent\n' }) } }] };
+      await route.fulfill({ headers: { 'access-control-allow-origin': '*' }, json: { id: 'chatcmpl-e2e', object: 'chat.completion', model: body.model,
+        choices: [{ index: 0, finish_reason: message.tool_calls ? 'tool_calls' : 'stop', message }] } });
+    });
+    await piWin.locator('.llm-bar select').selectOption('endpoint');
     await piWin.locator('.xterm').click();
     await tabA.waitForTimeout(150);
     await tabA.keyboard.type('create /mnt/shared/pi-e2e.txt', { delay: 10 });

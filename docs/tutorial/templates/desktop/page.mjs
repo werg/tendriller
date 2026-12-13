@@ -754,13 +754,10 @@ const boot = async () => {
           const installedPkgs = snapshot.os?.packages ?? {};
           try {
             const {
-              TRUST_POLICIES,
               exportNixpkgsPort,
               getRegistryPackageInfo,
               installRegistryPackage,
-              readEnvTrustPolicy,
               searchRegistryPackages,
-              writeEnvTrustPolicy,
             } = await loadPkgRegistry();
             if (sub === 'search') {
               const query = parts.slice(1).join(' ');
@@ -792,30 +789,10 @@ const boot = async () => {
               term.appendBlock({ command: cmd, text: lines.join('\n'), meta: 'chronolog/registry', promptLabel: beforePrompt });
               return;
             }
-            if (sub === 'policy') {
-              const action = (parts[1] ?? 'get').toLowerCase();
-              if (action === 'set' && parts[2]) {
-                const valid = TRUST_POLICIES.map(p => p.id);
-                if (!valid.includes(parts[2])) throw new Error(`Unknown policy "${parts[2]}". Choose one of: ${valid.join(', ')}`);
-                const saved = await writeEnvTrustPolicy(os, parts[2]);
-                await live.refresh();
-                term.appendBlock({ command: cmd, text: `\x1b[32m✓ Trust policy set to "${saved.policy}"\x1b[0m in /shared/chronolog.env.json`, meta: 'trust-policy', promptLabel: beforePrompt });
-                return;
-              }
-              const cur = await readEnvTrustPolicy(os);
-              const lines = [
-                `Active trust policy: \x1b[32m${cur.policy}\x1b[0m (quorum=${cur.quorum}, globalCache=${cur.globalCache})`,
-                ...TRUST_POLICIES.map(p => `  ${p.id === cur.policy ? '*' : ' '} ${p.id.padEnd(20)} — ${p.summary}`),
-                'Change with: pkg policy set <local-only|reproducible-quorum|signed-channel|optimistic-audit>',
-              ];
-              term.appendBlock({ command: cmd, text: lines.join('\n'), meta: 'trust-policy', promptLabel: beforePrompt });
-              return;
-            }
             if (sub === 'port') {
               const target = parts[1];
               if (!target) throw new Error('Usage: pkg port nixpkgs#<attr>');
-              const curTrust = await readEnvTrustPolicy(os);
-              const savedPort = await exportNixpkgsPort(os, target, { policy: curTrust.policy });
+              const savedPort = await exportNixpkgsPort(os, target);
               await live.refresh();
               term.appendBlock({
                 command: cmd,
@@ -831,8 +808,8 @@ const boot = async () => {
               const res = await installRegistryPackage(os, target, { installedPackages: installedPkgs });
               await live.refresh();
               const msg = res.status === 'installed'
-                ? `\x1b[32m✓ /pkg/${res.name}\x1b[0m ready (${res.ref || 'pinned'}) · policy: ${res.verdict.policy} (${res.verdict.reason})`
-                : `\x1b[32m✓ Saved recipe for /pkg/${res.name}\x1b[0m (drv:${res.drvHash.slice(0, 12)}) · policy: ${res.verdict.policy}`;
+                ? `\x1b[32m✓ /pkg/${res.name}\x1b[0m ready (${res.ref || 'pinned'})`
+                : `\x1b[32m✓ Saved recipe for /pkg/${res.name}\x1b[0m (drv:${res.drvHash.slice(0, 12)})`;
               term.appendBlock({ command: cmd, text: msg, meta: 'chronolog/registry', promptLabel: beforePrompt });
               return;
             }
@@ -842,9 +819,8 @@ const boot = async () => {
                 'Usage: pkg <command>',
                 '  pkg search <query>        Search chronolog/registry WASI packages',
                 '  pkg info <name>           Inspect package ABI, publisher & attestations',
-                '  pkg install <name>        Verify under trust policy & install into /pkg/*',
+                '  pkg install <name>        Install into /pkg/*',
                 '  pkg port nixpkgs#<attr>   Export Nixpkgs pkgsCross.wasi32 port derivation',
-                '  pkg policy [set <id>]     Show or set workspace global-cache trust policy',
               ].join('\n'),
               meta: 'pkg',
               promptLabel: beforePrompt,

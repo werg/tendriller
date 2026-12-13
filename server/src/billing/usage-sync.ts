@@ -1,8 +1,7 @@
 /**
  * Periodic billing & usage reconciliation (runs in Worker `scheduled()` cron):
  * 1. Expires elapsed `past_due` grace windows and `canceled` subscriptions past `period_end`.
- * 2. Prunes expired `active_relay_leases`.
- * 3. Emits PAYG metered overage events (in 100 MB media chunks & 1,000-call MCP chunks) to Polar.sh,
+ * 2. Emits PAYG metered overage events (in 100 MB media chunks & 1,000-call MCP chunks) to Polar.sh,
  *    strictly bounded by each account's `payg_spend_cap_cents` (when not disabled).
  */
 import type { Env } from "../env";
@@ -25,10 +24,7 @@ export async function reconcileBillingAndUsage(env: Env, now = Date.now()): Prom
   let flushedEvents = 0;
 
   try {
-    // 1. Prune expired relay concurrency leases.
-    await env.ACCOUNTS.prepare("DELETE FROM active_relay_leases WHERE expires_at <= ?").bind(now).run();
-
-    // 2. Downgrade accounts whose past_due grace window or canceled period_end has elapsed.
+    // 1. Downgrade accounts whose past_due grace window or canceled period_end has elapsed.
     const expired = await env.ACCOUNTS.prepare(`SELECT s.account_id, s.status
       FROM subscriptions s
       JOIN accounts a ON a.id = s.account_id
@@ -53,7 +49,7 @@ export async function reconcileBillingAndUsage(env: Env, now = Date.now()): Prom
       }
     }
 
-    // 3. Emit PAYG metered overage events to Polar (only when Polar token is configured).
+    // 2. Emit PAYG metered overage events to Polar (only when Polar token is configured).
     if (!env.POLAR_ACCESS_TOKEN) return { expiredSubscriptions, flushedEvents };
     const { period } = currentUsagePeriod(now);
     const meters = parsePolarMeters(env);

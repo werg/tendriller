@@ -22,8 +22,6 @@ export type QuotaKind =
   | "mcp_store"
   | "media_bytes"
   | "sfu"
-  | "relay_concurrent"
-  | "relay_duration"
   | "custom_subdomains";
 
 export interface SubscriptionSummary {
@@ -43,8 +41,6 @@ export interface UsageSnapshot {
   period: string;
   resetsAt: string;
   mcpCalls: number;
-  relayMs: number;
-  relayBytes: number;
   mediaBytes: number;
   /** Exempt usage stays exempt after a grant expires or a paid subscription begins. */
   complimentaryMcpCalls: number;
@@ -95,8 +91,6 @@ interface AccountRow {
   mcp_call_cap?: number | null;
   mcp_store_cap?: number | null;
   media_bytes_cap?: number | null;
-  relay_ms_cap?: number | null;
-  relay_concurrent_cap?: number | null;
   subdomain_cap?: number | null;
   payg_enabled?: number | null;
   payg_spend_cap_cents?: number | null;
@@ -123,8 +117,6 @@ interface SubRow {
 
 interface UsageRow {
   mcp_calls: number;
-  relay_ms: number;
-  relay_bytes: number;
   media_bytes: number;
   complimentary_mcp_calls: number;
   complimentary_media_bytes: number;
@@ -149,13 +141,13 @@ export async function getAccountEntitlements(env: Env, accountId: string, now = 
         env.ACCOUNTS.prepare("SELECT account_page_cap, account_resident_cap, account_storage_cap FROM service_state WHERE id = 1")
           .first<ServiceCapRow>().catch(() => null),
         env.ACCOUNTS.prepare(`SELECT plan, page_cap, resident_cap, storage_cap, agent_cap, guest_cap, version_retention_cap,
-          mcp_page_cap, mcp_call_cap, mcp_store_cap, media_bytes_cap, relay_ms_cap, relay_concurrent_cap,
+          mcp_page_cap, mcp_call_cap, mcp_store_cap, media_bytes_cap,
           subdomain_cap, payg_enabled, payg_spend_cap_cents FROM accounts WHERE id = ?`)
           .bind(accountId).first<AccountRow>().catch(() => null),
         env.ACCOUNTS.prepare(`SELECT provider, customer_id, subscription_id, plan_id, billing_interval, status,
           period_start, period_end, cancel_at_period_end, grace_until FROM subscriptions WHERE account_id = ?`)
           .bind(accountId).first<SubRow>().catch(() => null),
-        env.ACCOUNTS.prepare(`SELECT mcp_calls, relay_ms, relay_bytes, media_bytes, complimentary_mcp_calls, complimentary_media_bytes,
+        env.ACCOUNTS.prepare(`SELECT mcp_calls, media_bytes, complimentary_mcp_calls, complimentary_media_bytes,
           reported_media_overage_mb, reported_mcp_overage_calls FROM usage_periods WHERE account_id = ? AND period = ?`)
           .bind(accountId, period).first<UsageRow>().catch(() => null),
         // If grant storage is unavailable, never invent a premium entitlement.
@@ -225,8 +217,6 @@ export async function getAccountEntitlements(env: Env, accountId: string, now = 
     mcpCallsPerMonth: pick(account?.mcp_call_cap, base.mcpCallsPerMonth),
     mcpStoreBytes: pick(account?.mcp_store_cap, base.mcpStoreBytes),
     mediaBytesPerMonth: pick(account?.media_bytes_cap, base.mediaBytesPerMonth),
-    relayMsPerMonth: pick(account?.relay_ms_cap, base.relayMsPerMonth),
-    relayConcurrentSessions: pick(account?.relay_concurrent_cap, base.relayConcurrentSessions),
     customSubdomains: pick(account?.subdomain_cap, base.customSubdomains),
   };
 
@@ -249,9 +239,9 @@ export async function getAccountEntitlements(env: Env, accountId: string, now = 
     const rank: Record<PlanId, number> = { free: 0, pro: 1, team: 2, unlimited: 3 };
     if (rank[premium.plan] > rank[effectivePlan]) effectivePlan = premium.plan;
     const nullable = ["doDailyRequests", "doDailyRowsRead", "doDailyRowsWritten", "activePages", "residents", "storageBytes", "agents", "guestsPerPage", "versionRetention",
-      "mcpPages", "mcpCallsPerMonth", "mcpStoreBytes", "mediaBytesPerMonth", "relayMsPerMonth", "relayConcurrentSessions", "customSubdomains"] as const;
+      "mcpPages", "mcpCallsPerMonth", "mcpStoreBytes", "mediaBytesPerMonth", "customSubdomains"] as const;
     for (const key of nullable) quotas[key] = quotas[key] === null || granted[key] === null ? null : Math.max(quotas[key], granted[key]);
-    for (const key of ["pageStorageBytes", "mcpSandboxTimeoutMs", "sfuMaxPeers", "sfuMaxHeight", "relayLifetimeMs"] as const)
+    for (const key of ["pageStorageBytes", "mcpSandboxTimeoutMs", "sfuMaxPeers", "sfuMaxHeight"] as const)
       quotas[key] = Math.max(quotas[key], granted[key]);
     for (const key of ["sfuEnabled", "hostBrokeredOAuth", "teamOrgOAuth", "customDomain"] as const)
       quotas[key] = quotas[key] || granted[key];
@@ -264,8 +254,6 @@ export async function getAccountEntitlements(env: Env, accountId: string, now = 
     period,
     resetsAt,
     mcpCalls: usageRow?.mcp_calls ?? 0,
-    relayMs: usageRow?.relay_ms ?? 0,
-    relayBytes: usageRow?.relay_bytes ?? 0,
     mediaBytes: usageRow?.media_bytes ?? 0,
     complimentaryMcpCalls: usageRow?.complimentary_mcp_calls ?? 0,
     complimentaryMediaBytes: usageRow?.complimentary_media_bytes ?? 0,
@@ -307,7 +295,7 @@ export async function getAccountEntitlements(env: Env, accountId: string, now = 
  * caps (named subdomains, custom domains, page storage, version retention):
  * a plan change, grant or downgrade reaches other isolates within that window,
  * and this isolate at once through `invalidateAccountEntitlements`.
- * Usage-metered checks (MCP calls, media, relay minutes) must keep calling
+ * Usage-metered checks (MCP calls, media) must keep calling
  * `getAccountEntitlements` so a stale usage snapshot can never admit overage.
  */
 const PLAN_GATE_TTL_MS = 20_000;
@@ -343,8 +331,6 @@ export function planUpdateStatement(env: Env, accountId: string, plan: PlanId, a
     mcp_call_cap = ?,
     mcp_store_cap = ?,
     media_bytes_cap = ?,
-    relay_ms_cap = ?,
-    relay_concurrent_cap = ?,
     subdomain_cap = ?,
     payg_enabled = CASE WHEN ? = 1 THEN payg_enabled ELSE 0 END
     WHERE id = ?${afterChange ? " AND changes() > 0" : ""}`)
@@ -360,28 +346,26 @@ export function planUpdateStatement(env: Env, accountId: string, plan: PlanId, a
       q.mcpCallsPerMonth,
       q.mcpStoreBytes,
       q.mediaBytesPerMonth,
-      q.relayMsPerMonth,
-      q.relayConcurrentSessions,
       q.customSubdomains,
       q.paygAllowed ? 1 : 0,
       accountId,
     );
 }
 
-/** Atomically increment monthly coalesced usage counters in D1 (never called per relay packet). */
+/** Atomically increment monthly coalesced usage counters in D1. */
 export async function recordAccountUsage(
   env: Env,
   accountId: string,
-  delta: { mcpCalls?: number; relayMs?: number; relayBytes?: number; mediaBytes?: number },
+  delta: { mcpCalls?: number; mediaBytes?: number },
   now = Date.now(),
   /** Trusted server observations, never client-supplied billing decisions or timestamps. */
   options: { mediaIntervalStart?: number; mcpComplimentary?: boolean; mediaComplimentary?: boolean } = {},
 ): Promise<void> {
   if (!env.ACCOUNTS || !accountId) return;
-  const counters = [delta.mcpCalls ?? 0, delta.relayMs ?? 0, delta.relayBytes ?? 0, delta.mediaBytes ?? 0];
+  const counters = [delta.mcpCalls ?? 0, delta.mediaBytes ?? 0];
   if (counters.some(value => !Number.isSafeInteger(value) || value < 0)) return;
-  const [mcpCalls, relayMs, relayBytes, mediaBytes] = counters;
-  if (!mcpCalls && !relayMs && !relayBytes && !mediaBytes) return;
+  const [mcpCalls, mediaBytes] = counters;
+  if (!mcpCalls && !mediaBytes) return;
   const mediaStart = options.mediaIntervalStart ?? now;
   if (!Number.isSafeInteger(now) || !Number.isSafeInteger(mediaStart) || mediaStart > now) return;
   if (options.mcpComplimentary !== undefined && typeof options.mcpComplimentary !== "boolean") return;
@@ -393,8 +377,8 @@ export async function recordAccountUsage(
   const { period } = currentUsagePeriod(now);
   try {
     await env.ACCOUNTS.prepare(`INSERT INTO usage_periods
-      (account_id, period, mcp_calls, relay_ms, relay_bytes, media_bytes, updated_at, complimentary_mcp_calls, complimentary_media_bytes)
-      SELECT ?, ?, ?, ?, ?, ?, ?,
+      (account_id, period, mcp_calls, media_bytes, updated_at, complimentary_mcp_calls, complimentary_media_bytes)
+      SELECT ?, ?, ?, ?, ?,
         CASE WHEN COALESCE(?, EXISTS(SELECT 1 FROM premium_grants WHERE account_id = ? AND created_at <= ? AND (expires_at IS NULL OR expires_at > ?)
           AND (revoked_at IS NULL OR revoked_at > ?))) THEN ? ELSE 0 END,
         CASE WHEN COALESCE(?, EXISTS(SELECT 1 FROM premium_grants WHERE account_id = ? AND created_at <= ? AND (expires_at IS NULL OR expires_at > ?)
@@ -402,13 +386,11 @@ export async function recordAccountUsage(
       WHERE true
       ON CONFLICT(account_id, period) DO UPDATE SET
         mcp_calls = mcp_calls + excluded.mcp_calls,
-        relay_ms = relay_ms + excluded.relay_ms,
-        relay_bytes = relay_bytes + excluded.relay_bytes,
         media_bytes = media_bytes + excluded.media_bytes,
         complimentary_mcp_calls = complimentary_mcp_calls + excluded.complimentary_mcp_calls,
         complimentary_media_bytes = complimentary_media_bytes + excluded.complimentary_media_bytes,
         updated_at = excluded.updated_at`)
-      .bind(accountId, period, mcpCalls, relayMs, relayBytes, mediaBytes, now,
+      .bind(accountId, period, mcpCalls, mediaBytes, now,
         mcpComplimentary, accountId, now, now, now, mcpCalls,
         mediaComplimentary, accountId, now, mediaStart, mediaStart, mediaBytes).run();
   } catch {
@@ -416,46 +398,7 @@ export async function recordAccountUsage(
     return;
   }
   // Only fixed numeric counters cross into service analytics; never accountId.
-  try { await recordServiceUsage(env, { mcpCalls, relayMs, relayBytes, mediaBytes }, now); } catch { /* Analytics cannot fail an operation. */ }
-}
-
-/** Acquire a bounded concurrent relay lease for an account; returns false when over cap. */
-export async function acquireRelayLease(
-  env: Env,
-  accountId: string,
-  pageId: string,
-  sessionId: string,
-  expiresAt: number,
-  cap: number | null,
-  now = Date.now(),
-): Promise<{ allowed: boolean; active: number }> {
-  if (!env.ACCOUNTS || cap === null) return { allowed: true, active: 0 };
-  try {
-    await env.ACCOUNTS.prepare("DELETE FROM active_relay_leases WHERE account_id = ? AND expires_at <= ?")
-      .bind(accountId, now).run();
-    const row = await env.ACCOUNTS.prepare(
-      "SELECT COUNT(*) AS n FROM active_relay_leases WHERE account_id = ? AND expires_at > ? AND session_id != ?",
-    ).bind(accountId, now, sessionId).first<{ n: number }>();
-    const active = row?.n ?? 0;
-    if (active >= cap) return { allowed: false, active };
-    await env.ACCOUNTS.prepare(`INSERT INTO active_relay_leases (session_id, account_id, page_id, expires_at)
-      VALUES (?, ?, ?, ?)
-      ON CONFLICT(session_id) DO UPDATE SET expires_at = excluded.expires_at`)
-      .bind(sessionId, accountId, pageId, expiresAt).run();
-    return { allowed: true, active: active + 1 };
-  } catch {
-    return { allowed: true, active: 0 };
-  }
-}
-
-/** Return success so the page can retain durable cleanup intent across a failed release. */
-export async function releaseRelayLease(env: Env, sessionId: string, pageId: string): Promise<boolean> {
-  if (!env.ACCOUNTS) return true;
-  try {
-    const result = await env.ACCOUNTS.prepare("DELETE FROM active_relay_leases WHERE session_id = ? AND page_id = ?")
-      .bind(sessionId, pageId).run();
-    return result.success === true;
-  } catch { return false; }
+  try { await recordServiceUsage(env, { mcpCalls, mediaBytes }, now); } catch { /* Analytics cannot fail an operation. */ }
 }
 
 export interface QuotaErrorInput {

@@ -102,8 +102,11 @@ describe("Pricing, self-host, and Polar.sh MoR billing", () => {
       pricingUrl: `${BASE}/pricing`,
       selfHostUrl: `${BASE}/self-host`,
       quotas: expect.objectContaining({ activePages: 20, residents: 20, agents: 5, sfuEnabled: false }),
-      usage: expect.objectContaining({ mcpCalls: 0, mediaBytes: 0, relayMs: 0 }),
+      usage: expect.objectContaining({ mcpCalls: 0, mediaBytes: 0 }),
     });
+    // The removed host relay has no quota or usage meter
+    expect(data.account.usage).not.toHaveProperty("relayMs");
+    expect(Object.keys(data.account.quotas).filter(key => key.startsWith("relay"))).toEqual([]);
   });
 
   it("verifies Polar Standard Webhooks HMAC signatures, rejects tampering/replay, and deduplicates events", async () => {

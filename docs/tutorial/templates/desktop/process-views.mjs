@@ -131,7 +131,6 @@ export function desktopProcessViews({
       modeSel.innerHTML = [
         '<option value="webgpu">LFM3-1.7B (WebGPU)</option>',
         '<option value="endpoint">Ollama / OpenAI URL</option>',
-        '<option value="demo">Demo responder</option>',
       ].join('');
 
       const preloadBtn = document.createElement('button');
@@ -183,6 +182,7 @@ export function desktopProcessViews({
       modeSel.value = initialSt.mode;
       llmStatusEl.textContent = initialSt.detail;
       preloadBtn.hidden = initialSt.mode !== 'webgpu';
+      epWrap.hidden = initialSt.mode !== 'endpoint';
       preloadBtn.disabled = !initialSt.webgpuSupported;
 
       const syncConfig = () => {

@@ -1,4 +1,3 @@
-import { readSocketAttachment } from './socket-state';
 /** Page-object side of agent grants, @handle/bio mirrors, primary-agent selection, and hub events. */
 import { agentScopes, isParticipantGrant, localAgentGrant, type AgentScope, type LocalAgentGrant } from './access';
 import { addActivity } from './activity';
@@ -101,9 +100,9 @@ export interface PageAgentRoster {
 }
 
 /** Every agent-owned socket attachment names its agent either directly or through its principal. */
-function socketAgent(t: Tendril, ws: WebSocket): { agentId: string; revision?: number } | null {
+function socketAgent(ws: WebSocket): { agentId: string; revision?: number } | null {
   let value: { agentId?: unknown; principal?: { kind?: unknown; agentId?: unknown; revision?: unknown } } | null;
-  try { value = readSocketAttachment(t, ws); } catch { return null; }
+  try { value = ws.deserializeAttachment(); } catch { return null; }
   if (value?.principal?.kind === 'agent' && typeof value.principal.agentId === 'string')
     return { agentId: value.principal.agentId, revision: value.principal.revision as number };
   return typeof value?.agentId === 'string' ? { agentId: value.agentId } : null;
@@ -112,7 +111,7 @@ function socketAgent(t: Tendril, ws: WebSocket): { agentId: string; revision?: n
 /** Closes an agent's page sockets and hub subscriptions, or only those of an older grant revision. */
 export function closeAgentSockets(t: Tendril, agentId: string, reason: string, keepRevision?: number): void {
   for (const ws of t.ctx.getWebSockets()) {
-    const owner = socketAgent(t, ws);
+    const owner = socketAgent(ws);
     if (!owner || owner.agentId !== agentId || keepRevision !== undefined && owner.revision === keepRevision) continue;
     try { ws.close(4003, reason); } catch { /* already closed */ }
   }
