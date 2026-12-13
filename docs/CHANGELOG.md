@@ -26,6 +26,22 @@ If you open an app workspace that has not been touched recently (or whose instal
 
 ## Entries
 
+<a id="2026-12-13-legacy-sweep"></a>
+
+### 2026-12-13 · [Breaking] Proposal MCP tools, relay quotas and Pi's demo model are gone
+
+Core `0.3.0-rc.17` · Slug `2026-12-13-legacy-sweep` · Agent broadcast `upgrade/urgent`
+
+Leftovers of removed features go with them: the Agent Studio proposal tools, the host relay's quotas and usage meters, and Pi's scripted stand-in for a model.
+
+Breaking for agents and integrations:
+- MCP: hosted `page_proposal_list`, `page_proposal_open`, `page_proposal_accept`, `page_proposal_reject` and local `page_proposal_create`, `page_proposal_list`, `page_proposal_decide` are removed; the desktop window manager has no proposal commands. `computeUnifiedDiff` is removed from `@tendriller/core/view-protocol`.
+- Billing: plans no longer carry `relayMsPerMonth`, `relayConcurrentSessions` or `relayLifetimeMs`, and account usage (`GET /api/agent`, MCP account info, Home) no longer reports `relayMs`. Pricing no longer lists cloud relay. SFU, TURN and the media quota are unchanged.
+- Desktop Pi: the Demo responder is gone. Without WebGPU, Pi starts on the Ollama / OpenAI URL provider; a WebGPU request in a browser without WebGPU fails with an error instead of a scripted answer.
+- Workspace: `pageContext` no longer accepts `transportMode`, and the owner chat inbox no longer accepts `--transport`.
+
+Reference: [/docs/MCP_AGENT_GUIDE.md](https://tendriller.dev/docs/MCP_AGENT_GUIDE.md)
+
 <a id="2026-12-13-host-peer-stack-removed"></a>
 
 ### 2026-12-13 · [Breaking] The host's peer stack, WebSocket relay and SFU are gone; peers/ice stays
