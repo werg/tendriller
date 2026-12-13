@@ -58,7 +58,7 @@ The desktop puts each shared window it shows in its own group (`joinWindowGroup`
 closing it leaves. Its live input drafts, canvas cursors and previews go to that group alone, so
 they reach exactly the devices that have the window open, and its titlebar shows them
 (`presenceViewers`). The desktop's Freedoom co-op uses a group per game with `createOrderedLane`,
-which numbers, acknowledges and resends its packets so the lockstep never misses a step.
+which numbers, batches, acknowledges and resends its packets so the lockstep never misses a step.
 
 ## The page presence
 

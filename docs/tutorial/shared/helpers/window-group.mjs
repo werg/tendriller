@@ -135,73 +135,95 @@ export function joinWindowGroup(session, { id } = {}) {
  * An ordered, reliable lane over a group's disposable signals, for a protocol that must not miss a
  * step (the desktop's co-op lockstep). Each sender numbers its packets and resends them until every
  * device it has heard on the lane acknowledges them; a receiver delivers each sender's packets once
- * and in order, starting from the oldest one the sender still holds when they first meet. `onMessage(authorId, payload)` gets them.
- * `forget(authorId)` drops a device that left (its acknowledgements no longer hold packets back).
+ * and in order, starting from the oldest one the sender still holds when they first meet.
+ * Packets go out in batches, one signed frame every `flushMs` at most, so a 35 Hz protocol does not
+ * cost 35 signatures a second. `onMessage(authorId, payload)` gets them. `forget(authorId)` drops a
+ * device that left (its acknowledgements no longer hold packets back).
  */
 export function createOrderedLane(signals, lane, {
-  onMessage, signal, resendMs = 200, maxPending = 512, maxResends = 8, now = () => Date.now(),
+  onMessage, signal, flushMs = 50, resendMs = 300, maxPending = 512, maxBatch = 64, now = () => Date.now(),
 } = {}) {
   if (typeof signals?.send !== 'function' || typeof signals.subscribe !== 'function') throw new TypeError('An ordered lane needs group signals');
   if (typeof onMessage !== 'function') throw new TypeError('An ordered lane needs onMessage');
   const stream = crypto.randomUUID().replaceAll('-', '').slice(0, 16);
   const stop = new AbortController();
   const lifetime = signal ? AbortSignal.any([stop.signal, signal]) : stop.signal;
-  let out = 0, ackDue = false;
-  const pending = new Map();  // n -> { payload, at }
+  let out = 0, ackDue = false, timer = null;
+  const pending = new Map();  // n -> { payload, at (last sent, or null), tries }
   const received = new Map(); // `${author}/${stream}` -> { author, stream, next, buffer }
   const ackedBy = new Map();  // `${author}/${stream}` -> { author, n }: what each device holds of ours
   const acks = () => Object.fromEntries([...received.values()].map(state => [state.stream, state.next - 1]));
-  const transmit = body => { void signals.send(lane, body).catch(() => { /* Resent on the next round */ }); };
 
-  const receive = ({ payload: body, authorId }) => {
-    if (!body || typeof body !== 'object' || typeof body.s !== 'string' || body.s === stream || typeof authorId !== 'string') return;
-    const key = `${authorId}/${body.s}`;
-    // Any frame makes its device a holder: packets from here on wait for its acknowledgement
-    const ack = body.a && typeof body.a === 'object' ? body.a[stream] : undefined;
-    ackedBy.set(key, { author: authorId, n: Math.max(Number.isSafeInteger(ack) ? ack : 0, ackedBy.get(key)?.n ?? 0) });
-    if (!Number.isSafeInteger(body.n) || body.n < 1) return;
-    let state = received.get(key);
-    // First contact: start from the oldest packet the sender still holds (`f`)
-    const first = Number.isSafeInteger(body.f) && body.f >= 1 && body.f <= body.n ? body.f : body.n;
-    if (!state) received.set(key, state = { author: authorId, stream: body.s, next: first, buffer: new Map() });
-    ackDue = true;
-    if (body.n < state.next || state.buffer.has(body.n) || state.buffer.size >= maxPending) return;
-    state.buffer.set(body.n, body.d);
-    while (state.buffer.has(state.next)) {
-      const payload = state.buffer.get(state.next);
-      state.buffer.delete(state.next);
-      state.next++;
-      try { onMessage(authorId, payload); } catch { /* A handler's failure is its own */ }
-    }
-  };
-
-  const round = () => {
+  function flush() {
+    timer = null;
     if (lifetime.aborted) return;
     const holders = [...ackedBy.values()];
     if (holders.length) {
       const floor = Math.min(...holders.map(holder => holder.n));
       for (const n of pending.keys()) if (n <= floor) pending.delete(n);
     }
-    // Resend the oldest unacknowledged packets, a few per round, each backing off: a slow
-    // receiver must not turn into a storm of signed frames. Nobody heard yet: nobody to resend to.
+    // New packets, then the oldest unacknowledged ones whose wait (backing off) is over; nobody
+    // heard yet means nobody to resend to
     const at = now();
-    let sent = 0;
-    if (holders.length) {
-      for (const [n, item] of pending) {
-        if (sent >= maxResends) break;
-        if (at - item.at < resendMs * 2 ** Math.min(item.tries, 3)) continue;
-        item.at = at;
-        item.tries++;
-        sent++;
-        transmit({ s: stream, n, f: pending.keys().next().value, d: item.payload, a: acks() });
-      }
+    const batch = [];
+    for (const [n, item] of pending) {
+      if (batch.length >= maxBatch) break;
+      const fresh = item.at === null;
+      if (!fresh && (!holders.length || at - item.at < resendMs * 2 ** Math.min(item.tries - 1, 3))) continue;
+      item.at = at;
+      item.tries++;
+      batch.push([n, item.payload]);
     }
-    if (ackDue && !sent) transmit({ s: stream, a: acks() });
+    if (batch.length || ackDue) {
+      const body = { s: stream, a: acks(), ...(batch.length ? { f: pending.keys().next().value, p: batch } : {}) };
+      void signals.send(lane, body).catch(() => { /* Resent on a later round */ });
+    }
     ackDue = false;
+    schedule();
+  }
+  // Flush soon while there is something new or something to acknowledge; otherwise at the resend pace
+  let soon = false;
+  function schedule() {
+    if (lifetime.aborted) return;
+    const waiting = ackDue || [...pending.values()].some(item => item.at === null);
+    if (timer && (soon || !waiting)) return;
+    if (!waiting && !pending.size) return;
+    clearTimeout(timer);
+    soon = waiting;
+    timer = setTimeout(flush, waiting ? flushMs : resendMs);
+    timer.unref?.();
+  }
+  lifetime.addEventListener('abort', () => { clearTimeout(timer); timer = null; }, { once: true });
+
+  const deliver = (state, n, payload) => {
+    if (n < state.next || state.buffer.has(n) || state.buffer.size >= maxPending) return;
+    state.buffer.set(n, payload);
+    while (state.buffer.has(state.next)) {
+      const item = state.buffer.get(state.next);
+      state.buffer.delete(state.next);
+      state.next++;
+      try { onMessage(state.author, item); } catch { /* A handler's failure is its own */ }
+    }
   };
-  const timer = setInterval(round, resendMs);
-  timer.unref?.();
-  lifetime.addEventListener('abort', () => clearInterval(timer), { once: true });
+  const receive = ({ payload: body, authorId }) => {
+    if (!body || typeof body !== 'object' || typeof body.s !== 'string' || body.s === stream || typeof authorId !== 'string') return;
+    const key = `${authorId}/${body.s}`;
+    // Any frame makes its device a holder: packets from here on wait for its acknowledgement
+    const ack = body.a && typeof body.a === 'object' ? body.a[stream] : undefined;
+    ackedBy.set(key, { author: authorId, n: Math.max(Number.isSafeInteger(ack) ? ack : 0, ackedBy.get(key)?.n ?? 0) });
+    const packets = Array.isArray(body.p) ? body.p.filter(item => Array.isArray(item) && Number.isSafeInteger(item[0]) && item[0] >= 1) : [];
+    if (!packets.length) return;
+    let state = received.get(key);
+    if (!state) {
+      // First contact: start from the oldest packet the sender still holds (`f`)
+      const lowest = Math.min(...packets.map(item => item[0]));
+      const first = Number.isSafeInteger(body.f) && body.f >= 1 && body.f <= lowest ? body.f : lowest;
+      received.set(key, state = { author: authorId, stream: body.s, next: first, buffer: new Map() });
+    }
+    for (const [n, payload] of packets) deliver(state, n, payload);
+    ackDue = true;
+    schedule();
+  };
 
   const done = (async () => {
     try {
@@ -213,11 +235,9 @@ export function createOrderedLane(signals, lane, {
     /** Send `payload` to the lane's other devices, in order and until acknowledged. */
     send(payload) {
       if (lifetime.aborted) return;
-      const n = ++out;
-      pending.set(n, { payload, at: now(), tries: 0 });
+      pending.set(++out, { payload, at: null, tries: 0 });
       while (pending.size > maxPending) pending.delete(pending.keys().next().value);
-      transmit({ s: stream, n, f: pending.keys().next().value, d: payload, a: acks() });
-      ackDue = false;
+      schedule();
     },
     forget(authorId) {
       for (const [key, holder] of ackedBy) if (holder.author === authorId) ackedBy.delete(key);
