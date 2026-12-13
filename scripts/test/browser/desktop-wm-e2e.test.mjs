@@ -595,7 +595,7 @@ test(scenarioName, { timeout: 420_000 }, async () => {
     });
     await reloadedFork.locator('.canvas-meta', { hasText: '1 shape' }).waitFor({ timeout: 10_000 });
     await reloadedFork.locator('.wm-titlebar button[data-action="fork"]', { hasText: 'Fork step' }).click();
-    await tabA.locator('[data-win-kind="canvas"] .wm-title', { hasText: 'split at step' }).waitFor({ timeout: 45_000 });
+    await tabA.locator('[data-win-kind="canvas"] .wm-title', { hasText: 'fork at step' }).waitFor({ timeout: 45_000 });
     await scrubberB.locator('button', { hasText: 'Live' }).click();
     await reloadedFork.locator('.canvas-meta', { hasText: '2 shapes' }).waitFor({ timeout: 10_000 });
 
