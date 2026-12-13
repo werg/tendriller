@@ -1,0 +1,36 @@
+{
+  "format": "tendriller-template/v1",
+  "name": "verified-poll",
+  "version": "1.0.0",
+  "title": "Verified poll",
+  "description": "A poll whose tally anyone can verify: signed ballots on a public page log, a tally other pages follow and verify on their own devices, and a certificate the static verifier checks in any browser.",
+  "icon": "🗳️",
+  "choose": [
+    "a vote or survey whose result others must be able to check",
+    "publishing a verified result from one page to another"
+  ],
+  "params": {
+    "title": {
+      "type": "string",
+      "maxLength": 200,
+      "default": "Verified poll",
+      "description": "Page name shown in the browser and the dashboard"
+    },
+    "question": {
+      "type": "string",
+      "maxLength": 300,
+      "default": "Should we do it?",
+      "description": "The question the poll asks (the owner can change it on the page)"
+    },
+    "options": {
+      "type": "list",
+      "default": "Yes,No",
+      "description": "The answers, comma separated (2 to 8)"
+    }
+  },
+  "page": {
+    "name": "{{title}}",
+    "icon": "🗳️",
+    "themeColor": "#3b4fd8"
+  }
+}

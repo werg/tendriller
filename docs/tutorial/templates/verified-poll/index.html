@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#3b4fd8"><title>Verified poll</title>
+<style>
+:root{color-scheme:light dark;--ink:#16182a;--muted:#5d6278;--line:#d9dcea;--surface:#fff;--page:#f3f4fb;--accent:#3b4fd8;--ok:#1f7a4d;--warn:#9a6400;--danger:#b42318}
+@media(prefers-color-scheme:dark){:root{--ink:#e8eaf6;--muted:#9da3bd;--line:#2c3150;--surface:#171a2c;--page:#0e1020;--accent:#8796ff;--ok:#5bd69a;--warn:#f0b54a;--danger:#ff7a6b}}
+body{margin:0;background:var(--page);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:46rem;margin:0 auto;padding:1.25rem;display:grid;gap:1rem}
+section,article{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:1rem 1.1rem}
+h1{margin:.25rem 0 0;font-size:1.5rem}h2{margin:0 0 .5rem;font-size:1.05rem}
+small,.muted{color:var(--muted)}
+#tally{list-style:none;margin:.5rem 0;padding:0;display:grid;gap:.5rem}
+#tally li{display:grid;grid-template-columns:minmax(6rem,12rem) 1fr 2.5rem;gap:.6rem;align-items:center}
+.bar{height:.7rem;border-radius:1rem;background:linear-gradient(90deg,var(--accent) var(--share),color-mix(in srgb,var(--accent) 12%,transparent) var(--share))}
+.count{text-align:right;font-variant-numeric:tabular-nums}
+button,input{font:inherit}button{border:1px solid var(--accent);background:var(--accent);color:#fff;border-radius:10px;padding:.45rem .8rem;cursor:pointer}
+button.vote{background:transparent;color:var(--accent);text-align:left}button.quiet{background:transparent;color:var(--muted);border-color:var(--line)}
+button:disabled{opacity:.5;cursor:default}
+input{border:1px solid var(--line);border-radius:10px;padding:.45rem .6rem;background:transparent;color:inherit;min-width:0}
+form{display:flex;gap:.5rem;flex-wrap:wrap}form input{flex:1 1 14rem}
+#notice{margin:0;padding:.6rem .9rem;border-radius:10px;border:1px solid var(--line)}#notice[data-tone=danger]{color:var(--danger)}
+.tendril-observation{display:grid;gap:.3rem}.tendril-observation-status{font-weight:600}
+.tendril-observation-status.verified{color:var(--ok)}.tendril-observation-status.behind,.tendril-observation-status.incomparable,.tendril-observation-status.pending{color:var(--warn)}.tendril-observation-status.conflict{color:var(--danger)}
+.followed{display:grid;grid-template-columns:1fr auto;gap:.5rem;align-items:start}
+[hidden]{display:none!important}
+</style></head>
+<body><main>
+<header><small id="self"></small><h1 id="title">Verified poll</h1></header>
+<p id="notice" hidden role="status"></p>
+<section aria-labelledby="question">
+  <h2 id="question">Opening…</h2>
+  <ul id="tally"></ul>
+  <small id="ballots"></small>
+  <form id="ask-form" hidden><input id="ask-question" required maxlength="300" placeholder="Question" aria-label="Question"><input id="ask-options" required placeholder="Answers, comma separated" aria-label="Answers"><button>Ask</button></form>
+  <details id="ask"><summary class="muted">Ask a new question (starts a new count)</summary></details>
+</section>
+<section>
+  <h2>Share the tally</h2>
+  <p class="muted">A certificate holds the signed ballots and this poll's program. Anyone re-folds them in their own browser to check the tally: nobody computes it for them.</p>
+  <form id="share" onsubmit="return false"><button type="button" id="download">Download certificate</button><a id="verifier" hidden target="_blank" rel="noopener">Open the verifier</a></form>
+  <form id="deliver-form"><input id="deliver-target" required pattern="[0-9a-fA-F]{64}" placeholder="Log id of the page to deliver to" aria-label="Log id of the page to deliver to"><button>Deliver to a page</button></form>
+</section>
+<section>
+  <h2>Follow a poll</h2>
+  <p class="muted">Another verified poll's tally, checked on this device from its page log.</p>
+  <form id="follow-form"><input id="follow-page" required type="url" placeholder="https://… page address" aria-label="Page address"><input id="follow-source" required pattern="[0-9a-fA-F]{64}" placeholder="Its log id" aria-label="Its log id"><button>Follow</button></form>
+  <div id="followed"></div>
+</section>
+</main>
+<script type="module" src="./page.mjs"></script>
+</body></html>
