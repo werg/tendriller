@@ -38,6 +38,8 @@ export const REVIEW_FIXTURE_FILES = [
   ['helpers/member-names.mjs', 'docs/tutorial/shared/helpers/member-names.mjs'],
   ['support/access-feedback.mjs', 'docs/tutorial/shared/helpers/access-feedback.mjs'],
   ['ui/design.mjs', 'docs/tutorial/shared/ui/design.mjs'],
+  // ui/design.mjs reads who is here from the page's one presence
+  ['helpers/presence.mjs', 'docs/tutorial/shared/helpers/presence.mjs'],
   ['helpers/router.mjs', 'docs/tutorial/shared/helpers/router.mjs'],
   ['support/passkey.mjs', 'docs/tutorial/shared/helpers/passkey.mjs'],
   ['support/hosted-mcp.mjs', 'docs/tutorial/shared/helpers/hosted-mcp.mjs'],
