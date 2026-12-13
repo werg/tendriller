@@ -28,7 +28,7 @@ try {
   const core = JSON.parse(readFileSync(join(directory, 'node_modules/@tendriller/core/package.json')));
   const runtime = JSON.parse(readFileSync(join(directory, 'node_modules/@tendriller/runtime/package.json')));
   const engine = JSON.parse(readFileSync(join(directory, 'node_modules/@tendriller/engine/package.json')));
-  for (const [alias, file] of [['do-quotas-and-d1-offload', '0031_do_quotas_and_d1_offload.sql'], ['stateless-notary-log', '0032_stateless_notary_log.sql']]) {
+  for (const [alias, file] of [['do-quotas-and-d1-offload', '0031_do_quotas_and_d1_offload.sql'], ['stateless-notary-log', '0032_stateless_notary_log.sql'], ['turn-metering', '0033_turn_metering.sql']]) {
     assert.equal(engine.exports[`./${alias}-schema`], `./migrations/${file}`);
     assert.deepEqual(readFileSync(join(directory, 'node_modules/@tendriller/engine/migrations', file)), readFileSync(join(root, 'server/migrations', file)));
   }

@@ -51,12 +51,15 @@ not evidence that a peer authenticated or that bytes moved; verify actual transf
 ## The one ICE policy: `peers/ice`
 
 `POST /_tendril/peers/ice` (an admitted participant, or an agent with `participants:connect`)
-answers `{ iceServers, turnEnabled, expiresAtMs, sfuAvailable, mediaQuota }`: Cloudflare's public
+answers `{ iceServers, turnEnabled, turnUnavailable, expiresAtMs, sfuAvailable, mediaQuota }`: Cloudflare's public
 STUN server, plus short-lived Cloudflare TURN credentials when the host has TURN keys configured and
 the page owner's plan has media allowance left; `expiresAtMs` is when the credentials lapse (a
 STUN-only answer stands ten minutes); `sfuAvailable` says whether the deployment has Cloudflare
 Realtime SFU credentials (`CF_REALTIME_*`) and the owner's plan allows it. An exhausted quota is
-never an error: the answer is STUN only.
+never an error: the answer is STUN only, and `turnUnavailable: { reason, message }` says why
+(`media_quota_exhausted`, `turn_unmetered`, `claim_required`, `turn_unconfigured`,
+`turn_upstream_error`). TURN relay is charged to the page owner from Cloudflare's TURN analytics;
+see [How media is metered](PRICING.md#how-media-is-metered).
 
 `createIcePolicy` (`session/ice-policy.mjs`) is the page session's only ICE source: Chronolog's mesh
 calls its `ice()` before every dial, so links, the call room's media and the SFU connection all use

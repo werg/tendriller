@@ -112,6 +112,14 @@ export interface Env {
   /** Optional Cloudflare Realtime TURN credentials. */
   CF_TURN_KEY_ID?: string;
   CF_TURN_API_TOKEN?: string;
+  /**
+   * Cloudflare API token with Account Analytics read on `CLOUDFLARE_ACCOUNT_ID`. The host meters
+   * TURN relay from Cloudflare's TURN analytics; without it, TURN is handed out only to owners
+   * whose media allowance is unlimited.
+   */
+  CF_ANALYTICS_API_TOKEN?: string;
+  /** Optional Cloudflare GraphQL Analytics endpoint override (defaults to https://api.cloudflare.com/client/v4/graphql). */
+  CF_ANALYTICS_API_BASE?: string;
   /** Optional Cloudflare Realtime API base URL override (defaults to https://rtc.live.cloudflare.com/v1). */
   CF_REALTIME_API_BASE?: string;
   /** Optional Cloudflare for SaaS Custom Hostnames configuration for per-page custom domains (Team / Self-Hosted). */

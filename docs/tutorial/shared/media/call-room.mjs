@@ -435,6 +435,7 @@ export function createMediaRoom({
       callId, selfKey: myKey,
       onAnnounce: () => { void publishPresence(); },
       onUsageLimit: () => { void leaveSfu('usage'); },
+      onSessionLost: () => { void leaveSfu('failed'); },
     });
     offSfu = sfu.onPeer(onLink(sfu));
     void sfu.start().catch(() => leaveSfu('failed'));

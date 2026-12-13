@@ -26,6 +26,7 @@ import { handleAgent } from './agent';
 import { Db } from './db';
 import { nextProcDeadline, wakeProcAgents } from './proc-deadlines';
 import { DeadlineAlarm } from './alarm';
+import { endSfuSession, loadSfuSessions, nextSfuDeadline, sweepSfuSessions } from './realtime';
 import { admitPageTraffic, admitReads, admitWrites, writeBudgetOf, assetLaneOf, principalDigest, readBudgetOf } from './traffic-budget';
 import { requestTiming, withServerTiming } from './server-timing';
 import { Transactions, type CommitEffect } from './transactions';
@@ -1450,6 +1451,9 @@ export class Tendril extends DurableObject<Env> {
     const keysDue=centralDue(this); if(keysDue!==null) times.push(keysDue);
     const followersDue = nextFollowerDeadline(this);
     if (followersDue !== null) times.push(followersDue);
+    // Call SFU leases and quiet sessions (realtime.ts): media is never left running unmetered
+    const sfuDue = nextSfuDeadline(this);
+    if (sfuDue !== null) times.push(sfuDue);
     if (lifetimeChangePending(this)) times.push(now + 5000);
     else if (expires !== null) times.push(expires);
     return this.alarms.ensure(Math.max(Math.min(...times) - this.skew, Date.now() + 1));
@@ -1475,6 +1479,8 @@ export class Tendril extends DurableObject<Env> {
       await deliverCentralIfDue(this);
       try { await retryBehindFollowers(this); }
       catch (error) { console.error('Moving following pages remains pending', error); }
+      try { await sweepSfuSessions(this); }
+      catch (error) { console.error('Closing and charging SFU sessions remains pending', error); }
       if (this.db.get<number>('next_cleanup', 0) <= this.now()) await this.cleanup();
       const expires = this.expiresAt();
       if (expires !== null && expires <= this.now() && !lifetimeChangePending(this)) await this.destroy();
@@ -1535,6 +1541,11 @@ export class Tendril extends DurableObject<Env> {
       }
     }
     closeAllHubSubscribers(this, 4004, "tendril deleted");
+    // Call SFU sessions end (and are charged) with the page rather than streaming on unmetered
+    for (const session of loadSfuSessions(this)) {
+      try { await endSfuSession(this, session.sessionId); }
+      catch (error) { console.error("Ending an SFU session with its page failed", error); }
+    }
     if (id) {
       let cursor: string | undefined;
       do {
