@@ -140,6 +140,30 @@ export function pageSession(session, { applicationId = session.applicationId, de
     status: () => extensions.call('groups.status', []),
     visibility: target => extensions.call('groups.visibility', [typeof target === 'object' && target?.group ? { group: target.group } : target]),
   }) : undefined;
+  // Verified observations between pages (session/log-observations.mjs), as the page's owner serves
+  // them: packets travel as text, verdicts are this device's own
+  const call = (name, args) => extensions.call(name, args);
+  const observations = extensions?.call ? Object.freeze({
+    exports: () => call('observations.exports', []),
+    defineExport: spec => call('observations.defineExport', [spec]),
+    withdrawExport: name => call('observations.withdrawExport', [name]),
+    share: (name, options = {}) => call('observations.share', [name, options]),
+    verify: packet => call('observations.verify', [packet]),
+    receive: packet => call('observations.receive', [packet]),
+    connect: connection => call('observations.connect', [connection]),
+    disconnect: name => call('observations.disconnect', [name]),
+    connections: () => call('observations.connections', []),
+    get: name => call('observations.get', [name]),
+    evidence: () => call('observations.evidence', []),
+    follow: name => call('observations.follow', [name]),
+    /** Hear when this device's evidence or connections change (`() => void`); returns the stop. */
+    onChange: listener => extensions.subscribe?.(message => { if (message?.topic === 'observations') listener(); }) ?? (() => {}),
+  }) : undefined;
+  const outbox = extensions?.call ? Object.freeze({
+    install: domain => call('outbox.install', [domain]),
+    send: (name, target, options = {}) => call('outbox.send', [name, target, options]),
+    deliveries: target => call('outbox.deliveries', [target]),
+  }) : undefined;
   // A write's inspection names the page's application identity, as the session does (the log
   // reports its own id): page helpers check that a write belongs to the session they read
   const scope = inspection => (inspection && typeof inspection === 'object' ? { ...inspection, applicationId } : inspection);
@@ -172,6 +196,8 @@ export function pageSession(session, { applicationId = session.applicationId, de
       if (property === 'presence') return presence;
       if (property === 'extensions' && extensions) return extensions;
       if (property === 'groups' && groups) return groups;
+      if (property === 'observations' && observations) return observations;
+      if (property === 'outbox' && outbox) return outbox;
       if (property === 'changes') return (options = {}) => changeStream(target, options);
       if (property === 'status') return pageStatus(target);
       if (property === 'onStatus') return onStatus;

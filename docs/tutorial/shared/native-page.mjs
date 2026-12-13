@@ -100,7 +100,7 @@ export function publicationControl(context, definition, app) {
 let nativeBuiltins = null;
 const agentBuiltins = () => (nativeBuiltins ??= createBuiltinRuntime({ providers: [sqliteProvider(), machineProvider()] }));
 
-export async function openNativePage(context, { definition, imports, topics, privateLog, groups, derive, builders, compute, settlement, checkpoints = { publishEvery: 64 } } = {}) {
+export async function openNativePage(context, { definition, imports, topics, privateLog, groups, derive, builders, compute, settlement, checkpoints = { publishEvery: 64 }, observations = null } = {}) {
   context.signal?.throwIfAborted();
   const store = await NativeBytesStore.open(context.devicePath ?? join(context.page.directory, 'log.sqlite'));
   let opened;
@@ -142,7 +142,7 @@ export async function openNativePage(context, { definition, imports, topics, pri
   const stopRoles = watchAccountRoles(app, opened.refreshRoles, {
     onError: error => context.report({ admission: 'roles_failed', code: error?.code ?? 'roles_failed' }),
   });
-  const owned = pageOwnerExtensions(app, { definition, onJoined: opened.bindTopics, inviteEmail: opened.inviteEmail });
+  const owned = pageOwnerExtensions(app, { definition, onJoined: opened.bindTopics, inviteEmail: opened.inviteEmail, observations, store });
   const forks = forkExtensions(app), releases = privateReleaseExtensions(app), branches = branchExtensions(app);
   const extensions = { ...owned, methods: { ...owned.methods, ...forks.methods, ...releases.methods, ...branches.methods }, access: { ...owned.access, ...forks.access, ...releases.access, ...branches.access } };
   // Report each device (or passkey) that joins while the agent runs; it seals them the page keys
@@ -194,6 +194,7 @@ export async function openNativePage(context, { definition, imports, topics, pri
       stopNotices?.();
       rtc.close();
       links.close();
+      await owned.close?.().catch(() => {});
       try { await app.close(); } finally { await store.close?.(); }
     })(),
   };

@@ -123,6 +123,7 @@ export function servePageWorker({
   imports,
   topics,
   groups,
+  observations,
   extensions: extra = null,
   configUrl = './configuration.json',
   derive = undefined, builders, compute, settlement,
@@ -181,7 +182,7 @@ export function servePageWorker({
             const stopRoles = watchAccountRoles(opened.app, opened.refreshRoles, { onError: error => mark('worker:roles-failed', { error: error?.code ?? 'roles_failed' }) });
             // A copy that follows its parent takes the parent's later commands while it is open
             let stopFollowing = () => {};
-            const page = pageOwnerExtensions(opened.app, { definition, onJoined: opened.bindTopics, inviteEmail: opened.inviteEmail, signIn: opened.signIn, names: opened.names });
+            const page = pageOwnerExtensions(opened.app, { definition, onJoined: opened.bindTopics, inviteEmail: opened.inviteEmail, signIn: opened.signIn, names: opened.names, observations: observations ?? null, store });
             const forks = forkExtensions(opened.app, { configuration, store }), releases = privateReleaseExtensions(opened.app), branches = branchExtensions(opened.app);
             // Which heavy builtin a fold waits on, for the tab's loading line
             const loading = builtinExtensions(opened.app);
@@ -202,7 +203,7 @@ export function servePageWorker({
               session: opened.app,
               extensions: more ? { ...owned, methods: { ...owned.methods, ...more.methods }, access: { ...owned.access, ...more.access } } : owned,
               onWake() { void opened.app.sync().catch(() => {}); if (forks.follower && opened.app.can('admin')) void forks.follower.follow().catch(() => {}); },
-              async close() { stopRoles(); stopFollowing(); loading.close(); await local?.close?.().catch(() => {}); rtc.close(); await forks.follower?.close().catch(() => {}); store.close?.(); },
+              async close() { stopRoles(); stopFollowing(); loading.close(); await page.close?.().catch(() => {}); await local?.close?.().catch(() => {}); rtc.close(); await forks.follower?.close().catch(() => {}); store.close?.(); },
             };
           } catch (error) {
             store.close?.();
