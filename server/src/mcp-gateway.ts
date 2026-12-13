@@ -874,7 +874,6 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
                 resetsAt: ent.usage.resetsAt,
                 mcpCalls: ent.usage.mcpCalls,
                 mediaBytes: ent.usage.mediaBytes,
-                relayMs: ent.usage.relayMs,
               },
               ...(pageUsage ? { pages: pageUsage } : {}),
               billingUrl: `${config.issuer}/dashboard/billing`,

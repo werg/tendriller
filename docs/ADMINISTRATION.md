@@ -237,7 +237,7 @@ logs, query application tables, or contact page Durable Objects to take snapshot
 | Metric | Source and meaning |
 | --- | --- |
 | `mcpCalls` | Metered hosted-participant attempts, including some that later fail; not all gateway tools or successful application operations |
-| `relayMs`, `relayBytes`, `mediaBytes` | Retained usage columns; the host has no relay or SFU that writes them |
+| `mediaBytes` | TURN/SFU media usage column; nothing writes it until media metering is wired |
 | Account counts | Total and accounts not suspended/deleting; not daily active users |
 | Page counts | Total, active service records (archived pages excluded), and active resident pages; no page IDs |
 | Agent counts | Registered and unrevoked agents; not proof that a process is online |
@@ -249,7 +249,7 @@ tokens, payloads, topic names, custom labels, or exception text. Account-specifi
 billing usage and operator audit history remain distinct, access-controlled data.
 
 Usage is aggregated when existing metering flushes. This adds one small aggregate
-write to each successful usage flush, not every HTTP request or relay packet.
+write to each successful usage flush, not every HTTP request.
 Inventory is captured by the existing 15-minute cron; one latest snapshot per UTC
 day is retained. Inventory values are gauges and must never be summed across days.
 The same maintenance task deletes records older than today plus the previous

@@ -1,7 +1,6 @@
 import { pageSummary, persistPageSummary, SUMMARY_METADATA, summaryTableVersion } from './page-summary-cache';
 import { recordDoUsage } from './do-quotas';
 import { releaseAnonymousCreation } from './creation-gate';
-import { readSocketAttachment, pruneSocketAttachments } from './socket-state';
 import { reconcilePageSessionRevocation } from './page-session-revocation';
 import { cleanupPageCustomDomain } from './custom-domains';
 import { releaseBlobRef, releaseTreeRoot, setVersionTreeRoot, versionTreeRoot } from './release-tree';
@@ -99,7 +98,6 @@ export class Tendril extends DurableObject<Env> {
     });
     this.db.init();
     this.syncedSummaryVersion = this.summaryVersion();
-    ctx.waitUntil(pruneSocketAttachments(this));
     this.transactions = new Transactions(ctx.storage, () => this.db.clearCache(), work => ctx.waitUntil(work));
     this.alarms = new DeadlineAlarm(ctx.storage);
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('{"t":"ping"}', '{"t":"pong"}'));
@@ -1409,7 +1407,7 @@ export class Tendril extends DurableObject<Env> {
   /** Closes sockets that came in through a link (after delete or rotation). */
   closeLinkSockets(linkId: string): void {
     for (const ws of this.ctx.getWebSockets()) {
-      if (readSocketAttachment<{ principal?: { linkId?: string } }>(this, ws)?.principal?.linkId === linkId) {
+      if ((ws.deserializeAttachment() as { principal?: { linkId?: string } } | null)?.principal?.linkId === linkId) {
         try {
           ws.close(4001, "link revoked");
         } catch {

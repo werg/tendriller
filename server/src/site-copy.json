@@ -296,7 +296,7 @@
           "points": [
             "Unlimited pages · **20** active · **1 GB** storage · **5** agents",
             "**Unlimited** direct peer-to-peer sync & offline work",
-            "**2 GB/mo** firewall-friendly calls + **5 hrs/mo** cloud relay",
+            "**2 GB/mo** firewall-friendly calls",
             "Hosted MCP: **3** pages · **2,500** calls/mo"
           ]
         },
@@ -578,12 +578,12 @@
         "price": "$12",
         "unit": "/ mo",
         "cadence": "Billed monthly · or $100/yr (~30% off)",
-        "tagline": "Group video calls, reliable cloud relay, and full hosted MCP.",
+        "tagline": "Group video calls, named subdomains, and full hosted MCP.",
         "cta": "Upgrade to Pro",
         "features": [
           "**100** pages, **25** named subdomains & **20 GB** file storage",
           "**25** agents & up to **50** guests per page",
-          "**100 GB/mo** group video calls (up to 12 people, 720p) & priority relay",
+          "**100 GB/mo** group video calls (up to 12 people, 720p)",
           "Hosted MCP on **25** pages (**50,000** calls/mo)",
           "**Cloud-connected personal accounts** & optional pay-as-you-go"
         ]

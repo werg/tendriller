@@ -56,11 +56,6 @@ function fmtBytes(n) {
   return `${(v / 1073741824).toFixed(2)} GB`;
 }
 
-function fmtHours(ms) {
-  const h = (Number(ms) || 0) / 3_600_000;
-  return h < 1 ? `${Math.round((Number(ms) || 0) / 60_000)}m` : `${h.toFixed(1)}h`;
-}
-
 function fmtDollars(cents) {
   return `$${((Number(cents) || 0) / 100).toFixed(2)}`;
 }
@@ -1459,7 +1454,6 @@ function renderAccountTab() {
       meterRow('Connected agents', String(agentsUsed), limits.agents == null ? 'Unlimited' : String(limits.agents), ratio(agentsUsed, limits.agents)),
       meterRow('Named subdomains', String(acct.subdomainUsed ?? 0), acct.subdomainLimit == null ? 'Unlimited' : acct.subdomainLimit === 0 ? 'Pro & Team' : String(acct.subdomainLimit), acct.subdomainLimit ? ratio(acct.subdomainUsed ?? 0, acct.subdomainLimit) : null),
       meterRow('Hosted MCP calls (this month)', String(usage.mcpCalls ?? 0), limits.mcpCallsPerMonth == null ? 'Unlimited' : String(limits.mcpCallsPerMonth), ratio(usage.mcpCalls ?? 0, limits.mcpCallsPerMonth)),
-      meterRow('Host relay time (this month)', fmtHours(usage.relayMs ?? 0), limits.relayMsPerMonth == null ? 'Unlimited' : fmtHours(limits.relayMsPerMonth), ratio(usage.relayMs ?? 0, limits.relayMsPerMonth)),
     ),
   );
 
