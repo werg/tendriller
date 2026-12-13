@@ -42,7 +42,7 @@ export async function buildIdentity(root) {
     source: proof?.source ?? null, dirty: proof?.dirty ?? null };
 }
 
-export async function prepareWorld({ root, directory, port, pages, log = console.log, rateLimit, frames = false }) {
+export async function prepareWorld({ root, directory, port, pages, log = console.log, rateLimit, frames = false, trackSockets = false }) {
   const version = (await jsonFile(join(root, 'package.json'))).version;
   const archive = name => join(root, 'dist', `tendriller-${name}-${version}.tgz`);
   const chronolog = await selectChronologArchives(root);
@@ -55,7 +55,7 @@ export async function prepareWorld({ root, directory, port, pages, log = console
   await run('tar', ['-xzf', archive('engine'), '-C', engine]);
   log('bench: start isolated packed host');
   const host = await startPackedHost({ root: await benchConfigRoot({ root, directory, rateLimit }), engine, directory, port,
-    proxyScript: benchProxyWorker({ frames }) });
+    proxyScript: benchProxyWorker({ frames, trackSockets }) });
   try {
     const SERVICE = host.service;
     const readiness = await (await fetch(SERVICE + '/api/readiness')).json();
@@ -96,16 +96,22 @@ export async function prepareWorld({ root, directory, port, pages, log = console
     log('bench: register workspace agent');
     await tendril(['workspace', 'init', '--service', SERVICE, '--owner', 'owner@example.test', '--handle', 'bench']);
     const created = {};
-    for (const slug of pages) {
-      log(`bench: create, prepare (browser-first) and publish page ${slug}`);
-      const page = await setup(['new', slug, '--template', 'notes', '--name', `Bench ${slug}`, '--icon', '📝', '--agent-handle', `bench-${slug}`]);
-      await setup(['init', slug, '--browser-first']);
+    // A page is a slug (a notes page, prepared browser-first) or { slug, template, access } (another
+    // template from this checkout's docs/tutorial/templates, e.g. the desktop, as its e2e test makes it).
+    const specs = pages.map(value => typeof value === 'string' ? { slug: value, template: 'notes' } : value);
+    for (const { slug, template = 'notes', access = 'write' } of specs) {
+      log(`bench: create, prepare and publish ${template} page ${slug}`);
+      if (template !== 'notes') {
+        for (const name of new Set([template, 'commons'])) await run('cp', ['-rT', join(root, 'docs/tutorial/templates', name), join(app, 'templates', name)]).catch(() => {});
+      }
+      const page = await setup(['new', slug, '--template', template, '--name', `Bench ${slug}`, '--icon', '📝', ...(template === 'notes' ? ['--agent-handle', `bench-${slug}`] : [])]);
+      await setup(template === 'notes' ? ['init', slug, '--browser-first'] : ['init', slug, '--access', access]);
       const publication = await setup(['deploy', slug]);
       const record = await jsonFile(join(app, '.tendriller/pages', page.id, 'page.json'));
-      created[slug] = { slug, id: page.id, page_url: record.page_url, publicationId: publication.publicationId };
+      created[slug] = { slug, id: page.id, template, page_url: record.page_url, open_url: record.open_url, publicationId: publication.publicationId };
     }
     const distFiles = [];
-    for (const slug of pages) for (const entry of await readdir(join(app, 'pages', slug, 'dist'), { recursive: true }))
+    for (const { slug } of specs) for (const entry of await readdir(join(app, 'pages', slug, 'dist'), { recursive: true }))
       distFiles.push(`${slug}/${entry}`);
     return { host, service: SERVICE, app, preload, cli, tendril, pages: created, chronolog, distFiles };
   } catch (error) { await host.dispose().catch(() => {}); throw error; }

@@ -1,0 +1,178 @@
+#!/usr/bin/env node
+// Chronolog Desktop in a real browser, on the bench's isolated packed host: a published desktop
+// page (docs/tutorial/templates/desktop, created like scripts/test/browser/desktop-wm-e2e.test.mjs)
+// opened by fresh owner devices. Measures what a desktop user waits for:
+//
+//   load      the desktop's own marks (desktop.shell-visible, desktop.interactive,
+//             desktop.session-ready) on a cold device, and again on a warm reload
+//   window    launcher click -> window frame, and -> terminal ready (.xterm), for the private
+//             shell (local, no log write) and the shared shell (a process + window on the log:
+//             submitProcessWindow, which today waits for finality: see finality-guard.mjs)
+//   command   `echo` round trip in each shell: Enter -> the output line on screen
+//   peer      a second device's view of the shared shell output (shared process across members)
+//
+// Every sample also records the host requests it caused. With --block ROUTE_REGEX, requests whose
+// path matches fail throughout (e.g. a finality/notary route): the flows must still complete.
+//
+//   node scripts/bench/desktop-os.mjs [--root DIR] [--runs 3] [--commands 5] [--block REGEX] [--out FILE]
+import { randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { cpus, freemem, loadavg, tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { parseArgs } from 'node:util';
+import { setGlobalDispatcher } from 'undici';
+import { FIXTURE_OWNER, createLocalDispatcher, localCertificatePin } from '../first-app-fixture.mjs';
+import { hostLog as createHostLog } from './host.mjs';
+import { buildIdentity, prepareWorld } from './workspace.mjs';
+import { launchBrowser, newProfile } from './browser.mjs';
+import { aggregateRoutes, summarize, table } from './stats.mjs';
+
+const root = resolve(import.meta.dirname, '../..');
+const { values } = parseArgs({ options: {
+  root: { type: 'string' }, port: { type: 'string', default: '8797' }, runs: { type: 'string', default: '3' }, commands: { type: 'string', default: '5' },
+  block: { type: 'string' }, out: { type: 'string' }, headed: { type: 'boolean' }, keep: { type: 'boolean' }, 'rate-limit': { type: 'string', default: '100000' },
+} });
+const runs = Number(values.runs), commands = Number(values.commands), port = Number(values.port);
+const measured = resolve(values.root ?? root);
+const outPath = resolve(values.out ?? join(root, 'test-results/bench', `desktop-os-${new Date().toISOString().replace(/[:.]/g, '-')}.json`));
+const log = message => console.log(`[${new Date().toISOString().slice(11, 23)}] ${message}`);
+const round = value => Number.isFinite(value) ? Math.round(value * 10) / 10 : null;
+const MARKS = ['desktop.shell-visible', 'desktop.interactive', 'desktop.session-ready'];
+const dispatcher = createLocalDispatcher();
+setGlobalDispatcher(dispatcher);
+
+async function drawer(page, selector) {
+  if (!(await page.locator('#sidebar').isVisible())) await page.locator('#dock-toggle').click();
+  return page.locator(selector);
+}
+const desktopMarks = page => page.evaluate(names => Object.fromEntries(names.map(name => [name, performance.getEntriesByName(name)[0]?.startTime ?? null])), MARKS);
+const waitMark = (page, name, timeout) => page.waitForFunction(name => performance.getEntriesByName(name).length > 0, name, { timeout, polling: 50 });
+
+const result = {
+  format: 'tendriller-bench-desktop-os-v1', startedAt: new Date().toISOString(), options: { runs, commands, block: values.block ?? null },
+  environment: { measuredRoot: measured, cpus: cpus().length, loadAverageAtStart: loadavg().map(round), freeMemMiBAtStart: Math.round(freemem() / 2 ** 20), node: process.version, build: await buildIdentity(measured) },
+  runs: [],
+};
+const checkpoint = async () => { await mkdir(resolve(outPath, '..'), { recursive: true }); await writeFile(outPath, JSON.stringify(result, null, 2) + '\n'); };
+const directory = await mkdtemp(join(tmpdir(), 'tbd-'));
+let world, browser, front;
+const contexts = [];
+try {
+  world = await prepareWorld({ root: measured, directory, port, pages: [{ slug: 'desktop', template: 'desktop', access: 'write' }], log, rateLimit: Number(values['rate-limit']) });
+  const page0 = world.pages.desktop;
+  // The owner claims the page (as the e2e does) before any device opens it.
+  const claim = await fetch(page0.open_url, { redirect: 'manual', headers: { Cookie: `__Host-tendriller=${FIXTURE_OWNER.token}` } });
+  await claim.body?.cancel();
+  if (claim.status !== 303) throw Error(`desktop claim: HTTP ${claim.status}`);
+  const hostLog = createHostLog(world.service);
+  if (values.block) await hostLog.shape({ failRate: 1, routes: values.block });
+  const { startH2Front } = await import('../harness/h2-front.mjs');
+  front = await startH2Front({ upstreamPort: port });
+  browser = await launchBrowser({ certificatePin: front.certificatePin ?? await localCertificatePin(port), port, frontPort: front.port, headless: !values.headed });
+  result.environment.chromium = browser.version();
+
+  const timed = async (name, work) => {
+    const seq = await hostLog.seq(), started = Date.now();
+    try { const detail = await work(); return { name, ms: Date.now() - started, hostRequests: (await hostLog.since(seq)).length, ...(detail ?? {}) }; }
+    catch (error) { return { name, ms: null, error: String(error?.message ?? error).split('\n')[0].slice(0, 200), hostRequests: (await hostLog.since(seq)).length }; }
+  };
+  /** Type a line into a terminal window and wait until `expect` appears on its screen. */
+  const roundTrip = async (page, win, expect) => {
+    const xterm = win.locator('.xterm');
+    await xterm.click();
+    const marker = randomUUID().slice(0, 8);
+    await page.keyboard.type(`echo ${expect}-${marker}`);
+    const started = Date.now();
+    await page.keyboard.press('Enter');
+    await win.locator('.cterm-screen', { hasText: new RegExp(`\\n${expect}-${marker}\\r?\\n`) }).waitFor({ state: 'attached', timeout: 120_000 });
+    return Date.now() - started;
+  };
+
+  let shared = null;
+  for (let index = 0; index < runs; index++) {
+    log(`desktop: cold device ${index + 1}/${runs} (load ${loadavg()[0].toFixed(1)})`);
+    const profile = await newProfile(browser, { label: `desktop-${index}` });
+    contexts.push(profile.context);
+    const page = await profile.context.newPage();
+    const run = { index, samples: [] };
+    const load = await timed('cold load', async () => {
+      await page.goto(page0.page_url, { waitUntil: 'commit', timeout: 120_000 });
+      await waitMark(page, 'desktop.interactive', 180_000);
+      await waitMark(page, 'desktop.session-ready', 180_000).catch(() => {});
+      return { marks: await desktopMarks(page) };
+    });
+    run.samples.push(load);
+    // Private shell: a local window, nothing on the log.
+    run.samples.push(await timed('local shell window', async () => {
+      await (await drawer(page, '#open-local-shell')).click();
+      const win = page.locator('.wm-window.local[data-win-kind="terminal"]').last();
+      await win.waitFor({ timeout: 60_000 });
+      const frameMs = Date.now();
+      await win.locator('.xterm').waitFor({ timeout: 120_000 });
+      return { xtermAfterFrameMs: Date.now() - frameMs };
+    }));
+    const local = page.locator('.wm-window.local[data-win-kind="terminal"]').last();
+    for (let k = 0; k < commands; k++) run.samples.push(await timed('local echo', async () => ({ roundTripMs: await roundTrip(page, local, 'local') })));
+    // Shared shell: a process and window on the log.
+    run.samples.push(await timed('shared shell window', async () => {
+      const before = await page.locator('.wm-window.shared[data-win-kind="terminal"]').count();
+      await (await drawer(page, '#open-shared-shell')).click();
+      await page.waitForFunction(before => document.querySelectorAll('.wm-window.shared[data-win-kind="terminal"]').length > before, before, { timeout: 180_000, polling: 50 });
+      const frameMs = Date.now();
+      await page.locator('.wm-window.shared[data-win-kind="terminal"] .xterm').last().waitFor({ timeout: 180_000 });
+      return { xtermAfterFrameMs: Date.now() - frameMs };
+    }));
+    const sharedWin = page.locator('.wm-window.shared[data-win-kind="terminal"]').last();
+    for (let k = 0; k < commands; k++) run.samples.push(await timed('shared echo', async () => ({ roundTripMs: await roundTrip(page, sharedWin, 'shared') })));
+    // Another device of the room sees the shared shell's output.
+    if (shared) run.samples.push(await timed('shared echo seen by peer', async () => {
+      const marker = `peer-${randomUUID().slice(0, 8)}`;
+      await sharedWin.locator('.xterm').click();
+      await page.keyboard.type(`echo ${marker}`);
+      const started = Date.now();
+      await page.keyboard.press('Enter');
+      await shared.page.locator('.wm-window.shared[data-win-kind="terminal"] .cterm-screen', { hasText: new RegExp(`\\n${marker}\\r?\\n`) }).first().waitFor({ state: 'attached', timeout: 120_000 });
+      return { visibleMs: Date.now() - started };
+    }));
+    // Warm reload of the same device.
+    run.samples.push(await timed('warm reload', async () => {
+      await page.reload({ waitUntil: 'commit' });
+      await waitMark(page, 'desktop.interactive', 180_000);
+      await waitMark(page, 'desktop.session-ready', 180_000).catch(() => {});
+      return { marks: await desktopMarks(page) };
+    }));
+    run.errors = profile.errors.slice(0, 10);
+    result.runs.push(run);
+    // The first device stays open as the peer of later ones.
+    if (!shared) shared = { profile, page }; else { await profile.context.close().catch(() => {}); contexts.splice(contexts.indexOf(profile.context), 1); }
+    await checkpoint();
+  }
+  // Summary per sample kind.
+  const kinds = [...new Set(result.runs.flatMap(run => run.samples.map(sample => sample.name)))];
+  const all = name => result.runs.flatMap(run => run.samples.filter(sample => sample.name === name));
+  result.summary = Object.fromEntries(kinds.map(name => {
+    const samples = all(name);
+    const numeric = Object.fromEntries(['ms', 'roundTripMs', 'xtermAfterFrameMs', 'visibleMs', 'hostRequests'].filter(key => samples.some(s => Number.isFinite(s[key]))).map(key => [key, summarize(samples.map(s => s[key]))]));
+    for (const mark of MARKS) if (samples.some(s => Number.isFinite(s.marks?.[mark]))) numeric[mark] = summarize(samples.map(s => round(s.marks?.[mark])));
+    return [name, { ...numeric, errors: samples.filter(s => s.error).map(s => s.error).slice(0, 3) }];
+  }));
+  result.server = aggregateRoutes(await hostLog.since(0)).slice(0, 25);
+  result.environment.loadAverageAtEnd = loadavg().map(round);
+  await checkpoint();
+  const rows = Object.entries(result.summary).flatMap(([name, metrics]) => Object.entries(metrics).filter(([key]) => key !== 'errors').map(([metric, value]) => ({ sample: name, metric, n: value.n, median: value.median, p90: value.p90, max: value.max })));
+  console.log('\n' + table(rows, ['sample', 'metric', 'n', 'median', 'p90', 'max']));
+  for (const [name, metrics] of Object.entries(result.summary)) if (metrics.errors.length) console.log(`${name} errors: ${metrics.errors.join(' | ')}`);
+  console.log(`\ndesktop-os: wrote ${outPath}`);
+} catch (error) {
+  result.error = String(error?.stack ?? error).split('\n').slice(0, 8).join('\n');
+  await checkpoint().catch(() => {});
+  console.error(result.error);
+  process.exitCode = 1;
+} finally {
+  for (const context of contexts) await context.close().catch(() => {});
+  await browser?.close().catch(() => {});
+  await front?.close().catch(() => {});
+  await world?.host.dispose().catch(() => {});
+  if (!values.keep) await rm(directory, { recursive: true, force: true }).catch(() => {});
+  await dispatcher.close().catch(() => {});
+}
