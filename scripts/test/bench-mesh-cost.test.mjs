@@ -46,6 +46,21 @@ test('page cost counts Worker and object requests, incoming socket messages and 
   assert.ok(Math.abs(cost.usdPerPageMonth - Math.round(expected * 1e4) / 1e4) < 1e-4, `${cost.usdPerPageMonth} vs ${expected}`);
 });
 
+test('socket pushes count as calls into the object, one per burst, and keep it awake', () => {
+  // A write the Worker handles alone, then the object pushes a change notice to two sockets.
+  const items = [{ t: 1_000, method: 'POST', route: 'page /s/:id/_tendril/log/submitEntries', serverTiming: 'host;dur=1' }];
+  const sockets = {
+    start: { open: 2, routes: {} },
+    end: { open: 2, routes: {}, incoming: [], outgoing: [{ t: 1_010, route: 'a' }, { t: 1_030, route: 'a' }, { t: 30_000, route: 'a' }] },
+  };
+  const cost = pageCost({ items, sockets, members: 2, windowMs: 60_000, startMs: 0 });
+  assert.equal(cost.pushCalls, 2);
+  assert.equal(cost.objectRequests, 2);
+  // Pushes at ~1 s and 30 s: two wakes, each awake until it hibernates 10 s later.
+  assert.equal(cost.wakeups, 2);
+  assert.ok(cost.awakeMs >= 20_000 && cost.awakeMs < 21_000, String(cost.awakeMs));
+});
+
 const meshEntry = overrides => ({
   formation: { membersShort: 0, allExpectedLinksMs: 4_000 }, join: { firstLinkMs: { median: 2_000 } },
   write: { missed: 0, hostRequestsPerWrite: 6, remoteMs: { p90: 900 } }, signal: { missed: 0, ms: { median: 40 } }, presence: { missed: 0, ms: { median: 80 } },

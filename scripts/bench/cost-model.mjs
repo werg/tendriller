@@ -25,6 +25,8 @@ export const PRICE = Object.freeze({
   incomingMessagesPerRequest: 20,
 });
 export const ASSUME = Object.freeze({ doRequestMs: 5, hibernateAfterMs: 10_000 });
+/** Socket pushes closer together than this come from one call into the object (cost model). */
+export const PUSH_BURST_MS = 50;
 export const MINUTES_PER_MONTH = 30 * 24 * 60;
 
 const serverTimingNames = header => String(header ?? '').split(',').map(part => part.trim().split(';')[0]).filter(Boolean);
@@ -75,9 +77,15 @@ export function pageCost({ items, sockets, members, windowMs, startMs, price = P
   }
   const delta = field => Object.values(sockets?.end?.routes ?? {}).reduce((sum, route) => sum + (route[field] ?? 0), 0)
     - Object.values(sockets?.start?.routes ?? {}).reduce((sum, route) => sum + (route[field] ?? 0), 0);
-  const incoming = (sockets?.end?.incoming ?? []).filter(item => item.t > startMs && item.t <= startMs + windowMs);
+  const inWindow = item => item.t > startMs && item.t <= startMs + windowMs;
+  const incoming = (sockets?.end?.incoming ?? []).filter(inWindow);
+  // A push to the sockets means the object ran: the Worker called it (a Durable Object request the
+  // front cannot see). Pushes within PUSH_BURST_MS of each other count as one such call.
+  const pushes = (sockets?.end?.outgoing ?? []).filter(inWindow).map(item => item.t).sort((a, b) => a - b);
+  const pushCalls = pushes.filter((t, index) => index === 0 || t - pushes[index - 1] > PUSH_BURST_MS).length;
+  objectRequests += pushCalls;
   const messagesIn = sockets ? delta('messagesIn') : 0, messagesOut = sockets ? delta('messagesOut') : 0;
-  const { wakeups, awakeMs } = awake([...objectTimes, ...incoming.map(item => item.t)], { ...assume, until: startMs + windowMs });
+  const { wakeups, awakeMs } = awake([...objectTimes, ...incoming.map(item => item.t), ...pushes], { ...assume, until: startMs + windowMs });
   const openSockets = sockets?.end?.open ?? null;
   const usd = {
     workerRequests: workerRequests * price.workerRequest,
@@ -88,7 +96,7 @@ export function pageCost({ items, sockets, members, windowMs, startMs, price = P
   const round = (value, digits = 3) => Math.round(value * 10 ** digits) / 10 ** digits;
   return {
     windowMs, members,
-    workerRequests, objectRequests, upgrades, messagesIn, messagesOut, bytesDown, bytesUp, wakeups, awakeMs,
+    workerRequests, objectRequests, pushCalls, upgrades, messagesIn, messagesOut, bytesDown, bytesUp, wakeups, awakeMs,
     openSockets, socketsPerMember: openSockets === null || !members ? null : round(openSockets / members, 2),
     requestsPerMinute: round(workerRequests / minutes, 2),
     requestsPerMemberMinute: round(workerRequests / minutes / Math.max(1, members), 2),
