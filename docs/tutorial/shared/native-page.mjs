@@ -100,7 +100,7 @@ export function publicationControl(context, definition, app) {
 let nativeBuiltins = null;
 const agentBuiltins = () => (nativeBuiltins ??= createBuiltinRuntime({ providers: [sqliteProvider(), machineProvider()] }));
 
-export async function openNativePage(context, { definition, imports, topics, privateLog, groups, derive, builders, compute, checkpoints = { publishEvery: 64 } } = {}) {
+export async function openNativePage(context, { definition, imports, topics, privateLog, groups, derive, builders, compute, settlement, checkpoints = { publishEvery: 64 } } = {}) {
   context.signal?.throwIfAborted();
   const store = await NativeBytesStore.open(context.devicePath ?? join(context.page.directory, 'log.sqlite'));
   let opened;
@@ -119,6 +119,7 @@ export async function openNativePage(context, { definition, imports, topics, pri
       ...(groups ? { groups } : {}),
       identity,
       ...(privateLog === undefined ? {} : { privateLog }),
+      ...(settlement ? { settlement } : {}),
       builtins: agentBuiltins(), builders, compute, checkpoints,
       jetRegistry: compute === 'audit' ? null : await nativeJets(),
       // `'submitters'` when submitters run and attest their own machine commands (see `pageDerive`)

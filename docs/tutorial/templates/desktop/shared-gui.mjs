@@ -161,7 +161,7 @@ export function sharedGui({
         } finally {
           writing = false;
           status(recovery && failure ? {phase:recovery.phase,
-            text:recovery.phase==='provisional'?'Shared receipt pending · device copy saved':'Edit kept in Apps → Resume'} : hold ?
+            text:recovery.phase==='provisional'?'Not shared yet · device copy saved':'Edit kept in Apps → Resume'} : hold ?
             {phase:'conflict',text:'Recovery storage unavailable · edit still open'} : null);
           setTimeout(sync, 0);
         }
@@ -274,7 +274,7 @@ export function sharedGui({
       );
       if (error) {
         status({ phase:recovery.phase, text:recovery.phase==='provisional'?
-          'Shared receipt pending · device copy saved' : 'Edit kept in Apps → Resume' });
+          'Not shared yet · device copy saved' : 'Edit kept in Apps → Resume' });
         error = null;
       }
     }

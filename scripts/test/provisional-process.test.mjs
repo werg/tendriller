@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import { createBuiltinRuntime, machineProvider, LogApplicationSession, LogService, MemoryBytesStore, createLog, createLogIdentity } from '@chronolog/peer-session/log-service';
+import { createBuiltinRuntime, machineProvider, LogApplicationSession, LogService, MemoryBytesStore, createLog, createLogIdentity, notaryPolicy } from '@chronolog/peer-session/log-service';
 import {
   putWasmContinuationProgram, putWasiProcV3Descriptor,
   seedStandardModules, WASI_PROC_V3_DESCRIPTOR_FORMAT, WASI_PROC_V3_PROFILE,
@@ -24,10 +24,13 @@ function webStorage() {
 
 async function makeLog(t, { kilo = false, others = {} } = {}) {
   const identity = createLogIdentity();
-  const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
+  const hostIdentity = createLogIdentity();
+  const host = new LogService({ identity: hostIdentity, store: new MemoryBytesStore() });
   const genesis = await createLog(host, {
-    creator: identity, watermarkLagMs: 10,
-    domains: [{ domain: 'os', label: 'public', isDefaultDomain: true, topics: ['procs', 'vfs'], order: 'arrival' }],
+    // Anchored by its host, as a page log is. Nothing here waits for finality, so the window only
+    // bounds how late a write may reach the host: wide enough for a real Wasm step to run first
+    creator: identity, settlement: notaryPolicy(hostIdentity.publicKeyHex, { slackMs: 60_000, intervalMs: 20 }),
+    domains: [{ domain: 'os', label: 'public', isDefaultDomain: true, topics: ['procs', 'vfs'] }],
   });
   const store = new MemoryBytesStore();
   const open = async (principal = identity, storage = store, policy = { mode: 'execute' }) => {
@@ -62,8 +65,8 @@ async function makeLog(t, { kilo = false, others = {} } = {}) {
       argv: ['kilo', '/mnt/saved.txt'], tty: { cols: 60, rows: 20, raw: true },
       halt: { mode: 'quantum', fuelPolicy: 'per-transition', maxFuel: 8_000_000, quantumFuel: 6_000_000 },
     } }, { operationId: 'launch-kilo', attest: true });
+    const receipt = await launch.materialized();
     await app.sync();
-    const receipt = await launch.finalized();
     assert.equal(receipt.outcome, 'accepted', receipt.rejectionCode);
   } else {
     const source = `export default {
@@ -111,7 +114,7 @@ test('an atomic terminal save survives a lost reply and a reopened log without r
   const simulations = [];
   const task = await planProcOperation({
     id: 'proc.enter', scope: app.applicationId, pid, expected: procBasis(first.proc),
-    updates: build('hello\n'), authorTimeMs: frozenNow, ordered: true, read: () => read(app),
+    updates: build('hello\n'), authorTimeMs: Date.now(), ordered: true, read: () => read(app),
     simulate: async submission => {
       simulations.push(structuredClone(submission));
       return app.simulate(submission);
@@ -142,9 +145,10 @@ test('an atomic terminal save survives a lost reply and a reopened log without r
   const settled = [];
   const recovered = outbox(reopened, storage, async () => assert.fail('must use the original signed receipt'), event => settled.push(event));
   await reopened.sync();
-  // The retained write may have reached the notary only during this reopen.
+  // The retained write may have reached the host only during this reopen; its local outcome
+  // is the receipt (nothing waits for finality)
   const original = await reopened.operations.get(task.intent.submission.operationId);
-  assert.equal((await original.finalized({ signal: AbortSignal.timeout(5000) })).outcome, 'accepted');
+  assert.equal((await original.materialized()).outcome, 'accepted');
   await recovered.recover({ resend: true });
   assert.deepEqual(settled.map(({ id, status }) => [id, status]), [['proc.enter', 'accepted']]);
   assert.equal(recovered.status().pending, 0);
@@ -162,24 +166,26 @@ test('missing receipt retries the identical prepared submission and excludes a t
   const { app } = await makeLog(t);
   const storage = webStorage();
   const before = await read(app);
-  const options = { scope: app.applicationId, pid, expected: procBasis(before.proc), authorTimeMs: frozenNow,
+  const typedAt = Date.now();
+  const options = { scope: app.applicationId, pid, expected: procBasis(before.proc), authorTimeMs: typedAt,
     ordered: true, read: () => read(app), simulate: submission => app.simulate(submission) };
   const first = await planProcOperation({ ...options, id: 'proc.old', updates: build('original\n') });
   const lost = outbox(app, storage, async () => { throw Error('offline before store'); });
   await assert.rejects(lost.send(first), /Process receipt is pending/);
   assert.equal(lost.status().unknown, true);
 
-  const unrelated = await app.submit({ operationId: 'proc.unrelated', updates: build('peer advanced\n') });
+  // Input authored before the lost one (authored order decides, not arrival) moves the prompt
+  const unrelated = await app.submit({ operationId: 'proc.unrelated', authorTimeMs: typedAt - 1, updates: build('peer advanced\n') });
   await app.sync();
-  assert.equal((await unrelated.finalized()).outcome, 'accepted');
+  assert.equal((await unrelated.materialized()).outcome, 'accepted');
   let submitted;
   const outcomes = [];
   const recovered = outbox(app, storage, async submission => {
     submitted = structuredClone(submission);
     const ref = await app.submit(submission);
     await app.sync();
-    const receipt = await ref.finalized();
-    if (receipt.outcome !== 'accepted') throw Error(receipt.rejectionCode);
+    const receipt = await ref.materialized();
+    if (receipt.outcome !== 'accepted') throw Object.assign(Error(receipt.rejectionCode), { outcome: receipt.outcome });
     return receipt;
   }, event => outcomes.push(event.status));
   await assert.rejects(recovered.recover({ resend: true }), /ASSUMPTION_FAILED|assumption_failed/iu);
@@ -290,7 +296,7 @@ test('Kilo atomically stages its real Wasm save and replay preserves checkpoint 
   const simulations = [];
   const task = await planProcOperation({
     id: 'proc.kilo-save', scope: app.applicationId, pid, ordered: true, expected: procBasis(first.proc),
-    updates: build('hello from kilo\x13'), authorTimeMs: frozenNow, read: () => read(app),
+    updates: build('hello from kilo\x13'), authorTimeMs: Date.now(), read: () => read(app),
     simulate: async submission => {
       const result = await app.simulate(submission);
       simulations.push(result);
@@ -302,8 +308,8 @@ test('Kilo atomically stages its real Wasm save and replay preserves checkpoint 
   const before = await app.query('vfs', { query: 'stat', arguments: { path: '/saved.txt' } });
   assert.equal(before, null);
   const ref = await app.submit({ ...task.intent.submission, attest: true });
+  const outcome = await ref.materialized();
   await app.sync();
-  const outcome = await ref.finalized();
   assert.equal(outcome.outcome, 'accepted', outcome.rejectionCode);
   const preview = simulations.at(-1).states.procs.procs[pid];
   const final = (await read(app)).proc;
@@ -340,7 +346,7 @@ test('late receipt writes preserve another mounted controller’s pending operat
   ]);
 });
 
-test('a process close can wait for delayed finality without resending the input', async t=>{
+test('a process close waits for a delayed receipt without resending the input', async t=>{
   let pending=0, attempts=0, unknown=false;
   const ctrl=createProvisionalProcController({pid,authorId:'tab',getCommittedProc:()=>({step:1}),
     operationJournal:{status:()=>({pending,unknown}),async recover(opts){
@@ -386,33 +392,32 @@ test('high trust retries printable typing once at a retained cursor and holds pr
   }
 });
 
-test('a quiet process waits for finality once without resending the signed input', async () => {
+test('a quiet process settles once on its local outcome, never waiting for finality or resending the signed input', async () => {
   const scope = 'room';
-  const task = await planProcOperation({scope,pid,id:'proc.idle',updates:build('42'),
-    ordered:false,authorTimeMs:frozenNow,read:async()=>({proc:{step:0}})});
-  const gate = Promise.withResolvers();
-  let calls = 0, waits = 0, finalized = false;
-  const settled = [];
-  const ref = {
-    id:'signed-idle',
-    inspect:async()=>({applicationId:scope,operationId:task.id,opId:'signed-idle',
-      finalized,materialized:{outcome:finalized?'rejected':'accepted'}}),
-    async finalized() { waits++; await gate.promise; finalized=true; },
-  };
-  const outbox = createProcOutbox({scope,pid,storage:webStorage(),key,
-    submit:async()=>{calls++;return {outcome:'accepted'};},lookup:async()=>ref,
-    onSettled:r=>settled.push(r.status)});
-  await outbox.send(task);
-  await outbox.recover();
-  await outbox.recover();
-  assert.equal(waits,1);
-  assert.deepEqual(settled,[]);
-  gate.resolve();
-  await new Promise(resolve=>setImmediate(resolve));
-  await outbox.recover();
-  assert.equal(calls,1);
-  assert.deepEqual(settled,['rejected']);
-  assert.equal(outbox.status().pending,0);
+  for (const outcome of ['accepted', 'rejected']) {
+    const task = await planProcOperation({scope,pid,id:`proc.idle.${outcome}`,updates:build('42'),
+      ordered:false,authorTimeMs:frozenNow,read:async()=>({proc:{step:0}})});
+    let calls = 0, waits = 0;
+    const settled = [];
+    const ref = {
+      id:`signed-idle-${outcome}`,
+      // Folded here, not final: the log's signer has not anchored it yet
+      inspect:async()=>({applicationId:scope,operationId:task.id,opId:`signed-idle-${outcome}`,
+        finalized:false,materialized:{outcome,...(outcome==='rejected'?{rejectionCode:'proc:refused'}:{})}}),
+      async materialized() { return {outcome}; },
+      async finalized() { waits++; return new Promise(() => {}); },
+    };
+    const journal = createProcOutbox({scope,pid,storage:webStorage(),key,
+      submit:async()=>{calls++;return {outcome};},lookup:async()=>ref,
+      onSettled:r=>settled.push([r.status,r.reason])});
+    await journal.send(task);
+    await journal.recover();
+    await journal.recover({ resend: true });
+    assert.equal(waits,0,'no finality wait');
+    assert.equal(calls,1,'the signed input is never sent again');
+    assert.deepEqual(settled,[[outcome,outcome==='rejected'?'proc:refused':null]]);
+    assert.equal(journal.status().pending,0);
+  }
 });
 
 test('room controls follow process input admission while signals and forks stay with writers', async () => {
@@ -509,13 +514,13 @@ async function sharedTerminal(t, { interleave = null } = {}) {
     onStatus: status => statuses.push(status.text),
   });
   t.after(() => ctrl.destroy());
-  // The peer's write lands at the log service ahead of ours.
+  // The peer device writes and pushes; ours reaches the service later (when the test syncs).
   let peerWrites = 0;
-  const peerWrite = async (target, data) => {
-    const ref = await peer.write('procs', 'deliver', { command: 'deliver', arguments: { pid: target, data, step: true } },
-      { operationId: `peer.${target}.${++peerWrites}`, attest: true });
+  const peerWrite = async (target, data, options = {}) => {
+    const ref = await peer.submit({ domain: 'os', operationId: `peer.${target}.${++peerWrites}`, attest: true, ...options,
+      updates: [{ topic: 'procs', command: 'deliver', input: { command: 'deliver', arguments: { pid: target, data, step: true } } }] });
+    assert.equal((await ref.materialized()).outcome, 'accepted');
     await peer.sync();
-    assert.equal((await ref.finalized()).outcome, 'accepted');
   };
   const procOf = async (instance, target) => instance.query('procs', { query: 'get', arguments: { pid: target } });
   return { log, app, peer, ctrl, journal, submitted, statuses, settled, peerWrite, procOf,
@@ -530,20 +535,21 @@ const until = async (check, ms = 5000) => {
   }
 };
 
-test('terminal input refused at settlement because another process moved the topic is planned again and runs once', { timeout: 60_000 }, async t => {
+// Order is authored: input typed first folds first wherever it arrives, so a peer's later write
+// that reaches the service first refuses nothing. Each runs once.
+test('terminal input and a later peer write to another process that reaches the service first both run once, in authored order', { timeout: 60_000 }, async t => {
   const { log, app, ctrl, journal, submitted, statuses, settled, peerWrite, procOf, sync } = await sharedTerminal(t);
   ctrl.enqueue({ opKind: 'stdin', data: 'calc 6 * 7\r', barrier: true });
-  await until(() => journal.status().pending === 1);
+  await until(() => submitted.length === 1);
   const [original] = submitted;
   // A different process steps meanwhile. Its write reaches the log service first.
   await peerWrite('other', 'unrelated\r');
   await sync();
   await ctrl.flush({ requireReceipt: true });
 
-  assert.deepEqual(submitted, [original, original + '.a1']);
-  assert.deepEqual(settled.map(([id, status]) => [id, status]), [[original, 'rejected'], [original + '.a1', 'accepted']]);
-  assert.match(settled[0][2], /ASSUMPTION_FAILED/u);
-  assert.ok(statuses.includes('↻ Resending input after a concurrent change…'));
+  assert.deepEqual(submitted, [original], 'never planned again');
+  assert.deepEqual(settled.map(([id, status]) => [id, status]), [[original, 'accepted']]);
+  assert.ok(!statuses.includes('↻ Resending input after a concurrent change…'));
   assert.equal(ctrl.getState().staleDraft, false);
   assert.equal(journal.status().pending, 0);
   const term = await procOf(app, pid);
@@ -551,64 +557,90 @@ test('terminal input refused at settlement because another process moved the top
   assert.equal(term.step, 1);
   assert.equal((await procOf(app, 'other')).stdout, 'unrelated\r');
   assert.equal((await app.query('vfs', { query: 'readRange', arguments: { path: '/saved.txt', encoding: 'utf8' } })).text, 'calc 6 * 7\r');
-  // An executing replica that never saw the refused attempt folds the same state.
+  // An executing replica folds the same state.
   const replica = await log.open(createLogIdentity(), new MemoryBytesStore());
   assert.deepEqual(await procOf(replica, pid), term);
+  assert.deepEqual(await procOf(replica, 'other'), await procOf(app, 'other'));
 });
 
-test('a dependent terminal batch follows its replanned predecessor in typing order', { timeout: 60_000 }, async t => {
+test('a dependent terminal batch follows its predecessor in typing order past a concurrent peer write', { timeout: 60_000 }, async t => {
   const { app, ctrl, journal, submitted, settled, peerWrite, procOf, sync } = await sharedTerminal(t);
   ctrl.enqueue({ opKind: 'stdin', data: 'set city Paris\r', barrier: true });
-  await until(() => journal.status().pending === 1);
   ctrl.enqueue({ opKind: 'stdin', data: 'calc 6 * 7\r', barrier: true });
-  await until(() => journal.status().pending === 2);
+  await until(() => submitted.length === 2);
   const [first, second] = submitted;
   await peerWrite('other', 'unrelated\r');
   await sync();
   await ctrl.flush({ requireReceipt: true });
 
-  assert.deepEqual(submitted, [first, second, first + '.a1', second + '.a1']);
-  assert.deepEqual(settled.filter(([, status]) => status === 'accepted').map(([id]) => id), [first + '.a1', second + '.a1']);
+  assert.deepEqual(submitted, [first, second]);
+  assert.deepEqual(settled.map(([id, status]) => [id, status]), [[first, 'accepted'], [second, 'accepted']]);
   assert.equal((await procOf(app, pid)).stdout, 'set city Paris\rcalc 6 * 7\r');
+  assert.equal((await procOf(app, 'other')).stdout, 'unrelated\r');
   assert.equal(ctrl.getState().staleDraft, false);
+  assert.equal(journal.status().pending, 0);
 });
 
-test('a write the session refuses locally after the topic moved waits for settlement, then is planned again', { timeout: 60_000 }, async t => {
-  let env;
+test('a write the session refuses locally because the topic moved before it was authored is planned again once', { timeout: 60_000 }, async t => {
+  // The peer's write is authored before ours and reaches this device between planning and
+  // signing: our planned basis is stale, the session refuses the write locally, and the
+  // controller plans it again on the moved topic.
+  let env, typedAt;
   const shared = await sharedTerminal(t, { interleave: async () => {
-    await env.peerWrite('other', 'unrelated\r');
+    await env.peerWrite('other', 'unrelated\r', { authorTimeMs: typedAt - 1 });
     await env.sync();
   } });
   env = shared;
   const { app, ctrl, journal, submitted, statuses, settled, procOf } = shared;
+  typedAt = Date.now();
   ctrl.enqueue({ opKind: 'stdin', data: 'calc 6 * 7\r', barrier: true });
-  await until(() => submitted.length === 1 && !ctrl.getState().committingBatch);
+  await until(() => submitted.length >= 1 && !ctrl.getState().committingBatch);
   // Custody is established; the input is not reported as an unknown receipt.
   assert.equal(journal.status().unknown, false);
   assert.ok(!statuses.includes('Receipt unknown · retry delivery'));
-  // Input typed meanwhile is not signed ahead of the refused attempt.
   ctrl.enqueue({ opKind: 'stdin', data: 'two\r', barrier: true });
-  await new Promise(resolve => setTimeout(resolve, 50));
-  assert.equal(submitted.length, 1);
   await ctrl.flush({ requireReceipt: true });
-  const [original, , next] = submitted;
-  assert.deepEqual(submitted, [original, original + '.a1', next]);
+  const [original] = submitted;
+  assert.deepEqual(submitted.slice(0, 2), [original, original + '.a1']);
+  assert.equal(submitted.length, 3);
+  const next = submitted[2];
   assert.deepEqual(settled.map(([id, status]) => [id, status]),
     [[original, 'rejected'], [original + '.a1', 'accepted'], [next, 'accepted']]);
-  assert.equal((await procOf(app, pid)).stdout, 'calc 6 * 7\rtwo\r');
+  assert.match(settled[0][2] ?? '', /ASSUMPTION_FAILED/u);
+  assert.equal((await procOf(app, pid)).stdout, 'calc 6 * 7\rtwo\r', 'each input runs exactly once');
+  assert.equal((await procOf(app, 'other')).stdout, 'unrelated\r');
   assert.equal(ctrl.getState().staleDraft, false);
 });
 
-test('input refused because its own terminal changed is held for review, never replanned', { timeout: 60_000 }, async t => {
-  const { app, ctrl, journal, submitted, statuses, peerWrite, procOf, sync } = await sharedTerminal(t);
+test('input typed before a peer\'s input to the same terminal runs first; the peer\'s follows it', { timeout: 60_000 }, async t => {
+  const { app, ctrl, journal, submitted, peerWrite, procOf, sync } = await sharedTerminal(t);
   ctrl.enqueue({ opKind: 'stdin', data: 'rm -rf build\r', barrier: true });
-  await until(() => journal.status().pending === 1);
+  await until(() => submitted.length === 1);
   await peerWrite(pid, 'cd /\r');
   await sync();
   await ctrl.flush({ requireReceipt: true });
-  assert.equal(submitted.length, 1, 'a changed prompt is not signed again');
-  assert.equal((await procOf(app, pid)).stdout, 'cd /\r');
-  assert.equal(ctrl.getState().staleDraft, true);
-  assert.equal(statuses.at(-1), 'Prompt changed · discard the pending input');
+  assert.equal(submitted.length, 1, 'signed once');
+  assert.equal((await procOf(app, pid)).stdout, 'rm -rf build\rcd /\r');
+  assert.equal(ctrl.getState().staleDraft, false);
   assert.equal(journal.status().pending, 0);
+});
+
+test('a peer\'s input to the same terminal authored earlier but arriving later revises the local outcome; nothing runs twice', { timeout: 60_000 }, async t => {
+  const shared = await sharedTerminal(t);
+  const { app, ctrl, submitted, settled, peerWrite, procOf, sync } = shared;
+  const typedAt = Date.now();
+  ctrl.enqueue({ opKind: 'stdin', data: 'rm -rf build\r', barrier: true });
+  await until(() => submitted.length === 1);
+  await ctrl.flush({ requireReceipt: true });
+  const [original] = submitted;
+  // Settled on its local outcome (no finality wait)
+  assert.deepEqual(settled.map(([id, status]) => [id, status]), [[original, 'accepted']]);
+  // The peer's input was typed first (authored before ours) and reaches this device only now
+  await peerWrite(pid, 'cd /\r', { authorTimeMs: typedAt - 1 });
+  await sync();
+  const revised = await (await app.operations.get(original)).inspect();
+  assert.equal(revised.materialized.outcome, 'rejected', 'our input no longer applies at its authored place');
+  assert.match(revised.materialized.rejectionCode ?? '', /ASSUMPTION_FAILED/u);
+  assert.equal((await procOf(app, pid)).stdout, 'cd /\r', 'the peer\'s input ran once; ours did not run on a moved prompt');
+  assert.equal(submitted.length, 1, 'never signed again');
 });

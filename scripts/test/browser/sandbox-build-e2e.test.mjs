@@ -77,7 +77,7 @@ test('Live Chromium E2E: zero-esbuild on-sandbox Oxc Wasm build publishes and bo
     const alice = createLogIdentity({ accountId: 'alice' });
     const genesis = await createLog(logHost, {
       creator: alice,
-      domains: [{ domain: 'os', label: 'public', isDefaultDomain: true, topics: ['vfs', 'os/commons'], order: 'arrival' }],
+      domains: [{ domain: 'os', label: 'public', isDefaultDomain: true, topics: ['vfs', 'os/commons'] }],
     });
     const app = await LogApplicationSession.open({
       genesis,

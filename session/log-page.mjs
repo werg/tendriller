@@ -4,6 +4,7 @@
 // with the host's sign-in attestation when the device is not a member yet, and binds the app's
 // topics to its pinned modules on-log.
 import {
+  DEFAULT_SETTLEMENT,
   LogApplicationSession,
   connectLogService,
   createLog,
@@ -13,6 +14,7 @@ import {
   generateEpochKey,
   groupAdmits,
   groupEpoch,
+  notaryPolicy,
   seedStandardModules,
 } from '@chronolog/peer-session/log-service';
 import { declaredGroups, groupDomainName, groupedTopics, logGroupPolicy } from './log-groups.mjs';
@@ -20,6 +22,7 @@ import { forkOrigin, keepFollowPlace, seedForkLog } from './log-forks.mjs';
 import { linkPageToHome } from './log-home-keyring.mjs';
 import { followHomeDelegation, followRosterDelegation, homeDelegationSource, rosterDelegationSource } from './log-home-delegation.mjs';
 import { syncCentralAccess } from './log-central-access.mjs';
+import { sealKeysToMembers } from './log-member-keys.mjs';
 import { retireInviteKeyrings } from './log-invite-keyring.mjs';
 import { pageNames } from './log-names.mjs';
 import { createIcePolicy, pageIceFetch } from './ice-policy.mjs';
@@ -52,6 +55,38 @@ const hostLost = error => /^LOG_NOT_FOUND/u.test(String(error?.message ?? ''));
 
 /** Whether a session can link peers: a link factory was given, or the realm has WebRTC. */
 const meshes = peers => peers !== false && Boolean(peers?.endpoint || peers?.createPeerConnection || typeof globalThis.RTCPeerConnection === 'function');
+
+/** The timing knobs of a settlement policy a caller may set (`openLogPage({ settlement })`). */
+const SETTLEMENT_TIMING = ['slackMs', 'intervalMs', 'maxFutureSkewMs'];
+
+/**
+ * The windows of a page log its host anchors (docs/TIME_AND_FINALITY.md). The host signs a statement
+ * at most every 5 s while the log has new facts (nothing while it is idle). A fact may reach it up
+ * to 5 minutes after its author time: a backgrounded tab, a tunnel or a closed lid still counts.
+ * Nothing in a page waits for finality, so the window is never latency anyone sees; a write that
+ * reaches no copy of the log within it is refused as late and must be made again.
+ */
+export const PAGE_HOST_SETTLEMENT = Object.freeze({ slackMs: 300_000, intervalMs: 5_000 });
+
+/**
+ * Who anchors a log the page creates, as the host's page setting says (`finality` in `log/page`,
+ * server/src/log-anchors.ts): the page's host alone by default (`notaryPolicy` over its service
+ * key, windows `PAGE_HOST_SETTLEMENT`), or, on a page whose owners keep the host out (`owners`),
+ * its owner and admin devices (`DEFAULT_SETTLEMENT`, a majority). `timing` changes only the
+ * windows (`slackMs`, `intervalMs`, `maxFutureSkewMs`), never who signs. A page whose app brings
+ * its own policy (Chronolog OS's `osSettlement`) passes `timing` as a function of the page info:
+ * on an `owners` page it gets the info without the host's anchor key, so it never names the host.
+ */
+export function pageSettlement(page, timing = {}) {
+  if (typeof timing === 'function') {
+    const { anchorKeyHex, ...withoutHost } = page ?? {};
+    return timing(page?.finality === 'owners' ? withoutHost : page);
+  }
+  const windows = Object.fromEntries(SETTLEMENT_TIMING.filter(k => timing?.[k] !== undefined).map(k => [k, timing[k]]));
+  if (page?.finality === 'owners') return { ...DEFAULT_SETTLEMENT, ...windows };
+  if (typeof page?.anchorKeyHex !== 'string') throw Object.assign(Error("This page's host named no anchoring key, so its log has no signer"), { code: 'PAGE_FINALITY_KEY_MISSING' });
+  return notaryPolicy(page.anchorKeyHex, { ...PAGE_HOST_SETTLEMENT, ...windows });
+}
 
 /** The page waits for a device that holds its log's whole history to give the host its log back. */
 const awaitingRestore = logId => Object.assign(
@@ -107,7 +142,7 @@ export default {
   query(state, input) { return attestedBuilders.query(state, input); },
 };`;
 
-// Only a settled policy under the standard governance binding may authorize
+// Only a final policy under the standard governance binding may authorize
 // a public cache hit. Check the live policy again before using a restored tree.
 export async function readPageBuilderPolicy(app) {
   if (app.genesis.domains.some(domain => domain.label !== 'public')) throw new Error('PAGE_COMPUTE_PRIVATE');
@@ -180,9 +215,9 @@ export function pageLogDomains({ topics, privateLog, group, groups = {}, groupId
   ])].sort();
   const label = privateLog ? group : 'public';
   return [
-    { domain: 'app', label, isDefaultDomain: true, topics: defaults, order: 'authored' },
-    ...[...named].sort(([a], [b]) => (a < b ? -1 : 1)).map(([domain, list]) => ({ domain, label, isDefaultDomain: false, topics: list.sort(), order: 'authored' })),
-    ...declared.map(decl => ({ domain: groupDomainName(decl.label), label: groupIds[decl.label], isDefaultDomain: false, topics: decl.topics, order: 'authored' })),
+    { domain: 'app', label, isDefaultDomain: true, topics: defaults },
+    ...[...named].sort(([a], [b]) => (a < b ? -1 : 1)).map(([domain, list]) => ({ domain, label, isDefaultDomain: false, topics: list.sort() })),
+    ...declared.map(decl => ({ domain: groupDomainName(decl.label), label: groupIds[decl.label], isDefaultDomain: false, topics: decl.topics })),
   ];
 }
 
@@ -312,7 +347,8 @@ export async function syncAgentRoles(app, agents, hosted = []) {
 /**
  * Keep account roles in step while the page runs (an admin's device does this): when a member's
  * account has no on-log role yet (a newly granted agent, or the owner of a page that was just
- * claimed), ask the host again (`refreshRoles`). Returns a stop function.
+ * claimed), ask the host again (`refreshRoles`); when the member list changed, seal the page keys
+ * to members that lack them (`sealKeysToMembers`). Returns a stop function.
  */
 export function watchAccountRoles(app, refreshRoles, { delayMs = 2_000, onError = () => {} } = {}) {
   let timer = null, stopped = false;
@@ -324,10 +360,18 @@ export function watchAccountRoles(app, refreshRoles, { delayMs = 2_000, onError 
     for (const m of fresh) asked.add(m.accountId);
     return fresh.length > 0;
   };
+  // A changed member list: seal keys to whoever lacks them, without waiting for finality
+  let membersSeen = '';
+  const sealNew = async () => {
+    const seen = app.members().map(m => `${m.principalHex}:${m.wrapKey ?? ''}`).join(',');
+    if (seen === membersSeen || stopped) return;
+    membersSeen = seen;
+    await sealKeysToMembers(app);
+  };
   const schedule = () => {
     if (stopped || timer || !app.can('admin')) return;
     timer = setTimeout(() => {
-      void unroled().then(some => (some && !stopped ? refreshRoles() : undefined)).catch(onError).finally(() => { timer = null; });
+      void unroled().then(some => (some && !stopped ? refreshRoles() : undefined)).then(sealNew).catch(onError).finally(() => { timer = null; });
     }, delayMs);
     timer.unref?.();
   };
@@ -344,6 +388,10 @@ export function watchAccountRoles(app, refreshRoles, { delayMs = 2_000, onError 
  * - `store`: the device's durable `BytesStore` (IndexedDB in a browser, files natively).
  * - `imports`, `topics`: the app's pinned modules and topic bindings (`domain.mjs`).
  * - `privateLog`: encrypt the app's domain under a key group (default true).
+ * - `settlement`: the windows of the log's settlement policy when this device creates the log
+ *   (`{ slackMs, intervalMs, maxFutureSkewMs }`, Chronolog's defaults otherwise). Who anchors it
+ *   comes from the page's finality setting (`pageSettlement`). Or a function of the page info that
+ *   returns the whole policy, for an app that brings its own (a Chronolog OS page: `osSettlement`).
  * - `identity`: the device's log identity (default: one kept in `store`); an agent passes the one
  *   it derives from its shared signing and wrap keys.
  * - `pageInfo`, `attest`, `openLog`: how to ask the host for the page's log, for this device's
@@ -393,10 +441,10 @@ export function watchAccountRoles(app, refreshRoles, { delayMs = 2_000, onError 
  *   (and `restoreError` when its restore failed); one that did not throws `PAGE_LOG_AWAITING_RESTORE`.
  */
 export async function openLogPage({
-  base, store, imports, topics, privateLog = true, builtins, prefetch, sandbox, jetRegistry, fetch: doFetch = fetch, signal, syncIntervalMs, watermarkLagMs,
+  base, store, imports, topics, privateLog = true, builtins, prefetch, sandbox, jetRegistry, fetch: doFetch = fetch, signal, syncIntervalMs, settlement,
   identity: givenIdentity, pageInfo, attest, openLog, webSocket, definition, stateDefinition, inviteEmail: givenInviteEmail, homeSeal: givenHomeSeal,
   homeSource: givenHomeSource, rosterSource: givenRosterSource, groups: givenGroups, forkSeed, fetchName: givenFetchName, derive: givenDerive, builders, compute, checkpoints,
-  peers = {}, fetchIce, presenceTtlMs,
+  peers = {}, fetchIce, presenceTtlMs, now,
 } = {}) {
   // Whom this device believes about machine runs (`chronolog:derive`)
   // An opt-in worker executes locally and publishes its own deferred claims.
@@ -441,11 +489,11 @@ export async function openLogPage({
   // `restoring`: the host lost the page's log (its host copy deleted, or its store lost) and this
   // device kept it: an administrator's device that holds the whole history gives it back
   let genesis, created = false, joined = false, seed = null, restoring = false, restored = null, restoreError = null;
-  // The log this device kept for the page, if the page's sequencer (its host) made it
+  // The log this device kept for the page, if it trusts this page's host for its sign-ins
   const keptLog = async logId => {
     const kept = (await retained())?.genesis ?? null;
     return kept && (logId === undefined || kept.logId === logId) && kept.logId !== page.deletedLogId
-      && kept.notaryPublicKeyHex === page.notaryPublicKeyHex ? kept : null;
+      && kept.trustedIssuers?.includes(page.issuerPublicKeyHex) ? kept : null;
   };
   if (offlineGenesis) {
     genesis = offlineGenesis;
@@ -495,10 +543,12 @@ export async function openLogPage({
     if (privateLog && (compute || builders)) throw Object.assign(Error('Compute pools require public domains.'), { code: 'PAGE_COMPUTE_PRIVATE' });
     const opener = openLog ? { info: () => host.info(), openLog } : host;
     genesis = await createLog(opener, {
-      creator: identity, watermarkLagMs,
+      creator: identity,
+      // Who anchors it: the page's host, or the owner's devices on a page that keeps the host out
+      settlement: pageSettlement(page, settlement),
       domains: pageLogDomains({ topics, privateLog, group, groups, groupIds }),
       admissionPreset: 'attestedAdmission',
-      trustedIssuers: [page.notaryPublicKeyHex],
+      trustedIssuers: [page.issuerPublicKeyHex],
       defaultSelfAdmitRole: 'writer',
       ...(seed ? { origin: await forkOrigin(seed) } : {}),
       ...(policies.length ? { initialAuthority: policies } : {}),
@@ -519,7 +569,7 @@ export async function openLogPage({
     // Public writes target the page's fork family: its copies can follow it and merge back
     writeTarget: 'family',
     // The peer mesh: facts and signed signals between members over direct links, the log service
-    // notarizing and relaying what no link reaches. A Worker passes the tab's RTC `endpoint`, Node
+    // storing and relaying what no link reaches. A Worker passes the tab's RTC `endpoint`, Node
     // a `createPeerConnection` (Werift), a window has RTCPeerConnection; a process with none of
     // them has no way to link, and `peers: false` keeps a session on the service alone
     ...(meshes(peers) ? { peers: { ...peers, ice: ice.ice } } : {}),
@@ -535,6 +585,8 @@ export async function openLogPage({
         ? { checkpoints: checkpoints.publishEvery === undefined && checkpoints.minIntervalMs === undefined ? { minIntervalMs: 5 * 60_000, ...checkpoints } : checkpoints }
         : { checkpoints: { minIntervalMs: 5 * 60_000 } }),
     ...(syncIntervalMs !== undefined ? { syncIntervalMs } : {}),
+    // The device's clock for author times (Chronolog's default is Date.now)
+    ...(now !== undefined ? { now } : {}),
   });
   try {
     if (created) {
@@ -715,6 +767,8 @@ export async function openLogPage({
       await followHome();
       await syncCentralAccess(app, now.centralAccess).catch(() => null);
       await retireInviteKeyrings(app).catch(() => {});
+      // Members admitted here or elsewhere get their keys as soon as this device sees them
+      await sealKeysToMembers(app).catch(() => {});
     };
     return { app, ice, created, joined, identity, page, ...(restored ? { restored } : {}), bindTopics, refreshRoles, inviteEmail, names, ...(page.accountId ? { signIn } : {}) };
   } catch (error) {

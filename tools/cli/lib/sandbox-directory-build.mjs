@@ -62,7 +62,6 @@ export async function buildDirectoryWithSandboxWasm({
       label: 'public',
       isDefaultDomain: true,
       topics: ['vfs', 'os/build'],
-      order: 'arrival',
     }],
   });
   const app = await LogApplicationSession.open({

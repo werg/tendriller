@@ -219,7 +219,7 @@ export function desktopProcessViews({
       notice: showHttpStatus,
       async submit(command, args, options) {
         const check = async op => {
-          const outcome = await op.finalized();
+          const outcome = await op.materialized();
           if (outcome.outcome !== 'accepted') throw Error(outcome.rejectionCode ?? 'Virtual HTTP operation refused.');
         };
         const prior = win.isLocal ? null : await session.operations.get(options.operationId);

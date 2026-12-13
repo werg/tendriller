@@ -55,7 +55,7 @@ export const UNIFIED_EXECUTORS = {
         });
         if (infoRes.ok) {
           const parsed = await infoRes.json().catch(() => null);
-          const notaryKey = parsed?.result?.notaryPublicKeyHex;
+          const notaryKey = parsed?.result?.anchorKeyHex;
           infoOk = typeof notaryKey === 'string' && /^[0-9a-f]{3904}$/u.test(notaryKey) && Number.isFinite(parsed?.result?.nowMs);
         }
       }
@@ -83,7 +83,7 @@ export const UNIFIED_EXECUTORS = {
       const p1 = createPseudonym();
       const genesis = await createLog(api, {
         creator: owner,
-        domains: [{ domain: 'team', label: group, isDefaultDomain: true, topics: ['notes'], order: 'arrival' }],
+        domains: [{ domain: 'team', label: group, isDefaultDomain: true, topics: ['notes'] }],
         initialGroups: [groupEpoch(group, k1, 1, [p1.publicKey])],
       });
       const lb1 = await sealGroupLockbox({

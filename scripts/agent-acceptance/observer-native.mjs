@@ -29,15 +29,16 @@ export async function verifiedAuthority(genesisRecord, pinned, sdk) {
   try { logId = sdk.computeGenesisLogId(genesis); } catch { throw new MeasurementError('genesis-record-format', 'failed'); }
   if (logId !== genesis.logId) throw new MeasurementError('genesis-record-format', 'failed');
   if (pinned !== undefined && pinned !== null) same(logId, genesisOf(pinned).logId, 'pinned-genesis-mismatch');
-  // The genesis pins the receipt signing key; the watermark determines finality.
-  const finality = { kind: 'notary', notary: genesis.notaryPublicKeyHex };
+  // The genesis names who anchors the log; their anchor statements decide finality.
+  const finality = { kind: 'anchors', settlement: genesis.settlement ?? null };
   return { logId, applicationId: logId, genesis, finality };
 }
 
 /**
  * Verify an exported page-log history (`exportHistory({ factIds: [opId] })`) against the pinned log,
- * with no session: the operation's fact is signed by `author` for this log and, once settled, sits
- * in an entry with a valid notary receipt. This does not prove completeness or historical write authority.
+ * with no session: the operation's fact is signed by `author` for this log and sits in an entry whose
+ * signed body checks. Finality is decided from the export's anchor statements; this does not prove
+ * completeness or historical write authority.
  */
 export async function verifyOperationHistory(history, authority, { opId, author }, sdk) {
   let verified;
@@ -50,7 +51,7 @@ export async function verifyOperationHistory(history, authority, { opId, author 
   if (fact.settlement) {
     const s = fact.settlement;
     same(s.author, author, 'settled-operation-signer');
-    settlement = { domain: s.domain, receivedAtMs: s.receivedAtMs, binding: s.binding };
+    settlement = { domain: s.domain, entryId: s.entryId, binding: s.binding };
   }
   return { fact, bytes, settlement, authorityTimeMs: verified.authority?.timeMs ?? null };
 }
@@ -98,7 +99,7 @@ export async function sessionMeasurement(session, config, sdk, { operationId, au
       settlement: proof.settlement,
       authorityTimeMs: proof.authorityTimeMs,
       inspectionSource: 'exportHistory',
-      proofScope: 'Signed operation fact (author, log, request id and author time) and, once settled, its notary-signed timestamp receipt (not a proof of historical write permission); a sealed write is bound by its author\'s envelope signature, not decrypted; reducer execution and the revisable outcome remain session observations',
+      proofScope: 'Signed operation fact (author, log, request id and author time) and the entry that holds it, whose finality the log's anchor statements decide (not a proof of historical write permission); a sealed write is bound by its author\'s envelope signature, not decrypted; reducer execution and the revisable outcome remain session observations',
     };
     if (config.query.operationId === null) {
       const view = await session.readView(), events = [];

@@ -227,7 +227,7 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
     if (!entry) {
       const origin = new URL(globalThis.location?.href ?? 'https://localhost').origin;
       const secret = bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
-      await (await app.write('homeAccess', 'link', { command: 'link', arguments: { logId: HOME_INBOX_ENTRY, origin, pageId: HOME_INBOX_PAGE, secret } })).finalized();
+      await (await app.write('homeAccess', 'link', { command: 'link', arguments: { logId: HOME_INBOX_ENTRY, origin, pageId: HOME_INBOX_PAGE, secret } })).materialized();
       entry = links()[HOME_INBOX_ENTRY];
       if (!entry) throw refused('HOME_INBOX_UNAVAILABLE', 'Home could not keep its inbox key.');
     }
@@ -478,7 +478,7 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
         const existing = links()[logId];
         const secret = existing?.origin === origin ? existing.secret : bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
         if (existing?.secret !== secret || existing.pageId !== pageId) {
-          await (await app.write('homeAccess', 'link', { command: 'link', arguments: { logId, origin, pageId, secret } })).finalized();
+          await (await app.write('homeAccess', 'link', { command: 'link', arguments: { logId, origin, pageId, secret } })).materialized();
         }
         return { secret };
       },
@@ -501,7 +501,7 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
         try {
           const secret = bytesToHex(bytes);
           if (entry?.secret !== secret || entry.origin !== origin || entry.pageId !== pageId) {
-            await (await app.write('homeAccess', 'link', { command: 'link', arguments: { logId, origin, pageId, secret } })).finalized();
+            await (await app.write('homeAccess', 'link', { command: 'link', arguments: { logId, origin, pageId, secret } })).materialized();
           }
           return { secret, pageId };
         } finally { bytes.fill(0); }
@@ -519,7 +519,7 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
         const pageId = links()[logId]?.pageId;
         let following = null;
         if (pages && pageId) following = await actOn(pageId, ({ page }) => stopFollowingHome(page)).then(() => false, () => null);
-        await (await app.write('homeAccess', 'unlink', { command: 'unlink', arguments: { logId } })).finalized();
+        await (await app.write('homeAccess', 'unlink', { command: 'unlink', arguments: { logId } })).materialized();
         return { unlinked: true, ...(following === false ? { following: false } : {}) };
       },
       /** Turn recovery off: the keyring leaves (Home's keys rotate) and the account forgets its copies. */

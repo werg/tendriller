@@ -576,7 +576,7 @@ export async function stageOutputs(os, files, signal) {
     });
   }
   signal?.throwIfAborted();
-  if (pending.length) await os.writeFiles(pending,{settle:true,signal});
+  if (pending.length) await os.writeFiles(pending,{push:true,signal});
   return pending.length;
 }
 

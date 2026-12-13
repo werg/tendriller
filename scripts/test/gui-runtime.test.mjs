@@ -225,8 +225,7 @@ test('a stale finalized shared save cannot succeed on a provisional acceptance',
   const options = {
     os:{}, session:{ async submit(update) {
       writes.push(update);
-      return { materialized:async () => ({outcome:'accepted'}),
-        finalized:async () => ({outcome:'rejected',rejectionCode:'wm:gui_stale'}) };
+      return { materialized:async () => ({outcome:'rejected',rejectionCode:'wm:gui_stale'}) };
     } },
     win:{id:'win',build:'a'.repeat(64)},branch:{head:'first',entries:[]},
     bytes:bytes({source:'before'}),label:'Edit',parent:'first',route:'/',action:{summary:'Edit'},
@@ -235,20 +234,17 @@ test('a stale finalized shared save cannot succeed on a provisional acceptance',
   await assert.rejects(writePoint(options),error => error.rejected === true && error.code === 'wm:gui_stale');
   assert.equal(writes[0].operationId,'gui.edit-123');
   assert.equal(writes[0].updates[1].input.arguments.base,'first');
+  // Accepted locally at once; `settle` only hands it to the room, never waits for finality
   let reminders = 0, submissions = 0;
-  options.session.submit = async () => {
-    submissions++;
-    return { finalized: async ({timeoutMs}) => {
-      assert.equal(timeoutMs,46000);
-      await new Promise(resolve => setTimeout(resolve,30));
-      return {outcome:'accepted'};
-    } };
+  options.session = {
+    async submit() { submissions++; return { materialized: async () => ({outcome:'accepted'}), finalized: () => new Promise(()=>{}) }; },
+    sync: () => new Promise(resolve => setTimeout(resolve,30)),
   };
   const saved = await writePoint({...options,noticeMs:1,onPending:()=>{reminders++}});
   assert.equal(reminders,1);
   assert.equal(submissions,1);
   assert.equal(saved.id,options.id);
-  options.session.submit = async () => ({finalized:() => new Promise(()=>{})});
+  options.session = { ...options.session, sync: () => new Promise(()=>{}) };
   await assert.rejects(writePoint({...options,settleMs:1}),error => error.code === 'wm:gui_pending' && !error.rejected);
 });
 

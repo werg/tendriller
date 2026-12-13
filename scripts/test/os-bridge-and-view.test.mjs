@@ -229,7 +229,7 @@ for (const writeTarget of ['log', 'family']) {
     const identity = createLogIdentity();
     const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
     const genesis = await createLog(host, { creator: identity, domains: [
-      { domain: 'os', label: 'public', isDefaultDomain: true, topics: ['os/desktop', 'vfs', 'mail', 'sudo'], order: 'arrival' },
+      { domain: 'os', label: 'public', isDefaultDomain: true, topics: ['os/desktop', 'vfs', 'mail', 'sudo'] },
     ] });
     const app = await LogApplicationSession.open({ genesis, host, identity, store: new MemoryBytesStore(),
       syncIntervalMs: 0, writeTarget, derive: { policy: { mode: 'execute' } } });
@@ -254,7 +254,7 @@ for (const writeTarget of ['log', 'family']) {
     assert.equal(run.ok, true, run.reason ?? run.stderr);
     assert.equal(run.ephemeral, false);
     assert.equal(executions, 1);
-    assert.equal((await operation.finalized()).outcome, 'accepted');
+    assert.equal((await operation.materialized()).outcome, 'accepted');
     assert.equal(await os.file('/once').readText(), 'once\n');
     const history = await app.exportHistory({ factIds: [operation.id] });
     assert.equal(history.facts.length, 1);
@@ -266,7 +266,8 @@ for (const writeTarget of ['log', 'family']) {
       assert.equal(assertions(command)[0].tuple[4], 'wasi-proc-v3');
     } else {
       assert.equal(assertions(command).length, 0, 'authority assertions must never be family-targeted');
-      const pulled = await host.pullAfter(genesis.logId, 'os', 0);
+      await app.sync();
+      const pulled = await host.pullAfter(genesis.logId, 'os', '');
       const claims = pulled.entries.map(entry => entry.publicFact).filter(fact => fact && assertions(fact).length);
       assert.equal(claims.length, 1);
       assert.equal(claims[0].target.kind, 'log');
@@ -274,14 +275,14 @@ for (const writeTarget of ['log', 'family']) {
     }
 
     const signed = createOsBridge(bridgeSession, { writeTopics: ['mail', 'sudo'] });
-    const staged = await signed.run('chronolog mail send admin hello && chronolog sudo request touch /mnt/must-not-run', { cwd: '/mnt' });
+    const staged = await signed.run('chronolog mail send admin hello && chronolog sudo touch /mnt/must-not-run', { cwd: '/mnt' });
     assert.equal(staged.ok, true, staged.reason ?? staged.stderr);
     assert.equal(staged.ephemeral, false);
     assert.equal(executions, 2, 'the signed topic mutation also shares one Wasm execution');
     assert.equal((await app.query('mail', null)).messages[0].from.user, 'ada');
     const [request] = Object.values((await app.query('sudo', null)).requests);
     assert.deepEqual(request.argv, ['touch', '/mnt/must-not-run']);
-    assert.equal(request.status, 'pending');
+    assert.equal(request.status, 'approved', 'alone, your own vote approves; staging still runs nothing');
     assert.equal(await signed.file('/must-not-run').stat(), null);
   });
 }
@@ -1051,7 +1052,7 @@ test('pkg-registry cargo FOD vendorer verifies SHA-256 checksums, unpacks transi
 
 test('wasm-builder compiles C (wcc) & WAT (wasm-tools) inside real Chronolog OS, strips custom sections, consumes the derived build, and executes RGBA-Wasm', async t => {
   const { readFileSync } = await import('node:fs');
-  const { LogApplicationSession, LogService, createLog, createLogIdentity } = await import('@chronolog/peer-session/log-service');
+  const { LogApplicationSession, LogService, createLog, createLogIdentity, notaryPolicy } = await import('@chronolog/peer-session/log-service');
   const { MemoryBytesStore } = await import('@chronolog/peer-session/kernel');
   const { createOs, claimOsAccount, installOsPackage } = await import('@chronolog/wasm-os');
   const { importWasmOsModule, resolveWasmArtifact } = await import('../../tools/cli/lib/wasm-os-runtime.mjs');
@@ -1070,12 +1071,13 @@ test('wasm-builder compiles C (wcc) & WAT (wasm-tools) inside real Chronolog OS,
   assert.equal(stripped.savedBytes, 7);
 
   // 2. Real in-sandbox compilation of starter C (wcc) + WAT (wasm-tools) apps!
-  const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
+  const hostIdentity = createLogIdentity();
+  const host = new LogService({ identity: hostIdentity, store: new MemoryBytesStore() });
   const identity = createLogIdentity({ accountId: 'builder-test' });
   const genesis = await createLog(host, {
     creator: identity,
-    watermarkLagMs: 0,
-    domains: [{ domain: 'os', label: 'public', isDefaultDomain: true, topics: ['os/desktop', 'vfs','wm'], order: 'arrival' }],
+    settlement: notaryPolicy(hostIdentity.publicKeyHex, { slackMs: 3_000, intervalMs: 20 }),
+    domains: [{ domain: 'os', label: 'public', isDefaultDomain: true, topics: ['os/desktop', 'vfs','wm'] }],
   });
   const {nativeJets}=await import('../../docs/tutorial/shared/helpers/native-jets.mjs');
   const jetRegistry=await nativeJets();
@@ -1128,7 +1130,7 @@ test('wasm-builder compiles C (wcc) & WAT (wasm-tools) inside real Chronolog OS,
     const {publishCompiledRoomApp}=await import('../../docs/tutorial/shared/helpers/wasm-builder.mjs');
     const wmCommand=async(command,args)=>{
       const op=await app.submit({domain:'os',updates:[{topic:'wm',command,input:{command,arguments:args}}]});
-      const result=await op.finalized();
+      const result=await op.materialized();
       if(result.outcome!=='accepted')throw Error(result.rejectionCode);
     };
     await publishCompiledRoomApp({os,compiled,wmCommand,prefix:'/shared/packages'});
@@ -1153,7 +1155,7 @@ test('wasm-builder compiles C (wcc) & WAT (wasm-tools) inside real Chronolog OS,
     assert.deepEqual(again.receipt,compiled.receipt);
     // A competing file write can land between staging and the signed install.
     const tamper={...os,run:async(...args)=>{
-      await os.writeFiles([{path:'/shared/packages/pkg-'+compiled.packageBuild+'-0',bytes:new Uint8Array([0])}],{settle:true});
+      await os.writeFiles([{path:'/shared/packages/pkg-'+compiled.packageBuild+'-0',bytes:new Uint8Array([0])}],{push:true});
       await new Promise(resolve=>setTimeout(resolve,2));
       return os.run(...args);
     }};
@@ -1201,8 +1203,8 @@ test('Nix export reuses exact recipe bytes, separates policies and repairs torn 
   const files = new Map(), writes = [];
   const os = {
     file:path=>({readBytes:async()=>files.get(path)}),
-    async writeFiles(batch,{settle}) {
-      assert.equal(settle,true);
+    async writeFiles(batch,{push}) {
+      assert.equal(push,true);
       for (const {path,text} of batch) {
         writes.push(path);
         files.set(path,new TextEncoder().encode(text));
@@ -1243,7 +1245,7 @@ test('opening a process and its window never falls back to two facts', async () 
   const session = { async submit(spec) {
     attempts.push(spec);
     if (!result) throw Error('CROSS_DOMAIN_WRITE');
-    return { finalized: async () => result };
+    return { materialized: async () => result };
   } };
   const send = () => submitProcessWindow(session, proc, window, 'proc.fork.child');
   await assert.rejects(send, /CROSS_DOMAIN_WRITE/);

@@ -694,6 +694,11 @@ export async function initializeWorkspacePage(workspace, slug, { context, source
 
 async function initializePageSource(workspace, slug, { context, resolved, genesis, signal }) {
   const page = context ?? await workspace.pageContext(slug, { signal });
+  // Who anchors the page's log is fixed by its genesis: set it on the host before the log exists
+  // (docs/TIME_AND_FINALITY.md; the host refuses a change once the log exists)
+  if (genesis?.finality !== undefined) {
+    await page.host.request('/log/finality', { method: 'PUT', body: { finality: genesis.finality }, ...(signal ? { signal } : {}) });
+  }
   // The domain says only what a page log reads; anything else fails here by name
   const domainScript = join(resolved.directory, 'domain.mjs');
   const domain = existsSync(domainScript) ? assertPageDomain(await import(pathToFileURL(domainScript).href), { slug }) : null;

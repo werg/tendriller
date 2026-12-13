@@ -36,7 +36,7 @@ function host({ owner = 'acct:owner', home = null, team = false } = {}) {
   const offer = () => (central ? { keyring: central.publicKeyHex, wrapKey: bytesToHex(central.wrapPublicKey) } : null);
   const self = {
     service,
-    notaryPublicKeyHex: identity.publicKeyHex,
+    issuerPublicKeyHex: identity.publicKeyHex, anchorKeyHex: identity.publicKeyHex, finality: 'host',
     get logId() { return logId; },
     get central() { return central; },
     get homeSeal() { return homeSeal.seal; },
@@ -46,7 +46,7 @@ function host({ owner = 'acct:owner', home = null, team = false } = {}) {
       const url = new URL(input instanceof URL ? input.href : typeof input === 'string' ? input : input.url);
       const request = new Request(url, init);
       if (url.pathname === '/_tendril/log/page') {
-        return Response.json({ logId, notaryPublicKeyHex: identity.publicKeyHex, accountId: account, role: account === owner ? 'owner' : account ? 'guest' : null,
+        return Response.json({ logId, issuerPublicKeyHex: identity.publicKeyHex, anchorKeyHex: identity.publicKeyHex, finality: 'host', accountId: account, role: account === owner ? 'owner' : account ? 'guest' : null,
           ...(account === owner ? { centralAccess: offer(), homeInbox, ...(home ? { homeLogId: home.logId } : {}), ...(rosterOf() ? { rosterLogId: rosterOf() } : {}) } : {}) });
       }
       if (url.pathname === '/_tendril/log/home-seal') return homeSeal.respond(request);
@@ -75,7 +75,7 @@ function host({ owner = 'acct:owner', home = null, team = false } = {}) {
     /** As server/src/team-roster.ts does whenever the team's roster changes: publish the roster log's next cut. */
     async publishRoster(members) {
       if (rosterLogId === null) {
-        rosterLogId = (await createLog(service, { creator: rosterKeyring, domains: [{ domain: 'roster', label: 'public', isDefaultDomain: true, topics: ['roster'], order: 'arrival' }], defaultSelfAdmitRole: 'reader' })).logId;
+        rosterLogId = (await createLog(service, { creator: rosterKeyring, domains: [{ domain: 'roster', label: 'public', isDefaultDomain: true, topics: ['roster'] }], defaultSelfAdmitRole: 'reader' })).logId;
       }
       const ROLE = { owner: 'admin', admin: 'admin', member: 'writer' };
       const grants = members.filter(([, role]) => ROLE[role]).map(([accountId, role]) => ({ accountId, role: ROLE[role] }));
@@ -382,7 +382,7 @@ test('a page an agent opens follows Home before the owner\'s browser opens it', 
   const agentFetch = pageHost.fetchAs('agent:a1');
   const agent = await openLogPage({ base: PAGE, store: new MemoryBytesStore(), imports, topics, builtins, syncIntervalMs: 0, fetch: agentFetch,
     identity: createLogIdentity({ accountId: 'agent:a1' }),
-    pageInfo: async () => ({ logId: pageHost.logId, notaryPublicKeyHex: pageHost.notaryPublicKeyHex, accountId: 'agent:a1', role: 'agent',
+    pageInfo: async () => ({ logId: pageHost.logId, issuerPublicKeyHex: pageHost.issuerPublicKeyHex, anchorKeyHex: pageHost.anchorKeyHex, finality: 'host', accountId: 'agent:a1', role: 'agent',
       mayCreate: pageHost.logId === null, owner: 'acct:owner', agents: [{ accountId: 'agent:a1', role: 'admin' }], homeLogId: homeDevice.app.logId }),
     homeSource: connectLogService(new URL('_tendril/log', HOME).href, { fetch: homeHost.fetchAs('agent:a1'), webSocket: false }) });
   assert.equal(agent.created, true);

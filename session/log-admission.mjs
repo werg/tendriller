@@ -591,11 +591,15 @@ export function pageOwnerExtensions(app, { definition = null, onJoined, inviteEm
       }));
     },
     'log.checkpointStatus'() {
-      return (app.session?.domains ?? []).map(spec => ({
-        domain: spec.domain,
-        tip: app.session.watermarkOf(spec.domain)?.count ?? 0,
-        checkpointed: app.session.checkpointBaseOf(spec.domain)?.entryCount ?? 0,
-      }));
+      return (app.session?.domains ?? []).map(spec => {
+        const finality = app.session.finality(spec.domain);
+        return {
+          domain: spec.domain,
+          tip: finality.finalCount,
+          finalThroughMs: finality.finalThroughMs,
+          checkpointed: app.session.checkpointBaseOf(spec.domain)?.entryCount ?? 0,
+        };
+      });
     },
   };
   return {

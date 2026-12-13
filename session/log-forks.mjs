@@ -34,12 +34,15 @@ export const FORK_MAX_CAS_BYTES = 64 * 1024 * 1024;
 const refused = (code, message) => Object.assign(new Error(message), { code });
 /** Family facts per call of `forks.familyFacts` / `forks.importFamily`. */
 const FAMILY_PAGE = 256;
-/** A family cursor from a caller: `{ [domain]: { receivedAtMs, factId } }` with whole numbers. */
+/**
+ * A family cursor from a caller: `{ [domain]: { authorTimeMs, factId } }`, a place in a domain's
+ * final facts in authored order, with whole numbers.
+ */
 function familyCursor(after) {
   const out = {};
   if (!after || typeof after !== 'object') return out;
   for (const [domain, place] of Object.entries(after)) {
-    if (Number.isSafeInteger(place?.receivedAtMs) && HEX64.test(place?.factId)) out[domain] = { receivedAtMs: place.receivedAtMs, factId: place.factId };
+    if (Number.isSafeInteger(place?.authorTimeMs) && HEX64.test(place?.factId)) out[domain] = { authorTimeMs: place.authorTimeMs, factId: place.factId };
   }
   return out;
 }
@@ -260,16 +263,17 @@ export async function captureForkSeed(app, { starter = 'state', parentUrl = null
 }
 
 /**
- * Where this device's settled history ends, per public domain (`app.familyFacts` `after`): its
- * verified chain tip. A device that started from a checkpoint holds no facts before it, so the place
- * is never derived from the facts it holds.
+ * Where this device's final history ends, per public domain (`app.familyFacts` `after`): after
+ * every fact dated at or before the domain's final cut. Facts dated there can never appear later,
+ * and a device that started from a checkpoint holds no facts before it, so the place is never
+ * derived from the facts it holds. A domain with nothing final yet has no place (from its start).
  */
 export function familyPlace(app) {
   const place = {};
   for (const { domain, label } of app.genesis.domains) {
     if (label !== 'public') continue;
-    const tip = app.session.watermarkOf(domain);
-    if (tip) place[domain] = { receivedAtMs: tip.throughMs, factId: 'f'.repeat(64) };
+    const through = app.session.finality(domain).finalThroughMs;
+    if (through !== null) place[domain] = { authorTimeMs: through, factId: 'f'.repeat(64) };
   }
   return place;
 }
@@ -352,7 +356,7 @@ export async function seedForkLog(app, store, seed, { contentImports, parentUrl 
       const bound = await app.session.bindTopic({ domain, topic, module, exportName: 'default', imports: map });
       if (!bound.ok) throw refused(bound.code, `Seeding ${topic} was refused: ${bound.code}`);
       // The seed is this copy's alone: never offered to the family (a merge back carries only later work).
-      const result = await (await app.write(topic, 'seed', pending.seeds[topic], { target: 'log' })).finalized();
+      const result = await (await app.write(topic, 'seed', pending.seeds[topic], { target: 'log' })).materialized();
       if (result.outcome !== 'accepted') throw refused(result.rejectionCode ?? 'PAGE_FORK_SEED_REJECTED', `Seeding ${topic} was rejected: ${result.rejectionCode}`);
     }
     const pubBinding = pending.publicBindings?.[topic];
@@ -402,7 +406,7 @@ export function forkExtensions(app, { configuration = null, store, fetch: doFetc
           // Following and merging carry public commands; a private page's writes stay on its own log
           canFollow: app.genesis.domains.some(d => d.label === 'public') && (!configuration || configuration.privateLog === false), follows: follower !== null, forks: [] };
       },
-      /** This page's settled family commands after `after` (a previous call's `next`), as signed. */
+      /** This page's final family commands after `after` (a previous call's `next`), as signed. */
       'forks.familyFacts': async (input = {}) => {
         const limit = Math.max(1, Math.min(FAMILY_PAGE, Number.isInteger(input?.limit) ? input.limit : FAMILY_PAGE));
         // Reaches before this device's checkpoint too (fetched from the page's log service)
@@ -486,7 +490,7 @@ const followKey = logId => `tendriller/fork-follow/${logId}`;
  * made from (`seed.familyPlace`), kept on the device that made it, and moved on by each follow.
  */
 export async function keepFollowPlace(store, logId, familyPlace) {
-  await store.put(followKey(logId), textEncoder.encode(encodeLogWire({ v: 1, place: familyCursor(familyPlace) })));
+  await store.put(followKey(logId), textEncoder.encode(encodeLogWire({ v: 2, place: familyCursor(familyPlace) })));
 }
 
 /**
@@ -515,7 +519,7 @@ export function parentFollower(app, { handoff, store, fetch: doFetch = globalThi
         }
       }
       place = next;
-      await store.put(followKey(app.logId), textEncoder.encode(encodeLogWire({ v: 1, place })));
+      await store.put(followKey(app.logId), textEncoder.encode(encodeLogWire({ v: 2, place })));
       if (facts.length < FAMILY_PAGE) break;
     }
     return { following: true, imported, refused: refusedCount, ...(refusedCount ? { codes } : {}) };

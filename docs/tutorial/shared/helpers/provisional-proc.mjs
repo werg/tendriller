@@ -347,7 +347,7 @@ export function createProvisionalProcController({
       text = `⏳ ${deferredCount} op${deferredCount === 1 ? '' : 's'} queued (busy)`;
     } else if (delivery?.pending) {
       phase = 'queued';
-      text = 'Saved locally · awaiting settlement';
+      text = 'Saved locally · not shared yet';
     } else if (remoteAuthors.length > 0) {
       phase = 'remote';
       const who = remoteAuthors.slice(0, 2).join(', ');

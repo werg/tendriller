@@ -54,7 +54,7 @@ test.describe('Real-Chromium Offline Partition Chaos', () => {
         const key1 = L.generateEpochKey();
         const genesis = await L.createLog(api, {
           creator: alice,
-          domains: [{ domain: 'app', label: group, isDefaultDomain: true, topics: ['notes'], order: 'arrival' }],
+          domains: [{ domain: 'app', label: group, isDefaultDomain: true, topics: ['notes'] }],
           initialGroups: [L.groupEpoch(group, key1, 1)],
         });
         const box = (who: any, epochKey: Uint8Array, epoch: number) => L.sealGroupLockbox({

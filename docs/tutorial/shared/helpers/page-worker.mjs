@@ -114,7 +114,9 @@ const workerBuiltins = () => (builtinRuntime ??= createBuiltinRuntime({
  * (`openLogPage`) over the profile's IndexedDB store and serves it to the tab. SQL and machine
  * programs load their builtins when they first run; the tab shows that while a fold waits on one.
  * A page with machines passes `derive: 'submitters'`: the tab runs the commands it submits and
- * signs their results, and takes the results others signed for theirs.
+ * signs their results, and takes the results others signed for theirs. `settlement` sets the
+ * windows of a log this tab creates, or is a function of the page info that returns the app's own
+ * policy (a Chronolog OS page passes `osSettlement`; `openLogPage`, docs/TIME_AND_FINALITY.md).
  */
 export function servePageWorker({
   definition,
@@ -123,7 +125,7 @@ export function servePageWorker({
   groups,
   extensions: extra = null,
   configUrl = './configuration.json',
-  derive = undefined, builders, compute,
+  derive = undefined, builders, compute, settlement,
   localSandbox = false,
   prefetch,
 } = {}) {
@@ -159,6 +161,7 @@ export function servePageWorker({
               topics: definition?.topics ?? topics,
               ...(groups ? { groups } : {}),
               privateLog: configuration.privateLog !== false, builders, compute,
+              ...(settlement ? { settlement } : {}),
               sandbox,
               builtins,
               ...(derive !== undefined ? { derive } : {}),
