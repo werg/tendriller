@@ -516,10 +516,20 @@ test(scenarioName, { timeout: 420_000 }, async () => {
     await typeInTerm(tabA, tuiWinA, 'set city Paris');
     await tuiWinA.locator('.cterm-screen', { hasText: 'city = Paris' }).waitFor({ timeout: 60_000 });
     await typeInTerm(tabA, tuiWinA, 'calc 6 * 7');
+    // Another member's shell input moves the shared process and file topics
+    // while this input settles. Input refused only for that is planned again.
+    await typeInTerm(tabB, sharedShell, 'echo concurrent-42');
     await tuiWinA.locator('.cterm-screen', { hasText: '= 42' }).waitFor({ timeout: 60_000 });
     // Tab B automatically converges the exact shared TUI window and output!
     const tuiWinB = tabB.locator('.wm-window.shared[data-win-kind="tui"]').first();
     await tuiWinB.locator('.cterm-screen', { hasText: '= 42' }).waitFor({ timeout: 60_000 });
+    await tuiWinB.locator('.cterm-screen', { hasText: 'city = Paris' }).waitFor({ timeout: 15_000 });
+    // Tab A's copy of the shell may sit behind other windows: its screen text is still the shared output.
+    await tabA.locator('.wm-window.shared[data-win-kind="terminal"] .cterm-screen', { hasText: /\nconcurrent-42\r?\n/u })
+      .waitFor({ state: 'attached', timeout: 60_000 });
+    // No input is left refused or held for review once both have settled.
+    await tuiWinA.locator('.wm-sync-pill').waitFor({ state: 'hidden', timeout: 30_000 });
+    await sharedShell.locator('.wm-sync-pill').waitFor({ state: 'hidden', timeout: 30_000 });
 
     // 3. Multiplayer Canvas2D Display-List Wasm App (`canvas-paint.wasm`) + 1-click O(1) CoW Fork Window!
     await launch(tabA, '#open-canvas');
@@ -545,13 +555,13 @@ test(scenarioName, { timeout: 420_000 }, async () => {
 
     await canvasWinA.locator('.wm-sync-pill').waitFor({ state: 'hidden', timeout: 15_000 });
 
-    // A signed-in guest can see the settled drawing. Splitting it requires room writer access.
+    // A signed-in guest can see the settled drawing. Forking it requires room writer access.
     const forkButton = canvasWinB.locator('button[data-action="fork"]');
     const forkedWinB = tabB.locator(`.wm-window.shared[data-win-kind="canvas"]:not([data-pid="${origPid}"])`).first();
     assert.equal(await tabB.evaluate(() => window.fixtureWriter()), false);
     await forkButton.click();
     await canvasWinB.locator('[data-process-fork-status]', {
-      hasText: 'Ask the page owner for writer access to split this app.',
+      hasText: 'Ask the page owner for writer access to fork this app.',
     }).waitFor({ timeout: 30_000 });
     assert.equal(await forkedWinB.count(), 0);
 
