@@ -43,7 +43,8 @@ export function connectLocalApps({page, open, windows, focus, shared, mergeRecov
   async function refresh() {
     const id = ++renderId;
     try {
-      const records = await saves.list();
+      // A copy of a shared save that has yet to settle is not a recovered edit
+      const records = (await saves.list()).filter(record => !record.recovery?.pending);
       if (id !== renderId) return;
       shelf.replaceChildren();
       get('app-copies-group').hidden = !records.length;

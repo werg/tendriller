@@ -99,6 +99,19 @@ export function appSaves(page) {
         store.put(record);
       });
     },
+    // A recovery copy of a shared save that has yet to settle names that save's operation; Resume
+    // leaves it out. `null` offers it back (the save was refused).
+    async pending(branch, operationId) {
+      return transact(await open(), 'readwrite', async store => {
+        const record = await read(store.get(branch.id));
+        if (!record?.recovery || record.head !== branch.head) return null;
+        const recovery = {...record.recovery};
+        if (operationId) recovery.pending = operationId; else delete recovery.pending;
+        const next = {...record, recovery};
+        store.put(next);
+        return next;
+      });
+    },
     async load(branch, entry, app) {
       if (app.id !== branch.app || app.build !== branch.build || !branch.entries.some(x => x.id === entry.id))
         throw Error('This checkpoint needs its original application build.');

@@ -67,16 +67,26 @@ export function sharedGui({
       retryTimer;
     let opening = openings.get(win.id);
     openings.delete(win.id);
-    // A shared save shows at once; its device copy stays until the save settles. Accepted: drop the
-    // copy. Refused later: an ordinary rejection, and the copy is offered back (Apps -> Resume).
-    function settledHeld(held, final) {
-      if (final?.outcome === 'accepted') { void deviceSaves.remove(held).catch(() => {}); return; }
-      if (closed) return;
-      recovery = { record:held, text:'The shared checkpoint changed. Your edit is saved on this device.',
-        phase:'conflict', open:() => resumeRecovery(held) };
+    // A shared save shows at once; its device copy stays until the save settles, marked with the
+    // save's operation so Resume leaves it out. Accepted: drop the copy. Refused later: an ordinary
+    // rejection, and the copy is offered back (Apps -> Resume).
+    async function settledHeld(held, final) {
+      if (final?.outcome === 'accepted') { await deviceSaves.remove(held).catch(() => {}); return; }
+      const offered = await deviceSaves.pending(held, null).catch(() => null);
+      if (closed || !offered) return;
+      recovery = { record:offered, text:'The shared checkpoint changed. Your edit is saved on this device.',
+        phase:'conflict', open:() => resumeRecovery(offered) };
       error = true;
       status({ phase:'conflict', text:'Edit kept in Apps → Resume' });
     }
+    // A reload drops the settlement listeners. The signed operations persist, so the copies of this
+    // window's unsettled saves find theirs again.
+    void deviceSaves.list().then(records => Promise.all(records
+      .filter(copy => copy.recovery?.window === win.id && copy.recovery.pending)
+      .map(async copy => {
+        const operation = await session.operations?.get(copy.recovery.pending);
+        if (operation && !closed) await operation.finalized().then(final => settledHeld(copy, final));
+      }))).catch(() => {});
     const saves = {
       async verdict() {}, // Verification is independent on each replica.
       load: (branch, point) => win.pkg ? readStep(session,branch,point) : readPoint(os, win.build, branch, point),
@@ -90,13 +100,17 @@ export function sharedGui({
         const savePoint = (record, payload, title, ancestor, proposal, pointId, packed) => writePoint({
           os, session, win, branch:record, bytes:payload, label:title, parent:ancestor,
           route, action:proposal, tabId, term, closed:() => closed, id:pointId, packed,
-          onSettled: held ? final => settledHeld(held, final) : null,
+          onSettled: held ? final => void marked.then(copy => settledHeld(copy, final)) : null,
         });
+        // The copy names the shared save once the session folds it, until that save settles
+        let markCopy;
+        const marked = new Promise(resolve => { markCopy = resolve; });
         async function accepted(record, point) {
           // Nothing new was written: the device copy has nothing left to cover
           if (held && !point) await deviceSaves.remove(held).catch(() => {});
           error = false;
           if (!point) return record;
+          if (held) markCopy(await deviceSaves.pending(held, 'gui.' + point.id).then(copy => copy ?? held, () => held));
           applied = point.id;
           awaitingBase = record.head;
           authored.add(point.id);
