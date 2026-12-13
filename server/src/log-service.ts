@@ -1,7 +1,8 @@
 import { NotarySignalRoom } from './notary-signals';
 import { openStatelessLogHost, serviceIdentityForPage, setSignalLease, notaryPageState, setNotaryPageState, invalidateNotaryPage } from './notary-log';
 import { anchorDutyDue, handleFinalitySetting, hostAnchorsLog, noteAnchorDue, pageFinality, recordLogFinality, refuseSettlement, runAnchorDutyIfDue } from './log-anchors';
-import { notaryLogBytes } from './log-r2-store';
+import { createPureR2LogStore, notaryLogBytes } from './log-r2-store';
+import type { BytesStore } from '@chronolog/peer-session/kernel';
 import { forSignalSocket } from '../../contract/signal-delivery.mjs';
 // Page-owner, attestation and ephemeral relay operations beside the Worker/R2 log service.
 
@@ -155,10 +156,104 @@ function signalRoom(t:Tendril) { let r=signalRooms.get(t); if(!r)signalRooms.set
 const hosts = new WeakMap<Tendril, LogServiceHost>();
 const opening = new WeakSet<Tendril>();
 
+// ── The relay, served from the page object's memory without a log transaction per call ──
+
+/** How long the relay host trusts its copy of the log's head before reading it again from R2. */
+const SIGNAL_HEAD_TTL_MS = 10 * 60_000;
+interface SignalHost { host: LogServiceHost; loadedAt: number; mark: string | undefined; appended: WeakMap<Uint8Array, RelayedSignal> }
+const signalHosts = new WeakMap<Tendril, SignalHost>();
+/** The latest authority mark the Worker named (`relayAuthorityMark`): a relay host loaded under another is stale. */
+const authorityMarks = new WeakMap<Tendril, string>();
+
+/** A Worker request or notice named the authority it last committed. */
+export function noteAuthorityMark(tendril: Tendril, mark: string | null): void {
+  if (mark === null || mark === '' || authorityMarks.get(tendril) === mark) return;
+  authorityMarks.set(tendril, mark);
+  const held = signalHosts.get(tendril);
+  if (held !== undefined && held.mark !== mark) signalHosts.delete(tendril);
+}
+
+/**
+ * A read-through copy of the R2 log store in the object's memory, for the relay's calls only: they
+ * read the log's head (genesis, authority) to authorise a frame or a reader, and write nothing.
+ */
+function cachedHeadStore(inner: BytesStore, cache: Map<string, Uint8Array | null>): BytesStore {
+  const refuse = (): never => { throw new Error('SIGNAL_HOST_READ_ONLY'); };
+  return {
+    async get(key) {
+      if (!cache.has(key)) cache.set(key, (await inner.get(key))?.slice() ?? null);
+      return cache.get(key)?.slice() ?? null;
+    },
+    async getMany(keys) {
+      const missing = keys.filter(k => !cache.has(k));
+      if (missing.length > 0) {
+        const got = await inner.getMany!(missing);
+        missing.forEach((k, i) => cache.set(k, got[i]?.slice() ?? null));
+      }
+      return keys.map(k => cache.get(k)?.slice() ?? null);
+    },
+    put: refuse,
+    compareAndSwap: refuse,
+    delete: refuse,
+    async putMany(entries) { if (entries.length > 0) refuse(); },
+    async deleteMany(keys) { if (keys.length > 0) refuse(); },
+    async conditionalBatch(_condition, changes) { if (changes.length > 0) refuse(); return true; },
+    keys: prefix => inner.keys!(prefix),
+    iteratePrefix: (prefix, options) => inner.iteratePrefix!(prefix, options),
+  };
+}
+
+function heldSignalHost(tendril: Tendril): SignalHost | null {
+  const held = signalHosts.get(tendril);
+  return held !== undefined && tendril.now() - held.loadedAt < SIGNAL_HEAD_TTL_MS ? held : null;
+}
+
+/**
+ * The host behind `relaySignalFrame`, `readSignals` and signal sockets: Chronolog's service over a
+ * memory copy of the log's head, so it checks frames, readers and listeners without a log
+ * transaction. It reads R2 once per wake, not once per frame, and again after `SIGNAL_HEAD_TTL_MS`,
+ * when a Worker request names another authority mark (`noteAuthorityMark`), or when the object
+ * itself writes an authority change (`dropSignalHost`). Accepted frames go to the page's ring.
+ */
+function signalHost(tendril: Tendril): SignalHost {
+  const held = heldSignalHost(tendril);
+  if (held !== null) return held;
+  const cache = new Map<string, Uint8Array | null>();
+  const host = openLogServiceHost({
+    identity: serviceIdentityForPage(tendril.env, tendril.tid),
+    store: cachedHeadStore(createPureR2LogStore(tendril.env, tendril.tid), cache),
+    casStore: createPureR2LogStore(tendril.env, tendril.tid, 'casStore'),
+    now: () => tendril.now(),
+    autoAnchor: false,
+    suspendedAccount: (_logId, accountId) => isUngrantedAccount(tendril, accountId),
+  });
+  const next: SignalHost = { host, loadedAt: tendril.now(), mark: authorityMarks.get(tendril), appended: new WeakMap() };
+  host.service.signalListener = (logId, signal) => {
+    const item = signalRoom(tendril).append(signal);
+    const frame = (signal.payload as { f?: unknown } | null)?.f;
+    if (frame instanceof Uint8Array) next.appended.set(frame, item);
+    void pushSignal(tendril, logId, item);
+  };
+  signalHosts.set(tendril, next);
+  return next;
+}
+
+/** Whether a relay call can skip refreshing the object's projections from R2: its host's copy of the head is fresh. */
+export function signalHostWarm(tendril: Tendril): boolean {
+  return heldSignalHost(tendril) !== null;
+}
+
+/** The object wrote an authority change: the relay reads the log's head again before it relays or pushes more. */
+export function dropSignalHost(tendril: Tendril): void {
+  signalHosts.delete(tendril);
+}
+
 /** Drop the cached host for a destroyed Durable Object so a recreated DO never reuses stale state. */
 export function evictLogServiceHost(tendril: Tendril): void {
   hosts.delete(tendril);
   signalRooms.delete(tendril);
+  signalHosts.delete(tendril);
+  authorityMarks.delete(tendril);
   opening.delete(tendril);
 }
 
@@ -227,23 +322,44 @@ function signalSocketState(tendril: Tendril, ws: WebSocket): SignalSocketState |
   return value?.kind === SIGNAL_TAG && typeof value.signerHex === 'string' ? value : null;
 }
 
-export async function pushSignal(tendril: Tendril, host: LogServiceHost, logId: string, signal: RelayedSignal): Promise<void> {
+/** How long a page's D1 row says it has listeners (the Worker pushes it `$log` notices meanwhile), and when the object renews it. */
+export const SIGNAL_LEASE_MS = 30 * 60_000;
+const SIGNAL_LEASE_RENEW_MS = 10 * 60_000;
+/** How long a session reading by plain request is presumed after a read (it reads at least once a minute). */
+const SIGNAL_READER_MS = 2 * 60_000;
+
+/** Keep the page's listener lease (one D1 write per `SIGNAL_LEASE_MS - SIGNAL_LEASE_RENEW_MS` at most). */
+export async function holdSignalLease(tendril: Tendril): Promise<void> {
+  const room = signalRoom(tendril), now = Date.now();
+  if (room.leaseUntil >= now + SIGNAL_LEASE_RENEW_MS) return;
+  room.leaseUntil = now + SIGNAL_LEASE_MS;
+  await setSignalLease(tendril.env, tendril.tid, room.leaseUntil);
+}
+
+/** When the object next renews its listener lease while sockets are open. */
+export const signalLeaseRenewAt = (now: number): number => now + SIGNAL_LEASE_MS - SIGNAL_LEASE_RENEW_MS;
+
+/** Push a relayed frame or a `$log` notice to the page's signal sockets it is for (a `$log` notice joins the ring for plain readers too). */
+export async function pushSignal(tendril: Tendril, logId: string, signal: RelayedSignal): Promise<void> {
   const room = signalRoom(tendril);
-  if (signal.topic === '$log' && room.hasWaiters()) room.append(signal);
-  for (const ws of tendril.ctx.getWebSockets(SIGNAL_TAG)) {
-    if (ws.readyState !== WebSocket.READY_STATE_OPEN) continue;
+  const item = signal.topic === '$log' ? room.append(signal) : signal;
+  const sockets = tendril.ctx.getWebSockets(SIGNAL_TAG).filter(ws => ws.readyState === WebSocket.READY_STATE_OPEN);
+  if (sockets.length === 0) return;
+  const relay = signalHost(tendril).host;
+  for (const ws of sockets) {
     const state = signalSocketState(tendril, ws);
-    if (state === null || state.logId !== logId || !forSignalSocket(signal, state.signerHex)) continue;
+    if (state === null || state.logId !== logId || !forSignalSocket(item, state.signerHex)) continue;
     // A listener removed since it connected hears nothing more
-    if (!(await host.service.canReadLog(logId, state.signerHex).catch(() => false))) { closeLogSignalSocket(tendril, ws, 4003, 'Signal access revoked'); continue; }
-    try { ws.send(encodeLogWire({ ring: room.id, cursor: signal.topic === '$log' ? room.cursor : signal.seq, signals: [signal] })); } catch { /* closing */ }
+    if (!(await relay.service.canReadLog(logId, state.signerHex).catch(() => false))) { closeLogSignalSocket(tendril, ws, 4003, 'Signal access revoked'); continue; }
+    try { ws.send(encodeLogWire({ ring: room.id, cursor: item.seq, signals: [item] })); } catch { /* closing */ }
   }
 }
 
 export function closeLogSignalSocket(tendril: Tendril, ws: WebSocket, code = 1000, reason = 'closed'): void {
   ws.serializeAttachment(null);
-  if (!tendril.ctx.getWebSockets(SIGNAL_TAG).some(other => other !== ws && other.readyState === WebSocket.READY_STATE_OPEN) && !signalRoom(tendril).hasWaiters()) {
-    signalRoom(tendril).leaseUntil = 0;
+  const room = signalRoom(tendril);
+  if (!tendril.ctx.getWebSockets(SIGNAL_TAG).some(other => other !== ws && other.readyState === WebSocket.READY_STATE_OPEN) && room.readersUntil <= Date.now()) {
+    room.leaseUntil = 0;
     tendril.ctx.waitUntil(setSignalLease(tendril.env,tendril.tid,null));
   }
   try { ws.close(code, reason); } catch { /* gone */ }
@@ -255,13 +371,46 @@ export async function handleLogSignalMessage(tendril: Tendril, ws: WebSocket, me
   try {
     const request = decodeLogWire(typeof message === 'string' ? message : new TextDecoder().decode(message)) as Parameters<LogServiceHost['service']['authorizeSignalWatch']>[0];
     if (request.logId!==pageLogId(tendril)) throw Error('SIGNAL_UNAUTHORIZED');
-    const answer = await logServiceHost(tendril).service.authorizeSignalWatch(request);
-    ws.serializeAttachment({ kind: SIGNAL_TAG, logId: request.logId, signerHex: answer.signerHex, ring: answer.ring } satisfies SignalSocketState);
-    ws.send(encodeLogWire({ ring: answer.ring, cursor: answer.cursor, signals: answer.signals.filter(item => forSignalSocket(item, answer.signerHex)) }));
+    const { signerHex } = await signalHost(tendril).host.service.authorizeSignalWatch(request);
+    const answer = signalRoom(tendril).read(signerHex, request.body);
+    ws.serializeAttachment({ kind: SIGNAL_TAG, logId: request.logId, signerHex, ring: answer.ring } satisfies SignalSocketState);
+    ws.send(encodeLogWire({ ring: answer.ring, cursor: answer.cursor, signals: answer.signals.filter(item => forSignalSocket(item, signerHex)) }));
   } catch (err) {
     try { ws.send(encodeLogWire({ error: err instanceof Error ? err.message : String(err) })); } catch { /* gone */ }
     closeLogSignalSocket(tendril, ws, 1008, 'Signal watch refused');
   }
+}
+
+/**
+ * `relaySignalFrame` and `readSignals` on the page's log: checked by the relay host (no log
+ * transaction) against the page's ring. A frame goes to the ring and the sockets it is for; a read is
+ * answered at once from the ring.
+ */
+async function serveRelay(tendril: Tendril, req: Request): Promise<Response> {
+  const { host, appended } = signalHost(tendril);
+  const room = signalRoom(tendril);
+  const logId = pageLogId(tendril);
+  const handler = createLogServiceHandler({
+    call: async (m, args) => {
+      const first = args[0] as { logId?: unknown } | string | null;
+      const id = typeof first === 'string' ? first : first?.logId;
+      if (logId === null || id !== logId) throw new Error('SIGNAL_UNAUTHORIZED: not the page log');
+      if (m === 'readSignals') {
+        const request = args[0] as Parameters<LogServiceHost['service']['authorizeSignalWatch']>[0];
+        const { signerHex } = await host.service.authorizeSignalWatch(request);
+        room.readersUntil = Date.now() + SIGNAL_READER_MS;
+        // A plain reader hears `$log` notices too: the Worker pushes them while the lease holds
+        await holdSignalLease(tendril);
+        return room.read(signerHex, request.body);
+      }
+      const frame = args[1];
+      await host.call('relaySignalFrame', args);
+      const item = frame instanceof Uint8Array ? appended.get(frame) : undefined;
+      if (item === undefined) throw new Error('SIGNAL_RELAY_FAILED');
+      return { ring: room.id, seq: item.seq };
+    },
+  }, { prefix: '/log', methods: ['relaySignalFrame', 'readSignals'] });
+  return (await handler(req))!;
 }
 
 async function acceptLogSignalSocket(tendril: Tendril, req: Request): Promise<Response> {
@@ -286,7 +435,7 @@ async function acceptLogSignalSocket(tendril: Tendril, req: Request): Promise<Re
   tendril.ctx.acceptWebSocket(server, [SIGNAL_TAG]);
   // Until its signed request arrives the socket is nobody's
   server.serializeAttachment({ kind: SIGNAL_TAG, acceptedAtMs: tendril.now() });
-  await setSignalLease(tendril.env,tendril.tid,Date.now()+5*60_000);
+  await holdSignalLease(tendril);
   tendril.scheduleAlarm();
   return new Response(null, { status: 101, webSocket: client, headers: { 'Sec-WebSocket-Protocol': LOG_SIGNAL_PROTOCOL } });
 }
@@ -967,7 +1116,7 @@ export function logServiceHost(tendril: Tendril): LogServiceHost {
   let host = hosts.get(tendril);
   if (host === undefined) {
     host = openStatelessLogHost(tendril.env, tendril.tid, {
-      now: () => tendril.now(), signalRoom:signalRoom(tendril),
+      now: () => tendril.now(),
       // A write through the object to a log the host anchors (host finality): its duty is due
       onAnchorDue: genesis => { if (hostAnchorsLog(genesis, serviceKeys(tendril).anchorKeyHex)) noteAnchorDue(tendril, hostInterval(genesis)); },
       // An agent or hosted connection whose grant is gone (revoked, or removed from the page) is
@@ -978,11 +1127,11 @@ export function logServiceHost(tendril: Tendril): LogServiceHost {
       prefetch: () => [...knownPageBuiltins(tendril)],
     });
     // Relayed signals go straight to the page's hibernating signal sockets
-    const pushTo = host;
-    host.service.signalListener = (logId, signal) => { void pushSignal(tendril, pushTo, logId, signal); };
+    host.service.signalListener = (logId, signal) => { void pushSignal(tendril, logId, signal); };
     // An authority fact that changes a branch's release: served before the call returns
     host.service.authorityListener = (logId, change) => {
       if (logId !== tendril.db.get<string | null>(LOG_KEY, null)) return;
+      dropSignalHost(tendril);
       noteLogAuthorityChange(tendril, change.before, change.after);
       noteMemberAccounts(tendril, change.after);
       noteOpenRoles(tendril, change.after.openRoles);
@@ -1087,6 +1236,7 @@ export const LOG_SERVICE_READ_ONLY = new Set<LogServiceMethod>([
   'hasCasNode',
   'getContent',
   'readExportedView',
+  'readSignals',
 ]);
 
 async function checkLogStorageBudget(tendril: Tendril): Promise<void> {
@@ -1267,16 +1417,11 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
   await admitPageTraffic(tendril.env, tendril.tid, null);
   if (!LOG_SERVICE_READ_ONLY.has(method)) {
     await requireWritesOpen(tendril.env);
-    if (method !== 'deleteLog') await checkLogStorageBudget(tendril);
+    // A relayed frame stores nothing
+    if (method !== 'deleteLog' && method !== 'relaySignalFrame') await checkLogStorageBudget(tendril);
   }
+  if (method === 'relaySignalFrame' || method === 'readSignals') return serveRelay(tendril, req);
   const host = logServiceHost(tendril);
-  if (method === 'pollSignals') {
-    const room = signalRoom(tendril), now = Date.now();
-    if (room.leaseUntil < now + 2 * 60_000) {
-      room.leaseUntil = now + 5 * 60_000;
-      await setSignalLease(tendril.env, tendril.tid, room.leaseUntil);
-    }
-  }
   // The boot answer names the builtins the page's current bindings use (scanned once per change)
   if (method === 'boot') await pageBuiltins(tendril).catch(() => {});
   const handler = createLogServiceHandler(host, {

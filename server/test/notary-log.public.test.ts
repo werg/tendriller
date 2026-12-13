@@ -331,6 +331,56 @@ it('relays a signed signal frame through the page object to its listeners, once'
   }
 });
 
+it('refuses a member removed through the Worker at once, with no notice to the page object', async () => {
+  const h = await create(),
+    owner = createLogIdentity({ accountId: h.account! }),
+    member = createLogIdentity();
+  const host = connectLogService(`${h.page_url}_tendril/log`, { fetch: req, webSocket: false });
+  const { logId } = await createLog(host, {
+    creator: owner,
+    domains: [{ domain: 'feed', label: 'public', isDefaultDomain: true, topics: ['feed'] }],
+    initialAuthority: [{ relation: 'admit', principalHex: member.publicKeyHex, role: 'writer' }],
+  });
+  const frame = (seq: number) => {
+    const issuedAtMs = Date.now();
+    return signLogSignalFrame(member.signingSeed, {
+      logId, author: member.publicKeyHex, session: 'cd'.repeat(16), seq, issuedAtMs, expiresAtMs: issuedAtMs + 30_000,
+      topic: 'chat', to: null, body: { kind: 'clear', text: '"hi"' },
+    }).bytes;
+  };
+  // The object relays the member's frames from its memory copy of the log's head
+  expect(await host.relaySignalFrame(logId, frame(1), null)).toMatchObject({ seq: expect.any(Number) });
+  // A Worker whose notices to the page object never arrive
+  const lost = new Set<string>();
+  const real = env.TENDRIL;
+  const e = {
+    ...env,
+    TENDRIL: {
+      idFromName: (name: string) => real.idFromName(name),
+      get: (id: DurableObjectId) => {
+        const stub = real.get(id);
+        return {
+          fetch: (input: string, init?: RequestInit) => {
+            const path = new URL(input).pathname;
+            if (path === '/log/log-changed' || path === '/log/push-signal') {
+              lost.add(path);
+              return Promise.resolve(new Response(null, { status: 503 }));
+            }
+            return stub.fetch(input, init);
+          },
+        };
+      },
+    },
+  } as unknown as Env;
+  const lossy = connectLogService(`${h.page_url}_tendril/log`, { webSocket: false, fetch: (url, init) => route(new Request(url, init), e) });
+  const removal = createAuthorityFact({ logId, author: owner, authorTimeMs: Date.now(), assertions: [{ relation: 'revoke_device', principalHex: member.publicKeyHex }] });
+  expect((await lossy.submitAuthorityFact(logId, removal)).ok).toBe(true);
+  // The Worker sends the object nothing for it (no listener holds a socket here)
+  expect([...lost]).toEqual([]);
+  // The next relay call names the committed authority: the object reads the head again first
+  await expect(host.relaySignalFrame(logId, frame(2), null)).rejects.toThrow(/SIGNAL_UNAUTHORIZED/u);
+}, 60_000);
+
 it('keeps a write dated too far ahead queued with a retry time instead of storing it', async () => {
   const h = await create(),
     owner = createLogIdentity({ accountId: h.account! });
@@ -371,9 +421,42 @@ it('anchors a page log by default as its only signer, debounced on the page obje
   });
   expect(anchors.every((a) => a.signer === anchorKeyHex)).toBe(true);
   expect(anchors.flatMap((a) => a.covers.map((c) => c[0]))).toContain((await host.pullAfter(logId, 'authority', '')).entries.at(-1)!.factId);
-  // Debounced: within the anchor interval nothing more is signed, and the closing run waits for the slack
+  // Debounced: within the anchor interval nothing more is signed; the next run is an interval on
+  // (writes an isolate did not report), and the closing run waits for the window to pass
   expect(await inDO(h.id, (t) => runPageAnchorDuty(t))).toBe(0);
-  expect((await inDO(h.id, (t) => anchorDutyDue(t)))!).toBeGreaterThan(Date.now() + 9 * 60_000);
+  const next = (await inDO(h.id, (t) => anchorDutyDue(t)))!;
+  expect(next).toBeGreaterThan(Date.now());
+  expect(next).toBeLessThanOrEqual(Date.now() + 60_000);
+});
+
+it('signs the closing statement once the window behind the last write passes, then owes nothing until the next write', async () => {
+  const h = await create(),
+    owner = createLogIdentity({ accountId: h.account! });
+  const host = connectLogService(`${h.page_url}_tendril/log`, { fetch: req, webSocket: false });
+  const { anchorKeyHex } = await host.info();
+  const domains = [{ domain: 'feed', label: 'public' as const, isDefaultDomain: true, topics: ['feed'] }];
+  const slackMs = 1_500;
+  const { logId } = await createLog(host, { creator: owner, domains, settlement: notaryPolicy(anchorKeyHex, { intervalMs: 200, slackMs }) });
+  const writtenAt = Date.now();
+  const fact = createAuthorityFact({ logId, author: owner, authorTimeMs: writtenAt, assertions: [{ relation: 'open_roles', roles: ['reader'] }] });
+  expect((await host.submitAuthorityFact(logId, fact)).ok).toBe(true);
+  const last = (await host.pullAfter(logId, 'authority', '')).entries.at(-1)!.factId;
+  const statements = async () => (await host.anchorsAfter(logId, 'authority', '')).anchors;
+  // A run lists the write
+  await vi.waitFor(async () => {
+    await inDO(h.id, (t) => runPageAnchorDuty(t));
+    expect((await statements()).flatMap((a) => a.covers.map((c) => c[0]))).toContain(last);
+  }, { timeout: 10_000, interval: 100 });
+  // Nothing more is written; the object's next runs bring the closing statement once the window passes
+  await vi.waitFor(async () => {
+    await inDO(h.id, (t) => runPageAnchorDuty(t));
+    expect((await statements()).some((a) => a.covers.length === 0 && a.atMs >= writtenAt + slackMs)).toBe(true);
+  }, { timeout: 15_000, interval: 250 });
+  // ...and then it owes nothing: no alarm until the next write
+  await vi.waitFor(async () => {
+    await inDO(h.id, (t) => runPageAnchorDuty(t));
+    expect(await inDO(h.id, (t) => anchorDutyDue(t))).toBeNull();
+  }, { timeout: 10_000, interval: 250 });
 });
 
 it('signs nothing for a page log its owners anchor, and refuses to be named its signer there', async () => {
