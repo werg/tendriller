@@ -119,11 +119,15 @@ From the conformance audit (2026-12-13). Each item goes or is replaced by the pr
 
 ## Decided: no background services for the room
 
-The desktop's `agent.mjs` (`tendril agent run`: process driver, HTTP egress gateway, compute
-provider, Rust build server), the extra process schedulers and the compute runners that execute
-other people's steps go (owner, 2026-12-13). Every browser runs and attests its own operations.
-Programs inside the OS lose internet access until egress has a peer-to-peer design. AI agents
-taking part through Room Chat or MCP are unaffected.
+The desktop's `agent.mjs` (`tendril agent run`: process driver, compute provider, Rust build
+server), the extra process schedulers and the compute runners that execute other people's steps go
+(owner, 2026-12-13). Every browser runs and attests its own operations. AI agents taking part
+through Room Chat or MCP are unaffected.
+
+Internet access stays, in the browser: the tab of the person whose process asks releases the
+request with its own `fetch`, after a per-origin prompt, and records a signed receipt so every
+replica replays the same response. A browser only reaches origins that allow cross-origin requests;
+a refused request ends the wait with an error.
 
 ## Verification
 
