@@ -210,8 +210,8 @@ test('followCall attributes per-person transcripts, detects @handle addressing, 
   assert.deepEqual(connects, [aliceKey]);
 
   // The agent's own presence echo is not a participant; Leave removes a participant at once.
-  await bus.createPort(agentKey).send(callSignalTopics.presence, { callId: 'main', kind: 'agent', handle: 'scribe', joined: true });
-  await bobPort.send(callSignalTopics.presence, { callId: 'main', kind: 'human', joined: false, mode: 'left' });
+  await bus.createPort(agentKey).send(callSignalTopics.presence, { callId: 'main', everyMs: 5_000, kind: 'agent', handle: 'scribe', joined: true });
+  await bobPort.send(callSignalTopics.presence, { callId: 'main', everyMs: 5_000, kind: 'human', joined: false, mode: 'left' });
   await new Promise(r => setTimeout(r, 10));
   assert.deepEqual(call.participants().map(p => p.displayName), ['Alice']);
 
@@ -225,7 +225,7 @@ test('followCall in transcript mode asks for no links and needs no direct peers'
   const stop = new AbortController();
   const agentKey = '3'.repeat(3904), aliceKey = '1'.repeat(3904);
   const call = followCall({ identity: { publicKey: agentKey }, signal: stop.signal, status: { connectedPeers: 1 }, onStatus: () => () => {}, signals: bus.createPort(agentKey) }, { handle: 'scribe' });
-  await bus.createPort(aliceKey).send(callSignalTopics.presence, { callId: 'main', kind: 'human', mode: 'av', joined: true, direct: true });
+  await bus.createPort(aliceKey).send(callSignalTopics.presence, { callId: 'main', everyMs: 5_000, kind: 'human', mode: 'av', joined: true, direct: true });
   await new Promise(r => setTimeout(r, 20));
   assert.deepEqual(call.directPeers(), []);
   assert.throws(() => call.openDataStream(aliceKey, 'app:x'), /PEER_DIRECT_STREAM_UNAVAILABLE/);
@@ -295,7 +295,7 @@ test('createMediaRoom gates agent audio on explicit approval and fans out custom
 
     // Agent announces mode: 'audio' -> room asks for consent and does NOT send audio yet.
     await bus.createPort(agentKey).send(callSignalTopics.presence, {
-      callId: 'main', kind: 'agent', handle: 'coach', mode: 'audio', joined: true,
+      callId: 'main', everyMs: 5_000, kind: 'agent', handle: 'coach', mode: 'audio', joined: true,
     });
     await new Promise(r => setTimeout(r, 20));
     assert.equal(audioRequests.length, 1);
@@ -359,10 +359,9 @@ test('presence roster: own echo is never a participant, Leave is immediate, sile
   // ...unless he heartbeats again over another link.
   roster.apply(frame(bob, { displayName: 'Bob' }, 3, 's-bob-2'));
   assert.deepEqual(roster.current().map(item => item.displayName), ['Bob']);
-  // Legacy senders (no everyMs) keep the old 45 s window.
-  roster.apply({ authorId: carol, topic: 'call/presence', payload: { callId: 'main', joined: true, displayName: 'Carol' } });
-  clock += 44_999;
-  assert.ok(roster.current().some(item => item.displayName === 'Carol'));
+  // A frame that does not say how often its sender repeats is malformed.
+  assert.equal(roster.apply({ authorId: carol, topic: 'call/presence', payload: { callId: 'main', joined: true, displayName: 'Carol' } }).accepted, false);
+  assert.ok(!roster.current().some(item => item.displayName === 'Carol'));
 });
 
 function fakeTrack(kind) {
@@ -450,7 +449,7 @@ test('createMediaRoom: own presence never becomes a remote tile, Leave leaves th
     screen.muted = true; screen.emit('mute');
 
     // Bob leaves: gone from the grid at once, and no longer sent our camera and microphone.
-    await bobPort.send(callSignalTopics.presence, { callId: 'main', kind: 'human', joined: false, mode: 'left' });
+    await bobPort.send(callSignalTopics.presence, { callId: 'main', everyMs: 5_000, kind: 'human', joined: false, mode: 'left' });
     await new Promise(r => setTimeout(r, 10));
     assert.deepEqual(room.snapshot().participants, []);
     assert.equal(second.removed.length, 2);
@@ -459,7 +458,7 @@ test('createMediaRoom: own presence never becomes a remote tile, Leave leaves th
     const carol = '3'.repeat(3904), carolLink = fakePeer(carol, 'c3'); carolLink.media.owner = carolLink;
     current.set(carol, carolLink); emit('connected', carolLink);
     assert.equal(carolLink.added.length, 0);
-    await bus.createPort(carol).send(callSignalTopics.presence, { callId: 'main', kind: 'human', mode: 'av', joined: true });
+    await bus.createPort(carol).send(callSignalTopics.presence, { callId: 'main', everyMs: 5_000, kind: 'human', mode: 'av', joined: true });
     await new Promise(r => setTimeout(r, 10));
     assert.equal(carolLink.added.length, 2);
     await room.dispose();
@@ -497,9 +496,9 @@ test('createMediaRoom names speakers by the page members, and a member without a
 
     // What a presence claims is no label: Bob is a member without a name, Carol no member at all,
     // the agent goes by its handle.
-    await bus.createPort(bob).send(callSignalTopics.presence, { callId: 'main', kind: 'human', mode: 'av', displayName: 'Not Bob', joined: true });
-    await bus.createPort(carol).send(callSignalTopics.presence, { callId: 'main', kind: 'human', mode: 'av', joined: true });
-    await bus.createPort(coach).send(callSignalTopics.presence, { callId: 'main', kind: 'agent', handle: 'coach', mode: 'transcript', joined: true });
+    await bus.createPort(bob).send(callSignalTopics.presence, { callId: 'main', everyMs: 5_000, kind: 'human', mode: 'av', displayName: 'Not Bob', joined: true });
+    await bus.createPort(carol).send(callSignalTopics.presence, { callId: 'main', everyMs: 5_000, kind: 'human', mode: 'av', joined: true });
+    await bus.createPort(coach).send(callSignalTopics.presence, { callId: 'main', everyMs: 5_000, kind: 'agent', handle: 'coach', mode: 'transcript', joined: true });
     await bus.createPort(bob).send(callSignalTopics.final, { callId: 'main', utteranceId: 'live-1', seq: 1, text: 'Hello', startedAtMs: 20, endedAtMs: 30 });
     await new Promise(r => setTimeout(r, 20));
     const labels = () => Object.fromEntries(room.snapshot().participants.map(p => [p.peerId, p.displayName]));
@@ -582,15 +581,15 @@ test('createMediaRoom asks for a direct link to each participant it sends media 
       transport: { peers: () => [], getPeer: () => undefined, onPeer: () => () => {}, connect: async peerId => { connects.push(peerId); throw Object.assign(Error('timed out'), { code: 'APPLICATION_WORKER_CONNECTION_TIMEOUT' }); } },
       transcription: 'off', allowSyntheticGesture: true, agentAudio: 'ask' });
     // Before joining, nobody is asked
-    await bus.createPort(bob).send(callSignalTopics.presence, { callId: 'main', kind: 'human', mode: 'av', joined: true, direct: true });
+    await bus.createPort(bob).send(callSignalTopics.presence, { callId: 'main', everyMs: 5_000, kind: 'human', mode: 'av', joined: true, direct: true });
     await new Promise(r => setTimeout(r, 1_200));
     assert.deepEqual(connects, []);
     await room.join({ isTrusted: true }, { video: false });
     // A participant whose browser cannot open direct connections, one in the lobby, and an agent
     // nobody approved are not asked
-    await bus.createPort(blocked).send(callSignalTopics.presence, { callId: 'main', kind: 'human', mode: 'av', joined: true, direct: false });
-    await bus.createPort(lobby).send(callSignalTopics.presence, { callId: 'main', kind: 'human', mode: 'lobby', joined: false, direct: true });
-    await bus.createPort(agent).send(callSignalTopics.presence, { callId: 'main', kind: 'agent', handle: 'coach', mode: 'audio', joined: true, direct: true });
+    await bus.createPort(blocked).send(callSignalTopics.presence, { callId: 'main', everyMs: 5_000, kind: 'human', mode: 'av', joined: true, direct: false });
+    await bus.createPort(lobby).send(callSignalTopics.presence, { callId: 'main', everyMs: 5_000, kind: 'human', mode: 'lobby', joined: false, direct: true });
+    await bus.createPort(agent).send(callSignalTopics.presence, { callId: 'main', everyMs: 5_000, kind: 'agent', handle: 'coach', mode: 'audio', joined: true, direct: true });
     await new Promise(r => setTimeout(r, 1_200));
     assert.deepEqual(connects, [bob], 'both sides ask, whatever their keys');
     assert.equal(room.snapshot().participants.find(p => p.peerId === bob).transportKind, 'relay');
@@ -629,7 +628,7 @@ test('createMediaRoom: a renegotiation Chronolog gave up on is counted, and a re
     const local = { id: 'a-local', getAudioTracks: () => [audio], getVideoTracks: () => [], getTracks: () => [audio] };
     Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { mediaDevices: { async getUserMedia() { return local; } } } });
     await room.join({ isTrusted: true }, { video: false });
-    await bus.createPort(bob).send(callSignalTopics.presence, { callId: 'main', kind: 'human', mode: 'av', joined: true, direct: true });
+    await bus.createPort(bob).send(callSignalTopics.presence, { callId: 'main', everyMs: 5_000, kind: 'human', mode: 'av', joined: true, direct: true });
     await new Promise(r => setTimeout(r, 20));
     const sent = peer.added.length;
     assert.ok(sent >= 1, 'Alice sends to Bob');
@@ -671,7 +670,7 @@ test('createMediaRoom asks a participant whose camera is on but whose video neve
       transcription: 'off', allowSyntheticGesture: true, resendAfterMs: 30 });
     await room.join({ isTrusted: true }, { video: false });
     // Bob's presence says his camera is on, but only his audio ever plays here.
-    await bus.createPort(bob).send(callSignalTopics.presence, { callId: 'main', kind: 'human', mode: 'av', joined: true, direct: true, cameraOn: true });
+    await bus.createPort(bob).send(callSignalTopics.presence, { callId: 'main', everyMs: 5_000, kind: 'human', mode: 'av', joined: true, direct: true, cameraOn: true });
     const heard = fakeTrack('audio'); peer.deliver(heard);
     await new Promise(r => setTimeout(r, 2_300));
     assert.equal(requests.filter(f => f.payload.to === bob).length, 1, 'one resend request, then the rate limit');
