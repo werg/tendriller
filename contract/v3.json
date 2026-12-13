@@ -226,6 +226,9 @@
         "publicRead": {
           "type": "boolean"
         },
+        "publicWrite": {
+          "type": "boolean"
+        },
         "keepParentWriters": {
           "type": "boolean"
         },
