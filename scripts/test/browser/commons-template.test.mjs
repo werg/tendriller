@@ -200,7 +200,8 @@ test('Commons multi-user E2E: signed-out gating, owner home/wall/local-branch, g
     await ownerTab.locator('#post-text').fill('First wall message');
     await ownerTab.locator('#post-button').click();
     await ownerTab.locator('#wall li', { hasText: 'First wall message' }).waitFor({ timeout: 30_000 });
-    assert.equal(await ownerTab.locator('#post-text').inputValue(), '');
+    // The wall can render the post (a change notice) just before the command's own outcome clears the draft
+    await ownerTab.waitForFunction(() => document.getElementById('post-text')?.value === '', null, { timeout: 15_000 });
 
     await ownerTab.locator('#post-text').fill('Too fast draft kept');
     await ownerTab.locator('#post-button').click();
