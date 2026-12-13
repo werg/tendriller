@@ -63,6 +63,7 @@ writeFileSync(join(engine, 'package.json'), JSON.stringify({
     './page-lifecycle-schema': './migrations/0011_page_lifecycle.sql',
     './do-quotas-and-d1-offload-schema': './migrations/0031_do_quotas_and_d1_offload.sql',
     './stateless-notary-log-schema': './migrations/0032_stateless_notary_log.sql',
+    './turn-metering-schema': './migrations/0033_turn_metering.sql',
     './testing': { types: './testing.d.mts', import: './testing.mjs' }, './testing-ratelimits': './testing-ratelimits.json', './provenance': './provenance.json',
     './authority-provenance': './authority-provenance.json' },
   files: ['worker.mjs', ...wasmAssets, 'wasm-assets.json', 'index.d.mts', 'migrations', 'testing.mjs', 'testing.d.mts', 'testing-ratelimits.json', 'provenance.json', 'authority-provenance.json', 'authority-inputs.json'], peerDependencies: { '@tendriller/core': CORE_RELEASE },
