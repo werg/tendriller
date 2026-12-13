@@ -1,17 +1,12 @@
-import { testPeerId } from './helpers';
 import { expect, it } from 'vitest';
-import { PEER_RELAY_PROTOCOL } from '../../contract/relay.mjs';
 import { advance, api, create, inDO } from './helpers';
 import { DAY } from '../src/limits';
 
 it('leaves failed maintenance to the alarm retry and reconciles pending deadlines after recovery', async () => {
   const page = await create({ listener: false });
-  const query = new URLSearchParams({ channel: 'alarm-recovery', peerId: testPeerId('left'), remotePeerId: testPeerId('right'), lane: 'reliable' });
-  const response = await api(page, 'GET', `peers/relay?${query}`, undefined,
-    { Upgrade: 'websocket', 'Sec-WebSocket-Protocol': PEER_RELAY_PROTOCOL });
-  expect(response.status).toBe(101);
-  const socket = response.webSocket!; socket.accept();
-  try {
+  const procDue = Date.now() + 120_000;
+  expect((await api(page, 'POST', 'proc-deadline', { nextDeadlineMs: procDue })).status).toBe(200);
+  {
     await inDO(page.id, async t => {
       const due = t.now() - 1000;
       t.db.set('next_cleanup', due);
@@ -35,12 +30,12 @@ it('leaves failed maintenance to the alarm retry and reconciles pending deadline
         t.reconcileStorage = reconcile;
         await t.alarm();
         expect(t.db.get('next_cleanup', 0)).toBeGreaterThan(t.now());
-        const pending = t.ctx.getWebSockets('peer-relay')[0].deserializeAttachment().expiresAt - t.skew;
+        const pending = procDue - t.skew;
         expect(writes).toEqual([pending]);
         expect(await t.ctx.storage.getAlarm()).toBe(pending);
       } finally { t.ctx.storage.setAlarm = setAlarm; t.reconcileStorage = reconcile; }
     });
-  } finally { socket.close(); }
+  }
 });
 
 it.each(['account deletion', 'admission release'] as const)('does not suppress alarm retry if %s fails during destruction', async failure => {

@@ -209,13 +209,12 @@ test("reloading pinned A online cannot rewind the latest publication for a new o
   assert.match(await (await sw.request(a.publication.base + "index.html", "a", true)).text(), /<h1>1<\/h1>/);
 });
 
-test("a saved release opens immediately and its navigation refreshes resident introductions for the next launch", async () => {
+test("a saved release opens immediately and its navigation refreshes the saved document for the next launch", async () => {
   const a = release("1"), documentPath = "index.html", url = a.publication.base + documentPath;
-  const page = endpoint => `<!doctype html><script>window.__TENDRIL__=${JSON.stringify({
+  const page = revision => `<!doctype html><script>window.__TENDRIL__=${JSON.stringify({
     publication: a.publication, documentPath, application: { id: "peer-history" },
-    peerBootstrap: { version: 2, endpoints: [{ url: endpoint }] },
-  })};</script><h1>Peer application</h1>`;
-  let html = page("https://original.example/introduce");
+  })};</script><h1>Peer application</h1><p>${revision}</p>`;
+  let html = page("original");
   const headers = { "X-Tendril-Publication": "1", "Cache-Control": "private, no-cache", "Content-Type": "text/html" };
   a.resources.set(url, () => new Response(html, { headers }));
   const net = network(a), sw = await worker(net);
@@ -223,7 +222,7 @@ test("a saved release opens immediately and its navigation refreshes resident in
   const cache = await sw.caches.open(cacheName("1"));
   assert.equal(await (await cache.match(url)).text(), html);
   const previous = html;
-  html = page("https://replacement.example/introduce");
+  html = page("replacement");
   const before = net.calls.length;
   assert.equal(await (await sw.request(url, "a", true)).text(), previous, "stale-while-revalidate: the saved document opens first");
   assert.deepEqual(net.calls.slice(before), [url], "refresh reuses navigation without discovery or asset fetches");

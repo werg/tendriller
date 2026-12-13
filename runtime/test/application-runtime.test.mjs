@@ -88,7 +88,6 @@ function environment({ defaultEntry = false } = {}) {
   };
   const configuration = { id: 'page', base: '/page/', version: 1, documentPath: 'app.html', publication,
     application: { id: '12'.repeat(32) },
-    peerBootstrap: { version: 2, endpoints: [{ url: 'https://resident.example/introduce' }] },
     features: { shared_by: 'Fixture', speech: null } };
   let api;
   if (defaultEntry) {
@@ -110,8 +109,7 @@ function environment({ defaultEntry = false } = {}) {
 
 test('the application runtime operates with no host connection, host outbox, background fetch or diagnostics', async () => {
   const env = environment();
-  assert.deepEqual(plain(env.api.host.peers.initialBootstrap), { version: 2, endpoints: [{ url: 'https://resident.example/introduce' }] });
-  assert.throws(() => { env.api.host.peers.initialBootstrap.endpoints[0].url = 'https://elsewhere.example/'; }, TypeError);
+  assert.equal('peers' in env.api.host, false);
   assert.equal('kind' in env.api, false);
   const installed = backend(); env.api.application.install(installed);
   assert.equal(await env.api.application.ready(), installed); await flush();
@@ -265,7 +263,7 @@ test('application runtime exposes only supported services and leaves authority t
   assert.equal('device' in env.api, false);
   assert.equal('deviceHeaders' in env.api.host, false);
   assert.equal('manual' in env.api.ready, false);
-  for (const name of ['peers', 'request']) assert.ok(env.api.host[name], name);
+  assert.ok(env.api.host.request); assert.equal('peers' in env.api.host, false);
   assert.equal(Object.isFrozen(env.api), true); assert.equal(Object.isFrozen(env.api.host), true);
   await env.advance();
   assert.equal(env.calls.fetch.length, 0); assert.equal(env.calls.sockets, 0); assert.equal(env.calls.stores, 0);

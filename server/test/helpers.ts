@@ -62,14 +62,6 @@ export function testWrapKey(): string {
   return bytesToHex(pair.publicKey);
 }
 
-/** Full-size opaque routing identities deliberately differ only near their tails. */
-export function testPeerId(label: string): string {
-  if (/^[0-9a-f]{3904}$/.test(label)) return label;
-  const suffix = Array.from(new TextEncoder().encode(label), byte => byte.toString(16).padStart(2, '0')).join('');
-  if (!suffix.length || suffix.length > 3904) throw new Error('Invalid test peer label');
-  return suffix.padStart(3904, '0');
-}
-
 /** The host's base64url form of a Chronolog hex public key. */
 export function base64urlKey(hex: string): string {
   return btoa(String.fromCharCode(...hex.match(/../g)!.map(byte => parseInt(byte, 16)))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");

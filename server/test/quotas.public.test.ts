@@ -1,12 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { env } from "cloudflare:workers";
-import { createPeerRelay } from "../../contract/peers.mjs";
-import { applyPlanToAccount, getAccountEntitlements, recordAccountUsage } from "../src/billing/entitlements";
+import { applyPlanToAccount, getAccountEntitlements } from "../src/billing/entitlements";
 import { PLANS } from "../src/billing/plans";
 import { registerAccountAgent } from "../src/agents";
 import { HOUR } from "../src/limits";
-import { api, create, inDO, ownerHeaders, req, stub, testPeerId, testPublicKey, testWrapKey } from "./helpers";
-import { createTestPage } from "./public-fixture";
+import { create, inDO, req, stub, testPublicKey, testWrapKey } from "./helpers";
 
 describe("Per-tier quotas, cost guardrails, and coalesced metering", () => {
   it("enforces Free agent cap (5) with structured quota_exceeded error and unlocks more on Pro", async () => {
@@ -91,60 +89,6 @@ describe("Per-tier quotas, cost guardrails, and coalesced metering", () => {
     expect(html).toContain("Manage pages");
     expect(html).toContain("/dashboard/billing");
     expect(html).toContain("/self-host");
-  });
-
-  it("enforces coalesced relay metering and monthly relay duration cap", async () => {
-    const page = await createTestPage();
-    const { id } = await (await page.api("GET", "")).json() as { id: string };
-    const ownerAccount = await inDO(id, t => t.db.get<string | null>("owner_account", null));
-    expect(ownerAccount).toBeTruthy();
-
-    const left = testPeerId("meter-left");
-    const right = testPeerId("meter-right");
-    const a = createPeerRelay({
-      reliable: page.relaySocket("meter-chan", left, right, "reliable"),
-      live: page.relaySocket("meter-chan", left, right, "live"),
-    }, { peerId: left, remotePeerId: right });
-    const b = createPeerRelay({
-      reliable: page.ownerRelaySocket("meter-chan", right, left, "reliable"),
-      live: page.ownerRelaySocket("meter-chan", right, left, "live"),
-    }, { peerId: right, remotePeerId: left });
-
-    let got = 0;
-    b.reliable.addEventListener("message", () => { got++; });
-    await Promise.all([a.ready, b.ready]);
-    a.reliable.send(new Uint8Array(1024));
-    await expect.poll(() => got).toBe(1);
-    a.close();
-    b.close();
-
-    // Closing flushes coalesced relay bytes & active ms into D1 usage_periods
-    await expect.poll(async () => {
-      const ent = await getAccountEntitlements(env, ownerAccount!);
-      return ent.usage.relayBytes;
-    }).toBeGreaterThanOrEqual(1024);
-
-    // Exhaust Free monthly relay allowance (5 hrs) -> next pairing gets 429 quota_exceeded
-    const h2 = await create();
-    await recordAccountUsage(env, h2.account!, { relayMs: 5 * HOUR });
-    const relayHeaders = { Upgrade: "websocket", "Sec-WebSocket-Protocol": "tendriller.relay.v1" };
-    const open = (channel: string, peerId: string, remotePeerId: string, lane: string) =>
-      api(h2, "GET", `peers/relay?${new URLSearchParams({ channel, peerId, remotePeerId, lane })}`, undefined, relayHeaders);
-    const r1 = await open("over-cap", left, right, "reliable");
-    const r2 = await open("over-cap", left, right, "live");
-    const r3 = await req(`${h2.page_url}_tendril/peers/relay?${new URLSearchParams({ channel: "over-cap", peerId: right, remotePeerId: left, lane: "reliable" })}`, {
-      headers: { ...ownerHeaders(h2.page_url), ...relayHeaders },
-    });
-    expect(r1.status).toBe(101); r1.webSocket!.accept();
-    expect(r2.status).toBe(101); r2.webSocket!.accept();
-    expect(r3.status).toBe(101); r3.webSocket!.accept();
-    const r4 = await req(`${h2.page_url}_tendril/peers/relay?${new URLSearchParams({ channel: "over-cap", peerId: right, remotePeerId: left, lane: "live" })}`, {
-      headers: { ...ownerHeaders(h2.page_url), ...relayHeaders },
-    });
-    expect(r4.status).toBe(429);
-    const errBody = await r4.json() as { error: Record<string, unknown> };
-    expect(errBody.error).toMatchObject({ code: "quota_exceeded", quota: "relay_duration", plan: "free" });
-    r1.webSocket!.close(); r2.webSocket!.close(); r3.webSocket!.close();
   });
 
   it("enforces mcp_store byte cap on blind envelope sync", async () => {

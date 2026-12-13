@@ -11,7 +11,6 @@ import { HttpError, json, readJson } from './http';
 import { sha256Hex } from './ids';
 import { notifyPublicationWatchers } from './publication-watch';
 import { setVersionTreeRoot } from './release-tree';
-import { notifyDiscoveryWatchers } from './discovery';
 import { RESOURCE_LIMITS } from '../../contract/limits.mjs';
 import type { Tendril } from './tendril';
 
@@ -186,7 +185,6 @@ export async function servePageLogReleases(
   if (waiting.length === 0) t.db.del(RELEASES_DIRTY);
   if (served > 0 || moved) {
     notifyPublicationWatchers(t);
-    notifyDiscoveryWatchers(t, 'c');
   }
   return { served, waiting };
 }
@@ -220,7 +218,6 @@ export async function handleBootstrapRelease(t: Tendril, req: Request, by: strin
   const version = await serveRelease(t, branch, release, by, branch === DEFAULT_BRANCH, BOOTSTRAP_KEY(branch));
   if (version === null) throw new HttpError(409, 'release_content_missing', 'Upload every file (log/assets) before the release');
   notifyPublicationWatchers(t);
-  notifyDiscoveryWatchers(t, 'c');
   return json({ branch, treeRoot: release.treeRoot, version, served: true });
 }
 

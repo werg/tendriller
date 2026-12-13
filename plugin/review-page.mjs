@@ -40,7 +40,7 @@ async function connect() {
     window.tendril.application.install(createApplicationBackend(session));
     devices = mountDevices({ root: $('#devices'), session, pageUrl: configuration.page_url, storage });
     // Page options → An agent offers explicit owner opt-in for each linked OAuth client; nothing connects automatically.
-    hostedMcp = enableHostedMcp({ runtime: window.tendril, session, peers: window.tendril.host.peers, label: 'Review checklist' });
+    hostedMcp = enableHostedMcp({ runtime: window.tendril, session, label: 'Review checklist' });
     live = createLiveView(session, deriveChecklist, { onError: error => { $('#view-error').hidden = false; $('#view-error').textContent = `View not current: ${error.message}. The last snapshot is retained.`; } });
     live.subscribe(snapshot => { items = snapshot.value; $('#view-error').hidden = true; render(); });
     try { await live.ready({ timeoutMs: 30_000 }); } catch { /* The error callback reports it; local authoring stays independent. */ }
