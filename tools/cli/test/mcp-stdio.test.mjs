@@ -132,6 +132,35 @@ test('observation tools call the page owner\'s observations and outbox, and deli
   assert.deepEqual(calls[5][1], [{ name: 'poll', source, topic: 'poll', query: { kind: 'tally' }, page: 'https://poll.test' }]);
 });
 
+test('proof and consent tools attach a bundle, declare consent and deliver the proof certificate', async () => {
+  const calls = [];
+  const program = { profile: { kind: 'signed-updates' }, output: { kind: 'count' } };
+  const owned = { session: { extensions: { call: async (method, args) => {
+    calls.push([method, args]);
+    if (method === 'observations.attachProof') return { source: 'a'.repeat(64), evidence: 'page-proof', result: { present: true, value: 2 } };
+    if (method === 'observations.consent') return { name: args[0], to: args[1] };
+    return { ok: true };
+  } } } };
+  await mcp(owned, call('page_observation_export', { name: 'tally', topic: 'ballots', program }));
+  const consent = await mcp(owned, call('page_observation_consent', { name: 'tally', to: '*' }));
+  assert.deepEqual(consent.result.structuredContent, { page: 'notes', consent: { name: 'tally', to: '*' } });
+  const proved = await mcp(owned, call('page_observation_prove', { name: 'tally', bundle: '{"format":"chronolog-page-proof-bundle/v1"}', to: 'self' }));
+  assert.equal(proved.result.structuredContent.verdict.evidence, 'page-proof');
+  await mcp(owned, call('page_observation_consent', { name: 'tally', withdraw: true }));
+  assert.deepEqual(calls, [
+    ['observations.defineExport', [{ name: 'tally', topic: 'ballots', projection: { kind: 'page-sequence', program } }]],
+    ['observations.consent', ['tally', '*']],
+    ['observations.attachProof', ['tally', '{"format":"chronolog-page-proof-bundle/v1"}']],
+    ['outbox.send', ['tally', 'self', { evidence: 'proof' }]],
+    ['observations.withdrawConsent', ['tally']],
+  ]);
+  // Without a bundle, proving needs Chronolog's prover; the witnesses are never read without one
+  delete process.env.CHRONOLOG_PAGE_PROVER;
+  const refused = await mcp(owned, call('page_observation_prove', { name: 'tally' }));
+  assert.match(JSON.stringify(refused), /prove-page-observation/);
+  assert.equal(calls.length, 5);
+});
+
 test('page_access reads and sets who reads and writes without an invite', async () => {
   const calls = [];
   const owned = { session: { extensions: { call: async (method, args) => {
