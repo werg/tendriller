@@ -20,9 +20,17 @@
 // fail on scheduling noise). Add or refresh only them, keeping every other budget:
 //   node scripts/bench/gate.mjs --result <large-baseline.json> --write-budgets --scenarios large,large-warm,large-phone,large-phone-warm
 // Exit 1 when an enforced budget is exceeded or a scenario is missing; the report goes to stdout.
+// Peer mesh results (`node scripts/bench/mesh.mjs`, format tendriller-bench-mesh-v1) are gated
+// against `budgets.mesh` per member count: link shortfalls, missed deliveries, host requests per
+// write and per member-minute, sockets per member and the modelled USD per page-month are
+// enforced; formation, write, signal and presence times only with --enforce-times.
+// Every result is also checked by the finality-wait guard (finality-guard.mjs, `finalityWaits`):
+// a new `.finalized(` call in shipped code fails.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import { checkFinality } from './finality-guard.mjs';
 
 // cold-agent: a fresh device whose only online member is the agent program (no owner browser as a
 // peer). A staging regression once left such devices waiting ~16 s for admission and without data
@@ -125,6 +133,67 @@ export function check(result, budgets, { enforceTimes = false } = {}) {
   return rows;
 }
 
+/** The gated numbers of one member count of a mesh result: `counts` (always enforced) and `times`. */
+export function meshMetrics(entry) {
+  const counts = {
+    'formation.membersShort': entry.formation?.membersShort,
+    'write.missed': entry.write?.missed,
+    'signal.missed': entry.signal?.missed,
+    'presence.missed': entry.presence?.missed,
+    'write.hostRequestsPerWrite': entry.write?.hostRequestsPerWrite,
+    'writeLinksOnly.missed': entry.writeLinksOnly?.missed,
+    'idle.requestsPerMemberMinute': entry.idle?.requestsPerMemberMinute,
+    'idle.socketsPerMember': entry.idle?.socketsPerMember,
+    'idle.usdPerPageMonth': entry.idle?.usdPerPageMonth,
+    'active.requestsPerMemberMinute': entry.active?.requestsPerMemberMinute,
+    'active.usdPerPageMonth': entry.active?.usdPerPageMonth,
+  };
+  const times = {
+    'formation.allExpectedLinksMs': entry.formation?.allExpectedLinksMs,
+    'join.firstLinkMs.median': entry.join?.firstLinkMs?.median,
+    'write.remoteMs.p90': entry.write?.remoteMs?.p90,
+    'writeLinksOnly.remoteMs.p90': entry.writeLinksOnly?.remoteMs?.p90,
+    'signal.ms.median': entry.signal?.ms?.median,
+    'presence.ms.median': entry.presence?.ms?.median,
+  };
+  const known = values => Object.fromEntries(Object.entries(values).filter(([, value]) => Number.isFinite(value)));
+  return { counts: known(counts), times: known(times) };
+}
+
+/** Mesh budgets from a baseline mesh result: rates and costs at 1.5x (+ a small floor), misses and shortfalls at 0, times at 2x. */
+export function meshBudgetsFrom(result) {
+  const sizes = {};
+  for (const [size, entry] of Object.entries(result.sizes ?? {})) {
+    const { counts, times } = meshMetrics(entry);
+    sizes[size] = {
+      counts: Object.fromEntries(Object.entries(counts).map(([key, value]) => [key,
+        /missed|membersShort/.test(key) ? 0 : /usd/.test(key) ? Math.round(Math.max(value * 1.5, value + 0.01) * 1e4) / 1e4 : Math.round(Math.max(value * 1.5, value + 1) * 100) / 100])),
+      times: Object.fromEntries(Object.entries(times).map(([key, value]) => [key, Math.round(Math.max(value * 2, value + 1000))])),
+    };
+  }
+  return { measuredOn: { gitHead: result.environment?.build?.source ?? null, noLinks: result.options?.noLinks ?? false, loadAverageAtStart: result.environment?.loadAverageAtStart }, sizes };
+}
+
+/** Rows for a mesh result against `budgets.mesh`. */
+export function checkMesh(result, budgets, { enforceTimes = false } = {}) {
+  const rows = [];
+  if (result.error) rows.push({ scenario: 'mesh', kind: 'scenario', metric: 'completed', value: false, budget: true, ok: false, enforced: true });
+  for (const [size, budget] of Object.entries(budgets.mesh?.sizes ?? {})) {
+    const entry = result.sizes?.[size];
+    if (!entry) { rows.push({ scenario: `mesh-${size}`, kind: 'scenario', metric: 'present', value: null, budget: null, ok: !result.options?.sizes || !result.options.sizes.includes(Number(size)), enforced: Boolean(result.options?.sizes?.includes(Number(size))) }); continue; }
+    const { counts, times } = meshMetrics(entry);
+    for (const [metric, limit] of Object.entries(budget.counts ?? {})) {
+      const value = counts[metric] ?? null;
+      rows.push({ scenario: `mesh-${size}`, kind: 'count', metric, value, budget: limit, ok: value !== null && value <= limit, enforced: true });
+    }
+    for (const [metric, limit] of Object.entries(budget.times ?? {})) {
+      const value = times[metric] ?? null;
+      rows.push({ scenario: `mesh-${size}`, kind: 'time', metric, value, budget: limit, ok: value !== null && value <= limit, enforced: enforceTimes });
+    }
+  }
+  return rows;
+}
+
 /** Whether two large-page fixtures seed the same page (the number of measured runs may differ). */
 export function sameFixture(a, b) {
   if (!a || !b) return false;
@@ -147,7 +216,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   } });
   if (!values.result) throw Error('--result <bench.json> is required');
   const result = JSON.parse(readFileSync(values.result, 'utf8'));
-  if (values['write-budgets']) {
+  const mesh = result.format === 'tendriller-bench-mesh-v1';
+  if (mesh && values['write-budgets']) {
+    const budgets = existsSync(values.budgets) ? JSON.parse(readFileSync(values.budgets, 'utf8')) : {};
+    writeFileSync(values.budgets, JSON.stringify({ ...budgets, mesh: meshBudgetsFrom(result) }, null, 2) + '\n');
+    console.log(`perf gate: wrote mesh budgets to ${values.budgets}`);
+  } else if (values['write-budgets']) {
     // --scenarios: add or refresh only these, keeping the file's other budgets.
     const only = values.scenarios?.split(',').map(name => name.trim()).filter(Boolean);
     const fresh = budgetsFrom(result, only ? { scenarios: only } : {});
@@ -155,7 +229,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     writeFileSync(values.budgets, JSON.stringify(written, null, 2) + '\n');
     console.log(`perf gate: wrote budgets to ${values.budgets}`);
   } else {
-    const rows = check(result, JSON.parse(readFileSync(values.budgets, 'utf8')), { enforceTimes: values['enforce-times'] });
+    const budgets = JSON.parse(readFileSync(values.budgets, 'utf8'));
+    const rows = mesh ? checkMesh(result, budgets, { enforceTimes: values['enforce-times'] }) : check(result, budgets, { enforceTimes: values['enforce-times'] });
+    // The measured checkout's shipped code must not add a finality wait.
+    if (budgets.finalityWaits) rows.push(...checkFinality(resolve(result.environment?.measuredRoot ?? new URL('../..', import.meta.url).pathname), budgets).filter(row => !row.ok || row.kind === 'count'));
     const failed = rows.filter(row => !row.ok && row.enforced), over = rows.filter(row => !row.ok && !row.enforced);
     for (const row of rows.filter(row => row.kind !== 'counter'))
       console.log(`${row.ok ? 'ok  ' : row.enforced ? 'FAIL' : 'warn'} ${row.scenario.padEnd(12)} ${row.kind.padEnd(8)} ${row.metric.padEnd(48)} ${String(row.value).padStart(10)} / ${row.budget}`);
