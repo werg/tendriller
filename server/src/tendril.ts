@@ -44,7 +44,7 @@ import { sweepNotaryGarbage } from './log-r2-store';
 import { centralDue, deliverCentralIfDue } from './central-access';
 import { handleHomeDelegationInternal, nextFollowerDeadline, retryBehindFollowers } from "./home-delegation";
 import { handleGuardianInternal } from "./home-guardians";
-import { logWire, pushSignal, dropSignalHost, signalHostWarm, holdSignalLease, signalLeaseRenewAt, handleNotaryControl, refreshNotaryProjection, checkLogInvite, logBranchState, pageLogId, pageLogParanoid, sweepPageLogContent, closeLogSignalSocket, evictLogServiceHost, handleLogService, handleLogSignalMessage, handleOwnerLogProxy, isLogSignalSocket, anchorDutyDue, runPageAnchorDuty } from './log-service';
+import { logWire, pushSignal, noteAuthorityMark, signalHostWarm, holdSignalLease, signalLeaseRenewAt, handleNotaryControl, refreshNotaryProjection, checkLogInvite, logBranchState, pageLogId, pageLogParanoid, sweepPageLogContent, closeLogSignalSocket, evictLogServiceHost, handleLogService, handleLogSignalMessage, handleOwnerLogProxy, isLogSignalSocket, anchorDutyDue, runPageAnchorDuty } from './log-service';
 import { serveIconBlob } from './page-icon';
 import { isEmojiIcon } from './pwa';
 import { enforceOrgDepartureOnPage, matchingPageGroupRule } from './groups/org-groups';
@@ -194,14 +194,12 @@ export class Tendril extends DurableObject<Env> {
   }
 
   async fetch(req: Request): Promise<Response> {
+    // The Worker names the page log's authority it last committed (internal: clients' x-tendril-*
+    // headers are stripped): the relay reloads its copy of the log's head on a change
+    noteAuthorityMark(this, req.headers.get('x-tendril-authority'));
     if (new URL(req.url).pathname === '/log/push-signal' && req.method === 'POST') {
       const {logId,signal} = logWire.decode(await req.text()) as {logId:string;signal:Parameters<typeof pushSignal>[2]};
       await pushSignal(this,logId,signal);
-      return new Response(null,{status:204});
-    }
-    // The Worker committed an authority change: the relay reads the log's head again (log-service.ts)
-    if (new URL(req.url).pathname === '/log/log-changed' && req.method === 'POST' && req.headers.has('x-tendril-id')) {
-      dropSignalHost(this);
       return new Response(null,{status:204});
     }
     const timing = requestTiming(req);

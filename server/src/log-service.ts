@@ -160,8 +160,18 @@ const opening = new WeakSet<Tendril>();
 
 /** How long the relay host trusts its copy of the log's head before reading it again from R2. */
 const SIGNAL_HEAD_TTL_MS = 10 * 60_000;
-interface SignalHost { host: LogServiceHost; loadedAt: number; appended: WeakMap<Uint8Array, RelayedSignal> }
+interface SignalHost { host: LogServiceHost; loadedAt: number; mark: string | undefined; appended: WeakMap<Uint8Array, RelayedSignal> }
 const signalHosts = new WeakMap<Tendril, SignalHost>();
+/** The latest authority mark the Worker named (`relayAuthorityMark`): a relay host loaded under another is stale. */
+const authorityMarks = new WeakMap<Tendril, string>();
+
+/** A Worker request or notice named the authority it last committed. */
+export function noteAuthorityMark(tendril: Tendril, mark: string | null): void {
+  if (mark === null || mark === '' || authorityMarks.get(tendril) === mark) return;
+  authorityMarks.set(tendril, mark);
+  const held = signalHosts.get(tendril);
+  if (held !== undefined && held.mark !== mark) signalHosts.delete(tendril);
+}
 
 /**
  * A read-through copy of the R2 log store in the object's memory, for the relay's calls only: they
@@ -201,8 +211,9 @@ function heldSignalHost(tendril: Tendril): SignalHost | null {
 /**
  * The host behind `relaySignalFrame`, `readSignals` and signal sockets: Chronolog's service over a
  * memory copy of the log's head, so it checks frames, readers and listeners without a log
- * transaction. It reads R2 once per wake (or `SIGNAL_HEAD_TTL_MS`, or after the log's authority
- * changed: `dropSignalHost`), not once per frame. Accepted frames go to the page's ring.
+ * transaction. It reads R2 once per wake, not once per frame, and again after `SIGNAL_HEAD_TTL_MS`,
+ * when a Worker request names another authority mark (`noteAuthorityMark`), or when the object
+ * itself writes an authority change (`dropSignalHost`). Accepted frames go to the page's ring.
  */
 function signalHost(tendril: Tendril): SignalHost {
   const held = heldSignalHost(tendril);
@@ -216,7 +227,7 @@ function signalHost(tendril: Tendril): SignalHost {
     autoAnchor: false,
     suspendedAccount: (_logId, accountId) => isUngrantedAccount(tendril, accountId),
   });
-  const next: SignalHost = { host, loadedAt: tendril.now(), appended: new WeakMap() };
+  const next: SignalHost = { host, loadedAt: tendril.now(), mark: authorityMarks.get(tendril), appended: new WeakMap() };
   host.service.signalListener = (logId, signal) => {
     const item = signalRoom(tendril).append(signal);
     const frame = (signal.payload as { f?: unknown } | null)?.f;
@@ -232,7 +243,7 @@ export function signalHostWarm(tendril: Tendril): boolean {
   return heldSignalHost(tendril) !== null;
 }
 
-/** The log's authority changed: the relay reads the log's head again before it relays or pushes more. */
+/** The object wrote an authority change: the relay reads the log's head again before it relays or pushes more. */
 export function dropSignalHost(tendril: Tendril): void {
   signalHosts.delete(tendril);
 }
@@ -242,6 +253,7 @@ export function evictLogServiceHost(tendril: Tendril): void {
   hosts.delete(tendril);
   signalRooms.delete(tendril);
   signalHosts.delete(tendril);
+  authorityMarks.delete(tendril);
   opening.delete(tendril);
 }
 

@@ -324,6 +324,14 @@ interface PageIndex {
 const pageIndex = new TtlCache<PageIndex | null>(10_000, 0);
 const keyedLinks = new TtlCache<boolean>(10_000);
 export const invalidateNotaryPage = (tid: string) => pageIndex.delete(tid);
+/**
+ * The page log's authority version as the Worker last committed it (D1 `authority_mark`; '' before
+ * any change). The router sends it with each relay call to the page's object, which reloads its copy
+ * of the log's head when it differs, so a removed member is refused on its next call.
+ */
+export async function relayAuthorityMark(env: Env, tid: string): Promise<string> {
+  return (await env.ACCOUNTS.prepare('SELECT authority_mark FROM tendrils WHERE id=?').bind(tid).first<string | null>('authority_mark')) ?? '';
+}
 export async function setSignalLease(env: Env, tid: string, until: number | null) {
   await env.ACCOUNTS.prepare('UPDATE tendrils SET signal_listeners_until=? WHERE id=?').bind(until, tid).run();
   invalidateNotaryPage(tid);
@@ -341,7 +349,7 @@ export async function grantedNotaryAccounts(env: Env, tid: string) {
   const allowed = new Set(results.map((r) => r.id));
   return (_logId: string, id: string) => /^(?:agent|mcp):/.test(id) && !allowed.has(id);
 }
-const internalOnly = new Set(['push-signal', 'sync-authority', 'check-link', 'check-session', 'anchor-due', 'log-changed']);
+const internalOnly = new Set(['push-signal', 'sync-authority', 'check-link', 'check-session', 'anchor-due']);
 // The relay goes through the page's object, which keeps the ring its listeners are pushed and read
 const onObject = new Set(['openLog', 'relaySignalFrame', 'readSignals']);
 const notaryMethods = LOG_SERVICE_METHODS.filter((m) => !onObject.has(m));
@@ -468,10 +476,12 @@ export async function handleStatelessLogRoute(
   const res = await handler(new Request(`https://notary.internal/log/${method}${url.search}`, req));
   if (denied) return denied;
   if (!res) throw new HttpError(404, 'not_found');
+  let authorityMark: string | null = null;
   if (authority) {
     const { before, after } = authority as Parameters<NonNullable<typeof host.service.authorityListener>>[1];
-    await env.ACCOUNTS.prepare('UPDATE tendrils SET open_readers=?,open_writers=? WHERE id=?')
-      .bind(+after.openRoles.includes('reader'), +after.openRoles.includes('writer'), tid)
+    authorityMark = crypto.randomUUID();
+    await env.ACCOUNTS.prepare('UPDATE tendrils SET open_readers=?,open_writers=?,authority_mark=? WHERE id=?')
+      .bind(+after.openRoles.includes('reader'), +after.openRoles.includes('writer'), authorityMark, tid)
       .run();
     invalidateNotaryPage(tid);
     const changed = (a: unknown, b: unknown) => encodeLogWire(a) !== encodeLogWire(b);
@@ -493,27 +503,26 @@ export async function handleStatelessLogRoute(
       if (!sync.ok) throw new HttpError(503, 'authority_sync_failed');
     }
   }
-  // The page's object serves the relay from its memory: an authority change (a member removed, a
-  // role changed) makes it read the log's head again before it relays or pushes anything more
-  const listening =
-    notify !== null &&
-    ((await env.ACCOUNTS.prepare('SELECT signal_listeners_until FROM tendrils WHERE id=?')
-      .bind(tid)
-      .first<number>('signal_listeners_until')) ?? 0) > Date.now();
-  if (authority || listening) {
-    const changed = authority !== null;
-    const signal = listening ? notify : null;
-    const tell = (async () => {
-      if (changed) await room(env, tid, 'log-changed', { method: 'POST', headers: { 'x-tendril-id': tid }, body: '{}' }).then((r) => r.body?.cancel());
-      if (signal)
-        await room(env, tid, 'push-signal', {
-          method: 'POST',
-          headers: { 'x-tendril-id': tid },
-          body: encodeLogWire({ logId: effectiveLogId, signal }),
-        }).then((r) => r.body?.cancel());
-    })().catch(() => undefined);
-    if (context) context.waitUntil(tell);
-    else await tell;
+  // The page's object serves the relay from its memory. Every relay call the router forwards, and
+  // every push, names the authority mark committed above (`relayAuthorityMark`): after a change (a
+  // member removed, a role changed) the object reads the log's head again before it relays, answers
+  // or pushes anything more. Nothing else is sent to it: an ordinary log RPC never wakes it
+  const row =
+    notify === null
+      ? null
+      : await env.ACCOUNTS.prepare('SELECT signal_listeners_until,authority_mark FROM tendrils WHERE id=?')
+          .bind(tid)
+          .first<{ signal_listeners_until: number | null; authority_mark: string | null }>();
+  const listening = (row?.signal_listeners_until ?? 0) > Date.now();
+  if (listening && notify !== null) {
+    const mark = authorityMark ?? row?.authority_mark ?? null;
+    const push = room(env, tid, 'push-signal', {
+      method: 'POST',
+      headers: { 'x-tendril-id': tid, ...(mark !== null ? { 'x-tendril-authority': mark } : {}) },
+      body: encodeLogWire({ logId: effectiveLogId, signal: notify }),
+    });
+    if (context) context.waitUntil(push);
+    else await push;
   }
   if (cacheable) keepLogPull(env.PUBLIC_BASE, tid, page.key, url, res, context, accept);
   return res;

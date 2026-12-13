@@ -50,7 +50,7 @@ import { pinnedAssetResponse, resolvePinnedFile, type PinnedGrant } from "./file
 import { pinnedGrant, pinnedGrantKey } from "./pinned-grants";
 import { verifyIconToken } from "./page-icon";
 import type { CacheContext } from "./immutable-cache";
-import { handleStatelessLogRoute, invalidateNotaryPage } from "./notary-log";
+import { handleStatelessLogRoute, invalidateNotaryPage, relayAuthorityMark } from "./notary-log";
 import { ServerTiming, withServerTiming } from "./server-timing";
 import { TtlCache } from "./isolate-cache";
 
@@ -66,6 +66,9 @@ function stub(env: Env, id: string): DurableObjectStub {
 const LOG_SUB_PATH = /^(?:\/(?:home\/|roster\/)?[A-Za-z][A-Za-z0-9_-]{0,63})?$/u;
 
 /** Forwards a request to the tendril's Durable Object under an internal path. */
+/** Page log calls the object's relay serves from its memory copy of the log's head. */
+const RELAY_SUB_PATHS = new Set(["/relaySignalFrame", "/readSignals", "/signals"]);
+
 async function forward(env: Env, id: string, kind: string, req: Request, url: URL, headers: Record<string, string>): Promise<Response> {
   const target = new URL(`https://tendril.internal/${kind}${url.search}`);
   // The object trusts its internal kinds (`abuse`, `lifecycle`, `home-delegation`, …): a kind must
@@ -442,7 +445,9 @@ async function routeInner(
     if (rest === "_tendril/log" || rest.startsWith("_tendril/log/")) {
       const subPath = rest === "_tendril/log" ? "" : rest.slice("_tendril/log".length);
       if (!LOG_SUB_PATH.test(subPath)) return errorResponse(404, "not_found", "Not found");
-      const res = await handleStatelessLogRoute(req,env,page,subPath,context) ?? await timing.time("do", () => forward(env, page.id, `log${subPath}`, req, url, {
+      const res = await handleStatelessLogRoute(req,env,page,subPath,context) ?? await timing.time("do", async () => forward(env, page.id, `log${subPath}`, req, url, {
+        // The relay's calls name the authority the Worker last committed (the object reloads on a change)
+        ...(RELAY_SUB_PATHS.has(subPath) ? { "x-tendril-authority": await relayAuthorityMark(env, page.id) } : {}),
         "x-tendril-key": page.key,
         ...(page.bare ? { "x-tendril-bare": "1" } : {}),
         "x-tendril-origin": url.origin,
