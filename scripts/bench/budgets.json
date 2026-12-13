@@ -249,5 +249,81 @@
         "why": "opening a shared app window (submitProcessWindow) waits for finality"
       }
     }
+  },
+  "mesh": {
+    "measuredOn": {
+      "gitHead": "b03d1ad7fe0f1dee4353bf452341d4211284ad6e",
+      "noLinks": false,
+      "loadAverageAtStart": [
+        12.3,
+        14.7,
+        18
+      ]
+    },
+    "sizes": {
+      "2": {
+        "counts": {
+          "formation.membersShort": 0,
+          "write.missed": 0,
+          "signal.missed": 0,
+          "presence.missed": 0,
+          "write.hostRequestsPerWrite": 10.2,
+          "writeLinksOnly.missed": 0,
+          "idle.requestsPerMemberMinute": 1.67,
+          "idle.socketsPerMember": 3,
+          "active.requestsPerMemberMinute": 10.5
+        },
+        "times": {
+          "formation.allExpectedLinksMs": 15348,
+          "join.firstLinkMs.median": 32857,
+          "write.remoteMs.p90": 1283,
+          "writeLinksOnly.remoteMs.p90": 1218,
+          "signal.ms.median": 1028,
+          "presence.ms.median": 1032
+        }
+      },
+      "6": {
+        "counts": {
+          "formation.membersShort": 0,
+          "write.missed": 0,
+          "signal.missed": 0,
+          "presence.missed": 0,
+          "write.hostRequestsPerWrite": 12.6,
+          "writeLinksOnly.missed": 0,
+          "idle.requestsPerMemberMinute": 1.67,
+          "idle.socketsPerMember": 3,
+          "active.requestsPerMemberMinute": 22.5
+        },
+        "times": {
+          "formation.allExpectedLinksMs": 35702,
+          "join.firstLinkMs.median": 53217,
+          "write.remoteMs.p90": 1439,
+          "writeLinksOnly.remoteMs.p90": 1673,
+          "signal.ms.median": 1021,
+          "presence.ms.median": 1043
+        }
+      },
+      "12": {
+        "counts": {
+          "formation.membersShort": 0,
+          "write.missed": 0,
+          "signal.missed": 0,
+          "presence.missed": 0,
+          "write.hostRequestsPerWrite": 18.6,
+          "writeLinksOnly.missed": 0,
+          "idle.requestsPerMemberMinute": 1.61,
+          "idle.socketsPerMember": 3.12,
+          "active.requestsPerMemberMinute": 33.75
+        },
+        "times": {
+          "join.firstLinkMs.median": 168000,
+          "write.remoteMs.p90": 1988,
+          "writeLinksOnly.remoteMs.p90": 1878,
+          "signal.ms.median": 1050,
+          "presence.ms.median": 1072
+        }
+      }
+    },
+    "note": "Written from mesh-int (integration b03d1ad7 dist, chronolog 771ba027) under load 12-55. Counts are enforced; times only with --enforce-times. USD budgets are left out until a run with the push-counting cost model (e3758a6d) refreshes them. Size 12: every member held its overlay's 7 links; this run's harness expected 8 (fixed in 91b04f8c), so membersShort is 0 and the formation time is unbudgeted."
   }
 }
