@@ -129,3 +129,28 @@ test('a poll page delivers its verified tally to a board page through its own lo
   await source.close();
   await Promise.all([reopened.app.close(), poll.app.close()]);
 });
+
+test('the verified-poll template: one ballot per voter, a new question starts a new count, and its declared tally export verifies', { timeout: 300_000 }, async () => {
+  const poll = await import('../../docs/tutorial/templates/verified-poll/domain.mjs');
+  const host = pageHost('https://template.test/');
+  const opened = await openLogPage({ base: host.base, store: new MemoryBytesStore(), imports: poll.imports, topics: poll.topics, privateLog: false,
+    fetch: host.fetchAs('acct:owner'), webSocket: false, syncIntervalMs: 0, watermarkLagMs: 10, builtins, definition: poll.definition });
+  const write = async (command, input) => (await (await opened.app.submit({ updates: [{ topic: 'poll', command, input: { command, arguments: input } }] })).materialized()).outcome;
+  assert.equal(await write('ask', { question: 'Lunch?', options: ['Pizza', 'Soup', 'Pizza'] }), 'accepted');
+  assert.equal(await write('vote', { choice: 'Pizza' }), 'accepted');
+  assert.equal(await write('vote', { choice: 'Soup' }), 'accepted');
+  assert.equal(await write('vote', { choice: 'Tea' }), 'rejected');
+  await opened.app.sync();
+  const extensions = pageOwnerExtensions(opened.app, { observations: poll.observations });
+  await extensions.observationsReady;
+  const shared = await extensions.methods['observations.share']('tally');
+  // The device changed its ballot: one ballot, the latest
+  assert.deepEqual(shared.result.value, { question: 'Lunch?', options: ['Pizza', 'Soup'], counts: { Pizza: 0, Soup: 1 }, ballots: 1 });
+  assert.deepEqual((await extensions.methods['observations.verify'](shared.packet)).result.value.counts, { Pizza: 0, Soup: 1 });
+  // The declaration installed the outbox in the page's public domain
+  assert.ok(opened.app.session.authority.latest().registers.bindings.has('chronolog.outbox'));
+  assert.equal(await write('ask', { question: 'Dinner?', options: ['Curry', 'Salad'] }), 'accepted');
+  assert.equal((await extensions.methods['observations.share']('tally')).result.value.ballots, 0);
+  await extensions.close();
+  await opened.app.close();
+});
