@@ -581,7 +581,7 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
  * outbox; session/log-observations.mjs), applied on open; `store` is the device store the
  * owner opened the session over, where connections keep their source page's address.
  */
-export function pageOwnerExtensions(app, { definition = null, onJoined, inviteEmail, signIn, names = null, observations = null, store = null } = {}) {
+export function pageOwnerExtensions(app, { definition = null, onJoined, inviteEmail, signIn, names = null, observations = null, store = null, verifier = null } = {}) {
   const admission = admissionExtensions(app, { onJoined, inviteEmail, ...(names ? { joinName: names.joinName } : {}) });
   const naming = names ? nameExtensions(names) : { methods: {}, access: {} };
   const governance = governanceExtensions(app);
@@ -590,7 +590,7 @@ export function pageOwnerExtensions(app, { definition = null, onJoined, inviteEm
   const source = sourceExtensions(app);
   const content = contentExtensions(app);
   const recovery = recoveryExtensions(app, { signIn });
-  const observed = observationExtensions(app, { declared: observations, store });
+  const observed = observationExtensions(app, { declared: observations, store, verifier });
   const plain = definition ? JSON.parse(JSON.stringify(definition)) : null;
   const checkpointMethods = {
     async 'log.checkpoint'(domain) {

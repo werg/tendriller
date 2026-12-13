@@ -182,7 +182,10 @@ export function servePageWorker({
             const stopRoles = watchAccountRoles(opened.app, opened.refreshRoles, { onError: error => mark('worker:roles-failed', { error: error?.code ?? 'roles_failed' }) });
             // A copy that follows its parent takes the parent's later commands while it is open
             let stopFollowing = () => {};
-            const page = pageOwnerExtensions(opened.app, { definition, onJoined: opened.bindTopics, inviteEmail: opened.inviteEmail, signIn: opened.signIn, names: opened.names, observations: observations ?? null, store });
+            // The pinned sequence verifier, from the page's own host when a proof first needs it (the
+              // session checks its hash: the host can withhold it, never substitute it)
+              const verifier = async () => new Uint8Array(await (await fetch(new URL('_tendril/sequence-verifier.wasm', pageApiBase(configuration)))).arrayBuffer());
+              const page = pageOwnerExtensions(opened.app, { definition, onJoined: opened.bindTopics, inviteEmail: opened.inviteEmail, signIn: opened.signIn, names: opened.names, observations: observations ?? null, store, verifier });
             const forks = forkExtensions(opened.app, { configuration, store }), releases = privateReleaseExtensions(opened.app), branches = branchExtensions(opened.app);
             // Which heavy builtin a fold waits on, for the tab's loading line
             const loading = builtinExtensions(opened.app);
