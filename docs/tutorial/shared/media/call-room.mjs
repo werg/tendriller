@@ -7,8 +7,8 @@ import { PRESENCE_EVERY_MS, PRESENCE_TTL_MS, createPresenceRoster } from './call
 /**
  * Default MediaTransport: the page's direct peers (`attachment.rtc`): WebRTC connections to other
  * members of the page log, held in this tab. `connect(peerKey)` asks for one; the other
- * participant asks too, and a peer without one stays on the relay. `createMediaRoom({ transport })`
- * takes any object of this shape.
+ * participant asks too, and a peer without one stays on the relay. Swap this for an SFU transport
+ * (e.g. Cloudflare Realtime / LiveKit) on a premium tier without changing room, UI, or agent code.
  */
 export function createChronologDirectTransport(attachment) {
   if (!attachment?.rtc) throw Error('DIRECT_MEDIA_TRANSPORT_REQUIRES_ATTACHMENT_RTC');
@@ -790,6 +790,8 @@ export function createMediaRoom({
 
   function snapshot() {
     const direct = directPeerIds();
+    const isSfu = transport?.kind === 'cloudflare-sfu';
+    const transportState = typeof transport?.state === 'function' ? transport.state() : null;
     const participants = [];
     // Joined participants whose heartbeat is current; never this device itself.
     for (const info of roster.current()) {
@@ -807,7 +809,7 @@ export function createMediaRoom({
         cameraOn: Boolean(info.cameraOn),
         screenSharing: Boolean(info.screenSharing),
         speaking: Boolean(info.speaking),
-        transportKind: hasMedia ? 'direct' : 'relay',
+        transportKind: hasMedia ? (isSfu ? 'sfu' : 'direct') : 'relay',
         mediaAvailable: hasMedia,
         // Renegotiations of the current link Chronolog gave up on (rolled back and retried).
         negotiationFailures: (() => { const f = negotiationFailures.get(peerId); return f && f.peer === transport?.getPeer(peerId) ? f.failures : 0; })(),
@@ -836,6 +838,7 @@ export function createMediaRoom({
       localStream,
       screenStream,
       transportKind: transport?.kind ?? 'chronolog-direct',
+      transportState,
       participants,
       agents: participants.filter(p => p.kind === 'agent'),
       humans,

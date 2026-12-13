@@ -672,8 +672,8 @@
           "body": "Recommended for hosted MCP (QuickJS + SQLite-CAS WASM needs >10 ms CPU) and includes 10M Worker reqs, 1M DO reqs, 400k GB-s DO duration, 25B D1/DO reads, 50M writes, and 10 GB R2 storage with zero egress."
         },
         {
-          "title": "Cloudflare Realtime TURN — 1,000 GB / month free",
-          "body": "Plug in your own `CF_TURN_KEY_ID` and `CF_TURN_API_TOKEN` Worker secrets. Cloudflare includes 1 TB/mo free egress, then $0.05/GB."
+          "title": "Cloudflare Realtime SFU & TURN — 1,000 GB / month free",
+          "body": "Plug in your own `CF_REALTIME_APP_ID`, `CF_REALTIME_API_TOKEN`, `CF_TURN_KEY_ID`, and `CF_TURN_API_TOKEN` Worker secrets. Cloudflare includes 1 TB/mo free egress, then $0.05/GB."
         }
       ]
     },

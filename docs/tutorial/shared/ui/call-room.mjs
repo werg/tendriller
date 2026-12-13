@@ -155,6 +155,7 @@ export async function mountCallRoom({
   runtime = globalThis.window?.tendril,
   session,
   attachment,
+  peers,
   container,
   callId = 'main',
   title = 'Meeting Room',
@@ -484,6 +485,7 @@ export async function mountCallRoom({
           ? ['audio', `${agentName(agent)} · ${agent.audioApproved ? 'Listening to audio' : 'Audio requested'}`, 'This agent can hear the call only after someone allows it.']
           : ['', `${agentName(agent)} · Transcript only`, 'This agent reads captions; it can’t hear audio or see video.'])),
         ...(snap.savingTranscript ? [['saving', 'Saving transcript', 'Captions are being saved to this page for everyone on it.']] : []),
+        ...(snap.transportKind === 'cloudflare-sfu' ? [['live', 'HD relay on', 'Video goes through Cloudflare Realtime, so strict networks still get video.']] : []),
         ...(relayCount > 0 ? [['relay', `${relayCount} on relay · captions still work`, 'Their network blocks direct video. Captions, notes and chat keep flowing over the encrypted relay.']] : []),
         ...(updateNotice?.kind === 'hot-swapped' ? [['live', `Shared view updated (v${updateNotice.version})`, 'A new version of this page’s views arrived without interrupting the call.']] : []),
       ];
@@ -495,19 +497,26 @@ export async function mountCallRoom({
       }
 
       // Notices: connectivity help, a large mesh, and agents asking to hear the call.
-      const showRelayTip = relayCount > 0 && !dismissedConnectivityTip;
-      const showMeshTip = !showRelayTip && snap.humans.length >= 4 && snap.videoEnabled && !dismissedMeshTip;
-      const nextNoticeSig = JSON.stringify([showRelayTip, showMeshTip, snap.humans.length, [...audioConsentPrompts.keys()], snap.namesKey]);
+      const quotaInfo = snap.transportState?.mediaQuota;
+      const upgradeHref = quotaInfo?.upgradeUrl || 'https://tendriller.dev/dashboard/billing';
+      const selfHostHref = quotaInfo?.selfHostUrl || 'https://tendriller.dev/self-host';
+      const showRelayTip = relayCount > 0 && snap.transportKind !== 'cloudflare-sfu' && !dismissedConnectivityTip;
+      const showMeshTip = !showRelayTip && snap.humans.length >= 4 && snap.videoEnabled && snap.transportKind !== 'cloudflare-sfu' && !dismissedMeshTip;
+      const nextNoticeSig = JSON.stringify([showRelayTip, quotaInfo?.exhausted, showMeshTip, snap.humans.length, [...audioConsentPrompts.keys()], snap.namesKey]);
       if (nextNoticeSig !== noticeSig) {
         noticeSig = nextNoticeSig;
+        const link = (href, text, primary) => el(`a.ds-btn.sm${primary ? '' : '.secondary'}`, { href, target: '_blank', rel: 'noopener' }, text);
         const dismiss = onClick => el('button.ds-btn.ghost.sm', { type: 'button', 'aria-label': 'Dismiss', onclick: onClick }, icon('close'));
         notices.replaceChildren(
           ...(showRelayTip ? [el('div.tr-toast', { role: 'status', dataset: { tone: 'warn' } },
-            el('span', icon('cloud'), el('span', `${relayCount === 1 ? 'Someone’s network blocks' : 'Some networks block'} direct video. Captions, notes and chat still work over the encrypted relay.`)),
-            el('div.tr-acts', dismiss(() => { dismissedConnectivityTip = true; noticeSig = ''; update(room.snapshot()); })))] : []),
+            el('span', icon('cloud'), el('span', quotaInfo?.exhausted
+              ? 'This month’s video relay allowance is used up. Captions, notes and chat still work over the encrypted relay.'
+              : `${relayCount === 1 ? 'Someone’s network blocks' : 'Some networks block'} direct video. Captions, notes and chat still work over the encrypted relay.`)),
+            el('div.tr-acts', link(upgradeHref, quotaInfo?.exhausted ? 'Manage billing' : 'Get video on any network', true), link(selfHostHref, 'Self-host guide'),
+              dismiss(() => { dismissedConnectivityTip = true; noticeSig = ''; update(room.snapshot()); })))] : []),
           ...(showMeshTip ? [el('div.tr-toast', { role: 'status' },
             el('span', icon('pulse'), el('span', `${snap.humans.length + 1} people are sending video to each other directly. Turning your camera off saves upload bandwidth.`)),
-            el('div.tr-acts', el('button.ds-btn.secondary.sm', { type: 'button', onclick: () => { void room.setVideoEnabled(false); } }, icon('camera-off'), 'Audio-only'),
+            el('div.tr-acts', el('button.ds-btn.secondary.sm', { type: 'button', onclick: () => { void room.setVideoEnabled(false); } }, icon('camera-off'), 'Audio-only'), link(upgradeHref, 'Use the HD relay', true),
               dismiss(() => { dismissedMeshTip = true; noticeSig = ''; update(room.snapshot()); })))] : []),
           ...[...audioConsentPrompts.values()].map(req => el('div.tr-toast', { role: 'alert', dataset: { tone: 'ask' } },
             el('span', icon('mic'), el('span', el('b', `${room.labelFor(req.agentKey, { handle: req.handle })} wants to hear the call. `), 'It reads captions now; allowing audio lets it listen live.')),

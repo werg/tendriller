@@ -44,6 +44,10 @@ npx wrangler secret put HOST_ATTESTATION_KEY --config server/wrangler.my-tendril
 npx wrangler secret put CF_TURN_KEY_ID --config server/wrangler.my-tendriller.jsonc
 npx wrangler secret put CF_TURN_API_TOKEN --config server/wrangler.my-tendriller.jsonc
 
+# Optional: Cloudflare Realtime SFU (calls larger than the direct video mesh, peers/sfu/*)
+npx wrangler secret put CF_REALTIME_APP_ID --config server/wrangler.my-tendriller.jsonc
+npx wrangler secret put CF_REALTIME_API_TOKEN --config server/wrangler.my-tendriller.jsonc
+
 npx wrangler deploy --config server/wrangler.my-tendriller.jsonc
 ```
 

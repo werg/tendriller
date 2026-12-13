@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Provision Cloudflare Realtime (TURN key), Polar.sh Merchant of Record
+ * Provision Cloudflare Realtime (SFU app + TURN key), Polar.sh Merchant of Record
  * (usage meters, Pro/Team monthly & annual products, Standard Webhooks endpoint),
  * Worker secrets, and D1 migration 0005_billing_and_tiers.sql via official APIs.
  *
@@ -11,7 +11,7 @@
  * Flags:
  *   --stage staging|production         Target Wrangler environment (default: staging)
  *   --polar-server sandbox|production  Polar API environment (default: sandbox for staging, production for production)
- *   --skip-cloudflare                  Skip Cloudflare Realtime TURN creation
+ *   --skip-cloudflare                  Skip Cloudflare Realtime SFU/TURN creation
  *   --skip-polar                       Skip Polar.sh catalog/meter/webhook creation
  *   --skip-secrets                     Print secret values instead of uploading via wrangler
  *   --skip-migrate                     Skip `wrangler d1 migrations apply ACCOUNTS --remote`
@@ -75,21 +75,31 @@ async function apiJson(url, { method = "GET", token, body }) {
 
 const secrets = new Map();
 
-// 1. Cloudflare Realtime TURN Key
+// 1. Cloudflare Realtime SFU App + TURN Key
 if (!args["skip-cloudflare"]) {
   if (!cfToken) {
     console.log("Skipping Cloudflare Realtime API provisioning (CLOUDFLARE_API_TOKEN not set).");
   } else {
-    console.log(`Creating Cloudflare Realtime TURN key on account ${accountId} (${stage})...`);
+    console.log(`Creating Cloudflare Realtime SFU app & TURN key on account ${accountId} (${stage})...`);
+    const sfu = await apiJson(`https://api.cloudflare.com/client/v4/accounts/${accountId}/calls/apps`, {
+      method: "POST",
+      token: cfToken,
+      body: { name: `tendriller-${stage}-sfu` },
+    });
     const turn = await apiJson(`https://api.cloudflare.com/client/v4/accounts/${accountId}/calls/turn_keys`, {
       method: "POST",
       token: cfToken,
       body: { name: `tendriller-${stage}-turn` },
     });
+    const sfuSecret = sfu.result?.secret;
     const turnSecret = turn.result?.secret ?? turn.result?.apiToken ?? turn.result?.key;
+    if (!sfu.result?.uid || !sfuSecret) throw new Error("Cloudflare SFU app creation did not return uid/secret.");
     if (!turn.result?.uid || !turnSecret) throw new Error("Cloudflare TURN key creation did not return uid/secret.");
+    secrets.set("CF_REALTIME_APP_ID", sfu.result.uid);
+    secrets.set("CF_REALTIME_API_TOKEN", sfuSecret);
     secrets.set("CF_TURN_KEY_ID", turn.result.uid);
     secrets.set("CF_TURN_API_TOKEN", turnSecret);
+    console.log(`  SFU App ID: ${sfu.result.uid}`);
     console.log(`  TURN Key ID: ${turn.result.uid}`);
   }
 }
