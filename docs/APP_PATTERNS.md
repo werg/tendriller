@@ -334,13 +334,45 @@ A notification invalidates/rederives. It does not append a network arrival to a 
 const operation = await session.submit({program,operationId});
 showStoredLocally(operation.id); // exact signed intent is durable
 const observation = await operation.inspect();
-// stored, pending, materialized, retained, finalized, excluded
+// stored, pending, materialized, status (provisional | accepted | final | refused), excluded
 for await (const next of session.operations.subscribe({operationId,signal})) {
   renderOperationFacts(next); // later materialized outcomes can revise
 }
 ```
 
-`materialized()` is current local execution, not irrevocable success. `retained()` is authenticated availability evidence from named peers, not execution/finality. `finalized()` resolves when the page's log service has settled the write, with the settled outcome. Settlement never gates ordinary Save.
+`materialized()` is the write's outcome as folded here, and that is what an app shows: the write appears at once, and peers see it as soon as it reaches them. It is not irrevocable. `inspection.status` says how far the log has got (`provisional`, `accepted`, `final`, or `refused` as late).
+
+### Finality is an opt-in hook
+
+Finality is a special feature that an app uses for specific transactions. It is never a default
+in a page flow, and example code shouldn't wait for it. A write is final once the page log's
+signer has anchored it, and no later fact can come before it. By default the signer is the
+page's host, minutes after the author time ([Time and finality](TIME_AND_FINALITY.md)).
+
+Wait for it only where everyone must agree before something irreversible happens. Typical cases:
+
+- a payment handed to an outside system;
+- a unique name claim;
+- an announced vote result;
+- a certificate exported to outsiders.
+
+The one example:
+
+```js
+// A name claim: two people may claim "maya" at once, and only the first in the log's final
+// order gets it. Show the claim at once as pending. Tell the person it is theirs, and hand it
+// to outsiders, only once it is final.
+const op = await session.command('claimName', { name: 'maya' }, { operationId });
+showPending(await op.materialized());          // shown at once, provisional
+const final = await op.finalized();             // minutes: the log's signer anchored it
+if (final.outcome === 'accepted') confirmClaim(); else showTaken(final.rejectionCode);
+```
+
+The kit's `confirmTransaction(op, { onPending, signal })` (`shared/helpers/finality-ux.mjs`)
+does the same thing in one call.
+
+Everything else, including saves, chat, edits, process input, file writes, installs, key
+delivery and agent events, is shown from `materialized()` and never waits.
 
 ## 3. Preserve uncertain intent before dispatch
 

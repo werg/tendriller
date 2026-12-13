@@ -30,7 +30,7 @@ Use Node 22.15 or newer and `npm ci`. Core builds independently of contrib. Ther
 
 ## Boundaries
 
-Chronolog owns application execution, signing identity, local bytes, command attempts and replication. The ordinary host path is the page's log service, which sequences and settles signed facts.
+Chronolog owns application execution, signing identity, local bytes, command attempts and replication. The ordinary host path is the page's log service, which stores and relays signed facts and anchor statements; facts order by their signed author time.
 The optional Cloudflare assistant uses hibernating inbound sockets to route
 approved operations to the existing application participants. The host verifies
 published schemas and retains delivery state. Participants execute their own code. See [Cloudflare assistant setup](CLOUDFLARE_ASSISTANT.md). Browser composition exposes an installed session, signals and explicit host operations. Optional voice remains outside the kernel dependency graph.

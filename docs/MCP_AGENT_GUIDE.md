@@ -106,7 +106,7 @@ email, account credentials or application keys.
    use the same log admission. Keep the starter's connection component (`connection.mjs`,
    `connect-view.mjs`): opening the page connects, with no approval screen. Never
    ship separate request/connect buttons. Ordinary Save depends on local durable
-   storage, not on the agent program, a native process, a peer or the log service's settlement.
+   storage, not on the agent program, a native process, a peer or finality.
    Design views that fit the data; a JSON or field-by-field record editor is a
    fallback, never the deliverable for a "full-featured" request. After the first
    working version, run the UX pass in the delivery guide (phone and desktop,
@@ -121,7 +121,7 @@ email, account credentials or application keys.
    preparation: set `icon` to an emoji such as `🌱` through the page's metadata (`tendril --page <slug> meta`);
    the [build guide](BUILD_AN_APP.md#create-the-page-and-always-set-a-recognizable-favicon) has a runnable example.
 7. To use the app from this MCP connection, read `topic: "connect"`. Pages run the hash-pinned ES Modules their topics are bound to on the page log (including built-in `chronolog/sql` and `chronolog:sqlite` over `sqlite-cas.wasm`) directly in RAM. Have the owner opt in on `/connections` (or `_tendril/mcp/connect`): the owner's browser registers a dedicated signing key for the connection and seals it to the OAuth grant's ML-KEM-768 `wrap_public_key`. That connection's device joins the page log as account `mcp:<grant>` with a `writer` or `reader` role, and reads private data once a member's device has sealed it the page's keys. No plaintext keys are stored at rest; the OAuth Bearer token unseals them in RAM per `/mcp` call. Hosted MCP is host-trusted, unlike every other Tendriller path: the server generated that wrap key and carries its private half inside tokens encrypted under its own OAuth signing key, so a host operator could unwrap a connected page's keys. It is refused on Paranoid pages. Tell the owner, and prefer `tendril agent run` for pages that must stay blind to the host.
-8. Refresh `list_tendrils`, call `describe_application` (which automatically includes live `sqlSchemas` for every `chronolog/sql` topic plus `membership`: the member count, this connection's role, the role a new sign-in gets, and whether it can read), run `query_application`, read-only `query_sql` (or `POST /v1/apps/:appId/sql`), or parallel `query_multiple_applications` across up to 8 opted-in pages, submit the requested command, and verify the materialized result (revisable until the log service settles it) and persistence after reload. Use `topic: "delivery"` for the completion evidence and report the actual running process and how to resume the workspace's saved device stores.
+8. Refresh `list_tendrils`, call `describe_application` (which automatically includes live `sqlSchemas` for every `chronolog/sql` topic plus `membership`: the member count, this connection's role, the role a new sign-in gets, and whether it can read), run `query_application`, read-only `query_sql` (or `POST /v1/apps/:appId/sql`), or parallel `query_multiple_applications` across up to 8 opted-in pages, submit the requested command, and verify the materialized result (revisable until it is final; never wait for finality) and persistence after reload. Use `topic: "delivery"` for the completion evidence and report the actual running process and how to resume the workspace's saved device stores.
 
 ## Use browser observations
 
@@ -170,9 +170,7 @@ does not materialize that page again until its history changes (or an hour passe
 and never answers from a partial state. Use `tendril mcp-stdio` or a local
 `tendril agent run` participant for such a page, or ask its owner to lower the
 page's `limits.maxFuel`. Requests may carry up to 8 MiB (large `source_commit`
-change sets and operations fit). On a page already
-using hosted notarization, the owner can advance its checkpoint to shorten
-ordinary hosted replay.
+change sets and operations fit).
 
 For interactive pages you create, set up agent receipt by default unless the
 user opts out or the app is clearly static or passive. Read `tendril_guide`

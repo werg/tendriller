@@ -178,7 +178,8 @@ tendril page init|build|publish|eject <slug> [--all-branches]
 (template, version, digest, params, session), opens the page's log as the agent
 and creates it, builds `pages/<slug>/dist/` from the template's source and
 publishes it, reporting per-step `timings`; it takes `npm run init`'s settings
-(`--owner-grant`, `--paranoid`, `--access`, `--browser-first`). An instance's
+(`--owner-grant`, `--paranoid`, `--access`, `--browser-first`, and `--finality host|owners`:
+who anchors the new log, fixed once it exists). An instance's
 `agent.mjs`, `setup.mjs` and `build.mjs` are its template's (with `tendril page init|build|publish`
 providing the standard defaults when shims are omitted).
 `sync-template` republishes instances whose template digest changed and, through
@@ -313,7 +314,7 @@ the owner grant is lowered. See
 
 ## Agent-first publication
 
-The starter's `npm run init -- <slug>` states the application definition to the host (for hosted MCP) and opens the page's log as the agent: the agent creates the log, binds the app's topics on it, holds the page keys and keeps the log in `.tendriller/pages/<page-id>/log.sqlite`. `npm run deploy -- <slug>` builds the complete UI and publishes it. Once the page has a log the release is a `release` fact on it, sent through the running agent program, which the host serves once it settles; before then the host serves the deploy as the page's bootstrap release. Give the owner the ready page URL and keep `tendril agent run` running: the owner's sign-in lets the host attest their browser's device, which joins the log, and the agent, as an online admin, seals it the page keys. No claimed reply or second deployment is necessary. With `--browser-first` the owner's first browser creates the log instead, and gives the page's granted agents their role. See [session bootstrap](../SESSION_BOOTSTRAP.md#admission-wire-contract).
+The starter's `npm run init -- <slug>` states the application definition to the host (for hosted MCP) and opens the page's log as the agent: the agent creates the log, binds the app's topics on it, holds the page keys and keeps the log in `.tendriller/pages/<page-id>/log.sqlite`. `npm run deploy -- <slug>` builds the complete UI and publishes it. Once the page has a log the release is a `release` fact on it, sent through the running agent program, which the host serves once it reaches the log; before then the host serves the deploy as the page's bootstrap release. Give the owner the ready page URL and keep `tendril agent run` running: the owner's sign-in lets the host attest their browser's device, which joins the log, and the agent, as an online admin, seals it the page keys. No claimed reply or second deployment is necessary. With `--browser-first` the owner's first browser creates the log instead, and gives the page's granted agents their role. See [session bootstrap](../SESSION_BOOTSTRAP.md#admission-wire-contract).
 
 ## Run the agent program
 
@@ -377,7 +378,7 @@ tendril --page notes command-batch '[{"command":"addNote","input":{"text":"a"},"
 
 A command returns after the exact signed intent is **stored locally**, without waiting for the log service, materialization, a current global read or an agent. Operation IDs are required and remain stable across exact retries; attachments namespace a short caller ID by the application and the authenticated local binding. Inspection reports authenticated application/author/proposal identity and independent `stored`, `pending`, `materialized`, `retained`, `finalized`, and `excluded` facts. Retry calls only the original signer's retained journal; it never creates another core, nonce, time or ID.
 
-Optional `--author-time MS` is a nonnegative decimal integer of milliseconds (a safe integer) and is allocated once. Omit it for the authoring device's retained default. A command is a signed fact on the page log. The device folds it provisionally; the page's log service then sequences and settles it, and every device folds settled facts in that settled order, never in receipt order.
+Optional `--author-time MS` is a nonnegative decimal integer of milliseconds (a safe integer) and is allocated once. Omit it for the authoring device's retained default. A command is a signed fact on the page log. Every device folds it in authored order, `(authorTime, factId)`, never in arrival order: at once on the authoring device, and on the others as it reaches them. It becomes final once an anchor statement from the log's settlement signers covers it (see [time and finality](../TIME_AND_FINALITY.md)).
 
 Opt into a bounded observation explicitly:
 
@@ -385,7 +386,7 @@ Opt into a bounded observation explicitly:
 tendril --page notes command addNote '{"text":"review"}' --operation note-review-2 --wait materialized
 ```
 
-`--wait materialized` observes a **revisable** coherent local outcome. `--wait finalized` waits until the page's log service has settled the write. No device reports peer retention on a page log (the service is the only peer), so `--wait retained` adds no evidence. Interrupted waits preserve the original stored operation for inspection. `--timeout` is in **seconds** (default 30) and cancels observation, not a stored signed attempt; errors keep the timeout/action cause separate from local cleanup failures. `--pretty` formats JSON.
+`--wait materialized` observes a **revisable** coherent local outcome. `--wait finalized` waits until an anchor statement covers the write; use it only for a genuine transaction. No device reports peer retention on a page log (the service is the only peer), so `--wait retained` adds no evidence. Interrupted waits preserve the original stored operation for inspection. `--timeout` is in **seconds** (default 30) and cancels observation, not a stored signed attempt; errors keep the timeout/action cause separate from local cleanup failures. `--pretty` formats JSON.
 
 `command-batch` accepts 0..64 objects `{operationId,command,input,authorTimestampMs?}`; author timestamps, if supplied, are decimal strings. It validates all envelopes before dispatch, then stores individual commands in order of local invocation. This is not an atomic SQL program or global ordering mechanism. It stops on uncertainty with original IDs/facts and a next index; no hidden replay queue exists.
 
@@ -399,13 +400,13 @@ tendril watch --events
 
 Named queries return `{value,revision}` from one captured coherent snapshot. Raw view SQL/event reads retain their captured revision and must be released. Materialized revisions are digests of effective authenticated operation/execution/policy inputs, not global sequence numbers.
 
-Streaming `watch` records carry a `kind`. Plain `watch` first emits `{kind:"status", status, ...}` with the current session status, then emits session changes. `watch --events` also starts with the status record, then reads the log's settled commands from the cursor after each change, and emits:
+Streaming `watch` records carry a `kind`. Plain `watch` first emits `{kind:"status", status, ...}` with the current session status, then emits session changes. `watch --events` also starts with the status record, then reads the log's final commands from the cursor after each change, and emits:
 
 | `kind` | Shape | Consumer action |
 | --- | --- | --- |
-| `snapshot` | `{revision, events, cursor, hasMore}`: a batch of settled commands | Apply by stable event identity; persist `cursor` only after processing it |
+| `snapshot` | `{revision, events, cursor, hasMore}`: a batch of final commands | Apply by stable event identity; persist `cursor` only after processing it |
 
-Events are the log's settled commands. Settled history only grows, so `watch --events` emits no `reset` and a quiet page emits no `snapshot`. Never treat provisional arrivals as an append-only UI database; consumers deduplicate by stable event identities. With `--page` it watches one page. Without `--page` it is one combined stream over every initialized page, each row carrying `page`, and `--cursor` takes a JSON object of page id to cursor. Persist the **processed** cursor together with your own results; a stdout write is not a processing receipt and emitted progress is not proof of consumer processing or irreversible finality.
+Events are the log's final commands. Final history only grows, so `watch --events` emits no `reset` and a quiet page emits no `snapshot`. Never treat provisional arrivals as an append-only UI database; consumers deduplicate by stable event identities. With `--page` it watches one page. Without `--page` it is one combined stream over every initialized page, each row carrying `page`, and `--cursor` takes a JSON object of page id to cursor. Persist the **processed** cursor together with your own results; a stdout write is not a processing receipt and emitted progress is not proof of consumer processing or irreversible finality.
 
 ```sh
 tendril watch --events --cursor '{"aaaaaaaaaaaa":"<processed cursor>"}'
@@ -505,13 +506,13 @@ Command reference (`tendril help`):
 
 Simulate destructive edits (removal, schema `DROP`) before signing them; a rejected simulation names the reason the real write would get.
 
-The page's log service settles every write. Read an operation's `finalized` state with `operation <id>` before claiming finality. Providers cannot allocate operation order, promise retention, or make external effects exactly once.
+A write is final once an anchor statement from the log's settlement signers covers it. Read an operation's `finalized` state with `operation <id>` before claiming finality. Providers cannot allocate operation order, promise retention, or make external effects exactly once.
 
-Provisional claims/receipts are revisable until the log service settles them. Optional external-effect dispatch needs its own durable provider idempotency/reconciliation journal and approved consumer scopes. Schema changes do not expand those approvals.
+Provisional claims/receipts are revisable until they are final. Optional external-effect dispatch needs its own durable provider idempotency/reconciliation journal and approved consumer scopes. Schema changes do not expand those approvals.
 
 ## Publish signed page code
 
-A code release is a `release` fact on the page log. `tendril page publish <slug> [--branch NAME]` builds the page, stores its files with the host (`log/assets`) and states the release through the running agent program, and the host serves it once the log settles it. Before a page has a log, the host serves the deploy as the page's bootstrap release. `publication` lists the log's releases and routes. A release settles before `page publish` returns. Releases are separate from application data and its order. Publishing needs the log's `bind` capability, which owners and admins hold.
+A code release is a `release` fact on the page log. `tendril page publish <slug> [--branch NAME]` builds the page, stores its files with the host (`log/assets`) and states the release through the running agent program, and the host serves it once it reaches the log. Before a page has a log, the host serves the deploy as the page's bootstrap release. `publication` lists the log's releases and routes. The release is on the log before `page publish` returns. Releases are separate from application data and its order. Publishing needs the log's `bind` capability, which owners and admins hold.
 
 ```sh
 tendril --page notes definition
@@ -550,7 +551,7 @@ tendril page publish notes
 
 Read the releases the log lists, and run `page publish` again if the one you meant to
 publish is missing: it sends the same files and states the release only when the tree root
-is not already the branch's current one. A settled release and the host serving it are
+is not already the branch's current one. A release on the log and the host serving it are
 separate observations.
 
 ## Page host commands
@@ -608,8 +609,9 @@ report incomplete batches with `nextIndex`.
 ## Retain irreversible provider effects separately
 
 Keep provider effects outside the page log in a durable store of your own, keyed
-by the write's operation id. Wait for `op.finalized()` (the page's log service has
-settled the write) before an irreversible effect, give the provider a stable
+by the write's operation id. An irreversible effect that is a genuine transaction
+(a payment) may use the opt-in finality hook first (see
+[finality is an opt-in hook](../APP_PATTERNS.md#finality-is-an-opt-in-hook)); give the provider a stable
 idempotency key, and reconcile an uncertain send instead of redispatching it under
 a new key. Sealed on-log effect release is a Chronolog capability that is not on
 the page log yet.

@@ -10,7 +10,7 @@ The runnable [first-app tutorial](BUILD_AN_APP.md) supplies the actual compositi
 | Workspace shared signer | The agent's one opaque signing key (shared by all its pages, not a per-page key) is its device identity on every page log, as account `agent:<id>`. An agent that manages a page opens the page's log before anyone claims it (`npm run init`) and gives the claiming account the owner role; `initialized.json` marks that this page's data store exists |
 | Workspace wrap keys | The agent's single ML-KEM-768 key-wrap identity, shared by all its pages (`.tendriller/agent/wrap-key.json` holds `{publicKey,privateKey}`, a 2368-hex public key and 64-hex private seed; `credential.json` records the registered `wrapKey`; `workspace.wrapKeys()` opens it). Members seal each page's keys to it; its private seed never leaves the workspace |
 | Device wrap key | The device's own retained ML-KEM-768 key-wrap identity, kept with its log identity in the device's store |
-| Log service key | The page log service's ML-DSA-65 key (`sequencerPublicKeyHex`). It signs short-lived join attestations for a signed-in account's device (`log/attest`); a page log names it as a trusted issuer when it is created. It never signs membership |
+| Log service key | The page host's ML-DSA-65 key (`issuerPublicKeyHex`, and `anchorKeyHex` for anchoring). It signs short-lived join attestations for a signed-in account's device (`log/attest`); a page log names it as a trusted issuer when it is created. By default it is also the log's settlement signer and signs its anchor statements; a page created with `finality: 'owners'` keeps it out. It never signs membership |
 | Browser/native signing identity | Authorship of the device's signed facts on the page log. All of one agent's pages share its one signing key, each with its own device store |
 | Log roles `owner` / `admin` / `writer` / `reader` | The device's rights on the log, from its account's role or an admitter's grant. Publishing a release and binding topics need the log's `bind` capability, which owners and admins hold. Neither role implies SQL object permissions |
 | Application SQL grants | Ordinary authored namespace/object/row/column permission state, evaluated at chronological execution |
@@ -24,7 +24,7 @@ The host page selection identifies the delivery scope. The page's log id (`app.l
 1. Same-origin service/discovery/readiness and immutable kit verification.
 2. Register the workspace agent once (`tendril workspace init|join|key|adopt`; one credential and one signing key) and create the page (`npm run page:new -- <slug>`; the creating agent is granted it automatically). Retain the private workspace.
 3. `npm run init -- <slug>`: state the application definition to the host for hosted MCP (`prepareHost`, `log/definition`), then open the page's log as its creator (`shared/helpers/page-data.mjs`, which calls `openNativePage` and `openLogPage`). The agent creates the log, binds the app's topics on-log to their pinned modules, holds the page's keys, keeps the log in `.tendriller/pages/<id>/log.sqlite`, and writes `initialized.json`. `--owner-grant admin|writer|reader` (default `admin`) sets the role the owner account's signed-in devices get, and `--paranoid` sets the log's admission mode to `approval`. `--browser-first` skips creation: the owner's first browser creates the log, and those two settings are applied after its first open with `tendril page owner-grant` and `tendril page paranoid`.
-4. `npm run deploy -- <slug>`: build the complete UI and publish it. The files go to the host first (`log/assets`). Once the page has a log, the release is a `release` fact on it (`session.publishRelease`, through the running agent program), which the host serves once it settles. Before the page has a log, the host serves the deploy as the page's bootstrap release (`log/bootstrap-release`) until the log names one.
+4. `npm run deploy -- <slug>`: build the complete UI and publish it. The files go to the host first (`log/assets`). Once the page has a log, the release is a `release` fact on it (`session.publishRelease`, through the running agent program), which the host serves once the fact reaches it. Before the page has a log, the host serves the deploy as the page's bootstrap release (`log/bootstrap-release`) until the log names one.
 5. Give the person the ready page URL and keep `npm run agent` running. Their sign-in lets the host attest the browser's device for the owner account; the browser joins the log with that attestation, and an online member (the agent, as an admin) seals it the page's keys. On a browser-first page the first browser is the creator, and it gives the page's granted agents their role.
 6. Additional devices, agents and invited people use the same admission (see [membership](MEMBERSHIP.md)). Account access alone never reconstructs a data key.
 
@@ -56,7 +56,7 @@ opening the log.
 ## Sync and status
 
 The session reads and writes through the page's log service (`_tendril/log/<method>` on the page
-origin), which sequences and settles every write. It keeps one watch open on `_tendril/log/signals`
+origin), which stores every write and its anchor statements. It keeps one watch open on `_tendril/log/signals`
 and syncs on each pushed notice and on reconnect, polling only while no watch is up. Live signals
 go through the same service. The service is the page's only peer: the page session counts
 `connectedPeers` as 1 while it reaches it.
@@ -131,10 +131,11 @@ on the page origin.
 | Route | Where | Caller | Purpose |
 | --- | --- | --- | --- |
 | `POST log/<method>` | page | Any device | Chronolog `LogService` wire methods (sync, writes, content). Opening or adopting the log is for the page owner only |
-| `GET log/page` | page, agent | Anyone; an agent | `{logId, sequencerPublicKeyHex, accountId, role}`, plus `invite` for a guest who came through an invite and `agents`, `hosted` and `homeInbox` for the owner; an agent also gets `mayCreate` |
+| `GET log/page` | page, agent | Anyone; an agent | `{logId, issuerPublicKeyHex, anchorKeyHex, finality, accountId, role}`, plus `invite` for a guest who came through an invite and `agents`, `hosted` and `homeInbox` for the owner; an agent also gets `mayCreate` |
 | `POST log/attest` | page, agent | Signed-in account; granted agent | `{deviceHex}` → the host's join attestation for that device as the account (`agent:<id>` for an agent). 404 before the log exists |
 | `log/signals` | page | Page devices | WebSocket: signed live signals, and the service's notice after each commit |
 | `POST log/openLog` | agent | Agent with `host:manage` | Open the page's log before anyone claims it |
+| `GET`/`PUT log/finality` | page, agent | Anyone reads; owner or agent with `host:manage` sets | `{finality}`, `host` (default) or `owners`: who anchors the page log. Fixed once the log exists (409 `finality_fixed`) |
 | `PUT log/definition` | page, agent | Owner; agent with `host:manage` | The application's commands and queries, for hosted MCP |
 | `POST log/invite-email` | page, agent | Owner; agent with `host:manage` | `{inviteId, email}`: bind a log invite to an email address; returns the service's invite link |
 | `GET`/`PUT`/`DELETE log/central-access` | page | Page owner | Central access status; turn it on (a new secret) or off (the keyring is removed and the keys rotate) |
@@ -151,7 +152,7 @@ uses, expiry and the binding against the page log.
 
 ## Own shutdown and uncertain operations
 
-`submit({updates,operationId?,authorTimeMs?})` acknowledges durable local storage, not network execution. Materialized success/rejection is revisable at a coherent snapshot until the page's log service settles the write; `finalized()` resolves once it has. Preserve original identity, authored time and bytes after any uncertain reply: submitting the same `operationId` again returns the write already made. Use `operations.get`, `inspect`, `operations.retry`, and subscriptions. Dry-run a risky command first with `session.simulate({updates})`. Every rejection except `operation_conflict` consumes the operation id. Excluded originals remain inspectable and are never silently rewritten.
+`submit({updates,operationId?,authorTimeMs?})` acknowledges durable local storage, not network execution. Materialized success/rejection is what the page shows; it stays revisable by late earlier writes until an anchor statement makes the write final. Ordinary flows never wait for that; see the [opt-in finality hook](APP_PATTERNS.md#finality-is-an-opt-in-hook). Preserve original identity, authored time and bytes after any uncertain reply: submitting the same `operationId` again returns the write already made. Use `operations.get`, `inspect`, `operations.retry`, and subscriptions. Dry-run a risky command first with `session.simulate({updates})`. Every rejection except `operation_conflict` consumes the operation id. Excluded originals remain inspectable and are never silently rewritten.
 
 History schedules that close author-time inclusion are not on the page log.
 

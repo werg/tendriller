@@ -1,6 +1,6 @@
 # State models: `chronolog/sql`, `defineReducer`, key groups & roles
 
-In Chronolog, deterministic topic programs fold a log's signed facts: provisionally on the device as soon as a write is stored, then in the order the page's log service settles them. Each topic is bound on-log (a `bind` register in the log's authority, written by a holder of `bind`) to a hash-pinned QuickJS-NG ES Module (`cas:sha256-...`) or pure WASM module stored in a Merkle-DAG Content-Addressed Store (CAS).
+In Chronolog, deterministic topic programs fold a log's signed facts: on the device as soon as a write is stored, in the authored order `(authorTime, factId)` every replica computes for itself. Each topic is bound on-log (a `bind` register in the log's authority, written by a holder of `bind`) to a hash-pinned QuickJS-NG ES Module (`cas:sha256-...`) or pure WASM module stored in a Merkle-DAG Content-Addressed Store (CAS).
 
 Every browser tab, Node 22.15+ agent, and opt-in Hosted MCP Worker (host-trusted: the server holds that grant's wrap key, so a host operator could unwrap it) runs the exact same unified QuickJS-NG + `sqlite-cas.wasm` runtime directly from the topic bindings on the page's log with deep-frozen inputs (`state`, `tx`, `ctx.config`, `ctx.topic()`), `ctx.can()`, `ctx.reject()`, `chronolog:crypto` (`crypto@4`: SHA-256, HMAC-SHA256, ML-DSA-65, WebAuthn P-256), and pre-flight `session.simulate()`.
 
@@ -241,19 +241,19 @@ Personal Home governs its pages by roles and access: its own `homeAccess` progra
 
 ## Pinned interpretation and portable blueprints
 
-A pinned interpretation (a custom ordering or derivation program: `interpretation: { module, export, mode, primary, config }`, with its `order-key`, `append-only` and `derive` modes) is not on the page log yet. A page log orders and settles its facts through its log service.
+A pinned interpretation (a custom ordering or derivation program: `interpretation: { module, export, mode, primary, config }`, with its `order-key`, `append-only` and `derive` modes) is not on the page log yet. A page log orders its facts by `(authorTime, factId)`.
 
 `tendril --page <slug> blueprint export [out.json]` writes `tendriller-log-blueprint/v1`: the application definition, the log's domains, and each topic's module, export and imports. It carries no application rows, signed facts, roster or keys. Importing a blueprint into a new log (**Import app template**, `createGenesisFromBlueprint`) is not restored yet; `exportPageBlueprint(session)` and the v2 `PageBlueprint` format are gone.
 
 ## Guarded operations & reactive views
 
-A write's outcome stays revisable by earlier writes until the page's log service settles it, and a revision can change later SQL outcomes, balances, or schema. Always render from coherent snapshots (`createLiveView` / `session.query`) and keep local drafts separate (`createViewStore`).
+A write's outcome stays revisable by late earlier writes until an anchor statement from the log's settlement signers makes it final, and a revision can change later SQL outcomes, balances, or schema. Always render from coherent snapshots (`createLiveView` / `session.query`) and keep local drafts separate (`createViewStore`).
 
 For optimistic concurrency, `createGuardedTx(session, options)` records what a command read and submits the operation with those assumptions: `readRow` / `readSql` / `readQuery` capture `row_matches` / `based_on_row` assumptions, `requireTopicUnchanged(topic)`, `requireOwnHistory()` and `requireOp(opId, kind)` add explicit ones, and `addSqlPrecondition` / `addSqlPostcondition` attach SQL checks. When a late earlier operation invalidates an assumption, the guarded operation rejects without committing mutations, or accepts an explicit conflict-recording alternative with `onFailed: 'record_conflict'`. Every replica evaluates the same chosen alternative.
 
-## Settlement and external effects
+## Finality and external effects
 
-The page's log service sequences and settles every write, and `op.finalized()` resolves once it has. Local saves and ordinary views do not wait for settlement.
+A write is final once an anchor statement from the log's settlement signers covers it (by default the page's host; see [time and finality](TIME_AND_FINALITY.md)). Local saves, ordinary views and process timers act on provisional state and never wait for finality. Only genuine transactions opt in to the [finality hook](APP_PATTERNS.md#finality-is-an-opt-in-hook).
 
 Optional partition-scoped settlement is not on the page log yet: genesis `consensus` contracts, `session.admission.activateConsensus`, `session.settledReadView()`, Raft/BFT drivers and replayable query witnesses (`session.createWitness`).
 

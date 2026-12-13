@@ -88,9 +88,10 @@ coordination reducer's topic on the page log. A worker that claims a slot reads
 its accepted claim before executing work, and a result names the claim it
 answers, so a late earlier claim that wins the slot visibly supersedes it. A
 successful write receipt alone is not proof that a result was accepted: query the
-reducer's state, which can change when earlier operations arrive. Wait for
-`op.finalized()` (the log service has settled the write) before an irreversible
-external effect.
+reducer's state, which can change when earlier operations arrive. Ordinary
+coordination acts on that provisional state; only a genuine transaction (a payment,
+an exported certificate) should use the opt-in finality hook, see
+[finality is an opt-in hook](APP_PATTERNS.md#finality-is-an-opt-in-hook).
 
 ## Membership, observation and diagnostics
 

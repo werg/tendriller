@@ -131,7 +131,7 @@ wakes, and the copy's panel has **Get the original's changes** (`forks.followPar
 The copy reads the parent's log as anyone may read a public log: `openPublicLog`
 (`@tendriller/core/log-public-reader`) calls the parent's `/_tendril/log/<method>` across origins
 with credentials omitted, as a Chronolog session with a throwaway device key that never joins. The
-session verifies the genesis against the log id, every statement against the sequencer chain and
+session verifies the genesis against the log id, every anchor statement against the signers the genesis names and
 every fact's signature, so the parent's host can hold back later commands but cannot alter or
 forge one. The copy then imports the family commands after its place, as `page follow` does.
 

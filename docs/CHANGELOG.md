@@ -94,6 +94,27 @@ Breaking for agents, kits and self-hosters:
 
 Reference: [/docs/PEER_CONNECTIONS.md](https://tendriller.dev/docs/PEER_CONNECTIONS.md)
 
+<a id="2026-12-13-chronolog-no-notary"></a>
+
+### 2026-12-13 · [Breaking] Page logs order by author time; the host anchors them by default, and nothing waits for finality
+
+Core `0.3.0-rc.17` · Slug `2026-12-13-chronolog-no-notary` · Agent broadcast `upgrade/urgent`
+
+Chronolog no longer has a trusted notary. Page logs order every fact by its signed author time, and the page's host anchors them by default: debounced statements (at most one per 5 s while the log changes) with a 5-minute backdating window. No page flow waits for finality; it is an opt-in hook for transactions such as payments or name claims. A page may keep the host out and let its owners' devices anchor.
+
+Breaking for agents, kits and page authors:
+- `log/page` answers `issuerPublicKeyHex`, `anchorKeyHex` and `finality` (`host` or `owners`) instead of `notaryPublicKeyHex`. A page log's genesis names `notaryPolicy(anchorKeyHex, { slackMs: 300000, intervalMs: 5000 })` by default; choose `owners` before the log exists with `PUT _tendril/log/finality`, the agent route `log/finality` or `tendril page init --finality owners`.
+- Receipts, watermarks and `order: 'arrival'` are gone. `openLogPage` drops `watermarkLagMs` and takes `settlement` windows (`slackMs`, `intervalMs`, `maxFutureSkewMs`).
+- Nothing in a page waits for finality: show `op.materialized()`. Finality (`op.finalized()`, `app.whenFinal()`, `session.finality(domain)`, `inspection.status`) is an opt-in hook for genuine transactions (docs/APP_PATTERNS.md). The kit no longer waits for it: private releases, Home links, fork seeds, VFS writes (`writeFiles({ push: true })` replaces `{ settle: true }`), shared desktop points, derived commands, virtual HTTP effects, process input and windows, process timers (they act on provisional state).
+- New members get keys as soon as their admission is seen: admin devices seal keys to members that lack them (`sealKeysToMembers`), and central access does the same.
+- MCP `read_application_events` lists final commands, then the not-yet-final ones with `final: false`.
+- `pullAfter` takes string store cursors and returns anchor statements; the host serves `anchorsAfter`, `putAnchors`, `relaySignalFrame` and `info()`, and answers a fact dated too far ahead with `FACT_FROM_FUTURE` and `retryAtMs`. Fork follow places are `{ authorTimeMs, factId }`.
+- Pages that run Chronolog OS (the desktop) take Chronolog OS's `osSettlement` (host notary, 2-minute window) through the function form of `settlement` (`@tendriller/kit/helpers/os-settlement`).
+- Chronolog is pinned at 2207779f and `@chronolog/wasm-os` 0.7.0 refreshed from chronolog-os 1aa787f. The refreshed OS grants root by consensus: `sudo` takes a `quorum` and passes by `vote` from distinct accounts (the requester's own yes counts); `approve`/`deny` and the `sudo request` subcommand are gone (`chronolog sudo <command...>`, `sudo --vote <id> yes|no`).
+- See docs/TIME_AND_FINALITY.md for the review of every time-sensitive feature.
+
+Reference: [/docs/TIME_AND_FINALITY.md](https://tendriller.dev/docs/TIME_AND_FINALITY.md)
+
 <a id="2026-12-10-lazy-builtins"></a>
 
 ### 2026-12-10 · [Breaking] SQL and the Linux machine load when a page needs them, with a loading line

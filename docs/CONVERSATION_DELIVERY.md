@@ -584,7 +584,7 @@ do) can wait for the page owner without a routine, a token or a push route:
 2. The client polls `tasks/get` (Tendriller asks every 5 seconds; a cloud
    client may slow to every 30 seconds on an older task, for up to 7 days).
    Each poll checks the page log lazily: the page reads only who signed the
-   entries settled after the task's cursor (each envelope's author key, mapped
+   entries after the task's cursor (each envelope's author key, mapped
    to an account through the log's authority registers) and decrypts nothing.
 3. When the owner or any invited human member writes, the task completes and
    the idle session wakes with a result naming `applicationId`, the page, and

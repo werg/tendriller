@@ -29,7 +29,7 @@ and page access by grant.
   connection, and live roster
   changes arrive as `'agents-changed'` hub events. Application facts reach a page
   only through its log service (`_tendril/log/<method>`): signed facts the service
-  sequences and settles, with live notices pushed over `_tendril/log/signals`.
+  stores and relays, with live notices pushed over `_tendril/log/signals`.
 
 ## Host model
 

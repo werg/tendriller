@@ -62,7 +62,7 @@ All routes sit under `/v1/apps/APP_ID/` and require `authorize`.
 A command body has exactly `command`, `input`, the original `operationId` and an
 optional `wait`. Any other field is rejected with 400. There is no `basedOn`
 ordering prerequisite, because the session orders operations itself (a page log
-folds provisionally, then in the order its log service settles) and never by
+orders by signed author time, `(authorTime, factId)`) and never by
 request order. The adapter has no retry route or queue: retry is
 the same command body with the same `operationId`, which the session resolves to
 the original signed proposal.
@@ -74,7 +74,7 @@ the original signed proposal.
 | `stored` (default) | `session.command` resolved, so the exact signed intent is durable in the owned store. No network, materialization or retention wait. |
 | `materialized` | The current accepted or rejected outcome exists at a revision. It remains revisable by earlier operations. |
 | `retained` | Authenticated peer retention evidence exists. A page log session has no peer retention: its `retained()` resolves at once with an empty list. |
-| `finalized` | The session reports the operation final. On a page log that is once the page's log service has settled it. |
+| `finalized` | The session reports the operation final: an anchor statement from the log's settlement signers covers it. Use only for a genuine transaction; this wait can take as long as the signers do. |
 
 Unknown values are rejected with no aliases.
 
