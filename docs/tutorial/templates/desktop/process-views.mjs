@@ -1,16 +1,14 @@
-import { processLearning } from './process-experiments.mjs';
 import { createCanvasAppView } from '@tendriller/kit/helpers/canvas-view';
 import { createChronologView } from '@tendriller/kit/helpers/view-renderer';
 import { createTerminalWidget } from '@tendriller/kit/helpers/xterm-terminal';
 import { createLocalLlmServer } from '@tendriller/kit/helpers/local-llm-server';
-import { auditVirtualReceipt, createVirtualHttpEffects, matchesVirtualHttpEffect, virtualHttpEffect } from '@tendriller/kit/helpers/virtual-http-effects';
+import { createVirtualHttpEffects, matchesVirtualHttpEffect, virtualHttpEffect } from '@tendriller/kit/helpers/virtual-http-effects';
 import { liveTopicSignals } from '@tendriller/kit/helpers/topic-affinity';
 import {
   createProcOutbox, createProvisionalProcController, planProcOperation, provisionalTopicFor,
 } from '@tendriller/kit/helpers/provisional-proc';
 
 export function desktopProcessViews({
-  trials,
   allowOrdered,
   session,
   pageId,
@@ -85,9 +83,6 @@ export function desktopProcessViews({
         await view.release();
       }
     };
-    const lab = trials?.(win);
-    const learning=lab && processLearning({lab,read,simulate:input=>simulateSubmission(mode,input)});
-    const settled=event=>{ void learning?.settled(event).catch(e=>lab.note('Trial unavailable · '+e.message)); };
     let controller;
     const operationJournal = win.isLocal ? null : createProcOutbox({
       storage: processStorage.storage,
@@ -98,7 +93,7 @@ export function desktopProcessViews({
       lookup: id => session.operations.get(id),
       retry: id => session.operations.retry(id),
       submit,
-      onSettled: event => { controller?.onOperationSettled(event); settled(event); },
+      onSettled: event => controller?.onOperationSettled(event),
     });
     controller = createProvisionalProcController({
       pid: win.pid,
@@ -116,12 +111,10 @@ export function desktopProcessViews({
       allowOrdered,
       holdForBarrier,
       prepareOperation: async ({ operationId: id, ...attempt }) => {
-        const task=await planProcOperation({
-        ...attempt, id, scope: session.applicationId, pid: win.pid, read,
-        simulate: input => simulateSubmission(mode, input),
+        return planProcOperation({
+          ...attempt, id, scope: session.applicationId, pid: win.pid, read,
+          simulate: input => simulateSubmission(mode, input),
         });
-        learning?.prepare(task);
-        return task;
       },
       commitUpdates: async input=>{
         const reply=await submit(input);
@@ -259,18 +252,6 @@ export function desktopProcessViews({
         matchesVirtualHttpEffect(procOf(win), effect),
       invoke: request => llmServer.handleVirtualHttpRequest(request),
       notice: showHttpStatus,
-      onReceipt(expected) {
-        const proc=procOf(win);
-        if(destroyed || !proc?.descriptorRef || expected.incarnation!==proc.incarnation)return;
-        trials?.(win).submit({type:'receipt',id:expected.id,build:proc.descriptorRef,pair:[24,25],
-          point:proc.checkpointRoot,expected},async job=>{
-          const input={query:'virtualHttp',arguments:{pid:win.pid}};
-          if(win.isLocal)return auditVirtualReceipt(job.expected,await session.extensions.call('sandbox.query',[{domain:'os',topic:'procs',input}]));
-          const view=await session.readView();
-          try {return auditVirtualReceipt(job.expected,await view.query('procs',input))}
-          finally {view.release()}
-        });
-      },
       async submit(command, args, options) {
         const check = async op => {
           const outcome = await op.finalized();

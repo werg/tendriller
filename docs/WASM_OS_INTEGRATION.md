@@ -84,9 +84,7 @@ servePageWorker({ definition, imports, topics, derive: 'submitters', localSandbo
 
 This exposes `sandbox.submit`, `sandbox.query`, `sandbox.state`, and `sandbox.reset` (`access: 'read'`). On first use, the Worker lazily forks a private in-memory `LogApplicationSession` owned by the visitor's browser key from the live domain's bindings, state, and public CAS blobs. **Unsigned-out visitors on any public page** can launch and play every Wasm app, Time-Travel scrub, O(1) Fork, and run Local Shell commands with **zero shared log writes** and zero sign-in friction. Signed-in users can click **Share** on a local Canvas window or **Publish (N)** on a Local Shell to promote work to the shared log.
 
-For public demos, Desktop's `wm` and `vfs` reducers ([desktop/domain.mjs](https://github.com/werg/tendriller/blob/main/docs/tutorial/templates/desktop/domain.mjs)) enforce:
-- `demoLock` (admin toggle): blocks non-admin `acceptProposal` (`wm:demo_locked`) and `/shared/app/*` writes (`vfs:demo_locked`)
-- `resetDemo` (admin button): closes unpinned windows and clears pending proposals while keeping pinned starter windows
+Desktop's `wm` and `vfs` reducers ([desktop/domain.mjs](https://github.com/werg/tendriller/blob/main/docs/tutorial/templates/desktop/domain.mjs)) enforce:
 - Window & proposal bounds (`MAX_WINDOWS = 16` with LRU eviction of unpinned windows, `MAX_WINDOWS_PER_USER = 10`, owner-only `closeWindow`, 2 s proposal cooldown, `/system/*` admin-only, 256 KiB per-file VFS cap)
 
 ## Self-Hosting Agent Studio & MCP tools

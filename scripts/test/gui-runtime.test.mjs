@@ -274,46 +274,15 @@ test('a guest that rewrites project key order has the same document, while order
   assert.equal(guiSameProject(before,reordered),false);
 });
 
-test('all bundled puzzle interpreters offer reversible probes and projects use validated document permutations',async()=>{
+test('all bundled puzzle interpreters offer reversible probes',async()=>{
   const {catalog}=await import('../../docs/tutorial/templates/desktop/gui-catalog.mjs');
   const {probesAvailable,successorSteps}=await import('../../docs/tutorial/templates/desktop/app-actions.mjs');
-  const {documentProcess}=await import('../../docs/tutorial/templates/desktop/gui-experiments.mjs');
   const puzzles=catalog.filter(app=>app.runtime==='puzzle');
   assert.equal(puzzles.length,40);
   for(const app of puzzles){
     assert.ok(probesAvailable(app));
     if(app.id!=='fifteen')assert.deepEqual(successorSteps(app).map(s=>s.command),[['menu','undo'],['menu','redo']]);
   }
-  const base=bytes({x:1,y:2}),first=bytes({x:3,y:2}),last=bytes({x:3,y:4});
-  const seen=[];
-  const proc=documentProcess('build',async data=>seen.push(unpack(data)));
-  const compare=async end=>proc.experiment({checkpoint:{build:'build',state:base},
-    actions:[{from:base,to:first},{from:first,to:end}],swap:true,capture:true,
-    expected:await Promise.all([base,first,end].map(guiFingerprint))});
-  const result=await compare(last);
-  assert.equal(result.outcome,'matched');
-  assert.deepEqual(seen,[{x:3,y:2},{x:3,y:4},{x:1,y:4},{x:3,y:4}]);
-  await assert.rejects(compare(bytes({x:5,y:2})),/Overlapping edits/);
-});
-
-test('the replay lab shares one anchored class result and keeps private inputs off the wire', async()=>{
-  const {replayLab}=await import('../../docs/tutorial/templates/desktop/replay-lab.mjs');
-  const sent=[], store=new Map();
-  const session={identity:{publicKey:'actor'},readView:async()=>({query:async()=>sent.length?[[2,3,1]]:[],release(){}}),
-    submit:async op=>{sent.push(op);return {finalized:async()=>({outcome:'accepted'})}}};
-  const trials=replayLab({session,processStorage:{storage:{getItem:k=>store.get(k),setItem:(k,v)=>store.set(k,v)}},canWrite:()=>true});
-  for(const isLocal of [false,true]){
-    const lab=trials({id:isLocal?'private':'shared',isLocal});
-    for(const id of ['one','two']){
-      lab.submit({id,build:observation,type:'gui',point:id,pair:[3,2],raw:'sensitive'},async()=>({surface:'test',outcome:'matched'}));
-      await lab.flush();
-    }
-    lab.close();
-  }
-  assert.equal(store.size,2);
-  assert.equal(sent.length,1);
-  assert.deepEqual(sent[0].updates[0].input.arguments,{id:'shared',build:observation,point:'one',row:[2,3,1]});
-  assert.ok(!JSON.stringify([...store,...sent]).includes('sensitive'));
 });
 
 test('high trust follows private and demo defaults with a per-device override',async()=>{

@@ -1,5 +1,5 @@
 import { intervening } from './rebase.mjs';
-import { replayAtHead } from './gui-experiments.mjs';
+import { replayAtHead } from './gui-replay.mjs';
 import {readStep} from './step-program.mjs';
 import { mountPackage } from './package-view.mjs';
 import { mountSimulation } from './simulation-view.mjs';
@@ -27,7 +27,6 @@ export function sharedGui({
   page,
   resumeRecovery,
   processStorage,
-  trials,
   allowOrdered=()=>false,
   loadApp = builtin,
 }) {
@@ -221,7 +220,6 @@ export function sharedGui({
               status({ phase: 'conflict', text: e.message })
             );
           simulation = mountSimulation(body, {
-            lab:trials?.(win),
             app,
             win: latest,
             session,
@@ -274,7 +272,7 @@ export function sharedGui({
         );
       controller = mountLocalApp(
         body,
-        { app, saves, branch, lab:trials?.(win),refresh() {}, fork, setFork, shared: true, canWrite, recovery:() => recovery,
+        { app, saves, branch, refresh() {}, fork, setFork, shared: true, canWrite, recovery:() => recovery,
           tour: !head && opening?.tour },
         () => focus(latest),
         onPoint

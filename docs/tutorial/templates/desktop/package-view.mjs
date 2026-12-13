@@ -1,5 +1,4 @@
-import { deviceEvidence, joinEvidence, packEvidence, unpackEvidence } from '@tendriller/kit/helpers/interaction';
-import { submitStep, stepLearning, validStep } from './step-program.mjs';
+import { submitStep, validStep } from './step-program.mjs';
 import { executionDriver } from '@tendriller/kit/helpers/execution-provider';
 
 export function mountPackage(
@@ -150,72 +149,18 @@ export function mountPackage(
       button(bar, 'Verify action', verify, 'verify', !!busy || loading);
     if (head()?.action?.command && branch.entries.at(-3) && previous?.action?.command)
       button(bar, 'Compare orders', inspect, 'compare', !!busy || loading);
-    if (head()) button(bar, 'Evidence', evidencePanel, 'evidence', !!busy || loading);
     if (head()) button(bar, 'Fork', () => fork({ id: win.id, point: head().id }), 'fork', blocked);
     if (head() && !bytes && !loading) button(bar, 'Retry load', () => loadImage(), 'reload');
   }
   const panel = el('.pkg-comparison');
   const draftKey = JSON.stringify(['held-step', processStorage?.viewId, win.id, win.build, self]);
-  function scope() {
-    return { build:win.build, descriptor:head().execution.descriptor, controls:head().action.display.buttons.length };
+  function compare(input) {
+    return session.extensions.call('compute.compare', [input]);
   }
-  const { read:localBook, remember } = deviceEvidence({storage:processStorage?.storage,principal:self});
-  async function compare(input) {
-    const result = await session.extensions.call('compute.compare',[input.args ? {...input,local:localBook(scope())} : input]);
-    if (result) await remember(result.learned);
-    return result;
-  }
-  const learning = stepLearning({session, client:tabId, author:self, compare,
-    live:()=>!closed && canWrite(), onError:error=>report(Error('Background comparison: '+error.message))});
   function line(text) {
     const row = document.createElement('div');
     row.textContent = text;
     panel.append(row);
-  }
-  let evidenceGeneration = 0;
-  async function evidencePanel() {
-    if (panel.querySelector('[data-pkg="keep"]')) throw Error('Resolve the held input first.');
-    const ticket = ++evidenceGeneration;
-    panel.dataset.match = 'evidence';
-    const s = scope(), view = await session.readView();
-    let room;
-    try { room = await view.query('wm',{query:'experience', arguments:{id:win.id}}); }
-    finally { view.release(); }
-    if (closed || ticket !== evidenceGeneration || panel.dataset.match !== 'evidence') return;
-    const combined = joinEvidence(s,room,localBook(s));
-    panel.hidden = false;
-    panel.replaceChildren();
-    line(room.rows.length + (room.rows.length === 1 ? ' shared pair · ' : ' shared pairs · ') + combined.rows.length + ' known here');
-    line('Patterns guide replay. Every merge runs again. Files include control numbers and outcomes, including private trials. Import stays on this device.');
-    const label = n => n === -1 ? 'Tap' : head().action.display.buttons[n-1];
-    for (const [a,b,mask,path] of combined.rows)
-      line(label(a)+' × '+label(b)+' · '+['','agreed','differed','mixed'][mask]+
-        (path.length ? ' · revealed by '+path.map(label).join(' → ') : ''));
-    button(panel,'Export patterns',async () => {
-      const data = await packEvidence(s,combined);
-      const link = document.createElement('a');
-      link.download = 'controls-'+data.digest+'.json';
-      link.href = URL.createObjectURL(new Blob([JSON.stringify(data)],{type:'application/json'}));
-      link.click();
-      setTimeout(()=>URL.revokeObjectURL(link.href),1000);
-    },'export-evidence');
-    const file = document.createElement('input');
-    file.type = 'file';
-    file.accept = '.json';
-    file.hidden = true;
-    file.onchange = () => void run(async () => {
-      const selected = file.files[0];
-      if (!selected) return;
-      if (selected.size > 32768) throw Error('Evidence file too large.');
-      const book = await unpackEvidence(s,await selected.text());
-      if (closed) return;
-      await remember(book);
-      await evidencePanel();
-      note.textContent = 'Imported '+book.rows.length+' patterns on this device.';
-    });
-    panel.append(file);
-    button(panel,'Import patterns',()=>file.click(),'import-evidence');
-    button(panel,'Close',dismiss,'hide-comparison');
   }
   function dismiss() {
     delete panel.dataset.match;
@@ -238,7 +183,7 @@ export function mountPackage(
       line(b + ' → ' + a + '   ' + result.reverse.exact.slice(0, 10));
       if (result.counterexample) line('First difference after “' + result.counterexample + '”');
       else if (result.checked) line(result.checked + ' follow-up actions matched the shared observations.');
-      line(result.cost.toLocaleString() + ' Wasm ops · checked ' + result.compared + ' of ' + result.total + ' edits · ' + result.patterns + ' shared pairs');
+      line(result.cost.toLocaleString() + ' Wasm ops · checked ' + result.compared + ' of ' + result.total + ' edits');
     } else {
       panel.dataset.match = 'unavailable';
       line('An earlier edit needs a separate branch.');
@@ -286,7 +231,6 @@ export function mountPackage(
     if (point.id !== head()?.id) throw Error('The window changed. Try the new pair.');
     note.textContent = '';
     showOrders(result);
-    if (await learning.share(win.id,result)) line('New comparison shared with the room.');
   }
   async function verify() {
     const point = head();
@@ -377,20 +321,15 @@ export function mountPackage(
     }
   }
   function update(w) {
-    const changed = w.experienceRevision !== current.experienceRevision;
     current = w;
     const next = record(w);
     if (!busy && !mine(w.execution.offer) && !mine(w.execution.runner)) offered = false;
     if (next.head !== branch.head) {
       branch = next;
-      learning.update(w);
       if (!panel.querySelector('[data-pkg="keep"]')) panel.hidden = true;
       note.textContent = '';
       onPoint();
       void loadImage();
-      if (panel.dataset.match === 'evidence') delete panel.dataset.match;
-    } else if (changed && panel.dataset.match === 'evidence') {
-      void evidencePanel().catch(report);
     }
     drive();
     render();
@@ -403,7 +342,6 @@ export function mountPackage(
     flush: () => busy || Promise.resolve(),
     destroy() {
       closed = true;
-      learning.close();
       driver.close();
     },
     machinePoint() {

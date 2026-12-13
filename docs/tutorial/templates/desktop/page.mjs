@@ -1,8 +1,7 @@
 import { desktopIndex } from './startup.mjs';
 import { rebasePreference } from './rebase.mjs';
-import { replayLab } from './replay-lab.mjs';
-import { processScheduler, wakeObserver } from '@tendriller/kit/helpers/process-scheduler';
-import { mountAppearance, mountMachineHistory } from './machine-history.mjs';
+import { processScheduler } from '@tendriller/kit/helpers/process-scheduler';
+import { mountAppearance } from './appearance.mjs';
 import { connectLocalApps, mountLocalApp, warmLocalApp } from './local-apps.mjs';
 import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
 import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
@@ -10,7 +9,6 @@ import { openPageStorage } from '@tendriller/kit/helpers/page-storage';
 import { untilLocalOpen } from '@tendriller/kit/helpers/page-element';
 import { closeDesktopDock, mountDesktopDock } from './dock.mjs';
 import { mountProcessScrubber } from './scrubber.mjs';
-import { renderDesktopInbox } from './inbox.mjs';
 import { mountDesktopShell } from './desktop-shell.mjs';
 import { createIcon, displayTitle, iconKey } from './desktop-icons.mjs';
 
@@ -78,7 +76,7 @@ const boot = async () => {
   await untilLocalOpen();
   const status = $('status');
   let session, os, configuration, signInUrl, processStorage;
-  let roomProcessPermissions, submitProcessWindow, shellObservation, shellQuote, createTerminalWidget, createChronologView, mountTuiBody, mountCanvasBody, mountViewBody;
+  let roomProcessPermissions, submitProcessWindow, shellQuote, createTerminalWidget, createChronologView, mountTuiBody, mountCanvasBody, mountViewBody;
   let gui, live, roomAgent, launchRoomPackage, syncRoomChat = () => {};
   let workspaceReady = false;
   const startup = new Map();
@@ -224,26 +222,13 @@ const boot = async () => {
   };
 
   const wake = args => [{topic: PROCS_TOPIC,command:'step',input:{command:'step',arguments:args}}];
-  const wakeResults=new Map();
-  const observeWake=wakeObserver({
-    simulate:(scope,submission)=>simulateSubmission(scope,submission),
-    onResult(result) {
-      wakeResults.set(result.scope+'/'+result.pid,result);
-      const win=allWindows().find(w=>w.pid===result.pid && w.isLocal===(result.scope==='private'));
-      if(win)trials(win).note('Wake at step '+result.step+' · '+(result.outcome==='replayed'?'checkpoint, RAM and output matched':'simulation differed'));
-      for(const entry of mounted.values())if(entry.el.dataset.winKind==='procs')entry.controller.update();
-    }
-  });
   async function dispatchWake(args,isLocal){
     const updates=wake(args), options={authorTimeMs:Date.now(),operationId:'wake.'+crypto.randomUUID()};
-    const current=()=> (isLocal?localProcs:snapshot.procs)?.[args.pid];
-    const check=observeWake(current(),{updates,...options},isLocal?'private':'shared');
     if(isLocal)await submitLocalProcBatch(updates,options);
     else {
       await os.job.submitBatch(updates,options);
       await live.refresh();
     }
-    void check?.(current()).catch(e=>console.warn('Wake observation',e.message));
   }
   const localClock = processScheduler({
     dispatch:args=>dispatchWake(args,true),
@@ -283,40 +268,23 @@ const boot = async () => {
 
   const desktop = $('desktop');
   const presenceEl = $('presence-list');
-  const inboxEl = $('inbox-list');
-  const inboxCountEl = $('inbox-count');
 
   async function derive(view) {
-    const [wmRaw, osState, procState, mail, sudo, db, journals] = await Promise.all([
+    const [wmRaw, osState, procState, mail, db, journals] = await Promise.all([
       view.query('wm', { query: 'wm', arguments: {} }),
       view.query(OS_TOPIC, null),
       view.query(PROCS_TOPIC, { query: 'list', arguments: {} }),
       view.query('mail', null).catch(() => null),
-      view.query('sudo', null).catch(() => null),
       view.query('db', null).catch(() => null),
       view.query('os/journals',null),
     ]);
     const wm = wmRaw ?? { windows: {}, list: [], apps: {} };
     const allMail = Array.isArray(mail?.messages) ? mail.messages : [];
     const roomChat = allMail.filter(m => m.to === 'room').slice(-300);
-    const inboxMail = allMail.filter(m => m.to !== 'room').slice(-16).reverse();
-    return { wm, journals, os: osState, procs: procState?.procs ?? {}, chat: roomChat, mail: inboxMail,
-      sudo: Object.values(sudo?.requests ?? {}).slice(-16).reverse(), dbRoot: db?.dbRoot ?? null };
+    return { wm, journals, os: osState, procs: procState?.procs ?? {}, chat: roomChat, dbRoot: db?.dbRoot ?? null };
   }
 
   const reportError = error => { $('status').textContent = error?.message ?? String(error); };
-  const renderInbox = () => {
-    renderDesktopInbox({
-      root: inboxEl, count: inboxCountEl, mail: snapshot.mail, sudo: snapshot.sudo,
-      canDecide: administrator, onError: reportError,
-      async decide(action, id) {
-        const op = await session.write('sudo', action, { command: action, arguments: { id } });
-        const done = await op.materialized();
-        if (done.outcome !== 'accepted') throw new Error(done.rejectionCode ?? 'Decision refused.');
-        await live.refresh();
-      },
-    });
-  };
 
   const command = (topic, name, args) => ({ topic, command: name, input: { command: name, arguments: args } });
   async function submitShared(updates) {
@@ -414,11 +382,6 @@ const boot = async () => {
   const resolveConflict = params => session.extensions.call('sandbox.resolveConflict', [{ domain: 'os', ...params }]);
 
   const simulateSubmission = (mode, submission) => session.extensions.call('sandbox.simulate', [{ domain: 'os', mode, ...submission }]);
-  const trials = replayLab({
-    get session() { return session; },
-    get processStorage() { return processStorage; },
-    procOf, canWrite,
-  });
 
   function normalizeMountPath(base, rawTarget) {
     const joined = rawTarget.startsWith('/') ? rawTarget : `${base.replace(/\/$/u, '')}/${rawTarget}`;
@@ -436,11 +399,6 @@ const boot = async () => {
 
   let remotePeerCount = 0;
   let revision;
-  const machine = mountMachineHistory({
-    read: () => ({snapshot,local:localProcs,windows:allWindows(),active:localFocusedId,revision,
-      point:id => mounted.get(id)?.controller.machinePoint?.()}),
-    forkProc: forkProcWindow, canWrite, demo: () => localApps.watch(),
-  });
 
   // Shared checkpoints carry the same per-tab tag as presence signals.
   // Count newly observed edits even if ephemeral signals are unavailable.
@@ -499,7 +457,6 @@ const boot = async () => {
     const count = new Set([...visible.map(p => p.from), ...writers.keys()]).size;
     if (count !== remotePeerCount) {
       remotePeerCount = count;
-      machine.presence(count + 1);
       updateRoomPills();
       syncRoomChat();
     }
@@ -991,11 +948,8 @@ const boot = async () => {
         }
         const envOpt = Object.keys(extraEnv).length ? extraEnv : null;
 
-        const checkShell = result=>shellObservation({lab:trials(win),topic:OS_TOPIC,cmd:execCmd,cwd,env:envOpt,result,
-          simulate:input=>simulateSubmission(win.isLocal?'private':'shared',input)});
         if (win.isLocal) {
           const res = await os.run(execCmd, { cwd, env: envOpt, mode: 'ephemeral', branch });
-          checkShell(res);
           if (res.cwd) cwd = res.cwd;
           term.appendBlock({
             command: python ? raw : cmd,
@@ -1007,7 +961,6 @@ const boot = async () => {
           return;
         }
         const res = await runShell(execCmd, { cwd, env: envOpt });
-        checkShell(res);
         if (res.cwd) cwd = res.cwd;
 
         term.appendBlock({
@@ -1177,7 +1130,7 @@ const boot = async () => {
     pad.className = 'pane-pad';
     const table = document.createElement('table');
     table.className = 'proc-table';
-    table.innerHTML = '<thead><tr><th>PID</th><th>Status</th><th>Step</th><th>Wait</th><th>Wake check</th><th>Actions</th></tr></thead><tbody></tbody>';
+    table.innerHTML = '<thead><tr><th>PID</th><th>Status</th><th>Step</th><th>Wait</th><th>Actions</th></tr></thead><tbody></tbody>';
     const tbody = table.querySelector('tbody');
     pad.append(table);
     body.replaceChildren(pad);
@@ -1189,10 +1142,7 @@ const boot = async () => {
         ];
         const rows = procs.map(p => {
           const tr = document.createElement('tr');
-          const check=wakeResults.get((p.isLocal?'private/':'shared/')+p.pid);
-          const wakeStatus=check && check.build===p.descriptorRef && p.stepHistory?.some(r=>r.step===check.step&&r.checkpointRoot===check.point)
-            ? 'Step '+check.step+' · '+check.outcome : '—';
-          for (const val of [String(p.pid ?? '') + (p.isLocal ? ' (local)' : ''), String(p.status ?? ''), String(p.step ?? 0), String(p.waitReason ?? '—'),wakeStatus]) {
+          for (const val of [String(p.pid ?? '') + (p.isLocal ? ' (local)' : ''), String(p.status ?? ''), String(p.step ?? 0), String(p.waitReason ?? '—')]) {
             const td = document.createElement('td');
             td.textContent = val;
             tr.appendChild(td);
@@ -1259,7 +1209,6 @@ const boot = async () => {
   let lastNavSig = '';
   function syncWindows() {
     scheduleProcesses();
-    machine.schedule();
     const all = allWindows();
     const activeIds = new Set(all.map(w => w.id));
     const newlyArrived = [];
@@ -1375,7 +1324,6 @@ const boot = async () => {
 
     for (const [id, entry] of mounted.entries()) {
       if (!activeIds.has(id)) {
-        entry.lab?.close();
         entry.controller.destroy?.();
         entry.el.remove();
         mounted.delete(id);
@@ -1553,16 +1501,7 @@ const boot = async () => {
           }
         };
 
-        const lab = trials(win);
-        const evidenceButton = document.createElement('button');
-        evidenceButton.type='button';
-        evidenceButton.dataset.action='evidence';
-        evidenceButton.title='Inspect replay evidence';
-        evidenceButton.setAttribute('aria-label','Evidence');
-        // Only replayable apps collect comparisons.
-        evidenceButton.hidden=!(win.kind==='gui'||win.kind==='local-app'||win.pkg);
-        evidenceButton.onclick=()=>lab.open();
-        titlebar.append(createIcon(iconKey(win), displayTitle(win)), titleSpan, badge, syncPill, evidenceButton, ...(shareBtn ? [shareBtn] : []), ...(forkBtn ? [forkBtn] : []), maxBtn, closeBtn);
+        titlebar.append(createIcon(iconKey(win), displayTitle(win)), titleSpan, badge, syncPill, ...(shareBtn ? [shareBtn] : []), ...(forkBtn ? [forkBtn] : []), maxBtn, closeBtn);
         const body = document.createElement('div');
         body.className = 'wm-body';
         el.append(titlebar, body);
@@ -1574,9 +1513,9 @@ const boot = async () => {
           controller = gui.mount(body,win,onSyncStatus,forkSetter(win));
         } else if (win.isLocal && win.kind === 'local-app') {
           el.dataset.localApp = win.app.id;
-          controller = mountLocalApp(body, {...win,lab,setFork:forkSetter(win)}, () => {
+          controller = mountLocalApp(body, {...win,setFork:forkSetter(win)}, () => {
             if (localFocusedId !== win.id) focusAnyWindow(win);
-          }, machine.schedule);
+          });
         }
         else if (win.kind === 'terminal') controller = mountShellBody(win, body);
         else if (win.kind === 'tui') controller = mountTuiBody(win, body, { onSyncStatus });
@@ -1643,14 +1582,10 @@ const boot = async () => {
         else controller = mountProcsBody(body);
 
         if (forkNotice) body.prepend(forkNotice);
-        entry = { el, lab, titleSpan, controller, shareBtn, forkBtn, maxBtn, closeBtn };
+        entry = { el, titleSpan, controller, shareBtn, forkBtn, maxBtn, closeBtn };
         mounted.set(win.id, entry);
       }
 
-      if(entry.trialRevision!==snapshot.wm?.trialRevision){
-        entry.trialRevision=snapshot.wm?.trialRevision;
-        entry.lab.refresh();
-      }
       const wasHidden = entry.el.hidden;
       const shouldHide = !visibleIds.has(win.id);
       entry.el.classList.toggle('focused', win.id === focused);
@@ -1789,15 +1724,6 @@ const boot = async () => {
     syncScopeButtons();
     updateRoomPills();
     $('open-editor').disabled = !canWrite();
-
-    const lockBtn = $('demo-lock-toggle');
-    const resetBtn = $('demo-reset');
-    if (lockBtn && resetBtn) {
-      lockBtn.hidden = !administrator;
-      resetBtn.hidden = !administrator;
-      lockBtn.textContent = snapshot.wm?.demoLock ? '🔒 Demo Locked' : '🔓 Demo Unlocked';
-      lockBtn.classList.toggle('on', Boolean(snapshot.wm?.demoLock));
-    }
   }
 
   async function progress(title, task) {
@@ -1965,8 +1891,6 @@ const boot = async () => {
     windows: allWindows, focus: focusAnyWindow,
   });
   const demoKind = new URLSearchParams(location.search).get('demo');
-  if (demoKind === 'history') void localApps.demo();
-  if (demoKind === 'replay') void localApps.watch();
   desktop.addEventListener('pointerdown', () => closeDesktopDock());
   // Draggable split divider between the two visible panes
   const splitResizer = $('split-resizer');
@@ -2051,7 +1975,7 @@ const boot = async () => {
     wmCommand, openLocalWorkspaceApp, openFileInWorkspace, focusAnyWindow, syncWindows, reportError,
     openConnectAgent,
     getTour: () => forceTour, setTour: value => { forceTour = value; }, setFocused: id => { localFocusedId = id; },
-    getWindows: allWindows, getSnapshot: () => snapshot,
+    getWindows: allWindows,
     onFullscreenToggle: fitVisibleWindows,
     toggleLayout: () => { localLayout = localLayout === 'focus' ? 'grid' : 'focus'; syncWindows(); fitVisibleWindows(); },
     toggleFollow: () => { followPeers = !followPeers; syncWindows(); },
@@ -2088,7 +2012,7 @@ const boot = async () => {
     });
     await untilLocalOpen();
     session = attachment.session;
-    ({roomProcessPermissions, submitProcessWindow, shellObservation, shellQuote, createTerminalWidget, createChronologView} = runtime);
+    ({roomProcessPermissions, submitProcessWindow, shellQuote, createTerminalWidget, createChronologView} = runtime);
     processStorage = openPageStorage({profileId});
     const rebasing = rebasePreference($('rebase-mode'), $('rebase-help'), processStorage.storage,
       configuration.applicationId, configuration.params?.demoMode === true);
@@ -2098,11 +2022,11 @@ const boot = async () => {
       writeTopics: ['mail', 'sudo'], domain: 'os', actorId: tabId, actorLabel: shortWho(),
     });
     ({mountTuiBody, mountCanvasBody, mountViewBody} = desktopProcessViews({
-      trials, allowOrdered: rebasing.enabled,
+      allowOrdered: rebasing.enabled,
       session, pageId: configuration.pageId, tabId, shortWho, canWrite, isFocused: id => localFocusedId === id,
       procOf, jobFor, refreshFor, scrubberFor, previewProvisional, resolveConflict, simulateSubmission, processStorage,
     }));
-    gui = sharedGui({os,session,tabId,processStorage,trials,allowOrdered:rebasing.enabled,canWrite,admin:()=>administrator,command:wmCommand,setSeat:args=>wmCommand('setSeat',args),refresh:()=>live.refresh(),onPoint:machine.schedule,
+    gui = sharedGui({os,session,tabId,processStorage,allowOrdered:rebasing.enabled,canWrite,admin:()=>administrator,command:wmCommand,setSeat:args=>wmCommand('setSeat',args),refresh:()=>live.refresh(),
       page:configuration.pageId || configuration.applicationId,
       resumeRecovery: record => localApps.resume(record),
       focus:win=>{if (localFocusedId!==win.id) focusAnyWindow(win);},
@@ -2221,10 +2145,9 @@ const boot = async () => {
           resolveInitialSnapshot = null;
         }
         syncWindows();
-        renderInbox();
         syncRoomChat();
         renderStatus();
-        const wantAutoDemo = !['history','replay'].includes(demoKind) && (Boolean(configuration.params?.demoMode) || demoKind === '1');
+        const wantAutoDemo = Boolean(configuration.params?.demoMode) || demoKind === '1';
         if (wantAutoDemo && !autoDemoStarted && Object.keys(snapshot.wm?.apps ?? {}).length > 0 && (snapshot.wm?.list?.length ?? 0) === 0 && localWindows.size === 0) {
           autoDemoStarted = true;
           void launchDemoWorkspace();
@@ -2250,7 +2173,6 @@ const boot = async () => {
       }
       anonymousWrite = admission?.access === 'write-anonymous' || admission?.guests?.who === 'anyone';
       syncWindows();
-      renderInbox();
       syncRoomChat();
       renderStatus();
       if (announcedLabel !== shortWho()) {
@@ -2262,7 +2184,6 @@ const boot = async () => {
     window.addEventListener('pagehide', () => { if (roomAgent.isPaired()) roomAgent.onDisconnect(); });
     void refreshAccess();
     syncWindows();
-    renderInbox();
     renderStatus();
     await live.refresh();
     if (resolveInitialSnapshot) { resolveInitialSnapshot(); resolveInitialSnapshot = null; }

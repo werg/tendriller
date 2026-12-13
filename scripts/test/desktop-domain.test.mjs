@@ -46,14 +46,14 @@ const tx = (author, command, args = {}, at = 10_000, opId = 'op-1') => ({
   payload: { command, arguments: args },
 });
 
-test('desktop wm guardrails protect pinned windows, enforce owner-only close, and support admin demoLock + resetDemo', async () => {
+test('desktop wm guardrails protect pinned windows and enforce owner-only close', async () => {
   const wm = await loadWm();
   let state = null;
 
-  // Non-admin cannot registerApp, setDemoLock, or resetDemo
+  // Non-admin cannot registerApp. The window manager has no demo lock or reset.
   assert.equal(wm.reduce(state, tx('bob', 'registerApp', { name: 'chip8', descriptorRef: 'cas:sha256-' + 'a'.repeat(64) }), ctx()).code, 'wm:admin_only');
-  assert.equal(wm.reduce(state, tx('bob', 'setDemoLock', { lockLiveApp: true }), ctx()).code, 'wm:admin_only');
-  assert.equal(wm.reduce(state, tx('bob', 'resetDemo', {}), ctx()).code, 'wm:admin_only');
+  for (const removed of ['setDemoLock', 'resetDemo', 'recordTrial', 'learn'])
+    assert.equal(wm.reduce(state, tx('admin', removed, {}), ctx({ admin: true })).code, 'unknown_command');
 
   // Admin opens a pinned starter window
   let res = wm.reduce(state, tx('admin', 'openWindow', { id: 'win-starter', title: 'Canvas Demo', kind: 'canvas', pinned: true }), ctx({ admin: true }));
@@ -78,13 +78,6 @@ test('desktop wm guardrails protect pinned windows, enforce owner-only close, an
     state = res.state;
   }
   assert.equal(wm.reduce(state, tx('bob', 'openWindow', { id: 'win-bob-over', kind: 'terminal' }), ctx()).code, 'wm:window_limit');
-
-  // Admin resetDemo preserves pinned windows while clearing unpinned clutter
-  res = wm.reduce(state, tx('admin', 'resetDemo', {}), ctx({ admin: true }));
-  assert.equal(res.ok, true);
-  state = res.state;
-  assert.ok(state.windows['win-starter']);
-  assert.equal(state.windows['win-bob'], undefined);
 });
 
 const update = (topic, command, args) => ({ topic, command, input: { command, arguments: args } });
@@ -108,7 +101,7 @@ const newFixture = async t => {
   return { owner, open, identity, host };
 };
 
-test('desktop native VFS enforces demoLock, home ownership and byte/CAS limits for direct and staged guest writes', async t => {
+test('desktop native VFS enforces admin paths, home ownership and byte/CAS limits for direct and staged guest writes', async t => {
   const { owner, open } = await newFixture(t);
   const reader = await open();
   const source = `export default { reduce(state, tx) { return { ok: true, state: {
@@ -122,11 +115,7 @@ test('desktop native VFS enforces demoLock, home ownership and byte/CAS limits f
   assert.equal((await result(owner, update('os/desktop', 'stage', { commands: [] }))).outcome, 'accepted');
   await reader.sync();
   const write = (app, path, input) => result(app, update('vfs', 'writeFile', { path, ...input }));
-  assert.equal((await write(reader, '/shared/app/page.tsx', { text: 'unlocked' })).outcome, 'accepted');
-  assert.equal((await result(owner, update('wm', 'setDemoLock', { locked: true }))).outcome, 'accepted');
-  await reader.sync();
-  assert.equal((await write(reader, '/shared/app/page.tsx', { text: 'locked' })).rejectionCode, 'vfs:path_locked');
-  assert.equal((await result(reader, update('vfs', 'delete', { path: '/shared' }))).rejectionCode, 'vfs:path_locked');
+  assert.equal((await write(reader, '/shared/app/page.tsx', { text: 'guest edit' })).outcome, 'accepted');
   assert.equal((await write(reader, '/system/config', { text: 'locked' })).rejectionCode, 'vfs:admin_only');
   assert.equal((await write(reader, '/home/another/note', { text: 'locked' })).rejectionCode, 'vfs:home_denied');
   const homeWrite = await write(reader, '/home/guest-test/note', { text: 'mine' });
@@ -139,9 +128,9 @@ test('desktop native VFS enforces demoLock, home ownership and byte/CAS limits f
   await reader.session.fetchContent([blob.hash]);
   assert.equal((await write(reader, '/shared/big', { casRef: `cas:sha256-${blob.hash}`, size: 1 })).rejectionCode, 'vfs:file_too_large');
   const staged = await result(reader,
-    update('os/desktop', 'stage', { commands: [{ command: 'writeFile', arguments: { path: '/shared/app/page.tsx', text: 'blocked' } }] }),
+    update('os/desktop', 'stage', { commands: [{ command: 'writeFile', arguments: { path: '/system/config', text: 'blocked' } }] }),
     update('vfs', 'applyFrom', { topic: 'os/desktop' }));
-  assert.equal(staged.rejectionCode, 'vfs:path_locked');
+  assert.equal(staged.rejectionCode, 'vfs:admin_only');
 });
 
 test('desktop chronolog-db folds independent peers’ rows and exposes FTS5 and chronolog_tx', async t => {
@@ -477,17 +466,6 @@ test('shared GUI rejects a stale cascade and forks a retained point without chan
   const args = {id:win.id,build,base:null,point};
   const next = wm.reduce(initial,tx('bob','saveGui',args),ctx()).state;
   assert.equal(next.windows[win.id].points[0].author,'bob');
-  const observe=(state,who,row,origin={})=>wm.reduce(state,tx(who,'recordTrial',{id:win.id,build,point:'move',row,...origin}),ctx({admin:true}));
-  assert.equal(observe(next,'ada',[1,2,1]).code,'wm:invalid_trial_origin');
-  assert.equal(observe(next,'bob',[1,2,1],{build:'e'.repeat(64)}).code,'wm:invalid_trial_origin');
-  assert.equal(observe(next,'bob',[1,2,'private input']).code,'wm:invalid_trial');
-  const first=observe(next,'bob',[2,1,1]).state;
-  const again=observe(first,'bob',[1,2,1]).state;
-  assert.equal(again.trialRevision,1);
-  const mixed=observe(again,'bob',[1,2,2]).state;
-  assert.equal(mixed.trialRevision,2);
-  assert.deepEqual(JSON.parse(JSON.stringify(mixed.trials['trial.'+build])),[[1,2,3]]);
-  assert.deepEqual(mixed.windows,next.windows);
   assert.equal(next.windows[win.id].points[0].action.verdict,'saved');
   assert.equal(next.windows[win.id].points[0].action.evidence,undefined);
   assert.equal(wm.reduce(next,tx('ada','saveGui',{...args,point:{...point,id:'late',file:'late',parent:'move'}}),ctx()).code,'wm:gui_stale');
@@ -700,13 +678,11 @@ test('an optional Node participant runs only a pinned, accepted job and a fresh 
   }
   await participant.sync();
   await provider.scan();
-  await provider.flush();
   assert.deepEqual(errors,[]);
   await provider.close();
   const cold=await open();
   const w=await read(cold);
   assert.equal(w.execution.runner,null);
-  assert.deepEqual((await cold.query('wm',{query:'experience',arguments:{id}})).rows,[[1,1,1,[]]]);
   assert.deepEqual(await readStep(cold,record(w),w.points.at(-1)),new Uint8Array([3,0,0,0]));
   for(const point of w.points){
     assert.equal(point.execution.descriptor,descriptor);
@@ -941,21 +917,7 @@ test('unrecognized Wasm package compares both orders, rebases a stale peer once,
     compute:{topic:'runs',command:'run',args:{id,build,epoch:0,client:'bob',base:w.points.at(-1).id,args:more,probe}},
     consume:{topic:'wm',command:'commitStep',args:{id}}});
   await assert.rejects(forged(third,{base:second.points.at(-1).id,digest:'0'.repeat(64)}), /run:probe_mismatch/);
-  const experience = app => app.query('wm',{query:'experience',arguments:{id}});
-  const learned = await experience(peer);
-  assert.equal(third.experienceRevision,1);
-  assert.deepEqual(learned.rows,[[1,1,1,[]]],'rejected drafts stay private');
-  const observation = {id,build,descriptor:learned.descriptor,point:third.points.at(-1).id,outcome:2,path:[2,2,1]};
-  const learn = patch => result(peer,update('wm','learn',{...observation,...patch}));
-  assert.equal((await learn({path:[-1]})).rejectionCode,'wm:invalid_evidence');
-  assert.equal((await learn({descriptor:'wrong'})).rejectionCode,'wm:invalid_pair');
-  assert.equal((await learn({point:'unknown'})).rejectionCode,'wm:missing_pair');
-  assert.equal((await learn({})).outcome,'accepted');
-  assert.equal((await learn({})).outcome,'accepted');
-  assert.deepEqual((await experience(peer)).rows,[[1,1,3,[2,2,1]]]);
-  assert.equal((await read(peer)).experienceRevision,2,'duplicate reports do not invalidate panels');
   const cold = await open();
-  assert.deepEqual(await experience(cold),await experience(peer));
   assert.deepEqual((await read(cold)).points, third.points);
   assert.deepEqual(await readStep(cold, {id}, third.points.at(-1)), new Uint8Array([3,0,0,0]));
   const many = await submitStep(peer,first,'bob',more,{compare});
@@ -974,28 +936,6 @@ test('unrecognized Wasm package compares both orders, rebases a stale peer once,
   assert.equal(actual.action.rebasedFrom,undefined);
   assert.deepEqual(await readStep(peer,{id},actual),new Uint8Array([8,0,0,0]));
   assert.deepEqual((await read(await open())).points.at(-1),actual);
-  // From 1, (1+1)*2 and 1*2+1 differ. Discover it from receipts alone.
-  for(const [child,commands] of [['forward',[more,twice]],['reverse',[twice,more]]]){
-    assert.equal((await result(peer,update('wm','openWindow',{id:child,kind:'gui',appName:name,build,
-      source:{id,point:first.points[0].id}}))).outcome,'accepted');
-    for(const args of commands){
-      const win = (await peer.query('wm',{query:'wm',arguments:{}})).windows[child];
-      await submitStep(peer,win,'bob',args);
-    }
-  }
-  assert.deepEqual((await experience(await open())).rows,[[1,1,3,[2,2,1]],[1,2,2,[]]]);
-});
-
-test('portable evidence imports require canonical content and a matching target', async () => {
-  const {joinEvidence,packEvidence,unpackEvidence} = await import('../../docs/tutorial/shared/helpers/interaction.mjs');
-  const scope={build:'a',descriptor:'b',controls:2};
-  const empty=joinEvidence(scope);
-  const payload=await packEvidence(scope,{...empty,rows:[[2,1,2,[2,1]]]});
-  const text=JSON.stringify(payload);
-  assert.deepEqual((await unpackEvidence(scope,text)).rows,[[1,2,2,[2,1]]]);
-  await assert.rejects(unpackEvidence({...scope,build:'c'},text), /incompatible/);
-  await assert.rejects(unpackEvidence(scope,text.replace('[2,1]', '[1,1]')), /checksum/);
-  await assert.rejects(unpackEvidence(scope,' '.repeat(32769)), /size/);
 });
 
 test('workspace observers show keyed SQL changes and same-size VFS edits without authoring', async t => {
@@ -1077,51 +1017,6 @@ test('a second stale head holds the proposal while a lost reply permits no repla
       assert.equal(next.epoch,3);
     }
   }
-});
-
-test('device evidence survives new views and isolates profiles, signers and blocked storage', async () => {
-  const {joinEvidence,deviceEvidence}=await import('../../docs/tutorial/shared/helpers/interaction.mjs');
-  const scope={build:'a',descriptor:'b',controls:2};
-  const empty=joinEvidence(scope);
-  const a={...empty,rows:[[1,2,1,[]]]}, b={...empty,rows:[[1,2,2,[2,1]]]};
-  const data=new Map();
-  const storage={getItem:k=>data.get(k),setItem:(k,v)=>data.set(k,v)};
-  const open=(principal='alice',store=storage)=>deviceEvidence({storage:store,principal});
-  const first=open(),second=open();
-  await Promise.all([first.remember(a),second.remember(b)]);
-  assert.deepEqual(open().read(scope),joinEvidence(scope,a,b));
-  assert.deepEqual(open('bob').read(scope),empty);
-  assert.deepEqual(open('alice',{}).read(scope),empty);
-  const blocked=open('alice',{getItem:()=>'{',setItem:()=>{throw Error('quota')}});
-  await blocked.remember(a);
-  assert.deepEqual(blocked.read(scope),a);
-});
-
-test('only the executing client samples and a closed window cannot publish',async()=>{
-  const {stepLearning}=await import('../../docs/tutorial/templates/desktop/step-program.mjs');
-  const calls=[],writes=[],errors=[];
-  const gate=Promise.withResolvers();
-  const client=stepLearning({session:{submit:input=>writes.push(input)},author:'alice',client:'tab',
-    compare:async input=>{calls.push(input);return gate.promise},onError:e=>errors.push(e)});
-  const win={id:'w',build:'b',execution:{epoch:1},points:[
-    {id:'p'},{id:'a',parent:'p',action:{command:[1,0,0]}},
-    {id:'b',parent:'a',execution:{client:'other',author:'alice',descriptor:'d'},action:{command:[2,0,0]}},
-  ]};
-  client.update(win);
-  win.points[2].execution={author:'bob',client:'tab',descriptor:'d'};
-  client.update(win);
-  await client.flush();
-  assert.deepEqual(calls,[]);
-  win.points[2].execution.author='alice';
-  client.update(win);
-  client.update(win);
-  await Promise.resolve();
-  assert.deepEqual(calls,[{id:'w',build:'b',base:'p',head:'b',epoch:1,sample:true}]);
-  client.close();
-  gate.resolve({novel:true});
-  await client.flush();
-  assert.deepEqual(writes,[]);
-  assert.deepEqual(errors,[]);
 });
 
 test('high trust stops at a second race, changed grant, missing ancestor, or uncertain receipt',async()=>{
