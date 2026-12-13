@@ -6,8 +6,34 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { compileNativeRust } from "../../docs/tutorial/shared/helpers/native-rust.mjs";
-import { RUST_STARTER_SOURCE } from "../../docs/tutorial/shared/helpers/rust-starter.mjs";
 import { linkStep } from "../../docs/tutorial/shared/helpers/step-link.mjs";
+
+// A one-page Wasm reducer that paints a 96 × 72 framebuffer.
+const RUST_STARTER_SOURCE = `#![no_std]
+
+use core::panic::PanicInfo;
+use core::ptr;
+
+#[panic_handler]
+fn panic(_info: &PanicInfo) -> ! {
+    core::arch::wasm32::unreachable()
+}
+
+#[no_mangle]
+pub extern "C" fn step(action: i32, x: i32, y: i32) {
+    for row in 0..72u32 {
+        for column in 0..96u32 {
+            let red = (column.wrapping_mul(2).wrapping_add(x as u32)) & 255;
+            let green = (row.wrapping_mul(3).wrapping_add(y as u32)) & 255;
+            let blue = (64u32.wrapping_add(action as u32)) & 255;
+            let rgba = 0xff000000 | (blue << 16) | (green << 8) | red;
+            let address = ((row * 96 + column) * 4) as usize;
+            // The first 96 × 72 × 4 bytes of imported Wasm memory are the framebuffer.
+            unsafe { ptr::write_volatile(ptr::without_provenance_mut::<u32>(address), rgba) };
+        }
+    }
+}
+`;
 
 const sysroot = process.env.TENDRIL_RUST_SYSROOT ?? join(
   homedir(), ".rustup", "toolchains", "1.94.1-x86_64-unknown-linux-gnu",

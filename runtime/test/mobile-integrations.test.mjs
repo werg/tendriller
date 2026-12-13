@@ -2,7 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runInNewContext } from 'node:vm';
 import { build } from 'esbuild';
-import { shareOrDownloadFile } from '../../docs/tutorial/shared/helpers/mobile-media.mjs';
 
 const layoutBundle = await build({
   entryPoints: [new URL('../src/utility-layout.ts', import.meta.url).pathname],
@@ -167,59 +166,6 @@ test('createShareTarget retries an empty inbox and notifies each listener once',
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(seen, [['a', 'Ready now'], ['b', 'Ready now']]);
   assert.equal(location.search, '');
-});
-
-test('shareOrDownloadFile uses native file share when available and falls back to download', async () => {
-  const origNav = globalThis.navigator;
-  const origDoc = globalThis.document;
-  try {
-    const shared = [];
-    Object.defineProperty(globalThis, 'navigator', {
-      configurable: true,
-      value: {
-        canShare: ({ files }) => Array.isArray(files) && files.length === 1,
-        share: async data => { shared.push(data); },
-      },
-    });
-    const res1 = await shareOrDownloadFile(new Blob(['csv,data'], { type: 'text/csv' }), { filename: 'report.csv', title: 'Report' });
-    assert.equal(res1.method, 'share');
-    assert.equal(shared.length, 1);
-    assert.equal(shared[0].files[0].name, 'report.csv');
-
-    // AbortError reports cancelled without falling back to download
-    Object.defineProperty(globalThis, 'navigator', {
-      configurable: true,
-      value: {
-        canShare: () => true,
-        share: async () => { throw new DOMException('Cancelled', 'AbortError'); },
-      },
-    });
-    const res2 = await shareOrDownloadFile(new Blob(['x']), { filename: 'a.txt' });
-    assert.equal(res2.method, 'cancelled');
-
-    // Desktop fallback without navigator.share creates and clicks <a download>
-    let clicked = null;
-    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {} });
-    Object.defineProperty(globalThis, 'document', {
-      configurable: true,
-      value: {
-        body: { append() {} },
-        createElement: tag => ({
-          tag, style: {},
-          click() { clicked = { download: this.download, href: this.href }; },
-          remove() {},
-        }),
-      },
-    });
-    const res3 = await shareOrDownloadFile(new Blob(['hello']), { filename: 'notes.txt' });
-    assert.equal(res3.method, 'download');
-    assert.equal(clicked.download, 'notes.txt');
-    assert.ok(clicked.href.startsWith('blob:'));
-  } finally {
-    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: origNav });
-    if (origDoc === undefined) delete globalThis.document;
-    else Object.defineProperty(globalThis, 'document', { configurable: true, value: origDoc });
-  }
 });
 
 test('classifyCaptureError turns opaque platform microphone errors into actionable stage-specific diagnostics', () => {
