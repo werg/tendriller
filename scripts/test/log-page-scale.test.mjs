@@ -1,0 +1,41 @@
+// A signed-out reader starts from the owner device's checkpoint of 300 writes, against the
+// in-process page host (helpers/log-page-host.mjs).
+// The page log tests are split so that no file nears the 120 s per-file limit of test:ci:
+// log-page (joining, groups, agents, keyrings), log-page-copies (copies, releases, public reading),
+// log-page-home (Home recovery and keyrings), log-page-scale (a 300-write checkpoint).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { MemoryBytesStore, createBuiltinRuntime } from '@chronolog/peer-session/log-service';
+import { openPublicLog } from '../../session/log-public-reader.mjs';
+import { BASE, imports, openLogPage, pageHost, topics } from './helpers/log-page-host.mjs';
+
+test('a signed-out reader of a public page starts from the owner device\'s checkpoint and fetches only what came after', { timeout: 300_000 }, async () => {
+  const builtins = createBuiltinRuntime();
+  const host = pageHost();
+  const owner = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, privateLog: false, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0 });
+  const N = 300;
+  for (let i = 0; i < N; i++) {
+    await owner.app.write('notes', 'add', { command: 'add', arguments: { text: `note ${i}` } });
+    if ((i + 1) % 50 === 0) await owner.app.sync();
+  }
+  await owner.app.sync();
+  await owner.app.sync();
+  assert.deepEqual([...owner.app.checkpointNotes], [], 'The owner device published its checkpoint');
+
+  const reader = await openPublicLog(BASE, owner.app.logId, { fetch: host.fetchAs(null), builtins });
+  assert.deepEqual([...reader.app.checkpointNotes], []);
+  const base = reader.app.session.checkpointBaseOf('notes') ?? reader.app.session.checkpointBaseOf(reader.app.genesis.domains[0].domain);
+  assert.ok(base, 'The reader started from a checkpoint');
+  assert.equal(reader.app.topic('notes').length, N, 'With the whole state');
+  assert.ok(reader.app.familyFacts({}, 1000).facts.length < N - 200, 'Holding only the facts after the checkpoint');
+  // Following and merging still reach the facts before it, fetched on demand
+  assert.equal((await reader.familyFacts({}, 1000)).facts.length, N);
+  await reader.close();
+
+  // A reader that opts out replays, and agrees
+  const replay = await openPublicLog(BASE, owner.app.logId, { fetch: host.fetchAs(null), builtins, checkpoints: { trust: 'none' } });
+  assert.equal(replay.app.session.checkpointBaseOf(replay.app.genesis.domains[0].domain), undefined);
+  assert.deepEqual(replay.app.topic('notes'), owner.app.topic('notes'));
+  await replay.close();
+  await owner.app.close();
+});
