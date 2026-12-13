@@ -78,6 +78,7 @@ Finality waits are used only in the opt-in transactions below.
 Use it for transactions where everyone must agree before something irreversible happens:
 
 - a payment handed to an outside system;
+- the claim that lets one device dispatch a shared model call (a paid external request that must run once);
 - a unique name claim;
 - an announced vote result;
 - a certificate or export handed to outsiders;
@@ -106,7 +107,8 @@ Clocks:
 
 | Feature | Clock | Waits for finality? | Notes |
 | --- | --- | --- | --- |
-| Saves, edits, chat, notes, process input, VFS file writes, package installs, shared desktop points, derived commands, virtual HTTP effects | authored | No | The UI reads `materialized()`. `writeFiles({ push: true })` and shared points push to the host before resolving but never wait for anchors. Process input is done for its journal once folded here. |
+| Saves, edits, chat, notes, process input, VFS file writes, package installs, shared desktop points, derived commands, virtual HTTP receipts | authored | No | The UI reads `materialized()`. `writeFiles({ push: true })` and shared points push to the host before resolving but never wait for anchors. Process input is done for its journal once folded here. |
+| Claim of a shared model call (virtual HTTP, the Pi agent window) | authored | Yes, by design | A model call is a paid external request that must run once. Two tabs or peers may each fold their own claim first, so only the final claim decides who dispatches. The window shows the request as waiting until then. The receipt that follows shows at once. A private window's claim does not wait. |
 | Key delivery to new members (owner devices, agents, central access) | authored | No | Keys go out as soon as an admission is seen and valid. The admin device's role watcher seals keys to members that lack them (`sealKeysToMembers`), and the host's central keyring does the same (`deliverKeyringKeys`). If the log later refuses an admission as late, that device is no member at the final cut and the next rotation leaves it out. Chronolog's own delivery inside `LogApplicationSession` still keys only final admissions: an upstream follow-up. |
 | Admission, sign-in attestations (`issuedAtMs` / `expiresAtMs`, ≤ 1 day) | host issues, authored use | No | The host signs the attestation with its clock, and the join is folded at once. |
 | Invites (`expiresAtMs`, uses) | authored | No | The reducer checks expiry at the redeeming fact's author time. A redemption can be backdated by at most the window. Retiring invite keyrings uses the device's log clock (`session.nowMs()`). |
