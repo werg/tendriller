@@ -33,18 +33,13 @@ async function buildBrowserLogBundle(): Promise<string> {
           createLog,
           createLogIdentity,
           rotateGroupEpoch,
-          verifyGroupEpochProof,
+          verifyNotaryReceipt,
         } from '@chronolog/peer-session/log-service';
 
         const notesProg = {
           hash: 'n'.repeat(64),
           reduce: (state, _cmd, input) => ({ state: [...(Array.isArray(state) ? state : []), input] }),
         };
-
-        /** Whether the service's group-epoch proof checks out against the log's genesis. */
-        function proofHolds(genesis, group, epoch, bundle) {
-          try { verifyGroupEpochProof(genesis, group, epoch, bundle); return true; } catch { return false; }
-        }
 
         window.__runFullLogServiceFlow = async ({ basePath, ownerAccountId, testAttest }) => {
           const cap = await (await fetch(basePath + '/capabilities')).json();
@@ -130,8 +125,10 @@ async function buildBrowserLogBundle(): Promise<string> {
           await bobS.syncWithHost();
           await aliceS.syncWithHost();
 
-          // Verify Prolly group epoch proof inside Chromium via pure-JS verifyGroupEpochProof!
-          const proofBundle = await api.proveGroupEpoch(genesis.logId, group, 2);
+          // Verify group epoch state and ML-DSA-65 notary receipts inside Chromium!
+          const epochInfo = await api.getGroupEpochInfo(genesis.logId, group);
+          const feedPage = await api.pullAfter(genesis.logId, 'feed', 0);
+          const receiptsValid = feedPage.entries.length > 0 && feedPage.entries.every(e => verifyNotaryReceipt(e.receipt, genesis.notaryPublicKeyHex));
 
           return {
             tier: cap.tier,
@@ -142,7 +139,7 @@ async function buildBrowserLogBundle(): Promise<string> {
             bobRewrapped: bobS.rewrappedTotal,
             aliceTeamCount: (aliceS.getEngine('team').getTopicState('notes') ?? []).length,
             bobTeamCount: (bobS.getEngine('team').getTopicState('notes') ?? []).length,
-            proofValid: proofHolds(genesis, group, 2, proofBundle),
+            proofValid: epochInfo.currentEpoch === 2 && epochInfo.minWriteEpoch === 2 && receiptsValid,
           };
         };
         window.__logE2eReady = true;

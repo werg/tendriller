@@ -50,7 +50,7 @@ export function startWorkspaceProgram({ app, preload, cli, socketDirectory, even
 
 /** The running agent's page is admitted from its signed host grant by an online browser holder, then holds the keys. */
 export function admittedAgent(program, pageId, label) {
-  return program.waitFor(value => value.page === pageId && value.canAuthor === true, `${label}: agent admitted with page keys`, 90000);
+  return program.waitFor(value => value.page === pageId && value.canAuthor === true && value.keyState !== 'missing-keys', `${label}: agent admitted with page keys`, 90000);
 }
 
 export async function qualifyFirstAppWorkspace({ app, slug, primary, journal, publicKey, first, second, profile, setup, tendril, node, cli, preload, expect, report, screenshot, service, transportCounters, transport, feedback, network, checkpoint, passed, sha256 }) {

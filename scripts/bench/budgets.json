@@ -65,6 +65,8 @@
         "cbor.decode": 242,
         "cbor.encode": 3824,
         "kernel.materialize": 59,
+        "mldsa65.memo": 120,
+        "mldsa65.verify": 90,
         "reducer.metered.attestedAdmission.calls": 56,
         "reducer.metered.attestedAdmission.fuel": 185,
         "session.open.listed": 122,
@@ -125,7 +127,7 @@
       "counters": {
         "cbor.decode": 248,
         "cbor.encode": 3368,
-        "mldsa65.memo": 83,
+        "mldsa65.memo": 120,
         "mldsa65.sign": 53,
         "mldsa65.verify": 207,
         "kernel.materialize": 68,

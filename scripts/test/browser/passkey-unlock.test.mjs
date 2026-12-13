@@ -223,7 +223,7 @@ test('a new device opens the page with the account passkey while no member is on
   // The phone (an administrator) is online, so it admits the agent program first.
   const events = [];
   agent = startAgentProgram({ cwd: w.app, preload: w.preload, cli: w.cli, events });
-  await agent.waitFor(value => value.page === w.pageId && value.canAuthor === true, 'agent admitted', 180_000);
+  await agent.waitFor(value => value.page === w.pageId && value.canAuthor === true && value.keyState === 'ready', 'agent admitted with page keys', 180_000);
   await phone.context.close();
   const desk = await profile(browser);
   await desk.context.addInitScript(() => {

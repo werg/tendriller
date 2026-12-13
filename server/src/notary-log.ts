@@ -405,16 +405,22 @@ export async function handleStatelessLogRoute(
     authority = c;
   };
   let denied: Response | null = null;
+  let effectiveLogId = index.log_id;
   const handler = createLogServiceHandler(
     {
       async call(m, args) {
         const first = args[0] as { logId?: unknown; genesis?: { logId?: unknown } } | string | null;
         const id = typeof first === 'string' ? first : (first?.logId ?? first?.genesis?.logId);
-        if (!['info', 'hasCasNode'].includes(m) && !restores.has(m) && id !== index.log_id) {
+        if (!['info', 'hasCasNode'].includes(m) && !restores.has(m) && id !== effectiveLogId) {
           const state = await notaryPageState(env, tid);
-          const lost = state?.lost === id || state?.deleted === id;
-          denied = json({ error: lost ? 'LOG_NOT_FOUND' : 'FORBIDDEN: not the page log' }, lost ? 404 : 403);
-          return null;
+          if (typeof id === 'string' && state?.logId === id) {
+            effectiveLogId = state.logId;
+            invalidateNotaryPage(tid);
+          } else {
+            const lost = state?.lost === id || state?.deleted === id;
+            denied = json({ error: lost ? 'LOG_NOT_FOUND' : 'FORBIDDEN: not the page log' }, lost ? 404 : 403);
+            return null;
+          }
         }
         if (
           (!page.key && m === 'hasCasNode' && !index.open_readers) ||
@@ -430,7 +436,7 @@ export async function handleStatelessLogRoute(
               await room(env, tid, 'check-session', {
                 method: 'POST',
                 headers,
-                body: JSON.stringify({ view: m !== 'hasCasNode', logId: index.log_id }),
+                body: JSON.stringify({ view: m !== 'hasCasNode', logId: effectiveLogId }),
               })
             ).status !== 200
           ) {
@@ -489,7 +495,7 @@ export async function handleStatelessLogRoute(
     const push = room(env, tid, 'push-signal', {
       method: 'POST',
       headers: { 'x-tendril-id': tid },
-      body: encodeLogWire({ logId: index.log_id, signal: notify }),
+      body: encodeLogWire({ logId: effectiveLogId, signal: notify }),
     });
     if (context) context.waitUntil(push);
     else await push;

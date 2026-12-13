@@ -226,7 +226,7 @@ try {
   const created=await setup(['new',slug,'--template',sqlBrowser?'inventory':'notes','--name',sqlBrowser?'SQL browser qualification':'Browser qualification','--agent-handle',`first-app-${slug}`]);
   const resumed=await setup(['new',slug,'--template',sqlBrowser?'inventory':'notes','--agent-handle',`first-app-${slug}`]);assert.equal(resumed.id,created.id);
   const journal=await setup(['new','journal','--template','notes','--name','Second explicitly granted workspace page','--agent-handle','first-app-journal']);
-  const journalInit=await setup(['init','journal']);assert.equal(journalInit.creator,'agent');const journalPublication=await setup(['deploy','journal']);assert.match(journalPublication.treeRoot,/^cas:sha256-[a-f0-9]{64}$/);
+  const journalInit=await setup(['init','journal']);assert.equal(journalInit.creator,'agent');const journalPublication=await setup(['deploy','journal']);assert.match(journalPublication.treeRoot,/^(?:cas|tree):sha256-[a-f0-9]{64}$/);
   const pageRecord=await jsonFile(join(app,'.tendriller/pages',created.id,'page.json'));
   const handle={id:pageRecord.id,application:pageRecord.application,page_url:pageRecord.page_url};
   const requestHost=async(path,init={})=>{const response=await fetch(SERVICE+'/api/agent/pages/'+handle.id+'/'+path,{...init,headers:{Authorization:'Bearer '+credential.token,...init.headers}});const value=await response.json();assert.ok(response.ok,JSON.stringify(value));return value;};
@@ -236,7 +236,7 @@ try {
   assert.equal((await requestHost('log/page')).logId,null,'A browser-first page has no log until its first browser creates it');
   const prepared=await jsonFile(join(app,'.tendriller/pages',created.id,'prepared.json')),secondPrepared=await jsonFile(join(app,'.tendriller/pages',journal.id,'prepared.json'));
   assert.equal(prepared.publisherKey,secondPrepared.publisherKey,'Every page uses the SAME registered workspace signer, never per-page signing keys');
-  const publication=await setup(['deploy',slug]);assert.match(publication.treeRoot,/^cas:sha256-[a-f0-9]{64}$/);
+  const publication=await setup(['deploy',slug]);assert.match(publication.treeRoot,/^(?:cas|tree):sha256-[a-f0-9]{64}$/);
   assert.equal((await requestHost('log/page')).logId,null,'Publication precedes the log the first browser creates');
   assert.equal((await setup(['deploy',slug])).treeRoot,publication.treeRoot,'A repeated deploy of the same build names the same release tree');
   for(const path of await files(join(project,'dist')))assert.doesNotMatch(path,/\.tendriller|device\.sqlite|identity\.sqlite|publisher\.json/);
