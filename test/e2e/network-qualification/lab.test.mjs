@@ -13,7 +13,7 @@ import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, stat, symlink } from 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const baseline = () => ({ instance: 'private-epoch', hostRequests: 10, relayBytes: 100 });
+const baseline = () => ({ instance: 'private-epoch', hostRequests: 10 });
 
 test('controls refuse the host and never invoke a command', async () => {
   let called = false;
@@ -62,33 +62,31 @@ test('second qdisc failure rolls back the first without leaving a partially impa
 test('timeline is bounded, timestamps receipt phase, discards secret labels and rejects invalid counters', () => {
   const timeline = activityTimeline({ limit: 2, now: () => '2026-11-21T01:02:03.004Z' });
   timeline.record('startup', 'start');
-  timeline.record('blocked', 'synced', { relayBytes: 123, url: 'secret-url', peerId: 'secret-id', payload: 'secret' });
+  timeline.record('blocked', 'synced', { hostRequests: 123, relayBytes: 9, url: 'secret-url', peerId: 'secret-id', payload: 'secret' });
   timeline.record('restored', 'synced', { hostRequests: 77 });
   const value = timeline.snapshot();
   assert.equal(value.dropped, 1);
   assert.equal(value.items.length, 2);
-  assert.deepEqual(value.items[0], { at: '2026-11-21T01:02:03.004Z', phase: 'blocked', event: 'synced', relayBytes: 123 });
+  assert.deepEqual(value.items[0], { at: '2026-11-21T01:02:03.004Z', phase: 'blocked', event: 'synced', hostRequests: 123 });
   assert.doesNotMatch(JSON.stringify(value), /secret/);
   assert.throws(() => timeline.record('secret', 'command'));
-  assert.throws(() => timeline.record('idle', 'end', { relayBytes: -1 }));
+  assert.throws(() => timeline.record('idle', 'end', { hostRequests: -1 }));
   value.items.length = 0;
   assert.equal(timeline.snapshot().items.length, 2);
 });
 
-test('idle scope requires exact zero host/payload increments and never claims model wake measurement', () => {
+test('idle scope requires exact zero host increments and never claims model wake measurement', () => {
   const before = baseline();
   assert.equal(assertIdle(before, { ...before }).modelTurns, null);
-  assert.throws(() => assertIdle(before, { ...before, relayBytes: 101 }), /relay payload/);
   assert.throws(() => assertIdle(before, { ...before, hostRequests: 11 }), /host requests/);
   assert.throws(() => counterDelta(before, { ...before, instance: 'replacement' }), /restart/);
   assert.throws(() => counterDelta(before, { ...before, hostRequests: 0 }), /reset/);
 });
 
-test('page-log work must reach the log service and never the old relay', () => {
+test('page-log work must reach the log service', () => {
   const before = baseline();
-  assert.equal(assertSyncedWork(before, { ...before, hostRequests: 14 }).hostRequests, 4);
+  assert.deepEqual(assertSyncedWork(before, { ...before, hostRequests: 14 }), { hostRequests: 4 });
   assert.throws(() => assertSyncedWork(before, { ...before }), /log service/);
-  assert.throws(() => assertSyncedWork(before, { ...before, hostRequests: 14, relayBytes: 101 }), /old host relay/);
 });
 
 const proof = () => ({ commandApplied: true, remoteRead: true, operationIdentityPreserved: true, signalDelivered: true, cameraDelivered: true });

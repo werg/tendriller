@@ -98,8 +98,7 @@ export async function runNetworkScenario(adapter, {
       assertWork(await bounded(signal => adapter.reloadAndVerify({ signal })));
       timeline.record(phase, 'reload-verified');
       await bounded(signal => adapter.waitForSynced({ signal }));
-      const reopened = await bounded(signal => adapter.snapshot({ signal }));
-      assert.equal(reopened.relayBytes, after.relayBytes, 'Reopen used the old host relay');
+      await bounded(signal => adapter.snapshot({ signal }));
 
       phase = 'idle';
       await bounded(signal => adapter.settle({ signal }));

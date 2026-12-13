@@ -11,24 +11,26 @@ import { startBrowser } from '../idle-soak/browser.mjs';
 const config = { hours: 48 };
 
 test('classification uses only path and returns a fixed category without retaining private URL components', () => {
-  const routes = { 'setup/watch':'setup-watch', 'peers/discovery/watch':'discovery-watch',
-    'peers/invitations':'invitations', 'peers/rendezvous':'rendezvous', 'peers/relay':'relay',
-    'publication-ready':'publication-watch', 'sync/control':'control' };
+  const routes = { 'setup/watch':'setup-watch', 'publication-ready':'publication-watch', 'sync/control':'control' };
   for (const [route, expected] of Object.entries(routes)) for (const prefix of ['/api/agent/pages/SECRET_ID/', '/_tendril/', '/s/SECRET_KEY/_tendril/']) {
     assert.equal(classifyTransport(`wss://SECRET_USER:SECRET_PASS@secret.example${prefix}${route}?token=SECRET_TOKEN#SECRET`), expected);
     assert.equal(classifyTransport(new URL(`https://another.example${prefix}${route}`)), expected);
   }
   assert.equal(classifyTransport(new Request('https://example.test/api/agent/pages/SECRET/setup/watch')), 'setup-watch');
-  for (const value of ['SECRET', 'https://example.test/?path=/api/agent/pages/SECRET/setup/watch', 'https://example.test/other/peers/relay', null, {}])
+  for (const value of ['SECRET', 'https://example.test/?path=/api/agent/pages/SECRET/setup/watch', 'https://example.test/other/setup/watch', null, {}])
     assert.equal(classifyTransport(value), 'other');
   assert.equal(classifyTransport('https://example.test/_tendril/__proto__'), 'control');
   assert.equal(classifyTransport('wss://example.test/api/agent/hub'), 'agent-hub');
+  // The host peer routes are gone: a request to one is ordinary control traffic, not a peer category.
+  for (const route of ['peers/discovery/watch', 'peers/invitations', 'peers/rendezvous', 'peers/relay'])
+    assert.equal(classifyTransport(`wss://example.test/_tendril/${route}`), 'control');
+  for (const removed of ['discovery-watch', 'invitations', 'rendezvous', 'relay']) assert(!transportCategories.includes(removed));
 });
 
 test('receipt timeline validates vocabulary, discards labels/secrets and bounds retention without dropping totals', () => {
   const s = newState(config, 1000);
   for (let i = 0; i < ACTIVITY_LIMIT + 17; i++) assert(record(s, { source:'native', kind:'requests', count:2,
-    category: i % 2 ? 'discovery-watch' : 'SECRET_LABEL', at:'SECRET_TIMESTAMP', url:'SECRET_URL', body:'SECRET_BODY', id:'SECRET_ID' }, 1000+i));
+    category: i % 2 ? 'setup-watch' : 'SECRET_LABEL', at:'SECRET_TIMESTAMP', url:'SECRET_URL', body:'SECRET_BODY', id:'SECRET_ID' }, 1000+i));
   assert.equal(s.activityTimeline.length, ACTIVITY_LIMIT); assert.equal(s.activityTimelineDropped,17);
   assert.equal(s.counts.requests, (ACTIVITY_LIMIT+17)*2); assert.equal(s.activityTimeline[0].at,1017);
   for (const entry of s.activityTimeline) {
@@ -48,9 +50,9 @@ test('receipt timeline validates vocabulary, discards labels/secrets and bounds 
 
 test('stop is persisted before abort, with UTC receipt time and phase attribution; shutdown counts remain overruns', () => {
   const s=newState(config,0); beginSegment(s,'closed',1000);
-  record(s,{source:'native',kind:'requests',category:'discovery-watch'},1001);
+  record(s,{source:'native',kind:'requests',category:'setup-watch'},1001);
   const abort=new AbortController(), order=[];
-  abort.signal.addEventListener('abort',()=>{order.push('abort'); record(s,{source:'native',kind:'socketsClosed',category:'discovery-watch'},1002);});
+  abort.signal.addEventListener('abort',()=>{order.push('abort'); record(s,{source:'native',kind:'socketsClosed',category:'setup-watch'},1002);});
   requestStop(s,abort,()=>{order.push('persist');assert.equal(abort.signal.aborted,false);assert.equal(s.activityTimeline.at(-1).counter,'stopRequested');},1002);
   requestStop(s,abort,()=>assert.fail('stop marker must be idempotent'),1003);
   assert.deepEqual(order,['persist','abort']); assert.equal(s.stopRequestedAt,1002);

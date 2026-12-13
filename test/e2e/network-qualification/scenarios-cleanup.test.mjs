@@ -6,7 +6,7 @@ import { runNetworkScenario } from './scenarios.mjs';
 const proof = () => ({ commandApplied: true, remoteRead: true, operationIdentityPreserved: true,
   signalDelivered: true, cameraDelivered: true });
 function application({ nonzeroIdle = false } = {}) {
-  const state = { instance: 'retained-session', hostRequests: 0, relayBytes: 0 };
+  const state = { instance: 'retained-session', hostRequests: 0 };
   let idle = false, idleReads = 0, cleaned = false;
   return {
     async snapshot() {

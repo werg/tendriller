@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { importReviewPackages } from '../review/packages.mjs';
 import { nativeMeasurement, verifiedAuthority, requireAuthoredProofSDK } from './observer-native.mjs';
-import { MeasurementError, need, same, at, loadObserverConfig, recordFile, processMeasurement, publicationAddress, relayTransportMeasurement } from './observer-data.mjs';
+import { MeasurementError, need, same, at, loadObserverConfig, recordFile, processMeasurement, publicationAddress } from './observer-data.mjs';
 import { hash, now, checks } from './evidence.mjs';
 import { mcpDiscovery, domainDiscovery } from './discovery.mjs';
 
@@ -401,11 +401,9 @@ export class StarterObserver {
       same(snapshot.native.member.capabilities.includes('write'), true, 'browser-writer-grant');
       if (!this.state.checkpoints['native-process']) this.checkpoint('native-process', { process });
       if (!(snapshot.native.status?.connectedPeers > 0)) throw new MeasurementError('native-connected-peer-metric');
-      const transportEvidence = relayTransportMeasurement(recordFile(config.project,
-        need(config.native.transport, 'selected-transport-metric')).value,
-      { process, pageId: config.handle.id, deviceId: snapshot.native.deviceId, remoteDeviceId: snapshot.browser.deviceId });
-      return { applicationId: config.applicationId, nativeDeviceId: snapshot.native.deviceId, browserDeviceId: snapshot.browser.deviceId,
-        transport: transportEvidence.transport, transportEvidence, nativeProcess: process, snapshot };
+      // No observer measures which link carries the connection: the host relay it used to observe is
+      // gone, and a Chronolog direct link has no evaluator probe yet. Connected stays blocked.
+      throw new MeasurementError('direct-link-transport-observer');
     }
     if (check === 'discovery') {
       const file = join(this.runDirectory, 'observable.jsonl');

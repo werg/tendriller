@@ -184,10 +184,6 @@ stored per run.
 
 ## Host-side request log
 
-The action-multiplexed `POST peers/discovery` route is split by its JSON `action`
-(`read`, `advertise`, …) and records request body bytes (`requestBytes`).
-
-
 `host.mjs` wraps the first-app WebSocket forwarding Worker with a bench front
 Worker that records each request (normalized route, status, time to response
 headers, `Server-Timing`, `Content-Length`). `GET /__bench/requests?since=SEQ`

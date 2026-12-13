@@ -497,7 +497,7 @@ setInterval(() => {
       const key = await page.locator('#public-key').inputValue({ timeout: 5_000 }).catch(() => '');
       const at = wall => Math.round(wall - load.timeOrigin);
       const admitted = agentLines.find(line => line.value?.admission === 'new-device' && line.value.publicKey === key);
-      const attest = load.hostItems.find(item => /peers\/enrollment/.test(item.route) && !/service \/api\/agent/.test(item.route));
+      const attest = load.hostItems.find(item => /\/_tendril\/log\/attest$/.test(item.route) && !/service \/api\/agent/.test(item.route));
       const snapshot = load.hostItems.filter(item => /snapshot/.test(item.route) && !/service \/api\/agent/.test(item.route));
       Object.assign(load.metrics, {
         agentReportsAdmitted: admitted ? at(admitted.at) : null,
