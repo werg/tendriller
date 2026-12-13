@@ -58,15 +58,12 @@ export function stepExperiments(app) {
   };
 }
 
-async function compare(app, { id, build, base, epoch, args, head }) {
+async function compare(app, { id, build, base, args, head }) {
   const view = await app.readView();
   try {
     const win = (await view.query('wm', { query:'wm', arguments:{} })).windows[id];
-    if (!win?.pkg || win.build !== build || win.execution.epoch !== epoch)
-      throw Error('The active build or provider changed.');
+    if (!win?.pkg || win.build !== build) throw Error('The active build changed.');
     const inspect = args === undefined;
-    if (!inspect && (win.execution.runner || win.execution.pending))
-      throw Error('The provider owns this input.');
     const start = win.points.findIndex(p => p.id === base);
     const points = win.points.slice(start,win.points.length);
     const first = points[0], last = points.at(-1);
@@ -74,7 +71,7 @@ async function compare(app, { id, build, base, epoch, args, head }) {
     if (start < 0 || !descriptor || first.id !== base || points.length < (inspect ? 3 : 2) ||
         (inspect && last.id !== head) ||
         points.slice(1).some((p,i) => p.parent !== points[i].id ||
-          p.execution?.descriptor !== descriptor || (!inspect && p.execution.epoch !== epoch) ||
+          p.execution?.descriptor !== descriptor ||
           !validStep(points[i],p.action.command)))
       throw Error('Comparison requires a retained chain on the same build.');
     if (inspect) args = last.action.command;

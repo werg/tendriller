@@ -4,7 +4,7 @@ import { createAppFrame } from './app-frame.mjs';
 import { guiReplayPlan, replayGuiCommand, guiFingerprint } from '@tendriller/kit/helpers/gui-runtime';
 import { guiCheckpointFormat, guiSameCheckpoint } from '@tendriller/kit/helpers/gui-reconcile';
 
-export function mountLocalApp(body, win, focus, onPoint = () => {}) {
+export function mountLocalApp(body, win, focus) {
   const { app, saves, refresh, fork, source } = win;
   let branch = win.branch;
   let onReady = win.onReady;
@@ -118,7 +118,6 @@ export function mountLocalApp(body, win, focus, onPoint = () => {}) {
     }
     branch = next;
     selected = next.entries.length - 1;
-    onPoint();
     unsaved = false;
     refresh();
     if (result.reopen && !disposed) {
@@ -213,7 +212,6 @@ export function mountLocalApp(body, win, focus, onPoint = () => {}) {
             view.frame.style.opacity = '';
             view.frame.inert = false;
             version++;
-            onPoint();
           }
           clearTimeout(timeout);
           notice.hidden = true;
@@ -482,7 +480,6 @@ export function mountLocalApp(body, win, focus, onPoint = () => {}) {
         branch = next;
         selected = next.entries.length-1;
         if (probe) check(branch,point);
-        onPoint();
         return true;
       } catch { return false; }
       finally {
@@ -494,10 +491,6 @@ export function mountLocalApp(body, win, focus, onPoint = () => {}) {
       if (!win.shared || !win.canWrite()) return;
       if (!busy && !manual && ready && !candidate && !playing && unsaved) await capture();
       while (busy && !disposed) await delay(20);
-    },
-    machinePoint() {
-      if (!current || !ready || !branch.entries[selected]) return null;
-      return retainedPoint(app,saves,fork,branch,selected);
     },
     destroy() {
       disposed = true;
@@ -524,13 +517,4 @@ export function mountLocalApp(body, win, focus, onPoint = () => {}) {
     }
     return true;
   }
-}
-
-// Retain the immutable record and index without pinning a live iframe or heap.
-function retainedPoint(app,saves,fork,branch,index) {
-  const entry = branch.entries[index];
-  return {app,entry,count:branch.entries.length,
-    load: () => saves.load(branch,entry,app),
-    fork: () => fork(branch,index),
-  };
 }

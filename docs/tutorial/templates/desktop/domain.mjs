@@ -1,6 +1,5 @@
 import { planBuild, buildPackage, publicationPlan } from '@tendriller/kit/helpers/build-plan';
 import { stepValidation } from './step-program.mjs';
-import { executionPolicySource } from '@tendriller/kit/helpers/execution-provider';
 import { catalog } from './gui-catalog.mjs';
 import { pinApplicationInterface } from '@tendriller/kit/helpers/pinned-interface';
 import { defineApplication, defineCommand, defineQuery } from '@chronolog/peer-session/browser';
@@ -19,7 +18,6 @@ import { sha256 } from 'chronolog:crypto';
 const publicationPlan = (${publicationPlan.toString()});
 const planBuild = (${planBuild.toString()});
 const buildPackage = (${buildPackage.toString()});
-const provider = (${executionPolicySource})('wm:');
 ${stepValidation}
 const profiles = ${JSON.stringify(Object.fromEntries(catalog.map(app=>[app.id,app.seats||0])))};
 const WM_FORMAT = 'chronolog-wm/v4';
@@ -43,7 +41,7 @@ function normalize(state) {
       nextOrder: 1,
       windows: {},
       apps: {}, packages: {},
-      requests:{},builds: {},
+      builds: {},
     };
   }
   return {
@@ -51,7 +49,7 @@ function normalize(state) {
     nextOrder: Number.isSafeInteger(state.nextOrder) && state.nextOrder > 0 ? state.nextOrder : 1,
     windows: { ...(state.windows ?? {}) },
     apps: { ...(state.apps ?? {}) }, packages: { ...(state.packages ?? {}) },
-    requests:{...state.requests},builds: { ...(state.builds ?? {}) },
+    builds: { ...(state.builds ?? {}) },
   };
 }
 
@@ -72,33 +70,6 @@ const implementation = {
     const who = principalOf(tx);
     const admin = isAdmin(ctx, tx);
 
-    if(input.action==='requestBuild'){
-      if(!admin)return {ok:false,code:'wm:admin_only'};
-      const {name,title,source,language,display}=input;
-      if(typeof source!=='string'||!source.length||source.length>32768||
-         typeof language!=='string'||!/^[a-z][a-z0-9-]{0,20}$/.test(language)||
-         typeof name!=='string'||!/^[a-z][a-z0-9-]{0,43}$/.test(name)||
-         typeof title!=='string'||!title.trim()||title.length>48||
-         ![display?.width,display?.height,display?.stateBytes].every(Number.isSafeInteger)||
-         display.width<1||display.height<1||display.width>256||display.height>256||
-         display.stateBytes<0||display.stateBytes+display.width*display.height*4>65536||
-         !Array.isArray(display.buttons)||display.buttons.length>8||
-         !display.buttons.every(b=>typeof b==='string' && b.length>0 && b.length<=24))
-        return {ok:false,code:'wm:invalid_build'};
-      const drv={format:'tendriller/native-request/v1',name,title,language,kind:'rgba-wasm',
-        sourceSha256:sha256(source),display:{width:display.width,height:display.height,stateBytes:display.stateBytes,buttons:display.buttons}};
-      const key='pkg-'+name, prior=cur.requests[key];
-      if(prior ? !prior.failed : Object.keys(cur.requests).length>=4)return {ok:false,code:'wm:build_busy'};
-      cur.requests[key]={id:tx.opId,source,drv,drvHash:sha256(JSON.stringify(drv)),base:cur.packages['pkg-'+name]?.build??null};
-      return {ok:true,state:cur};
-    }
-    if(input.action==='endBuild'){
-      const key=Object.keys(cur.requests).find(key=>cur.requests[key].id===input.id);
-      if(!admin || !key)return {ok:false,code:'wm:stale_build'};
-      if(input.failed===true)cur.requests[key]={...cur.requests[key],failed:true};
-      else delete cur.requests[key];
-      return {ok:true,state:cur};
-    }
     if (input.action === 'installPackage') {
       const { name, build, title, bytes } = input;
       if (typeof name !== 'string' || !/^pkg-[a-z][a-z0-9-]{0,47}$/.test(name) ||
@@ -108,17 +79,7 @@ const implementation = {
 
       let derivation=null;
       if (input.recipe != null) {
-        let receipt=cur.builds[input.recipe];
-        if(input.native){
-          const q=cur.requests[name];
-          if(!admin || !q || q.failed || input.remove || q.id!==input.native.id ||
-            q.base!==input.base || q.drvHash!==input.recipe ||
-            typeof input.native.compiler!=='string' || !input.native.compiler.trim() || input.native.compiler.length>256)
-            return {ok:false,code:'wm:stale_build'};
-          receipt={drv:q.drv,drvHash:q.drvHash,engine:input.native.compiler,
-            authority:'release-publisher',author:tx.author,intent:tx.opId,createdAtMs:at};
-          delete cur.requests[name];
-        }
+        const receipt=cur.builds[input.recipe];
         const raw=input.artifact;
         if(!receipt || receipt.drvHash!==input.recipe || receipt.drv.kind!=='rgba-wasm' ||
           name!=='pkg-'+receipt.drv.name || title!==receipt.drv.title ||
@@ -129,21 +90,18 @@ const implementation = {
         try {
           file.write(0,{base64:raw});
           const digest=sha256(file.read(0,file.size()));
-          if(input.native)receipt.rawDigest=digest;
           if(file.readBase64(0,file.size())!==raw || digest!==receipt.rawDigest)
             return {ok:false,code:'wm:artifact_mismatch'};
         } finally {file.close()}
-        if(!input.native){
-          const proof=derivedResult(ctx,tx), d=receipt.drv;
-          const cmd=tx.updates[0].input.command;
-          const check=publicationPlan(d,build,bytes,input.prefix);
-          if(!proof || !check?.cmd || proof.os.packages?.[d.compiler.tool]?.ref!==d.compiler.ref ||
-            proof.os.packages?.['wasm-tools']?.ref!==d.validatorRef ||
-            cmd?.cmd!==check.cmd || cmd.cwd!=='/mnt/shared' || Object.keys(cmd).length!==2 ||
-            proof.row.command.cmd!==cmd.cmd || proof.row.result.exitCode!==0 ||
-            proof.row.result.stdout.trim()!==check.stdout)
-            return {ok:false,code:'wm:stale_build'};
-        }
+        const proof=derivedResult(ctx,tx), d=receipt.drv;
+        const cmd=tx.updates[0].input.command;
+        const check=publicationPlan(d,build,bytes,input.prefix);
+        if(!proof || !check?.cmd || proof.os.packages?.[d.compiler.tool]?.ref!==d.compiler.ref ||
+          proof.os.packages?.['wasm-tools']?.ref!==d.validatorRef ||
+          cmd?.cmd!==check.cmd || cmd.cwd!=='/mnt/shared' || Object.keys(cmd).length!==2 ||
+          proof.row.command.cmd!==cmd.cmd || proof.row.result.exitCode!==0 ||
+          proof.row.result.stdout.trim()!==check.stdout)
+          return {ok:false,code:'wm:stale_build'};
         derivation=receipt;
       }
       const prefix = input.prefix === '/shared/packages' ? '/shared/packages' : '/system';
@@ -202,16 +160,6 @@ const implementation = {
         intent:tx.opId,author:tx.author,createdAtMs:at};
       return {ok:true,state:cur};
     }
-    if (input.action === 'setProvider' || input.action === 'requestExecution') {
-      const w=cur.windows[input.id];
-      if(!w?.execution) return {ok:false,code:'wm:gui_missing'};
-      const result=provider.change(w.execution,w.build,w.points.at(-1)?.id??null,input,tx.author,admin || w.owner===who);
-      if(result.code) return result;
-      if(input.action === 'requestExecution' && !validStep(w.points.at(-1),input.args))
-        return {ok:false,code:'wm:invalid_request'};
-      cur.windows[w.id]={...w,execution:result.execution,updatedAtMs:at};
-      return {ok:true,state:cur};
-    }
     if (input.action === 'registerApp') {
       if (!admin) return { ok: false, code: 'wm:admin_only' };
       const name = typeof input.name === 'string' ? input.name.trim() : '';
@@ -245,19 +193,18 @@ const implementation = {
 
     if (input.action === 'commitStep') {
       const w=cur.windows[input.id];
-      if(!w?.execution || tx.updateIndex!==1 || tx.updates[0].topic!=='runs')
+      if(!w?.pkg || tx.updateIndex!==1 || tx.updates[0].topic!=='runs')
         return {ok:false,code:'wm:missing_execution'};
       const run=ctx.topic('runs'), r=run?.receipt, m=run?.metadata;
       if(!r || r.intent!==tx.opId || r.author!==tx.author || m.id!==w.id ||
-         m.build!==w.build || m.base!==(w.points.at(-1)?.id??null) ||
-         !provider.accepts(w.execution,m,tx.author,m.args))
-        return {ok:false,code:'wm:stale_provider'};
+         m.build!==w.build || m.base!==(w.points.at(-1)?.id??null))
+        return {ok:false,code:'wm:stale_run'};
       const [action,x,y]=m.args;
       const label=action===0?'Start':action===-1?'Tap '+x+', '+y:m.display.buttons[action-1];
       const saved={id:tx.opId,parent:m.base,time:at,author:who,label,path:'/',size:r.size,length:r.size,digest:r.digest,
-        execution:{...r,epoch:m.epoch,client:m.client,request:m.request},
+        execution:{...r,client:m.client},
         action:{display:m.display,command:m.args,...(m.rebasedFrom && {rebasedFrom:m.rebasedFrom}),summary:label,scope:'WASI derivation',verdict:'saved'}};
-      cur.windows[w.id]={...w,execution:{...w.execution,pending:null},points:[...w.points.slice(-47),saved],updatedAtMs:at};
+      cur.windows[w.id]={...w,points:[...w.points.slice(-47),saved],updatedAtMs:at};
       return {ok:true,state:cur};
     }
     if (input.action === 'saveGui') {
@@ -265,7 +212,7 @@ const implementation = {
       if (!w || w.kind !== 'gui' || w.build !== input.build) return {ok:false,code:'wm:gui_missing'};
       if (w.seats && (input.epoch!==w.epoch || w.seats[0]?.author!==tx.author || w.seats[0]?.client!==input.client))
         return {ok:false,code:'wm:stale_clock'};
-      if(w.execution) return {ok:false,code:'wm:derived_only'};
+      if(w.pkg) return {ok:false,code:'wm:derived_only'};
       const head = w.points.at(-1)?.id ?? null;
       if (head !== input.base) return {ok:false,code:'wm:gui_stale'};
       const p = input.point;
@@ -300,7 +247,6 @@ const implementation = {
         gui = {build:input.build,points:[]};
         if (pkg && pkg.name===input.appName) {
           gui.pkg=pkg;gui.launcher=tx.author;
-          gui.execution={epoch:0,runner:null,offer:null,pending:null};
         }
         const slots = profiles[input.appName];
         if (slots) {
@@ -372,7 +318,7 @@ const implementation = {
       windows: cur.windows,
       list,
       apps: cur.apps, packages:cur.packages,
-      requests:cur.requests,builds: cur.builds,
+      builds: cur.builds,
       buildList,
     };
   },
@@ -397,11 +343,7 @@ export const definition = defineApplication({
   version: '2',
   commands: {
     installPackage: defineCommand({ description: 'Install, upgrade or remove a versioned GUI package.', input: anyObj, topic: 'wm', command: 'installPackage' }),
-    requestBuild: defineCommand({description:'Submit immutable source to an opted-in native publisher.',input:anyObj,topic:'wm',command:'requestBuild'}),
-    endBuild: defineCommand({description:'Cancel or fail the current publisher build.',input:anyObj,topic:'wm',command:'endBuild'}),
     recordBuild: defineCommand({description:'Consume a pinned OS compiler result in the same intent.',input:anyObj,topic:'wm',command:'recordBuild'}),
-    setProvider: defineCommand({ description: 'Offer, accept or release an execution provider.', input: anyObj, topic: 'wm', command: 'setProvider' }),
-    requestExecution: defineCommand({ description: 'Request one action at the current execution head.', input: anyObj, topic: 'wm', command: 'requestExecution' }),
     registerApp: defineCommand({ description: 'Register a pre-compiled proc-tree Wasm app descriptor (admin only).', input: anyObj, topic: 'wm', command: 'registerApp' }),
     openWindow: defineCommand({ description: 'Open a shared multiplayer window in the workspace.', input: anyObj, topic: 'wm', command: 'openWindow' }),
     setSeat: defineCommand({ description: 'Claim or release a control slot at the expected session epoch.', input: anyObj, topic: 'wm', command: 'setSeat' }),

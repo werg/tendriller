@@ -1,5 +1,4 @@
 import { intervening } from './rebase.mjs';
-import { executionPolicySource } from '@tendriller/kit/helpers/execution-provider';
 import { derivedCommandSource, submitDerivedCommand } from '@tendriller/kit/helpers/derived-command';
 export function validStep(previous,args) {
   if(!Array.isArray(args)||args.length!==3||!args.every(Number.isInteger))return false;
@@ -11,7 +10,6 @@ export function validStep(previous,args) {
 }
 export const stepValidation = `const validStep=(${validStep.toString()});`;
 export const stepSource = derivedCommandSource(`
-const provider=(${executionPolicySource})('wm:');
 ${stepValidation}
 function prepare(tx,ctx){
   const input=tx.payload?.arguments;
@@ -19,20 +17,20 @@ function prepare(tx,ctx){
      tx.updates[1].topic!=='wm' || tx.updates[1].input?.command!=='commitStep')
     return {code:'run:missing_consumer'};
   const w=ctx.topic('wm')?.windows?.[input.id];
-  if(!w?.execution || input.build!==w.build)return {code:'wm:gui_missing'};
+  if(!w?.pkg || input.build!==w.build)return {code:'wm:gui_missing'};
   const grant=ctx.config.grants[w.build];
   if(!grant)return {code:'run:not_granted'};
   const previous=w.points.at(-1),args=input.args;
   if(input.base!==(previous?.id??null))return {code:'wm:gui_stale'};
-  if(!provider.accepts(w.execution,input,tx.author,args))return {code:'wm:stale_provider'};
+  if(typeof input.client!=='string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(input.client))return {code:'wm:invalid_client'};
   if(!validStep(previous,args))return {code:'wm:invalid_request'};
   const probe=input.probe;
   const start=probe && w.points.findIndex(p=>p.id===probe.base);
-  if(probe!==undefined && (!previous || w.execution.runner || !probe ||
+  if(probe!==undefined && (!previous || !probe ||
       typeof probe.digest!=='string' || !/^[0-9a-f]{64}$/.test(probe.digest) ||
       start<0 || start>=w.points.length-1 ||
       w.points.slice(start+1).some((p,i)=>!p.action?.command || p.parent!==w.points[start+i].id ||
-        p.execution?.descriptor!==grant.descriptor || p.execution.epoch!==input.epoch)))
+        p.execution?.descriptor!==grant.descriptor)))
     return {code:'run:invalid_probe'};
   const display=grant.metadata;
   const size=display.stateBytes+display.width*display.height*4;
@@ -47,21 +45,16 @@ function prepare(tx,ctx){
   const [a,x,y]=args;
   const header=alphabet[(a&255)>>2]+alphabet[((a&3)<<4)|(x>>4)]+alphabet[((x&15)<<2)|(y>>6)]+alphabet[y&63];
   return {descriptor:grant.descriptor,expectedDigest:probe?.digest,inputs:{stdinBase64:header+prior},size,
-    metadata:{id:w.id,build:w.build,base:input.base,client:input.client,epoch:input.epoch,
-      request:input.request??null,args,display,...(probe && {rebasedFrom:probe.base})}};
+    metadata:{id:w.id,build:w.build,base:input.base,client:input.client,args,display,...(probe && {rebasedFrom:probe.base})}};
 }
 `);
-function commitStep(session, win, client, args, request, probe) {
-  const {
-    id,
-    build,
-    execution: { epoch },
-  } = win;
+function commitStep(session, win, client, args, probe) {
+  const { id, build } = win;
   const base = win.points.at(-1)?.id ?? null;
-  const argsIn = { id, build, epoch, client, base, args, ...(probe && { probe }), ...(request ? { request } : {}) };
+  const argsIn = { id, build, client, base, args, ...(probe && { probe }) };
   return submitDerivedCommand(session, {
     domain: 'os',
-    operationId: 'step.' + (request || crypto.randomUUID()) + '.' + epoch + '.' + id,
+    operationId: 'step.' + crypto.randomUUID() + '.' + id,
     compute: { topic: 'runs', command: 'run', args: argsIn },
     consume: { topic: 'wm', command: 'commitStep', args: { id } },
   });
@@ -84,22 +77,21 @@ export async function readStep(session, branch, point) {
   return bytes;
 }
 
-// Only a definitive stale refusal permits a new proposal. A lost response,
-// pending provider or second race must not cause another execution.
+// Only a definitive stale refusal permits a new proposal. A lost response
+// or second race must not cause another execution.
 export async function submitStep(session, win, client, args, {
-  request,
   allowOrdered = () => false,
   compare = input => session.extensions.call('compute.compare', [input]),
   live = () => true,
 } = {}) {
   const base = win.points.at(-1)?.id;
   try {
-    await commitStep(session, win, client, args, request);
+    await commitStep(session, win, client, args);
     return null;
   } catch (error) {
-    if (request || error.refusal !== 'wm:gui_stale' || !base || !live() || win.execution.runner) throw error;
+    if (error.refusal !== 'wm:gui_stale' || !base || !live()) throw error;
   }
-  const { id, build, execution:{epoch} } = win;
+  const { id, build } = win;
   if (allowOrdered()) {
     // Use the ordinary signed step. Ordered mode accepts that the order may
     // change the result, so no comparison or extra engine run is required.
@@ -112,8 +104,7 @@ export async function submitStep(session, win, client, args, {
     const path=next && intervening(next.points,base);
     const descriptor=win.points.at(-1).execution?.descriptor;
     if (!live() || !allowOrdered() || !path || !descriptor || next.build!==build ||
-        next.execution?.epoch!==epoch || next.execution.runner || next.execution.pending ||
-        path.some(p=>p.execution?.epoch!==epoch || p.execution.descriptor!==descriptor) ||
+        path.some(p=>p.execution?.descriptor!==descriptor) ||
         !validStep(next.points.at(-1),args))return {applied:false,unavailable:'The application or its execution grant changed.'};
     try {
       await commitStep(session,next,client,args);
@@ -124,12 +115,12 @@ export async function submitStep(session, win, client, args, {
     }
   }
   let report;
-  try { report = await compare({ id, build, base, epoch, args }); }
+  try { report = await compare({ id, build, base, args }); }
   catch (error) { return { applied:false, unavailable:error.message }; }
   if (!report.exact || !live()) return { ...report, applied:false };
   const next = { ...win, points:[{id:report.head}] };
   try {
-    await commitStep(session, next, client, args, undefined, { base, digest:report.forward.exact });
+    await commitStep(session, next, client, args, { base, digest:report.forward.exact });
   } catch (error) {
     if (!error.refusal) throw error;
     return { ...report, applied:false, unavailable:error.refusal };
