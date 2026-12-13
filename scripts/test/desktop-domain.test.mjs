@@ -360,6 +360,10 @@ test('pageForkRequest schema and captureForkSeed carry public CAS OS state while
     starter: 'state',
   };
   assert.deepEqual(validateSchema(schemas.pageForkRequest, valid), []);
+  // The forks view asks for a public fork with guest writes by default; its own provider validates
+  // that request before it opens the copy's window (it once refused it as "$.publicWrite: Unknown field")
+  assert.deepEqual(validateSchema(schemas.pageForkRequest, { ...valid, publicWrite: true }), []);
+  assert.ok(validateSchema(schemas.pageForkRequest, { ...valid, publicWrite: 'yes' }).length > 0);
   assert.ok(validateSchema(schemas.pageForkRequest, { ...valid, description: 'x'.repeat(241) }).length > 0);
 
   const hashA = 'a'.repeat(64);
