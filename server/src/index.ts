@@ -4,6 +4,7 @@ import { route } from "./router";
 import { reconcileSubdomainMirrors } from "./subdomains";
 import { reconcileSuspensions } from "./abuse/reconcile";
 import { reconcileBillingAndUsage } from "./billing/usage-sync";
+import { reconcileTurnUsage } from "./billing/turn-usage";
 import { syncReleaseBroadcasts } from "./broadcasts";
 import { maintainServiceAnalytics } from "./admin/analytics";
 import { runScheduledQuotaChecks } from "./page-lifecycle";
@@ -23,6 +24,6 @@ export default {
   scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext): void {
     ctx.waitUntil(pruneDailyDoUsage(env));
     if (env.AI) ctx.waitUntil(pruneCloudAgentRequests(env));
-    ctx.waitUntil(Promise.all([reconcileSubdomainMirrors(env), reconcileSuspensions(env), reconcileBillingAndUsage(env), syncReleaseBroadcasts(env, { force: true }), maintainServiceAnalytics(env), runScheduledQuotaChecks(env), retryTeamRosters(env).catch(error => console.error("Team roster retries failed", error))]));
+    ctx.waitUntil(Promise.all([reconcileSubdomainMirrors(env), reconcileSuspensions(env), reconcileBillingAndUsage(env), reconcileTurnUsage(env).catch(error => console.error("TURN usage reconciliation failed; the window is retried", error)), syncReleaseBroadcasts(env, { force: true }), maintainServiceAnalytics(env), runScheduledQuotaChecks(env), retryTeamRosters(env).catch(error => console.error("Team roster retries failed", error))]));
   },
 } satisfies ExportedHandler<Env>;

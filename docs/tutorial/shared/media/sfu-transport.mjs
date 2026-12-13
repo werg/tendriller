@@ -12,8 +12,14 @@
 // The transport presents the same per-peer handles as the direct mesh (`media.addTrack`,
 // `media.onTrack`), so the room's track logic does not change; adding a track for several peers
 // publishes it once.
+//
+// The host meters the SFU itself (each pulled track at its bitrate ceiling, prepaid a minute
+// ahead) and keeps a session only while it heartbeats (`peers/sfu/heartbeat`). The heartbeat's
+// `continueSfu: false` is the host's decision that the owner's media allowance ran out: the
+// session is already closed and the room goes back to the mesh. The bytes this device reports
+// are diagnostics; they never change what the owner is charged.
 
-export const SFU_USAGE_REPORT_MS = 15_000;
+export const SFU_HEARTBEAT_MS = 15_000;
 const TRACK_NAME_MAX = 120;
 
 /** `api(path, { method, body })` for the page host's SFU control plane, over `fetch`. */
@@ -36,16 +42,16 @@ export function pageSfuApi(base = globalThis.window?.tendril?.base ?? './', doFe
  * `api` is the page host's SFU control plane (`pageSfuApi()`); `iceConfiguration()` the page's ICE
  * policy (`attachment.rtc.iceConfiguration`); `selfKey` this device's key. `onUsageLimit(answer)`
  * is called when the host says the owner's media allowance is used up (the room then goes back to
- * the mesh). `createPeerConnection` defaults to the browser's.
+ * the mesh); `onSessionLost(error)` when the host closed this session (its heartbeats went quiet). `createPeerConnection` defaults to the browser's.
  */
 export function createSfuTransport({
   api, iceConfiguration, callId = 'main', selfKey,
-  onUsageLimit, onAnnounce,
+  onUsageLimit, onSessionLost, onAnnounce,
   createPeerConnection = configuration => new globalThis.RTCPeerConnection(configuration),
-  usageEveryMs = SFU_USAGE_REPORT_MS,
+  heartbeatEveryMs = SFU_HEARTBEAT_MS,
 } = {}) {
   if (typeof api !== 'function' || typeof iceConfiguration !== 'function' || typeof selfKey !== 'string') throw TypeError('createSfuTransport needs api, iceConfiguration and selfKey');
-  let pc = null, sessionId = null, opening = null, disposed = false, usageTimer = null, lastBytes = 0;
+  let pc = null, sessionId = null, opening = null, disposed = false, heartbeatTimer = null, lastBytes = 0;
   let queue = Promise.resolve();
   const serial = fn => { const next = queue.then(fn, fn); queue = next.then(() => {}, () => {}); return next; };
   const published = new Map(); // track -> { name, transceiver }
@@ -68,8 +74,8 @@ export function createSfuTransport({
     const created = await api('sessions', { body: { callId, peerId: selfKey } });
     if (disposed) throw Error('SFU_TRANSPORT_CLOSED');
     sessionId = created.sessionId;
-    usageTimer = setInterval(() => { void reportUsage(); }, usageEveryMs);
-    usageTimer.unref?.();
+    heartbeatTimer = setInterval(() => { void heartbeat(); }, heartbeatEveryMs);
+    heartbeatTimer.unref?.();
     return sessionId;
   })();
 
@@ -116,18 +122,25 @@ export function createSfuTransport({
     }
   });
 
-  async function reportUsage() {
-    if (disposed || !pc || !sessionId || typeof pc.getStats !== 'function') return;
+  // Every interval, whatever was received: without heartbeats the host closes the session.
+  async function heartbeat() {
+    if (disposed || !pc || !sessionId) return;
+    let receivedBytes = 0;
     try {
-      let bytes = 0;
-      for (const report of (await pc.getStats()).values()) if (report.type === 'inbound-rtp' && typeof report.bytesReceived === 'number') bytes += report.bytesReceived;
-      const delta = Math.max(0, bytes - lastBytes);
-      lastBytes = Math.max(lastBytes, bytes);
-      if (!delta) return;
-      const answer = await api('usage', { body: { sessionId, bytesReceivedDelta: delta } });
+      if (typeof pc.getStats === 'function') {
+        let bytes = 0;
+        for (const report of (await pc.getStats()).values()) if (report.type === 'inbound-rtp' && typeof report.bytesReceived === 'number') bytes += report.bytesReceived;
+        receivedBytes = Math.max(0, bytes - lastBytes);
+        lastBytes = Math.max(lastBytes, bytes);
+      }
+    } catch { /* Diagnostics only */ }
+    try {
+      const answer = await api('heartbeat', { body: { sessionId, receivedBytes } });
       if (answer?.continueSfu === false) onUsageLimit?.(answer);
     } catch (error) {
       if (error?.status === 429 || error?.status === 402) onUsageLimit?.(error);
+      // 403: the host no longer holds the session (it closed one that went quiet).
+      else if (error?.status === 403) onSessionLost?.(error);
     }
   }
 
@@ -194,8 +207,7 @@ export function createSfuTransport({
     async dispose() {
       if (disposed) return;
       disposed = true;
-      clearInterval(usageTimer);
-      await reportUsage();
+      clearInterval(heartbeatTimer);
       if (sessionId) await api('close', { method: 'PUT', body: { sessionId, endSession: true, tracks: [] } }).catch(() => {});
       try { pc?.close(); } catch { /* Closed */ }
       for (const remote of remotes.values()) for (const listener of peerListeners) { try { listener({ type: 'disconnected', peer: remote.handle }); } catch { /* A listener's */ } }
