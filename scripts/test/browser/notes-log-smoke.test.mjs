@@ -99,7 +99,7 @@ test('the notes starter runs on the page log: save, reload, phone width', { time
   const signalTraffic = { polls: 0, logCalls: 0 };
   context.on('request', request => {
     if (request.url().includes('/_tendril/log/')) signalTraffic.logCalls += 1;
-    if (request.url().endsWith('/_tendril/log/pollSignals')) signalTraffic.polls += 1;
+    if (request.url().endsWith('/_tendril/log/readSignals')) signalTraffic.polls += 1;
   });
   const tab = await context.newPage();
   try {
@@ -146,7 +146,7 @@ test('the notes starter runs on the page log: save, reload, phone width', { time
       await new Promise(resolve => setTimeout(resolve, 1_500));
       await second.evaluate(() => window.tendril.signals.send('smoke', { hello: 'from the second device' }));
       await tab.waitForFunction(() => window.__smokeSignals?.some(p => p?.hello === 'from the second device'), null, { timeout: 30_000 });
-      // Pushed over the page's hibernating signal socket: the first device never long-polled
+      // Pushed over the page's hibernating signal socket: the first device never read by plain request
       assert.ok(signalTraffic.logCalls > 0, 'the Worker\'s log calls are visible here');
       assert.equal(signalTraffic.polls, 0);
     } catch (error) {

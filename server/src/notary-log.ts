@@ -1,4 +1,3 @@
-import { NotarySignalRoom } from './notary-signals';
 import {
   credentialPart,
   credentialOf,
@@ -58,7 +57,7 @@ function rememberSignedRead(method: string, args: unknown[], tid: string, clock:
       ? last?.authProof
       : ['listLockboxes', 'lockboxPresence'].includes(method)
         ? (args[1] as Proof)
-        : ['sendSignal', 'pollSignals', 'authorizeSignalWatch'].includes(method)
+        : ['readSignals', 'authorizeSignalWatch'].includes(method)
           ? (args[0] as Proof)
           : ['pullAfter', 'anchorsAfter', 'reconcileUnsequenced', 'getEntriesByFactIds', 'fetchLockbox'].includes(method)
             ? last?.reader
@@ -163,14 +162,11 @@ async function finishSubmits(
 
 type HostOptions = Omit<Parameters<typeof openLogServiceHost>[0], 'store' | 'casStore' | 'identity' | 'autoAnchor'> & {
   pageRpc?: boolean;
-  signalRoom?: NotarySignalRoom;
   /** A write reached a log this host signs anchors for (log-anchors.ts): its duty is due. */
   onAnchorDue?: (genesis: DomainLogGenesis) => void;
 };
 /** Calls that add facts to a log, after which a host that anchors the log owes a statement. */
 const WRITES = new Set(['openLog', 'submitEntry', 'submitEntries', 'submitAuthorityFact', 'selfAdmit', 'completeRestore']);
-/** Signal calls the page's object relays from its ring (a signed request, or a self-signed frame). */
-const SIGNALS = new Set(['sendSignal', 'relaySignalFrame']);
 export function openStatelessLogHost(env: Env, tid: string, opts: HostOptions = {}): LogServiceHost {
   const identity = serviceIdentityForPage(env, tid);
   // Each call runs on a service built for its transaction, which ends with the call: no timer of
@@ -180,7 +176,6 @@ export function openStatelessLogHost(env: Env, tid: string, opts: HostOptions = 
   const front = open(createPureR2LogStore(env, tid), createPureR2LogStore(env, tid, 'casStore'));
   const listeners = front.service;
   const run = async (method: keyof typeof front.service, args: unknown[]): Promise<unknown> => {
-    let sent: RelayedSignal | undefined;
     let wrote = null as DomainLogGenesis | null;
     const { value, notify } = await transact(env, tid, async ({ store, casStore, dirty }) => {
       wrote = null;
@@ -190,10 +185,7 @@ export function openStatelessLogHost(env: Env, tid: string, opts: HostOptions = 
         notify.push(() => listeners.authorityListener?.(...a));
       };
       service.signalListener = (logId, signal) => {
-        notify.push(() => {
-          sent = opts.signalRoom && SIGNALS.has(method) ? opts.signalRoom.append(signal) : signal;
-          listeners.signalListener?.(logId, sent);
-        });
+        notify.push(() => listeners.signalListener?.(logId, signal));
       };
       const first = args[0] as { genesis?: { logId?: string }; logId?: string } | string | null;
       const id = typeof first === 'string' ? first : (first?.logId ?? first?.genesis?.logId);
@@ -207,13 +199,7 @@ export function openStatelessLogHost(env: Env, tid: string, opts: HostOptions = 
       } else if (opts.pageRpc && !['info', 'hasCasNode'].includes(method) && (!id || state?.logId !== id))
         throw new Error('LOG_NOT_FOUND');
       const invoke = () =>
-        Reflect.apply(
-          service[method === 'pollSignals' && opts.signalRoom ? 'authorizeSignalWatch' : method] as (
-            ...a: unknown[]
-          ) => unknown,
-          service,
-          args,
-        );
+        Reflect.apply(service[method] as (...a: unknown[]) => unknown, service, args);
       let value: unknown;
       const meter =
         id && ['putContent', 'submitEntry', 'submitEntries'].includes(method)
@@ -279,15 +265,6 @@ export function openStatelessLogHost(env: Env, tid: string, opts: HostOptions = 
     rememberSignedRead(method, args, tid, opts.now ?? Date.now);
     for (const send of notify) send();
     if (wrote) onAnchorDue?.(wrote);
-    if (opts.signalRoom && sent && SIGNALS.has(method)) return { ring: opts.signalRoom.id, seq: sent.seq };
-    if (opts.signalRoom && (method === 'pollSignals' || method === 'authorizeSignalWatch')) {
-      const { signerHex } = value as { signerHex: string };
-      const request = args[0] as Parameters<typeof listeners.authorizeSignalWatch>[0];
-      const read = await opts.signalRoom.read(signerHex, request.body, method === 'pollSignals');
-      if (method === 'pollSignals' && !(await run('canReadLog', [request.logId, signerHex])))
-        throw Error('SIGNAL_UNAUTHORIZED');
-      return method === 'pollSignals' ? read : { ...read, signerHex };
-    }
     return value;
   };
   const service = new Proxy(front.service, {
@@ -364,9 +341,9 @@ export async function grantedNotaryAccounts(env: Env, tid: string) {
   const allowed = new Set(results.map((r) => r.id));
   return (_logId: string, id: string) => /^(?:agent|mcp):/.test(id) && !allowed.has(id);
 }
-const internalOnly = new Set(['push-signal', 'sync-authority', 'check-link', 'check-session', 'anchor-due']);
-// Signals go through the page's object, which keeps the ring its listeners read
-const onObject = new Set(['openLog', 'sendSignal', 'relaySignalFrame', 'pollSignals']);
+const internalOnly = new Set(['push-signal', 'sync-authority', 'check-link', 'check-session', 'anchor-due', 'log-changed']);
+// The relay goes through the page's object, which keeps the ring its listeners are pushed and read
+const onObject = new Set(['openLog', 'relaySignalFrame', 'readSignals']);
 const notaryMethods = LOG_SERVICE_METHODS.filter((m) => !onObject.has(m));
 const restores = new Set(['beginRestore', 'restoreRecords', 'completeRestore', 'abortRestore']);
 
@@ -516,19 +493,27 @@ export async function handleStatelessLogRoute(
       if (!sync.ok) throw new HttpError(503, 'authority_sync_failed');
     }
   }
-  if (
-    notify &&
+  // The page's object serves the relay from its memory: an authority change (a member removed, a
+  // role changed) makes it read the log's head again before it relays or pushes anything more
+  const listening =
+    notify !== null &&
     ((await env.ACCOUNTS.prepare('SELECT signal_listeners_until FROM tendrils WHERE id=?')
       .bind(tid)
-      .first<number>('signal_listeners_until')) ?? 0) > Date.now()
-  ) {
-    const push = room(env, tid, 'push-signal', {
-      method: 'POST',
-      headers: { 'x-tendril-id': tid },
-      body: encodeLogWire({ logId: effectiveLogId, signal: notify }),
-    });
-    if (context) context.waitUntil(push);
-    else await push;
+      .first<number>('signal_listeners_until')) ?? 0) > Date.now();
+  if (authority || listening) {
+    const changed = authority !== null;
+    const signal = listening ? notify : null;
+    const tell = (async () => {
+      if (changed) await room(env, tid, 'log-changed', { method: 'POST', headers: { 'x-tendril-id': tid }, body: '{}' }).then((r) => r.body?.cancel());
+      if (signal)
+        await room(env, tid, 'push-signal', {
+          method: 'POST',
+          headers: { 'x-tendril-id': tid },
+          body: encodeLogWire({ logId: effectiveLogId, signal }),
+        }).then((r) => r.body?.cancel());
+    })().catch(() => undefined);
+    if (context) context.waitUntil(tell);
+    else await tell;
   }
   if (cacheable) keepLogPull(env.PUBLIC_BASE, tid, page.key, url, res, context, accept);
   return res;

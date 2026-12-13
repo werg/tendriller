@@ -371,9 +371,42 @@ it('anchors a page log by default as its only signer, debounced on the page obje
   });
   expect(anchors.every((a) => a.signer === anchorKeyHex)).toBe(true);
   expect(anchors.flatMap((a) => a.covers.map((c) => c[0]))).toContain((await host.pullAfter(logId, 'authority', '')).entries.at(-1)!.factId);
-  // Debounced: within the anchor interval nothing more is signed, and the closing run waits for the slack
+  // Debounced: within the anchor interval nothing more is signed; the next run is an interval on
+  // (writes an isolate did not report), and the closing run waits for the window to pass
   expect(await inDO(h.id, (t) => runPageAnchorDuty(t))).toBe(0);
-  expect((await inDO(h.id, (t) => anchorDutyDue(t)))!).toBeGreaterThan(Date.now() + 9 * 60_000);
+  const next = (await inDO(h.id, (t) => anchorDutyDue(t)))!;
+  expect(next).toBeGreaterThan(Date.now());
+  expect(next).toBeLessThanOrEqual(Date.now() + 60_000);
+});
+
+it('signs the closing statement once the window behind the last write passes, then owes nothing until the next write', async () => {
+  const h = await create(),
+    owner = createLogIdentity({ accountId: h.account! });
+  const host = connectLogService(`${h.page_url}_tendril/log`, { fetch: req, webSocket: false });
+  const { anchorKeyHex } = await host.info();
+  const domains = [{ domain: 'feed', label: 'public' as const, isDefaultDomain: true, topics: ['feed'] }];
+  const slackMs = 1_500;
+  const { logId } = await createLog(host, { creator: owner, domains, settlement: notaryPolicy(anchorKeyHex, { intervalMs: 200, slackMs }) });
+  const writtenAt = Date.now();
+  const fact = createAuthorityFact({ logId, author: owner, authorTimeMs: writtenAt, assertions: [{ relation: 'open_roles', roles: ['reader'] }] });
+  expect((await host.submitAuthorityFact(logId, fact)).ok).toBe(true);
+  const last = (await host.pullAfter(logId, 'authority', '')).entries.at(-1)!.factId;
+  const statements = async () => (await host.anchorsAfter(logId, 'authority', '')).anchors;
+  // A run lists the write
+  await vi.waitFor(async () => {
+    await inDO(h.id, (t) => runPageAnchorDuty(t));
+    expect((await statements()).flatMap((a) => a.covers.map((c) => c[0]))).toContain(last);
+  }, { timeout: 10_000, interval: 100 });
+  // Nothing more is written; the object's next runs bring the closing statement once the window passes
+  await vi.waitFor(async () => {
+    await inDO(h.id, (t) => runPageAnchorDuty(t));
+    expect((await statements()).some((a) => a.covers.length === 0 && a.atMs >= writtenAt + slackMs)).toBe(true);
+  }, { timeout: 15_000, interval: 250 });
+  // ...and then it owes nothing: no alarm until the next write
+  await vi.waitFor(async () => {
+    await inDO(h.id, (t) => runPageAnchorDuty(t));
+    expect(await inDO(h.id, (t) => anchorDutyDue(t))).toBeNull();
+  }, { timeout: 10_000, interval: 250 });
 });
 
 it('signs nothing for a page log its owners anchor, and refuses to be named its signer there', async () => {
