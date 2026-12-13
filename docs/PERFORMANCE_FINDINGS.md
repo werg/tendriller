@@ -315,6 +315,20 @@ above; wall-time gains were measured under heavy load and scale down on a quiet 
   `putContent` (0.26 MB) per reload.** Whole run: 273 `sendSignal` (7.5 MB up, **25 answered 400**), 99 browser
   `putContent` (12.9 MB up, most of it outside the measured steps, during setup and admission),
   396 `pullAfter`.
+- **A/B** (`desktop-base` vs `desktop-int`, back to back, load 2.5-10; `npm run bench:compare`;
+  with 3 devices the smallest possible p for a step is 0.1, so only the 15-sample echo steps can
+  reach significance):
+
+  | Step | base | int | |
+  |---|---:|---:|---|
+  | warm reload: session-ready / host requests | 1551 ms / 16 | 7199 ms / 121 | 4.6x slower, 7.6x requests (p 0.1, 3/3 runs worse) |
+  | warm reload: `sendSignal` / `putContent` per reload | 2.0 / 1.0 | 40.7 / 11.7 | |
+  | private `echo`: host requests (median / p90) | 0 / 0 | 2 / 12 | p 0.011 |
+  | shared `echo`: step / round trip | 130 / 80 ms | 226 / 181 ms | step worse, p 0.007 |
+  | shared `echo` seen by the other device | 3054 ms, 37.5 requests | 295 ms, 6.5 requests | 10x faster (n 2) |
+  | sign in to shared write | 2.6 s, 32 requests | 2.9 s, 42 requests | n.s. |
+  | cold load interactive / session-ready | 0.22 / 2.36 s | 0.20 / 2.53 s | n.s. |
+
 - **Why.** Content: `LogSession.publishContent` skips only what `#hostHolds` says this session
   already sent (`log-session.ts:1172`). Every reopened session therefore uploads again content the
   host already holds: 11.7 requests per warm reload. Rendezvous: the reload dials every online
