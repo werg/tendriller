@@ -116,11 +116,7 @@ export function desktopProcessViews({
           simulate: input => simulateSubmission(mode, input),
         });
       },
-      commitUpdates: async input=>{
-        const reply=await submit(input);
-        if(win.isLocal)settled({id:input.operationId,status:'accepted'});
-        return reply;
-      },
+      commitUpdates: submit,
       refreshCommitted: async () => {
         await refreshFor(win);
         return procOf(win);
