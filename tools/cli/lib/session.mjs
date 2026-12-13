@@ -195,8 +195,8 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
     return observe(operation, options, signal);
   }
   if (command === 'events') {
-    // The log's settled commands, from a cursor
-    return session.history({ ...(options.cursor === undefined ? {} : { cursor: options.cursor }),
+    // The log's final commands, from a cursor (final pages never change, so the cursor is stable)
+    return session.history({ final: true, ...(options.cursor === undefined ? {} : { cursor: options.cursor }),
       ...(options.topics === undefined ? {} : { topics: jsonInput(options.topics, 'topic array JSON') }),
       ...(options.limit === undefined ? {} : { limit: Number(options.limit) }) });
   }
@@ -496,7 +496,7 @@ export async function watchSession(owned, emit, { signal, events = false, cursor
       try {
         for (;;) {
           signal?.throwIfAborted();
-          const batch = await session.history({ ...(lastCursor === null ? {} : { cursor: lastCursor }),
+          const batch = await session.history({ final: true, ...(lastCursor === null ? {} : { cursor: lastCursor }),
             ...(topics === undefined ? {} : { topics }), ...(limit === undefined ? {} : { limit }) });
           if (batch.commands.length > 0) await emitDelivered({ kind: 'snapshot', revision: session.revision, events: batch.commands, cursor: batch.next, hasMore: batch.more });
           if (!batch.more) break;

@@ -14,8 +14,6 @@ import {
 } from '@chronolog/peer-session';
 import { MemoryBytesStore as LogMemoryStore, QuickJsSandbox, createBuiltinRuntime, sqliteProvider } from '@chronolog/peer-session/log-service';
 import { openLogPage } from '../../session/log-page.mjs';
-// @ts-expect-error: a plain JS session module (no declarations)
-import { sealKeysToMembers } from '../../session/log-member-keys.mjs';
 import { pageOwnerExtensions } from '../../session/log-admission.mjs';
 import { branchExtensions } from '../../session/publication.mjs';
 import { createSourceRepo } from '../../contract/source.mjs';
@@ -130,9 +128,7 @@ async function hostedOnLog(f: Awaited<ReturnType<typeof hostFixture>>, issued: {
     /** The owner's device catches up: gives the hosted account its role and seals it the page key. */
     async keyHosted() {
       await owner.app.sync(); await owner.refreshRoles(); await owner.app.sync();
-      // The owner's device seals the page keys to the granted account as soon as it sees the grant
-      // (no wait for finality), as its role watcher does
-      await sealKeysToMembers(owner.app);
+      // The owner's device sealed the page keys to the granted account as it folded the grant
       await owner.app.sync();
     },
     close: () => owner.app.close(),

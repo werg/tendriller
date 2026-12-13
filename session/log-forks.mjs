@@ -464,23 +464,13 @@ export function forkExtensions(app, { configuration = null, store, fetch: doFetc
 
 /**
  * Admit another family page's commands with their signatures (follow, merge). This page's rules
- * decide each one. With `admitAuthors` (a copy following its parent's writers) an author this page
- * refuses is first admitted as a writer, from the facts its administrator chose to import.
+ * decide each one. With `admitAuthors` (a copy following its parent's writers) Chronolog admits an
+ * author this page refuses as a writer from just before its earliest refused fact, then submits
+ * those facts again. A copy follows its parent this way only within the log's backdating window.
  */
 export async function importFamily(app, facts, { admitAuthors = false } = {}) {
   if (admitAuthors && !app.can('admit')) throw refused('PAGE_FORK_ADMIT_REQUIRED', 'Admitting the parent page\'s writers needs an administrator of this copy.');
-  let results = await app.importFamilyFacts(facts);
-  if (!admitAuthors) return results;
-  const retry = [];
-  for (const [i, res] of results.entries()) {
-    if (res.ok || res.code !== 'UNAUTHORIZED') continue;
-    const author = bytesToHex(facts[i].author);
-    if (!app.isMember(author)) await app.admitMember({ principalHex: author, role: 'writer' });
-    retry.push(i);
-  }
-  if (!retry.length) return results;
-  const again = await app.importFamilyFacts(retry.map(i => facts[i]));
-  return results.map((res, i) => (retry.includes(i) ? again[retry.indexOf(i)] : res));
+  return app.importFamilyFacts(facts, admitAuthors ? { admitAuthors: 'writer' } : undefined);
 }
 
 const followKey = logId => `tendriller/fork-follow/${logId}`;

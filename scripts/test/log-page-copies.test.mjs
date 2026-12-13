@@ -115,7 +115,8 @@ test('a copy of a public page follows its parent and merges back with the origin
   assert.deepEqual(again.results.map(r => [r.ok, Boolean(r.known)]), [[true, false], [true, false]], JSON.stringify(again.results));
   assert.deepEqual(child.app.topic('notes').map(n => n.text).sort(), ['before the copy', 'guest, later', 'owner, later']);
   // The imported commands are the authors' own: one fact id on both pages
-  const ids = app => new Set(app.session.finalCommands('app').map(c => c.factId));
+  // (folded here at once: history() lists provisional commands too, before the copy's log anchors them)
+  const ids = app => new Set(app.history({ limit: 500 }).commands.map(c => c.factId));
   const later = parent.app.familyFacts(seed.familyPlace).facts.map(f => f.factId);
   assert.equal(later.length, 2);
   for (const id of later) assert.ok(ids(child.app).has(id), id);
@@ -127,8 +128,9 @@ test('a copy of a public page follows its parent and merges back with the origin
   const refusedMerge = await follow(child, parent, {});
   assert.ok(refusedMerge.results.some(r => !r.ok && r.code === 'UNAUTHORIZED'));
   assert.ok(!parent.app.topic('notes').some(n => n.text === 'made in the copy'));
-  await parent.app.admitMember({ principalHex: child.app.publicKeyHex, role: 'writer' });
-  const merged = await follow(child, parent, {});
+  // Its owner admits the copy's writer where its facts are authored (an admission dated now would
+  // not cover work authored before it), within the log's backdating window
+  const merged = await follow(child, parent, {}, { admitAuthors: true });
   assert.ok(merged.results.some(r => r.ok && !r.known));
   assert.ok(merged.results.every(r => r.ok), JSON.stringify(merged.results));
   assert.deepEqual(parent.app.topic('notes').map(n => n.text).sort(), ['before the copy', 'guest, later', 'made in the copy', 'owner, later']);

@@ -2,7 +2,6 @@
 // of the page log (its host copy deleted, or its store lost). A device that kept the whole
 // verified history and administers the log gives it back as it opens the page; other devices
 // wait for one, and none starts a new log over the lost one.
-import { sealKeysToMembers } from '../../session/log-member-keys.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -75,9 +74,8 @@ function pageHost({ owner = 'acct:owner' } = {}) {
 
 const notesOf = app => app.topic('notes').map(n => n.text);
 
-// A device that may admit hands the page keys to members that lack them, as soon as it sees them
-// (its role watcher does this in a page; Chronolog's own delivery waits for final admissions)
-const handKeys = async page => { await page.app.sync(); await sealKeysToMembers(page.app); await page.app.sync(); };
+// A device that may admit seals the page keys to new members as it folds their admission
+const handKeys = async page => { await page.app.sync(); await page.app.sync(); };
 
 test('a page whose host copy was deleted is restored by the owner\'s device that kept it; others wait, none starts a new log', { timeout: 180_000 }, async t => {
   const host = pageHost();

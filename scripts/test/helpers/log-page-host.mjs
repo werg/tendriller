@@ -4,15 +4,14 @@
 import { LogService, MemoryBytesStore, createLogIdentity, createLogServiceHandler } from '@chronolog/peer-session/log-service';
 import { openLogPage as openPage } from '../../../session/log-page.mjs';
 import { homeSealSlot } from './home-seal.mjs';
-import { sealKeysToMembers } from '../../../session/log-member-keys.mjs';
 
 // Windows short enough for finality within a test, long enough that a write pushed after its
 // local fold still reaches the host's signer in time (a shorter window refuses it as late).
 export const openLogPage = options => openPage({ settlement: { slackMs: 3_000, intervalMs: 20 }, ...options });
 
-// A device that may admit hands the page keys to members that lack them, as soon as it sees them
-// (its role watcher does this in a page; Chronolog's own delivery waits for final admissions)
-export const handKeys = async page => { await page.app.sync(); await sealKeysToMembers(page.app); await page.app.sync(); };
+// A device that may admit seals the page keys to new members as soon as it folds their admission
+// (Chronolog's delivery takes provisional admissions); syncing twice brings the keys back to the host
+export const handKeys = async page => { await page.app.sync(); await page.app.sync(); };
 
 export const BASE = 'https://page.test/';
 

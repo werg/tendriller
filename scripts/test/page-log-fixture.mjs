@@ -8,7 +8,6 @@
 import { LogService, MemoryBytesStore, createLogIdentity, createBuiltinRuntime, createLogServiceHandler } from '@chronolog/peer-session/log-service';
 import { bindApplicationSession } from '@chronolog/peer-session/browser';
 import { openLogPage } from '../../session/log-page.mjs';
-import { sealKeysToMembers } from '../../session/log-member-keys.mjs';
 import { pageSession } from '../../session/page-session.mjs';
 
 export const PAGE_BASE = 'https://page.test/';
@@ -73,14 +72,12 @@ export function pageLogHost({ owner = 'acct:owner' } = {}) {
       return page;
     },
     /**
-     * Sync every open device, then have each device that may admit seal keys to members that lack
-     * them (as its role watcher does, without waiting for finality), then sync again so the keys
-     * and facts one delivers reach the others.
+     * Sync every open device, then sync again so the keys a device sealed as it folded a new
+     * admission, and the facts one delivers, reach the others.
      */
     async syncAll() {
       const live = () => opened.filter(page => page.app.status.phase !== 'closed');
       for (const page of live()) await page.app.sync();
-      for (const page of live()) await sealKeysToMembers(page.app).catch(() => {});
       for (let round = 0; round < 2; round++) for (const page of live()) await page.app.sync();
     },
     async close() {

@@ -411,10 +411,13 @@ test('a quiet process settles once on its local outcome, never waiting for final
     await journal.send(task);
     await journal.recover();
     await journal.recover({ resend: true });
-    assert.equal(waits,0,'no finality wait');
+    // finalized() never resolves here, yet send and recover returned: finality is only observed in
+    // the background, to report a revised outcome, and blocks nothing
+    assert.ok(waits <= 1,'finality is only followed in the background');
     assert.equal(calls,1,'the signed input is never sent again');
     assert.deepEqual(settled,[[outcome,outcome==='rejected'?'proc:refused':null]]);
     assert.equal(journal.status().pending,0);
+    assert.equal(journal.status().watching,1,'the provisional outcome stays watched until final');
   }
 });
 
@@ -638,7 +641,7 @@ test('input typed before a peer\'s input to the same terminal runs first; the pe
 
 test('a peer\'s input to the same terminal authored earlier but arriving later revises the local outcome; nothing runs twice', { timeout: 60_000 }, async t => {
   const shared = await sharedTerminal(t);
-  const { app, ctrl, submitted, settled, peerWrite, procOf, sync } = shared;
+  const { app, ctrl, submitted, settled, statuses, peerWrite, procOf, sync } = shared;
   const typedAt = Date.now();
   ctrl.enqueue({ opKind: 'stdin', data: 'rm -rf build\r', barrier: true });
   await until(() => submitted.length === 1);
@@ -653,5 +656,13 @@ test('a peer\'s input to the same terminal authored earlier but arriving later r
   assert.equal(revised.materialized.outcome, 'rejected', 'our input no longer applies at its authored place');
   assert.match(revised.materialized.rejectionCode ?? '', /ASSUMPTION_FAILED/u);
   assert.equal((await procOf(app, pid)).stdout, 'cd /\r', 'the peer\'s input ran once; ours did not run on a moved prompt');
+  // The journal kept following the provisional input and reports the revised outcome, so the
+  // controller flags the input instead of losing it silently
+  assert.equal(shared.journal.status().watching, 1, 'a provisional input stays watched until final');
+  await shared.journal.recover();
+  assert.deepEqual(settled.map(([id, status]) => [id, status]), [[original, 'accepted'], [original, 'rejected']],
+    'a revised rejection is reported again');
+  assert.match(settled[1][2] ?? '', /ASSUMPTION_FAILED/u);
+  await until(() => statuses.some(text => /rejected at settlement/u.test(text)));
   assert.equal(submitted.length, 1, 'never signed again');
 });
