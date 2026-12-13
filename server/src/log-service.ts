@@ -227,19 +227,24 @@ function signalSocketState(tendril: Tendril, ws: WebSocket): SignalSocketState |
 }
 
 export async function pushSignal(tendril: Tendril, host: LogServiceHost, logId: string, signal: RelayedSignal): Promise<void> {
+  const room = signalRoom(tendril);
+  if (signal.topic === '$log' && room.hasWaiters()) room.append(signal);
   for (const ws of tendril.ctx.getWebSockets(SIGNAL_TAG)) {
     if (ws.readyState !== WebSocket.READY_STATE_OPEN) continue;
     const state = signalSocketState(tendril, ws);
     if (state === null || state.logId !== logId || !forSignalSocket(signal, state.signerHex)) continue;
     // A listener removed since it connected hears nothing more
     if (!(await host.service.canReadLog(logId, state.signerHex).catch(() => false))) { closeLogSignalSocket(tendril, ws, 4003, 'Signal access revoked'); continue; }
-    try { ws.send(encodeLogWire({ ring: signalRoom(tendril).id, cursor: signal.topic === '$log' ? signalRoom(tendril).cursor : signal.seq, signals: [signal] })); } catch { /* closing */ }
+    try { ws.send(encodeLogWire({ ring: room.id, cursor: signal.topic === '$log' ? room.cursor : signal.seq, signals: [signal] })); } catch { /* closing */ }
   }
 }
 
 export function closeLogSignalSocket(tendril: Tendril, ws: WebSocket, code = 1000, reason = 'closed'): void {
   ws.serializeAttachment(null);
-  if (!tendril.ctx.getWebSockets(SIGNAL_TAG).some(other => other !== ws && other.readyState === WebSocket.READY_STATE_OPEN)) tendril.ctx.waitUntil(setSignalLease(tendril.env,tendril.tid,null));
+  if (!tendril.ctx.getWebSockets(SIGNAL_TAG).some(other => other !== ws && other.readyState === WebSocket.READY_STATE_OPEN) && !signalRoom(tendril).hasWaiters()) {
+    signalRoom(tendril).leaseUntil = 0;
+    tendril.ctx.waitUntil(setSignalLease(tendril.env,tendril.tid,null));
+  }
   try { ws.close(code, reason); } catch { /* gone */ }
 }
 
@@ -1238,6 +1243,13 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
     if (method !== 'deleteLog') await checkLogStorageBudget(tendril);
   }
   const host = logServiceHost(tendril);
+  if (method === 'pollSignals') {
+    const room = signalRoom(tendril), now = Date.now();
+    if (room.leaseUntil < now + 2 * 60_000) {
+      room.leaseUntil = now + 5 * 60_000;
+      await setSignalLease(tendril.env, tendril.tid, room.leaseUntil);
+    }
+  }
   // The boot answer names the builtins the page's current bindings use (scanned once per change)
   if (method === 'boot') await pageBuiltins(tendril).catch(() => {});
   const handler = createLogServiceHandler(host, {
@@ -1429,6 +1441,9 @@ export async function handleNotaryControl(t: Tendril, req: Request, path: string
     const regs = await pageLogRegisters(t);
     if (regs) {
       t.db.set('log_releases_dirty',true); await serveSettledReleases(t);
+      noteMemberAccounts(t,regs);
+      noteOpenRoles(t,regs.openRoles);
+      noteOrgGroupRules(t,regs.orgGroupRoles);
       noteCentralAuthority(t,regs);
       noteGuardianRequests(t,{recoveryRequests:new Map((body.previousRequests ?? []).map(k=>[k,true]))},regs);
     }
