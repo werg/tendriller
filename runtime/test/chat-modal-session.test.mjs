@@ -12,6 +12,7 @@ import { pageClient, pageLogHost } from '../../scripts/test/page-log-fixture.mjs
 import { agentPipe } from '../../docs/tutorial/shared/helpers/agent-pipe.mjs';
 import { agentRequestCommands, agentRequestQueries } from '../../docs/tutorial/shared/helpers/agent-requests.mjs';
 import { mountRoomChat } from '../../docs/tutorial/shared/helpers/room-chat.mjs';
+import { encodeRoom } from '../../docs/tutorial/shared/helpers/room-events.mjs';
 
 const built = await build({
   entryPoints: [new URL('../src/utility/chat-modal.ts', import.meta.url).pathname],
@@ -670,7 +671,10 @@ test('mountRoomChat helper registers Room Chat, gates guests with Sign in CTA, a
   let signed = false;
   const submitted = [];
   let attempt = 0;
-  const messages = [{ from: { author: 'pk-1', user: 'bob', identity: 'member' }, timeMs: 1000, body: 'hi there' }];
+  const bob = { author: 'pk-1', user: 'bob', identity: 'member' };
+  // Plain mail that is not a room event stays out of the room.
+  const messages = [{ from: bob, timeMs: 1000, body: encodeRoom({ id: crypto.randomUUID(), kind: 'post', text: 'hi there' }) },
+    { from: bob, timeMs: 1001, body: 'plain mail' }];
   const rc = mountRoomChat({
     chat: fakeChat,
     session: { identity: { publicKey: 'pk-self' } },

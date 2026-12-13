@@ -10,13 +10,8 @@
 export const PRESENCE_EVERY_MS = 5_000;
 export const PRESENCE_TTL_MS = 15_000;
 export const LINK_LOST_GRACE_MS = 5_000;
-// Older senders did not say how often they repeat; they repeated at most every 15 s.
-const LEGACY_EVERY_MS = 15_000;
-
-const heartbeatOf = info => {
-  const every = Number(info?.everyMs);
-  return Number.isFinite(every) && every >= 1_000 ? Math.min(every, LEGACY_EVERY_MS) : LEGACY_EVERY_MS;
-};
+// Each frame says how often its sender repeats (`everyMs`, at least 1 s); a slower sender counts as every PRESENCE_TTL_MS.
+const heartbeatOf = info => Math.min(info.everyMs, PRESENCE_TTL_MS);
 
 /** When a presence entry stops counting, in ms since the epoch. */
 export function presenceExpiresAt(info) {
@@ -39,6 +34,7 @@ export function createPresenceRoster({ selfKey = '', callId = 'main', now = () =
       const authorId = frame?.authorId;
       if (!payload || typeof payload !== 'object' || payload.callId !== callId) return { accepted: false };
       if (typeof authorId !== 'string' || !authorId || authorId === selfKey) return { accepted: false };
+      if (!Number.isFinite(payload.everyMs) || payload.everyMs < 1_000) return { accepted: false };
       const previous = entries.get(authorId) ?? null;
       // Signals can arrive out of order over two links: within one signal session (a tab's or
       // agent's lifetime) an older heartbeat never replaces a newer one, so a late "joined"
