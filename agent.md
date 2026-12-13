@@ -43,7 +43,7 @@ Tendriller bundles `@chronolog/wasm-os` inside `@tendriller/kit` for zero-server
 
 - **1-command templates:** `tendril page new <slug> --template desktop --access write --param demoMode=true` (9 interactive Asyncify Wasm apps with Time-Travel + O(1) Fork, xterm.js shell + JS/Python REPLs, Self-Hosting Oxc Agent Studio, **🌿 Forks** gallery) or `--template commons --access write` (multi-user tilde-club Wasm OS with per-person `/home/<name>`).
 - **Declarative sandbox & bridge:** Add `"sandbox": { "os": "dev", "packages": [...], "apps": [...] }` to `tendril.json`, pass `localSandbox: true` to `servePageWorker` so even unsigned-out visitors run Wasm apps locally with 0 shared writes, and drive the sandbox from browser or Node via `createOsBridge` (`@tendriller/core/os-bridge`: `os.run`, `os.execBin`, `os.file`, `os.tree`, `os.blobUrl`, `os.job`, `os.presence`).
-- **Live Agent Studio & MCP tools:** Edit VFS files directly (`page_vfs_read|tree|write`), stage & compile TS/JSX in Wasm via `/pkg/tendril-build` into live browser review cards (`page_proposal_create|list|decide`), drive resumable Wasm processes (`page_proc_list|spawn|deliver|signal|fork`), and optionally enable fail-closed `await_http` receipts via `DESKTOP_HTTP_ALLOWLIST=https://... tendril agent run`.
+- **Live Agent Studio & MCP tools:** Edit VFS files directly (`page_vfs_read|tree|write`), stage & compile TS/JSX in Wasm via `/pkg/tendril-build` into live browser review cards (`page_proposal_create|list|decide`), drive resumable Wasm processes (`page_proc_list|spawn|deliver|signal|fork`)). Desktop guest processes have no outbound HTTP.
 
 ## Chronolog reducer recipes (copy-paste patterns)
 
