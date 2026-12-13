@@ -11,7 +11,7 @@ export function closeDesktopDock() {
 export function mountDesktopDock({ getOs, canWrite, launchProcApp, launchDemoWorkspace,
   wmCommand, openLocalWorkspaceApp, openFileInWorkspace, focusAnyWindow, syncWindows, reportError = () => {},
   openConnectAgent = () => {},
-  getTour, setTour, setFocused, getWindows, getSnapshot, onFullscreenToggle = () => {}, toggleLayout, toggleFollow }) {
+  getTour, setTour, setFocused, getWindows, onFullscreenToggle = () => {}, toggleLayout, toggleFollow }) {
   $('open-data').onclick = () => void launchProcApp('data-explorer', { kind: 'view' });
   $('open-local-shell').onclick = () => {
     setTour(false);
@@ -133,12 +133,6 @@ export function mountDesktopDock({ getOs, canWrite, launchProcApp, launchDemoWor
         else $('open-local-shell')?.click();
       }
     });
-  }
-  if ($('demo-lock-toggle')) {
-    $('demo-lock-toggle').onclick = () => void wmCommand('setDemoLock', { lockLiveApp: !getSnapshot().wm?.demoLock }).catch(reportError);
-  }
-  if ($('demo-reset')) {
-    $('demo-reset').onclick = () => void wmCommand('resetDemo', {}).catch(reportError);
   }
 
   // --- Quick Command Palette (Ctrl+K / Cmd+K) & Ctrl/Cmd+1..9 window switcher ---

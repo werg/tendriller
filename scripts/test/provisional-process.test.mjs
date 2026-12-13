@@ -340,26 +340,6 @@ test('late receipt writes preserve another mounted controller’s pending operat
   ]);
 });
 
-test('Kilo compares two settled input batches on disposable historical forks',async t=>{
-  const { replayBatches }=await import('../../docs/tutorial/templates/desktop/process-experiments.mjs');
-  const {app}=await makeLog(t,{kilo:true});
-  const batches=[build('a'),build('b')];
-  for(const updates of batches){
-    const ref=await app.submit({updates,operationId:crypto.randomUUID(),authorTimeMs:frozenNow,attest:true});
-    await app.sync();
-    assert.equal((await ref.finalized()).outcome,'accepted');
-  }
-  const proc=(await read(app)).proc;
-  const [base,...records]=proc.stepHistory.slice(-3);
-  assert.equal(records.length,2);
-  const opts={build:proc.descriptorRef,pid,base,batches,records,time:frozenNow,simulate:input=>app.simulate(input)};
-  const result=await replayBatches(opts);
-  assert.equal(result.outcome,'different');
-  await assert.rejects(replayBatches({...opts,batches:[build('save\x13')],records:records.slice(0,1)}),/effect boundary/);
-  assert.deepEqual((await read(app)).proc,proc);
-  assert.equal(await app.query('vfs',{query:'stat',arguments:{path:'/saved.txt'}}),null);
-});
-
 test('a process close can wait for delayed finality without resending the input', async t=>{
   let pending=0, attempts=0, unknown=false;
   const ctrl=createProvisionalProcController({pid,authorId:'tab',getCommittedProc:()=>({step:1}),

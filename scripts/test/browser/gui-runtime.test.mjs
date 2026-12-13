@@ -279,7 +279,7 @@ for (const [id, actions] of [
 ]) test('embedded process restores and compares '+id, {timeout:140000}, async t=>{
   const source=await build({stdin:{resolveDir:fileURLToPath(desktop),contents:`
     import {builtin,createAppFrame} from './app-frame.mjs';
-    import {frameProcess} from './gui-experiments.mjs';
+    import {frameProcess} from './gui-replay.mjs';
     const stage=document.querySelector('main');
     import {catalog} from './gui-catalog.mjs';
     async function roundtrip(app,save){
@@ -514,10 +514,9 @@ test('Desktop appearance reaches the launcher, windows, app panels and dialogs i
   const html=await readFile(new URL('index.html',desktop),'utf8');
   const {outputFiles}=await build({
     stdin:{resolveDir:fileURLToPath(desktop),contents:`
-      import {mountAppearance,mountMachineHistory} from './machine-history.mjs';
+      import {mountAppearance} from './appearance.mjs';
       import {createChronologView} from '../../shared/helpers/view-renderer.mjs';
       mountAppearance();
-      mountMachineHistory({read:()=>({revision:{digest:'initial'},snapshot:{wm:{}},local:{},windows:[]})}).schedule();
       createChronologView(document.createElement('div'));
     `},bundle:true,format:'esm',write:false});
   const browser=await chromium.launch({executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH||undefined});
@@ -534,14 +533,13 @@ test('Desktop appearance reaches the launcher, windows, app panels and dialogs i
       '<aside class="action-journal"><div class="journal-facts"></div></aside>'+
       '<div class="portable-view"><main></main><div class="pkg-comparison"></div></div>'+
       '<div class="sim-view"><div class="sim-scene"></div></div><div class="fe-wrap"></div>');
-    document.body.insertAdjacentHTML('beforeend','<dialog class="process-evidence"></dialog>');
     document.body.insertAdjacentHTML('beforeend','<div class="cview-card"></div><div class="cview-metric"></div>');
   });
   const check=async theme=>{
     const issues=await page.evaluate(theme=>{
       const selectors=['body','#welcome','.process-story','#computer-chassis','#sidebar',
-        '.palette-box','#machine-history','.machine-plot','.action-journal','.journal-facts',
-        '.portable-view','.pkg-comparison','.sim-view','.process-evidence','.fe-wrap','.cview-card','.cview-metric'];
+        '.palette-box','.action-journal','.journal-facts',
+        '.portable-view','.pkg-comparison','.sim-view','.fe-wrap','.cview-card','.cview-metric'];
       const errors=[];
       for(const selector of selectors){
         const css=getComputedStyle(document.querySelector(selector));
@@ -555,15 +553,17 @@ test('Desktop appearance reaches the launcher, windows, app panels and dialogs i
     },theme);
     assert.deepEqual(issues,[]);
   };
-  await page.click('#open-machine');
-  const label=page.locator('#machine-graph text').first();
-  const fill=()=>label.evaluate(el=>getComputedStyle(el).fill);
+  await page.click('#sb-settings');
+  const popover=page.locator('#settings-pop');
+  await popover.waitFor();
+  const surface=()=>popover.evaluate(el=>getComputedStyle(el).backgroundColor);
   await check('light');
-  const day=await fill();
+  const day=await surface();
   await page.emulateMedia({colorScheme:'dark'});
   await page.waitForSelector('html[data-theme=dark]');
-  assert.notEqual(await fill(),day,'the already-open timeline follows the palette');
-  await page.click('#machine-close');
+  assert.notEqual(await surface(),day,'the already-open settings popover follows the palette');
+  await page.keyboard.press('Escape');
+  await popover.waitFor({state:'hidden'});
   await check('dark');
   await page.emulateMedia({colorScheme:'light'});
   await page.waitForSelector('html[data-theme=light]');

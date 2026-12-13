@@ -84,9 +84,7 @@ servePageWorker({ definition, imports, topics, derive: 'submitters', localSandbo
 
 This exposes `sandbox.submit`, `sandbox.query`, `sandbox.state`, and `sandbox.reset` (`access: 'read'`). On first use, the Worker lazily forks a private in-memory `LogApplicationSession` owned by the visitor's browser key from the live domain's bindings, state, and public CAS blobs. **Unsigned-out visitors on any public page** can launch and play every Wasm app, Time-Travel scrub, O(1) Fork, and run Local Shell commands with **zero shared log writes** and zero sign-in friction. Signed-in users can click **Share** on a local Canvas window or **Publish (N)** on a Local Shell to promote work to the shared log.
 
-For public demos, Desktop's `wm` and `vfs` reducers ([desktop/domain.mjs](https://github.com/werg/tendriller/blob/main/docs/tutorial/templates/desktop/domain.mjs)) enforce:
-- `demoLock` (admin toggle): blocks non-admin `acceptProposal` (`wm:demo_locked`) and `/shared/app/*` writes (`vfs:demo_locked`)
-- `resetDemo` (admin button): closes unpinned windows and clears pending proposals while keeping pinned starter windows
+Desktop's `wm` and `vfs` reducers ([desktop/domain.mjs](https://github.com/werg/tendriller/blob/main/docs/tutorial/templates/desktop/domain.mjs)) enforce:
 - Window & proposal bounds (`MAX_WINDOWS = 16` with LRU eviction of unpinned windows, `MAX_WINDOWS_PER_USER = 10`, owner-only `closeWindow`, 2 s proposal cooldown, `/system/*` admin-only, 256 KiB per-file VFS cap)
 
 ## Self-Hosting Agent Studio & MCP tools
@@ -97,13 +95,9 @@ Both local `tendril mcp-stdio` and Hosted `/mcp` expose direct sandbox & studio 
 - **Processes & builds:** `page_proc_list`, `page_proc_spawn`, `page_proc_deliver`, `page_proc_signal`, `page_proc_fork`, `page_presence_announce`, `page_build`, `page_tool_run`, `page_os_preview`
 - **Named Forks Gallery:** Click **🌿 Forks** in Desktop (or run `tendril page fork <src> <new> --name ... --description ... --announce`) to create a named fork with a description and optional public link (`publicRead: true`); public Desktop forks carry public CAS OS state directly from their parent. See [Page forks](PAGE_FORKS.md).
 
-## Outbound HTTP gateway (`await_http`)
+## Outbound HTTP (`await_http`)
 
-Outbound network access from Wasm processes is **fail-closed by default**. To let an agent fulfill `await_http` requests for approved origins with ML-DSA-65 signed HTTP receipts (`chronolog-http-response/v1`), set `DESKTOP_HTTP_ALLOWLIST` to a comma-separated list of exact origins when starting `tendril agent run`:
-
-```sh
-DESKTOP_HTTP_ALLOWLIST=https://api.github.com,https://registry.npmjs.org tendril agent run
-```
+Desktop guest processes have no outbound HTTP. A process that calls `await_http` waits until it is signalled or killed. Chronolog's process tree accepts an HTTP response only as a signed `chronolog-http-response/v1` receipt delivered by a page administrator, and Tendriller runs no gateway on anyone's computer. The Pi agent's model calls use the separate in-browser virtual HTTP path.
 
 ---
 
