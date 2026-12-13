@@ -255,9 +255,9 @@
       "gitHead": "b03d1ad7fe0f1dee4353bf452341d4211284ad6e",
       "noLinks": false,
       "loadAverageAtStart": [
-        12.3,
-        14.7,
-        18
+        6.2,
+        9.3,
+        8.4
       ]
     },
     "sizes": {
@@ -267,14 +267,16 @@
           "write.missed": 0,
           "signal.missed": 0,
           "presence.missed": 0,
-          "write.hostRequestsPerWrite": 10.2,
+          "write.hostRequestsPerWrite": 10.5,
           "writeLinksOnly.missed": 0,
-          "idle.requestsPerMemberMinute": 1.67,
+          "idle.requestsPerMemberMinute": 2,
           "idle.socketsPerMember": 3,
-          "active.requestsPerMemberMinute": 10.5
+          "idle.usdPerPageMonth": 0.0388,
+          "active.requestsPerMemberMinute": 10.5,
+          "active.usdPerPageMonth": 2.3667
         },
         "times": {
-          "formation.allExpectedLinksMs": 15348,
+          "formation.allExpectedLinksMs": 19702,
           "join.firstLinkMs.median": 32857,
           "write.remoteMs.p90": 1283,
           "writeLinksOnly.remoteMs.p90": 1218,
@@ -288,18 +290,20 @@
           "write.missed": 0,
           "signal.missed": 0,
           "presence.missed": 0,
-          "write.hostRequestsPerWrite": 12.6,
+          "write.hostRequestsPerWrite": 20.1,
           "writeLinksOnly.missed": 0,
-          "idle.requestsPerMemberMinute": 1.67,
+          "idle.requestsPerMemberMinute": 2,
           "idle.socketsPerMember": 3,
-          "active.requestsPerMemberMinute": 22.5
+          "idle.usdPerPageMonth": 0.1167,
+          "active.requestsPerMemberMinute": 22.5,
+          "active.usdPerPageMonth": 7.9272
         },
         "times": {
-          "formation.allExpectedLinksMs": 35702,
+          "formation.allExpectedLinksMs": 44162,
           "join.firstLinkMs.median": 53217,
           "write.remoteMs.p90": 1439,
           "writeLinksOnly.remoteMs.p90": 1673,
-          "signal.ms.median": 1021,
+          "signal.ms.median": 1033,
           "presence.ms.median": 1043
         }
       },
@@ -309,13 +313,16 @@
           "write.missed": 0,
           "signal.missed": 0,
           "presence.missed": 0,
-          "write.hostRequestsPerWrite": 18.6,
+          "write.hostRequestsPerWrite": 28.5,
           "writeLinksOnly.missed": 0,
-          "idle.requestsPerMemberMinute": 1.61,
+          "idle.requestsPerMemberMinute": 2,
           "idle.socketsPerMember": 3.12,
-          "active.requestsPerMemberMinute": 33.75
+          "idle.usdPerPageMonth": 0.2333,
+          "active.requestsPerMemberMinute": 38.69,
+          "active.usdPerPageMonth": 12.329
         },
         "times": {
+          "formation.allExpectedLinksMs": 15144,
           "join.firstLinkMs.median": 168000,
           "write.remoteMs.p90": 1988,
           "writeLinksOnly.remoteMs.p90": 1878,
@@ -324,6 +331,6 @@
         }
       }
     },
-    "note": "Written from mesh-int (integration b03d1ad7 dist, chronolog 771ba027) under load 12-55. Counts are enforced; times only with --enforce-times. USD budgets are left out until a run with the push-counting cost model (e3758a6d) refreshes them. Size 12: every member held its overlay's 7 links; this run's harness expected 8 (fixed in 91b04f8c), so membersShort is 0 and the formation time is unbudgeted."
+    "note": "Counts from mesh-int-cost (integration b03d1ad7 dist, chronolog 771ba027, push-counting cost model e3758a6d, load 6-16), each the looser of that run and mesh-int (load 12-55); links-only entries from mesh-int. Counts are enforced; times only with --enforce-times. USD is modelled with Track R prices (active cost is mostly Durable Object duration)."
   }
 }
