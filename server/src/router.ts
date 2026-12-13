@@ -776,6 +776,19 @@ async function routeInner(
     if (req.method === "HEAD") { await response.body?.cancel(); return new Response(null, response); }
     return response;
   }
+  // The outsider verifier (verifier/): static files that verify in the visitor's browser
+  if ((path === "/verify" || path === "/verify/" || /^\/verify\/[A-Za-z0-9_-]+\.(?:mjs|wasm)$/.test(path)) && publicRead) {
+    if (path === "/verify") return Response.redirect(new URL("/verify/", url.origin).href, 301);
+    const file = path === "/verify/" ? "/verify/index.html" : path;
+    const type = file.endsWith(".html") ? "text/html; charset=utf-8" : file.endsWith(".mjs") ? "text/javascript; charset=utf-8" : "application/wasm";
+    const response = await asset(env, url, file, {
+      "Content-Type": type, "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
+      // Nothing leaves the page: it fetches only its own files and compiles their WASM
+      "Content-Security-Policy": "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; style-src 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    }, req);
+    if (req.method === "HEAD") { await response.body?.cancel(); return new Response(null, response); }
+    return response;
+  }
   if (path === "/favicon.ico") return asset(env, url, "/_tendril/brand/favicon.ico", undefined, req);
   if (/^\/_tendril\/brand\/(logo\.(png|webp)|icon-(64|180|192|512)\.png|favicon\.ico)$/.test(path)) return asset(env, url, path, undefined, req);
   if (path === "/health") {

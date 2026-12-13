@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Verify an observation · Tendriller</title>
+<style>
+:root{color-scheme:light dark;--ink:#16182a;--muted:#5d6278;--line:#d9dcea;--surface:#fff;--page:#f3f4fb;--accent:#17634b;--ok:#1f7a4d;--danger:#b42318}
+@media(prefers-color-scheme:dark){:root{--ink:#e8eaf6;--muted:#9da3bd;--line:#2c3150;--surface:#171a2c;--page:#0e1020;--accent:#5bd69a;--ok:#5bd69a;--danger:#ff7a6b}}
+body{margin:0;background:var(--page);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:52rem;margin:0 auto;padding:1.5rem 1.25rem;display:grid;gap:1rem}
+section{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:1rem 1.2rem}
+h1{margin:0;font-size:1.6rem}.muted,small{color:var(--muted)}
+textarea{width:100%;box-sizing:border-box;min-height:10rem;font:13px/1.4 ui-monospace,monospace;border:1px solid var(--line);border-radius:10px;padding:.6rem;background:transparent;color:inherit}
+input{font:inherit;border:1px solid var(--line);border-radius:10px;padding:.45rem .6rem;background:transparent;color:inherit;width:100%;box-sizing:border-box}
+button{font:inherit;border:0;background:var(--accent);color:#fff;border-radius:10px;padding:.55rem 1rem;cursor:pointer}
+form{display:grid;gap:.6rem}
+#result[data-state=verified] h2{color:var(--ok)}#result[data-state=refused] h2{color:var(--danger)}
+dl{display:grid;grid-template-columns:max-content 1fr;gap:.25rem .9rem;margin:.5rem 0}dt{color:var(--muted)}dd{margin:0;overflow-wrap:anywhere;font-family:ui-monospace,monospace;font-size:.9rem}
+pre{overflow:auto;background:color-mix(in srgb,var(--ink) 5%,transparent);padding:.75rem;border-radius:10px}
+</style></head>
+<body><main>
+<header><h1>Verify an observation</h1>
+<p class="muted">Check a result a Tendril shared: which log it came from, which signed facts it covers, and that its pinned programs (or a proof) produce exactly that result. Verification runs in this browser. Nothing you paste leaves it.</p></header>
+<section>
+<form id="form">
+  <label for="packet">Certificate packet (a page's "Download certificate" file)</label>
+  <textarea id="packet" spellcheck="false" placeholder='{"format":"chronolog-page-observation-packet/v1", …}'></textarea>
+  <label>Or open a file <input id="file" type="file" accept=".json,application/json"></label>
+  <label for="expect">Expected source log id (optional)</label>
+  <input id="expect" pattern="[0-9a-fA-F]{64}" placeholder="64 hex characters">
+  <button>Verify</button>
+</form>
+</section>
+<section id="result" aria-live="polite"><p class="muted">No certificate checked yet.</p></section>
+<footer><small>Proofs are checked with the pinned sequence verifier <code id="pinned"></code>. Replay discloses the facts a certificate covers to whoever holds it.</small></footer>
+</main>
+<script type="module" src="./verifier.mjs"></script>
+</body></html>

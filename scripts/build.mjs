@@ -357,7 +357,25 @@ export async function buildPublicArtifacts() {
   mkdirSync(join(out, "contract"), { recursive: true });
   copyFileSync(join(root, "contract/v3.json"), join(out, "contract/v3.json"));
   buildOnboardingAssets(root, out);
+  await buildVerifierPage(out);
   return manifest;
+}
+
+/**
+ * The static outsider verifier at `/verify/` (verifier/): one page and its bundle, with the QuickJS,
+ * SQLite-CAS and pinned sequence verifier WASM beside it. It verifies in the visitor's browser;
+ * the service only serves these files.
+ */
+export async function buildVerifierPage(publicDir) {
+  const target = join(publicDir, "verify");
+  rmSync(target, { recursive: true, force: true });
+  mkdirSync(target, { recursive: true });
+  await build({
+    entryPoints: [join(root, "verifier/verifier.mjs")], outdir: target, entryNames: "[name]", assetNames: "[name]-[hash]",
+    outExtension: { ".js": ".mjs" }, bundle: true, format: "esm", platform: "browser", target: "es2022",
+    minify: !watching && !process.env.NO_MINIFY, loader: { ".wasm": "file" }, logLevel: "warning",
+  });
+  copyFileSync(join(root, "verifier/index.html"), join(target, "index.html"));
 }
 
 export async function buildHomeBundle(sdkDir, kitDir, runtimeId) {
