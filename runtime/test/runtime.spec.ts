@@ -32,7 +32,7 @@ test('the sole runtime has only a healthy publication watch and exposes explicit
     profile: 'kind' in window.tendril,
     legacyState: 'state' in window.tendril,
     storage: Object.keys(localStorage),
-  }))).toEqual({ application: false, signals: false, host: ['peers', 'request'], device: false, profile: false, legacyState: false, storage: [] });
+  }))).toEqual({ application: false, signals: false, host: ['request'], device: false, profile: false, legacyState: false, storage: [] });
   await page.clock.fastForward(48 * 3600_000);
   await expectOnlyHealthyPublicationWatch(page, fixture);
   await page.evaluate(() => window.tendril.ready());
