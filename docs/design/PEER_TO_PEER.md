@@ -126,8 +126,10 @@ through Room Chat or MCP are unaffected.
 
 Internet access stays, in the browser: the tab of the person whose process asks releases the
 request with its own `fetch`, after a per-origin prompt, and records a signed receipt so every
-replica replays the same response. A browser only reaches origins that allow cross-origin requests;
-a refused request ends the wait with an error.
+replica replays the same response. The browser fetches directly first. Only when an origin
+refuses cross-origin requests does it fall back to the Tendriller host's fetch relay (members only,
+SSRF-checked, no cookies, metered like TURN), and the receipt records that the response came
+through the relay.
 
 ## Verification
 
