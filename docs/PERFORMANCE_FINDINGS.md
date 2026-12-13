@@ -88,6 +88,14 @@ warm and fresh-large load) shows the same shape with less noise:
 | fresh-large | worker CPU busy (profile) | 3254 ms | 5882 ms | +81 % | |
 | fresh-large | ... in the reducer (`reduce`) / CBOR `decode` | 528 / 506 ms | 1480 / 953 ms | +952 / +447 ms | |
 
+**Caveat on the warm regression.** Run on its own (`--scenarios warm --runs 3`, warm-int-3, load
+6-11), int's warm reload reached tendrilReady in **1254 ms**, with 5-8 `sendSignal` POSTs and the
+worker busy for 767 ms (188 ms of it signing). That is faster than base's 1657 ms in the full
+sequence. The full sequence leaves the converge, agent and owner browsers online, and the warm
+reload dials them during log open (7-18 POSTs in ab-int-2b). So the regression depends on how many
+peers are online when a device reopens, which is what finding 2 predicts. A base warm-only run
+(warm-base-3) is queued to make this a like-for-like comparison.
+
 The mesh does what it is for: writes reach other members 4x faster and before the writer's own
 CLI returns. Page opens pay for it: a warm reload is 1.3 s slower and makes twice the host
 requests. Most of that comes from WebRTC rendezvous sent as signed HTTP POSTs (finding 2).
