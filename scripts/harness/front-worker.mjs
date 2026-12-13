@@ -204,6 +204,10 @@ export default {
     const length = response.headers.get('Content-Length'); if (length) item.bytes = Number(length);
     const sent = request.headers.get('Content-Length'); if (sent) item.requestBytes = Number(sent);
     const cache = response.headers.get('Cache-Control'); if (cache) item.cacheControl = cache.slice(0, 80);
+    // A refusal's reason (the first 160 characters of a 4xx/5xx body), so a bench can say why
+    if (response.status >= 400 && !response.webSocket) {
+      try { item.errorBody = (await response.clone().text()).slice(0, 160); } catch {}
+    }
     if (response.webSocket) return (TRACK_SOCKETS || (shaped && (benchConfig.latencyMs > 0 || benchConfig.jitterMs > 0))) ? forwardSocket(response, item.route, item.peer) : response;
     if (shaped && benchConfig.truncateRate > 0 && response.body && random() < benchConfig.truncateRate) {
       item.fault = 'truncated'; faultCounts.truncated++;

@@ -49,7 +49,7 @@ async function drawer(page, selector) {
 }
 const desktopMarks = page => page.evaluate(names => Object.fromEntries(names.filter(name => name.startsWith('desktop.')).map(name => [name, performance.getEntriesByName(name)[0]?.startTime ?? null])), MARKS);
 /** Which host routes a step caused (count, bytes down and up), largest first. */
-const briefRoutes = items => aggregateRoutes(items).slice(0, 8).map(({ endpoint, count, statuses, bytes, requestBytes }) => ({ endpoint, count, statuses, bytes, requestBytes }));
+const briefRoutes = items => aggregateRoutes(items).slice(0, 8).map(({ endpoint, count, statuses, bytes, requestBytes, errors }) => ({ endpoint, count, statuses, bytes, requestBytes, ...(errors ? { errors } : {}) }));
 /** The page's boot timeline (`tendril.perf()`): phases and Chronolog's work counters. */
 const bootPerf = page => page.evaluate(() => { try { const perf = window.tendril?.perf?.(); return perf ? JSON.parse(JSON.stringify(perf)) : null; } catch { return null; } })
   .then(perf => perf ? { phases: flattenPerf(perf), counters: perfCounters(perf) } : null, () => null);
