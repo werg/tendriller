@@ -41,7 +41,7 @@ const socketFrames = []; const FRAMES_MAX = 5000;
 const faultCounts = { failed: 0, truncated: 0, delayed: 0, socketsDropped: 0 };
 // Tracked sockets' traffic, for the server cost model (scripts/bench/cost-model.mjs).
 const socketStats = { upgrades: 0, open: 0, maxOpen: 0, routes: {} };
-const incomingTimes = []; const INCOMING_MAX = 50000;
+const incomingTimes = [], outgoingTimes = []; const INCOMING_MAX = 50000;
 const routeStats = route => socketStats.routes[route] ??= { upgrades: 0, open: 0, maxOpen: 0, messagesIn: 0, messagesOut: 0, bytesIn: 0, bytesOut: 0 };
 const frameBytes = data => typeof data === 'string' ? data.length : (data?.byteLength ?? 0);
 let rngState = 1;
@@ -92,7 +92,11 @@ function forwardSocket(response, route, peer) {
   for (const [from, to] of [[upstream, server], [server, upstream]]) {
     let last = 0;
     from.addEventListener('message', event => {
-      if (from === upstream) { stats.messagesOut++; stats.bytesOut += frameBytes(event.data); }
+      if (from === upstream) {
+        stats.messagesOut++; stats.bytesOut += frameBytes(event.data);
+        if (outgoingTimes.length === INCOMING_MAX) outgoingTimes.shift();
+        outgoingTimes.push({ t: Date.now(), route });
+      }
       else {
         stats.messagesIn++; stats.bytesIn += frameBytes(event.data);
         if (incomingTimes.length === INCOMING_MAX) incomingTimes.shift();
@@ -159,7 +163,7 @@ export default {
     }
     if (url.pathname === '/__bench/sockets/stats') {
       const since = Number(url.searchParams.get('since') ?? 0);
-      return json({ ...socketStats, incoming: incomingTimes.filter(item => item.t > since) });
+      return json({ ...socketStats, incoming: incomingTimes.filter(item => item.t > since), outgoing: outgoingTimes.filter(item => item.t > since) });
     }
     if (url.pathname === '/__bench/sockets/closes') {
       const since = Number(url.searchParams.get('since') ?? 0);
