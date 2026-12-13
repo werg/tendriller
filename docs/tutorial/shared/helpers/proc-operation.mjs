@@ -174,6 +174,10 @@ export function createProcOutbox({ storage, key, scope, pid, author, lookup, ret
         throw processRefusal(result.inspection.materialized?.rejectionCode ?? `proc:${result.status}`);
       }
       if (result?.status === 'accepted' || success(result?.inspection?.materialized)) return result.inspection.materialized;
+      // The session holds the write and refused it against its own pending
+      // order. Only settlement decides it, and the stored reference follows
+      // that receipt. Planning it again now could run the input twice.
+      if (error?.outcome === 'rejected' && result?.status === 'provisional') return result.inspection.materialized;
       // A local transport exception cannot establish rejection. The retained
       // descriptor and exact operation ID are used for recovery.
       throw Object.assign(new Error('Process receipt is pending. Retry delivery to check the original operation.', { cause: error }), { operationId: task.id });

@@ -31,6 +31,20 @@ export function isRetryableConflictReason(reason) {
 }
 
 /**
+ * A write names the last `procs` and `vfs` writes it was planned from. Any
+ * other process or file write moves those topics, so a refusal for that
+ * reason says nothing about the target process. The input is planned again
+ * from the newer state, which refuses it if the process itself has changed.
+ */
+export function isAssumptionFailure(reason) {
+  return /assumption_failed/iu.test(String(reason?.message ?? reason ?? ''));
+}
+
+// Each new plan reads current topic versions. A process topic that moves on
+// every attempt must still end in a visible refusal.
+const MAX_ASSUMPTION_RETRIES = 8;
+
+/**
  * Compact `incomingOp` into an uncommitted provisional op list.
  * Preserve the order of terminal interactions while reducing redundant draft updates:
  * - Adjacent `stdin` chunks concatenate into a single atomic burst.
@@ -266,6 +280,28 @@ export function createProvisionalProcController({
   let staleDraft = false;
   let suspendedBatch = null;
   let retrySuspended = false;
+  // Journaled operations in submission order, until each settles. An entry
+  // marked `retry` lost an assumption race and is planned again when every
+  // earlier entry has been accepted, before any later input is signed.
+  const signedBatches = [];
+  // Projection of a refused attempt -> projection of its replacement. Input
+  // planned on top of the refused attempt is rebased onto the replacement.
+  const replacedBases = new Map();
+  const basisKey = basis => JSON.stringify(procBasis(basis));
+  const replacementBasis = basis => {
+    let current = basis;
+    for (let hop = 0; current && hop < 64; hop++) {
+      const next = replacedBases.get(basisKey(current));
+      if (!next) break;
+      current = next;
+    }
+    return current;
+  };
+  const readyRetry = () => (signedBatches[0]?.retry ? signedBatches[0] : null);
+  const retryWaiting = () => signedBatches.some(entry => entry.retry);
+  // Input the session refused against its own order waits for settlement.
+  // Later input must not be signed ahead of it.
+  const inputHeld = () => signedBatches.some(entry => entry.retry || entry.held);
 
   const committedBaseKey = proc => `${proc?.stateRoot ?? ''}:${proc?.step ?? -1}:${proc?.checkpointRoot ?? ''}:${proc?.stdout?.length ?? 0}:${proc?.frame?.count ?? 0}:${proc?.tty?.cols ?? 0}x${proc?.tty?.rows ?? 0}`;
 
@@ -297,6 +333,9 @@ export function createProvisionalProcController({
     } else if (isCommitting) {
       phase = 'committing';
       text = `↑ Committing ${summarizeBatchOps(committingBatch.ops)}…`;
+    } else if (retryWaiting()) {
+      phase = 'committing';
+      text = '↻ Resending input after a concurrent change…';
     } else if (hasLocal) {
       phase = hasConflict ? 'conflict' : 'provisional';
       text = `⚡ Provisional · ${summarizeBatchOps(localOps)}${remoteAuthors.length ? ` · +${remoteAuthors.length} peer${remoteAuthors.length === 1 ? '' : 's'}` : ''}`;
@@ -560,7 +599,7 @@ export function createProvisionalProcController({
   };
 
   const resolveWaiters = () => {
-    if (committingBatch || commitInFlight) return;
+    if (committingBatch || commitInFlight || readyRetry()) return;
     if (localDraft && !suspendedBatch && !staleDraft && !operationJournal?.status().unknown) return;
     const waiters = commitWaiters.splice(0, commitWaiters.length);
     for (const resolve of waiters) resolve();
@@ -583,15 +622,43 @@ export function createProvisionalProcController({
     return true;
   }
 
-  const submitAttempt = async (batch, ops, suffix = '', expected = batch.baseBasis) => {
+  // Move unsigned input typed on top of our own signed input onto the state
+  // that input actually produced, so it is not mistaken for a changed prompt.
+  const rebaseDrafts = (froms, next) => {
+    if (!next) return;
+    for (const draft of [localDraft, suspendedBatch]) {
+      if (!draft?.baseBasis || !froms.some(from => from && sameProcBasis(procBasis(draft.baseBasis), procBasis(from)))) continue;
+      draft.baseBasis = procBasis(next);
+      draft.baseStep = next.step ?? draft.baseStep;
+      draft.baseCheckpointRoot = next.checkpointRoot ?? null;
+    }
+  };
+
+  // A replacement attempt carries the refused attempt's projection forward:
+  // input planned on top of it now expects the replacement's projection. If
+  // the session had refused the original locally, later drafts were typed on
+  // the state before it and follow the replacement too.
+  const recordReplacement = (replaced, entry) => {
+    const next = entry.projection;
+    if (!next) return;
+    if (replaced.projection && !sameProcBasis(procBasis(replaced.projection), procBasis(next))) {
+      replacedBases.set(basisKey(replaced.projection), procBasis(next));
+      if (replacedBases.size > 64) replacedBases.delete(replacedBases.keys().next().value);
+    }
+    rebaseDrafts([replaced.projection, replaced.held ? replaced.expected : null], next);
+  };
+
+  const submitAttempt = async (batch, ops, suffix = '', expected = batch.baseBasis, { replaces = null, attempt = 0 } = {}) => {
     const operationId = `proc.${batch.batchId}${suffix}`;
     const updates = buildProcUpdates(pid, ops, { topic, stepMode: 'final' });
     if (prepareOperation) {
+      const basis = replacementBasis(expected);
+      const ordered = orderedInput && ops.some(op => op.opKind === 'stdin' || op.opKind === 'signal');
       let prepared;
       try {
-        prepared = await prepareOperation({ operationId, updates, expected,
+        prepared = await prepareOperation({ operationId, updates, expected: basis,
           effectFree:suffix==='.r1' && orderedInput,
-          ordered: orderedInput && ops.some(op => op.opKind === 'stdin' || op.opKind === 'signal'),
+          ordered,
           authorTimeMs: batch.authorTimeMs,
           dependsOn: operationJournal?.dependencies() ?? [] });
       } catch (error) {
@@ -599,12 +666,51 @@ export function createProvisionalProcController({
       }
       if (suffix==='.r1' && orderedInput && ops.some(op=>op.opKind==='stdin') && !allowOrdered())
         throw Error('Input policy changed.');
-      if (operationJournal) await operationJournal.send(prepared);
-      else await commitUpdates(prepared.intent.submission);
+      if (!operationJournal) {
+        await commitUpdates(prepared.intent.submission);
+        return prepared.intent.projection;
+      }
+      const entry = { operationId, batch, ops, expected: basis, ordered, attempt,
+        projection: null, retry: false, held: false, sending: true, early: null };
+      const at = replaces ? signedBatches.indexOf(replaces) : -1;
+      if (at >= 0) signedBatches.splice(at, 1, entry);
+      else signedBatches.push(entry);
+      try {
+        const materialized = await operationJournal.send(prepared);
+        entry.held = Boolean(materialized?.outcome && materialized.outcome !== 'accepted');
+      } catch (error) {
+        // An unsent or refused replacement leaves the refused original in
+        // its place, ahead of any input that depends on it.
+        const index = signedBatches.indexOf(entry);
+        if (index >= 0) signedBatches.splice(index, 1, ...(replaces ? [replaces] : []));
+        throw error;
+      } finally {
+        entry.sending = false;
+      }
+      entry.projection = prepared.intent.projection;
+      if (replaces) recordReplacement(replaces, entry);
+      if (entry.early) queueMicrotask(() => operationSettled(entry.early));
       return prepared.intent.projection;
-
     }
     return commitUpdates({ updates, operationId, authorTimeMs: batch.authorTimeMs, flushVfs: ops.some(op => op.flushVfs) });
+  };
+
+  // Plan a batch again after its write was refused only because a topic it
+  // read moved. Ordered input keeps its original expected process basis, so
+  // planning refuses it if the process itself changed in the meantime.
+  const replanAfterAssumption = async (batch, ops, expected, replaces = null) => {
+    let attempt = (replaces?.attempt ?? 0) + 1;
+    for (;; attempt++) {
+      try {
+        await refreshCommitted?.().catch(() => null);
+        const projection = await submitAttempt(batch, ops, `.a${attempt}`, expected, { replaces, attempt });
+        return { projection };
+      } catch (error) {
+        if (!error?.unsent && error?.outcome === 'rejected' && isAssumptionFailure(error) &&
+            attempt < MAX_ASSUMPTION_RETRIES && !destroyed) continue;
+        return { error, operationId: `proc.${batch.batchId}.a${attempt}` };
+      }
+    }
   };
 
   function advancePipelined(batch, previous, next, projection) {
@@ -673,6 +779,28 @@ export function createProvisionalProcController({
         if (interruptAttempt(batch,fastErr,`proc.${batch.batchId}`)) return;
         // Fall through into smart conflict / rebase resolution!
         batch.lastError = String(fastErr?.message ?? fastErr);
+        // Another process or file write moved a topic between planning and
+        // submission. Plan the same input again against the original basis.
+        if (prepareOperation && isAssumptionFailure(fastErr)) {
+          const before = (await refreshCommitted?.().catch(() => null)) ?? getCommittedProc?.();
+          const replanned = await replanAfterAssumption(batch, ops, batch.baseBasis);
+          if (!replanned.error) {
+            const nextCommitted = (await refreshCommitted?.().catch(() => null)) ?? getCommittedProc?.();
+            advancePipelined(batch, before, nextCommitted, replanned.projection);
+            sendSignalNow({
+              batchId: batch.batchId,
+              rev: batch.rev + 1,
+              status: 'committed',
+              committedStep: nextCommitted?.step ?? ((before?.step ?? 0) + 1),
+              committedBasis: procBasis(nextCommitted),
+              ops: [],
+            });
+            setNotice('rebased', `↻ Resent ${summarizeBatchOps(ops)} after a concurrent change`);
+            return;
+          }
+          if (interruptAttempt(batch, replanned.error, replanned.operationId)) return;
+          batch.lastError = String(replanned.error?.message ?? replanned.error);
+        }
       }
     }
 
@@ -844,18 +972,119 @@ export function createProvisionalProcController({
     }
   };
 
-  const runCommitLoop = async () => {
+  // Input whose already-refused predecessor cannot be planned again must not
+  // run on its own. Ordered input is held for review like a changed prompt.
+  function refuseSigned(entries, reason) {
+    for (const entry of entries) {
+      if (!entry.retry) continue;
+      if (entry.ordered) {
+        if (!localDraft) localDraft = { ...entry.batch, ops: entry.ops, status: 'provisional' };
+        staleDraft = true;
+      }
+    }
+    if (staleDraft) setNotice('conflict', 'Input refused · review the terminal before continuing');
+    else if (reason) setNotice('conflict', `⚠ Input refused · ${String(reason).replace(/^proc:/u, '').slice(0, 60)}`);
+  }
+
+  async function resendSigned(entry) {
+    entry.retry = false;
+    const replanned = await replanAfterAssumption(entry.batch, entry.ops, entry.expected, entry);
+    if (!replanned.error) {
+      // A rebased draft compares its base with this state before it is signed.
+      await refreshCommitted?.().catch(() => null);
+      setNotice('rebased', `↻ Resent ${summarizeBatchOps(entry.ops)} after a concurrent change`);
+      return;
+    }
+    const index = signedBatches.indexOf(entry);
+    const dropped = index >= 0 ? signedBatches.splice(index) : [entry];
+    entry.retry = true;
+    if (interruptAttempt(entry.batch, replanned.error, replanned.operationId)) {
+      refuseSigned(dropped.slice(1));
+      return;
+    }
+    refuseSigned(dropped, replanned.error?.message ?? replanned.error);
+    onError?.(replanned.error, { operationId: replanned.operationId });
+  }
+
+  function operationSettled(receipt) {
+    if (destroyed || settleSigned(receipt)) return;
+    if (receipt.status !== 'accepted') {
+      if (localDraft && orderedInput) {
+        const parent = localDraft.parentBatchId ? `proc.${localDraft.parentBatchId}` : null;
+        if (localDraft.dependsOn?.some(id => receipt.affected?.includes(id)) ||
+            parent && (receipt.id === parent || receipt.id.startsWith(parent + '.'))) staleDraft = true;
+      }
+      setNotice('conflict', receipt.status === 'excluded'
+        ? 'Process input was excluded by settlement'
+        : receipt.status === 'conflicted' ? 'Process input conflicted at settlement' : 'Process input was rejected at settlement' + (receipt.reason ? ' · ' + receipt.reason : ''));
+      lastPreviewSig = '';
+      schedulePreview();
+    } else {
+      setNotice('settled', 'Process input settled');
+    }
+  }
+
+  // Returns false for a receipt this controller does not retry, which then
+  // takes the ordinary refusal path.
+  function settleSigned(receipt) {
+    const index = signedBatches.findIndex(entry => entry.operationId === receipt.id);
+    if (index < 0) return false;
+    const entry = signedBatches[index];
+    if (entry.sending) {
+      entry.early = receipt;
+      return true;
+    }
+    if (receipt.status === 'accepted') {
+      signedBatches.splice(index, 1);
+      if (entry.held) rebaseDrafts([entry.expected], entry.projection);
+      setNotice('settled', 'Process input settled');
+    } else if (receipt.status === 'rejected' && isAssumptionFailure(receipt.reason) &&
+               entry.attempt < MAX_ASSUMPTION_RETRIES) {
+      entry.retry = true;
+      setNotice('rebased', '↻ Resending input after a concurrent change…');
+    } else {
+      refuseSigned(signedBatches.splice(index).slice(1));
+      return false;
+    }
+    if (!signedBatches.length) replacedBases.clear();
+    void runCommitLoop({ retriesOnly: true });
+    return true;
+  }
+
+  const runCommitLoop = async ({ retriesOnly = false } = {}) => {
     if (destroyed) return;
     // A debounce or maximum-wait deadline can expire while the previous
     // batch is awaiting its receipt. Remember that deadline across the await.
     if (commitInFlight) {
-      if (localDraft) localDraft.forceImmediate = true;
+      if (localDraft && !retriesOnly) localDraft.forceImmediate = true;
       return;
     }
     commitInFlight = true;
     try {
-      while (!destroyed && !staleDraft && (suspendedBatch ? retrySuspended : localDraft?.ops.length) &&
+      while (!destroyed && !staleDraft &&
              !operationJournal?.status().unknown && !operationJournal?.status().unreadable) {
+        const retry = readyRetry();
+        if (retry) {
+          committingBatch = { ...retry.batch, ops: retry.ops, status: 'committing' };
+          emitStatus();
+          try {
+            await resendSigned(retry);
+          } finally {
+            committingBatch = null;
+          }
+          lastPreviewSig = '';
+          emitStatus();
+          schedulePreview();
+          pollRecovery();
+          continue;
+        }
+        // Later input waits behind a refused attempt that has yet to be
+        // planned again, so the process still receives it in typing order.
+        if (inputHeld()) {
+          if (localDraft && !retriesOnly) localDraft.forceImmediate = true;
+          break;
+        }
+        if (!(suspendedBatch ? retrySuspended : localDraft?.ops.length && (!retriesOnly || localDraft.forceImmediate))) break;
         clearDebounceTimers();
         if (suspendedBatch) {
           committingBatch = suspendedBatch;
@@ -883,6 +1112,7 @@ export function createProvisionalProcController({
       commitInFlight = false;
       emitStatus();
       resolveWaiters();
+      if (!destroyed && readyRetry() && !staleDraft) queueMicrotask(() => void runCommitLoop({ retriesOnly: true }));
     }
   };
 
@@ -1135,29 +1365,13 @@ export function createProvisionalProcController({
       return true;
     },
 
-    onOperationSettled(receipt) {
-      if (destroyed) return;
-      if (receipt.status !== 'accepted') {
-        if (localDraft && orderedInput) {
-          const parent = localDraft.parentBatchId ? `proc.${localDraft.parentBatchId}` : null;
-          if (localDraft.dependsOn?.some(id => receipt.affected.includes(id)) ||
-              parent && (receipt.id === parent || receipt.id.startsWith(parent + '.'))) staleDraft = true;
-        }
-        setNotice('conflict', receipt.status === 'excluded'
-          ? 'Process input was excluded by settlement'
-          : receipt.status === 'conflicted' ? 'Process input conflicted at settlement' : 'Process input was rejected at settlement' + (receipt.reason ? ' · ' + receipt.reason : ''));
-        lastPreviewSig = '';
-        schedulePreview();
-      } else {
-        setNotice('settled', 'Process input settled');
-      }
-    },
+    onOperationSettled: operationSettled,
 
     /** Force-promote all active provisional ops to committed cascade operations now. */
     async flush({ requireReceipt = false } = {}) {
       async function waitForReceipts() {
         // Materialization can precede finality. Only inspect the original IDs.
-        for (let attempt=0; operationJournal?.status().pending; attempt++) {
+        for (let attempt=0; operationJournal?.status().pending || signedBatches.length; attempt++) {
           if (destroyed || attempt>=60 || operationJournal.status().unknown || operationJournal.status().unreadable)
             throw Error('Wait for the process input to settle before continuing.');
           if (attempt) await new Promise(resolve=>setTimeout(resolve,Math.min(500,25*2**attempt)));
