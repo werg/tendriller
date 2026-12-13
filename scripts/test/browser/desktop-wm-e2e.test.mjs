@@ -120,7 +120,7 @@ async function world(directory) {
       assert.ok(code.includes(methods));
       await writeFile(worker,code.replace(methods,methods+`
         'fixture.progress': () => ({
-          watermarks:['authority','os'].map(domain => app.session.watermarkOf(domain)),
+          finality:['authority','os'].map(domain => app.session.finality(domain)),
           pending: app.session.pendingCount,
           interrupted: [...app.session.interruptedFolds.keys()],
           online:app.session.online, error:app.status.syncError ?? null, writer:app.status.canAuthor,

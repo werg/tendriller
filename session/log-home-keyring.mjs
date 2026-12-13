@@ -10,6 +10,7 @@
 // (session/home-link.mjs). Home also manages the page's access as that keyring (session/log-home.mjs
 // `homePages.*`: join requests, devices, invites that carry keys, central access) without the page
 // being open. Paranoid (approval) pages have no keyrings.
+import { confirmMemberKeys } from './log-member-keys.mjs';
 import { bytesToHex } from '@chronolog/peer-session';
 import { openKeyBytes, sealKeyBytes } from '../contract/key-envelope.mjs';
 import { keyringIdentity } from '../contract/keyring.mjs';
@@ -169,6 +170,8 @@ async function replaceKeyring(app, { homeInbox, inbox, seal, replaces }) {
     if (!answer?.stored) return { seal: answer?.seal ?? null };
     // An owner, its wrap key in the same fact: members seal it every epoch's keys from now on
     await app.admitMember({ principalHex: keyring.publicKeyHex, role: HOME_KEYRING_ROLE, accountId: HOME_KEYRING_ACCOUNT, wrapKeyHex: bytesToHex(keyring.wrapPublicKey) });
+    // Sealed its keys now, as admitted (Chronolog's own delivery waits for a final admission)
+    await confirmMemberKeys(app, keyring.publicKeyHex).catch(() => {});
     awaitedKeyring.delete(app);
     return { linked: true, removed: await retireOtherKeyrings(app, keyring.publicKeyHex) };
   } finally {

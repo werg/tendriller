@@ -270,6 +270,13 @@ export async function buildPublicArtifacts() {
       readFileSync(kitPkgRegistry, 'utf8').replace("'@chronolog/wasm-os/trust-policy'", "'../wasm-os/src/trust-policy.mjs'"),
     );
   }
+  const kitOsSettlement = join(kit, 'helpers/os-settlement.mjs');
+  if (existsSync(kitOsSettlement)) {
+    writeFileSync(
+      kitOsSettlement,
+      readFileSync(kitOsSettlement, 'utf8').replace("'@chronolog/wasm-os/browser'", "'../wasm-os/src/os-browser.mjs'"),
+    );
+  }
   const kitNativeJets = join(kit, 'helpers/native-jets.mjs');
   if (existsSync(kitNativeJets)) {
     writeFileSync(

@@ -33,7 +33,6 @@ test('on-sandbox Tendriller page build (Oxc Wasm + CAS importmap + reducer lint 
       label: 'public',
       isDefaultDomain: true,
       topics: ['vfs', 'os/commons'],
-      order: 'arrival',
     }],
   });
   const app = await LogApplicationSession.open({

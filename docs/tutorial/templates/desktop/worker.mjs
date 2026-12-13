@@ -2,12 +2,16 @@ import { grantStep, auditStep, stepExperiments } from './step-grants.mjs';
 import { servePageWorker } from '@tendriller/kit/helpers/page-worker';
 import { casRef, putBlobDag, putPackageDag } from '@chronolog/peer-session/kernel';
 import { definition, imports, topics } from './domain.mjs';
+import { osSettlement } from '@tendriller/kit/helpers/os-settlement';
 
 servePageWorker({
   definition,
   imports,
   topics,
   derive: 'submitters',
+  // A page that runs Chronolog OS: its host anchors the log (2-minute window), unless the page keeps
+  // its host out (owners); nothing in the desktop waits for finality either way
+  settlement: osSettlement,
   localSandbox: true,
   // The desktop binds SQL and machine tools even in rooms that never run them.
   prefetch: false,

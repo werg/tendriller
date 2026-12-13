@@ -203,10 +203,12 @@ export async function publishPrivateRelease(app, { files, entry, css = [], param
       && JSON.stringify([previous.current.css, previous.current.params]) === JSON.stringify([release.css, release.params])) {
     return { branch, group: target.key, treeRoot: release.treeRoot, revision: previous.revision, unchanged: true };
   }
+  // Readers see it as soon as it reaches them; it is final once the log's signers anchor it
   const op = await app.write(topic, 'publish', { command: 'publish', branch, release });
-  const result = await op.finalized();
+  const result = await op.materialized();
   if (result.outcome !== 'accepted') throw fail(result.rejectionCode ?? 'private_publication_rejected', `Private release rejected (${result.rejectionCode ?? result.outcome})`);
-  return { branch, group: target.key, treeRoot: release.treeRoot, revision: app.topic(topic)?.branches?.[branch]?.revision ?? (previous?.revision ?? 0) + 1, opId: op.id ?? null };
+  await app.sync().catch(() => {});
+  return { branch, group: target.key, treeRoot: release.treeRoot, revision: app.topic(topic)?.branches?.[branch]?.revision ?? (previous?.revision ?? 0) + 1, opId: op.id ?? null, final: false };
 }
 
 /** Every private release this device can read: `{ [group]: state }` (`default` for the page's own). */
@@ -273,7 +275,7 @@ async function privateReleaseReader(app, release) {
 }
 
 /**
- * `group`'s private releases of `branch` this device can read, oldest first, from the settled
+ * `group`'s private releases of `branch` this device can read, oldest first, from the final
  * history of its encrypted releases topic: each accepted publish, with the revision the releases
  * program gave it (an unpublish starts the count again) and its author time as `publishedAtMs`.
  */
@@ -292,7 +294,7 @@ export function privateReleaseHistory(app, { group = 'default', branch = 'main' 
         if (part.input.command === 'unpublish') revision = 0;
         else if (part.input.command === 'publish') {
           revision += 1;
-          out.push({ ...part.input.release, revision, publishedAtMs: command.authorTimeMs ?? command.receivedAtMs });
+          out.push({ ...part.input.release, revision, publishedAtMs: command.authorTimeMs });
         }
       }
     }
@@ -307,7 +309,8 @@ export async function unpublishPrivateRelease(app, { group = 'default', branch }
   if (typeof branch !== 'string' || !BRANCH.test(branch)) throw fail('publication_branch_invalid', 'Use a publication branch of 1–48 lowercase letters, digits, underscores or dashes.');
   const topic = releasesTopic(domainFor(app, group).domain);
   if (!app.topic(topic)?.branches?.[branch]) return { unpublished: false, branch };
-  const result = await (await app.write(topic, 'unpublish', { command: 'unpublish', branch })).finalized();
+  const result = await (await app.write(topic, 'unpublish', { command: 'unpublish', branch })).materialized();
+  await app.sync().catch(() => {});
   if (result.outcome !== 'accepted') throw fail(result.rejectionCode ?? 'private_publication_rejected', `Withdrawing the private release was refused (${result.rejectionCode ?? result.outcome})`);
   return { unpublished: true, branch };
 }

@@ -16,7 +16,7 @@ import { createSourceRepo } from '@tendriller/core/source';
 async function page(t, { topics = ['notes', 'source'], label = 'public' } = {}) {
   const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
   const owner = createLogIdentity();
-  const genesis = await createLog(host, { creator: owner, domains: [{ domain: 'app', label, isDefaultDomain: true, topics, order: 'authored' }] });
+  const genesis = await createLog(host, { creator: owner, domains: [{ domain: 'app', label, isDefaultDomain: true, topics }] });
   const app = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0 });
   await app.sync();
   const { port1, port2 } = new MessageChannel();

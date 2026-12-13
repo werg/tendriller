@@ -3,6 +3,7 @@ import { initializePageData } from '@tendriller/kit/helpers/page-data';
 import { importWasmOs, provisionDeclarativeSandbox } from '@tendriller/kit/helpers/wasm-os-setup';
 import { STARTER_BUILD_APPS } from '@tendriller/kit/helpers/wasm-builder';
 import { openNativePage } from '@tendriller/kit/native-page';
+import { osSettlement } from '@tendriller/kit/helpers/os-settlement';
 import { definition, imports, topics } from './domain.mjs';
 
 const STARTER_INDEX = '<!doctype html><html><body style="margin:0;padding:12px;color-scheme:light dark;background:light-dark(#fffdf7,#111c17);color:CanvasText;font-family:system-ui,sans-serif"><div id="app">Loading…</div><script type="module" src="./page.mjs"></script></body></html>';
@@ -95,7 +96,7 @@ export async function initializePage(context, { groups = null, browserFirst = fa
 }
 
 async function setUpDesktop(context) {
-  const owner = await openNativePage(context, { definition, imports, topics, derive: 'submitters' });
+  const owner = await openNativePage(context, { definition, imports, topics, derive: 'submitters', settlement: osSettlement });
   try {
     const app = owner.app;
     const { registeredApps } = await provisionDeclarativeSandbox(app, DESKTOP_SANDBOX, {

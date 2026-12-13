@@ -42,7 +42,7 @@ export async function submitDerivedCommand(session, { domain, operationId, compu
     input: { command, arguments: args },
   }));
   const op = await session.submit({ domain, operationId, attest: true, updates });
-  const result = await op.finalized();
+  const result = await op.materialized();
   if (result.outcome !== 'accepted' || result.conflictRecorded) {
     throw Object.assign(Error(result.rejectionCode || 'Derivation refused.'), {
       refusal:result.outcome === 'rejected' ? result.rejectionCode : null,

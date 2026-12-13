@@ -34,6 +34,9 @@ export async function syncCentralAccess(app, offer) {
   let admitted = false;
   if (valid && !current.some(m => m.principalHex === offer.keyring)) {
     await app.admitMember({ principalHex: offer.keyring, role: CENTRAL_KEYRING_ROLE, accountId: CENTRAL_KEYRING_ACCOUNT, wrapKeyHex: offer.wrapKey });
+    // Seal it the keys now, as admitted: the keyring never waits for its admission to be final
+    // (Chronolog's own delivery keys only final admissions), so it can key new devices at once
+    await confirmMemberKeys(app, offer.keyring).catch(() => {});
     admitted = true;
   }
   const removed = [];

@@ -273,7 +273,8 @@ test('old, reused or incomplete operation evidence cannot prove a fresh browser 
   assert.equal(currentOperationApplied('old', 'new', { ...status('new'), stored: 'false' }), false, 'the operation must be stored locally');
   assert.equal(currentOperationApplied('old', 'new', status('new', { materialized: 'pending' })), false, 'local materialization must be accepted');
   assert.equal(currentOperationApplied('old', 'new', status('new', { materialized: 'rejected' })), false);
-  assert.equal(currentOperationApplied('old', 'new', status('new', { finalized: 'false' })), false, 'the log service must have settled it');
+  // Finality is never awaited: a fresh, stored, accepted note counts before the host anchors it
+  assert.equal(currentOperationApplied('old', 'new', status('new', { finalized: 'false' })), true, 'finality is not required');
   assert.equal(currentOperationApplied('old', '', status('')), false);
   assert.equal(currentOperationApplied('old', undefined, status('new')), false);
   assert.equal(currentOperationApplied('old', 'new', undefined), false);

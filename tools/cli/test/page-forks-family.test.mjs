@@ -12,7 +12,7 @@ const BOARD = `export default {
   reduce(state, tx) { return { ok: true, state: [...(Array.isArray(state) ? state : []), String(tx.payload.text)] }; },
   query(state) { return Array.isArray(state) ? state : []; },
 };`;
-const DOMAINS = [{ domain: 'app', label: 'public', isDefaultDomain: true, topics: ['board'], order: 'authored' }];
+const DOMAINS = [{ domain: 'app', label: 'public', isDefaultDomain: true, topics: ['board'] }];
 
 async function page(host, owner, origin) {
   const genesis = await createLog(host, { creator: owner, domains: DOMAINS, ...(origin ? { origin } : {}) });

@@ -23,11 +23,16 @@ import { branchExtensions } from '../../session/publication.mjs';
 import { rollbackToRelease } from '../../session/upstream.mjs';
 import { sealKeyBytes } from '../../contract/key-envelope.mjs';
 import { homeSealSlot } from './helpers/home-seal.mjs';
+import { sealKeysToMembers } from '../../session/log-member-keys.mjs';
 
-// Keep a positive receipt lag while exercising real watermark advancement.
-const openLogPage = options => openPage({ watermarkLagMs: 10, ...options });
+// Windows short enough for finality within a test, long enough that a write pushed after its
+// local fold still reaches the host's signer in time (a shorter window refuses it as late).
+const openLogPage = options => openPage({ settlement: { slackMs: 3_000, intervalMs: 20 }, ...options });
 
 const BASE = 'https://page.test/';
+// A device that may admit hands the page keys to members that lack them, as soon as it sees them
+// (its role watcher does this in a page; Chronolog's own delivery waits for final admissions)
+const handKeys = async page => { await page.app.sync(); await sealKeysToMembers(page.app); await page.app.sync(); };
 
 /** The log service's store, keeping its keys so a test can read everything the host holds. */
 class RecordingStore extends MemoryBytesStore {
@@ -78,7 +83,7 @@ function pageHost({ owner = 'acct:owner' } = {}) {
     const url = new URL(input instanceof URL ? input.href : typeof input === 'string' ? input : input.url);
     const request = new Request(url, init);
     if (url.pathname === '/_tendril/log/page') {
-      return Response.json({ logId, notaryPublicKeyHex: identity.publicKeyHex, accountId: account, role: role ?? (account === owner ? 'owner' : account ? 'guest' : null),
+      return Response.json({ logId, issuerPublicKeyHex: identity.publicKeyHex, anchorKeyHex: identity.publicKeyHex, finality: 'host', accountId: account, role: role ?? (account === owner ? 'owner' : account ? 'guest' : null),
         ...(account === owner ? { agents: [...agents].map(accountId => ({ accountId, role: managers.has(accountId) ? 'admin' : 'key-courier' })), homeInbox, homeSeal: homeSeal.hint() } : {}), ...(invitedGuests.has(account) ? { invite: invitedGuests.get(account) } : {}) });
     }
     if (url.pathname === '/_tendril/log/home-seal') {
@@ -107,7 +112,7 @@ function pageHost({ owner = 'acct:owner' } = {}) {
   // A granted agent asks through its page API: the same answers for account `agent:<id>`
   let claimedBy = null;
   const agentRoutes = agentId => ({
-    pageInfo: async () => ({ logId, notaryPublicKeyHex: identity.publicKeyHex, accountId: `agent:${agentId}`, role: 'agent',
+    pageInfo: async () => ({ logId, issuerPublicKeyHex: identity.publicKeyHex, anchorKeyHex: identity.publicKeyHex, finality: 'host', accountId: `agent:${agentId}`, role: 'agent',
       mayCreate: logId === null, ...(claimedBy ? { owner: claimedBy, homeInbox, homeSeal: homeSeal.hint() } : {}) }),
     homeSeal: homeSeal.route,
     attest: async deviceHex => service.issueJoinAttestation(logId, { deviceHex, accountId: `agent:${agentId}`, issuedAtMs: Date.now() }),
@@ -152,7 +157,7 @@ test('the owner creates the page log, a second device of the account joins, a vi
   const second = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0 });
   assert.equal(second.created, false);
   assert.equal(second.joined, true);
-  await first.app.sync(); // delivers the page's group key to the new device
+  await handKeys(first); // delivers the page's group key to the new device
   await second.app.sync();
   assert.deepEqual(second.app.topic('notes').map(n => n.text), ['hello']);
   assert.equal(await second.app.query('notes', { query: 'count' }), 1);
@@ -162,7 +167,7 @@ test('the owner creates the page log, a second device of the account joins, a vi
   assert.equal(guest.joined, true);
   assert.ok(guest.app.isWriter());
   assert.ok(!guest.app.isAdministrator());
-  await first.app.sync();
+  await handKeys(first);
   await guest.app.sync();
   await (await guest.app.write('notes', 'add', { command: 'add', arguments: { text: 'from guest' } })).finalized();
   await first.app.sync();
@@ -184,7 +189,7 @@ test('the owner creates the page log, a second device of the account joins, a vi
   // The devices view's role words map to the log's: an administrator invite admits an admin
   const adminInvite = await ownerAdmission.methods['admission.invite']({ role: 'administrator', binding: { kind: 'open' } });
   assert.equal(adminInvite.role, 'administrator');
-  await first.app.sync();
+  await handKeys(first);
   await visitor.app.sync();
   assert.deepEqual(visitor.app.topic('notes').map(n => n.text), ['hello', 'from guest']);
   // The invite was for one use: it shows as used; the owner removes the reader again
@@ -220,7 +225,7 @@ test('a topic that names a domain folds in a domain of its own, with the page\'s
     await (await owner.app.write('board', 'add', { command: 'add', arguments: { text: 'pinned' } })).finalized();
     await (await owner.app.write('notes', 'add', { command: 'add', arguments: { text: 'hello' } })).finalized();
     const other = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics: split, privateLog, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0 });
-    await owner.app.sync();
+    await handKeys(owner);
     await other.app.sync();
     assert.deepEqual(other.app.topic('board').map(n => n.text), ['pinned'], `privateLog ${privateLog}`);
     assert.deepEqual(other.app.topic('notes').map(n => n.text), ['hello']);
@@ -289,7 +294,7 @@ test('declared groups: an owner-only journal an agent-created log leaves to the 
   host.claim('acct:owner');
   await agent.refreshRoles();
   const owner = await open({ fetch: host.fetchAs('acct:owner') });
-  await agent.app.sync();
+  await handKeys(agent);
   await owner.app.sync();
   assert.equal(owner.app.holdsGroup(journalGroup), true);
   await (await owner.app.write('journal', 'add', { command: 'add', arguments: { text: 'dear diary' } })).finalized();
@@ -301,7 +306,7 @@ test('declared groups: an owner-only journal an agent-created log leaves to the 
   assert.equal(agent.app.status.awaitingKeys, false);
   // A guest account: the notes, not the journal
   const guest = await open({ fetch: host.fetchAs('acct:guest') });
-  await owner.app.sync();
+  await handKeys(owner);
   await guest.app.sync();
   assert.deepEqual(guest.app.topic('notes').map(n => n.text), ['from the agent']);
   assert.deepEqual(guest.app.topic('journal'), []);
@@ -324,6 +329,7 @@ test('declared groups: an owner-only journal an agent-created log leaves to the 
   assert.throws(() => normalizeSelector(`pk:${phone.app.publicKeyHex}`), { code: 'group_member_whole_key' });
   assert.equal(await keyFingerprint(phone.app.publicKeyHex), chronologKeyFingerprint(phone.app.publicKeyHex));
   assert.equal((await ext.methods['groups.declare'](byKey, { apply: true })).status, 'updated');
+  await handKeys(owner);
   for (const s of [phone, laptop]) await s.app.sync();
   assert.deepEqual(phone.app.topic('journal').map(n => n.text), ['dear diary']);
   assert.deepEqual(laptop.app.topic('journal'), []);
@@ -332,6 +338,7 @@ test('declared groups: an owner-only journal an agent-created log leaves to the 
   const wider = { label: 'journal', members: ['owner', 'account:acct:guest'], agents: false, topics: ['journal'] };
   assert.equal((await ext.methods['groups.declare'](wider)).status, 'planned');
   assert.equal((await ext.methods['groups.declare'](wider, { apply: true })).status, 'updated');
+  await handKeys(owner);
   await guest.app.sync();
   assert.deepEqual(guest.app.topic('journal').map(n => n.text), ['dear diary']);
   for (const s of [guest, owner, agent]) await s.app.close();
@@ -354,7 +361,7 @@ test('an agent granted host:manage is an admin on the log and delivers the page 
   await owner.app.sync();
   const roles = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0 });
   await roles.app.sync();
-  await owner.app.sync();
+  await handKeys(owner);
   await agent.app.sync();
   assert.ok(agent.app.can('admit') && !agent.app.isAdministrator()); // admits and binds; owning the page stays the owner's
   assert.deepEqual(agent.app.topic('notes').map(n => n.text), ['before the agent']);
@@ -362,7 +369,7 @@ test('an agent granted host:manage is an admin on the log and delivers the page 
   await owner.app.close();
   await roles.app.close();
   const guest = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs('acct:guest'), builtins, syncIntervalMs: 0 });
-  await agent.app.sync();
+  await handKeys(agent);
   await guest.app.sync();
   assert.deepEqual(guest.app.topic('notes').map(n => n.text), ['before the agent']);
   // The grant is withdrawn: the owner's next open removes the agent's device
@@ -390,7 +397,7 @@ test('an agent prepares the page log before anyone claims it, and gives the clai
   for (let i = 0; i < 50 && !(agent.session ?? agent.app).session.authority?.latest().registers.accountRoles.get('acct:claimer'); i++) {
     await new Promise(resolve => setTimeout(resolve, 20));
   }
-  await agent.app.sync();
+  await handKeys(agent);
   await owner.app.sync();
   assert.ok(owner.app.isAdministrator(), 'the claiming account is the owner');
   assert.deepEqual(owner.app.topic('notes').map(n => n.text), ['prepared by the agent']);
@@ -400,7 +407,7 @@ test('an agent prepares the page log before anyone claims it, and gives the clai
   host.agents.delete('agent:a1');
   const reopened = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs('acct:claimer', { role: 'owner' }), builtins, syncIntervalMs: 0 });
   // The owner's other device keys the new one
-  await owner.app.sync();
+  await handKeys(owner);
   await reopened.app.sync();
   assert.deepEqual(reopened.app.topic('notes').map(n => n.text), ['prepared by the agent']);
   for (const s of [agent, owner, reopened]) await s.app.close();
@@ -629,7 +636,7 @@ test('the Home template on the log: the owner links a page and prepares its acce
   await owner.app.sync();
   const roles = await open({ fetch: host.fetchAs('acct:owner') });
   await roles.app.sync();
-  await owner.app.sync();
+  await handKeys(owner);
   await agent.app.sync();
   assert.equal(agent.app.holdsGroup(agent.app.groupOfTopic('homeAccess')), false);
   assert.deepEqual((await agent.app.query('home', { query: 'directory', arguments: {} })).links.map(l => l.id), ['notes']);
@@ -731,7 +738,7 @@ test('Home stands in for a keyring when the owner\'s device links the page right
   host.setHomeInbox(inbox.publicKey);
   const laptop = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, builtins, syncIntervalMs: 0, fetch: host.fetchAs('acct:owner') });
   assert.equal(host.homeSeal, null, 'the laptop waits for its own keys before linking');
-  for (let i = 0; i < 20 && !host.homeSeal; i++) { await agent.app.sync(); await laptop.app.sync(); await new Promise(r => setTimeout(r, 1000)); }
+  for (let i = 0; i < 20 && !host.homeSeal; i++) { await handKeys(agent); await laptop.app.sync(); await laptop.refreshRoles(); await new Promise(r => setTimeout(r, 200)); }
   assert.ok(host.homeSeal, 'the page linked itself to Home once the laptop held the keys');
   await agent.app.close();
   await laptop.app.close();
@@ -754,7 +761,7 @@ test('Home has one keyring per page: an agent and the owner\'s browser linking a
     fetch: host.fetchAs(null), identity: createLogIdentity(), ...host.agentRoutes('helper') });
   await (await agent.app.write('notes', 'add', { command: 'add', arguments: { text: 'before Home' } })).finalized();
   const laptop = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, builtins, syncIntervalMs: 0, fetch: host.fetchAs('acct:owner') });
-  for (let i = 0; i < 20 && laptop.app.status.awaitingKeys; i++) { await agent.app.sync(); await laptop.app.sync(); }
+  for (let i = 0; i < 20 && laptop.app.status.awaitingKeys; i++) { await handKeys(agent); await laptop.app.sync(); }
   assert.equal(laptop.app.can('admin'), true);
   assert.equal(laptop.app.status.awaitingKeys, false, 'both devices hold the page keys');
   // Home appears: both administrators link at the same moment, the browser twice (open and a role refresh)
@@ -862,7 +869,7 @@ export default {
   // Another device of the account replays the copy's log to the same data
   const phone = await open(childHost, new MemoryBytesStore());
   assert.equal(phone.joined, true);
-  await child.app.sync(); // seals the copy's keys to the new device
+  await handKeys(child); // seals the copy's keys to the new device
   await phone.app.sync();
   assert.deepEqual(await phone.app.query('table', {}), ['first', 'second', 'only in the copy']);
   assert.deepEqual(phone.app.topic('notes').map(n => n.text), ['kept in the copy']);
@@ -912,10 +919,10 @@ test('a copy of a public page follows its parent and merges back with the origin
   assert.deepEqual(first.results.map(r => [r.ok, r.code]), [[false, 'UNAUTHORIZED'], [false, 'UNAUTHORIZED']]);
   assert.deepEqual(child.app.topic('notes').map(n => n.text), ['before the copy']);
   const again = await follow(parent, child, seed.familyPlace, { admitAuthors: true });
-  assert.deepEqual(again.results.map(r => [r.ok, Boolean(r.known)]), [[true, false], [true, false]]);
+  assert.deepEqual(again.results.map(r => [r.ok, Boolean(r.known)]), [[true, false], [true, false]], JSON.stringify(again.results));
   assert.deepEqual(child.app.topic('notes').map(n => n.text).sort(), ['before the copy', 'guest, later', 'owner, later']);
   // The imported commands are the authors' own: one fact id on both pages
-  const ids = app => new Set(app.session.settledCommands('app').map(c => c.factId));
+  const ids = app => new Set(app.session.finalCommands('app').map(c => c.factId));
   const later = parent.app.familyFacts(seed.familyPlace).facts.map(f => f.factId);
   assert.equal(later.length, 2);
   for (const id of later) assert.ok(ids(child.app).has(id), id);
@@ -1032,7 +1039,7 @@ test('private releases: the owner seals the app as the page group\'s content; me
   assert.equal(refused.rejectionCode, 'private_release_invalid');
   // A guest account's device (a writer in the page group) lists and opens the release
   const guest = await open('acct:guest');
-  await owner.app.sync();
+  await handKeys(owner);
   await guest.app.sync();
   const guestExt = privateReleaseExtensions(guest.app);
   const listed = guestExt.methods['privatePub.list']().publicationsByGroup;
@@ -1055,13 +1062,13 @@ test('private releases: the owner seals the app as the page group\'s content; me
   const secret = await ext.methods['privatePub.publish']({ files: [{ path: 'index.html', bytes: text('ONLY_THE_OWNER') }], entry: 'index.html', group: 'journal', branch: 'supervisor' });
   assert.equal(secret.group, owner.app.groupOfTopic('journal'));
   for (const plain of ['ONLY_THE_OWNER', 'supervisor']) assert.equal(await host.serviceStore.holds(plain), false, plain);
-  await owner.app.sync();
+  await handKeys(owner);
   await guest.app.sync();
   assert.deepEqual(Object.keys(ext.methods['privatePub.list']().publicationsByGroup).sort(), ['default', secret.group].sort());
   assert.deepEqual(Object.keys(guestExt.methods['privatePub.list']().publicationsByGroup), ['default']);
   // A second device of the owner opens both
   const again = await open('acct:owner');
-  await owner.app.sync();
+  await handKeys(owner);
   await again.app.sync();
   const both = privateReleaseExtensions(again.app).methods['privatePub.list']().publicationsByGroup;
   const supervisor = both[secret.group].branches.supervisor.current;
@@ -1162,7 +1169,7 @@ test('paranoid mode: a signed-in device waits until an administrator approves it
   assert.deepEqual((await owner.methods['admission.state']()).pending.map(p => p.publicKey), [phone.app.publicKeyHex]);
   // Approved: the phone is in with its account's role and gets the page key
   await owner.methods['admission.approve'](phone.app.publicKeyHex);
-  await phone.app.sync();
+  await handKeys(phone);
   await first.app.sync();
   await phone.app.sync();
   assert.equal((await mine.methods['admission.state']()).phase, 'admitted');
@@ -1191,7 +1198,7 @@ test('an agent granted without host:manage is a key courier: it writes and deliv
   const agent = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs(null), builtins, syncIntervalMs: 0,
     identity: createLogIdentity(), ...host.agentRoutes('courier') });
   const roles = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0 });
-  await roles.app.sync();
+  await handKeys(roles);
   await agent.app.sync();
   assert.equal(owner.app.session.authority?.latest().registers.accountRoles.get('agent:courier') ?? roles.app.session.authority?.latest().registers.accountRoles.get('agent:courier'), 'key-courier');
   assert.ok(agent.app.can('write') && agent.app.can('deliver_keys'));
@@ -1242,8 +1249,12 @@ test('a signed-out reader of a public page starts from the owner device\'s check
   const N = 300;
   for (let i = 0; i < N; i++) {
     await owner.app.write('notes', 'add', { command: 'add', arguments: { text: `note ${i}` } });
-    if ((i + 1) % 50 === 0) await owner.app.sync();
+    // Pushed often enough that each write reaches the host's signer within the test's window
+    if ((i + 1) % 10 === 0) await owner.app.sync();
   }
+  await owner.app.sync();
+  // A checkpoint covers final state only (checkpoints are where finality belongs)
+  await owner.app.whenFinal('app', { signal: AbortSignal.timeout(60_000) });
   await owner.app.sync();
   await owner.app.sync();
   assert.deepEqual([...owner.app.checkpointNotes], [], 'The owner device published its checkpoint');
@@ -1281,9 +1292,9 @@ test('page access: the owner opens a public page to readers, to signed-in guests
     assert.equal(set.state.access, level);
   }
   // Setting the level the log already reads writes nothing
-  const before = page.app.session.watermarkOf('authority').count;
+  const before = page.app.session.authority.latestTimeMs;
   await access('private');
-  assert.equal(page.app.session.watermarkOf('authority').count, before);
+  assert.equal(page.app.session.authority.latestTimeMs, before);
   await assert.rejects(access('everyone'), { code: 'ACCESS_INPUT_INVALID' });
   await page.app.close();
 
@@ -1365,7 +1376,7 @@ test('a signed-in visitor of a write page writes as a guest under its account wi
   // Past the account's limit the service refuses it
   await (await visitor.app.write('book', 'sign', { text: 'two' })).finalized();
   await visitor.app.write('book', 'sign', { text: 'three' });
-  await visitor.app.sync();
+  await handKeys(visitor);
   await owner.app.sync();
   assert.equal((await owner.app.query('book', null)).length, 2);
 

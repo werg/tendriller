@@ -67,7 +67,7 @@ export default {
         base: 'https://page.test/', store: new MemoryBytesStore(), fetch, webSocket: false, syncIntervalMs: 0,
         imports: { 'app/inventory': REDUCER }, topics: { inventory: { module: 'app/inventory' } },
         builtins, sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm, builtins }),
-        pageInfo: async () => ({ logId, notaryPublicKeyHex: sequencer.publicKeyHex, accountId: 'acct:owner', role: 'owner' }),
+        pageInfo: async () => ({ logId, issuerPublicKeyHex: sequencer.publicKeyHex, anchorKeyHex: sequencer.publicKeyHex, finality: 'host', accountId: 'acct:owner', role: 'owner' }),
         attest: async deviceHex => service.issueJoinAttestation(logId, { deviceHex, accountId: 'acct:owner', issuedAtMs: Date.now() }),
         homeSeal: async () => null, inviteEmail: async () => null, stateDefinition: async () => {},
       });

@@ -7,7 +7,7 @@ import { localSandboxExtensions } from '../../docs/tutorial/shared/helpers/local
 import { resolveWasmArtifact } from '../../tools/cli/lib/wasm-os-runtime.mjs';
 import { captureForkSeed, seedForkLog } from '../../session/log-forks.mjs';
 import { bindPageTopics, contentImports, pageLogDomains } from '../../session/log-page.mjs';
-import { createBuiltinRuntime, createLog, createLogIdentity, createLogServiceHandler, LogApplicationSession, LogService, machineProvider, sqliteProvider } from '@chronolog/peer-session/log-service';
+import { createBuiltinRuntime, createLog, createLogIdentity, createLogServiceHandler, LogApplicationSession, LogService, machineProvider, notaryPolicy, sqliteProvider } from '@chronolog/peer-session/log-service';
 import { MemoryBytesStore, putBlobDag, putWasmContinuationProgram, putWasiProcV3Descriptor, seedStandardModules, WASI_PROC_V3_DESCRIPTOR_FORMAT, WASI_PROC_V3_PROFILE } from '@chronolog/peer-session/kernel';
 import { bindOsServices } from '@chronolog/wasm-os';
 import { putProcTreeProgram } from '@chronolog/wasm-os/proc-tree';
@@ -81,11 +81,14 @@ test('desktop wm guardrails protect pinned windows and enforce owner-only close'
 });
 
 const update = (topic, command, args) => ({ topic, command, input: { command, arguments: args } });
-const result = async (app, ...updates) => (await app.submit({ domain: 'os', updates })).finalized();
+// The outcome as the writer folds it, pushed to the host (no page flow waits for finality)
+const result = async (app, ...updates) => { const op = await app.submit({ domain: 'os', updates }); const done = await op.materialized(); await app.sync(); return done; };
 const newFixture = async t => {
-  const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
+  const hostIdentity = createLogIdentity();
+  const host = new LogService({ identity: hostIdentity, store: new MemoryBytesStore() });
   const identity = createLogIdentity();
-  const genesis = await createLog(host, { creator: identity, watermarkLagMs: 10, domains: pageLogDomains({ topics: { ...topics, 'os/desktop': { domain: 'os' }, procs: { domain: 'os' } }, privateLog: false }) });
+  // Anchored by its host, as a page log is by default, with windows short enough for a test
+  const genesis = await createLog(host, { creator: identity, settlement: notaryPolicy(hostIdentity.publicKeyHex, { slackMs: 3_000, intervalMs: 20 }), domains: pageLogDomains({ topics: { ...topics, 'os/desktop': { domain: 'os' }, procs: { domain: 'os' } }, privateLog: false }) });
   async function open(who = createLogIdentity(), store = new MemoryBytesStore(), policy = {mode:"execute"}) {
     const app = await LogApplicationSession.open({ host, genesis, identity: who, store, syncIntervalMs: 0, prefetch: false, derive: { policy, attest: true },
       builtins: createBuiltinRuntime({ providers: [sqliteProvider(), machineProvider()] }),
@@ -233,7 +236,8 @@ test('desktop scratchpad faults in cold CAS, keeps all nodes local, and shares o
   assert.match(selected.stdout, /Oslo/);
   assert.equal(await owner.cas.get(selected.checkpointRoot.slice(11), 'public'), null);
   await writable.methods['sandbox.shareDesktopProcess']({ ...share, control: 'room-writers' });
-  assert.equal((await (await owner.operations.get('proc.share.shared-copy')).inspect()).finalized, true);
+  // Shared at once: the copy is folded here, never waiting for finality
+  assert.equal((await (await owner.operations.get('proc.share.shared-copy')).inspect()).materialized?.outcome, 'accepted');
   const copy = await owner.query('procs', procQuery('shared-copy'));
   assert.deepEqual(copy.permissions, { compute: 'writers', deliver: 'writers', signal: 'writers', fork: 'writers' });
   assert.equal(copy.checkpointRoot, selected.checkpointRoot);
@@ -244,6 +248,7 @@ test('desktop scratchpad faults in cold CAS, keeps all nodes local, and shares o
     sourcePid: share.sourcePid, window: { ...share.window, pid: 'owner-copy' },
   });
   assert.equal((await owner.query('procs', procQuery('owner-copy'))).permissions.deliver, 'owner');
+  await owner.sync();
   await reader.sync();
   const fork = [
     update('procs', 'fork', { pid: 'shared-copy', childPid: 'writer-child' }),
@@ -278,22 +283,25 @@ test('desktop scratchpad faults in cold CAS, keeps all nodes local, and shares o
   assert.equal((await result(owner, update('procs', 'fork', { pid: 'shared-copy', childPid: 'missing', fromStep: 9999 }))).rejectionCode, 'proc:unknown_checkpoint');
 });
 
-test('desktop signed mail is attributed to the signer, and only admins can record a sudo decision', async t => {
+test('desktop signed mail is attributed to the signer, and sudo passes only by votes of distinct accounts', async t => {
   const { owner, open } = await newFixture(t);
   const guest = await open();
   const accountModule = await owner.cas.put(new TextEncoder().encode(`export default { reduce(state) { return { ok: true, state }; }, query(state) { return state; } };`), [], 'public');
-  const principal = 'sha256-' + createHash('sha256').update(guest.publicKeyHex).digest('hex');
+  const principalOf = key => 'sha256-' + createHash('sha256').update(key).digest('hex');
   assert.equal((await owner.session.bindTopic({ domain: 'os', topic: 'os/desktop', module: `cas:sha256-${accountModule}`,
-    initialState: { accounts: { [principal]: { user: 'guest-test', uid: 1000 } } },
+    initialState: { accounts: { [principalOf(guest.publicKeyHex)]: { user: 'guest-test', uid: 1000 },
+      [principalOf(owner.publicKeyHex)]: { user: 'owner-test', uid: 1001 } } },
   })).ok, true);
   assert.equal((await result(owner, update('os/desktop', 'activate', {}))).outcome, 'accepted');
   await bindOsServices(owner, { name: 'desktop' });
+  await owner.sync();
   await guest.sync();
   assert.equal((await result(guest, update('mail', 'send', { to: 'admin', body: 'Hello', from: 'forged' }))).rejectionCode, 'mail:invalid_message');
   assert.equal((await result(guest, update('mail', 'send', { to: 'admin', body: 'Hello' }))).outcome, 'accepted');
   assert.equal((await result(guest, update('vfs', 'writeFile', { path: '/var/mail/admin.mbox', text: 'Forged message' }),
     update('vfs', 'writeFile', { path: '/var/spool/sudo/approved.json', text: '{"status":"approved"}' }))).outcome, 'accepted');
-  assert.equal((await result(guest, update('sudo', 'request', { argv: ['touch', '/mnt/shared/never-created'], cwd: '/mnt' }))).outcome, 'accepted');
+  assert.equal((await result(guest, update('sudo', 'request', { argv: ['touch', '/mnt/shared/never-created'], cwd: '/mnt' }))).rejectionCode, 'sudo:invalid_request');
+  assert.equal((await result(guest, update('sudo', 'request', { argv: ['touch', '/mnt/shared/never-created'], cwd: '/mnt', quorum: 2 }))).outcome, 'accepted');
   await owner.sync();
   const [message] = (await owner.query('mail', null)).messages;
   assert.equal((await owner.query('mail', null)).messages.length, 1);
@@ -302,10 +310,11 @@ test('desktop signed mail is attributed to the signer, and only admins can recor
   const requests = Object.values((await owner.query('sudo', null)).requests);
   assert.equal(requests.length, 1);
   const [req] = requests;
-  assert.equal((await result(guest, update('sudo', 'approve', { id: req.id }))).rejectionCode, 'sudo:admin_only');
-  assert.equal((await result(owner, update('sudo', 'approve', { id: req.id }))).outcome, 'accepted');
+  assert.equal(req.status, 'voting', 'the requester\'s own yes is one of two votes');
+  assert.equal((await result(guest, update('sudo', 'vote', { id: req.id, approve: true }))).rejectionCode, 'sudo:already_voted');
+  assert.equal((await result(owner, update('sudo', 'vote', { id: req.id, approve: true }))).outcome, 'accepted');
   assert.equal((await owner.query('sudo', null)).requests[req.id].status, 'approved');
-  assert.equal((await result(owner, update('sudo', 'deny', { id: req.id }))).rejectionCode, 'sudo:already_decided');
+  assert.equal((await result(owner, update('sudo', 'vote', { id: req.id, approve: false }))).rejectionCode, 'sudo:voting_closed');
   assert.equal(await owner.query('vfs', { query: 'stat', arguments: { path: '/shared/never-created' } }), null);
 });
 
@@ -369,7 +378,7 @@ test('pageForkRequest schema and captureForkSeed carry public CAS OS state while
           },
         }),
       },
-      watermarkOf: () => ({ throughMs: 1, count: 1 }),
+      finality: domain => ({ domain, policy: null, finalThroughMs: 1, finalCount: 1, signers: [], waitingOn: [], refused: 0, equivocations: [] }),
     },
     groupOfTopic: () => null,
     holdsGroup: () => true,
@@ -401,15 +410,16 @@ test('pageForkRequest schema and captureForkSeed carry public CAS OS state while
 
 test('per-log derivation_deciders defaults to writer+ only and supports signed-in, public demo opt-in, and reset', async t => {
   const { LogApplicationSession } = await import('@chronolog/peer-session');
-  const { LogService, canDecideDerivation, createLog, createLogIdentity } = await import('@chronolog/peer-session/log-service');
+  const { LogService, canDecideDerivation, createLog, createLogIdentity, notaryPolicy } = await import('@chronolog/peer-session/log-service');
   const { MemoryBytesStore } = await import('@chronolog/peer-session/kernel');
 
-  const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
+  const hostIdentity = createLogIdentity();
+  const host = new LogService({ identity: hostIdentity, store: new MemoryBytesStore() });
   const owner = createLogIdentity({ accountId: 'acct:owner' });
   const anon = createLogIdentity();
   const genesis = await createLog(host, {
-    creator: owner, watermarkLagMs: 10,
-    domains: [{ domain: 'os', label: 'public', isDefaultDomain: true, topics: ['vfs', 'os/sandbox'], order: 'arrival' }],
+    creator: owner, settlement: notaryPolicy(hostIdentity.publicKeyHex, { slackMs: 3_000, intervalMs: 20 }),
+    domains: [{ domain: 'os', label: 'public', isDefaultDomain: true, topics: ['vfs', 'os/sandbox'] }],
   });
   const app = await LogApplicationSession.open({
     genesis,
@@ -623,6 +633,8 @@ test('a writer runs its own pinned steps and fresh and trusting readers recover 
     assert.equal(await submitStep(participant,await read(participant),'tab',[i===1?0:1,0,0]),null);
     assert.equal((await read(participant)).points.length,i);
   }
+  // The steps show at once on the participant; the owner sees them once they reach it
+  await participant.sync();
   await owner.sync();
   assert.equal((await read(owner)).points.length,3);
   const cold=await open();
@@ -792,10 +804,12 @@ test('unrecognized Wasm package compares both orders, rebases a stale peer once,
   ]) assert.equal((await result(owner, update('wm',command,args))).outcome, 'accepted');
   const read = async app => (await app.query('wm',{query:'wm',arguments:{}})).windows[id];
   await submitStep(owner, await read(owner), 'alice', [0,0,0]);
+  await owner.sync();
   await peer.sync();
   const first = await read(peer);
   const more = [1,0,0], twice = [2,0,0];
   await submitStep(owner, first, 'alice', more);
+  await owner.sync();
   await peer.sync();
   const compare = stepExperiments(peer);
   const second = await read(peer);
@@ -900,7 +914,7 @@ test('a second stale head holds the proposal while a lost reply permits no repla
     const requests=[];
     const session={submit:async input=>{
       requests.push(input);
-      return {finalized:async()=>{
+      return {materialized:async()=>{
         if (requests.length===lost) throw Error('reply lost');
         return refused;
       }};
@@ -934,7 +948,7 @@ test('high trust stops at a second race, changed program, missing ancestor, or u
       readView:async()=>({query:async()=>({windows:{room:next}}),release(){released++}}),
       submit:async op=>{
         sent.push(op);
-        return {finalized:async()=>{
+        return {materialized:async()=>{
           if(scenario==='lost'||(scenario==='lost-retry'&&sent.length===2))throw Error('uncertain');
           return {outcome:'rejected',rejectionCode:'wm:gui_stale'};
         }};
@@ -992,7 +1006,7 @@ test('split-domain GUI saves stage bytes before the conditional pointer and neve
   const input = {
     os:{writeFiles:async (files,options)=>{
       assert.equal(files[0].expectedVersion,0);
-      assert.equal(options.settle,true);
+      assert.equal(options.push,true);
       calls.push(files[0].path);
     }},
     session:{submit:async ({operationId,updates})=>{

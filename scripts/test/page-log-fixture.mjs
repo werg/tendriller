@@ -8,9 +8,12 @@
 import { LogService, MemoryBytesStore, createLogIdentity, createBuiltinRuntime, createLogServiceHandler } from '@chronolog/peer-session/log-service';
 import { bindApplicationSession } from '@chronolog/peer-session/browser';
 import { openLogPage } from '../../session/log-page.mjs';
+import { sealKeysToMembers } from '../../session/log-member-keys.mjs';
 import { pageSession } from '../../session/page-session.mjs';
 
 export const PAGE_BASE = 'https://page.test/';
+/** Windows short enough that the in-memory host makes facts final within a test, long enough that a write pushed after its local fold is not late. */
+export const FAST_SETTLEMENT = Object.freeze({ slackMs: 3_000, intervalMs: 20 });
 /** Log service calls that pull facts (Chronolog's mesh tests pause the same ones). */
 const FACT_PULLS = new Set(['pullAfter', 'getEntriesByFactIds', 'reconcileUnsequenced', 'boot']);
 
@@ -19,7 +22,7 @@ let runtime = null;
 export const testBuiltins = () => (runtime ??= createBuiltinRuntime());
 
 export function pageLogHost({ owner = 'acct:owner' } = {}) {
-  const identity = createLogIdentity({ accountId: 'page-notary' });
+  const identity = createLogIdentity({ accountId: 'page-host' });
   const service = new LogService({ identity, store: new MemoryBytesStore() });
   const handler = createLogServiceHandler({ service, call: (method, args) => service[method](...args) }, { prefix: '/_tendril/log' });
   let logId = null;
@@ -30,7 +33,6 @@ export function pageLogHost({ owner = 'acct:owner' } = {}) {
     return res;
   };
   const opened = [];
-  let lastOpenMs = 0;
   return {
     service,
     get logId() { return logId; },
@@ -48,7 +50,8 @@ export function pageLogHost({ owner = 'acct:owner' } = {}) {
         return fetch(input, init);
       } : fetch;
       const page = await openLogPage({
-        base: PAGE_BASE, store, imports, topics, privateLog, watermarkLagMs: 20, fetch: gated, webSocket: false, syncIntervalMs,
+        // The host anchors the log (as a page's host does), with windows short enough for tests
+        base: PAGE_BASE, store, imports, topics, privateLog, settlement: FAST_SETTLEMENT, fetch: gated, webSocket: false, syncIntervalMs,
         ...(peers !== undefined ? { peers } : {}),
         // The page host's ICE policy (`peers/ice`): none here, unless a test gives one
         fetchIce: fetchIce ?? (async () => ({ iceServers: [], turnEnabled: false, sfuAvailable: false })),
@@ -59,7 +62,7 @@ export function pageLogHost({ owner = 'acct:owner' } = {}) {
         // devices hold the `agent` capability
         pageInfo: async () => {
           const role = account === owner ? 'owner' : account?.startsWith('agent:') ? 'agent' : account ? 'guest' : null;
-          return { logId, notaryPublicKeyHex: identity.publicKeyHex, accountId: account, role, ...(role === 'agent' && logId === null ? { mayCreate: true } : {}) };
+          return { logId, issuerPublicKeyHex: identity.publicKeyHex, anchorKeyHex: identity.publicKeyHex, finality: 'host', accountId: account, role, ...(role === 'agent' && logId === null ? { mayCreate: true } : {}) };
         },
         attest: async deviceHex => service.issueJoinAttestation(logId, { deviceHex, accountId: account, issuedAtMs: Date.now() }),
         homeSeal: async () => null,
@@ -67,20 +70,18 @@ export function pageLogHost({ owner = 'acct:owner' } = {}) {
         stateDefinition: async () => {},
       });
       opened.push(page);
-      lastOpenMs = Date.now();
       return page;
     },
-    /** Sync every open device, twice, so keys and facts one delivers reach the others. */
+    /**
+     * Sync every open device, then have each device that may admit seal keys to members that lack
+     * them (as its role watcher does, without waiting for finality), then sync again so the keys
+     * and facts one delivers reach the others.
+     */
     async syncAll() {
-      // Key couriers use settled membership. Let the last join pass the notary watermark
-      // before asking the existing member to seal keys and the new member to fetch them.
-      if (opened.length > 1 && lastOpenMs) {
-        const { watermarkLagMs } = await service.genesisOf(logId);
-        const remaining = lastOpenMs + watermarkLagMs + 1 - Date.now();
-        if (remaining > 0) await new Promise(resolve => setTimeout(resolve, remaining));
-        lastOpenMs = 0;
-      }
-      for (let round = 0; round < 2; round++) for (const page of opened) if (page.app.status.phase !== 'closed') await page.app.sync();
+      const live = () => opened.filter(page => page.app.status.phase !== 'closed');
+      for (const page of live()) await page.app.sync();
+      for (const page of live()) await sealKeysToMembers(page.app).catch(() => {});
+      for (let round = 0; round < 2; round++) for (const page of live()) await page.app.sync();
     },
     async close() {
       for (const page of opened.splice(0)) await page.app.close().catch(() => {});

@@ -103,3 +103,21 @@ export async function confirmMemberKeys(app, principalHex) {
     throw refused('MEMBER_KEYS_NOT_STORED', 'The host does not hold the page keys for it yet. Check your connection and try again.');
   }
 }
+
+/**
+ * As a device that may admit or deliver keys: seal the page keys to every current member that has
+ * a wrap key and reads, as the log stands here (provisionally). A new member never waits for its
+ * admission to be final (docs/TIME_AND_FINALITY.md); Chronolog's own delivery keys only final
+ * admissions. Should the log later refuse an admission as late, that device is no member at the
+ * final cut, and the next rotation leaves it out. Returns the members it checked.
+ */
+export async function sealKeysToMembers(app) {
+  if (!app.isMember?.() || !(app.can('admit') || app.can('deliver_keys'))) return 0;
+  let checked = 0;
+  for (const m of app.members()) {
+    if (m.principalHex === app.publicKeyHex || !m.wrapKey || !m.capabilities?.includes('read')) continue;
+    await confirmMemberKeys(app, m.principalHex).catch(() => {});
+    checked++;
+  }
+  return checked;
+}

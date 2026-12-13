@@ -9,7 +9,12 @@ import type {
 /** What the page host tells a device about the page's log. */
 export interface PageLogInfo {
   readonly logId: string | null;
-  readonly notaryPublicKeyHex: string;
+  /** The host's sign-in attestation key: a log the page creates trusts it as an issuer. */
+  readonly issuerPublicKeyHex: string;
+  /** The host's anchoring key (the same service key): the signer of a page log by default. */
+  readonly anchorKeyHex: string;
+  /** Who anchors the page's log: its host (default) or, chosen before the log exists, its owners' devices. */
+  readonly finality?: 'owners' | 'host';
   readonly accountId: string | null;
   readonly role: string | null;
   readonly mayCreate?: boolean;
@@ -46,8 +51,16 @@ export interface OpenLogPageOptions {
   readonly fetch?: typeof fetch;
   readonly signal?: AbortSignal;
   readonly syncIntervalMs?: number;
-  /** Receipt-time lag in the genesis of a new log. Reopening retains its existing policy. */
-  readonly watermarkLagMs?: number;
+  /**
+   * The settlement windows of a log this device creates (who anchors it comes from the page's
+   * `finality`). Reopening keeps the existing log's policy.
+   */
+  readonly settlement?: { readonly slackMs?: number; readonly intervalMs?: number; readonly maxFutureSkewMs?: number }
+    // An app's own policy from the page info (Chronolog OS's `osSettlement`); on an `owners` page
+    // the info comes without the host's anchor key
+    | ((page: Partial<PageLogInfo>) => import('@chronolog/peer-session/log-service').SettlementPolicy);
+  /** The device clock for author times (Date.now by default). */
+  readonly now?: () => number;
   readonly identity?: LogPrincipalIdentity;
   readonly pageInfo?: () => Promise<PageLogInfo>;
   readonly attest?: (deviceHex: string) => Promise<unknown>;
@@ -94,6 +107,8 @@ export interface OpenedLogPage {
 
 export function deviceLogIdentity(store: BytesStore, options?: { readonly accountId?: string }): Promise<LogPrincipalIdentity>;
 export function fetchPageLog(base: string, options?: { readonly fetch?: typeof fetch; readonly signal?: AbortSignal }): Promise<PageLogInfo>;
+export const PAGE_HOST_SETTLEMENT: { readonly slackMs: number; readonly intervalMs: number };
+export function pageSettlement(page: Pick<PageLogInfo, 'finality' | 'anchorKeyHex'>, timing?: OpenLogPageOptions['settlement']): import('@chronolog/peer-session/log-service').SettlementPolicy;
 export function pageLogDomains(options: { readonly topics: Readonly<Record<string, unknown>>; readonly privateLog: boolean; readonly group: string }): unknown[];
 export function contentImports(cas: ContentAddressedStore, imports?: Readonly<Record<string, string>>): Promise<Record<string, string>>;
 export function bindPageTopics(app: LogApplicationSession, options: { readonly cas: ContentAddressedStore; readonly imports?: Readonly<Record<string, string>>; readonly topics?: Readonly<Record<string, PageTopicBinding>> }): Promise<number>;

@@ -23,7 +23,6 @@ test('chronolog-tool/v1 auto-discovery and branch-preview-by-default invocation 
       label: 'public',
       isDefaultDomain: true,
       topics: ['vfs', 'procs', 'os/commons', 'source/commons'],
-      order: 'arrival',
     }],
   });
   const app = await LogApplicationSession.open({

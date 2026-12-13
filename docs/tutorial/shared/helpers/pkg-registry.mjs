@@ -323,7 +323,7 @@ export async function installNpmPackage(os, spec, {
   writes.push({ ...lockBase, path: lockPath, text: `${JSON.stringify(lock, null, 2)}\n`, mediaType: 'application/json' });
 
   onProgress(`Committing ${writes.length} files (${installed.length} pkg) to CAS VFS…`);
-  await os.writeFiles(writes,{settle:true});
+  await os.writeFiles(writes,{push:true});
   const primary = installed[0];
   return {
     name: primary.name,
@@ -505,7 +505,7 @@ export async function installPypiPackage(os, spec, {
   writes.push({ ...lockBase, path: lockPath, text: `${sortedLock.join('\n')}\n`, mediaType: 'text/plain' });
 
   onProgress(`Committing ${writes.length} files (${installed.length} wheel) to CAS VFS…`);
-  await os.writeFiles(writes,{settle:true});
+  await os.writeFiles(writes,{push:true});
   const primary = installed[0];
   return {
     name: primary.name,
@@ -789,7 +789,7 @@ export async function installCargoCrate(os, spec, {
   writes.push({ path: cargoConfigPath, text: VENDORED_CARGO_CONFIG, mediaType: 'text/plain' });
 
   onProgress(`Committing ${writes.length} files (${installed.length} crates) to CAS VFS…`);
-  await os.writeFiles(writes,{settle:true});
+  await os.writeFiles(writes,{push:true});
   const primary = installed[0];
   return {
     name: primary.name,

@@ -9,6 +9,7 @@
 // rotations seal to the keyring like to any member, until it is retired: when the invite is withdrawn,
 // and by any administrator device that opens the page once the invite expired or was used up.
 // Paranoid (approval) pages have no keyrings.
+import { confirmMemberKeys } from './log-member-keys.mjs';
 import { bytesToHex } from '@chronolog/peer-session';
 import { keyringIdentity } from '../contract/keyring.mjs';
 
@@ -53,6 +54,9 @@ export async function attachInviteKeys(app, invite) {
   const keyring = await inviteKeyringIdentity(invite.token, app.logId);
   try {
     await app.admitMember({ principalHex: keyring.publicKeyHex, role: 'reader', accountId: INVITE_KEYRING_PREFIX + invite.inviteId, wrapKeyHex: bytesToHex(keyring.wrapPublicKey) });
+    // Sealed the page keys now, as admitted: the link carries them at once, never waiting for the
+    // keyring's admission to be final (Chronolog's own delivery keys only final admissions)
+    await confirmMemberKeys(app, keyring.publicKeyHex);
     return true;
   } finally { wipe(keyring); }
 }
@@ -78,7 +82,7 @@ export async function inviteKeyrings(app, inviteId = null) {
  * As an administrator device: retire the keyrings of invites that were withdrawn, expired or used
  * up (each removal rotates the page keys). Returns the keyrings removed.
  */
-export async function retireInviteKeyrings(app, { now = app.session.serviceNowMs?.() ?? Date.now() } = {}) {
+export async function retireInviteKeyrings(app, { now = app.session.nowMs?.() ?? Date.now() } = {}) {
   if (!app.can('admit')) return [];
   const invites = new Map(app.invites().map(i => [i.inviteId, i]));
   const removed = [];

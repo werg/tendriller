@@ -132,14 +132,14 @@ export function createProcOutbox({ storage, key, scope, pid, author, lookup, ret
     onSettled({ id: entry.task.id, status, affected, ordered: entry.task.intent.ordered,
       reason: inspection?.materialized?.rejectionCode ?? null });
   };
-  // inspect() reads a local snapshot. On an otherwise quiet pushed log
-  // only an explicit finality waiter schedules a pull past the watermark.
-  // Follow one receipt per journal. The session coalesces its sync work.
+  // inspect() reads a local snapshot. An input is done once it is folded here
+  // (its local outcome): nothing waits for finality, which the log decides later.
+  // Follow one operation per journal. The session coalesces its sync work.
   // Always re-inspect before changing the journal, including after a timeout.
   let running, following;
   function follow(ref) {
-    if (following || typeof ref.finalized !== 'function') return;
-    following = Promise.resolve().then(() => ref.finalized()).catch(() => {
+    if (following || typeof ref.materialized !== 'function') return;
+    following = Promise.resolve().then(() => ref.materialized()).catch(() => {
       // The next recovery pass checks the original operation again.
     }).finally(() => { following = undefined; });
   }
@@ -149,7 +149,10 @@ export function createProcOutbox({ storage, key, scope, pid, author, lookup, ret
     const ref = await lookup(task.id);
     if (!ref) return null;
     const inspection = await ref.inspect();
-    const status = operationStatus({ ...task, author, opId: ref.id }, inspection);
+    const signed = operationStatus({ ...task, author, opId: ref.id }, inspection);
+    // Provisional is done for the journal: its local outcome is what everyone folds on arrival
+    const status = signed === 'provisional'
+      ? (inspection.materialized.conflictRecorded ? 'conflicted' : inspection.materialized.outcome) : signed;
     if (status === 'unknown') throw Error('Process receipt scope mismatch.');
     if (['accepted', 'rejected', 'excluded', 'conflicted'].includes(status)) {
       settle(entry, status, inspection);
@@ -271,7 +274,7 @@ export function roomProcessPermissions(guests, rules = {
 export async function submitProcessWindow(session, proc, window, operationId) {
   const open = { topic: 'wm', command: 'openWindow', input: { command: 'openWindow', arguments: window } };
   const ref = await session.submit({ domain: 'os', operationId, attest: true, updates: [proc, open] });
-  const result = await ref.finalized();
+  const result = await ref.materialized();
   if (result.outcome !== 'accepted' || result.conflictRecorded) {
     throw processRefusal(result.rejectionCode ?? 'Shared app creation was refused.');
   }

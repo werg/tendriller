@@ -21,7 +21,7 @@ async function pageLog() {
   const agent = p.createLogIdentity({ accountId: 'acct:agent' }), browser = p.createLogIdentity({ accountId: 'acct:owner' });
   const group = 'e'.repeat(64), key = p.generateEpochKey();
   const genesis = await p.createLog(service, {
-    creator: agent, domains: [{ domain: 'notes', label: group, isDefaultDomain: true, topics: ['notes'], order: 'arrival' }],
+    creator: agent, domains: [{ domain: 'notes', label: group, isDefaultDomain: true, topics: ['notes'] }],
     initialGroups: [p.groupEpoch(group, key)],
   });
   const lockbox = await p.sealGroupLockbox({ logId: genesis.logId, group, epoch: 1, epochKey: key, recipientPublicKeyHex: browser.publicKeyHex, recipientWrapPublicKey: browser.wrapPublicKey });
@@ -138,7 +138,7 @@ async function fixture(t, { native = true, settle = true } = {}) {
 test('page-log genesis pins the log id; an exported write verifies against the sequencer and its author\'s write grant', async t => {
   const f = await fixture(t), authority = await verifiedAuthority(f.log.genesis, f.loaded.descriptor, p);
   assert.equal(authority.logId, f.applicationId);
-  assert.equal(authority.finality.notary, f.log.genesis.notaryPublicKeyHex);
+  assert.deepEqual(authority.finality, { kind: 'anchors', settlement: f.log.genesis.settlement ?? null });
   const other = await pageLog();
   await assert.rejects(verifiedAuthority(other.genesis, f.loaded.descriptor, p), /pinned-genesis-mismatch/);
   await assert.rejects(verifiedAuthority({ ...f.log.genesis, createdAtMs: f.log.genesis.createdAtMs + 1 }, f.loaded.descriptor, p), /genesis-record-format/);
@@ -352,7 +352,7 @@ test('the sequencer\'s signed settlement, not a peer retention record, makes the
   const f = await fixture(t), options = { operationId: f.state.operationId, author: f.root.publicKey };
   const measured = await sessionMeasurement(f.session, f.loaded, p, options);
   assert.equal(measured.operation.state.finalized, false); assert.deepEqual(measured.operation.state.retained, []);
-  assert.equal(measured.operation.settlement.domain, 'notes'); assert.equal(Number.isSafeInteger(measured.operation.settlement.receivedAtMs), true);
+  assert.equal(measured.operation.settlement.domain, 'notes'); assert.match(measured.operation.settlement.entryId, /^[0-9a-f]{64}$/u);
   const forge = change => { f.session.exportHistory = async request => { const history = await f.log.session.exportHistory(request); change(history); return history; }; };
   forge(history => { history.runs.find(run => run.domain === 'notes').entries[0].receipt.signature[3] ^= 1; });
   await assert.rejects(sessionMeasurement(f.session, f.loaded, p, options), /operation-history-log-history-entries/);

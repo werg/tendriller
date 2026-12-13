@@ -69,7 +69,7 @@ export async function writePoint({
       path: path(id, i), expectedVersion:0,
       bytes: new Uint8Array(await blob.slice(i * chunk, (i + 1) * chunk).arrayBuffer()),
     });
-  if (entries.length > 1) await os.writeFiles(entries,{settle:true});
+  if (entries.length > 1) await os.writeFiles(entries,{push:true});
   else
     updates.push({
       topic: 'vfs',
@@ -105,25 +105,25 @@ export async function writePoint({
   try { op = await submit(updates); }
   catch (error) {
     if (updates.length !== 2 || !/^CROSS_DOMAIN_WRITE:vfs,wm$/.test(error.message)) throw error;
-    await os.writeFiles(entries,{settle:true});
+    await os.writeFiles(entries,{push:true});
     if (closed()) throw Error('Window closed.');
     op = await submit(updates.slice(1));
   }
-  let done;
-  if (settle) {
-    const abort = new AbortController();
-    // Slow settlement is not a failed save. Keep following the same
-    // operation while its device copy is held. Never submit another move.
+  // Shown at once from the local fold; `settle` also hands it to the room's host before resolving
+  // (others see it on arrival). Nothing waits for finality. A slow push is not a failed save: keep
+  // the device copy and the same operation, and never submit another move.
+  const done = await op.materialized();
+  if (settle && done.outcome === 'accepted' && typeof session?.sync === 'function') {
     const notice = onPending && setTimeout(() => { if (!closed()) onPending(); }, noticeMs);
     let timer;
     try {
-      done = await Promise.race([op.finalized({signal:abort.signal,timeoutMs:settleMs + 1000}),new Promise((_,reject) => {
-        timer = setTimeout(() => reject(Object.assign(Error('The shared receipt is still pending.'), {
+      await Promise.race([session.sync(), new Promise((_, reject) => {
+        timer = setTimeout(() => reject(Object.assign(Error('The shared copy has not reached the room yet.'), {
           code:'wm:gui_pending',
-        })),settleMs);
+        })), settleMs);
       })]);
-    } finally { clearTimeout(notice); clearTimeout(timer); abort.abort(); }
-  } else done = await op.materialized();
+    } finally { clearTimeout(notice); clearTimeout(timer); }
+  }
   if (done.outcome !== 'accepted') throw Object.assign(Error(done.rejectionCode || 'Shared edit refused.'), {
     code: done.rejectionCode, rejected: done.outcome === 'rejected',
   });

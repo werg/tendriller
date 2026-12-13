@@ -5,9 +5,9 @@
 //
 // The reader trusts nothing the host says. It is a Chronolog session on the log with a throwaway
 // device key, which never joins: the session checks that the genesis hashes to the log id
-// (`SESSION_GENESIS_MISMATCH`), every receipt against the genesis notary key and every fact's
-// signature, as a signed-out visitor's session does. A host can withhold what comes after; it
-// cannot alter or forge what it serves.
+// (`SESSION_GENESIS_MISMATCH`), every fact's signature and every anchor statement against the
+// signers the genesis names, as a signed-out visitor's session does. A host can withhold what comes
+// after; it cannot alter, reorder or forge what it serves, nor make anything final.
 //
 // It starts from the newest checkpoint an owner or admin of the page claimed (checked against the
 // authority at its time cut) and fetches only what came after it
@@ -19,29 +19,29 @@ const HEX64 = /^[0-9a-f]{64}$/u;
 
 /**
  * Open the public log `logId` of the page at `pageUrl` (its public address, for example
- * `https://<id>.<pages>/`) and verify it up to the host's latest watermark.
+ * `https://<id>.<pages>/`) and verify what the host holds of it.
  *
  * Options: `fetch` (credentials are always omitted), `store` (a bytes store the reader keeps its
  * verified state in; default in memory), `sandbox` / `builtins` (to fold the log's programs,
  * as for `LogApplicationSession.open`), `checkpoints` (as for `LogApplicationSession.open`).
  *
  * Returns `{ logId, genesis, app, sync(), familyFacts(after, limit), releases(), close() }`:
- * - `app`: the read-only `LogApplicationSession` (`app.topic`, `app.session.settledCommands`, …).
- * - `sync()`: verify what came since; resolves once the reader holds the host's latest watermark.
- * - `familyFacts(after, limit)`: the log's settled commands for its fork family after `after`, as
+ * - `app`: the read-only `LogApplicationSession` (`app.topic`, `app.session.finalCommands`, …).
+ * - `sync()`: verify what came since; resolves once the reader holds what the host held when asked.
+ * - `familyFacts(after, limit)`: the log's final commands for its fork family after `after`, as
  *   `app.fetchFamilyFacts` (async; reaches before the reader's checkpoint by fetching).
- * - `releases()`: the page's settled releases (the authority's `releases` register), or `null`.
+ * - `releases()`: the page's final releases (the authority's `releases` register), or `null`.
  */
 export async function openPublicLog(pageUrl, logId, { fetch: doFetch = globalThis.fetch, store, sandbox, builtins, checkpoints } = {}) {
   if (!HEX64.test(logId ?? '')) throw refused('PUBLIC_LOG_ID_INVALID', 'A public log is named by its 64-hex log id.');
   const host = connectLogService(new URL('_tendril/log', pageUrl).href, {
     fetch: (input, init = {}) => doFetch(input, { ...init, credentials: 'omit', cache: 'no-store' }),
     webSocket: false,
-    // Pages of settled entries come from the page router's edge cache
+    // Pages of entries come from the page router's edge cache
     pullByGet: true,
   });
   const genesis = await host.genesisOf(logId);
-  // The session verifies the genesis against the log id before it trusts a receipt
+  // The session verifies the genesis against the log id before it trusts a fact or anchor
   if (!genesis || genesis.logId !== logId) {
     throw refused('PUBLIC_LOG_GENESIS_MISMATCH', 'The page served a log that is not the one asked for.');
   }

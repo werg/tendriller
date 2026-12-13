@@ -180,9 +180,11 @@ export function createOsBridge(session, {
   /** Write multiple VFS files in size-bounded consensus batches (<= 44 KiB/op) and verify acceptance.
    * Any single file larger than 30 KiB raw bytes is automatically chunked into `writeFile` + `append`
    * operations using raw byte slices (UTF-8 safe) so every op stays strictly under 64 KiB wire limits. */
-  const writeFiles = async (entries, {settle=false,signal}={}) => {
+  // `push`: hand the batches to the page's host before resolving (others see them on arrival).
+  // Nothing here waits for finality.
+  const writeFiles = async (entries, {push=false,signal}={}) => {
     signal?.throwIfAborted();
-    if(settle && !session.submit) throw Error('Settled VFS writes require a signed session.');
+    if(push && !session.submit) throw Error('Pushed VFS writes require a signed session.');
     if (!Array.isArray(entries) || entries.length === 0) return null;
     const normalized = entries.map(e => ({ ...e, path: normalizeVfsPath(e.path) }));
     // VFS creates parents in the same update. Pin all implicit bases to one read view.
@@ -262,8 +264,7 @@ export function createOsBridge(session, {
           operationId: `vfs.batch.${crypto.randomUUID()}`,
           updates: batch,
         });
-        const done = await (settle ? op.finalized({signal}) : op.materialized());
-        last = acceptedWrite(done);
+        last = acceptedWrite(await op.materialized());
         batch = [];
         batchBytes = 0;
       };
@@ -275,6 +276,7 @@ export function createOsBridge(session, {
         batchBytes += item.approxBytes;
       }
       await flush();
+      if (push) await session.sync?.();
       return last;
     }
     let last = null;
@@ -303,7 +305,7 @@ export function createOsBridge(session, {
       const op = await session.write(vfsTopic, 'writeFile', {
         command:'writeFile', arguments:{path, ...data, ...check},
       });
-      const done = acceptedWrite(await (op.finalized ? op.finalized() : op.materialized()));
+      const done = acceptedWrite(await op.materialized());
       return {...done, version:check.expectedVersion + 1};
     };
     return {
@@ -326,7 +328,7 @@ export function createOsBridge(session, {
       },
       async remove() {
         const op = await session.write(vfsTopic, 'delete', {command:'delete', arguments:{path}});
-        return acceptedWrite(await (op.finalized ? op.finalized() : op.materialized()));
+        return acceptedWrite(await op.materialized());
       },
     };
   };
@@ -474,7 +476,7 @@ export function createOsBridge(session, {
       const op = await session.submit({ ...submission, attest });
       let done, matched;
       try {
-        done = await (consume ? op.finalized() : op.materialized());
+        done = await op.materialized();
         if (done.outcome === 'accepted') {
           matched = await queryWithView(topic, {query:'result', operationId});
           if (!Number.isInteger(matched?.result?.exitCode) || matched.operationId !== operationId)
