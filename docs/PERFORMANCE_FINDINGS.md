@@ -1,0 +1,347 @@
+# Performance findings, December 2026 (Track Q)
+
+Measured 2026-12-13 on a shared, heavily loaded development machine (i7-1360P, 16 threads,
+30 GB; load average 14-50 from other agents' builds and provers throughout). **Every wall time
+here was taken under heavy load** and is not a quiet-machine number; A and B were interleaved so
+they share the load, and the ranking leans on deterministic counts (requests, bytes, signatures,
+hashing, reducer calls), which do not depend on load. Chronolog-specific items are also in
+chronolog `docs/PERFORMANCE.md` and Chronolog OS items in chronolog-os `docs/PERFORMANCE.md`
+(both on branch `perf-harness`).
+
+Builds compared:
+
+- **base**: production, tendriller `origin/main` 562a2c66 (host peer relay, no mesh).
+- **int**: the deploy candidate, tendriller `integration` b03d1ad7 (peer mesh, one presence,
+  chronolog 771ba027). Its `scripts/bench` (with the extensions below) measured both, via `--root`.
+- **n2** (tendriller `chronolog-no-notary`): not ready during this run; every harness here takes
+  `--root`, so it runs unchanged on it.
+
+## What was run
+
+All runs: Chromium 158 headless, the packed engine under Miniflare on loopback behind the HTTP/2
+front, Node 22 for Tendriller and Node 24 for Chronolog OS, no CPU or network throttling unless
+stated. Runs went through a serial runner that waits up to 5 minutes for load below 8 and at least
+6 GB free, then starts anyway; load never fell below 12 during this session, so **every number is a
+heavy-load number** (the load at start and end is in each result's `environment`).
+
+| Run | Command (from `~/tendriller-perf`) | Load start -> end |
+|---|---|---|
+| ab-base-1 | `node scripts/bench/run.mjs --root ~/tendriller-perf-base --runs 5` | 13.7 -> 19.3 |
+| ab-int-1 | `node scripts/bench/run.mjs --root ~/tendriller-perf --runs 5` | 16.3 -> 16.7 |
+| ab-base-2 | the same with `--cpu-profile` (profiles of the first cold load, warm reload and fresh-large load) | 18.9 -> 16.2 |
+| ab-int-2 | the same on int | failed in setup: disk full (`SQLITE_FULL`) |
+| mesh-int | `node scripts/bench/mesh.mjs --members 2,6,12 --idle-minutes 3 --active-minutes 3` | 12.6 -> 54.5 |
+| mesh-int-nolinks | `node scripts/bench/mesh.mjs --members 6 --no-links --formation-timeout 30` | queued, not run (disk full) |
+| mesh-base | `node scripts/bench/mesh.mjs --root ~/tendriller-perf-base --members 2,6 --formation-timeout 30` | queued, not run (disk full) |
+| desktop smoke (int) | `node scripts/bench/desktop-os.mjs --runs 2 --commands 1` | 13.1 -> 17.2 |
+| desktop-int, desktop-base | `node scripts/bench/desktop-os.mjs [--root ...] --runs 3 --commands 5` | queued, not run (disk full) |
+| large-base, large-int | `node scripts/bench/run.mjs --scenarios large --runs 1 --large-runs 2 --large-ops 2000 --large-state-bytes 2097152` (reduced fixture: 2000 ops, 2 MiB state, instead of the default) | queued, not run (disk full) |
+| bench-os | chronolog-os `node scripts/bench-os.mjs --engines wasm,interp,jit --vm` (see chronolog-os `docs/PERFORMANCE.md`) | 18-50 |
+
+Compare with `npm run bench:compare -- A.json B.json` (Mann-Whitney U, p < 0.05). The result
+files are not committed.
+
+## A/B: production (base) vs deploy candidate (int)
+
+Medians of 5 runs per side (converge and agent: 10 operations), interleaved, under load 14-21.
+"sig." is p < 0.05.
+
+| Scenario | Metric | base | int | Change | |
+|---|---|---:|---:|---:|---|
+| converge | write -> visible on the other browser | 836 ms | **212 ms** | -75 % | sig. |
+| agent | CLI write -> visible in the browser | 1978 ms | **1174 ms** | -41 % | sig. |
+| agent | ... after the CLI returned | 784 ms | **-30 ms** (before it returns) | | sig. |
+| cold | tendrilReady | 4707 ms | 5713 ms | +21 % | n.s. (p 0.15) |
+| cold | dataRendered | 9536 ms | 10319 ms | +8 % | n.s. |
+| cold | host requests | 122 | 128 | +5 % | sig. |
+| warm | tendrilReady (log open) | 2838 ms | **4169 ms** | **+47 %** | sig. (p 0.008) |
+| warm | `worker:log-open` span | 2008 ms | 3230 ms | +61 % | sig. |
+| warm | host requests | 16 | 31 | +94 % | sig. |
+| warm | `sendSignal` POSTs per load | 2 | 17 (7-19) | | |
+| warm | ML-DSA verifications | 60 | 105 | +75 % | |
+| warm | SHA-256 bytes | 4.83 MB | 5.66 MB | +17 % | |
+| fresh-large | dataRendered (200 notes, new device) | 14671 ms | 16574 ms | +13 % | n.s. |
+| fresh-large | host requests | 122 | 157 | +29 % | sig. |
+| fresh-large | `sendSignal` POSTs per load | 0 | 29 (8-31) | | |
+| fresh-large | reducer calls / VM image restores | 0 / 0 | 200 / 199 | | |
+| cold-agent | dataRendered | 11684 ms | 11429 ms | -2 % | n.s. |
+| cold-agent | host requests | 128 | 148 | +16 % | sig. |
+| all loads | bytes transferred (compressed) | 2.26 MB | 2.30 MB | +1.6 % | sig. |
+
+The mesh does what it is for: writes reach other members 4x faster and before the writer's own
+CLI returns. Page opens pay for it: a warm reload is 1.3 s slower and makes twice the host
+requests. Most of that comes from WebRTC rendezvous sent as signed HTTP POSTs (finding 1).
+
+## Peer mesh: what members wait for and what the server pays (int)
+
+`mesh-int`: N real Chromium members (fresh profiles, separate access) on one notes page, joined
+three at a time; load 12 at the start, 55 at the end (12 browsers). Write = a note added on one
+member until it renders on every other; "links only" fails every `pullAfter` during the writes.
+Cost: everything the front saw, per member-minute, priced with Track R's model (Workers
+$0.30/M requests; Durable Object $0.15/M requests, $12.50/M GB-s at 128 MB, incoming socket
+messages 20:1, hibernated objects free).
+
+| | 2 members | 6 members | 12 members |
+|---|---:|---:|---:|
+| join -> can author (median) | 6.2 s | 18.3 s | 52.7 s |
+| join -> first link (median) | 16.4 s | 26.6 s | 84.0 s |
+| last join -> every member at its overlay link count | 7.7 s (1 link) | 17.9 s (5) | within 180 s (7) |
+| write -> visible on all (median / p90 last receiver) | 144 / 283 ms | 397 / 469 ms | 733 / 1017 ms |
+| ... links only, pulls failing | 166 ms, 0 missed | 553 ms, 0 missed of 25 | 617 ms, 0 missed of 55 |
+| host requests per write | 6.8 | 8.4 | 12.4 |
+| group signal (median, all via peer) | 28 ms | 21 ms | 50 ms |
+| presence update (median) | 32 ms | 43 ms | 72 ms |
+| idle requests / member-minute | 0.67 | 0.67 | 0.61 |
+| held sockets / member | 2 | 2 | 2.08 |
+| active requests / member-minute (1 write + 1 signal / member-minute) | 7 | 15 | 22.5 |
+| ... of which `pullAfter` | 86 % | 93 % | 96 % |
+| modelled $/page-month, idle / active | 0.017 / 0.18 | 0.052 / 1.17 | 0.095 / 3.50 |
+
+The mesh carries everything: links-only writes reach every member with nothing missed, signals and
+presence never touched the relay. The server still pays per write as if there were no mesh: each
+receiver pulls the public (GET) and the private (POST) domain after every change notice, so active
+requests per page grow with N^2 (14, 90, 270 a minute). The modelled cost in this table is Worker
+requests only; this run's front did not yet count the object's pushes (fixed in e3758a6d, see
+`mesh-int-cost`). At 12 members every member held exactly the 7 links its build's ring overlay wants
+(`wantedNeighbours`, fanout 4, distances 1, 2, 4, 6); this run's harness expected 8 and reported a
+timeout, fixed in 91b04f8c.
+
+## Harness extensions (tendriller `perf-harness`)
+
+| What | Where | Gate |
+|---|---|---|
+| Peer mesh with N real browser members: join, first link, formation to the links the build's ring overlay wants, write -> visible on every member (default and links-only), group signal and presence latency | `scripts/bench/mesh.mjs` (`npm run bench:mesh`) | `budgets.mesh` at 2, 6, 12 members (counts always, times with `--enforce-times`) |
+| Server cost per page-minute, idle and active: Worker and Durable Object requests, incoming socket messages, bytes, held sockets per member, modelled DO wakeups and awake time, USD per page-month (Track R's prices) | `scripts/bench/cost-model.mjs`, socket counters in `scripts/harness/front-worker.mjs` | `budgets.mesh.*.counts` (`idle/active.requestsPerMemberMinute`, `socketsPerMember`; USD once a push-counting run refreshes them) |
+| No normal flow awaits finality: every `.finalized(` call in shipped code is listed as `opt-in` or `debt` | `scripts/bench/finality-guard.mjs` (`npm run bench:finality`) | `budgets.finalityWaits` (`maxDebt` 13; an unlisted call fails `bench:gate`) |
+| Desktop in a browser: desktop marks, sign-in until write capability, private and shared shell windows, `echo` round trips, a shared app window (process + window in one operation), a peer's view of the shared shell, warm reload; host requests and routes per step, boot timeline, screenshots of failed steps | `scripts/bench/desktop-os.mjs` (`npm run bench:desktop-os`) | `budgets.desktop` via `checkDesktop` (no failed step, host requests per step; times with `--enforce-times`); budgets to be written from the first desktop A/B |
+| Chronolog OS in process: createOs, first prompt, commands, install, window open, keystroke, RISC-V hot loop and Linux boot per engine (wasm, interp, JIT; a JIT retiring 0 instructions fails), finality waits on a log that never anchors | chronolog-os `scripts/bench-os.mjs` | chronolog-os `scripts/bench-os-budgets.json` (`--check`) |
+| `--block` / `--write-block REGEX` (fail matching host routes throughout / during writes), `--no-links` (no RTCPeerConnection) | `mesh.mjs`, `desktop-os.mjs` | |
+| `--cpu-profile` also profiles the first warm reload; the cost model counts the object's socket pushes as calls into it (one per 50 ms burst) | `run.mjs`, `cost-model.mjs`, `front-worker.mjs` | |
+
+Tests: `node --test scripts/test/bench-mesh-cost.test.mjs scripts/test/bench-gate.test.mjs`.
+
+## Ranked findings
+
+Ranked by user-visible wait first, then by server cost. "Gain" is an estimate from the counters
+above; wall-time gains were measured under heavy load and scale down on a quiet machine.
+
+### 1. WebRTC rendezvous goes out as one signed HTTP POST per ICE candidate, during log open
+
+- **Evidence.** A/B warm reload: `sendSignal` POSTs 2 -> 17 per load (7-19), 431 KB uploaded,
+  `worker:log-open` 2008 -> 3230 ms (+61 %, p 0.008), ML-DSA verifications 60 -> 105, SHA-256
+  4.83 -> 5.66 MB. Fresh device on a 200-note page: 0 -> 29 POSTs, 788 KB up. Desktop, 2 devices,
+  one session: 176 `sendSignal` POSTs, 4.7 MB up (27 KB each), 17 answered 400. In the warm
+  waterfall the first POST leaves 33 ms after `log/boot` and the rest interleave with the log
+  open's own requests, with CPU gaps of 150-500 ms between them. Base's warm reload profile (worker,
+  3.0 s busy) already spends 593 ms (20 %) in ML-DSA signing; at the ~40 ms per signature bench-os
+  measured under load, int's 15 extra POSTs (30 signatures) are 1.2 s of worker CPU, the size of the
+  regression. (int's own profiled run failed on a full disk; see "Not measured".)
+- **Why.** The mesh starts dialling as soon as the session exists. `transport-webrtc`
+  negotiation trickles ICE by default (`negotiation.ts:43`); each SDP and each candidate is a
+  signal frame (`log-application.ts:2973` `relay`) sent as `LogSession.sendSignal`
+  (`log-session.ts:1245`), a new signed host request (`signHostRequest`, ML-DSA) wrapping a signed
+  frame (`signLogSignalFrame`): two signatures, one service verification and about 27 KB per
+  candidate, one Durable Object request each. Meanwhile the page holds an open signals WebSocket
+  that is only used to receive.
+- **Fix.** (a) Start dialling after `worker:log-opened` (or when the tab is idle): a warm reload
+  needs the log, not links. (b) Gather candidates for up to ~150 ms and send one frame per
+  offer/answer (non-trickle on the first attempt, trickle only for late candidates). (c) Send
+  frames up the already-open signals socket: authenticated once at upgrade, no per-frame host
+  request signature, and incoming socket messages bill at 20:1. (d) Sign the frame, not the
+  carrier (Track P: session MAC for the carrier).
+- **Gain.** Warm reload back to ~2.8 s (-1.2 s, -15 requests); -13 to -29 object requests and
+  -0.4 to -0.8 MB upload per page open; desktop sessions about -150 requests and -4 MB.
+
+### 2. Every change notice makes every receiver pull every domain, even when the link delivered it
+
+- **Evidence.** Mesh: 86-96 % of active requests are `pullAfter`; 2.2-2.8 pulls per write per
+  receiver; active requests per page 14 / 90 / 270 a minute at 2 / 6 / 12 members (N^2).
+  Links-only writes (all pulls failing) miss nothing. Chronolog's in-process check sees the same
+  (23.6 pulls/min at 6 members, 45 at 12: chronolog `docs/PERFORMANCE.md` finding 8).
+- **Why.** `LOG_CHANGED_SIGNAL` -> `#kick(0)` -> a full sync of all readable domains
+  (`log-application.ts` around 3136, `log-session-sync.ts` around 193); the notice does not
+  say which domain changed or to what head.
+- **Fix.** Put `{domain, head}` (or the fact ids) in the notice; a receiver that already holds the
+  head (from a link) does nothing, others pull only that domain. Track R's mailbox/rendezvous
+  branch goes further (at most one background request per member-minute).
+- **Gain.** Active requests per member-minute from 15 to ~2 at 6 members and from 22.5 to ~2 at 12;
+  modelled cost at 12 members from $3.50 to under $0.40 per active page-month.
+
+### 3. Warm and cold opens still pay full log-open work, and a fresh device folds every op
+
+- **Evidence.** fresh-large (200 notes): `dataRendered - tendrilReady` is 8-9 s on both builds
+  under load; int runs the reducer 200 times with 199 QuickJS image restores (`vm.reduce`,
+  `vm.image.restore`), base 0. Cold load decodes 4.7 MB of CBOR and hashes 6.0 MB per visit on
+  both builds. Base fresh-large worker profile, 6.0 s busy: CBOR 1.30 s, QuickJS fold 1.08 s,
+  SHA-256 0.92 s, ML-DSA signing 0.48 s (the worker bundle is minified, so the profile names
+  categories, not source lines).
+- **Fix.** Fold a batch of ops in one VM context instead of restoring the image per op; serve a
+  verifiable checkpoint (the fold root the members already sign) so a fresh device starts from it
+  and replays only the tail; keep the warm device's fold and skip re-verifying facts it already
+  holds (chronolog finding 10). Chronolog finding 5: a sync that brings nothing new refolds every
+  provisional fact, and with no finality that is the whole history.
+- **Gain.** Fresh device on a 200-note page: several seconds; scales with page age.
+
+### 4. Normal flows that still wait for finality (13 call sites left)
+
+- **Evidence.** `npm run bench:finality`; `budgets.json` `finalityWaits` lists each. With no
+  notary (the `chronolog-no-notary` candidate) each of these hangs forever.
+- **Fixed here.** VFS file writes and removes (64955482), shared app window open
+  (`submitProcessWindow`, 21aba284).
+- **Left, by cost to users:** derived commands (`derived-command.mjs:45`), virtual HTTP effects in
+  the desktop (`process-views.mjs:222`), VM runs with deferred attestation
+  (`sandbox-tools.mjs:203`), CLI proc timers (`proc-timers.mjs:99`), Home links and unlinks
+  (`log-home.mjs`, `log-home-guardians.mjs`, `connect-arrival.mjs`), private publication
+  (`private-publication.mjs:207, 310`), fork seed (`log-forks.mjs:355`). In Chronolog: key
+  delivery to a newly admitted member waits for its admission to be final (~10 minutes with the
+  default slack) and `history()` lists final commands only (chronolog findings 5-6).
+- **Fix.** Resolve on `materialized()`; keep `finalized()` behind an explicit `settle` option.
+
+### 5. Two WebSockets per member, plus the wake channel's HTTP side traffic
+
+- **Evidence.** Every mesh size: 2 held sockets per member (`log/signals` and
+  `publication-ready`; 2.08 at 12). Each page open makes 3 `log/signals` upgrades on a cold load.
+- **Fix.** Carry publication and agent-roster notices on the log's signals socket (one
+  hibernating socket per page, the target architecture); reconnect it, don't re-upgrade.
+- **Gain.** Half the held sockets and one upgrade (one object request) less per open.
+
+### 6. Desktop: signing in, warm session-ready and private shells that talk to the host
+
+- **Evidence** (`desktop-os.mjs` smoke, 2 fresh owner devices, 1 command each, load 13-22; the
+  3-run A/B is under "Not measured"). A visitor's private desktop is interactive in 0.84 s and
+  session-ready in 3.5 s. "Sign in" until the shared launchers enable: 8.0-11.2 s and 71-100 host
+  requests. Private shell window 0.5 s; private `echo` round trip 0.81 s, yet it caused 3-26 host
+  requests. Shared shell window 0.5 s, shared `echo` 0.80-0.84 s, a second device sees it in 0.99 s.
+  Warm reload: interactive in 0.19-0.56 s but session-ready only after 4.8-9.6 s and 55-103 host
+  requests. Whole session (setup excluded): 275 `pullAfter`, 176 `sendSignal` (4.7 MB up, 17
+  answered 400), 37 browser `putContent` (11.8 MB up), 21 `submitAuthorityFact`.
+- **Why.** Sign-in is admission (attest, the agent admits, keys arrive) plus the rendezvous storm
+  of finding 1. Content: `LogSession.publishContent` skips only what `#hostHolds` says this
+  session already sent (`log-session.ts:1172`), so a fresh device re-uploads content the host
+  already holds (the shell and process images the agent published). Warm session-ready waits for
+  the full log open of finding 3.
+- **Fix.** Ask the host which hashes it lacks before uploading (one request returning the
+  missing set, or a per-root "held" answer from `putContent` itself); findings 1 and 3 for
+  sign-in and warm session-ready; find what the private shell's echo requests are (the next
+  desktop run records routes per step) and keep a private shell off the host entirely.
+- **Gain.** Up to ~5 MB upload per fresh device per session; sign-in and warm session-ready by
+  the same seconds as findings 1 and 3.
+
+### 7. Chronolog OS (in-process; chronolog-os `docs/PERFORMANCE.md`)
+
+Measured with `scripts/bench-os.mjs` at load 18-50 (all wall times under load):
+
+| Operation | Wall | Notes |
+|---|---:|---|
+| createOs cold / warm | 1808 / 156 ms | 6 signatures, 7.8 MB hashed, 4.6 MB decoded cold |
+| first prompt | 1510 ms | |
+| echo / ls / pipeline | 97 / 102 / 99 ms | 1 signature each (unused) |
+| shell write | 683 ms | 4-5 signatures |
+| install jq (first run) | 1891 ms (1197 ms) | |
+| window open / keystroke with 10 windows | 688 / 941 ms | |
+| RISC-V hot loop wasm / interp / JIT (Sv39, one pinned core, load ~30) | 27-42 / 74-85 / 471-520 MIPS | |
+| Linux boot wasm / interp / JIT | 33-45 / 26-38 / 29-39 s | JIT compile 4-5.7 s cancels its gain |
+
+RISC-V JIT after chronolog-os d0c5082 (perf-harness a67a408, 4 cores, load 19-24; medians, MIPS):
+
+| Loop | wasm | interp | JIT before d0c5082 | JIT after |
+|---|---:|---:|---:|---:|
+| S-mode, Sv39 | 105 | 176 | 1384 | 1100 (same 50.08 M JIT insns: noise) |
+| M-mode, load/store in a cold exit block | 121 | 254 | 192 (0 JIT insns) | **3777** (50.0 M JIT insns) |
+| M-mode, load/store in the hot block | 91 | 142 | 132 (interpreted) | 135 (still interpreted) |
+| S-mode, paging off | 97 | 152 | 91 (9.1 M bails) | 85 (9.1 M bails) |
+
+The fix is real for the loop shape it targets; an M-mode loop that touches memory in its hot
+block, and bare S-mode, still fall back to the interpreter (the JIT refuses M-mode regions with
+RAM accesses and leaves JIT code on every bare S-mode load/store). Linux boot after the fix:
+interp 10.0 s, JIT 11.4 s (452 compiles, 1.74 s compiling). `--check` now fails if the JIT retires
+0 instructions on the fixed shape (verified against the 1aa787f jet).
+
+1. **ML-DSA signing dominates OS commands** (~40 ms per sign under load). A read-only
+   `simulate` signs a fact nobody uses; a write signs 4-5 times (attest, then sign again; a
+   `put_content` signed request). Fix: unsigned simulation, sign once after attestation, session
+   MAC for host requests (Track P). Gain 40-55 % of read-only command time.
+2. **A committed command blocks on `app.sync()`** (`os-browser.mjs:369`, `os.mjs:154`,
+   `proc-tree.mjs:447` per keystroke): 234 of 361 ms. Fix: return on the local fold, sync in the
+   background (the no-finality-waits rule applied to sync). Gain ~65 % per committed command.
+3. **Each keystroke checkpoints the whole linear memory and re-hashes the 299 KB program.** Fix:
+   dirty-page checkpoints in the page tree; hash the program once per image.
+4. **Keystroke work grows with open windows** (one `procs` topic, ~8 KB per process, a 3.9 KB hex
+   owner key per entry). Fix: a topic per window, capped step history, key digests.
+5. **Cold createOs deflates the 1.26 MB shell** (`encodeCasBody` level 6, 948 ms). Fix: ship it
+   pre-compressed or store level 1.
+6. **First-run metering instrumentation** of each package. Fix: persist the instrumented bytes,
+   enable the native cache by default.
+7. **RISC-V JIT compile cost** on boot (1.74 s of 11.4 s) and no JIT for M-mode blocks that touch
+   RAM or for bare S-mode memory access. Fix: persistent compiled-code cache, tiered compilation
+   (interpret first, compile blocks that stay hot), compile RAM access in M-mode and bare S-mode
+   with an identity translation.
+
+### 8. Chronolog core (chronolog `docs/PERFORMANCE.md`, branch `perf-harness`)
+
+Fixed there with tests and before/after counters: the service no longer refolds the whole
+authority twice per authority fact, and replicas extend their authority view instead of refolding
+(admission at 50 members: 164.5 -> 3 verification requests, 3.88 MB -> 285 KB hashed); signal and
+presence frames are no longer re-forwarded inside a full mesh (6 members idle: 150 -> 30 link
+frames per member-minute); a device waiting for a group key no longer re-downloads the locked
+domain every sync (the repeated 127 KB `pullAfter` in the Tendriller cold join; 5 syncs: 15 -> 11
+pulls, 76.7 -> 16.1 KB). Open there: frames still flood a 12-member partial mesh (210 frames per
+member-minute idle); every signed request costs a signature and 5.3 KB; repeated verification of
+the same fact on one device; relay-only presence is up to 10 s late; the authority root is
+rehashed whole on each change.
+
+### 9. Signatures per operation (for Track P; no signing code changed)
+
+| Operation | Signs | Verifies | Bytes added |
+|---|---:|---:|---|
+| Relayed signal or ICE candidate (int browser) | 2 (frame + carrier request) | 1 service + 1 per receiver | ~27 KB per POST |
+| Author a public / private fact | 1 / 2 (fact, envelope) | | |
+| Any signed host request (private pull, lockbox fetch, presence check, signal poll, content put) | 1 | 1 service | ~5.3 KB (3,309 B signature + 1,952 B key, base64 JSON) |
+| Receive a fact over a link (receiver still pulls) | 3.25 | 4.75 | |
+| OS read-only command / write | 1 (unused) / 4-5 | | |
+| Warm reload, notes page (int) | ~34 (17 signal POSTs) | 105 | |
+
+Per-call-site tables: chronolog `docs/PERFORMANCE.md` "Signature profile for Track P". The
+public counter `mldsa65.sign` misses `signMLDSA65Sync` (the path every fact, frame and request
+uses); add a counter there.
+
+### 10. Diagnostics gaps
+
+- The tab's peer fact counters (`peers.list()`) read 0 on some members even when links carried
+  every write; the mesh bench records them but does not trust them.
+- R2 reads, D1 statements and alarms are invisible to the bench: propose a `Server-Timing`
+  entry per request (`r2;desc=reads`, `d1;desc=rows`) so the cost model can price them.
+- The object's own pushes were invisible to the cost model until e3758a6d; Worker -> object calls
+  are still inferred from push bursts, not observed.
+
+## Quick wins made here (tendriller `perf-harness`)
+
+| Commit | Change | Before -> after | Test |
+|---|---|---|---|
+| 64955482 | Desktop file writes and removes (`os-bridge.mjs` `file.write`, `remove`) resolve on the local fold; `{settle: true}` still waits | every file save waited for the notary's anchor (never, with no notary) -> resolves when the local fold accepts it; finality debt 16 -> 14 call sites | `os-bridge-and-view.test.mjs` "file writes and removes resolve on the local fold": the operation never finalizes, `finalized()` is not called; settle still waits |
+| 21aba284 | A shared app's window (`submitProcessWindow`: launch, fork, share) opens on `materialized()` | opening a shared app waited for finality (hung with no notary) -> opens on the local fold; debt 14 -> 13 | `os-bridge-and-view.test.mjs` "... never waits for finality": fails with the old `await ref.finalized()` (pending promise), passes after; refusals still reject |
+
+Neither is in the measured int `dist` (the A/B measured the integration build as it is); the
+desktop bench's `shared app window` step measures the second once `dist` is rebuilt. The harness
+fixes found on the way (cost model ignoring pushes, mesh overlay expectation) are in "Harness
+extensions".
+
+## Not measured, and how to finish
+
+- **Disk full.** From about 23:05 the machine's only filesystem had 0.6-0.7 GB free of 926 GB
+  (not this track's files). The profiled int run failed in setup (`SQLITE_FULL`), so there is no
+  int CPU profile; the remaining runs are queued behind a 5 GB free-space gate in
+  `ab.sh`: mesh without WebRTC (`--no-links`), mesh on base, the reduced large page with phone
+  throttling on both builds, the mesh run with the push-counting cost model (to refresh the USD
+  budgets and the 12-member formation time), the 3-run desktop A/B, and kept-world warm profiles
+  for source-level names (the page worker is minified). Each command is in the table at the top.
+- **`chronolog-no-notary` (n2).** Not ready during this session. Run the same commands with
+  `--root ~/tendriller-n2`; with no notary, `bench:finality` must stay at or below 13 and the
+  desktop `shared app window` and file saves must complete (they hung before 64955482/21aba284).
+- **Gate status today.** `bench:gate` on ab-int-1 fails 3 counter budgets: warm
+  `mldsa65.verify` 124 / 90 and fresh-large `mldsa65.verify` 646 / 387 and `mldsa65.memo` 130 / 113
+  (maxima over runs),
+  the cost of finding 1. The budgets were left as they are: the gate is right.
+- Wall times are all from a loaded machine; budgets for times stay report-only until a quiet
+  baseline exists.
+
