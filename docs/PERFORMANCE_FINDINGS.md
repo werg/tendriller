@@ -21,8 +21,11 @@ Builds compared:
 All runs: Chromium 158 headless, the packed engine under Miniflare on loopback behind the HTTP/2
 front, Node 22 for Tendriller and Node 24 for Chronolog OS, no CPU or network throttling unless
 stated. Runs went through a serial runner that waits up to 5 minutes for load below 8 and at least
-6 GB free, then starts anyway; load never fell below 12 during this session, so **every number is a
-heavy-load number** (the load at start and end is in each result's `environment`).
+6 GB free, then starts anyway. Until about 23:00 load never fell below 12, so those runs (ab-1,
+ab-base-2, mesh-int, the desktop smoke, bench-os) are **heavy-load numbers**. After that it
+dropped to 2-12 at times; the runs from then on (ab-2b pair, mesh-base, mesh-int-nolinks,
+mesh-int-cost) are moderate-load numbers, still not quiet-machine numbers on a 16-thread host
+shared with other agents. The load at start and end is in each result's `environment`.
 
 | Run | Command (from `~/tendriller-perf`) | Load start -> end |
 |---|---|---|
@@ -34,6 +37,7 @@ heavy-load number** (the load at start and end is in each result's `environment`
 | mesh-int | `node scripts/bench/mesh.mjs --members 2,6,12 --idle-minutes 3 --active-minutes 3` | 12.6 -> 54.5 |
 | mesh-int-nolinks | `node scripts/bench/mesh.mjs --members 6 --no-links --idle-minutes 3 --active-minutes 3 --formation-timeout 30` | 6.1 -> 7.7 |
 | mesh-base | `node scripts/bench/mesh.mjs --root ~/tendriller-perf-base --members 2,6 --idle-minutes 3 --active-minutes 3 --formation-timeout 30` | 7.7 -> 3.7 |
+| mesh-int-cost | `node scripts/bench/mesh.mjs --members 2,6,12 --idle-minutes 2 --active-minutes 2` (push-counting cost model) | 6.2 -> 16.4 |
 | desktop smoke (int) | `node scripts/bench/desktop-os.mjs --runs 2 --commands 1` | 13.1 -> 17.2 |
 | desktop-int, desktop-base | `node scripts/bench/desktop-os.mjs [--root ...] --runs 3 --commands 5` | queued, not run (disk full) |
 | large-base, large-int | `node scripts/bench/run.mjs --scenarios large --runs 1 --large-runs 2 --large-ops 2000 --large-state-bytes 2097152` (reduced fixture: 2000 ops, 2 MiB state, instead of the default) | queued, not run (disk full) |
@@ -125,15 +129,35 @@ run of the session):
 | active requests / member-minute | 8 | 15.1 |
 | active: object awake, $/page-month | 33 %, $1.62 | 97 %, $5.29 |
 
-At 6 members the server sees as many requests per member-minute on int as on base (15): the
-mesh removed the relayed signals but not the pulls. MESHCOST_NOTE
+The int rerun with the push-counting cost model (`mesh-int-cost`; 2-minute windows; load 6 -> 16,
+heavy by the end) agrees on requests, and adds what dominates the bill:
+
+| int, pushes counted | 2 members | 6 members | 12 members |
+|---|---:|---:|---:|
+| last join -> every member at its overlay link count | 9.9 s | 22.1 s | 7.6 s |
+| write -> visible on all (median / p90) | 72 / 140 ms | 293 / 362 ms | 450 / 669 ms |
+| host requests per write | 7 | 13.4 | 19 |
+| idle: requests / member-minute, object awake, $/page-month | 1, 0 %, $0.026 | 1, 0 %, $0.078 | 1, 0 %, $0.156 |
+| active: requests / member-minute | 7 | 15 | 25.8 |
+| active: object pushes per window, object awake | 4, 33 % | 12, 98 % | 26, 99 % |
+| active: $/page-month (Workers / DO requests / DO duration) | $1.58 (0.18 / 0.01 / 1.38) | $5.28 (1.17 / 0.04 / 4.08) | $8.22 (4.01 / 0.08 / 4.12) |
+
+At 6 members int and base see the same requests per member-minute (15) and cost the same
+($5.28 vs $5.29): the mesh removed the relayed signals but not the pulls. **Object duration is
+77-87 % of an active page's bill.** Every write's change notice is a push from the page object,
+and with about one write per member-minute the object never stays quiet for the 10 s it needs
+to hibernate. Two levers, both for Track R: (1) when a write reached the members over links
+(finding 3), send no notice at all, or one debounced notice per few seconds for members without
+links; (2) let members that hold links skip the object for change notices entirely, so the
+object wakes only for submits and for members that only reach it through the relay. Requests
+alone would never show this; only the push-aware model (e3758a6d) does.
 
 The mesh carries everything: links-only writes reach every member with nothing missed, signals and
 presence never touched the relay. The server still pays per write as if there were no mesh: each
 receiver pulls the public (GET) and the private (POST) domain after every change notice, so active
 requests per page grow with N^2 (14, 90, 270 a minute). The modelled cost in this table is Worker
-requests only; this run's front did not yet count the object's pushes (fixed in e3758a6d, see
-`mesh-int-cost`). At 12 members every member held exactly the 7 links its build's ring overlay wants
+requests only; this run's front did not yet count the object's pushes (fixed in e3758a6d; see the
+`mesh-int-cost` table above). At 12 members every member held exactly the 7 links its build's ring overlay wants
 (`wantedNeighbours`, fanout 4, distances 1, 2, 4, 6); this run's harness expected 8 and reported a
 timeout, fixed in 91b04f8c.
 
