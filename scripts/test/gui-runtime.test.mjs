@@ -220,36 +220,42 @@ test('verification detects a divergent successor and a refusal that changes stat
   assert.equal(changed.mismatch.replay.result,'rejected');
 });
 
-test('a stale finalized shared save cannot succeed on a provisional acceptance', async () => {
-  const writes = [];
+test('a shared save holds on the session\'s fold and never waits for settlement; a later refusal reaches its device copy', async () => {
+  const writes = [], files = [];
+  let final;
   const options = {
-    os:{}, session:{ async submit(update) {
+    os:{ async writeFiles(entries, opts) { files.push([entries.length, opts]); } },
+    session:{ async submit(update) {
       writes.push(update);
       return { materialized:async () => ({outcome:'accepted'}),
-        finalized:async () => ({outcome:'rejected',rejectionCode:'wm:gui_stale'}) };
+        finalized:() => new Promise(resolve => { final = resolve; }) };
     } },
     win:{id:'win',build:'a'.repeat(64)},branch:{head:'first',entries:[]},
     bytes:bytes({source:'before'}),label:'Edit',parent:'first',route:'/',action:{summary:'Edit'},
-    tabId:'tab',closed:()=>false,id:'edit-123',settle:true,
+    tabId:'tab',closed:()=>false,id:'edit-123',
   };
-  await assert.rejects(writePoint(options),error => error.rejected === true && error.code === 'wm:gui_stale');
+  // Settlement never comes here: the save still returns on the session's own fold
+  const saved = await writePoint(options);
+  assert.equal(saved.id,options.id);
   assert.equal(writes[0].operationId,'gui.edit-123');
   assert.equal(writes[0].updates[1].input.arguments.base,'first');
-  let reminders = 0, submissions = 0;
-  options.session.submit = async () => {
-    submissions++;
-    return { finalized: async ({timeoutMs}) => {
-      assert.equal(timeoutMs,46000);
-      await new Promise(resolve => setTimeout(resolve,30));
-      return {outcome:'accepted'};
-    } };
-  };
-  const saved = await writePoint({...options,noticeMs:1,onPending:()=>{reminders++}});
-  assert.equal(reminders,1);
-  assert.equal(submissions,1);
-  assert.equal(saved.id,options.id);
-  options.session.submit = async () => ({finalized:() => new Promise(()=>{})});
-  await assert.rejects(writePoint({...options,settleMs:1}),error => error.code === 'wm:gui_pending' && !error.rejected);
+  // A save keeping a device copy hears the settled outcome later, a refusal included
+  const settled = [];
+  await writePoint({...options,id:'edit-456',onSettled:outcome => settled.push(outcome)});
+  assert.deepEqual(settled,[]);
+  final({outcome:'rejected',rejectionCode:'wm:gui_stale'});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(settled,[{outcome:'rejected',rejectionCode:'wm:gui_stale'}]);
+  // Refused by the session's own fold: an ordinary rejection at once
+  options.session.submit = async () => ({ materialized:async () => ({outcome:'rejected',rejectionCode:'wm:gui_stale'}),
+    finalized:() => assert.fail('a refused fold has nothing to settle for') });
+  await assert.rejects(writePoint({...options,id:'edit-789'}),error => error.rejected === true && error.code === 'wm:gui_stale');
+  // A checkpoint in several chunks stages them without waiting for settlement either
+  options.session.submit = async update => { writes.push(update); return { materialized:async () => ({outcome:'accepted'}) }; };
+  const big = new Uint8Array(196_608);
+  for (let at = 0; at < big.length; at += 65_536) crypto.getRandomValues(big.subarray(at, at + 65_536)); // incompressible
+  await writePoint({...options,id:'edit-big',bytes:big});
+  assert.ok(files.length > 0 && files.every(([, opts]) => !opts?.settle), 'chunks never wait for settlement');
 });
 
 test('a reopened recovery can only merge through its retained original ancestor', () => {
