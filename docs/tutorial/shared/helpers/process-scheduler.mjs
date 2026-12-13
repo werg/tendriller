@@ -1,5 +1,3 @@
-import { dispatchLatest } from './execution-provider.mjs';
-
 // A wakeup is a request to resume a specific continuation. The replicated
 // proc-tree checks the same fence at settlement, including after takeover.
 export function processWake(proc, now) {
@@ -64,6 +62,41 @@ export function processScheduler({
       clear(timer);
       for (const lane of lanes.values()) lane.close();
       lanes.clear();
+    },
+  };
+}
+
+// Run only the latest keyed dispatch. A new key aborts the previous one.
+function dispatchLatest(onError) {
+  let active,
+    last,
+    closed = false;
+  function cancel() {
+    active?.abort();
+    active = null;
+  }
+  return {
+    update(key, dispatch) {
+      if (closed) return;
+      if (key === last) return;
+      cancel();
+      last = key;
+      if (key === null) return;
+      const controller = (active = new AbortController());
+      const { signal } = controller;
+      void (async () => {
+        try {
+          await Promise.resolve();
+          signal.throwIfAborted();
+          await dispatch(signal);
+        } catch (e) {
+          if (!signal.aborted) onError(e);
+        }
+      })();
+    },
+    close() {
+      closed = true;
+      cancel();
     },
   };
 }

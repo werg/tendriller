@@ -96,7 +96,7 @@ function controls(canvas, fields, send) {
 
 export function mountSimulation(
   body,
-  { app, win, session, tabId, canWrite, setSeat, saves, record, onPoint, fork, setFork = () => {} }
+  { app, win, session, tabId, canWrite, setSeat, saves, record, fork, setFork = () => {} }
 ) {
   const root = document.createElement('section');
   root.className = 'sim-view';
@@ -230,7 +230,6 @@ export function mountSimulation(
         if (gen !== generation) return;
         branch = next;
         savedTick = snap.tick;
-        onPoint();
         refreshButtons();
       })
       .catch(report)
@@ -383,7 +382,6 @@ export function mountSimulation(
     const head = w.points.at(-1)?.id ?? null;
     if (head !== branch.head) {
       branch = record(w);
-      onPoint();
     }
     if (epoch !== w.epoch) {
       epoch = w.epoch;
@@ -401,18 +399,6 @@ export function mountSimulation(
   return {
     update,
     flush: save,
-    machinePoint() {
-      if (!branch.head) return null;
-      const r = branch,
-        entry = r.entries.at(-1);
-      return {
-        entry,
-        count: r.entries.length,
-        app,
-        load: () => saves.load(r, entry, app),
-        fork: () => fork(r, r.entries.length - 1),
-      };
-    },
     destroy() {
       closed = true;
       cleanKeys();

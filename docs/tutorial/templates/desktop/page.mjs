@@ -2026,7 +2026,7 @@ const boot = async () => {
       session, pageId: configuration.pageId, tabId, shortWho, canWrite, isFocused: id => localFocusedId === id,
       procOf, jobFor, refreshFor, scrubberFor, previewProvisional, resolveConflict, simulateSubmission, processStorage,
     }));
-    gui = sharedGui({os,session,tabId,processStorage,allowOrdered:rebasing.enabled,canWrite,admin:()=>administrator,command:wmCommand,setSeat:args=>wmCommand('setSeat',args),refresh:()=>live.refresh(),
+    gui = sharedGui({os,session,tabId,processStorage,allowOrdered:rebasing.enabled,canWrite,setSeat:args=>wmCommand('setSeat',args),refresh:()=>live.refresh(),
       page:configuration.pageId || configuration.applicationId,
       resumeRecovery: record => localApps.resume(record),
       focus:win=>{if (localFocusedId!==win.id) focusAnyWindow(win);},

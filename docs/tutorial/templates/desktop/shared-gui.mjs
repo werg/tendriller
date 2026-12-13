@@ -17,13 +17,10 @@ export function sharedGui({
   session,
   tabId,
   canWrite,
-  admin,
-  command,
   refresh,
   setSeat,
   open,
   focus,
-  onPoint,
   page,
   resumeRecovery,
   processStorage,
@@ -228,7 +225,6 @@ export function sharedGui({
             setSeat,
             saves,
             record,
-            onPoint,
             fork,
             setFork,
           });
@@ -274,8 +270,7 @@ export function sharedGui({
         body,
         { app, saves, branch, refresh() {}, fork, setFork, shared: true, canWrite, recovery:() => recovery,
           tour: !head && opening?.tour },
-        () => focus(latest),
-        onPoint
+        () => focus(latest)
       );
       if (error) {
         status({ phase:recovery.phase, text:recovery.phase==='provisional'?
@@ -292,12 +287,9 @@ export function sharedGui({
         os,
         tabId,
         canWrite,
-        admin,
-        command,
         record,
         saves,
         opening,
-        onPoint,
         fork: (source) => launch({ id: win.appName, build: win.build, title: win.pkg.title }, false, source),
       });
       return {
