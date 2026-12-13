@@ -22,7 +22,6 @@ import { forkOrigin, keepFollowPlace, seedForkLog } from './log-forks.mjs';
 import { linkPageToHome } from './log-home-keyring.mjs';
 import { followHomeDelegation, followRosterDelegation, homeDelegationSource, rosterDelegationSource } from './log-home-delegation.mjs';
 import { syncCentralAccess } from './log-central-access.mjs';
-import { sealKeysToMembers } from './log-member-keys.mjs';
 import { retireInviteKeyrings } from './log-invite-keyring.mjs';
 import { pageNames } from './log-names.mjs';
 import { createIcePolicy, pageIceFetch } from './ice-policy.mjs';
@@ -347,8 +346,7 @@ export async function syncAgentRoles(app, agents, hosted = []) {
 /**
  * Keep account roles in step while the page runs (an admin's device does this): when a member's
  * account has no on-log role yet (a newly granted agent, or the owner of a page that was just
- * claimed), ask the host again (`refreshRoles`); when the member list changed, seal the page keys
- * to members that lack them (`sealKeysToMembers`). Returns a stop function.
+ * claimed), ask the host again (`refreshRoles`). Returns a stop function.
  */
 export function watchAccountRoles(app, refreshRoles, { delayMs = 2_000, onError = () => {} } = {}) {
   let timer = null, stopped = false;
@@ -360,18 +358,10 @@ export function watchAccountRoles(app, refreshRoles, { delayMs = 2_000, onError 
     for (const m of fresh) asked.add(m.accountId);
     return fresh.length > 0;
   };
-  // A changed member list: seal keys to whoever lacks them, without waiting for finality
-  let membersSeen = '';
-  const sealNew = async () => {
-    const seen = app.members().map(m => `${m.principalHex}:${m.wrapKey ?? ''}`).join(',');
-    if (seen === membersSeen || stopped) return;
-    membersSeen = seen;
-    await sealKeysToMembers(app);
-  };
   const schedule = () => {
     if (stopped || timer || !app.can('admin')) return;
     timer = setTimeout(() => {
-      void unroled().then(some => (some && !stopped ? refreshRoles() : undefined)).then(sealNew).catch(onError).finally(() => { timer = null; });
+      void unroled().then(some => (some && !stopped ? refreshRoles() : undefined)).catch(onError).finally(() => { timer = null; });
     }, delayMs);
     timer.unref?.();
   };
@@ -767,8 +757,6 @@ export async function openLogPage({
       await followHome();
       await syncCentralAccess(app, now.centralAccess).catch(() => null);
       await retireInviteKeyrings(app).catch(() => {});
-      // Members admitted here or elsewhere get their keys as soon as this device sees them
-      await sealKeysToMembers(app).catch(() => {});
     };
     return { app, ice, created, joined, identity, page, ...(restored ? { restored } : {}), bindTopics, refreshRoles, inviteEmail, names, ...(page.accountId ? { signIn } : {}) };
   } catch (error) {

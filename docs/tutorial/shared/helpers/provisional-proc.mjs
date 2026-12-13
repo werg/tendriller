@@ -1233,7 +1233,9 @@ export function createProvisionalProcController({
     void operationJournal.recover().catch(error => onError?.(error)).finally(() => {
       if (destroyed) return;
       emitStatus();
-      if (operationJournal.status().pending) recoveryTimer = setTimeout(pollRecovery, 1500);
+      // Pending input, and settled input the log may still revise until it is final
+      const journal = operationJournal.status();
+      if (journal.pending || journal.watching) recoveryTimer = setTimeout(pollRecovery, 1500);
     });
   }
   if (operationJournal) queueMicrotask(pollRecovery);

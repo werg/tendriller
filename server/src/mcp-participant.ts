@@ -592,7 +592,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
       const cursor = typeof params.cursor === 'string' && params.cursor ? string(params.cursor, 4096) : undefined;
       return hosted(async ({ app }) => {
         let page;
-        try { page = app.history({ ...(topics?.length ? { topics } : {}), limit, ...(cursor ? { cursor } : {}) }); }
+        try { page = app.history({ final: true, ...(topics?.length ? { topics } : {}), limit, ...(cursor ? { cursor } : {}) }); }
         catch (error) {
           if ((error as { code?: unknown }).code === 'HISTORY_CURSOR_INVALID') throw new HttpError(400, 'cursor_invalid', 'Pass the cursor a previous read_application_events returned.');
           throw error;
