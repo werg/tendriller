@@ -415,41 +415,6 @@ test('a quiet process waits for finality once without resending the signed input
   assert.equal(outbox.status().pending,0);
 });
 
-test('unsettled input asks for a sync each pass and settles as soon as its receipt is final', async () => {
-  const scope = 'room';
-  const task = await planProcOperation({scope,pid,id:'proc.fork-draw',updates:build('7'),
-    ordered:false,authorTimeMs:frozenNow,read:async()=>({proc:{step:0}})});
-  const gate = Promise.withResolvers(), sync = Promise.withResolvers();
-  let finalized = false, syncs = 0, inspections = 0;
-  const settled = [];
-  const ref = {
-    id:'signed-fork-draw',
-    inspect:async()=>{inspections++;return {applicationId:scope,operationId:task.id,opId:'signed-fork-draw',
-      finalized,materialized:{outcome:'accepted'}};},
-    async finalized() { await gate.promise; finalized=true; },
-  };
-  const outbox = createProcOutbox({scope,pid,storage:webStorage(),key,
-    submit:async()=>({outcome:'accepted'}),lookup:async()=>ref,
-    refresh:async()=>{syncs++;await sync.promise;},
-    onSettled:r=>settled.push(r.status)});
-  await outbox.send(task);
-  await outbox.recover();
-  await outbox.recover();
-  assert.equal(syncs,1,'one sync at a time');
-  sync.resolve();
-  await new Promise(resolve=>setImmediate(resolve));
-  await outbox.recover();
-  assert.equal(syncs,2,'a later pass that still sees provisional input asks again');
-  assert.deepEqual(settled,[]);
-  // The session reports finality: the journal settles without waiting for another pass.
-  const before = inspections;
-  gate.resolve();
-  for (let i = 0; i < 5 && !settled.length; i++) await new Promise(resolve=>setImmediate(resolve));
-  assert.deepEqual(settled,['accepted']);
-  assert.equal(inspections,before+1);
-  assert.equal(outbox.status().pending,0);
-});
-
 test('room controls follow process input admission while signals and forks stay with writers', async () => {
   const {roomProcessPermissions} = await import('../../docs/tutorial/shared/helpers/proc-operation.mjs');
   const writers = {compute:'writers',deliver:'writers',signal:'writers',fork:'writers'};
@@ -621,12 +586,10 @@ test('a write the session refuses locally after the topic moved waits for settle
   // Custody is established; the input is not reported as an unknown receipt.
   assert.equal(journal.status().unknown, false);
   assert.ok(!statuses.includes('Receipt unknown · retry delivery'));
-  // Input typed meanwhile is not signed ahead of the refused attempt. The
-  // journal settles a receipt as soon as it is final, so the replanned
-  // attempt may already be signed: always before the later input.
+  // Input typed meanwhile is not signed ahead of the refused attempt.
   ctrl.enqueue({ opKind: 'stdin', data: 'two\r', barrier: true });
   await new Promise(resolve => setTimeout(resolve, 50));
-  assert.ok(submitted.length === 1 || submitted[1] === submitted[0] + '.a1', 'later input waits for the replanned attempt');
+  assert.equal(submitted.length, 1);
   await ctrl.flush({ requireReceipt: true });
   const [original, , next] = submitted;
   assert.deepEqual(submitted, [original, original + '.a1', next]);
@@ -642,9 +605,7 @@ test('input refused because its own terminal changed is held for review, never r
   await until(() => journal.status().pending === 1);
   await peerWrite(pid, 'cd /\r');
   await sync();
-  // The refusal settles as soon as its receipt is final, without a flush.
-  await until(() => journal.status().pending === 0);
-  await assert.rejects(ctrl.flush({ requireReceipt: true }), /Resolve the pending process input/u);
+  await ctrl.flush({ requireReceipt: true });
   assert.equal(submitted.length, 1, 'a changed prompt is not signed again');
   assert.equal((await procOf(app, pid)).stdout, 'cd /\r');
   assert.equal(ctrl.getState().staleDraft, true);
