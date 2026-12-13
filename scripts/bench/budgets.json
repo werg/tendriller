@@ -332,5 +332,33 @@
       }
     },
     "note": "Counts from mesh-int-cost (integration b03d1ad7 dist, chronolog 771ba027, push-counting cost model e3758a6d, load 6-16), each the looser of that run and mesh-int (load 12-55); links-only entries from mesh-int. Counts are enforced; times only with --enforce-times. USD is modelled with Track R prices (active cost is mostly Durable Object duration)."
+  },
+  "desktop": {
+    "measuredOn": {
+      "gitHead": "b03d1ad7fe0f1dee4353bf452341d4211284ad6e",
+      "loadAverageAtStart": [
+        5.9,
+        9.6,
+        9.1
+      ]
+    },
+    "counts": {
+      "failedSamples": 0,
+      "local echo.hostRequests": 4,
+      "shared echo.hostRequests": 8,
+      "shared shell window.hostRequests": 3,
+      "shared app window.hostRequests": 11,
+      "warm reload.hostRequests": 182
+    },
+    "times": {
+      "cold load.desktop.interactive": 1201,
+      "sign in to shared.canWrite": 5889,
+      "local echo.roundTripMs": 1030,
+      "shared echo.roundTripMs": 1181,
+      "shared app window.ms": 1496,
+      "shared echo seen by peer.visibleMs": 1295,
+      "warm reload.desktop.session-ready": 14397
+    },
+    "note": "Written from desktop-int (integration b03d1ad7 dist, 3 devices, 5 commands each, load 5-10). Counts are medians at 1.5x and always enforced; times only with --enforce-times. A private shell echo should cost 0 host requests; its 2 (p90 12) are mesh rendezvous (sendSignal), see docs/PERFORMANCE_FINDINGS.md finding 7."
   }
 }
