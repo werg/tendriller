@@ -46,7 +46,7 @@ const USAGE = `Usage: npm run bench -- [options]
   --h1                browsers talk to the host over Miniflare's HTTP/1.1 directly (default: through an
                       HTTP/2 front, as to Cloudflare; HTTP/1.1's six connections per host distort load)
   --frames            proxy WebSockets and record host-to-client frames (cold-agent runs keep them)
-  --cpu-profile       save DevTools CPU profiles (page + workers) of the first cold and fresh-large run
+  --cpu-profile       save DevTools CPU profiles (page + workers) of the first cold, warm reload and fresh-large run
                       next to the result JSON, and print their top self-time functions
   --large-runs N      cold loads per large-page variant (desktop, phone; default --runs)
   --large-ops N, --large-notes N, --large-deletes N, --large-records N, --large-state-bytes N, --large-seed N
@@ -274,7 +274,8 @@ setInterval(() => {
         await warm.page.locator('#count[data-sync="current"][data-current="true"]').waitFor({ state: 'attached', timeout: 120_000 });
         log(`bench: warm reload ${index + 1}/${runs}`);
         await sleep(500);
-        loads.push(await measureLoad({ profile: warm.fresh, page: warm.page, reload: true, hostLog }));
+        loads.push(await measureLoad({ profile: warm.fresh, page: warm.page, reload: true, hostLog,
+          ...(profileDir && index === 0 ? { cpuProfile: join(profileDir, 'warm-reload') } : {}) }));
       }
       loadScenario('warm', loads);
     }
