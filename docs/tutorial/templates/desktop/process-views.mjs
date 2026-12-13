@@ -218,8 +218,11 @@ export function desktopProcessViews({
       invoke: request => llmServer.handleVirtualHttpRequest(request),
       notice: showHttpStatus,
       async submit(command, args, options) {
+        // The one finality wait in the desktop: a shared model call is a paid external request that
+        // must run once, and two tabs or peers may each fold their own claim first. Only the final
+        // claim decides who dispatches. The receipt shows from the local fold.
         const check = async op => {
-          const outcome = await op.materialized();
+          const outcome = await (command === 'claimVirtualHttp' && !win.isLocal ? op.finalized() : op.materialized());
           if (outcome.outcome !== 'accepted') throw Error(outcome.rejectionCode ?? 'Virtual HTTP operation refused.');
         };
         const prior = win.isLocal ? null : await session.operations.get(options.operationId);
