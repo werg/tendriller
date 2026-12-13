@@ -96,16 +96,17 @@ export async function prepareWorld({ root, directory, port, pages, log = console
     log('bench: register workspace agent');
     await tendril(['workspace', 'init', '--service', SERVICE, '--owner', 'owner@example.test', '--handle', 'bench']);
     const created = {};
-    // A page is a slug (a notes page, prepared browser-first) or { slug, template, access } (another
-    // template from this checkout's docs/tutorial/templates, e.g. the desktop, as its e2e test makes it).
+    // A page is a slug (a notes page, prepared browser-first) or { slug, template, browserFirst, access }
+    // (another template from this checkout's docs/tutorial/templates, e.g. the desktop).
     const specs = pages.map(value => typeof value === 'string' ? { slug: value, template: 'notes' } : value);
-    for (const { slug, template = 'notes', access = 'write' } of specs) {
+    for (const { slug, template = 'notes', access = 'write', browserFirst = template === 'notes' } of specs) {
       log(`bench: create, prepare and publish ${template} page ${slug}`);
       if (template !== 'notes') {
         for (const name of new Set([template, 'commons'])) await run('cp', ['-rT', join(root, 'docs/tutorial/templates', name), join(app, 'templates', name)]).catch(() => {});
       }
       const page = await setup(['new', slug, '--template', template, '--name', `Bench ${slug}`, '--icon', '📝', ...(template === 'notes' ? ['--agent-handle', `bench-${slug}`] : [])]);
-      await setup(template === 'notes' ? ['init', slug, '--browser-first'] : ['init', slug, '--access', access]);
+      // Browser-first: the owner's first browser creates the page's data (no agent program needed to admit it).
+      await setup(browserFirst ? ['init', slug, '--browser-first'] : ['init', slug, '--access', access]);
       const publication = await setup(['deploy', slug]);
       const record = await jsonFile(join(app, '.tendriller/pages', page.id, 'page.json'));
       created[slug] = { slug, id: page.id, template, page_url: record.page_url, open_url: record.open_url, publicationId: publication.publicationId };
