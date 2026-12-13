@@ -113,9 +113,9 @@ Optional hosted MCP access is opted in per page and OAuth grant on `/connections
 
 ## Verify facts and lifecycle
 
-Stored, coherent/revisable local materialization and settlement by the page's log service (`finalized()`) are different observations. Inspect/retry the retained original—never silently change its timestamp, signer, bytes or operation ID.
+Stored, coherent/revisable local materialization and finality (`finalized()`, once an anchor statement covers the write) are different observations. Inspect/retry the retained original—never silently change its timestamp, signer, bytes or operation ID.
 
-Verify desktop and 320px fresh profiles, owner sign-in admitted by the agent, offline graph save/CRUD/reload, second-device admission and Remove device, convergence, actual settlement by the log service (`finalized()`), late earlier DDL/state, denied SQL rights, keyboard/focus/Back/deep links, long content, unavailable optional features and cancellation. Keep before/after screenshots. A static preview or installed adapter is not qualification. Stop all browsers/native processes and live synchronization and new-device admission stop; saved local work does not require them. Report actual process lifetimes and exact untested boundaries. Production rollout is separate.
+Verify desktop and 320px fresh profiles, owner sign-in admitted by the agent, offline graph save/CRUD/reload, second-device admission and Remove device, convergence, actual finality (`finalized()`, without any normal flow waiting for it), late earlier DDL/state, denied SQL rights, keyboard/focus/Back/deep links, long content, unavailable optional features and cancellation. Keep before/after screenshots. A static preview or installed adapter is not qualification. Stop all browsers/native processes and live synchronization and new-device admission stop; saved local work does not require them. Report actual process lifetimes and exact untested boundaries. Production rollout is separate.
 
 ### Shared applications
 

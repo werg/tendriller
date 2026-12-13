@@ -174,7 +174,7 @@ await session.command('setPageConnectionKey', {
 ```
 Any admitted page member (including org-admitted guests) reads `K_conn` via `session.query('pageConnectionKeys', null)` and calls `conns.invoke(connectionId, kConn, ...)`.
 
-4. **Org admission rules** (Team plan or self-hosted) are the page log's `org_group_role` rules, which an administrator sets (`github-team:acme/eng` as `writer`, `google-domain:acme.com` as `reader`). No CLI command sets them; the host reads the rules the log has settled (`GET _tendril/groups` lists them with pending departures).
+4. **Org admission rules** (Team plan or self-hosted) are the page log's `org_group_role` rules, which an administrator sets (`github-team:acme/eng` as `writer`, `google-domain:acme.com` as `reader`). No CLI command sets them; the host reads the rules on the log (`GET _tendril/groups` lists them with pending departures).
 
 ---
 
@@ -208,7 +208,7 @@ Point the third-party provider's webhook URL at the returned `webhook_url` (`/ap
 
 - **Google Workspace (`google-domain:<domain>`):** Recorded automatically on Google sign-in from the verified `hd` claim whenever `email_verified === true` (consumer `gmail.com` / `googlemail.com` are rejected).
 - **GitHub Organizations & Teams (`github-org:<org>`, `github-team:<org>/<slug>`):** Incremental `read:org` scope is requested only when needed (`/auth/github?org_sync=1`, also linked as **Sync GitHub Orgs & Teams** on `/connections`). Sync follows paginated `/user/orgs` & `/user/teams` (up to 5 pages) with a 30-minute cache TTL.
-- **On-log group rules (`org_group_role`):** Org/team rules live only on the page's log. A current administrator writes them, so the host can never forge or widen rules; it only mirrors the rules it has seen settle (`onlog_group_rules`) to decide whom to attest. Group rules require the Team plan.
+- **On-log group rules (`org_group_role`):** Org/team rules live only on the page's log. A current administrator writes them, so the host can never forge or widen rules; it only mirrors the rules it has seen on the log (`onlog_group_rules`) to decide whom to attest. Group rules require the Team plan.
 - **Seamless admission:** When a verified group member opens the page's normal URL, the host automatically opens a guest session and signs their device attestation with `groups`: the account's verified groups that this page's signed policies name (group rules, branch `read.groups`), lowercase and sorted. The first online administrator browser or `tendril agent run` verifies it against the pinned genesis host key, admits the device with the role of the best matching rule, and wraps epoch keys automatically. The recorded attestation is also the only source of groups for branch `read.groups` ([Self-hosted source](SELF_HOSTED_SOURCE.md#4-published-branch-views-pbranch-participant-routing--branch-acls)).
 - **Seamless zero-trust offboarding:** When a user leaves a GitHub org/team (via `POST /api/webhooks/github-org` or re-sync) or Google Workspace domain:
   1. **Immediate host gate:** Revokes org-derived `page_sessions` and closes live WebSockets (`4001 Organization membership ended`).

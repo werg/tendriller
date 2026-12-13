@@ -61,8 +61,8 @@ existing assertions, then the selected faults run before native shutdown.
 
 - **offline** partitions the browser from application TCP port 8790 and takes it
   offline. The browser still saves a note (stored and accepted on this device,
-  not settled), and the agent cannot see it. Once restored, both devices sync
-  again and the offline note reaches the agent and is settled.
+  not final), and the agent cannot see it. Once restored, both devices sync
+  again and the offline note reaches the agent and becomes final.
 - **impaired** shapes the browser's traffic and requires the same work through it.
 - **freeze** freezes the page and requires it to sync again on resume.
 - **background** hides the page; a signal request still answers and the agent's
@@ -74,7 +74,7 @@ existing assertions, then the selected faults run before native shutdown.
 "Synced" means the agent reports a fresh sync with no error, the browser is ready
 to author, and a new agent note reaches the browser. Every supported profile then
 requires native and browser commands, remote materialized reads, exact retained
-operation IDs settled by the log service, real signal request/reply and encrypted
+operation IDs reported final, real signal request/reply and encrypted
 PNG sensor evidence, then reload and further application work. Work must reach
 the log service and add zero bytes to the old host relay. The PNG and native
 inference result are deterministic fixtures, not physical camera/model-provider

@@ -165,16 +165,17 @@ Build page views on `@tendriller/kit/ui/design` (guide: `docs/tutorial/shared/ui
 
 ## Data contract
 
-Every write is an immutable ML-DSA-65-signed fact. It is durable on the device and folded provisionally as soon as `submit`/`command` resolves; the page's log service then settles it, and every device folds it in settled order.
+Every write is an immutable ML-DSA-65-signed fact. It is durable on the device and folded, in authored order, as soon as `submit`/`command` resolves. Show it from there: peers see it as soon as it reaches them. No page flow waits for finality.
 
 ```js
 const op = await session.command('addTask', { id: 't1', title: 'Ship v2' }, { operationId });
 // Resolved: exact signed intent is durable locally, even offline.
-const current = await op.materialized(); // coherent, revisable local outcome
-const settled = await op.finalized(); // the outcome once the log service settled it
+const current = await op.materialized(); // the outcome to show; it can still be revised
 const inspection = await op.inspect();
-// inspection.stored / materialized / retained / finalized / excluded are independent facts.
+// inspection.status: provisional | accepted | final | refused (refused as `late`: write it again).
 ```
+
+Finality is an opt-in hook for specific transactions, such as a payment handed to an outside system, a unique name claim, an announced vote result or an exported certificate. Call `op.finalized()` there, and show the transaction as pending meanwhile. A write becomes final when the page log's signer anchors it: by default the page's host, minutes after its author time. Don't use finality in templates or examples ([the one labelled example](docs/APP_PATTERNS.md#finality-is-an-opt-in-hook), [Time and finality](docs/TIME_AND_FINALITY.md)).
 
 Preserve `operationId` across uncertain replies; `session.operations.retry(id)` retries the exact retained bytes and timestamp. Render coherent snapshots (`createLiveView` / `session.query`) plus separate local drafts (`createViewStore`). Late earlier operations can revise SQL outcomes, rows, and schema — invalidate and rederive rather than accumulating arrival events as UI truth.
 

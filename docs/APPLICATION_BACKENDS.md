@@ -80,7 +80,7 @@ The adapter derives SQL query availability from the session's materializer capab
 
 ## Outcomes and reads
 
-A `stored` operation retains its signed intent locally, with its operation ID, `opId` and author timestamp. A `materialized` operation records an accepted or rejected outcome, and rejection code at one revision. Rejected operations still keep their signed intent. A missing body, key or authority predecessor is a pending dependency, not a rejection. `finalized()` resolves when the log service has settled the write and the fold has applied it in settled order, and its outcome can differ from the provisional one. `retained()` always resolves to an empty list on the page log: peer retention receipts are not kept, and the service's settlement is what makes a write durable. The facts are independent.
+A `stored` operation retains its signed intent locally, with its operation ID, `opId` and author timestamp. A `materialized` operation records an accepted or rejected outcome, and rejection code at one revision. Rejected operations still keep their signed intent. A missing body, key or authority predecessor is a pending dependency, not a rejection. `finalized()` resolves with the outcome once an anchor statement from the log's settlement signers covers the write (or `rejected` with `late` if no signer took it within the window), and that outcome can differ from the provisional one. It is an [opt-in hook](APP_PATTERNS.md#finality-is-an-opt-in-hook) for genuine transactions; ordinary flows use `materialized()`. `retained()` always resolves to an empty list on the page log: anchor statements, not peer retention, make a write final. The facts are independent.
 
 A read view captures a `local` (or, with finality, `final`) view and a revision `{digest, stateRoot, historyDigest, view, orderLength}`. Read query results and events from that view, then release it. Query results arrive as `{applicationId, revision, value}`. Coalesced change notifications tell a consumer to capture another view; they are not a replay log. An event cursor is consumer delivery progress bound to its revision and must be committed atomically with the consumer's own work.
 
@@ -90,7 +90,7 @@ For a complete native `changes()` → `readView()` → retained `feed` query loo
 
 ## Host authority connection
 
-A page session reads and writes through the page's log service (`_tendril/log/<method>`; see [Authority records and signed publications](AUTHORITY_AND_PUBLICATIONS.md)). It verifies the service's settlement statements and the authority they carry itself, and code release uses the independent publisher flow: a device with the log's `bind` capability signs a `release` fact. Local authoring and materialization continue while the service is unreachable. Service availability affects only syncing, settlement (`finalized()`), enrollment and publication.
+A page session reads and writes through the page's log service (`_tendril/log/<method>`; see [Authority records and signed publications](AUTHORITY_AND_PUBLICATIONS.md)). It verifies each signed fact, the anchor statements of the log's settlement signers and the authority itself, and code release uses the independent publisher flow: a device with the log's `bind` capability signs a `release` fact. Local authoring and materialization continue while the service is unreachable. Service availability affects only syncing, finality (`finalized()`, when the host anchors), enrollment and publication.
 
 
 ## Owned participation

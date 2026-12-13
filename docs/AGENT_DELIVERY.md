@@ -22,7 +22,7 @@ It holds one hub connection to the host for every page's control traffic (setup 
 
 Report the program's PID/process manager, start command, retained state location and stop/resume behavior only when actually established. A detached child may die when the execution environment ends. Do not call it permanent, resident or resumable merely because an adapter is installed. Root locks protect one physical profile, not global data order.
 
-The page's log service settles every write; `operation.finalized()` resolves with the settled outcome. History admission schedules are not on the page log. An unreachable log service delays settlement, never local authoring or provisional reads.
+Every write orders by its signed author time and shows at once from the local fold; nothing in the agent's normal flow waits for finality. A write becomes final once an anchor statement from the log's settlement signers covers it ([time and finality](TIME_AND_FINALITY.md)); `operation.finalized()` is an opt-in hook for genuine transactions only. History admission schedules are not on the page log. An unreachable host or signer delays finality, never local authoring or provisional reads.
 
 The page owner, request worker and conversation receiver have separate lifetimes,
 even when they share a machine or signer. Bind `announceAgentPresence` and any
@@ -67,7 +67,7 @@ Provide the ready page link (`open_url`, else `page_url`) and concise evidence:
 - A real command acknowledged **stored locally**, then its coherent **materialized locally** result (revisable).
 - Offline graph acknowledgment, disconnect, offline CRUD and reload retaining identity/drafts/operations.
 - A second genuinely separate profile/device shown waiting, then admitted with a **New device signed in** notice on the first; both replicas converge from authenticated operations. Remove device stops it receiving new changes under the rotated key.
-- Authenticated peer retention evidence, separately from execution. Report a write as settled only once the log service settled it (`finalized()`); never report fake finality.
+- Authenticated peer retention evidence, separately from execution. Report a write as final only once `finalized()` says so; never report fake finality.
 - Late earlier state/schema/outcome revisions and preserved draft/focus/deep links.
 - Actual browser and agent-program/provider lifetimes, private-state resume path and explicit untested boundaries.
 - Agent receipt for the in-scope events: actual destination, live/scheduled/on-demand coverage, and a real event observed there (including the handled receipt or reply where supported). Say what remains pending, unavailable or opted out and how to finish or resume. An owner process, browser admission, and sync are not this evidence.

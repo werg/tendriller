@@ -9,7 +9,7 @@ The preview creates no signed operation and does not apply drive writes.
 
 The Desktop’s **High trust** preference allows one retry of plain printable text after a cursor move within a retained process incarnation. The whole batch must simulate successfully without a pending request, staged topic or filesystem write. The ordinary submission still checks the current process basis and read versions. A new cursor can change where text lands. Choose **Strict** to hold that input. Both policies hold prompts, Enter, control keys and signals on conflict.
 
-Every process and file write moves the `procs` and `vfs` topic versions that an input assumes. When settlement refuses an input only for that reason, Desktop plans the same input again under a new operation ID. It uses the original process basis, so the new plan is refused if this process changed meanwhile. Later input waits until that input is resent, and the process receives both in typing order. If the session refuses an input against its local pending order, Desktop waits for the settlement receipt before planning it again. The original write might still be accepted.
+Every process and file write moves the `procs` and `vfs` topic versions that an input assumes. When the folded outcome refuses an input only for that reason, Desktop plans the same input again under a new operation ID. It uses the original process basis, so the new plan is refused if this process changed meanwhile. Later input waits until that input is resent, and the process receives both in typing order. If the session refuses an input against its local pending order, Desktop waits for its folded outcome before planning it again. The original write might still be accepted.
 
 ## Terminal controls
 
@@ -57,6 +57,6 @@ assumptions before applying any input or drive write.
 Live previews expire and can be superseded. A preview dependent on a refused
 predecessor is discarded. Independent canvas operations can be probed as a
 smaller candidate batch, still with one continuation quantum. Provisional
-materialization and finalized settlement are separate observations. A receipt
-that rejects, conflicts or is excluded at settlement cannot authorize a replay
-of a dependent unsent attempt.
+materialization and finality are separate observations; Desktop acts on the
+local outcome and never waits for finality. An outcome that rejects, conflicts
+or is excluded cannot authorize a replay of a dependent unsent attempt.

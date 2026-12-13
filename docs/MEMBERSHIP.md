@@ -1,6 +1,6 @@
 # Membership, admission and key groups
 
-Cross-log maintained admission and Home links are described in [verified information sharing](INFORMATION_SHARING.md). A verified source condition supplies imported relations at a settled position; target Datalog policy supplies roles.
+Cross-log maintained admission and Home links are described in [verified information sharing](INFORMATION_SHARING.md). A verified source condition supplies imported relations at a final position; target Datalog policy supplies roles.
 
 In Chronolog, cryptographic membership, capabilities, invites, key groups, bindings, releases and routes are expressed in **one Datalog authority** (`@chronolog/datalog`, Biscuit-style surface syntax, specified in `DATALOG_SPEC.md`) over monotone sets and clock-stabilized registers. A page log keeps them as signed facts on its authority domain, which every device folds itself:
 
@@ -65,13 +65,13 @@ Chronolog and Tendriller are **pure post-quantum** — zero classical-only Ed255
 
 - **Algorithms:** Pure **FIPS 204 ML-DSA-65** signatures, **FIPS 203 ML-KEM-768** KEM/HPKE (`hpke-mlkem768-aes256gcm`), and **AES-256-GCM** (`hkdf-aes-256-gcm` per-op subkeys with group id bound in AEAD AAD). Unknown or classical-only suites are rejected (`box_suite_invalid`).
 - **Epoch lockboxes:** A page log seals each key group's epoch key to every member's ML-KEM-768 wrap key as a lockbox on the authority domain. Admitters seal every epoch they hold, so a device admitted after a rotation reads from the first fact. Key-Tagged TreeKEM distribution and the PQ-MLS suite are not used by page logs, and the per-group key policy (`minSuite`, `paddingBucketBytes`, `hideEnvelopeAuthor`) is not applied.
-- **Revocation, `minWriteEpoch` & honest offline-writer rewrap retry:** Removal at settled position `M` is final at `M`; the sequencer rejects later facts from the removed key at ingress, closes its sockets, and requires a rotation assertion. Affected groups whose keys are offline suspend writes under the exposed epoch via a signed `minWriteEpoch` until an authorized holder rotates them. When an **honest offline writer** reconnects with local edits encrypted under a superseded epoch, its client automatically fetches the new epoch key, **rewraps (re-encrypts)** the edits (re-binding any signed outer notice header), and re-submits them so offline work is never lost.
+- **Revocation, `minWriteEpoch` & honest offline-writer rewrap retry:** Removal takes effect at its place in the log's authored order and is final once an anchor statement covers it; later facts from the removed key are refused, the host closes its signal sockets, and a rotation assertion is required. Affected groups whose keys are offline suspend writes under the exposed epoch via a signed `minWriteEpoch` until an authorized holder rotates them. When an **honest offline writer** reconnects with local edits encrypted under a superseded epoch, its client automatically fetches the new epoch key, **rewraps (re-encrypts)** the edits (re-binding any signed outer notice header), and re-submits them so offline work is never lost.
 - **Epoch-rotation wakeup fallback & notifications:** Because Layer-2 opaque notification tags (`HMAC(notifyKey, selector)`) rotate on every group epoch change, every epoch rotation automatically emits a **Layer-1 content-free position wakeup** so sleeping Web Push clients and offline agents wake once, sync the new epoch key, and re-register their tags. Layer-2 tags ride in signed outer notice headers verified against the pinned notification view after decryption; confirmed `bad_notice` evidence revokes a sender's `notify` capability.
 - **`session.wipeSecrets()`** zeroes held keys on this device.
 
-## Settlement
+## Finality
 
-A page log's service is its sequencer: it sequences and settles every write, and every device folds in settled order. Committees and history admission schedules are not on the page log. See [CLI](tools/CLI.md).
+Every write on a page log orders by its signed author time (`(authorTime, factId)`), and every device folds in that order. A write is final once an anchor statement from the log's settlement signers covers it: the page's host by default, or its owner and admin devices on a page created with `finality: 'owners'` (see [time and finality](TIME_AND_FINALITY.md)). Committees and history admission schedules are not on the page log. See [CLI](tools/CLI.md).
 
 ## A-la-carte governance & sovereign 3-layer fuel / gas
 
@@ -102,13 +102,13 @@ organization group, the owner's devices) still join with their role.
   window: per guest key, per signed-in account, and for all guests together (defaults 30, 60 and 600
   facts a minute, 64 KiB a fact). The service refuses writes past them (`INGRESS_RATE_LIMITED`).
 - `tendril page ban <slug> <key-hex>|account:<id> [--lift]` (MCP `page_moderate`) stops a guest key or
-  a whole account from writing as a guest and from joining. A ban takes effect from the authority
-  position it settles at.
+  a whole account from writing as a guest and from joining. A ban takes effect from its place in the
+  authority domain's order.
 - `tendril page withdraw <slug> <fact-id>,…` (or `--by <key>|account:<id>`, every fact of an author) withdraws facts (spam, abuse): they never happened.
   Every device folds the page again without them, wherever they stood in history; the agent program
   (or any owner or admin device) publishes a checkpoint without them at its next sync, which readers
   that started from a checkpoint take; the service deletes their content (keeping only each entry's
-  place, so the history still verifies) and never sequences them again.
+  place, so the history still verifies) and never accepts them again.
 
 All of it is authority registers, so it changes over the page's life, and an optional quorum can gate it.
 

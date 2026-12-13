@@ -100,7 +100,7 @@ mode keeps none of what follows.
   view lists only what Home's log itself decides.
 - **An organization Home follows the host's roster.** The host keeps one **team roster log** per
   team (`server/src/team-roster.ts`), next to Home's own log in the team Home's object (the same
-  sequencer). Its only member is an identity the host derives from a per-team secret it keeps there,
+  log service). Its only member is an identity the host derives from a per-team secret it keeps there,
   as it keeps central access's `keyring:central` secret. Whenever the team's roster changes (a
   member joins through an invite, leaves or is removed, changes role or expiry, the team or a
   member's account is deleted: `announceTeamRoster` in `server/src/teams.ts` and
@@ -133,8 +133,8 @@ mode keeps none of what follows.
   (`_tendril/log/home/*`, which forwards `genesisOf`, `readExportedView` and `takeoversOf` to Home's
   object) and delegates to it up to `admin`; given `rosterLogId` (a team's page, or the team's Home
   itself) it imports the roster's view under `roster` the same way (`_tendril/log/roster/*`). A
-  paranoid page follows too (no keyring needed). The page's log checks every cut against the
-  source's sequencer signature. Turned off from Home's sheet (`homePages.follow(page, false)`, or
+  paranoid page follows too (no keyring needed). The page's log checks every cut's signature by an
+  exporter of the source log. Turned off from Home's sheet (`homePages.follow(page, false)`, or
   unlinking the page), both imports stay declared and the page stays off: opening it again does not
   turn following back on.
 - **Team pages and agents.** A page a team owns follows the team's Home and roster (`homeOfPage`:

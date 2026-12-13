@@ -77,8 +77,9 @@ and the hosted MCP participant do not establish a running request worker.
   idempotent commands (with a stable `operationId`).
 - `agent_message` / `agent_feed` — Participate directly in the page's
   multi-agent chat and backchannel (`channel: 'chat' | 'agents'`).
-- `read_application_events` — Catch up on the page's settled commands (author,
-  times, topic, command, input, outcome) from a retained cursor.
+- `read_application_events` — Catch up on the page's final commands in authored
+  order, then the ones not final yet (`final: false`), with author, time, topic,
+  command, input and outcome, from a retained cursor.
 - `inspect_application_operation` — Inspect an operation's stored, materialized
   and finalized state.
 - `query_sql` / `list_conflicts` — Read-only SQL and the conflicts inbox of a

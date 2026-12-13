@@ -57,9 +57,9 @@ permissions. A writable cache does not fix a failed download, checksum, or conne
 | SQL permission rejection | An `$admission` writer or administrator role (`ctx.can`, `chronolog_can()`) is not namespace/object/row authority. The authorized signer must submit an explicit normal permission transaction. Existing column/tool approvals do not expand automatically. |
 | Zero peers / discovery or RTC unavailable | Local Save still works after key/storage bootstrap. Inspect optional direct RTC/relay routing, account access and bounded budgets; do not require a native process or current global read. |
 | Optional agent/provider offline | Only its tools/inference dispatch are unavailable. Ordinary browser data edits continue. Preserve provider idempotency and original operation references. |
-| Finality unsupported | The default `open` history schedule deliberately has no finality. Display local revisable materialization and independent retention, not fake finalized status. |
-| Finalizer/quorum absent | Keep local authoring/provisional reads enabled. Configure/bring up actual authorized provider(s) and verified evidence; configuration alone is not availability. |
-| Closed-time exclusion | Preserve the original signed intent and show exclusion. Genuine unseen offline work behind a sealed frontier can be excluded; never silently retimestamp/resubmit. |
+| Not final yet | A write is final only once an anchor statement from the log's settlement signers covers it ([time and finality](TIME_AND_FINALITY.md)). Normal flows never wait for it: display local revisable materialization, not fake finalized status. |
+| Settlement signer absent | The page's host anchors by default; on a page created with `finality: 'owners'`, no anchors appear while no owner or admin device is online. Keep local authoring/provisional reads enabled. |
+| Refused as `late` | Preserve the original signed intent and show the refusal. Offline work that reached no settlement signer within the backdating window is refused as `late`; never silently retimestamp/resubmit. |
 
 ## Agent credential, grants and the agent program
 

@@ -422,7 +422,7 @@ Keep these observations distinct:
 | Stored command | The session retained the command's signed intent under its operation ID |
 | Materialized accepted command | The declared command was accepted in the current replay at that revision; an earlier operation can still revise it |
 | Retained coverage | Another peer reported the specific retained coverage; this is not finality |
-| Finalized | Present only when a finality policy is configured and its proof verifies |
+| Finalized | Present only once an anchor statement from the log's settlement signers covers the command |
 
 Neither analysis nor a materialized command is a general external-action transaction.
 The example is **credential-protected inference**, not a protected frontier

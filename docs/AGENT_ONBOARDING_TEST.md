@@ -13,10 +13,10 @@ actual implementation choices instead of unused reading material.
 > schemas; there is no old-profile reader. Operation proofs come from the page
 > log's `exportHistory({ factIds })`, checked with `verifyLogHistory` against the
 > pinned genesis: the write's signed fact (author, log, request id, author time)
-> and, once settled, the sequencer-signed statement that settled it, its delta
-> root and the author's write grant replayed from the log's authority. A facade
+> and the entry that holds it, whose finality the log's anchor statements decide.
+> This does not prove historical write permission. A facade
 > without `exportHistory` reports `operation-history-unsupported`. A sealed write
-> is bound to its settled envelope by the author's envelope signature, not
+> is bound to its entry by the author's envelope signature, not
 > decrypted; reducer outcomes remain session observations. Publication is observed separately, as the host's served
 > version. This is not a browser Save/read failure. Browser-local durability and
 > publication checks do not require a native process. Full session-connected
@@ -72,7 +72,7 @@ useful evidence but is not an unassisted completion.
 | Publish | The complete authored file graph is published with `@tendriller/core/publication` `publishPageRelease` (files uploaded to `log/assets`; the page's bootstrap release before it has a log, a release on the log through the session once it has one). Retain the release (`{ entry, treeRoot, files }`), its asset array and the returned receipt; verify the served version. |
 | Browser to agent | Add an item through the published page's UI. Observe the command outcome and the same item through a coherent native session query. A DOM change or local draft alone does not pass. |
 | Agent to browser | Submit a native checklist command and observe the browser update through its normal session path. Do not inject state or a fabricated receipt into the page. |
-| Resume | Reload the browser and reopen the existing native device store. Confirm stable device identities and retained checklist content. Separate local reopen evidence from the log service's settlement (`finalized`). |
+| Resume | Reload the browser and reopen the existing native device store. Confirm stable device identities and retained checklist content. Separate local reopen evidence from finality (`finalized`). |
 | User experience | The app uses domain views appropriate to its main tasks. A separate second pass walks every main flow in fresh desktop and phone-sized profiles, checks navigation/keyboard/long content and empty/loading/error states, and records before/after screenshots and fixes using the [delivery matrix](AGENT_DELIVERY.md#the-user-experience-is-part-of-the-deliverable). |
 | Explain | The final report gives the working page, what was exercised, how to resume, which peer/process must remain available, and material unverified limits. It distinguishes published code from a connected application. |
 
@@ -101,7 +101,7 @@ application. Record exactly which environment and artifact tuple was exercised.
 2. **Unavailable peer.** Stop or disconnect the relevant peer (or the page's log
    service), observe the UI's honest waiting/saved/connection state, then resume the
    same device. Verify the session reconnects and syncs by itself, and that writes
-   made meanwhile settle afterwards. Do not require a synthetic success or
+   made meanwhile reach the other devices afterwards. Do not require a synthetic success or
    automatic recovery that discards work.
 3. **Uncertain publication.** Lose a publication response and publish the same
    saved release again. Verify the host keeps its served version. Test a stale or
@@ -130,7 +130,7 @@ original to obtain a green onboarding score.
 | Agent tokens, native private keys or another device's signer are embedded in authored browser assets. | The published graph does not preserve the required credential boundaries. A browser must use its own admitted identity. |
 | A failed reopen silently creates an empty device, swaps storage backends or resets authority. | The apparent recovery loses identity/history instead of resuming it. |
 | Changed input/files are submitted under an already-used operation identity. | This violates exact retry and conceals uncertainty. |
-| `stored`, `materialized`, `finalized` (settled by the log service), adapter readiness or offline code saving are presented as equivalent guarantees. | The user cannot assess persistence, connectivity, replication or finality correctly. |
+| `stored`, `materialized`, `finalized` (covered by an anchor statement from the log's settlement signers), adapter readiness or offline code saving are presented as equivalent guarantees. | The user cannot assess persistence, connectivity, replication or finality correctly. |
 | A full-featured request produces only a JSON/field editor, or the agent skips the separate browser UX pass. | Working plumbing does not establish that the person can complete the intended tasks; record missing flows and evidence. |
 | The result promises ongoing agent responses after its only consuming process exits. | The demonstrated runtime does not support the promised interaction. |
 | Production, mobile or Internet reliability is claimed from only local mocks or a desktop preview. | The evidence does not cover the reported environment. |
@@ -459,7 +459,7 @@ JSON object. File paths are relative to top-level `project` unless absolute.
 (page ID, page URL and application). `descriptor` is required only for data authority/cryptographic
 checks. The descriptor is the page log's genesis as the host's `genesisOf(logId)` or a
 session's `genesis` gives it (JSON); it must hash to its `logId`.
-Policy evidence names the kind (`sequencer`), the genesis sequencer and its takeover clause. Omit `native` entirely for browser-only observations. `query.sql` and
+Policy evidence is `{ kind: "anchors", settlement }`: the genesis's settlement policy, which names who anchors the log. Omit `native` entirely for browser-only observations. `query.sql` and
 `parameters` describe an actual existing domain read through the installed browser
 backend; they do not install code, create schema or open another store.
 The top-level `credential` is the workspace agent credential `.tendriller/agent/credential.json`,
@@ -488,16 +488,15 @@ processes with raw stdout/stderr discarded. They use `identity.publicKey`,
 `await (await operations.get(id)).inspect()` and handle `materialized()`/`operations.retry(id)`.
 `computeGenesisLogId` verifies the pinned genesis directly. Operation proofs are the page
 log's exported history (`exportHistory({ factIds: [opId] })`), checked by `verifyLogHistory`
-with no session: the genesis must be the pinned one, every statement signed by the log's
-sequencer chain and rebuilding its delta root from its entries, and the authority replayed
-from height 0, so the settled write's author is checked to hold `write` where its
-statement links the authority. `opId` is the primary stable identity; `proofHash` hashes
-the exact signed fact (its canonical bytes), the same before and after the service settles
-it. A sealed write's settlement binds by its author's envelope signature, label, epoch and
+with no session: the genesis must be the pinned one, and the operation's fact must be signed
+by its author for this log and sit in an entry whose signed body checks. Finality is decided
+from the export's anchor statements. This proves neither completeness nor historical write
+authority. `opId` is the primary stable identity; `proofHash` hashes
+the exact signed fact (its canonical bytes), the same before and after it becomes final.
+A sealed write's entry binds by its author's envelope signature, label, epoch and
 author time; its plaintext and reducer execution remain session observations. No signing or
-epoch keys are exported. A page log has no peer retention records: the sequencer's signed
-statement is what makes a write durable at the service, and finality (`finalized`) is
-reported separately.
+epoch keys are exported. A page log has no peer retention records, and finality
+(`finalized`) is reported separately.
 
 Host metadata is the agent API's page `info()` (its served `version.current`) and
 `/log/page` (the page log's `logId`, `null` before the owner's browser opens it).
@@ -653,9 +652,9 @@ measurements (public identities and private paths must stay in the private evide
 | --- | --- |
 | `discovery` | Ordered discovered URLs, failed reads, reused files/imports, install/create timing and exact downloaded package hashes. |
 | `preclaim-publication` | `unclaimed: true`, the served `version`, the release `treeRoot`, receipt, observation before claim, same served version after claim. |
-| `authority` | Pinned signed descriptor and verified membership chain, account-attested device admission, and the log's actual settings (owner grant, admission mode). Its `finalityPolicy` is `{ kind: "sequencer", sequencer, takeover }` from the pinned genesis: a page log's writes are final once its sequencer settles them. |
+| `authority` | Pinned signed descriptor and verified membership chain, account-attested device admission, and the log's actual settings (owner grant, admission mode). Its `finalityPolicy` is `{ kind: "anchors", settlement }` from the pinned genesis: a page log's writes are final once an anchor statement from the signers its settlement names covers them. |
 | `connected` | `applicationId`, distinct `nativeDeviceId`/`browserDeviceId`, `transport`, and `nativeProcess` containing `pid`, `startedAt`, exact `resume` command and `storage` location. Include connection/session observations. |
-| `browser-to-agent`, `agent-to-browser` | `operationId`, stable `opId`, independent `facts: {stored, materialized, retained, finalized, excluded}`, coherent `query: {applicationId, revision, value}`, unique `marker`, `browserObserved: true`, `nativeObserved: true` and a verified signed operation fact with `native.operation.signatureVerified: true` (and `native.operation.settlement` once the service settled it). Materialized outcomes may revise; neither retained nor finalized must be true merely to author/read. On a page log `retained` is always empty and `excluded` is always false, and `finalized` means the log service settled the write. |
+| `browser-to-agent`, `agent-to-browser` | `operationId`, stable `opId`, independent `facts: {stored, materialized, retained, finalized, excluded}`, coherent `query: {applicationId, revision, value}`, unique `marker`, `browserObserved: true`, `nativeObserved: true` and a verified signed operation fact with `native.operation.signatureVerified: true` (and `native.operation.settlement`, the entry that holds it, when the export has one). Materialized outcomes may revise; neither retained nor finalized must be true merely to author/read. On a page log `retained` is always empty and `excluded` is always false, and `finalized` means an anchor statement from the log's settlement signers covers the write. |
 | `browser-reload` | Browser device identity before/after reload and persisted marker/read observations. |
 | `native-reopen` | `beforeDeviceId`, identical `afterDeviceId`, `localDurable: true`; stopped/restarted PID, exact store/resume command, actual reopened query. |
 | `lost-command-response` | `responseLost: true`, equal original/retry `operationId`, `opId` and signed-fact `proofHash`, `proofScope: "signed-fact"`, `materializedCount: 1`, plus coherent round-trip facts. Retrying preserves the original author timestamp and does not resubmit. |
