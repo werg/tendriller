@@ -9,4 +9,3 @@ export { desktopProcessViews } from './process-views.mjs';
 export { packageShelf, enablePackage } from './portable-apps.mjs';
 export { sharedGui } from './shared-gui.mjs';
 export { roomProcessPermissions, submitProcessWindow } from '@tendriller/kit/helpers/provisional-proc';
-export { shellObservation } from './process-experiments.mjs';

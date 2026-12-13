@@ -1,5 +1,4 @@
 import { planBuild, buildPackage, publicationPlan } from '@tendriller/kit/helpers/build-plan';
-import { joinTrials, joinEvidence } from '@tendriller/kit/helpers/interaction';
 import { stepValidation } from './step-program.mjs';
 import { executionPolicySource } from '@tendriller/kit/helpers/execution-provider';
 import { catalog } from './gui-catalog.mjs';
@@ -17,48 +16,6 @@ import { defineApplication, defineCommand, defineQuery } from '@chronolog/peer-s
 const wmProgramSource = `
 import { open as openImage } from 'chronolog:pages';
 import { sha256 } from 'chronolog:crypto';
-const joinTrials = (${joinTrials.toString()});
-const joinEvidence = (${joinEvidence.toString()});
-function experience(cur,w,point,rows) {
-  const descriptor=point.execution.descriptor, controls=point.action.display.buttons.length;
-  const scope={build:w.build,descriptor,controls};
-  const key=w.build+'@'+descriptor;
-  const old=cur.experience[key]??joinEvidence(scope);
-  if(!rows?.length)return old;
-  const next=joinEvidence(scope,old,{...old,rows});
-  if(JSON.stringify(old.rows)===JSON.stringify(next.rows))return old;
-  cur.experience[key]=next;
-  // Only invalidate open panels for this exact build and grant.
-  for(const win of Object.values(cur.windows)){
-    if(win.build===w.build && win.points?.at(-1)?.execution?.descriptor===descriptor)
-      cur.windows[win.id]={...win,experienceRevision:(win.experienceRevision??0)+1};
-  }
-  // Bound the hot index. Closed builds are evicted first.
-  const keys=Object.keys(cur.experience);
-  if(keys.length>64){
-    const live=new Set(Object.values(cur.windows).map(win=>win.build+'@'+win.points?.at(-1)?.execution?.descriptor));
-    delete cur.experience[keys.filter(k=>!live.has(k)).sort().at(-1)];
-  }
-  return next;
-}
-// Observe reversed paths already present on sibling branches. Comparing full
-// commands here avoids treating two taps at different coordinates as a swap.
-function learnPaths(cur,w,saved,rows){
-  const first=w.points.at(-2), second=w.points.at(-1);
-  if(!first || !second?.action?.command || second.parent!==first.id)return;
-  const same=(a,b)=>a?.length===3 && a.every((n,i)=>n===b[i]);
-  for(const other of Object.values(cur.windows)){
-    if(other.build!==w.build || !other.execution)continue;
-    for(let i=2;i<other.points.length;i++){
-      const end=other.points[i], mid=other.points[i-1], base=other.points[i-2];
-      if(base.digest!==first.digest || mid.parent!==base.id || end.parent!==mid.id ||
-         end.execution.descriptor!==saved.execution.descriptor ||
-         !same(mid.action.command,saved.action.command) || !same(end.action.command,second.action.command))continue;
-      rows.push([second.action.command[0],saved.action.command[0],end.digest===saved.digest?1:2,[]]);
-      break;
-    }
-  }
-}
 const publicationPlan = (${publicationPlan.toString()});
 const planBuild = (${planBuild.toString()});
 const buildPackage = (${buildPackage.toString()});
@@ -84,21 +41,17 @@ function normalize(state) {
     return {
       format: WM_FORMAT,
       nextOrder: 1,
-      demoLock: false,
       windows: {},
       apps: {}, packages: {},
       requests:{},builds: {},
-      trialRevision:0, trials:{}, experience:{},
     };
   }
   return {
     format: WM_FORMAT,
     nextOrder: Number.isSafeInteger(state.nextOrder) && state.nextOrder > 0 ? state.nextOrder : 1,
-    demoLock: Boolean(state.demoLock),
     windows: { ...(state.windows ?? {}) },
     apps: { ...(state.apps ?? {}) }, packages: { ...(state.packages ?? {}) },
     requests:{...state.requests},builds: { ...(state.builds ?? {}) },
-    trialRevision:state.trialRevision??0, trials:{...state.trials}, experience:{...state.experience},
   };
 }
 
@@ -200,9 +153,8 @@ const implementation = {
         delete cur.packages[name];
       } else {
         // Non-admin room participants may publish community packages with a checked build receipt into /shared/packages
-        // when demoLock is off (or update packages they own). Admin retains full authority.
+        // (or update packages they own). Admin retains full authority.
         if (!admin) {
-          if (cur.demoLock) return { ok: false, code: 'wm:demo_locked' };
           if (!derivation || prefix !== '/shared/packages') return { ok: false, code: 'wm:admin_only' };
           if (prior && prior.owner !== who) return { ok: false, code: 'wm:package_owner' };
         }
@@ -222,7 +174,6 @@ const implementation = {
       return { ok: true, state: cur };
     }
     if(input.action==='recordBuild'){
-      if(cur.demoLock && !admin)return {ok:false,code:'wm:demo_locked'};
       const proof=derivedResult(ctx,tx);
       if(!proof)return {ok:false,code:'wm:missing_build'};
       const {os,row}=proof;
@@ -270,20 +221,6 @@ const implementation = {
       return { ok: true, state: cur };
     }
 
-    if (input.action === 'setDemoLock') {
-      if (!admin) return { ok: false, code: 'wm:admin_only' };
-      cur.demoLock = Boolean(input.lockLiveApp ?? input.locked);
-      return { ok: true, state: cur };
-    }
-
-    if (input.action === 'resetDemo') {
-      if (!admin) return { ok: false, code: 'wm:admin_only' };
-      for (const [id, w] of Object.entries(cur.windows)) {
-        if (!w.pinned) delete cur.windows[id];
-      }
-      return { ok: true, state: cur };
-    }
-
     if (input.action === 'setSeat') {
       const w = cur.windows[input.id];
       const slot = input.slot;
@@ -306,46 +243,6 @@ const implementation = {
       return {ok:true,state:cur};
     }
 
-    if(input.action==='recordTrial'){
-      if(!admin && !ctx.can('writer',tx.author))return {ok:false,code:'wm:writer_only'};
-      const w=cur.windows[input.id];
-      if(!w || w.pkg)return {ok:false,code:'wm:missing_window'};
-      if(w.kind==='gui'){
-        const point=w.points.find(p=>p.id===input.point);
-        if(!point || point.author!==who || w.build!==input.build)
-          return {ok:false,code:'wm:invalid_trial_origin'};
-      }else{
-        const proc=ctx.topic('procs')?.procs?.[w.pid];
-        if(!proc?.descriptorRef || proc.descriptorRef!==input.build || !input.point ||
-           !proc.stepHistory?.some(p=>p.checkpointRoot===input.point))
-          return {ok:false,code:'wm:invalid_trial_origin'};
-      }
-      const key='trial.'+input.build;
-      const previous=cur.trials[key]??[];
-      let rows;
-      try { rows=joinTrials(previous,[input.row]); }
-      catch {return {ok:false,code:'wm:invalid_trial'}}
-      if(JSON.stringify(rows)!==JSON.stringify(previous)){
-        // The serialized fold supplies a deterministic eviction order.
-        if(!cur.trials[key] && Object.keys(cur.trials).length>=64)
-          delete cur.trials[Object.keys(cur.trials).sort()[0]];
-        cur.trials[key]=rows;
-        cur.trialRevision++;
-      }
-      return {ok:true,state:cur};
-    }
-    if(input.action==='learn'){
-      if(!admin && !ctx.can('writer',tx.author))return {ok:false,code:'wm:writer_only'};
-      const w=cur.windows[input.id], index=w?.points?.findIndex(p=>p.id===input.point);
-      if(!w?.execution || !(index>=2))return {ok:false,code:'wm:missing_pair'};
-      const [base,a,b]=w.points.slice(index-2,index+1);
-      if(a.parent!==base.id || b.parent!==a.id || b.execution.descriptor!==input.descriptor ||
-         w.build!==input.build || ![1,2].includes(input.outcome))
-        return {ok:false,code:'wm:invalid_pair'};
-      try {experience(cur,w,b,[[a.action.command[0],b.action.command[0],input.outcome,input.path]])}
-      catch {return {ok:false,code:'wm:invalid_evidence'}}
-      return {ok:true,state:cur};
-    }
     if (input.action === 'commitStep') {
       const w=cur.windows[input.id];
       if(!w?.execution || tx.updateIndex!==1 || tx.updates[0].topic!=='runs')
@@ -360,14 +257,7 @@ const implementation = {
       const saved={id:tx.opId,parent:m.base,time:at,author:who,label,path:'/',size:r.size,length:r.size,digest:r.digest,
         execution:{...r,epoch:m.epoch,client:m.client,request:m.request},
         action:{display:m.display,command:m.args,...(m.rebasedFrom && {rebasedFrom:m.rebasedFrom}),summary:label,scope:'WASI derivation',verdict:'saved'}};
-      const rows=[];
-      if(m.rebasedFrom){
-        const index=w.points.findIndex(p=>p.id===m.rebasedFrom);
-        for(const p of w.points.slice(index+1))rows.push([p.action.command[0],action,1,[]]);
-      }
-      learnPaths(cur,w,saved,rows);
-      if(rows.length)experience(cur,w,saved,rows);
-      cur.windows[w.id]={...cur.windows[w.id],execution:{...w.execution,pending:null},points:[...w.points.slice(-47),saved],updatedAtMs:at};
+      cur.windows[w.id]={...w,execution:{...w.execution,pending:null},points:[...w.points.slice(-47),saved],updatedAtMs:at};
       return {ok:true,state:cur};
     }
     if (input.action === 'saveGui') {
@@ -469,11 +359,6 @@ const implementation = {
 
   query(state,req) {
     const cur = normalize(state);
-    if(req?.query==='trials')return cur.trials['trial.'+req.build]??[];
-    if(req?.query==='experience'){
-      const w=cur.windows[req.id], point=w?.points?.at(-1);
-      return w?.execution && point ? experience(cur,w,point) : null;
-    }
     if(req?.query==='image'){
       const point=cur.windows[req.id]?.points?.find(p=>p.id===req.point);
       if(!point?.execution?.root)return null;
@@ -484,8 +369,6 @@ const implementation = {
     const buildList = Object.values(cur.builds).sort((a, b) => (b.createdAtMs ?? 0) - (a.createdAtMs ?? 0));
     return {
       format: cur.format,
-      trialRevision:cur.trialRevision,
-      demoLock: cur.demoLock,
       windows: cur.windows,
       list,
       apps: cur.apps, packages:cur.packages,
@@ -520,12 +403,8 @@ export const definition = defineApplication({
     setProvider: defineCommand({ description: 'Offer, accept or release an execution provider.', input: anyObj, topic: 'wm', command: 'setProvider' }),
     requestExecution: defineCommand({ description: 'Request one action at the current execution head.', input: anyObj, topic: 'wm', command: 'requestExecution' }),
     registerApp: defineCommand({ description: 'Register a pre-compiled proc-tree Wasm app descriptor (admin only).', input: anyObj, topic: 'wm', command: 'registerApp' }),
-    setDemoLock: defineCommand({ description: 'Toggle public-demo lock protecting live app promotion and /shared/app writes (admin only).', input: anyObj, topic: 'wm', command: 'setDemoLock' }),
-    resetDemo: defineCommand({ description: 'Close non-pinned shared windows (admin only).', input: anyObj, topic: 'wm', command: 'resetDemo' }),
     openWindow: defineCommand({ description: 'Open a shared multiplayer window in the workspace.', input: anyObj, topic: 'wm', command: 'openWindow' }),
     setSeat: defineCommand({ description: 'Claim or release a control slot at the expected session epoch.', input: anyObj, topic: 'wm', command: 'setSeat' }),
-    recordTrial: defineCommand({description:'Record a bounded observation at a retained process checkpoint.',input:anyObj,topic:'wm',command:'recordTrial'}),
-    learn: defineCommand({description:'Report an advisory comparison of two committed actions.',input:anyObj,topic:'wm',command:'learn'}),
     commitStep: defineCommand({description:'Advance a window from the current signed derivation.',input:anyObj,topic:'wm',command:'commitStep'}),
     saveGui: defineCommand({ description: 'Append a shared application checkpoint at the expected parent.', input: anyObj, topic: 'wm', command: 'saveGui' }),
     closeWindow: defineCommand({ description: 'Close a shared window.', input: anyObj, topic: 'wm', command: 'closeWindow' }),
@@ -534,8 +413,6 @@ export const definition = defineApplication({
     vfsDelete: defineCommand({ description: 'Delete a file or directory in the shared VFS.', input: anyObj, topic: 'vfs', command: 'delete' }),
   },
   queries: {
-    trials: defineQuery({description:'Read the operation classes observed for a build.',input:anyObj,topic:'wm',query:'trials'}),
-    experience: defineQuery({description:'Read bounded control observations for this build and grant.',input:anyObj,topic:'wm',query:'experience'}),
     image: defineQuery({description:'Read the exact bytes of a derived checkpoint.',input:anyObj,topic:'wm',query:'image'}),
     wm: defineQuery({ description: 'All shared windows and registered Wasm apps.', input: { anyOf: [{ type: 'null' }, anyObj] }, topic: 'wm', query: 'wm' }),
     vfsRead: defineQuery({ description: 'Read a range of bytes/text from the shared VFS.', input: anyObj, topic: 'vfs', query: 'readRange' }),
@@ -585,7 +462,6 @@ const desktopDrivePolicy = Object.freeze({
   accountsTopic: 'os/desktop',
   homePrefix: '/home',
   adminPaths: ['/system'],
-  lockedPaths: [{ prefix: '/shared/app', topic: 'wm', flag: 'demoLock' }],
   maxFileBytes: 256 * 1024,
 });
 

@@ -1,5 +1,4 @@
 import { intervening } from './rebase.mjs';
-import { interactionLearner } from '@tendriller/kit/helpers/interaction';
 import { executionPolicySource } from '@tendriller/kit/helpers/execution-provider';
 import { derivedCommandSource, submitDerivedCommand } from '@tendriller/kit/helpers/derived-command';
 export function validStep(previous,args) {
@@ -102,8 +101,8 @@ export async function submitStep(session, win, client, args, {
   }
   const { id, build, execution:{epoch} } = win;
   if (allowOrdered()) {
-    // Use the ordinary signed step. A probe would falsely teach the room
-    // that the orders commute. No speculation or extra engine runs required.
+    // Use the ordinary signed step. Ordered mode accepts that the order may
+    // change the result, so no comparison or extra engine run is required.
     let next;
     try {
       const view=await session.readView();
@@ -136,43 +135,4 @@ export async function submitStep(session, win, client, args, {
     return { ...report, applied:false, unavailable:error.refusal };
   }
   return { ...report, applied:true };
-}
-
-// Both browser and headless providers drive this from their existing view
-// subscription. Readers and other tabs never repeat the executor's work.
-export function stepLearning({ session, client, author, compare, onError, live = () => true }) {
-  async function share(id, result) {
-    if (!result.novel || !live()) return false;
-    const { build, descriptor, rows } = result.learned;
-    const [, ,outcome,path] = rows[0];
-    const args = { id, point:result.head, build, descriptor, outcome, path };
-    const digest = await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(args)));
-    const operationId = 'learn.' + Array.from(new Uint8Array(digest),n=>n.toString(16).padStart(2,'0')).join('');
-    if (!live() || closed) return false;
-    const op = await session.submit({domain:'os',operationId,
-      updates:[{topic:'wm',command:'learn',input:{command:'learn',arguments:args}}]});
-    const receipt = await op.finalized();
-    if (receipt.outcome !== 'accepted') throw Error(receipt.rejectionCode || 'Comparison refused.');
-    return true;
-  }
-  let closed = false;
-  const lane = interactionLearner({
-    inspect:job => live() ? compare(job.input) : null,
-    publish:(job,result) => share(job.input.id,result),
-    onError,
-  });
-  return {
-    update(win) {
-      if (closed || !live() || win.points.length < 3) return;
-      const [base,a,b] = win.points.slice(-3);
-      if (b.execution?.client !== client || b.execution.author !== author ||
-          b.action?.rebasedFrom || !a.action?.command || !b.action?.command ||
-          a.parent !== base.id || b.parent !== a.id) return;
-      const pair = [a.action.command[0],b.action.command[0]].sort((x,y)=>x-y);
-      lane.observe({id:b.id,key:JSON.stringify([win.build,b.execution.descriptor,pair]),
-        input:{id:win.id,build:win.build,base:base.id,head:b.id,epoch:win.execution.epoch,sample:true}});
-    },
-    share, flush:lane.flush,
-    close() { closed = true; lane.close(); },
-  };
 }

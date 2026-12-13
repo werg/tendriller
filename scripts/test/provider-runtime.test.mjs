@@ -79,28 +79,3 @@ test('publisher bundle receipts bind bytes, omit timestamps and reserve their ow
   assert.deepEqual(await bundleReceipt([b, a], options), receipt);
   await assert.rejects(bundleReceipt([{ ...a, path: 'tendriller-build.json' }], options), /reserved/);
 });
-
-test('wake observations compare only an adjacent retained, effect-free continuation once per scope',async()=>{
-  const {wakeObserver}=await import('../../docs/tutorial/shared/helpers/process-scheduler.mjs');
-  const base={step:2,checkpointRoot:'before'}, after={step:3,checkpointRoot:'after',timeMs:45,ramRoot:'ram',frame:{count:1},stdout:'ok'};
-  const proc={...base,pid:'daemon',descriptorRef:'guest',incarnation:4,status:'waiting',
-    pendingContinuation:{stepId:'second',incarnation:4,checkpointRoot:'before'},nextDeadlineMs:45};
-  const {args}=processWake(proc,45);
-  const submission={updates:[{input:{arguments:args}}],operationId:'same',authorTimeMs:45};
-  const next={...proc,...after,stepHistory:[base,after]};
-  const results=[];
-  let calls=0;
-  const observe=wakeObserver({simulate:async(scope,input)=>{
-    assert.deepEqual(input,submission);
-    calls++;
-    return {outcomes:[{outcome:'accepted'}],states:{procs:{procs:{daemon:next},staged:scope==='effects'?{topics:{write:true}}:null}}};
-  },onResult:r=>results.push(r)});
-  assert.equal(observe({...proc,incarnation:5},submission,'shared'),undefined);
-  await observe(proc,submission,'shared')(next);
-  assert.equal(observe(proc,submission,'shared'),undefined);
-  await observe(proc,submission,'private')({...next,stepHistory:[base,{...after,stdout:'oops'}]});
-  await observe(proc,submission,'effects')(next);
-  await observe(proc,submission,'stale')({...next,incarnation:5});
-  assert.equal(calls,4);
-  assert.deepEqual(results.map(r=>r.outcome),['replayed','different']);
-});

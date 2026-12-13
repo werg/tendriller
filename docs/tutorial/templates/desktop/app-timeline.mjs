@@ -115,11 +115,6 @@ export function mountLocalApp(body, win, focus, onPoint = () => {}) {
     const next = result.saved ?? result;
     if (next.head !== branch.head && !disposed) {
       check(next,next.entries.at(-1));
-      if (win.lab && next.entries.length >= 3) {
-        void import('./gui-experiments.mjs').then(({inspectGuiPair}) => {
-          if (!disposed) inspectGuiPair({lab:win.lab,app,branch:next,saves,stage,validate:validateCheckpoint});
-        }).catch(error => win.lab.note('Replay check unavailable · ' + error.message));
-      }
     }
     branch = next;
     selected = next.entries.length - 1;

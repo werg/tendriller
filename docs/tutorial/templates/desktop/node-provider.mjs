@@ -1,6 +1,5 @@
 import { executionDriver } from '@tendriller/kit/helpers/execution-provider';
-import { stepExperiments } from './step-grants.mjs';
-import { submitStep, stepLearning } from './step-program.mjs';
+import { submitStep } from './step-program.mjs';
 
 export async function offerNodeProvider({ session, id, build, onError = console.error }) {
   const client = crypto.randomUUID();
@@ -22,8 +21,6 @@ export async function offerNodeProvider({ session, id, build, onError = console.
     const result = await op.finalized();
     if (result.outcome !== 'accepted') throw Error(result.rejectionCode || 'Provider refused.');
   }
-  const learning = stepLearning({ session, client, author:session.publicKeyHex,
-    compare:stepExperiments(session), onError, live:()=>active });
   const driver = executionDriver({
     mine,
     onError,
@@ -48,7 +45,6 @@ export async function offerNodeProvider({ session, id, build, onError = console.
           stop();
           return;
         }
-        learning.update(current);
         driver.update(current, current.points.at(-1)?.id ?? null, true);
       }
     } catch (e) {
@@ -60,7 +56,6 @@ export async function offerNodeProvider({ session, id, build, onError = console.
   const unsubscribe = session.onChange(() => void scan());
   function stop() {
     active = false;
-    learning.close();
     driver.close();
     unsubscribe();
   }
@@ -75,7 +70,6 @@ export async function offerNodeProvider({ session, id, build, onError = console.
   return {
     client,
     scan,
-    flush: learning.flush,
     async close() {
       if (!active) return;
       stop();
