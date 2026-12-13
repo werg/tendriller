@@ -4,7 +4,8 @@
 // opened by fresh owner devices. Measures what a desktop user waits for:
 //
 //   load      the desktop's own marks (desktop.shell-visible, desktop.interactive,
-//             desktop.session-ready) on a cold device, and again on a warm reload
+//             desktop.session-ready) on a cold device, and again on a warm reload; `canWrite`: when
+//             the shared launchers enabled (this device admitted and holding keys)
 //   window    launcher click -> window frame, and -> terminal ready (.xterm), for the private
 //             shell (local, no log write) and the shared shell (a process + window on the log:
 //             submitProcessWindow, which today waits for finality: see finality-guard.mjs)
@@ -37,7 +38,7 @@ const measured = resolve(values.root ?? root);
 const outPath = resolve(values.out ?? join(root, 'test-results/bench', `desktop-os-${new Date().toISOString().replace(/[:.]/g, '-')}.json`));
 const log = message => console.log(`[${new Date().toISOString().slice(11, 23)}] ${message}`);
 const round = value => Number.isFinite(value) ? Math.round(value * 10) / 10 : null;
-const MARKS = ['desktop.shell-visible', 'desktop.interactive', 'desktop.session-ready'];
+const MARKS = ['desktop.shell-visible', 'desktop.interactive', 'desktop.session-ready', 'canWrite'];
 const dispatcher = createLocalDispatcher();
 setGlobalDispatcher(dispatcher);
 
@@ -45,7 +46,7 @@ async function drawer(page, selector) {
   if (!(await page.locator('#sidebar').isVisible())) await page.locator('#dock-toggle').click();
   return page.locator(selector);
 }
-const desktopMarks = page => page.evaluate(names => Object.fromEntries(names.map(name => [name, performance.getEntriesByName(name)[0]?.startTime ?? null])), MARKS);
+const desktopMarks = page => page.evaluate(names => Object.fromEntries(names.filter(name => name.startsWith('desktop.')).map(name => [name, performance.getEntriesByName(name)[0]?.startTime ?? null])), MARKS);
 const waitMark = (page, name, timeout) => page.waitForFunction(name => performance.getEntriesByName(name).length > 0, name, { timeout, polling: 50 });
 
 const result = {
@@ -99,7 +100,9 @@ try {
       await page.goto(page0.page_url, { waitUntil: 'commit', timeout: 120_000 });
       await waitMark(page, 'desktop.interactive', 180_000);
       await waitMark(page, 'desktop.session-ready', 180_000).catch(() => {});
-      return { marks: await desktopMarks(page) };
+      // The shared launchers enable once this device can write (admitted, keys held).
+      await page.waitForFunction(() => document.getElementById('open-shared-shell')?.disabled === false, null, { timeout: 240_000, polling: 50 });
+      return { marks: { ...await desktopMarks(page), canWrite: await page.evaluate(() => performance.now()) } };
     });
     run.samples.push(load);
     // Private shell: a local window, nothing on the log.

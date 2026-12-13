@@ -308,3 +308,52 @@ time before clicking and the first verified shared view are separate
 measurements. The app budget applies to a prepared app, not any installed
 program or a first Wasm compilation. Other browsers can reuse a verified
 document even if they lack state-preserving iframe moves.
+
+## Peer mesh, server cost and the finality guard
+
+`npm run bench:mesh` (`mesh.mjs`) opens N real browser members of one notes page (each a fresh
+profile, admitted by the online owner tab) on the same isolated host, for each member count in
+`--members` (default `2,6,12`; members accumulate between sizes):
+
+| Result field | What it is |
+|---|---|
+| `join.canAuthorMs`, `join.firstLinkMs` | per joiner: navigation to authoring enabled, and to its first direct link (`tendril.transport.status()`) |
+| `formation` | after the last joiner can author: until every member holds `min(8, N-1)` links (Chronolog's ring), links per member, members short |
+| `write` | a member writes (`backend.submit`); time until every other member renders it, host requests per write, pulls per write per receiver |
+| `writeLinksOnly` | the same with every `pullAfter` failing at the host: a write reaches others only over links (a server-only build misses them all) |
+| `signal` | a group signal (`tendril.signals`, cursor-like) to every member, and how it came (`via: peer / relay`) |
+| `presence` | a presence section set on one member, visible in the others' `presence.entries()` |
+| `idle`, `active` | server cost per page-minute (`cost-model.mjs`): with all members idle, then each writing a note and sending a signal once a minute |
+
+The cost model prices what the front Worker saw with Cloudflare's list prices (the same as
+Chronolog's `log-server-load.test.ts`): every request is a Worker request; one whose
+`Server-Timing` names the page object (`object`/`do`), and every WebSocket upgrade, is a Durable
+Object request; each client-to-host socket message wakes the object and bills 1/20 of a request.
+Awake time is modelled (Miniflare never hibernates): the object sleeps 10 s after its last event,
+`wakeups` counts events that found it asleep. R2, D1 and alarms are not visible here.
+
+`--no-links` removes `RTCPeerConnection` from every member tab (no link can form; same build).
+`--block REGEX` fails matching host requests throughout (e.g. a notary or finality route) and
+`--write-block REGEX` only while the writes are measured. The bench reads presence and link
+counters through the session the page registers with `tendril.transport.install` (it defines a
+copy of the frozen `window.tendril` with that one method wrapped); the links' fact counters read
+through the tab's port stayed 0 even when links delivered every write, so they are recorded but
+not used.
+
+`npm run bench:desktop-os` (`desktop-os.mjs`) publishes the desktop template in the same kind of
+world and measures, per fresh owner device: the desktop's marks (`desktop.shell-visible`,
+`desktop.interactive`, `desktop.session-ready`) and when the shared launchers enable (`canWrite`),
+the private and the shared shell's window and `echo` round trips, a second device seeing the shared
+shell's output, and a warm reload, each with the host requests it caused.
+
+`npm run bench:finality` (`finality-guard.mjs`) lists every `.finalized(` call in shipped code
+(session, runtime, contract, CLI, templates). Each must be in `budgets.json` `finalityWaits` as
+`opt-in` (the flow asked for finality, with the reason) or `debt` (a normal flow that still waits;
+`maxDebt` may only go down). `bench:gate` runs it on every result's measured checkout, and gates a
+mesh result against `budgets.mesh` (counts always; times with `--enforce-times`):
+
+```sh
+npm run bench:mesh -- --members 2,6,12 --idle-minutes 3 --active-minutes 3
+npm run bench:gate -- --result test-results/bench/mesh-<stamp>.json
+npm run bench:gate -- --result <mesh.json> --write-budgets   # refresh budgets.mesh from a baseline
+```
