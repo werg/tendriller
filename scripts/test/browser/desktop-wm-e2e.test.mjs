@@ -251,7 +251,7 @@ const scenarioName = [
   [chatTest, 'Desktop room, two peers and reviewed assistant files'],
   [studio, 'Desktop studios, shared edits and private history'],
   [reconcileGui, 'Desktop GUI reconciliation and durable conflict recovery'],
-  [packageFile, 'Desktop package installation, delegation and recovery'],
+  [packageFile, 'Desktop package installation, own-browser steps and recovery'],
   [coop, 'Desktop WM E2E co-op, admission, replay and disconnect'],
   [true, 'Desktop WM E2E local shell, multiplayer TUI and Canvas, fork and Oxc builder'],
 ].find(([enabled]) => enabled)[1];
@@ -1096,26 +1096,19 @@ async function checkPackage(a,b) {
     const first=await digest(a);
     console.log('Cold launch',first);
     assert.ok((await launch(a).boundingBox()).width>80);
-    await control(a,'offer').click();
-
-    await control(a,'release').waitFor();
-    await control(b,'accept').click();
-    await a.waitForFunction(()=>document.querySelector('.portable-view').dataset.provider==='self');
-    const before=await view(b).getAttribute('data-executor');
+    // Each browser runs its own input. The room has no provider to hand it to.
+    assert.equal(await control(a,'offer').count(),0);
     await control(b,'action-0').click();
     for(const t of [a,b])await t.waitForFunction(d=>document.querySelector('.portable-view').dataset.digest!==d,first);
-    assert.notEqual(await view(b).getAttribute('data-executor'),before);
-    assert.equal(await view(b).getAttribute('data-executor'),await a.evaluate(()=>window.fixtureKey));
+    assert.equal(await view(a).getAttribute('data-executor'),await b.evaluate(()=>window.fixtureKey));
     assert.match(await view(b).innerText(),/Wasm ops/);
     assert.equal(await digest(a),await digest(b));
     const zoomed=await digest(a);
-    console.log('Provider OK');
-    await control(b,'verify').click();
-    await view(b).getByText(/state and pixels match/).waitFor();
-    assert.match(await view(b).innerText(),/fuel matches/);
+    console.log('Own-browser execution OK');
+    await control(a,'verify').click();
+    await view(a).getByText(/state and pixels match/).waitFor();
+    assert.match(await view(a).innerText(),/fuel matches/);
     console.log('Independent verified replay OK');
-    await control(b,'release').click();
-    await b.waitForFunction(()=>document.querySelector('.portable-view').dataset.provider==='local');
     await control(b,'action-2').click();
     await a.waitForFunction(d=>document.querySelector('.portable-view').dataset.digest===d,first);
     await a.locator('.portable-view').first().scrollIntoViewIfNeeded();
