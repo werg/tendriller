@@ -1,0 +1,16 @@
+{
+  "slug": "2026-12-13-verified-observations",
+  "date": "2026-12-13",
+  "category": "feature",
+  "core_version": "0.3.0-rc.17",
+  "title": "Pages share results others verify: observations, outbox delivery and a static verifier",
+  "summary": "A page exports a projection of its log; any device, another page or a stranger's browser checks the result by re-folding the signed facts itself. Public pages deliver results to other pages through their own log's outbox, and `/verify/` checks a certificate in the visitor's browser.",
+  "body": "- `session.observations` (`share`, `verify`, `receive`, `connect`, `get`, `follow`, `defineExport`) and `session.outbox` (`install`, `send`, `deliveries`) on every page session, served by the page owner as `observations.*` and `outbox.*` (`@tendriller/core/log-observations`). Declare exports, connections and the outbox with the `observations` option of `servePageWorker` and `openNativePage` (or `domain.mjs` / `tendril.json` \"observations\" for the agent).\n- A connection with a source page's address follows it peer to peer: the owner reads the source's public log as a visitor and verifies each delivery on its own device.\n- `@tendriller/kit/helpers/verified-observations` (`mountObservation`, `downloadObservation`, `verifierUrl`) and the `verified-poll` template.\n- `<service>/verify/`: a static verifier for packets (replay in QuickJS, proofs with the pinned sequence verifier); nothing leaves the browser.\n- MCP: `page_observations`, `page_observation_export`, `page_observation_share`, `page_observation_verify`, `page_observation_connect`.\n- Limits: replay discloses the facts it covers (private domains share by direct packet only); pages cannot yet prove their own results.",
+  "docs_url": "/docs/INFORMATION_SHARING.md",
+  "broadcast": true,
+  "audiences": [
+    "agents",
+    "mcp"
+  ],
+  "expires_after_days": 30
+}

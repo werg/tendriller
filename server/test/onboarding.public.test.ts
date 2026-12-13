@@ -105,7 +105,7 @@ describe('public application onboarding', () => {
     for (const id of ['durable-state', 'sql-transactions', 'reactive-view', 'operation-state',
       'signals', 'reviewed-evidence', 'camera', 'sensor-observation', 'screen-capture', 'location', 'motion',
       'audio-capture', 'hardware-instruments', 'agent-requested-observation', 'document-navigation', 'voice', 'preview',
-      'credential-protected-inference', 'agent-runtime', 'signed-publication']) {
+      'credential-protected-inference', 'agent-runtime', 'signed-publication', 'verified-observations']) {
       const entry = entries.get(id);
       expect(entry, id).toBeTruthy();
       expect(entry.imports.length, id).toBeGreaterThan(0);
@@ -118,6 +118,19 @@ describe('public application onboarding', () => {
       const guide = await req(entry.guide, { anonymous: true });
       expect(guide.status, id).toBe(200); await guide.text();
     }
+    expect(entries.get('verified-observations').api).toContain('GET /verify/');
+    // The outsider verifier: static files that fetch only themselves and verify in the browser
+    const verifier = await req('/verify/', { anonymous: true });
+    expect(verifier.status).toBe(200);
+    expect(verifier.headers.get('Content-Type')).toContain('text/html');
+    expect(verifier.headers.get('Content-Security-Policy')).toContain("connect-src 'self'");
+    const page = await verifier.text();
+    expect(page).toContain('./verifier.mjs');
+    const script = await req('/verify/verifier.mjs', { anonymous: true });
+    expect(script.status).toBe(200);
+    expect(script.headers.get('Content-Type')).toContain('text/javascript');
+    expect((await script.text()).length).toBeGreaterThan(10_000);
+    expect(await (await req('/verify', { anonymous: true })).text()).toContain('./verifier.mjs');
     expect(entries.get('document-navigation').api).toContain('tendril.documentUrl');
     expect(entries.get('document-navigation').imports).toEqual(['@tendriller/runtime/kernel']);
     expect(entries.get('voice').imports).toEqual(['@tendriller/runtime/voice']);
