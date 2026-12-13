@@ -318,7 +318,7 @@ const boot = async () => {
     const args = { pid: win.pid, childPid, ...(step ? { fromStep: step.step, fromCheckpointRoot: step.checkpointRoot } : {}) };
     const window = {
       id: `${win.isLocal ? 'local' : 'win'}-${childPid}`,
-      title: `${win.appName || win.kind} · split${step ? ` at step ${step.step}` : ''}`,
+      title: `${win.appName || win.kind} · fork${step ? ` at step ${step.step}` : ''}`,
       kind: win.kind, appName: win.appName, pid: childPid,
     };
     if (win.isLocal) {
