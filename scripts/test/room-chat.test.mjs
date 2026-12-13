@@ -201,7 +201,7 @@ test('a loading room seeds the first committed history without an artificial emp
     getMessages: () => list,
   });
   assert.deepEqual(batches, []);
-  list = [{from:{author:'other',user:'other'},timeMs:1,body:'@ada past'}];
+  list = [{from:{author:'other',user:'other'},timeMs:1,body:encodeRoom({id:crypto.randomUUID(),kind:'post',text:'@ada past'})}];
   room.sync();
   assert.deepEqual(batches, [1]);
   list = [];

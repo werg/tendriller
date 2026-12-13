@@ -3,7 +3,6 @@ import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import test from 'node:test';
-import { createPeerInvitationListener } from '../invitations.mjs';
 import { watchApplicationSetup } from '../setup-watch.mjs';
 
 // Exercise the runtime's WHATWG WebSocket, including its close-code validation.
@@ -36,23 +35,6 @@ async function host(t, { rejectUpgrade = false } = {}) {
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   return { url: 'ws://127.0.0.1:' + server.address().port, connected: connected.promise, closed: closed.promise };
 }
-
-test('a real client upgrade error rejects invitations without an uncaught invalid close code', { timeout: 5000 }, async t => {
-  const server = await host(t, { rejectUpgrade: true });
-  const socket = new WebSocket(server.url), listener = createPeerInvitationListener(socket, 'ab'.repeat(1952), 'tab-aaaaaaaa');
-  await assert.rejects(listener.ready, { code: 'invitation_failed' });
-  assert.deepEqual(await listener.closed, { code: 1011, reason: 'Invitation transport failed' });
-  await assert.rejects(listener.invitations[Symbol.asyncIterator]().next(), { code: 'invitation_failed' });
-});
-
-test('a real client sends a legal close frame while retaining an invalid invitation result', { timeout: 5000 }, async t => {
-  const server = await host(t);
-  const socket = new WebSocket(server.url), listener = createPeerInvitationListener(socket, 'ab'.repeat(1952), 'tab-aaaaaaaa');
-  (await server.connected).send('{');
-  await assert.rejects(listener.ready, SyntaxError);
-  assert.deepEqual(await listener.closed, { code: 1008, reason: 'Invalid invitation frame' });
-  assert.deepEqual(await server.closed, { opcode: 8, masked: true, code: 1000 });
-});
 
 test('an invalid setup notice closes a real client safely without reconnecting', { timeout: 5000 }, async t => {
   const server = await host(t), notices = [], statuses = []; let opens = 0, probes = 0;

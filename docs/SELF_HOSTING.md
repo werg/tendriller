@@ -5,7 +5,7 @@ Tendriller is open-source and runs on a single Cloudflare Worker with D1, R2, an
 ## What it costs on your own Cloudflare account
 
 - **Cloudflare Workers Paid ($5/month base):** Strongly recommended before serving hosted MCP or public traffic. Removes the Free plan’s 10 ms CPU ceiling (needed for QuickJS-NG and `sqlite-cas.wasm` in hosted MCP) and includes 10M Worker requests, 1M Durable Object requests, 400k GB-s DO duration, 25B D1/DO SQL reads, 50M writes, and 10 GB R2 storage with zero egress.
-- **Cloudflare Realtime SFU & TURN (optional):** Includes **1,000 GB/month free** shared egress across SFU and TURN, then **$0.05/GB** egress (ingress is free, and TURN used with Cloudflare Realtime SFU is free).
+- **Cloudflare Realtime TURN (optional):** Includes **1,000 GB/month free** egress, then **$0.05/GB** egress (ingress is free).
 
 ## 1. Provision Worker, D1, R2, and domains
 
@@ -40,9 +40,7 @@ At minimum, configure your host attestation signing identity and one sign-in met
 # Required: host attestation key (see docs/OPERATIONS.md)
 npx wrangler secret put HOST_ATTESTATION_KEY --config server/wrangler.my-tendriller.jsonc
 
-# Optional: Cloudflare Realtime SFU & TURN (unlocks multi-party SFU + TURN traversal)
-npx wrangler secret put CF_REALTIME_APP_ID --config server/wrangler.my-tendriller.jsonc
-npx wrangler secret put CF_REALTIME_API_TOKEN --config server/wrangler.my-tendriller.jsonc
+# Optional: Cloudflare Realtime TURN (NAT traversal for direct links, served by peers/ice)
 npx wrangler secret put CF_TURN_KEY_ID --config server/wrangler.my-tendriller.jsonc
 npx wrangler secret put CF_TURN_API_TOKEN --config server/wrangler.my-tendriller.jsonc
 
@@ -65,4 +63,4 @@ Every self-hosted instance automatically unlocks both Tier A (`agent-held`), Tie
 2. In your workspace, point `tendriller.json` (or initialize a fresh workspace via `npx tendril workspace init --service https://app.yourdomain.com ...`) to your new service origin.
 3. Run `npm run init -- <slug>` and `npm run deploy -- <slug>` for each page you want to host there.
 
-See [Host operations](OPERATIONS.md) for deployment verification, OAuth setup, and storage schema details, and [WebRTC media](WEBRTC_MEDIA.md) for hybrid direct/SFU rooms.
+See [Host operations](OPERATIONS.md) for deployment verification, OAuth setup, and storage schema details, and [WebRTC media](WEBRTC_MEDIA.md) for direct media rooms.

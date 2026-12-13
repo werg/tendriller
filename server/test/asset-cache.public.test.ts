@@ -262,11 +262,10 @@ describe('immutable R2 byte caching', () => {
         const owner = await request(h.page_url, '_publications/1/index.html');
         const ownerHtml = await owner.text(); await Promise.all(pending.splice(0));
         expect(owner.headers.get('Cache-Control')).toBe('private, no-cache');
-        expect(ownerHtml).toContain('"peerBootstrap":');
+        expect(ownerHtml).not.toContain('"peerBootstrap":');
         expect(ownerHtml).toContain(`"base":"/_tendril/runtime/${runtimeRelease.id}/"`);
         const displayed = await request(display.url, '_publications/1/index.html', false);
         const displayHtml = await displayed.text(); await Promise.all(pending.splice(0));
-        expect(displayHtml).not.toContain('"peerBootstrap":');
         expect(displayHtml).toContain(`"base":"${new URL(display.url).pathname}"`);
         expect(calls.get).toBe(1);
         const script = await request(h.page_url, '_publications/1/app.js');

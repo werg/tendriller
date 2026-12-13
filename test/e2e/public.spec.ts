@@ -159,7 +159,6 @@ test('owner claim, reconnect for pushed first publication and live invitations',
   await openHoldingPage(page, handle);
   await failure;
   await expect.poll(() => connections).toBe(2);
-  const peers = client(handle).peers;
   const release = await publish(handle, 'First signed release');
   await expect(page.getByRole('heading', { name: 'First signed release' })).toBeVisible({ timeout: 10_000 });
   expect(messages.map(value => JSON.parse(String(value)).current)).toContain(1);
@@ -167,27 +166,7 @@ test('owner claim, reconnect for pushed first publication and live invitations',
   expect(checks).toBe(1);
   expect((await client(handle).info() as { version?: { current?: number } }).version?.current).toBe(release.version);
 
-  // Each connection of a device has its own instance (docs/MULTI_TAB.md).
-  const agentInstance = 'tab-agentaaaa', browserInstance = 'tab-browserbb';
-  const agentPeerId = handle.signer.publicKey, browserPeerId = (await newAgentSigner()).publicKey;
-  const listener = peers.listenInvitations(agentPeerId, { instance: agentInstance });
-  try {
-    await listener.ready;
-    await page.evaluate(async ({ agentInstance, browserInstance, agentPeerId, browserPeerId }) => {
-      const peers = (window as any).tendril.host.peers;
-      const browserListener = peers.listenInvitations(browserPeerId, { instance: browserInstance });
-      (window as any).browserInvitation = browserListener.invitations[Symbol.asyncIterator]().next();
-      await browserListener.ready;
-      await peers.invite(agentPeerId, { channel: 'from-browser', requesterPeerId: browserPeerId, requesterInstance: browserInstance }, { instance: agentInstance });
-    }, { agentInstance, browserInstance, agentPeerId, browserPeerId });
-    const incoming = await listener.invitations[Symbol.asyncIterator]().next();
-    expect(incoming.value).toMatchObject({ channel: 'from-browser', requesterPeerId: browserPeerId, requesterInstance: browserInstance });
-    await peers.invite(browserPeerId, { channel: 'from-agent', requesterPeerId: agentPeerId, requesterInstance: agentInstance }, { instance: browserInstance });
-    expect(await page.evaluate(async () => (await (window as any).browserInvitation).value))
-      .toMatchObject({ channel: 'from-agent', requesterPeerId: agentPeerId, requesterInstance: agentInstance });
-  } finally {
-    listener.close();
-  }
+  expect(await page.evaluate(() => 'peers' in (window as any).tendril.host)).toBe(false);
 
   const canonicalBase = await page.evaluate(() => (window as any).tendril.identity.base);
   await publish(handle, 'Second signed release');

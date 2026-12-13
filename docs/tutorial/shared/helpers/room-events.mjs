@@ -12,8 +12,7 @@ export function roomView(mail, selfKey) {
   const messages = new Map(),
     marks = new Map(),
     files = new Map(),
-    people = new Map(),
-    legacy = new Map();
+    people = new Map();
   for (const entry of mail) {
     const { body, from, timeMs } = entry;
     if (!from || typeof body !== 'string') continue;
@@ -35,14 +34,8 @@ export function roomView(mail, selfKey) {
         event = JSON.parse(body.slice(prefix.length));
       } catch {}
     }
-    if (!event || typeof event.id !== 'string' || !requestKey.test(event.id)) {
-      const stamp = actor + ':' + timeMs;
-      const seq = legacy.get(stamp) ?? 0;
-      legacy.set(stamp, seq + 1);
-      const id = stamp + ':' + seq;
-      messages.set(id, { ...base, id, text: body });
-      continue;
-    }
+    // Mail that is not a room event is not part of the room.
+    if (!event || typeof event.id !== 'string' || !requestKey.test(event.id)) continue;
     const id = actor + ':' + event.id;
     if (
       event.kind === 'post' &&

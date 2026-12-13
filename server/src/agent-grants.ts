@@ -5,9 +5,7 @@ import { addActivity } from './activity';
 import { HttpError, json, readJson } from './http';
 import { AGENT_ID_RE } from './ids';
 import { notifyAgentsWatchers } from './publication-watch';
-import { closeAgentHubSubscribers, type HubSubscriber } from './hub-streams';
-import { closeDiscoveryHubStream, type DiscoveryState } from './discovery';
-import { closePeerHubStream, type PeerState } from './peers';
+import { closeAgentHubSubscribers } from './hub-streams';
 import type { Tendril } from './tendril';
 
 export type AgentEventKind = 'grant' | 'revoked' | 'page-deleted' | 'page-lifecycle' | 'publication' | 'agents-changed' | 'proc-deadline';
@@ -118,10 +116,7 @@ export function closeAgentSockets(t: Tendril, agentId: string, reason: string, k
     if (!owner || owner.agentId !== agentId || keepRevision !== undefined && owner.revision === keepRevision) continue;
     try { ws.close(4003, reason); } catch { /* already closed */ }
   }
-  for (const sub of closeAgentHubSubscribers(t, agentId, reason, keepRevision)) {
-    if (sub.kind === 'peer-discovery') closeDiscoveryHubStream(t, sub as HubSubscriber<DiscoveryState>);
-    else if (sub.kind === 'rendezvous') closePeerHubStream(t, sub as HubSubscriber<PeerState>);
-  }
+  closeAgentHubSubscribers(t, agentId, reason, keepRevision);
 }
 
 /** Mirrored workspace agents, for page-wide events such as publication, roster change and deletion. */

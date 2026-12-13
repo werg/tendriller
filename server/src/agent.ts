@@ -83,7 +83,6 @@ export async function handleAgent(t: Tendril, req: Request, url: URL): Promise<R
   if (PEER_ROUTE.test(rest)) {
     requireAgentScope(principal, 'participants:connect');
     requireValidPageAgentHandle(t, principal.agentId);
-    if (rest === 'peers/bootstrap' && method !== 'GET') requireAgentScope(principal, 'host:manage');
     return handlePeers(t, req, url, rest, principal);
   }
   if (rest === 'setup/watch') return upgradeSetupWatch(t, req, principal);

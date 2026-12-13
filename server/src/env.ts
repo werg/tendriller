@@ -106,9 +106,6 @@ export interface Env {
   POLAR_METERS_JSON?: string;
   /** Explicitly enable billing UI/routes even without live Polar tokens (e.g. preview/tests). */
   BILLING_ENABLED?: string;
-  /** Optional Cloudflare Realtime SFU credentials. */
-  CF_REALTIME_APP_ID?: string;
-  CF_REALTIME_API_TOKEN?: string;
   /** Optional Cloudflare Realtime TURN credentials. */
   CF_TURN_KEY_ID?: string;
   CF_TURN_API_TOKEN?: string;

@@ -10,12 +10,6 @@ import {
   listUnresolvedConflicts,
   resolveConflictEntry,
 } from '../../docs/tutorial/shared/helpers/finality-ux.mjs';
-import {
-  grantAgentAllowance,
-  listAgentAllowances,
-  reclaimAgentAllowance,
-  spendAgentAllowance,
-} from '../../docs/tutorial/shared/helpers/allowances.mjs';
 import { pageClient, pageLogHost } from './page-log-fixture.mjs';
 
 /**
@@ -107,44 +101,4 @@ test('Human + Agent Data PRs (proposals.mjs) and the conflict inbox (finality-ux
   const resolved = await resolveConflictEntry(sAdmin, { sqlTopic: 'db', opId: conflicts[0].opId, resolution: 'kept-50' });
   assert.equal(resolved.ok, true);
   assert.equal((await listUnresolvedConflicts(sAdmin, 'db')).length, 0);
-});
-
-test('offline agent allowances (allowances.mjs) over chronolog/ledger', async t => {
-  const { sAdmin, sAgent, sync } = await pair(t, {}, { ledger: { module: 'chronolog/ledger', export: 'doubleEntryLedger' } });
-  // Offline Agent Allowances (Escrow CRDT)
-  await (await sAdmin.command('ledger:createAccount', { id: 'equity', allowNegative: true })).materialized();
-  await (await sAdmin.command('ledger:createAccount', { id: 'budget' })).materialized();
-  await (await sAdmin.command('ledger:createAccount', { id: 'tools' })).materialized();
-  await (await sAdmin.command('ledger:post', {
-    postings: [{ account: 'equity', delta: -5000 }, { account: 'budget', delta: 5000 }],
-  })).materialized();
-
-  const grant = await grantAgentAllowance(sAdmin, {
-    fromAccount: 'budget',
-    grantee: sAgent.identity.publicKey,
-    amount: 2000,
-  });
-  assert.equal(grant.ok, true);
-
-  await sync();
-  const spendOk = await spendAgentAllowance(sAgent, {
-    allowanceId: grant.allowanceId,
-    toAccount: 'tools',
-    amount: 800,
-    memo: 'API credits',
-  });
-  assert.equal(spendOk.ok, true);
-  const spendOver = await spendAgentAllowance(sAgent, {
-    allowanceId: grant.allowanceId,
-    toAccount: 'tools',
-    amount: 1500,
-  });
-  assert.equal(spendOver.ok, false);
-  assert.equal(spendOver.reason, 'ledger:allowance_exceeded');
-
-  await sync();
-  const allowances = await listAgentAllowances(sAdmin, { grantee: sAgent.identity.publicKey });
-  assert.equal(allowances[0].remaining, 1200);
-  const reclaimed = await reclaimAgentAllowance(sAdmin, { allowanceId: grant.allowanceId });
-  assert.equal(reclaimed.ok, true);
 });

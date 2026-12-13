@@ -2,7 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createAgentClient, createAgentHub, registerAgent, joinAgent, HUB_LIMITS } from '../client.mjs';
 import { watchApplicationSetup } from '../setup-watch.mjs';
-import { PEER_DISCOVERY_PROTOCOL, PEER_RELAY_PROTOCOL, PEER_INVITATION_PROTOCOL } from '../peers.mjs';
 import { fakeHub, TOKEN, PAGE } from './support/fake-hub.mjs';
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
@@ -61,9 +60,9 @@ test('the agent client is inert until used and bases page routes at /api/agent/p
   assert.equal(calls.at(-1).init.method, 'DELETE');
   await client.checkSubdomain('my-notes');
   assert.equal(calls.at(-1).url, `${service}/api/agent/subdomains/check?name=my-notes`);
-  await one.fetch(`${one.base}/peers/pairing`);
+  await one.fetch(`${one.base}/info`);
   assert.equal(calls.at(-1).init.headers.get('Authorization'), 'Bearer ' + TOKEN);
-  await assert.rejects(one.fetch(`${service}/api/agent/pages/bbbbbbbbbbbb/peers/pairing`), { code: 'invalid_page_route' });
+  await assert.rejects(one.fetch(`${service}/api/agent/pages/bbbbbbbbbbbb/info`), { code: 'invalid_page_route' });
   await assert.rejects(one.fetch('https://elsewhere.test/'), { code: 'invalid_page_route' });
   assert.throws(() => client.page('../agent'), { code: 'invalid_page' });
   assert.throws(() => createAgentClient({ service, token: 'tk_' + 'a'.repeat(32) }), { code: 'invalid_agent_token' });
@@ -74,7 +73,7 @@ test('hub streams are WebSocket-compatible: open, text and binary data, close ha
   const hub = fakeHub(), events = [];
   const agent = createAgentHub({ service, token: TOKEN, WebSocket: hub.WebSocket });
   t.after(() => agent.close());
-  const stream = agent.socket(PAGE, 'peers/rendezvous?channel=room&peerId=me', ['tendriller.rendezvous.v2']);
+  const stream = agent.socket(PAGE, 'setup/watch', ['tendriller.setup.v1']);
   assert.equal(stream.readyState, 0);
   assert.throws(() => stream.send('early'), { name: 'InvalidStateError' });
   const connection = hub.last;
@@ -82,13 +81,13 @@ test('hub streams are WebSocket-compatible: open, text and binary data, close ha
   assert.deepEqual(connection.protocols, ['tendriller.hub.v1', TOKEN]);
   connection.accept();
   const [open] = connection.frames('open');
-  assert.deepEqual(open, { t: 'open', s: 1, page: PAGE, path: 'peers/rendezvous?channel=room&peerId=me', protocols: ['tendriller.rendezvous.v2'] });
+  assert.deepEqual(open, { t: 'open', s: 1, page: PAGE, path: 'setup/watch', protocols: ['tendriller.setup.v1'] });
   stream.onopen = () => events.push('onopen');
   stream.addEventListener('open', () => events.push('open'));
   stream.addEventListener('message', event => events.push(event.data));
   stream.onclose = event => events.push(['close', event.code, event.reason]);
-  connection.push({ t: 'opened', s: 1, protocol: 'tendriller.rendezvous.v2' });
-  assert.equal(stream.readyState, 1); assert.equal(stream.protocol, 'tendriller.rendezvous.v2');
+  connection.push({ t: 'opened', s: 1, protocol: 'tendriller.setup.v1' });
+  assert.equal(stream.readyState, 1); assert.equal(stream.protocol, 'tendriller.setup.v1');
   connection.push({ t: 'data', s: 1, text: '{"t":"ready"}' });
   connection.push({ t: 'data', s: 1, base64: btoa('\x01\x02') });
   stream.send('hello'); stream.send(new Uint8Array([3, 4]));
@@ -101,7 +100,7 @@ test('hub streams are WebSocket-compatible: open, text and binary data, close ha
   assert.equal(events[0], 'open'); assert.equal(events[1], 'onopen'); assert.equal(events[2], '{"t":"ready"}');
   assert.deepEqual([...new Uint8Array(events[3])], [1, 2]);
   assert.deepEqual(events[4], ['close', 1000, 'done']);
-  assert.throws(() => agent.socket(PAGE, 'peers/relay?lane=live'), { code: 'invalid_hub_path' });
+  assert.throws(() => agent.socket(PAGE, 'peers/ice'), { code: 'invalid_hub_path' });
   assert.throws(() => agent.socket('bad', 'setup/watch'), { code: 'invalid_hub_page' });
   await flush();
   assert.equal(connection.readyState, 3, 'an idle hub without listeners disconnects');
@@ -154,35 +153,6 @@ test('a replacement or revocation is terminal and enforced limits protect the hu
     probe: async () => { throw Object.assign(Error('revoked'), { status: 401 }); } });
   revoked.connect(); probed.last.drop(1006); await flush(); await flush();
   assert.equal(revoked.state, 'revoked');
-});
-
-test('page sockets route control streams over the hub and keep relay lanes direct with the token', async t => {
-  const hub = fakeHub(), direct = [];
-  class Socket extends hub.WebSocket {
-    constructor(url, protocols) { if (url.includes('/peers/relay')) { super(url, protocols); direct.push({ url, protocols }); hub.connections.pop(); return; } super(url, protocols); }
-  }
-  const client = createAgentClient({ service, token: TOKEN }, { fetch: async () => Response.json({}), WebSocket: Socket });
-  t.after(() => client.close());
-  const one = client.page(PAGE, { applicationId: application.id });
-  const peerId = 'cd'.repeat(1952);
-  const watch = one.peers.watchDiscovery(peerId, { instance: 'tab-aaaaaaaa' });
-  const connection = hub.last; connection.accept();
-  assert.deepEqual(connection.frames('open')[0], { t: 'open', s: 1, page: PAGE,
-    path: `peers/discovery/watch?peerId=${peerId}&instance=tab-aaaaaaaa`, protocols: [PEER_DISCOVERY_PROTOCOL] });
-  connection.push({ t: 'opened', s: 1, protocol: PEER_DISCOVERY_PROTOCOL });
-  connection.push({ t: 'data', s: 1, text: '{"type":"ready"}' });
-  await watch.ready; watch.close();
-  const listener = one.peers.listenInvitations(peerId, { instance: 'tab-aaaaaaaa' });
-  assert.deepEqual(connection.frames('open')[1].protocols, [PEER_INVITATION_PROTOCOL]);
-  listener.close();
-  const relay = one.peers.relay('direct:room', peerId, { remotePeerId: 'ef'.repeat(1952) });
-  assert.equal(direct.length, 2);
-  for (const lane of direct) {
-    assert(lane.url.startsWith(`wss://service.test/api/agent/pages/${PAGE}/peers/relay?`));
-    assert.deepEqual(lane.protocols, [PEER_RELAY_PROTOCOL, TOKEN]);
-    assert(!lane.url.includes(TOKEN));
-  }
-  relay.close?.();
 });
 
 test('setup notices arrive over a hub stream and access failures are diagnosed with the agent credential', async t => {

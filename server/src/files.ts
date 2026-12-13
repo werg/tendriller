@@ -1,5 +1,4 @@
 import { selectedApplication } from "./application";
-import { peerBootstrap } from "./peers";
 // Immutable signed code publication storage and serving.
 import type { Tendril } from "./tendril";
 import { addActivity } from "./activity";
@@ -539,9 +538,6 @@ export async function servePageFile(t: Tendril, req: Request, base: string, rest
   role: "owner" | "guest" | "display", accountId: string | null, linkId: string | null = null, timing?: ServerTiming,
   principal?: Principal): Promise<Response> {
   const application = selectedApplication(t);
-  // A display link has no peer-introduction permission. Application capabilities
-  // remain independently authenticated by Chronolog after connection setup.
-  const introductions = () => role !== "display" ? peerBootstrap(t) : undefined;
   // The page log's branch rules: its releases, routes and read policies
   const control = await logBranchState(t);
 
@@ -637,7 +633,7 @@ export async function servePageFile(t: Tendril, req: Request, base: string, rest
       headers.set("Content-Type", "text/html; charset=utf-8");
       headers.delete("X-Tendril-Publication");
       headers.set("Cache-Control", "no-store");
-      const html = injectRuntime(holdingPage(t.db.get("name", "Tendril")), { id: t.tid, base, version, application, branch: forkInfo, peerBootstrap: introductions(), documentPath: null, features: t.features(), publication: null, viewerRole: role, ...(linkView ? { defaultView: linkView } : {}), branding: branding() });
+      const html = injectRuntime(holdingPage(t.db.get("name", "Tendril")), { id: t.tid, base, version, application, branch: forkInfo, documentPath: null, features: t.features(), publication: null, viewerRole: role, ...(linkView ? { defaultView: linkView } : {}), branding: branding() });
       return new Response(html, { headers });
     }
     return new Response("Not found", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-cache" } });
@@ -685,10 +681,9 @@ export async function servePageFile(t: Tendril, req: Request, base: string, rest
   const rasterIcon = rasterFavicon(t, base);
   const brand = branding();
   const rasterReq = iconRasterRequest(t, role);
-  const peers = introductions();
   const features = t.features();
   const config = {
-    id: t.tid, base, version, application, branch: forkInfo, peerBootstrap: peers, documentPath: path, features, publication: pubManifest,
+    id: t.tid, base, version, application, branch: forkInfo, documentPath: path, features, publication: pubManifest,
     broadcastKeys,
     ...(bcSummary.activeCount > 0 ? { broadcastLatestSeq: bcSummary.latestSeq } : {}),
     viewerRole: role,

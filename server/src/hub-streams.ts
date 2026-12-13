@@ -9,7 +9,7 @@
  */
 import type { Tendril } from './tendril';
 
-export type HubStreamKind = 'setup-watch' | 'peer-discovery' | 'peer-invitations' | 'rendezvous';
+export type HubStreamKind = 'setup-watch';
 
 export interface HubStreamRef {
   key: string;
