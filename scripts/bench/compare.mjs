@@ -10,7 +10,7 @@
 // several chaos or stress seeds; their reports carry bench-shaped `scenarios`).
 import { readFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
-import { flattenPerf, quantile, table } from './stats.mjs';
+import { desktopScenarios, flattenPerf, quantile, table } from './stats.mjs';
 
 const { values, positionals } = parseArgs({ allowPositionals: true, options: {
   all: { type: 'boolean' }, alpha: { type: 'string', default: '0.05' }, json: { type: 'boolean' }, help: { type: 'boolean' },
@@ -33,10 +33,11 @@ async function load(list) {
   }
   return { ...results[0], scenarios };
 }
-const [before, after] = await Promise.all(positionals.map(load));
+const asBench = result => result.format === 'tendriller-bench-desktop-os-v1' ? { ...result, scenarios: desktopScenarios(result) } : result;
+const [before, after] = (await Promise.all(positionals.map(load))).map(asBench);
 
 const HEADLINE = new Set(['ttfb', 'applicationReady', 'canAuthor', 'tendrilReady', 'dataRendered', 'usable', 'requests', 'hostRequests',
-  'localMs', 'remoteMs', 'cliMs', 'afterCliMs', 'ms']);
+  'localMs', 'remoteMs', 'cliMs', 'afterCliMs', 'ms', 'roundTripMs', 'visibleMs', 'canWrite', 'desktop.interactive', 'desktop.session-ready']);
 // Every bench metric (durations, request and byte counts) is lower-is-better.
 
 /** Raw samples per scenario and metric key. */

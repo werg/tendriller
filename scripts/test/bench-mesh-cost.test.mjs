@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { awake, pageCost, reachesObject } from '../bench/cost-model.mjs';
 import { checkDesktop, checkMesh, desktopBudgetsFrom, meshBudgetsFrom, meshMetrics } from '../bench/gate.mjs';
 import { checkFinality, finalityCallSites } from '../bench/finality-guard.mjs';
-import { aggregateRoutes } from '../bench/stats.mjs';
+import { aggregateRoutes, desktopScenarios } from '../bench/stats.mjs';
 
 test('an object hibernates after 10 s without events; each wake starts a new awake stretch', () => {
   assert.deepEqual(awake([]), { wakeups: 0, awakeMs: 0 });
@@ -137,4 +137,15 @@ test('route summaries count refusal reasons per endpoint, and leave them out whe
   assert.deepEqual(signals.statuses, { 200: 1, 400: 3 });
   assert.deepEqual(signals.errors, { '400 SIGNAL_REPLAYED': 2, '400 SIGNAL_EXPIRED': 1 });
   assert.equal('errors' in pulls, false);
+});
+
+test('a desktop result compares as one scenario per step and one run per sample', () => {
+  const result = { format: 'tendriller-bench-desktop-os-v1', runs: [
+    { samples: [{ name: 'local echo', ms: 80, hostRequests: 0, roundTripMs: 30, routes: [] }, { name: 'warm reload', ms: 7000, hostRequests: 120, marks: { 'desktop.session-ready': 6900 } }] },
+    { samples: [{ name: 'local echo', ms: 90, hostRequests: 2, roundTripMs: 31 }] },
+  ] };
+  assert.deepEqual(desktopScenarios(result), {
+    'local echo': { runs: [{ metrics: { ms: 80, hostRequests: 0, roundTripMs: 30 } }, { metrics: { ms: 90, hostRequests: 2, roundTripMs: 31 } }] },
+    'warm reload': { runs: [{ metrics: { ms: 7000, hostRequests: 120, 'desktop.session-ready': 6900 } }] },
+  });
 });
