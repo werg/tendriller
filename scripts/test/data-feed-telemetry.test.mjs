@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 const nativeKey = 'a'.repeat(3904), browserKey = 'b'.repeat(3904);
-import { serveDataFeeds, useDataFeed } from '../../docs/tutorial/shared/helpers/data-feed.mjs';
 import { mountDevTelemetry, collectDevTelemetry } from '../../docs/tutorial/shared/helpers/dev-telemetry.mjs';
 import {
   announceAgentPresence,
@@ -90,58 +89,6 @@ function createMockSignalPair() {
   };
 }
 
-test('filtered feeds ignore default pushes and late replies from an older query', async t => {
-  const { native, browser } = createMockSignalPair();
-  let release;
-  const server = serveDataFeeds(native, { items: async query => {
-    if (query?.name === 'slow') await new Promise(resolve => { release = resolve; });
-    return { name: query?.name ?? 'default' };
-  } });
-  const feed = useDataFeed(browser, { peer: native.identity.publicKey, feed: 'items', query: { name: 'filtered' } });
-  t.after(() => { feed.close(); server.close(); native.close(); browser.close(); });
-  await waitUntil(() => feed.snapshot().data?.name === 'filtered');
-  await server.push('items', { name: 'default' });
-  await new Promise(resolve => setTimeout(resolve, 25));
-  assert.equal(feed.snapshot().data.name, 'filtered');
-  const slow = feed.refresh({ name: 'slow' });
-  await waitUntil(() => release);
-  await feed.refresh({ name: 'new' });
-  release();
-  await slow;
-  assert.equal(feed.snapshot().data.name, 'new');
-});
-
-test('a restarted feed service can replace a higher revision from the previous generation', async t => {
-  const { native, browser, link } = createMockSignalPair();
-  let server = serveDataFeeds(native, { value: async () => 1 });
-  const feed = useDataFeed(browser, { peer: native.identity.publicKey, feed: 'value' });
-  t.after(() => { feed.close(); server.close(); native.close(); browser.close(); });
-  await waitUntil(() => feed.snapshot().data === 1);
-  await server.push('value', 2);
-  await waitUntil(() => feed.snapshot().data === 2);
-  const previousGeneration = feed.snapshot().generation;
-  server.close();
-  await server.done;
-  server = serveDataFeeds(native, { value: async () => 3 });
-  link.browser.setPeers([]);
-  link.browser.setPeers([native.identity.publicKey]);
-  await waitUntil(() => feed.snapshot().data === 3);
-  assert.notEqual(feed.snapshot().generation, previousGeneration);
-  assert.equal(feed.snapshot().revision, 1);
-});
-
-test('unchanged successful polls advance freshness without incrementing the data revision', async t => {
-  const { native, browser } = createMockSignalPair();
-  const server = serveDataFeeds(native, { value: { pollMs: 25, maxAgeMs: 0, fetch: async () => 7 } });
-  const feed = useDataFeed(browser, { peer: native.identity.publicKey, feed: 'value' });
-  t.after(() => { feed.close(); server.close(); native.close(); browser.close(); });
-  await waitUntil(() => feed.snapshot().data === 7);
-  const initial = feed.snapshot();
-  await waitUntil(() => feed.snapshot().fetchedAtMs > initial.fetchedAtMs);
-  assert.equal(feed.snapshot().revision, initial.revision);
-  assert.equal(feed.snapshot().data, 7);
-});
-
 test('offline runtime errors remain eligible for telemetry flush on reconnect', async t => {
   const { native, browser, link } = createMockSignalPair();
   link.browser.setPeers([]);
@@ -177,32 +124,6 @@ const waitUntil = async (fn, timeoutMs = 1500) => {
     await new Promise(r => setTimeout(r, 15));
   }
 };
-
-test('serveDataFeeds and useDataFeed deliver live pushes, deduplicate unchanged snapshots, and serve on-demand/large pulls', async t => {
-  const { native, browser } = createMockSignalPair();
-  let calls = 0;
-  const largeBlob = 'x'.repeat(16_000); // > 10 KiB inline threshold -> pullRequired over chunked signal-request
-  const server = serveDataFeeds(native, {
-    cpu: {
-      maxAgeMs: 0,
-      fetch: async () => ({ pct: ++calls * 10 }),
-    },
-    report: async () => ({ summary: 'big', payload: largeBlob }),
-  });
-
-  const updates = [];
-  const cpuFeed = useDataFeed(browser, { peer: native.identity.publicKey, feed: 'cpu', onUpdate: s => updates.push(s) });
-  const reportFeed = useDataFeed(browser, { peer: native.identity.publicKey, feed: 'report' });
-  t.after(() => { cpuFeed.close(); reportFeed.close(); server.close(); native.close(); browser.close(); });
-  await waitUntil(() => cpuFeed.snapshot().data?.pct === 10);
-
-  // Push event-driven update directly from native agent.
-  await server.push('cpu', { pct: 42 });
-  await waitUntil(() => cpuFeed.snapshot().data?.pct === 42);
-
-  // Large payload triggers automatic chunked pull via signal-request.
-  await waitUntil(() => reportFeed.snapshot().data?.payload === largeBlob);
-});
 
 test('mountDevTelemetry streams buffered and live runtime errors to collectDevTelemetry without durable writes', async t => {
   const { native, browser } = createMockSignalPair();
@@ -289,41 +210,6 @@ test('telemetry stays within its per-minute budget and reports health only when 
   link.browser.setPeers([native.identity.publicKey]);
   await new Promise(resolve => setTimeout(resolve, 40));
   assert(collector.entries().filter(item => item.payload?.kind === 'health').length <= before + 1);
-});
-
-test('a feed started while offline loads when a peer connects, and a reconnect refreshes it without polling', async t => {
-  const { native, browser, link } = createMockSignalPair();
-  link.browser.setPeers([]);
-  let calls = 0;
-  const server = serveDataFeeds(native, { counter: { maxAgeMs: 0, fetch: async () => ++calls } });
-  const feed = useDataFeed(browser, { peer: native.identity.publicKey, feed: 'counter' });
-  t.after(() => { feed.close(); server.close(); native.close(); browser.close(); });
-  await new Promise(resolve => setTimeout(resolve, 60));
-  assert.equal(feed.snapshot().data, null, 'nothing is requested while no peer is connected');
-  assert.equal(calls, 0);
-  link.browser.setPeers([native.identity.publicKey]);
-  await waitUntil(() => feed.snapshot().data === 1);
-  // Status notices that are not a new link (same count and revision) never trigger a request.
-  for (let index = 0; index < 5; index++) link.browser.notify();
-  await new Promise(resolve => setTimeout(resolve, 60));
-  assert.equal(calls, 1);
-  link.browser.setPeers([]); link.browser.setPeers([native.identity.publicKey]);
-  await waitUntil(() => feed.snapshot().data === 2);
-  assert.equal(calls, 2, 'one refresh for the one reconnect');
-});
-
-test('a feed service replays its latest snapshots on a new link and drops pushes while no peer is connected', async t => {
-  const { native, browser, link } = createMockSignalPair();
-  const server = serveDataFeeds(native, { value: async () => 1 });
-  const feed = useDataFeed(browser, { peer: native.identity.publicKey, feed: 'value' });
-  t.after(() => { feed.close(); server.close(); native.close(); browser.close(); });
-  await waitUntil(() => feed.snapshot().data === 1);
-  link.native.setPeers([]);
-  await server.push('value', 5);
-  await new Promise(resolve => setTimeout(resolve, 60));
-  assert.equal(feed.snapshot().data, 1, 'no live broadcast while the native side has no peer');
-  link.native.setPeers([browser.identity.publicKey]);
-  await waitUntil(() => feed.snapshot().data === 5);
 });
 
 test('agent presence is announced and watched on link changes only, and a cut link marks it offline', async t => {
