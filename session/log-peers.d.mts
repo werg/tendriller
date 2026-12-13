@@ -1,18 +1,28 @@
 import type { LogApplicationSession } from '@chronolog/peer-session/log-service';
 import type { LogPeerConnection, PeerMediaController, PeerStreamsController } from '@chronolog/peer-session/webrtc';
+import type { IcePolicy, IcePolicyStatus } from './ice-policy.mjs';
 
-export declare const LOG_PEER_TIMEOUT_MS: 30000;
+export { createIcePolicy, pageIceFetch, parseIceAnswer, ICE_REFRESH_MARGIN_MS, ICE_RETRY_MS } from './ice-policy.mjs';
+export type { IcePolicy, IcePolicyStatus, IceAnswer } from './ice-policy.mjs';
 
-/** One peer's direct link: `direct` once connected, `relay` (with why) when the attempt failed. */
-export interface LogPeerLink {
-  readonly peerId: string;
-  readonly connectionId: string;
-  readonly phase: 'connecting' | 'connected' | 'failed';
-  readonly kind: 'direct' | 'relay' | 'unknown';
-  readonly reason: 'direct_failed' | 'direct_timeout' | null;
+/** Links held beside the mesh's neighbourhood until released (each hold counts). */
+export interface PeerHolds {
+  hold(peer: string): Promise<void>;
+  release(peer: string): void;
+  held(): readonly string[];
+  close(): void;
 }
+export declare function peerHolds(app: LogApplicationSession): PeerHolds;
 
-/** A direct connection held natively: Werift media, `app:*` data channels and the live lane. */
+/** `peers.connect` / `peers.release` / `peers.ice` / `peers.iceConfiguration` owner extensions. */
+export declare function logPeerExtensions(app: LogApplicationSession, options: { ice: IcePolicy }): {
+  methods: Record<string, (...args: never[]) => unknown>;
+  access: Record<string, 'read'>;
+  subscribe(emit: (notice: { readonly topic: 'peers.ice'; readonly status: IcePolicyStatus }) => void): () => void;
+  close(): void;
+};
+
+/** A link held natively: Werift media, `app:*` data channels and the live lane. */
 export interface NativeLogPeerHandle {
   readonly peerId: string;
   readonly connectionId: string;
@@ -23,29 +33,16 @@ export interface NativeLogPeerHandle {
   readonly signal: AbortSignal;
 }
 
-export interface LogPeerLinks<Handle = never> {
-  /** Ask for a link to `peerId` (the other device asks for one too); resolves once it is up. */
+/** The page's direct peers for a native session (`owner.rtc` of `openNativePage`). */
+export interface NativePeerHandles {
+  peers(): readonly NativeLogPeerHandle[];
+  getPeer(peerId: string): NativeLogPeerHandle | undefined;
+  onPeer(listener: (event: { readonly type: 'connected' | 'disconnected'; readonly peer: NativeLogPeerHandle }) => void): () => void;
   connect(peerId: string): Promise<void>;
-  disconnect(peerId: string): Promise<void>;
-  links(): readonly LogPeerLink[];
-  onLinks(listener: (links: readonly LogPeerLink[]) => void): () => void;
-  peers(): readonly Handle[];
-  getPeer(peerId: string): Handle | undefined;
-  onPeer(listener: (event: { readonly type: 'connected' | 'disconnected'; readonly peer: Handle }) => void): () => void;
-  close(): Promise<void>;
+  release(peerId: string): void;
+  ice(): Promise<IcePolicyStatus | null>;
+  iceConfiguration(): Promise<RTCConfiguration>;
+  onIce(listener: (status: IcePolicyStatus) => void): () => void;
+  close(): void;
 }
-
-export declare function directFailureReason(error: unknown): 'direct_failed' | 'direct_timeout';
-
-export declare function createLogPeerLinks<Connection extends { readonly signal: AbortSignal; close(): Promise<void> }, Handle = never>(app: LogApplicationSession, options: {
-  open(peerId: string, options: { readonly signal: AbortSignal; readonly timeoutMs: number }): Promise<Connection>;
-  handle?: ((link: { readonly peerId: string; readonly connectionId: string; readonly connection: Connection }) => Handle) | null;
-  timeoutMs?: number;
-}): LogPeerLinks<Handle>;
-
-/** `rtc.connect` / `rtc.links` owner extensions, served by a page Worker to its tab. */
-export declare function logPeerExtensions(links: LogPeerLinks<unknown>): {
-  methods: Record<string, (...args: never[]) => unknown>;
-  access: Record<string, 'read'>;
-  subscribe(emit: (notice: { readonly topic: 'rtc'; readonly links: readonly LogPeerLink[] }) => void): () => void;
-};
+export declare function nativePeerHandles(app: LogApplicationSession, options?: { ice?: IcePolicy }): NativePeerHandles;

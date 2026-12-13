@@ -22,18 +22,21 @@ import { dirname } from 'node:path';
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/iu;
 
 /**
- * Report a page's direct links (`owner.rtc` of `openNativePage`) when their counts change:
- * `{ peerLinks: { direct, connecting, relay } }`. A peer on the relay is not a fault (the page's
- * log service carries everything but a call's media), so these reports are neutral.
+ * Report a page's direct links (the mesh's `app.peers.list()` of `openNativePage`) when their
+ * counts change: `{ peerLinks: { direct, neighbours, groups, requested } }` (a link counts once
+ * in `direct` and under each reason it is held for). A member without a link is not a fault (the
+ * page's log service notarizes and relays for it), so these reports are neutral.
  */
 export function peerLinkReporter(report) {
   let last = '';
-  return links => {
-    const counts = { direct: 0, connecting: 0, relay: 0 };
-    for (const link of links ?? []) {
-      if (link?.phase === 'connected') counts.direct++;
-      else if (link?.phase === 'connecting') counts.connecting++;
-      else if (link?.phase === 'failed') counts.relay++;
+  return peers => {
+    const counts = { direct: 0, neighbours: 0, groups: 0, requested: 0 };
+    for (const info of peers ?? []) {
+      counts.direct++;
+      const reasons = Array.isArray(info?.reasons) ? info.reasons : [];
+      if (reasons.includes('neighbour')) counts.neighbours++;
+      if (reasons.some(reason => typeof reason === 'string' && reason.startsWith('group:'))) counts.groups++;
+      if (reasons.includes('requested')) counts.requested++;
     }
     const key = JSON.stringify(counts);
     if (key === last) return;

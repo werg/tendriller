@@ -61,6 +61,7 @@ export function unavailableSignals(session) {
     available: false,
     delivery: 'none',
     async send() { throw refused(); },
+    async join() { throw refused(); },
     subscribe({ signal } = {}) {
       return {
         async *[Symbol.asyncIterator]() {
@@ -95,10 +96,13 @@ export function pageSession(session, { applicationId = session.applicationId, de
     return describeDefinition(definition);
   };
   // A log's signals are scoped to the log: a received signal names the page's application
-  // identity as its scope, as a page helper checks
+  // identity as its scope, as a page helper checks. `join(topic)` joins the topic's group (the
+  // mesh links its members to each other) and resolves to its leave, natively and in a tab alike.
   const signals = session.signals ? Object.freeze({
-    available: session.signals.available, delivery: session.signals.delivery,
+    available: session.signals.available,
+    get delivery() { return session.signals.delivery; },
     send: (topic, payload, options) => session.signals.send(topic, payload, options),
+    join: async topic => session.signals.join(topic),
     subscribe: options => {
       const source = session.signals.subscribe(options);
       return { async *[Symbol.asyncIterator]() { for await (const signal of source) yield { ...signal, scope: applicationId }; } };

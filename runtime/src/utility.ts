@@ -412,10 +412,6 @@ export function mountUtility(api: RuntimeApi): () => void {
       syncItem.sub.textContent = `Connected directly to ${peers} ${peers === 1 ? "device" : "devices"}`;
       popSync.textContent = `${peers} ${peers === 1 ? "peer" : "peers"}`;
       popSync.className = "pill ok";
-    } else if (tr?.phase === "connecting") {
-      syncItem.sub.textContent = "Connecting directly… saved locally";
-      popSync.textContent = "Connecting";
-      popSync.className = "pill warn";
     } else {
       syncItem.sub.textContent = "Local-first · peer links & sync";
       popSync.textContent = api.application?.available ? "Local ready" : "Local";

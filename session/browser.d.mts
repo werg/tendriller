@@ -42,10 +42,17 @@ export interface TabLogPeers {
   getPeer(peerId: string): PagePeerHandle | undefined;
   onPeer(listener: (event: { readonly type: 'connected' | 'disconnected'; readonly peer: PagePeerHandle }) => void): () => void;
   /**
-   * Open a direct link to another member (its device key); resolves once this tab holds it.
-   * Rejects with `LOG_RTC_NOT_A_MEMBER`, `LOG_RTC_SELF` or a timeout, and the peer stays on the relay.
+   * Hold a direct link to another member (its device key) beside the mesh's own; resolves once this
+   * tab holds it. Rejects with `LOG_RTC_NOT_A_MEMBER`, `LOG_RTC_SELF` or a timeout, and the peer
+   * stays on the relay. Each `connect` is undone by one `release`.
    */
   connect(peerId: string): Promise<void>;
+  release(peerId: string): Promise<unknown>;
+  /** The page's ICE policy: TURN, whether the call SFU is available, and why the host's policy is unavailable. */
+  ice(): Promise<import('./ice-policy.mjs').IcePolicyStatus>;
+  /** The configuration a dial would use now (the call SFU's own connection takes it). */
+  iceConfiguration(): Promise<RTCConfiguration>;
+  onIce(listener: (status: import('./ice-policy.mjs').IcePolicyStatus) => void): () => void;
 }
 
 export interface BrowserOwnerAttachment {
@@ -54,7 +61,8 @@ export interface BrowserOwnerAttachment {
   /**
    * The page's direct peers: WebRTC connections to other members of the page log, held in this
    * tab (media tracks and `app:*` data channels, no Worker hop) and signed and signalled by the
-   * Worker. `connect(peerKey)` opens one; the other device must ask for it too.
+   * Worker. The page session's mesh links neighbours and topic-group members by itself;
+   * `connect(peerKey)` holds one more link (a call's participant); the other device asks too.
    */
   readonly rtc: TabLogPeers;
   /** Boot/admission timeline of this page and its session Worker (see `@tendriller/core/timeline`). */

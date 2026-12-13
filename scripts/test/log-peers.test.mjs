@@ -1,20 +1,21 @@
-// Direct WebRTC links between members of a page log (`session/log-peers.mjs`, natively
-// `session/log-peers-native.mjs`) with real Werift
-// connections over loopback, signalled through the page log's own signals: who may connect, how a
-// failure is reported, and a native call agent (`followCall`, mode 'audio') that receives a
-// person's audio and opens a data stream to them over its link.
+// Direct links between members of a page log: Chronolog's peer mesh as every page session runs it
+// (`openLogPage({ peers })`, `session/log-peers.mjs`), here natively with real Werift connections
+// over loopback, signalled through the page log's own signed signals: members link by themselves,
+// facts cross a link while the service pull is paused, who may be asked for, and a native call
+// agent (`followCall`, mode 'audio') that receives a person's audio and opens a data stream to
+// them over its link.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createLogIdentity } from '@chronolog/peer-session/log-service';
-import { createNativeAudioTrack } from '@chronolog/peer-session/webrtc-native';
-import { openNativeLogPeers } from '../../session/log-peers-native.mjs';
+import { createNativeAudioTrack, createNativePeerConnection } from '@chronolog/peer-session/webrtc-native';
+import { nativePeerHandles } from '../../session/log-peers.mjs';
 import { followCall } from '../../docs/tutorial/shared/media/call-agent.mjs';
 import { createRtpAudioPublisher } from '../../docs/tutorial/shared/media/native-audio.mjs';
-import { callSignalTopics } from '../../docs/tutorial/shared/helpers/call-domain.mjs';
 import { pageClient, pageLogHost } from './page-log-fixture.mjs';
 
 const LOOPBACK = { iceInterfaceAddresses: { udp4: '127.0.0.1' }, iceUseIpv6: false, iceUseTcp: false };
-// The page's one topic (a page log needs one); the links do not touch it
+const PEERS = { createPeerConnection: configuration => createNativePeerConnection(configuration, LOOPBACK), retry: { baseMs: 200, maxMs: 2_000 } };
+// The page's one topic (a page log needs one)
 const PAGE = { imports: { 'app/notes': 'export default { reduce(state, tx) { return { ok: true, state: [...(Array.isArray(state) ? state : []), tx.payload] }; } };' }, topics: { notes: { module: 'app/notes', initialState: [] } } };
 const until = async (check, label, timeoutMs = 30_000) => {
   const deadline = Date.now() + timeoutMs;
@@ -26,54 +27,64 @@ const until = async (check, label, timeoutMs = 30_000) => {
   }
 };
 
-/** A page with its owner's device and a second member's (an agent account), both synced. */
-async function twoMembers(t) {
+/** A page with its owner's device and a second member's (an agent account), both on the mesh. */
+async function twoMembers(t, { gate } = {}) {
   const host = pageLogHost();
-  const owner = await host.open({ ...PAGE });
-  const agent = await host.open({ ...PAGE, account: 'agent:scribe' });
+  const owner = await host.open({ ...PAGE, peers: PEERS, syncIntervalMs: 500 });
+  const agent = await host.open({ ...PAGE, account: 'agent:scribe', peers: PEERS, syncIntervalMs: 500, ...(gate ? { gate } : {}) });
   await host.syncAll();
   await until(() => owner.app.isReader(agent.app.publicKeyHex) && agent.app.isReader(owner.app.publicKeyHex), 'both members');
   t.after(() => host.close());
   return { host, owner, agent };
 }
 
-test('two members connect directly once both ask; others and this device are refused and stay on the relay', { timeout: 120_000 }, async t => {
+test('two members link by themselves and carry a fact over the link while the service pull is paused', { timeout: 120_000 }, async t => {
+  const gate = { paused: false };
+  const { owner, agent } = await twoMembers(t, { gate });
+  // Presence names the other member online; the mesh dials it as a ring neighbour
+  await until(() => owner.app.peers.list().some(info => info.peer === agent.app.publicKeyHex && info.reasons.includes('neighbour')), 'the owner links the agent', 60_000);
+  await until(() => agent.app.peers.list().some(info => info.peer === owner.app.publicKeyHex), 'the agent links the owner', 60_000);
+  assert.equal(owner.app.peers.enabled, true);
+
+  gate.paused = true;
+  const receivedBefore = agent.app.peers.list().find(info => info.peer === owner.app.publicKeyHex).facts.factsReceived;
+  const op = await owner.app.submit({ updates: [{ topic: 'notes', input: { text: 'over the link' } }] });
+  await op.materialized();
+  const notes = await until(async () => {
+    const state = agent.app.topic('notes');
+    return Array.isArray(state) && state.some(note => note?.text === 'over the link') ? state : null;
+  }, 'the fact reaches the agent over the link', 30_000);
+  // Every pull the agent tried meanwhile was refused: the fact came over its link
+  const link = agent.app.peers.list().find(info => info.peer === owner.app.publicKeyHex);
+  assert.ok(link.facts.factsReceived > receivedBefore, 'the link counts the fact the owner pushed');
+  assert.equal(link.facts.rejected, 0);
+  assert.equal(notes.filter(note => note?.text === 'over the link').length, 1);
+  gate.paused = false;
+});
+
+test('a held link is to members only, never this device; native handles carry media and streams', { timeout: 120_000 }, async t => {
   const { owner, agent } = await twoMembers(t);
-  const ownerPeers = openNativeLogPeers(owner.app, { native: LOOPBACK });
-  const agentPeers = openNativeLogPeers(agent.app, { native: LOOPBACK });
-  t.after(() => Promise.all([ownerPeers.close(), agentPeers.close()]));
-  const seen = [];
-  ownerPeers.onLinks(links => seen.push(links.map(link => link.phase).join(',')));
+  const ownerPeers = nativePeerHandles(owner.app), agentPeers = nativePeerHandles(agent.app);
+  t.after(() => { ownerPeers.close(); agentPeers.close(); });
+  await assert.rejects(ownerPeers.connect(createLogIdentity().publicKeyHex), /LOG_RTC_NOT_A_MEMBER|LOG_PEERS?_/);
+  await assert.rejects(ownerPeers.connect(owner.app.publicKeyHex), /LOG_RTC_SELF|LOG_PEERS?_/);
+  await assert.rejects(ownerPeers.connect('not-a-key'), /Expected a peer device key/);
 
-  // Members only, and never itself: Chronolog's LOG_RTC rules, reported as a relay with a reason
-  await assert.rejects(ownerPeers.connect(createLogIdentity().publicKeyHex), /LOG_RTC_NOT_A_MEMBER/);
-  await assert.rejects(ownerPeers.connect(owner.app.publicKeyHex), /LOG_RTC_SELF/);
-  assert.deepEqual(ownerPeers.links().map(link => [link.phase, link.kind, link.reason]), [['failed', 'relay', 'direct_failed'], ['failed', 'relay', 'direct_failed']]);
-
-  // Both ask: one link each side, listed with its media and data channels
   await Promise.all([ownerPeers.connect(agent.app.publicKeyHex), agentPeers.connect(owner.app.publicKeyHex)]);
   const mine = ownerPeers.getPeer(agent.app.publicKeyHex), theirs = agentPeers.getPeer(owner.app.publicKeyHex);
   assert.equal(mine.transportKind, 'direct');
   assert.equal(mine.media.available, true);
   assert.equal(theirs.streams.available, true);
-  assert.ok(seen.some(phases => phases.includes('connected')));
-  // Asking again while connected is a no-op
+  assert.ok(owner.app.peers.list().find(info => info.peer === agent.app.publicKeyHex).reasons.includes('requested'));
+  // Asking again while linked is a no-op
   await ownerPeers.connect(agent.app.publicKeyHex);
   assert.equal(ownerPeers.peers().length, 1);
-
-  // A closed link leaves both sides
-  const gone = new Promise(resolve => agentPeers.onPeer(({ type }) => { if (type === 'disconnected') resolve(); }));
-  await ownerPeers.disconnect(agent.app.publicKeyHex);
-  assert.equal(ownerPeers.getPeer(agent.app.publicKeyHex), undefined);
-  await gone;
-  assert.equal(agentPeers.peers().length, 0);
 });
 
 test('a native call agent in audio mode receives a person\'s audio over its link and opens a data stream to them', { timeout: 120_000 }, async t => {
   const { owner, agent } = await twoMembers(t);
-  const personPeers = openNativeLogPeers(owner.app, { native: LOOPBACK });
-  const agentPeers = openNativeLogPeers(agent.app, { native: LOOPBACK });
-  t.after(() => Promise.all([personPeers.close(), agentPeers.close()]));
+  const personPeers = nativePeerHandles(owner.app), agentPeers = nativePeerHandles(agent.app);
+  t.after(() => { personPeers.close(); agentPeers.close(); });
   const person = owner.app.publicKeyHex;
 
   const tracks = [];

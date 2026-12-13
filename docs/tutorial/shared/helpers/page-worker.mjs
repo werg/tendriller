@@ -24,7 +24,7 @@ import { branchExtensions } from '@tendriller/core/publication';
 import { receiveForkSeed } from '@tendriller/core/browser-forks';
 import { pageOwnerExtensions } from '@tendriller/core/log-admission';
 import { builtinExtensions } from '@tendriller/core/log-builtins';
-import { createLogPeerLinks, logPeerExtensions } from '@tendriller/core/log-peers';
+import { logPeerExtensions } from '@tendriller/core/log-peers';
 import { mark, span } from '@tendriller/core/timeline';
 import { browserProfileId } from './browser-profile.mjs';
 import { pageApiBase } from './page-api.mjs';
@@ -143,7 +143,7 @@ export function servePageWorker({
           const store = await openStore();
           try { return (await deviceLogIdentity(store)).publicKeyHex; } finally { store.close?.(); }
         },
-        async openSession({ signal: openSignal, connectLogPeer }) {
+        async openSession({ signal: openSignal, rtcEndpoint }) {
           const base = pageApiBase(configuration);
           const pageInfo = startPageLookup(() => fetchPageLog(base, { signal: openSignal }));
           const store = await openStore();
@@ -165,6 +165,8 @@ export function servePageWorker({
               ...(definition ? { definition } : {}),
               // A copy of another page: its data arrives from the source page's tab
               ...(configuration.forkHandoff ? { forkSeed: ({ identity }) => receiveForkSeed({ configuration, identity, signal: openSignal }) } : {}),
+              // The peer mesh: links signed and signalled here, connected by the tab
+              peers: { endpoint: rtcEndpoint },
               signal: openSignal,
             }));
             mark('worker:log-opened', { created: opened.created, joined: opened.joined });
@@ -186,9 +188,8 @@ export function servePageWorker({
               const timer = setInterval(follow, FOLLOW_INTERVAL_MS);
               stopFollowing = () => clearInterval(timer);
             }
-            // Direct links to other members (a call's media): signed and signalled here, connected by the tab
-            const peers = createLogPeerLinks(opened.app, { open: (peer, options) => connectLogPeer(opened.app, { peer, ...options }) });
-            const rtc = logPeerExtensions(peers);
+            // Links the tab holds beside the mesh's own (a call's participants), and the ICE policy
+            const rtc = logPeerExtensions(opened.app, { ice: opened.ice });
             const local = localSandbox ? localSandboxExtensions({ app: opened.app, names: opened.names }) : null;
             const owned = { methods: { ...page.methods, ...forks.methods, ...releases.methods, ...branches.methods, ...rtc.methods, ...loading.methods, ...(local?.methods ?? {}) }, access: { ...page.access, ...forks.access, ...releases.access, ...branches.access, ...rtc.access, ...loading.access, ...(local?.access ?? {}) },
               subscribe: emit => { const stopPage = page.subscribe(emit), stopRtc = rtc.subscribe(emit), stopLoading = loading.subscribe(emit); return () => { stopPage(); stopRtc(); stopLoading(); }; } };
@@ -198,7 +199,7 @@ export function servePageWorker({
               session: opened.app,
               extensions: more ? { ...owned, methods: { ...owned.methods, ...more.methods }, access: { ...owned.access, ...more.access } } : owned,
               onWake() { void opened.app.sync().catch(() => {}); if (forks.follower && opened.app.can('admin')) void forks.follower.follow().catch(() => {}); },
-              async close() { stopRoles(); stopFollowing(); loading.close(); await local?.close?.().catch(() => {}); await peers.close(); await forks.follower?.close().catch(() => {}); store.close?.(); },
+              async close() { stopRoles(); stopFollowing(); loading.close(); await local?.close?.().catch(() => {}); rtc.close(); await forks.follower?.close().catch(() => {}); store.close?.(); },
             };
           } catch (error) {
             store.close?.();

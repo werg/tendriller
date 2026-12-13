@@ -22,6 +22,7 @@ import { followHomeDelegation, followRosterDelegation, homeDelegationSource, ros
 import { syncCentralAccess } from './log-central-access.mjs';
 import { retireInviteKeyrings } from './log-invite-keyring.mjs';
 import { pageNames } from './log-names.mjs';
+import { createIcePolicy, pageIceFetch } from './ice-policy.mjs';
 
 const IDENTITY_KEY = 'tendriller/log-identity';
 const PAGE_GROUP_KEY = 'tendriller/log-page-group';
@@ -48,6 +49,9 @@ const unreachable = error => error?.name === 'TypeError' || error?.name === 'Net
 
 /** The host answered that it does not hold the log (its copy deleted, or its store lost). */
 const hostLost = error => /^LOG_NOT_FOUND/u.test(String(error?.message ?? ''));
+
+/** Whether a session can link peers: a link factory was given, or the realm has WebRTC. */
+const meshes = peers => peers !== false && Boolean(peers?.endpoint || peers?.createPeerConnection || typeof globalThis.RTCPeerConnection === 'function');
 
 /** The page waits for a device that holds its log's whole history to give the host its log back. */
 const awaitingRestore = logId => Object.assign(
@@ -369,7 +373,14 @@ export function watchAccountRoles(app, refreshRoles, { delayMs = 2_000, onError 
  *   guest's writes carry it once kept (session/log-names.mjs; `names` in the result, `fetchName`
  *   overrides the `_tendril/log/name` route).
  *
- * Returns `{ app, created, joined, page, bindTopics, names }`. A signed-in device that is not a member yet
+ * - Peers: the session runs Chronolog's peer mesh (direct links carry facts and signed signals,
+ *   docs/PEER_CONNECTIONS.md). `peers` adds the link factory: `{ endpoint }` in a page Worker (the
+ *   tab holds the connections), `{ createPeerConnection }` natively; `peers: false` keeps the
+ *   session on the log service alone. Every dial takes the page's one ICE policy (`ice` in the
+ *   result; `fetchIce` overrides the page origin's `_tendril/peers/ice`). `presenceTtlMs` sets how
+ *   long a published presence lives (`app.presence`).
+ *
+ * Returns `{ app, ice, created, joined, page, bindTopics, names }`. A signed-in device that is not a member yet
  * joins with the host's sign-in attestation (and its name); a visitor without an account opens outside the log
  * (`app.isMember()` false) and joins by redeeming an invite. A device that already holds the page
  * opens from its store without the host and catches up in the background.
@@ -385,6 +396,7 @@ export async function openLogPage({
   base, store, imports, topics, privateLog = true, builtins, prefetch, sandbox, jetRegistry, fetch: doFetch = fetch, signal, syncIntervalMs, watermarkLagMs,
   identity: givenIdentity, pageInfo, attest, openLog, webSocket, definition, stateDefinition, inviteEmail: givenInviteEmail, homeSeal: givenHomeSeal,
   homeSource: givenHomeSource, rosterSource: givenRosterSource, groups: givenGroups, forkSeed, fetchName: givenFetchName, derive: givenDerive, builders, compute, checkpoints,
+  peers = {}, fetchIce, presenceTtlMs,
 } = {}) {
   // Whom this device believes about machine runs (`chronolog:derive`)
   // An opt-in worker executes locally and publishes its own deferred claims.
@@ -499,10 +511,19 @@ export async function openLogPage({
   }
   if ((compute || builders) && genesis.domains.some(domain => domain.label !== 'public'))
     throw Object.assign(Error('Compute pools require public domains.'), { code: 'PAGE_COMPUTE_PRIVATE' });
+  // The page's one ICE policy (`_tendril/peers/ice`, cached under its credentials' lifetime): every
+  // link the mesh dials takes its configuration, call media links included
+  const ice = createIcePolicy({ fetchIce: fetchIce ?? pageIceFetch(base, pageFetch) });
   const app = await LogApplicationSession.open({
     genesis, identity, host, store,
     // Public writes target the page's fork family: its copies can follow it and merge back
     writeTarget: 'family',
+    // The peer mesh: facts and signed signals between members over direct links, the log service
+    // notarizing and relaying what no link reaches. A Worker passes the tab's RTC `endpoint`, Node
+    // a `createPeerConnection` (Werift), a window has RTCPeerConnection; a process with none of
+    // them has no way to link, and `peers: false` keeps a session on the service alone
+    ...(meshes(peers) ? { peers: { ...peers, ice: ice.ice } } : {}),
+    ...(presenceTtlMs !== undefined ? { presence: { ttlMs: presenceTtlMs } } : {}),
     ...(builtins ? { builtins } : {}),
     ...(prefetch !== undefined ? { prefetch } : {}),
     ...(sandbox ? { sandbox } : {}),
@@ -547,7 +568,7 @@ export async function openLogPage({
       // Opened from the device: its state is here; the background sync catches up once online
       await app.sync().catch(() => {});
       const noop = async () => {};
-      return { app, created, joined, identity, page, offline: true, ...(restoring ? { awaitingRestore: true, ...(restoreError ? { restoreError } : {}) } : {}),
+      return { app, ice, created, joined, identity, page, offline: true, ...(restoring ? { awaitingRestore: true, ...(restoreError ? { restoreError } : {}) } : {}),
         bindTopics: noop, refreshRoles: noop, inviteEmail, names };
     }
     await app.sync();
@@ -695,7 +716,7 @@ export async function openLogPage({
       await syncCentralAccess(app, now.centralAccess).catch(() => null);
       await retireInviteKeyrings(app).catch(() => {});
     };
-    return { app, created, joined, identity, page, ...(restored ? { restored } : {}), bindTopics, refreshRoles, inviteEmail, names, ...(page.accountId ? { signIn } : {}) };
+    return { app, ice, created, joined, identity, page, ...(restored ? { restored } : {}), bindTopics, refreshRoles, inviteEmail, names, ...(page.accountId ? { signIn } : {}) };
   } catch (error) {
     await app.close().catch(() => {});
     throw error;
