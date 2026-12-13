@@ -597,9 +597,25 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
           if ((error as { code?: unknown }).code === 'HISTORY_CURSOR_INVALID') throw new HttpError(400, 'cursor_invalid', 'Pass the cursor a previous read_application_events returned.');
           throw error;
         }
-        // Each settled command the page's log holds, in settled order: who wrote it, when, what it
-        // asked of which topic, and whether the app's program accepted it
-        const events = page.commands.flatMap(c => c.parts.map((part, partIndex) => {
+        // Each final command the page's log holds, in authored order: who wrote it, when, what it
+        // asked of which topic, and whether the app's program accepted it. Then, once the reader has
+        // caught up, the commands not final yet as this device folds them (`final: false`): an agent
+        // sees a write as soon as the page does, never waiting for finality. A pending event appears
+        // again, final, once it is; its `opId` is the same.
+        type Part = { topic: string; command?: string; input?: unknown; outcome?: string; reason?: string };
+        type Listed = { factId: string; authorHex: string; authorTimeMs: number | null; parts: readonly Part[]; final: boolean };
+        const listed: Listed[] = page.commands.map(c => ({ ...c, parts: c.parts as readonly Part[], final: true }));
+        if (!page.more) {
+          const snapshot = app.session.captureSnapshot();
+          for (const domain of app.session.domains.map(d => d.domain)) {
+            for (const c of app.session.foldedCommands(snapshot, domain)) {
+              if (c.final) continue;
+              const parts = c.parts as readonly Part[];
+              if (!topics?.length || parts.some(p => topics.includes(p.topic))) listed.push({ factId: c.factId, authorHex: c.authorHex, authorTimeMs: c.authorTimeMs, parts, final: false });
+            }
+          }
+        }
+        const events = listed.flatMap(c => c.parts.map((part, partIndex) => {
           // An application command is invoked as `{ command, arguments }`: show what its caller sent
           const invoked = part.input && typeof part.input === 'object' && !Array.isArray(part.input)
             && typeof (part.input as { command?: unknown }).command === 'string' && Object.hasOwn(part.input, 'arguments')
@@ -609,11 +625,11 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
             partIndex,
             author: c.authorHex,
             authorTimeMs: c.authorTimeMs,
-            settledAtMs: c.receivedAtMs,
             topic: part.topic,
             command: invoked?.command ?? part.command ?? null,
             input: invoked ? invoked.arguments ?? null : part.input ?? null,
             outcome: part.outcome ?? 'pending',
+            final: c.final,
             ...(part.reason ? { reason: part.reason } : {}),
           };
         }));

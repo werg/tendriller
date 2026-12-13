@@ -55,7 +55,7 @@ async function privateLog(host: LogServiceApi, sequencer: string, owner: ReturnT
   const key = generateEpochKey();
   const genesis = await createLog(host, {
     creator: owner,
-    domains: [{ domain: 'page', label: group, isDefaultDomain: true, topics: ['notes'], order: 'arrival' }],
+    domains: [{ domain: 'page', label: group, isDefaultDomain: true, topics: ['notes'] }],
     admissionPreset: 'attestedAdmission', trustedIssuers: [sequencer], defaultSelfAdmitRole: 'writer',
     initialGroups: [groupEpoch(group, key)],
   });

@@ -33,7 +33,6 @@ async function buildBrowserLogBundle(): Promise<string> {
           createLog,
           createLogIdentity,
           rotateGroupEpoch,
-          verifyNotaryReceipt,
         } from '@chronolog/peer-session/log-service';
 
         const notesProg = {
@@ -55,8 +54,8 @@ async function buildBrowserLogBundle(): Promise<string> {
           const genesis = await createLog(api, {
             creator: owner,
             domains: [
-              { domain: 'feed', label: 'public', isDefaultDomain: true, topics: ['feed'], order: 'arrival' },
-              { domain: 'team', label: group, isDefaultDomain: true, topics: ['notes'], order: 'arrival' },
+              { domain: 'feed', label: 'public', isDefaultDomain: true, topics: ['feed'] },
+              { domain: 'team', label: group, isDefaultDomain: true, topics: ['notes'] },
             ],
             initialGroups: [groupEpoch(group, k1, 1, [aliceP1.publicKey, bobP1.publicKey])],
           });
@@ -125,10 +124,10 @@ async function buildBrowserLogBundle(): Promise<string> {
           await bobS.syncWithHost();
           await aliceS.syncWithHost();
 
-          // Verify group epoch state and ML-DSA-65 notary receipts inside Chromium!
+          // Verify group epoch state and the stored entries inside Chromium (order is authored: no receipts)
           const epochInfo = await api.getGroupEpochInfo(genesis.logId, group);
-          const feedPage = await api.pullAfter(genesis.logId, 'feed', 0);
-          const receiptsValid = feedPage.entries.length > 0 && feedPage.entries.every(e => verifyNotaryReceipt(e.receipt, genesis.notaryPublicKeyHex));
+          const feedPage = await api.pullAfter(genesis.logId, 'feed', '');
+          const receiptsValid = feedPage.entries.length > 0 && feedPage.entries.every(e => /^[0-9a-f]{64}$/u.test(e.factId));
 
           return {
             tier: cap.tier,

@@ -58,7 +58,8 @@ const NODE_ADMIN_METHODS = new Set([
 
 /**
  * A Fetch-API handler for the Node Log Service over `dbPath` (`:memory:` by default). The
- * notary key is made on first start and kept in the database beside the store.
+ * service key (join attestations, and anchors for logs whose settlement names it) is made on first
+ * start and kept in the database beside the store.
  * When `options.adminToken` (or `TENDRILLER_NODE_SERVICE_TOKEN`) is set, log creation requires `Authorization: Bearer <token>`.
  */
 export async function createNodeLogServiceHandler(options = {}) {

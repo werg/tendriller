@@ -6,7 +6,7 @@
 // delegates to it (session/log-home-delegation.mjs). A team's Home object also keeps the team's
 // roster log (team-roster.ts), whose view the host publishes whenever the roster changes; a team's
 // Home and its pages import it under `roster` and delegate to it too. Chronolog verifies every cut
-// a log takes against the source sequencer's signature. This file is what the host adds:
+// a log takes against the source creator's signed cut. This file is what the host adds:
 //
 // - The page's route to those logs (`_tendril/log/home/<method>`, `_tendril/log/roster/<method>` on
 //   the page origin): `genesisOf`, `readExportedView` of the view, forwarded to
@@ -97,7 +97,7 @@ export function delegationSummary(regs: unknown, alias: FollowedAlias): { source
 }
 
 /**
- * After a settled authority change of the page log: the accounts its delegations list (they may
+ * After an authority change of the page log: the accounts its delegations list (they may
  * sign in on the page before their first device joins). Subscribes the page with its Home when it
  * follows Home's list or the team's roster.
  */
@@ -479,7 +479,7 @@ export async function advanceFollowedLog(t: Tendril, sourceLogId: unknown, sourc
     if (!ours && !(alias === TEAM_ROSTER_ALIAS && relayedBy)) return { following };
     from = homeSource(t, ours ? home! : { tendrilId: relayedBy! });
   }
-  // What a push carries is checked like any relayed cut: the log takes it only against the source sequencer's signed root
+  // What a push carries is checked like any relayed cut: the log takes it only against the source creator's signed cut
   const cutTimeMs = await advanceDelegationAsKeyring(t, secret, alias, from, pushed);
   return { following, ...(cutTimeMs !== null ? { cutTimeMs } : {}) };
 }
