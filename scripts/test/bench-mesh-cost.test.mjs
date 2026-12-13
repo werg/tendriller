@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { awake, pageCost, reachesObject } from '../bench/cost-model.mjs';
 import { checkDesktop, checkMesh, desktopBudgetsFrom, meshBudgetsFrom, meshMetrics } from '../bench/gate.mjs';
 import { checkFinality, finalityCallSites } from '../bench/finality-guard.mjs';
+import { aggregateRoutes } from '../bench/stats.mjs';
 
 test('an object hibernates after 10 s without events; each wake starts a new awake stretch', () => {
   assert.deepEqual(awake([]), { wakeups: 0, awakeMs: 0 });
@@ -121,4 +122,19 @@ test('the finality guard fails an unlisted finalized() call and counts listed de
   assert.ok(rows.some(row => row.kind === 'count' && row.value === 1 && row.ok));
   budgets.finalityWaits.maxDebt = 0;
   assert.ok(checkFinality(root, budgets).some(row => row.kind === 'count' && !row.ok));
+});
+
+test('route summaries count refusal reasons per endpoint, and leave them out when nothing was refused', () => {
+  const items = [
+    { method: 'POST', route: 'log/sendSignal', status: 200 },
+    { method: 'POST', route: 'log/sendSignal', status: 400, errorBody: 'SIGNAL_REPLAYED' },
+    { method: 'POST', route: 'log/sendSignal', status: 400, errorBody: 'SIGNAL_REPLAYED' },
+    { method: 'POST', route: 'log/sendSignal', status: 400, errorBody: 'SIGNAL_EXPIRED' },
+    { method: 'GET', route: 'log/pullAfter', status: 200 },
+  ];
+  const [signals, pulls] = aggregateRoutes(items);
+  assert.equal(signals.endpoint, 'POST log/sendSignal');
+  assert.deepEqual(signals.statuses, { 200: 1, 400: 3 });
+  assert.deepEqual(signals.errors, { '400 SIGNAL_REPLAYED': 2, '400 SIGNAL_EXPIRED': 1 });
+  assert.equal('errors' in pulls, false);
 });
