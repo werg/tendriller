@@ -85,8 +85,10 @@ not comparable with a quiet run.
 ## Large page
 
 `--scenarios large` adds a third page, `bulk`, seeded by `large-page.mjs` so it looks like a
-long-lived page (defaults: 5,000 operations; 3,000 notes of 120 B-6 KB, 1,946 edits, 50 deletes and
-4 inline records of 50-200 KB, ~5 MiB of note text alive at the end). Plan and text are
+long-lived page (defaults: 5,000 operations; 3,000 notes, 1,950 edits and 50 deletes, ~5 MiB of
+note text alive at the end). Note sizes are log-uniform, capped at the notes app's 2,000-character
+`putNote` limit (most notes sit at the cap at the default density); `--large-records` adds records
+of at most that size only, since the app refuses longer text. Plan and text are
 deterministic per `--large-seed`. The owner tab submits `putNote`/`deleteNote` through
 `window.tendril.application.backend.submit` in batches of 16; any rejection fails the setup.
 
