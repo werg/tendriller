@@ -322,6 +322,41 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     sender.socket.close();
   });
 
+  it('closes a removed listener\'s signal socket with 4003 before pushing it anything more', async () => {
+    const h = await create();
+    const api = client(h);
+    const owner = createLogIdentity({ accountId: h.account! });
+    const member = createLogIdentity();
+    const genesis = await createLog(api, { creator: owner, domains: [{ domain: 'feed', label: 'private', isDefaultDomain: true, topics: ['feed'] }] });
+    await admitPrincipal(api, genesis.logId, { admitter: owner, principalHex: member.publicKeyHex, role: 'reader' });
+    const watch = async (who: LogPrincipalIdentity) => {
+      const res = await req(`${logBase(h)}/signals`, { headers: { Upgrade: 'websocket', 'Sec-WebSocket-Protocol': LOG_SIGNAL_PROTOCOL } });
+      expect(res.status).toBe(101);
+      const socket = res.webSocket!;
+      const frames: any[] = [];
+      let closed: { code: number; reason: string } | null = null;
+      socket.addEventListener('message', event => { frames.push(decodeLogWire(String(event.data))); });
+      socket.addEventListener('close', event => { closed = { code: event.code, reason: event.reason }; });
+      socket.accept();
+      socket.send(encodeLogWire(signHostRequest({ action: 'signal_poll', logId: genesis.logId, body: { ring: null, after: 0 }, issuedAtMs: Date.now(), signer: who })));
+      await vi.waitFor(() => expect(frames[0]).toMatchObject({ signals: [] }), { timeout: 5_000, interval: 20 });
+      return { socket, frames, closed: () => closed };
+    };
+    const listener = await watch(member), sender = await watch(owner);
+    const pings = () => listener.frames.flatMap(f => (f.signals ?? []).filter((s: { topic: string }) => s.topic === 'ping'));
+    // Heard while a member
+    sender.socket.send(encodeLogWire({ relay: 1, args: [genesis.logId, signalFrame(genesis.logId, owner, 1), null] }));
+    await vi.waitFor(() => expect(pings()).toHaveLength(1), { timeout: 5_000, interval: 20 });
+    // Removed through the Worker: the next push for it re-checks and closes its socket instead
+    const removal = createAuthorityFact({ logId: genesis.logId, author: owner, authorTimeMs: Date.now(), assertions: [{ relation: 'revoke_device', principalHex: member.publicKeyHex }] });
+    expect((await api.submitAuthorityFact(genesis.logId, removal)).ok).toBe(true);
+    sender.socket.send(encodeLogWire({ relay: 2, args: [genesis.logId, signalFrame(genesis.logId, owner, 2), null] }));
+    await vi.waitFor(() => expect(sender.frames.some(f => f.relayed === 2 && f.result)).toBe(true), { timeout: 5_000, interval: 20 });
+    await vi.waitFor(() => expect(listener.closed()).toEqual({ code: 4003, reason: 'Signal access revoked' }), { timeout: 5_000, interval: 20 });
+    expect(pings()).toHaveLength(1);
+    sender.socket.close();
+  });
+
   it('lets a granted agent join the page log as its agent account, and tells the owner its agents', async () => {
     const h = await create();
     const pageRes = await api(h, 'GET', 'log/page');
