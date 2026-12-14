@@ -4,6 +4,7 @@ import { mkdtemp, mkdir, writeFile, readFile, rm, symlink } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runSessionCommand, withSession } from '../lib/session.mjs';
+import { decodeHistoryEventsCursor, encodeHistoryEventsCursor } from '@tendriller/core/history-events';
 import { pack } from '../lib/pack.mjs';
 
 async function directory(t) {
@@ -51,11 +52,15 @@ test('missing application setup reports the next step before issuing session wor
   await assert.rejects(runSessionCommand({ session: {} }, 'reducers', ['inspect']), error => error.code === 'OWNER_UNREACHABLE');
 });
 
-test('events read the log\'s settled commands from a cursor, by topic and page', async () => {
+test('events read the log\'s commands as they happen from a cursor, by topic and page', async () => {
   const calls = [];
   const session = { history: async params => { calls.push(params); return { commands: [], next: 'n', more: false }; } };
-  assert.deepEqual(await runSessionCommand({ session }, 'events', [], { cursor: 'c1', topics: '["notes"]', limit: '5' }), { commands: [], next: 'n', more: false });
-  assert.deepEqual(calls, [{ cursor: 'c1', topics: ['notes'], limit: 5 }]);
+  const start = encodeHistoryEventsCursor({ final: 'c1', pending: new Map() });
+  const read = await runSessionCommand({ session }, 'events', [], { cursor: start, topics: '["notes"]', limit: '5' });
+  assert.deepEqual({ ...read, next: decodeHistoryEventsCursor(read.next).final }, { commands: [], next: 'n', more: false });
+  // The final commands from the cursor, then (caught up) the provisional ones from the final place
+  assert.deepEqual(calls, [{ final: true, topics: ['notes'], limit: 5, cursor: 'c1' }, { topics: ['notes'], limit: 256, cursor: 'n' }]);
+  await assert.rejects(runSessionCommand({ session }, 'events', [], { cursor: 'c1' }), { code: 'HISTORY_CURSOR_INVALID' });
 });
 
 test('a page attachment detaches on failed actions and cancellation', async () => {

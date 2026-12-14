@@ -659,15 +659,15 @@ it('hosted MCP acts on the page log as its own account: keyed by the owner, writ
   const read = await call('query_application', { query: 'notes', input: null });
   expect(read.result.isError, failure(read)).not.toBe(true);
   expect(read.value.value).toEqual([{ id: 'n1', text: 'from hosted MCP' }]);
-  // Catching up at once: the write shows before it is final (the host's window is minutes), and
-  // the cursor covers only final history, so a pending event shows again until it is final
+  // Catching up at once: the write shows before it is final (the host's window is minutes), once;
+  // the cursor remembers it, so it comes again only if its outcome changes or it is refused
   const events = await call('read_application_events', { topics: ['notes'] });
   expect(events.result.isError, failure(events)).not.toBe(true);
   expect(events.value.value.events).toEqual([expect.objectContaining({
     opId: wrote.value.opId, author: hosted.publicKey, topic: 'notes', command: 'putNote', input: { id: 'n1', text: 'from hosted MCP' }, outcome: 'accepted', final: false,
   })]);
   const caughtUp = await call('read_application_events', { topics: ['notes'], cursor: events.value.value.cursor });
-  expect(caughtUp.value.value.events.map((e: { opId: string; final: boolean }) => [e.opId, e.final])).toEqual([[wrote.value.opId, false]]);
+  expect(caughtUp.value.value.events).toEqual([]);
   expect(failure(await call('read_application_events', { cursor: 'nope' }))).toContain('cursor_invalid');
   const unknown = await call('call_application_command', { command: 'dropNotes', input: {}, operationId: 'hosted-drop' });
   expect(failure(unknown)).toContain('command_not_found');

@@ -9,6 +9,13 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
 
 ## Unreleased
 
+- **Breaking: agents see commands as they happen.** `tendril events`, `tendril watch --events` and
+  MCP `read_application_events` deliver a command as soon as the page folds it (`final: false`)
+  instead of after finality (a window of minutes). Each comes once: the cursor (`contract/history-events.mjs`,
+  `@tendriller/core/history-events`) keeps the final history's place and the provisional commands
+  it delivered, so the same operation comes again only when its outcome changes (`revised: true`),
+  when it settles with another outcome (`final: true, revised: true`) or when it is refused
+  (`refused: true`). Cursors from earlier versions are refused (`HISTORY_CURSOR_INVALID`).
 - **A page build or publication times out on silence, not on duration, and shows its progress.**
   `page new|publish|build` (and the other build commands) failed with `invocation_timeout` after
   300 s even while building: a page bundled with the pinned esbuild-wasm (no native esbuild in the

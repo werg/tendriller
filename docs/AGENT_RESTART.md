@@ -248,6 +248,11 @@ npx tendril watch --events --cursor '{"PAGE_ID":"'"$HANDLED_CURSOR"'"}'
 
 Plain `watch` preserves its coalesced change output; it is not a journal event
 replay. The explicit `--events` mode reads retained batches and exposes a cursor.
+Events come as they happen, never after finality: a command is delivered once as
+soon as the page folds it (`final: false`). The same operation is delivered again
+only if its outcome changes (`revised: true`), if it settles with another outcome
+(`final: true, revised: true`), or if it is refused (`refused: true`); handle those
+by its operation ID.
 A delivered cursor is an observation watermark, **not** acknowledgment of work.
 Commit a handled cursor only after the related work/receipt/answer has a durable
 outcome. A supervisor's last stdout line or failure diagnostic alone is not such
