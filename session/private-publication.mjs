@@ -176,13 +176,28 @@ async function ensureReleasesBound(app, { domain }) {
  * file as the group's private content (published to the log service as ciphertext), then write
  * the release record to the group's encrypted releases topic. Needs `bind` and the group's key.
  */
-export async function publishPrivateRelease(app, { files, entry, css = [], params = {}, group = 'default', branch = 'main', timestampMs = Date.now(), signal } = {}) {
+export async function publishPrivateRelease(app, options = {}) {
   if (!app.can('bind')) throw fail('private_release_bind_required', 'Publish from the page owner’s device or its agent: publishing needs the bind right.');
+  return sealPrivateRelease(app, domainFor(app, options.group ?? 'default'), options);
+}
+
+/**
+ * Seal a release copied from another page (`copy`: a domain, branch, entry, CSS, params, author
+ * time and files with their bytes, from `capturePrivateReleases`) as this page's release of the
+ * same domain, under this page's key group for it. Needs `bind` and the group's key.
+ */
+export async function copyPrivateRelease(app, copy) {
+  if (!app.can('bind')) throw fail('private_release_bind_required', 'Only the copy’s owner can seal its app.');
+  const target = privateDomains(app).find(d => d.domain === copy?.domain);
+  if (!target) throw fail('private_release_domain_missing', `This page has no private domain ${copy?.domain} for the copied app.`);
+  return sealPrivateRelease(app, target, copy);
+}
+
+async function sealPrivateRelease(app, target, { files, entry, css = [], params = {}, branch = 'main', timestampMs = Date.now(), signal } = {}) {
   if (typeof branch !== 'string' || !BRANCH.test(branch)) throw fail('publication_branch_invalid', 'Use a publication branch of 1–48 lowercase letters, digits, underscores or dashes.');
   if (!Array.isArray(files) || files.length === 0) throw fail('private_release_invalid', 'A private release needs files.');
   if (files.length > PRIVATE_RELEASE_MAX_FILES) throw fail('private_release_too_large', `A private release has at most ${PRIVATE_RELEASE_MAX_FILES} files.`);
   if (typeof entry !== 'string' || !files.some(f => f.path === entry)) throw fail('private_release_invalid', `The release's entry ${entry} is not one of its files.`);
-  const target = domainFor(app, group);
   if (!app.holdsGroup(target.group)) throw fail('private_release_group_not_held', 'This device does not hold the group’s key, so it cannot publish its private release.');
   const out = [];
   for (const file of [...files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))) {
@@ -220,6 +235,43 @@ export function readPrivateReleases(app) {
     if (state && typeof state === 'object' && state.branches && Object.keys(state.branches).length > 0) out[target.key] = state;
   }
   return out;
+}
+
+/** Whether `topic` holds a domain's private releases. */
+export const isReleasesTopic = topic => topic === 'tendriller.releases' || (typeof topic === 'string' && topic.startsWith('tendriller.releases.'));
+
+/**
+ * Every private release this device can read, opened for a copy of the page: per domain and
+ * branch, its record with each file's bytes (checked against its hash and the release's
+ * `treeRoot`). The copy's owner seals them again under the copy's key groups (`copyPrivateRelease`);
+ * the bytes travel only inside the copy's seed, sealed to the copy's device.
+ * `unreadable`: the releases topics of key groups this device does not hold.
+ */
+export async function capturePrivateReleases(app, { maxBytes = Infinity } = {}) {
+  const releases = [], unreadable = [];
+  const bindings = app.session.authority?.latest().registers.bindings ?? new Map();
+  let bytes = 0;
+  for (const target of privateDomains(app)) {
+    const topic = releasesTopic(target.domain);
+    if (!bindings.has(topic)) continue;
+    if (!app.holdsGroup(target.group)) { unreadable.push(topic); continue; }
+    const branches = app.topic(topic)?.branches ?? {};
+    for (const branch of Object.keys(branches).sort()) {
+      const record = branches[branch]?.current;
+      if (!record || !Array.isArray(record.files)) continue;
+      const read = await privateReleaseReader(app, record);
+      const files = [];
+      for (const file of record.files) {
+        bytes += file.size;
+        if (bytes > maxBytes) throw fail('PAGE_FORK_TOO_LARGE', 'This page’s app is too large to copy.');
+        const opened = await read(file.path);
+        files.push({ path: file.path, type: file.type, bytes: opened.bytes });
+      }
+      releases.push({ domain: target.domain, branch, entry: record.entry, css: record.css ?? [], params: record.params ?? {},
+        timestampMs: Number(record.timestampMs) || 0, files });
+    }
+  }
+  return { releases, unreadable, bytes };
 }
 
 /**

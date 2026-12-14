@@ -18,7 +18,7 @@ import {
   seedStandardModules,
 } from '@chronolog/peer-session/log-service';
 import { declaredGroups, groupDomainName, groupedTopics, logGroupPolicy } from './log-groups.mjs';
-import { forkOrigin, keepFollowPlace, seedForkLog } from './log-forks.mjs';
+import { forkOrigin, keepFollowPlace, layoutDomains, seedForkLog } from './log-forks.mjs';
 import { linkPageToHome } from './log-home-keyring.mjs';
 import { followHomeDelegation, followRosterDelegation, homeDelegationSource, rosterDelegationSource } from './log-home-delegation.mjs';
 import { syncCentralAccess } from './log-central-access.mjs';
@@ -522,8 +522,11 @@ export async function openLogPage({
     // A copy of another page (session/log-forks.mjs): its data arrives before the log exists
     seed = forkSeed ? await forkSeed({ identity }) : null;
     const group = bytesHex(crypto.getRandomValues(new Uint8Array(32)));
+    // A copy of a private page opened by its shell, which knows no topics: the parent's layout
+    const layout = seed?.layout && Object.keys(topics ?? {}).length === 0
+      ? layoutDomains(seed.layout, { group, newGroup: () => bytesHex(crypto.getRandomValues(new Uint8Array(32))) }) : null;
     const groupIds = Object.fromEntries(Object.keys(groups).map(label => [label, bytesHex(crypto.getRandomValues(new Uint8Array(32)))]));
-    const policies = Object.values(groups).map(decl => ({ relation: 'group_policy', group: groupIds[decl.label], policy: logGroupPolicy(decl) }));
+    const policies = layout ? layout.policies : Object.values(groups).map(decl => ({ relation: 'group_policy', group: groupIds[decl.label], policy: logGroupPolicy(decl) }));
     // The creator keys the page's group and each declared group it is a member of; an excluded
     // creator (an agent, for an `agents: false` group) leaves that group to the owner's device
     const keys = privateLog ? [
@@ -536,7 +539,7 @@ export async function openLogPage({
       creator: identity,
       // Who anchors it: the page's host, or the owner's devices on a page that keeps the host out
       settlement: pageSettlement(page, settlement),
-      domains: pageLogDomains({ topics, privateLog, group, groups, groupIds }),
+      domains: layout ? layout.domains : pageLogDomains({ topics, privateLog, group, groups, groupIds }),
       admissionPreset: 'attestedAdmission',
       trustedIssuers: [page.issuerPublicKeyHex],
       defaultSelfAdmitRole: 'writer',
@@ -684,7 +687,7 @@ export async function openLogPage({
       }
     };
     // Seed a copy (or finish seeding one) before the app's own programs are bound
-    const seeding = app.can('bind') ? await seedForkLog(app, store, seed, { contentImports }) : null;
+    const seeding = app.can('bind') ? await seedForkLog(app, store, seed, { contentImports, bindLayout: Object.keys(topics ?? {}).length === 0 }) : null;
     await bindTopics();
     await seeding?.finish?.();
     // Keeping roles in step is housekeeping: a refusal (a role only the creator may change) never

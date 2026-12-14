@@ -72,26 +72,55 @@ log that the copying device can read:
   the parent's `/_tendril/log` (`credentials: 'omit'`), verifies every hash via `putManyVerified`,
   and rebinds the topic with its live Wasm binaries, descriptors, and state. Public bindings are
   also retained for topics that have no initial data, such as an unused signed inbox.
-- **Private attachments and private content references** in a topic's state remain refused
-  (`PAGE_FORK_RESOURCES_UNPORTED`): make a clean copy.
+- **A private page's app** (its sealed releases in `tendriller.releases[.<domain>]`) comes along
+  with every copy, clean ones included. The host copies only the generic boot shell, so the
+  copying device opens each release it can read: it decrypts each file and checks it against the
+  file's hash and the release's `treeRoot`. The files go into the seed (`releases`). The copy's
+  owner seals them again as the copy's private content, under the copy's key group for the same
+  domain, and publishes them as the copy's release of the same branch (`copyPrivateRelease` in
+  `session/private-publication.mjs`). The copy's host receives only the new ciphertext, and the
+  parent's keys cannot open it. The copy's release has the same paths, hashes, entry, CSS and
+  params, but its own `treeRoot`, because that names the copy's content.
+  - A release in a group the copying device does not hold stays behind (listed as `skipped`).
+  - A device that can read none of the page's releases cannot copy the app
+    (`PAGE_FORK_RELEASE_UNREADABLE`). This happens when the app is sealed to a group the member
+    is not in, or when the device holds no page key yet. Copy from a device that opens the page.
+- **Private attachments and private content references** in any other topic's state remain
+  refused (`PAGE_FORK_RESOURCES_UNPORTED`): make a clean copy.
 
-Bounds: 4 MiB per topic, 16 MiB per copy, 16,384 database pages, and at most 16,384 public CAS nodes / 64 MiB of encoded CAS bytes, including locally cached nodes (`PAGE_FORK_TOO_LARGE`).
+Bounds: 4 MiB per topic, 16 MiB per copy, 16,384 database pages, at most 16,384 public CAS
+nodes / 64 MiB of encoded CAS bytes (including locally cached nodes), and 64 MiB of app files
+(`PAGE_FORK_TOO_LARGE`).
 
 The copy is sealed with a fresh AES-256-GCM key, itself sealed to the target device's ML-KEM-768
 key; the tabs and the host relay only ciphertext and public keys.
 
 ## How the copy's log is seeded
 
-The target device creates the copy's log as its owner, then for each copied topic:
+The target device creates the copy's log as its owner. A private page's tabs run the generic
+boot shell, which knows no topics, programs or groups: they come with its sealed app. So the
+seed of a private page also carries the parent's **layout**:
+
+- its genesis domains and their topics;
+- each declared group's policy;
+- each topic's binding, with the program sources it names (each checked against its hash).
+
+The copy's genesis gets the same domains and policies, under fresh key groups. Then, for each
+copied topic, the target:
 
 1. binds the topic to the seed program `tendriller/fork-seed`;
 2. writes one `seed` command with the copied state (an encrypted write, like any other on a
    private page: the data never goes into the log's public authority facts);
-3. binds the app's own program, which keeps the seeded state.
+3. binds the app's own program, which keeps the seeded state. On a private page this is the
+   parent's binding from the layout.
+
+Then it seals each carried release under the copy's key groups. It uploads the ciphertext to
+the copy's host and writes the release to the copy's encrypted releases topic.
 
 Only an administrator's `seed` command is accepted, and only while the seed program is bound.
 Every device of the copy replays the same commands to the same state. The copy is kept on the
-creating device until every topic is seeded, so an interrupted copy resumes on the next open.
+creating device until every topic is seeded and every release is sealed again. An interrupted
+copy resumes on the next open.
 
 ## Follow and merge
 

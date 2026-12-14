@@ -478,7 +478,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
         let parsed;
         try { parsed=new URL(rawUrl.trim()); } catch { note.textContent='Enter the address of your Home, starting with https://.';return; }
         try {
-          const connection=requestHomeUnlock(session,parsed.href,{pageId:knownHome?.pageId,onState:phase=>{
+          const connection=requestHomeUnlock(session,parsed.href,{pageId:knownHome?.pageId,logId:state?.logId,onState:phase=>{
             const messages={opening:'Opening Home…', 'waiting-approval':'Approve this request in the Home window. This page will open automatically.',checking:'Checking your access…'};
             if(messages[phase])note.textContent=messages[phase];
           }});
