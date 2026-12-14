@@ -9,6 +9,7 @@ import { MemoryBytesStore, createLogIdentity, createBuiltinRuntime } from '@chro
 import { bytesToHex, hexToBytes } from '@chronolog/peer-session';
 import { admissionExtensions } from '../../session/log-admission.mjs';
 import { HOME_INBOX_ENTRY, homeExtensions } from '../../session/log-home.mjs';
+import { HOME_LINK_SOURCE, requestHomeUnlock } from '../../session/home-link.mjs';
 import { sealKeyBytes } from '../../contract/key-envelope.mjs';
 import { BASE, imports, openLogPage, pageHost, topics, handKeys } from './helpers/log-page-host.mjs';
 
@@ -312,4 +313,48 @@ test('a page with stray Home keyrings keeps only the one the host\'s seal names 
   assert.notEqual(host.homeSeal.keyring, sealed);
   assert.deepEqual(keyrings(agent.app), [host.homeSeal.keyring]);
   await agent.app.close();
+});
+
+/** A page window and the Home pop-up it opens, as `askHome` sees them. */
+function homeLinkWindows({ unlocked }) {
+  const listeners = new Set(), toHome = [];
+  let opened = null;
+  const popup = { closed: false, close() { this.closed = true; }, postMessage: message => toHome.push(message) };
+  const win = {
+    location: { origin: 'https://page.example' },
+    open: url => { opened = new URL(url); return popup; },
+    addEventListener: (_type, listener) => listeners.add(listener),
+    removeEventListener: (_type, listener) => listeners.delete(listener),
+  };
+  const logId = 'a'.repeat(64);
+  const session = { extensions: { call: async name => (name === 'admission.state' ? { logId } : unlocked) } };
+  const fromHome = data => {
+    const request = new URLSearchParams(opened.hash.slice(1)).get('request');
+    for (const listener of [...listeners]) void listener({ source: popup, origin: 'https://home.example', data: { source: HOME_LINK_SOURCE, logId, request, ...data } });
+  };
+  return { win, session, popup, toHome, fromHome, opened: () => opened };
+}
+
+test('Home unlock: the view asking Home closes as the secret opens the keys, and Home still hears the page is done; closed before that, the request is cancelled', async () => {
+  let opens;
+  const unlocking = new Promise(resolve => { opens = resolve; });
+  const used = homeLinkWindows({ unlocked: unlocking });
+  const asking = requestHomeUnlock(used.session, 'https://home.example/', { pageId: 'notes', win: used.win });
+  while (!used.opened()) await new Promise(resolve => setTimeout(resolve, 1));
+  used.fromHome({ type: 'secret', secret: 'b'.repeat(64) });
+  // The keys arriving close the page's access view (and its request) before the unlock call returns
+  asking.close();
+  assert.equal(used.popup.closed, false, 'Home keeps its window to say the page opened');
+  opens({ unlocked: true });
+  await asking.ready;
+  assert.deepEqual(used.toHome.at(-1), { source: HOME_LINK_SOURCE, logId: 'a'.repeat(64), request: new URLSearchParams(used.opened().hash.slice(1)).get('request'), type: 'done' });
+
+  // Closed while Home has sent nothing yet: the request ends and Home's window closes
+  const early = homeLinkWindows({ unlocked: { unlocked: true } });
+  const cancelled = requestHomeUnlock(early.session, 'https://home.example/', { pageId: 'notes', win: early.win });
+  while (!early.opened()) await new Promise(resolve => setTimeout(resolve, 1));
+  cancelled.close();
+  await assert.rejects(cancelled.ready, { code: 'HOME_CANCELLED' });
+  assert.equal(early.popup.closed, true);
+  assert.equal(early.toHome.some(m => m.type === 'done'), false);
 });

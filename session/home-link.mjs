@@ -66,7 +66,16 @@ function askHome(win, { homeUrl, purpose, logId, pageId, onSecret, onState = () 
   }
   win.addEventListener('message', onMessage);
   timer = setInterval(() => { if (popup.closed) finish(Object.assign(Error('Home closed before confirming.'), { code: 'HOME_CLOSED' })); }, 500);
-  return { ready, close() { try { popup.close(); } catch {} finish(Object.assign(Error('Cancelled.'), { code: 'HOME_CANCELLED' })); } };
+  return {
+    ready,
+    close() {
+      // Home already sent the secret and this page is using it: the keys it opens are what closes the
+      // view asking here, so finish and tell Home rather than leave its window waiting
+      if (busy) return;
+      try { popup.close(); } catch {}
+      finish(Object.assign(Error('Cancelled.'), { code: 'HOME_CANCELLED' }));
+    },
+  };
 }
 
 /**
