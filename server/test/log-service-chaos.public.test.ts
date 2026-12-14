@@ -170,9 +170,12 @@ describe('Log Service HTTP Wire Fuzzing, Concurrency & Persistent Cold-Wake Chao
     const bobS = makeSession(bob);
     await Promise.all([aliceS.bootFromHost(), bobS.bootFromHost()]);
 
+    // Dated after both admissions: a fact whose author time is shown (the public feed) is checked
+    // against the authority at that time, and a write dated before its author was admitted is refused
+    const t0 = Date.now();
     // Bob authors offline edits at epoch 1 BEFORE owner rotates epoch to 2
-    await bobS.authorCommand({ domain: 'team', topic: 'notes', command: 'add', input: { by: 'bob', n: 1 }, authorTimeMs: 1_700_000_001_000 });
-    await bobS.authorCommand({ domain: 'team', topic: 'notes', command: 'add', input: { by: 'bob', n: 2 }, authorTimeMs: 1_700_000_002_000 });
+    await bobS.authorCommand({ domain: 'team', topic: 'notes', command: 'add', input: { by: 'bob', n: 1 }, authorTimeMs: t0 + 1 });
+    await bobS.authorCommand({ domain: 'team', topic: 'notes', command: 'add', input: { by: 'bob', n: 2 }, authorTimeMs: t0 + 2 });
 
     // Owner rotates epoch to 2 with fresh lockboxes for both Alice and Bob
     const key2 = generateEpochKey();
@@ -189,8 +192,8 @@ describe('Log Service HTTP Wire Fuzzing, Concurrency & Persistent Cold-Wake Chao
 
     // Alice authors at epoch 2 while Bob syncs his offline epoch-1 edits (must auto-rewrap to epoch 2!)
     await aliceS.bootFromHost();
-    await aliceS.authorCommand({ domain: 'team', topic: 'notes', command: 'add', input: { by: 'alice', n: 1 }, authorTimeMs: 1_700_000_003_000 });
-    await aliceS.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { by: 'alice', pub: true }, authorTimeMs: 1_700_000_004_000 });
+    await aliceS.authorCommand({ domain: 'team', topic: 'notes', command: 'add', input: { by: 'alice', n: 1 }, authorTimeMs: t0 + 3 });
+    await aliceS.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { by: 'alice', pub: true }, authorTimeMs: t0 + 4 });
 
     const [aSync, bSync] = await Promise.all([aliceS.syncWithHost(), bobS.syncWithHost()]);
     expect(aSync.pushedCount).toBe(2);
