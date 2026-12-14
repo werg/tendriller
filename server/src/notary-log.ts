@@ -16,6 +16,8 @@ import type { Env } from './env';
 import { HttpError } from './http';
 import { transact, createPureR2LogStore } from './log-r2-store';
 export { createPureR2LogStore } from './log-r2-store';
+// The Chronolog log types the host's own modules use (log-anchors.ts), from this adapter only
+export type { AnchorStatement, DomainLogGenesis, SettlementPolicy } from '@chronolog/peer-session/log-service';
 import { hmac } from '@noble/hashes/hmac.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 
