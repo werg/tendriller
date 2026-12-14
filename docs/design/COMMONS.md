@@ -1,7 +1,7 @@
 # The commons: one shared computer on a log, with no agents
 
 > **Status:** built & verified end-to-end across Chronolog, chronolog-os, and Tendriller (`docs/tutorial/templates/commons`):
-> - **svelte Wasm-native default (`os/commons` on `wasi-proc-v3`)**: bundled standalone `chronolog-shell.wasm` (zero sibling `chronolog-os` checkout required; bash ergonomics, coreutils, `awk`, `xargs`, `grep -E`/`rg`, `chronolog` CLI, CAS-native `git`, structured `result.cwd` with zero `WRAP` hack, hot `/pkg/js` Boa & `/pkg/python3` RustPython installs) — zero boot, **~12 ms** warm local branch/ephemeral commands, instant cold join;
+> - **svelte Wasm-native default (`os/commons` on `wasi-proc-v3`)**: bundled standalone `chronolog-shell.wasm` (zero sibling `chronolog-os` checkout required; bash ergonomics, coreutils, `awk`, `xargs`, `grep -E`/`rg`, `chronolog` CLI, CAS-native `git`, structured `result.cwd` with zero `WRAP` hack, hot `/pkg/js` installs and the image's CPython at `/pkg/python3`) — zero boot, **~12 ms** warm local branch/ephemeral commands, instant cold join;
 > - **self-hosting Git source (`source/commons`)**: `chronolog/source:sourceRepo` bound in domain `os` alongside `os/commons` so users and agents can edit, commit, and `git push origin <branch>` directly from the browser Wasm shell atomically in one fact;
 > - optional RV64 Linux compatibility fallback (`TENDRIL_COMMONS_RUNTIME=linux`, `vm/commons`, accelerated by native Cranelift N-API jet) for unmodified ELF binaries;
 > - **one reducer per process tree (`chronolog/proc-tree`, `chronolog-proc-spec/v1`)** for long-running / resumable WASI+Asyncify continuations with deterministic halt, permission, inbox (`deliver`), interrupt (`signal`), and O(1) CoW `fork` policies;

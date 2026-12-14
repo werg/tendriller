@@ -1,26 +1,27 @@
 import { persistentStorageState } from '@chronolog/peer-session/browser';
 import { localDataClosed } from './page-storage.mjs';
+import { useStyle } from '../ui/foundation.mjs';
 // DevTools-free in-page diagnostics surface (W4).
 // Publishes a machine-readable JSON snapshot in <script type="application/json" id="tendriller-diagnostics">
 // and a lightweight toggleable panel so browser agents without JS injection or DevTools can inspect health.
 
 const STYLE = `
 .dg{display:grid;gap:1rem;min-width:0;font-size:.92rem}
-.dg h3{margin:0;font-size:.78rem;letter-spacing:.06em;text-transform:uppercase;color:var(--ds-muted,#5a676b)}
-.dg .dg-head{display:flex;gap:.75rem;align-items:center;padding:.9rem 1rem;border-radius:16px;border:1px solid var(--ds-line,#e2dfd7);background:var(--ds-surface,#fff)}
-.dg .dg-head .dot{width:.8rem;height:.8rem;border-radius:50%;background:var(--ds-ok,#239b47);flex:none;box-shadow:0 0 0 4px color-mix(in srgb,var(--ds-ok,#239b47) 18%,transparent)}
-.dg .dg-head[data-tone=warn] .dot{background:var(--ds-warn,#c98810);box-shadow:0 0 0 4px color-mix(in srgb,var(--ds-warn,#c98810) 18%,transparent)}
-.dg .dg-head[data-tone=bad] .dot{background:var(--ds-danger,#c22d2d);box-shadow:0 0 0 4px color-mix(in srgb,var(--ds-danger,#c22d2d) 18%,transparent)}
-.dg .dg-head b{display:block}.dg .dg-head span{color:var(--ds-muted,#5a676b);font-size:.86rem}
+.dg h3{margin:0;font-size:.95rem;font-weight:650;letter-spacing:-.01em;color:var(--ds-ink)}
+.dg .dg-head{display:flex;gap:.75rem;align-items:center;padding:.9rem 1rem;border-radius:16px;border:1px solid var(--ds-line);background:var(--ds-surface)}
+.dg .dg-head .dot{width:.8rem;height:.8rem;border-radius:50%;background:var(--ds-ok);flex:none;box-shadow:0 0 0 4px color-mix(in srgb,var(--ds-ok) 18%,transparent)}
+.dg .dg-head[data-tone=warn] .dot{background:var(--ds-warn);box-shadow:0 0 0 4px color-mix(in srgb,var(--ds-warn) 18%,transparent)}
+.dg .dg-head[data-tone=bad] .dot{background:var(--ds-danger);box-shadow:0 0 0 4px color-mix(in srgb,var(--ds-danger) 18%,transparent)}
+.dg .dg-head b{display:block}.dg .dg-head span{color:var(--ds-muted);font-size:.86rem}
 .dg section{display:grid;gap:.45rem}
 .dg ul{list-style:none;margin:0;padding:0;display:grid;gap:.3rem}
-.dg li{display:grid;grid-template-columns:1.4rem minmax(0,1fr) auto;gap:.6rem;align-items:center;padding:.45rem .7rem;border-radius:10px;background:var(--ds-surface-2,#f3efe6)}
-.dg li .mark{font-weight:800;text-align:center}.dg li[data-ok=true] .mark{color:var(--ds-ok,#239b47)}.dg li[data-ok=false] .mark{color:var(--ds-danger,#c22d2d)}.dg li[data-ok=unknown] .mark{color:var(--ds-muted,#5a676b)}.dg li[data-ok=warn] .mark{color:var(--ds-warn,#c98810)}
-.dg li small{color:var(--ds-muted,#5a676b)}
+.dg li{display:grid;grid-template-columns:1.4rem minmax(0,1fr) auto;gap:.6rem;align-items:center;padding:.45rem .7rem;border-radius:10px;background:var(--ds-surface-2)}
+.dg li .mark{font-weight:800;text-align:center}.dg li[data-ok=true] .mark{color:var(--ds-ok)}.dg li[data-ok=false] .mark{color:var(--ds-danger)}.dg li[data-ok=unknown] .mark{color:var(--ds-muted)}.dg li[data-ok=warn] .mark{color:var(--ds-warn)}
+.dg li small{color:var(--ds-muted)}
 .dg .dg-row{display:flex;gap:.4rem;flex-wrap:wrap;align-items:center}
-.dg .dg-btn{font:inherit;font-size:.85rem;font-weight:600;padding:.4rem .8rem;border-radius:10px;border:1px solid var(--ds-line-strong,#c4beb2);background:var(--ds-surface,#fff);color:inherit;cursor:pointer}
-.dg details summary{cursor:pointer;color:var(--ds-muted,#5a676b);font-weight:600;font-size:.86rem}
-.dg pre{margin:.5rem 0 0;overflow:auto;max-height:260px;font-size:.74rem;padding:.7rem;border-radius:10px;background:var(--ds-surface-2,#f3efe6)}
+.dg .dg-btn{font:inherit;font-size:.85rem;font-weight:600;padding:.4rem .8rem;border-radius:10px;border:1px solid var(--ds-line-strong);background:var(--ds-surface);color:inherit;cursor:pointer}
+.dg details summary{cursor:pointer;color:var(--ds-muted);font-weight:600;font-size:.86rem}
+.dg pre{margin:.5rem 0 0;overflow:auto;max-height:260px;font-size:.74rem;padding:.7rem;border-radius:10px;background:var(--ds-surface-2)}
 `;
 const CHECKS = [
   ['indexedDb', 'Keeps your work on this device', 'Saving offline'],
@@ -40,7 +41,7 @@ export function mountDiagnosticsPanel(container, { appName = 'Tendriller app' } 
     script.type = 'application/json';
     document.head.appendChild(script);
   }
-  if (!document.getElementById('dg-style')) { const style = document.createElement('style'); style.id = 'dg-style'; style.textContent = STYLE; document.head.append(style); }
+  useStyle('dg-style', STYLE);
   const h = (tag, { dataset, ariaLabel, ...props } = {}, ...children) => { const n = Object.assign(document.createElement(tag), props); Object.assign(n.dataset, dataset ?? {}); if (ariaLabel) n.setAttribute('aria-label', ariaLabel); n.append(...children.filter(c => c != null)); return n; };
 
   // A plain-language health check first; the exact JSON (also in #tendriller-diagnostics) one click away.
@@ -97,7 +98,7 @@ export function mountDiagnosticsPanel(container, { appName = 'Tendriller app' } 
     connectionList.replaceChildren(
       row(s.phase === 'ready' ? true : s.phase === 'unknown' ? 'unknown' : false, `Local copy: ${PHASES[s.phase] ?? s.phase}`, state.localOwnerStatus !== 'unknown' ? `owner ${state.localOwnerStatus}` : null),
       row(Boolean(s.canAuthor), s.canAuthor ? 'This device can make changes' : 'This device can’t make changes yet'),
-      row(s.connectedPeers > 0 ? true : 'unknown', s.connectedPeers > 0 ? `Connected to ${s.connectedPeers} other ${s.connectedPeers === 1 ? 'device' : 'devices'}` : 'No other device connected right now', s.connectedPeers > 0 ? null : 'changes sync when one comes online'),
+      row(s.connectedPeers > 0 ? true : 'unknown', s.connectedPeers > 0 ? `Connected to ${s.connectedPeers} other ${s.connectedPeers === 1 ? 'device' : 'devices'}` : 'No other device linked directly right now', s.connectedPeers > 0 ? null : 'changes still sync through the host'),
       ...(state.lastStoredOperationId ? [row(true, 'Last saved change', String(state.lastStoredOperationId).slice(0, 8) + '…')] : []));
     const tone = missing.length ? 'bad' : !s.canAuthor || caps.storagePersisted === false ? 'warn' : 'ok';
     head.dataset.tone = tone;

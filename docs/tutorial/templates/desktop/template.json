@@ -3,12 +3,12 @@
   "name": "desktop",
   "version": "2.0.0",
   "title": "Chronolog Desktop",
-  "description": "A browser desktop with a Private Sandbox, shared apps, a SQL studio and Room Chat. Rewind a process, verify a step by running it again or fork the workspace.",
+  "description": "Play a multiplayer Doom clone (Freedoom): real-time co-op for up to 4 players, peer to peer. Also a shared terminal, Excalidraw, chess, Game of Life, puzzles and Room Chat. Rewind, verify or fork any of it.",
   "icon": "🖥️",
   "choose": [
     "a workspace that people can try privately before signing in to collaborate",
-    "shared drawing, terminal, and data apps with a timeline and separate app copies",
-    "a shared SQL studio and tools for editing and previewing the workspace itself"
+    "shared games, drawing and a terminal with a timeline and separate app copies",
+    "a shell with editors and Python, and tools for building the workspace itself"
   ],
   "params": {
     "title": {
@@ -20,7 +20,15 @@
     "demoMode": {
       "type": "boolean",
       "default": false,
-      "description": "Auto-launch the interactive public demo workspace (Canvas Paint, Game of Life, Local Shell) on arrival"
+      "description": "Auto-launch the interactive public demo workspace (Game of Life and a shell) on arrival"
+    }
+  },
+  "presets": {
+    "demo": {
+      "title": "Chronolog OS Demo",
+      "description": "The public Chronolog OS demo: anyone with the link can use the desktop without an account, and the primary scene starts on arrival.",
+      "params": { "title": "Chronolog OS Demo", "demoMode": true },
+      "access": "write-anonymous"
     }
   },
   "page": {

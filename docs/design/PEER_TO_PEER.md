@@ -12,7 +12,7 @@ Landed in Tendriller:
 - One presence (`session.presence`, sections who/activity/call/agent) for the desktop people list,
   window viewers, call participants and agent cards.
 - Shared windows are signal groups (`helpers/window-group.mjs`); drafts, cursors, previews and the
-  Freedoom co-op lockstep run on group signals. The kit's host-candidate-only WebRTC stack is gone.
+  Freedoom co-op inputs (leaderless rollback) run on group signals. The kit's host-candidate-only WebRTC stack is gone.
 - Calls start as a mesh over held links and move to the SFU past six video senders or after a
   failed direct link, when the host has one; otherwise later joiners send audio only.
 
@@ -86,7 +86,7 @@ refused everything but host candidates. This document is the target and the remo
 ## Chronolog OS on the fabric
 
 - Window groups: opening a shared window subscribes to its group topic; closing it leaves. Input
-  drafts, cursors and the Freedoom co-op lockstep run in the group automatically. No join button.
+  drafts, cursors and the simulations' live inputs run in the group automatically. No join button.
 - Durable input stays a signed fact, as now.
 
 ## Root by consensus (chronolog-os)
@@ -107,7 +107,9 @@ Everything the desktop ships is installed at creation. The package manager insta
 nixpkgs packages: a convertibility check, a reproducible build, an ABI validation, a signed
 registry entry in `chronolog/registry`, and an install for everyone. (Details follow the build
 experiments.) The hard-coded catalog, the client-side trust policies, the made-up attestations and
-the recipe-only `pkg port` go.
+the recipe-only `pkg port` are gone. A registry release is trusted through `verifyRelease` from
+`@chronolog/wasm-os/release-trust`: a listed publisher signed it, it is not revoked, and a quorum of
+listed builders rebuilt it.
 
 ## Removal list
 
@@ -128,7 +130,8 @@ From the conformance audit (2026-12-13). Each item goes or is replaced by the pr
   feed.
 - Registry catalog, fake attestations, client-side trust policies, recipe-only port, the
   "installed" message for a file that only reached the drive, and the parallel install paths →
-  one registry and one install.
+  one registry and one install. (Removed. The registry and its install in the Desktop are still to
+  come.)
 - Replay evidence lab and trials (keeping "Verify replay", which re-runs the reducer).
 - Tab-local "Timeline", the second localStorage outbox, demo lock and reset inside the window
   reducer, polling where a notification exists, dead kit helpers, compatibility shims, stale docs.

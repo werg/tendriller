@@ -1,7 +1,8 @@
+import { adoptTokens } from '@tendriller/kit/ui/foundation';
 import { mountPageForks } from '@tendriller/kit/helpers/forks-view';
 // Session companion page: the agent's status, tasks, burn-down, key points, timeline,
-// charts, machine metrics, artifacts and decisions from one coherent snapshot, plus chat and
-// voice (mountConnectedAgentChat) and quick actions that reach the running session.
+// charts, machine metrics, artifacts and what waits for you from one coherent snapshot, plus the
+// page's conversation (the runtime chat, embedded: `tendril.chat.mount`) and quick actions.
 // Phone: one view at a time behind a bottom tab bar (#now, #tasks, #activity, #chat; Back
 // returns to the previous view). Desktop: all components with chat beside them.
 import { openBrowserOwner } from '@tendriller/core/browser-owner';
@@ -13,19 +14,19 @@ import { currentSnapshotReads, liveViewKey, liveViewStorage, persistedSnapshot, 
 import { openPageStorage } from '@tendriller/kit/helpers/page-storage';
 import { mountDevices } from '@tendriller/kit/helpers/devices-view';
 import { messageDelivery, watchAgentsPresence } from '@tendriller/kit/helpers/agent-requests';
-import { mountConnectedAgentChat } from '@tendriller/kit/ui/chat-session';
-import { COMPONENTS, SESSION_STYLE, mountArtifacts, mountBurndown, mountCharts, mountControls, mountData, mountDecisions, mountMetrics, mountNow, mountPoints, mountTimeline, mountTodos, markZeroRecords, tickRelativeTimes } from '@tendriller/kit/ui/session-components';
+import { COMPONENTS, mountArtifacts, mountBurndown, mountCharts, mountControls, mountData, mountDecisions, mountMetrics, mountNow, mountPoints, mountTimeline, mountTodos, markZeroRecords, tickRelativeTimes } from '@tendriller/kit/ui/session-components';
 import { deriveSessionView } from './domain.mjs';
 import { pageApiBase } from '@tendriller/kit/helpers/page-api';
+// Tokens first, so nothing paints unstyled; the configured accent replaces theme-color below.
+const design = adoptTokens(document);
 
 const $ = selector => pageElement(selector);
-document.head.append(Object.assign(document.createElement('style'), { textContent: SESSION_STYLE }));
 const configuration = await loadPublicConfiguration({ url: new URL('./configuration.json', import.meta.url) });
 // Removed from this device while the configuration loaded: start nothing more.
 await untilLocalOpen();
 const params = configuration.params ?? {};
 const accentColor = [params.accent, configuration.theme_color].find(c => typeof c === 'string' && /^#[0-9a-f]{3,8}$/iu.test(c.trim()));
-if (accentColor) document.documentElement.style.setProperty('--accent-raw', accentColor.trim());
+if (accentColor) design.setAccent(accentColor.trim());
 const profileId = browserProfileId(configuration.applicationId);
 const { storage } = openPageStorage({ profileId });
 const viewKey = liveViewKey('session');
@@ -53,7 +54,7 @@ const handlers = {
   now: column => mountNow(column),
   data: column => mountData(column),
   controls: column => mountControls(column, { onControl: action => command('sessionControl', { action }) }),
-  decisions: column => mountDecisions(column, { onDecide: input => command('decide', input) }),
+  decisions: column => mountDecisions(column, { onDecide: ({ ref, decision, note }) => command('agentDecide', { ...ref, decision, ...(note ? { note } : {}) }) }),
   todos: column => mountTodos(column, { onToggle: (todo, done) => command('upsertTodo', { id: todo.id, state: done ? 'done' : 'pending' }) }),
   burndown: column => mountBurndown(column),
   points: column => mountPoints(column),
@@ -65,8 +66,9 @@ const handlers = {
 for (const name of layout) {
   if (name === 'chat') continue;
   const mounted = handlers[name]($('#main-column'));
-  $('#main-column').lastElementChild.dataset.tab = TAB_OF[name];
-  components.push(mounted);
+  const element = $('#main-column').lastElementChild;
+  element.dataset.tab = TAB_OF[name];
+  components.push(Object.assign(mounted, { element, stale: false }));
 }
 function renderSync() {
   if (!shown || viewProblem) return;
@@ -78,7 +80,7 @@ function renderSync() {
 }
 function render(snapshot) {
   current = snapshot.value; shown = snapshot; viewProblem = false;
-  for (const component of components) component.update(current);
+  updatePanels();
   renderSync();
   const waiting = current.decisions.filter(item => item.decision === null).length;
   $('#needs-count').hidden = waiting === 0; $('#needs-count').textContent = String(waiting);
@@ -88,6 +90,17 @@ function render(snapshot) {
 }
 
 // Views: the hash names a tab (#now, #tasks, #activity, #chat) or an item (#todo-ID, #decision-ID).
+// A panel renders while it is displayed (a phone shows one tab); a hidden one renders when shown
+function updatePanels() {
+  if (!current) return;
+  for (const component of components) {
+    const displayed = component.element?.checkVisibility?.() ?? true;
+    component.stale = !displayed;
+    if (displayed) component.update(current);
+  }
+}
+const showPanels = () => { if (components.some(component => component.stale)) updatePanels(); };
+matchMedia('(max-width: 860px)').addEventListener?.('change', showPanels);
 const TABS = ['now', 'tasks', 'activity', 'chat'];
 function route({ focus = false } = {}) {
   const hash = decodeURIComponent(location.hash.slice(1));
@@ -98,6 +111,7 @@ function route({ focus = false } = {}) {
   const scrollTarget = target ?? (matchMedia('(max-width: 860px)').matches ? null : document.querySelector(`[data-tab="${tab}"]`));
   if (scrollTarget && hash) scrollTarget.scrollIntoView({ block: 'start' });
   if (focus && tab === 'chat') chat?.focus?.();
+  showPanels();
 }
 window.addEventListener('hashchange', () => route({ focus: true }));
 
@@ -118,18 +132,18 @@ async function mountChat() {
   }
   card.querySelector('.sc-card-body').prepend(starters);
   try {
-    chat = await mountConnectedAgentChat({ runtime: window.tendril, session, container: $('#chat-mount'), title: params.title || 'Session chat', layout: 'embedded', consentMode: 'auto', autoSendVoice: true, voiceOutput: 'browser' });
+    chat = window.tendril.chat.mount($('#chat-mount'), { title: params.title || 'Session chat' });
   } catch (error) {
     chat = mountFallbackChat($('#chat-mount'), error);
   }
 }
 
-/** Text chat over the same request pipe when the runtime's voice chat is unavailable. */
+/** Text chat over the same conversation when the runtime's chat UI is not loaded on this page. */
 function mountFallbackChat(container, cause) {
   const wrap = document.createElement('div'); wrap.className = 'fallback-chat';
   wrap.innerHTML = '<p class="status-line" role="status"></p><ol aria-live="polite" aria-label="Messages"></ol><form><label class="skip" for="fallback-text">Message</label><textarea id="fallback-text" rows="1" maxlength="8000" placeholder="Message the agent"></textarea><button class="sc-button sc-primary" type="submit">Send</button></form>';
   container.append(wrap);
-  wrap.querySelector('[role=status]').textContent = `Voice is unavailable here (${cause?.message ?? 'not loaded'}); text chat still reaches the agent.`;
+  wrap.querySelector('[role=status]').textContent = `The page chat is not loaded (${cause?.message ?? 'unavailable'}); this text chat still reaches the agent.`;
   const list = wrap.querySelector('ol'), text = wrap.querySelector('textarea');
   const draftKey = 'chat-draft';
   try { text.value = storage.getItem(draftKey) ?? ''; } catch { /* drafts are optional */ }
@@ -162,6 +176,8 @@ function mountFallbackChat(container, cause) {
 const PRESENCE_TEXT = { online: 'Agent live', busy: 'Agent working', offline: 'Agent offline', stopped: 'Agent paused', unknown: 'Standby' };
 function watchPresence() {
   presence = watchAgentsPresence(session, { onChange(map) {
+    // The runtime chat shows each agent's live state and delivery promise from this map
+    window.tendril?.agents?.reportLiveStatus?.(map);
     const states = Object.entries(map).filter(([key]) => key !== session.identity.publicKey).map(([, value]) => value.state);
     const state = states.includes('busy') ? 'busy' : states.includes('online') ? 'online' : states.includes('stopped') ? 'stopped' : states.includes('offline') ? 'offline' : 'unknown';
     $('#agent-presence').dataset.state = state; $('#agent-presence').textContent = PRESENCE_TEXT[state];
@@ -184,10 +200,12 @@ async function connect() {
       const historyChanged = reads.updateHistory(status.extensions?.history ?? null);
       if (historyChanged && status.extensions?.history === 'current' && live) void reads.refresh(live).then(renderSync).catch(() => {});
       if (syncChanged || historyChanged) renderSync();
-      const state = status.canAuthor ? (status.connectedPeers > 0 ? 'online' : 'offline') : 'unknown';
+      // Reached: the host (`online`) or a device linked directly (`connectedPeers`)
+      const reached = status.online === true || status.connectedPeers > 0;
+      const state = status.canAuthor ? (reached ? 'online' : 'offline') : 'unknown';
       $('#connection').dataset.state = state;
-      $('#connection').textContent = !status.canAuthor ? 'Not admitted yet' : status.connectedPeers > 0 ? 'Synced live' : 'Saved on this device';
-      $('#connection').title = `${status.connectedPeers} connected peers. Saving never waits for the network.`;
+      $('#connection').textContent = !status.canAuthor ? 'Not admitted yet' : reached ? 'Synced live' : 'Saved on this device';
+      $('#connection').title = `${status.online ? 'Host reached' : 'Host not reached'} · ${status.connectedPeers} direct link${status.connectedPeers === 1 ? '' : 's'}. Saving never waits for the network.`;
     });
     devices = mountDevices({ root: $('#devices'), session, pageUrl: pageApiBase(configuration), storage, configuration, onAttention: () => { const box = document.querySelector('#devices')?.closest('details'); if (box) { box.open = true; box.scrollIntoView({ block: 'center', behavior: 'smooth' }); } } });
     pageForks = mountPageForks({ root: $('#forks'), session, configuration });

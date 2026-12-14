@@ -619,7 +619,7 @@ let shutDown = false;
 function shutdown() {
   if (shutDown) return; shutDown = true;
   for (const watch of watchers.values()) watch.view.close();
-  telemetry?.close(); unregisterFlush?.(); media?.close(); mediaUrls?.close?.(); agent?.destroy(); window.appRequests?.close(); live?.close(); stopAdmission?.();
+  telemetry?.close(); unregisterFlush?.(); media?.close(); mediaUrls?.destroy(); agent?.destroy(); window.appRequests?.close(); live?.close(); stopAdmission?.();
   devices?.close(); pageForks?.close(); void attachment?.detach().catch(() => {});
 }
 window.addEventListener('pagehide', event => { retainEditor(); if (event.persisted) void attachment?.suspend().catch(() => {}); else shutdown(); });

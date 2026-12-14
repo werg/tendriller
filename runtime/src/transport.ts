@@ -4,6 +4,11 @@ import { describeTransportPeer, type AdmissionMembers, type PeerDirectory } from
 
 type AgentRoster = () => PeerDirectory['agents'];
 const rosters = new WeakMap<RuntimeTransport, (roster: AgentRoster | null) => void>();
+const memberReaders = new WeakMap<RuntimeTransport, (publicKey: string) => AdmissionMembers['members'][number] | null>();
+/** The page's signed admission member for a key (read locally; null when unknown), for the runtime's own views. */
+export function admissionMember(api: RuntimeTransport | null | undefined, publicKey: string): AdmissionMembers['members'][number] | null {
+  return (api && memberReaders.get(api)?.(publicKey)) ?? null;
+}
 const ADMISSION_READ_MS = 5000;
 
 /** Lets the page's own menu name links by the page agent roster's public handles.
@@ -65,6 +70,10 @@ export function createTransportBinding({ onInstall }: { onInstall?: (session: Tr
   });
   // A roster change renames cached links without another local read.
   rosters.set(api, next => { roster = next; emit(inspector.status()); });
+  memberReaders.set(api, publicKey => {
+    const key = publicKey.toLowerCase();
+    return admission?.members.find(item => item.publicKey.toLowerCase() === key) ?? null;
+  });
   return { api,
     suspend() { if (suspended) return; suspended = true; off(); off = () => {}; inspector.close(); },
     resume() { if (!suspended) return; suspended = false; observe(); },

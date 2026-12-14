@@ -1,8 +1,30 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { processScheduler, processWake } from '../../docs/tutorial/shared/helpers/process-scheduler.mjs';
+import { processScheduler, processWake, wakeableHere } from '../../docs/tutorial/shared/helpers/process-scheduler.mjs';
 import { nativeJets } from '../../docs/tutorial/shared/helpers/native-jets.mjs';
 import { bundleReceipt } from '../../tools/cli/lib/page-derivation.mjs';
+
+test('a device wakes only the shared processes it shows or owns', async () => {
+  const due = (pid, owner, ownerKey) => ({ pid, owner, ownerKey, status: 'yielded', incarnation: 1, checkpointRoot: 'c',
+    pendingContinuation: { incarnation: 1, checkpointRoot: 'c', stepId: 's-' + pid } });
+  const procs = { mine: due('mine', 'acct:me', 'k-me'), shown: due('shown', 'acct:ada', 'k-ada'), background: due('background', 'acct:ada', 'k-ada'),
+    account: due('account', 'acct:me', 'k-other-device'), job: due('job', 'acct:ada', 'k-ada') };
+  procs.shown.children = ['job'];
+  const here = wakeableHere(procs, { shown: new Set(['shown']), publicKeyHex: 'k-me', principal: 'acct:me' });
+  assert.deepEqual(Object.keys(here).sort(), ['account', 'job', 'mine', 'shown'], 'another person\'s background process is not run here');
+  assert.deepEqual(Object.keys(wakeableHere(procs, { publicKeyHex: 'k-guest' })), [], 'a visitor with no window open runs nothing');
+  const woken = [];
+  const lane = processScheduler({ dispatch: args => woken.push(args.pid), onError: assert.fail, set: () => 0, clear: () => {} });
+  lane.update(wakeableHere(procs, { shown: new Set(), publicKeyHex: 'k-guest' }));
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.deepEqual(woken, []);
+  lane.update(wakeableHere(procs, { shown: new Set(['background']), publicKeyHex: 'k-guest' }));
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.deepEqual(woken, ['background'], 'opening a window lets this device run its process');
+  lane.close();
+});
 
 test('autonomous continuations sleep, fence replacements and resume exactly once on readiness', async () => {
   const proc = {

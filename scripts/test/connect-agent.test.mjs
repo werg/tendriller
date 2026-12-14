@@ -140,7 +140,7 @@ test(
     await page.context().grantPermissions(['local-network-access'], { origin });
     await page.route(origin + '/**', async (route) => {
       const path = new URL(route.request().url()).pathname;
-      if (['/agent-connect.mjs', '/room-agents.mjs', '/room-protocol.mjs', '/page-api.mjs'].includes(path))
+      if (['/agent-connect.mjs', '/room-agents.mjs', '/page-api.mjs'].includes(path))
         return route.fulfill({
           contentType: 'text/javascript',
           body: await readFile(new URL('../../docs/tutorial/shared/helpers' + path, import.meta.url)),
@@ -167,7 +167,8 @@ test(
       file: { name: 'hello.py', content: 'print("hello")' },
     };
     assert.equal((await call('room_reply', answer)).queued, true);
-    assert.deepEqual(await page.evaluate(() => window.reply), answer);
+    // The relay answer the page posts to the conversation (the request id stays with the request)
+    assert.deepEqual(await page.evaluate(() => window.reply), { answer: answer.answer, file: answer.file });
     await page.getByRole('button', { name: 'Disconnect agent' }).click();
     await page.getByText('Agent disconnected.').waitFor();
   },

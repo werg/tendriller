@@ -4,6 +4,16 @@ import { guiCheckpointBytes, guiCommand, guiDigest, guiRestoreReply } from '@ten
 
 export { builtin } from './app-assets.mjs';
 
+/** The frame's accessible name: the app, then the document's own title when it adds something. */
+/** A part of an app a link can name: a 0-based index or a short id (the bridge's own rule). */
+export const validPart = cell => (Number.isSafeInteger(cell) && cell >= 0) || (typeof cell === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(cell));
+
+export function frameTitle(appTitle, documentTitle) {
+  const own = String(documentTitle ?? '').replace(/\s+/g, ' ').trim().slice(0, 100);
+  return !own || own.toLowerCase() === appTitle.toLowerCase() ? appTitle
+    : own.toLowerCase().includes(appTitle.toLowerCase()) ? own : `${appTitle}: ${own}`;
+}
+
 export function createAppFrame(stage, app, branch, path, callbacks) {
   if (typeof app.document !== 'string' || !app.document) throw Error('Expected a bundled application document.');
   if (app === prepared?.app && branch === prepared.branch && !path && !callbacks.idle) {
@@ -15,18 +25,30 @@ export function createAppFrame(stage, app, branch, path, callbacks) {
   const protocol = 'chronolog-desktop/1';
   const origin = 'null';
   const theme = () => document.documentElement.dataset.theme;
-  frame.name = JSON.stringify({ protocol, token, branch, origin: location.origin, theme: theme() });
+  frame.name = JSON.stringify({ protocol, token, branch, origin: location.origin, theme: theme(), title: app.title });
   frame.title = app.title;
   frame.referrerPolicy = 'no-referrer';
+  // The other viewers' presence reaches the app as { type: 'presence', viewers } (presence-ui.mjs)
+  frame.dataset.presenceTarget = '';
+  frame.addEventListener('live-presence', event => {
+    port?.postMessage({ type: 'presence', viewers: event.detail });
+  });
   frame.sandbox = 'allow-scripts allow-downloads';
   const pending = new Map();
+  const kernelRuns = new Map();
   let manual = false, port, sequence = 0, closed = false, currentPath = path;
+  let history = null, historyText = ''; // frame-history.mjs: the last history told to the app
+  let seats = null, seatsText = ''; // turn-seats.mjs frameSeats: the window's seats, told to the app
+  // A link to a part of the app (a notebook cell) asks the app to reveal it: sent once the app's
+  // document has a port, answered by `revealed` with whether the app found it (bridge.mjs)
+  let reveal = null;
   function appearance() {
     frame.style.colorScheme = theme() || 'normal';
     port?.postMessage({type:'appearance', theme:theme()});
   }
   const observer = new MutationObserver(appearance);
   function detach() {
+    for (const run of kernelRuns.values()) run.abort();
     port?.close();
     port = null;
     for (const task of pending.values()) task.reject(Error('Window changed during the operation.'));
@@ -45,11 +67,36 @@ export function createAppFrame(stage, app, branch, path, callbacks) {
     callbacks.navigate();
     const active = port = event.ports[0];
     appearance();
+    if (history) active.postMessage({ type: 'history', entries: history });
+    if (seats) active.postMessage({ type: 'seats', seats });
+    if (reveal) active.postMessage({ type: 'reveal', cell: reveal.cell });
     active.onmessage = ({ data }) => {
       if (closed || port !== active || !data) return;
+      if (data.type === 'kernel') { void answerKernel(active, data); return; }
+      if (data.type === 'kernel-abort') { kernelRuns.get(data.id)?.abort(); return; }
       if (data.type === 'ready') { manual = !!data.manual; callbacks.ready(data); }
       else if (data.type === 'changed') callbacks.changed();
+      else if (data.type === 'revealed') {
+        if (reveal && data.cell === reveal.cell) { const done = reveal; reveal = null; done.settle(data.found === true); }
+      }
+      // The app asks for a link to one of its parts; the Desktop builds and copies it
+      else if (data.type === 'link') { if (validPart(data.cell)) callbacks.link?.(data.cell); }
       else if (data.type === 'focus') callbacks.focus();
+      // The app asks to take or leave a seat (Chess's White and Black); the Desktop writes setSeat
+      else if (data.type === 'seat') {
+        if (Number.isSafeInteger(data.slot) && typeof data.join === 'boolean' && callbacks.seat)
+          void Promise.resolve(callbacks.seat(data.slot, data.join)).then(
+            () => active.postMessage({ type: 'seat-done', slot: data.slot, join: data.join }),
+            error => active.postMessage({ type: 'seat-done', slot: data.slot, join: data.join, error: String(error?.message ?? error).slice(0, 160) }));
+      }
+      // The app document's own title names the frame for screen readers (bridge.mjs label()); the
+      // title attribute stays the app's name, which code and tests select frames by
+      else if (data.type === 'label') frame.setAttribute('aria-label', frameTitle(app.title, data.title));
+      // The app's own live presence (an exact board cell, a notebook cell): it bubbles to the
+      // window's presence (presence-ui.mjs), which checks it like any peer's field
+      else if (data.type === 'presence') {
+        frame.dispatchEvent(new CustomEvent('app-presence', { bubbles: true, detail: { cell: data.cell, at: data.at } }));
+      }
       else if (pending.has(data.id)) {
         const task = pending.get(data.id);
         pending.delete(data.id);
@@ -57,6 +104,22 @@ export function createAppFrame(stage, app, branch, path, callbacks) {
         else task.resolve(data);
       }
     };
+  }
+  // A notebook's run goes to its window's kernel process (notebook-host.mjs).
+  // The reply only reaches the document that asked.
+  async function answerKernel(active, { id, request }) {
+    if (typeof id !== 'string' || id.length > 64 || kernelRuns.has(id)) return;
+    const answer = message => { if (!closed && port === active) active.postMessage({ type: 'kernel-reply', id, ...message }); };
+    if (!callbacks.kernel) return answer({ error: 'This window has no kernel.', code: 'kernel:none' });
+    const stop = new AbortController();
+    kernelRuns.set(id, stop);
+    // What the running cell reports (pip's downloads) reaches the document before the result.
+    const progress = value => { if (!closed && port === active) active.postMessage({ type: 'kernel-progress', id, progress: value }); };
+    try { answer({ result: await callbacks.kernel(request, { signal: stop.signal, progress }) }); }
+    catch (error) {
+      answer({ error: String(error?.message ?? error).slice(0, 400), code: typeof error?.code === 'string' ? error.code : 'kernel:error',
+        ...(error?.head && { head: error.head }) });
+    } finally { kernelRuns.delete(id); }
   }
   // Manual adapters expose only save/restore. Ask for a save after a
   // quiet input burst. No keys or pointer data cross the frame boundary.
@@ -81,6 +144,35 @@ export function createAppFrame(stage, app, branch, path, callbacks) {
   return {
     frame,
     get path() { return currentPath; },
+    /**
+     * Ask the app to scroll to and mark `cell` (a 0-based index or a short id): resolves whether it
+     * found it, false when the app cannot reveal parts or does not answer. A later ask replaces it.
+     */
+    reveal(cell) {
+      if (!validPart(cell)) return Promise.resolve(false);
+      reveal?.settle(false);
+      return new Promise(resolve => {
+        const timer = setTimeout(() => { if (reveal === mine) reveal = null; resolve(false); }, 15000);
+        const mine = reveal = { cell, settle: found => { clearTimeout(timer); resolve(found); } };
+        port?.postMessage({ type: 'reveal', cell });
+      });
+    },
+    // Tell the app its window's seats (turn-seats.mjs frameSeats), when they changed
+    seats(list) {
+      const text = JSON.stringify(list);
+      if (text === seatsText) return;
+      seatsText = text;
+      seats = list;
+      port?.postMessage({ type: 'seats', seats: list });
+    },
+    // Tell the app who signed each of its saved steps (frame-history.mjs), when that changed
+    history(entries) {
+      const text = JSON.stringify(entries);
+      if (text === historyText) return;
+      historyText = text;
+      history = entries;
+      port?.postMessage({ type: 'history', entries });
+    },
     async request(type, bytes, expected, command) {
       if (!port) throw Error('Application is not ready.');
       if (expected != null && !guiDigest(expected)) throw Error('Invalid application observation.');
@@ -118,6 +210,10 @@ export function createAppFrame(stage, app, branch, path, callbacks) {
     },
     destroy() {
       closed = true;
+      reveal?.settle(false);
+      reveal = null;
+      // A notebook's comparisons go with its frame: their kernel forks end (notebook-host.mjs).
+      if (callbacks.kernel) void Promise.resolve().then(() => callbacks.kernel({ op: 'end-comparisons' })).catch(() => {});
       observer.disconnect();
       window.removeEventListener('message', hello);
       detach();

@@ -1,3 +1,4 @@
+import { sendAttention } from './attention';
 import { releaseAnonymousCreation, reopenAnonymousCreation, reserveAnonymousCreation } from './creation-gate';
 /** Explicit page-host lifecycle and the filtered Chronolog participant transport. */
 import { setProcDeadline } from './proc-deadlines';
@@ -15,7 +16,7 @@ import { pointers } from './files';
 import { HttpError, intParam, json, readJson } from './http';
 import { newPageKey, sha256Hex } from './ids';
 import { serviceDescriptor } from './descriptor';
-import { agentScopes, authenticateAgent, hasAgentScope, isParticipantGrant, localAgentGrant, requireAgentScope, scopesForAgentRole, type AgentPrincipal } from './access';
+import { type AgentGrantor, agentScopes, authenticateAgent, hasAgentScope, isParticipantGrant, localAgentGrant, requireAgentScope, scopesForAgentRole, type AgentPrincipal } from './access';
 import { closeAgentSockets, isCustomAgentProfile, notifyAgentHub, notifyRosterChanged, operatorAgents, pageAgents, requireValidPageAgentHandle, setPageAgentProfile, writeLocalGrant } from './agent-grants';
 import { closeAllHubSubscribers } from './hub-streams';
 import { onboardingDescriptor } from './onboarding';
@@ -59,7 +60,7 @@ export async function handleAgent(t: Tendril, req: Request, url: URL): Promise<R
     if (!existing) throw new HttpError(404, 'not_found', 'No such granted page');
     const previousPrimary = t.db.get<string | null>('primary_agent_id', null);
     const updated = t.transaction(() => {
-      const next = writeLocalGrant(t, existing.agent_id, existing.handle, existing.bio, existing.public_key, existing.wrap_key, requested, existing.granted_by as 'creator' | 'owner');
+      const next = writeLocalGrant(t, existing.agent_id, existing.handle, existing.bio, existing.public_key, existing.wrap_key, requested, existing.granted_by as AgentGrantor);
       addActivity(t, { kind: 'agent_grant', summary: `@${existing.handle} narrowed its grant to ${requested.includes('participants:connect') ? 'participant' : 'operator/publisher'}`, by: `agent:${principal.agentId}` });
       return next;
     });
@@ -69,7 +70,7 @@ export async function handleAgent(t: Tendril, req: Request, url: URL): Promise<R
     } catch (error) {
       t.transaction(() => {
         if (localAgentGrant(t, existing.agent_id)?.revision !== updated.revision) return;
-        writeLocalGrant(t, existing.agent_id, existing.handle, existing.bio, existing.public_key, existing.wrap_key, existing.scopes, existing.granted_by as 'creator' | 'owner');
+        writeLocalGrant(t, existing.agent_id, existing.handle, existing.bio, existing.public_key, existing.wrap_key, existing.scopes, existing.granted_by as AgentGrantor);
         if (previousPrimary) t.db.set('primary_agent_id', previousPrimary);
         else t.db.del('primary_agent_id');
       });
@@ -103,6 +104,11 @@ export async function handleAgent(t: Tendril, req: Request, url: URL): Promise<R
     return handleAgentLog(t, req, rest, {
       agentId: principal.agentId, manage: hasAgentScope(principal, 'host:manage'), publish: hasAgentScope(principal, 'publication:write'),
     });
+  }
+  // A participating agent (an ask for people, a mention) tells the addressed people; content-free
+  if (rest === 'attention' && method === 'POST') {
+    requireAgentScope(principal, 'participants:connect');
+    return json(await sendAttention(t, null, await readJson(req, 8192)));
   }
   if (rest === 'push' && method === 'POST') {
     requireAgentScope(principal, 'notifications:send');

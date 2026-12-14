@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { unconfirmedChatDelivery } from '../../docs/tutorial/shared/ui/chat-session.mjs';
+import { unconfirmedChatDelivery } from '../../docs/tutorial/shared/helpers/agent-requests.mjs';
 
 const [owner, listener, other] = ['a', 'b', 'c'].map(s => s.repeat(3904));
 const roster = { primary_agent_id: 'listener', agents: [

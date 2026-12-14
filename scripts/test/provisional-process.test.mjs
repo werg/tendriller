@@ -22,7 +22,7 @@ function webStorage() {
   return { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) };
 }
 
-async function makeLog(t, { kilo = false, others = {} } = {}) {
+async function makeLog(t, { piAgent = false, others = {} } = {}) {
   const identity = createLogIdentity();
   const hostIdentity = createLogIdentity();
   const host = new LogService({ identity: hostIdentity, store: new MemoryBytesStore() });
@@ -46,13 +46,13 @@ async function makeLog(t, { kilo = false, others = {} } = {}) {
   const app = await open();
   const imports = await seedStandardModules(app.cas);
   assert.equal((await app.session.bindTopic({ domain: 'os', topic: 'vfs', module: imports['chronolog/vfs'], imports })).ok, true);
-  if (kilo) {
-    const bytes = await readFile(resolveWasmArtifact('kilo.continuation.wasm'));
-    const manifest = JSON.parse(await readFile(resolveWasmArtifact('kilo.continuation.json'), 'utf8'));
+  if (piAgent) {
+    const bytes = await readFile(resolveWasmArtifact('pi.continuation.wasm'));
+    const manifest = JSON.parse(await readFile(resolveWasmArtifact('pi.continuation.json'), 'utf8'));
     const program = await putWasmContinuationProgram(app.cas, { ...manifest, bytes }, 'public');
     const descriptorRef = await putWasiProcV3Descriptor(app.cas, {
       format: WASI_PROC_V3_DESCRIPTOR_FORMAT, profile: WASI_PROC_V3_PROFILE, program,
-      maxMemoryBytes: 4 * 1024 * 1024, maxFuel: 8_000_000,
+      maxMemoryBytes: manifest.maxMemoryBytes, maxFuel: 30_000_000,
     });
     const binding = await app.session.bindTopic({
       domain: 'os', topic: 'procs', module: await putProcTreeProgram(app.cas), imports,
@@ -62,9 +62,9 @@ async function makeLog(t, { kilo = false, others = {} } = {}) {
     await app.sync();
     const launch = await app.write('procs', 'spawn', { command: 'spawn', arguments: {
       pid, descriptorRef, lifecycle: 'resident', wasi: true, entry: '_start',
-      argv: ['kilo', '/mnt/saved.txt'], tty: { cols: 60, rows: 20, raw: true },
-      halt: { mode: 'quantum', fuelPolicy: 'per-transition', maxFuel: 8_000_000, quantumFuel: 6_000_000 },
-    } }, { operationId: 'launch-kilo', attest: true });
+      argv: ['pi', '/mnt/shared'], tty: { cols: 80, rows: 24, raw: true },
+      halt: { mode: 'quantum', fuelPolicy: 'per-transition', maxFuel: 30_000_000, quantumFuel: 20_000_000 },
+    } }, { operationId: 'launch-pi', attest: true });
     const receipt = await launch.materialized();
     await app.sync();
     assert.equal(receipt.outcome, 'accepted', receipt.rejectionCode);
@@ -290,13 +290,14 @@ test('a rejected predecessor prevents replaying the prepared dependent after reo
   assert.equal(after.status().pending, 0);
 });
 
-test('Kilo atomically stages its real Wasm save and replay preserves checkpoint and fuel', { timeout: 30_000 }, async t => {
-  const { app, open } = await makeLog(t, { kilo: true });
+test('Pi Agent atomically stages its real Wasm session save and replay preserves checkpoint and fuel', { timeout: 30_000 }, async t => {
+  const { app, open } = await makeLog(t, { piAgent: true });
   const first = await read(app);
   const simulations = [];
   const task = await planProcOperation({
-    id: 'proc.kilo-save', scope: app.applicationId, pid, ordered: true, expected: procBasis(first.proc),
-    updates: build('hello from kilo\x13'), authorTimeMs: Date.now(), read: () => read(app),
+    id: 'proc.pi-save', scope: app.applicationId, pid, ordered: true, expected: procBasis(first.proc),
+    // A prompt writes the session to /mnt before Pi Agent waits for its model
+    updates: build('hello from pi\r'), authorTimeMs: Date.now(), read: () => read(app),
     simulate: async submission => {
       const result = await app.simulate(submission);
       simulations.push(result);
@@ -305,7 +306,7 @@ test('Kilo atomically stages its real Wasm save and replay preserves checkpoint 
   });
   assert.equal(simulations.length, 2);
   assert.deepEqual(task.intent.submission.updates.map(update => update.command), ['deliver', 'applyFrom']);
-  const before = await app.query('vfs', { query: 'stat', arguments: { path: '/saved.txt' } });
+  const before = await app.query('vfs', { query: 'stat', arguments: { path: '/shared/.pi/session.jsonl' } });
   assert.equal(before, null);
   const ref = await app.submit({ ...task.intent.submission, attest: true });
   const outcome = await ref.materialized();
@@ -314,8 +315,8 @@ test('Kilo atomically stages its real Wasm save and replay preserves checkpoint 
   const preview = simulations.at(-1).states.procs.procs[pid];
   const final = (await read(app)).proc;
   for (const field of ['step', 'checkpointRoot', 'ramRoot', 'stateRoot', 'fuelUsed']) assert.equal(preview[field], final[field], field);
-  const file = instance => instance.query('vfs', { query: 'readRange', arguments: { path: '/saved.txt', encoding: 'utf8' } });
-  assert.equal((await file(app)).text, 'hello from kilo');
+  const file = instance => instance.query('vfs', { query: 'readRange', arguments: { path: '/shared/.pi/session.jsonl', encoding: 'utf8' } });
+  assert.match((await file(app)).text, /"role":"user"[^\n]*hello from pi/u);
   for (const policy of [{ mode: 'execute' }, { mode: 'claims-only', trustedSigners: new Set([app.publicKeyHex]), threshold: 1 }]) {
     const replica = await open(createLogIdentity(), new MemoryBytesStore(), policy);
     assert.deepEqual((await read(replica)).proc, final);
@@ -421,14 +422,14 @@ test('a quiet process settles once on its local outcome, never waiting for final
   }
 });
 
-test('room controls follow process input admission while signals and forks stay with writers', async () => {
+test('room controls follow process input admission: guests type and fork, and end only their own processes', async () => {
   const {roomProcessPermissions} = await import('../../docs/tutorial/shared/helpers/proc-operation.mjs');
   const writers = {compute:'writers',deliver:'writers',signal:'writers',fork:'writers'};
   for (const guests of [null,{who:'signed-in',topics:['wm']},{who:'anyone',topics:[]}])
     assert.deepEqual(roomProcessPermissions(guests),writers);
   for (const guests of [{who:'signed-in',topics:['procs']},{who:'anyone',topics:null}]) {
-    assert.deepEqual(roomProcessPermissions(guests),{...writers,compute:'anyone',deliver:'anyone'});
-    const restricted={...writers,compute:'admins',deliver:{principals:['one']}};
+    assert.deepEqual(roomProcessPermissions(guests),{compute:'anyone',deliver:'anyone',signal:'owner',fork:'anyone'});
+    const restricted={compute:'admins',deliver:{principals:['one']},signal:'admins',fork:'owner'};
     assert.deepEqual(roomProcessPermissions(guests,restricted),restricted);
   }
 });

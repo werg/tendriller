@@ -11,11 +11,11 @@ import { build } from 'esbuild';
 
 const desktop = new URL('../../../docs/tutorial/templates/desktop/',import.meta.url);
 const helpers = new URL('../../shared/helpers/',desktop);
-const piskelAsset = JSON.parse(await readFile(new URL('art.json',desktop),'utf8'));
-const piskelDocument = gunzipSync(Buffer.from(piskelAsset.data,'base64')).toString('utf8');
+const fifteenAsset = JSON.parse(await readFile(new URL('fifteen.json',desktop),'utf8'));
+const fifteenDocument = gunzipSync(Buffer.from(fifteenAsset.data,'base64')).toString('utf8');
 const digest = text => createHash('sha256').update(text).digest('hex');
-assert.equal(digest(piskelDocument),piskelAsset.digest);
-const bridge = piskelDocument.match(/<script>(\(function installDesktopBridge[\s\S]+?\)\(\);)\(function installAppTheme/)?.[1];
+assert.equal(digest(fifteenDocument),fifteenAsset.digest);
+const bridge = fifteenDocument.match(/<script>(\(function installDesktopBridge[\s\S]+?\)\(\);)\(function installPuzzleTheme/)?.[1];
 assert.ok(bridge,'The fixture uses the same embedded bridge as published Desktop apps');
 const notebookDocument = `<!doctype html>
 <meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'">
@@ -269,51 +269,9 @@ test('a shared save keeps its device copy out of Resume until it settles, across
   },null,{query:'&settle=manual'});
 });
 
-test('the same format-neutral browser path round trips and merges published Piskel images',{timeout:60000},async () => {
-  const app = {id:'art',title:'Piskel',project:'json',build:piskelAsset.digest,document:piskelDocument};
-  await withStudio(app,async ({pages:[a,b],points,hold,queued,release}) => {
-    async function draw(page,x,y) {
-      const iframe = page.locator('main iframe:not([inert])').first();
-      await iframe.scrollIntoViewIfNeeded();
-      const view = await (await iframe.elementHandle()).contentFrame();
-      await view.waitForFunction(([x,y])=>{
-        const drawer = window.pskl?.app?.drawingController;
-        if (!drawer) return false;
-        const at = drawer.getScreenCoordinates(x,y);
-        return document.elementFromPoint(at.x,at.y)?.closest('#drawing-canvas-container');
-      },[x,y],{timeout:10000});
-      const at = await view.evaluate(([x,y])=>window.pskl.app.drawingController.getScreenCoordinates(x,y),[x,y]);
-      await iframe.click({position:at});
-      assert.equal(await view.evaluate(([x,y])=>window.pskl.app.piskelController.getCurrentFrame().getPixel(x,y),[x,y]),0xff000000);
-    }
-    hold();
-    await draw(b,5,5);
-    await queued();
-    await draw(a,9,7);
-    await count(a,'2 / 2');
-    release();
-    await Promise.all([count(a,'3 / 3'),count(b,'3 / 3')]);
-    for (const page of [a,b]) {
-      const handle = await page.locator('main iframe:not([inert])').first().elementHandle();
-      const view = await handle.contentFrame();
-      for (const theme of ['dark','light']) {
-        await page.evaluate(value=>{document.documentElement.dataset.theme=value},theme);
-        await view.waitForFunction(value=>getComputedStyle(document.documentElement).colorScheme===value,theme);
-      }
-      const pixels = await view.evaluate(()=>{
-        const canvas = window.pskl.app.piskelController.getCurrentFrame();
-        return [canvas.getPixel(5,5),canvas.getPixel(9,7)];
-      });
-      assert.deepEqual(pixels,[0xff000000,0xff000000]);
-    }
-    assert.equal(points().at(-1).action.kind,'merge');
-  });
-});
-
 for (const [id, actions] of [
   ['puzzles',null],
   ['puzzle-net',[['click',30,30,0],['click',70,30,0]]],
-  ['qt',[['Set rotation 1 to 5°'],['Set rotation 2 to 3°']]],
   ['nethack',[['turns','s'],['turns','.']]],
 ]) test('embedded process restores and compares '+id, {timeout:140000}, async t=>{
   const source=await build({stdin:{resolveDir:fileURLToPath(desktop),contents:`

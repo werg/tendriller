@@ -1,13 +1,14 @@
 # Desktop process input
 
 Shared interactive terminals, canvases and views preview input against a
-process checkpoint. The preview changes what the tab displays. Joining live
-preview also shares unfinished input with the peers in that process room.
-The preview creates no signed operation and does not apply drive writes.
+process checkpoint. The preview changes what the tab displays. It also goes
+to every device that has the same shared window open, over the window's
+signal group. The preview creates no signed operation and does not apply
+drive writes.
 
 ## Concurrent edits
 
-The Desktop’s **High trust** preference allows one retry of plain printable text after a cursor move within a retained process incarnation. The whole batch must simulate successfully without a pending request, staged topic or filesystem write. The ordinary submission still checks the current process basis and read versions. A new cursor can change where text lands. Choose **Strict** to hold that input. Both policies hold prompts, Enter, control keys and signals on conflict.
+The Desktop’s high trust preference (**Settings → When my edits conflict → Apply them in order**) allows one retry of plain printable text after a cursor move within a retained process incarnation. The whole batch must simulate successfully without a pending request, staged topic or filesystem write. The ordinary submission still checks the current process basis and read versions. A new cursor can change where text lands. Choose **Ask me to review** to hold that input. Both policies hold prompts, Enter, control keys and signals on conflict.
 
 Every process and file write moves the `procs` and `vfs` topic versions that an input assumes. When the folded outcome refuses an input only for that reason, Desktop plans the same input again under a new operation ID. It uses the original process basis, so the new plan is refused if this process changed meanwhile. Later input waits until that input is resent, and the process receives both in typing order. If the session refuses an input against its local pending order, Desktop waits for its folded outcome before planning it again. The original write might still be accepted.
 

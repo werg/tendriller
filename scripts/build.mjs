@@ -213,8 +213,8 @@ export async function buildPublicArtifacts() {
     mkdirSync(dirname(destination), { recursive: true });
     copyFileSync(join(root, 'docs/tutorial/templates/commons', file), destination);
   }
-  // Ship desktop template code & core metadata in @tendriller/kit without embedding ~63 MB of
-  // optional pre-compiled game/CAD/Qt demo payloads (kept in docs/tutorial/templates/desktop/ in the checkout).
+  // Ship desktop template code & core metadata in @tendriller/kit without embedding the bundled
+  // game payloads (puzzles, NetHack, Freedoom; kept in docs/tutorial/templates/desktop/ in the checkout).
   const DESKTOP_KIT_ASSETS = new Set(['template.json', 'fifteen.json', 'chronolog-icon.png']);
   for (const file of readdirSync(join(root, 'docs/tutorial/templates/desktop')).filter(f => /\.(mjs|html)$/u.test(f) || DESKTOP_KIT_ASSETS.has(f)).sort()) {
     const destination = join(kit, 'templates/desktop', file);
@@ -225,7 +225,6 @@ export async function buildPublicArtifacts() {
     'chronolog-shell.wasm',
     'tendril-build.wasm',
     'js.wasm',
-    'py.wasm',
     'jq.wasm',
     'sqlite3.wasm',
     'rg.wasm',
@@ -234,24 +233,6 @@ export async function buildPublicArtifacts() {
     'wasm-tools.wasm',
     'wcc.wasm',
     'wcc.lib.zip',
-    'tui-repl.continuation.wasm',
-    'tui-repl.continuation.json',
-    'tui-edit.continuation.wasm',
-    'tui-edit.continuation.json',
-    'canvas-paint.continuation.wasm',
-    'canvas-paint.continuation.json',
-    'data-explorer.continuation.wasm',
-    'data-explorer.continuation.json',
-    'life-sim.continuation.wasm',
-    'life-sim.continuation.json',
-    'kilo.continuation.wasm',
-    'kilo.continuation.json',
-    'calc-grid.continuation.wasm',
-    'calc-grid.continuation.json',
-    'canvas-diagram.continuation.wasm',
-    'canvas-diagram.continuation.json',
-    'chip8.continuation.wasm',
-    'chip8.continuation.json',
     'pi.continuation.wasm',
     'pi.continuation.json',
   ]) {
@@ -283,13 +264,6 @@ export async function buildPublicArtifacts() {
   // The desktop's internet access runs the one portable gateway shipped in wasm-os/src.
   const kitHttpEgress = join(kit, 'helpers/http-egress.mjs');
   writeFileSync(kitHttpEgress, readFileSync(kitHttpEgress, 'utf8').replace("'@chronolog/wasm-os/http'", "'../wasm-os/src/http.mjs'"));
-  const kitPkgRegistry = join(kit, 'helpers/pkg-registry.mjs');
-  if (existsSync(kitPkgRegistry)) {
-    writeFileSync(
-      kitPkgRegistry,
-      readFileSync(kitPkgRegistry, 'utf8').replace("'@chronolog/wasm-os/release-trust'", "'../wasm-os/src/release-trust.mjs'"),
-    );
-  }
   const kitOsSettlement = join(kit, 'helpers/os-settlement.mjs');
   if (existsSync(kitOsSettlement)) {
     writeFileSync(
@@ -594,7 +568,6 @@ export async function buildSharedSdkBundle(sdkDir, kitDir, runtimeId) {
     "kit-provisional-proc": resolvePkgExport(kitDir, kitPkg, "helpers/provisional-proc"),
     "kit-canvas-view": resolvePkgExport(kitDir, kitPkg, "helpers/canvas-view"),
     "kit-vfs-bridge": resolvePkgExport(kitDir, kitPkg, "helpers/vfs-bridge"),
-    "kit-room-chat": resolvePkgExport(kitDir, kitPkg, "helpers/room-chat"),
     "kit-room-agents": resolvePkgExport(kitDir, kitPkg, "helpers/room-agents"),
     "kit-agent-connect": resolvePkgExport(kitDir, kitPkg, "helpers/agent-connect"),
     "kit-boot-fetch": resolvePkgExport(kitDir, kitPkg, "helpers/boot-fetch"),
@@ -616,9 +589,9 @@ export async function buildSharedSdkBundle(sdkDir, kitDir, runtimeId) {
     "kit-router": resolvePkgExport(kitDir, kitPkg, "helpers/router"),
     "kit-branch-view": resolvePkgExport(kitDir, kitPkg, "helpers/branch-view"),
     "kit-starter-bar": resolvePkgExport(kitDir, kitPkg, "starter-bar"),
+    "kit-ui-foundation": resolvePkgExport(kitDir, kitPkg, "ui/foundation"),
     "kit-ui-design": resolvePkgExport(kitDir, kitPkg, "ui/design"),
     "kit-ui-charts": resolvePkgExport(kitDir, kitPkg, "ui/charts"),
-    "kit-ui-chat-session": resolvePkgExport(kitDir, kitPkg, "ui/chat-session"),
     "chronolog-browser": join(peerSessionDir, "browser.mjs"),
     "chronolog-kernel": join(peerSessionDir, "kernel.mjs"),
   };
@@ -660,7 +633,6 @@ export async function buildSharedSdkBundle(sdkDir, kitDir, runtimeId) {
       "@tendriller/kit/helpers/provisional-proc": "/_tendril/sdk/kit-provisional-proc.mjs",
       "@tendriller/kit/helpers/canvas-view": "/_tendril/sdk/kit-canvas-view.mjs",
       "@tendriller/kit/helpers/vfs-bridge": "/_tendril/sdk/kit-vfs-bridge.mjs",
-      "@tendriller/kit/helpers/room-chat": "/_tendril/sdk/kit-room-chat.mjs",
       "@tendriller/kit/helpers/room-agents": "/_tendril/sdk/kit-room-agents.mjs",
       "@tendriller/kit/helpers/agent-connect": "/_tendril/sdk/kit-agent-connect.mjs",
       "@tendriller/kit/helpers/boot-fetch": "/_tendril/sdk/kit-boot-fetch.mjs",
@@ -682,9 +654,9 @@ export async function buildSharedSdkBundle(sdkDir, kitDir, runtimeId) {
       "@tendriller/kit/helpers/router": "/_tendril/sdk/kit-router.mjs",
       "@tendriller/kit/helpers/branch-view": "/_tendril/sdk/kit-branch-view.mjs",
       "@tendriller/kit/starter-bar": "/_tendril/sdk/kit-starter-bar.mjs",
+      "@tendriller/kit/ui/foundation": "/_tendril/sdk/kit-ui-foundation.mjs",
       "@tendriller/kit/ui/design": "/_tendril/sdk/kit-ui-design.mjs",
       "@tendriller/kit/ui/charts": "/_tendril/sdk/kit-ui-charts.mjs",
-      "@tendriller/kit/ui/chat-session": "/_tendril/sdk/kit-ui-chat-session.mjs",
       "@chronolog/peer-session": "/_tendril/sdk/chronolog-browser.mjs",
       "@chronolog/peer-session/browser": "/_tendril/sdk/chronolog-browser.mjs",
       "@chronolog/peer-session/kernel": "/_tendril/sdk/chronolog-kernel.mjs",

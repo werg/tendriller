@@ -11,6 +11,7 @@ const files = new Map([
   ['/ui/patterns-specimen.html', 'scripts/test/browser/fixtures/patterns-specimen.html'],
   ['/ui/patterns-specimen.mjs', 'scripts/test/browser/fixtures/patterns-specimen.mjs'],
   ['/ui/patterns.mjs', 'docs/tutorial/shared/ui/patterns.mjs'],
+  ['/ui/foundation.mjs', 'docs/tutorial/shared/ui/foundation.mjs'],
   ['/connect-view.mjs', 'docs/tutorial/shared/connect-view.mjs'],
 ]);
 

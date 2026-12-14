@@ -1,0 +1,165 @@
+// DESKTOP_A11Y: the Desktop from the keyboard alone, with reduced motion. Ada skips to the
+// windows, opens a Terminal from the Apps menu, runs a command and hears its output in the
+// terminal's log, reads the shortcut help, leaves the terminal for the taskbar, opens Files,
+// resizes and swaps the panes, minimises Files and closes the Terminal, and switches to the dark
+// theme in Settings. Focus is asserted after every step: it never lands on <body> and never gets
+// stuck. No mouse after the page loads. axe-core, zoom and forced colours follow in desktop-a11y-audit.mjs.
+// Wired into desktop-wm-e2e.test.mjs as checkA11y(owner).
+import assert from 'node:assert/strict';
+import { expect } from '@playwright/test';
+
+const TERMINAL = '.wm-window[data-win-kind="terminal"]';
+const FILES = '.wm-window[data-win-kind="file-explorer"]';
+
+// Where focus is: the element's id/classes and the window it is in, if any.
+const focusOf = page => page.evaluate(() => {
+  const el = document.activeElement;
+  return { tag: el?.tagName ?? null, id: el?.id ?? '', cls: String(el?.className ?? ''),
+    win: el?.closest?.('.wm-window')?.dataset.winKind ?? null, inTabs: Boolean(el?.closest?.('#window-tabs')),
+    inDialog: Boolean(el?.closest?.('dialog[open]')) };
+});
+const notLost = async (page, step) => {
+  const at = await focusOf(page);
+  assert.notEqual(at.tag, 'BODY', `focus fell to <body> after: ${step}`);
+  return at;
+};
+
+export async function checkA11y(a) {
+  await a.emulateMedia({ reducedMotion: 'reduce' });
+  await a.keyboard.press('Escape');
+
+  // Skip links come first
+  await a.evaluate(() => document.activeElement?.blur());
+  await a.keyboard.press('Tab');
+  assert.equal((await focusOf(a)).id, 'os-skip-windows');
+  await expect(a.locator('#os-skip-windows')).toBeInViewport();
+
+  // Apps menu → search → Enter opens the Terminal
+  const before = await a.locator(TERMINAL).count();
+  await a.keyboard.press('Alt+Shift+KeyA');
+  await expect(a.locator('#sidebar')).toHaveClass(/dock-open/u);
+  await expect(a.locator('#drawer-search')).toBeFocused();
+  await a.keyboard.type('Terminal');
+  await a.keyboard.press('Enter');
+  await expect(a.locator(TERMINAL)).toHaveCount(before + 1, { timeout: 60_000 });
+  const term = a.locator(TERMINAL).last();
+  await expect(term).toHaveAttribute('aria-label', /^.+ · (Private|Shared) window$/u);
+  await expect(term).toHaveAttribute('tabindex', '-1');
+  // Reduced motion: the window does not animate in
+  const duration = await term.evaluate(el => parseFloat(getComputedStyle(el).animationDuration));
+  assert.ok(duration < 0.01, `window animation under reduced motion: ${duration}s`);
+
+  // Alt+1…9 focuses the window by its taskbar position, inside the terminal
+  const tabs = a.locator('#window-tabs button.wtab');
+  const tabIndex = async win => {
+    const id = await win.getAttribute('data-win-id');
+    const index = await tabs.evaluateAll((list, wanted) => list.findIndex(t => t.dataset.tabWinId === wanted), id);
+    assert.ok(index >= 0 && index < 9, `window ${id} has one of the first nine taskbar buttons`);
+    assert.match(await tabs.nth(index).getAttribute('aria-label'), /^.+ · (Private|Shared)/u);
+    return index;
+  };
+  const termIndex = await tabIndex(term);
+  await a.keyboard.press(`Alt+Digit${termIndex + 1}`);
+  await expect.poll(async () => (await focusOf(a)).win, { timeout: 15_000 }).toBe('terminal');
+  await a.keyboard.type('echo a11y-$((6*7))');
+  await a.keyboard.press('Enter');
+  await term.locator('.cterm-screen', { hasText: /\na11y-42\r?\n/u }).waitFor({ state: 'attached', timeout: 60_000 });
+  // Spoken line by line: the output reaches the terminal's polite log once
+  const log = term.locator('[role=log][aria-live=polite]');
+  await expect(log.locator('p', { hasText: /^a11y-42$/mu })).toHaveCount(1, { timeout: 5_000 });
+  await expect(term.locator('.cterm-screen')).not.toHaveAttribute('aria-live', /.+/u);
+
+  // Shortcut help: a modal listing the window keys; Escape returns focus to the terminal
+  await a.keyboard.press('Alt+Shift+Slash');
+  const help = a.locator('dialog.os-dialog[open]');
+  await expect(help.getByRole('heading', { name: 'Keyboard shortcuts' })).toBeVisible();
+  await expect(help).toContainText('Close the window');
+  await expect(help).toContainText('Alt+Shift+W');
+  assert.equal((await focusOf(a)).inDialog, true, 'focus moves into the help');
+  await a.keyboard.press('Escape');
+  await expect(help).toHaveCount(0);
+  assert.equal((await notLost(a, 'closing the help')).win, 'terminal');
+
+  // Tab completes in the terminal, so Alt+Shift+T is the way out: to the taskbar, current window marked
+  await a.keyboard.press('Alt+Shift+KeyT');
+  let at = await notLost(a, 'Alt+Shift+T');
+  assert.equal(at.inTabs, true);
+  await expect(a.locator('#window-tabs .wtab[aria-current=true]')).toHaveCount(1);
+  // Arrow keys move along the taskbar
+  await a.keyboard.press('End');
+  assert.equal((await focusOf(a)).inTabs, true);
+
+  // The command palette is a modal: the desktop behind it is inert, Escape returns to its button
+  await a.keyboard.press('Control+KeyK');
+  await expect(a.locator('#cmd-palette')).toBeVisible();
+  assert.equal(await a.evaluate(() => document.getElementById('computer-chassis').inert), true);
+  await expect(a.locator('#palette-input')).toBeFocused();
+  await a.keyboard.press('Escape');
+  await expect(a.locator('#cmd-palette')).toBeHidden();
+  assert.equal(await a.evaluate(() => document.getElementById('computer-chassis').inert), false);
+  await expect(a.locator('#open-palette')).toBeFocused();
+
+  // A second window: Files, next to the Terminal
+  await a.keyboard.press('Alt+Shift+KeyA');
+  await expect(a.locator('#drawer-search')).toBeFocused();
+  await a.keyboard.type('Files');
+  await a.keyboard.press('Enter');
+  const files = a.locator(FILES);
+  await expect(files).toBeVisible({ timeout: 30_000 });
+  await expect(term).toBeVisible();
+  await a.keyboard.press('Alt+Shift+ArrowDown');
+  await a.keyboard.press('Alt+Shift+ArrowUp');
+  at = await notLost(a, 'cycling windows');
+  assert.ok(at.win, 'cycling lands inside a window');
+
+  // Resize the split from the keyboard; the divider reports its value
+  const split = a.locator('#split-resizer');
+  const width = () => split.getAttribute('aria-valuenow').then(Number);
+  const start = await width();
+  await a.keyboard.press('Alt+Shift+Equal');
+  await expect.poll(width).toBe(Math.min(75, Math.round((start + 5) / 5) * 5));
+  await split.focus();
+  await a.keyboard.press('Home');
+  await expect.poll(width).toBe(25);
+  await a.keyboard.press('Enter');
+  await expect.poll(width).toBe(50);
+
+  // Move Files to the left pane, then to the right
+  const filesIndex = await tabIndex(files);
+  await a.keyboard.press(`Alt+Digit${filesIndex + 1}`);
+  await expect.poll(async () => (await focusOf(a)).win).toBe('file-explorer');
+  await a.keyboard.press('Alt+Shift+ArrowLeft');
+  await expect(files).toHaveCSS('order', '0');
+  await a.keyboard.press('Alt+Shift+ArrowRight');
+  await expect(files).toHaveCSS('order', '1');
+
+  // Minimise Files: it leaves the screen, its taskbar button says so, focus goes to the Terminal
+  await a.keyboard.press('Alt+Shift+KeyH');
+  await expect(files).toBeHidden();
+  await expect(a.locator('#window-tabs .wtab[aria-label*="minimized"]')).toHaveCount(1);
+  assert.equal((await notLost(a, 'minimise')).win, 'terminal');
+  // Focusing it again brings it back
+  await a.keyboard.press(`Alt+Digit${filesIndex + 1}`);
+  await expect(files).toBeVisible();
+  await expect(a.locator('#window-tabs .wtab[aria-label*="minimized"]')).toHaveCount(0);
+
+  // Close the Terminal from the keyboard; focus stays on the desktop
+  await a.keyboard.press(`Alt+Digit${termIndex + 1}`);
+  await expect.poll(async () => (await focusOf(a)).win).toBe('terminal');
+  const terminals = await a.locator(TERMINAL).count();
+  await a.keyboard.press('Alt+Shift+KeyW');
+  await expect(a.locator(TERMINAL)).toHaveCount(terminals - 1, { timeout: 30_000 });
+  await expect.poll(async () => (await focusOf(a)).tag, { timeout: 5_000 }).not.toBe('BODY');
+
+  // Settings: the theme is a radio group; Dark from the keyboard
+  await a.locator('#sb-settings').focus();
+  await a.keyboard.press('Enter');
+  const dark = a.getByRole('radio', { name: 'Dark' });
+  await expect(dark).toBeVisible();
+  await dark.focus();
+  await a.keyboard.press('Space');
+  await expect(a.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await expect(a.getByRole('button', { name: /^Sounds/u })).toHaveAttribute('aria-pressed', 'false');
+  await a.keyboard.press('Escape');
+  console.log('DESKTOP_A11Y focus', JSON.stringify(await focusOf(a)));
+}

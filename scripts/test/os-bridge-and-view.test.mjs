@@ -329,6 +329,36 @@ test('createOsBridge drops cross-domain writeTopics gracefully on legacy split-d
   assert.deepEqual(seen[3], ['os/desktop', 'vfs']);
 });
 
+test('a run or process write given an AbortSignal hands it to the preview and the write, and an abort while preparing records nothing', async () => {
+  const seen = [];
+  const mockSession = {
+    async readView() {
+      return { async query(topic, req) { return { operationId: req.operationId, result: { stdout: '', stderr: '', exitCode: 0, cwd: '/mnt/shared' } }; }, release() {} };
+    },
+    async simulate(submission) {
+      seen.push(['simulate', submission.signal]);
+      return { accepted: true, outcomes: [{ outcome: 'accepted' }], states: { 'os/desktop': {
+        results: [{ result: { stdout: '', stderr: '', exitCode: 0, cwd: '/mnt/shared' } }], driveOutput: { commands: [{ command: 'writeFile' }] } } } };
+    },
+    async submit(submission) {
+      seen.push(['submit', submission.signal]);
+      submission.signal?.throwIfAborted();
+      return { materialized: async () => ({ outcome: 'accepted' }) };
+    },
+  };
+  const os = createOsBridge(mockSession, { topic: 'os/desktop' });
+  const stop = new AbortController();
+  await os.run('echo hi > /mnt/shared/out.txt', { mode: 'auto', signal: stop.signal });
+  await os.job.submitBatch([{ topic: 'procs', command: 'step', input: { command: 'step', arguments: { pid: 'p' } } }], { signal: stop.signal });
+  assert.deepEqual(seen, [['simulate', stop.signal], ['submit', stop.signal], ['submit', stop.signal]], 'the signal reaches every preview and write');
+  stop.abort();
+  seen.length = 0;
+  await assert.rejects(os.run('echo hi > /mnt/shared/out.txt', { mode: 'commit', signal: stop.signal }), error => error.name === 'AbortError',
+    'an aborted run rejects with the abort, not as an unknown status');
+  await os.run('ls', { mode: 'auto' });
+  assert.equal(seen.at(-1)[1], undefined, 'a run without a signal passes none');
+});
+
 test('os.job.deliver defaults to attest: true for instant local provisional fold and supports explicit override', async () => {
   const submissions = [];
   const mockSession = {
@@ -459,22 +489,11 @@ test('provisional-proc compacts ops and builds coalesced vs per-op updates', asy
   assert.equal(ops[1].cols, 120);
   assert.equal(ops[1].rows, 36);
 
-  // Canvas undo cancels trailing uncommitted shape; clear supersedes uncommitted shapes
-  let canvasOps = [];
-  canvasOps = compactProvisionalOps(canvasOps, { opKind: 'message', data: { type: 'line', x1: 0, y1: 0, x2: 10, y2: 10 } }, { appName: 'canvas-paint' });
-  canvasOps = compactProvisionalOps(canvasOps, { opKind: 'message', data: { type: 'circle', x: 20, y: 20, r: 5 } }, { appName: 'canvas-paint' });
-  canvasOps = compactProvisionalOps(canvasOps, { opKind: 'message', data: { type: 'undo' } }, { appName: 'canvas-paint' });
-  assert.equal(canvasOps.length, 1);
-  assert.equal(canvasOps[0].data.type, 'line');
-  canvasOps = compactProvisionalOps(canvasOps, { opKind: 'message', data: { type: 'clear' } }, { appName: 'canvas-paint' });
-  assert.equal(canvasOps.length, 1);
-  assert.equal(canvasOps[0].data.type, 'clear');
-
-  // Spreadsheet cell replacement via replaceKey
+  // Replacement by key
   let calcOps = [];
-  calcOps = compactProvisionalOps(calcOps, { opKind: 'message', data: { type: 'set_cell', cell: 'A1', expr: '10' }, replaceKey: 'cell:A1' }, { appName: 'calc-grid' });
-  calcOps = compactProvisionalOps(calcOps, { opKind: 'message', data: { type: 'set_cell', cell: 'B1', expr: '=A1*2' }, replaceKey: 'cell:B1' }, { appName: 'calc-grid' });
-  calcOps = compactProvisionalOps(calcOps, { opKind: 'message', data: { type: 'set_cell', cell: 'A1', expr: '42' }, replaceKey: 'cell:A1' }, { appName: 'calc-grid' });
+  calcOps = compactProvisionalOps(calcOps, { opKind: 'message', data: { type: 'set_cell', cell: 'A1', expr: '10' }, replaceKey: 'cell:A1' });
+  calcOps = compactProvisionalOps(calcOps, { opKind: 'message', data: { type: 'set_cell', cell: 'B1', expr: '=A1*2' }, replaceKey: 'cell:B1' });
+  calcOps = compactProvisionalOps(calcOps, { opKind: 'message', data: { type: 'set_cell', cell: 'A1', expr: '42' }, replaceKey: 'cell:A1' });
   assert.equal(calcOps.length, 2);
   assert.equal(calcOps[0].data.cell, 'B1');
   assert.equal(calcOps[1].data.cell, 'A1');
@@ -557,7 +576,6 @@ test('provisional-proc exchanges replaceable ephemeral ops between peers and pro
   const alice = createProvisionalProcController({
     pid: 'kilo-1',
     mode: 'shared',
-    appName: 'kilo',
     authorId: 'alice',
     authorLabel: 'Alice',
     signals: makeBus(),
@@ -583,7 +601,6 @@ test('provisional-proc exchanges replaceable ephemeral ops between peers and pro
   const bob = createProvisionalProcController({
     pid: 'kilo-1',
     mode: 'shared',
-    appName: 'kilo',
     authorId: 'bob',
     authorLabel: 'Bob',
     signals: makeBus(),
@@ -638,7 +655,6 @@ test('provisional-proc handles pipelined input during commit, partial conflict f
   const pipeCtrl = createProvisionalProcController({
     pid: 'p-pipe',
     mode: 'private',
-    appName: 'kilo',
     authorId: 'me',
     getCommittedProc: () => committed,
     previewProvisional: async ({ batches }) => {
@@ -678,7 +694,6 @@ test('provisional-proc handles pipelined input during commit, partial conflict f
   const confCtrl = createProvisionalProcController({
     pid: 'p-conf',
     mode: 'shared',
-    appName: 'canvas-paint',
     authorId: 'alice',
     getCommittedProc: () => proc,
     previewProvisional: async ({ batches }) => {
@@ -747,7 +762,6 @@ test('provisional-proc coalesces Wasm previews for predicted TUI keystrokes and 
   const ctrl = createProvisionalProcController({
     pid: 'kilo-fast',
     mode: 'private',
-    appName: 'kilo',
     authorId: 'me',
     getCommittedProc: () => committed,
     previewProvisional: async ({ batches }) => {
@@ -920,58 +934,6 @@ test('partial fallback cannot execute the tail of a rejected terminal interactio
   step++;
   await ctrl.flush();
   assert.equal(sent.length,0);
-});
-
-test('fixed input expires lost releases, fences reordered packets and restores runs atomically',async()=>{
-  const {inputTape,inputSchema,heldControls}=await import('../../docs/tutorial/shared/helpers/fixed-input.mjs');
-  const schema=inputSchema([[-2,2],[0,1]]);
-  const a=heldControls(schema,8), b=heldControls(schema,8);
-  assert.ok(a.receive(2,[1,0],0));
-  assert.equal(a.receive(1,[2,0],4),false);
-  assert.equal(b.receive(3,[3,0],0),false);
-  const tape=inputTape({seats:2,schema,limit:64});
-  for(let t=0;t<20;t++) tape.append([a.at(t),b.at(t)]);
-  assert.deepEqual(tape.snapshot(),[[8,[[1,0],[0,0]]],[12,[[0,0],[0,0]]]]);
-  const copy=inputTape({seats:2,schema,limit:64});
-  copy.restore(tape.snapshot());
-  assert.throws(()=>copy.restore([...tape.snapshot(),[45,[[0,0],[0,0]]]]));
-  assert.deepEqual(copy.snapshot(),tape.snapshot());
-  assert.equal(copy.tick,20);
-});
-
-test('pause waits for the last ordered sample before exporting replay',async t=>{
-  const {fixedSession}=await import('../../docs/tutorial/shared/helpers/fixed-session.mjs');
-  const gate=Promise.withResolvers();
-  const messages=[];
-  const clock=fixedSession({profile:{hz:35,seats:2,fields:[['x',1,[]]],maxSeconds:10},seat:0,epoch:3,
-    initial:{runs:[],digest:'first'},send:m=>messages.push(m),step:()=>gate.promise,
-    onState(){},onError:e=>assert.fail(e)});
-  t.after(()=>clock.close());
-  clock.receive(1,{epoch:2,type:'ready',tick:0,digest:'first'});
-  assert.equal(clock.start(),false);
-  clock.receive(1,{epoch:3,type:'ready',tick:0,digest:'first'});
-  assert.equal(clock.start(),true);
-  const paused=clock.pause();
-  assert.equal(messages.at(-1).tick,1);
-  gate.resolve({digest:'second'});
-  await paused;
-  assert.deepEqual(clock.snapshot(),{runs:[[1,[[0],[0]]]],tick:1,digest:'second'});
-});
-
-test('a silent clock stops the follower even if the data channel stays open', async t=>{
-  const {fixedSession}=await import('../../docs/tutorial/shared/helpers/fixed-session.mjs');
-  t.mock.timers.enable({apis:['setTimeout']});
-  const errors=[];
-  const guest=fixedSession({profile:{hz:35,seats:2,fields:[['x',1,[]]],maxSeconds:10},seat:1,epoch:1,
-    initial:{runs:[],digest:'first'},send(){},step:async()=>({digest:'second'}),
-    onState(){},onError:e=>errors.push(e.message)});
-  t.after(()=>guest.close());
-  guest.receive(0,{epoch:1,type:'play',tick:0});
-  t.mock.timers.tick(1900);
-  assert.deepEqual(errors,[]);
-  guest.receive(0,{epoch:0,type:'tick',tick:0,values:[[0],[0]]});
-  t.mock.timers.tick(101);
-  assert.deepEqual(errors,['Peer timed out. Rejoin from the last shared save.']);
 });
 
 test('pkg-registry cargo FOD vendorer verifies SHA-256 checksums, unpacks transitive crates, and refuses tampered bytes', async () => {
@@ -1196,33 +1158,6 @@ test('wasm-builder compiles C (wcc) & WAT (wasm-tools) inside real Chronolog OS,
     if (rate === 0) assert.equal(diagnostics.audits, 0, 'trusted local jet avoids duplicate execution');
     if (rate === 1) assert.ok(diagnostics.audits >= 2, 'strict mode compares both compiler commands');
   }
-});
-
-test('Nix export reuses exact recipe bytes, separates attributes and repairs torn files', async () => {
-  const { exportNixpkgsPort } = await import('../../docs/tutorial/shared/helpers/pkg-registry.mjs');
-  const files = new Map(), writes = [];
-  const os = {
-    file:path=>({readBytes:async()=>files.get(path)}),
-    async writeFiles(batch,{push}) {
-      assert.equal(push,true);
-      for (const {path,text} of batch) {
-        writes.push(path);
-        files.set(path,new TextEncoder().encode(text));
-      }
-    },
-  };
-  // A recipe names what to build, never whom to trust: the same attribute is the same recipe
-  const save = attr => exportNixpkgsPort(os,`nixpkgs#${attr}`);
-  const first = await save('cmark');
-  assert.ok(first.drvPath.includes(first.drvHash));
-  assert.equal('trustPolicy' in first.drv,false);
-  assert.equal((await save('cmark')).reused,true);
-  const next = await save('xxd');
-  assert.notEqual(first.drvPath,next.drvPath);
-  files.set(first.drvPath,Uint8Array.of(0));
-  assert.equal((await save('cmark')).reused,false);
-  assert.deepEqual(writes,[first.drvPath,next.drvPath,first.drvPath]);
-  await assert.rejects(exportNixpkgsPort(os,'../oops'),/Invalid nixpkgs/);
 });
 
 test('the Desktop kit uses the installed OS\'s operation implementation', async () => {

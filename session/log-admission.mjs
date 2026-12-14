@@ -109,6 +109,59 @@ export async function setGuestScope(app, { topics, limits } = {}) {
   return guestsOf(app);
 }
 
+const WITHDRAW_SUBJECT = /^(?:[0-9a-f]{64,}|account:[^\s\0]{1,256})$/u;
+const ACCEPTED = 'accepted';
+
+/**
+ * Undo what one author did since `sinceMs`: withdraw every command fact this device holds that
+ * `by` (a device key, or `account:<id>` for a signed-in guest) authored at or after it, final or
+ * provisional. Every device folds the page again without them (an authority fact, needs `admin`),
+ * so they never happened. A later fact by someone else that built on them can then be refused:
+ * those are returned as `refused`, so the timeline can list them with the undo. Facts dated
+ * before `sinceMs` stay, and so does anything this device never held (behind its checkpoint).
+ */
+export async function withdrawSince(app, { by, sinceMs } = {}) {
+  const subject = typeof by === 'string' ? by.trim() : '';
+  if (!WITHDRAW_SUBJECT.test(subject) || !Number.isSafeInteger(sinceMs) || sinceMs < 0) {
+    throw refused('WITHDRAW_INPUT_INVALID', 'Undo names a key (hex) or account:<id>, and a time in milliseconds.');
+  }
+  const account = subject.startsWith('account:') ? subject.slice('account:'.length) : null;
+  const authored = c => (account !== null ? c.credentialAccount === account : c.authorHex === subject);
+  const finalCommands = app.session.finalCommands.bind(app.session);
+  const provisionalCommands = app.session.provisionalCommands.bind(app.session);
+  // Commands dated at or after sinceMs: authored order is (time, id), and no id sorts after f…f
+  const since = () => {
+    const out = [];
+    for (const { domain } of app.genesis.domains) {
+      let after = { authorTimeMs: sinceMs - 1, factId: 'f'.repeat(64) };
+      for (;;) {
+        const page = finalCommands(domain, { after, limit: 256 });
+        out.push(...page);
+        if (page.length < 256) break;
+        after = { authorTimeMs: page.at(-1).authorTimeMs ?? 0, factId: page.at(-1).factId };
+      }
+      out.push(...provisionalCommands(domain, { after: { authorTimeMs: sinceMs - 1, factId: 'f'.repeat(64) } }));
+    }
+    return out.filter(c => (c.authorTimeMs ?? 0) >= sinceMs && c.withdrawn !== true);
+  };
+  const accepted = c => c.parts.length > 0 && c.parts.every(p => p.outcome === ACCEPTED);
+  const before = since();
+  const mine = before.filter(authored);
+  const factIds = [...new Set(mine.map(c => c.factId))].sort();
+  const others = new Map(before.filter(c => !authored(c) && accepted(c)).map(c => [c.factId, c]));
+  if (factIds.length === 0) return { by: subject, sinceMs, withdrawn: 0, factIds, topics: [], refused: [] };
+  await app.withdraw(factIds);
+  await app.sync();
+  const refusedNow = since().filter(c => others.has(c.factId) && !accepted(c)).map(c => ({
+    factId: c.factId, authorHex: c.authorHex, authorTimeMs: c.authorTimeMs ?? null,
+    ...(c.credentialAccount ? { account: c.credentialAccount } : {}),
+    topics: [...new Set(c.parts.map(p => p.topic))].sort(),
+    reason: c.parts.find(p => p.outcome !== ACCEPTED)?.reason ?? null,
+  }));
+  return { by: subject, sinceMs, withdrawn: factIds.length, factIds,
+    topics: [...new Set(mine.flatMap(c => c.parts.map(p => p.topic)))].sort(), refused: refusedNow };
+}
+
 // The rights the owner account's signed-in devices get (the owner grant: `grp:owners`'s role on the
 // page, session/log-grants.mjs), as the devices view words them: Administrator is the log's default, the owner role.
 const GRANT_OF_ROLE = {
@@ -476,11 +529,16 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
       return { banned: [...app.banned()].sort(), state: await state() };
     },
     /**
-     * Withdraw facts by id, or every fact of an author (`{ by }`): they never happened. Every device
-     * folds the page again without them, the administrator's device publishes a checkpoint without
-     * them, and the service deletes their content.
+     * Withdraw facts by id, every final fact of an author (`{ by }`), or what an author did since a
+     * time (`{ by, sinceMs }`, final and provisional, `withdrawSince`): they never happened. Every
+     * device folds the page again without them, the administrator's device publishes a checkpoint
+     * without them, and the service deletes their content.
      */
     'admission.withdraw': async input => {
+      // { by, sinceMs }: what that author did since then, final or provisional (withdrawSince)
+      if (input && typeof input === 'object' && !Array.isArray(input) && typeof input.by === 'string' && input.sinceMs !== undefined) {
+        return { ...(await withdrawSince(app, input)), state: await state() };
+      }
       // { by: '<key hex>' | 'account:<id>' }: every settled fact of that author this device holds
       if (input && typeof input === 'object' && !Array.isArray(input) && typeof input.by === 'string') {
         const by = input.by.trim();

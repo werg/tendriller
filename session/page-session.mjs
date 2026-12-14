@@ -12,7 +12,19 @@ export function pageHistory(session, status = session.status) {
   return status.online ? 'catching-up' : 'unknown';
 }
 
-/** `status` with the page fields: history, key state, peers (the log service is the only one). */
+/**
+ * The devices this session is linked to directly (Chronolog's peer mesh, `session.peers.list()`):
+ * one per device however many of its sessions (tabs) are linked. The log service is not a peer;
+ * whether the session reaches it is `status.online`.
+ */
+export function directPeers(session) {
+  try {
+    const links = session.peers?.list?.();
+    return Array.isArray(links) ? new Set(links.map(link => link?.peer).filter(peer => typeof peer === 'string')).size : 0;
+  } catch { return 0; }
+}
+
+/** `status` with the page fields: history, key state, direct peers. */
 export function pageStatus(session, status = session.status) {
   const member = session.isMember();
   // A member waits for a key (a passkey, the host's courier or a member online seals it) while
@@ -24,8 +36,8 @@ export function pageStatus(session, status = session.status) {
     ...status,
     keyState: ready ? 'ready' : 'missing-keys',
     canAuthorData: status.canAuthor,
-    // The page's log service is its one peer: counted while the session reaches it
-    connectedPeers: status.online ? 1 : 0,
+    // Devices linked directly. Reaching the host is `online`; a page is reachable when either holds
+    connectedPeers: directPeers(session),
     extensions: Object.freeze({ history: pageHistory(session, status) }),
   });
 }
@@ -164,8 +176,11 @@ export function pageSession(session, { applicationId = session.applicationId, de
   const onStatus = listener => {
     let live = true;
     const stop = session.onStatus(status => { if (live) listener(pageStatus(session, status)); });
+    // A link opening or closing changes `connectedPeers`
+    let stopPeers = null;
+    try { stopPeers = session.peers?.onChange?.(() => { if (live) listener(pageStatus(session)); }) ?? null; } catch { stopPeers = null; }
     queueMicrotask(() => { if (live) listener(pageStatus(session)); });
-    return () => { live = false; stop?.(); };
+    return () => { live = false; stop?.(); stopPeers?.(); };
   };
   return new Proxy(session, {
     get(target, property) {

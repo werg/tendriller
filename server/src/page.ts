@@ -9,7 +9,7 @@ import { servePageFile, servedVersion, versionFiles, publicationManifest } from 
 import { errorResponse, HttpError, json, readBody, readJson } from "./http";
 import { emojiIconSvg, iconSvg, maskableEmojiIconSvg, maskableIconSvg } from "./inject";
 import { serviceDescriptor } from "./descriptor";
-import { AGENT_SCOPES, accountActive, agentScopes, allows, authenticateLocalPage, currentPrincipal, isParticipantGrant, localAgentGrant, scopesForAgentRole, type Principal } from "./access";
+import { AGENT_SCOPES, SPONSORED_AGENT_SCOPES, accountActive, agentScopes, allows, authenticateLocalPage, currentPrincipal, isParticipantGrant, localAgentGrant, scopesForAgentRole, sponsorOf, type Principal } from "./access";
 import { branchesOf, canReadBranch, defaultBranchOf, isLogAdministrator, resolveBranchDelivery } from "./branch-delivery";
 import { logBranchState } from "./log-service";
 import { handleManagement } from "./management";
@@ -34,6 +34,7 @@ import { admitPageTraffic } from "./traffic-budget";
 import { chargesOwner } from "./capacity";
 import { DEFAULT_THEME_COLOR, isEmojiIcon, pageIcons, resolveShortcuts } from "./pwa";
 import { deletePushSubscription, savePushSubscription, validatePushSubscriptionInput, vapidConfig } from "./push";
+import { clearAttention, sendAttention } from "./attention";
 import { listActiveBroadcasts } from "./broadcasts";
 import { etagMatches } from "./immutable-cache";
 import { requestTiming } from "./server-timing";
@@ -307,8 +308,9 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
     const isOwner = await canManagePage(t, principal) && principal.kind === "page" && !!principal.accountId;
     const granted = new Set(mirroredAgents(t));
     const operators = isOwner ? operatorAgents(t) : undefined;
-    const account_agents = isOwner
-      ? (await listAccountAgents(t.env, principal.accountId!)).map(agent => {
+    // Every signed-in member who can write sees its own agents, to bring one into the conversation
+    const account_agents = principal.kind === "page" && principal.accountId && allows(principal, "page.write")
+      ? (await listAccountAgents(t.env, principal.accountId)).map(agent => {
           const local = localAgentGrant(t, agent.id);
           return {
             id: agent.id,
@@ -316,7 +318,7 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
             bio: agent.bio,
             public_key: agent.public_key,
             granted: granted.has(agent.id),
-            ...(local ? { scopes: local.scopes, role: isParticipantGrant(local.scopes) ? 'participant' as const : 'operator' as const } : { role: null }),
+            ...(local ? { scopes: local.scopes, role: sponsorOf(local.granted_by) ? 'sponsored' as const : isParticipantGrant(local.scopes) ? 'participant' as const : 'operator' as const } : { role: null }),
           };
         })
       : undefined;
@@ -420,18 +422,27 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
     return json(roster, 200, { "Cache-Control": "no-store" });
   }
   if (sub === "agents" && m === "POST") {
-    if (!await canManagePage(t, principal) || principal.kind !== "page" || !principal.accountId) throw new HttpError(403, "forbidden");
+    // The owner grants any of its agents. Any other signed-in member who can write brings its own
+    // agent ("sponsored"): it joins the conversation as a writer under the member's name, and the
+    // member (or the owner) can remove it.
+    if (principal.kind !== "page" || !principal.accountId || !allows(principal, "page.write")) throw new HttpError(403, "forbidden");
+    const manager = await canManagePage(t, principal);
     await requireWritesOpen(t.env);
     const b = await readJson(req, 4096);
     if (typeof b.agent !== "string" || typeof b.granted !== "boolean") throw new HttpError(400, "bad_request", "Expected { agent, granted }");
-    if (!currentPrincipal(t, principal, effectiveKey)) throw new HttpError(401, "unauthorized", "The owner session changed. Sign in again.");
+    if (!currentPrincipal(t, principal, effectiveKey)) throw new HttpError(401, "unauthorized", "Your session changed. Sign in again.");
+    const sponsored = !manager || b.sponsored === true;
     if (b.granted) {
       const agent = (await listAccountAgents(t.env, principal.accountId)).find(row => row.id === b.agent);
       if (!agent) throw new HttpError(404, "not_found", "No such agent on your account");
-      const scopes = b.scopes !== undefined ? agentScopes(b.scopes) : scopesForAgentRole(b.role);
-      await putAgentGrant(t, principal.accountId, agent.id, agent.handle, agent.bio, agent.public_key, agent.wrap_key, scopes);
-    } else await deleteAgentGrant(t, b.agent, `owner:${principal.accountId}`);
-    return json({ agent: b.agent, granted: b.granted, roster: pageAgents(t), operators: operatorAgents(t) });
+      const scopes = sponsored ? [...SPONSORED_AGENT_SCOPES] : b.scopes !== undefined ? agentScopes(b.scopes) : scopesForAgentRole(b.role);
+      await putAgentGrant(t, principal.accountId, agent.id, agent.handle, agent.bio, agent.public_key, agent.wrap_key, scopes, { sponsored });
+    } else {
+      const existing = localAgentGrant(t, b.agent);
+      if (!manager && existing?.granted_by !== `member:${principal.accountId}`) throw new HttpError(403, "forbidden", "You can remove only the agents you added.");
+      await deleteAgentGrant(t, b.agent, `${manager ? "owner" : "member"}:${principal.accountId}`);
+    }
+    return json({ agent: b.agent, granted: b.granted, roster: pageAgents(t), ...(manager ? { operators: operatorAgents(t) } : {}) });
   }
   if (sub === "links" && m === "GET") {
     if (!await canManagePage(t, principal)) throw new HttpError(403, "forbidden");
@@ -565,6 +576,16 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
     return new Response(null, { status: 303, headers: { Location: base, "Cache-Control": "no-store" } });
   }
 
+  // Attention: a member's device tells the addressed people that something needs them
+  if (sub === "attention" && m === "POST") {
+    if (!allows(principal, "page.write") || !principal.accountId) throw new HttpError(403, "forbidden");
+    return json(await sendAttention(t, principal.accountId, await readJson(req, 8192)));
+  }
+  if (sub === "attention/seen" && m === "POST") {
+    if (principal.kind !== "page" || !principal.accountId) throw new HttpError(403, "forbidden");
+    await clearAttention(t, principal.accountId);
+    return new Response(null, { status: 204 });
+  }
   if (sub === "push/key" && m === "GET") {
     if (!allows(principal, "page.write")) throw new HttpError(403, "forbidden");
     const cfg = vapidConfig(t.env);

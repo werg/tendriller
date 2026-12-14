@@ -4,201 +4,241 @@ export const puzzles = [
   {
     "id": "puzzle-blackbox",
     "title": "Black Box",
+    "description": "Find the hidden balls in the box by bouncing laser beams off them.",
     "file": "puzzle-blackbox.json"
   },
   {
     "id": "puzzle-bridges",
     "title": "Bridges",
+    "description": "Connect all the islands with a network of bridges.",
     "file": "puzzle-bridges.json"
   },
   {
     "id": "puzzle-cube",
     "title": "Cube",
+    "description": "Pick up all the blue squares by rolling the cube over them.",
     "file": "puzzle-cube.json"
   },
   {
     "id": "puzzle-dominosa",
     "title": "Dominosa",
+    "description": "Tile the rectangle with a full set of dominoes.",
     "file": "puzzle-dominosa.json"
   },
   {
     "id": "puzzle-fifteen",
     "title": "Fifteen",
+    "description": "Slide the tiles around to arrange them into order.",
     "file": "puzzle-fifteen.json"
   },
   {
     "id": "puzzle-filling",
     "title": "Filling",
+    "description": "Mark every square with the area of its containing region.",
     "file": "puzzle-filling.json"
   },
   {
     "id": "puzzle-flip",
     "title": "Flip",
+    "description": "Flip groups of squares to light them all up at once.",
     "file": "puzzle-flip.json"
   },
   {
     "id": "puzzle-flood",
     "title": "Flood",
+    "description": "Turn the grid the same colour in as few flood fills as possible.",
     "file": "puzzle-flood.json"
   },
   {
     "id": "puzzle-galaxies",
     "title": "Galaxies",
+    "description": "Divide the grid into rotationally symmetric regions each centred on a dot.",
     "file": "puzzle-galaxies.json"
   },
   {
     "id": "puzzle-guess",
     "title": "Guess",
+    "description": "Guess the hidden combination of colours.",
     "file": "puzzle-guess.json"
   },
   {
     "id": "puzzle-inertia",
     "title": "Inertia",
+    "description": "Collect all the gems without running into any of the mines.",
     "file": "puzzle-inertia.json"
   },
   {
     "id": "puzzle-keen",
     "title": "Keen",
+    "description": "Complete the latin square in accordance with the arithmetic clues.",
     "file": "puzzle-keen.json"
   },
   {
     "id": "puzzle-lightup",
     "title": "Light Up",
+    "description": "Place bulbs to light up all the squares.",
     "file": "puzzle-lightup.json"
   },
   {
     "id": "puzzle-loopy",
     "title": "Loopy",
+    "description": "Draw a single closed loop, given clues about number of adjacent edges.",
     "file": "puzzle-loopy.json"
   },
   {
     "id": "puzzle-magnets",
     "title": "Magnets",
+    "description": "Place magnets to satisfy the clues and avoid like poles touching.",
     "file": "puzzle-magnets.json"
   },
   {
     "id": "puzzle-map",
     "title": "Map",
+    "description": "Colour the map so that adjacent regions are never the same colour.",
     "file": "puzzle-map.json"
   },
   {
     "id": "puzzle-mines",
     "title": "Mines",
+    "description": "Find all the mines without treading on any of them.",
     "file": "puzzle-mines.json"
   },
   {
     "id": "puzzle-mosaic",
     "title": "Mosaic",
+    "description": "Fill in the grid given clues about number of nearby black squares.",
     "file": "puzzle-mosaic.json"
   },
   {
     "id": "puzzle-net",
     "title": "Net",
+    "description": "Rotate each tile to reassemble the network.",
     "file": "puzzle-net.json"
   },
   {
     "id": "puzzle-netslide",
     "title": "Netslide",
+    "description": "Slide a row at a time to reassemble the network.",
     "file": "puzzle-netslide.json"
   },
   {
     "id": "puzzle-palisade",
     "title": "Palisade",
+    "description": "Divide the grid into equal-sized areas in accordance with the clues.",
     "file": "puzzle-palisade.json"
   },
   {
     "id": "puzzle-pattern",
     "title": "Pattern",
+    "description": "Fill in the pattern in the grid, given only the lengths of runs of black squares.",
     "file": "puzzle-pattern.json"
   },
   {
     "id": "puzzle-pearl",
     "title": "Pearl",
+    "description": "Draw a single closed loop, given clues about corner and straight squares.",
     "file": "puzzle-pearl.json"
   },
   {
     "id": "puzzle-pegs",
     "title": "Pegs",
+    "description": "Jump pegs over each other to remove all but one.",
     "file": "puzzle-pegs.json"
   },
   {
     "id": "puzzle-range",
     "title": "Range",
+    "description": "Place black squares to limit the visible distance from each numbered cell.",
     "file": "puzzle-range.json"
   },
   {
     "id": "puzzle-rect",
     "title": "Rectangles",
+    "description": "Divide the grid into rectangles with areas equal to the numbers.",
     "file": "puzzle-rect.json"
   },
   {
     "id": "puzzle-samegame",
     "title": "Same Game",
+    "description": "Clear the grid by removing touching groups of the same colour squares.",
     "file": "puzzle-samegame.json"
   },
   {
     "id": "puzzle-signpost",
     "title": "Signpost",
+    "description": "Connect the squares into a path following the arrows.",
     "file": "puzzle-signpost.json"
   },
   {
     "id": "puzzle-singles",
     "title": "Singles",
+    "description": "Black out the right set of duplicate numbers.",
     "file": "puzzle-singles.json"
   },
   {
     "id": "puzzle-sixteen",
     "title": "Sixteen",
+    "description": "Slide a row at a time to arrange the tiles into order.",
     "file": "puzzle-sixteen.json"
   },
   {
     "id": "puzzle-slant",
     "title": "Slant",
+    "description": "Draw a maze of slanting lines that matches the clues.",
     "file": "puzzle-slant.json"
   },
   {
     "id": "puzzle-solo",
     "title": "Solo",
+    "description": "Fill in the grid so that each row, column and square block contains one of every digit.",
     "file": "puzzle-solo.json"
   },
   {
     "id": "puzzle-tents",
     "title": "Tents",
+    "description": "Place a tent next to each tree.",
     "file": "puzzle-tents.json"
   },
   {
     "id": "puzzle-towers",
     "title": "Towers",
+    "description": "Complete the latin square of towers in accordance with the clues.",
     "file": "puzzle-towers.json"
   },
   {
     "id": "puzzle-tracks",
     "title": "Tracks",
+    "description": "Fill in the railway track according to the clues.",
     "file": "puzzle-tracks.json"
   },
   {
     "id": "puzzle-twiddle",
     "title": "Twiddle",
+    "description": "Rotate the tiles around themselves to arrange them into order.",
     "file": "puzzle-twiddle.json"
   },
   {
     "id": "puzzle-undead",
     "title": "Undead",
+    "description": "Place ghosts, vampires and zombies so that the right numbers of them can be seen in mirrors.",
     "file": "puzzle-undead.json"
   },
   {
     "id": "puzzle-unequal",
     "title": "Unequal",
+    "description": "Complete the latin square in accordance with the > signs.",
     "file": "puzzle-unequal.json"
   },
   {
     "id": "puzzle-unruly",
     "title": "Unruly",
+    "description": "Fill in the black and white grid to avoid runs of three.",
     "file": "puzzle-unruly.json"
   },
   {
     "id": "puzzle-untangle",
     "title": "Untangle",
+    "description": "Reposition the points so that the lines do not cross.",
     "file": "puzzle-untangle.json"
   }
 ]

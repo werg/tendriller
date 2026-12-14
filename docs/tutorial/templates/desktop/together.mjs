@@ -1,0 +1,271 @@
+// "Together" on the Desktop: what a visitor sees of the other people and of the network.
+//
+// - Alone: an invitation to open the page on a phone or in another browser, with its QR code
+//   and link (invite.mjs), and the guided tour (tour.mjs). It goes away when someone joins
+//   ("Brave Fox 10 joined") and does not come back in this tab once dismissed.
+// - Presence in windows: pointers, typing and title-bar avatars (presence-ui.mjs).
+// - The network indicator in the status bar: direct links, the host, waiting changes, a pause of
+//   the host connection, and "Synced 3 changes" when waiting changes went out (kit
+//   helpers/network-status.mjs says what each state means, from what the session reports).
+//
+// Two tabs of one browser profile are one device to the page: they share its key, so neither
+// lists the other as a person and live cursors do not pass between them (Chronolog never relays a
+// device's own signals back to it). The invitation says "another browser or a private window"
+// for that reason.
+import { badge, button, toast } from './desktop-design.mjs';
+import { showInvite } from './invite.mjs';
+import { mountWindowPresence, renderWindowAvatars } from './presence-ui.mjs';
+import { startTour, waitForState } from './tour.mjs';
+import { createSyncTally, networkSummary, pauseHostSync } from '@tendriller/kit/helpers/network-status';
+import { createOfflineGrace } from './offline-grace.mjs';
+
+const STYLE = `
+.live-layer{position:absolute;inset:0;pointer-events:none;overflow:hidden;z-index:5}
+.live-cursor{position:absolute;left:0;top:0;display:flex;align-items:flex-start;gap:2px;transition:transform var(--os-motion-fast,90ms) linear;will-change:transform}
+.live-cursor.still{transition:none}
+.live-cursor svg{width:16px;height:16px;fill:var(--who);stroke:var(--os-surface,#fff);stroke-width:1.2;margin:-1px 0 0 -1px}
+.live-cursor span{font:600 var(--os-text-xs,11px)/1.2 var(--os-font-sans,system-ui);color:#fff;background:var(--who);border-radius:var(--os-r-pill,99px);padding:1px 6px;margin-top:12px;white-space:nowrap;max-width:14em;overflow:hidden;text-overflow:ellipsis}
+.live-typing{position:absolute;left:var(--os-space-2,8px);bottom:var(--os-space-2,8px);z-index:6;display:grid;gap:2px;pointer-events:none;max-width:calc(100% - 16px)}
+.live-typing>div{font:var(--os-text-xs,11px)/1.35 var(--os-font-mono,ui-monospace);color:var(--os-ink);background:var(--os-glass-strong,var(--os-surface));border-left:3px solid var(--who);border-radius:var(--os-r-xs,4px);padding:2px 6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wm-viewers{display:inline-flex;gap:0;align-items:center}
+.live-avatar{display:inline-grid;place-items:center;width:20px;height:20px;border-radius:50%;background:var(--who,var(--os-muted));color:#fff;font:700 9px/1 var(--os-font-sans,system-ui);border:2px solid var(--os-surface);margin-left:-5px}
+.live-avatar:first-child{margin-left:0}
+.live-avatar.focused{box-shadow:0 0 0 2px var(--os-focus)}
+.live-avatar.more{background:var(--os-surface-3,var(--os-line));color:var(--os-ink)}
+.alone-card{position:fixed;right:var(--os-space-4,16px);bottom:calc(var(--os-space-6,32px) + 48px);z-index:var(--os-z-drawer,40);max-width:min(360px,calc(100vw - 32px))}
+.alone-card p{margin:0 0 var(--os-space-2,8px);color:var(--os-muted);font-size:var(--os-text-sm,13px)}
+.alone-card .alone-actions{display:flex;flex-wrap:wrap;gap:var(--os-space-2,8px)}
+.tour-card{position:fixed;right:var(--os-space-4,16px);bottom:calc(var(--os-space-6,32px) + 48px);z-index:var(--os-z-dialog,60);width:min(360px,calc(100vw - 32px));padding:var(--os-space-4,16px)}
+.tour-card h3{margin:2px 0 6px;font-size:var(--os-text-lg,16px)}
+.tour-card .tour-progress{color:var(--os-muted)}
+.tour-card .tour-status{min-height:1.2em;margin:6px 0;color:var(--os-ok)}
+.tour-card .tour-buttons{display:flex;flex-wrap:wrap;gap:var(--os-space-2,8px)}
+#net-pill{cursor:pointer}
+#net-pop{max-width:min(360px,calc(100vw - 24px))}
+#net-pop p{font-size:var(--os-text-sm,13px);color:var(--os-muted);margin:0 0 var(--os-space-2,8px)}
+#net-pop ul{margin:0 0 var(--os-space-2,8px);padding-left:1.1em;font-size:var(--os-text-sm,13px)}
+@media (max-width:520px){.alone-card,.tour-card{left:var(--os-space-3,12px);right:var(--os-space-3,12px);bottom:72px;max-width:none;width:auto}}
+`;
+
+function installStyle(doc = document) {
+  if (doc.getElementById('together-style')) return;
+  const style = doc.createElement('style');
+  style.id = 'together-style';
+  style.textContent = STYLE;
+  doc.head.append(style);
+}
+
+const DISMISSED = 'chronolog-desktop.alone-dismissed';
+const toneOf = state => ({ offline: 'warn', paused: 'warn', alone: 'neutral', relay: 'info', direct: 'ok', mixed: 'shared' })[state] ?? 'neutral';
+
+/**
+ * Mount the Desktop's "together" parts. The page gives:
+ *   session              the page session (presence, peers, status, setOnline)
+ *   tabId, shortWho      this tab's id and the visitor's display name
+ *   people()             the other people online (kit presencePeople)
+ *   tray                 the status bar element the network indicator goes into (before `before`)
+ *   pageUrl()            the link that opens this page (no window, no demo flag)
+ *   inviteNote()         who can use that link, in plain words
+ *   hostCanRead()        true on a public page, false when its data is encrypted for members, null unknown
+ *   tour                 { openScene, openApp, has, runShared, state } for tour.mjs (see there)
+ * Returns { changed(), attachWindow(win, parts), renderAvatars(host, viewers, id), startTour(), destroy() }.
+ * Call `changed()` whenever presence or the workspace changes.
+ */
+export function mountTogether({ session, tabId, shortWho, people, tray, before = null, pageUrl, inviteNote, hostCanRead = () => null, tour, networkExtras = [] }) {
+  installStyle();
+  const stop = new AbortController();
+  const listeners = new Set();
+  const notify = () => { for (const fn of [...listeners]) { try { fn(); } catch { /* Its own */ } } };
+
+  // --- Invitation ------------------------------------------------------------------------
+  const invite = () => showInvite({ url: pageUrl(), title: 'this desktop', note: inviteNote(),
+    caption: 'Scan with a phone camera to open this desktop there.' });
+
+  let tourRun = null;
+  const tourContext = {
+    ...tour,
+    invite,
+    state: () => ({ ...tour.state(), people: people() }),
+    waitFor: (test, signal) => waitForState(tourContext.state, fn => { listeners.add(fn); return () => listeners.delete(fn); }, test, signal),
+    get signal() { return stop.signal; },
+    onEnd: () => queueMicrotask(renderAlone),
+  };
+  function beginTour() {
+    hideAlone(false);
+    tourRun = startTour(tourContext);
+  }
+
+  let aloneCard = null;
+  const dismissed = () => { try { return sessionStorage.getItem(DISMISSED) === '1'; } catch { return false; } };
+  function hideAlone(remember) {
+    if (remember) { try { sessionStorage.setItem(DISMISSED, '1'); } catch { /* Private mode: this view only */ } }
+    if (aloneCard) aloneCard.hidden = true;
+  }
+  function renderAlone() {
+    const alone = people().length === 0;
+    const show = alone && !dismissed() && !tourRun?.active;
+    if (!show) { if (aloneCard) aloneCard.hidden = true; return; }
+    if (!aloneCard) {
+      aloneCard = document.createElement('section');
+      aloneCard.className = 'alone-card os-panel';
+      aloneCard.setAttribute('aria-labelledby', 'alone-title');
+      const body = document.createElement('div');
+      body.className = 'os-panel-body';
+      const title = document.createElement('h3');
+      title.id = 'alone-title';
+      title.textContent = 'This computer is shared';
+      const lead = document.createElement('p');
+      lead.textContent = 'Open this page on your phone, or in another browser or a private window, and watch both screens change together: the same terminal, the same files, the same apps.';
+      const note = document.createElement('p');
+      note.textContent = 'Another tab in this browser counts as you, so it will not show up as a second person.';
+      const actions = document.createElement('div');
+      actions.className = 'alone-actions';
+      actions.append(
+        button('Show QR code and link', { variant: 'primary', size: 'sm', onClick: invite }),
+        button('Take the tour', { size: 'sm', onClick: beginTour }),
+        button('Not now', { variant: 'ghost', size: 'sm', onClick: () => hideAlone(true) }),
+      );
+      body.append(title, lead, note, actions);
+      aloneCard.append(body);
+      aloneCard.dataset.together = 'alone';
+      (document.getElementById('computer-chassis') ?? document.body).append(aloneCard);
+    }
+    aloneCard.hidden = false;
+  }
+
+  // Someone joined (or left): said once per person, from presence alone
+  const known = new Map(); // device -> label
+  let primed = false;
+  function greet() {
+    const now = people();
+    const current = new Set(now.map(person => person.device));
+    if (primed) {
+      for (const person of now) if (!known.has(person.device) && person.kind !== 'agent') {
+        toast(`${person.label ?? 'Someone'} joined`, { tone: 'ok' });
+      }
+    }
+    known.clear();
+    for (const person of now) known.set(person.device, person.label);
+    primed = true;
+    return current;
+  }
+
+  // --- Network indicator -------------------------------------------------------------------
+  const pill = document.createElement('button');
+  pill.type = 'button';
+  pill.id = 'net-pill';
+  pill.className = 'sb-icon';
+  pill.setAttribute('popovertarget', 'net-pop');
+  pill.setAttribute('aria-label', 'Network');
+  const pop = document.createElement('div');
+  pop.id = 'net-pop';
+  pop.className = 'sb-pop';
+  pop.setAttribute('popover', '');
+  pop.setAttribute('aria-label', 'Network');
+  const popTitle = document.createElement('h3');
+  popTitle.textContent = 'Network';
+  const popDetail = document.createElement('p');
+  const popLinks = document.createElement('ul');
+  const pauseBtn = button('Pause host sync', { size: 'sm', onClick: () => void togglePause() });
+  pauseBtn.dataset.net = 'pause';
+  const pauseNote = document.createElement('p');
+  pauseNote.textContent = 'Pausing stops syncing with the host: your changes wait on this device. Direct links to other people stay open. To cut everything, turn off this device\'s network.';
+  pop.append(popTitle, popDetail, popLinks, pauseBtn, pauseNote, ...networkExtras);
+  if (tray) tray.insertBefore(pill, before && before.parentNode === tray ? before : tray.firstChild);
+  (tray?.closest('#computer-chassis') ?? document.body).append(pop);
+
+  let paused = false;
+  const tally = createSyncTally();
+  const grace = createOfflineGrace(); // a short drop reconnects without a change on screen
+  async function togglePause() {
+    pauseBtn.disabled = true;
+    try {
+      await pauseHostSync(session, !paused);
+      paused = !paused;
+    } catch (error) {
+      toast(error?.message ?? String(error), { tone: 'danger' });
+    } finally {
+      pauseBtn.disabled = false;
+      renderNetwork();
+    }
+  }
+  const linksNow = () => { try { return session.peers?.list?.() ?? []; } catch { return []; } };
+  function renderNetwork() {
+    const status = session.status ?? {};
+    const browserOnline = globalThis.navigator?.onLine !== false;
+    const hostOnline = status.online !== false;
+    const others = people();
+    const links = linksNow();
+    const summary = networkSummary({ people: others, links, meshEnabled: session.peers?.enabled === true,
+      hostOnline, browserOnline, pending: status.pendingOperations ?? 0, hostCanRead: hostCanRead() });
+    const shown = grace.pill(summary, renderNetwork);
+    pill.replaceChildren(badge(shown.label, toneOf(shown.state), { title: shown.reconnecting ? 'Reconnecting…' : 'How this page is connected' }));
+    pill.dataset.state = shown.reconnecting ? 'reconnecting' : summary.state;
+    pill.title = shown.reconnecting ? 'Reconnecting…' : summary.label;
+    popDetail.textContent = summary.detail;
+    const linked = new Set(links.map(link => link.peer));
+    popLinks.replaceChildren(...others.map(person => {
+      const li = document.createElement('li');
+      li.textContent = `${person.label ?? 'Someone'}: ${linked.has(person.device) ? 'direct link' : 'through the host'}`;
+      return li;
+    }));
+    popLinks.hidden = !others.length;
+    paused = !hostOnline;
+    pauseBtn.textContent = paused ? 'Resume host sync' : 'Pause host sync';
+    pauseBtn.setAttribute('aria-pressed', String(paused));
+    const done = tally.update({ online: browserOnline && hostOnline, pending: status.pendingOperations ?? 0 });
+    if (done && !grace.quiet()) toast(`Synced ${done.synced} change${done.synced === 1 ? '' : 's'}`, { tone: 'ok' });
+  }
+  for (const name of ['online', 'offline']) globalThis.addEventListener?.(name, renderNetwork, { signal: stop.signal });
+  const offStatus = session.onStatus?.(renderNetwork) ?? (() => {});
+  const offPeers = session.peers?.onChange?.(renderNetwork) ?? (() => {});
+  stop.signal.addEventListener('abort', () => { offStatus(); offPeers(); grace.destroy(); pill.remove(); pop.remove(); aloneCard?.remove(); }, { once: true });
+
+  // --- Windows ------------------------------------------------------------------------------
+  const windows = new Map(); // win.id -> presence ui
+  function attachWindow(win, { body, group }) {
+    if (!group) return null;
+    const ui = mountWindowPresence(body, { group, tabId, label: shortWho, kind: win.kind });
+    windows.set(win.id, ui);
+    return { ...ui, destroy() { windows.delete(win.id); ui.destroy(); } };
+  }
+  /** Title-bar avatars of window `id`: who has it open, ringed when it is their focused window. */
+  function renderAvatars(host, viewers, id) {
+    const focused = new Set(people().filter(p => p.phase === 'focused' && p.path === id).map(p => p.device));
+    const before = Number(host.dataset.count ?? 0);
+    renderWindowAvatars(host, viewers, focused);
+    host.dataset.count = String(viewers.length);
+    if (viewers.length > before) windows.get(id)?.viewersChanged();
+  }
+
+  // The tour is always one click away in the people popover, alone or not
+  const peoplePop = document.getElementById('people-pop');
+  if (peoplePop && !peoplePop.querySelector('[data-together="tour"]')) {
+    const row = document.createElement('div');
+    row.className = 'pop-row';
+    const invitePeople = button('Invite', { size: 'sm', onClick: () => { peoplePop.hidePopover?.(); invite(); } });
+    invitePeople.dataset.together = 'invite';
+    const tourButton = button('Take the tour', { size: 'sm', onClick: () => { peoplePop.hidePopover?.(); beginTour(); } });
+    tourButton.dataset.together = 'tour';
+    row.append(invitePeople, tourButton);
+    peoplePop.append(row);
+    stop.signal.addEventListener('abort', () => row.remove(), { once: true });
+  }
+
+  function changed() {
+    greet();
+    renderAlone();
+    renderNetwork();
+    notify();
+  }
+  changed();
+
+  return Object.freeze({
+    changed,
+    attachWindow,
+    renderAvatars,
+    invite,
+    startTour: beginTour,
+    destroy() { tourRun?.stop(); stop.abort(); },
+  });
+}

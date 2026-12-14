@@ -7,9 +7,12 @@ import type {
   RuntimeChatStream,
 } from "../../../contract/index.mjs";
 import { createChatFeed } from "../../../session/chat-feed.mjs";
+import { chatView } from "../chat";
+import { admissionMember } from "../transport";
+import { relayedAnswer, directedRequest, RELAY_LABELS } from "../../../session/chat-relay.mjs";
 import type { ChatFeed, ChatFeedSnapshot, ChatReadiness } from "../../../session/chat-feed.mjs";
 import { btn, clearChildren, el, handleColor, iconEl, renderMentionText, setData } from "./dom";
-import { addressedDraft, roomThreads, codeBlock, proposalLocation, renderRoomText, roomAgentTarget, roomCopy, roomDay, roomExcerpt, roomReactions } from "./group-chat";
+import { addressedDraft, roomThreads, codeBlock, renderRoomText, roomAgentTarget, roomCopy, roomDay, roomExcerpt, roomReactions } from "./group-chat";
 
 type VoiceModule = typeof import("../voice/index");
 type VoiceAdapter = ReturnType<VoiceModule["createVoice"]>;
@@ -22,7 +25,7 @@ let chatModalSequence = 0;
 
 const STATUS_LABELS: Record<NonNullable<RuntimeChatMessage["status"]>, string> = {
   sending: "Sending…",
-  delivered: "Saved locally",
+  delivered: "Saved here",
   seen: "Seen by agent",
   thinking: "Thinking…",
   answered: "Answered",
@@ -122,7 +125,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   // command and `agentFeed` query and bind the chat topics (session/chat-feed.mjs `readiness`). `null` until
   // checked, and while a custom chat provider or no application session handles messages instead.
   let assistant: ChatReadiness | null = null;
-  const assistantBlocked = (): boolean => !api.chat?.hasProvider && assistant !== null && !assistant.ready;
+  const assistantBlocked = (): boolean => assistant !== null && !assistant.ready;
   const assistantSummary = (): string => assistant?.reason === "topic_unbound"
     ? "The Assistant is unavailable on this page: its chat topics are not bound yet."
     : "The Assistant is unavailable on this page: it cannot take messages yet.";
@@ -139,7 +142,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   let assistantChecking = false;
   const checkAssistant = async (): Promise<void> => {
     if (disposed || assistantChecking) return;
-    if (!api.application?.available || api.chat?.hasProvider) {
+    if (!api.application?.available) {
       if (assistant !== null) { assistant = null; renderControls(); emitDockState(); }
       return;
     }
@@ -156,9 +159,8 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
 
   const waitingForKeys = "Waiting for the page key. Keep a device or agent that holds the key online. You can keep typing while you wait.";
   const pageSendBlockInfo = (): { message: string; signInUrl?: string } | null => {
-    // A custom provider owns its own authorization. The built-in feed writes
-    // data on this device and must not confuse control-log authoring with data access.
-    if (!api.application?.available || api.chat?.hasProvider) return null;
+    // The feed writes data on this device: control-log authoring is not data access.
+    if (!api.application?.available) return null;
     const status = api.application.backend.status;
     if (!status) return null;
     if (status.phase === "closed") return { message: "This page connection closed. Reopen the page before sending. Your draft stays here." };
@@ -182,9 +184,9 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   };
   const pageSendBlock = (): string | null => pageSendBlockInfo()?.message ?? null;
   const canAutoSendVoice = () => autoSendVoice && !assistantBlocked() && !pageSendBlock()
-    && !(api.chat?.hasProvider && chatSnap()?.composerNotice?.disableComposer)
-    && !(roomGroup() && (threadRoot || conversation || replyDraft || roomAgentTarget(textarea.value)))
-    && Boolean(api.chat?.hasProvider || api.application?.available);
+    && !chatSnap()?.composerNotice?.disableComposer
+    && !(threadRoot || conversation || replyDraft || roomAgentTarget(textarea.value))
+    && Boolean(api.application?.available);
   let offPageStatus = () => {};
 
   let disposed = false;
@@ -259,7 +261,6 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   const speechQueue: string[] = [];
   const spokenIds = new Set<string>();
   let pumpingSpeech = false;
-  let providerSeeded = false;
 
   // Staged image attachments + lazy P2P ObjectURL cache (all revoked on dispose)
   interface PendingImage {
@@ -293,7 +294,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   const optimistic = new Map<string, RuntimeChatMessage>();
   const ownOperationIds = new Set<string>();
   let sessionAbort: AbortController | null = null;
-  let sessionUnread = 0;
+  let hushed = false;
   let sessionSeeded = false;
   const seenSessionIds = new Set<string>();
   let localTarget: string | null | "*" = null;
@@ -303,14 +304,16 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   let conversation: "cloud" | "local" | null = null;
   let threads = roomThreads([]);
   let replyDraft: RuntimeChatMessage | null = null;
-  let roomPending: RuntimeChatMessage | null = null;
-  let roomPendingBase = new Set<string>();
+  // Progress of an @cloud / @local request this browser is asking, shown under the request
+  const relayNotices = new Map<string, RuntimeChatMessage>();
   let lastRoomMessages: ReadonlySet<string> | null = null;
   let unreadInView = 0;
   let reactionPicker: string | null = null;
   const reacting = new Set<string>();
   const applying = new Set<string>();
-  const applied = new Set<string>();
+  const saved = new Map<string, string>();
+  const deciding = new Set<string>();
+  const askDrafts = new Map<string, string>();
   const reviewing = new Map<string, HTMLDetailsElement>();
   const roomRows = new Map<string, HTMLElement>();
 
@@ -322,11 +325,11 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
 
   const rosterSnap = () => api.agents?.snapshot?.() ?? { primary_agent_id: null, agents: [], live: {} };
   const chatSnap = () => api.chat?.snapshot?.() ?? null;
-  const roomGroup = () => chatSnap()?.group;
-  const acceptsImages = () => {
-    const group = roomGroup();
-    return !group || group.attachments === true;
-  };
+  // The view the runtime's chat writes: the store computes pings and unread from it
+  const view = chatView(api.chat);
+  const roomGroup = () => chatSnap()?.group ?? { replies: true, reactions: true, attachments: true, cloud: false, local: false, files: false, connectAgent: false };
+  const chatRoom = () => chatSnap()?.room ?? "main";
+  const acceptsImages = () => roomGroup().attachments;
 
   const currentUserHandle = () => {
     const fromStore = chatSnap()?.userHandle;
@@ -349,40 +352,49 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     renderRoster();
   };
 
+  // The store holds the conversation as read (shared by the dock modal and any embedded chat)
   const effectiveMessages = (): readonly RuntimeChatMessage[] => {
-    const snap = chatSnap();
-    if (snap && (snap.connected || snap.messages.length > 0)) {
-      const pending = roomPending;
-      if (snap.group && pending && !snap.messages.some(msg => !roomPendingBase.has(msg.id) && msg.isSelf &&
-          msg.text === pending.text && msg.replyTo === pending.replyTo)) return [...snap.messages, pending];
-      return snap.messages;
-    }
-    const merged = [...sessionMessages];
+    const merged = [...(chatSnap()?.messages ?? sessionMessages), ...relayNotices.values()];
     for (const item of optimistic.values()) {
       if (!merged.some(m => m.id === item.id)) merged.push(item);
     }
     return merged;
   };
 
-  const effectiveStreams = (): readonly RuntimeChatStream[] => {
-    const snap = chatSnap();
-    if (snap && (snap.connected || snap.streams.length > 0)) return snap.streams;
-    return sessionStreams;
-  };
+  const effectiveStreams = (): readonly RuntimeChatStream[] => chatSnap()?.streams ?? sessionStreams;
+  const effectiveActivity = (): readonly RuntimeChatActivity[] => chatSnap()?.activity ?? sessionActivity;
+  const unreadCount = () => chatSnap()?.unreadCount ?? 0;
 
-  const effectiveActivity = (): readonly RuntimeChatActivity[] => {
-    const snap = chatSnap();
-    if (snap && (snap.connected || snap.activity.length > 0)) return snap.activity;
-    return sessionActivity;
+  // When a message reaches an agent, from what its workers report (the kit's `deliveryPromise`)
+  type Delivery = { mode: "live" | "turn" | "inbox" | "offline" | "unknown"; label: string; detail: string };
+  const liveOfAgent = (a: { id: string; public_key: string }) => {
+    const roster = rosterSnap();
+    const hexKey = normalizeKeyHex(a.public_key);
+    return (hexKey ? roster.live?.[hexKey] : undefined) ?? roster.live?.[a.public_key] ?? roster.live?.[a.id];
   };
-
-  const unreadCount = () => (chatSnap()?.unreadCount ?? 0) + sessionUnread;
+  const deliveryOf = (a: { id: string; public_key: string; kind?: string }): Delivery => {
+    if (a.kind === "hosted-mcp") return { mode: "inbox", label: "When asked", detail: "A connected model reads messages when someone asks it to." };
+    const live = liveOfAgent(a);
+    if (!live || live.state === "unknown") return { mode: "unknown", label: "Status unknown", detail: "This agent has not reported how it receives messages." };
+    if (live.state === "stopped" || live.state === "offline") return { mode: "offline", label: "Away", detail: "Nothing is listening now. Your message is kept and read when the agent is back." };
+    const wake = live.wake ?? (live.chatReceiverActive ? "turn" : "inbox");
+    if (wake === "live" && live.idleWakeVerified !== false) return { mode: "live", label: "Live", detail: "Your message reaches the running conversation now." };
+    if (wake === "live" || wake === "turn") return { mode: "turn", label: "Next turn", detail: "The agent reads your message when its current turn ends." };
+    return { mode: "inbox", label: "When asked", detail: "The agent reads messages when someone asks it to check its inbox." };
+  };
+  /** Who the current draft reaches and when: the addressed agents, or the primary. */
+  const draftRecipients = () => {
+    const roster = rosterSnap();
+    const keys = parseAddressing(textarea.value);
+    if (keys.includes("*")) return roster.agents;
+    if (keys.length) return roster.agents.filter(a => keys.includes(normalizeKeyHex(a.public_key) ?? a.public_key));
+    const primary = roster.agents.find(a => a.id === roster.primary_agent_id || a.is_primary);
+    return primary ? [primary] : [];
+  };
 
   const presenceSummary = (): { status: "online" | "busy" | "offline" | "stopped" | "unknown"; label: string } => {
-    const custom = chatSnap()?.presence;
     const roster = rosterSnap();
     if (roster.agents.length === 0) {
-      if (custom) return { status: custom.status, label: custom.label ?? (custom.status === "online" ? "Online" : "Ready") };
       return { status: api.application?.available ? "online" : "unknown", label: api.application?.available ? "Session ready" : "No agents yet" };
     }
     const primary = roster.agents.find(a => a.id === roster.primary_agent_id || a.is_primary) ?? roster.agents[0]!;
@@ -431,9 +443,8 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     else if (work) statusChip = voiceDetail || "Transcribing…";
     else if (wakeActive) statusChip = `Wake word: “${wakePhrase}”`;
     const blocked = assistantBlocked();
-    const hasProvider = Boolean(api.chat?.hasProvider);
     const hasAgents = rosterSnap().agents.length > 0;
-    const hideTalkPill = blocked && !hasProvider && !hasAgents && !rec && !work && !wakeActive;
+    const hideTalkPill = blocked && !hasAgents && !rec && !work && !wakeActive;
     const chatTitle = chatSnap()?.title || "Assistant";
     return {
       unreadCount: unread,
@@ -680,8 +691,22 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   const localBtn = btn("@local", "room-text-button room-agent");
   const connectAgentBtn = btn("", "room-text-button room-connect");
   connectAgentBtn.append(iconEl("agents"), el("span", "Connect your agent"));
-  roomTools.append(cloudBtn, localBtn, connectAgentBtn);
+  // People can hush every agent in this room at once (agents stop answering chat until unhushed)
+  const hushBtn = btn("", "room-text-button room-hush");
+  hushBtn.dataset.chatAction = "hush";
+  roomTools.append(cloudBtn, localBtn, connectAgentBtn, hushBtn);
+  const hushBanner = el("div", undefined, "chat-status room-hushed");
+  hushBanner.setAttribute("role", "status");
+  hushBanner.hidden = true;
   const routeNotice = el("p", undefined, "room-route-notice");
+  // Who sees a message and when it reaches an agent, stated before sending
+  const audienceLine = el("p", undefined, "chat-audience");
+  audienceLine.setAttribute("aria-live", "polite");
+  const audienceText = el("span");
+  const audienceAction = btn("", "room-text-button");
+  audienceAction.hidden = true;
+  audienceLine.append(audienceText, audienceAction);
+  let audienceActionRun: (() => Promise<void> | void) | null = null;
   routeNotice.hidden = true;
   routeNotice.setAttribute("role", "status");
   const replyTray = el("div", undefined, "room-reply-tray");
@@ -694,6 +719,15 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   cancelReply.setAttribute("aria-label", "Cancel reply");
   cancelReply.append(iconEl("close"));
   replyTray.append(replyCopy, cancelReply);
+  // What the next message is about (a dashboard card, a selection): set by the page, sent once
+  const contextTray = el("div", undefined, "room-reply-tray chat-context");
+  contextTray.hidden = true;
+  const contextLabel = el("strong");
+  const clearContext = btn("", "room-text-button");
+  clearContext.setAttribute("aria-label", "Remove context");
+  clearContext.append(iconEl("close"));
+  contextTray.append(contextLabel, clearContext);
+  clearContext.addEventListener("click", () => { api.chat?.configure({ context: null }); textarea.focus(); });
   const roomActionNotice = el("div", undefined, "room-action-notice");
   roomActionNotice.hidden = true;
   roomActionNotice.setAttribute("role", "status");
@@ -766,7 +800,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   voiceFinishBtn.append(iconEl("send"), el("span", "Send"));
   voiceBar.append(voiceCancelBtn, voiceWaveWrap, voiceUpgradeBtn, voiceFinishBtn);
 
-  composer.append(mentionMenu, replyTray, pendingAttTray, composerRow, voiceBar, roomTools, routeNotice);
+  composer.append(hushBanner, mentionMenu, replyTray, contextTray, pendingAttTray, composerRow, voiceBar, roomTools, routeNotice, audienceLine);
 
   body.append(voiceOutBar, rosterPanel, configPanel, roomBar, feed, roomNav, roomAnnounce, activityDetails, statusStrip,
     roomActionNotice, assistantNotice, pageSendNotice, providerNotice, composer);
@@ -859,24 +893,6 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     })();
   };
 
-  const syncProviderSpeech = (msgs: readonly RuntimeChatMessage[]) => {
-    if (!providerSeeded) {
-      providerSeeded = true;
-      for (const m of msgs) {
-        if (m.role === "agent") spokenIds.add(m.id);
-      }
-      return;
-    }
-    for (const m of msgs) {
-      if (m.role !== "agent" || spokenIds.has(m.id)) continue;
-      spokenIds.add(m.id);
-      if (autoSpeak && m.text.trim()) {
-        speechQueue.push(m.text.trim());
-        pumpSpeech();
-      }
-    }
-  };
-
   const restoreDraftWithoutOverwrite = (text: string) => {
     const piece = text.trim();
     if (!piece) return;
@@ -891,7 +907,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     const raw = err instanceof Error ? err.message : String(err ?? "");
     const code = (err && typeof err === "object" && "code" in err && typeof (err as { code?: unknown }).code === "string")
       ? (err as { code: string }).code : "";
-    if (!api.chat?.hasProvider && (code === "EPOCH_KEY_REQUIRED" || /^EPOCH_KEY_REQUIRED(?:\b|$)/.test(raw))) {
+    if ((code === "EPOCH_KEY_REQUIRED" || /^EPOCH_KEY_REQUIRED(?:\b|$)/.test(raw))) {
       // The key can rotate between checking readiness and submitting. Keep the
       // technical cause in local diagnostics rather than the primary message.
       api.errors?.report?.(new Error("EPOCH_KEY_REQUIRED"), "Built-in Assistant send");
@@ -927,7 +943,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
           holdRecordingActive = false;
           voiceError = "";
           errorKind = "voice";
-          const needsRouteReview = roomGroup() && roomAgentTarget(trimmed);
+          const needsRouteReview = roomAgentTarget(trimmed);
           if (!needsRouteReview && permittedAtFinish !== false && canAutoSendVoice() && !sending) {
             void sendMessage(trimmed, "voice");
           } else {
@@ -1005,8 +1021,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
 
   const startHoldVoice = () => {
     if (disposed) return;
-    const activeProviderNotice = api.chat?.hasProvider ? chatSnap()?.composerNotice : undefined;
-    if (activeProviderNotice?.disableComposer) {
+    if (chatSnap()?.composerNotice?.disableComposer) {
       if (!isOpen) callbacks.onRequestOpen();
       renderControls();
       return;
@@ -1217,14 +1232,14 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   };
 
   const refreshSessionFeed = async () => {
-    if (disposed || !api.application?.available || api.chat?.hasProvider) return;
+    if (disposed || !api.application?.available) return;
     if (feedWatch) { await feedWatch.refresh(); return; }
     const snapshot = await feedFor().read().catch(() => null);
     if (snapshot) await renderSessionFeed(snapshot);
   };
 
   const renderSessionFeed = async (declaredFeed: ChatFeedSnapshot) => {
-    if (disposed || !api.application?.available || api.chat?.hasProvider) return;
+    if (disposed || !api.application?.available) return;
     try {
       const backend = api.application.backend;
       const roster = rosterSnap();
@@ -1237,7 +1252,6 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
       const selfPublicKey = normalizeKeyHex(backend.identity?.publicKey);
       const msgs: RuntimeChatMessage[] = [];
       const acts: RuntimeChatActivity[] = [];
-      let newlyArrived = 0;
 
       const formatToHandles = (toList: readonly string[]) => toList.map(t => {
         if (t === "*") return "*";
@@ -1293,14 +1307,28 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
             at: typeof item.atMs === "number" ? item.atMs : undefined,
           });
         }
-        for (const item of declaredFeed.messages) {
+        // A person is named by the page's signed admission (its account's handle), never by what a message claims
+        const people = currentPeople();
+        const personOf = (author: string) => {
+          const member = admissionMember(api.transport, author);
+          const person = member?.accountId ? people.find(p => p.id === member.accountId) : undefined;
+          const self = (selfPublicKey !== null && (normalizeKeyHex(author) ?? author) === selfPublicKey) || member?.self === true || person?.is_self === true;
+          return { handle: self ? currentUserHandle() : person?.handle ?? `anon-${(normalizeKeyHex(author) ?? author).slice(0, 4)}`, role: person?.role ?? "guest", self };
+        };
+        const room = chatRoom();
+        hushed = Boolean(declaredFeed.controls?.[room]?.hushed ?? declaredFeed.controls?.["*"]?.hushed);
+        const viewerIsAgent = selfPublicKey !== null && byKey.has(selfPublicKey);
+        const inRoom = declaredFeed.messages.filter(item => (item.room ?? "main") === room);
+        for (const item of inRoom) {
           const authorHex = normalizeKeyHex(item.author) ?? item.author;
           const agent = byKey.get(authorHex) ?? byKey.get(item.author);
           const toHandles = formatToHandles(Array.isArray(item.to) ? item.to : []);
           const id = item.operationId || `${item.author}:${item.eventId ?? ""}`;
-          const isOwn = optimistic.has(id) || ownOperationIds.has(id) || (selfPublicKey !== null && authorHex === selfPublicKey && !agent);
-          const isAgent = Boolean(agent) || item.replyToUser === true || (Boolean(item.inReplyTo) && !isOwn);
-          const isSelf = !isAgent && isOwn;
+          const person = agent ? null : personOf(item.author);
+          const isOwn = optimistic.has(id) || ownOperationIds.has(id) || Boolean(person?.self);
+          // A relayed answer is the agent's words posted by a person: shown as the agent's, labeled with who posted it
+          const isAgent = Boolean(agent) || Boolean(item.relay);
+          const isSelf = !agent && isOwn && !item.relay;
           const refKey = `${item.author}:${item.operationId}`;
           const rStates = (declaredFeed.receipts[refKey] ?? [])
             .filter(r => !r.author || r.author !== item.author)
@@ -1310,10 +1338,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
               : rStates.includes("seen") ? "seen"
                 : "delivered";
           const wasSeen = seenSessionIds.has(id);
-          if (!wasSeen) {
-            seenSessionIds.add(id);
-            if (sessionSeeded && !isOpen && isAgent) newlyArrived++;
-          }
+          if (!wasSeen) seenSessionIds.add(id);
           if (isAgent && !spokenIds.has(id)) {
             spokenIds.add(id);
             if (!wasSeen && autoSpeak && sessionSeeded && String(item.text ?? "").trim()) {
@@ -1322,17 +1347,33 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
             }
           }
           const itemAttachments = parseAttachments((item as any).attachments, (item as any).data);
+          const handleOfKey = (key: string) => byKey.get(normalizeKeyHex(key) ?? key)?.handle ?? personOf(key).handle;
           msgs.push({
             id,
+            ref: { author: item.author, operationId: item.operationId },
+            room,
             role: isAgent ? "agent" : "user",
             text: String(item.text ?? ""),
             at: typeof item.atMs === "number" ? item.atMs : undefined,
-            status: isAgent ? undefined : status,
-            senderHandle: isAgent ? (agent?.handle ?? (item.author ? item.author.slice(0, 8) : "agent")) : (typeof item.senderHandle === "string" && item.senderHandle ? item.senderHandle : currentUserHandle()),
-            senderRole: isAgent ? "agent" : (roster.viewer?.role === "guest" ? "guest" : "owner"),
-            isSelf: !isAgent && (isSelf || !item.senderHandle || item.senderHandle === currentUserHandle()),
-            isPrimary: isAgent && agent ? (agent.id === roster.primary_agent_id || agent.is_primary) : undefined,
+            status: isSelf ? status : undefined,
+            senderId: item.author,
+            senderHandle: item.relay ? item.relay.handle : agent ? agent.handle : person!.handle,
+            senderRole: isAgent ? "agent" : person!.role,
+            isSelf,
+            isPrimary: agent ? (agent.id === roster.primary_agent_id || agent.is_primary) : undefined,
             toHandles: toHandles.length ? toHandles : undefined,
+            ...(item.inReplyTo?.operationId ? { replyTo: item.inReplyTo.operationId } : {}),
+            ...(item.reactions?.length ? { reactions: item.reactions.map(r => ({ emoji: r.emoji, count: r.count, isSelf: selfPublicKey !== null && r.authors.some(a => (normalizeKeyHex(a) ?? a) === selfPublicKey) })) } : {}),
+            ...(item.relay ? { relay: { handle: item.relay.handle, label: item.relay.label, by: person!.handle } } : {}),
+            ...(item.file ? { file: item.file } : {}),
+            ...(item.ask ? { ask: {
+              kind: item.ask.kind,
+              ...(item.ask.id ? { id: item.ask.id } : {}),
+              title: item.ask.title ?? String(item.text ?? "").split("\n")[0]!.slice(0, 300),
+              options: item.ask.options,
+              forMe: !viewerIsAgent,
+              ...(item.decision ? { decision: { decision: item.decision.decision, ...(item.decision.note ? { note: item.decision.note } : {}), by: handleOfKey(item.decision.author), ...(typeof item.decision.atMs === "number" ? { at: item.decision.atMs } : {}) } } : {}),
+            } } : {}),
             ...(itemAttachments ? { attachments: itemAttachments } : {}),
           });
           optimistic.delete(id);
@@ -1343,6 +1384,8 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
       sessionSeeded = true;
       sessionMessages = msgs;
       sessionActivity = acts;
+      view?.setMessages(msgs);
+      view?.setActivity(acts);
       // Reconcile a send retained from before a reload or a closed endpoint.
       const retained = feedFor().pending;
       if (retained && !sending) {
@@ -1357,7 +1400,6 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
           }
         }
       }
-      if (newlyArrived > 0) sessionUnread += newlyArrived;
       renderMessages();
       renderActivity();
       emitDockState();
@@ -1399,6 +1441,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
             if (val.done || !String(val.text ?? "").trim()) liveStreams.delete(frame.authorId);
             else liveStreams.set(frame.authorId, { id: frame.authorId, senderHandle: agent?.handle ?? authorHex.slice(0, 8), text: String(val.text).slice(0, 8000) });
             sessionStreams = [...liveStreams.values()];
+            view?.setStreams(sessionStreams);
             renderMessages();
           }
         } catch { /* closed */ }
@@ -1517,8 +1560,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
       emitDockState();
       return;
     }
-    const activeProviderNotice = api.chat?.hasProvider ? chatSnap()?.composerNotice : undefined;
-    if (activeProviderNotice?.disableComposer) {
+    if (chatSnap()?.composerNotice?.disableComposer) {
       if (via === "voice") restoreDraftWithoutOverwrite(trimmed);
       if (!isOpen) callbacks.onRequestOpen();
       renderControls();
@@ -1545,13 +1587,22 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     sending = true;
     voiceError = "";
     errorKind = "voice";
-    const messageText = addressedDraft(trimmed, via === "text" && roomGroup() ? conversation : null) || (staged.length === 1 ? "Sent an image" : `Sent ${staged.length} images`);
-    const group = roomGroup();
-    const reply = group?.replies && via === "text"
-      ? replyDraft ?? effectiveMessages().find(m => m.id === threadRoot) ?? null : null;
-    const target = currentTarget();
-    const to = parseAddressing(messageText);
-    const feed = api.application?.available && !api.chat?.hasProvider ? feedFor() : null;
+    const messageText = addressedDraft(trimmed, via === "text" ? conversation : null) || (staged.length === 1 ? "Sent an image" : `Sent ${staged.length} images`);
+    const reply = via === "text" ? replyDraft ?? effectiveMessages().find(m => m.id === threadRoot) ?? null : null;
+    // @cloud / @local: this browser asks the agent, then posts its answer as a relay
+    let direct: ReturnType<typeof directedRequest> = null;
+    try { direct = directedRequest(messageText); }
+    catch (err) { sending = false; setChatError(err instanceof Error ? err.message : String(err)); restoreDraftWithoutOverwrite(trimmed); renderControls(); return; }
+    const relay = direct ? chatView(api.chat)?.options.relays?.[direct.target] ?? null : null;
+    if (direct && !relay) {
+      sending = false;
+      setChatError(direct.target === "local" ? "Choose Connect your agent to pair this tab with @local." : "@cloud is not available on this page.");
+      restoreDraftWithoutOverwrite(trimmed);
+      renderControls();
+      return;
+    }
+    const to = direct ? [] : parseAddressing(messageText);
+    const feed = api.application?.available ? feedFor() : null;
     const retained = feed?.pending ?? null;
     // Resubmitting the same retained text reuses its exact operation ID and payload.
     const samePending = staged.length === 0
@@ -1574,27 +1625,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     }
     renderControls();
     try {
-      if (api.chat?.hasProvider) {
-        if (group) {
-          roomPendingBase = new Set(chatSnap()?.messages.map(msg => msg.id));
-          roomPending = {
-            id: `pending:${operationId}`, role: "user", text: messageText, isSelf: true,
-            status: "sending", senderHandle: currentUserHandle(), at: Date.now(),
-            ...(reply && { replyTo: reply.id }),
-          };
-          renderMessages();
-          scrollChatToLatest();
-        }
-        await api.chat.send({
-          text: messageText,
-          via,
-          target,
-          to,
-          ...(reply && { replyTo: reply.id }),
-          ...(staged.length > 0 ? { files: staged.map(s => s.file) } : {}),
-        });
-        for (const item of staged) revokeManagedUrl(item.previewUrl);
-      } else if (feed) {
+      if (feed) {
         const uploadedAttachments: RuntimeChatAttachment[] = [];
         const attachmentRefs: Record<string, unknown> = {};
         for (const item of staged) {
@@ -1628,14 +1659,22 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
           senderRole: roster.viewer?.role === "guest" ? "guest" : "owner",
           isSelf: true,
           toHandles: toHandles.length ? toHandles : undefined,
+          room: chatRoom(),
+          ...(reply ? { replyTo: reply.id } : {}),
           ...(uploadedAttachments.length > 0 ? { attachments: uploadedAttachments } : {}),
         });
         renderMessages();
+        scrollChatToLatest();
+        const room = chatRoom();
         const payload: Record<string, unknown> = samePending ? { ...retained!.payload } : {
           channel: "chat" as const,
           to,
           text: messageText.slice(0, 8000),
+          ...(room !== "main" ? { room } : {}),
+          ...(reply?.ref ? { inReplyTo: { author: reply.ref.author, operationId: reply.ref.operationId } } : {}),
         };
+        const context = samePending ? null : chatView(api.chat)?.options.context ?? null;
+        const data: Record<string, unknown> = {};
         if (uploadedAttachments.length > 0) {
           payload.attachments = uploadedAttachments.map(({ contentId, name, mime, size }) => ({
             contentId,
@@ -1643,16 +1682,23 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
             mime,
             ...(typeof size === "number" ? { size } : {}),
           }));
-          const serializedRefs = JSON.stringify({ attachmentRefs });
-          if (serializedRefs.length <= 16384) payload.data = serializedRefs;
+          data.attachmentRefs = attachmentRefs;
         }
-        await feed.send(payload, { operationId });
+        if (context) data.context = { label: context.label, ...(context.data !== undefined ? { data: context.data } : {}) };
+        const serializedData = Object.keys(data).length ? JSON.stringify(data) : "";
+        if (serializedData && serializedData.length <= 16384) payload.data = serializedData;
+        else if (context) throw Object.assign(new Error("The attached context is too large to send (16 KiB at most)."), { code: "CHAT_CONTEXT_TOO_LARGE" });
+        const sent = await feed.send(payload, { operationId });
+        // The context went with this message; the next one starts without it
+        if (context && chatView(api.chat)?.options.context === context) api.chat?.configure({ context: null });
         const pending = optimistic.get(operationId);
         if (pending) {
           optimistic.set(operationId, { ...pending, status: "delivered" });
           renderMessages();
         }
         await refreshSessionFeed();
+        attentionFor(messageText, reply);
+        if (direct && relay) void askRelay(direct, relay, { author: normalizeKeyHex(api.application.backend.identity?.publicKey) ?? "", operationId: sent.operationId });
       } else {
         throw new Error("No app session is connected yet.");
       }
@@ -1672,12 +1718,62 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
       }
     } finally {
       sending = false;
-      if (roomPending) {
-        roomPending = null;
-        roomPendingBase.clear();
-        renderMessages();
-      }
       renderControls();
+    }
+  };
+
+  // Tell the people a message addresses (a mention, a reply to them): a content-free notice the
+  // host turns into Web Push and a "Needs you" entry on their Home. Best effort; never blocks a send.
+  const pageApi = (path: string) => api.identity?.base ? `${api.identity.base}_tendril/${path}` : null;
+  const tellAttention = (kind: "mention" | "reply" | "ask", to?: readonly string[]) => {
+    const url = pageApi("attention");
+    if (!url || (to && !to.length)) return;
+    void fetch(url, { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify({ kind, ...(to ? { to } : {}) }) }).catch(() => {});
+  };
+  const attentionFor = (text: string, reply: RuntimeChatMessage | null) => {
+    const people = currentPeople();
+    const self = people.find(p => p.is_self)?.id;
+    const mentioned = new Set<string>();
+    for (const m of text.matchAll(/(?:^|[\s([{"'])@([a-z][a-z0-9_-]{1,31})\b/gi)) {
+      const person = people.find(p => p.handle.toLowerCase() === m[1]!.toLowerCase());
+      if (person && person.id !== self) mentioned.add(person.id);
+    }
+    if (mentioned.size) tellAttention("mention", [...mentioned]);
+    const repliedTo = reply?.ref && reply.role === "user" ? admissionMember(api.transport, reply.ref.author)?.accountId : undefined;
+    if (repliedTo && repliedTo !== self && !mentioned.has(repliedTo)) tellAttention("reply", [repliedTo]);
+  };
+  let attentionSeen = false;
+  const markAttentionSeen = () => {
+    const url = pageApi("attention/seen");
+    if (!url || attentionSeen || !rosterSnap().viewer) return;
+    attentionSeen = true;
+    void fetch(url, { method: "POST", credentials: "same-origin" }).catch(() => { attentionSeen = false; });
+  };
+
+  // Ask @cloud / @local from this browser, then post its answer as a relay in reply to the request
+  const askRelay = async (direct: NonNullable<ReturnType<typeof directedRequest>>, relay: NonNullable<NonNullable<ReturnType<typeof chatView>>["options"]["relays"]>["cloud"], ref: { author: string; operationId: string }) => {
+    const label = RELAY_LABELS[direct.target];
+    const note = (text: string, status: RuntimeChatMessage["status"]) => {
+      relayNotices.set(ref.operationId, { id: `notice:${ref.operationId}`, role: "system", status, text, replyTo: ref.operationId });
+      renderMessages();
+    };
+    note(`${label} is working on your request…`, "thinking");
+    try {
+      const answer = relayedAnswer(await relay!.request({ requestId: ref.operationId, text: direct.text }));
+      if (disposed) return;
+      const room = chatRoom();
+      await feedFor().send({
+        channel: "chat", to: [], text: answer.answer,
+        relay: { handle: direct.target, label },
+        inReplyTo: ref,
+        ...(answer.file ? { file: { name: answer.file.name, content: answer.file.content, language: answer.file.name.split(".").pop() } } : {}),
+        ...(room !== "main" ? { room } : {}),
+      });
+      relayNotices.delete(ref.operationId);
+      await refreshSessionFeed();
+    } catch (err) {
+      if (relayNotices.size > 8) relayNotices.delete(relayNotices.keys().next().value!);
+      note(`${label} · ${String(err instanceof Error ? err.message : "Request interrupted.").slice(0, 180)}`, "error");
     }
   };
 
@@ -1802,17 +1898,13 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     if (disposed) return;
     const roster = rosterSnap();
     const snap = chatSnap();
-    const pres = (snap?.group && snap.presence) || presenceSummary();
+    const pres = presenceSummary();
     setData(presenceDot, "status", pres.status);
-    setData(presenceBtn, "room", String(Boolean(snap?.group)));
+    setData(presenceBtn, "room", "true");
     const target = currentTarget();
     const primary = roster.agents.find(a => a.id === roster.primary_agent_id || a.is_primary) ?? null;
-    if (snap?.group) {
-      const suffix = ` · ${snap.title}`;
-      const label = snap.presence?.label || "People & agents";
-      presenceText.textContent = `${label.endsWith(suffix) ? label.slice(0, -suffix.length) : label} ▾`;
-      textarea.placeholder = conversation ? "Message @" + conversation + "…" : threadRoot ? "Reply in thread…" : "Message the room…";
-    } else if (target === "*" && roster.agents.length > 0) {
+    void snap;
+    if (target === "*" && roster.agents.length > 0) {
       presenceText.textContent = `To @all · ${roster.agents.length} agents ▾`;
       textarea.placeholder = "Message @all…";
     } else if (roster.agents.length > 0) {
@@ -1844,7 +1936,20 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     if (roster.agents.length === 0) {
       rosterPanel.append(el("p", "No agents on this page yet. Add one to chat with models here.", "muted"));
     } else {
-      for (const agent of roster.agents) {
+      // Grouped by whose they are: the page's own agents, then each member's own ("bring your own")
+      const people = currentPeople();
+      const selfAccount = people.find(p => p.is_self)?.id;
+      const groupOf = (agent: (typeof roster.agents)[number]) => agent.sponsor ?? "";
+      const groups = [...new Set(roster.agents.map(groupOf))].sort((a, b) => (a === "" ? -1 : b === "" ? 1 : a === selfAccount ? -1 : b === selfAccount ? 1 : 0));
+      const ordered = groups.flatMap(group => roster.agents.filter(a => groupOf(a) === group));
+      let lastGroup: string | null = null;
+      for (const agent of ordered) {
+        const group = groupOf(agent);
+        if (groups.length > 1 && group !== lastGroup) {
+          const sponsorHandle = people.find(p => p.id === group)?.handle;
+          rosterPanel.append(el("span", group === "" ? "This page's agents" : group === selfAccount ? "Your agents" : `@${sponsorHandle ?? "a member"}'s agents`, "muted roster-group"));
+        }
+        lastGroup = group;
         const row = el("div", undefined, "row-between");
         const left = el("div", undefined, "row");
         const dot = el("span", undefined, "pdot");
@@ -1856,16 +1961,12 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
         left.append(dot, name);
         if (agent.id === primary?.id) left.append(el("span", "Primary", "pill accent"));
         if (agent.kind === "hosted-mcp") left.append(el("span", "MCP", "pill"));
-        else {
-          const stateText = live?.detail
-            ? live.detail
-            : agentState === "online" ? "Online"
-              : agentState === "busy" ? "Thinking…"
-                : agentState === "stopped" ? "Stopped"
-                  : agentState === "offline" ? "Offline"
-                    : "Status unknown";
-          left.append(el("span", stateText, "pill"));
-        }
+        // The delivery promise: when a message reaches this agent
+        const delivery = deliveryOf(agent);
+        const promise = el("span", agentState === "busy" ? `${delivery.label} · working` : delivery.label, `pill delivery-${delivery.mode}`);
+        promise.title = live?.detail ? `${delivery.detail} ${live.detail}` : delivery.detail;
+        left.append(promise);
+        if (agent.bio) name.title = agent.bio;
         const right = el("div", undefined, "row");
         const msgBtn = btn(target === agent.id ? "Targeted" : "Message", "btn sm");
         msgBtn.disabled = target === agent.id;
@@ -1983,12 +2084,12 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
       }
     }
     const react = async (emoji: string) => {
-      if (reacting.has(msg.id) || !api.chat?.react) return;
+      if (reacting.has(msg.id) || !msg.ref) return;
       reacting.add(msg.id);
       reactionPicker = null;
       const active = !msg.reactions?.some(item => item.emoji === emoji && item.isSelf);
       renderMessages();
-      try { await api.chat.react({ messageId: msg.id, emoji, active }); }
+      try { await feedFor().act("agentReaction", { messageAuthor: msg.ref.author, messageOperationId: msg.ref.operationId, emoji, active }); await refreshSessionFeed(); }
       catch (err) { if (!disposed) showRoomAction(err instanceof Error ? err.message : "Could not update reaction.", true); }
       finally { reacting.delete(msg.id); renderMessages(); }
     };
@@ -2038,51 +2139,110 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     if (actions.childElementCount) row.append(actions);
   };
 
-  const drawProposal = (row: HTMLElement, msg: RuntimeChatMessage, previouslyOpen: ReadonlySet<string>) => {
-    const proposal = msg.proposal;
-    if (!proposal) return;
+  // A file a message carries: review it, then save it to the page's shared files (when the page can)
+  const drawFile = (row: HTMLElement, msg: RuntimeChatMessage, previouslyOpen: ReadonlySet<string>) => {
+    const file = msg.file;
+    if (!file) return;
     const card = el("section", undefined, "room-proposal");
-    card.dataset.proposalId = proposal.id;
-    const location = proposalLocation(proposal.title, proposal.path);
-    card.append(el("strong", location.title));
-    if (location.path) {
+    card.dataset.fileId = msg.id;
+    card.append(el("strong", file.name));
+    const key = msg.id;
+    const savedPath = saved.get(key);
+    if (savedPath) {
       const pathRow = el("div", undefined, "room-proposal-path");
-      const path = el("code", location.path);
-      const { copy, feedback } = roomCopy("path", location.path);
-      pathRow.append(path, copy, feedback);
+      const { copy, feedback } = roomCopy("path", savedPath);
+      pathRow.append(el("code", savedPath), copy, feedback);
       card.append(pathRow);
     }
-    if (proposal.summary) card.append(el("p", proposal.summary));
-    const key = `${msg.id}:${proposal.id}`;
-    const status = proposal.status === "rejected" ? "Rejected" : proposal.status === "applied" || applied.has(key) ? "Applied" : "";
-    let details: HTMLDetailsElement | undefined;
-    if (proposal.preview) {
-      details = el("details");
-      details.open = previouslyOpen.has(key);
-      details.append(el("summary", "Review code"), codeBlock(proposal.preview.code, proposal.preview.language));
-      reviewing.set(key, details);
-      card.append(details);
-    }
-    if (status) card.append(el("span", status, "room-proposal-status"));
-    else if (roomGroup()?.proposals && api.chat?.applyProposal) {
-      const apply = btn(applying.has(key) ? "Applying…" : proposal.applyLabel || "Apply proposal", "btn sm primary room-apply");
-      apply.dataset.chatAction = "apply";
-      apply.disabled = applying.has(key) || Boolean(chatSnap()?.composerNotice?.disableComposer);
-      apply.addEventListener("click", async () => {
-        if ((details && !details.open) || applying.has(key) || applied.has(key)) return;
+    const details = el("details");
+    details.open = previouslyOpen.has(key);
+    details.append(el("summary", "Review file"), codeBlock(file.content, file.language));
+    reviewing.set(key, details);
+    card.append(details);
+    if (savedPath) card.append(el("span", "Saved", "room-proposal-status"));
+    else if (roomGroup().files) {
+      const save = btn(applying.has(key) ? "Saving…" : "Save to shared files", "btn sm primary room-apply");
+      save.dataset.chatAction = "save-file";
+      save.disabled = applying.has(key) || Boolean(chatSnap()?.composerNotice?.disableComposer);
+      save.addEventListener("click", async () => {
+        if (!details.open || applying.has(key)) return;
         applying.add(key);
         showRoomAction("");
         renderMessages();
         try {
-          await api.chat!.applyProposal!({ messageId: msg.id, proposalId: proposal.id });
-          applied.add(key);
-          if (!disposed) showRoomAction("Proposal applied.");
+          const result = await chatView(api.chat)!.options.saveFile!({ name: file.name, content: file.content, messageId: msg.id });
+          saved.set(key, (result && typeof result.path === "string" && result.path) || file.name);
+          if (!disposed) showRoomAction("File saved.");
         } catch (err) {
-          if (!disposed) showRoomAction(err instanceof Error ? err.message : "Could not apply proposal.", true);
+          if (!disposed) showRoomAction(err instanceof Error ? err.message : "Could not save the file.", true);
         } finally { applying.delete(key); renderMessages(); }
       });
-      (details ?? card).append(apply);
+      details.append(save);
     }
+    row.append(card);
+  };
+
+  // An approval or question for people: the first person's answer decides it, and reaches the asker
+  const drawAsk = (row: HTMLElement, msg: RuntimeChatMessage) => {
+    const ask = msg.ask;
+    if (!ask) return;
+    const card = el("section", undefined, "room-ask");
+    card.dataset.askId = msg.id;
+    card.append(el("span", ask.kind === "approval" ? "Approval" : "Question", "room-ask-kind"));
+    if (ask.title !== msg.text) card.append(el("strong", ask.title));
+    if (ask.decision) {
+      const verb = /^approve$/i.test(ask.decision.decision) ? "Approved" : /^deny$/i.test(ask.decision.decision) ? "Denied" : `Answered “${ask.decision.decision}”`;
+      card.append(el("p", `${verb} by @${ask.decision.by}${ask.decision.note ? ` — ${ask.decision.note}` : ""}`, "room-ask-outcome"));
+      row.append(card);
+      return;
+    }
+    if (!ask.forMe) {
+      card.append(el("p", "Waiting for a person to answer.", "muted"));
+      row.append(card);
+      return;
+    }
+    const busy = deciding.has(msg.id);
+    const note = el("input") as HTMLInputElement;
+    note.type = "text";
+    note.maxLength = 2000;
+    note.placeholder = ask.kind === "approval" ? "Note (optional)" : "Your answer";
+    note.setAttribute("aria-label", ask.kind === "approval" ? `Note for ${ask.title}` : `Answer to ${ask.title}`);
+    note.value = askDrafts.get(msg.id) ?? "";
+    note.addEventListener("input", () => askDrafts.set(msg.id, note.value));
+    note.dataset.chatAction = "ask-note";
+    const actions = el("div", undefined, "room-ask-actions");
+    const decide = async (decision: string) => {
+      if (deciding.has(msg.id) || !msg.ref) return;
+      deciding.add(msg.id);
+      showRoomAction("");
+      renderMessages();
+      const extra = ask.kind === "approval" && note.value.trim() ? { note: note.value.trim() } : {};
+      try {
+        await feedFor().act("agentDecide", { messageAuthor: msg.ref.author, messageOperationId: msg.ref.operationId, decision, ...extra });
+        askDrafts.delete(msg.id);
+        api.chat?.acknowledgePing?.(msg.id);
+      } catch (err) {
+        const code = String((err as { code?: string })?.code ?? (err instanceof Error ? err.message : ""));
+        if (!disposed) showRoomAction(code === "AGENT_DECIDE_ALREADY_DECIDED" ? "Someone already answered this." : code === "AGENT_CANNOT_DECIDE" ? "Only a person can answer this." : `Not sent: ${code || "try again"}`, true);
+      } finally { deciding.delete(msg.id); await refreshSessionFeed(); renderMessages(); }
+    };
+    for (const option of ask.options) {
+      const label = option === "approve" ? "Approve" : option === "deny" ? "Deny" : option;
+      const choice = btn(label, `btn sm ${/^approve$/i.test(option) ? "primary" : /^deny$/i.test(option) ? "danger" : ""}`);
+      choice.dataset.chatAction = `decide:${option}`;
+      choice.disabled = busy;
+      choice.addEventListener("click", () => void decide(option));
+      actions.append(choice);
+    }
+    if (ask.kind === "question") {
+      const answer = btn(busy ? "Sending…" : "Send answer", "btn sm primary");
+      answer.dataset.chatAction = "decide-answer";
+      answer.disabled = busy;
+      answer.addEventListener("click", () => { if (note.value.trim()) void decide(note.value.trim()); else note.focus(); });
+      note.addEventListener("keydown", event => { if (event.key === "Enter") { event.preventDefault(); answer.click(); } });
+      actions.append(answer);
+    }
+    card.append(note, actions);
     row.append(card);
   };
 
@@ -2148,13 +2308,11 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     } else lastRoomMessages = null;
     if (msgs.length === 0 && streams.length === 0) {
       const empty = el("div", undefined, "chat-empty");
-      const customTitle = api.chat?.hasProvider ? chatSnap()?.title : null;
+      const customTitle = chatSnap()?.title ?? null;
       empty.append(
         iconEl(group ? "users" : "sparkles"),
         el("strong", customTitle && customTitle !== "Assistant" ? `Welcome to ${customTitle}` : "Start a conversation"),
-        el("p", group ? "Say hello to everyone in the room." : customTitle && customTitle !== "Assistant"
-          ? "Chat live with everyone exploring this workspace. Messages sync through the shared Chronolog log."
-          : "Type a message, use @handle to mention any agent or person, or press and hold the mic button to talk immediately.", "muted"),
+        el("p", "Type a message, use @handle to mention an agent or person, or press and hold the mic button to talk.", "muted"),
       );
       feed.append(empty);
       updateRoomNav();
@@ -2185,8 +2343,8 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
         const tag = el("span", undefined, "handle-tag");
         tag.style.setProperty?.("--h-color", handleColor(displayHandle, isUser));
         tag.append(el("span", group ? roomAuthor(msg) : `@${displayHandle}`));
-        const roleChip = group ? (isSelf ? "You" : "") : msg.isPrimary ? "Primary" : isSelf ? "You" :
-          msg.senderRole === "owner" ? "Owner" : msg.senderRole === "guest" ? "Guest" : "";
+        // Who said it, and on whose signature: an agent's own, or relayed by the person who asked
+        const roleChip = isSelf ? "You" : msg.relay ? `${msg.relay.label} · relayed by @${msg.relay.by}` : msg.role === "agent" ? (msg.isPrimary ? "Agent · Primary" : "Agent") : "";
         if (roleChip) tag.append(el("span", roleChip, "handle-role"));
         if (group) {
           const contiguous = !msg.replyTo && previous?.role !== "system" && previous?.isSelf === msg.isSelf &&
@@ -2242,11 +2400,12 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
         bubble.append(attWrap);
       }
       row.append(bubble);
-      if (group) drawProposal(row, msg, openReviews);
+      drawAsk(row, msg);
+      drawFile(row, msg, openReviews);
       const metaParts: string[] = [];
       if (msg.toHandles?.length) metaParts.push(`to ${msg.toHandles.map(h => h === "*" ? "@all" : `@${h}`).join(", ")}`);
       if (msg.at) metaParts.push(new Date(msg.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
-      if (msg.status && STATUS_LABELS[msg.status]) metaParts.push(group && msg.status === "delivered" ? "Sent" : STATUS_LABELS[msg.status]);
+      if (msg.status && STATUS_LABELS[msg.status]) metaParts.push(STATUS_LABELS[msg.status]);
       if (metaParts.length || (msg.role === "agent" && msg.text.trim())) {
         const metaRow = el("span", metaParts.join(" · "), "chat-meta");
         if (msg.role === "agent" && msg.text.trim()) {
@@ -2297,11 +2456,59 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   };
 
   let lastVoiceFinishMode: "" | "send" | "draft" = "";
+  const renderAudience = () => {
+    audienceActionRun = null;
+    audienceAction.hidden = true;
+    audienceLine.dataset.tone = "";
+    if (!routeNotice.hidden || !api.application?.available) { audienceLine.hidden = true; return; }
+    const roster = rosterSnap();
+    const isPublic = api.application.backend?.genesis?.privateLog === false;
+    const peopleCount = Math.max(1, currentPeople().length);
+    const room = chatRoom();
+    const where = room === "main" ? "" : ` in #${room}`;
+    const seenBy = isPublic ? `Public${where}: anyone with the link can read this`
+      : `Seen by ${peopleCount === 1 ? "you" : `${peopleCount} people`}${roster.agents.length ? ` and ${roster.agents.length === 1 ? "1 agent" : `${roster.agents.length} agents`}` : ""}${where}`;
+    const parts = [seenBy];
+    const recipients = draftRecipients();
+    if (hushed) parts.push("agents are hushed");
+    else if (recipients.length === 1) parts.push(`reaches @${recipients[0]!.handle}: ${deliveryOf(recipients[0]!).label.toLowerCase()}`);
+    else if (recipients.length > 1) parts.push(`reaches ${recipients.length} agents`);
+    audienceText.textContent = parts.join(" · ");
+    audienceLine.hidden = false;
+    // The reached agent is away while another listens: offer to send there instead
+    const reached = recipients.length === 1 ? recipients[0]! : null;
+    if (!hushed && reached && deliveryOf(reached).mode === "offline") {
+      const backup = roster.agents.find(a => a.id !== reached.id && ["live", "turn"].includes(deliveryOf(a).mode));
+      audienceLine.dataset.tone = "warn";
+      if (backup) {
+        audienceText.textContent = `@${reached.handle} is away; @${backup.handle} is listening · ${seenBy}`;
+        audienceAction.hidden = false;
+        audienceAction.textContent = roster.can_manage ? `Make @${backup.handle} primary` : `Message @${backup.handle}`;
+        audienceActionRun = roster.can_manage ? async () => { await api.agents?.setPrimary?.(backup.id); setTarget(null); } : () => setTarget(backup.id);
+      }
+      return;
+    }
+    // My last message is stored but nothing listening has confirmed it after a grace period
+    const mine = [...effectiveMessages()].reverse().find(m => m.isSelf && m.role === "user");
+    if (mine?.status === "delivered" && mine.at !== undefined && Date.now() - mine.at > 10_000 && recipients.length
+        && !recipients.some(a => ["live", "turn"].includes(deliveryOf(a).mode))) {
+      audienceLine.dataset.tone = "warn";
+      audienceText.textContent = `Your message is saved. No agent has confirmed it yet; it waits until one checks · ${seenBy}`;
+    }
+  };
+
   const renderControls = () => {
     if (disposed) return;
     const group = roomGroup();
     setData(body, "room", String(Boolean(group)));
     roomTools.hidden = !group;
+    const viewerIsAgent = rosterSnap().agents.some(a => normalizeKeyHex(a.public_key) === normalizeKeyHex(api.application?.backend?.identity?.publicKey));
+    hushBtn.hidden = viewerIsAgent || rosterSnap().agents.length === 0;
+    clearChildren(hushBtn);
+    hushBtn.append(el("span", hushed ? "Let agents answer" : "Hush agents"));
+    hushBtn.setAttribute("aria-pressed", String(hushed));
+    hushBanner.hidden = !hushed;
+    hushBanner.textContent = hushed ? "Agents are hushed in this room: they read along but do not answer." : "";
     cloudBtn.hidden = !group?.cloud;
     localBtn.hidden = !group?.local;
     if (conversation && !group?.[conversation]) conversation = null;
@@ -2316,8 +2523,12 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
       ? "Only this message goes to Workers AI. Everyone in the room sees the answer."
       : draftAgent === "local" ? "@local sends this message to your paired agent. Replies are shared." : "";
     if (conversation) routeNotice.textContent = "Every send addresses @" + draftAgent + ". Shared with the room. Only the current message is sent to the agent.";
+    renderAudience();
     if (!routeNotice.hidden) textarea.setAttribute("aria-describedby", routeNotice.id);
     else textarea.removeAttribute?.("aria-describedby");
+    const context = chatView(api.chat)?.options.context ?? null;
+    contextTray.hidden = !context;
+    if (context) contextLabel.textContent = `About: ${context.label}`;
     replyTray.hidden = !group?.replies || !replyDraft;
     if (!replyTray.hidden && replyDraft) {
       replyLabel.textContent = `Replying to ${roomAuthor(replyDraft)}`;
@@ -2386,7 +2597,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     composerRow.hidden = voiceBusy;
     voiceBar.hidden = !voiceBusy;
 
-    const activeProviderNotice = api.chat?.hasProvider ? chatSnap()?.composerNotice : undefined;
+    const activeProviderNotice = chatSnap()?.composerNotice;
     const providerDisabled = Boolean(activeProviderNotice?.disableComposer);
     cloudBtn.disabled = providerDisabled;
     localBtn.disabled = providerDisabled;
@@ -2400,7 +2611,8 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
       micBtn.className = hasContent ? "mic-btn" : "mic-btn primary-mic";
       micBtn.setAttribute("aria-label", hasText ? "Dictate more" : "Tap or hold to speak");
       micBtn.title = hasText ? "Dictate into draft" : (willInstantSend ? "Tap or hold to speak (sends immediately)" : "Tap or hold to dictate into box");
-      sendBtn.hidden = !hasContent && !group;
+      // An empty composer offers the mic; Send appears once there is something to send
+      sendBtn.hidden = !hasContent;
       sendBtn.setAttribute("aria-busy", String(sending));
       sendBtn.disabled = sending || !hasContent || blocked || Boolean(sendBlock);
     } else {
@@ -2486,6 +2698,26 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
 
   // ── Event Wiring ──────────────────────────────────────────────────────
   routeNotice.id = `${mentionMenu.id}-route`;
+  audienceAction.addEventListener("click", async () => {
+    const run = audienceActionRun;
+    if (!run) return;
+    audienceAction.disabled = true;
+    try { await run(); }
+    catch (err) { setChatError(err instanceof Error ? err.message : "Could not change who receives messages."); }
+    finally { audienceAction.disabled = false; renderControls(); renderRoster(); }
+  });
+  hushBtn.addEventListener("click", async () => {
+    hushBtn.disabled = true;
+    showRoomAction("");
+    try {
+      await feedFor().act("agentRoom", { room: chatRoom(), hushed: !hushed });
+      await refreshSessionFeed();
+      if (!disposed) showRoomAction(hushed ? "Agents are hushed here. They read but do not answer until you unhush." : "Agents may answer again.");
+    } catch (err) {
+      const code = String((err as { code?: string })?.code ?? "");
+      if (!disposed) showRoomAction(code === "AGENT_ROOM_PEOPLE_ONLY" ? "Only a person can hush agents." : "Could not change the room. Try again.", true);
+    } finally { hushBtn.disabled = false; renderControls(); }
+  });
   const toggleConversation = (target: "local" | "cloud") => {
     conversation = conversation === target ? null : target;
     renderControls();
@@ -2494,10 +2726,11 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   cloudBtn.addEventListener("click", () => toggleConversation("cloud"));
   localBtn.addEventListener("click", () => toggleConversation("local"));
   connectAgentBtn.addEventListener("click", async () => {
-    if (!roomGroup()?.connectAgent || !api.chat?.connectAgent) { callbacks.onOpenAgentsModal(); return; }
+    const connect = chatView(api.chat)?.options.connectAgent;
+    if (!connect) { callbacks.onOpenAgentsModal(); return; }
     connectAgentBtn.disabled = true;
     showRoomAction("");
-    try { await api.chat.connectAgent(); }
+    try { await connect(); }
     catch (err) { if (!disposed) showRoomAction(err instanceof Error ? err.message : "Could not connect your agent.", true); }
     finally { connectAgentBtn.disabled = false; }
   });
@@ -2824,7 +3057,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   // Reactive subscriptions (zero network work!)
   const offAgents = api.agents?.onChange?.(() => {
     if (disposed) return;
-    if (sessionFeedStarted && !api.chat?.hasProvider) void refreshSessionFeed();
+    if (sessionFeedStarted) void refreshSessionFeed();
     renderRoster();
     renderMessages();
     emitDockState();
@@ -2833,7 +3066,6 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     if (disposed) return;
     const snap = api.chat?.snapshot?.();
     renderControls();
-    if (snap) syncProviderSpeech(snap.messages);
     if (isOpen && (snap?.unreadCount ?? 0) > 0) {
       api.chat?.clearUnread?.();
       return;
@@ -2843,8 +3075,6 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     renderActivity();
     emitDockState();
   }) ?? (() => {});
-  const initialChat = chatSnap();
-  if (initialChat && initialChat.messages.length > 0) syncProviderSpeech(initialChat.messages);
   const offAppReady = api.on?.("application_ready", () => { attachAutoSession(); void checkAssistant(); }) ?? (() => {});
   if (api.application?.available) attachAutoSession();
 
@@ -2860,8 +3090,11 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     body,
     onOpen() {
       isOpen = true;
-      sessionUnread = 0;
+      view?.setModalVisible(true);
+      markAttentionSeen();
       api.chat?.clearUnread?.();
+      // Name people by the page's signed admission: one local read when the chat opens
+      void api.transport?.refresh?.().then(() => refreshSessionFeed()).catch(() => {});
       if (!agentsFetched && api.identity?.base && api.agents?.refresh) {
         agentsFetched = true;
         void api.agents.refresh().catch(() => { agentsFetched = false; });
@@ -2878,6 +3111,8 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     onClose() {
       conversation = null;
       isOpen = false;
+      view?.setModalVisible(false);
+      attentionSeen = false;
       rosterOpen = false;
       configOpen = false;
       closeMentionMenu();

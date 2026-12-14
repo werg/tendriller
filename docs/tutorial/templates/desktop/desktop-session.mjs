@@ -1,12 +1,13 @@
 export { openBrowserOwner } from '@tendriller/core/browser-owner';
 export { createOsBridge, shellQuote } from '@tendriller/core/os-bridge';
+export { foregroundArgv } from '@chronolog/wasm-os/jobs';
 export { createLiveView } from '@chronolog/peer-session/browser';
 export { createTerminalWidget } from '@tendriller/kit/helpers/xterm-terminal';
 export { createChronologView } from '@tendriller/kit/helpers/view-renderer';
-export { roomAgents } from '@tendriller/kit/helpers/room-agents';
-export { mountRoomChat, reviewedRoomFile } from '@tendriller/kit/helpers/room-chat';
+export { roomAgents, reviewedSharedFile } from '@tendriller/kit/helpers/room-agents';
 export { desktopProcessViews } from './process-views.mjs';
 export { packageShelf, enablePackage } from './portable-apps.mjs';
 export { sharedGui } from './shared-gui.mjs';
+export { notebookKernels } from './notebook-host.mjs';
 export { roomProcessPermissions, submitProcessWindow } from '@tendriller/kit/helpers/provisional-proc';
 export { startHttpEgress, httpPrompter, rememberedOrigins } from '@tendriller/kit/helpers/http-egress';

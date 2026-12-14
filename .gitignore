@@ -31,3 +31,4 @@ server/*.deploy.jsonc
 # Local qualification evidence and exact tested release archives
 /artifacts/qualification/
 /.compat/
+.desktop-mutations-*/

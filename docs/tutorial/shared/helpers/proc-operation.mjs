@@ -285,16 +285,19 @@ function validSubmission(task) {
 }
 
 // Process permissions apply after the log admits a command. Its "writers"
-// rule excludes guests even on a public writable topic. Only open interactive
-// input and its compute step to the admitted audience of a shared window.
+// rule excludes guests even on a public writable topic. When guests may write
+// processes, the admitted audience of a shared window may type into it and fork
+// it (a fork is a new process of the forker's own). Ending a process is for its
+// owner or an administrator, so guests can end what they started but nothing else.
 export function roomProcessPermissions(guests, rules = {
   compute:'writers', deliver:'writers', signal:'writers', fork:'writers',
 }) {
   const permissions = {...rules};
   if (['anyone','signed-in'].includes(guests?.who) &&
       (guests.topics === null || Array.isArray(guests.topics) && guests.topics.includes('procs'))) {
-    for (const action of ['compute','deliver'])
+    for (const action of ['compute','deliver','fork'])
       if (permissions[action] === 'writers') permissions[action] = 'anyone';
+    if (permissions.signal === 'writers') permissions.signal = 'owner';
   }
   return permissions;
 }

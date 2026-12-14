@@ -1,59 +1,60 @@
 import { utilityBottom, utilityTop } from "../utility-layout";
 
 export const UTILITY_CSS = `
+  /* The runtime's chrome (dock, chat, sheets) wears the page's design tokens when the page uses the
+     kit (--ds-* inherit into this shadow root; \`all:initial\` leaves custom properties alone), and
+     the same neutral system otherwise. */
   :host{
     all:initial;
     color-scheme:light dark;
-    font:14px/1.48 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
-    --t-bg:#ffffff;
-    --t-surface:#f7f8f7;
-    --t-surface-2:#eef1ef;
-    --t-border:rgba(20,36,28,.13);
-    --t-border-strong:rgba(20,36,28,.22);
-    --t-ink:#14241c;
-    --t-muted:#53665c;
-    --t-accent:#166047;
-    --t-accent-hover:#114c38;
-    --t-accent-soft:rgba(22,96,71,.12);
-    --t-accent-ink:#ffffff;
-    --t-glow:rgba(22,163,116,.55);
-    --t-danger:#b91c1c;
+    font:14px/1.48 var(--ds-font,ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif);
+    -webkit-font-smoothing:antialiased;
+    --t-bg:var(--ds-surface,#ffffff);
+    --t-surface:var(--ds-paper,#f6f7f9);
+    --t-surface-2:var(--ds-surface-2,#f1f2f5);
+    --t-border:var(--ds-line,#e4e6eb);
+    --t-border-strong:var(--ds-line-strong,#d0d4dc);
+    --t-ink:var(--ds-ink,#0f1117);
+    --t-muted:var(--ds-muted,#5b6170);
+    --t-accent:var(--ds-accent,#4f46e5);
+    --t-accent-hover:var(--ds-accent-hover,#4239c9);
+    --t-accent-soft:var(--ds-accent-soft,rgba(79,70,229,.1));
+    --t-accent-ink:var(--ds-on-accent,#ffffff);
+    --t-glow:color-mix(in srgb,var(--t-accent) 55%,transparent);
+    --t-danger:var(--ds-danger,#c3242c);
     --t-danger-solid:#dc2626;
-    --t-danger-soft:rgba(185,28,28,.12);
-    --t-warn:#b45309;
+    --t-danger-soft:var(--ds-danger-soft,#fdeced);
+    --t-warn:var(--ds-warn,#985700);
     --t-warn-solid:#d97706;
-    --t-warn-soft:rgba(217,119,6,.13);
-    --t-ok:#15803d;
-    --t-ok-soft:rgba(21,128,61,.13);
-    --t-shadow:0 8px 30px rgba(10,20,16,.14),0 2px 8px rgba(10,20,16,.08);
-    --t-shadow-lg:0 20px 60px rgba(8,18,14,.28),0 4px 16px rgba(8,18,14,.14);
-    --t-mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;
+    --t-warn-soft:var(--ds-warn-soft,#fdf2df);
+    --t-ok:var(--ds-ok,#0b7a4b);
+    --t-ok-soft:var(--ds-ok-soft,#e5f6ee);
+    --t-shadow:var(--ds-shadow,0 1px 2px rgba(16,24,40,.05),0 8px 24px -12px rgba(16,24,40,.14));
+    --t-shadow-lg:var(--ds-shadow-lg,0 2px 6px rgba(16,24,40,.06),0 24px 56px -16px rgba(16,24,40,.28));
+    --t-mono:var(--ds-mono,ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace);
     color:var(--t-ink);
   }
   @media(prefers-color-scheme:dark){
     :host{
-      --t-bg:#141b18;
-      --t-surface:#1b2420;
-      --t-surface-2:#232f2a;
-      --t-border:rgba(220,240,230,.13);
-      --t-border-strong:rgba(220,240,230,.24);
-      --t-ink:#edf4f0;
-      --t-muted:#9eb3a8;
-      --t-accent:#2fa377;
-      --t-accent-hover:#3ab888;
-      --t-accent-soft:rgba(47,163,119,.18);
-      --t-accent-ink:#091f17;
-      --t-glow:rgba(52,211,153,.55);
-      --t-danger:#f87171;
-      --t-danger-solid:#dc2626;
-      --t-danger-soft:rgba(248,113,113,.22);
-      --t-warn:#fbbf24;
-      --t-warn-solid:#d97706;
-      --t-warn-soft:rgba(251,191,36,.16);
-      --t-ok:#4ade80;
-      --t-ok-soft:rgba(74,222,128,.16);
-      --t-shadow:0 10px 32px rgba(0,0,0,.45),0 2px 10px rgba(0,0,0,.3);
-      --t-shadow-lg:0 24px 64px rgba(0,0,0,.65),0 4px 20px rgba(0,0,0,.4);
+      --t-bg:var(--ds-surface,#16181d);
+      --t-surface:var(--ds-paper,#0d0e11);
+      --t-surface-2:var(--ds-surface-2,#1d2026);
+      --t-border:var(--ds-line,#262931);
+      --t-border-strong:var(--ds-line-strong,#363a44);
+      --t-ink:var(--ds-ink,#eceef3);
+      --t-muted:var(--ds-muted,#a3a9b6);
+      --t-accent:var(--ds-accent,#8680ed);
+      --t-accent-hover:var(--ds-accent-hover,#9c97f0);
+      --t-accent-soft:var(--ds-accent-soft,rgba(134,128,237,.16));
+      --t-accent-ink:var(--ds-on-accent,#0d0e11);
+      --t-danger:var(--ds-danger,#ff8086);
+      --t-danger-soft:var(--ds-danger-soft,rgba(255,128,134,.12));
+      --t-warn:var(--ds-warn,#f6bd55);
+      --t-warn-soft:var(--ds-warn-soft,rgba(246,189,85,.12));
+      --t-ok:var(--ds-ok,#4cd49c);
+      --t-ok-soft:var(--ds-ok-soft,rgba(76,212,156,.12));
+      --t-shadow:var(--ds-shadow,0 1px 2px rgba(0,0,0,.35),0 10px 30px -12px rgba(0,0,0,.6));
+      --t-shadow-lg:var(--ds-shadow-lg,0 2px 6px rgba(0,0,0,.4),0 28px 64px -16px rgba(0,0,0,.75));
     }
   }
   *{box-sizing:border-box}
@@ -650,6 +651,16 @@ export const UTILITY_CSS = `
   .room-reply-tray{display:flex;justify-content:space-between;align-items:center;gap:6px;padding:5px 7px 5px 10px;font-size:12px}
   .room-reply-tray div{display:grid;gap:2px;min-width:0}
   .room-reply-tray span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--t-muted)}
+  .chat-audience{margin:0;padding:4px 2px 0;display:flex;flex-wrap:wrap;align-items:center;gap:6px;color:var(--t-muted);font-size:11px;line-height:1.45}
+  .chat-audience[data-tone=warn]{color:var(--t-warn,#8a5a00)}
+  .room-ask{background:var(--t-surface);border:1px solid var(--t-border);border-left:3px solid var(--t-accent,#176e60);border-radius:9px;padding:10px 11px;width:min(440px,100%);box-sizing:border-box;display:grid;gap:7px}
+  .room-ask-kind{font-size:11px;font-weight:650;text-transform:uppercase;letter-spacing:.04em;color:var(--t-muted)}
+  .room-ask input{font:inherit;padding:7px 9px;border-radius:8px;border:1px solid var(--t-border);background:var(--t-bg,transparent);color:inherit;min-width:0}
+  .room-ask-actions{display:flex;flex-wrap:wrap;gap:6px}
+  .room-ask-outcome{margin:0;font-weight:600}
+  .room-hushed{border-radius:8px;margin:0 0 6px}
+  .pill.delivery-live{color:var(--t-ok,#176e60)}
+  .pill.delivery-offline{color:var(--t-warn,#8a5a00)}
   .room-route-notice,.room-action-notice{margin:0;padding:5px 2px;color:var(--t-muted);font-size:11px;line-height:1.45}
   .room-action-notice{padding:8px 14px;border-top:1px solid var(--t-border);color:var(--t-ink);background:var(--t-surface)}
   .room-action-notice[data-error=true]{color:var(--t-danger);background:var(--t-danger-soft)}

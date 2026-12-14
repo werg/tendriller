@@ -9,7 +9,7 @@ import {
 import {
   listUnresolvedConflicts,
   resolveConflictEntry, confirmTransaction,
-} from '../../docs/tutorial/shared/helpers/finality-ux.mjs';
+} from '../../docs/tutorial/shared/ui/finality.mjs';
 import { pageClient, pageLogHost } from './page-log-fixture.mjs';
 
 /**
@@ -38,7 +38,7 @@ async function pair(t, imports, topics) {
   return { sAdmin, sAgent, sync: () => host.syncAll() };
 }
 
-test('Human + Agent Data PRs (proposals.mjs) and the conflict inbox (finality-ux.mjs)', async t => {
+test('Human + Agent Data PRs (proposals.mjs) and the conflict inbox (ui/finality.mjs)', async t => {
   const reviewedSql = sqlProposals();
   const { sAdmin, sAgent, sync } = await pair(t, reviewedSql.imports, reviewedSql.topics);
   // Set up SQL table with _last_op_id stamping + audit log

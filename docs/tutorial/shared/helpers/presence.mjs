@@ -102,10 +102,12 @@ export function agentCardOf(value) {
   if (value.capabilities !== undefined && !(Array.isArray(value.capabilities) && value.capabilities.length <= 16 && value.capabilities.every(item => text(item, 64)))) return null;
   if (value.detail !== undefined && (typeof value.detail !== 'string' || value.detail.length > 128)) return null;
   if (value.route !== undefined && !text(value.route, 64)) return null;
+  if (value.wake !== undefined && !['live', 'turn', 'inbox'].includes(value.wake)) return null;
   for (const flag of ['isPrimary', 'routeReachable', 'idleWakeVerified']) if (value[flag] !== undefined && typeof value[flag] !== 'boolean') return null;
   if (!Array.isArray(value.workers) || value.workers.length > 8 || !value.workers.every(validWorker)) return null;
   return Object.freeze({
     handle: value.handle ?? '', bio: value.bio ?? '', capabilities: Object.freeze([...(value.capabilities ?? [])]), isPrimary: value.isPrimary === true,
+    ...(value.wake !== undefined ? { wake: value.wake } : {}),
     ...(value.route !== undefined ? { route: value.route } : {}),
     ...(value.routeReachable !== undefined ? { routeReachable: value.routeReachable } : {}),
     ...(value.idleWakeVerified !== undefined ? { idleWakeVerified: value.idleWakeVerified } : {}),

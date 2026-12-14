@@ -1,0 +1,154 @@
+// The note under a terminal command that builds code: "Compiled in your browser in 2.4 s", and the
+// sha256 of each file it made, so two people can see that the same source gave the same bytes.
+//
+// A compile (cc, gcc, clang, c++, g++, clang++) runs as an OS command that this tab submits, so
+// this browser ran it: the time is how long the person waited here, from submitting to the result.
+// The OS's own runs keep no wall clock (they are deterministic), so the time is the page's. The
+// hash is of the output file as the drive now holds it, read back from the drive. `pip install`
+// runs as a job; when pip built a wheel from source, the note gives the wheel's sha256 as pip
+// printed it ("Created wheel for ..."), with no time, since a job also waits for approvals.
+//
+// A compile is also a Chronolog build (`@chronolog/wasm-os/build-claims`, format
+// chronolog-build/cc/v1): with `claims`, the note looks up what others claimed for the same
+// inputs, records this device's own build (the session claims it when this device attests on a
+// public domain, and reports a claim it contradicts), and says whether the bytes match. A build
+// needs the run's whole drive read set (`result.reads`); without it nothing is claimed.
+const COMPILERS = new Set(['cc', 'gcc', 'clang', 'c++', 'g++', 'clang++']);
+const NO_OUTPUT = new Set(['-E', '-S', '-fsyntax-only', '-M', '-MM', '--version', '--help', '-###', '-v']);
+
+const words = segment => segment.trim().split(/\s+/u).filter(Boolean);
+
+/**
+ * The compiles in a command line, each `{ output }`: the file it writes (`-o`, `x.o` for `-c x.c`,
+ * else `a.out`), relative to where the line runs. Only plain segments count; a compile after a
+ * `cd` in the same line is not one whose output this page can find.
+ */
+export function compilesOf(line) {
+  const out = [];
+  for (const segment of String(line ?? '').split(/&&|\|\||;/u)) {
+    const argv = words(segment);
+    if (argv[0] === 'cd') return out;
+    if (!COMPILERS.has(argv[0]?.split('/').pop())) continue;
+    if (argv.some(arg => NO_OUTPUT.has(arg))) continue;
+    const at = argv.indexOf('-o');
+    if (at >= 0) {
+      if (argv[at + 1]) out.push({ output: argv[at + 1] });
+      continue;
+    }
+    const sources = argv.slice(1).filter(arg => !arg.startsWith('-') && /\.(?:c|cc|cpp|cxx|s)$/iu.test(arg));
+    if (argv.includes('-c')) for (const source of sources) out.push({ output: source.split('/').pop().replace(/\.[^.]+$/u, '.o') });
+    else if (sources.length) out.push({ output: 'a.out' });
+  }
+  return out;
+}
+
+/** The environment a build line runs with: Clang's colours, which the terminal shows. */
+export function buildEnv(line) {
+  return compilesOf(line).length ? { CLICOLOR_FORCE: '1' } : {};
+}
+
+/** The wheels pip built from source, from its output: `[{ name, file, bytes, sha256 }]`. */
+export function wheelsBuilt(text) {
+  const out = [];
+  for (const [, name, file, bytes, sha256] of String(text ?? '').matchAll(
+    /Created wheel for ([^:\s]+): filename=(\S+\.whl) size=(\d+) sha256=([0-9a-f]{64})/gu)) {
+    out.push({ name, file, bytes: Number(bytes), sha256 });
+  }
+  return out;
+}
+
+/** A drive path (`/shared/x`) for `path` relative to `cwd` (`/mnt/shared`), or null outside the drive. */
+export function drivePath(cwd, path) {
+  const parts = [];
+  for (const part of `${path.startsWith('/') ? '' : `${cwd}/`}${path}`.split('/')) {
+    if (part === '' || part === '.') continue;
+    if (part === '..') parts.pop(); else parts.push(part);
+  }
+  return parts[0] === 'mnt' && parts.length > 1 ? `/${parts.slice(1).join('/')}` : null;
+}
+
+/** A file's bytes in a private terminal's branch, or null. */
+export async function readBranchBytes(branch, path) {
+  const entry = await branch.query('vfs', { query: 'readRange', arguments: { path, encoding: 'base64' } });
+  if (typeof entry?.base64 === 'string') return Uint8Array.from(atob(entry.base64), c => c.charCodeAt(0));
+  return typeof entry?.text === 'string' ? new TextEncoder().encode(entry.text) : null;
+}
+
+const hex = bytes => [...new Uint8Array(bytes)].map(b => b.toString(16).padStart(2, '0')).join('');
+const seconds = ms => ms < 10_000 ? `${(ms / 1000).toFixed(1)} s` : `${Math.round(ms / 1000)} s`;
+
+/** The note's lines, coloured for the terminal. */
+export function buildNoteText({ ms = null, files = [], wheels = [] }) {
+  const lines = [];
+  if (ms !== null) lines.push(`\x1b[32m✓ Compiled in your browser in ${seconds(ms)}\x1b[0m`);
+  for (const { path, sha256 } of files) lines.push(`  ${path}  sha256 ${sha256}`);
+  for (const wheel of wheels) {
+    lines.push(`\x1b[32m✓ Built ${wheel.name} from source in this OS\x1b[0m`);
+    lines.push(`  ${wheel.file}  sha256 ${wheel.sha256}`);
+  }
+  return lines.join('\n');
+}
+
+/**
+ * Record this device's build of `spec` (its one output has `sha256`) with `builds` (Chronolog's
+ * ProgramBuilds through the session: `key(spec)`, `find(key)`, `built(key, ref, format)`), after
+ * looking up what was claimed for it. `matches` is null when nobody's claim was taken.
+ */
+export async function claimCompile({ builds, spec, sha256 }) {
+  const key = await builds.key(spec);
+  if (!key) return null; // a session without builds: nothing is taken or claimed
+  // `find` answers this device's own build first: one made on this page is no one else's claim.
+  const found = builtHere.has(key) ? null : (await builds.find(key)) ?? null;
+  await builds.built(key, `cas:sha256-${sha256}`, spec.format);
+  builtHere.add(key);
+  return { key, sha256, claimed: found, matches: found === null ? null : found === sha256 };
+}
+const builtHere = new Set();
+
+/**
+ * The `claims` of a Desktop terminal: `builds` (builds-session.mjs `sessionBuilds`), the OS image
+ * digest, read when a build needs it (`image()`), and build-claims' ccBuildSpec, loaded then too.
+ */
+export function desktopBuildClaims({ builds, image }) {
+  return { builds, image, buildSpec: async args => (await import('@chronolog/wasm-os/build-claims')).ccBuildSpec(args) };
+}
+
+const claimLine = ({ matches }) => matches === null ? null : matches
+  ? '  Same bytes as the build claimed for these inputs.'
+  : "  \x1b[33mNot the bytes claimed for these inputs: your browser recorded the difference.\x1b[0m";
+
+/**
+ * The note for a finished terminal line, or null. `result` is the OS run's ({ accepted, exitCode,
+ * reads }); `readBytes(drivePath)` reads a file the run wrote (null when it is not there). With
+ * `claims` ({ builds, image, buildSpec }: `buildSpec` is build-claims' ccBuildSpec, `image` the OS
+ * image digest or a function that reads it; desktopBuildClaims), a single-output compile is also
+ * recorded as a build; `onBuild` hears about it.
+ */
+export async function compileNote({ line, cwd, ms, result, readBytes, claims = null, onBuild = null }) {
+  const compiles = compilesOf(line);
+  if (!compiles.length || !result?.accepted || result.exitCode !== 0) return null;
+  const files = [];
+  for (const { output } of compiles) {
+    const path = drivePath(cwd, output);
+    const bytes = path ? await readBytes(path).catch(() => null) : null;
+    if (bytes) files.push({ path: output, sha256: hex(await crypto.subtle.digest('SHA-256', bytes)) });
+  }
+  let claim = null;
+  if (claims && compiles.length === 1 && files.length === 1 && result.reads && typeof result.reads === 'object') {
+    const argv = words(String(line).split(/&&|\|\||;/u).find(segment => compilesOf(segment).length) ?? '');
+    const image = typeof claims.image === 'function' ? await claims.image() : claims.image;
+    const spec = await claims.buildSpec({ argv, cwd, image, reads: result.reads, output: `/mnt${drivePath(cwd, files[0].path)}` });
+    if (spec) claim = await claimCompile({ builds: claims.builds, spec, sha256: files[0].sha256 });
+    if (claim) onBuild?.({ ...claim, path: files[0].path });
+  }
+  const text = buildNoteText({ ms, files });
+  const extra = claim && claimLine(claim);
+  return extra ? `${text}\n${extra}` : text;
+}
+
+/** The note for a pip job that ended, or null: the wheels it built from source. */
+export function pipNote(argv, proc) {
+  if (!['pip', 'pip3'].includes(String(argv?.[0] ?? '').split('/').pop()) || proc?.exitCode !== 0) return null;
+  const wheels = wheelsBuilt(proc?.stdout);
+  return wheels.length ? buildNoteText({ wheels }) : null;
+}

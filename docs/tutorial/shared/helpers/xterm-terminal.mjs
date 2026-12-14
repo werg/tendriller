@@ -10,6 +10,7 @@
 
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
+import { createOutputAnnouncer, createScreenAnnouncer } from './terminal-announcer.mjs';
 import xtermCss from '@xterm/xterm/css/xterm.css';
 
 const XTERM_STYLE_ID = 'tendriller-xterm-css';
@@ -143,13 +144,22 @@ export function createXtermTerminal(container, {
   // can inspect rendered terminal text even when xterm draws on <canvas>.
   const srScreen = doc.createElement('pre');
   srScreen.className = 'xt-sr-screen cterm-screen';
-  srScreen.setAttribute('aria-live', 'polite');
+  // The screen is read on request; new output is spoken through srLog, line by line.
+  srScreen.setAttribute('aria-label', 'Terminal screen');
+  const srLog = doc.createElement('div');
+  srLog.className = 'xt-sr-screen';
+  srLog.setAttribute('role', 'log');
+  srLog.setAttribute('aria-live', 'polite');
+  srLog.setAttribute('aria-label', 'Terminal output');
+  const sayOutput = createOutputAnnouncer(srLog, doc);
+  // Full-screen programs (nano, Pi): only the message line, the cursor's line and new text
+  const sayScreen = createScreenAnnouncer(srLog, doc);
 
   const hintEl = doc.createElement('div');
   hintEl.className = 'xt-hint cterm-hint';
   hintEl.hidden = true;
 
-  host.appendChild(srScreen);
+  host.append(srScreen, srLog);
   wrap.append(host, hintEl);
   container.replaceChildren(wrap);
 
@@ -261,18 +271,22 @@ export function createXtermTerminal(container, {
       if (sel && navigator.clipboard?.writeText) void navigator.clipboard.writeText(sel).catch(() => {});
       return false;
     }
+    // Paste is the browser's own: xterm leaves the key alone and the browser fires a paste event
+    // (below), so Firefox and Safari need no clipboard permission prompt.
     const isPaste = ((ev.ctrlKey && ev.shiftKey) || ev.metaKey) && ev.key.toLowerCase() === 'v';
-    if (isPaste && navigator.clipboard?.readText) {
-      ev.preventDefault();
-      void navigator.clipboard.readText().then(text => {
-        if (!text) return;
-        if (rawKeys && onRawData) void onRawData(text);
-        else if (isInlineShell && !busy) insertInlineText(text);
-      }).catch(() => {});
-      return false;
-    }
+    if (isPaste) return false;
     return true;
   });
+  // Any paste (keys, the context menu, a phone's Paste) arrives as one event with its text.
+  const onPaste = ev => {
+    const text = ev.clipboardData?.getData('text/plain') ?? '';
+    ev.preventDefault();
+    ev.stopImmediatePropagation();
+    if (!text) return;
+    if (rawKeys && onRawData) void onRawData(text);
+    else if (isInlineShell && !busy) insertInlineText(text);
+  };
+  wrap.addEventListener('paste', onPaste, true);
 
   // Drag-and-drop file upload straight into VFS
   const onDragOver = ev => {
@@ -335,12 +349,24 @@ export function createXtermTerminal(container, {
     srScreen.textContent = plainMirror;
   };
 
-  const appendPlainDelta = delta => {
+  // A program on the alternate screen (nano, Pi, less) redraws in place: speak what changed on
+  // the rendered screen. Otherwise speak the new output lines.
+  const speakAfterWrite = delta => {
+    const buffer = term.buffer?.active;
+    if (buffer?.type === 'alternate') {
+      const rows = [];
+      for (let i = 0; i < term.rows; i++) rows.push(buffer.getLine(buffer.viewportY + i)?.translateToString(true) ?? '');
+      sayScreen(rows, buffer.cursorY);
+    } else if (delta) sayOutput(delta);
+  };
+
+  const appendPlainDelta = (delta, { speak = true } = {}) => {
     if (!delta) return;
     plainLog += delta;
     plainMirror += stripAnsi(delta);
     if (plainMirror.length > MAX_SR_CHARS) plainMirror = plainMirror.slice(-MAX_SR_CHARS);
     srScreen.textContent = plainMirror;
+    if (speak) sayOutput(delta);
   };
 
   const appendBlock = ({ command, text, error = false, meta = '', promptLabel = null } = {}) => {
@@ -367,7 +393,7 @@ export function createXtermTerminal(container, {
   };
 
   /**
-   * Mosh-style 0ms local echo prediction for raw TUI apps (kilo, tui-edit, pi).
+   * Mosh-style 0ms local echo prediction for raw TUI apps (pi).
    * Paints printable ASCII inserts (`ICH`), Backspace (`DCH`), and horizontal cursor moves
    * synchronously on the xterm buffer BEFORE the Worker Wasm preview resolves, then reconciles
    * atomically via DEC Mode 2026 synchronized output on the next authoritative frame.
@@ -412,8 +438,8 @@ export function createXtermTerminal(container, {
 
   /**
    * Clip a single ANSI-styled row to at most `maxCols` visible columns while preserving
-   * CSI/SGR escape sequences, preventing wide desktop TTY frames (e.g. 144-col kilo or
-   * 80-col pi status bars) from soft-wrapping onto two lines in narrower split/mobile panes.
+   * CSI/SGR escape sequences, preventing wide desktop TTY frames (e.g. Pi Agent's
+   * 80-col status bar) from soft-wrapping onto two lines in narrower split/mobile panes.
    */
   const clipAnsiLine = (line, maxCols) => {
     if (!maxCols || maxCols < 1 || !line) return line;
@@ -514,7 +540,7 @@ export function createXtermTerminal(container, {
     if (next === lastTuiText && !force && !hasUnreconciledEcho) return;
     hasUnreconciledEcho = false;
     if (rawKeys) {
-      // Full-screen TUI apps (like kilo & pi) redraw entire frames starting with `\x1b[?25l\x1b[2J\x1b[H`
+      // Full-screen TUI apps (like pi) redraw entire frames starting with `\x1b[?25l\x1b[2J\x1b[H`
       // or `\x1b[2J\x1b[H`. Always paint only the latest complete frame inside alternate-screen
       // mode wrapped in DEC Mode 2026 Synchronized Output so frames paint atomically with zero flash.
       const marker = '\x1b[?25l\x1b[2J\x1b[H';
@@ -537,7 +563,7 @@ export function createXtermTerminal(container, {
           bodyLines = bodyLines.map(row => clipAnsiLine(row, term.cols));
         }
         frame = `${prefix}${bodyLines.join('\r\n')}`;
-        term.write(`\x1b[?2026h\x1b[?1049h${frame}\x1b[?2026l`);
+        term.write(`\x1b[?2026h\x1b[?1049h${frame}\x1b[?2026l`, () => speakAfterWrite(''));
         setPlainFull(frame);
         lastTuiText = next;
         return;
@@ -546,12 +572,12 @@ export function createXtermTerminal(container, {
     if (lastTuiText && next.startsWith(lastTuiText)) {
       const delta = next.slice(lastTuiText.length);
       if (delta) {
-        term.write(delta);
-        appendPlainDelta(delta);
+        term.write(delta, () => speakAfterWrite(delta));
+        appendPlainDelta(delta, { speak: false });
       }
     } else {
       term.reset();
-      if (next) term.write(next);
+      if (next) term.write(next, () => speakAfterWrite(''));
       setPlainFull(next);
     }
     lastTuiText = next;
@@ -739,6 +765,10 @@ export function createXtermTerminal(container, {
     }
   });
 
+  // The command line as typed, for live presence ("Calm Otter is typing: ls"): after each key,
+  // a bubbling `terminal-line` event with the line (helpers run after the handler above)
+  if (isInlineShell) term.onData(() => wrap.dispatchEvent(new CustomEvent('terminal-line', { bubbles: true, detail: { line: lineBuf } })));
+
   if (isInlineShell) {
     // Draw initial prompt right after any synchronous banner appendBlock() runs
     queueMicrotask(() => { if (!promptActive && !busy) redrawInlinePrompt(); });
@@ -765,6 +795,7 @@ export function createXtermTerminal(container, {
       wrap.removeEventListener('dragover', onDragOver);
       wrap.removeEventListener('dragleave', onDragLeave);
       wrap.removeEventListener('drop', onDrop);
+      wrap.removeEventListener('paste', onPaste, true);
       term.dispose();
     },
   };

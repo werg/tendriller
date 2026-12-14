@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { contentExtensions } from '../../session/log-admission.mjs';
-import { putMedia, mediaStatus, retryMedia, releaseMedia, getMediaBytes } from '../../docs/tutorial/shared/helpers/lazy-media.mjs';
+import { putMedia, mediaStatus, retryMedia, releaseMedia, getMediaBytes, whenNearScreen } from '../../docs/tutorial/shared/helpers/lazy-media.mjs';
 
 function fakeApp() {
   const held = new Map(), pinned = new Set();
@@ -51,4 +51,29 @@ test('a refused sync reports storage or access; content this device lacks is unc
   assert.equal(await mediaStatus(session, { v: 1, ref: { hash: 'f'.repeat(64) } }), 'unconfirmed');
   // A session without the owner's extensions cannot say, rather than guess
   assert.equal(await mediaStatus({ extensions: { call: async () => { throw Error('unknown method'); } } }, media), 'unconfirmed');
+});
+
+test('a card fetches its media only when it nears the screen, once, and not after it is gone', async () => {
+  const observers = [];
+  globalThis.IntersectionObserver = class { constructor(callback, options) { this.callback = callback; this.options = options; this.on = true; observers.push(this); } observe() {} disconnect() { this.on = false; } };
+  try {
+    const loads = [];
+    whenNearScreen({ id: 'card-1' }, () => loads.push('card-1'));
+    const stop = whenNearScreen({ id: 'card-2' }, () => loads.push('card-2'));
+    assert.equal(observers[0].options.rootMargin, '200px');
+    await Promise.resolve();
+    assert.deepEqual(loads, [], 'a rendered card far down the list fetches nothing');
+    observers[0].callback([{ isIntersecting: false }]);
+    await Promise.resolve();
+    assert.deepEqual(loads, []);
+    observers[0].callback([{ isIntersecting: true }]);
+    observers[0].callback([{ isIntersecting: true }]);
+    await Promise.resolve();
+    assert.deepEqual(loads, ['card-1'], 'scrolling to the card fetches it, once');
+    assert.equal(observers[0].on, false);
+    stop();
+    observers[1].callback([{ isIntersecting: true }]);
+    await Promise.resolve();
+    assert.deepEqual(loads, ['card-1'], 'a card removed before it was seen fetches nothing');
+  } finally { delete globalThis.IntersectionObserver; }
 });

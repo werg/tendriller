@@ -1,0 +1,164 @@
+// Mutations of the Desktop's guards: each site changes one guard in a private copy and requires
+// the named test to fail on the named assertion. Run: node scripts/desktop-mutations.mjs
+// The copy lives below the repository so imports resolve to the same modules as the tests.
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+
+const timeline = 'docs/tutorial/templates/desktop/machine-timeline.mjs';
+const runtime = 'docs/tutorial/shared/helpers/simulation-runtime.mjs';
+const runtimeTest = 'scripts/test/simulation-runtime.test.mjs';
+const lobby = 'docs/tutorial/templates/desktop/sim-lobby.mjs';
+const lobbyTest = 'scripts/test/sim-lobby.test.mjs';
+const timelineTest = 'scripts/test/machine-timeline.test.mjs';
+const forks = 'docs/tutorial/templates/desktop/machine-forks.mjs';
+const forksTest = 'scripts/test/machine-forks.test.mjs';
+
+const presence = 'docs/tutorial/shared/helpers/live-presence.mjs', presenceTest = 'scripts/test/live-presence.test.mjs';
+const recording = 'docs/tutorial/templates/desktop/sim-recording.mjs', recordingTape = 'docs/tutorial/templates/desktop/sim-tape.mjs';
+const recordingTest = 'scripts/test/sim-recording.test.mjs';
+
+/** [test file, test name, source file, [[from, to, assertion message that must fail]]] */
+export const sites = [
+  [timelineTest, 'viewing a moment puts the whole Desktop in the past, where every shared write is refused, until Back to now', timeline, [
+    ["      if (state.mode !== 'present') return Promise.reject(viewingPastError());", '      if (false) return Promise.reject(viewingPastError());',
+      'a write while viewing the past never reaches the present'],
+    ["    guard() { if (state.mode !== 'present') throw viewingPastError(); },", '    guard() {},', 'the guard refuses while viewing the past'],
+  ]],
+  [timelineTest, 'a later choice wins over one still opening, and the earlier view is let go', timeline, [
+    ['      if (mine !== epoch || destroyed) { release(past); return null; }', '      if (destroyed) { release(past); return null; }',
+      'an earlier choice still opening never shows'],
+  ]],
+  [timelineTest, 'the guarded session refuses every shared write while the past is shown, except due process wake-ups', timeline, [
+    ['        return submission => (timeline.canWrite() || background(submission) ? value.call(target, submission) : refuse());',
+      '        return submission => value.call(target, submission);', 'a shared write from the past is refused'],
+    ['        return (...args) => (timeline.canWrite() ? value.apply(target, args) : refuse());',
+      '        return (...args) => value.apply(target, args);', 'a topic write from the past is refused'],
+  ]],
+  [forksTest, 'the fork shelf makes, lists and discards forks, and keeps a bounded number', forks, [
+    ['    if (forks.length >= max) throw', '    if (false) throw', 'a fork past the limit is refused'],
+  ]],
+  [forksTest, 'a fork discarded while it is being made closes its branch when it arrives', forks, [
+    ['    if (!forks.includes(entry)) {', '    if (false) {', 'a fork discarded while being made leaves no open branch'],
+  ]],
+  [runtimeTest, 'a seat holder marks itself ready; nobody else can, and a spectator never writes a seat\'s inputs', runtime, [
+    ["    if (!holder || holder.author !== author) return fail('wm:sim_not_seated');", "    if (!holder) return fail('wm:sim_not_seated');",
+      'seat 0 by s'],
+    ["      if (!holder || holder.author !== author) return fail('wm:seat_owner');", "      if (!holder) return fail('wm:seat_owner');",
+      'only the holder readies its seat'],
+  ]],
+  [lobbyTest, 'a spectator watches, may take a free seat, never a held one; a reader may take none', lobby, [
+    ["    const disabled = !canWrite || !action || (action !== 'leave' && seat >= 0);", "    const disabled = !action || (action !== 'leave' && seat >= 0);",
+      'a reader may take no seat'],
+  ]],
+  [lobbyTest, 'a gated match holds its clock only before its first input, until everyone seated is ready', lobby, [
+    ['  return seat >= 0 && !started && !allReady && !override && !peerAhead;', '  return !started && !allReady && !override && !peerAhead;',
+      'a spectator never holds the clock'],
+    ['  return seat >= 0 && !started && !allReady && !override && !peerAhead;', '  return seat >= 0 && !started && !allReady && !peerAhead;',
+      'Start now'],
+  ]],
+  // UX8a: nothing engine- or locale-specific is recorded; network access and the key bar.
+  ['scripts/test/desktop-determinism.test.mjs', 'provisional batches from several authors fold in code-unit order, the same in every locale', 'docs/tutorial/shared/helpers/provisional-proc.mjs', [
+    ["    || byCode(String(a.authorId ?? ''), String(b.authorId ?? ''))", "    || String(a.authorId ?? '').localeCompare(String(b.authorId ?? ''))",
+      'batches are ordered by code unit, not by locale'],
+  ]],
+  ['scripts/test/desktop-determinism.test.mjs', 'a derived step records a runner code, never the engine’s words for a failure', 'docs/tutorial/shared/helpers/derived-command.mjs', [
+    ["code:/^wasi:[a-z][a-z0-9_]{0,63}$/.test(out.rejected)?out.rejected:'wasi:quantum_failed'", 'code:out.rejected',
+      'engine text reached the recorded code'],
+  ]],
+  ['scripts/test/desktop-egress.test.mjs', 'a request that sends data always asks, even to a remembered site, and cannot be remembered', 'docs/tutorial/templates/desktop/egress-approval.mjs', [
+    ["      if (download && memory.remembered(origin)) return 'origin';", "      if (memory.remembered(origin)) return 'origin';",
+      'Always for a write is only once'],
+    ["      if (choice === 'always' && download) { memory.remember(origin, program); return 'origin'; }", "      if (choice === 'always') { memory.remember(origin, program); return 'origin'; }",
+      'Always for a write is only once'],
+  ]],
+  ['scripts/test/desktop-touch.test.mjs', 'each key sends what xterm sends for the same key', 'docs/tutorial/templates/desktop/key-bar.mjs', [
+    ["  else if (id === 'ctrl-c') return '\\x03';", "  else if (id === 'ctrl-c') return '\\x1b';", 'Ctrl-C is ETX, which interrupts a job'],
+  ]],
+  ['scripts/test/desktop-friendly.test.mjs', 'an OS refusal code is replaced by plain words, with the code kept on a dim line', 'docs/tutorial/templates/desktop/friendly-failures.mjs', [
+    ['    if (explained && /^\\s*[\\w:/.-]+\\s*$/u.test(text)) {', '    if (explained) {', 'a program’s own output is kept'],
+  ]],
+  ['scripts/test/desktop-friendly.test.mjs', 'a short drop reconnects without a change on screen; a long one shows Offline, then the sync', 'docs/tutorial/templates/desktop/offline-grace.mjs', [
+    ['      if (!shown || left <= 0) { stopTimer(); return summary; }', '      if (!shown) { stopTimer(); return summary; }', 'after the grace the pill says Offline'],
+    ['    quiet: () => lastDrop < graceMs,', '    quiet: () => true,', 'a long drop ends with the synced toast'],
+  ]],
+  ['scripts/test/desktop-engine.test.mjs', 'an engine without exnref is caught by its module alone', 'docs/tutorial/templates/desktop/engine-support.mjs', [
+    ['    else { try { ok = validate(feature.wasm) === true; } catch { ok = false; } }', '    else ok = true;', 'only exnref is reported missing'],
+  ]],
+  ['scripts/test/desktop-engine.test.mjs', 'no WebAssembly (Lockdown Mode) and no HTTPS get their own words', 'docs/tutorial/templates/desktop/engine-support.mjs', [
+    ["  if (typeof validate !== 'function') missing.push({ id: 'webassembly', name: 'WebAssembly', why: 'every program here is WebAssembly' });", '', 'no WebAssembly is named as such'],
+  ]],
+  ['scripts/test/turn-seats.test.mjs', "a side's holder saves its move; the other holder and a watcher cannot", 'docs/tutorial/templates/desktop/turn-seats.mjs', [
+    ["      if (slot < 0 || w.seats[slot]?.author !== author) return 'wm:not_your_seat';", "      if (slot < 0) return 'wm:not_your_seat';",
+      'Black may not move for White'],
+  ]],
+  ['scripts/test/turn-seats.test.mjs', 'either holder asks the engine, changes the settings or starts a new game; a watcher does none', 'docs/tutorial/templates/desktop/turn-seats.mjs', [
+    ["    } else if (!seated) return 'wm:not_seated';", '    }', 'e:e2e4:20000:16 by a watcher'],
+  ]],
+  ['scripts/test/turn-seats.test.mjs', 'a seat whose holder saved nothing for ten minutes is free to take; a busy one is not', 'docs/tutorial/templates/desktop/turn-seats.mjs', [
+    ['  if (!holder || (holder.activeMs ?? 0) + idleMs >= at) return w;', '  if (!holder) return w;', 'ten minutes exactly is not yet idle'],
+    ['s && s.author === author ? { ...s, activeMs: at } : s', 's', "a save marks its author's seat active"],
+  ]],
+  // UX3: live presence, the tour, process windows and recordings of shared games
+  [presenceTest, 'the room keeps each viewer\'s newest state, drops late and malformed frames, and forgets the silent', presence, [
+    ['if (held && read.n <= held.n) return false;', '', 'an older frame arriving late changes nothing'],
+    ['if (!read || read.tab === selfTab) return false;', 'if (!read) return false;', 'this tab\'s own frames are ignored'],
+  ]],
+  [presenceTest, 'two tabs see each other\'s pointer and typing, throttled, and nothing is sent while alone', presence, [
+    ['    if (!viewers()) return; // Nobody else here: keep the state for when someone comes\n', '', 'alone: the state is kept, not sent'],
+  ]],
+  ['scripts/test/desktop-tour.test.mjs', 'the built-in steps come in order and only when their app is here and the visitor can write', 'docs/tutorial/templates/desktop/tour.mjs', [
+    ['.filter(step => { try { return !step.available || Boolean(step.available(ctx)); } catch { return false; } })', '.filter(() => true)', 'a reader without apps is only invited'],
+  ]],
+  ['scripts/test/observed-window.test.mjs', 'a process window nobody shows is not mounted; it mounts on first show with the latest window', 'docs/tutorial/templates/desktop/observed-window.mjs', [
+    ['    runCommand(...args) { return ensure()?.runCommand?.(...args); },\n', '', 'shell.runCommand is not a function'],
+  ]],
+  // A recording is never live, is always titled as one, and plays only what the match sealed
+  [recordingTest, 'a recording plays the frames the players saw, tick for tick, and every sealed digest matches', recording, [
+    ['    live: false,\n  });\n}', '    live: value.live === true,\n  });\n}', 'a file that claims to be live is still a recording'],
+    ['  return `Recording · ${recording.appTitle}', '  return `${recording.appTitle}', 'its title always says Recording'],
+  ]],
+  [recordingTest, 'an altered recording is caught: changed inputs differ from the sealed digests, a changed start is refused', recording, [
+    ['        if (expected.get(t) !== got) { mismatch', '        if (false) { mismatch', 'caught at the end of the altered segment'],
+    ['    if (recording.base.digest && engine.stateDigest() !== recording.base.digest) {', '    if (false) {', 'a start that is not the state its digest names is refused'],
+  ]],
+  [recordingTest, 'a match saved from the log (inline segments, a compacted tape file, the players\' marks) plays as it was played', recordingTape, [
+    ['  const until = Math.min(sim.sealed * S, sim.split ?? Infinity);', '  const until = sim.sealed * S;', 'the recording stops where the replicas disagree'],
+    ['    at.set(tick, at.has(tick) && at.get(tick) !== digest ? null : digest);', '    at.set(tick, digest);', 'a disputed digest is not kept'],
+  ]],
+];
+export const inputs = ['docs/tutorial/templates/desktop', 'docs/tutorial/shared/helpers'];
+const EXPECTED = 37;
+
+const escape = text => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+
+if (import.meta.main) {
+  const root = resolve(import.meta.dirname, '..');
+  const cwd = mkdtempSync(join(root, '.desktop-mutations-'));
+  let killed = 0;
+  try {
+    for (const path of new Set([...inputs, ...sites.map(([file]) => file)])) cpSync(join(root, path), join(cwd, path), { recursive: true });
+    const run = (file, name) => spawnSync(process.execPath, ['--test', '--test-reporter=spec', `--test-name-pattern=^${escape(name)}$`, file],
+      { cwd, encoding: 'utf8', timeout: 120_000 });
+    for (const [file, name, path, mutations] of sites) {
+      const target = join(cwd, path);
+      const source = readFileSync(target, 'utf8');
+      const clean = run(file, name);
+      assert.equal(clean.status, 0, 'Baseline failed: ' + name + '\n' + clean.stdout + clean.stderr);
+      assert.match(clean.stdout, /pass 1\b/u, 'Baseline ran no test: ' + name);
+      for (const [from, to, witness] of mutations) {
+        assert.ok(from !== to && source.split(from).length === 2, 'Missing or ambiguous mutation ' + from);
+        writeFileSync(target, source.replace(from, () => to));
+        const result = run(file, name);
+        writeFileSync(target, source);
+        assert.ok(result.status !== 0 && /fail 1\b/u.test(result.stdout) && result.stdout.includes(witness),
+          'Survived or failed for the wrong reason: ' + from + '\n' + result.stdout.slice(-2000));
+        console.log('Detected', ++killed, path, '→', witness);
+      }
+    }
+    assert.equal(killed, EXPECTED, 'Review the expected mutation count');
+  } finally {
+    rmSync(cwd, { force: true, recursive: true });
+  }
+}

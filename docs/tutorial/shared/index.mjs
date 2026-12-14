@@ -29,21 +29,11 @@ export { createLocalLlmServer } from './helpers/local-llm-server.mjs';
 export {
   installNpmPackage,
   installNpmFromManifest,
-  installPypiPackage,
-  installPypiFromRequirements,
   installCargoCrate,
   installCargoFromManifest,
   cratesIndexPath,
   parseTar,
   parseZip,
-  REGISTRY_CATALOG,
-  verifyRelease,
-  packageTrust,
-  searchRegistryPackages,
-  getRegistryPackageInfo,
-  readEnvReleaseTrust,
-  exportNixpkgsPort,
-  installRegistryPackage,
 } from './helpers/pkg-registry.mjs';
 export {
   PROVISIONAL_SIGNAL_FORMAT,
@@ -56,7 +46,6 @@ export {
 } from './helpers/provisional-proc.mjs';
 export { createCanvasAppView, drawDisplayList } from './helpers/canvas-view.mjs';
 export { createVfsBridge } from './helpers/vfs-bridge.mjs';
-export { mountRoomChat } from './helpers/room-chat.mjs';
 export {
   DERIVATION_FORMAT,
   BUILD_RECEIPT_FORMAT,

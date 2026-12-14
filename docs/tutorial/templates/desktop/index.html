@@ -2,95 +2,66 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content" />
   <meta name="theme-color" content="#165c43" />
   <link rel="icon" type="image/png" sizes="192x192" href="./chronolog-icon.png" />
   <link rel="apple-touch-icon" href="./chronolog-icon.png" />
+  <!-- Added to the Home Screen, the Desktop opens on its own, without the browser's bars. -->
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="Chronolog OS" />
   <title>Chronolog OS · A shared UNIX sandbox for coding agents</title>
   <style>
     :root {
       color-scheme: light;
-      /* Tendriller editorial palette (light default) */
-      --paper: #f7f3e8;
-      --paper-2: #efe9d8;
-      --surface: #fffdf8;
-      --surface-2: #f4efe2;
-      --ink: #17251f;
-      --muted: #4e6258;
-      --faint: #586d62;
-      --line: #ded7c5;
-      --line-strong: #c9c0a9;
+      /* Neutrals, type and status come from the kit's --ds-* tokens (adoptTokens in page.mjs), which
+         follow data-theme; the Chronolog OS brand colours (greens, amber, wallpapers) stay its own. */
+      --paper: var(--ds-paper);
+      --paper-2: var(--ds-surface-2);
+      --surface: var(--ds-surface);
+      --surface-2: var(--ds-surface-2);
+      --ink: var(--ds-ink);
+      --muted: var(--ds-muted);
+      --faint: var(--ds-faint);
+      --line: var(--ds-line);
+      --line-strong: var(--ds-line-strong);
       --green: #165c43;
       --green-2: #1f7a58;
       --green-soft: rgba(22, 92, 67, .1);
       --orange: #ad431e;
       --orange-hover: #c84e23;
       --amber: #f3b544;
-      --stage: linear-gradient(145deg, #fffdf6 0%, #f5efe0 52%, #e6f2ea 100%);
-      --stage-border: #d8cfb9;
-      --stage-glow-1: rgba(243, 181, 68, .22);
-      --stage-glow-2: rgba(223, 95, 50, .14);
-      --stage-glow-3: rgba(22, 92, 67, .16);
+      --stage: linear-gradient(145deg, var(--ds-surface) 0%, var(--ds-paper) 55%, color-mix(in srgb, var(--green) 9%, var(--ds-paper)) 100%);
+      --stage-border: var(--ds-line);
+      --stage-glow-1: rgba(243, 181, 68, .18);
+      --stage-glow-2: rgba(223, 95, 50, .1);
+      --stage-glow-3: rgba(22, 92, 67, .14);
 
       /* Shared by the page, workspace, dialogs and the Tendriller dock. */
       --tendril-bg:var(--paper); --tendril-ink:var(--ink);
-      --deck-bg:#e9eee7; --deck-surface:#fffdf7; --deck-surface-2:#f3f5ef;
-      --deck-ink:#163828; --deck-muted:#466454; --deck-subtle:#4c695c;
-      --deck-line:#d4dfd5; --deck-line-strong:#afc8b7; --deck-hover:#dcece1;
-      --mint:#146344; --mint-soft:#d9efe1; --on-mint:#fff;
-      --accent:#914309; --accent-ink:#fff; --accent-soft:#faeace;
-      --cyan:#03649a; --cyan-soft:#dceef8; --coral:#ac3e16;
-      --ok:#146344; --warn:#ac2146; --violet:#68439b; --aqua:#006c76;
-      --on-accent:var(--accent-ink);
-      --scrim:#233b3252;
-      --panel-shadow:0 12px 30px -14px #334a362e;
-      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      --sans: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      /* --deck-*, --mint, --accent, --cyan, --ok, --warn, --violet and the kit's --ds-* colours, shape and type
+         are aliases of the Desktop's --os-* tokens (os-design block below, generated and contrast-tested by
+         desktop-design.mjs), so kit components in a window and the Desktop chrome share one palette. */
+      --coral:#ac3e16; --aqua:#006c76;
+      --scrim:var(--ds-backdrop);
+      --panel-shadow:var(--ds-shadow);
+      --mono: var(--ds-mono);
+      --sans: var(--ds-font);
     }
 
     :root[data-theme=dark] {
-      --deck-bg: #0b1310;
-      --deck-surface: #111c17;
-      --deck-surface-2: #17251f;
-      --deck-hover: #1f3129;
-      --deck-ink: #f3efe4;
-      --deck-muted: #9eb5aa;
-      --deck-subtle: #91aa9e;
-      --deck-line: rgba(110, 211, 159, .14);
-      --deck-line-strong: rgba(110, 211, 159, .26);
-      --mint: #6ed39f;
-      --mint-soft: rgba(110, 211, 159, .14);
-      --cyan: #38bdf8;
-      --cyan-soft: rgba(56, 189, 248, .13);
-      --accent: #f3b544;
-      --accent-ink: #0c1410;
-      --accent-soft: rgba(243, 181, 68, .15);
+      color-scheme:dark;
       --coral: #f07b4d;
-      --ok: #6ed39f;
-      --warn: #fb7185;
-
-      color-scheme:dark; --on-mint:#071911; --violet:#c4b5fd; --aqua:#6ad9e8;
-      --scrim:#06130ecc;
-      --panel-shadow:0 24px 50px -18px #060f0b85;
-      --paper: #0e1612;
-      --paper-2: #141f1a;
-      --surface: #17241e;
-      --surface-2: #1d2d26;
-      --ink: #f3efe4;
-      --muted: #a5bab0;
-      --faint: #7d9589;
-      --line: #253830;
-      --line-strong: #354d42;
+      --aqua:#6ad9e8;
       --green: #6ed39f;
       --green-2: #82dead;
       --green-soft: rgba(110, 211, 159, .14);
       --orange: #f07b4d;
       --orange-hover: #f58f67;
-      --stage: radial-gradient(65% 85% at 22% 40%, #3d2e18 0%, #1d2920 50%, #0f1c17 100%);
-      --stage-border: rgba(255, 244, 218, .12);
-      --stage-glow-1: rgba(243, 181, 68, .20);
-      --stage-glow-2: rgba(240, 123, 77, .16);
-      --stage-glow-3: rgba(110, 211, 159, .16);
+      --stage: radial-gradient(65% 85% at 22% 40%, color-mix(in srgb, #f3b544 14%, var(--ds-paper)) 0%, var(--ds-surface) 50%, var(--ds-paper) 100%);
+      --stage-glow-1: rgba(243, 181, 68, .16);
+      --stage-glow-2: rgba(240, 123, 77, .12);
+      --stage-glow-3: rgba(110, 211, 159, .12);
     }
 
     * { box-sizing: border-box; }
@@ -173,19 +144,6 @@
     }
     .btn-hero-sec:hover:not(:disabled) { border-color: var(--green); background: var(--surface); }
 
-    /* Compact 3-pillar story strip */
-    .story-strip {
-      display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: 1rem; margin: 1.15rem 0 1.8rem;
-    }
-    .story-item {
-      padding: 1rem 1.2rem; border-radius: 15px;
-      background: var(--surface); border: 1px solid var(--line);
-      display: flex; flex-direction: column; gap: .3rem;
-    }
-    .story-num { font: 700 10.5px/1 var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--orange); }
-    .story-item strong { font-size: .95rem; font-weight: 740; letter-spacing: -.015em; color: var(--ink); }
-    .story-item span { font-size: .86rem; line-height: 1.48; color: var(--muted); }
     .inline-anchor {
       color: var(--green); font-weight: 650; text-decoration: underline;
       text-decoration-color: color-mix(in srgb, var(--green) 42%, transparent);
@@ -314,8 +272,6 @@
       border-color: rgba(251, 113, 133, .42) !important;
       color: var(--warn) !important;
     }
-    .md-split { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; flex: 1; min-height: 0; overflow: hidden; }
-    @media (max-width: 720px) { .md-split { grid-template-columns: 1fr; grid-template-rows: 1fr 1fr; } }
 
     /* Shell quick-command starter bar */
     .shell-quickbar {
@@ -451,6 +407,9 @@
 
     /* Views, Agent Studio, Editor, Procs */
     .pane-pad { padding: .75rem; display: grid; gap: .55rem; height: 100%; overflow: auto; align-content: start; }
+    .observed-preview { margin: 0; display: grid; gap: .25rem; }
+    .observed-preview img { max-width: min(100%, 384px); height: auto; border-radius: 6px; border: 1px solid var(--line, #8884); }
+    .observed-preview figcaption { font-size: .8rem; opacity: .75; }
     .process-draft { position:absolute;right:.6rem;top:.45rem;z-index:3 }
     .process-draft[hidden] { display:none }
     .pane-row { display: flex; gap: .45rem; align-items: center; flex-wrap: wrap; }
@@ -460,9 +419,7 @@
     .proc-table th, .proc-table td { text-align: left; padding: .35rem .45rem; border-bottom: 1px solid var(--deck-line); }
     .proc-table th { color: var(--deck-muted); font-weight: 600; }
 
-    .studio-wrap { display: grid; grid-template-rows: auto 1fr; height: 100%; min-height: 0; }
     .connect-pane { padding: .75rem; overflow: auto; height: 100%; }
-    .studio-pane { padding: .75rem; display: flex; flex-direction: column; gap: .6rem; overflow: auto; min-height: 0; }
     .connect-intro strong { display: block; font-size: .92rem; color: var(--deck-ink); margin-bottom: .18rem; }
     .connect-intro p { margin: 0; font-size: 12.2px; color: var(--deck-muted); line-height: 1.45; }
     .connect-grid { display: flex; flex-direction: column; gap: .65rem; }
@@ -615,7 +572,6 @@
     @media (max-width: 960px) {
       .tour-hero { grid-template-columns: minmax(0,1fr); }
       .brand-art { grid-row:1; max-width:380px; }
-      .story-strip { grid-template-columns: 1fr; }
     }
     @media (max-width: 860px) {
       .page-wrap { padding: .85rem .8rem 0; }
@@ -632,7 +588,7 @@
       text-align: left; box-shadow: inset 0 1px 0 #fff8; margin-top: 1rem;
     }
     .history-invite .sample-actions { display:flex; flex-wrap:wrap; gap:.45rem; margin-top:.65rem; }
-    .sample-actions button { padding:.44rem .75rem; background:#fffaf0; color:#174e38; border-radius:8px; border:1px solid #a9c5b2; font-size:.84rem; font-weight:650; }
+    .sample-actions button { padding:.44rem .75rem; background:var(--ds-surface); color:#174e38; border-radius:8px; border:1px solid #a9c5b2; font-size:.84rem; font-weight:650; }
     .sample-actions #watch-history { background:#15543d; border-color:#15543d; color:white; }
     .sample-actions button:hover { filter:brightness(1.09); }
     .local-main { display:flex; flex:1; min-height:0; position:relative; }
@@ -723,6 +679,18 @@
     .portable-view small {color:var(--accent);padding:0 12px;}
     #room-packages .saved-app-row {width:100%}
     #room-packages .saved-app-row button {width:auto;display:block;}
+    /* Puzzles: a picker that opens the chosen game in its place */
+    .puzzle-picker { height: 100%; overflow: auto; padding: 12px 14px 16px; display: grid; align-content: start; gap: 10px; }
+    .puzzle-picker input[type=search] { width: 100%; max-width: 24rem; height: 36px; padding: 0 12px; background: var(--deck-surface); border: 1px solid var(--deck-line-strong); color: var(--deck-ink); }
+    .puzzle-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 13rem), 1fr)); gap: 8px; }
+    .puzzle-grid > button { display: grid; gap: 3px; align-content: start; text-align: left; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--deck-line); background: var(--deck-surface); color: var(--deck-ink); }
+    .puzzle-grid > button:hover, .puzzle-grid > button:focus-visible { border-color: var(--mint); background: var(--hover); }
+    .puzzle-grid > button[hidden] { display: none; }
+    .puzzle-grid strong { font: 600 14px var(--sans); }
+    .puzzle-grid small { font-size: 12px; font-weight: 400; line-height: 1.4; color: var(--deck-muted); }
+    .puzzle-picker[aria-busy=true] .puzzle-grid { opacity: .6; pointer-events: none; }
+    .puzzle-note { margin: 0; font-size: 12px; color: var(--deck-muted); }
+    .puzzle-note:empty { display: none; }
     #room-packages .saved-app-row button:first-child {min-width:0;white-space:normal;overflow-wrap:anywhere}
     #room-packages small {margin-top:3px}
     .sim-view { display:flex; flex:1; min-height:0; flex-direction:column; background:var(--deck-bg); color:var(--deck-ink); font:12px/1.5 var(--mono); }
@@ -741,6 +709,44 @@
     .sim-view .sim-readout {color:var(--mint);justify-content:space-between}
     .sim-view .sim-help {font-size:11px;color:var(--deck-muted);border-top:1px solid var(--deck-line-strong);}
     .sim-view [hidden] {display:none!important}
+    .sim-view .sim-tools,.sim-view .sim-timeline {display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:4px 12px;}
+    .sim-view .sim-tool-list {display:flex;gap:4px;margin-right:auto;}
+    .sim-view [data-tool][aria-pressed=true] {background:var(--mint);color:var(--on-mint);}
+    .sim-view .sim-live[data-input=on] {cursor:crosshair;touch-action:none;}
+    .sim-view .sim-timeline input {flex:1;min-width:12ch;}
+    .sim-view .sim-thumbs {display:flex;gap:4px;overflow-x:auto;width:100%;}
+    .sim-view .sim-thumb {padding:0;width:64px;height:44px;flex:none;}
+    /* sim-lobby:begin (UX5: seats, ready, watching, connection readout, stamp preview, feed, touch controls) */
+    .sim-view .sim-lobby {display:flex;flex-wrap:wrap;align-items:center;gap:var(--os-space-2);padding:var(--os-space-1) var(--os-space-3);}
+    .sim-view .sim-seats {display:flex;flex-wrap:wrap;gap:var(--os-space-2);margin:0;padding:0;list-style:none;}
+    .sim-view .sim-seat {display:flex;align-items:center;gap:var(--os-space-1);padding:2px var(--os-space-1) 2px var(--os-space-2);
+      border:1px solid var(--os-line-strong);border-left:6px solid var(--seat);border-radius:var(--os-r-sm);background:var(--os-surface-2);color:var(--os-ink);}
+    .sim-view .sim-seat[data-state=free] .sim-seat-who {color:var(--os-muted);}
+    .sim-view .sim-seat[data-state=mine] {box-shadow:0 0 0 2px var(--seat);}
+    .sim-view .sim-seat.offered {outline:2px dashed var(--os-focus);outline-offset:2px;}
+    .sim-view .sim-seat-who {max-width:16ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+    .sim-view .sim-offer {color:var(--os-info);font-weight:var(--os-weight-medium);}
+    .sim-view .sim-invite {display:flex;margin:0;flex-wrap:wrap;align-items:center;gap:var(--os-space-2);flex-basis:100%;font-weight:var(--os-weight-medium);color:var(--os-ink);}
+    .sim-view .sim-invite[hidden] {display:none;}
+    .sim-view .sim-board-by {color:var(--os-muted);}
+    .sim-view .sim-scene {position:relative;}
+    .sim-view .sim-ghost {pointer-events:none;opacity:.55;}
+    .sim-view .sim-watching {align-self:start;justify-self:end;margin:var(--os-space-2);padding:2px var(--os-space-2);border-radius:var(--os-r-pill);
+      background:var(--os-info-soft);color:var(--os-ink);font-weight:var(--os-weight-medium);pointer-events:none;}
+    .sim-view .sim-net {display:flex;align-items:center;gap:var(--os-space-2);padding:0 var(--os-space-3) var(--os-space-1);color:var(--os-muted);font-size:var(--os-text-xs);}
+    .sim-view .sim-net-dot {width:8px;height:8px;border-radius:50%;background:var(--os-muted);flex:none;}
+    .sim-view .sim-net[data-level=good] .sim-net-dot {background:var(--os-ok);}
+    .sim-view .sim-net[data-level=fair] .sim-net-dot {background:var(--os-warn);}
+    .sim-view .sim-net[data-level=poor] .sim-net-dot {background:var(--os-danger);}
+    .sim-view .sim-feed {display:flex;flex-wrap:wrap;gap:var(--os-space-1) var(--os-space-3);margin:0;padding:0 var(--os-space-3) var(--os-space-1);list-style:none;font-size:var(--os-text-xs);color:var(--os-ink);}
+    .sim-view .sim-feed li {border-left:3px solid var(--seat);padding-left:var(--os-space-1);}
+    .sim-view .sim-touch {display:flex;align-self:end;justify-content:space-between;width:100%;padding:var(--os-space-3);pointer-events:none;}
+    .sim-view .sim-stick {width:112px;height:112px;border-radius:50%;background:var(--os-glass);border:1px solid var(--os-line-strong);display:grid;place-items:center;touch-action:none;pointer-events:auto;}
+    .sim-view .sim-stick span {width:44px;height:44px;border-radius:50%;background:var(--os-accent);opacity:.8;}
+    .sim-view .sim-touch-buttons {display:grid;grid-template-columns:repeat(2,56px);gap:var(--os-space-2);align-content:end;pointer-events:auto;}
+    .sim-view .sim-touch-buttons button {min-height:48px;touch-action:none;user-select:none;-webkit-user-select:none;}
+    @media (prefers-reduced-motion: no-preference) { .sim-view .sim-stick span {transition:transform var(--os-motion-fast) var(--os-motion-ease);} }
+    /* sim-lobby:end */
     #rebase-help {display:block;line-height:1.35;color:var(--deck-subtle);font-size:.76rem}
     @container (width < 535px) {
       .local-history { padding:5px; gap:3px; flex-wrap:wrap; }
@@ -753,7 +759,30 @@
     [data-theme=dark] .history-invite small {color:#b4d2bf}
     [data-theme=dark] .sample-actions button {color:#daf6e7;background:#193627;border-color:#4b8668}
     [data-theme=dark] .sample-actions #watch-history {background:#94e9b6;color:#10271d}
-    .gui-showcase {margin:16px 0;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px}
+    .gui-showcase {margin:16px 0;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+    .gui-showcase button[hidden] {display:none}
+    .scene-grid {margin:12px 0 18px;display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,15rem),1fr));gap:10px}
+    .scene-grid button {display:grid;grid-template-columns:auto 1fr;column-gap:10px;row-gap:3px;align-content:start;padding:12px;text-align:left;background:var(--surface);border:1px solid var(--line);border-radius:14px;color:var(--ink);font:inherit;cursor:pointer}
+    .scene-grid button[hidden] {display:none}
+    .scene-grid button:hover, .scene-grid button:focus-visible {border-color:var(--accent);box-shadow:0 6px 16px #1329421c}
+    .scene-grid button[aria-busy=true] {opacity:.65;cursor:progress}
+    .scene-grid .app-icon {grid-row:span 2;width:34px;height:34px}
+    .scene-grid strong {font-size:14px}
+    .scene-grid small {font-size:12.5px;line-height:1.4;color:var(--muted)}
+    .scene-grid .scene-headline {grid-column:1/-1;border-color:var(--accent);padding:16px}
+    .scene-grid .scene-headline strong {font-size:17px}
+    .scene-grid .scene-headline small {font-size:13.5px;color:var(--ink)}
+    .scene-grid .scene-headline .app-icon {width:44px;height:44px}
+    .invite-dialog {width:min(26rem,calc(100vw - 32px));padding:18px;border:1px solid var(--deck-line-strong);border-radius:14px;background:var(--deck-surface);color:var(--deck-ink);font:13px/1.45 var(--sans)}
+    .invite-dialog::backdrop {background:#0b142080}
+    .invite-dialog h2 {margin:0 0 6px;font-size:15px}
+    .invite-note {margin:0 0 10px;color:var(--deck-muted)}
+    .invite-row {display:flex;gap:6px}
+    .invite-row input {flex:1;min-width:0;height:34px;padding:0 10px;border:1px solid var(--deck-line-strong);border-radius:8px;background:var(--deck-bg);color:var(--deck-ink);font:12px var(--mono)}
+    .invite-qr {display:grid;justify-items:center;gap:6px;margin:14px 0 4px;color:var(--deck-muted);font-size:12px}
+    .invite-qr svg {background:#fff;padding:8px;border-radius:8px}
+    .invite-qr:empty {display:none}
+    .invite-actions {display:flex;justify-content:flex-end;margin-top:12px}
     .gui-showcase button {display:grid;gap:4px;padding:8px;text-align:left;background:var(--surface);border:1px solid var(--line);border-radius:14px;color:var(--ink);font:inherit;cursor:pointer}
     .gui-showcase button:hover {border-color:var(--accent);box-shadow:0 6px 16px #1329421c}
     .gui-showcase svg {width:100%;height:auto;border-radius:8px;margin-bottom:4px}
@@ -774,19 +803,16 @@
       --tendril-utility-inset-bottom: 0px; --tendril-utility-inset-right: 0px; --tray-reserve: 124px;
       --wallpaper: url(./wallpaper-light.webp);
       --wall-color: #cfe3d8;
-      --glass: color-mix(in srgb, var(--deck-surface) 70%, transparent);
+      --glass: color-mix(in srgb, var(--deck-surface) 88%, transparent); /* text stays 4.5:1 over any wallpaper (desktop-design.test.mjs) */
       --glass-strong: color-mix(in srgb, var(--deck-surface) 88%, transparent);
       --glass-line: color-mix(in srgb, var(--deck-ink) 13%, transparent);
-      --hover: color-mix(in srgb, var(--deck-ink) 8%, transparent);
-      --press: color-mix(in srgb, var(--deck-ink) 13%, transparent);
-      --win-shadow: 0 24px 54px -22px rgba(9, 34, 25, .5), 0 6px 16px -8px rgba(9, 34, 25, .28);
-      --pop-shadow: 0 28px 70px -20px rgba(9, 34, 25, .5), 0 0 0 1px var(--glass-line);
+      --hover: var(--os-hover); --press: var(--os-press);
+      --win-shadow: var(--os-shadow-md);
+      --pop-shadow: var(--os-shadow-lg), 0 0 0 1px var(--glass-line);
     }
     :root[data-theme=dark] {
       --wallpaper: url(./wallpaper-dark.webp);
       --wall-color: #0b1712;
-      --win-shadow: 0 28px 64px -22px rgba(0, 0, 0, .8), 0 6px 18px -8px rgba(0, 0, 0, .55);
-      --pop-shadow: 0 30px 80px -20px rgba(0, 0, 0, .8), 0 0 0 1px var(--glass-line);
     }
     html, body { height: 100%; overflow: hidden; }
     #computer-section { position: fixed; inset: 0; }
@@ -1091,10 +1117,6 @@
     .dock-grid .app-name { max-width: 100%; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
     .app-badge { position: absolute; top: 4px; right: 14px; padding: 1px 6px; border-radius: 99px; background: var(--coral); color: #fff; font: 700 10px/1.4 var(--sans); }
     .app-badge:empty, .app-badge:is(:not(:empty)):where([data-quiet]) { display: none; }
-    .drawer-sub { margin: 4px 4px 0; }
-    .drawer-sub > summary { cursor: pointer; padding: 8px 8px; border-radius: 10px; font: 600 12.5px var(--sans); color: var(--deck-ink); }
-    .drawer-sub > summary:hover { background: var(--hover); }
-    .drawer-sub .dock-grid { margin-top: 4px; }
     #room-packages { display: flex; flex-direction: column; gap: 4px; margin: 0 4px; }
     #package-note, .drawer-empty { margin: 4px 8px; font-size: 12px; line-height: 1.45; color: var(--deck-muted); }
     .cat-actions:has(> :not([hidden])) { margin: 4px; }
@@ -1139,6 +1161,405 @@
       #status { max-width: none; }
     }
   </style>
+  <style id="os-design">
+/* os-design:begin (generated by desktop-design.mjs tokenCss) */
+:root, :root[data-theme=light] {
+  --os-space-1: 4px;
+  --os-space-2: 8px;
+  --os-space-3: 12px;
+  --os-space-4: 16px;
+  --os-space-5: 24px;
+  --os-space-6: 32px;
+  --os-r-xs: 6px;
+  --os-r-sm: 8px;
+  --os-r-md: 12px;
+  --os-r-lg: 18px;
+  --os-r-pill: 999px;
+  --os-text-xs: 11px;
+  --os-text-sm: 12.5px;
+  --os-text-md: 13.5px;
+  --os-text-base: 15px;
+  --os-text-lg: 17px;
+  --os-text-xl: 20px;
+  --os-text-2xl: 26px;
+  --os-weight-regular: 450;
+  --os-weight-medium: 560;
+  --os-weight-strong: 650;
+  --os-weight-heavy: 720;
+  --os-font-sans: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --os-font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --os-motion-fast: 120ms;
+  --os-motion-base: 200ms;
+  --os-motion-slow: 320ms;
+  --os-motion-ease: cubic-bezier(.2, .8, .2, 1);
+  --os-motion-ease-in: cubic-bezier(.4, 0, 1, 1);
+  --os-z-drawer: 70;
+  --os-z-bar: 80;
+  --os-z-dialog: 9000;
+  --os-z-toast: 9500;
+  --os-wall: #e9eee7;
+  --os-paper: #f7f3e8;
+  --os-surface: #fffdf7;
+  --os-surface-2: #f3f5ef;
+  --os-surface-3: #dcece1;
+  --os-ink: #163828;
+  --os-muted: #466454;
+  --os-faint: #4c695c;
+  --os-accent: #146344;
+  --os-on-accent: #ffffff;
+  --os-shared: #914309;
+  --os-on-shared: #ffffff;
+  --os-ok: #146344;
+  --os-warn: #8a520e;
+  --os-danger: #ac2146;
+  --os-info: #03649a;
+  --os-violet: #68439b;
+  --os-focus: #146344;
+  --os-accent-soft: #d9efe1;
+  --os-shared-soft: #faeace;
+  --os-info-soft: #dceef8;
+  --os-line: #d4dfd5;
+  --os-line-strong: #afc8b7;
+  --os-ok-soft: #e3ebe2;
+  --os-warn-soft: #f1e8db;
+  --os-danger-soft: #f5e3e2;
+  --os-violet-soft: #ede7ec;
+  --os-shadow-sm: 0 1px 2px rgba(9, 34, 25, .12);
+  --os-shadow-md: 0 24px 54px -22px rgba(9, 34, 25, .5), 0 6px 16px -8px rgba(9, 34, 25, .28);
+  --os-shadow-lg: 0 28px 70px -20px rgba(9, 34, 25, .5);
+  --os-glass: color-mix(in srgb, var(--os-surface) 70%, transparent);
+  --os-glass-strong: color-mix(in srgb, var(--os-surface) 88%, transparent);
+  --os-hover: color-mix(in srgb, var(--os-ink) 8%, transparent);
+  --os-press: color-mix(in srgb, var(--os-ink) 13%, transparent);
+  --os-ring: 0 0 0 2px var(--os-surface), 0 0 0 4px var(--os-focus);
+  --deck-bg: var(--os-wall);
+  --deck-surface: var(--os-surface);
+  --deck-surface-2: var(--os-surface-2);
+  --deck-hover: var(--os-surface-3);
+  --deck-ink: var(--os-ink);
+  --deck-muted: var(--os-muted);
+  --deck-subtle: var(--os-faint);
+  --deck-line: var(--os-line);
+  --deck-line-strong: var(--os-line-strong);
+  --mint: var(--os-accent);
+  --mint-soft: var(--os-accent-soft);
+  --on-mint: var(--os-on-accent);
+  --accent: var(--os-shared);
+  --accent-ink: var(--os-on-shared);
+  --on-accent: var(--os-on-shared);
+  --accent-soft: var(--os-shared-soft);
+  --cyan: var(--os-info);
+  --cyan-soft: var(--os-info-soft);
+  --ok: var(--os-ok);
+  --warn: var(--os-danger);
+  --violet: var(--os-violet);
+  --ds-paper: var(--os-paper);
+  --ds-surface: var(--os-surface);
+  --ds-surface-2: var(--os-surface-2);
+  --ds-surface-3: var(--os-surface-3);
+  --ds-ink: var(--os-ink);
+  --ds-muted: var(--os-muted);
+  --ds-faint: var(--os-faint);
+  --ds-line: var(--os-line);
+  --ds-line-strong: var(--os-line-strong);
+  --ds-accent: var(--os-accent);
+  --ds-on-accent: var(--os-on-accent);
+  --ds-ok: var(--os-ok);
+  --ds-ok-soft: var(--os-ok-soft);
+  --ds-warn: var(--os-warn);
+  --ds-warn-soft: var(--os-warn-soft);
+  --ds-danger: var(--os-danger);
+  --ds-danger-soft: var(--os-danger-soft);
+  --ds-info: var(--os-info);
+  --ds-info-soft: var(--os-info-soft);
+  --ds-accent-soft: var(--os-accent-soft);
+  --ds-accent-ink: var(--os-accent);
+  --ds-r-xs: var(--os-r-xs);
+  --ds-r-sm: var(--os-r-sm);
+  --ds-r: var(--os-r-md);
+  --ds-r-lg: var(--os-r-lg);
+  --ds-font: var(--os-font-sans);
+  --ds-mono: var(--os-font-mono);
+  --ds-ease: var(--os-motion-ease);
+  --ds-shadow-sm: var(--os-shadow-sm);
+  --ds-shadow: var(--os-shadow-md);
+  --ds-shadow-lg: var(--os-shadow-lg);
+  --ds-glass: var(--os-glass-strong);
+}
+:root[data-theme=dark] {
+  color-scheme: dark;
+  --os-wall: #0b1310;
+  --os-paper: #0e1612;
+  --os-surface: #111c17;
+  --os-surface-2: #17251f;
+  --os-surface-3: #1f3129;
+  --os-ink: #f3efe4;
+  --os-muted: #9eb5aa;
+  --os-faint: #91aa9e;
+  --os-accent: #6ed39f;
+  --os-on-accent: #071911;
+  --os-shared: #f3b544;
+  --os-on-shared: #0c1410;
+  --os-ok: #6ed39f;
+  --os-warn: #f2b866;
+  --os-danger: #fb7185;
+  --os-info: #38bdf8;
+  --os-violet: #c4b5fd;
+  --os-focus: #6ed39f;
+  --os-accent-soft: #20392d;
+  --os-shared-soft: #35341e;
+  --os-ok-soft: #20392d;
+  --os-warn-soft: #353524;
+  --os-danger-soft: #362a29;
+  --os-info-soft: #17363b;
+  --os-violet-soft: #2e343c;
+  --os-line: #1e362a;
+  --os-line-strong: #294c3a;
+  --os-shadow-sm: 0 1px 2px rgba(0, 0, 0, .4);
+  --os-shadow-md: 0 28px 64px -22px rgba(0, 0, 0, .8), 0 6px 18px -8px rgba(0, 0, 0, .55);
+  --os-shadow-lg: 0 30px 80px -20px rgba(0, 0, 0, .8);
+  --deck-bg: var(--os-wall);
+  --deck-surface: var(--os-surface);
+  --deck-surface-2: var(--os-surface-2);
+  --deck-hover: var(--os-surface-3);
+  --deck-ink: var(--os-ink);
+  --deck-muted: var(--os-muted);
+  --deck-subtle: var(--os-faint);
+  --deck-line: var(--os-line);
+  --deck-line-strong: var(--os-line-strong);
+  --mint: var(--os-accent);
+  --mint-soft: var(--os-accent-soft);
+  --on-mint: var(--os-on-accent);
+  --accent: var(--os-shared);
+  --accent-ink: var(--os-on-shared);
+  --on-accent: var(--os-on-shared);
+  --accent-soft: var(--os-shared-soft);
+  --cyan: var(--os-info);
+  --cyan-soft: var(--os-info-soft);
+  --ok: var(--os-ok);
+  --warn: var(--os-danger);
+  --violet: var(--os-violet);
+  --ds-paper: var(--os-paper);
+  --ds-surface: var(--os-surface);
+  --ds-surface-2: var(--os-surface-2);
+  --ds-surface-3: var(--os-surface-3);
+  --ds-ink: var(--os-ink);
+  --ds-muted: var(--os-muted);
+  --ds-faint: var(--os-faint);
+  --ds-line: var(--os-line);
+  --ds-line-strong: var(--os-line-strong);
+  --ds-accent: var(--os-accent);
+  --ds-on-accent: var(--os-on-accent);
+  --ds-ok: var(--os-ok);
+  --ds-ok-soft: var(--os-ok-soft);
+  --ds-warn: var(--os-warn);
+  --ds-warn-soft: var(--os-warn-soft);
+  --ds-danger: var(--os-danger);
+  --ds-danger-soft: var(--os-danger-soft);
+  --ds-info: var(--os-info);
+  --ds-info-soft: var(--os-info-soft);
+  --ds-accent-soft: var(--os-accent-soft);
+  --ds-accent-ink: var(--os-accent);
+  --ds-r-xs: var(--os-r-xs);
+  --ds-r-sm: var(--os-r-sm);
+  --ds-r: var(--os-r-md);
+  --ds-r-lg: var(--os-r-lg);
+  --ds-font: var(--os-font-sans);
+  --ds-mono: var(--os-font-mono);
+  --ds-ease: var(--os-motion-ease);
+  --ds-shadow-sm: var(--os-shadow-sm);
+  --ds-shadow: var(--os-shadow-md);
+  --ds-shadow-lg: var(--os-shadow-lg);
+  --ds-glass: var(--os-glass-strong);
+}
+@media (prefers-contrast: more) {
+  :root, :root[data-theme=light] {
+    --os-ink: #0b1f16;
+    --os-muted: #23392e;
+    --os-faint: #2b4236;
+    --os-line: #6d8679;
+    --os-line-strong: #3f5a4c;
+    --os-focus: #0b4a32;
+    --os-glass: var(--os-surface);
+    --os-glass-strong: var(--os-surface);
+    --glass: var(--os-surface);
+    --glass-strong: var(--os-surface);
+    --glass-line: var(--os-line-strong);
+  }
+  :root[data-theme=dark] {
+    --os-ink: #ffffff;
+    --os-muted: #dbe8e1;
+    --os-faint: #cfdfd7;
+    --os-line: #6f8d7e;
+    --os-line-strong: #a3c2b2;
+    --os-focus: #9df0c4;
+    --os-glass: var(--os-surface);
+    --os-glass-strong: var(--os-surface);
+    --glass: var(--os-surface);
+    --glass-strong: var(--os-surface);
+    --glass-line: var(--os-line-strong);
+  }
+}
+:focus-visible { outline: 2px solid var(--os-focus); outline-offset: 2px; }
+.wm-window:focus-visible { outline-offset: -2px; }
+.os-sr-only { position: absolute !important; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.os-skip { position: fixed; left: 8px; top: -60px; z-index: 10000; padding: 8px 12px; border-radius: var(--os-r-sm); background: var(--os-ink); color: var(--os-surface); font: 650 var(--os-text-sm) var(--os-font-sans); text-decoration: none; }
+.os-skip:focus { top: 8px; }
+@keyframes os-window-in { from { opacity: 0; transform: translateY(8px) scale(.985); } }
+@keyframes os-window-out { to { opacity: 0; transform: translateY(6px) scale(.97); } }
+@keyframes os-toast-in { from { opacity: 0; transform: translateY(8px); } }
+.wm-window.os-closing { animation: os-window-out var(--os-motion-fast) var(--os-motion-ease-in) forwards; pointer-events: none; }
+.os-minimize-ghost { position: fixed; z-index: var(--os-z-bar); pointer-events: none; border-radius: var(--os-r-md); background: var(--os-surface); box-shadow: var(--os-shadow-md); border: 1px solid var(--os-line-strong);
+  transition: transform var(--os-motion-slow) var(--os-motion-ease), opacity var(--os-motion-slow) var(--os-motion-ease); transform-origin: top left; }
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-motion=full]) *, :root:not([data-motion=full]) *::before, :root:not([data-motion=full]) *::after {
+    animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
+}
+:root[data-motion=reduce] *, :root[data-motion=reduce] *::before, :root[data-motion=reduce] *::after {
+  animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
+@media (forced-colors: active) {
+  .wm-window, .os-panel, .os-dialog, .os-toast, .sb-pop, #sidebar, .palette-box { border: 1px solid CanvasText; }
+  .wm-window.focused { outline: 3px solid Highlight; outline-offset: -3px; }
+  .wm-titlebar button[data-action]::before, .wm-ctl::before { forced-color-adjust: none; background: ButtonText; }
+  .wm-badge::before, .os-badge::before { forced-color-adjust: none; background: CanvasText; }
+  #window-tabs .wtab.active, .os-btn.primary { outline: 2px solid Highlight; }
+  .app-icon { forced-color-adjust: none; }
+  /* States drawn only with a fill vanish in forced colours: outline them */
+  [aria-pressed=true], [aria-checked=true][role=menuitemradio], [aria-selected=true], .palette-item.selected,
+  #window-tabs .wtab[aria-current=true] { outline: 2px solid Highlight; outline-offset: -2px; }
+  :disabled { color: GrayText; }
+}
+/* 200% zoom and small screens. The palette fits a short viewport and its list scrolls. */
+.palette-box { max-height: calc(100dvh - 12vh - 16px); }
+.palette-box .palette-list { flex: 1 1 auto; min-height: 0; max-height: 340px; }
+@media (max-height: 520px) { #cmd-palette { padding-top: 8px; } .palette-box { max-height: calc(100dvh - 16px); } }
+/* A narrow window keeps its title and Close: Share and Fork show only their icon (their words
+   stay for screen readers), other buttons shorten, and the badge and viewer count step aside */
+.wm-titlebar { container: wm-bar / inline-size; }
+.wm-titlebar > button:is([data-action=maximize], [data-action=close]) { flex-shrink: 0; }
+@container wm-bar (max-width: 380px) {
+  .wm-titlebar .wm-badge, .wm-titlebar .wm-viewers { display: none; }
+  .wm-titlebar .wm-sync-pill { max-width: 88px; }
+  .wm-titlebar button:is([data-action=share], [data-action=fork]) { font-size: 0; gap: 0; padding: 0; width: 30px; flex-shrink: 0; }
+  .wm-titlebar button[data-action]:not([data-action=share], [data-action=fork], [data-action=maximize], [data-action=close]) {
+    min-width: 0; max-width: 96px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; }
+}
+.os-btn { display: inline-flex; align-items: center; justify-content: center; gap: var(--os-space-2); min-height: 32px; padding: 0 var(--os-space-3);
+  border: 1px solid var(--os-line-strong); border-radius: var(--os-r-sm); background: var(--os-surface-2); color: var(--os-ink);
+  font: var(--os-weight-strong) var(--os-text-sm)/1 var(--os-font-sans); cursor: pointer; text-decoration: none; white-space: nowrap;
+  transition: background var(--os-motion-fast), border-color var(--os-motion-fast), color var(--os-motion-fast); }
+.os-btn:hover:not(:disabled) { background: var(--os-surface-3); }
+.os-btn:active:not(:disabled) { background: var(--os-press); }
+.os-btn:disabled { opacity: .45; cursor: not-allowed; }
+.os-btn.primary { background: var(--os-accent); border-color: transparent; color: var(--os-on-accent); }
+.os-btn.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--os-accent) 88%, var(--os-ink)); }
+.os-btn.shared { background: var(--os-shared); border-color: transparent; color: var(--os-on-shared); }
+.os-btn.ghost { background: transparent; border-color: transparent; color: var(--os-muted); }
+.os-btn.ghost:hover:not(:disabled) { background: var(--os-hover); color: var(--os-ink); }
+.os-btn.danger { background: var(--os-danger-soft); border-color: color-mix(in srgb, var(--os-danger) 40%, transparent); color: var(--os-danger); }
+.os-btn.sm { min-height: 26px; padding: 0 var(--os-space-2); font-size: var(--os-text-xs); }
+.os-btn.icon { width: 32px; padding: 0; }
+.os-btn.icon.sm { width: 26px; }
+.os-btn svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+@media (pointer: coarse) { .os-btn { min-height: 44px; } .os-btn.icon { width: 44px; } }
+.os-badge { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px; border-radius: var(--os-r-pill); white-space: nowrap;
+  font: var(--os-weight-strong) var(--os-text-xs)/1 var(--os-font-sans); color: var(--os-muted); background: var(--os-surface-2); border: 1px solid var(--os-line); }
+.os-badge::before { content: ""; width: 7px; height: 7px; border-radius: 99px; background: currentColor; }
+.os-badge.plain::before { content: none; }
+.os-badge[data-tone=accent] { color: var(--os-accent); background: var(--os-accent-soft); border-color: color-mix(in srgb, var(--os-accent) 35%, transparent); }
+.os-badge[data-tone=shared] { color: var(--os-shared); background: var(--os-shared-soft); border-color: color-mix(in srgb, var(--os-shared) 35%, transparent); }
+.os-badge[data-tone=ok] { color: var(--os-ok); background: var(--os-ok-soft); border-color: color-mix(in srgb, var(--os-ok) 35%, transparent); }
+.os-badge[data-tone=warn] { color: var(--os-warn); background: var(--os-warn-soft); border-color: color-mix(in srgb, var(--os-warn) 35%, transparent); }
+.os-badge[data-tone=danger] { color: var(--os-danger); background: var(--os-danger-soft); border-color: color-mix(in srgb, var(--os-danger) 35%, transparent); }
+.os-badge[data-tone=info] { color: var(--os-info); background: var(--os-info-soft); border-color: color-mix(in srgb, var(--os-info) 35%, transparent); }
+.os-badge[data-tone=violet] { color: var(--os-violet); background: var(--os-violet-soft); border-color: color-mix(in srgb, var(--os-violet) 35%, transparent); }
+.os-panel { display: flex; flex-direction: column; min-width: 0; border-radius: var(--os-r-md); background: var(--os-surface); color: var(--os-ink);
+  border: 1px solid var(--os-line); box-shadow: var(--os-shadow-sm); font: var(--os-text-md)/1.45 var(--os-font-sans); }
+.os-panel-head { display: flex; align-items: center; gap: var(--os-space-2); padding: var(--os-space-2) var(--os-space-3); border-bottom: 1px solid var(--os-line); }
+.os-panel-head h2 { flex: 1; min-width: 0; margin: 0; font: var(--os-weight-strong) var(--os-text-md) var(--os-font-sans); }
+.os-panel-body { padding: var(--os-space-3); min-height: 0; overflow: auto; }
+.os-panel-foot { display: flex; justify-content: flex-end; gap: var(--os-space-2); padding: var(--os-space-2) var(--os-space-3); border-top: 1px solid var(--os-line); }
+.os-dialog { width: min(28rem, calc(100vw - 32px)); max-height: calc(100dvh - 48px); padding: 0; border: 1px solid var(--os-line-strong); border-radius: var(--os-r-lg);
+  background: var(--os-surface); color: var(--os-ink); box-shadow: var(--os-shadow-lg); font: var(--os-text-md)/1.5 var(--os-font-sans); }
+.os-dialog[open] { animation: os-window-in var(--os-motion-base) var(--os-motion-ease); }
+.os-dialog::backdrop { background: color-mix(in srgb, var(--os-wall) 55%, #000 30%); backdrop-filter: blur(4px); }
+.os-dialog .os-panel { border: 0; box-shadow: none; background: transparent; }
+.os-dialog .os-panel-head h2 { font-size: var(--os-text-lg); }
+.os-toasts { position: fixed; z-index: var(--os-z-toast); left: 50%; bottom: calc(var(--tb-h, 0px) + 12px); transform: translateX(-50%);
+  display: flex; flex-direction: column; align-items: center; gap: var(--os-space-2); pointer-events: none; width: min(26rem, calc(100vw - 24px)); }
+.os-toast { pointer-events: auto; display: flex; align-items: center; gap: var(--os-space-3); width: 100%; padding: 10px 12px 10px 14px;
+  border-radius: var(--os-r-md); background: var(--os-ink); color: var(--os-surface); box-shadow: var(--os-shadow-lg);
+  font: var(--os-weight-medium) var(--os-text-sm)/1.4 var(--os-font-sans); animation: os-toast-in var(--os-motion-base) var(--os-motion-ease); }
+.os-toast[data-tone=danger] { border-left: 4px solid var(--os-danger-soft); }
+.os-toast span { flex: 1; min-width: 0; }
+.os-toast .os-btn { background: transparent; border-color: color-mix(in srgb, var(--os-surface) 40%, transparent); color: var(--os-surface); }
+.os-kbd { display: inline-block; min-width: 1.6em; padding: 1px 6px; border-radius: var(--os-r-xs); border: 1px solid var(--os-line-strong); border-bottom-width: 2px;
+  background: var(--os-surface-2); color: var(--os-ink); font: var(--os-weight-strong) var(--os-text-xs)/1.5 var(--os-font-sans); text-align: center; }
+.os-dialog:has(.os-keys) { width: min(34rem, calc(100vw - 32px)); }
+.os-keys-group { margin: var(--os-space-3) 0 var(--os-space-1); font: var(--os-weight-heavy) var(--os-text-xs) var(--os-font-sans); letter-spacing: .04em; text-transform: uppercase; color: var(--os-muted); }
+.os-keys { display: grid; grid-template-columns: 1fr auto; gap: 6px var(--os-space-4); margin: 0; }
+.os-keys dt { color: var(--os-ink); }
+.os-keys dd { margin: 0; color: var(--os-muted); text-align: right; white-space: nowrap; }
+.os-keys-note { margin: var(--os-space-4) 0 0; color: var(--os-muted); font-size: var(--os-text-sm); }
+.pop-choice { margin: 0; padding: 0; border: 0; min-width: 0; display: grid; gap: 6px; }
+.pop-choice + .pop-choice, .pop-choice + .pop-switch { margin-top: var(--os-space-2); }
+.pop-choice legend { padding: 0; margin-bottom: 6px; font-weight: var(--os-weight-strong); }
+.pop-seg { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 2px; padding: 3px; border-radius: var(--os-r-sm); background: var(--os-hover); }
+.pop-seg label { position: relative; display: grid; place-items: center; min-height: 28px; padding: 0 6px; border-radius: 6px; color: var(--os-muted); font-weight: var(--os-weight-strong); font-size: var(--os-text-sm); cursor: pointer; }
+.pop-seg input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
+.pop-seg label:has(input:checked) { background: var(--os-surface); color: var(--os-ink); box-shadow: var(--os-shadow-sm); }
+.pop-seg label:has(input:focus-visible) { outline: 2px solid var(--os-focus); outline-offset: 1px; }
+.sb-pop .pop-toggle[aria-pressed=true] { background: var(--os-accent); border-color: transparent; color: var(--os-on-accent); }
+@media (forced-colors: active) { .pop-seg label:has(input:checked) { outline: 2px solid Highlight; } }
+/* os-design:end */
+  </style>
+  <style id="touch-and-phones">
+/* Phones, touch and Safari (UX8a): safe areas, the soft keyboard, the terminal key bar, touch
+   targets and gestures, network-access dialogs. Scripts: touch-wm.mjs, key-bar.mjs. */
+html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
+#computer-section { bottom: calc(var(--os-keyboard, 0px) + var(--os-keybar, 0px)); }
+#computer-chassis { grid-template-rows: calc(var(--sb-h) + env(safe-area-inset-top, 0px)) minmax(0, 1fr) calc(var(--tb-h) + env(safe-area-inset-bottom, 0px)); }
+:root.keyboard-open #computer-chassis { grid-template-rows: calc(var(--sb-h) + env(safe-area-inset-top, 0px)) minmax(0, 1fr) var(--tb-h); }
+#topbar { padding-top: env(safe-area-inset-top, 0px); padding-left: max(8px, env(safe-area-inset-left, 0px)); padding-right: max(8px, env(safe-area-inset-right, 0px)); }
+#taskbar { padding-bottom: env(safe-area-inset-bottom, 0px); padding-left: max(8px, env(safe-area-inset-left, 0px)); }
+:root.keyboard-open #taskbar { padding-bottom: 0; }
+#desktop { margin-left: env(safe-area-inset-left, 0px); margin-right: env(safe-area-inset-right, 0px); }
+.wm-titlebar, #window-tabs, #taskbar, #topbar { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+#split-resizer { touch-action: none; }
+.wm-window.touch-dragging { opacity: .85; translate: var(--swipe-x, 0) 0; transition: none; }
+@media (pointer: coarse) {
+  /* iOS zooms into a field under 16px. */
+  input, select, textarea, .xterm-helper-textarea { font-size: 16px !important; }
+  .wm-titlebar { touch-action: none; min-height: 40px; }
+  .wm-titlebar button { min-width: 40px; min-height: 40px; }
+  #split-resizer { width: calc(var(--gap) * 3); margin-left: calc(var(--gap) * -1); }
+}
+.sb-pop { max-height: 70dvh; }
+/* The terminal key bar, above the soft keyboard. */
+.term-keybar {
+  position: fixed; left: 0; right: 0; bottom: var(--os-keyboard, 0px); z-index: var(--os-z-toast, 90);
+  display: flex; gap: var(--os-space-1, 4px); overflow-x: auto; scrollbar-width: none;
+  padding: var(--os-space-1, 4px) max(var(--os-space-2, 8px), env(safe-area-inset-right, 0px)) var(--os-space-1, 4px) max(var(--os-space-2, 8px), env(safe-area-inset-left, 0px));
+  background: var(--os-surface-2); border-top: 1px solid var(--os-line); box-shadow: var(--os-shadow-sm);
+}
+.term-keybar { padding-bottom: calc(var(--os-space-1, 4px) + env(safe-area-inset-bottom, 0px)); }
+:root.keyboard-open .term-keybar { padding-bottom: var(--os-space-1, 4px); }
+.term-keybar[hidden] { display: none; }
+.term-key {
+  flex: none; min-width: 44px; height: 40px; padding: 0 var(--os-space-2, 8px); border: 1px solid var(--os-line); border-radius: var(--os-r-sm, 8px);
+  background: var(--os-surface); color: var(--os-ink); font: var(--os-weight-medium, 560) var(--os-text-sm, 14px) var(--os-font-mono, monospace);
+  touch-action: manipulation; -webkit-user-select: none; user-select: none;
+}
+.term-key:active { background: var(--os-press); }
+.term-key[aria-pressed=true] { background: var(--os-accent); color: var(--os-on-accent); border-color: transparent; }
+.term-key[data-key=ctrl-c] { color: var(--os-danger); }
+/* Network access (egress-approval.mjs) */
+.os-dialog .egress-url { display: block; overflow-wrap: anywhere; padding: var(--os-space-2) var(--os-space-3); border-radius: var(--os-r-sm); background: var(--os-surface-2); font: var(--os-text-sm) var(--os-font-mono); }
+.os-dialog .egress-note { color: var(--os-muted); font-size: var(--os-text-sm); }
+.egress-approvals { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--os-space-2); }
+.egress-approvals li { display: flex; flex-wrap: wrap; align-items: center; gap: var(--os-space-2); }
+.egress-approvals .egress-meta { color: var(--os-muted); font-size: var(--os-text-sm); flex: 1; }
+  </style>
 <style>
 </style></head>
 <body>
@@ -1165,7 +1586,7 @@
       </div>
       <div id="settings-pop" class="sb-pop" popover aria-label="Settings">
         <h3>Settings</h3>
-        <div class="pop-row"><span>Appearance</span><button type="button" data-theme-toggle>☾ Dark</button></div>
+        <div class="pop-row pop-stack" id="appearance-settings"></div>
         <div class="pop-row pop-stack">
           <label for="rebase-mode">When my edits conflict</label>
           <select id="rebase-mode" aria-describedby="rebase-help">
@@ -1206,15 +1627,16 @@
               <button type="button" class="desk-icon" data-launch="open-local-shell"><span class="app-icon" data-icon="terminal"></span><span>Terminal</span></button>
               <button type="button" class="desk-icon" data-launch="open-files"><span class="app-icon" data-icon="folder"></span><span>Files</span></button>
               <button type="button" class="desk-icon" data-launch="open-pi"><span class="app-icon" data-icon="pi"></span><span>Pi Agent</span></button>
-              <button type="button" class="desk-icon" data-launch="open-canvas"><span class="app-icon" data-icon="paint"></span><span>Canvas Paint</span></button>
-              <button type="button" class="desk-icon" data-launch="open-fifteen"><span class="app-icon" data-icon="fifteen"></span><span>Fifteen</span></button>
+              <button type="button" class="desk-icon" data-launch="open-excalidraw"><span class="app-icon" data-icon="whiteboard"></span><span>Excalidraw</span></button>
+              <button type="button" class="desk-icon" data-launch="open-life"><span class="app-icon" data-icon="life"></span><span>Game of Life</span></button>
+              <button type="button" class="desk-icon" data-launch="open-puzzles"><span class="app-icon" data-icon="puzzle"></span><span>Puzzles</span></button>
             </nav>
             <section class="desk-widget deck-standby" aria-label="Clock and quick start">
               <time class="widget-time" id="widget-time"></time>
               <span class="widget-date" id="widget-date"></span>
               <p>Pick an app from <b>Apps</b> or the desktop, or open a few windows to look around.</p>
               <div class="standby-actions">
-                <button type="button" id="deck-launch-demo" class="primary">Try the demo</button>
+                <button type="button" id="deck-launch-demo" class="primary">Fork a running program</button>
                 <button type="button" data-open-apps>Browse apps</button>
               </div>
             </section>
@@ -1231,48 +1653,23 @@
               <summary>Recent · <span id="app-copy-count"></span></summary>
               <div id="app-copies"></div>
             </details>
-            <section class="drawer-cat" aria-labelledby="cat-essentials">
-              <h3 id="cat-essentials">Essentials</h3>
+            <section class="drawer-cat" aria-labelledby="cat-start">
+              <h3 id="cat-start">Start here</h3>
               <div class="dock-grid">
                 <button type="button" id="open-local-shell"><span class="app-icon" data-icon="terminal"></span><span class="app-name">Terminal</span></button>
-                <button type="button" id="open-shared-shell" disabled><span class="app-icon" data-icon="shared"></span><span class="app-name">Shared Terminal</span></button>
-                <button type="button" id="open-files"><span class="app-icon" data-icon="folder"></span><span class="app-name">Files</span></button>
+                <button type="button" id="open-excalidraw" data-app="excalidraw" hidden><span class="app-icon" data-icon="whiteboard"></span><span class="app-name">Excalidraw</span></button>
+                <button type="button" id="open-freedoom" data-app="freedoom" hidden><span class="app-icon" data-icon="target"></span><span class="app-name">Freedoom: 4-player co-op</span></button>
+                <button type="button" id="open-life" data-app="life" hidden><span class="app-icon" data-icon="life"></span><span class="app-name">Game of Life</span></button>
+                <button type="button" id="open-notebook" data-app="notebook" hidden><span class="app-icon" data-icon="chart"></span><span class="app-name">Notebook</span></button>
+                <button type="button" id="open-chess" data-app="chess" hidden><span class="app-icon" data-icon="chess"></span><span class="app-name">Chess</span></button>
                 <button type="button" id="open-pi" disabled><span class="app-icon" data-icon="pi"></span><span class="app-name">Pi Agent</span></button>
-                <button type="button" id="open-room-chat" disabled><span class="app-icon" data-icon="chat"></span><span class="app-name">Room Chat</span><span class="app-badge" id="room-chat-tag"></span></button>
-                <button type="button" id="open-connect-agent"><span class="app-icon" data-icon="link"></span><span class="app-name">Connect an agent</span></button>
-                <button type="button" id="open-markdown"><span class="app-icon" data-icon="doc"></span><span class="app-name">Notes</span></button>
-              </div>
-            </section>
-            <section class="drawer-cat" aria-labelledby="cat-create">
-              <h3 id="cat-create">Create</h3>
-              <div class="dock-grid" id="create-apps">
-                <button type="button" id="open-canvas" disabled><span class="app-icon" data-icon="paint"></span><span class="app-name">Canvas Paint</span></button>
-                <button type="button" id="open-diagram" hidden disabled><span class="app-icon" data-icon="diagram"></span><span class="app-name">Diagram</span></button>
-                <button type="button" id="open-calc" hidden disabled><span class="app-icon" data-icon="table"></span><span class="app-name">Calc Grid</span></button>
               </div>
             </section>
             <section class="drawer-cat" aria-labelledby="cat-games">
-              <h3 id="cat-games">Games &amp; simulations</h3>
-              <div class="dock-grid" id="local-launchers">
-                <button type="button" id="open-fifteen" disabled><span class="app-icon" data-icon="fifteen"></span><span class="app-name">Fifteen</span></button>
-                <button type="button" id="open-life" disabled><span class="app-icon" data-icon="life"></span><span class="app-name">Game of Life</span></button>
-                <button type="button" id="open-chip8" hidden disabled><span class="app-icon" data-icon="gamepad"></span><span class="app-name">CHIP-8</span></button>
-              </div>
-              <details class="drawer-sub" id="puzzle-group">
-                <summary>Puzzle collection</summary>
-                <div class="dock-grid" id="puzzle-launchers"></div>
-              </details>
-            </section>
-            <section class="drawer-cat" aria-labelledby="cat-dev">
-              <h3 id="cat-dev">Developer</h3>
+              <h3 id="cat-games">Games</h3>
               <div class="dock-grid">
-                <button type="button" id="open-editor" disabled><span class="app-icon" data-icon="code"></span><span class="app-name">Code Editor</span></button>
-                <button type="button" id="open-tui-edit" disabled><span class="app-icon" data-icon="edit"></span><span class="app-name">Text Editor</span></button>
-                <button type="button" id="open-kilo" hidden disabled><span class="app-icon" data-icon="edit"></span><span class="app-name">Kilo Editor</span></button>
-                <button type="button" id="open-tui" disabled><span class="app-icon" data-icon="repl"></span><span class="app-name">Terminal REPL</span></button>
-                <button type="button" id="open-sqlite"><span class="app-icon" data-icon="database"></span><span class="app-name">SQLite Studio</span></button>
-                <button type="button" id="open-git"><span class="app-icon" data-icon="git"></span><span class="app-name">Git History</span></button>
-                <button type="button" id="open-data" disabled><span class="app-icon" data-icon="chart"></span><span class="app-name">Data Explorer</span></button>
+                <button type="button" id="open-puzzles" disabled><span class="app-icon" data-icon="puzzle"></span><span class="app-name">Puzzles</span></button>
+                <button type="button" id="open-nethack" data-app="nethack" hidden><span class="app-icon" data-icon="dungeon"></span><span class="app-name">NetHack</span></button>
               </div>
             </section>
             <section class="drawer-cat" id="package-shelf" aria-labelledby="cat-room">
@@ -1287,6 +1684,9 @@
             <section class="drawer-cat" aria-labelledby="cat-system">
               <h3 id="cat-system">System</h3>
               <div class="dock-grid">
+                <button type="button" id="open-files"><span class="app-icon" data-icon="folder"></span><span class="app-name">Files</span></button>
+                <button type="button" id="open-room-chat" disabled><span class="app-icon" data-icon="chat"></span><span class="app-name">Room Chat</span><span class="app-badge" id="room-chat-tag"></span></button>
+                <button type="button" id="open-connect-agent"><span class="app-icon" data-icon="link"></span><span class="app-name">Connect an agent</span></button>
                 <button type="button" id="open-procs"><span class="app-icon" data-icon="activity"></span><span class="app-name">Process Manager</span></button>
                 <button type="button" id="open-forks"><span class="app-icon" data-icon="remix"></span><span class="app-name">Remix workspace</span></button>
                 <button type="button" data-open-welcome><span class="app-icon" data-icon="home"></span><span class="app-name">Welcome</span></button>
@@ -1327,7 +1727,7 @@
             <span class="app-icon" data-icon="home"></span>
             <h2 class="wm-title" id="welcome-title">Welcome to Chronolog OS</h2>
             <nav class="welcome-nav" aria-label="Welcome sections">
-              <a href="#overview">Start</a><a href="#featured-apps">Apps</a><a href="#chronolog-crdt">How it works</a>
+              <a href="#overview">Start</a><a href="#featured-apps">Try</a><a href="#chronolog-crdt">How it works</a>
             </nav>
             <button type="button" class="wm-ctl" id="welcome-close" data-ctl="close" aria-label="Close welcome window"></button>
           </header>
@@ -1336,11 +1736,11 @@
               <section class="project-hero">
                 <div class="tour-hero">
                   <div class="hero-copy">
-                    <span class="hero-pill"><span class="live-dot" aria-hidden="true"></span>Peer-to-peer UNIX in your browser</span>
-                    <h2>A P2P shared UNIX sandbox for AI agents &amp; humans.</h2>
-                    <p class="tour-lead">A coding agent can run UNIX tools inside your browser. Open the same workspace to inspect its files, run a command or make a copy of a program while it’s running. <a href="#chronolog-crdt" class="inline-anchor">How it works ↓</a></p>
+                    <span class="hero-pill"><span class="live-dot" aria-hidden="true"></span>A computer that runs in everyone’s browser</span>
+                    <h2>Share a running computer. Rewind it. Fork it.</h2>
+                    <p class="tour-lead">Everyone on this page uses the same machine: its terminals, files and apps. Go back to any saved step, or split a running program in two and give each copy a different answer. Each browser runs the programs itself. <a href="#chronolog-crdt" class="inline-anchor">How it works ↓</a></p>
                     <div class="tour-actions">
-                      <button type="button" id="launch-demo" class="btn-hero-primary">Try the desktop</button>
+                      <button type="button" id="launch-demo" class="btn-hero-primary">Fork a running program</button>
                       <button type="button" data-quick-exp="pi" disabled class="btn-hero-sec">Ask Pi</button>
                       <button type="button" id="hero-agent" data-quick-exp="connect" class="btn-hero-sec">Pair your coding agent</button>
                     </div>
@@ -1350,55 +1750,33 @@
                         <path d="M37 24v4c0 5-3 7-7 7h-5m5-5-5 5 5 5" stroke="#cf5327" stroke-width="2.6" stroke-linecap="round" fill="none"/>
                         <g fill="#fffdf8" font-size="12" font-weight="700" text-anchor="middle"><text x="10" y="14">1</text><text x="31" y="14">2</text><text x="10" y="35">3</text></g>
                       </svg>
-                      <div><strong>Try time travel with a puzzle</strong>
-                        <small>Play three moves in Fifteen, rewind one and choose Fork. You can play on from there and keep the original board.</small>
+                      <div><strong>Rewind a puzzle</strong>
+                        <small>Fifteen opens with three moves already made. Pick an earlier move, choose Fork and play on. The original board stays as it was.</small>
                         <div class="sample-actions">
-                          <button type="button" id="watch-history" disabled>▶ Play the demo</button>
-                          <button type="button" id="try-history" disabled>Try it yourself →</button>
+                          <button type="button" id="watch-history" disabled>▶ Watch a replay</button>
+                          <button type="button" id="try-history" disabled>Rewind it yourself →</button>
                         </div>
                       </div>
                     </div>
                   </div>
-                  <img class="brand-art" src="./chronolog-os.webp" alt="Chronolog OS — a smiling computer with rewind buttons and a branching cable" width="1152" height="768" fetchpriority="high" />
+                  <img class="brand-art" src="./chronolog-os.webp" alt="Chronolog OS — a smiling computer with rewind buttons and a branching cable" width="1152" height="768" loading="lazy" decoding="async" />
                 </div>
               </section>
-              <section class="story-strip" aria-label="Three things to try">
-                <div class="story-item">
-                  <span class="story-num">01 · Ask Pi</span>
-                  <strong>Make a file</strong>
-                  <span>Open Pi and choose Demo responder. Type <code>create /mnt/shared/hello.txt</code>. The reply is scripted and the file is real.</span>
-                </div>
-                <div class="story-item">
-                  <span class="story-num">02 · Inspect</span>
-                  <strong>Check the result</strong>
-                  <span>Open a Terminal and run <code>cat /mnt/shared/hello.txt</code>. A friend in a shared window can read it too.</span>
-                </div>
-                <div class="story-item">
-                  <span class="story-num">03 · Collaborate</span>
-                  <strong>Bring your coding agent</strong>
-                  <span>Pair Claude Code or Codex for Room Chat. Ask for a script, review the proposal and save it to run in the sandbox.</span>
-                </div>
-              </section>
-<section id="featured-apps" aria-label="Featured desktop apps">
-      <div class="gui-intro"><strong>The same sandbox runs desktop apps</strong><span id="gui-scope">Run apps in your browser. Choose Shared on the desktop to work together.</span></div>
+<section id="featured-apps" aria-label="Things to try">
+      <div class="gui-intro"><strong>Things to try</strong><span>New windows are shared with everyone on this page. Choose Private on the desktop to keep one to yourself.</span></div>
+      <div class="scene-grid">
+        <button type="button" id="scene-fork" data-scene="fork" hidden><span class="app-icon" data-icon="remix"></span><strong>Fork a running program</strong><small>A test run stops to ask for a format. Fork it and answer csv in one copy and json in the other.</small></button>
+        <button type="button" id="scene-freedoom" class="scene-headline" data-scene="freedoom" hidden><span class="app-icon" data-icon="target"></span><strong>Play a multiplayer Doom clone</strong><small>Freedoom: up to 4 players in real time, no server, every browser runs the game. Start one, choose Invite and send the link.</small></button>
+        <button type="button" id="scene-excalidraw" data-scene="excalidraw" hidden><span class="app-icon" data-icon="whiteboard"></span><strong>Excalidraw</strong><small>Sketch a diagram while a friend draws on the same board.</small></button>
+        <button type="button" id="scene-chess" data-scene="chess" hidden><span class="app-icon" data-icon="chess"></span><strong>Chess</strong><small>Play Stockfish. Rewind a bad move and try another line.</small></button>
+        <button type="button" id="scene-life" data-scene="life" hidden><span class="app-icon" data-icon="life"></span><strong>Game of Life</strong><small>Paint cells with friends and watch them grow. Rewind to any moment and take over from there.</small></button>
+        <button type="button" id="scene-terminal" data-scene="terminal" hidden><span class="app-icon" data-icon="terminal"></span><strong>Terminal</strong><small>Edit a file with nano, then run it with python. Everyone here sees the output.</small></button>
+      </div>
+      <div class="gui-intro"><strong>More apps</strong></div>
       <div class="gui-showcase">
-        <button disabled data-studio="vector"><svg aria-hidden="true" viewBox="0 0 180 84">
-          <defs><linearGradient id="evening" x2="0" y2="1"><stop stop-color="light-dark(#a6cbea,#5330b8)"/><stop offset="1" stop-color="#ff996d"/></linearGradient></defs>
-          <path fill="url(#evening)" d="M0 0H180V84H0Z"/><circle fill="#ffda91" cx="113" cy="36" r="23"/>
-          <path fill="light-dark(#da94aa,#a14d99)" d="M0 60L40 19 75 54 100 39 134 63 180 25V84H0Z"/><path fill="light-dark(#936eaf,#432572)" d="M0 34L60 66 90 53 130 67 180 49V84H0Z"/><path fill="light-dark(#67578c,#171c49)" d="M0 69Q55 57 115 73T180 63V84H0Z"/>
-        </svg><strong>Vector Studio</strong><small>Edit SVG and see it change</small></button>
-        <button disabled data-studio="qt"><svg aria-hidden="true" viewBox="0 0 180 84">
-          <path fill="var(--deck-bg)" d="M0 0H180V84H0Z"/><path stroke="var(--deck-line-strong)" d="M0 21H180M0 42H180M0 63H180M45 0V84M90 0V84M135 0V84"/>
-          <path fill="none" stroke="var(--mint)" stroke-width="12" stroke-linejoin="round" d="M48 72L75 20 123 37"/><g stroke="var(--mint)" stroke-width="4" fill="var(--deck-surface)"><circle cx="75" cy="20" r="8"/><circle cx="123" cy="37" r="7"/><path fill="none" d="M123 45V54M114 64V54H132V64M26 73H70"/></g>
-        </svg><strong>Qt Robot Arm</strong><small>Replay a movement</small></button>
-        <button disabled data-studio="art"><svg aria-hidden="true" viewBox="0 0 180 84">
-          <defs><pattern id="grid-px" width="16" height="16" patternUnits="userSpaceOnUse"><path fill="var(--deck-bg)" d="M0 0H16V16H0Z"/><path fill="var(--deck-line)" d="M0 0H8V8H0ZM8 8H16V16H8Z"/></pattern></defs>
-          <path fill="url(#grid-px)" d="M0 0H180V84H0Z"/><path fill="#ff8073" d="M64 16H80V24H96V16H112V24H120V48H112V56H104V64H96V72H80V64H72V56H64V48H56V24H64Z"/><path fill="#ffe5aa" d="M64 24H80V32H72V40H64ZM136 16H144V24H136ZM32 48H40V56H32Z"/>
-        </svg><strong>Piskel</strong><small>Draw pixel sprites</small></button>
-        <button disabled data-studio="cad"><svg aria-hidden="true" viewBox="0 0 180 84">
-          <path fill="var(--cyan-soft)" d="M0 0H180V84H0Z"/><path fill="none" stroke="var(--deck-line-strong)" d="M0 28L112 84M0 48L72 84M180 28L68 84M180 48L108 84M0 8L152 84M180 8L28 84"/>
-          <path fill="#ed9341" d="M49 25L90 43V78L49 59Z"/><path fill="#c86425" d="M90 43L131 25V59L90 78Z"/><path fill="#ffce64" d="M49 25L90 7 131 25 90 43Z"/><ellipse fill="#a35021" cx="90" cy="25" rx="16" ry="7"/>
-        </svg><strong>OpenSCAD</strong><small>Model in 3D</small></button>
+        <button disabled data-studio="puzzles"><svg aria-hidden="true" viewBox="0 0 180 84">
+          <path fill="var(--deck-bg)" d="M0 0H180V84H0Z"/><g fill="#f6c453"><path d="M52 10h18v18H52zM72 10h18v18H72zM92 10h18v18H92zM52 30h18v18H52zM92 30h18v18H92zM112 30h18v18h-18zM52 50h18v18H52zM72 50h18v18H72zM112 50h18v18h-18z"/></g><g fill="var(--deck-bg)" font-family="monospace" font-size="11" text-anchor="middle"><text x="61" y="23">1</text><text x="81" y="23">2</text><text x="101" y="23">3</text><text x="61" y="43">5</text><text x="101" y="43">7</text><text x="121" y="43">8</text><text x="61" y="63">9</text><text x="81" y="63">10</text><text x="121" y="63">12</text></g>
+        </svg><strong>Puzzles</strong><small>40 logic games</small></button>
         <button disabled data-studio="nethack"><svg aria-hidden="true" viewBox="0 0 180 84">
           <path fill="var(--deck-bg)" d="M0 0H180V84H0Z"/><g fill="var(--mint)" font-family="monospace" font-size="13"><text x="25" y="23">┌────────┐</text><text x="25" y="37">│...<tspan fill="var(--accent)">@</tspan>....│</text><text x="25" y="51">│....<tspan fill="var(--deck-ink)">d</tspan>...+#######</text><text x="25" y="65">└────────┘</text></g>
         </svg><strong>NetHack</strong><small>Explore a dungeon</small></button>
@@ -1410,7 +1788,7 @@
       <nav class="explain-nav" aria-label="Inside Chronolog OS">
         <span class="crdt-kicker">Inside Chronolog OS</span>
         <a href="#process-reducer">Process reducer</a>
-        <a href="#shared-input">Concurrent edits</a>
+        <a href="#shared-input">What gets shared</a>
         <a href="#building-tools">Builds &amp; runtime</a>
       </nav>
 
@@ -1418,8 +1796,8 @@
         <div class="crdt-head">
           <h3 id="crdt-heading">Two answers to one prompt</h3>
           <p>Imagine your agent runs 50 tests. The program finishes the last test and asks which format to use for the report. You want CSV for a spreadsheet. Your agent wants JSON for a script.</p>
-          <p>You share a terminal, so the program only expects one answer. Choose <strong>Fork at the prompt</strong> to make a second copy of the running process. Both copies already have the test results in memory.</p>
-          <p>To try this on the desktop, open <strong>Machine history</strong>, select a saved step and choose <strong>Fork</strong>. The original keeps running.</p>
+          <p>You share a terminal, so the program only expects one answer. Fork the program while it waits to make a second copy of the running process. Both copies already have the test results in memory.</p>
+          <p>To try it, choose <strong>Fork a running program</strong> at the top of this page. When the question appears, choose <strong>Fork</strong> on the terminal window. The original keeps running.</p>
         </div>
         <fieldset class="process-story">
           <legend>Example · Test report</legend>
@@ -1484,8 +1862,8 @@
             <p>Your partner can see a live cursor while you drag. The puzzle records the move as <code>["slide",9]</code>. Another browser can replay that action from the saved board, even on a different screen.</p>
           </div>
           <div class="crdt-pillar">
-            <h4>Merge a drawing in Piskel</h4>
-            <p>Paint different pixels in the same sprite and both edits can land. Paint the same pixel and the later edit can win in <strong>High trust</strong> mode. Choose <strong>Concurrent edits → Strict</strong> to keep conflicts for review.</p>
+            <h4>Merge two edits to one document</h4>
+            <p>Change different parts of the same saved document and both edits land. Change the same part and, by default, the later edit wins. To review such conflicts instead, open <strong>Settings</strong> and set <strong>When my edits conflict</strong> to <strong>Ask me to review</strong>.</p>
           </div>
           <div class="crdt-pillar">
             <h4>Zoom and reset</h4>

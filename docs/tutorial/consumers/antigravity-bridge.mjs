@@ -1911,7 +1911,7 @@ export async function runAntigravityBridge({
   const stopHealthWatchers = supported.map(({ page, attached }) => attached.session?.onStatus?.(st => {
     const err = st?.connectionError ?? st?.error ?? st?.materializationError ?? null;
     if (err) bridgeHealth.recordFault({ code: String(err), page: page.slug, message: `${page.slug}: ${err}` });
-    else if (st?.canAuthor && (st?.connectedPeers ?? 0) > 0) bridgeHealth.recordHealthy({ source: 'peer', page: page.slug });
+    else if (st?.canAuthor && (st?.online === true || (st?.connectedPeers ?? 0) > 0)) bridgeHealth.recordHealthy({ source: 'peer', page: page.slug });
   }) ?? (() => {}));
   lifetime.addEventListener('abort', () => {
     bridgeHealth.stop();
