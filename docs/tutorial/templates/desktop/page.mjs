@@ -1,4 +1,5 @@
 import { desktopIndex } from './startup.mjs';
+import { adoptTokens } from '@tendriller/kit/ui/foundation';
 import { rebasePreference } from './rebase.mjs';
 import { processScheduler } from '@tendriller/kit/helpers/process-scheduler';
 import { mountAppearance } from './appearance.mjs';
@@ -71,6 +72,8 @@ const bytesToBase64 = bytes => {
   return btoa(text);
 };
 
+// Tokens and accent for the kit parts inside the desktop; the desktop keeps its own chrome.
+adoptTokens(document, { page: false });
 mountAppearance();
 mountDesktopShell();
 requestAnimationFrame(() => requestAnimationFrame(() => performance.mark('desktop.shell-visible')));
@@ -132,7 +135,6 @@ const boot = async () => {
     wm: { windows: {}, list: [], apps: {} },
     os: null,
     procs: {},
-    chat: null,
     mail: [],
     sudo: [],
   };
@@ -272,18 +274,15 @@ const boot = async () => {
   const presenceEl = $('presence-list');
 
   async function derive(view) {
-    const [wmRaw, osState, procState, mail, db, journals] = await Promise.all([
+    const [wmRaw, osState, procState, db, journals] = await Promise.all([
       view.query('wm', { query: 'wm', arguments: {} }),
       view.query(OS_TOPIC, null),
       view.query(PROCS_TOPIC, { query: 'list', arguments: {} }),
-      view.query('mail', null).catch(() => null),
       view.query('db', null).catch(() => null),
       view.query('os/journals',null),
     ]);
     const wm = wmRaw ?? { windows: {}, list: [], apps: {} };
-    const allMail = Array.isArray(mail?.messages) ? mail.messages : [];
-    const roomChat = allMail.filter(m => m.to === 'room').slice(-300);
-    return { wm, journals, os: osState, procs: procState?.procs ?? {}, chat: roomChat, dbRoot: db?.dbRoot ?? null };
+    return { wm, journals, os: osState, procs: procState?.procs ?? {}, dbRoot: db?.dbRoot ?? null };
   }
 
   const reportError = error => { $('status').textContent = error?.message ?? String(error); };
@@ -1910,7 +1909,7 @@ const boot = async () => {
     const profileId = browserProfileId(configuration.applicationId);
     const {
       openBrowserOwner, createOsBridge, createLiveView, desktopProcessViews,
-      packageShelf, enablePackage, sharedGui, roomAgents, mountRoomChat, reviewedRoomFile,
+      packageShelf, enablePackage, sharedGui, roomAgents, reviewedSharedFile,
     } = runtime;
     const attachment = await openBrowserOwner({
       workerUrl: new URL('./worker.mjs', import.meta.url),
@@ -1960,30 +1959,27 @@ const boot = async () => {
     renderPackages=packageShelf({os,session,launch:launchRoomPackage,command:wmCommand,admin:()=>administrator,
       shared:()=>canWrite() && $('app-scope').value==='shared',packages:()=>snapshot.wm?.packages??{}});
     $('package-install').onclick=()=>$('package-file').click();
-    roomAgent = roomAgents({ configuration, onChange(group) {
-      window.tendril?.chat?.setGroup?.(group);
-
-    } });
+    // Room Chat is the room's conversation (the agent pipe in `os`), shown by the runtime chat:
+    // @cloud / @local are relays this tab asks, and a file in a message saves to /shared/proposals/.
+    const chat = window.tendril?.chat ?? null;
+    roomAgent = roomAgents({ configuration, onChange(relays) { chat?.configure({ relays }); } });
     let cloudChecked = false;
-    const roomChat = mountRoomChat({
-      chat: window.tendril?.chat ?? null,
-      session,
-      submit: submitShared,
-      osTopic: OS_TOPIC,
-      mailTopic: 'mail',
-      roomTo: 'room',
+    chat?.configure({
       title: 'Room Chat',
-      agents: roomAgent,
-      onConnectAgent() { window.tendril?.chat?.close();openConnectAgent(); },
-      createFile: reviewedRoomFile({session, submit: submitShared, canWrite}),
-      isSignedIn: () => workspaceReady && signedIn(),
-      signInUrl,
-      getMessages: () => snapshot.chat,
-      getPeerCount: () => remotePeerCount,
-      getPreferredHandle: () => names?.name || names?.account || 'member',
-      tabId,
+      relays: roomAgent.relays(),
+      saveFile: reviewedSharedFile({session, submit: submitShared, canWrite}),
+      connectAgent() { chat.close(); openConnectAgent(); },
     });
-    syncRoomChat = () => { if (workspaceReady) roomChat.sync(); };
+    let roomNotice;
+    syncRoomChat = () => {
+      const next = !workspaceReady ? 'loading' : signedIn() ? 'open' : 'signin';
+      if (next === roomNotice) return;
+      roomNotice = next;
+      chat?.configure({ notice: next === 'loading' ? { message: 'Loading room…', disableComposer: true }
+        : next === 'signin' ? { message: 'Sign in to join the room chat.', ...(signInUrl ? { actionLabel: 'Sign in', actionUrl: signInUrl } : {}), disableComposer: true }
+          : null });
+    };
+    syncRoomChat();
     const roomPageTitle = document.title;
     const showRoomPings = ({ pingIds, group }) => {
       const count = pingIds?.length ?? 0;
@@ -2020,7 +2016,7 @@ const boot = async () => {
           if (!localWindows.size && restoreFocus && snapshot.wm?.list?.some(w=>w.id===restoreFocus))
             localFocusedId = restoreFocus;
           localApps.setMergeRecovery(record => gui.reconcileRecovery(record));
-          $('open-room-chat').disabled = !window.tendril?.chat?.hasProvider;
+          $('open-room-chat').disabled = !window.tendril?.chat;
           performance.mark('desktop.session-ready');
           startPresence();
           dock.updateConfiguration(configuration);

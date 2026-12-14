@@ -20,7 +20,11 @@ export function appendEvents(state, tx, ctx, events) {
     ...event, slot: event.slot === undefined ? ('update/' + tx.updateIndex + '/event/' + index) : event.slot,
   }));
   const dbRoot = withDb(state?.dbRoot ?? null, db => {
-    if (!state?.dbRoot) db.exec(SCHEMA, [], { mode: 'admin' });
+    if (!state?.dbRoot) {
+      db.exec(SCHEMA, [], { mode: 'admin' });
+      // Programs read one topic's events (a room's controls, an ask's decisions) without a full scan
+      db.exec('CREATE INDEX feed_topic ON feed (topic, position)', [], { mode: 'admin' });
+    }
     const position = Number(db.query('SELECT COALESCE(MAX(position), -1) + 1 FROM feed', []).rows[0][0]);
     emitted.forEach((event, index) => db.exec('INSERT INTO feed VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
       [position + index, ctx.effectId(event.slot, event.generation === undefined ? 0 : event.generation), tx.opId, tx.author, tx.operationId,

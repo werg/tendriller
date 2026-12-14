@@ -10,87 +10,66 @@
   <style>
     :root {
       color-scheme: light;
-      /* Tendriller editorial palette (light default) */
-      --paper: #f7f3e8;
-      --paper-2: #efe9d8;
-      --surface: #fffdf8;
-      --surface-2: #f4efe2;
-      --ink: #17251f;
-      --muted: #4e6258;
-      --faint: #586d62;
-      --line: #ded7c5;
-      --line-strong: #c9c0a9;
+      /* Neutrals, type and status come from the kit's --ds-* tokens (adoptTokens in page.mjs), which
+         follow data-theme; the Chronolog OS brand colours (greens, amber, wallpapers) stay its own. */
+      --paper: var(--ds-paper);
+      --paper-2: var(--ds-surface-2);
+      --surface: var(--ds-surface);
+      --surface-2: var(--ds-surface-2);
+      --ink: var(--ds-ink);
+      --muted: var(--ds-muted);
+      --faint: var(--ds-faint);
+      --line: var(--ds-line);
+      --line-strong: var(--ds-line-strong);
       --green: #165c43;
       --green-2: #1f7a58;
       --green-soft: rgba(22, 92, 67, .1);
       --orange: #ad431e;
       --orange-hover: #c84e23;
       --amber: #f3b544;
-      --stage: linear-gradient(145deg, #fffdf6 0%, #f5efe0 52%, #e6f2ea 100%);
-      --stage-border: #d8cfb9;
-      --stage-glow-1: rgba(243, 181, 68, .22);
-      --stage-glow-2: rgba(223, 95, 50, .14);
-      --stage-glow-3: rgba(22, 92, 67, .16);
+      --stage: linear-gradient(145deg, var(--ds-surface) 0%, var(--ds-paper) 55%, color-mix(in srgb, var(--green) 9%, var(--ds-paper)) 100%);
+      --stage-border: var(--ds-line);
+      --stage-glow-1: rgba(243, 181, 68, .18);
+      --stage-glow-2: rgba(223, 95, 50, .1);
+      --stage-glow-3: rgba(22, 92, 67, .14);
 
       /* Shared by the page, workspace, dialogs and the Tendriller dock. */
       --tendril-bg:var(--paper); --tendril-ink:var(--ink);
-      --deck-bg:#e9eee7; --deck-surface:#fffdf7; --deck-surface-2:#f3f5ef;
-      --deck-ink:#163828; --deck-muted:#466454; --deck-subtle:#4c695c;
-      --deck-line:#d4dfd5; --deck-line-strong:#afc8b7; --deck-hover:#dcece1;
+      --deck-bg:var(--ds-paper); --deck-surface:var(--ds-surface); --deck-surface-2:var(--ds-surface-2);
+      --deck-ink:var(--ds-ink); --deck-muted:var(--ds-muted); --deck-subtle:var(--ds-faint);
+      --deck-line:var(--ds-line); --deck-line-strong:var(--ds-line-strong); --deck-hover:var(--ds-surface-3);
       --mint:#146344; --mint-soft:#d9efe1; --on-mint:#fff;
       --accent:#914309; --accent-ink:#fff; --accent-soft:#faeace;
       --cyan:#03649a; --cyan-soft:#dceef8; --coral:#ac3e16;
-      --ok:#146344; --warn:#ac2146; --violet:#68439b; --aqua:#006c76;
+      --ok:var(--ds-ok); --warn:var(--ds-danger); --violet:#68439b; --aqua:#006c76;
       --on-accent:var(--accent-ink);
-      --scrim:#233b3252;
-      --panel-shadow:0 12px 30px -14px #334a362e;
-      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      --sans: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --scrim:var(--ds-backdrop);
+      --panel-shadow:var(--ds-shadow);
+      --mono: var(--ds-mono);
+      --sans: var(--ds-font);
     }
 
     :root[data-theme=dark] {
-      --deck-bg: #0b1310;
-      --deck-surface: #111c17;
-      --deck-surface-2: #17251f;
-      --deck-hover: #1f3129;
-      --deck-ink: #f3efe4;
-      --deck-muted: #9eb5aa;
-      --deck-subtle: #91aa9e;
-      --deck-line: rgba(110, 211, 159, .14);
-      --deck-line-strong: rgba(110, 211, 159, .26);
+      color-scheme:dark;
       --mint: #6ed39f;
       --mint-soft: rgba(110, 211, 159, .14);
+      --on-mint:#071911;
       --cyan: #38bdf8;
       --cyan-soft: rgba(56, 189, 248, .13);
       --accent: #f3b544;
       --accent-ink: #0c1410;
       --accent-soft: rgba(243, 181, 68, .15);
       --coral: #f07b4d;
-      --ok: #6ed39f;
-      --warn: #fb7185;
-
-      color-scheme:dark; --on-mint:#071911; --violet:#c4b5fd; --aqua:#6ad9e8;
-      --scrim:#06130ecc;
-      --panel-shadow:0 24px 50px -18px #060f0b85;
-      --paper: #0e1612;
-      --paper-2: #141f1a;
-      --surface: #17241e;
-      --surface-2: #1d2d26;
-      --ink: #f3efe4;
-      --muted: #a5bab0;
-      --faint: #7d9589;
-      --line: #253830;
-      --line-strong: #354d42;
+      --violet:#c4b5fd; --aqua:#6ad9e8;
       --green: #6ed39f;
       --green-2: #82dead;
       --green-soft: rgba(110, 211, 159, .14);
       --orange: #f07b4d;
       --orange-hover: #f58f67;
-      --stage: radial-gradient(65% 85% at 22% 40%, #3d2e18 0%, #1d2920 50%, #0f1c17 100%);
-      --stage-border: rgba(255, 244, 218, .12);
-      --stage-glow-1: rgba(243, 181, 68, .20);
-      --stage-glow-2: rgba(240, 123, 77, .16);
-      --stage-glow-3: rgba(110, 211, 159, .16);
+      --stage: radial-gradient(65% 85% at 22% 40%, color-mix(in srgb, #f3b544 14%, var(--ds-paper)) 0%, var(--ds-surface) 50%, var(--ds-paper) 100%);
+      --stage-glow-1: rgba(243, 181, 68, .16);
+      --stage-glow-2: rgba(240, 123, 77, .12);
+      --stage-glow-3: rgba(110, 211, 159, .12);
     }
 
     * { box-sizing: border-box; }
@@ -632,7 +611,7 @@
       text-align: left; box-shadow: inset 0 1px 0 #fff8; margin-top: 1rem;
     }
     .history-invite .sample-actions { display:flex; flex-wrap:wrap; gap:.45rem; margin-top:.65rem; }
-    .sample-actions button { padding:.44rem .75rem; background:#fffaf0; color:#174e38; border-radius:8px; border:1px solid #a9c5b2; font-size:.84rem; font-weight:650; }
+    .sample-actions button { padding:.44rem .75rem; background:var(--ds-surface); color:#174e38; border-radius:8px; border:1px solid #a9c5b2; font-size:.84rem; font-weight:650; }
     .sample-actions #watch-history { background:#15543d; border-color:#15543d; color:white; }
     .sample-actions button:hover { filter:brightness(1.09); }
     .local-main { display:flex; flex:1; min-height:0; position:relative; }

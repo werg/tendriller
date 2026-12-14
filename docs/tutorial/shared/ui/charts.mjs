@@ -1,9 +1,11 @@
 // Small dependency-free SVG charts for agent progress pages: line/area/bar series, a
-// burn-down and sparklines. Colors come from CSS custom properties the page defines for light
-// and dark mode (--series-1 … --series-8, --grid, --text-secondary, --surface-1), so the
-// same chart is selected, not inverted, in each scheme. Every chart has a text summary
+// burn-down and sparklines. Colors come from the foundation tokens (--ds-series-1 … 8, --ds-line,
+// --ds-muted, --ds-surface), selected for light and dark, never inverted; the chart CSS installs
+// itself on first render. Every chart has a text summary
 // (aria-label + <figcaption>), a legend for two or more series, a keyboard- and
 // pointer-reachable value readout, and an optional table view.
+import { useStyle } from './foundation.mjs';
+
 const SVG = 'http://www.w3.org/2000/svg';
 const svg = (tag, attrs = {}) => {
   const node = document.createElementNS(SVG, tag);
@@ -17,7 +19,7 @@ const el = (tag, text, className) => {
   return node;
 };
 
-export const SERIES_COLORS = Object.freeze(['var(--series-1)', 'var(--series-2)', 'var(--series-3)', 'var(--series-4)', 'var(--series-5)', 'var(--series-6)', 'var(--series-7)', 'var(--series-8)']);
+export const SERIES_COLORS = Object.freeze(['var(--ds-series-1)', 'var(--ds-series-2)', 'var(--ds-series-3)', 'var(--ds-series-4)', 'var(--ds-series-5)', 'var(--ds-series-6)', 'var(--ds-series-7)', 'var(--ds-series-8)']);
 
 const compact = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2, notation: 'compact' });
 const plain = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
@@ -43,6 +45,7 @@ function ticks(min, max, count = 4) {
  * step (a burn-down) or bar. Returns a <figure> element.
  */
 export function renderChart({ title, series, kind = 'line', unit = '', width: requestedWidth = 640, height = 180, yMin, summary, colors = SERIES_COLORS, table = true, dashed = [] }) {
+  ensureStyle();
   const figure = el('figure', undefined, 'viz');
   const width = Math.max(240, Math.round(requestedWidth)), pad = { top: 12, right: 12, bottom: 26, left: 44 };
   const all = series.flatMap(item => item.points);
@@ -95,7 +98,7 @@ export function renderChart({ title, series, kind = 'line', unit = '', width: re
     if (kind === 'area' && points.length > 1) root.append(svg('path', { d: `${d}L${sx(points.at(-1)[0])},${sy(Math.max(lo, 0))}L${sx(points[0][0])},${sy(Math.max(lo, 0))}Z`, fill: color, 'fill-opacity': 0.15, stroke: 'none' }));
     root.append(svg('path', { d, fill: 'none', stroke: color, 'stroke-width': 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round', 'vector-effect': 'non-scaling-stroke', ...(dashed.includes(item.name) ? { 'stroke-dasharray': '6 4' } : {}) }));
     const last = points.at(-1);
-    root.append(svg('circle', { cx: sx(last[0]), cy: sy(last[1]), r: 4, fill: color, stroke: 'var(--surface-1)', 'stroke-width': 2, 'vector-effect': 'non-scaling-stroke' }));
+    root.append(svg('circle', { cx: sx(last[0]), cy: sy(last[1]), r: 4, fill: color, stroke: 'var(--ds-surface)', 'stroke-width': 2, 'vector-effect': 'non-scaling-stroke' }));
   });
   // Hover / focus readout: the nearest x across all series.
   const cross = svg('line', { class: 'viz-cross', y1: pad.top, y2: pad.top + plotH, visibility: 'hidden' });
@@ -167,6 +170,7 @@ export function renderChart({ title, series, kind = 'line', unit = '', width: re
 
 /** Remaining work as a step line against total scope (dashed). */
 export function renderBurndown(points, { width, height = 170 } = {}) {
+  ensureStyle();
   if (!points.length) return renderChart({ title: 'Burn-down', series: [] });
   const last = points.at(-1);
   const series = [
@@ -178,7 +182,8 @@ export function renderBurndown(points, { width, height = 170 } = {}) {
 }
 
 /** A tiny trend line for a metric tile (decorative; the tile states the value in text). */
-export function renderSparkline(points, { color = 'var(--series-1)' } = {}) {
+export function renderSparkline(points, { color = 'var(--ds-series-1)' } = {}) {
+  ensureStyle();
   const root = svg('svg', { viewBox: '0 0 120 32', 'aria-hidden': 'true', class: 'viz-spark', preserveAspectRatio: 'none' });
   if (points.length < 2) return root;
   const xs = points.map(p => p[0]), ys = points.map(p => p[1]);
@@ -188,17 +193,18 @@ export function renderSparkline(points, { color = 'var(--series-1)' } = {}) {
   return root;
 }
 
-export const CHART_STYLE = String.raw`
+const STYLE = String.raw`
 .viz{margin:0;min-width:0}.viz-svg{display:block;width:100%;height:auto;overflow:visible;touch-action:pan-y}
-.viz-svg:focus-visible{outline:3px solid var(--focus);outline-offset:3px;border-radius:6px}
-.viz-grid line{stroke:var(--grid);stroke-width:1;vector-effect:non-scaling-stroke}.viz-grid text{fill:var(--text-secondary);font-size:11px}
-.viz-cross{stroke:var(--text-secondary);stroke-width:1;stroke-dasharray:3 3;vector-effect:non-scaling-stroke}
-.viz-readout{font-size:.85rem;color:var(--text-secondary);min-height:1.3em;font-variant-numeric:tabular-nums}
-.viz-legend{display:flex;flex-wrap:wrap;gap:.35rem 1rem;list-style:none;margin:.4rem 0 0;padding:0;font-size:.85rem;color:var(--text-secondary)}
+.viz-svg:focus-visible{outline:3px solid var(--ds-accent);outline-offset:3px;border-radius:6px}
+.viz-grid line{stroke:var(--ds-line);stroke-width:1;vector-effect:non-scaling-stroke}.viz-grid text{fill:var(--ds-muted);font-size:11px}
+.viz-cross{stroke:var(--ds-muted);stroke-width:1;stroke-dasharray:3 3;vector-effect:non-scaling-stroke}
+.viz-readout{font-size:.85rem;color:var(--ds-muted);min-height:1.3em;font-variant-numeric:tabular-nums}
+.viz-legend{display:flex;flex-wrap:wrap;gap:.35rem 1rem;list-style:none;margin:.4rem 0 0;padding:0;font-size:.85rem;color:var(--ds-muted)}
 .viz-legend li{display:flex;align-items:center;gap:.4rem}.viz-swatch{width:14px;height:3px;border-radius:2px;display:inline-block}
-.viz-swatch.viz-dashed{background:repeating-linear-gradient(90deg,var(--text-secondary) 0 4px,transparent 4px 7px)!important}
-.viz-caption{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}.viz-empty{color:var(--text-secondary);margin:.5rem 0}
-.viz-table summary{cursor:pointer;color:var(--text-secondary);font-size:.85rem;margin-top:.4rem}.viz-table table{border-collapse:collapse;font-size:.85rem;margin-top:.4rem;font-variant-numeric:tabular-nums}
-.viz-table th,.viz-table td{padding:.2rem .6rem;border-bottom:1px solid var(--grid);text-align:right}.viz-table th:first-child,.viz-table td:first-child{text-align:left}
+.viz-swatch.viz-dashed{background:repeating-linear-gradient(90deg,var(--ds-muted) 0 4px,transparent 4px 7px)!important}
+.viz-caption{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}.viz-empty{color:var(--ds-muted);margin:.5rem 0}
+.viz-table summary{cursor:pointer;color:var(--ds-muted);font-size:.85rem;margin-top:.4rem}.viz-table table{border-collapse:collapse;font-size:.85rem;margin-top:.4rem;font-variant-numeric:tabular-nums}
+.viz-table th,.viz-table td{padding:.2rem .6rem;border-bottom:1px solid var(--ds-line);text-align:right}.viz-table th:first-child,.viz-table td:first-child{text-align:left}
 .viz-spark{width:100%;height:32px;display:block}
 `;
+const ensureStyle = () => useStyle('viz-style', STYLE);

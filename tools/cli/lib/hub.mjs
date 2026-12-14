@@ -13,7 +13,7 @@ import { arch as osArch, cpus, freemem, hostname as osHostname, loadavg, platfor
 import { basename, dirname, extname, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { attachPage } from './agent.mjs';
-import { detectHost, readSessionRecord, sessionIdFrom, writeSessionRecord } from './companion.mjs';
+import { detectHost, readSessionRecord, sessionIdFrom, tellPeople, writeSessionRecord } from './companion.mjs';
 import { launchHubHarness, localHubRunner, reserveHostAction, resolveHubCheckout, waitForHubCheckIn } from './hub-launch.mjs';
 import { discoverRepoTools, runToolAction, startRepoToolWatchers, syncRepoTools } from './hub-tools.mjs';
 import { listTunnelsForPage, startLocalTunnelForPage } from './tunnel.mjs';
@@ -1210,8 +1210,9 @@ export async function hubCommand(workspace, args, flags, { signal } = {}) {
         const approval = await hub.actions.proposeReview(`Kick off ${harness} review (@${handle}) on ${target}?`.slice(0, 300),
           { branch: target, harness, handle, channel, prompt, repo }, { targetMachine: machine.id, detail: prompt });
         await requireAccepted(approval.op, 'Could not request review approval', signal);
+        const told = await tellPeople(workspace, page, 'ask', { signal });
         return {
-          queued: false, awaitingHumanApproval: true, decisionId: approval.id, actionId: approval.id, machine: machine.id, channel, handle,
+          queued: false, awaitingHumanApproval: true, decisionId: approval.id, actionId: approval.id, machine: machine.id, channel, handle, ...told,
           open_url: page.open_url ?? page.page_url, next: 'Open the Hub and approve the review under Overview → Needs your decision.',
         };
       });

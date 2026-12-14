@@ -18,6 +18,7 @@
  * `{ refresh(), state, close() }`.
  */
 import { MAX_NAME, validName } from './member-names.mjs';
+import { useStyle } from '../ui/foundation.mjs';
 
 // Layout only, in the design system's tokens: the line keeps the height of the field that
 // replaces it, so editing moves nothing below it
@@ -43,7 +44,7 @@ export function nameLineText(state) {
 }
 
 export function mountNameLine(container, { call, onChange = () => {}, keep = false, invite = false, account = false } = {}) {
-  if (typeof document !== 'undefined' && !document.getElementById('nl-style')) document.head.append(el('style', { id: 'nl-style', textContent: STYLE }));
+  useStyle('nl-style', STYLE);
   const root = el('div', { className: 'nl ds-toolbar' });
   root.setAttribute('role', 'group');
   root.setAttribute('aria-label', 'Your name on this page');

@@ -9,6 +9,7 @@ import { chromium } from '@playwright/test';
 import {
   accentPalette, contrastRatio, parseSuggestionReply, suggestionRequest, syncPillState, SUGGEST_PROTOCOL,
 } from '../../../docs/tutorial/shared/ui/design.mjs';
+import { SURFACES } from '../../../docs/tutorial/shared/ui/foundation.mjs';
 
 const root = new URL('../../../docs/tutorial/shared/', import.meta.url);
 
@@ -33,10 +34,10 @@ test('pure helpers: suggestion convention, sync wording, accent contrast', () =>
   assert.equal(syncPillState({ extensions: { history: 'current' } }, { online: true, stale: true }).label, 'Saved on this device');
   assert.equal(syncPillState({ extensions: { history: 'awaiting-admission' } }, { online: true }).kind, 'joining');
   // Any themeColor yields legible light and dark accents with legible text on them.
-  for (const color of ['#165c43', '#7c3aed', '#fde047', '#0ea5e9', '#111111', '#ffffff']) {
+  for (const color of ['#165c43', '#4f46e5', '#7c3aed', '#fde047', '#0ea5e9', '#9a3412', '#111111', '#ffffff']) {
     const p = accentPalette(color);
-    assert.ok(contrastRatio(p.light, '#fffdf8') >= 4.5, `${color} light accent`);
-    assert.ok(contrastRatio(p.dark, '#17241e') >= 4.5, `${color} dark accent`);
+    assert.ok(contrastRatio(p.light, SURFACES.light) >= 4.5, `${color} light accent`);
+    assert.ok(contrastRatio(p.dark, SURFACES.dark) >= 4.5, `${color} dark accent`);
     assert.ok(contrastRatio(p.onLight, p.light) >= 4.5 && contrastRatio(p.onDark, p.dark) >= 4.5, `${color} on-accent`);
   }
 });

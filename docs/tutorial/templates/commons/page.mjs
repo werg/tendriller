@@ -1,4 +1,5 @@
 import { mountProcesses } from './processes.mjs';
+import { adoptTokens } from '@tendriller/kit/ui/foundation';
 import { openBrowserOwner } from '@tendriller/core/browser-owner';
 import { buildSelfContainedPreviewHtml } from '@tendriller/core/os-bridge';
 import { buildPageOnSandbox, publishSandboxBuild, handleOsPreview } from '@tendriller/core/sandbox-build';
@@ -8,6 +9,8 @@ import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
 import { untilLocalOpen } from '@tendriller/kit/helpers/page-element';
 import { presencePeople } from '@tendriller/kit/helpers/presence';
 
+// The page wears the kit's tokens; its amber accent comes from <meta name="theme-color">.
+adoptTokens(document);
 const $ = id => document.getElementById(id);
 const node = (tag, props = {}, ...children) => {
   const el = Object.assign(document.createElement(tag), props);

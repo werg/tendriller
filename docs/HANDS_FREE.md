@@ -4,13 +4,12 @@
 
 1. **`bindDictation(runtime, target, options)`** — drop-in on-device dictation for any `<textarea>`, `<input>`, or callback. Wires tap-to-toggle + press-and-hold on an optional button (`data-state`, `aria-pressed`, `--level`) and dispatches standard `input` events.
 2. **`transcribeAudio(runtime, audio, options)`** — one-shot on-device transcription of a `Blob`, `File`, `ArrayBuffer`, `AudioBuffer`, or `Float32Array` (auto-chunks recordings longer than 28 seconds, never requests microphone access). Also exports `decodeAudioToPcm16k` and `classifyCaptureError`.
-3. **`mountAgentChat(runtime, options)`** — a complete, mobile-first voice + text
-   chat drawer/panel with 1-tap or press-and-hold mic, live RMS audio level ring,
-   optional immediate voice send or draft review, browser/neural TTS spoken
-   replies, instant **Stop speaking** & barge-in, hands-free conversation loop,
-   live streaming reply bubble, context chips (e.g. *"About: CPU card"*), and
-   file/photo attach hooks. Pair with `shared/ui/chat-session.mjs` (`mountConnectedAgentChat`)
-   to connect directly to a Chronolog session.
+3. **`window.tendril.chat`** — the page's one conversation (people and agents on
+   the agent pipe), with 1-tap or press-and-hold mic, live audio level, immediate
+   voice send or draft review, browser/neural TTS spoken replies, **Stop speaking**
+   & barge-in, a hands-free loop with talk-back and wake word, live streaming
+   replies, context chips (e.g. *"About: CPU card"*) and photo attachments. It
+   opens from the page dock, or embeds in your layout with `tendril.chat.mount`.
 4. **`mountVoiceControls(runtime, options)`** — standalone voice dock or inline
    panel with tap-to-talk, wake word, direct-send toggle, and spoken TTS controls.
    Also accessible on every hosted page via **Page options → Set up voice input**.
@@ -39,33 +38,29 @@ Choose the `consentMode` that fits the application:
 
 | `consentMode` | Behavior | Best for |
 | --- | --- | --- |
-| **`"auto"`** | Grants immediately with no extra Tendriller modal—the browser's own native microphone permission prompt is the consent. `autoOutput` activates spoken replies right away on the first user gesture. | Voice-first apps and agent chat (`mountAgentChat` default) where voice access is expected immediately |
+| **`"auto"`** | Grants immediately with no extra Tendriller modal—the browser's own native microphone permission prompt is the consent. `autoOutput` activates spoken replies right away on the first user gesture. | Voice-first apps and the page chat (its default) where voice access is expected immediately |
 | **`"session"`** | Asks once per purpose/engine per visible session and reuses that approval across utterances until **Stop sensors**, `revokeConsent()`, or page unload. | Standalone `mountVoiceControls` (default) and optional dictation panels |
 | **`"prompt"`** | Calls `consent(request)` before every start. | High-scrutiny flows that require explicit confirmation per recording |
 
-## Mount the packaged voice + text chat
+## Use the page chat
+
+Declare the conversation in your definition with `agentPipe()` from
+`@tendriller/kit/helpers/agent-pipe`; the runtime chat reads and writes it. Then
+configure only what your page adds:
 
 ```js
-import { mountConnectedAgentChat } from '@tendriller/kit/ui/chat-session';
+// Embed the chat in your own layout (or leave it in the page dock):
+const chat = window.tendril.chat.mount(document.querySelector('#assistant'), { title: 'Page Assistants' });
 
-const chat = await mountConnectedAgentChat({
-  runtime: window.tendril,
-  session,
-  title: 'Page Assistants',
-  layout: 'dock',         // 'embedded' | 'drawer' | 'dock'
-  consentMode: 'auto',    // Immediate 1-tap mic; browser permission is consent
-  autoSendVoice: true,    // User can toggle "Send voice immediately" in the composer
-  voiceOutput: 'browser', // 'browser' (instant) | 'neural' (~65 MB cached) | false
-  autoSpeak: false,       // User can toggle "Voice: On" & "Hands-free" in the header
-});
-
-// Hand a dashboard card's context straight to the next voice or text message:
-chat.setContext({ label: 'Server CPU (92%)', data: latestCpu });
-chat.open();
+// Hand a dashboard card's context to the next voice or text message:
+window.tendril.chat.configure({ context: { label: 'Server CPU (92%)', data: latestCpu } });
+window.tendril.chat.open();
 ```
 
-Or mount the pure UI directly with `const { mountAgentChat } = await import(runtime.assetUrl('voice.mjs'))`
-and supply your own `onSend`, `onAction`, and `onAttach` callbacks.
+The context shows as an *About: …* chip, travels once in that message's `data`
+(`{ context: { label, data } }`, 16 KiB at most) and then clears; the person can
+remove it first. Voice settings (send immediately or review, spoken replies,
+neural voice, wake phrase) live in the chat's own settings and persist per page.
 
 ## Standalone controls and keyboard access
 

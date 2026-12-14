@@ -1,13 +1,14 @@
 // Calm, zero-jargon review card for AI Agent "Data PRs" (SQL branch proposals).
 import { approveSqlProposal, dismissSqlProposal } from '../helpers/proposals.mjs';
 import { adoptDesign, el, icon, badge, toast, timeAgo } from './design.mjs';
+import { useStyle } from './foundation.mjs';
 
 const STYLE = `
 .tendril-proposal-card [hidden],.tendril-proposal-card[hidden]{display:none!important}
 .tendril-proposal-card,.tendril-proposal-card *{box-sizing:border-box}
 .tendril-proposal-card{display:grid;gap:.7rem;padding:1rem 1.1rem;border-radius:16px;border:1px solid var(--ds-line);background:var(--ds-surface);margin-bottom:.6rem}
 .tendril-proposal-header{display:flex;gap:.6rem;align-items:center;flex-wrap:wrap}
-.tendril-proposal-header .bubble{display:grid;place-items:center;width:2.3rem;height:2.3rem;border-radius:11px;background:color-mix(in srgb,var(--ds-accent) 12%,var(--ds-surface));color:var(--ds-accent-ink,var(--ds-accent));flex:none}
+.tendril-proposal-header .bubble{display:grid;place-items:center;width:2.3rem;height:2.3rem;border-radius:11px;background:color-mix(in srgb,var(--ds-accent) 12%,var(--ds-surface));color:var(--ds-accent-ink);flex:none}
 .tendril-proposal-header strong{flex:1;min-width:8rem;font-size:1rem}
 .tendril-proposal-header small{display:block;font-weight:400;color:var(--ds-muted);font-size:.82rem}
 .tendril-proposal-counts{display:flex;gap:.35rem;flex-wrap:wrap}
@@ -15,7 +16,7 @@ const STYLE = `
 .tendril-proposal-card details ul{list-style:none;margin:.5rem 0 0;padding:0;display:grid;gap:.3rem;max-height:16rem;overflow:auto}
 .tendril-proposal-card details li{display:grid;grid-template-columns:1.3rem minmax(0,1fr);gap:.5rem;padding:.4rem .6rem;border-radius:10px;background:var(--ds-surface-2);font-size:.86rem;overflow-wrap:anywhere}
 .tendril-proposal-card details li .mark{font-weight:800;text-align:center}
-.tendril-proposal-card li[data-change=add] .mark{color:var(--ds-ok)}.tendril-proposal-card li[data-change=update] .mark{color:var(--ds-info,var(--ds-accent))}.tendril-proposal-card li[data-change=remove] .mark{color:var(--ds-danger)}
+.tendril-proposal-card li[data-change=add] .mark{color:var(--ds-ok)}.tendril-proposal-card li[data-change=update] .mark{color:var(--ds-info)}.tendril-proposal-card li[data-change=remove] .mark{color:var(--ds-danger)}
 .tendril-proposal-card li small{color:var(--ds-muted)}
 .tendril-proposal-actions{display:flex;gap:.5rem;flex-wrap:wrap;align-items:center}
 .tendril-proposal-actions [role=status]{font-size:.86rem;color:var(--ds-muted)}
@@ -33,7 +34,7 @@ const describeRow = row => !row || typeof row !== 'object' ? humanValue(row)
  */
 export function renderProposalCard(session, item, { workflowTopic = 'proposals', onResolved } = {}) {
   adoptDesign(document, { page: false });
-  if (!document.getElementById('proposal-card-style')) document.head.append(el('style', { id: 'proposal-card-style' }, STYLE));
+  useStyle('proposal-card-style', STYLE);
   const summary = item?.payload?.summary ?? { totalChanges: 0, inserted: 0, updated: 0, deleted: 0, tables: [] };
   const by = item.author ?? item.proposer ?? item.payload?.author;
   const at = item.createdAtMs ?? item.at ?? item.payload?.createdAtMs;

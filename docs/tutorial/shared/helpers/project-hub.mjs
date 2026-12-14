@@ -11,7 +11,7 @@ export { shapeHubView, resolveHubIdentity, hubAgentAliases };
 // task visualizations/widgets, reports machine telemetry, and executes human-authorized host
 // actions (like spawning a new session or kicking off a cross-harness review).
 import { defineCommand, defineQuery } from '@chronolog/peer-session/browser';
-import { normalizePublicKeyHex, parseAddressing, readAgentFeed as readPipeAgentFeed, shouldAgentRespond, verifiedAgentHandle } from './agent-requests.mjs';
+import { agentRequestCommands, askPeople, normalizePublicKeyHex, parseAddressing, readAgentFeed as readPipeAgentFeed, shouldAgentRespond, verifiedAgentHandle } from './agent-requests.mjs';
 import { agentPipe } from './agent-pipe.mjs';
 
 export const HUB_TOPIC = 'hub';
@@ -23,6 +23,7 @@ export const isHubRunnerId = value => typeof value === 'string' && RUNNER_ID.tes
 
 const projectHubProgramSource = String.raw`
 import agentProgram from 'app/projectHub-agent';
+const PIPE_COMMANDS = ${JSON.stringify(Object.keys(agentRequestCommands))};
 import { appendEvents } from 'tendriller/retained-feed';
 import { openDb } from 'chronolog:sqlite';
 import { sha256 } from 'chronolog:crypto';
@@ -39,7 +40,6 @@ const SCHEMA = [
   'CREATE TABLE IF NOT EXISTS channels (id TEXT PRIMARY KEY NOT NULL, title TEXT NOT NULL, kind TEXT NOT NULL, repo_id TEXT, session_id TEXT, description TEXT, archived INTEGER NOT NULL DEFAULT 0, updated_ts INTEGER NOT NULL)',
   'CREATE TABLE IF NOT EXISTS widgets (id TEXT PRIMARY KEY NOT NULL, title TEXT NOT NULL, kind TEXT NOT NULL, session_id TEXT, channel TEXT, spec_json TEXT NOT NULL, updated_ts INTEGER NOT NULL)',
   'CREATE TABLE IF NOT EXISTS tools (id TEXT PRIMARY KEY NOT NULL, title TEXT NOT NULL, description TEXT, icon TEXT, kind TEXT NOT NULL, topic TEXT, facet_module TEXT, view_ref_json TEXT, view_sha TEXT, preview_ref_json TEXT, preview_meta_json TEXT, session_id TEXT, channel TEXT, status TEXT NOT NULL, updated_ts INTEGER NOT NULL)',
-  'CREATE TABLE IF NOT EXISTS decisions (id TEXT PRIMARY KEY NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL, detail TEXT, options TEXT NOT NULL, requested_by TEXT NOT NULL, requested_ts INTEGER NOT NULL, decision TEXT, note TEXT, decided_by TEXT, decided_ts INTEGER)',
   'CREATE TABLE IF NOT EXISTS host_actions (id TEXT PRIMARY KEY NOT NULL, kind TEXT NOT NULL, target_machine TEXT, payload_json TEXT NOT NULL, status TEXT NOT NULL, requested_by TEXT NOT NULL, requested_ts INTEGER NOT NULL, result_json TEXT, updated_ts INTEGER NOT NULL)',
   'CREATE TABLE IF NOT EXISTS events (op TEXT PRIMARY KEY NOT NULL, ts INTEGER NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL, detail TEXT, repo_id TEXT, session_id TEXT, handle TEXT, url TEXT, author TEXT NOT NULL)',
   'CREATE TABLE IF NOT EXISTS hub_fts_map (kind TEXT NOT NULL, item_id TEXT NOT NULL, fts_rowid INTEGER NOT NULL, digest TEXT NOT NULL, PRIMARY KEY (kind, item_id))',
@@ -54,7 +54,7 @@ const SCHEMA = [
 
 const LIMITS = {
   repos: 64, machines: 64, sessions: 500, worktrees: 500, goals: 100, milestones: 500,
-  plans: 200, channels: 200, widgets: 200, tools: 64, decisions: 200, hostActions: 200, events: 1500,
+  plans: 200, channels: 200, widgets: 200, tools: 64, hostActions: 200, events: 1500,
 };
 const PHASES = ['starting', 'working', 'waiting', 'blocked', 'paused', 'done', 'ended'];
 const SESSION_STATES = ['active', 'paused', 'ended'];
@@ -478,35 +478,14 @@ const actions = {
     removeFts(db, 'tool', tid);
   },
 
-  requestDecision(db, input, tx) {
-    const did = id(input.id);
-    if (count(db, 'SELECT COUNT(*) FROM decisions WHERE id = ?', [did])) reject('decision_exists');
-    if (count(db, 'SELECT COUNT(*) FROM decisions', []) >= LIMITS.decisions) reject('too_many_decisions');
-    const kind = oneOf(input.kind, ['approval', 'question'], 'approval', 'invalid_kind');
-    const options = input.options === undefined ? (kind === 'approval' ? ['approve', 'deny'] : []) : input.options;
-    if (!Array.isArray(options) || options.length > 8) reject('invalid_options');
-    const clean = options.map(o => text(o, 80, 'invalid_options'));
-    db.exec('INSERT INTO decisions (id, kind, title, detail, options, requested_by, requested_ts) VALUES (?, ?, ?, ?, ?, ?, ?)',
-      [did, kind, text(input.title, 300, 'invalid_title'), optional(input.detail, 4000, 'invalid_detail'), JSON.stringify(clean), tx.author, Number(tx.authorTimestampMs)], { mode: 'admin' });
+  // A person's answer to a review's ask (the conversation's agentDecide) queues or cancels it
+  resolveApproval(db, input, tx) {
+    const linked = db.query("SELECT id FROM host_actions WHERE id = ? AND status = 'awaiting_approval'", [id(input.id, 'invalid_action')]).rows[0];
+    if (linked) setHostActionStatus(db, input.id, input.decision === 'approve' ? 'queued' : 'cancelled', null, tx);
   },
 
-  decide(db, input, tx, ctx) {
-    if (ctx.can('agent', tx.author)) reject('agent_cannot_decide');
-    const did = id(input.id);
-    const row = db.query('SELECT kind, options, decision FROM decisions WHERE id = ?', [did]).rows[0];
-    if (!row) reject('unknown_decision');
-    if (row[2] !== null && row[2] !== undefined) reject('already_decided');
-    const options = JSON.parse(String(row[1]));
-    const decision = text(input.decision, 2000, 'invalid_decision');
-    if (String(row[0]) === 'approval' && !options.includes(decision)) reject('invalid_decision');
-    db.exec('UPDATE decisions SET decision = ?, note = ?, decided_by = ?, decided_ts = ? WHERE id = ?',
-      [decision, optional(input.note, 2000, 'invalid_note'), tx.author, Number(tx.authorTimestampMs), did], { mode: 'admin' });
-    const linked = db.query("SELECT id FROM host_actions WHERE id = ? AND status = 'awaiting_approval'", [did]).rows[0];
-    if (linked) setHostActionStatus(db, did, decision === 'approve' ? 'queued' : 'cancelled', null, tx);
-  },
-
+  // The approval itself is an ask in the conversation, posted by the same operation (below)
   proposeReview(db, input, tx) {
-    actions.requestDecision(db, { id: input.id, kind: 'approval', title: input.title, detail: input.detail }, tx);
     insertHostAction(db, input, tx, 'start_review', 'awaiting_approval');
   },
 
@@ -590,7 +569,6 @@ const ROWS = {
   channels: 'SELECT id, title, kind, repo_id, session_id, description, archived, updated_ts FROM channels ORDER BY CASE kind WHEN \'main\' THEN 0 WHEN \'review\' THEN 1 WHEN \'session\' THEN 2 WHEN \'topic\' THEN 3 ELSE 4 END, updated_ts DESC',
   widgets: 'SELECT id, title, kind, session_id, channel, spec_json, updated_ts FROM widgets ORDER BY updated_ts DESC, id',
   tools: 'SELECT id, title, description, icon, kind, topic, facet_module, view_ref_json, view_sha, preview_ref_json, preview_meta_json, session_id, channel, status, updated_ts, (SELECT value FROM project_meta WHERE key = \'tool-executable:\' || tools.id) FROM tools ORDER BY CASE status WHEN \'ready\' THEN 0 WHEN \'building\' THEN 1 ELSE 2 END, updated_ts DESC, id',
-  decisions: 'SELECT id, kind, title, detail, options, requested_by, requested_ts, decision, note, decided_by, decided_ts FROM decisions ORDER BY requested_ts DESC, id',
   hostActions: 'SELECT id, kind, target_machine, payload_json, status, requested_by, requested_ts, result_json, updated_ts FROM host_actions ORDER BY requested_ts DESC, id',
   events: 'SELECT op, ts, kind, text, detail, repo_id, session_id, handle, url, author FROM events ORDER BY ts DESC, op DESC LIMIT 100',
 };
@@ -600,7 +578,7 @@ const ROWS = {
 // characters each, including sessions shared by multiple handles on one device.
 function compactIdentityRows(raw) {
   const identities = [], refs = new Map(), fingerprints = new Map(), out = { ...raw };
-  const columns = { meta: [2], activeSessions: [20], archivedSessions: [20], sessions: [20], decisions: [5, 9], hostActions: [5], events: [9] };
+  const columns = { meta: [2], activeSessions: [20], archivedSessions: [20], sessions: [20], hostActions: [5], events: [9] };
   for (const [name, positions] of Object.entries(columns)) {
     if (!Array.isArray(raw[name])) continue;
     out[name] = raw[name].map(row => {
@@ -724,16 +702,24 @@ const applicationProgram = {
   reduce(state, tx, ctx) {
     const request = tx.payload;
     if (!request || typeof request.command !== 'string' || !Object.hasOwn(request, 'arguments')) return { ok: false, code: 'invalid_command' };
-    if (request?.command === 'agentMessage' || request?.command === 'agentReceipt') {
+    // The conversation's commands (messages, receipts, reactions, decisions, room controls)
+    if (PIPE_COMMANDS.includes(request.command)) {
       const agent = agentProgram.reduce(state?.agent, tx, ctx);
-      return agent.ok ? { ...agent, state: { ...state, agent: agent.state } } : agent;
+      if (!agent.ok) return agent;
+      const next = { ...agent, state: { ...state, agent: agent.state } };
+      // A decided ask that guards a host action queues or cancels it in the same operation
+      const decided = request.command === 'agentDecide' && agent.events.find(event => event.topic === 'agent/decision' && event.payload.askId);
+      if (!decided) return next;
+      const resolved = implementation.reduce(next.state, { ...tx, payload: { action: 'resolveApproval', id: decided.payload.askId, decision: decided.payload.decision } }, ctx);
+      if (!resolved.ok) return resolved;
+      return { ...resolved, state: { ...resolved.state, agent: agent.state }, events: [...agent.events, ...resolved.events] };
     }
     const payload = { ...request.arguments, action: request.command };
     const result = implementation.reduce(state, { ...tx, payload }, ctx);
     if (result.ok) result.state = { ...result.state, agent: state?.agent ?? null };
-    if (result.ok && payload.action === 'decide') {
-      const text = (/^approve$/i.test(payload.decision) ? 'Approved' : /^deny$/i.test(payload.decision) ? 'Denied' : payload.decision) + (payload.title ? ' “' + payload.title + '”' : '') + (payload.note ? ' — ' + payload.note : '');
-      const agent = appendEvents(state?.agent, tx, ctx, [{ topic: 'agent/message', payload: { channel: 'chat', to: [], ...(payload.room && payload.room !== 'main' ? { room: payload.room } : {}), text: text.slice(0, 8000), data: JSON.stringify({ kind: 'decision', id: payload.id, decision: payload.decision }) } }]);
+    if (result.ok && payload.action === 'proposeReview') {
+      const ask = { channel: 'chat', to: [], text: String(payload.detail || payload.title).slice(0, 8000), ask: { kind: 'approval', id: payload.id, title: String(payload.title).slice(0, 300) } };
+      const agent = agentProgram.reduce(state?.agent, { ...tx, payload: { command: 'agentMessage', arguments: ask } }, ctx);
       if (!agent.ok) return agent;
       result.state.agent = agent.state;
       result.events = [...agent.events, ...result.events];
@@ -787,12 +773,6 @@ export const projectHubCommands = Object.freeze({
   removeWidget: hubCommand('removeWidget', 'Remove a widget card.', { id: idSchema }, ['id']),
   upsertTool: hubCommand('upsertTool', 'Register or update an interactive Repo Tool (dynamic CAS or facet UI + Chronolog topic + preview asset tree).', { id: idSchema, title: str(1, 160), description: str(0, 600), icon: str(0, 16), kind: { type: 'string', enum: ['editor', 'inspector', 'preview', 'dashboard', 'custom'] }, topic: str(0, 128), facetModule: str(0, 256), viewRefJson: str(0, 4096), viewSha: str(0, 64), previewRefJson: str(0, 4096), previewMetaJson: str(0, 8192), sessionId: str(0, 128), channel: str(0, 64), status: { type: 'string', enum: ['ready', 'building', 'archived'] } }, ['id']),
   removeTool: hubCommand('removeTool', 'Remove a registered Repo Tool.', { id: idSchema }, ['id']),
-  requestDecision: hubCommand('requestDecision', 'Request a human approval or answer.', { id: idSchema, kind: { type: 'string', enum: ['approval', 'question'] }, title: str(1, 300), detail: str(0, 4000), options: { type: 'array', maxItems: 8, items: str(1, 80) } }, ['id', 'title']),
-  decide: defineCommand({
-    description: 'Approve, deny, or answer a request (humans only; agents are refused).',
-    input: { type: 'object', properties: { id: idSchema, decision: str(1, 2000), note: str(0, 2000), title: str(0, 300), room: str(1, 64) }, required: ['id', 'decision'], additionalProperties: false },
-    topic: HUB_TOPIC, command: 'decide',
-  }),
   proposeReview: hubCommand('proposeReview', 'Request approval for a specific review on a selected runner.', { id: idSchema, title: str(1, 300), detail: str(0, 4000), targetMachine: idSchema, payloadJson: str(2, 8192) }, ['id', 'title', 'targetMachine', 'payloadJson']),
   requestHostAction: hubCommand('requestHostAction', 'Enqueue a host-machine action (spawn_session, start_review, scan_worktrees, tool_action, custom) for the programmable per-repo runner.', { id: idSchema, kind: { type: 'string', enum: ['spawn_session', 'start_review', 'scan_worktrees', 'tool_action', 'custom'] }, targetMachine: str(0, 128), payloadJson: str(2, 8192) }, ['id', 'kind', 'payloadJson']),
   claimHostAction: hubCommand('claimHostAction', 'Claim a queued action on its selected runner.', { id: idSchema, machineId: idSchema, claim: idSchema }, ['id', 'machineId', 'claim']),
@@ -940,9 +920,10 @@ export function createProjectHub(session) {
       }),
       remove: id => submit('removeTool', { id }),
     }),
+    // Asks are conversation messages for people; a person answers with agentDecide
     decisions: Object.freeze({
-      ask: (title, { options, detail, id = slugId('q') } = {}) => submit('requestDecision', { id, kind: 'question', title, ...(options ? { options } : {}), ...(detail ? { detail } : {}) }).then(op => ({ id, op })),
-      approval: (title, { detail, options, id = slugId('d') } = {}) => submit('requestDecision', { id, kind: 'approval', title, ...(options ? { options } : {}), ...(detail ? { detail } : {}) }).then(op => ({ id, op })),
+      ask: (title, options = {}) => askPeople(submit, 'question', title, { id: slugId('q'), ...options }),
+      approval: (title, options = {}) => askPeople(submit, 'approval', title, { id: slugId('d'), ...options }),
     }),
     actions: Object.freeze({
       request: (kind, payload = {}, { targetMachine, id = slugId('act') } = {}) =>

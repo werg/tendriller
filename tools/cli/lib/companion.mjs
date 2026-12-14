@@ -218,6 +218,17 @@ async function startSession(workspace, flags, signal) {
   };
 }
 
+/**
+ * Tell the page's people that an ask waits for them: a content-free Web Push and a "Needs you"
+ * entry on their Home. Best effort: the ask itself is already on the page.
+ */
+export async function tellPeople(workspace, page, kind = 'ask', { signal } = {}) {
+  try {
+    const result = await (await workspace.client()).page(page.id).request('/attention', { method: 'POST', body: { kind }, signal });
+    return { notified: result?.notified ?? 0 };
+  } catch { return { notified: 0 }; }
+}
+
 /** Everything `tendril session <action>` does. */
 export async function sessionCommand(workspace, args, flags, { signal } = {}) {
   const [action, ...rest] = args;
@@ -268,8 +279,8 @@ export async function sessionCommand(workspace, args, flags, { signal } = {}) {
       return run(async c => stored(await c.chart.series(chart, series, parsed, { ...(flags.title ? { title: flags.title } : {}), ...(flags.kind ? { kind: flags.kind } : {}), ...(flags.unit !== undefined ? { unit: flags.unit } : {}) })));
     }
     case 'artifact': return run(async c => stored(await c.artifact(text(), { kind: flags.kind ?? 'link', ...(flags.url ? { url: flags.url } : {}), ...(flags.note ? { note: flags.note } : {}), ...(meta ? { meta } : {}) })));
-    case 'ask': return run(async c => { const asked = await c.ask(text(), { ...(flags.options ? { options: list(flags.options) } : {}), ...(flags.detail ? { detail: flags.detail } : {}) }); return { id: asked.id, ...(await stored(asked.op)), next: 'The answer arrives as a page message (tendril session inbox / wait).' }; });
-    case 'approval': return run(async c => { const asked = await c.approval(text(), { ...(flags.detail ? { detail: flags.detail } : {}) }); return { id: asked.id, ...(await stored(asked.op)), next: 'Wait for the decision (tendril session wait) before the step it guards.' }; });
+    case 'ask': return run(async c => { const asked = await c.ask(text(), { ...(flags.options ? { options: list(flags.options) } : {}), ...(flags.detail ? { detail: flags.detail } : {}) }); return { id: asked.id, ...(await stored(asked.op)), ...(await tellPeople(workspace, page, 'ask', { signal })), next: 'The answer arrives as a page message (tendril session inbox / wait).' }; });
+    case 'approval': return run(async c => { const asked = await c.approval(text(), { ...(flags.detail ? { detail: flags.detail } : {}) }); return { id: asked.id, ...(await stored(asked.op)), ...(await tellPeople(workspace, page, 'ask', { signal })), next: 'Wait for the decision (tendril session wait) before the step it guards.' }; });
     case 'say': return run(async c => stored(await c.say(text())));
     case 'inbox': return run(async c => ({ pending: await c.inbox() }));
     case 'reply': return run(async c => {
@@ -442,12 +453,19 @@ export async function archivePage(workspace, slug, signal) {
 }
 
 /** What a hook or waiter tells the model about new page messages. */
+// The card or selection a message was asked about, as one indented line the agent can read.
+function aboutLine(context) {
+  if (!context?.label) return '';
+  const data = context.data === undefined ? '' : ` — ${JSON.stringify(context.data).slice(0, 2000)}`;
+  return `\n  About: ${String(context.label).slice(0, 120)}${data}`;
+}
+
 export function messageInstructions(messages) {
   const lines = messages.map(message => {
     const when = message.atMs ? new Date(message.atMs).toTimeString().slice(0, 5) : '';
     if (message.kind === 'control') return `- [${when}] CONTROL ${message.action}: ${message.text} (id ${message.operationId})`;
     if (message.kind === 'decision') return `- [${when}] DECISION on ${message.decision?.id}: ${message.text} (id ${message.operationId})`;
-    return `- [${when}] ${message.text.replace(/\s+/gu, ' ').slice(0, 1500)} (id ${message.operationId})`;
+    return `- [${when}] ${message.text.replace(/\s+/gu, ' ').slice(0, 1500)} (id ${message.operationId})${aboutLine(message.context)}`;
   });
   const controls = new Set(messages.filter(message => message.kind === 'control').map(message => message.action));
   return [

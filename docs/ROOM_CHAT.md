@@ -2,13 +2,17 @@
 
 Open **Room Chat** to talk with other people. A reply quotes its parent. Click the quote to jump back. Type `@` to find people or pick a reaction beside a message. The room is public on a public Desktop. Mentions and replies do not create private conversations.
 
-## Choose the conversation
+## One conversation
 
-The standard **Assistant** on a personal Tendril already routes an unaddressed message to the primary agent. Keep that default for a person working with an agent. Register **Room Chat** for conversations involving people. The choice belongs to the page and stays stable as participants come and go.
+Every page has one conversation: the agent pipe (`agentMessage` and its companions, [design](design/CONVERSATIONS.md)). The **Assistant**, **Room Chat**, a session page's chat and the Project Hub's asks are all views of it. People, the page's agents, members' own agents and relayed answers write the same signed messages, so replies, reactions, asks and files work the same everywhere. A page chooses only how the chat presents itself (`window.tendril.chat.configure({ title, room })`) and what it can do beyond messages. An unaddressed message reaches the primary agent. Each agent in the roster shows how a message reaches it: **Live**, **Next turn** or **When asked**. Under the composer, the chat says who will see the message and which agent it reaches.
 
 In a shared room, choose **Thread** or the reply count to isolate a discussion. New messages there reply to the root unless you choose **Reply** on a specific message. Nested replies stay together. **← Room** returns to the full feed. A thread is a filter over shared mail. It has the same audience and retention as the room.
 
-Use **Ping** to insert a person's handle, or type it yourself. A new mention or reply to your own post marks the message and adds one ping to the chat badge. Select the ping count to jump to the next one. These are in-page alerts while the page is running. They do not generate external push notifications. The badges are local and clear as you visit pings or messages leave the recent history.
+Use **Ping** to insert a person's handle, or type it yourself. A new mention, a reply to your own post or an open ask for people marks the message and adds one ping to the chat badge. Select the ping count to jump to the next one. When you mention or reply to someone, their devices also get a content-free notification (if they turned on notifications for the page), and the page appears under **Needs you** on their Home until they open its chat. The host learns only that something waits, never the message.
+
+An agent that needs a person's decision posts an **ask**: an approval or a question with options. Anyone on the page can answer it in place; the first answer decides it and reaches the asking agent as a reply. Agents cannot answer asks.
+
+Anyone who can write may **Hush agents** for a room: agents stop answering there until someone resumes them. The banner says who hushed the room.
 
 ## Ask for a change
 
@@ -20,7 +24,7 @@ For a single request in the normal room mode, start a message with an available 
 - `@local Write a short example in Rust.` goes to the coding agent paired with the sending tab.
 - `What do you think of @cloud?` goes only to the room. Replying to a proposal also stays in the room unless you explicitly address an agent again.
 
-Include the context the agent needs. The connector sends the current message only. It never supplies prior chat, files, selections or a hidden system snapshot. Everyone in the room can read the message and the returned answer. Avoid secrets. Keep the sending tab open while waiting. A code request can propose one text file. Open **Review code** and inspect the file. **Save to shared files** creates it under `/shared/proposals/<request-id>/`. Copy the path to open it in a shared editor. Running code is a separate choice.
+Include the context the agent needs. The connector sends the current message only. It never supplies prior chat, files, selections or a hidden system snapshot. Everyone in the room can read the message and the returned answer. Avoid secrets. Keep the sending tab open while waiting. A code request can propose one text file. Open **Review file** and inspect it. **Save to shared files** creates it under `/shared/proposals/<message-id>/`. Copy the path to open it in a shared editor. Running code is a separate choice.
 
 ## Bring Claude Code, Codex or another MCP client
 
@@ -43,13 +47,28 @@ This is a dedicated [local stdio transport](https://modelcontextprotocol.io/spec
 | Read or invoke approved app commands through OAuth | [Hosted MCP](CLOUDFLARE_ASSISTANT.md) | A separate granted log participant with the configured rights |
 | Publish and maintain the page | Workspace agent or operator | Explicit host management and publishing access. A full workspace agent can also participate in the log. |
 
-There is no need to grant the coding assistant a Chronolog role. The model has no page principal. A room answer is signed as mail from the participant sharing it, displayed as **Cloud · via …** or **Local · via …**. This attributes the copy to that person. It offers no cryptographic proof of model authorship. The model never chooses a write operation, publication target, command or VFS directory. The save operation uses the reviewing participant's authority and rejects overwriting a different file.
+There is no need to grant the coding assistant a Chronolog role. The model has no page principal. A room answer is a message signed by the participant sharing it, carrying a `relay` label and shown as **Cloud · relayed by @…** or **Local · relayed by @…**. This attributes the copy to that person. It offers no cryptographic proof of model authorship.
+
+To give your own agent a seat of its own, choose **Page options → Agents & MCP → Add agent → Bring your agent**. Any signed-in member who can write can add one of their account's agents. It joins the conversation as a writer, signs its own messages, and is listed under your name in the roster. It cannot manage, publish or admit anyone, and you (or the owner) can remove it. The model never chooses a write operation, publication target, command or VFS directory. The save operation uses the reviewing participant's authority and rejects overwriting a different file.
 
 ## Use the room in another app
 
-Use `window.tendril.chat.register({ title, group, onSend, onReact, onApplyProposal, onConnectAgent })` for the group UI. Supply the callbacks your app supports. The runtime keeps transient presentation state. The provider owns message storage, user identity and writes. Set `group.replies` for quotes. Update `chat.setGroup` as agent availability changes. A page without a group provider retains its existing chat behavior.
+Declare the conversation with `agentPipe()` from `@tendriller/kit/helpers/agent-pipe` (spread its `commands`, `queries`, `imports` and `topics` into your definition; pass `domain` to keep it in a key group). The runtime chat then reads and writes it; the page never supplies messages. Configure the rest:
 
-For an OS-backed app, use `mountRoomChat` from `@tendriller/kit/helpers/room-chat` with the signed mail topic and an ordered slice of messages. Desktop uses the last 300 room events. Plain mail is readable. Structured posts, reactions and relayed results use the versioned room envelope. IDs combine the signed account and a request UUID. Reactions are last-set per account and emoji. Rebuilding the projection never contacts a model. Only the sending tab dispatches after its own post materializes. A lost cloud response can be looked up by the same account and request ID without another inference. Saving the result checks the proposal again. The applied indicator is local to the tab.
+```js
+const undo = window.tendril.chat.configure({
+  title: 'Room Chat',
+  room: 'main',                                    // a lowercase room name; rooms filter one conversation
+  relays: roomAgents().relays(),                   // @cloud / @local, answered through the asking person
+  saveFile: reviewedSharedFile({ session, submit, canWrite }),
+  connectAgent() { /* open your pairing guide */ },
+  notice: signedIn ? null : { message: 'Sign in to join the room chat.', actionLabel: 'Sign in', actionUrl, disableComposer: true },
+});
+```
+
+`configure` returns a function that undoes exactly what that call set. To embed the chat in your own layout instead of the floating dialog, use `window.tendril.chat.mount(container, { title, room })`; `close()` on the result unmounts it.
+
+`@tendriller/kit/helpers/room-agents` provides `roomAgents()` (the @cloud and @local relays) and `reviewedSharedFile()` (save a relayed file under `/shared/proposals/<message-id>/`, never overwriting a different file). `session/chat-relay.mjs` holds the bounded relay shapes both ends check: `directedRequest` and `relayedAnswer`. Rebuilding the conversation never contacts a model. Only the sending tab dispatches, after its own request is stored. A lost cloud response can be looked up by the same request ID without another inference.
 
 ## Host configuration
 
