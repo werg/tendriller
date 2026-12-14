@@ -324,7 +324,10 @@ export async function captureForkSeed(app, { starter = 'state', parentUrl = null
     layout: await forkLayout(app),
     ...(releases.length > 0 ? { releases } : {}),
     ...(parentUrl && publicCasRoots.length > 0 ? { parentUrl, publicCasRoots, publicBindings } : {}),
-    ...(publicWrite ? { publicAccess: { guestWrites: { who: 'anyone', topics: null }, derivationDeciders: { roles: ['writer'], guests: 'anyone' } } } : {}),
+    // A public copy opens to readers (the host serves it to anyone once its log says so); one with
+    // anonymous participation also takes anyone's writes
+    ...(publicCopy || publicWrite ? { publicAccess: { openRead: true,
+      ...(publicWrite ? { guestWrites: { who: 'anyone', topics: null }, derivationDeciders: { roles: ['writer'], guests: 'anyone' } } : {}) } } : {}),
   };
 }
 
@@ -460,6 +463,7 @@ export async function seedForkLog(app, store, seed, { contentImports, parentUrl 
     await store.put(seedKey(app.logId), textEncoder.encode(encodeLogWire(pending)));
   }
   if (pending.publicAccess && !pending.publicAccessApplied && app.can?.('admin')) {
+    if (pending.publicAccess.openRead && !app.openRoles.includes('reader')) await app.setOpenRoles([...app.openRoles, 'reader']);
     if (typeof app.setGuestWrites === 'function' && pending.publicAccess.guestWrites) {
       await app.setGuestWrites(pending.publicAccess.guestWrites);
     }
