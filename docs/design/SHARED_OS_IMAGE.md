@@ -57,9 +57,8 @@ Desktop needs only the root node, not the bytes.
   `casStore` that reads the page's own prefix first, then the shared store. `getContent` and
   `hasCasNode` answer from either. Writes always go to the page's prefix.
 - **Garbage collection:** the page's sweeper (`sweepNotaryGarbage`) and content retention never see
-  shared nodes, because they are outside `t/<tid>/`. An image root stays in the shared store while
-  any live release lists it. A shared root that no release lists is dropped after a grace period;
-  pages still pinning it then fetch from peers, or re-admit it (see below).
+  shared nodes, because they are outside `t/<tid>/`. Shared roots follow their own retention rules
+  (see "Retention" below).
 - **Edge cache:** reads go through `immutable-cache.ts` keyed by SHA-256 with
   `sharedPublicContent`. A node is immutable and public, so one data center's cache serves every
   page that uses the image.
@@ -86,6 +85,10 @@ The log names only hashes. The design adds no trust in the host:
 - No signature is involved, because the hash in the signed descriptor is the commitment.
 - A self-hosted or no-host page works the same way: its peers serve the nodes, or a device imports
   the release tarball locally (below).
+- **Across hosts** (decided 2026-12-14): a host may serve image nodes to pages on other hosts.
+  - The nodes are public and every reader checks their hashes, so no trust is needed.
+  - These requests are rate-limited per requester, as other public content is.
+  - A page on host B can therefore list host A's shared store as one more source for the puller.
 
 ### Upload path
 
@@ -151,20 +154,49 @@ go to zero per page.
     - admitted image roots in the release manifest;
     - the deploy step that fills the store;
     - `put_shared_content`, restricted to admitted roots and checked per node;
-    - GC that leaves shared nodes alone.
+    - GC that leaves shared nodes alone;
+    - the per-root last-served day and the retention sweep (see "Retention");
+    - cross-host serving under the per-requester public rate limit.
   - Kit and setup: the image root constant and the probe-then-upload step.
   - Tests:
     - two pages with Desktops add no page-prefix bytes for the image;
     - a page reads a command's nodes through the shared store and the edge cache;
     - a peer serves a node when the host is down;
     - a tampered node is refused;
-    - a non-admitted root is refused by `put_shared_content`.
+    - a non-admitted root is refused by `put_shared_content`;
+    - retention:
+      - a cold root that no release lists survives until its 90-day grace ends, then is collected;
+      - the current release's root is never collected;
+      - a sweep interrupted midway and run again ends in the same state;
+      - many chunk reads in one day cause one last-served write.
   - Bench: the Desktop creation upload drops from about 137 MB to about 0.
 
-## Open questions
+## Retention
 
-- Should a host serve shared nodes to pages on other hosts? This would be a public CDN for the
-  image. It is not needed for correctness, because peers and the release asset cover other hosts.
-- Retention of retired image roots: how long after a release stops listing a root do we keep it?
-  Pages bound to the old image keep running from peers either way, and `upgradeOsServices` moves
-  them to the new root.
+Decided by the owner on 2026-12-14.
+
+- **Hot images stay.** An image root is hot if either of these holds:
+  - a page on the host references it. The host records a root's referencing pages when a binding
+    names an admitted root, and drops them when the page is deleted or upgraded off it;
+  - any of its nodes was served in the last 30 days.
+- **The current release's image is never collected,** whether hot or cold.
+- **A retired, cold image is kept for a grace period.** A root that no release lists and that has
+  gone cold is collected only once 90 days have passed since its last use.
+- **Last use is tracked cheaply, per root.**
+  - Each root has a last-served day. A serve updates it at most once a day: the Worker compares it
+    with today's date (cached per isolate) and writes only when the day has changed.
+  - Reading a node never writes anything else.
+  - A node maps to its root through the admission index written when the root was admitted, so a
+    read does no graph walk.
+- **Collection is a periodic sweep, idempotent and resumable.**
+  - It picks the collectable roots and records each one as `collecting` before deleting anything.
+    From then on, a read of that root's nodes falls back to peers.
+  - It deletes the root's nodes in pages, keeping a cursor. A node that another root still
+    reachable from a kept root also uses is skipped: admission records which roots each node
+    belongs to.
+  - It removes the root's record last.
+  - An interrupted sweep resumes from the cursor. Running it again over a finished root does
+    nothing.
+
+Pages still bound to a collected image keep working. Their peers serve the nodes, and
+`upgradeOsServices` moves them to the current root.
