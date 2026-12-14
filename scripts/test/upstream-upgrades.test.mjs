@@ -361,10 +361,10 @@ test('Item 4: boot-failure watchdog lifecycle and its rollback baseline', async 
 });
 
 /** A page on an in-process log service, its owner session served over a port as the page Worker serves it. */
-async function logPage(t, { label = 'public' } = {}) {
+async function logPage(t, { content = 'public' } = {}) {
   const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
   const owner = createLogIdentity();
-  const genesis = await createLog(host, { creator: owner, domains: [{ domain: 'app', label, isDefaultDomain: true, topics: ['notes', 'tendriller.releases'] }] });
+  const genesis = await createLog(host, { creator: owner, domains: [{ domain: 'app', privacy: { content }, isDefaultDomain: true, topics: ['notes', 'tendriller.releases'] }] });
   const app = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0 });
   await app.sync();
   const { port1, port2 } = new MessageChannel();
@@ -409,7 +409,7 @@ test('rollback targets on the page log are the earlier releases of the branch, n
 
 test("rollback targets on a private page are the group's earlier private releases, which a rollback restores with their bytes", { timeout: 120_000 }, async t => {
   const group = Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, '0')).join('');
-  const { app, session } = await logPage(t, { label: group });
+  const { app, session } = await logPage(t, { content: { group } });
   const html = value => [{ path: 'app.html', bytes: new TextEncoder().encode(value), type: 'text/html' }];
   const first = await session.extensions.call('privatePub.publish', [{ files: html('<title>First</title>'), entry: 'app.html' }]);
   const second = await session.extensions.call('privatePub.publish', [{ files: html('<title>Second</title>'), entry: 'app.html' }]);
