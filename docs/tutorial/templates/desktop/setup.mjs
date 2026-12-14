@@ -85,6 +85,11 @@ export const DESKTOP_SANDBOX = Object.freeze({
   ],
 });
 
+// Root by consensus counts members only, at least two of them: anyone may write on the public demo,
+// and an anonymous identity costs nothing, so guests' ballots would let one person vote root
+// through alone. agent.mjs brings pages bound before this rule to it.
+export const DESKTOP_SUDO = Object.freeze({ voters: 'members', minQuorum: 2 });
+
 // `--access` (or the template's `demo` preset, which sets write-anonymous) decides who may use it
 export async function initializePage(context, { groups = null, browserFirst = false, ownerGrant, access, paranoid } = {}) {
   const prepared = await prepareHost(context, { definition });
@@ -104,10 +109,7 @@ async function setUpDesktop(context) {
     const bindings = app.session.authority.latest().registers.bindings;
     const mail = bindings.has('mail') ? null : 'mail';
     const sudo = bindings.has('sudo') ? null : 'sudo';
-    // Root by consensus counts members only, at least two of them: anyone may write on the public
-    // demo, and an anonymous identity costs nothing, so guests' ballots would let one person vote
-    // root through alone
-    if (mail || sudo) await bindOsServices(app, { name: 'desktop', mail, sudo, voters: 'members', minQuorum: 2 });
+    if (mail || sudo) await bindOsServices(app, { name: 'desktop', mail, sudo, ...DESKTOP_SUDO });
     const guestWho = app.guestWrites?.()?.who ?? null;
     if ((guestWho === 'anyone' || guestWho === 'signed-in') && typeof app.setDerivationDeciders === 'function') {
       await app.setDerivationDeciders({ roles: ['writer'], guests: guestWho });
