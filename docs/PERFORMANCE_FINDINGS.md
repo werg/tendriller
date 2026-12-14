@@ -38,6 +38,7 @@ shared with other agents. The load at start and end is in each result's `environ
 | mesh-int-nolinks | `node scripts/bench/mesh.mjs --members 6 --no-links --idle-minutes 3 --active-minutes 3 --formation-timeout 30` | 6.1 -> 7.7 |
 | mesh-base | `node scripts/bench/mesh.mjs --root ~/tendriller-perf-base --members 2,6 --idle-minutes 3 --active-minutes 3 --formation-timeout 30` | 7.7 -> 3.7 |
 | mesh-int-cost | `node scripts/bench/mesh.mjs --members 2,6,12 --idle-minutes 2 --active-minutes 2` (push-counting cost model) | 6.2 -> 16.4 |
+| warm-base-3, warm-int-4 | `node scripts/bench/run.mjs [--root ...] --scenarios warm --runs 5 --cpu-profile` | 5.8 -> 6.1, 5.9 -> 8.0 |
 | desktop smoke (int) | `node scripts/bench/desktop-os.mjs --runs 2 --commands 1` | 13.1 -> 17.2 |
 | desktop-int | `node scripts/bench/desktop-os.mjs --runs 3 --commands 5` | 5.9 -> 4.6 |
 | desktop-base | the same with `--root ~/tendriller-perf-base` | see the desktop A/B |
@@ -90,13 +91,12 @@ warm and fresh-large load) shows the same shape with less noise:
 | fresh-large | worker CPU busy (profile) | 3254 ms | 5882 ms | +81 % | |
 | fresh-large | ... in the reducer (`reduce`) / CBOR `decode` | 528 / 506 ms | 1480 / 953 ms | +952 / +447 ms | |
 
-**Caveat on the warm regression.** Run on its own (`--scenarios warm --runs 3`, warm-int-3, load
-6-11), int's warm reload reached tendrilReady in **1254 ms**, with 5-8 `sendSignal` POSTs and the
-worker busy for 767 ms (188 ms of it signing). That is faster than base's 1657 ms in the full
-sequence. The full sequence leaves the converge, agent and owner browsers online, and the warm
-reload dials them during log open (7-18 POSTs in ab-int-2b). So the regression depends on how many
-peers are online when a device reopens, which is what finding 3 predicts. A base warm-only run
-(warm-base-3) is queued to make this a like-for-like comparison.
+**Warm reload on its own.** Warm-only pairs (`--scenarios warm`, nothing else online but the
+owner tab; load 5-8): warm-base-3 vs warm-int-4, 5 runs each. tendrilReady **1200 -> 1773 ms
+(+48 %, p 0.15)**. Host requests 16 -> 22 (p 0.008). `sendSignal` 2-3 -> 6-7 per reload. That
+is the same magnitude as in the full sequence, so the regression does not need extra peers
+online. An earlier 3-run int warm-only run (warm-int-3: 1254 ms, worker busy 767 ms) was the
+fast outlier and is not used.
 
 The mesh does what it is for: writes reach other members 4x faster and before the writer's own
 CLI returns. Page opens pay for it: a warm reload is 1.3 s slower and makes twice the host
