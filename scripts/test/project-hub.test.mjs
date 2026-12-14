@@ -175,6 +175,14 @@ test('snapshot references distinguish full-key tails and reject missing or malfo
   assert.throws(() => shapeHubView({ identities: [first, first] }), /hub_identity_invalid/);
 });
 
+test('hubView plan rows are summaries: a preview and the full length, never the whole plan', () => {
+  const [plan] = shapeHubView({ plans: [['p1', 'ship', 'Ship it', null, 'PLAN.md', '# Ship', 4096, 'open', 'ada', null, 7]] }).plans;
+  assert.deepEqual(plan, {
+    id: 'p1', slug: 'ship', title: 'Ship it', repoId: null, filePath: 'PLAN.md',
+    previewMd: '# Ship', contentLength: 4096, contentMd: null, status: 'open', authorHandle: 'ada', sessionId: null, updatedAt: 7,
+  });
+});
+
 test('multi-agent chat routes @handle selectively without waking siblings sharing a workspace key and supports agent-to-agent data', () => {
   const sharedKey = 'a'.repeat(3904);
   const remoteKey = 'b'.repeat(3904);
