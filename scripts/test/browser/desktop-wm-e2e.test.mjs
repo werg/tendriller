@@ -764,7 +764,7 @@ async function exercisePeers(owner,visitor) {
     await launch(visitor, '#open-local-shell');
     const shell = '.wm-window.shared[data-win-kind="terminal"]';
     const send = async (tab, line) => {
-      await tab.locator(shell+' .xterm').click();
+      await tab.locator(shell+' .xterm:visible').click();
       await tab.keyboard.type(line);
       await tab.keyboard.press('Enter');
     };
@@ -774,12 +774,13 @@ async function exercisePeers(owner,visitor) {
     await send(visitor,'echo 42');
     await seen(visitor,/\n42\r?\n/);
     await seen(owner,/\n42\r?\n/);
-    await send(owner,'python');
-    await seen(owner,'fresh interpreter');
-    await send(owner,'6 * 7 + 1');
-    await seen(visitor,/\n43\r?\n/);
-    await send(owner,'.exit');
-    await seen(owner,'Back in the shell');
+    // A terminal program runs as a foreground job of the shared window: one screen for both.
+    await send(owner,'sqlite3');
+    await seen(visitor,'memory ->');
+    await send(owner,'select 6 * 7 + 1;');
+    await seen(visitor,/\b43\b/);
+    await send(owner,'.quit');
+    await seen(visitor,/sqlite3-\w+\] exited with status 0/);
     await send(owner,'ls -l');
     await seen(visitor,/\$ ls -l[\s\S]*sales\.csv/);
     await send(owner,'cd /mnt');

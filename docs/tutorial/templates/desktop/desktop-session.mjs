@@ -1,5 +1,6 @@
 export { openBrowserOwner } from '@tendriller/core/browser-owner';
 export { createOsBridge, shellQuote } from '@tendriller/core/os-bridge';
+export { foregroundArgv } from '@chronolog/wasm-os/jobs';
 export { createLiveView } from '@chronolog/peer-session/browser';
 export { createTerminalWidget } from '@tendriller/kit/helpers/xterm-terminal';
 export { createChronologView } from '@tendriller/kit/helpers/view-renderer';

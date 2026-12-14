@@ -106,7 +106,10 @@ export function desktopProcessViews({
     let scrubber;
     let latestDisplayProc = null;
     const isPiAgent = win.appName === 'pi';
-    const isRawTui = isPiAgent;
+    // A foreground job of a terminal: keys go to its tty as typed, and its line discipline
+    // echoes, edits and turns ^C, ^\ and ^Z into signals as its termios says.
+    const isJob = Boolean(win.job);
+    const isRawTui = isPiAgent || isJob;
     let llmServer = null;
     let llmStatusEl = null;
     let thisTabInteracted = false;
@@ -316,7 +319,7 @@ export function desktopProcessViews({
           barrier: isPiSubmit || isQuit,
         });
       },
-      onInterrupt: () => {
+      onInterrupt: isJob ? null : () => {
         if (scrubber.historical || (!win.isLocal && !canWrite())) return;
         thisTabInteracted = true;
         if (isPiAgent && provisional.discardDraft()) return;
