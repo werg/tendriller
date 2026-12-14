@@ -2,12 +2,15 @@
 // in-process page host (helpers/log-page-host.mjs).
 // The page log tests are split so that no file nears the 120 s per-file limit of test:ci:
 // log-page (joining, groups, agents, keyrings), log-page-copies (copies, releases, public reading),
-// log-page-home (Home recovery and keyrings), log-page-scale (a 300-write checkpoint).
+// log-page-home (Home recovery and keyrings), log-page-scale (a 300-write checkpoint; a short page's
+// checkpoint at the page cadence).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { MemoryBytesStore, createBuiltinRuntime } from '@chronolog/peer-session/log-service';
 import { openPublicLog } from '../../session/log-public-reader.mjs';
 import { BASE, imports, openLogPage, pageHost, topics } from './helpers/log-page-host.mjs';
+import { PAGE_CHECKPOINTS } from '../../session/log-page-checkpoints.mjs';
+import { pageOwnerExtensions } from '../../session/log-admission.mjs';
 
 test('a signed-out reader of a public page starts from the owner device\'s checkpoint and fetches only what came after', { timeout: 300_000 }, async () => {
   const builtins = createBuiltinRuntime();
@@ -41,5 +44,38 @@ test('a signed-out reader of a public page starts from the owner device\'s check
   assert.equal(replay.app.session.checkpointBaseOf(replay.app.genesis.domains[0].domain), undefined);
   assert.deepEqual(replay.app.topic('notes'), owner.app.topic('notes'));
   await replay.close();
+  await owner.app.close();
+});
+
+test('a page of 40 writes has a checkpoint at the page cadence (PAGE_CHECKPOINTS): a new reader folds only the tail', { timeout: 300_000 }, async () => {
+  // With Chronolog's default cadence (256) or the old 5-minute interval no checkpoint existed below
+  // 256 settled writes, and every new device folded the page from its genesis.
+  const builtins = createBuiltinRuntime();
+  const host = pageHost();
+  const owner = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, privateLog: false, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0 });
+  const N = 40;
+  for (let i = 0; i < N; i++) {
+    await owner.app.write('notes', 'add', { command: 'add', arguments: { text: `note ${i}` } });
+    if ((i + 1) % 10 === 0) await owner.app.sync();
+  }
+  await owner.app.sync();
+  await owner.app.whenFinal('app', { signal: AbortSignal.timeout(60_000) });
+  await owner.app.sync();
+  await owner.app.sync();
+  assert.deepEqual([...owner.app.checkpointNotes], []);
+  // The owner's log.checkpointStatus counts the checkpoints it published itself (it read the
+  // checkpoint the device started from, none here, and reported 0)
+  const extensions = pageOwnerExtensions(owner.app);
+  const [status] = await extensions.methods['log.checkpointStatus']();
+  assert.ok(status.checkpointed >= PAGE_CHECKPOINTS.publishEvery && status.tip - status.checkpointed < PAGE_CHECKPOINTS.publishEvery, JSON.stringify(status));
+  extensions.close();
+
+  const reader = await openPublicLog(BASE, owner.app.logId, { fetch: host.fetchAs(null), builtins });
+  const base = reader.app.session.checkpointBaseOf('notes') ?? reader.app.session.checkpointBaseOf(reader.app.genesis.domains[0].domain);
+  assert.ok(base, 'The reader started from the owner device\'s checkpoint');
+  assert.ok(base.entryCount >= PAGE_CHECKPOINTS.publishEvery, `The checkpoint covers at least ${PAGE_CHECKPOINTS.publishEvery} writes (${base.entryCount})`);
+  assert.equal(reader.app.topic('notes').length, N);
+  assert.ok(reader.app.familyFacts({}, 1000).facts.length <= N - PAGE_CHECKPOINTS.publishEvery, 'Holding only the facts after the checkpoint');
+  await reader.close();
   await owner.app.close();
 });
