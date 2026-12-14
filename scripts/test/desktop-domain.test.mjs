@@ -11,7 +11,7 @@ import { createBuiltinRuntime, createLog, createLogIdentity, createLogServiceHan
 import { MemoryBytesStore, putBlobDag, putWasmContinuationProgram, putWasiProcV3Descriptor, seedStandardModules, WASI_PROC_V3_DESCRIPTOR_FORMAT, WASI_PROC_V3_PROFILE } from '@chronolog/peer-session/kernel';
 import { bindOsServices } from '@chronolog/wasm-os';
 import { putProcTreeProgram } from '@chronolog/wasm-os/proc-tree';
-import { SQLITE_SAMPLE_STATEMENTS } from '../../docs/tutorial/templates/desktop/workspace-apps.mjs';
+import { observeRows } from '@chronolog/wasm-os/persistent-surface';
 import { imports, topics } from '../../docs/tutorial/templates/desktop/domain.mjs';
 
 let loads = 0;
@@ -51,7 +51,7 @@ test('desktop wm guardrails protect pinned windows and enforce owner-only close'
   let state = null;
 
   // Non-admin cannot registerApp. The window manager has no demo lock or reset.
-  assert.equal(wm.reduce(state, tx('bob', 'registerApp', { name: 'chip8', descriptorRef: 'cas:sha256-' + 'a'.repeat(64) }), ctx()).code, 'wm:admin_only');
+  assert.equal(wm.reduce(state, tx('bob', 'registerApp', { name: 'pi', descriptorRef: 'cas:sha256-' + 'a'.repeat(64) }), ctx()).code, 'wm:admin_only');
   for (const removed of ['setDemoLock', 'resetDemo', 'recordTrial', 'learn'])
     assert.equal(wm.reduce(state, tx('admin', removed, {}), ctx({ admin: true })).code, 'unknown_command');
 
@@ -137,7 +137,10 @@ test('desktop chronolog-db folds independent peers’ rows and exposes FTS5 and 
   const { owner, open } = await newFixture(t);
   const reader = await open();
   const exec = (app, ...statements) => result(app, update('db', 'exec', { statements }));
-  assert.equal((await exec(owner, ...SQLITE_SAMPLE_STATEMENTS)).outcome, 'accepted');
+  assert.equal((await exec(owner,
+    'CREATE VIRTUAL TABLE IF NOT EXISTS tasks USING fts5(title, owner UNINDEXED, status UNINDEXED)',
+    "INSERT INTO tasks (title, owner, status) SELECT 'Review the shared workspace', 'team', 'open' WHERE NOT EXISTS (SELECT 1 FROM tasks)",
+  )).outcome, 'accepted');
   await reader.sync();
   const insert = (app, title) => exec(app,
     { sql: "INSERT INTO tasks (title, owner, status) SELECT ?, author, 'open' FROM chronolog_tx", params: [title] },
@@ -158,12 +161,12 @@ test('desktop chronolog-db folds independent peers’ rows and exposes FTS5 and 
 test('desktop scratchpad faults in cold CAS, keeps all nodes local, and shares one ANSI checkpoint with no replay', async t => {
   const { owner, open, host } = await newFixture(t);
   const std = await seedStandardModules(owner.cas);
-  const bytes = await readFile(resolveWasmArtifact('tui-repl.continuation.wasm'));
-  const manifest = JSON.parse(await readFile(resolveWasmArtifact('tui-repl.continuation.json'), 'utf8'));
+  const bytes = await readFile(resolveWasmArtifact('pi.continuation.wasm'));
+  const manifest = JSON.parse(await readFile(resolveWasmArtifact('pi.continuation.json'), 'utf8'));
   const program = await putWasmContinuationProgram(owner.cas, { ...manifest, bytes }, 'public');
   const descriptorRef = await putWasiProcV3Descriptor(owner.cas, {
     format: WASI_PROC_V3_DESCRIPTOR_FORMAT, profile: WASI_PROC_V3_PROFILE, program,
-    maxMemoryBytes: 4 * 1024 * 1024, maxFuel: 5_000_000,
+    maxMemoryBytes: manifest.maxMemoryBytes, maxFuel: 30_000_000,
   });
   assert.equal((await owner.session.bindTopic({ domain: 'os', topic: 'procs', module: await putProcTreeProgram(owner.cas), imports: std,
     config: { derive: { descriptors: [descriptorRef] } },
@@ -180,13 +183,14 @@ test('desktop scratchpad faults in cold CAS, keeps all nodes local, and shares o
   const programHash = program.slice('cas:sha256-'.length);
   assert.equal(await reader.cas.get(programHash, 'public'), null);
   const entries = await store.entries();
-  const spawn = update('procs', 'spawn', { pid: 'scratch', descriptorRef, lifecycle: 'resident',
-    halt: { mode: 'quantum', fuelPolicy: 'per-transition', maxFuel: 4_000_000, quantumFuel: 2_000_000 },
+  const spawn = update('procs', 'spawn', { pid: 'scratch', descriptorRef, lifecycle: 'resident', argv: ['pi'],
+    halt: { mode: 'quantum', fuelPolicy: 'per-transition', maxFuel: 30_000_000, quantumFuel: 20_000_000 },
     permissions: { compute: 'writers', deliver: 'writers', signal: 'writers', fork: 'writers' },
     tty: { cols: 80, rows: 24, raw: true }, entry: '_start', wasi: true });
   const privateSubmit = updates => scratch.methods['sandbox.submit']({ updates });
   const procQuery = pid => ({ query: 'get', arguments: { pid } });
-  const send = (pid, text) => update('procs', 'deliver', { pid, kind: 'stdin', data: `${text}\n`, step: true });
+  // Pi Agent's /model command sets and shows a value without calling a model.
+  const send = (pid, text) => update('procs', 'deliver', { pid, kind: 'stdin', data: `${text}\r`, step: true });
   let requestedCold = false, faultCold = true;
   const getContent = host.getContent.bind(host);
   host.getContent = (logId, hashes, options) => {
@@ -201,11 +205,11 @@ test('desktop scratchpad faults in cold CAS, keeps all nodes local, and shares o
   faultCold = false;
   assert.equal((await privateSubmit([spawn])).accepted, true);
   const localPreview = await scratch.methods['sandbox.simulate']({
-    mode: 'private', updates: [send('scratch', 'set city Paris')],
+    mode: 'private', updates: [send('scratch', '/model Paris')],
   });
   assert.equal(localPreview.outcomes[0]?.outcome, 'accepted', localPreview.outcomes[0]?.reason);
   assert.match(localPreview.states.procs.procs.scratch.stdout, /Paris/);
-  assert.match((await privateSubmit([send('scratch', 'set city Paris')])).states.procs.procs.scratch.stdout, /Paris/);
+  assert.match((await privateSubmit([send('scratch', '/model Paris')])).states.procs.procs.scratch.stdout, /Paris/);
   const scratchProc = await scratch.methods['sandbox.query']({ topic: 'procs', input: procQuery('scratch') });
   assert.deepEqual(scratchProc.permissions, { compute: 'owner', deliver: 'owner', signal: 'owner', fork: 'owner' });
   assert.equal(requestedCold, true);
@@ -215,7 +219,7 @@ test('desktop scratchpad faults in cold CAS, keeps all nodes local, and shares o
   assert.equal(await reader.query('procs', procQuery('scratch')), null);
   await assert.rejects(branch.exportCas([scratchProc.checkpointRoot], { maxBytes: 1 }), /BRANCH_EXPORT_LIMIT_EXCEEDED/);
   assert.deepEqual(await store.entries(), entries);
-  const share = { sourcePid: 'scratch', window: { pid: 'shared-copy', appName: 'tui-repl', kind: 'tui', title: 'Shared copy' } };
+  const share = { sourcePid: 'scratch', window: { pid: 'shared-copy', appName: 'pi', kind: 'tui', title: 'Shared copy' } };
   await owner.setGuestWrites(null);
   await reader.sync();
   await assert.rejects(scratch.methods['sandbox.shareDesktopProcess'](share), /Sign in/);
@@ -228,7 +232,7 @@ test('desktop scratchpad faults in cold CAS, keeps all nodes local, and shares o
   const writable = localSandboxExtensions({ app: owner });
   t.after(() => writable.close());
   assert.equal((await writable.methods['sandbox.submit']({ updates: [spawn] })).accepted, true);
-  const ran = await writable.methods['sandbox.submit']({ updates: [send('scratch', 'set city Oslo')] });
+  const ran = await writable.methods['sandbox.submit']({ updates: [send('scratch', '/model Oslo')] });
   const selected = ran.states.procs.procs.scratch;
   assert.match(selected.stdout, /Oslo/);
   assert.equal(await owner.cas.get(selected.checkpointRoot.slice(11), 'public'), null);
@@ -251,7 +255,7 @@ test('desktop scratchpad faults in cold CAS, keeps all nodes local, and shares o
     update('wm', 'openWindow', { id: 'win-writer-child', pid: 'writer-child', kind: 'tui', title: 'Child' }),
   ];
   assert.equal((await result(reader, ...fork)).rejectionCode, 'proc:fork_denied');
-  assert.equal((await result(reader, send('shared-copy', 'get city'))).rejectionCode, 'proc:deliver_denied');
+  assert.equal((await result(reader, send('shared-copy', '/model'))).rejectionCode, 'proc:deliver_denied');
   assert.equal(await reader.query('procs', procQuery('writer-child')), null);
   assert.equal((await reader.query('wm', null)).windows['win-writer-child'], undefined);
   const secondIdentity = createLogIdentity();
@@ -260,8 +264,8 @@ test('desktop scratchpad faults in cold CAS, keeps all nodes local, and shares o
   assert.equal((await result(second, ...fork)).outcome, 'accepted');
   assert.equal((await second.query('procs', procQuery('writer-child'))).checkpointRoot, selected.checkpointRoot);
   assert.equal((await second.query('wm', null)).windows['win-writer-child'].pid, 'writer-child');
-  assert.equal((await result(second, send('owner-copy', 'get city'))).rejectionCode, 'proc:deliver_denied');
-  assert.equal((await result(second, send('shared-copy', 'get city'))).outcome, 'accepted');
+  assert.equal((await result(second, send('owner-copy', '/model'))).rejectionCode, 'proc:deliver_denied');
+  assert.equal((await result(second, send('shared-copy', '/model'))).outcome, 'accepted');
   await owner.sync();
   const old = (await owner.query('procs', procQuery('shared-copy'))).stepHistory[0];
   assert.equal(old.checkpointRoot, selected.checkpointRoot);
@@ -688,11 +692,7 @@ test('desktop GUI launchers use published assets and refuse external frame sourc
     if (runtime === 'fixed') continue;
     const csp = bytes.toString('utf8', 0, 4096).match(/Content-Security-Policy"\s+content="([^"]+)"/)?.[1];
     assert.ok(csp?.includes("default-src 'none'"), id);
-    // OpenSCAD uses a reserved .invalid base for resolving virtual paths.
-    for (const directive of csp.split(';')) {
-      if (directive.trim() === 'base-uri https://chronolog-assets.invalid') continue;
-      assert.doesNotMatch(directive, /https?:|wss?:|\*/, id);
-    }
+    assert.doesNotMatch(csp, /https?:|wss?:|\*/, id);
   }
 });
 
@@ -845,7 +845,7 @@ test('unrecognized Wasm package compares both orders, rebases a stale peer once,
 });
 
 test('workspace observers show keyed SQL changes and same-size VFS edits without authoring', async t => {
-  const { observeWorkspaceRows, readWorkspaceTree, workspaceComparison } =
+  const { readWorkspaceTree, workspaceComparison } =
     await import('../../docs/tutorial/templates/desktop/workspace-apps.mjs');
   const { owner, open } = await newFixture(t);
   const file = (path, text) => update('vfs', 'writeFile', { path, text });
@@ -858,7 +858,9 @@ test('workspace observers show keyed SQL changes and same-size VFS edits without
     const view = await session.readView();
     try {
       const raw = await view.query('db', { query: 'sql', arguments: { sql } });
-      return observeWorkspaceRows({ scope: session.applicationId, revision: view.topicLastOpId('db'), result: raw, keyText });
+      if (!keyText.trim()) return null;
+      const key = keyText.split(',').map(column => column.trim());
+      return observeRows({ scope: session.applicationId, resource: 'db/query', revision: view.topicLastOpId('db'), key, columns: raw.columns, rows: raw.rows });
     } finally { view.release(); }
   };
   const statement = 'SELECT repo, id, title FROM observed ORDER BY repo DESC';
