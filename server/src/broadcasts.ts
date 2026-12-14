@@ -428,7 +428,15 @@ export function getChangelog(env: Env, options: {
   };
 }
 
-/** Query active signed broadcasts, optionally filtered by audience(s) and sequence cursor. */
+/**
+ * Query active signed broadcasts, optionally filtered by audience(s), oldest to newest.
+ *
+ * With a `since` cursor (0 included) the reader pages forward: the feed holds the oldest active
+ * notices after the cursor and `latest_seq` is how far this page delivered, so a reader that
+ * advances to it reads a feed longer than one page over several pages and never skips a notice.
+ * Without a cursor (a dashboard snapshot) it holds the newest notices and `latest_seq` is the
+ * newest sequence number.
+ */
 export async function listActiveBroadcasts(env: Env, options: {
   audience?: BroadcastAudience;
   audiences?: readonly BroadcastAudience[];
@@ -441,6 +449,7 @@ export async function listActiveBroadcasts(env: Env, options: {
     return { issuer, keys, latest_seq: 0, etag: '"bc-empty"', broadcasts: [] };
   }
   const now = Date.now();
+  const cursor = options.since !== undefined;
   const since = Number.isSafeInteger(options.since) && (options.since as number) > 0 ? (options.since as number) : 0;
   const limit = Math.min(BROADCAST_LIMITS.listMax, Math.max(1, options.limit ?? BROADCAST_LIMITS.listMax));
   const wantedAudiences = options.audiences?.length
@@ -448,32 +457,46 @@ export async function listActiveBroadcasts(env: Env, options: {
     : options.audience
       ? [options.audience]
       : null;
-  const [latest, active] = await Promise.all([
-    env.ACCOUNTS.prepare('SELECT COALESCE(MAX(seq), 0) AS max_seq FROM system_broadcasts').first<{ max_seq: number }>(),
-    env.ACCOUNTS.prepare(`SELECT * FROM system_broadcasts
+  const wanted = (item: SignedBroadcast) => !wantedAudiences || wantedAudiences.some(a => item.payload.audiences.includes(a));
+  const activeAfter = (after: number, order: 'ASC' | 'DESC') => env.ACCOUNTS!.prepare(`SELECT * FROM system_broadcasts
       WHERE revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?) AND seq > ? AND signature_b64 != ''
-      ORDER BY seq DESC LIMIT ?`).bind(now, since, limit * 2).all<BroadcastRow>(),
-  ]);
+      ORDER BY seq ${order} LIMIT ?`).bind(now, after, limit * 2).all<BroadcastRow>();
+  const latest = await env.ACCOUNTS.prepare('SELECT COALESCE(MAX(seq), 0) AS max_seq FROM system_broadcasts').first<{ max_seq: number }>();
   const maxSeq = latest?.max_seq ?? 0;
-  const rows = active.results;
   const signed: SignedBroadcast[] = [];
-  for (const row of rows) {
-    if (signed.length >= limit) break;
-    const item = rowToSigned(row);
-    if (wantedAudiences && !wantedAudiences.some(a => item.payload.audiences.includes(a))) continue;
-    signed.push(item);
+  let latestSeq = maxSeq;
+  if (cursor) {
+    let after = since;
+    scan: for (;;) {
+      const rows = (await activeAfter(after, 'ASC')).results;
+      for (const row of rows) {
+        // A full page with more after it: the reader resumes after the last notice it was given
+        if (signed.length >= limit) { latestSeq = after; break scan; }
+        after = row.seq;
+        const item = rowToSigned(row);
+        if (wanted(item)) signed.push(item);
+      }
+      if (rows.length < limit * 2) break;
+    }
+  } else {
+    for (const row of (await activeAfter(since, 'DESC')).results) {
+      if (signed.length >= limit) break;
+      const item = rowToSigned(row);
+      if (wanted(item)) signed.push(item);
+    }
+    // Return oldest-to-newest so sequential consumers process in order.
+    signed.reverse();
   }
-  // Return oldest-to-newest so sequential cursor consumers process in order.
-  signed.reverse();
   const fingerprint = await sha256Hex(JSON.stringify({
     maxSeq,
+    latestSeq,
     kids: keys.map(k => k.kid),
     ids: signed.map(b => [b.payload.id, b.payload.seq]),
   }));
   return {
     issuer,
     keys,
-    latest_seq: maxSeq,
+    latest_seq: latestSeq,
     etag: `"bc-${fingerprint.slice(0, 20)}"`,
     broadcasts: signed,
   };
