@@ -87,7 +87,7 @@ export function pagePresence(session) {
     online: () => source.list().filter(entry => entry.online && entry.device !== self),
     get: device => source.get?.(device),
     /** Each online session of the other devices (Chronolog's `presence.members()`). */
-    members: () => (typeof source.members === 'function' ? source.members() : source.list()).filter(entry => entry.online && entry.device !== self),
+    members: () => source.members().filter(entry => entry.online && entry.device !== self),
     onChange(listener) {
       // Listening takes part: this device publishes (an empty state at least) and hears the others
       source.start?.();

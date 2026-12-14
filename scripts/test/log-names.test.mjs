@@ -61,7 +61,7 @@ function namesHost({ owner = 'acct:owner' } = {}) {
     accounts, choices,
     async open(account, { store = new MemoryBytesStore(), privateLog = false } = {}) {
       return openLogPage({
-        base: BASE, store, imports: book, topics, privateLog, fetch, webSocket: false, syncIntervalMs: 0,
+        base: BASE, store, imports: book, topics, privateLog, fetch, signals: false, syncIntervalMs: 0,
         builtins,
         pageInfo: async () => ({ logId, issuerPublicKeyHex: identity.publicKeyHex, anchorKeyHex: identity.publicKeyHex, finality: 'host', accountId: account,
           role: account === owner ? 'owner' : account ? 'guest' : null, ...(account ? { name: info(account) } : {}) }),

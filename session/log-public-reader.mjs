@@ -36,7 +36,7 @@ export async function openPublicLog(pageUrl, logId, { fetch: doFetch = globalThi
   if (!HEX64.test(logId ?? '')) throw refused('PUBLIC_LOG_ID_INVALID', 'A public log is named by its 64-hex log id.');
   const host = connectLogService(new URL('_tendril/log', pageUrl).href, {
     fetch: (input, init = {}) => doFetch(input, { ...init, credentials: 'omit', cache: 'no-store' }),
-    webSocket: false,
+    signals: false,
     // Pages of entries come from the page router's edge cache
     pullByGet: true,
   });

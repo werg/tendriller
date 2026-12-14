@@ -212,7 +212,7 @@ async function pageOpen() {
     return res;
   };
   const store = new MemoryBytesStore();
-  const open = () => openLogPage({ base: 'https://page.test/', store, imports, topics, fetch, webSocket: false, syncIntervalMs: 0, definition: { id: 'bench', version: '1', commands: {}, queries: {} } });
+  const open = () => openLogPage({ base: 'https://page.test/', store, imports, topics, fetch, signals: false, syncIntervalMs: 0, definition: { id: 'bench', version: '1', commands: {}, queries: {} } });
   const first = await open();
   const following = first.app.delegations().map(d => d.alias).sort();
   await first.app.close();

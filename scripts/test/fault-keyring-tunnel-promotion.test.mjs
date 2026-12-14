@@ -87,7 +87,7 @@ function signalPageHost({ owner = 'acct:owner', privateLog = false } = {}) {
     injectStoreLockbox500s(count) { httpFaultsRemaining = count; },
     async open({ account = owner, store = new MemoryBytesStore(), syncIntervalMs = 0 } = {}) {
       const page = await openLogPage({
-        base: PAGE_BASE, store, imports, topics, privateLog, settlement: { slackMs: 3_000, intervalMs: 20 }, fetch, webSocket: false, syncIntervalMs,
+        base: PAGE_BASE, store, imports, topics, privateLog, settlement: { slackMs: 3_000, intervalMs: 20 }, fetch, signals: false, syncIntervalMs,
         builtins: testBuiltins(),
         pageInfo: async () => ({
           logId,

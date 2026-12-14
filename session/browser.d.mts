@@ -46,17 +46,17 @@ export interface BrowserOwnerOptions {
 export interface TabLogPeers {
   /** Every connection this tab holds: one per linked session of a device (`peerSession`). */
   peers(): readonly PagePeerHandle[];
-  /** The connection to `peerSession` of `peerId`; without a session, the one of its sessions listed first. */
-  getPeer(peerId: string, peerSession?: string | null): PagePeerHandle | undefined;
+  /** The connection to `peerSession` of `peerId`. */
+  getPeer(peerId: string, peerSession: string): PagePeerHandle | undefined;
   onPeer(listener: (event: { readonly type: 'connected' | 'disconnected'; readonly peer: PagePeerHandle }) => void): () => void;
   /**
-   * Hold a direct link to another member (its device key; with `peerSession`, that session of it:
-   * the tab in the call, as its presence member names it) beside the mesh's own; resolves once this
+   * Hold a direct link to one session of another member (its device key and `peerSession`: the tab
+   * in the call, as its presence member names it) beside the mesh's own; resolves once this
    * tab holds it. Rejects with `LOG_RTC_NOT_A_MEMBER`, `LOG_RTC_SELF` or a timeout, and the peer
    * stays on the relay. Each `connect` is undone by one `release` with the same arguments.
    */
-  connect(peerId: string, peerSession?: string | null): Promise<void>;
-  release(peerId: string, peerSession?: string | null): Promise<unknown>;
+  connect(peerId: string, peerSession: string): Promise<void>;
+  release(peerId: string, peerSession: string): Promise<unknown>;
   /** The page's ICE policy: TURN, whether the call SFU is available, and why the host's policy is unavailable. */
   ice(): Promise<import('./ice-policy.mjs').IcePolicyStatus>;
   /** The configuration a dial would use now (the call SFU's own connection takes it). */

@@ -243,7 +243,7 @@ test('Agentic DX E2E: discovery, handle guardrails, prepare-before-claim, select
     fetch: humanFetch,
     builtins,
     syncIntervalMs: 300,
-    webSocket: false,
+    signals: false,
   });
   humanApp = humanOpened.app;
   const humanSession = pageClient(humanOpened, hubDefinition);

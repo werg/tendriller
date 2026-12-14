@@ -150,7 +150,7 @@ export async function createNodeLogServiceHandler(options = {}) {
   return { handle, host, close: () => db.close() };
 }
 
-// ── Live signals: a minimal receive-only WebSocket (RFC 6455, text frames) on node:http ──
+// ── Live signals: a minimal WebSocket (RFC 6455, text frames) on node:http, the only signal channel ──
 const MAX_SIGNAL_SOCKETS = 256;
 /** How long a signal socket may stay open without its signed request. */
 const SIGNAL_AUTH_GRACE_MS = 10_000;
@@ -190,7 +190,11 @@ function wsFrames(buffer) {
   return { frames, rest: buffer.subarray(at) };
 }
 
-/** Accept signal sockets on `/log/signals` and push them the host's relayed signals. */
+/**
+ * Accept signal sockets on `/log/signals`: the first message is the listener's signed `signal_poll`
+ * request; the service then pushes it the host's relayed signals, and each later message is a frame
+ * the session relays (`{ relay, args }`, answered `{ relayed, result | error }` on the socket).
+ */
 function serveSignalSockets(server, host) {
   const { createHash } = builtin('node:crypto');
   const sockets = new Set();
@@ -240,13 +244,33 @@ function serveSignalSockets(server, host) {
         if (frame.opcode === 0x8) return close(entry, 1000, 'closed');
         if (frame.opcode === 0x9) { try { socket.write(wsFrame(0xA, frame.payload)); } catch { /* gone */ } continue; }
         if (frame.opcode === 0xA) continue;
-        if (entry.state !== null || entry.authorizing) return close(entry, 1008, 'Signal sockets are receive-only');
+        if (entry.state === null && entry.authorizing) return close(entry, 1008, 'Signal watch not answered yet');
         entry.message.push(frame.payload);
         if (entry.message.reduce((n, part) => n + part.length, 0) > MAX_SIGNAL_REQUEST_BYTES) return close(entry, 1009, 'Request too large');
         if (!frame.fin) continue;
-        entry.authorizing = true;
         const text = Buffer.concat(entry.message).toString('utf8');
         entry.message = [];
+        // An answered socket's messages are frames its session relays, checked as the service checks any
+        if (entry.state !== null) {
+          let relay;
+          try {
+            const decoded = decodeLogWire(text);
+            relay = decoded?.relay;
+            if (typeof relay !== 'number' || !Number.isSafeInteger(relay) || !Array.isArray(decoded.args)) throw Error('not a relay');
+            const args = decoded.args;
+            if (args[0] !== entry.state.logId) {
+              send(entry, { relayed: relay, error: 'SIGNAL_UNAUTHORIZED: not the log this socket listens to' });
+              continue;
+            }
+            host.call('relaySignalFrame', args).then(
+              result => send(entry, { relayed: relay, result }),
+              err => send(entry, { relayed: relay, error: err instanceof Error ? err.message : String(err) }));
+          } catch {
+            return close(entry, 1008, 'Signal sockets take relayed frames only');
+          }
+          continue;
+        }
+        entry.authorizing = true;
         (async () => {
           try {
             const request = decodeLogWire(text);

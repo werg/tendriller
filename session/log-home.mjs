@@ -266,7 +266,7 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
         const summary = await pages.json(pageId, 'access');
         if (!summary.logId) throw refused('HOME_PAGE_NO_LOG', 'This page has no log yet: open it once.');
         if (summary.admissionMode === 'approval') throw refused('HOME_PAGE_PARANOID', 'This page requires approval for every device (paranoid mode): manage it from one of its approved devices.');
-        const host = connectLogService(pages.logUrl(pageId), { fetch: pages.fetch, webSocket: false });
+        const host = connectLogService(pages.logUrl(pageId), { fetch: pages.fetch, signals: false });
         const secret = await pageSecret(pageId, summary.logId);
         let identity;
         try { identity = await homeKeyringIdentity(secret, summary.logId); } finally { secret.fill(0); }

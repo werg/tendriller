@@ -50,7 +50,7 @@ export function pageLogHost({ owner = 'acct:owner' } = {}) {
       } : fetch;
       const page = await openLogPage({
         // The host anchors the log (as a page's host does), with windows short enough for tests
-        base: PAGE_BASE, store, imports, topics, privateLog, settlement: FAST_SETTLEMENT, fetch: gated, webSocket: false, syncIntervalMs,
+        base: PAGE_BASE, store, imports, topics, privateLog, settlement: FAST_SETTLEMENT, fetch: gated, signals: false, syncIntervalMs,
         ...(peers !== undefined ? { peers } : {}),
         // The page host's ICE policy (`peers/ice`): none here, unless a test gives one
         fetchIce: fetchIce ?? (async () => ({ iceServers: [], turnEnabled: false, sfuAvailable: false, expiresAtMs: Date.now() + 3_600_000 })),

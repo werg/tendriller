@@ -45,9 +45,11 @@ const sfuOf = value => value && typeof value === 'object' && text(value.session,
   && Array.isArray(value.tracks) && value.tracks.length <= 4 && value.tracks.every(track => text(track, 120))
   ? Object.freeze({ session: value.session, tracks: Object.freeze([...value.tracks]) }) : null;
 
+const SESSION_ID = /^[0-9a-f]{32}$/u;
+
 /**
- * The other participants of call `callId` (from `presence.members()`, so each names the session in
- * the call; device entries work too, with `session` null): online devices whose `call` section names it (the
+ * The other participants of call `callId` (from `presence.members()`: each names the session in the
+ * call, and an entry without a session is no participant): online devices whose `call` section names it (the
  * section a call room sets while joined: `{ id, mode, muted?, camera?, screen?, speaking?,
  * saving?, handle?, sfu? }`). `screen` is the stream id of a screen share; `sfu` the device's SFU
  * session and published tracks once the call runs through the SFU.
@@ -57,10 +59,12 @@ export function callParticipants(entries, callId) {
   for (const entry of entries) {
     const call = entry.state?.call;
     if (!entry.online || !call || typeof call !== 'object' || call.id !== callId || !CALL_MODES.has(call.mode)) continue;
+    // A participant is a session (presence members name it): media and streams go to that tab
+    if (typeof entry.session !== 'string' || !SESSION_ID.test(entry.session)) continue;
     // One participant per device: when two tabs of a profile both joined, the same one every time
     // (the lower session id; issue times change with every refresh)
     const held = byDevice.get(entry.device);
-    if (held && String(held.session ?? '') <= String(entry.session ?? '')) continue;
+    if (held && held.session <= entry.session) continue;
     byDevice.set(entry.device, entry);
   }
   const out = [];
@@ -70,8 +74,7 @@ export function callParticipants(entries, callId) {
     const handle = text(call.handle, 32) ?? text(entry.state?.agent?.handle, 32);
     out.push(Object.freeze({
       peerId: entry.device,
-      // The session in the call (presence members carry it): media and streams go to that tab
-      session: typeof entry.session === 'string' && /^[0-9a-f]{32}$/u.test(entry.session) ? entry.session : null,
+      session: entry.session,
       kind: person.kind,
       handle: handle && /^[a-z][a-z0-9_-]{1,31}$/u.test(handle) ? handle : null,
       mode: call.mode,

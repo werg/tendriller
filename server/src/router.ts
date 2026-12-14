@@ -66,8 +66,8 @@ function stub(env: Env, id: string): DurableObjectStub {
 const LOG_SUB_PATH = /^(?:\/(?:home\/|roster\/)?[A-Za-z][A-Za-z0-9_-]{0,63})?$/u;
 
 /** Forwards a request to the tendril's Durable Object under an internal path. */
-/** Page log calls the object's relay serves from its memory copy of the log's head. */
-const RELAY_SUB_PATHS = new Set(["/relaySignalFrame", "/readSignals", "/signals"]);
+/** The page's signal socket, which the object's relay serves from its memory copy of the log's head. */
+const RELAY_SUB_PATHS = new Set(["/signals"]);
 
 async function forward(env: Env, id: string, kind: string, req: Request, url: URL, headers: Record<string, string>): Promise<Response> {
   const target = new URL(`https://tendril.internal/${kind}${url.search}`);

@@ -46,9 +46,9 @@ function agentPageRoutes(context) {
     homeSeal: async body => body === undefined ? (await host.request('/log/home-seal')).seal ?? null : host.request('/log/home-seal', { method: 'PUT', body }),
     // The Home log whose list the page follows (`homeLogId` in log/page): a managing agent sets
     // following up itself, so the page follows Home before the owner's browser opens it
-    homeSource: connectLogService(`${host.base}/log/home`, { fetch: (input, init) => host.fetch(input, init), webSocket: false }),
+    homeSource: connectLogService(`${host.base}/log/home`, { fetch: (input, init) => host.fetch(input, init), signals: false }),
     // The team's roster log a team's page follows (`rosterLogId` in log/page), set up the same way
-    rosterSource: connectLogService(`${host.base}/log/roster`, { fetch: (input, init) => host.fetch(input, init), webSocket: false }),
+    rosterSource: connectLogService(`${host.base}/log/roster`, { fetch: (input, init) => host.fetch(input, init), signals: false }),
     async openLog(param) {
       const response = await host.fetch(`${host.base}/log/openLog`, {
         method: 'POST', headers: { 'content-type': 'application/json' }, body: encodeLogWire([param]),

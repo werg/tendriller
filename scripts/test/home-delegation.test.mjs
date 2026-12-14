@@ -384,7 +384,7 @@ test('a page an agent opens follows Home before the owner\'s browser opens it', 
     identity: createLogIdentity({ accountId: 'agent:a1' }),
     pageInfo: async () => ({ logId: pageHost.logId, issuerPublicKeyHex: pageHost.issuerPublicKeyHex, anchorKeyHex: pageHost.anchorKeyHex, finality: 'host', accountId: 'agent:a1', role: 'agent',
       mayCreate: pageHost.logId === null, owner: 'acct:owner', agents: [{ accountId: 'agent:a1', role: 'admin' }], homeLogId: homeDevice.app.logId }),
-    homeSource: connectLogService(new URL('_tendril/log', HOME).href, { fetch: homeHost.fetchAs('agent:a1'), webSocket: false }) });
+    homeSource: connectLogService(new URL('_tendril/log', HOME).href, { fetch: homeHost.fetchAs('agent:a1'), signals: false }) });
   assert.equal(agent.created, true);
   assert.equal(homeFollowing(agent.app).following, true);
   assert.equal(agent.app.defaultJoinRole, null);

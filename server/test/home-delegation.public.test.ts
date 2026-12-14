@@ -188,7 +188,7 @@ describe("Home's list of people and the team's roster, followed by the account's
           headers.set('Authorization', `Bearer ${homeHandle.token}`);
           return req(String(input instanceof Request ? input.url : input), { ...init, headers });
         },
-        webSocket: false,
+        signals: false,
       });
       const cut = await agentHome.readExportedView(homeApp.logId, 'delegation');
       expect(cut.entries.length).toBe(2);
@@ -225,7 +225,7 @@ describe("Home's list of people and the team's roster, followed by the account's
       expect(rosterLogId).toMatch(/^[0-9a-f]{64}$/u);
       expect((await pageSide.json('page')).body.rosterLogId).toBe(rosterLogId);
       // Its view: owners and administrators administer, members write; billing and expired members are not on it
-      const homeRoster = connectLogService(`${logBase(homeHandle)}/roster`, { fetch: homeSide.fetcher, webSocket: false });
+      const homeRoster = connectLogService(`${logBase(homeHandle)}/roster`, { fetch: homeSide.fetcher, signals: false });
       const cut = await homeRoster.readExportedView(rosterLogId, 'roster');
       const grants = (c: typeof cut) => parseDelegationViewEntries(present(c.entries)).map(g => `account:${g.accountId}`).sort();
       expect(grants(cut)).toEqual([account, lead, member].map(id => `account:${id}`).sort());
@@ -245,7 +245,7 @@ describe("Home's list of people and the team's roster, followed by the account's
           headers.set('Authorization', `Bearer ${homeHandle.token}`);
           return req(String(input instanceof Request ? input.url : input), { ...init, headers });
         },
-        webSocket: false,
+        signals: false,
       });
       expect((await agentRoster.readExportedView(rosterLogId, 'roster')).cutTimeMs).toBe(cut.cutTimeMs);
       expect((await as(other, await ownerCookie(other, other.account!)).json('page')).body.rosterLogId).toBeNull();
@@ -257,7 +257,7 @@ describe("Home's list of people and the team's roster, followed by the account's
         apps.push(app);
         const offer = (await side.json('page')).body.centralAccess as { keyring: string; wrapKey: string };
         await app.admitMember({ principalHex: offer.keyring, role: 'key-courier', accountId: 'keyring:central', wrapKeyHex: offer.wrapKey });
-        await app.importView({ alias: 'roster', sourceHost: connectLogService(`${logBase(handle)}/roster`, { fetch: side.fetcher, webSocket: false }), sourceLogId: rosterLogId, viewName: 'roster' });
+        await app.importView({ alias: 'roster', sourceHost: connectLogService(`${logBase(handle)}/roster`, { fetch: side.fetcher, signals: false }), sourceLogId: rosterLogId, viewName: 'roster' });
         await app.setDelegation('roster', 'admin');
         await app.setDefaultJoinRole(null);
         return app;
@@ -338,7 +338,7 @@ describe("Home's list of people and the team's roster, followed by the account's
       apps.push(pageApp);
       const offer = (await pageSide.json('page')).body.centralAccess as { keyring: string; wrapKey: string };
       await pageApp.admitMember({ principalHex: offer.keyring, role: 'key-courier', accountId: 'keyring:central', wrapKeyHex: offer.wrapKey });
-      await pageApp.importView({ alias: 'roster', sourceHost: connectLogService(`${logBase(p)}/roster`, { fetch: pageSide.fetcher, webSocket: false }), sourceLogId: record.logId, viewName: 'roster' });
+      await pageApp.importView({ alias: 'roster', sourceHost: connectLogService(`${logBase(p)}/roster`, { fetch: pageSide.fetcher, signals: false }), sourceLogId: record.logId, viewName: 'roster' });
       await pageApp.setDelegation('roster', 'admin');
       await pageApp.setDefaultJoinRole(null);
       const memberKey = createLogIdentity({ accountId: member });

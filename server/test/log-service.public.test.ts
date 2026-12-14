@@ -211,6 +211,8 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
   it('pushes relayed signals to hibernating signal sockets, allows public read-only watches, and refuses outsiders on private logs or sends', async () => {
     const h = await create();
     const api = client(h);
+    // Signals travel over sockets only: the log service has no relay or read method
+    for (const method of ['relaySignalFrame', 'readSignals']) expect((await req(`${logBase(h)}/${method}`, { method: 'POST', body: '[]' })).status).toBe(404);
     const owner = createLogIdentity({ accountId: h.account! });
     const reader = createLogIdentity();
     const outsider = createLogIdentity();
@@ -226,18 +228,27 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
       socket.accept();
       socket.send(encodeLogWire(signHostRequest({ action: 'signal_poll', logId, body: { ring: null, after: 0 }, issuedAtMs: Date.now(), signer: who })));
       const next = async (n: number) => { while (frames.length < n) await new Promise<void>(resolve => waiters.push(resolve)); return frames[n - 1]; };
-      return { socket, next };
+      // A frame goes out on the sender's own socket (the only way to send one), answered on it
+      let relays = 0;
+      const send = async (frame: Uint8Array) => {
+        const relay = ++relays;
+        socket.send(encodeLogWire({ relay, args: [logId, frame, null] }));
+        for (let n = 1; ; n++) { const f = await next(n) as { relayed?: number; error?: string; result?: unknown }; if (f.relayed === relay) return f; }
+      };
+      return { socket, next, send };
     };
     const listening = await watch(h, genesis.logId, reader);
     expect(await listening.next(1)).toMatchObject({ signals: [] });
+    const ownerSocket = await watch(h, genesis.logId, owner);
     const sent = signalFrame(genesis.logId, owner, 1);
-    await api.relaySignalFrame(genesis.logId, sent, null);
+    expect(await ownerSocket.send(sent)).toMatchObject({ result: { seq: expect.any(Number) } });
     expect(await listening.next(2)).toMatchObject({ signals: [{ topic: 'ping', payload: { f: sent }, from: owner.publicKeyHex }] });
     // Public-domain logs allow read-only signal watches but refuse outsider sends.
     const publicViewer = await watch(h, genesis.logId, outsider);
     expect(await publicViewer.next(1)).toMatchObject({ signals: [{ topic: 'ping', payload: { f: sent }, from: owner.publicKeyHex }] });
-    await expect(api.relaySignalFrame(genesis.logId, signalFrame(genesis.logId, outsider, 1), null)).rejects.toThrow(/SIGNAL_UNAUTHORIZED/u);
+    expect(await publicViewer.send(signalFrame(genesis.logId, outsider, 1))).toMatchObject({ error: expect.stringMatching(/SIGNAL_UNAUTHORIZED/u) });
     publicViewer.socket.close();
+    ownerSocket.socket.close();
     listening.socket.close();
     // Private-domain logs refuse outsider watches outright.
     const priv = await create();
@@ -309,39 +320,6 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     await listener.next(99);
     expect(listener.closed()).not.toBe(null);
     sender.socket.close();
-  });
-
-  it('answers readSignals at once from the page object, which relays without a log transaction until the authority changes', async () => {
-    const h = await create();
-    const api = client(h);
-    const owner = createLogIdentity({ accountId: h.account! });
-    const member = createLogIdentity();
-    const genesis = await createLog(api, { creator: owner, domains: [{ domain: 'feed', label: 'public', isDefaultDomain: true, topics: ['feed'] }] });
-    await admitPrincipal(api, genesis.logId, { admitter: owner, principalHex: member.publicKeyHex, role: 'writer' });
-    const read = (who: LogPrincipalIdentity, body: { ring: string | null; after: number } = { ring: null, after: 0 }) =>
-      api.readSignals(signHostRequest({ action: 'signal_poll', logId: genesis.logId, body, issuedAtMs: Date.now(), signer: who }));
-    // Nothing yet: answered at once, not held
-    const started = Date.now();
-    const empty = await read(owner);
-    expect(empty.signals).toEqual([]);
-    expect(Date.now() - started).toBeLessThan(5_000);
-    const first = signalFrame(genesis.logId, member, 1);
-    const relayed = await api.relaySignalFrame(genesis.logId, first, null);
-    expect(relayed).toMatchObject({ ring: empty.ring, seq: expect.any(Number) });
-    const got = await read(owner, { ring: empty.ring, after: empty.cursor });
-    expect(got.signals).toMatchObject([{ from: member.publicKeyHex, topic: 'ping', payload: { f: first } }]);
-    // From its cursor on, a read brings only what came after; the sender never hears its own frame
-    expect((await read(owner, { ring: got.ring, after: got.cursor })).signals).toEqual([]);
-    expect((await read(member)).signals).toEqual([]);
-    // The object relays from its memory copy of the log's head
-    expect(await inDO(h.id, t => signalHostWarm(t))).toBe(true);
-    // A member removed through the Worker is refused at once: the commit tells the object
-    const removal = createAuthorityFact({ logId: genesis.logId, author: owner, authorTimeMs: Date.now(), assertions: [{ relation: 'revoke_device', principalHex: member.publicKeyHex }] });
-    expect((await api.submitAuthorityFact(genesis.logId, removal)).ok).toBe(true);
-    let seq = 2;
-    await vi.waitFor(async () => {
-      await expect(api.relaySignalFrame(genesis.logId, signalFrame(genesis.logId, member, seq++), null)).rejects.toThrow(/SIGNAL_UNAUTHORIZED/u);
-    }, { timeout: 5_000, interval: 100 });
   });
 
   it('lets a granted agent join the page log as its agent account, and tells the owner its agents', async () => {
