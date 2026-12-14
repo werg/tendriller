@@ -314,8 +314,6 @@
       border-color: rgba(251, 113, 133, .42) !important;
       color: var(--warn) !important;
     }
-    .md-split { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; flex: 1; min-height: 0; overflow: hidden; }
-    @media (max-width: 720px) { .md-split { grid-template-columns: 1fr; grid-template-rows: 1fr 1fr; } }
 
     /* Shell quick-command starter bar */
     .shell-quickbar {
@@ -460,9 +458,7 @@
     .proc-table th, .proc-table td { text-align: left; padding: .35rem .45rem; border-bottom: 1px solid var(--deck-line); }
     .proc-table th { color: var(--deck-muted); font-weight: 600; }
 
-    .studio-wrap { display: grid; grid-template-rows: auto 1fr; height: 100%; min-height: 0; }
     .connect-pane { padding: .75rem; overflow: auto; height: 100%; }
-    .studio-pane { padding: .75rem; display: flex; flex-direction: column; gap: .6rem; overflow: auto; min-height: 0; }
     .connect-intro strong { display: block; font-size: .92rem; color: var(--deck-ink); margin-bottom: .18rem; }
     .connect-intro p { margin: 0; font-size: 12.2px; color: var(--deck-muted); line-height: 1.45; }
     .connect-grid { display: flex; flex-direction: column; gap: .65rem; }
@@ -723,6 +719,18 @@
     .portable-view small {color:var(--accent);padding:0 12px;}
     #room-packages .saved-app-row {width:100%}
     #room-packages .saved-app-row button {width:auto;display:block;}
+    /* Puzzles: a picker that opens the chosen game in its place */
+    .puzzle-picker { height: 100%; overflow: auto; padding: 12px 14px 16px; display: grid; align-content: start; gap: 10px; }
+    .puzzle-picker input[type=search] { width: 100%; max-width: 24rem; height: 36px; padding: 0 12px; background: var(--deck-surface); border: 1px solid var(--deck-line-strong); color: var(--deck-ink); }
+    .puzzle-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 13rem), 1fr)); gap: 8px; }
+    .puzzle-grid > button { display: grid; gap: 3px; align-content: start; text-align: left; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--deck-line); background: var(--deck-surface); color: var(--deck-ink); }
+    .puzzle-grid > button:hover, .puzzle-grid > button:focus-visible { border-color: var(--mint); background: var(--hover); }
+    .puzzle-grid > button[hidden] { display: none; }
+    .puzzle-grid strong { font: 600 14px var(--sans); }
+    .puzzle-grid small { font-size: 12px; font-weight: 400; line-height: 1.4; color: var(--deck-muted); }
+    .puzzle-picker[aria-busy=true] .puzzle-grid { opacity: .6; pointer-events: none; }
+    .puzzle-note { margin: 0; font-size: 12px; color: var(--deck-muted); }
+    .puzzle-note:empty { display: none; }
     #room-packages .saved-app-row button:first-child {min-width:0;white-space:normal;overflow-wrap:anywhere}
     #room-packages small {margin-top:3px}
     .sim-view { display:flex; flex:1; min-height:0; flex-direction:column; background:var(--deck-bg); color:var(--deck-ink); font:12px/1.5 var(--mono); }
@@ -753,7 +761,8 @@
     [data-theme=dark] .history-invite small {color:#b4d2bf}
     [data-theme=dark] .sample-actions button {color:#daf6e7;background:#193627;border-color:#4b8668}
     [data-theme=dark] .sample-actions #watch-history {background:#94e9b6;color:#10271d}
-    .gui-showcase {margin:16px 0;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px}
+    .gui-showcase {margin:16px 0;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+    .gui-showcase button[hidden] {display:none}
     .gui-showcase button {display:grid;gap:4px;padding:8px;text-align:left;background:var(--surface);border:1px solid var(--line);border-radius:14px;color:var(--ink);font:inherit;cursor:pointer}
     .gui-showcase button:hover {border-color:var(--accent);box-shadow:0 6px 16px #1329421c}
     .gui-showcase svg {width:100%;height:auto;border-radius:8px;margin-bottom:4px}
@@ -1079,10 +1088,6 @@
     .dock-grid .app-name { max-width: 100%; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
     .app-badge { position: absolute; top: 4px; right: 14px; padding: 1px 6px; border-radius: 99px; background: var(--coral); color: #fff; font: 700 10px/1.4 var(--sans); }
     .app-badge:empty, .app-badge:is(:not(:empty)):where([data-quiet]) { display: none; }
-    .drawer-sub { margin: 4px 4px 0; }
-    .drawer-sub > summary { cursor: pointer; padding: 8px 8px; border-radius: 10px; font: 600 12.5px var(--sans); color: var(--deck-ink); }
-    .drawer-sub > summary:hover { background: var(--hover); }
-    .drawer-sub .dock-grid { margin-top: 4px; }
     #room-packages { display: flex; flex-direction: column; gap: 4px; margin: 0 4px; }
     #package-note, .drawer-empty { margin: 4px 8px; font-size: 12px; line-height: 1.45; color: var(--deck-muted); }
     .cat-actions:has(> :not([hidden])) { margin: 4px; }
@@ -1178,8 +1183,9 @@
               <button type="button" class="desk-icon" data-launch="open-local-shell"><span class="app-icon" data-icon="terminal"></span><span>Terminal</span></button>
               <button type="button" class="desk-icon" data-launch="open-files"><span class="app-icon" data-icon="folder"></span><span>Files</span></button>
               <button type="button" class="desk-icon" data-launch="open-pi"><span class="app-icon" data-icon="pi"></span><span>Pi Agent</span></button>
-              <button type="button" class="desk-icon" data-launch="open-canvas"><span class="app-icon" data-icon="paint"></span><span>Canvas Paint</span></button>
-              <button type="button" class="desk-icon" data-launch="open-fifteen"><span class="app-icon" data-icon="fifteen"></span><span>Fifteen</span></button>
+              <button type="button" class="desk-icon" data-launch="open-excalidraw"><span class="app-icon" data-icon="whiteboard"></span><span>Excalidraw</span></button>
+              <button type="button" class="desk-icon" data-launch="open-life"><span class="app-icon" data-icon="life"></span><span>Game of Life</span></button>
+              <button type="button" class="desk-icon" data-launch="open-puzzles"><span class="app-icon" data-icon="puzzle"></span><span>Puzzles</span></button>
             </nav>
             <section class="desk-widget deck-standby" aria-label="Clock and quick start">
               <time class="widget-time" id="widget-time"></time>
@@ -1203,48 +1209,22 @@
               <summary>Recent · <span id="app-copy-count"></span></summary>
               <div id="app-copies"></div>
             </details>
-            <section class="drawer-cat" aria-labelledby="cat-essentials">
-              <h3 id="cat-essentials">Essentials</h3>
+            <section class="drawer-cat" aria-labelledby="cat-start">
+              <h3 id="cat-start">Start here</h3>
               <div class="dock-grid">
                 <button type="button" id="open-local-shell"><span class="app-icon" data-icon="terminal"></span><span class="app-name">Terminal</span></button>
-                <button type="button" id="open-shared-shell" disabled><span class="app-icon" data-icon="shared"></span><span class="app-name">Shared Terminal</span></button>
-                <button type="button" id="open-files"><span class="app-icon" data-icon="folder"></span><span class="app-name">Files</span></button>
+                <button type="button" id="open-excalidraw" data-app="excalidraw" hidden><span class="app-icon" data-icon="whiteboard"></span><span class="app-name">Excalidraw</span></button>
+                <button type="button" id="open-life" disabled><span class="app-icon" data-icon="life"></span><span class="app-name">Game of Life</span></button>
+                <button type="button" id="open-freedoom" data-app="freedoom" hidden><span class="app-icon" data-icon="target"></span><span class="app-name">Freedoom co-op</span></button>
+                <button type="button" id="open-chess" data-app="chess" hidden><span class="app-icon" data-icon="chess"></span><span class="app-name">Chess</span></button>
                 <button type="button" id="open-pi" disabled><span class="app-icon" data-icon="pi"></span><span class="app-name">Pi Agent</span></button>
-                <button type="button" id="open-room-chat" disabled><span class="app-icon" data-icon="chat"></span><span class="app-name">Room Chat</span><span class="app-badge" id="room-chat-tag"></span></button>
-                <button type="button" id="open-connect-agent"><span class="app-icon" data-icon="link"></span><span class="app-name">Connect an agent</span></button>
-                <button type="button" id="open-markdown"><span class="app-icon" data-icon="doc"></span><span class="app-name">Notes</span></button>
-              </div>
-            </section>
-            <section class="drawer-cat" aria-labelledby="cat-create">
-              <h3 id="cat-create">Create</h3>
-              <div class="dock-grid" id="create-apps">
-                <button type="button" id="open-canvas" disabled><span class="app-icon" data-icon="paint"></span><span class="app-name">Canvas Paint</span></button>
-                <button type="button" id="open-diagram" hidden disabled><span class="app-icon" data-icon="diagram"></span><span class="app-name">Diagram</span></button>
-                <button type="button" id="open-calc" hidden disabled><span class="app-icon" data-icon="table"></span><span class="app-name">Calc Grid</span></button>
               </div>
             </section>
             <section class="drawer-cat" aria-labelledby="cat-games">
-              <h3 id="cat-games">Games &amp; simulations</h3>
-              <div class="dock-grid" id="local-launchers">
-                <button type="button" id="open-fifteen" disabled><span class="app-icon" data-icon="fifteen"></span><span class="app-name">Fifteen</span></button>
-                <button type="button" id="open-life" disabled><span class="app-icon" data-icon="life"></span><span class="app-name">Game of Life</span></button>
-                <button type="button" id="open-chip8" hidden disabled><span class="app-icon" data-icon="gamepad"></span><span class="app-name">CHIP-8</span></button>
-              </div>
-              <details class="drawer-sub" id="puzzle-group">
-                <summary>Puzzle collection</summary>
-                <div class="dock-grid" id="puzzle-launchers"></div>
-              </details>
-            </section>
-            <section class="drawer-cat" aria-labelledby="cat-dev">
-              <h3 id="cat-dev">Developer</h3>
+              <h3 id="cat-games">Games</h3>
               <div class="dock-grid">
-                <button type="button" id="open-editor" disabled><span class="app-icon" data-icon="code"></span><span class="app-name">Code Editor</span></button>
-                <button type="button" id="open-tui-edit" disabled><span class="app-icon" data-icon="edit"></span><span class="app-name">Text Editor</span></button>
-                <button type="button" id="open-kilo" hidden disabled><span class="app-icon" data-icon="edit"></span><span class="app-name">Kilo Editor</span></button>
-                <button type="button" id="open-tui" disabled><span class="app-icon" data-icon="repl"></span><span class="app-name">Terminal REPL</span></button>
-                <button type="button" id="open-sqlite"><span class="app-icon" data-icon="database"></span><span class="app-name">SQLite Studio</span></button>
-                <button type="button" id="open-git"><span class="app-icon" data-icon="git"></span><span class="app-name">Git History</span></button>
-                <button type="button" id="open-data" disabled><span class="app-icon" data-icon="chart"></span><span class="app-name">Data Explorer</span></button>
+                <button type="button" id="open-puzzles" disabled><span class="app-icon" data-icon="puzzle"></span><span class="app-name">Puzzles</span></button>
+                <button type="button" id="open-nethack" data-app="nethack" hidden><span class="app-icon" data-icon="dungeon"></span><span class="app-name">NetHack</span></button>
               </div>
             </section>
             <section class="drawer-cat" id="package-shelf" aria-labelledby="cat-room">
@@ -1259,6 +1239,9 @@
             <section class="drawer-cat" aria-labelledby="cat-system">
               <h3 id="cat-system">System</h3>
               <div class="dock-grid">
+                <button type="button" id="open-files"><span class="app-icon" data-icon="folder"></span><span class="app-name">Files</span></button>
+                <button type="button" id="open-room-chat" disabled><span class="app-icon" data-icon="chat"></span><span class="app-name">Room Chat</span><span class="app-badge" id="room-chat-tag"></span></button>
+                <button type="button" id="open-connect-agent"><span class="app-icon" data-icon="link"></span><span class="app-name">Connect an agent</span></button>
                 <button type="button" id="open-procs"><span class="app-icon" data-icon="activity"></span><span class="app-name">Process Manager</span></button>
                 <button type="button" id="open-forks"><span class="app-icon" data-icon="remix"></span><span class="app-name">Remix workspace</span></button>
                 <button type="button" data-open-welcome><span class="app-icon" data-icon="home"></span><span class="app-name">Welcome</span></button>
@@ -1354,23 +1337,9 @@
 <section id="featured-apps" aria-label="Featured desktop apps">
       <div class="gui-intro"><strong>The same sandbox runs desktop apps</strong><span id="gui-scope">Run apps in your browser. Choose Shared on the desktop to work together.</span></div>
       <div class="gui-showcase">
-        <button disabled data-studio="vector"><svg aria-hidden="true" viewBox="0 0 180 84">
-          <defs><linearGradient id="evening" x2="0" y2="1"><stop stop-color="light-dark(#a6cbea,#5330b8)"/><stop offset="1" stop-color="#ff996d"/></linearGradient></defs>
-          <path fill="url(#evening)" d="M0 0H180V84H0Z"/><circle fill="#ffda91" cx="113" cy="36" r="23"/>
-          <path fill="light-dark(#da94aa,#a14d99)" d="M0 60L40 19 75 54 100 39 134 63 180 25V84H0Z"/><path fill="light-dark(#936eaf,#432572)" d="M0 34L60 66 90 53 130 67 180 49V84H0Z"/><path fill="light-dark(#67578c,#171c49)" d="M0 69Q55 57 115 73T180 63V84H0Z"/>
-        </svg><strong>Vector Studio</strong><small>Edit SVG and see it change</small></button>
-        <button disabled data-studio="qt"><svg aria-hidden="true" viewBox="0 0 180 84">
-          <path fill="var(--deck-bg)" d="M0 0H180V84H0Z"/><path stroke="var(--deck-line-strong)" d="M0 21H180M0 42H180M0 63H180M45 0V84M90 0V84M135 0V84"/>
-          <path fill="none" stroke="var(--mint)" stroke-width="12" stroke-linejoin="round" d="M48 72L75 20 123 37"/><g stroke="var(--mint)" stroke-width="4" fill="var(--deck-surface)"><circle cx="75" cy="20" r="8"/><circle cx="123" cy="37" r="7"/><path fill="none" d="M123 45V54M114 64V54H132V64M26 73H70"/></g>
-        </svg><strong>Qt Robot Arm</strong><small>Replay a movement</small></button>
-        <button disabled data-studio="art"><svg aria-hidden="true" viewBox="0 0 180 84">
-          <defs><pattern id="grid-px" width="16" height="16" patternUnits="userSpaceOnUse"><path fill="var(--deck-bg)" d="M0 0H16V16H0Z"/><path fill="var(--deck-line)" d="M0 0H8V8H0ZM8 8H16V16H8Z"/></pattern></defs>
-          <path fill="url(#grid-px)" d="M0 0H180V84H0Z"/><path fill="#ff8073" d="M64 16H80V24H96V16H112V24H120V48H112V56H104V64H96V72H80V64H72V56H64V48H56V24H64Z"/><path fill="#ffe5aa" d="M64 24H80V32H72V40H64ZM136 16H144V24H136ZM32 48H40V56H32Z"/>
-        </svg><strong>Piskel</strong><small>Draw pixel sprites</small></button>
-        <button disabled data-studio="cad"><svg aria-hidden="true" viewBox="0 0 180 84">
-          <path fill="var(--cyan-soft)" d="M0 0H180V84H0Z"/><path fill="none" stroke="var(--deck-line-strong)" d="M0 28L112 84M0 48L72 84M180 28L68 84M180 48L108 84M0 8L152 84M180 8L28 84"/>
-          <path fill="#ed9341" d="M49 25L90 43V78L49 59Z"/><path fill="#c86425" d="M90 43L131 25V59L90 78Z"/><path fill="#ffce64" d="M49 25L90 7 131 25 90 43Z"/><ellipse fill="#a35021" cx="90" cy="25" rx="16" ry="7"/>
-        </svg><strong>OpenSCAD</strong><small>Model in 3D</small></button>
+        <button disabled data-studio="puzzles"><svg aria-hidden="true" viewBox="0 0 180 84">
+          <path fill="var(--deck-bg)" d="M0 0H180V84H0Z"/><g fill="#f6c453"><path d="M52 10h18v18H52zM72 10h18v18H72zM92 10h18v18H92zM52 30h18v18H52zM92 30h18v18H92zM112 30h18v18h-18zM52 50h18v18H52zM72 50h18v18H72zM112 50h18v18h-18z"/></g><g fill="var(--deck-bg)" font-family="monospace" font-size="11" text-anchor="middle"><text x="61" y="23">1</text><text x="81" y="23">2</text><text x="101" y="23">3</text><text x="61" y="43">5</text><text x="101" y="43">7</text><text x="121" y="43">8</text><text x="61" y="63">9</text><text x="81" y="63">10</text><text x="121" y="63">12</text></g>
+        </svg><strong>Puzzles</strong><small>40 logic games</small></button>
         <button disabled data-studio="nethack"><svg aria-hidden="true" viewBox="0 0 180 84">
           <path fill="var(--deck-bg)" d="M0 0H180V84H0Z"/><g fill="var(--mint)" font-family="monospace" font-size="13"><text x="25" y="23">┌────────┐</text><text x="25" y="37">│...<tspan fill="var(--accent)">@</tspan>....│</text><text x="25" y="51">│....<tspan fill="var(--deck-ink)">d</tspan>...+#######</text><text x="25" y="65">└────────┘</text></g>
         </svg><strong>NetHack</strong><small>Explore a dungeon</small></button>
@@ -1456,8 +1425,8 @@
             <p>Your partner can see a live cursor while you drag. The puzzle records the move as <code>["slide",9]</code>. Another browser can replay that action from the saved board, even on a different screen.</p>
           </div>
           <div class="crdt-pillar">
-            <h4>Merge a drawing in Piskel</h4>
-            <p>Paint different pixels in the same sprite and both edits can land. Paint the same pixel and the later edit can win in <strong>High trust</strong> mode. Choose <strong>Concurrent edits → Strict</strong> to keep conflicts for review.</p>
+            <h4>Merge two edits to one document</h4>
+            <p>Change different parts of the same saved document and both edits can land. Change the same part and the later edit can win in <strong>High trust</strong> mode. Choose <strong>When my edits conflict → Ask me to review</strong> to keep conflicts for review.</p>
           </div>
           <div class="crdt-pillar">
             <h4>Zoom and reset</h4>

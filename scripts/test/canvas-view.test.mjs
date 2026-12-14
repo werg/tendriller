@@ -187,69 +187,11 @@ function mockView(t, appName) {
     actions, calls, clickAt, view,
     control: label => elements.find(element => element.tag === 'button' && element.textContent === label),
     input: type => elements.find(element => element.tag === 'input' && element.type === type),
-    select: elements.find(element => element.tag === 'select'),
   };
 }
 
-test('calc-grid maps a canvas click to a cell and sends formula and toolbar actions', t => {
-  const { actions, clickAt, control, input, view } = mockView(t, 'calc-grid');
-  view.update({
-    width: 200, height: 100, grid: false,
-    cellGrid: { x: 20, y: 10, columns: 3, rows: 3, cellWidth: 50, cellHeight: 20 },
-    cells: { B2: { expr: '=A1' } },
-  });
-  clickAt(160, 70);
-  const formula = input('text');
-  assert.equal(formula.value, '=A1');
-  formula.value = '=A1+1';
-  control('Apply').onclick();
-  control('Export CSV').onclick();
-  control('Sample').onclick();
-  assert.deepEqual(actions, [
-    { type: 'set_cell', cell: 'B2', expr: '=A1+1' },
-    { type: 'export_csv', path:actions[1].path }, { type: 'sample' },
-  ]);
-});
-
-test('canvas-diagram places nodes and connects two clicks with a single arrow', t => {
-  const { actions, clickAt, control, view } = mockView(t, 'canvas-diagram');
-  view.update({ width: 400, height: 200, grid: false });
-  for (const tool of ['box', 'sticky', 'circle']) {
-    control(tool).onclick();
-    clickAt(20, 30);
-  }
-  control('arrow').onclick();
-  clickAt(20, 30);
-  assert.equal(actions.length, 3);
-  clickAt(80, 90);
-  for (const label of ['Auto Layout', 'Export SVG', 'Undo', 'Clear']) control(label).onclick();
-  assert.deepEqual(actions, [
-    ...['box', 'sticky', 'circle'].map(type => ({ type, x: 20, y: 30 })),
-    { type: 'arrow', x1: 20, y1: 30, x2: 80, y2: 90 },
-    { type: 'auto_layout' }, { type: 'export_svg' }, { type: 'undo' }, { type: 'clear' },
-  ]);
-});
-
-test('chip8 orders keypad press and release with steps, then sends ROM and reset actions', async t => {
-  const { actions, control, select } = mockView(t, 'chip8');
-  const hex = control('F');
-  hex.onpointerdown({ button: 0 });
-  hex.onpointerup();
-  hex.onlostpointercapture();
-  select.value = 'maze';
-  select.onchange();
-  control('Step').onclick();
-  control('Reset').onclick();
-  await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(actions, [
-    { type: 'key_down', key: 15 }, { type: 'step' },
-    { type: 'key_up', key: 15 }, { type: 'step' },
-    { type: 'load_rom', rom: 'maze' }, { type: 'step' }, { type: 'reset' },
-  ]);
-});
-
 test('history previews stay local across live updates and fork with the selected entry', t => {
-  const { actions, clickAt, control, input, view } = mockView(t, 'canvas-paint');
+  const { actions, clickAt, control, input, view } = mockView(t, 'drawing');
   view.update({ width: 200, height: 100, step: 3, grid: false });
   const entries = [
     { step: 1, checkpointRoot: 'root1', frame: { width: 50, height: 25, grid: false } },
@@ -292,7 +234,7 @@ test('optimistic canvas shape renders immediately on pointerup, clears on next s
   };
   let rejectAction;
   const view = createCanvasAppView({ replaceChildren() {} }, {
-    appName: 'canvas-paint',
+    appName: 'drawing',
     onAction: () => new Promise((_, reject) => { rejectAction = reject; }),
   });
   t.after(() => {
@@ -327,7 +269,7 @@ test('optimistic canvas shape renders immediately on pointerup, clears on next s
 
 test('idle canvas removes disconnected cursors without another pointer or process update', t => {
   t.mock.timers.enable({apis:['Date','setTimeout']});
-  const {view,calls} = mockView(t,'canvas-paint');
+  const {view,calls} = mockView(t,'drawing');
   view.update({grid:false,ops:[]});
   view.setRemoteCursor('a','Ada',{x:10,y:15});
   t.mock.timers.tick(5000);
@@ -346,25 +288,11 @@ test('idle canvas removes disconnected cursors without another pointer or proces
   assert.equal(calls.length,0);
 });
 
-test('Calc Grid v2 uses the guest selection, ignores headers and retains in-progress formulas', t => {
-  const {actions,clickAt,control,input,view} = mockView(t,'calc-grid');
-  const frame = {app:'calc-grid',format:'chronolog-canvas/v2',width:960,height:520,
-    selected:'A1',selectedExpr:'=7*6',values:{A1:42},ops:[]};
-  const formula = input('text');
-  view.update(frame);
-  assert.equal(formula.value,'=7*6');
-  clickAt(10,65);
-  assert.deepEqual(actions,[]);
-  clickAt(390,185);
-  assert.deepEqual(actions,[{type:'select',cell:'H16'}]);
-  view.update({...frame,selected:'H16',selectedExpr:'=A1'});
-  assert.equal(formula.value,'=A1');
-  formula.value='=A1+1';
-  formula.oninput();
-  view.update({...frame,selectedExpr:'24'});
-  assert.equal(formula.value,'=A1+1');
-  control('Apply').onclick();
-  assert.deepEqual(actions.at(-1),{type:'set_cell',cell:'H16',expr:'=A1+1'});
-  control('Export CSV').onclick();
-  assert.match(actions.at(-1).path,/^\/mnt\/shared\/sheet-[a-f0-9-]+\.csv$/);
+test('Life toggles a clicked cell and sends its toolbar actions', t => {
+  const { actions, clickAt, control, view } = mockView(t, 'life-sim');
+  view.update({ width: 400, height: 200, step: 0, grid: false });
+  clickAt(40, 20);
+  control('Step').onclick();
+  control('+ Glider').onclick();
+  assert.deepEqual(actions, [{ type: 'toggle', x: 40, y: 20 }, { type: 'step' }, { type: 'glider' }]);
 });

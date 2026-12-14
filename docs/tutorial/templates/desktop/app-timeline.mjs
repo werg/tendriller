@@ -61,7 +61,7 @@ export function mountLocalApp(body, win, focus) {
   }
   function check(record, entry) {
     if (entry?.action?.verdict !== 'pending') return;
-    // Bound the backlog on devices where a fresh Qt instance takes seconds.
+    // Bound the backlog on devices where a fresh app instance takes seconds.
     if (queue.length >= 3) {
       const dropped = queue.shift();
       const point = record.entries.find(e => e.id === dropped.entry.id);
@@ -105,7 +105,7 @@ export function mountLocalApp(body, win, focus) {
     detail.classList.toggle('is-error', !!(warning || recovery));
     const label = entry ? (entry.action?.summary || entry.label) + ' · ' + new Date(entry.time).toLocaleTimeString() : '';
     detail.textContent = warning || (playing ? (tour ? 'Live demo · ' : 'Playing · ') + (entry?.action?.summary || 'Starting') :
-      !ready && !candidate ? (app.id === 'puzzles' ? 'Choose a puzzle to start a timeline' : 'Waiting for the app') :
+      !ready && !candidate ? 'Waiting for the app' :
       candidate ? 'Restoring into a fresh window…' :
       busy ? (win.shared ? 'Sharing checkpoint…' : 'Saving on this device…') :
       advice || recovery?.text || [mode, label || (manual ? (win.shared ? 'Finish the prompts to begin' : 'Save at an idle turn') : 'Ready'), selected < count-1 ? 'Earlier point' : ''].filter(Boolean).join(' · '));

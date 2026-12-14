@@ -3,12 +3,12 @@
   "name": "desktop",
   "version": "2.0.0",
   "title": "Chronolog Desktop",
-  "description": "A browser desktop with a Private Sandbox, shared apps, a SQL studio and Room Chat. Rewind a process, verify a step by running it again or fork the workspace.",
+  "description": "A browser desktop with a shared terminal, Excalidraw, chess, Freedoom co-op, Game of Life, puzzles and Room Chat. Rewind a process, verify a step by running it again or fork the workspace.",
   "icon": "🖥️",
   "choose": [
     "a workspace that people can try privately before signing in to collaborate",
-    "shared drawing, terminal, and data apps with a timeline and separate app copies",
-    "a shared SQL studio and tools for editing and previewing the workspace itself"
+    "shared games, drawing and a terminal with a timeline and separate app copies",
+    "a shell with editors and Python, and tools for building the workspace itself"
   ],
   "params": {
     "title": {
@@ -20,7 +20,7 @@
     "demoMode": {
       "type": "boolean",
       "default": false,
-      "description": "Auto-launch the interactive public demo workspace (Canvas Paint, Game of Life, Local Shell) on arrival"
+      "description": "Auto-launch the interactive public demo workspace (Game of Life and a shell) on arrival"
     }
   },
   "page": {

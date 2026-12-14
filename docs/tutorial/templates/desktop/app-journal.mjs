@@ -17,7 +17,7 @@ export function mountJournal(panel, app, seek, play) {
       <strong></strong><code></code><p></p>
       <div class="journal-sizes"><span></span><span></span></div>
       <details><summary>What does a match prove?</summary>
-        <p>After input settles, the app reports what matters. A replay match compares that result. For standard controls, Desktop tries recent inputs on two disposable copies. Fifteen and Qt Robot Arm also have dedicated follow-up checks. An edit match means we rebuilt identical project bytes.</p>
+        <p>After input settles, the app reports what matters. A replay match compares that result. For standard controls, Desktop tries recent inputs on two disposable copies. Fifteen, the other puzzles and NetHack also have dedicated follow-up checks. An edit match means we rebuilt identical project bytes.</p>
         <p>The checks cover the reported state and the listed actions. Shared windows keep checkpoints in the workspace. Private windows keep them in this browser.</p>
       </details>
     </div>
@@ -29,7 +29,7 @@ export function mountJournal(panel, app, seek, play) {
   const el = selector => sidebar.querySelector(selector);
   const toggle = panel.querySelector('[data-step=history]');
   const list = el('.journal-steps');
-  let open = app.id === 'fifteen' || app.id === 'qt';
+  let open = app.id === 'fifteen';
   let preference = false;
   function show() {
     const visible = open && (preference || panelBody.clientWidth >= 710);

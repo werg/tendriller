@@ -67,7 +67,6 @@ export function desktopProcessViews({
     controller = createProvisionalProcController({
       pid: win.pid,
       mode,
-      appName: win.appName || win.kind || '',
       authorId: tabId,
       authorLabel: shortWho(),
       signals: group?.signals ?? null,
@@ -106,8 +105,8 @@ export function desktopProcessViews({
     let destroyed = false;
     let scrubber;
     let latestDisplayProc = null;
-    const isRawTui = win.appName === 'tui-edit' || win.appName === 'kilo' || win.appName === 'pi';
     const isPiAgent = win.appName === 'pi';
+    const isRawTui = isPiAgent;
     let llmServer = null;
     let llmStatusEl = null;
     let thisTabInteracted = false;
@@ -306,16 +305,15 @@ export function desktopProcessViews({
       onRawData: data => {
         if (scrubber.historical || provisional.getState().staleDraft || (!win.isLocal && !canWrite())) return;
         thisTabInteracted = true;
-        const isSave = win.appName === 'kilo' && data.includes('\x13');
         const isPiSubmit = isPiAgent && (data.includes('\r') || data.includes('\n'));
         const isQuit = data === '\x11';
-        const predicted = isRawTui && !isSave && !isPiSubmit && !isQuit ? term.predictRawInput(data) : false;
+        const predicted = isRawTui && !isPiSubmit && !isQuit ? term.predictRawInput(data) : false;
         provisional.enqueue({
           opKind: 'stdin',
           data,
           predicted,
-          flushVfs: isSave || isPiSubmit,
-          barrier: isSave || isPiSubmit || isQuit,
+          flushVfs: isPiSubmit,
+          barrier: isPiSubmit || isQuit,
         });
       },
       onInterrupt: () => {
@@ -391,12 +389,10 @@ export function desktopProcessViews({
     host.style.cssText = 'flex:1;min-height:0;display:flex;flex-direction:column';
     body.replaceChildren(host);
 
-    const isChip = win.appName === 'chip8';
-    const isCalc = win.appName === 'calc-grid';
     let scrubber;
 
     const provisional = makeProvisional(win, group, {
-      debounceMs: isChip ? 110 : 170,
+      debounceMs: 170,
       maxWaitMs: 900,
       onDisplayProc: (proc, meta) => {
         latestDisplayProc = proc;
@@ -410,7 +406,7 @@ export function desktopProcessViews({
     });
 
     const view = createCanvasAppView(host, {
-      appName: win.appName || 'canvas-paint',
+      appName: win.appName,
       authorLabel: shortWho(),
       onCursor: cursor => {
         if (!group?.viewers().length) return;
@@ -424,10 +420,7 @@ export function desktopProcessViews({
       },
       onAction: action => {
         if (scrubber.historical || (!win.isLocal && !canWrite())) return;
-        const type = action?.type ?? '';
-        const replaceKey = isCalc && type === 'set_cell' && action.cell ? `cell:${action.cell}` : undefined;
-        const barrier = type === 'clear' || type === 'export_csv' || type === 'export_svg' || type === 'load_rom' || type === 'reset';
-        provisional.enqueue({ opKind: 'message', data: action, replaceKey, barrier });
+        provisional.enqueue({ opKind: 'message', data: action, barrier: action?.type === 'clear' });
       },
     });
 

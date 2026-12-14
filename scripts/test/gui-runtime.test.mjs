@@ -13,7 +13,7 @@ const successor = action => ({ id: 'changed', parent: predecessor.id, path: '/',
 
 for (const [app, title, command] of [
   ['fifteen', 'Fifteen', ['slide', 12]],
-  ['qt', 'Qt Robot Arm', ['Switch to dark mode', 'Set rotation 1 to -33°']],
+  ['nethack', 'NetHack', ['turns', '.']],
 ]) {
   test(`${title} actions plan and replay against the same observed checkpoint`, async () => {
     const action = await planAction({ id: app, title }, {
@@ -55,7 +55,7 @@ test('an unsafe or incomplete command cannot advance the replica', async () => {
 });
 
 test('a structured project edit reconstructs exactly and retains a separately checked checkpoint', async () => {
-  const app = { id: 'art', project: 'json', title: 'Piskel' };
+  const app = { id: 'drawing', project: 'json', title: 'Drawing' };
   const project = { piskel: { fps: 12, layers: [{ name: 'Sprite', data: '•••'.repeat(512) }] } };
   const original = bytes({ project, primary: '#000000', frame: 0, layer: 0 });
   const edited = bytes({ project, primary: '#8844ff', frame: 0, layer: 0 });
@@ -64,7 +64,8 @@ test('a structured project edit reconstructs exactly and retains a separately ch
   const digest = await guiFingerprint(edited);
   assert.equal(action.kind, 'edit');
   assert.equal(action.verdict, 'exact');
-  assert.match(action.summary, /Ink.*#8844ff/);
+  assert.equal(action.summary, 'Save sprite');
+  assert.deepEqual(action.command, ['fields', [['set', ['primary'], '#8844ff']]]);
   assert.deepEqual(await reconstruct(original, action.command, digest), edited);
   await assert.rejects(reconstruct(original, action.command, '0'.repeat(64)), /did not match/);
 
@@ -113,7 +114,7 @@ const fakePng = {
 const spritePixels = state => pngPixels(JSON.parse(state.project.piskel.layers[0]).chunks[0].base64PNG);
 const artMerge = (base,mine,theirs) => reconcileGuiCheckpoint(bytes(base),bytes(mine),bytes(theirs),{pixels:fakePng});
 
-test('Piskel reconciles separate pixels and fields and undoes only the chosen edit', async () => {
+test('A PNG sprite layer reconciles separate pixels and fields and undoes only the chosen edit', async () => {
   const base = sprite([clear,clear]);
   const mine = sprite([red,clear], {fps:8,ink:'#f00'});
   const theirs = sprite([clear,blue], {ink:'#00f'});
@@ -130,7 +131,7 @@ test('Piskel reconciles separate pixels and fields and undoes only the chosen ed
   assert.match((await artMerge(merged,theirs,later)).conflicts[0],/1 overlapping pixel/);
 });
 
-test('Piskel refuses concurrent replacement of the same pixel, size changes and multiple frames', async () => {
+test('A PNG sprite layer refuses concurrent replacement of the same pixel, size changes and multiple frames', async () => {
   const base = sprite([clear,clear]);
   const mine = sprite([red,clear]);
   assert.match((await artMerge(base,mine,sprite([blue,clear]))).conflicts[0],/1 overlapping pixel/);

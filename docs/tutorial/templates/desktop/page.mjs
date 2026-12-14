@@ -2,7 +2,7 @@ import { desktopIndex } from './startup.mjs';
 import { rebasePreference } from './rebase.mjs';
 import { processScheduler } from '@tendriller/kit/helpers/process-scheduler';
 import { mountAppearance } from './appearance.mjs';
-import { connectLocalApps, mountLocalApp, warmLocalApp } from './local-apps.mjs';
+import { connectLocalApps, mountLocalApp, mountPuzzlePicker, warmLocalApp } from './local-apps.mjs';
 import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
 import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
 import { openPageStorage } from '@tendriller/kit/helpers/page-storage';
@@ -19,8 +19,6 @@ let _pkgRegPromise = null;
 const loadPkgRegistry = () => (_pkgRegPromise ??= import('@tendriller/kit/helpers/pkg-registry'));
 let _workspaceAppsPromise = null;
 const loadWorkspaceApps = () => (_workspaceAppsPromise ??= import('./workspace-apps.mjs'));
-let _codeEditorPromise = null;
-const loadCodeEditor = () => (_codeEditorPromise ??= import('@tendriller/kit/helpers/code-editor'));
 let _forksViewPromise = null;
 const loadForksView = () => (_forksViewPromise ??= import('@tendriller/kit/helpers/forks-view'));
 
@@ -28,6 +26,7 @@ function mountLazyController(body, loader, label = 'Loading…') {
   let destroyed = false;
   let inner = null;
   let pendingTab = null;
+  let pendingPath = null;
   let pendingUpdateArgs = null;
   const placeholder = document.createElement('div');
   placeholder.className = 'pane-pad';
@@ -40,6 +39,7 @@ function mountLazyController(body, loader, label = 'Loading…') {
     }
     inner = ctrl;
     if (pendingTab !== null) inner?.selectTab?.(pendingTab);
+    if (pendingPath !== null) void inner?.openPath?.(pendingPath);
     if (pendingUpdateArgs !== null) inner?.update?.(...pendingUpdateArgs);
   }).catch(err => {
     if (!destroyed) placeholder.textContent = `Load error: ${err?.message ?? err}`;
@@ -52,6 +52,10 @@ function mountLazyController(body, loader, label = 'Loading…') {
     selectTab(tab) {
       if (inner) inner.selectTab?.(tab);
       else pendingTab = tab;
+    },
+    async openPath(path) {
+      if (inner) await inner.openPath?.(path);
+      else pendingPath = path;
     },
     fit() { inner?.fit?.(); },
     flush() { return inner?.flush?.() ?? Promise.resolve(); },
@@ -93,10 +97,8 @@ const boot = async () => {
     onRetry: ({delayMs}) => showOpening(`retry in ${Math.ceil(delayMs / 1000)}s`),
   });
   const queuedControls = new Set([
-    'launch-demo', 'deck-launch-demo', 'open-local-shell', 'deck-open-shell', 'open-js-repl',
-    'open-py-repl', 'open-pi', 'open-canvas', 'open-life', 'open-data', 'open-tui', 'open-tui-edit',
-    'open-files', 'open-connect-agent',
-    'open-connect-agent-side', 'open-markdown', 'open-sqlite', 'open-git', 'open-forks',
+    'launch-demo', 'deck-launch-demo', 'open-local-shell', 'deck-open-shell', 'open-pi', 'open-life',
+    'open-files', 'open-connect-agent', 'open-connect-agent-side', 'open-forks',
   ]);
   let opening = 'connecting to workspace';
   let failed = false;
@@ -897,130 +899,6 @@ const boot = async () => {
     };
   }
 
-  function mountEditorBody(win, body) {
-    const pad = document.createElement('div');
-    pad.className = 'pane-pad';
-    pad.style.gridTemplateRows = 'auto 1fr auto auto';
-    const row = document.createElement('div');
-    row.className = 'pane-row';
-    const pathIn = document.createElement('input');
-    pathIn.value = win.path || '/shared/app/page.tsx';
-    pathIn.style.flex = '1';
-    const loadBtn = document.createElement('button');
-    loadBtn.type = 'button'; loadBtn.textContent = 'Load';
-    const saveBtn = document.createElement('button');
-    saveBtn.type = 'button'; saveBtn.textContent = 'Save';
-    const buildBtn = document.createElement('button');
-    buildBtn.type = 'button'; buildBtn.className = 'primary'; buildBtn.textContent = 'Build (Oxc Wasm)';
-    row.append(pathIn, loadBtn, saveBtn, buildBtn);
-
-    const initialCode = [
-      ['import { createLiveView }', 'from', "'@chronolog/peer-session/browser';"].join(' '),
-      'const label: string = "Hello from Desktop Oxc Wasm!";',
-      'document.body.innerHTML = `<h2 style="font-family:sans-serif;color-scheme:light dark;color:CanvasText">${label} (liveView=${typeof createLiveView})</h2>`;',
-    ].join('\n');
-    const editorHost = document.createElement('div');
-    editorHost.className = 'code-area';
-    editorHost.style.cssText = 'min-height:170px;height:100%;overflow:hidden;border:0;background:transparent;padding:0';
-
-    const status = document.createElement('div');
-    status.className = 'cterm-meta';
-    status.textContent = 'CodeMirror 6 + direct VFS + in-browser /pkg/tendril-build (Oxc Wasm). Press Cmd/Ctrl+S to save.';
-
-    const preview = document.createElement('iframe');
-    preview.hidden = true;
-    preview.sandbox = 'allow-scripts allow-forms';
-    preview.style.cssText = 'width:100%;height:84px;border:1px solid var(--deck-line);border-radius:8px;background:var(--deck-surface)';
-
-    let loaded, generation = 0;
-    const saveCurrent = async () => {
-      const p = pathIn.value.trim();
-      const seq = ++generation;
-      const draft = codeEditor.getValue();
-      try {
-        const done = await os.file(p).writeText(draft, loaded?.path === p ? loaded : {expectedVersion:0});
-        if (seq !== generation) return;
-        loaded = {path:p,expectedVersion:done.version};
-        status.textContent = draft === codeEditor.getValue() ? 'Saved ' + p : 'Newer edits unsaved';
-      } catch (e) {
-        status.textContent = 'Save failed. Save under a new name or load the shared file. ' + e.message;
-        throw e;
-      }
-    };
-    let codeEditor = {
-      _val: initialCode,
-      _lang: pathIn.value,
-      getValue() { return this._val; },
-      setValue(v) { this._val = v; },
-      setLanguage(l) { this._lang = l; },
-      destroy() {},
-    };
-    let editorDestroyed = false;
-    void loadCodeEditor().then(({ createCodeEditor }) => {
-      if (editorDestroyed) return;
-      const real = createCodeEditor(editorHost, {
-        value: codeEditor.getValue(),
-        language: codeEditor._lang || pathIn.value,
-        onSave: () => void saveCurrent().catch(reportError),
-      });
-      codeEditor = real;
-    }).catch(reportError);
-
-    loadBtn.onclick = async () => {
-      const p = pathIn.value.trim();
-      const seq = ++generation, draft = codeEditor.getValue();
-      try {
-        const snap = await os.file(p).readSnapshot();
-        if (seq !== generation || pathIn.value.trim() !== p || editorDestroyed) return;
-        if (draft !== codeEditor.getValue()) { status.textContent = 'Kept your edits during load'; return; }
-        loaded = {path:p,...snap};
-        codeEditor.setLanguage(p);
-        codeEditor.setValue(snap.text ?? '');
-        status.textContent = (snap.text === null ? 'New file ' : 'Loaded ') + p;
-      } catch (e) { if (seq === generation) status.textContent = 'Load failed. ' + e.message; }
-    };
-    saveBtn.onclick = () => void saveCurrent().catch(reportError);
-    buildBtn.onclick = async () => {
-      buildBtn.disabled = true;
-      status.textContent = 'Compiling with /pkg/tendril-build (Oxc Wasm)…';
-      try {
-        const p = pathIn.value.trim();
-        const dir = p.slice(0, p.lastIndexOf('/')) || '/shared/app';
-        const entry = p.slice(p.lastIndexOf('/') + 1) || 'page.tsx';
-        const filesToWrite = [
-
-          {
-            path: `${dir}/index.html`,
-            text: '<!doctype html><html><body><div id="app"></div><script type="module" src="./page.mjs"></script></body></html>',
-            mediaType: 'text/html',
-          },
-          {
-            path: `${dir}/tendril.json`,
-            text: JSON.stringify({ entry, html: 'index.html' }, null, 2),
-            mediaType: 'application/json',
-          },
-        ];
-        await saveCurrent();
-        for (const f of filesToWrite) {
-          const file = os.file(f.path);
-          if (await file.stat() === null) await file.writeText(f.text,{expectedVersion:0,mediaType:f.mediaType});
-        }
-        const built = await os.buildPreview({ pageDir: `/mnt${dir}`, minify: true });
-        if (!built.ok) {
-          status.textContent = `Build failed (${built.stage ?? 'build'}): ${built.stderr || built.stdout}`;
-        } else {
-          status.textContent = `Built ${built.totalBytes} B · ${built.treeRoot.slice(0, 24)}…`;
-          os.mountPreviewIframe(preview, built);
-        }
-      } catch (e) { status.textContent = `Build error: ${e?.message ?? e}`; }
-      finally { buildBtn.disabled = false; }
-    };
-
-    pad.append(row, editorHost, status, preview);
-    body.replaceChildren(pad);
-    return { focus: () => codeEditor.focus?.(), update() {}, destroy() { editorDestroyed = true; codeEditor.destroy(); } };
-  }
-
   function mountProcsBody(body) {
     const pad = document.createElement('div');
     pad.className = 'pane-pad';
@@ -1279,7 +1157,7 @@ const boot = async () => {
         titleSpan.className = 'wm-title';
         titleSpan.textContent = displayTitle(win);
         // Workspace tools are local windows over the shared drive: no scope tag.
-        const tool = ['sqlite-studio', 'connect-agent', 'markdown-studio', 'git-viewer', 'file-explorer', 'forks-gallery', 'procs'].includes(win.kind);
+        const tool = ['connect-agent', 'file-explorer', 'forks-gallery', 'procs', 'puzzles'].includes(win.kind);
         const badge = document.createElement('span');
         badge.className = `wm-badge ${win.isLocal ? 'local' : 'shared'}`;
         badge.textContent = win.isLocal ? 'Private' : 'Shared';
@@ -1446,44 +1324,11 @@ const boot = async () => {
           body.replaceChildren(pad);
           return { update: () => guide.update(), destroy: () => guide.destroy() };
         }, 'Loading…');
-        else if (win.kind === 'sqlite-studio') controller = mountLazyController(body, async () => {
-          const { createSqliteStudio } = await loadWorkspaceApps();
-          const studio = createSqliteStudio(body, { session, canWrite });
-          return { ...studio, update: () => studio.update(snapshot.dbRoot) };
-        }, 'Loading SQLite Studio…');
-        else if (win.kind === 'git-viewer') controller = mountLazyController(body, async () => {
-          const { createGitViewer } = await loadWorkspaceApps();
-          return createGitViewer(body, { os });
-        }, 'Loading Git History…');
         else if (win.kind === 'file-explorer') controller = mountLazyController(body, async () => {
           const { createFileExplorer } = await loadWorkspaceApps();
-          return createFileExplorer(body, {
-            os,
-            session,
-            canWrite,
-            onOpenMarkdown: path => void openFileInWorkspace(path),
-            onOpenInKilo: snapshot.wm?.apps?.kilo
-              ? async filePath => {
-                const clean = filePath.startsWith('/mnt/') ? filePath : `/mnt${filePath.startsWith('/') ? '' : '/'}${filePath}`;
-                await launchProcApp('kilo', { kind: 'tui', tty: { cols: 72, rows: 15, raw: true }, args: ['kilo', clean] });
-              }
-              : null,
-          });
+          return createFileExplorer(body, { os, session, canWrite });
         }, 'Loading File Explorer…');
-        else if (win.kind === 'markdown-studio') controller = mountLazyController(body, async () => {
-          const { createMarkdownStudio } = await loadWorkspaceApps();
-          return createMarkdownStudio(body, {
-            os,
-            initialPath: win.path || '/shared/notes.txt',
-            onOpenInTuiEdit: snapshot.wm?.apps?.['tui-edit']
-              ? async filePath => {
-                const launched = await launchProcApp('tui-edit', { kind: 'tui', tty: { cols: 80, rows: 24, raw: true } });
-                if (launched?.pid) await (launched.isLocal ? localJob : os.job).deliver(launched.pid, { kind: 'stdin', data: `open /mnt${filePath}\n`, step: true }).catch(() => {});
-              }
-              : null,
-          });
-        }, 'Loading Markdown Studio…');
-        else if (win.kind === 'editor') controller = mountEditorBody(win, body);
+        else if (win.kind === 'puzzles') controller = mountPuzzlePicker(body, win);
         else controller = mountProcsBody(body);
 
         if (forkNotice) body.prepend(forkNotice);
@@ -1615,25 +1460,15 @@ const boot = async () => {
       // Playable immediately even signed out (runs on local ephemeral session.branch)!
       btn.disabled = !present;
     };
-    bindAppBtn('open-canvas', 'canvas-paint');
     bindAppBtn('open-life', 'life-sim');
-    bindAppBtn('open-data', 'data-explorer');
-    bindAppBtn('open-tui', 'tui-repl');
-    bindAppBtn('open-tui-edit', 'tui-edit');
-    bindAppBtn('open-chip8', 'chip8', true);
-    bindAppBtn('open-calc', 'calc-grid', true);
-    bindAppBtn('open-diagram', 'canvas-diagram', true);
-    bindAppBtn('open-kilo', 'kilo', true);
     bindAppBtn('open-pi', 'pi');
     for (const launch of document.querySelectorAll('[data-quick-exp="pi"]')) launch.disabled = $('open-pi').disabled;
 
-    $('open-shared-shell').disabled = !canWrite();
     const scope = $('app-scope');
     scope.querySelector('[value=shared]').disabled = !canWrite();
     if (!scopeChosen || !canWrite()) scope.value = canWrite() ? 'shared' : 'private';
     syncScopeButtons();
     updateRoomPills();
-    $('open-editor').disabled = !canWrite();
   }
 
   async function progress(title, task) {
@@ -1728,24 +1563,6 @@ const boot = async () => {
       }
       let needsRefresh = false;
       const tasks = [];
-      if (apps['canvas-paint'] && !existing.some(w => w.appName === 'canvas-paint')) {
-        tasks.push((async () => {
-          const launched = await launchProcApp('canvas-paint', { kind: 'canvas' });
-          if (launched?.pid) {
-            const seedShapes = [
-              { kind: 'message', data: { type: 'circle', x: 180, y: 150, r: 46, color: '#f59e0b', label: 'Chronolog' }, step: false },
-              { kind: 'message', data: { type: 'line', x1: 230, y1: 150, x2: 430, y2: 150, color: '#22d3ee', width: 3 }, step: true },
-            ];
-            if (launched.isLocal) {
-              await localJob.deliverBatch(launched.pid, seedShapes).catch(() => {});
-            } else {
-              await submitShared(seedShapes.map(({ kind, data, step }) => command(PROCS_TOPIC, 'deliver', {
-                pid: launched.pid, kind, data: JSON.stringify(data), step,
-              }))).catch(() => {});
-            }
-          }
-        })());
-      }
       if (apps['life-sim'] && !existing.some(w => w.appName === 'life-sim')) {
         tasks.push((async () => {
           const launched = await launchProcApp('life-sim', { kind: 'canvas' });
@@ -1767,7 +1584,13 @@ const boot = async () => {
     }
   }
 
-  function openLocalWorkspaceApp(id, title, kind, extra = {}) {
+  function openLocalWorkspaceApp(id, title, kind, { replaces, ...extra } = {}) {
+    // A window that replaces another, like a game chosen in Puzzles, takes its place.
+    if (replaces && localWindows.delete(replaces)) {
+      stageSlots = stageSlots.map(slot => slot === replaces ? id : slot);
+      mruWindowIds = mruWindowIds.map(slot => slot === replaces ? id : slot);
+      knownWinIds.add(id);
+    }
     localWindows.set(id, { id, title, kind, ...extra });
     localFocusedId = id;
     syncWindows();
@@ -1777,14 +1600,15 @@ const boot = async () => {
 
   async function openFileInWorkspace(filePath) {
     const clean = filePath.startsWith('/mnt/') ? filePath.slice(4) : filePath;
-    const id = 'local-markdown';
+    const id = 'local-files';
     if (localWindows.has(id) && mounted.get(id)?.controller?.openPath) {
       localFocusedId = id;
       syncWindows();
       await mounted.get(id).controller.openPath(clean);
       return;
     }
-    openLocalWorkspaceApp(id, `Preview · ${clean.split('/').pop()}`, 'markdown-studio', { path: clean });
+    openLocalWorkspaceApp(id, 'File Explorer', 'file-explorer');
+    await mounted.get(id)?.controller?.openPath(clean);
   }
 
   // The host injects the page ID in the HTML, before the configuration or owner is needed.
@@ -1797,6 +1621,12 @@ const boot = async () => {
       if (args[3].branch?.recovery) localLayout = 'focus';
       else if (args[3].source) localLayout = 'grid';
       openLocalWorkspaceApp(...args);
+    },
+    close(id) {
+      if (!localWindows.delete(id)) return;
+      if (localFocusedId === id) localFocusedId = null;
+      syncWindows();
+      renderStatus();
     },
     windows: allWindows, focus: focusAnyWindow,
   });
@@ -2041,7 +1871,7 @@ const boot = async () => {
         }
         if (!sandboxWarmed && Object.keys(snapshot.wm?.apps ?? {}).length > 0) {
           sandboxWarmed = true;
-          const casRefs = ['canvas-paint', 'life-sim']
+          const casRefs = ['life-sim']
             .map(name => snapshot.wm?.apps?.[name]?.descriptorRef)
             .filter(Boolean);
           void session.extensions.call('sandbox.warm', [{ domain: 'os', casRefs }]).catch(() => {});
