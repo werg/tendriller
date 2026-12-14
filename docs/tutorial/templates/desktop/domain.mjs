@@ -309,7 +309,9 @@ const implementation = {
       delete action.evidence;
       action.verdict=(action.kind==='input'||action.kind==='recipe') &&
         /^[a-f0-9]{64}$/.test(action.observed) ? 'pending' : 'saved';
-      const saved={...p,action,time:at,author:who};
+      // The save's fact, which names the picture signed with it (previews.mjs); never the client's
+      const {factId:_claimed,...given}=p;
+      const saved={...given,action,time:at,author:who,...(typeof tx.factId==='string' && {factId:tx.factId})};
       cur.windows[w.id] = {...w, points:[...w.points.slice(-47), saved],updatedAtMs:at,
         ...(w.seats && !w.sim && {seats:turnSeatActive(w.seats, tx.author, at)})};
       return {ok:true,state:cur};

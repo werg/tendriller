@@ -2248,6 +2248,7 @@ const boot = async () => {
     egressList.hidden = false;
     gui = sharedGui({os,session,tabId,processStorage,allowOrdered:rebasing.enabled,canWrite,kernelFor:(win,mode)=>kernelOf(win,mode),setSeat:args=>wmCommand('setSeat',args),refresh:()=>live.refresh(),
       page:configuration.pageId || configuration.applicationId,
+      pictures: configuration.privateLog === false,
       resumeRecovery: record => localApps.resume(record),
       focus:win=>{if (localFocusedId!==win.id) focusAnyWindow(win);},
       open:async args=>{

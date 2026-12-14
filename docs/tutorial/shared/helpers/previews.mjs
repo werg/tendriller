@@ -29,8 +29,8 @@ export function sessionPreviews(session) {
 }
 
 /**
- * The preview signed into the write whose fact id is `factId` (a Desktop point's `id` is the
- * operation id of the write that saved it, which is that fact's id), or null.
+ * The preview signed into the write whose fact id is `factId` (a Desktop point's `factId`, which
+ * its reducer takes from `tx.factId`; an operation id is not a fact id), or null.
  */
 export async function previewOfWrite(previews, topic, factId) {
   if (typeof factId !== 'string' || !factId) return null;

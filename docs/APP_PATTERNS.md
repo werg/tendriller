@@ -237,10 +237,14 @@ signed with the write, labelled with its author, and never part of the state.
 - `showPreview(img, preview, { read, shown })` reads its one content node the first time
   `shown()` is true.
 - To attach one, pass `preview: { bytes, mediaType }` with the write. `previewAttachment(canvas)`
-  makes it from a canvas.
+  makes it from a canvas. Only a public page's writes may carry one, since anyone may read it
+  (`PREVIEW_PRIVATE_DOMAIN`).
+- Look a picture up by the write's fact id, not its operation id. A reducer that wants its
+  state to name the picture records `tx.factId`.
 
-On the Desktop, an app returns one from the frame bridge's optional `preview()`. A peer's window
-summary then shows it, and Open takes an act lease on the window.
+On the Desktop, an app returns one from the frame bridge's optional `preview()`, and a public page
+signs it into the save. A point records the save's `factId`. A peer's window summary shows the
+point's picture, and Open takes an act lease on the window.
 
 **Builds.** A compile is a build that other devices can reuse instead of compiling again.
 `sessionBuilds(session, { domain, topic })` (`@tendriller/kit/helpers/builds-session`) gives
