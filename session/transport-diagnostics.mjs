@@ -48,7 +48,9 @@ export function createTransportDiagnostics(source, { signal, describePeer } = {}
     const next = [], seen = new Set();
     let over = value.length > TRANSPORT_DIAGNOSTIC_LIMIT;
     for (const item of value.slice(0, TRANSPORT_DIAGNOSTIC_LIMIT)) {
-      if (!item || !peer(item.peer) || seen.has(item.peer)) { over = true; continue; }
+      if (!item || !peer(item.peer)) { over = true; continue; }
+      // The mesh lists each linked session; a device's other sessions are the same peer here
+      if (seen.has(item.peer)) continue;
       seen.add(item.peer);
       next.push({ peerId: item.peer, via: viaOf(item.reasons) });
     }

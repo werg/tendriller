@@ -45,7 +45,8 @@ test('a link to a page agent shows its public handle, follows roster changes and
  await openSync(page);
  const inspector=page.getByRole('region',{name:'Application connections'});
  await expect(inspector.getByRole('list',{name:'Direct connections'})).toContainText('@notekeeper');await expect(inspector).toContainText('Direct connection');
- await expect(inspector).not.toContainText('relay');await expect(inspector).not.toContainText('a'.repeat(3904));
+ // The agent's link is a direct one; only the scope note names the service's relaying
+ await expect(inspector.getByRole('list',{name:'Direct connections'})).not.toContainText('relay');await expect(inspector).not.toContainText('a'.repeat(3904));
  await page.evaluate(()=>{const w=window as any;w.roster={...w.roster,agents:[]};for(const fn of w.rosterListeners)fn(w.roster);});
  await expect(inspector).toContainText('Device 1');await expect(inspector).not.toContainText('@notekeeper');
 });
