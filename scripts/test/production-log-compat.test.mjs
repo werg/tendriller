@@ -1,8 +1,9 @@
 // The production gate: a deploy that keeps production's storage revision opens the pages production
 // wrote; a deploy that starts a new revision records the owner decision to start fresh instead.
 //
-// scripts/compat/production.json names the production commit and its Chronolog pin. Its storage
-// revision is read from that commit's server/src/db.ts. When this checkout has the same revision,
+// scripts/compat/production.json names the production commit, its Chronolog pin and its storage
+// revision. A new revision needs only the record. When this checkout has the same revision (checked
+// against that commit's server/src/db.ts),
 // the pin's fixture maker (scripts/fixtures/make-<pin>-page-log.mjs) writes a page log with the
 // production pin's tarball from that commit (never committed), and this deploy's service and session
 // code must open it: the log service starts from the stored records verbatim (the best case), the
@@ -10,7 +11,7 @@
 // members, hold the page key, read the notes and write one.
 //
 // CI checks the production commit out at `.compat/production` (service.yml); elsewhere it is read
-// from git history. Neither present is a failure, never a skip.
+// from git history. For a same-revision deploy, neither present is a failure, never a skip.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -34,13 +35,13 @@ function productionFile(path) {
   }
 }
 
-const deployedRevision = Number(/export const STORAGE_SCHEMA_REVISION = (\d+);/u.exec(productionFile('server/src/db.ts'))?.[1]);
+const deployedRevision = record.deployed.storageRevision;
 const revision = await requiredStorageSchema();
 
 test('the production record names a full commit, its Chronolog pin and a storage revision this one does not precede', () => {
   assert.match(record.deployed.tendriller, /^[0-9a-f]{40}$/u);
   assert.match(record.deployed.chronolog, /^[0-9a-f]{8,40}$/u);
-  assert.ok(Number.isSafeInteger(deployedRevision) && deployedRevision > 0, 'the production commit names its storage revision');
+  assert.ok(Number.isSafeInteger(deployedRevision) && deployedRevision > 0, 'the production record names its storage revision');
   assert.ok(revision >= deployedRevision, `this checkout's storage revision ${revision} precedes production's ${deployedRevision}`);
 });
 
@@ -53,6 +54,9 @@ if (revision !== deployedRevision) {
     assert.match(readFileSync(join(root, 'docs/OPERATIONS.md'), 'utf8'), new RegExp(`\\*\\*revision ${revision}\\*\\*`, 'u'));
   });
 } else {
+  test('the recorded storage revision is the production commit\'s', () => {
+    assert.equal(Number(/export const STORAGE_SCHEMA_REVISION = (\d+);/u.exec(productionFile('server/src/db.ts'))?.[1]), deployedRevision);
+  });
   const scratch = mkdtempSync(join(tmpdir(), 'production-log-compat-'));
   process.on('exit', () => rmSync(scratch, { recursive: true, force: true }));
   const out = join(scratch, 'page-log.json');
