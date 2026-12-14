@@ -367,7 +367,7 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
     // Recovery with trusted contacts (session/log-recovery.mjs, the page owner's `recovery.*`)
     if (sub === 'recovery-status') return ownerCall(session, 'recovery.status');
     if (sub === 'recovery-setup') {
-      return ownerCall(session, 'recovery.setup', jsonInput(args[1], 'recovery-setup JSON ({ guardians: [{ publicKey, wrapKey, label? }], threshold?, delayMs?, role? })'));
+      return ownerCall(session, 'recovery.setup', jsonInput(args[1], 'recovery-setup JSON ({ guardians: [{ publicKey, wrapKey, label? }], threshold?, delayMs? })'));
     }
     if (sub === 'recovery-clear') return ownerCall(session, 'recovery.clear');
     if (sub === 'recovery-request') return ownerCall(session, 'recovery.request', args[1] ? { label: args[1] } : {});
