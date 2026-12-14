@@ -23,7 +23,7 @@ import { parseArgs } from 'node:util';
 import { gunzipSync } from 'node:zlib';
 import { readLockedSessionArchive, readSessionPin, validateSessionProvenance } from './session-pin.mjs';
 
-const DEFAULT_PACKAGES = ['peer-session', 'authority', 'pack'];
+const DEFAULT_PACKAGES = ['peer-session', 'pack'];
 
 export const PACKAGE_SPECS = Object.freeze({
   'peer-session': Object.freeze({
@@ -35,16 +35,6 @@ export const PACKAGE_SPECS = Object.freeze({
     requireProfile: 'chronolog-interpretation-v1',
     requireZeroNativeBuild: true,
     requireNativeRtcExport: true,
-  }),
-  authority: Object.freeze({
-    npmName: '@chronolog/authority',
-    prefix: 'chronolog-authority-',
-    buildScript: 'tools/package-authority.mjs',
-    localOutDir: 'artifacts/authority',
-    provenanceFormat: 'chronolog-authority-package/v3',
-    requireProfile: 'chronolog-interpretation-v1',
-    requireZeroNativeBuild: false,
-    requireNativeRtcExport: false,
   }),
   pack: Object.freeze({
     npmName: '@chronolog/pack',
@@ -252,6 +242,31 @@ export function bumpChronologPins(options) {
     }
 
     const pruned = [];
+    // Pruning drops the Chronolog packages this bump does not know (Chronolog stopped shipping them,
+    // as it did @chronolog/authority at 5449a66e): their dependency, lock entry and tarballs
+    const retired = [];
+    if (prune) {
+      const known = new Set(Object.values(PACKAGE_SPECS).map(spec => spec.npmName));
+      for (const field of ['dependencies', 'devDependencies']) {
+        for (const name of Object.keys(targetPkg[field] ?? {})) {
+          if (!name.startsWith('@chronolog/') || known.has(name)) continue;
+          delete targetPkg[field][name];
+          retired.push(name);
+          log(`${dryRun ? '[dry-run] ' : ''}dropped ${name}, which Chronolog no longer ships`);
+        }
+      }
+      if (!dryRun) {
+        for (const name of retired) {
+          const prefix = `chronolog-${name.slice('@chronolog/'.length)}-`;
+          for (const existing of readdirSync(artifactAbsDir)) {
+            if (!existing.startsWith(prefix) || !existing.endsWith('.tgz')) continue;
+            unlinkSync(join(artifactAbsDir, existing));
+            pruned.push(join(artifactRelDir, existing));
+            log(`  pruned ${join(artifactRelDir, existing)}`);
+          }
+        }
+      }
+    }
     for (const item of results) {
       const spec = PACKAGE_SPECS[item.pkgKey];
       if (prune && !dryRun) {
@@ -283,17 +298,17 @@ export function bumpChronologPins(options) {
           const lock = JSON.parse(readFileSync(lockPath, 'utf8'));
           if (lock?.packages && typeof lock.packages === 'object') {
             let stripped = false;
-            for (const item of results) {
-              if (Object.hasOwn(lock.packages, `node_modules/${item.npmName}`)) {
-                delete lock.packages[`node_modules/${item.npmName}`];
+            for (const name of [...results.map(item => item.npmName), ...retired]) {
+              if (Object.hasOwn(lock.packages, `node_modules/${name}`)) {
+                delete lock.packages[`node_modules/${name}`];
                 stripped = true;
               }
             }
             if (stripped) writeFileSync(lockPath, `${JSON.stringify(lock, null, 2)}\n`, 'utf8');
           }
         } catch {}
-        for (const item of results) {
-          rmSync(join(resolvedTarget, 'node_modules', ...item.npmName.split('/')), { recursive: true, force: true });
+        for (const name of [...results.map(item => item.npmName), ...retired]) {
+          rmSync(join(resolvedTarget, 'node_modules', ...name.split('/')), { recursive: true, force: true });
         }
         log(`Refreshing package-lock.json & node_modules in ${resolvedTarget}...`);
         execFileSync(npmCommand(), ['install', '--ignore-scripts', '--no-audit', '--no-fund'], {
@@ -323,6 +338,7 @@ export function bumpChronologPins(options) {
         dirty,
       })),
       pruned,
+      retired,
       dryRun,
     };
   } finally {

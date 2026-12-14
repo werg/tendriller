@@ -1,4 +1,4 @@
-import { createSigningIdentity, type SigningIdentity } from '@chronolog/authority';
+import { createSigningIdentity, type SigningIdentity } from '@chronolog/peer-session/signing';
 import { generateMlKemKeyPair } from '@chronolog/peer-session';
 import { preparePublication, publishPageRelease } from '../../dist/sdk/session/publication.mjs';
 
