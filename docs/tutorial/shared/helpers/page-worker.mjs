@@ -30,6 +30,7 @@ import { browserProfileId } from './browser-profile.mjs';
 import { pageApiBase } from './page-api.mjs';
 import { localSandboxExtensions } from './local-sandbox.mjs';
 import { countingFetch, lazyCounters } from './lazy-counters.mjs';
+import { demandExtensions } from './demand-worker.mjs';
 import { savesData } from './demand.mjs';
 import { fetchBootJsonOnce, fetchBootResponse, startPageLookup, pageRequestUrl, pageRequestCache } from './boot-fetch.mjs';
 
@@ -199,7 +200,9 @@ export function servePageWorker({
             const local = localSandbox ? localSandboxExtensions({ app: opened.app, names: opened.names }) : null;
             // What this device ran and fetched (`lazy.counters`): every page stays lazy, and shows it
             const lazy = lazyCounters(opened.app, { fetch: logFetch });
-            const owned = { methods: { ...page.methods, ...forks.methods, ...releases.methods, ...branches.methods, ...rtc.methods, ...loading.methods, ...lazy.methods, ...(local?.methods ?? {}) }, access: { ...page.access, ...forks.access, ...releases.access, ...branches.access, ...rtc.access, ...loading.access, ...lazy.access, ...(local?.access ?? {}) },
+            // Leases, Verify, costs and previews from Chronolog's session (`demand.*`, `previews.*`)
+            const demand = demandExtensions(opened.app);
+            const owned = { methods: { ...page.methods, ...forks.methods, ...releases.methods, ...branches.methods, ...rtc.methods, ...loading.methods, ...lazy.methods, ...demand.methods, ...(local?.methods ?? {}) }, access: { ...page.access, ...forks.access, ...releases.access, ...branches.access, ...rtc.access, ...loading.access, ...lazy.access, ...demand.access, ...(local?.access ?? {}) },
               subscribe: emit => { const stopPage = page.subscribe(emit), stopRtc = rtc.subscribe(emit), stopLoading = loading.subscribe(emit); return () => { stopPage(); stopRtc(); stopLoading(); }; } };
             // A template's own owner methods (Home's recovery), beside the page's
             const more = extra ? extra({ app: opened.app, identity: opened.identity, base: pageApiBase(configuration), configuration, sandbox, builtins }) : null;

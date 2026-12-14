@@ -3,6 +3,7 @@ import { mountJournal } from './app-journal.mjs';
 import { createAppFrame } from './app-frame.mjs';
 import { guiReplayPlan, replayGuiCommand, guiFingerprint, guiRestoreReply } from '@tendriller/kit/helpers/gui-runtime';
 import { policyPicks, verifyPolicy } from '@tendriller/kit/helpers/demand';
+import { validPreview } from '@tendriller/kit/helpers/previews';
 import { guiCheckpointFormat, guiSameCheckpoint } from '@tendriller/kit/helpers/gui-reconcile';
 
 export function mountLocalApp(body, win, focus) {
@@ -152,7 +153,7 @@ export function mountLocalApp(body, win, focus) {
     const view = current;
     render();
     try {
-      const {bytes, label, action: info} = snapshot ?? await view.request('save');
+      const {bytes, label, action: info, preview} = snapshot ?? await view.request('save');
       if (disposed || epoch !== version || view !== current) return;
       const previous = branch.entries[selected];
       if (manual && win.shared && info?.observed && info.observed === previous?.action?.observed && !info.command) {
@@ -162,7 +163,8 @@ export function mountLocalApp(body, win, focus) {
       const samePage = previous?.path === view.path;
       const plan = await planAction(app, info, label, bytes, samePage && previous, () => saves.load(branch, previous, app));
       if (disposed || epoch !== version || view !== current) return;
-      applySave(await saves.save(branch, bytes, label, previous?.id, view.path, plan));
+      // An app may hand back a small picture of itself, which others see before they open it
+      applySave(await saves.save(branch, bytes, label, previous?.id, view.path, plan, false, { preview: validPreview(preview) }));
     } catch (error) {
       if (!disposed && epoch === version) {
         warning = error.message;

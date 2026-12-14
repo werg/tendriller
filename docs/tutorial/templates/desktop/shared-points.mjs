@@ -34,7 +34,7 @@ export async function readPoint(os, build, branch, point) {
  * input) in the same operation when one chunk carries it, else right after the staged chunks.
  * Resolves to the materialized operation.
  */
-export async function writeChunked({ os, session, operationId, file, blob, wm, closed = () => false }) {
+export async function writeChunked({ os, session, operationId, file, blob, wm, closed = () => false, preview = null }) {
   const updates = [];
   const entries = [];
   for (let i = 0; i * chunk < blob.size; i++)
@@ -60,7 +60,8 @@ export async function writeChunked({ os, session, operationId, file, blob, wm, c
   // A pre-admission domain mismatch means this batch was never signed.
   // Stage immutable content first on split machines, then publish the same
   // conditional pointer. Never retry a lost or ambiguous submission.
-  const submit = batch => session.submit({operationId, attest:true, updates:batch});
+  // A picture of the window rides on the `wm` write, signed with it, never as state (previews.mjs)
+  const submit = batch => session.submit({operationId, attest:true, updates:batch, ...(preview && { preview: { ...preview, topic: 'wm' } })});
   let op;
   try { op = await submit(updates); }
   catch (error) {
@@ -87,6 +88,7 @@ export async function writePoint({
   id = crypto.randomUUID(),
   packed,
   onSettled = null,
+  preview = null,
 }) {
   const { blob, digest, gzip } = packed ?? await encode(bytes);
   if (branch.entries.at(-1)?.digest === digest) return null;
@@ -107,7 +109,7 @@ export async function writePoint({
     })
   );
   if (JSON.stringify(point).length > 4096) point.action = { summary: label, verdict: 'saved' };
-  const op = await writeChunked({ os, session, operationId:'gui.' + id, file:id, blob, closed, wm:{
+  const op = await writeChunked({ os, session, operationId:'gui.' + id, file:id, blob, closed, preview, wm:{
     command: 'saveGui',
     arguments: {
       id: win.id,

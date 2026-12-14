@@ -62,6 +62,17 @@ export const LAZY_BUDGETS = Object.freeze([
   { template: 'home', pending: 'one account\'s own page with no second person; its tabs already load on demand' },
 ]);
 
+/**
+ * A peer's picture of a window (a preview signed into the write, at most 16 KiB): a visitor whose
+ * summary is hidden fetches none of it; one whose summary shows it fetches exactly its one node.
+ * scripts/test/pin-pending/preview-budgets.test.mjs (registered once the Chronolog pin has previews).
+ */
+export const PREVIEW_BUDGETS = Object.freeze({
+  hidden: { instantiations: 0, fetches: 0, bytes: 0, nodes: 0 },
+  shown: { instantiations: 0, fetches: 1, bytes: 16 * KiB, nodes: 1 },
+  shownAtLeast: { fetches: 1, nodes: 1 },
+});
+
 /** The first counter of `used` over `budget` (`'bytes 4096 > 1024'`), or null. */
 export function overBudget(used, budget) {
   for (const name of COUNTERS) {

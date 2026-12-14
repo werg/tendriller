@@ -169,6 +169,7 @@ export function createDemand({
       const wanted = !closed && target !== null && (shown() || state.interacting);
       if (wanted && !lease) lease = backend().observe(target);
       if (lease && wanted && state.interacting) lease.act();
+      if (lease && wanted && !state.interacting && lease.acting) lease.observe?.();
       if (lease && !wanted) { lease.release(); lease = null; }
     };
     const start = key => {
