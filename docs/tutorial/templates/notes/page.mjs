@@ -184,9 +184,13 @@ const detail = mountSheet({
   path: '/notes', label: 'Note',
   title: id => { const n = notes.find(item => item.id === id); return n ? firstLine(n) || 'Untitled' : 'Note'; },
   render(id, body, sheet) {
-    let receipt = null, image = null;
+    let receipt = null, image = null, shown;
     const paint = () => {
       const n = notes.find(item => item.id === id);
+      // Another note changing repaints nothing here: a repaint would drop a delete being confirmed
+      const painted = n ? JSON.stringify([n.text, n.author, identityChip(n.author).textContent, ts(n), n.operationId, n.source ?? null]) : `none:${hasSnapshot}:${stale}`;
+      if (painted === shown) return;
+      shown = painted;
       receipt?.close(); receipt = null; body.replaceChildren(); sheet.footer.replaceChildren();
       if (!n) {
         sheet.setTitle('Note not here');

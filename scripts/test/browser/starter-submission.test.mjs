@@ -372,6 +372,27 @@ test('a note’s receipt shows stored, reached others, settled and excluded inde
   assert.deepEqual(errors, []);
 });
 
+test('a delete being confirmed in an open note survives another note arriving, and deletes that note', { timeout: 30000 }, async t => {
+  const { page, errors } = await open(t);
+  await settled(page);
+  await page.waitForFunction(() => !document.querySelector('#submit').disabled);
+  await page.evaluate(() => fixture.peerNote('shared', 'Peer note'));
+  await page.waitForFunction(() => document.querySelector('#count').textContent.startsWith('1 note'));
+  await page.locator('#notes a.ds-item').click();
+  await page.waitForFunction(() => document.querySelector('#detail-text')?.textContent.includes('Peer note'));
+  await page.locator('#delete').click();
+  const confirm = page.getByRole('group', { name: 'Delete this note for everyone?' });
+  await confirm.waitFor();
+  // Another device's note arrives while the question is open: the open note did not change
+  await page.evaluate(() => fixture.peerNote('second', 'Second peer note'));
+  await page.waitForFunction(() => document.querySelector('#count').textContent.startsWith('2 notes'));
+  assert.equal(await confirm.count(), 1, 'the confirmation is still open');
+  await confirm.getByRole('button', { name: 'Delete', exact: true }).click();
+  await page.waitForFunction(() => fixture.calls.some(call => call.name === 'deleteNote'));
+  assert.deepEqual((await page.evaluate(() => fixture.calls)).filter(call => call.name === 'deleteNote').map(call => call.input), [{ noteId: 'shared' }]);
+  assert.deepEqual(errors, []);
+});
+
 test('incoming earlier work rederives the list while the focused draft, unsent text and selection stay put', { timeout: 30000 }, async t => {
   const { page, errors } = await open(t);
   await settled(page);
