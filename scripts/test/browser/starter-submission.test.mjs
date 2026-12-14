@@ -59,7 +59,9 @@ async function bundles() {
           const find = id => store.ops.find(op => op.operationId === id || op.opId === id);
           const inspection = op => ({ applicationId, author, authorTimestampMs: '1000', opId: op.opId, operationId: op.operationId,
             stored: true, pending: null, materialized: op.materialized ? { opId: op.opId, revision: revision(), failingStatementIndex: null, ...op.materialized } : null,
-            retained: (op.retained ?? []).map(signer => ({ signer })), finalized: op.finalized === true, excluded: op.excluded === true });
+            retained: (op.retained ?? []).map(signer => ({ signer })), finalized: op.finalized === true, excluded: op.excluded === true,
+            // Where the write stands, as Chronolog's LogOperationInspection reports it
+            status: op.excluded === true ? 'refused' : op.finalized === true ? 'final' : op.status ?? 'provisional' });
           const handle = op => ({ id: op.opId, operationId: op.operationId, stored: true, inspect: () => inspection(op) });
           const apply = op => {
             store.events = store.events.filter(event => event.operationId !== op.operationId);
