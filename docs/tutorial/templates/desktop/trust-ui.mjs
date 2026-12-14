@@ -4,7 +4,7 @@
 // (`@tendriller/kit/helpers/trust`); this module only renders them with the design system.
 //
 // A terminal command's result is one fact: its badge reads that fact's own attestation
-// (`demand.factAttestation(opId)`), Verify runs that fact's steps again (`demand.verify({ factId })`,
+// (`demand.factAttestation(factId)`), Verify runs that fact's steps again (`demand.verify({ factId })`,
 // with the fuel it used), and a proved one offers "Check the proof again" (`demand.checkProof`).
 //
 // Lazy: nothing here reads anything until a surface is shown or clicked. The badge strip of a
@@ -13,7 +13,7 @@
 // Display never waits on verification: a result shows at once, and its badge improves later.
 
 import { badge, button, openDialog, announce, toast } from './desktop-design.mjs';
-import { buildMatch, checkProofSummary, describeReads, explainCosts, formatBytes, progressText, runCheckProof, runVerify, trustBadge, verifySummary, windowWork } from '@tendriller/kit/helpers/trust';
+import { buildMatch, checkProofSummary, describeReads, explainCosts, formatBytes, progressText, resultFact, resultMoment, runCheckProof, runVerify, trustBadge, verifySummary, windowWork } from '@tendriller/kit/helpers/trust';
 import { formatDeepLink } from '@tendriller/kit/helpers/deep-link';
 import { guestName } from './guest-name.mjs';
 import { registerTourStep } from './tour.mjs';
@@ -151,7 +151,8 @@ export function checkProofControl({ checkProof, onDone = () => {}, doc = documen
  * The "Where from?" dialog for one result: what made it (a command, a save), who signed it, when,
  * its badge, Verify, a link to that moment, and, for a file, its history (read when asked).
  *
- * - `record`: `{ command, cwd, user, atMs, exitCode, opId, source, path, version }` (provenance.mjs)
+ * - `record`: `{ command, cwd, user, atMs, exitCode, opId, factId, source, path, version }` (provenance.mjs);
+ *   its moment link names `factId`, the fact that made it (`resultMoment`)
  * - `badgeOf(checking)`: resolves the current `trustBadge` for the result
  * - `verify`, `costs`, `evidence`: the Verify backend (omit `verify` for none)
  * - `checkProof()`: re-checks the proofs behind it, offered while its badge says proved (omit for none)
@@ -199,8 +200,8 @@ export function openProvenance({ title = 'Where this came from', record, badgeOf
     actions.append(control.button);
     progressEl = control.progress;
   }
-  if (record?.opId && /^[0-9a-f]{64}$/u.test(record.opId)) {
-    const link = { at: record.opId, ...(windowId ? { window: windowId } : {}), ...(record.path ? { file: record.path } : {}) };
+  const link = resultMoment(record, { window: windowId });
+  if (link) {
     const jump = el(doc, 'a', { className: 'os-btn sm ghost', textContent: 'Jump to that moment', href: formatDeepLink(link) });
     jump.dataset.action = 'trust-jump';
     if (onJump) jump.addEventListener('click', event => { event.preventDefault(); dialog.close('jump'); onJump(link); });
@@ -361,14 +362,15 @@ export function createDesktopTrust({ session, demand, windows = () => [], doc = 
   const osTarget = { topic: OS_TOPIC };
   const backend = { costs: () => demand.costs(), evidence: () => demand.evidence(), name, doc };
   const isFact = id => typeof id === 'string' && /^[0-9a-f]{64}$/u.test(id);
-  // A result's own fact when it names one and the session answers per fact; else its topic's counts
+  // A result's own fact (`resultFact`: its factId) when it names one and the session answers per fact;
+  // else its topic's counts. Callers pass the fact id, never the write's opId.
   const perFact = id => isFact(id) && typeof demand.factAttestation === 'function';
   const evidenceOf = id => Promise.resolve(perFact(id) ? demand.factAttestation(id) : demand.attestation(osTarget)).catch(() => null);
   const targetOf = id => (perFact(id) ? { factId: id } : osTarget);
   const verifyOf = id => () => demand.verify(targetOf(id));
   const checkProofOf = id => (typeof demand.checkProof === 'function' ? () => demand.checkProof(targetOf(id)) : null);
 
-  /** What one run read (`{ reads, readsOver }`), from the OS's kept result for its fact; null when no longer kept. */
+  /** What one run read (`{ reads, readsOver }`), from the OS's kept result for its write (`opId`); null when no longer kept. */
   const runReadsOf = async opId => {
     const found = await session()?.query(OS_TOPIC, { query: 'result', opId });
     return found?.result ? { reads: found.result.reads ?? null, readsOver: found.result.readsOver ?? null } : null;
@@ -377,15 +379,15 @@ export function createDesktopTrust({ session, demand, windows = () => [], doc = 
   /** A terminal row's badge: signed by its user, from its own fact's evidence; this tab's own runs ran here. */
   const rowBadge = async (row, checking = false) => trustBadge({
     signer: row.user ?? null, signerKey: row.by ?? null, mine: submitted.has(row.operationId), checking,
-    attestation: await evidenceOf(row.opId),
+    attestation: await evidenceOf(resultFact(row)),
   }, { name });
 
   function openRow(row, windowId = null) {
     const record = { command: row.command?.cmd ?? null, cwd: row.command?.cwd ?? null, user: row.user ?? null, atMs: row.at ?? null,
-      exitCode: row.result?.exitCode ?? null, opId: row.opId ?? null, source: 'command' };
+      exitCode: row.result?.exitCode ?? null, opId: row.opId ?? null, factId: resultFact(row), source: 'command' };
     const mine = submitted.has(row.operationId);
     return openProvenance({ title: 'Where this result came from', record, badgeOf: checking => rowBadge(row, checking),
-      verify: mine ? null : verifyOf(row.opId), checkProof: mine ? null : checkProofOf(row.opId), window: windowId,
+      verify: mine ? null : verifyOf(record.factId), checkProof: mine ? null : checkProofOf(record.factId), window: windowId,
       reads: isFact(row.opId) && session() ? () => runReadsOf(row.opId) : null, ...backend });
   }
 
@@ -413,9 +415,9 @@ export function createDesktopTrust({ session, demand, windows = () => [], doc = 
       const badgeOf = async checking => trustBadge({ signer: record.user ?? (record.author ? name(record.author) : null), signerKey: record.author, mine, checking,
         // A direct save is a signed write every replica folds (its fact has no step: "Signed by");
         // only a command's run has steps to check, and the topic's counts speak only for those.
-        attestation: byCommand || perFact(record.opId) ? await evidenceOf(record.opId) : null }, { name });
-      return openProvenance({ title: 'Where this file came from', record, badgeOf, verify: byCommand && !mine ? verifyOf(record.opId) : null,
-        checkProof: byCommand && !mine ? checkProofOf(record.opId) : null,
+        attestation: byCommand || perFact(resultFact(record)) ? await evidenceOf(resultFact(record)) : null }, { name });
+      return openProvenance({ title: 'Where this file came from', record, badgeOf, verify: byCommand && !mine ? verifyOf(resultFact(record)) : null,
+        checkProof: byCommand && !mine ? checkProofOf(resultFact(record)) : null,
         history: () => fileHistory(query, path, { os: OS_TOPIC }),
         reads: byCommand ? async () => ({ reads: record.reads ?? null, readsOver: record.readsOver ?? null }) : null, ...backend });
     },

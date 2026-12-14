@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildAgreement, buildMatch, checkProofSummary, describeReads, explainCosts, formatBytes, namesText, progressText, runCheckProof, runVerify, trustBadge, TRUST_STATES, TRUST_TONES, verifySummary, windowWork } from '../../docs/tutorial/shared/helpers/trust.mjs';
+import { buildAgreement, buildMatch, checkProofSummary, describeReads, explainCosts, formatBytes, namesText, progressText, resultFact, resultMoment, runCheckProof, runVerify, trustBadge, TRUST_STATES, TRUST_TONES, verifySummary, windowWork } from '../../docs/tutorial/shared/helpers/trust.mjs';
 
 const ADA = 'a'.repeat(64), BO = 'b'.repeat(64), CY = 'c'.repeat(64);
 const names = { [ADA]: 'Ada', [BO]: 'Bo', [CY]: 'Cy' };
@@ -242,6 +242,17 @@ test("a compile matches a claimed build only when the two hashes are equal, what
   assert.equal(buildMatch({ sha256: 'short' }), null);
 });
 
+test("a result's moment and evidence name its fact, never its write's id, and a result without a fact links nowhere", () => {
+  const factId = 'f'.repeat(64), opId = 'a'.repeat(64);
+  assert.deepEqual(resultMoment({ opId, factId, path: '/shared/notes.txt' }, { window: 'w1' }), { at: factId, window: 'w1', file: '/shared/notes.txt' });
+  assert.deepEqual(resultMoment({ opId, factId }), { at: factId });
+  assert.equal(resultFact({ opId, factId }), factId);
+  assert.equal(resultMoment({ opId }), null, 'a direct save names only its write: no moment link');
+  assert.equal(resultFact({ opId }), null);
+  assert.equal(resultMoment({ factId: 'F'.repeat(64) }), null, 'a malformed id is no fact');
+  assert.equal(resultMoment(null), null);
+});
+
 // Guard mutations: each changes one guard in trust.mjs, and its designated assertion must fail.
 // They run here, on the module's own source, since this repository has no mutation runner.
 const SOURCE = new URL('../../docs/tutorial/shared/helpers/trust.mjs', import.meta.url);
@@ -259,6 +270,8 @@ const GUARDS = {
   'a fact is proved only with basis proven': make => make({ signer: 'Ada', attestation: fact('executed', { executed: 1 }) }).state !== 'proved'
     && make({ signer: 'Ada', attestation: fact('claimed', { claimed: 1, proven: 1 }) }).state !== 'proved',
   "an overturned fact's basis always shows": make => make({ signer: 'Ada', attestation: { basis: 'overturned', steps: [] } }).state === 'overturned',
+  "a moment names the fact, never the write": (make, mod) => mod.resultMoment({ opId: 'a'.repeat(64) }) === null
+    && mod.resultMoment({ opId: 'a'.repeat(64), factId: 'f'.repeat(64) })?.at === 'f'.repeat(64),
   'a proof re-check holds only when none failed': async (make, mod) => (await mod.runCheckProof(async () => ({ checked: 2, failed: 1 }))).outcome === 'failed'
     && (await mod.runCheckProof(async () => ({ checked: 0, failed: 0 }))).outcome !== 'held',
 };
@@ -275,6 +288,8 @@ const MUTANTS = [
   ["  const outcome = failed > 0 ? 'failed' : checked > 0 ? 'held'", "  const outcome = checked > 0 ? 'held' : failed > 0 ? 'failed'", 'a proof re-check holds only when none failed'],
   ['  if (preview) {', '  if (preview && !a) {', "a preview is only its author's assertion"],
   ['  if (theirs === mine) {', '  if (theirs === mine || theirs !== null) {', 'a build matches only by equal hashes'],
+  ['  const id = record?.factId;', '  const id = record?.factId ?? record?.opId;', 'a moment names the fact, never the write'],
+  ['  const id = record?.factId;', '  const id = record?.opId;', 'a moment names the fact, never the write'],
   ['const count = value => (Number.isSafeInteger(value) && value > 0 ? value : 0);', 'const count = value => (value > 0 ? value : 0);', 'malformed counts are no evidence'],
 ];
 
@@ -284,7 +299,7 @@ test('every trust guard holds, and each guard mutation is caught by its designat
     for (const [label, holds] of Object.entries(GUARDS)) if (!(await holds(evidence => mod.trustBadge(evidence, { name }), mod))) out.push(label);
     return out;
   };
-  assert.deepEqual(await failing({ trustBadge, buildMatch, runCheckProof }), [], 'the module as shipped keeps every guard');
+  assert.deepEqual(await failing({ trustBadge, buildMatch, runCheckProof, resultMoment }), [], 'the module as shipped keeps every guard');
   const source = await (await import('node:fs/promises')).readFile(SOURCE, 'utf8');
   for (const [from, to, designated] of MUTANTS) {
     assert.equal(source.split(from).length - 1, 1, `the mutation site occurs once: ${from}`);

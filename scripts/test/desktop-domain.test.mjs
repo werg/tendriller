@@ -24,6 +24,7 @@ import { bindOsServices } from '@chronolog/wasm-os';
 import { putProcTreeProgram } from '@chronolog/wasm-os/proc-tree';
 import { observeRows } from '@chronolog/wasm-os/persistent-surface';
 import { imports, topics } from '../../docs/tutorial/templates/desktop/domain.mjs';
+import { resultMoment } from '../../docs/tutorial/shared/helpers/trust.mjs';
 
 let loads = 0;
 
@@ -1057,7 +1058,7 @@ test('command journals survive unrelated runs, reject forged output and fence st
   const source=`export default {reduce(state,tx){
     const command=tx.payload.command;
     return {ok:true,state:{driveOutput:{opId:tx.opId,commands:[]},results:[
-      {operationId:tx.operationId,opId:tx.opId,timeMs:tx.authorTimestampMs,command,user:'ada',result:{stdout:command.cmd,stderr:'',exitCode:0,cwd:'/mnt'}}
+      {operationId:tx.operationId,opId:tx.opId,factId:tx.factId,timeMs:tx.authorTimestampMs,command,user:'ada',result:{stdout:command.cmd,stderr:'',exitCode:0,cwd:'/mnt'}}
     ]}};
   },query(state){return state}};`;
   const hash=await owner.cas.put(new TextEncoder().encode(source),[],'public');
@@ -1076,7 +1077,12 @@ test('command journals survive unrelated runs, reject forged output and fence st
   assert.deepEqual(await cold.query('os/journals',{stream:'b'}),[]);
   // Each line names its fact and time, so the Desktop can say where it came from and link that moment.
   const facts=(await cold.history({topics:['os/journals']})).commands.filter(c=>c.parts.every(p=>p.outcome==='accepted'));
-  assert.equal(rows[0].opId,facts[0].factId,'a journal line names the fact that ran it');
+  assert.equal(rows[0].factId,facts[0].factId,'a journal line names the fact that ran it');
+  assert.notEqual(rows[0].opId,rows[0].factId,"and keeps its write's own id apart");
+  // "Jump to that moment" opens a moment history names: the fact, never the write's id.
+  const moment=resultMoment(rows[0],{window:'term'});
+  assert.equal(moment?.at,facts[0].factId,'the moment link resolves to a history fact');
+  assert.deepEqual(moment,{at:facts[0].factId,window:'term'});
   assert.equal(rows[0].at,facts[0].authorTimeMs,'and its time');
   assert.equal(rows[0].by,facts[0].authorHex,'and the device that signed it');
 });

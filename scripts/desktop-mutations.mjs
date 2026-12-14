@@ -20,6 +20,7 @@ const recording = 'docs/tutorial/templates/desktop/sim-recording.mjs', recording
 const recordingTest = 'scripts/test/sim-recording.test.mjs';
 
 const net = 'docs/tutorial/shared/helpers/network-status.mjs', netTest = 'scripts/test/network-status.test.mjs';
+const domain = 'docs/tutorial/templates/desktop/domain.mjs', journalTest = 'scripts/test/desktop-journal.test.mjs';
 
 /** [test file, test name, source file, [[from, to, assertion message that must fail]]] */
 export const sites = [
@@ -143,9 +144,14 @@ export const sites = [
     ["export const canPauseNetwork = session => typeof session?.network?.pause === 'function' && typeof session.network.resume === 'function';",
       "export const canPauseNetwork = session => typeof session?.setOnline === 'function';", 'an older session cannot pause'],
   ]],
+  // A journal line names the fact history names, never the write's intent id
+  [journalTest, 'a journal line names the fact that ran its command, and its moment link opens that fact', domain, [
+    ["...(typeof row.factId === 'string' ? {factId:row.factId} : {})", "...(typeof row.opId === 'string' ? {factId:row.opId} : {})",
+      'a journal line keeps the fact id of its run'],
+  ]],
 ];
 export const inputs = ['docs/tutorial/templates/desktop', 'docs/tutorial/shared/helpers'];
-const EXPECTED = 41;
+const EXPECTED = 42;
 
 const escape = text => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
 
