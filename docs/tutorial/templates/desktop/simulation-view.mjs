@@ -16,6 +16,7 @@ import { decodePoint, encode, fingerprint } from './app-saves.mjs';
 import { readChunks, writeChunked } from './shared-points.mjs';
 import { announce, badge, button } from './desktop-design.mjs';
 import { desktopShortcuts } from './desktop-keys.mjs';
+import { mountCanvasDescription } from './game-descriptions.mjs';
 
 // A shared real-time simulation without a host: every viewer runs the engine, every seat sends
 // its own inputs to the window's group and commits them to the log a segment at a time
@@ -333,18 +334,23 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
         within: canvas, when: () => canvas.dataset.input === 'on' }));
     } catch (e) { report(e); }
   };
-  let controls;
+  let controls, hoverCell = null;
   if (app.pointer === 'life') {
     el('.sim-tools').hidden = false;
     controls = lifeControls(canvas, app, el('.sim-tool-list'), name => {
       for (const b of root.querySelectorAll('[data-tool]')) b.setAttribute('aria-pressed', String(b.dataset.tool === name));
       btn('turn').disabled = !LIFE_STAMPS[name]?.turns;
-    }, drawGhost, register);
+    }, at => { hoverCell = at && { x: at[0], y: at[1] }; drawGhost(at); }, register);
     btn('pause').onclick = () => controls.action(root.dataset.paused === 'true' ? 'resume' : 'pause');
     btn('step').onclick = () => controls.action('step');
     btn('clear').onclick = () => controls.action('clear');
     btn('speed').onchange = () => controls.action('speed', Number(btn('speed').value));
   } else controls = keyControls(canvas, app, register);
+  // The canvas in words for screen readers, from the heads-up values and the lobby (game-descriptions.mjs, UX8b)
+  const described = mountCanvasDescription(canvas, { kind: app.pointer === 'life' ? 'life' : 'doom', read: () => {
+    const players = root.dataset.players && JSON.parse(root.dataset.players);
+    return players && { values: players[Math.max(seat, 0)], seat, cursor: hoverCell, cards: lobby().cards };
+  } });
 
   // Touch controls (catalog `touch`): a stick and buttons over the view, on by default on a touch screen
   let touchOn = false;
@@ -927,6 +933,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
       document.removeEventListener('visibilitychange', apply);
       for (const stop of thumbStops.splice(0)) stop();
       controls.close();
+      described.destroy();
       stop();
       replayer?.close();
     },
