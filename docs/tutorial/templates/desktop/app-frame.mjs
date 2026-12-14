@@ -35,6 +35,7 @@ export function createAppFrame(stage, app, branch, path, callbacks) {
   const kernelRuns = new Map();
   let manual = false, port, sequence = 0, closed = false, currentPath = path;
   let history = null, historyText = ''; // frame-history.mjs: the last history told to the app
+  let seats = null, seatsText = ''; // turn-seats.mjs frameSeats: the window's seats, told to the app
   function appearance() {
     frame.style.colorScheme = theme() || 'normal';
     port?.postMessage({type:'appearance', theme:theme()});
@@ -61,6 +62,7 @@ export function createAppFrame(stage, app, branch, path, callbacks) {
     const active = port = event.ports[0];
     appearance();
     if (history) active.postMessage({ type: 'history', entries: history });
+    if (seats) active.postMessage({ type: 'seats', seats });
     active.onmessage = ({ data }) => {
       if (closed || port !== active || !data) return;
       if (data.type === 'kernel') { void answerKernel(active, data); return; }
@@ -68,6 +70,13 @@ export function createAppFrame(stage, app, branch, path, callbacks) {
       if (data.type === 'ready') { manual = !!data.manual; callbacks.ready(data); }
       else if (data.type === 'changed') callbacks.changed();
       else if (data.type === 'focus') callbacks.focus();
+      // The app asks to take or leave a seat (Chess's White and Black); the Desktop writes setSeat
+      else if (data.type === 'seat') {
+        if (Number.isSafeInteger(data.slot) && typeof data.join === 'boolean' && callbacks.seat)
+          void Promise.resolve(callbacks.seat(data.slot, data.join)).then(
+            () => active.postMessage({ type: 'seat-done', slot: data.slot, join: data.join }),
+            error => active.postMessage({ type: 'seat-done', slot: data.slot, join: data.join, error: String(error?.message ?? error).slice(0, 160) }));
+      }
       // The app document's own title names the frame for screen readers (bridge.mjs label()); the
       // title attribute stays the app's name, which code and tests select frames by
       else if (data.type === 'label') frame.setAttribute('aria-label', frameTitle(app.title, data.title));
@@ -123,6 +132,14 @@ export function createAppFrame(stage, app, branch, path, callbacks) {
   return {
     frame,
     get path() { return currentPath; },
+    // Tell the app its window's seats (turn-seats.mjs frameSeats), when they changed
+    seats(list) {
+      const text = JSON.stringify(list);
+      if (text === seatsText) return;
+      seatsText = text;
+      seats = list;
+      port?.postMessage({ type: 'seats', seats: list });
+    },
     // Tell the app who signed each of its saved steps (frame-history.mjs), when that changed
     history(entries) {
       const text = JSON.stringify(entries);

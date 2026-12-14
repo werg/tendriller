@@ -100,6 +100,7 @@ export function mountLocalApp(body, win, focus) {
     journal.render(branch.entries, position, locked, playing);
     // A shared app hears who signed each step up to the point it shows (frame-history.mjs)
     if (win.shared) current?.history?.(frameHistory(branch.entries.slice(0, position + 1), keyName));
+    tellSeats();
     bar.hidden = !ready && !count;
     const readOnly = win.shared && !win.canWrite();
     if (current && !candidate && !playing && win.shared) current.frame.inert = readOnly || busy;
@@ -200,6 +201,11 @@ export function mountLocalApp(body, win, focus) {
     notice.textContent = restoring ? 'Restoring ' + app.title + '…' : 'Opening ' + app.title + '…';
     const view = createAppFrame(stage, app, branch.id, entry?.path, {
       focus: () => { if (!disposed && view === current) { interacted = true; focus(); } },
+      // The live frame may take or leave a seat of a turn-based window (turn-seats.mjs)
+      seat: win.takeSeat ? (slot, join) => {
+        if (disposed || view !== current) throw Error('This window changed.');
+        return win.takeSeat(slot, join);
+      } : undefined,
       // Only the live frame runs kernel requests; replay and check frames have none.
       kernel: win.kernel ? (request, options) => {
         if (disposed || (view !== current && view !== candidate)) throw Error('This window changed.');
@@ -470,7 +476,13 @@ export function mountLocalApp(body, win, focus) {
         } catch (error) { finish(error); }
       });
   }
+  // A turn-based window's seats, for the app to show and to gate its own moves (turn-seats.mjs)
+  function tellSeats() {
+    const seats = win.seats?.();
+    if (seats) current?.seats?.(seats);
+  }
   return {
+    seatsChanged: tellSeats,
     settling: () => busy || playing || !!candidate,
     validateCheckpoint,
     async mergeRecovery(recovered) {

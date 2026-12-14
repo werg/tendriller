@@ -6,6 +6,8 @@ import { mountSimulation } from './simulation-view.mjs';
 import { builtin } from './app-frame.mjs';
 import { record, readPoint, writePoint } from './shared-points.mjs';
 import { mountLocalApp } from './app-timeline.mjs';
+import { frameSeats } from './turn-seats.mjs';
+import { keyName } from './trust-ui.mjs';
 import { appSaves, encode } from './app-saves.mjs';
 import { guiCheckpointFormat, guiRecoveryBasis, reconcileGuiCheckpoint } from '@tendriller/kit/helpers/gui-reconcile';
 import { operation } from '@tendriller/kit/helpers/operation';
@@ -310,6 +312,11 @@ export function sharedGui({
         body,
         { app, saves, branch, refresh() {}, fork, setFork, shared: true, canWrite, recovery:() => recovery, demand,
           tour: !head && opening?.tour, seed: !head && opening?.seed,
+          // White and Black in a turn-based window (Chess): told to the app, claimed by setSeat
+          ...(latest.seats && !latest.sim && {
+            seats: () => frameSeats(latest.seats, session.identity?.publicKey, keyName),
+            takeSeat: (slot, join) => setSeat({ id: latest.id, slot, client: tabId, join, epoch: latest.epoch }),
+          }),
           // A notebook runs its cells in the window's shared kernel process (notebook-host.mjs).
           kernel: app.kernel && kernelFor ? kernelFor(latest, 'shared') : undefined },
         () => focus(latest)
@@ -351,7 +358,7 @@ export function sharedGui({
     }
     function ensureApp() {
       if (loading) return;
-      if (!latest.points.length && !opening && !latest.seats) {
+      if (!latest.points.length && !opening && !latest.sim) {
         if (waitingForStart === canWrite()) return;
         waitingForStart = canWrite();
         body.textContent = latest.appName === 'nethack'
@@ -395,6 +402,7 @@ export function sharedGui({
       update(w) {
         latest = w;
         sync();
+        controller?.seatsChanged?.();
       },
       visibility(visible) {
         if (shown === visible) return;

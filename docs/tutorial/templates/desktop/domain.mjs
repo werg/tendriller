@@ -2,6 +2,7 @@ import { planBuild, buildPackage, publicationPlan } from '@tendriller/kit/helper
 import { stepValidation } from './step-program.mjs';
 import { catalog } from './gui-catalog.mjs';
 import { simulations } from './simulation-catalog.mjs';
+import { turnSeatRule } from './turn-seats.mjs';
 import { ledgerProfile, simulationLedger } from '@tendriller/kit/helpers/simulation-runtime';
 import { pinApplicationInterface } from '@tendriller/kit/helpers/pinned-interface';
 import { defineApplication, defineCommand, defineQuery } from '@chronolog/peer-session/browser';
@@ -22,6 +23,9 @@ const planBuild = (${planBuild.toString()});
 const buildPackage = (${buildPackage.toString()});
 ${stepValidation}
 const profiles = ${JSON.stringify(Object.fromEntries(catalog.map(app=>[app.id,app.seats||0])))};
+const simApps = new Set(${JSON.stringify(simulations.map(s=>s.id))});
+// Seats in a turn-based window (Chess): only a side's holder moves it (turn-seats.mjs)
+const turnSeatRule = (${turnSeatRule.toString()});
 // Shared real-time simulations: the freeze rule, tape, snapshots and forks (one definition with the runtime)
 const simLedger = (${simulationLedger.toString()})(${JSON.stringify(Object.fromEntries(simulations.map(s=>[s.id,ledgerProfile(s)])))}, text => sha256(text));
 const WM_FORMAT = 'chronolog-wm/v4';
@@ -283,6 +287,8 @@ const implementation = {
           !p.action || (p.action.start != null && (!Array.isArray(p.action.start) || p.action.start.length>64 || p.action.start.some(x=>!Number.isSafeInteger(x)))) ||
           typeof p.action.summary !== 'string' || JSON.stringify(p).length > 4096 ||
           (p.parent !== head && !w.points.some(e=>e.id===p.parent))) return {ok:false,code:'wm:gui_invalid'};
+      const seatRefusal = turnSeatRule(w, p, tx.author);
+      if (seatRefusal) return {ok:false,code:seatRefusal};
       // A peer can propose a replay, never a successful local verification.
       const action={...p.action};
       delete action.evidence;
@@ -308,7 +314,12 @@ const implementation = {
           gui.pkg=pkg;gui.launcher=tx.author;
         }
         const slots = profiles[input.appName];
-        if (slots) {
+        if (slots && !simApps.has(input.appName)) {
+          // A turn-based app (Chess): seats, no simulation; a fork starts with free seats
+          gui.seats = Array(slots).fill(null);
+          gui.epoch = 0;
+        }
+        if (slots && simApps.has(input.appName)) {
           // A simulation starts fresh, or takes over another match at a sealed tick
           let origin = null;
           if (input.source) {

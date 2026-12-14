@@ -552,6 +552,30 @@ test('simulation windows: free seats, the freeze rule in the reducer, no checkpo
   const forked=fork(24).state.windows.fork;
   assert.deepEqual([forked.sim.start,forked.seats,forked.sim.origin.parts[0].from],[1,[null,null,null,null],0]);
 });
+test('a chess window has White and Black seats: only a side\'s holder saves its move, a watcher saves nothing',async()=>{
+  const wm=await loadWm(),id='chess-1',build='c'.repeat(64);
+  let state=wm.reduce(null,tx('a','openWindow',{id,kind:'gui',appName:'chess',build}),ctx()).state;
+  assert.deepEqual([state.windows[id].seats,state.windows[id].sim],[[null,null],undefined]);
+  const point=(pid,parent,...steps)=>({id:pid,file:pid,parent,size:1,length:1,gzip:false,path:'/',label:pid,digest:build,
+    action:{summary:pid,...(steps.length && {command:['chess','x'.repeat(64),...steps]})}});
+  const save=(who,pid,...steps)=>wm.reduce(state,tx(who,'saveGui',{id,build,base:state.windows[id].points.at(-1)?.id??null,
+    point:point(pid,state.windows[id].points.at(-1)?.id??null,...steps)}),ctx());
+  // The first save sets the game up before anyone can sit
+  state=save('a','start').state;
+  assert.equal(save('a','e4','m:e2e4:w').code,'wm:not_your_seat','nobody moves a side nobody holds');
+  state=wm.reduce(state,tx('a','setSeat',{id,client:'a',slot:0,epoch:0,join:true}),ctx()).state;
+  state=wm.reduce(state,tx('b','setSeat',{id,client:'b',slot:1,epoch:1,join:true}),ctx()).state;
+  assert.equal(save('b','e4','m:e2e4:w').code,'wm:not_your_seat','Black may not move for White');
+  assert.equal(save('c','e4','m:e2e4:w').code,'wm:not_your_seat','a watcher never moves');
+  assert.equal(save('c','engine','e:e2e4:20000:16').code,'wm:not_seated','a watcher never asks the engine');
+  state=save('a','e4','m:e2e4:w').state;
+  state=save('b','e5','e:e7e5:20000:16').state;
+  assert.deepEqual(state.windows[id].points.map(p=>[p.id,p.author]),[['start','a'],['e4','a'],['e5','b']]);
+  // A fork of a chess window starts with free seats
+  const fork=wm.reduce(state,tx('c','openWindow',{id:'chess-2',kind:'gui',appName:'chess',build,source:{id,point:'e5'}}),ctx()).state;
+  assert.deepEqual(fork.windows['chess-2'].seats,[null,null]);
+});
+
 test('small repetitive shared checkpoints compress, round trip and reject a false digest', async () => {
   const {encode,decodePoint}=await import('../../docs/tutorial/templates/desktop/app-saves.mjs');
   const bytes=new TextEncoder().encode(JSON.stringify({
