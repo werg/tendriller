@@ -1,4 +1,6 @@
 // Shared setup for every server test file: the accounts database and an open service.
+// First: ML-DSA-65 for workerd, before a test or the Worker signs.
+import "../src/mldsa65";
 import { env } from "cloudflare:workers";
 import { applyD1Migrations } from "cloudflare:test";
 import { beforeAll, beforeEach, inject } from "vitest";

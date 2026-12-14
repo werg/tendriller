@@ -1,4 +1,6 @@
 // Tendriller Worker entry: routes requests; the Tendril Durable Object owns all per-tendril logic.
+// First: install ML-DSA-65 before any module can sign.
+import "./mldsa65";
 import type { Env } from "./env";
 import { route } from "./router";
 import { reconcileSubdomainMirrors } from "./subdomains";
