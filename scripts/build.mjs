@@ -2,6 +2,7 @@ import { resolveWasmArtifact, resolveWasmOsDir } from '../tools/cli/lib/wasm-os-
 import './compile-program-sources.mjs';
 // Build the application-neutral engine and its public SDK/runtime artifacts.
 import { createBuildCache, buildCacheEnabled } from "./lib/build-cache.mjs";
+import { assertNoCompiler, noContinuationCompiler } from "./lib/no-compiler.mjs";
 import { createWorkerdWasmPlugin } from "@chronolog/peer-session/workerd-plugin";
 import { cpSync, mkdirSync, existsSync, lstatSync, readdirSync, copyFileSync, rmSync, symlinkSync, watch, writeFileSync, readFileSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
@@ -368,8 +369,9 @@ export async function buildVerifierPage(publicDir) {
   await build({
     entryPoints: [join(root, "verifier/verifier.mjs")], outdir: target, entryNames: "[name]", assetNames: "[name]-[hash]",
     outExtension: { ".js": ".mjs" }, bundle: true, format: "esm", platform: "browser", target: "es2022",
-    minify: !watching && !process.env.NO_MINIFY, loader: { ".wasm": "file" }, logLevel: "warning",
+    minify: !watching && !process.env.NO_MINIFY, loader: { ".wasm": "file" }, plugins: [noContinuationCompiler], logLevel: "warning",
   });
+  assertNoCompiler([target], root);
   copyFileSync(join(root, "verifier/index.html"), join(target, "index.html"));
   // A stable name too: page Workers fetch it from their own host (`/_tendril/sequence-verifier.wasm`)
   // when a proof first needs it, and check its pinned hash before use
@@ -438,9 +440,9 @@ export async function buildHomeBundle(sdkDir, kitDir, runtimeId) {
     outExtension: { ".js": ".mjs" },
     assetNames: "[name]-[hash]",
     loader: { ".wasm": "file" },
-    plugins: [tendrillerPackages],
+    plugins: [tendrillerPackages, noContinuationCompiler],
     logLevel: "silent",
-  }, { name: "home-bundle", pluginKeys: { "tendriller-packages": runtimeId }, inputs: () => [join(sdkDir, "package.json"), join(kitDir, "package.json")] });
+  }, { name: "home-bundle", pluginKeys: { "tendriller-packages": runtimeId, "no-continuation-compiler": "v1" }, inputs: () => [join(sdkDir, "package.json"), join(kitDir, "package.json")] });
   const rawHomeHtml = readFileSync(join(homeSrc, "index.html"), "utf8");
   const stampedHomeHtml = releaseSource
     ? rawHomeHtml.replace("</head>", `  <meta name="tendriller-bundle-commit" content="${releaseSource}">\n</head>`)
@@ -458,6 +460,7 @@ export async function buildHomeBundle(sdkDir, kitDir, runtimeId) {
     plugins: [tendrillerPackages],
     logLevel: "silent",
   });
+  assertNoCompiler([homeOut], root);
   let domainMod;
   try {
     domainMod = await import(`${pathToFileURL(domainTmp).href}?t=${Date.now()}`);
@@ -607,9 +610,10 @@ export async function buildSharedSdkBundle(sdkDir, kitDir, runtimeId) {
     entryNames: "[name]",
     chunkNames: "chunks/[name]-[hash]",
     outExtension: { ".js": ".mjs" },
-    plugins: [sharedRuntimePlugin],
+    plugins: [sharedRuntimePlugin, noContinuationCompiler],
     logLevel: "warning",
-  }, { name: "shared-sdk", pluginKeys: { "tendriller-shared-sdk": runtimeId }, inputs: () => [join(sdkDir, "package.json"), join(kitDir, "package.json")] });
+  }, { name: "shared-sdk", pluginKeys: { "tendriller-shared-sdk": runtimeId, "no-continuation-compiler": "v1" }, inputs: () => [join(sdkDir, "package.json"), join(kitDir, "package.json")] });
+  assertNoCompiler([sdkOut], root);
   const importmap = {
     imports: {
       "@tendriller/core": "/_tendril/sdk/core.mjs",
@@ -702,7 +706,7 @@ async function buildEngine() {
   const result = await build({
     entryPoints: [join(root, "server/src/index.ts")],
     outfile: join(dist, "engine/worker.mjs"),
-    plugins: [releaseIdentity, wasmBundlePlugin, noNodeDynamicImports],
+    plugins: [releaseIdentity, wasmBundlePlugin, noNodeDynamicImports, noContinuationCompiler],
     bundle: true,
     platform: "browser",
     conditions: ["workerd", "worker", "browser", "import", "default"],
@@ -715,12 +719,13 @@ async function buildEngine() {
     // The commit is stamped in, so the Worker is reused only within one commit. The wasm plugin
     // copies each WASM module beside the Worker and reports it: those copies are outputs too.
     name: "engine-worker",
-    pluginKeys: { "release-source": releaseSource, "chronolog-workerd-wasm": "dist/engine", "no-node-dynamic-imports": "v1" },
+    pluginKeys: { "release-source": releaseSource, "chronolog-workerd-wasm": "dist/engine", "no-node-dynamic-imports": "v1", "no-continuation-compiler": "v1" },
     inputs: () => [...wasmSources.values()],
     outputs: () => [...wasmSources.keys()].map(name => join(dist, "engine", name)),
     data: () => [...wasmAssets].sort(),
     replay: names => names.forEach(name => wasmAssets.add(name)),
   });
+  assertNoCompiler([join(dist, "engine/worker.mjs")], root);
   if (JSON.stringify(sessionSnapshot()) !== JSON.stringify(session)) throw new Error('Session package changed while building the Worker');
   writeJson(join(dist, "engine/session-inputs.json"), session);
   writeJson(join(dist, "engine/wasm-assets.json"), [...wasmAssets].sort());

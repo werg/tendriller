@@ -8,6 +8,7 @@ import { createBuildCache } from './lib/build-cache.mjs';
 import { createWorkerdWasmPlugin } from '@chronolog/peer-session/workerd-plugin';
 import { createHash } from 'node:crypto';
 import { requiredStorageSchema } from './storage-schema.mjs';
+import { assertNoCompiler, noContinuationCompiler } from './lib/no-compiler.mjs';
 
 const root = resolve(import.meta.dirname, '..'), dist = join(root, 'dist'), engine = join(dist, 'engine');
 const buildCache = createBuildCache({ root, scripts: [fileURLToPath(import.meta.url), fileURLToPath(import.meta.resolve('@chronolog/peer-session/workerd-plugin'))] });
@@ -53,13 +54,14 @@ const fixtureWasmAssets = new Set(JSON.parse(readFileSync(join(engine, 'wasm-ass
 const fixtureWasmSources = new Map();
 await buildCache.build({ entryPoints: [join(root, 'server/test/public-fixture.ts')], outfile: join(engine, 'testing.mjs'), bundle: true,
   platform: 'neutral', format: 'esm', target: 'es2022', conditions: ['workerd', 'worker', 'browser', 'import', 'default'],
-  plugins: [createWorkerdWasmPlugin({ rootDir: root, outDir: engine, onAsset: (name, source) => { fixtureWasmAssets.add(name); fixtureWasmSources.set(name, source); } })],
+  plugins: [createWorkerdWasmPlugin({ rootDir: root, outDir: engine, onAsset: (name, source) => { fixtureWasmAssets.add(name); fixtureWasmSources.set(name, source); } }), noContinuationCompiler],
   external: ['cloudflare:workers', 'cloudflare:test', 'node:crypto', 'node:net'], logLevel: 'warning' }, {
   // The wasm plugin copies each module beside the fixture and reports it: inputs, outputs and data of the build.
-  name: 'engine-testing', pluginKeys: { 'chronolog-workerd-wasm': 'dist/engine' },
+  name: 'engine-testing', pluginKeys: { 'chronolog-workerd-wasm': 'dist/engine', 'no-continuation-compiler': 'v1' },
   inputs: () => [...fixtureWasmSources.values()], outputs: () => [...fixtureWasmSources.keys()].map(name => join(engine, name)),
   data: () => [...fixtureWasmSources.keys()].sort(), replay: names => names.forEach(name => fixtureWasmAssets.add(name)),
 });
+assertNoCompiler([join(engine, 'testing.mjs')], root);
 writeFileSync(join(engine, 'wasm-assets.json'), JSON.stringify([...fixtureWasmAssets].sort(), null, 2) + '\n');
 copyFileSync(join(root, 'contract/testing.d.mts'), join(engine, 'testing.d.mts'));
 const wasmAssets = JSON.parse(readFileSync(join(engine, 'wasm-assets.json'), 'utf8'));
