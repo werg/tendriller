@@ -16,7 +16,8 @@ const ownedModule = new URL('../lib/owned-temp-dir.mjs', import.meta.url).href;
 /** Runs `node <args>` with TMPDIR set to `tmp`; resolves its exit code, signal and output. */
 function run(tmp, args, { onSpawn } = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, args, { env: { ...process.env, TMPDIR: tmp }, stdio: ['ignore', 'pipe', 'pipe'] });
+    const { PLAYWRIGHT_TRANSFORM_CACHE_DIR: _cache, ...env } = process.env;
+    const child = spawn(process.execPath, args, { env: { ...env, TMPDIR: tmp }, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '', stderr = '';
     child.stdout.on('data', chunk => { stdout += chunk; onSpawn?.(child, stdout); });
     child.stderr.on('data', chunk => { stderr += chunk; });
@@ -46,6 +47,17 @@ test('a run that passes but leaves a directory fails and names it, and the direc
   assert.equal(leaky.code, 1);
   assert.match(leaky.stderr, /left 1 entry in its temporary directory/);
   assert.match(leaky.stderr, /^ {2}templates-\w{6}$/m);
+  assert.deepEqual(readdirSync(tmp), []);
+});
+
+test("Playwright's transform cache goes to a directory of the run that is removed without failing it", async t => {
+  const tmp = tempDirSync(t, 'private-tmp-test-');
+  const cached = await run(tmp, [wrapper, process.execPath, ...script(`
+    import { mkdirSync, writeFileSync } from 'node:fs'; import { join } from 'node:path';
+    const cache = process.env.PLAYWRIGHT_TRANSFORM_CACHE_DIR;
+    if (!cache?.startsWith(${JSON.stringify(tmp)} + '/tendriller-run-cache-')) throw Error('no run cache: ' + cache);
+    mkdirSync(join(cache, 'ab'), { recursive: true }); writeFileSync(join(cache, 'ab', 'x.js'), '');`)]);
+  assert.equal(cached.code, 0, cached.stderr);
   assert.deepEqual(readdirSync(tmp), []);
 });
 
