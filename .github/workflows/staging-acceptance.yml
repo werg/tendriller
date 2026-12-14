@@ -28,6 +28,7 @@ jobs:
         with:
           node-version: 24
           cache: npm
+      - uses: ./.github/actions/external-artifacts
       - run: npm ci --ignore-scripts
       - name: Verify selected live source and open readiness before fixture work
         run: node scripts/review/preflight.mjs --source-only --origin https://staging.tendriller.dev
@@ -50,6 +51,7 @@ jobs:
         run: |
           apt-get update
           apt-get install --yes --no-install-recommends build-essential python3
+      - uses: ./.github/actions/external-artifacts
       - run: npm ci
       - uses: actions/download-artifact@v4
         if: inputs.manifest_sha256 != ''

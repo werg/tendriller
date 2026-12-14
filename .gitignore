@@ -25,6 +25,9 @@ dist/
 server/src/runtime-release.json
 server/*.deploy.jsonc
 
+# Artifacts too large for git, fetched by scripts/fetch-artifacts.mjs (test/artifacts/external.json)
+/test/artifacts/external/
+
 # Local qualification evidence and exact tested release archives
 /artifacts/qualification/
 /.compat/

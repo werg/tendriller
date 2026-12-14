@@ -1,0 +1,22 @@
+name: External artifacts
+description: >-
+  Fetch the artifacts too large for git (test/artifacts/external.json: name, file, url, sha256) into
+  test/artifacts/external/, where package.json's file: dependencies find them, each checked against
+  its SHA-256 (scripts/fetch-artifacts.mjs). The download cache is keyed on the manifest, so a new
+  pinned SHA-256 fetches again. Run it before npm ci; a mismatch or a failed download fails the job.
+inputs:
+  directory:
+    description: The checkout holding test/artifacts/external.json
+    default: .
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache@v4
+      with:
+        path: ${{ runner.temp }}/tendriller-artifacts
+        key: tendriller-artifacts-v1-${{ hashFiles(format('{0}/test/artifacts/external.json', inputs.directory)) }}
+    - shell: bash
+      working-directory: ${{ inputs.directory }}
+      env:
+        TENDRILLER_ARTIFACT_CACHE: ${{ runner.temp }}/tendriller-artifacts
+      run: node scripts/fetch-artifacts.mjs

@@ -46,6 +46,7 @@ jobs:
         with:
           node-version: 24
           cache: npm
+      - uses: ./.github/actions/external-artifacts
       - run: npm ci
       - run: npm run build
       - name: Install Playwright browsers and Linux audio output
