@@ -136,4 +136,13 @@ test('the notebook adapter saves labeled checkpoints and sends runs to the windo
   await assert.rejects(connectNotebook({ serialize: () => shown, load() {}, subscribe() {} }, { register() {}, changed() {} })
     .kernel({}), /no kernel/u);
   assert.equal(typeof connectLens, 'function');
+  assert.equal(registered.preview, undefined, 'an app that draws no picture offers none');
+});
+
+test('the notebook adapter offers the app\'s save picture to the bridge', async () => {
+  let registered;
+  const picture = { bytes: new Uint8Array([1]), mediaType: 'image/webp' };
+  connectNotebook({ serialize: base, load() {}, subscribe() {}, preview: async () => picture },
+    { register(api) { registered = api; }, changed() {} });
+  assert.equal(await registered.preview(), picture);
 });
