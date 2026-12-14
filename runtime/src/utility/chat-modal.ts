@@ -2502,7 +2502,9 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     const group = roomGroup();
     setData(body, "room", String(Boolean(group)));
     roomTools.hidden = !group;
-    const viewerIsAgent = rosterSnap().agents.some(a => normalizeKeyHex(a.public_key) === normalizeKeyHex(api.application?.backend?.identity?.publicKey));
+    // A page without an application backend has no device key here (reading `backend` there throws)
+    const viewerKey = api.application?.available ? normalizeKeyHex(api.application.backend.identity?.publicKey) : null;
+    const viewerIsAgent = viewerKey !== null && rosterSnap().agents.some(a => normalizeKeyHex(a.public_key) === viewerKey);
     hushBtn.hidden = viewerIsAgent || rosterSnap().agents.length === 0;
     clearChildren(hushBtn);
     hushBtn.append(el("span", hushed ? "Let agents answer" : "Hush agents"));

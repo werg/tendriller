@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runInNewContext } from 'node:vm';
-import { build } from 'esbuild';
+import { build } from '../../scripts/lib/esbuild.mjs';
 import { defineApplication, defineCommand, defineQuery } from '@chronolog/peer-session';
 import { createApplicationBackend } from '@chronolog/peer-session/browser';
 import { pageClient, pageLogHost } from '../../scripts/test/page-log-fixture.mjs';
@@ -122,7 +122,7 @@ function createFakeDom() {
   return { document, FakeElement };
 }
 
-function mountModal({ backend, roster, configure = null, local = null, sessionStorageMap = new Map(), diagnostics }) {
+function mountModal({ backend, application = null, roster, configure = null, local = null, sessionStorageMap = new Map(), diagnostics }) {
   const { document } = createFakeDom();
   const localMap = new Map();
   const agentListeners = new Set();
@@ -139,7 +139,7 @@ function mountModal({ backend, roster, configure = null, local = null, sessionSt
   const api = {
     identity: { page: 'page-v2-test', base: '/p/' },
     assetUrl: p => `https://test.example/runtime/${p}`,
-    application: {
+    application: application ?? {
       available: true,
       backend,
     },
@@ -651,4 +651,22 @@ test('built-in chat shows a direct Sign in CTA for anonymous open-public visitor
   for (const fn of listeners) fn(status);
   await flush();
   assert.equal(mounted.pageSendNotice.hidden, true);
+});
+
+test('on a page without an application backend, chat settings open and the handle can be set', () => {
+  // As the runtime's application API is there: reading `backend` before one is installed throws
+  const application = { available: false, get backend() { throw new Error("Install this page's selected application backend before accessing application data"); } };
+  const { controller } = mountModal({ application, roster: {
+    primary_agent_id: 'ag_1',
+    agents: [{ id: 'ag_1', handle: 'e2e-agent', bio: '', public_key: 'a'.repeat(64), kind: 'workspace', is_primary: true }],
+  } });
+  controller.onOpen();
+  const settings = controller.headerExtra.findAll(el => el.getAttribute('aria-label') === 'Voice and chat settings')[0];
+  settings.dispatch('click');
+  assert.equal(settings.getAttribute('aria-pressed'), 'true');
+  const handle = controller.body.findAll(el => el.getAttribute('aria-label') === 'Your chat handle')[0];
+  for (let node = handle; node && node !== controller.body; node = node.parentNode) assert.equal(node.hidden, false, `${node.className} is shown`);
+  handle.value = 'x';
+  controller.body.findAll(el => el.tagName === 'BUTTON' && el.textContent === 'Save')[0].dispatch('click');
+  assert.match(controller.body.textContent, /Handle must be at least 2 characters/u);
 });
