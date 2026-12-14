@@ -10,7 +10,7 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
 ## Unreleased
 
 - **Breaking: direct links and calls address one session of a device.** Chronolog (multi-session on
-  a20f857a: ms-n2-vendor 0c8b1453) links every tab and process of a device on its own. `attachment.rtc` and
+  a20f857a: ms-n2-vendor e6bf2c63) links every tab and process of a device on its own. `attachment.rtc` and
   `nativePeerHandles` hold one handle per linked session (`peerSession`).
   `getPeer(peer, session?)`, `connect(peer, session?)` and `release(peer, session?)` take the
   session, and `peers.connect`/`peers.release` hold per member. `pagePresence` gains `members()`
@@ -20,6 +20,15 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
 - `ensureAgentRunning` finds the agent program where `endpoint.json` says it listens (a socket
   moved off a long workspace path, or loopback TCP). It no longer waits out 15 s for each hub
   command.
+- Signal frames go over the page's open signal socket. A session sends its rendezvous, presence and
+  call frames as `{ relay, args }` on the `/_tendril/log/signals` socket the page answered, and
+  `POST log/relaySignalFrame` only while it has none (Chronolog e6bf2c63). The page object checks
+  each frame as it checks a relay request: the page's traffic budget, the write switch and the
+  authority mark the Worker last committed. A warm reload of a call page sends no relay request.
+- `op.materialized()` answers with the local fold and never waits for finality (Chronolog
+  f4dafed8). The desktop's shared shell echo no longer waits for the host's debounced anchor.
+- `tendril page restore` waits up to 150 s for the running agent program to re-seed a deleted
+  host copy (it waited 20 s, less than a re-seed of a few MB takes).
 
 - **Breaking: the page relay is `relaySignalFrame` and `readSignals`.** `pollSignals` (the long
   poll) and `sendSignal` are gone with Chronolog's one relay path. A session holds the page's

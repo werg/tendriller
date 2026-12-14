@@ -3,7 +3,9 @@
 // - two browser devices of the owner's account (the second is let in by the first);
 // - both join the call: each page's Worker signs the rendezvous over the page log's signals, each
 //   tab holds its RTCPeerConnection, and each sees the other's camera, not "Relay (no video)";
-// - the page's transport report lists the other device among its direct mesh links.
+// - the page's transport report lists the other device among its direct mesh links;
+// - a warm reload links again with every signal frame on the page's open signal socket: no
+//   `relaySignalFrame` request from either device.
 import { test, expect, type Page } from '@playwright/test';
 import { cp } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
@@ -74,6 +76,21 @@ test('two devices in a call connect directly and show each other\'s video, not t
       // The call asked for it, from this side or the other
       expect(devices[0].via.filter((why: string) => why === 'requested' || why === 'accepted')).not.toHaveLength(0);
     }
+
+    // A warm reload of the first device links again by rendezvous over the page log's signals, each
+    // frame sent on the page's open signal socket: neither device relays a frame by request
+    const relayPosts: string[] = [];
+    for (const context of [first, second]) {
+      context.on('request', request => { if (/\/_tendril\/log\/relaySignalFrame$/.test(new URL(request.url()).pathname)) relayPosts.push(request.url()); });
+    }
+    const linkedDevices = (tab: Page) => tab.evaluate(async () => {
+      const report = await (window as any).tendril.transport.refresh();
+      return report.phase === 'connected' ? report.connections.filter((link: { peer: { role: string } }) => link.peer.role === 'own-device').length : 0;
+    }).catch(() => 0);
+    await tabs[0].reload();
+    await expect.poll(() => linkedDevices(tabs[0]), { timeout: 90_000, intervals: [500] }).toBe(1);
+    await expect.poll(() => linkedDevices(tabs[1]), { timeout: 30_000, intervals: [500] }).toBe(1);
+    expect(relayPosts).toEqual([]);
   } finally {
     await first.close().catch(() => {});
     await second.close().catch(() => {});

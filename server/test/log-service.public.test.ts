@@ -22,7 +22,7 @@ import {
 } from '@chronolog/peer-session/log-service';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import { createAuthorityFact, signHostRequest, signLogSignalFrame } from '@chronolog/peer-session';
-import { isUngrantedAccount, signalHostWarm, sweepPageLogContent } from '../src/log-service';
+import { isUngrantedAccount, noteAuthorityMark, signalHostWarm, sweepPageLogContent } from '../src/log-service';
 import { api, apiJson, create, dashboard, inDO, req, type Handle } from './helpers';
 
 const notes = {
@@ -245,6 +245,70 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     const privGenesis = await createLog(client(priv), { creator: privOwner, domains: [{ domain: 'app', label: 'private', isDefaultDomain: true, topics: ['app'] }] });
     const refused = await watch(priv, privGenesis.logId, outsider);
     expect(await refused.next(1)).toMatchObject({ error: expect.stringMatching(/SIGNAL_UNAUTHORIZED/u) });
+  });
+
+  it('relays frames sent on an answered signal socket as it relays requests, refusing a removed member on its next frame', async () => {
+    const h = await create();
+    const api = client(h);
+    const owner = createLogIdentity({ accountId: h.account! });
+    const member = createLogIdentity();
+    const outsider = createLogIdentity();
+    const genesis = await createLog(api, { creator: owner, domains: [{ domain: 'feed', label: 'private', isDefaultDomain: true, topics: ['feed'] }] });
+    await admitPrincipal(api, genesis.logId, { admitter: owner, principalHex: member.publicKeyHex, role: 'writer' });
+    const watch = async (who: LogPrincipalIdentity) => {
+      const res = await req(`${logBase(h)}/signals`, { headers: { Upgrade: 'websocket', 'Sec-WebSocket-Protocol': LOG_SIGNAL_PROTOCOL } });
+      expect(res.status).toBe(101);
+      const socket = res.webSocket!;
+      const frames: any[] = [];
+      const waiters: (() => void)[] = [];
+      let closed: number | null = null;
+      socket.addEventListener('message', event => { frames.push(decodeLogWire(String(event.data))); for (const w of waiters.splice(0)) w(); });
+      socket.addEventListener('close', event => { closed = event.code; for (const w of waiters.splice(0)) w(); });
+      socket.accept();
+      const next = async (n: number) => { while (frames.length < n && closed === null) await new Promise<void>(resolve => waiters.push(resolve)); return frames[n - 1]; };
+      const signals = async () => { const answers: any[] = []; for (const f of frames) if (f.relayed === undefined) answers.push(f); return answers; };
+      socket.send(encodeLogWire(signHostRequest({ action: 'signal_poll', logId: genesis.logId, body: { ring: null, after: 0 }, issuedAtMs: Date.now(), signer: who })));
+      expect(await next(1)).toMatchObject({ signals: [] });
+      return { socket, frames, next, signals, closed: () => closed };
+    };
+    const sender = await watch(member), listener = await watch(owner);
+    // A frame on the socket: answered on it, and pushed to the other listener
+    const first = signalFrame(genesis.logId, member, 1);
+    sender.socket.send(encodeLogWire({ relay: 1, args: [genesis.logId, first, null] }));
+    expect(await sender.next(2)).toEqual({ relayed: 1, result: { ring: expect.any(String), seq: expect.any(Number) } });
+    expect(await listener.next(2)).toMatchObject({ signals: [{ topic: 'ping', payload: { f: first }, from: member.publicKeyHex }] });
+    // Refused as by request (an outsider's frame, a replay, another log): an error answer, the socket stays
+    sender.socket.send(encodeLogWire({ relay: 2, args: [genesis.logId, signalFrame(genesis.logId, outsider, 1), null] }));
+    expect(await sender.next(3)).toEqual({ relayed: 2, error: expect.stringMatching(/SIGNAL_UNAUTHORIZED/u) });
+    sender.socket.send(encodeLogWire({ relay: 3, args: [genesis.logId, first, null] }));
+    expect(await sender.next(4)).toEqual({ relayed: 3, error: expect.stringMatching(/SIGNAL_REQUEST_REPLAYED/u) });
+    sender.socket.send(encodeLogWire({ relay: 4, args: ['f'.repeat(64), signalFrame(genesis.logId, member, 2), null] }));
+    expect(await sender.next(5)).toEqual({ relayed: 4, error: expect.stringMatching(/SIGNAL_UNAUTHORIZED/u) });
+    expect(sender.closed()).toBe(null);
+    // Each frame reads the authority mark the Worker committed, as the router does for a request
+    await env.ACCOUNTS.prepare('UPDATE tendrils SET authority_mark = ? WHERE id = ?').bind('mark-from-d1', h.id).run();
+    sender.socket.send(encodeLogWire({ relay: 5, args: [genesis.logId, signalFrame(genesis.logId, member, 2), null] }));
+    expect(await sender.next(6)).toMatchObject({ relayed: 5, result: { seq: expect.any(Number) } });
+    // The object reloaded under that mark already: naming it again keeps its copy
+    expect(await inDO(h.id, t => { noteAuthorityMark(t, 'mark-from-d1'); return signalHostWarm(t); })).toBe(true);
+    // The member removed through the Worker: its next frame on the open socket is refused (or its
+    // socket closed, when a notice reached it first)
+    const removal = createAuthorityFact({ logId: genesis.logId, author: owner, authorTimeMs: Date.now(), assertions: [{ relation: 'revoke_device', principalHex: member.publicKeyHex }] });
+    expect((await api.submitAuthorityFact(genesis.logId, removal)).ok).toBe(true);
+    let id = 6, seq = 3;
+    await vi.waitFor(async () => {
+      const relay = id++;
+      sender.socket.send(encodeLogWire({ relay, args: [genesis.logId, signalFrame(genesis.logId, member, seq++), null] }));
+      await vi.waitFor(() => expect(sender.frames.some(f => f.relayed === relay) || sender.closed() !== null).toBe(true), { timeout: 2_000, interval: 20 });
+      const answer = sender.frames.find(f => f.relayed === relay);
+      if (answer === undefined) expect(sender.closed()).not.toBe(null);
+      else expect(answer).toMatchObject({ error: expect.stringMatching(/SIGNAL_UNAUTHORIZED/u) });
+    }, { timeout: 5_000, interval: 100 });
+    // Anything but a relayed frame closes the socket
+    listener.socket.send(encodeLogWire({ hello: true }));
+    await listener.next(99);
+    expect(listener.closed()).not.toBe(null);
+    sender.socket.close();
   });
 
   it('answers readSignals at once from the page object, which relays without a log transaction until the authority changes', async () => {
