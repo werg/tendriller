@@ -19,6 +19,7 @@ import { HUB_MACHINE_SIGNAL_TOPIC, isHubRunnerId } from '@tendriller/kit/helpers
 import { createToolSessionBridge, loadToolModule, mountAssetTree } from '@tendriller/kit/helpers/hub-tools';
 import { mountTunnelPreview, watchTunnels } from '@tendriller/kit/helpers/tunnel';
 import { mountUpstreamUpdateBanner } from '@tendriller/kit/helpers/upstream-upgrade';
+import { createMediaUrlCache, whenNearScreen } from '@tendriller/kit/helpers/lazy-media';
 
 const $ = sel => pageElement(sel);
 document.head.append(Object.assign(document.createElement('style'), { textContent: `${MARKDOWN_STYLE}\n${CHART_STYLE}` }));
@@ -59,7 +60,8 @@ let activeFacetUnmount = null;
 let mountedTool = null;
 let toolMountSeq = 0;
 let toolSplitChatOpen = false;
-const blobCache = new Map();
+// Widget images: fetched when their card nears the screen, at most 64 kept as object URLs
+let mediaUrls = null;
 const chatDrafts = new Map();
 const decisionDrafts = new Map();
 const deciding = new Set();
@@ -444,16 +446,14 @@ function renderWidgetBody(widget, bodyEl) {
       const img = el('img');
       img.alt = item.caption ?? widget.title;
       img.style.cssText = 'width:100%;border-radius:10px;border:1px solid var(--border);display:block';
+      img.loading = 'lazy'; img.decoding = 'async';
       if (item.url && /^(https?:\/\/|data:image\/)/.test(item.url)) {
         img.src = item.url;
       } else if (item.ref && session?.content?.get) {
-        const key = JSON.stringify(item.ref);
-        if (blobCache.has(key)) img.src = blobCache.get(key);
-        else void session.content.get(item.ref).then(bytes => {
-          const blobUrl = URL.createObjectURL(new Blob([bytes], { type: item.mime || 'image/png' }));
-          blobCache.set(key, blobUrl);
-          img.src = blobUrl;
-        }).catch(() => {});
+        whenNearScreen(img, async () => {
+          const url = await (mediaUrls ??= createMediaUrlCache(session)).resolve(item.ref);
+          if (url) img.src = url;
+        });
       }
       fig.append(img);
       if (item.caption) fig.append(el('figcaption', 'empty', item.caption));
