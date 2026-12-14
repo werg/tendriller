@@ -171,7 +171,6 @@ export async function setHomeTendril(env: Env, { accountId, agentId, pageId, org
   ).bind(scope.kind, scope.id, accountId, Date.now(), pageId, accountId, scope.kind, scope.id, expected, scope.kind, scope.id, accountId, Date.now(), agentId, agentId, agentId, agentId).first();
   if (!result) await refusedHomeChange(env, scope, expected);
   // An account that names its Home without choosing an access mode has chosen Home access
-  // (migration 0035 recorded the same for accounts from before access_mode existed)
   if (scope.kind === 'account') {
     await env.ACCOUNTS.prepare("UPDATE accounts SET access_mode = 'unified' WHERE id = ? AND access_mode IS NULL").bind(accountId).run();
   }

@@ -19,13 +19,13 @@
   },
   "durable_objects": {
     "bindings": [
-      { "name": "TENDRIL", "class_name": "TendrilS21" },
-      { "name": "ADMISSION", "class_name": "AdmissionS21" },
-      { "name": "AGENT_HUB", "class_name": "AgentHubS21" }
+      { "name": "TENDRIL", "class_name": "TendrilS22" },
+      { "name": "ADMISSION", "class_name": "AdmissionS22" },
+      { "name": "AGENT_HUB", "class_name": "AgentHubS22" }
     ]
   },
   "migrations": [
-    { "tag": "storage-21", "new_sqlite_classes": ["TendrilS21", "AdmissionS21", "AgentHubS21"] }
+    { "tag": "storage-22", "new_sqlite_classes": ["TendrilS22", "AdmissionS22", "AgentHubS22"] }
   ],
   "d1_databases": [{
     "binding": "ACCOUNTS",
