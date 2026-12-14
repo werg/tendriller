@@ -15,7 +15,7 @@ import {
   signHostRequest,
   notaryPolicy,
 } from '@chronolog/peer-session/log-service';
-import { createAuthorityFact, deviceSubjectOf, signLogSignalFrame } from '@chronolog/peer-session';
+import { createAuthorityFact, deviceSubjectOf, signLogSignalFrame, signalKeyId } from '@chronolog/peer-session';
 import { anchorDutyDue, runPageAnchorDuty } from '../src/log-service';
 import { computeCasHash, encodeCasNode } from '@chronolog/peer-session/kernel';
 import { route } from '../src/router';
@@ -350,7 +350,7 @@ it('relays a signed signal frame through the page object to its listeners, once'
     try {
       expect(await sender.send(frame)).toMatchObject({ result: { seq: expect.any(Number) } });
       const [signal] = (await received).signals;
-      expect(signal).toMatchObject({ from: owner.publicKeyHex, topic: 'chat' });
+      expect(signal).toMatchObject({ from: signalKeyId(owner.publicKeyHex), topic: 'chat' });
       expect(signal!.payload.f).toEqual(frame);
       // The same frame again is a replay, refused before anyone hears it
       expect(await sender.send(frame)).toMatchObject({ error: expect.stringMatching(/SIGNAL_REQUEST_REPLAYED/u) });

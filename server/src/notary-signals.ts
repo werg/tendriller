@@ -1,4 +1,5 @@
 import { LOG_CHANGED_SIGNAL, type RelayedSignal } from '@chronolog/peer-session/log-service';
+import { forSignalSocket } from '../../contract/signal-delivery.mjs';
 
 /** How long the relay holds a signal (Chronolog's `SIGNAL_TTL_MS`). */
 const SIGNAL_TTL_MS = 120_000;
@@ -24,11 +25,11 @@ export class NotarySignalRoom {
 
   /**
    * Signals after the reader's cursor (all held, from another ring) addressed to it or to everyone,
-   * not its own. Each `$log` change notice is replayed as `notice` gives it for this reader (the
+   * not its own: `from` and `to` are key ids (`signalKeyId`), so the reader is named by its `signerId`. Each `$log` change notice is replayed as `notice` gives it for this reader (the
    * service's `signalFor`: a guest's names no private domain, id or write count; null drops it).
    */
   async read(
-    signerHex: string,
+    signerId: string,
     body: { ring?: unknown; after?: unknown } | null | undefined,
     notice: (signal: RelayedSignal) => Promise<RelayedSignal | null>,
   ) {
@@ -39,7 +40,7 @@ export class NotarySignalRoom {
     // answer, since the socket is not yet listed for pushes
     while (cursor < this.cursor) {
       const upTo = this.cursor;
-      const due = this.items.filter((s) => s.sentAtMs >= since && s.seq > cursor && s.seq <= upTo && s.from !== signerHex && (s.to === null || s.to === signerHex));
+      const due = this.items.filter((s) => s.sentAtMs >= since && s.seq > cursor && s.seq <= upTo && forSignalSocket(s, signerId));
       for (const s of due) {
         const seen = s.topic === LOG_CHANGED_SIGNAL ? await notice(s) : s;
         if (seen !== null) signals.push(seen);

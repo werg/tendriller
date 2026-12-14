@@ -316,7 +316,8 @@ const SIGNAL_TAG = 'log-signals';
 const MAX_SIGNAL_SOCKETS = 256;
 /** How long a signal socket may stay open without its signed request before it gives way to others. */
 const SIGNAL_AUTH_GRACE_MS = 10_000;
-interface SignalSocketState { kind: typeof SIGNAL_TAG; logId: string; signerHex: string; ring: string }
+/** A signal socket's listener: its whole key (for `signalFor`) and its key id (`signalKeyId`: what pushed signals name). */
+interface SignalSocketState { kind: typeof SIGNAL_TAG; logId: string; signerHex: string; signerId: string; ring: string }
 
 export const isLogSignalSocket = (ws: WebSocket): boolean => ws.deserializeAttachment()?.kind === SIGNAL_TAG;
 
@@ -349,7 +350,7 @@ export async function pushSignal(tendril: Tendril, logId: string, signal: Relaye
   const relay = signalHost(tendril).host;
   for (const ws of sockets) {
     const state = signalSocketState(tendril, ws);
-    if (state === null || state.logId !== logId || !forSignalSocket(item, state.signerHex)) continue;
+    if (state === null || state.logId !== logId || !forSignalSocket(item, state.signerId)) continue;
     // As this listener may see it: a listener removed since it connected hears nothing more, and a
     // guest's change notice names no private domain, id or write count (Chronolog's `noticeForGuest`)
     const seen = await relay.service.signalFor(logId, state.signerHex, item).catch(() => null);
@@ -379,10 +380,10 @@ export async function handleLogSignalMessage(tendril: Tendril, ws: WebSocket, me
     const request = decodeLogWire(typeof message === 'string' ? message : new TextDecoder().decode(message)) as Parameters<LogServiceHost['service']['authorizeSignalWatch']>[0];
     if (request.logId!==pageLogId(tendril)) throw Error('SIGNAL_UNAUTHORIZED');
     const { service } = signalHost(tendril).host;
-    const { signerHex } = await service.authorizeSignalWatch(request);
-    const answer = await signalRoom(tendril).read(signerHex, request.body, item => service.signalFor(request.logId, signerHex, item));
-    ws.serializeAttachment({ kind: SIGNAL_TAG, logId: request.logId, signerHex, ring: answer.ring } satisfies SignalSocketState);
-    ws.send(encodeLogWire({ ring: answer.ring, cursor: answer.cursor, signals: answer.signals.filter(item => forSignalSocket(item, signerHex)) }));
+    const { signerHex, signerId } = await service.authorizeSignalWatch(request);
+    const answer = await signalRoom(tendril).read(signerId, request.body, item => service.signalFor(request.logId, signerHex, item));
+    ws.serializeAttachment({ kind: SIGNAL_TAG, logId: request.logId, signerHex, signerId, ring: answer.ring } satisfies SignalSocketState);
+    ws.send(encodeLogWire({ ring: answer.ring, cursor: answer.cursor, signals: answer.signals }));
   } catch (err) {
     try { ws.send(encodeLogWire({ error: err instanceof Error ? err.message : String(err) })); } catch { /* gone */ }
     closeLogSignalSocket(tendril, ws, 1008, 'Signal watch refused');

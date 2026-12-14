@@ -59,9 +59,9 @@ export function memorySignalSockets(service) {
     }
     heard(logId, signal) {
       const state = this.#state;
-      if (state === null || state.logId !== logId || !forSignalSocket(signal, state.signerHex)) return;
-      service.canReadLog(logId, state.signerHex).then(
-        allowed => allowed ? this.#deliver({ ring: state.ring, cursor: signal.seq, signals: [signal] }) : this.close(4003, 'Signal access revoked'),
+      if (state === null || state.logId !== logId || !forSignalSocket(signal, state.signerId)) return;
+      service.signalFor(logId, state.signerHex, signal).then(
+        seen => seen !== null ? this.#deliver({ ring: state.ring, cursor: signal.seq, signals: [seen] }) : this.close(4003, 'Signal access revoked'),
         () => {});
     }
     send(text) {
@@ -69,8 +69,8 @@ export function memorySignalSockets(service) {
       const message = decodeLogWire(String(text));
       if (this.#state === null) {
         service.authorizeSignalWatch(message).then(answer => {
-          this.#state = { logId: message.logId, signerHex: answer.signerHex, ring: answer.ring };
-          this.#deliver({ ring: answer.ring, cursor: answer.cursor, signals: answer.signals.filter(item => forSignalSocket(item, answer.signerHex)) });
+          this.#state = { logId: message.logId, signerHex: answer.signerHex, signerId: answer.signerId, ring: answer.ring };
+          this.#deliver({ ring: answer.ring, cursor: answer.cursor, signals: answer.signals.filter(item => forSignalSocket(item, answer.signerId)) });
         }, err => {
           this.#deliver({ error: err instanceof Error ? err.message : String(err) });
           queueMicrotask(() => this.close(1008, 'Signal watch refused'));

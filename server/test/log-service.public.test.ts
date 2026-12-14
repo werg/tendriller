@@ -21,7 +21,7 @@ import {
   QuickJsSandbox,
 } from '@chronolog/peer-session/log-service';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
-import { createAuthorityFact, signHostRequest, signLogSignalFrame } from '@chronolog/peer-session';
+import { createAuthorityFact, signHostRequest, signLogSignalFrame, signalKeyId, signalRecipientDigest } from '@chronolog/peer-session';
 import { isUngrantedAccount, noteAuthorityMark, signalHostWarm, sweepPageLogContent } from '../src/log-service';
 import { testSettlementWindows } from '../src/log-anchors';
 import { api, apiJson, create, dashboard, inDO, req, type Handle } from './helpers';
@@ -32,11 +32,12 @@ const notes = {
 };
 
 /** A signed signal frame on topic `ping` from `who`. */
-function signalFrame(logId: string, who: LogPrincipalIdentity, seq: number): Uint8Array {
+/** A signed `ping` frame, to the topic's group or (`to`: the recipient's whole key) to one device. */
+function signalFrame(logId: string, who: LogPrincipalIdentity, seq: number, to: string | null = null): Uint8Array {
   const issuedAtMs = Date.now();
   return signLogSignalFrame(who.signingSeed, {
     logId, author: who.publicKeyHex, session: 'ab'.repeat(16), seq, issuedAtMs, expiresAtMs: issuedAtMs + 30_000,
-    topic: 'ping', to: null, body: { kind: 'clear', text: '{"hi":1}' },
+    topic: 'ping', to: to === null ? null : signalRecipientDigest(to), body: { kind: 'clear', text: '{"hi":1}' },
   }).bytes;
 }
 
@@ -234,6 +235,8 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     const outsider = createLogIdentity();
     const genesis = await createLog(api, { creator: owner, domains: [{ domain: 'feed', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['feed'] }] });
     await admitPrincipal(api, genesis.logId, { admitter: owner, principalHex: reader.publicKeyHex, role: 'reader' });
+    const other = createLogIdentity();
+    await admitPrincipal(api, genesis.logId, { admitter: owner, principalHex: other.publicKeyHex, role: 'reader' });
     const watch = async (handle: typeof h, logId: string, who: LogPrincipalIdentity) => {
       const res = await req(`${logBase(handle)}/signals`, { headers: { Upgrade: 'websocket', 'Sec-WebSocket-Protocol': LOG_SIGNAL_PROTOCOL } });
       expect(res.status).toBe(101);
@@ -246,9 +249,9 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
       const next = async (n: number) => { while (frames.length < n) await new Promise<void>(resolve => waiters.push(resolve)); return frames[n - 1]; };
       // A frame goes out on the sender's own socket (the only way to send one), answered on it
       let relays = 0;
-      const send = async (frame: Uint8Array) => {
+      const send = async (frame: Uint8Array, to: string | null = null) => {
         const relay = ++relays;
-        socket.send(encodeLogWire({ relay, args: [logId, frame, null] }));
+        socket.send(encodeLogWire({ relay, args: [logId, frame, to] }));
         for (let n = 1; ; n++) { const f = await next(n) as { relayed?: number; error?: string; result?: unknown }; if (f.relayed === relay) return f; }
       };
       return { socket, next, send };
@@ -258,11 +261,32 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     const ownerSocket = await watch(h, genesis.logId, owner);
     const sent = signalFrame(genesis.logId, owner, 1);
     expect(await ownerSocket.send(sent)).toMatchObject({ result: { seq: expect.any(Number) } });
-    expect(await listening.next(2)).toMatchObject({ signals: [{ topic: 'ping', payload: { f: sent }, from: owner.publicKeyHex }] });
+    expect(await listening.next(2)).toMatchObject({ signals: [{ topic: 'ping', payload: { f: sent }, from: signalKeyId(owner.publicKeyHex) }] });
     // Public-domain logs allow read-only signal watches but refuse outsider sends.
     const publicViewer = await watch(h, genesis.logId, outsider);
-    expect(await publicViewer.next(1)).toMatchObject({ signals: [{ topic: 'ping', payload: { f: sent }, from: owner.publicKeyHex }] });
+    expect(await publicViewer.next(1)).toMatchObject({ signals: [{ topic: 'ping', payload: { f: sent }, from: signalKeyId(owner.publicKeyHex) }] });
     expect(await publicViewer.send(signalFrame(genesis.logId, outsider, 1))).toMatchObject({ error: expect.stringMatching(/SIGNAL_UNAUTHORIZED/u) });
+    // A frame addressed to one member reaches that member only: pushed signals name keys by id
+    const otherSocket = await watch(h, genesis.logId, other);
+    expect(await otherSocket.next(1)).toMatchObject({ signals: [{ topic: 'ping' }] });
+    const toReader = signalFrame(genesis.logId, owner, 2, reader.publicKeyHex);
+    expect(await ownerSocket.send(toReader, reader.publicKeyHex)).toMatchObject({ result: { seq: expect.any(Number) } });
+    expect(await listening.next(3)).toMatchObject({ signals: [{ payload: { f: toReader }, from: signalKeyId(owner.publicKeyHex), to: signalKeyId(reader.publicKeyHex) }] });
+    const toOther = signalFrame(genesis.logId, owner, 3, other.publicKeyHex);
+    expect(await ownerSocket.send(toOther, other.publicKeyHex)).toMatchObject({ result: { seq: expect.any(Number) } });
+    // The other member hears its own frame next, never the reader's; the reader hears nothing more
+    expect(await otherSocket.next(2)).toMatchObject({ signals: [{ payload: { f: toOther }, to: signalKeyId(other.publicKeyHex) }] });
+    const toAll = signalFrame(genesis.logId, owner, 4);
+    expect(await ownerSocket.send(toAll)).toMatchObject({ result: { seq: expect.any(Number) } });
+    expect(await listening.next(4)).toMatchObject({ signals: [{ payload: { f: toAll }, to: null }] });
+    // A socket that connects later catches up from the ring alike: its own and the group's frames
+    const late = await watch(h, genesis.logId, other);
+    const caughtUp = (await late.next(1) as { signals: { payload: { f: Uint8Array } }[] }).signals.map(s => s.payload.f);
+    expect(caughtUp).toContainEqual(toOther);
+    expect(caughtUp).toContainEqual(toAll);
+    expect(caughtUp).not.toContainEqual(toReader);
+    late.socket.close();
+    otherSocket.socket.close();
     publicViewer.socket.close();
     ownerSocket.socket.close();
     listening.socket.close();
@@ -373,7 +397,7 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     const first = signalFrame(genesis.logId, member, 1);
     sender.socket.send(encodeLogWire({ relay: 1, args: [genesis.logId, first, null] }));
     expect(await sender.next(2)).toEqual({ relayed: 1, result: { ring: expect.any(String), seq: expect.any(Number) } });
-    expect(await listener.next(2)).toMatchObject({ signals: [{ topic: 'ping', payload: { f: first }, from: member.publicKeyHex }] });
+    expect(await listener.next(2)).toMatchObject({ signals: [{ topic: 'ping', payload: { f: first }, from: signalKeyId(member.publicKeyHex) }] });
     // Refused as by request (an outsider's frame, a replay, another log): an error answer, the socket stays
     sender.socket.send(encodeLogWire({ relay: 2, args: [genesis.logId, signalFrame(genesis.logId, outsider, 1), null] }));
     expect(await sender.next(3)).toEqual({ relayed: 2, error: expect.stringMatching(/SIGNAL_UNAUTHORIZED/u) });
