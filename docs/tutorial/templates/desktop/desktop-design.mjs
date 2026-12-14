@@ -17,18 +17,18 @@ export const mixHex = (a, b, t) => hex(rgb(a).map((v, i) => v + (rgb(b)[i] - v) 
 const base = {
   light: {
     wall: '#e9eee7', paper: '#f7f3e8', surface: '#fffdf7', 'surface-2': '#f3f5ef', 'surface-3': '#dcece1',
-    ink: '#163828', muted: '#466454', faint: '#4a675a',
+    ink: '#163828', muted: '#466454', faint: '#4c695c',
     accent: '#146344', 'on-accent': '#ffffff', shared: '#914309', 'on-shared': '#ffffff',
-    ok: '#146344', warn: '#7f4b0b', danger: '#ac2146', info: '#03649a', violet: '#68439b',
+    ok: '#146344', warn: '#8a520e', danger: '#ac2146', info: '#03649a', violet: '#68439b',
     focus: '#146344',
     // Kept from the original chrome: brighter tints and greener lines than a plain mix.
     'accent-soft': '#d9efe1', 'shared-soft': '#faeace', 'info-soft': '#dceef8', line: '#d4dfd5', 'line-strong': '#afc8b7',
   },
   dark: {
     wall: '#0b1310', paper: '#0e1612', surface: '#111c17', 'surface-2': '#17251f', 'surface-3': '#1f3129',
-    ink: '#f3efe4', muted: '#a5bbb0', faint: '#97b0a4',
+    ink: '#f3efe4', muted: '#9eb5aa', faint: '#91aa9e',
     accent: '#6ed39f', 'on-accent': '#071911', shared: '#f3b544', 'on-shared': '#0c1410',
-    ok: '#6ed39f', warn: '#f2b866', danger: '#fb8a9b', info: '#5cc8f8', violet: '#c4b5fd',
+    ok: '#6ed39f', warn: '#f2b866', danger: '#fb7185', info: '#38bdf8', violet: '#c4b5fd',
     focus: '#6ed39f',
   },
 };
