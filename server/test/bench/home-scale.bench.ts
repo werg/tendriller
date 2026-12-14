@@ -158,7 +158,15 @@ const settle = (id: string) => inDO(id, async t => {
   await (t as unknown as { syncSummaryChange(): Promise<void> }).syncSummaryChange();
   await (await import('../../src/do-quotas')).flushDoUsageNow(t);
 });
-/** Write the DO-usage rows an operation recorded (each object's one debounced statement), so they count in it. */
+/**
+ * Hold an operation's 15 s timers however long it runs on a slow machine: objects' DO-usage rows
+ * (written at its end) and Home's first retry of a page whose push was lost (the durable phase's)...
+ */
+const holdTimers = (id: string, ms: number) => inDO(id, async () => {
+  (await import('../../src/do-quotas')).doUsageDebounce.ms = ms;
+  (await import('../../src/home-delegation')).followerRetry.ms = ms;
+});
+/** ...then write the usage rows, so each object's one row counts in it. */
 const flushUsage = (ids: readonly string[]) => Promise.all(ids.map(id => inDO(id, async t => (await import('../../src/do-quotas')).flushDoUsageNow(t))));
 
 /** A private page log made on the page's own service, as its owner's device would (no HTTP round trips). */
@@ -281,6 +289,7 @@ async function rosterScenario(members: number, pages: number, failPercent = 0) {
   const failing = failPercent > 0 ? pageIds.filter((_, i) => i % Math.round(100 / failPercent) === 0) : [];
   for (const id of failing) failPushes.add(id);
   let answeredMs = 0, moved = 0;
+  await holdTimers(home.id, 3_600_000);
   const announce = await measure(async () => {
     const t0 = performance.now();
     await removeTeamMember(env, owner, slug, leaving);
@@ -294,6 +303,7 @@ async function rosterScenario(members: number, pages: number, failPercent = 0) {
     // Each object's DO-usage row for this operation, written now rather than by its 15 s timer
     await flushUsage([home.id, ...pageIds]);
   });
+  await holdTimers(home.id, 15_000);
   // Durable convergence: Home's alarm rounds (its clock moved past each retry) until no page is behind, counted
   const pushedMoved = moved;
   let rounds = 0;
