@@ -189,6 +189,14 @@ export async function startDevHost({ release, state, port = 8790, artifacts, sig
       catch { throw Error(`Local readiness returned HTTP ${ready.status} without JSON: ${text.slice(0, 200)}`); }
       if (!ready.ok || readiness.creation?.available !== true || readiness.build?.sourceCommit !== release ||
           readiness.build?.compositionId !== manifest.composition.id) throw Error('The local host did not advertise the verified release and open creation readiness.');
+      // The release's OS images, from this checkout's image package, once per state directory (a
+      // filled host answers at once): a Desktop on this host then names the host's copy
+      stage = 'shared OS image fill';
+      const { fillHostImages } = await import('./fill-shared-images.mjs');
+      const filled = await fillHostImages(serviceOrigin, { fetch: (url, init) => fetch(url, { ...init, dispatcher: local }), log: message => console.log(message) })
+        .catch(error => ({ error }));
+      if (filled.error) console.warn(`Warning: could not fill the local host's OS images (${filled.error.message}); Desktop pages need a device with @chronolog/wasm-os-nixpkgs until it is filled (node scripts/fill-shared-images.mjs ${serviceOrigin} with the local network preload).`);
+      else if (filled.missing.length > 0) console.warn(`Warning: this checkout's OS image is not the release's (${filled.missing.join(', ')}); Desktop pages need a device with the release's @chronolog/wasm-os-nixpkgs.`);
     } finally { await local.close(); }
     await writeFile(preload, localNetworkSource({ port, cert, undiciUrl: pathToFileURL(require.resolve('undici')).href }), { mode: 0o600 });
     const loginUrl = serviceOrigin + '/auth/test#token=' + token;

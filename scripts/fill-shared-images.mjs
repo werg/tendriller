@@ -1,10 +1,14 @@
 #!/usr/bin/env node
-// Fill a deployed host's shared OS image store (docs/design/SHARED_OS_IMAGE.md): for each image
-// root this release admits, send the nodes the host still lacks, parent before child, until it
-// holds the root whole. Idempotent: a host that holds an image answers `complete` at once, and a
-// node it holds is never sent again.
+// Fill a host's shared OS image store (docs/design/SHARED_OS_IMAGE.md): for each image root the
+// host's release admits and it does not hold whole, send the nodes it still lacks, parent before
+// child, from this checkout's installed image. Idempotent and cheap when nothing is lacking: it asks
+// the host first and hashes the image only when a root is missing. Runs after each deploy, and on
+// local hosts (dev, dev:host, the bench and the Desktop e2e), so no Desktop finds its host empty.
 //
-//   node scripts/fill-shared-images.mjs https://staging.tendriller.dev
+//   node scripts/fill-shared-images.mjs <service-url> [--best-effort]
+//
+// A root the host admits that this checkout cannot provide fails the run, unless --best-effort
+// (local hosts: a release other than the checkout's).
 import { encodeCasNode } from '@chronolog/peer-session/kernel';
 import { OS_IMAGE_PROFILES, osImage } from './lib/os-images.mjs';
 
@@ -48,14 +52,45 @@ export async function fillSharedImage(service, cas, root, { fetch: fetcher = glo
   return sent;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
-  const service = process.argv[2];
-  if (!/^https?:\/\//u.test(service ?? '')) throw new Error('usage: node scripts/fill-shared-images.mjs <service-url>');
-  for (const exceptions of OS_IMAGE_PROFILES) {
+/**
+ * Fill every image root `service` admits and lacks from this checkout's image. Returns the roots
+ * filled (with the nodes sent), those already whole, and those this checkout cannot provide.
+ */
+export async function fillHostImages(service, { fetch: fetcher = globalThis.fetch, log = () => {} } = {}) {
+  const base = service.replace(/\/+$/u, '');
+  const listed = await fetcher(`${base}/_tendril/shared/roots`);
+  if (!listed.ok) {
+    await listed.body?.cancel();
+    log(`The host lists no shared images (HTTP ${listed.status}): nothing to fill`);
+    return { filled: [], complete: [], missing: [] };
+  }
+  const { images = [] } = await listed.json();
+  const complete = [], lacking = [];
+  for (const root of images) {
+    const status = await (await fetcher(`${base}/_tendril/shared/roots/${root}`)).json();
+    (status.state === 'complete' ? complete : lacking).push(root);
+  }
+  const filled = [];
+  for (const exceptions of lacking.length > 0 ? OS_IMAGE_PROFILES : []) {
+    if (filled.length === lacking.length) break;
     const image = await osImage({ exceptions });
-    if (image === null) { console.log('No OS image installed: nothing to fill'); break; }
+    if (image === null) { log('No OS image (@chronolog/wasm-os-nixpkgs) is installed here'); break; }
     const root = image.ref.slice('cas:sha256-'.length);
-    const sent = await fillSharedImage(service, image.cas, root, { log: console.log });
-    console.log(`${root} (${exceptions ?? 'base'}): complete, ${sent} nodes sent`);
+    if (!lacking.includes(root)) continue;
+    log(`${root} (${exceptions ?? 'base'}): filling`);
+    filled.push({ root, sent: await fillSharedImage(base, image.cas, root, { fetch: fetcher, log }) });
+  }
+  return { filled, complete, missing: lacking.filter(root => !filled.some(f => f.root === root)) };
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  const [service, ...flags] = process.argv.slice(2);
+  if (!/^https?:\/\//u.test(service ?? '') || flags.some(f => f !== '--best-effort')) throw new Error('usage: node scripts/fill-shared-images.mjs <service-url> [--best-effort]');
+  const result = await fillHostImages(service, { log: console.log });
+  for (const { root, sent } of result.filled) console.log(`${root}: complete, ${sent} nodes sent`);
+  for (const root of result.complete) console.log(`${root}: already complete`);
+  if (result.missing.length > 0) {
+    console.error(`This checkout cannot provide the host's image roots ${result.missing.join(', ')} (another release's image?)`);
+    if (!flags.includes('--best-effort')) process.exitCode = 1;
   }
 }

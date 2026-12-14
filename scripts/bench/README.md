@@ -359,12 +359,14 @@ copy of the frozen `window.tendril` with that one method wrapped); the links' fa
 through the tab's port stayed 0 even when links delivered every write, so they are recorded but
 not used.
 
-`npm run bench:desktop-create` (`desktop-create.mjs`) creates Desktop pages one after another
-on a fresh isolated host, as a workspace agent does (`setup new`, `init`, `deploy`), and records
-what each creation sent the host: requests, request bytes, and the part that went to the shared OS
-image (`shared-images`, docs/design/SHARED_OS_IMAGE.md). The first page on a fresh host sends the
-release's image once; every later page should send only its own nodes (`--max-page-bytes N` fails
-the run otherwise).
+`npm run bench:desktop-create` (`desktop-create.mjs`) fills a fresh isolated host with the
+release's OS images as a deploy does (`scripts/fill-shared-images.mjs`, recorded as `fill`), then
+creates Desktop pages one after another, as a workspace agent does (`setup new`, `init`, `deploy`),
+from a workspace without the image package, and records what each creation sent the host:
+requests, request bytes, and the part that went to the shared OS image routes
+(docs/design/SHARED_OS_IMAGE.md). No page should send any of the image (`--max-page-bytes N` fails
+the run when a page after the first sends more than N bytes). `prepareWorld` fills the host
+whenever a page uses the desktop template, so `bench:desktop-os` gets a filled host too.
 
 `npm run bench:desktop-os` (`desktop-os.mjs`) publishes the desktop template in the same kind of
 world (created `--access write`, as the desktop e2e does: the owner claims it and the creating
