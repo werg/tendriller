@@ -3,11 +3,20 @@
 // operations (he sees her windows, her file, her cells' results) but runs none of her programs and
 // holds none of her processes' checkpoints. Opening the notebook shows Ada's outputs from its saved
 // document, still without the kernel. Running a cell is what loads the kernel on Bob's device.
-// Counters come from the page worker (lazy-counters.mjs): guest programs instantiated, content
-// received, and which of the given checkpoint roots this device stores.
+// Counters come from the page worker (shared/helpers/lazy-counters.mjs): guest programs
+// instantiated, content fetched and received, and which of the given checkpoint roots this device
+// stores. Each stage is held to the Desktop notebook row of the budget table (lazy-budgets.mjs).
 // Wired into desktop-wm-e2e.test.mjs as checkLazy(owner, visitor, {launch}).
 import assert from 'node:assert/strict';
 import { expect } from '@playwright/test';
+import { LAZY_BUDGETS, overBudget, spent } from '../lazy-budgets.mjs';
+
+const row = LAZY_BUDGETS.find(r => r.template === 'desktop' && r.app === 'notebook');
+const within = (stage, from, to) => {
+  const used = spent(from, to);
+  console.log(`DESKTOP_LAZY ${stage}`, JSON.stringify(used));
+  assert.equal(overBudget(used, row[stage]), null, `the Desktop notebook ${stage} stays within its budget`);
+};
 
 export async function checkLazy(a, b, { launch }) {
   await a.evaluate(key => window.fixtureAdmit(key), await b.evaluate(() => window.fixtureKey));
@@ -53,8 +62,7 @@ export async function checkLazy(a, b, { launch }) {
   const checkpoints = procs.map(p => p.checkpointRoot).filter(Boolean);
   assert.ok(checkpoints.length >= 2, 'the shell and the kernel are folded as processes');
   const folded = await counters(b, checkpoints);
-  console.log('DESKTOP_LAZY background', JSON.stringify({ before, folded, processes: procs.length }));
-  assert.equal(folded.guests - before.guests, 0, 'a visitor with no window open runs no guest program');
+  within('background', before, folded);
   assert.deepEqual(folded.held, [], 'a visitor with no window open holds no process checkpoint');
 
   // Bob opens the notebook: Ada's outputs, from the saved document, and still no kernel.
@@ -64,16 +72,15 @@ export async function checkLazy(a, b, { launch }) {
   const kernel = procs.find(p => p.pid.startsWith('nb-'));
   assert.ok(kernel?.checkpointRoot, "Ada's kernel is folded as a process");
   const opened = await counters(b, checkpoints);
-  console.log('DESKTOP_LAZY opened', JSON.stringify(opened));
-  assert.equal(opened.guests - before.guests, 0, 'opening the notebook runs no kernel');
+  within('open', folded, opened);
   assert.deepEqual(opened.held, [], 'opening the notebook loads no kernel checkpoint');
 
   // Bob runs a cell: now his device loads the kernel and runs it, on Ada's kernel state.
   await run(notebook(b), 'walk-setup');
   await expect(cell(notebook(b), 'walk-setup').locator('.prompt')).toHaveText('[3]:', { timeout: 120_000 });
   const acted = await counters(b, [kernel.checkpointRoot]);
-  console.log('DESKTOP_LAZY acted', JSON.stringify(acted));
-  assert.ok(acted.guests > before.guests, 'running a cell runs the kernel here');
+  within('interact', opened, acted);
+  assert.ok(acted.instantiations > before.instantiations, 'running a cell runs the kernel here');
   assert.deepEqual(acted.held, [kernel.checkpointRoot], "running a cell loads the kernel state Ada left");
   // Both devices end on the same kernel and the same outputs.
   await expect(cell(notebook(a), 'walk-setup').locator('.prompt')).toHaveText('[3]:', { timeout: 45_000 });

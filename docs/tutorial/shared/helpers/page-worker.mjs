@@ -29,6 +29,7 @@ import { mark, span } from '@tendriller/core/timeline';
 import { browserProfileId } from './browser-profile.mjs';
 import { pageApiBase } from './page-api.mjs';
 import { localSandboxExtensions } from './local-sandbox.mjs';
+import { countingFetch, lazyCounters } from './lazy-counters.mjs';
 import { fetchBootJsonOnce, fetchBootResponse, startPageLookup, pageRequestUrl, pageRequestCache } from './boot-fetch.mjs';
 
 // A Worker the page runtime started from the document (runtime/src/prestart.ts) gets the WASM
@@ -151,9 +152,11 @@ export function servePageWorker({
             quickJsWasmPromise ??= span('worker:quickjs-compile', () => compileWasm(quickJsWasmUrl));
             const builtins = workerBuiltins();
             const sandbox = new QuickJsSandbox({ wasmModule: await quickJsWasmPromise, builtins });
+            // Counted, so `lazy.counters` can tell what this device fetched
+            const logFetch = countingFetch((url, init) => fetch(pageRequestUrl(base,url,init?.method), { ...init, cache: pageRequestCache(base, url, init?.method) }));
             const opened = await span('worker:log-open', () => openLogPage({
               base, pageInfo, prefetch,
-              fetch: (url, init) => fetch(pageRequestUrl(base,url,init?.method), { ...init, cache: pageRequestCache(base, url, init?.method) }),
+              fetch: logFetch,
               store,
               imports: definition?.imports ?? imports,
               topics: definition?.topics ?? topics,
@@ -191,7 +194,9 @@ export function servePageWorker({
             // Links the tab holds beside the mesh's own (a call's participants), and the ICE policy
             const rtc = logPeerExtensions(opened.app, { ice: opened.ice });
             const local = localSandbox ? localSandboxExtensions({ app: opened.app, names: opened.names }) : null;
-            const owned = { methods: { ...page.methods, ...forks.methods, ...releases.methods, ...branches.methods, ...rtc.methods, ...loading.methods, ...(local?.methods ?? {}) }, access: { ...page.access, ...forks.access, ...releases.access, ...branches.access, ...rtc.access, ...loading.access, ...(local?.access ?? {}) },
+            // What this device ran and fetched (`lazy.counters`): every page stays lazy, and shows it
+            const lazy = lazyCounters(opened.app, { fetch: logFetch });
+            const owned = { methods: { ...page.methods, ...forks.methods, ...releases.methods, ...branches.methods, ...rtc.methods, ...loading.methods, ...lazy.methods, ...(local?.methods ?? {}) }, access: { ...page.access, ...forks.access, ...releases.access, ...branches.access, ...rtc.access, ...loading.access, ...lazy.access, ...(local?.access ?? {}) },
               subscribe: emit => { const stopPage = page.subscribe(emit), stopRtc = rtc.subscribe(emit), stopLoading = loading.subscribe(emit); return () => { stopPage(); stopRtc(); stopLoading(); }; } };
             // A template's own owner methods (Home's recovery), beside the page's
             const more = extra ? extra({ app: opened.app, identity: opened.identity, base: pageApiBase(configuration), configuration, sandbox, builtins }) : null;
