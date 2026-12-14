@@ -1,0 +1,11 @@
+{
+  "note": "What production runs. Update `deployed` with each production deploy. A deploy that keeps production's storage revision must open the pages it wrote (scripts/test/production-log-compat.test.mjs); one that starts a new revision records the owner decision under `freshStarts`.",
+  "deployed": {
+    "tendriller": "e4c8e7bfd0d68136bc78335b63d978254dcafcd0",
+    "chronolog": "bdf636bb",
+    "fixtureMaker": "scripts/fixtures/make-bdf636bb-page-log.mjs"
+  },
+  "freshStarts": {
+    "22": "2026-12-14, owner decision: production held seven pages and two accounts, so revision 22 starts fresh on Chronolog main instead of carrying them over. Owners create their pages again (docs/OPERATIONS.md, storage revision cutover)."
+  }
+}

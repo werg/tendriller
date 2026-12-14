@@ -38,6 +38,20 @@ jobs:
       - name: Identify required storage schema
         id: storage
         run: echo "revision=$(node scripts/storage-schema.mjs)" >> "$GITHUB_OUTPUT"
+      # The production gate (scripts/test/production-log-compat.test.mjs) reads production's storage
+      # revision and its Chronolog tarball from the commit production runs
+      - name: Identify the commit production runs
+        id: production
+        run: echo "commit=$(node -p "require('./scripts/compat/production.json').deployed.tendriller")" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.production.outputs.commit }}
+          path: .compat/production
+          persist-credentials: false
+          sparse-checkout: |
+            server/src/db.ts
+            test/artifacts
+          sparse-checkout-cone-mode: false
       - run: npm run check
 
   browser:
