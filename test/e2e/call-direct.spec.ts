@@ -8,7 +8,7 @@
 //   signal request (`relaySignalFrame`, `readSignals`) from either device; the host serves none.
 import { test, expect, type Page } from '@playwright/test';
 import { cp } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { createAgentWorkspace } from './agent-workspace';
 import { claim, OWNER, OWNER_TOKEN, SERVICE, signInFixture } from './local-helpers';
 
@@ -59,8 +59,9 @@ test('two devices in a call connect directly and show each other\'s video, not t
 
     // Each sees the other's camera over the direct link: a playing video, and no relay label
     for (const tab of tabs) {
-      await expect.poll(() => remoteTile(tab), { timeout: 90_000, intervals: [500] })
-        .toMatchObject({ width: expect.any(Number), liveVideo: 1 });
+      // (a track unmutes before its first frame is decoded: playing means a frame has a width)
+      await expect.poll(async () => { const tile = await remoteTile(tab); return tile && tile.width > 0 ? tile.liveVideo : 0; },
+        { timeout: 90_000, intervals: [500] }).toBe(1);
       const tile = await remoteTile(tab);
       expect(tile?.label).not.toContain('Relay (no video)');
       expect(tile?.width).toBeGreaterThan(0);
