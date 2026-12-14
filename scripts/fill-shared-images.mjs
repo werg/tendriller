@@ -26,6 +26,9 @@ export function encodeSharedFrames(nodes) {
   return out;
 }
 
+/** Node bytes per fill call, framing included: well under the host's 64 MiB a call. */
+export const FILL_BYTES = 32 * 1024 * 1024;
+
 /** Send `cas`'s nodes of `root` to `service` until it holds the root whole; returns the nodes sent. */
 export async function fillSharedImage(service, cas, root, { fetch: fetcher = globalThis.fetch, log = () => {} } = {}) {
   const url = `${service.replace(/\/+$/u, '')}/_tendril/shared/roots/${root}`;
@@ -39,11 +42,18 @@ export async function fillSharedImage(service, cas, root, { fetch: fetcher = glo
   let sent = 0;
   for (let rounds = 0; answer.state !== 'complete'; rounds++) {
     if (rounds > 100_000) throw new Error(`SHARED_IMAGE_STALLED:${root}`);
+    // The host takes at most 64 MiB a call: send at most FILL_BYTES of nodes; what is not sent
+    // stays missing and the next answer asks for it again
     const nodes = [];
+    let bytes = 0;
     for (const hash of answer.missing) {
       const node = await cas.get(hash, 'public');
       if (node === null) throw new Error(`SHARED_IMAGE_NODE_MISSING:${hash}`);
-      nodes.push({ hash, bytes: encodeCasNode(node.bytes, node.links) });
+      const encoded = encodeCasNode(node.bytes, node.links);
+      if (nodes.length > 0 && bytes + encoded.byteLength > FILL_BYTES) break;
+      if (encoded.byteLength > FILL_BYTES) throw new Error(`SHARED_IMAGE_NODE_TOO_LARGE:${hash}:${encoded.byteLength}`);
+      nodes.push({ hash, bytes: encoded });
+      bytes += encoded.byteLength + 36;
     }
     answer = await send(nodes);
     sent += nodes.length;
