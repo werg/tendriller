@@ -14,8 +14,9 @@ test('the frame is named after the app, then the document title when it adds som
   assert.equal(frameTitle('Draw', 'x'.repeat(300)).length, 'Draw: '.length + 100, 'a long title is cut');
 });
 
-test('the frame passes the app name in and renames itself on a label message', () => {
+test('the frame passes the app name in and takes its accessible name from a label message', () => {
   const source = readFileSync(new URL('../../docs/tutorial/templates/desktop/app-frame.mjs', import.meta.url), 'utf8');
   assert.match(source, /theme: theme\(\), title: app\.title \}\)/);
-  assert.match(source, /data\.type === 'label'\) frame\.title = frameTitle\(app\.title, data\.title\)/);
+  assert.match(source, /data\.type === 'label'\) frame\.setAttribute\('aria-label', frameTitle\(app\.title, data\.title\)\)/);
+  assert.doesNotMatch(source, /frame\.title = frameTitle/, 'the title attribute stays the app name that frames are found by');
 });
