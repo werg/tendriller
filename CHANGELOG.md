@@ -9,6 +9,13 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
 
 ## Unreleased
 
+- **Breaking: access mode is stored, never inferred.** An account that chose a Personal Home before
+  access modes existed no longer gets Home access by a lookup on every sign-in. Migration
+  `0035_access_mode_backfill` records `unified` for those accounts once. Naming a Personal Home
+  without having chosen a mode records it too. Apply the migration before deploying.
+- **Breaking: an ICE policy answer must carry `expiresAtMs`.** Every host has sent it; an answer
+  without one is now `ICE_POLICY_INVALID` instead of standing ten minutes.
+
 - **Breaking: agents see commands as they happen.** `tendril events`, `tendril watch --events` and
   MCP `read_application_events` deliver a command as soon as the page folds it (`final: false`)
   instead of after finality (a window of minutes). Each comes once: the cursor (`contract/history-events.mjs`,

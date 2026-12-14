@@ -8,8 +8,6 @@
 export const ICE_REFRESH_MARGIN_MS = 5 * 60_000;
 /** After a failed fetch, dials use the fallback this long before the host is asked again. */
 export const ICE_RETRY_MS = 15_000;
-/** An answer without `expiresAtMs` (an older host) stands this long. */
-const DEFAULT_ANSWER_MS = 10 * 60_000;
 
 const ICE_UNAVAILABLE = 'ICE_POLICY_UNAVAILABLE';
 
@@ -29,7 +27,9 @@ export function parseIceAnswer(body, now = Date.now()) {
     if (typeof server.credential === 'string') entry.credential = server.credential;
     return entry;
   });
-  const expiresAtMs = Number.isSafeInteger(body.expiresAtMs) ? body.expiresAtMs : now + DEFAULT_ANSWER_MS;
+  if (!Number.isSafeInteger(body.expiresAtMs))
+    throw Object.assign(Error('The ICE policy answer has no expiresAtMs'), { code: 'ICE_POLICY_INVALID' });
+  const expiresAtMs = body.expiresAtMs;
   return Object.freeze({
     configuration: Object.freeze({ iceServers }),
     turn: body.turnEnabled === true && iceServers.some(hasCredentials),

@@ -1,10 +1,11 @@
 import { env } from "cloudflare:workers";
-import { describe, expect, it } from "vitest";
+import { describe, expect, inject, it } from "vitest";
 import type { Env } from "../src/env";
 import { route } from "../src/router";
 import { authFormAction, hashPassword, pageSessionCookieHeader, readPageSessionCookie, renderAuthControls, verifyPassword } from "../src/accounts/local-auth";
 import { pageUrl } from "../src/urls";
 import { createOwnerPage } from "../src/owner-pages";
+import { setHomeTendril } from "../src/home-tendrils";
 
 const postForm = (url: string, body: Record<string, string>, target: Env, headers?: Record<string, string>) =>
   route(new Request(url, {
@@ -58,7 +59,7 @@ describe("local dev and self-hosted password sign-in", () => {
     expect(await (await get("/dashboard/pages")).text()).toContain("Set up Personal Home");
   });
 
-  it("does not show access setup to an existing Personal Home account with no saved access preference", async () => {
+  it("gives Home access to an account that chose a Personal Home before access modes existed, by its stored mode only", async () => {
     const origin = "http://localhost:8787";
     const local: Env = { ...env, PUBLIC_BASE: origin, LOCAL_DEV_AUTH: "1" };
     const email = "legacy-home@localhost";
@@ -69,6 +70,7 @@ describe("local dev and self-hosted password sign-in", () => {
     const visit = (path: string, nav = false) => route(new Request(new URL(path, origin), {
       headers: {Cookie:cookie, ...(nav && {"Sec-Fetch-Mode":"navigate","Sec-Fetch-Dest":"document"})},
     }), local);
+    const mode = (id: string) => env.ACCOUNTS.prepare("SELECT access_mode FROM accounts WHERE id=?").bind(id).first("access_mode");
     const account = await env.ACCOUNTS.prepare("SELECT id, access_mode FROM accounts WHERE email=?").bind(email)
       .first<{id:string;access_mode:string|null}>();
     expect(account?.access_mode).toBeNull();
@@ -76,15 +78,39 @@ describe("local dev and self-hosted password sign-in", () => {
       createOwnerPage(local, account!.id, {name:"Existing Personal Home"}),
       createOwnerPage(local, account!.id, {name:"Requested Tendril"}),
     ]);
+    // A Home row written before access_mode existed: the Worker no longer infers the mode from it
     await env.ACCOUNTS.prepare("INSERT INTO home_tendrils (scope_kind, scope_id, tendril_id, set_by_account, updated_at) VALUES ('account', ?, ?, ?, ?)")
       .bind(account!.id, home.id, account!.id, Date.now()).run();
     const target = new URL(page.open_url!).pathname + new URL(page.open_url!).search;
+    expect((await signIn(target)).headers.get("Location")).toBe("/dashboard/access?next="+encodeURIComponent(target));
+    // The 0035 backfill records it once
+    const backfill = inject("d1Migrations").find(m => m.name.startsWith("0035_"))!;
+    for (const query of backfill.queries) await env.ACCOUNTS.prepare(query).run();
+    expect(await mode(account!.id)).toBe("unified");
     expect((await signIn(target)).headers.get("Location")).toBe(target);
     expect((await visit(target, true)).headers.get("Location")).toContain("/_tendril/auth/session?code=");
     expect((await visit("/dashboard/access?next="+encodeURIComponent(target))).headers.get("Location")).toBe(target);
-    expect((await env.ACCOUNTS.prepare("SELECT access_mode FROM accounts WHERE id=?").bind(account!.id).first("access_mode"))).toBeNull();
     await env.ACCOUNTS.prepare("UPDATE accounts SET access_mode='setting-up' WHERE id=?").bind(account!.id).run();
     expect((await signIn(target)).headers.get("Location")).toBe("/dashboard/access?next="+encodeURIComponent(target));
+    // The backfill leaves a chosen mode and an account without a Home alone
+    for (const query of backfill.queries) await env.ACCOUNTS.prepare(query).run();
+    expect(await mode(account!.id)).toBe("setting-up");
+  });
+
+  it("records Home access when an account without an access mode names its Personal Home", async () => {
+    const local: Env = { ...env, PUBLIC_BASE: "http://localhost:8787", LOCAL_DEV_AUTH: "1" };
+    await postForm("http://localhost:8787/auth/local", {email: "names-home@localhost", return_to: "/dashboard"}, local);
+    const id = (await env.ACCOUNTS.prepare("SELECT id FROM accounts WHERE email=?").bind("names-home@localhost").first<string>("id"))!;
+    const other = await postForm("http://localhost:8787/auth/local", {email: "chose-separate@localhost", return_to: "/dashboard"}, local)
+      .then(() => env.ACCOUNTS.prepare("SELECT id FROM accounts WHERE email=?").bind("chose-separate@localhost").first<string>("id"));
+    await env.ACCOUNTS.prepare("UPDATE accounts SET access_mode='separate' WHERE id=?").bind(other).run();
+    const mode = (account: string) => env.ACCOUNTS.prepare("SELECT access_mode FROM accounts WHERE id=?").bind(account).first("access_mode");
+    const home = await createOwnerPage(local, id, {name:"Personal Home"});
+    expect(await mode(id)).toBeNull();
+    await setHomeTendril(local, { accountId: id, agentId: null, pageId: home.id });
+    expect(await mode(id)).toBe("unified");
+    await setHomeTendril(local, { accountId: other!, agentId: null, pageId: (await createOwnerPage(local, other!, {name:"Home"})).id });
+    expect(await mode(other!)).toBe("separate");
   });
 
   it("allows no-password local dev sign-in on localhost and fails closed on non-loopback origins", async () => {

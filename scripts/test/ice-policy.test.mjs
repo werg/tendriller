@@ -77,13 +77,14 @@ test('an answer is checked field by field: only STUN and TURN servers, and a bou
   assert.throws(() => parseIceAnswer({ iceServers: 'stun:x' }), { code: 'ICE_POLICY_INVALID' });
   assert.throws(() => parseIceAnswer({ iceServers: [{ urls: 'https://evil.test' }] }), { code: 'ICE_POLICY_INVALID' });
   assert.throws(() => parseIceAnswer({ iceServers: Array.from({ length: 17 }, () => STUN) }), { code: 'ICE_POLICY_INVALID' });
-  const answer = parseIceAnswer({ iceServers: [{ ...turn(1), extra: 'dropped' }], turnEnabled: true }, 5);
+  assert.throws(() => parseIceAnswer({ iceServers: [STUN], turnEnabled: false }), { code: 'ICE_POLICY_INVALID' }, 'an answer must say when it lapses');
+  const answer = parseIceAnswer({ iceServers: [{ ...turn(1), extra: 'dropped' }], turnEnabled: true, expiresAtMs: 600_005 }, 5);
   assert.deepEqual(answer.configuration, { iceServers: [turn(1)] });
   assert.equal(answer.turn, true);
   assert.equal(answer.sfuAvailable, false);
-  assert.equal(answer.expiresAtMs, 5 + 10 * 60_000, 'an answer without expiresAtMs stands ten minutes');
+  assert.equal(answer.expiresAtMs, 600_005);
   // turnEnabled without credentials is not TURN
-  assert.equal(parseIceAnswer({ iceServers: [STUN], turnEnabled: true }).turn, false);
+  assert.equal(parseIceAnswer({ iceServers: [STUN], turnEnabled: true, expiresAtMs: 1 }).turn, false);
 });
 
 test('an invalid answer counts as a failed fetch: no TURN and a reason', async () => {
@@ -94,7 +95,7 @@ test('an invalid answer counts as a failed fetch: no TURN and a reason', async (
 
 test('the page session serves the ICE policy to its tab and pushes each change', async () => {
   let ok = true;
-  const policy = createIcePolicy({ fetchIce: async () => { if (!ok) throw Error('offline'); return { iceServers: [STUN], sfuAvailable: true }; } });
+  const policy = createIcePolicy({ fetchIce: async () => { if (!ok) throw Error('offline'); return { iceServers: [STUN], sfuAvailable: true, expiresAtMs: Date.now() + 3_600_000 }; } });
   const app = { peers: { connect: async () => ({}) } };
   const extensions = logPeerExtensions(app, { ice: policy });
   const pushed = [];
@@ -110,7 +111,7 @@ test('a held link lasts until its last hold is released; a failed hold leaves no
   const signals = [];
   let refuse = false;
   const app = { peers: { connect: async (peer, { signal }) => { if (refuse) throw Object.assign(Error('LOG_RTC_NOT_A_MEMBER'), { code: 'LOG_RTC_NOT_A_MEMBER' }); signals.push(signal); return {}; } } };
-  const extensions = logPeerExtensions(app, { ice: createIcePolicy({ fetchIce: async () => ({ iceServers: [] }) }) });
+  const extensions = logPeerExtensions(app, { ice: createIcePolicy({ fetchIce: async () => ({ iceServers: [], expiresAtMs: Date.now() + 3_600_000 }) }) });
   const peer = 'ab'.repeat(32);
   await extensions.methods['peers.connect'](peer);
   await extensions.methods['peers.connect'](peer);
