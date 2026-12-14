@@ -7,7 +7,7 @@ import { simulationProfile } from '@tendriller/kit/helpers/simulation-runtime';
 import { unpackAsset } from './app-assets.mjs';
 import { announce, badge, button, openDialog, toast } from './desktop-design.mjs';
 import { simulations } from './simulation-catalog.mjs';
-import { recordMatch, simTape } from './sim-tape.mjs';
+import { adoptRecording, recordMatch, simTape } from './sim-tape.mjs';
 import {
   MAX_RECORDING_BYTES, RECORDINGS_DIR, readRecording, recordingClock, recordingTitle, workerPlayback,
 } from './sim-recording.mjs';
@@ -167,7 +167,7 @@ export function openRecordingPlayer({ os, app, recording, takeOver = null }) {
   }
   async function take() {
     // A match is taken over at a sealed segment boundary: the newest at or before this moment
-    const tick = Math.max(recording.base.tick, Math.floor(shown / S) * S);
+    const tick = Math.max(recording.base.tick + S, Math.floor(shown / S) * S);
     if (playing) toggle();
     takeBtn.disabled = true;
     try {
@@ -208,10 +208,11 @@ export function openRecordingPlayer({ os, app, recording, takeOver = null }) {
 
 /**
  * The "Save recording" and "Recordings" buttons for a simulation window. `current()` is the
- * window now; `fork(tick)` takes over the window's match at a sealed tick; `canWrite()`,
- * `people()` the players' names, `savedBy()` this visitor's name.
+ * window now; `fork(tick)` takes over the window's match at a sealed tick; `adopt(origin)` opens a
+ * new match from a recording (the window manager's `recording` input); `canWrite()`, `people()`
+ * the players' names, `savedBy()` this visitor's name.
  */
-export function recordingButtons({ os, app, current, fork, canWrite, people = () => [], savedBy = () => 'Someone' }) {
+export function recordingButtons({ os, app, current, fork, adopt = null, canWrite, people = () => [], savedBy = () => 'Someone' }) {
   const save = button('Save recording', { size: 'sm', title: 'Save this match so far, so anyone can play it back and take it over' });
   const list = button('Recordings', { size: 'sm', title: 'Play saved matches back' });
   save.addEventListener('click', async () => {
@@ -225,8 +226,13 @@ export function recordingButtons({ os, app, current, fork, canWrite, people = ()
     } catch (error) { toast(error.message, { tone: 'warn' }); }
     finally { save.disabled = !canWrite(); }
   });
-  // Taking over continues the window's own match, so it is offered for recordings of this window
-  const takeOverFor = recording => (canWrite() && recording.windowId === current().id ? tick => fork(tick) : null);
+  // Taking over a recording of this window forks its match; any other recording's match continues
+  // in a new window from the recording's own inputs, staged on the drive
+  const takeOverFor = recording => {
+    if (!canWrite()) return null;
+    if (recording.windowId === current().id) return tick => fork(tick);
+    return adopt && (async tick => adopt(await adoptRecording({ os, profile: profiles[app.id], recording, tick })));
+  };
   list.addEventListener('click', async () => {
     const files = await listRecordings(os, app.id);
     const items = doc => {

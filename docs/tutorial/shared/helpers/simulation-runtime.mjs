@@ -500,6 +500,33 @@ export function simulationLedger(profiles, sha256) {
   }
 
   /**
+   * Where taking over a recording (sim-recording.mjs) starts, when its match's window is closed:
+   * like a fork's origin, `{ snap, from, to, parts }`, with tape files the taker staged from the
+   * recording's inputs. Readers check every tape file against its digest and the snapshot against
+   * its state; the new match continues the recording as saved, and says it came from one.
+   */
+  function adopt(app, a) {
+    const p = profiles[app];
+    if (!p) return fail('wm:sim_missing');
+    const { snap = null, from, to, parts } = a ?? {};
+    if (!int(from) || from < 0 || !int(to) || to <= from || to * p.segment > p.limit || !Array.isArray(parts) ||
+        !parts.length || parts.length > TAPE_MAX) return fail('wm:sim_invalid');
+    let at = from;
+    for (const part of parts) {
+      if (!part || part.from !== at || !int(part.to) || part.to <= part.from || part.to > to || !validPoint(part)) return fail('wm:sim_invalid');
+      at = part.to;
+    }
+    if (at !== to) return fail('wm:sim_invalid');
+    if (snap === null ? from !== 0 : (!validPoint(snap) || snap.tick !== from * p.segment || !HEX_RE.test(snap.state ?? '') ||
+        !int(snap.length) || snap.length < 1 || snap.length > 33554432 || typeof snap.gzip !== 'boolean')) return fail('wm:sim_invalid');
+    return { ok: true, origin: {
+      snap: snap && { tick: snap.tick, state: snap.state, file: snap.file, size: snap.size, length: snap.length, digest: snap.digest, gzip: snap.gzip },
+      parts: parts.map(({ from: f, to: t, file, size, digest }) => ({ from: f, to: t, file, size, digest })),
+      from, to, recorded: true,
+    } };
+  }
+
+  /**
    * Claim or release a seat; a stale holder's seat is free. Without `join`, `ready` sets the
    * holder's own ready flag: no epoch, since it changes no claim, and only the holder may.
    */
@@ -528,5 +555,5 @@ export function simulationLedger(profiles, sha256) {
     return { ok: true, w: { ...w, seats, epoch: w.epoch + 1 } };
   }
 
-  return { tapeText, open, input, tape, snapshot, fork, seat, stale, validRuns };
+  return { tapeText, open, input, tape, snapshot, fork, adopt, seat, stale, validRuns };
 }

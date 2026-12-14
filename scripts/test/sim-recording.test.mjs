@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
 import { test } from 'node:test';
 import { encodeRuns, ledgerProfile, namedInputs, simulationLedger, simulationProfile } from '../../docs/tutorial/shared/helpers/simulation-runtime.mjs';
-import { recordMatch, sealedFinals } from '../../docs/tutorial/templates/desktop/sim-tape.mjs';
+import { adoptRecording, recordMatch, sealedFinals } from '../../docs/tutorial/templates/desktop/sim-tape.mjs';
 import { createEngine } from '../../docs/tutorial/templates/desktop/life-engine.mjs';
 import { simulations } from '../../docs/tutorial/templates/desktop/simulation-catalog.mjs';
 import {
@@ -217,4 +217,42 @@ test('a match saved from the log (inline segments, a compacted tape file, the pl
   const shorter = await recordMatch({ os, app, profile, win: split, savedBy: 'Ada', savedAtMs: 1 });
   assert.equal(shorter.until, 3 * S, 'the recording stops where the replicas disagree');
   assert.deepEqual(shorter.finals.map(([t]) => t), [S, 2 * S], 'a disputed digest is not kept');
+});
+
+test('a recording whose window is closed is taken over: its inputs are staged as a tape, and the new match starts where the recording was', async () => {
+  const match = await originalMatch(5);
+  const sha = text => createHash('sha256').update(text).digest('hex');
+  const ledger = simulationLedger({ life: ledgerProfile(spec) }, sha);
+  const drive = new Map();
+  const os = {
+    file: path => ({ readBytes: async () => drive.get(path) ?? null }),
+    async writeFiles(entries) { for (const e of entries) { assert.equal(drive.has(e.path), false, 'staged files are new'); drive.set(e.path, e.bytes); } },
+  };
+  for (const [base, point] of [[fresh, null], [{ tick: S, digest: match.digestAt(S), point: pointOf('snap-4') }, pointOf('snap-4')]]) {
+    const recording = stored(captureRecording({ app, profile, windowId: 'gui-closed', base, segments: match.sealed, until: 5 * S, finals: match.finals, savedBy: 'Ada', savedAtMs: 1 }));
+    await assert.rejects(adoptRecording({ os, profile, recording, tick: base.tick }), /Play a little further/u);
+    const origin = await adoptRecording({ os, profile, recording, tick: 4 * S });
+    const r = ledger.adopt('life', JSON.parse(JSON.stringify(origin)));
+    assert.equal(r.ok, true, r.code);
+    assert.equal(r.origin.recorded, true, 'the new match says it came from a recording');
+    const win = { id: 'gui-new', appName: 'life', seats: [null, null, null, null], sim: ledger.open('life', r.origin) };
+    assert.equal(win.sim.start, 4, 'the new match starts at the moment taken over');
+    // Anyone joining rebuilds it from the same inputs: the frames are the recording's
+    const again = stored(await recordMatch({ os, app, profile, win, savedBy: 'Bo', savedAtMs: 2 }));
+    assert.deepEqual([again.base.tick, again.until], [base.tick, 4 * S]);
+    const playback = createPlayback({ profile, engine: await engineOf(), recording: again, ...(point && { state: match.states.get(S) }) });
+    playback.seek(4 * S);
+    assert.equal(hash(playback.frame()), match.frames[4 * S], 'the new match continues from the frame the players saw');
+  }
+  // The window manager refuses an origin that does not fit together
+  const ok = await adoptRecording({ os, profile, recording: stored(captureRecording({ app, profile, windowId: null, base: fresh, segments: match.sealed, until: 3 * S, savedBy: 'Ada', savedAtMs: 1 })), tick: 3 * S });
+  for (const bad of [
+    { ...ok, to: ok.to + 1 },
+    { ...ok, parts: [] },
+    { ...ok, parts: [{ ...ok.parts[0], from: 1 }] },
+    { ...ok, parts: [{ ...ok.parts[0], digest: 'x' }] },
+    { ...ok, from: 1 },
+    { ...ok, snap: { ...pointOf('s'), tick: 0, state: 'zz' } },
+  ]) assert.equal(ledger.adopt('life', bad).ok, false, JSON.stringify(bad).slice(0, 120));
+  assert.equal(ledger.adopt('doom', ok).code, 'wm:sim_missing');
 });
