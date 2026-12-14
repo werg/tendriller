@@ -10,16 +10,12 @@ export function closeDesktopDock() {
 
 export function mountDesktopDock({ getOs, canWrite, launchProcApp, launchDemoWorkspace,
   wmCommand, openLocalWorkspaceApp, openFileInWorkspace, focusAnyWindow, syncWindows, reportError = () => {},
-  openConnectAgent = () => {},
+  openConnectAgent = () => {}, openTerminal,
   getTour, setTour, setFocused, getWindows, onFullscreenToggle = () => {}, toggleLayout, toggleFollow }) {
-  // One Terminal: shared when new windows open in the shared workspace.
+  // One Terminal: shared when new windows open in the shared workspace (page.mjs openTerminal).
   $('open-local-shell').onclick = () => {
     setTour(false);
-    if (canWrite() && $('app-scope')?.value === 'shared') {
-      const id = `sh-${crypto.randomUUID().slice(0, 6)}`;
-      setFocused(id);
-      void wmCommand('openWindow', { id, title: 'Shared Shell', kind: 'terminal' }).catch(reportError);
-    } else openLocalWorkspaceApp(`local-sh-${crypto.randomUUID().slice(0, 6)}`, 'Private Shell', 'terminal');
+    void openTerminal().catch(reportError);
   };
   if ($('open-pi')) $('open-pi').onclick = () => void launchProcApp('pi', { kind: 'tui', tty: { cols: 72, rows: 16, raw: true }, args: ['pi', '/mnt/shared'] });
   if ($('open-files')) $('open-files').onclick = () => { setTour(false); openLocalWorkspaceApp('local-files', 'File Explorer', 'file-explorer'); };

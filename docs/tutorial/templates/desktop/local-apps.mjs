@@ -7,6 +7,8 @@ export { mountPuzzlePicker } from './puzzle-picker.mjs';
 import { catalog, puzzleGames } from './gui-catalog.mjs';
 
 import { canWarm } from './startup.mjs';
+import { FIFTEEN_REPLAY } from './desktop-links.mjs';
+import { FIFTEEN_SEED } from './desktop-scenes.mjs';
 
 const PICKER = 'local-puzzles';
 
@@ -96,29 +98,32 @@ export function connectLocalApps({page, open, close, windows, focus, shared, mer
     } catch { showError(Error('Browser storage is unavailable. Checkpoints cannot be saved.')); }
   }
   const pending = new Map();
-  // `replaces` names a window, the Puzzles picker, that the app takes over.
-  function launch(id, record, source, tour = false, replaces) {
+  // `replaces` names a window, the Puzzles picker, that the app takes over. `options.seed` opens
+  // it with recorded steps (desktop-scenes.mjs); `options.privately` keeps it in this browser.
+  function launch(id, record, source, tour = false, replaces, options = {}) {
     if (pending.has(id)) return pending.get(id);
     const title = catalog.find(app=>app.id===id)?.title ?? id;
     const start = performance.now();
     const cached = builtinIsReady(id);
-    const run = progress(title, report => openApp(id, record, source, tour, replaces, report, () => {
+    const run = progress(title, report => openApp(id, record, source, tour, replaces, options, report, () => {
       performance.mark('desktop.app-ready', {detail: {id, cached, elapsedMs: performance.now() - start}});
     }));
     pending.set(id,run);
     return run.finally(()=>pending.delete(id));
   }
-  async function openApp(id, record, source, tour, replaces, report, onReady) {
-    const room = !source && !record && shared?.();
-    if (!room && catalog.find(s=>s.id===id)?.seats)
-      throw Error('Sign in and select Shared to play together.');
+  async function openApp(id, record, source, tour, replaces, {seed = null, privately = false}, report, onReady) {
+    // A game with seats is played together: it opens shared whenever this visitor may write
+    const seats = Boolean(catalog.find(s=>s.id===id)?.seats);
+    const room = !source && !record && !privately && shared?.({force: seats});
+    if (!room && seats)
+      throw Error('Playing together needs write access to this page. Sign in, or ask its owner to let visitors write.');
     if (room) {
       const current = windows().filter(w=>!w.isLocal && w.kind==='gui' && w.appName===id)
         .sort((a,b)=>(b.points?.length ?? 0)-(a.points?.length ?? 0))[0];
       if (current && !tour) { focus(current); if (replaces) close(replaces); return; }
       const app = await builtin(id,report);
       report('Opening shared window…');
-      const opened = await room.launch(app,tour);
+      const opened = await room.launch(app,tour,undefined,{seed});
       if (replaces) close(replaces);
       return opened;
     }
@@ -132,7 +137,7 @@ export function connectLocalApps({page, open, close, windows, focus, shared, mer
       title: source ? app.title + ' · fork ' + (++copy) : tour ? 'Fifteen · guided replay' : app.title,
     };
     const fork = (parent, index) => launch(id, null, {branch: parent, index}).catch(showError);
-    open('local-app-' + branch.id, branch.title, 'local-app', {app, branch, source, saves, refresh, fork, tour, onReady, replaces});
+    open('local-app-' + branch.id, branch.title, 'local-app', {app, branch, source, saves, refresh, fork, tour, seed, onReady, replaces});
     get('sidebar').classList.remove('dock-open');
     get('dock-toggle').setAttribute('aria-expanded', 'false');
     get('computer-section').scrollIntoView({block:'start', behavior:'smooth'});
@@ -188,14 +193,11 @@ export function connectLocalApps({page, open, close, windows, focus, shared, mer
       }
     };
   }
-  const demo = () => launch('fifteen').catch(showError);
-  const watch = () => {
-    const code = location.hash.slice(1);
-    const moves = /^fifteen=(?:[1-9]|1[0-5])(?:\.(?:[1-9]|1[0-5])){0,46}$/.test(code)
-      ? code.slice(8).split('.').map(Number) : [9,13,11];
-    return launch('fifteen', null, null, moves).catch(showError);
-  };
-  get('watch-history').onclick = watch;
+  // Fifteen with three recorded moves: rewind or fork from the first click
+  const demo = () => launch('fifteen', null, null, false, undefined, {seed: FIFTEEN_SEED}).catch(showError);
+  // Play `moves` from the starting board. A replay link plays privately (desktop-links.mjs).
+  const watch = (moves = FIFTEEN_REPLAY, options = {}) => launch('fifteen', null, null, [...moves], undefined, options).catch(showError);
+  get('watch-history').onclick = () => watch();
   get('watch-history').disabled = false;
   get('try-history').onclick = demo;
   get('try-history').disabled = false;
@@ -203,6 +205,7 @@ export function connectLocalApps({page, open, close, windows, focus, shared, mer
   get('sidebar').addEventListener('drawer:open', () => void refresh());
   void refresh();
   return {demo,watch,openPuzzles,resume: record => launch(record.app, record),
+    open: (id, options) => launch(id, null, null, false, undefined, options),
     setMergeRecovery(merge) { mergeRecovery = merge; void refresh(); },
   };
 }

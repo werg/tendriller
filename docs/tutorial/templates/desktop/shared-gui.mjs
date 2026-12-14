@@ -33,9 +33,9 @@ export function sharedGui({
   const authored = new Set();
   const deviceSaves = appSaves(page);
 
-  async function launch(app, tour, source) {
+  async function launch(app, tour, source, { seed = null } = {}) {
     const id = 'gui-' + crypto.randomUUID();
-    openings.set(id, { tour });
+    openings.set(id, { tour, seed });
     try {
       await open({
         kind: 'gui',
@@ -300,7 +300,7 @@ export function sharedGui({
       controller = mountLocalApp(
         body,
         { app, saves, branch, refresh() {}, fork, setFork, shared: true, canWrite, recovery:() => recovery,
-          tour: !head && opening?.tour },
+          tour: !head && opening?.tour, seed: !head && opening?.seed },
         () => focus(latest)
       );
       if (error) {

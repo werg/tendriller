@@ -173,19 +173,6 @@
     }
     .btn-hero-sec:hover:not(:disabled) { border-color: var(--green); background: var(--surface); }
 
-    /* Compact 3-pillar story strip */
-    .story-strip {
-      display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: 1rem; margin: 1.15rem 0 1.8rem;
-    }
-    .story-item {
-      padding: 1rem 1.2rem; border-radius: 15px;
-      background: var(--surface); border: 1px solid var(--line);
-      display: flex; flex-direction: column; gap: .3rem;
-    }
-    .story-num { font: 700 10.5px/1 var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--orange); }
-    .story-item strong { font-size: .95rem; font-weight: 740; letter-spacing: -.015em; color: var(--ink); }
-    .story-item span { font-size: .86rem; line-height: 1.48; color: var(--muted); }
     .inline-anchor {
       color: var(--green); font-weight: 650; text-decoration: underline;
       text-decoration-color: color-mix(in srgb, var(--green) 42%, transparent);
@@ -611,7 +598,6 @@
     @media (max-width: 960px) {
       .tour-hero { grid-template-columns: minmax(0,1fr); }
       .brand-art { grid-row:1; max-width:380px; }
-      .story-strip { grid-template-columns: 1fr; }
     }
     @media (max-width: 860px) {
       .page-wrap { padding: .85rem .8rem 0; }
@@ -763,6 +749,24 @@
     [data-theme=dark] .sample-actions #watch-history {background:#94e9b6;color:#10271d}
     .gui-showcase {margin:16px 0;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
     .gui-showcase button[hidden] {display:none}
+    .scene-grid {margin:12px 0 18px;display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,15rem),1fr));gap:10px}
+    .scene-grid button {display:grid;grid-template-columns:auto 1fr;column-gap:10px;row-gap:3px;align-content:start;padding:12px;text-align:left;background:var(--surface);border:1px solid var(--line);border-radius:14px;color:var(--ink);font:inherit;cursor:pointer}
+    .scene-grid button[hidden] {display:none}
+    .scene-grid button:hover, .scene-grid button:focus-visible {border-color:var(--accent);box-shadow:0 6px 16px #1329421c}
+    .scene-grid button[aria-busy=true] {opacity:.65;cursor:progress}
+    .scene-grid .app-icon {grid-row:span 2;width:34px;height:34px}
+    .scene-grid strong {font-size:14px}
+    .scene-grid small {font-size:12.5px;line-height:1.4;color:var(--muted)}
+    .invite-dialog {width:min(26rem,calc(100vw - 32px));padding:18px;border:1px solid var(--deck-line-strong);border-radius:14px;background:var(--deck-surface);color:var(--deck-ink);font:13px/1.45 var(--sans)}
+    .invite-dialog::backdrop {background:#0b142080}
+    .invite-dialog h2 {margin:0 0 6px;font-size:15px}
+    .invite-note {margin:0 0 10px;color:var(--deck-muted)}
+    .invite-row {display:flex;gap:6px}
+    .invite-row input {flex:1;min-width:0;height:34px;padding:0 10px;border:1px solid var(--deck-line-strong);border-radius:8px;background:var(--deck-bg);color:var(--deck-ink);font:12px var(--mono)}
+    .invite-qr {display:grid;justify-items:center;gap:6px;margin:14px 0 4px;color:var(--deck-muted);font-size:12px}
+    .invite-qr svg {background:#fff;padding:8px;border-radius:8px}
+    .invite-qr:empty {display:none}
+    .invite-actions {display:flex;justify-content:flex-end;margin-top:12px}
     .gui-showcase button {display:grid;gap:4px;padding:8px;text-align:left;background:var(--surface);border:1px solid var(--line);border-radius:14px;color:var(--ink);font:inherit;cursor:pointer}
     .gui-showcase button:hover {border-color:var(--accent);box-shadow:0 6px 16px #1329421c}
     .gui-showcase svg {width:100%;height:auto;border-radius:8px;margin-bottom:4px}
@@ -1192,7 +1196,7 @@
               <span class="widget-date" id="widget-date"></span>
               <p>Pick an app from <b>Apps</b> or the desktop, or open a few windows to look around.</p>
               <div class="standby-actions">
-                <button type="button" id="deck-launch-demo" class="primary">Try the demo</button>
+                <button type="button" id="deck-launch-demo" class="primary">Fork a running program</button>
                 <button type="button" data-open-apps>Browse apps</button>
               </div>
             </section>
@@ -1282,7 +1286,7 @@
             <span class="app-icon" data-icon="home"></span>
             <h2 class="wm-title" id="welcome-title">Welcome to Chronolog OS</h2>
             <nav class="welcome-nav" aria-label="Welcome sections">
-              <a href="#overview">Start</a><a href="#featured-apps">Apps</a><a href="#chronolog-crdt">How it works</a>
+              <a href="#overview">Start</a><a href="#featured-apps">Try</a><a href="#chronolog-crdt">How it works</a>
             </nav>
             <button type="button" class="wm-ctl" id="welcome-close" data-ctl="close" aria-label="Close welcome window"></button>
           </header>
@@ -1291,11 +1295,11 @@
               <section class="project-hero">
                 <div class="tour-hero">
                   <div class="hero-copy">
-                    <span class="hero-pill"><span class="live-dot" aria-hidden="true"></span>Peer-to-peer UNIX in your browser</span>
-                    <h2>A P2P shared UNIX sandbox for AI agents &amp; humans.</h2>
-                    <p class="tour-lead">A coding agent can run UNIX tools inside your browser. Open the same workspace to inspect its files, run a command or make a copy of a program while it’s running. <a href="#chronolog-crdt" class="inline-anchor">How it works ↓</a></p>
+                    <span class="hero-pill"><span class="live-dot" aria-hidden="true"></span>A computer that runs in everyone’s browser</span>
+                    <h2>Share a running computer. Rewind it. Fork it.</h2>
+                    <p class="tour-lead">Everyone on this page uses the same machine: its terminals, files and apps. Go back to any saved step, or split a running program in two and give each copy a different answer. Each browser runs the programs itself. <a href="#chronolog-crdt" class="inline-anchor">How it works ↓</a></p>
                     <div class="tour-actions">
-                      <button type="button" id="launch-demo" class="btn-hero-primary">Try the desktop</button>
+                      <button type="button" id="launch-demo" class="btn-hero-primary">Fork a running program</button>
                       <button type="button" data-quick-exp="pi" disabled class="btn-hero-sec">Ask Pi</button>
                       <button type="button" id="hero-agent" data-quick-exp="connect" class="btn-hero-sec">Pair your coding agent</button>
                     </div>
@@ -1305,11 +1309,11 @@
                         <path d="M37 24v4c0 5-3 7-7 7h-5m5-5-5 5 5 5" stroke="#cf5327" stroke-width="2.6" stroke-linecap="round" fill="none"/>
                         <g fill="#fffdf8" font-size="12" font-weight="700" text-anchor="middle"><text x="10" y="14">1</text><text x="31" y="14">2</text><text x="10" y="35">3</text></g>
                       </svg>
-                      <div><strong>Try time travel with a puzzle</strong>
-                        <small>Play three moves in Fifteen, rewind one and choose Fork. You can play on from there and keep the original board.</small>
+                      <div><strong>Rewind a puzzle</strong>
+                        <small>Fifteen opens with three moves already made. Pick an earlier move, choose Fork and play on. The original board stays as it was.</small>
                         <div class="sample-actions">
-                          <button type="button" id="watch-history" disabled>▶ Play the demo</button>
-                          <button type="button" id="try-history" disabled>Try it yourself →</button>
+                          <button type="button" id="watch-history" disabled>▶ Watch a replay</button>
+                          <button type="button" id="try-history" disabled>Rewind it yourself →</button>
                         </div>
                       </div>
                     </div>
@@ -1317,25 +1321,17 @@
                   <img class="brand-art" src="./chronolog-os.webp" alt="Chronolog OS — a smiling computer with rewind buttons and a branching cable" width="1152" height="768" fetchpriority="high" />
                 </div>
               </section>
-              <section class="story-strip" aria-label="Three things to try">
-                <div class="story-item">
-                  <span class="story-num">01 · Ask Pi</span>
-                  <strong>Make a file</strong>
-                  <span>Open Pi and choose Demo responder. Type <code>create /mnt/shared/hello.txt</code>. The reply is scripted and the file is real.</span>
-                </div>
-                <div class="story-item">
-                  <span class="story-num">02 · Inspect</span>
-                  <strong>Check the result</strong>
-                  <span>Open a Terminal and run <code>cat /mnt/shared/hello.txt</code>. A friend in a shared window can read it too.</span>
-                </div>
-                <div class="story-item">
-                  <span class="story-num">03 · Collaborate</span>
-                  <strong>Bring your coding agent</strong>
-                  <span>Pair Claude Code or Codex for Room Chat. Ask for a script, review the proposal and save it to run in the sandbox.</span>
-                </div>
-              </section>
-<section id="featured-apps" aria-label="Featured desktop apps">
-      <div class="gui-intro"><strong>The same sandbox runs desktop apps</strong><span id="gui-scope">Run apps in your browser. Choose Shared on the desktop to work together.</span></div>
+<section id="featured-apps" aria-label="Things to try">
+      <div class="gui-intro"><strong>Things to try</strong><span>New windows are shared with everyone on this page. Choose Private on the desktop to keep one to yourself.</span></div>
+      <div class="scene-grid">
+        <button type="button" id="scene-fork" data-scene="fork" hidden><span class="app-icon" data-icon="remix"></span><strong>Fork a running program</strong><small>A test run stops to ask for a format. Fork it and answer csv in one copy and json in the other.</small></button>
+        <button type="button" id="scene-freedoom" data-scene="freedoom" hidden><span class="app-icon" data-icon="target"></span><strong>Freedoom co-op</strong><small>Start a game, choose Invite and send the link. Your friend joins the same level.</small></button>
+        <button type="button" id="scene-excalidraw" data-scene="excalidraw" hidden><span class="app-icon" data-icon="whiteboard"></span><strong>Excalidraw</strong><small>Sketch a diagram while a friend draws on the same board.</small></button>
+        <button type="button" id="scene-chess" data-scene="chess" hidden><span class="app-icon" data-icon="chess"></span><strong>Chess</strong><small>Play Stockfish. Rewind a bad move and try another line.</small></button>
+        <button type="button" id="scene-life" data-scene="life" hidden><span class="app-icon" data-icon="life"></span><strong>Game of Life</strong><small>Draw some cells, let them grow, then fork the world and change one copy.</small></button>
+        <button type="button" id="scene-terminal" data-scene="terminal" hidden><span class="app-icon" data-icon="terminal"></span><strong>Terminal</strong><small>Edit a file with nano, then run it with python. Everyone here sees the output.</small></button>
+      </div>
+      <div class="gui-intro"><strong>More apps</strong></div>
       <div class="gui-showcase">
         <button disabled data-studio="puzzles"><svg aria-hidden="true" viewBox="0 0 180 84">
           <path fill="var(--deck-bg)" d="M0 0H180V84H0Z"/><g fill="#f6c453"><path d="M52 10h18v18H52zM72 10h18v18H72zM92 10h18v18H92zM52 30h18v18H52zM92 30h18v18H92zM112 30h18v18h-18zM52 50h18v18H52zM72 50h18v18H72zM112 50h18v18h-18z"/></g><g fill="var(--deck-bg)" font-family="monospace" font-size="11" text-anchor="middle"><text x="61" y="23">1</text><text x="81" y="23">2</text><text x="101" y="23">3</text><text x="61" y="43">5</text><text x="101" y="43">7</text><text x="121" y="43">8</text><text x="61" y="63">9</text><text x="81" y="63">10</text><text x="121" y="63">12</text></g>
@@ -1351,7 +1347,7 @@
       <nav class="explain-nav" aria-label="Inside Chronolog OS">
         <span class="crdt-kicker">Inside Chronolog OS</span>
         <a href="#process-reducer">Process reducer</a>
-        <a href="#shared-input">Concurrent edits</a>
+        <a href="#shared-input">What gets shared</a>
         <a href="#building-tools">Builds &amp; runtime</a>
       </nav>
 
@@ -1359,8 +1355,8 @@
         <div class="crdt-head">
           <h3 id="crdt-heading">Two answers to one prompt</h3>
           <p>Imagine your agent runs 50 tests. The program finishes the last test and asks which format to use for the report. You want CSV for a spreadsheet. Your agent wants JSON for a script.</p>
-          <p>You share a terminal, so the program only expects one answer. Choose <strong>Fork at the prompt</strong> to make a second copy of the running process. Both copies already have the test results in memory.</p>
-          <p>To try this on the desktop, open <strong>Machine history</strong>, select a saved step and choose <strong>Fork</strong>. The original keeps running.</p>
+          <p>You share a terminal, so the program only expects one answer. Fork the program while it waits to make a second copy of the running process. Both copies already have the test results in memory.</p>
+          <p>To try it, choose <strong>Fork a running program</strong> at the top of this page. When the question appears, choose <strong>Fork</strong> on the terminal window. The original keeps running.</p>
         </div>
         <fieldset class="process-story">
           <legend>Example · Test report</legend>
@@ -1426,7 +1422,7 @@
           </div>
           <div class="crdt-pillar">
             <h4>Merge two edits to one document</h4>
-            <p>Change different parts of the same saved document and both edits can land. Change the same part and the later edit can win in <strong>High trust</strong> mode. Choose <strong>When my edits conflict → Ask me to review</strong> to keep conflicts for review.</p>
+            <p>Change different parts of the same saved document and both edits land. Change the same part and, by default, the later edit wins. To review such conflicts instead, open <strong>Settings</strong> and set <strong>When my edits conflict</strong> to <strong>Ask me to review</strong>.</p>
           </div>
           <div class="crdt-pillar">
             <h4>Zoom and reset</h4>

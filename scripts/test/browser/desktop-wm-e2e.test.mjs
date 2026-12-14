@@ -41,7 +41,9 @@ const chatTest = process.env.DESKTOP_CHAT === "1";
 const piTest = process.env.DESKTOP_PI === '1';
 const shellTest = process.env.DESKTOP_SHELL === '1';
 const dungeon = process.env.DESKTOP_DUNGEON === '1';
-const coop = !startupTest && (lifeTest || calcTest || directTest || dungeon || shellTest || piTest || !!controlsFile || chatTest || studio || reconcileGui || process.env.DESKTOP_COOP === '1' || !!packageFile);
+// Two visitors without accounts on a write-anonymous page: shared by default, links, Invite
+const anonTest = process.env.DESKTOP_ANON === '1';
+const coop = !startupTest && !anonTest && (lifeTest || calcTest || directTest || dungeon || shellTest || piTest || !!controlsFile || chatTest || studio || reconcileGui || process.env.DESKTOP_COOP === '1' || !!packageFile);
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const require = createRequire(import.meta.url);
 const execute = promisify(execFile);
@@ -220,7 +222,7 @@ globalThis.fetch=async(...args)=>{
     const node = async args => JSON.parse(await run(process.execPath, ['--import', setupPreload, ...args]));
     await node([cli, 'workspace', 'init', '--service', host.service, '--owner', FIXTURE_OWNER.email, '--handle', 'desktop-pilot']);
     const page = await node([join(app, 'setup.mjs'), 'new', 'desktop', '--template', 'desktop', '--name', 'Chronolog Desktop', '--icon', '🖥️']);
-    await node([join(app, 'setup.mjs'), 'init', 'desktop', '--access', 'write']);
+    await node([join(app, 'setup.mjs'), 'init', 'desktop', '--access', anonTest ? 'write-anonymous' : 'write']);
     await node([join(app, 'setup.mjs'), 'deploy', 'desktop']);
     const record = await jsonFile(join(app, '.tendriller/pages', page.id, 'page.json'));
     const claim = await fetch(record.open_url, { redirect: 'manual', headers: { Cookie: `__Host-tendriller=${FIXTURE_OWNER.token}` } });
@@ -244,6 +246,7 @@ const scenarioName = [
   [calcTest, 'Calc draft preservation across shared changes'],
   [directTest, 'Direct desktop previews, durable edits and reconnect'],
   [startupTest, 'Desktop private startup, verified handoff and unavailable workspace'],
+  [anonTest, 'Desktop anonymous collaboration, links, Invite and closing'],
   [dungeon, 'Shared dungeon on a split-domain desktop'],
   [shellTest, 'Shared shell across two browsers'],
   [piTest, 'Desktop agent connection and shared Pi terminal'],
@@ -317,6 +320,12 @@ test(scenarioName, { timeout: 420_000 }, async () => {
       return tab;
     };
 
+    if (anonTest) {
+      await checkAnonymous(browser, w, contexts, logs);
+      assertHealthy();
+      return;
+    }
+
     if (coop) {
       // Early returns in individual flows must still fail on either peer's crash.
       const owner = await openUser('ada', FIXTURE_OWNER.token, w.pageUrl);
@@ -360,11 +369,12 @@ test(scenarioName, { timeout: 420_000 }, async () => {
         const iframe = privateApp.locator('iframe');
         const puzzle = await (await iframe.elementHandle()).contentFrame();
         const canvas = puzzle.locator('#puzzlecanvas');
-        await expect(privateApp.locator('.local-history output')).toHaveText('1 / 1');
+        // "Rewind it yourself" opens Fifteen with three recorded moves (desktop-scenes.mjs)
+        await expect(privateApp.locator('.local-history output')).toHaveText('4 / 4', { timeout: 30_000 });
         const original = await canvas.evaluate(surface => surface.toDataURL());
         await puzzle.locator('#new').click();
         await puzzle.waitForFunction(previous => document.querySelector('#puzzlecanvas').toDataURL() !== previous, original);
-        await expect(privateApp.locator('.local-history output')).toHaveText('2 / 2');
+        await expect(privateApp.locator('.local-history output')).toHaveText('5 / 5');
         await iframe.evaluate(frame => { frame.dataset.startupFrame = 'unchanged'; });
         assert.equal(await anon.locator('.wm-window.shared').count(), 0);
         assert.equal(await anon.locator('#scope-btn-shared').isDisabled(), true);
@@ -379,7 +389,7 @@ test(scenarioName, { timeout: 420_000 }, async () => {
       await anon.locator('#status a', { hasText: 'Sign in' }).waitFor({ timeout: 60_000 });
       const privateApp = anon.locator('.wm-window.local[data-local-app="fifteen"]');
       await expect(privateApp.locator('iframe[data-startup-frame="unchanged"]')).toHaveCount(1);
-      await expect(privateApp.locator('.local-history output')).toHaveText('2 / 2');
+      await expect(privateApp.locator('.local-history output')).toHaveText('5 / 5');
       const queuedShell = anon.locator('.wm-window.local[data-win-kind="terminal"]');
       await queuedShell.locator('.xterm').waitFor();
       await expect(queuedShell).toHaveCount(1);
@@ -418,22 +428,22 @@ test(scenarioName, { timeout: 420_000 }, async () => {
         assert.equal(await unavailable.evaluate(() => performance.getEntriesByName('desktop.session-ready').length), 0);
         await (await inDrawer(unavailable, `[data-resume="${savedCopy}"]`)).click();
         const restored = unavailable.locator(`[data-win-id="local-app-${savedCopy}"]`);
-        await expect(restored.locator('.local-history output')).toHaveText('2 / 2');
+        await expect(restored.locator('.local-history output')).toHaveText('5 / 5');
         await restored.locator('iframe:not([inert])').waitFor();
         assertHealthy();
         return;
       }
       await anon.locator('#room-pill.local', { hasText: 'Private sandbox' }).waitFor({ timeout: 15_000 });
       await (await inWelcome(anon, '.tour-hero h2')).waitFor();
-      await anon.locator('.tour-hero h2', { hasText: 'A P2P shared UNIX sandbox for AI agents & humans' }).waitFor({ timeout: 15_000 });
+      await anon.locator('.tour-hero h2', { hasText: 'Share a running computer. Rewind it. Fork it.' }).waitFor({ timeout: 15_000 });
       await anon.locator('#launch-demo').waitFor({ timeout: 15_000 });
       await anon.waitForFunction(() => document.getElementById('open-canvas')?.disabled === false, null, { timeout: 60_000 });
-      // Click the primary demo CTA as an anonymous visitor on the bare public URL: must open Canvas, Life, and Private Shell with zero errors.
+      // The primary scene for a visitor who cannot write here: a private terminal runs the example
+      // program from this browser's own copy, with no shared writes
       await anon.locator('#launch-demo').click();
-      await anon.waitForFunction(() => (
-        document.querySelectorAll('.wm-window.local[data-win-kind="canvas"]').length >= 2 &&
-        document.querySelectorAll('.wm-window.local[data-win-kind="terminal"]').length >= 1
-      ), null, { timeout: 60_000 });
+      await anon.locator('.wm-window.local[data-win-kind="terminal"] .cterm-screen', { hasText: '48 passed · 2 failed' })
+        .waitFor({ state: 'attached', timeout: 60_000 });
+      assert.equal(await anon.locator('.wm-window.shared').count(), 0);
       // Close demo windows so the remaining single-canvas drawing & fork proof starts clean.
       while (await anon.locator('.wm-window:not([hidden]) button[data-action="close"]').count() > 0) {
         await anon.locator('.wm-window:not([hidden]) button[data-action="close"]').first().click();
@@ -717,10 +727,11 @@ test(scenarioName, { timeout: 420_000 }, async () => {
     await calcWin.waitFor({ timeout: 60_000 });
     await calcWin.locator('input[aria-label="Cell formula"]').waitFor({ timeout: 30_000 });
 
-    // 10. Signed-in owner clicks #launch-demo on a public (writeTarget: 'family') page:
-    // must open shared Canvas + Game of Life windows cleanly without CODEC_ASSERTION_NON_LOG_TARGET.
+    // 10. Signed-in owner clicks #launch-demo: the fork scene opens a shared terminal that the
+    // other browser sees running the seeded program, without CODEC_ASSERTION_NON_LOG_TARGET.
     await (await inWelcome(tabA, '#launch-demo')).click();
-    await tabB.locator('.wm-window.shared[data-app-name="life-sim"]').first().waitFor({ timeout: 60_000 });
+    await tabB.locator('.wm-window.shared[data-win-kind="terminal"] .cterm-screen', { hasText: '48 passed · 2 failed' })
+      .waitFor({ state: 'attached', timeout: 60_000 });
 
     console.log('# Desktop WM E2E PASSED: Local Sandbox, xterm.js, Canvas2D + Fork + Time-Travel, Data Explorer, Cmd+K Palette, SQLite Studio, CAS Git Viewer, Markdown Preview, Forks Gallery, 9-App Catalog (Calc Grid), and Owner #launch-demo!');
     assert.equal(logs.filter(line => line.includes(':pageerror]') || line.includes('CODEC_ASSERTION_NON_LOG_TARGET')).length, 0, logs.join('\n'));
@@ -1537,6 +1548,87 @@ async function checkControls(a,b) {
   await expect(win(a).locator('.wm-titlebar [data-action="fork"]')).toHaveText(/Fork step/);
   await win(a).locator('.wm-titlebar [data-action="fork"]').click();
   await expect(win(b)).toHaveCount(2,{timeout:45_000});
+}
+
+// DESKTOP_ANON: two visitors without accounts on a write-anonymous page
+async function checkAnonymous(browser, w, contexts, logs) {
+  const open = async (name, url) => {
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 860 } });
+    contexts.push(ctx);
+    ctx.on('page', p => {
+      p.on('crash', () => logs.push(`[${name}:pageerror] renderer crashed`));
+      p.on('pageerror', e => logs.push(`[${name}:pageerror] ${e.message}`));
+      p.on('console', m => { if (m.type() === 'error') logs.push(`[${name}:console] ${m.text()}`); });
+    });
+    const tab = await ctx.newPage();
+    await tab.goto(url);
+    // Anyone may write here: Shared is the default without signing in
+    await tab.locator('#status a', { hasText: 'Sign in' }).waitFor({ timeout: 60_000 });
+    await tab.waitForFunction(() => document.getElementById('app-scope')?.value === 'shared' &&
+      document.getElementById('scope-btn-shared')?.disabled === false, null, { timeout: 90_000 });
+    return tab;
+  };
+  const a = await open('anon-a', w.publicUrl);
+  // A stable, readable name from the device key
+  await expect(a.locator('#status')).toContainText(/guest-[0-9a-f]{4} · Sign in/);
+  const nameA = (await a.locator('#status').textContent()).split(' · ')[0];
+  await a.reload();
+  await expect(a.locator('#status')).toContainText(nameA + ' · Sign in', { timeout: 60_000 });
+
+  // 1. The primary scene opens a shared terminal that runs the seeded program
+  await (await inWelcome(a, '#launch-demo')).click();
+  const shell = '.wm-window.shared[data-win-kind="terminal"]';
+  await a.locator(shell + ' .cterm-screen', { hasText: '48 passed · 2 failed' }).waitFor({ state: 'attached', timeout: 90_000 });
+  await a.locator(shell + ' .cterm-screen', { hasText: 'Output format [csv/json]?' }).waitFor({ state: 'attached', timeout: 15_000 });
+  const winId = await a.locator(shell).first().getAttribute('data-win-id');
+
+  // 2. Invite gives the window's link and a QR code; a cold load of it lands in the window
+  await a.locator(shell + ' [data-action="invite"]').first().click();
+  const link = await a.locator('.invite-dialog input').inputValue();
+  assert.equal(new URL(link).hash, '#/window/' + encodeURIComponent(winId));
+  assert.equal(new URL(link).searchParams.has('demo'), false);
+  await a.locator('.invite-dialog .invite-qr svg').waitFor();
+  await expect(a.locator('.invite-dialog .invite-note')).toContainText('No account needed');
+  await a.locator('.invite-dialog button[value=close]').click();
+  const b = await open('anon-b', link);
+  await b.locator(`.wm-window.focused[data-win-id="${winId}"]`).waitFor({ timeout: 60_000 });
+  await b.waitForFunction(() => !location.hash.includes('/window/'));
+  await expect(b.locator('#welcome')).toBeHidden();
+  await b.locator(shell + ' .cterm-screen', { hasText: '48 passed · 2 failed' }).waitFor({ state: 'attached', timeout: 60_000 });
+  const nameB = (await b.locator('#status').textContent()).split(' · ')[0];
+  assert.notEqual(nameA, nameB);
+
+  // 3. Both are in the window's group: each sees the other, and B's command reaches A
+  for (const tab of [a, b]) await tab.locator(shell + ' .wm-viewers', { hasText: '👥 1' }).waitFor({ timeout: 60_000 });
+  await b.locator(shell + ' .xterm').click();
+  await b.keyboard.type('echo anon-b-42');
+  await b.keyboard.press('Enter');
+  await a.locator(shell + ' .cterm-screen', { hasText: /\nanon-b-42\r?\n/u }).waitFor({ state: 'attached', timeout: 45_000 });
+
+  // 4. Links: an app opens shared by default, a closed window says so, a replay plays privately
+  await b.goto(new URL('/#/app/life-sim', w.publicUrl).href);
+  await b.locator('.wm-window.shared[data-app-name="life-sim"]').first().waitFor({ timeout: 90_000 });
+  await a.locator('.wm-window.shared[data-app-name="life-sim"]').first().waitFor({ timeout: 60_000 });
+  const replay = await open('anon-replay', new URL('/?demo=replay#fifteen=9.13.11', w.publicUrl).href);
+  const tour = replay.locator('.wm-window.local[data-local-app="fifteen"]');
+  await expect(tour.locator('.local-history output')).toHaveText('4 / 4', { timeout: 60_000 });
+  assert.equal(await replay.locator('.wm-window.shared[data-local-app="fifteen"]').count(), 0);
+  await replay.waitForFunction(() => !new URLSearchParams(location.search).has('demo') && !location.hash.includes('fifteen='));
+
+  // 5. Closing a shared program window ends its process for everyone
+  const life = a.locator('.wm-window.shared[data-app-name="life-sim"]').first();
+  const lifePid = await life.getAttribute('data-pid');
+  const lifeWin = await life.getAttribute('data-win-id');
+  await life.locator('[data-action="close"]').click();
+  await expect(b.locator('.wm-window.shared[data-app-name="life-sim"]')).toHaveCount(0, { timeout: 60_000 });
+  await launch(b, '#open-procs');
+  const procs = b.locator('.wm-window[data-win-kind="procs"] .proc-table');
+  await procs.waitFor({ timeout: 30_000 });
+  if (lifePid) await expect(procs.locator('tbody tr', { hasText: lifePid })).toHaveCount(0, { timeout: 60_000 });
+  await expect(b.locator('.wm-window[data-win-kind="procs"]')).toContainText(/ended process/);
+  // A link to a window that was closed explains itself
+  await b.goto(new URL('/#/window/' + encodeURIComponent(lifeWin), w.publicUrl).href);
+  await b.getByText('That shared window has been closed').first().waitFor({ timeout: 60_000 });
 }
 
 async function checkPi(tabA){
