@@ -16,6 +16,7 @@ import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
 import { pageElement, untilLocalOpen } from '@tendriller/kit/helpers/page-element';
 import { downloadObservation, mountObservation, verifierUrl, watchObservation } from '@tendriller/kit/helpers/verified-observations';
 import { TALLY_PROJECTION } from './domain.mjs';
+import { readBallotCount, readPoll } from './view.mjs';
 
 const SELF = 'verified-tally';
 
@@ -66,9 +67,9 @@ function renderTally() {
 }
 
 async function refresh() {
-  try { poll = await session.query('poll', null); } catch (error) { failed(error); }
+  try { poll = await readPoll(session); } catch (error) { failed(error); }
   // Only the ballots group's members can fold the ballots; everyone else sees the proved tally
-  ballotCount = canVote ? await session.query('count', null).catch(() => null) : null;
+  ballotCount = canVote ? await readBallotCount(session).catch(() => null) : null;
   renderTally();
 }
 
