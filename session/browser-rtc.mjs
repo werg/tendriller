@@ -108,7 +108,7 @@ export function startTabRtcHost(port, { signal, createPeerConnection, onNetworkC
   };
   signal?.addEventListener('abort', closeNow, { once: true });
   return Object.freeze({
-    getPeer: peerId => server.getPeer(peerId),
+    getPeer: (peerId, peerSession) => server.getPeer(peerId, peerSession),
     peers: () => server.peers(),
     onPeer: listener => server.onPeer(listener),
     closeNow,
@@ -145,28 +145,36 @@ const CONNECT_CALL_MS = 45_000;
 
 /**
  * The page's direct peers as tab code sees them (`attachment.rtc`): every connection the tab holds
- * for the page session's mesh (`peers()`, `getPeer`, `onPeer`, each with `media` and `streams`),
- * `connect(peerKey)`, which asks the Worker to hold a link to that member beside the mesh's own
- * (`peers.connect`, `session/log-peers.mjs`) and resolves once the tab holds the connection, and
- * `release(peerKey)`. `ice()` / `iceConfiguration()` / `onIce(listener)` read the page's ICE
+ * for the page session's mesh (`peers()`, `getPeer(peerKey, session?)`, `onPeer`, each with
+ * `peerSession`, `media` and `streams`: one per linked session of a device),
+ * `connect(peerKey, session?)`, which asks the Worker to hold a link to that member (that session
+ * of it: the one in the call) beside the mesh's own (`peers.connect`, `session/log-peers.mjs`) and
+ * resolves once the tab holds the connection, and `release(peerKey, session?)`. `ice()` / `iceConfiguration()` / `onIce(listener)` read the page's ICE
  * policy (TURN, whether the call SFU is available, and why the host's policy is unavailable).
  */
 export function tabLogPeers(host, session) {
-  const whenListed = (peerId, signal) => new Promise(resolve => {
-    if (host.getPeer(peerId)) { resolve(); return; }
-    const off = host.onPeer(({ type, peer }) => { if (type === 'connected' && peer.peerId === peerId) { off(); resolve(); } });
+  const named = peerSession => (typeof peerSession === 'string' ? peerSession : null);
+  const whenListed = (peerId, peerSession, signal) => new Promise(resolve => {
+    if (host.getPeer(peerId, peerSession)) { resolve(); return; }
+    const off = host.onPeer(({ type, peer }) => {
+      if (type === 'connected' && peer.peerId === peerId && (peerSession === null || peer.peerSession === peerSession)) { off(); resolve(); }
+    });
     signal.addEventListener('abort', () => { off(); resolve(); }, { once: true });
   });
   return Object.freeze({
     peers: () => host.peers(),
-    getPeer: peerId => host.getPeer(peerId),
+    getPeer: (peerId, peerSession) => host.getPeer(peerId, named(peerSession)),
     onPeer: listener => host.onPeer(listener),
-    async connect(peerId) {
-      await session.extensions.call('peers.connect', [peerId], { timeoutMs: CONNECT_CALL_MS });
+    async connect(peerId, peerSession) {
+      const only = named(peerSession);
+      await session.extensions.call('peers.connect', only === null ? [peerId] : [peerId, only], { timeoutMs: CONNECT_CALL_MS });
       // The Worker's answer and the tab's connection arrive over different channels
-      await whenListed(peerId, AbortSignal.timeout(5_000));
+      await whenListed(peerId, only, AbortSignal.timeout(5_000));
     },
-    release: peerId => session.extensions.call('peers.release', [peerId]).catch(() => {}),
+    release: (peerId, peerSession) => {
+      const only = named(peerSession);
+      return session.extensions.call('peers.release', only === null ? [peerId] : [peerId, only]).catch(() => {});
+    },
     ice: () => session.extensions.call('peers.ice', []),
     iceConfiguration: () => session.extensions.call('peers.iceConfiguration', []),
     onIce: listener => session.extensions.subscribe(message => { if (message?.topic === 'peers.ice') listener(message.status); }),

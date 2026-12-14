@@ -20,17 +20,25 @@ export const MESH_VIDEO_SENDERS = 6;
 /**
  * The direct mesh: the page's peer links (`attachment.rtc`). `connect(peer)` holds a link to a
  * participant (resolves once it is open, rejects when it could not be made even with TURN) and
- * `release(peer)` lets it go back to the mesh.
+ * `release(peer)` lets it go back to the mesh. A device's tabs share its key but each hold their
+ * own links: `useSessions(sessionOf)` names the session in the call for each participant (from its
+ * presence member), and every call then addresses that session's link, not another tab's.
  */
 export function createDirectTransport(rtc) {
   if (typeof rtc?.connect !== 'function') throw Error('DIRECT_MEDIA_TRANSPORT_REQUIRES_ATTACHMENT_RTC');
+  let sessionOf = () => null;
+  const sessionFor = peerId => { try { return sessionOf(peerId) ?? null; } catch { return null; } };
+  // A link to another session of a participant's device is not the call's
+  const ours = peer => { const session = sessionFor(peer.peerId); return session === null || peer.peerSession == null || peer.peerSession === session; };
+  const held = new Map(); // peerId -> the session its hold was asked for (released with the same)
   return Object.freeze({
     kind: 'direct',
-    peers: () => rtc.peers(),
-    getPeer: peerId => rtc.getPeer(peerId),
-    onPeer: listener => rtc.onPeer(listener),
-    connect: peerId => rtc.connect(peerId),
-    release: peerId => rtc.release(peerId),
+    useSessions(fn) { sessionOf = typeof fn === 'function' ? fn : () => null; },
+    peers: () => rtc.peers().filter(ours),
+    getPeer: peerId => rtc.getPeer(peerId, sessionFor(peerId)),
+    onPeer: listener => rtc.onPeer(event => { if (ours(event.peer)) listener(event); }),
+    connect: peerId => { const session = sessionFor(peerId); held.set(peerId, session); return rtc.connect(peerId, session); },
+    release: peerId => { const session = held.has(peerId) ? held.get(peerId) : sessionFor(peerId); held.delete(peerId); return rtc.release(peerId, session); },
   });
 }
 
@@ -112,6 +120,8 @@ export function createMediaRoom({
   // The call's other participants, from the page's presence
   let participants = new Map(); // peerId -> callParticipants entry
   const infoOf = peerId => participants.get(peerId) ?? null;
+  // Media and streams go to the session in the call, not to another tab of the participant's device
+  direct?.useSessions?.(peerId => infoOf(peerId)?.session ?? null);
   // The SFU, once the call moved to it; `sfuStatus` is the page host's ICE policy status
   let sfu = null, sfuStatus = null, sfuStopped = null;
   // Why this device sends audio only, when it does: the mesh was full and the page has no SFU
@@ -512,7 +522,7 @@ export function createMediaRoom({
   // what each is sent, and who asks for audio.
   const readParticipants = () => {
     const previous = participants;
-    participants = new Map(callParticipants(presence?.entries() ?? [], callId).map(info => [info.peerId, info]));
+    participants = new Map(callParticipants(presence?.members?.() ?? presence?.entries() ?? [], callId).map(info => [info.peerId, info]));
     for (const info of participants.values()) {
       const prev = previous.get(info.peerId);
       refreshMembersFor(info.peerId);

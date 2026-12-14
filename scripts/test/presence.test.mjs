@@ -85,12 +85,27 @@ test('callParticipants reads the call section of each online device, and a malfo
     entry('f', { call: { id: 'main', mode: 'audio', handle: 'Not A Handle', sfu: { session: 's', tracks: 'nope' } } }),
   ], 'main');
   assert.deepEqual(list.map(p => p.peerId), ['a', 'b', 'f']);
-  assert.deepEqual(list[0], { peerId: 'a', kind: 'agent', handle: 'scribe', mode: 'transcript', muted: false, cameraOn: false, screenStreamId: null,
+  assert.deepEqual(list[0], { peerId: 'a', session: null, kind: 'agent', handle: 'scribe', mode: 'transcript', muted: false, cameraOn: false, screenStreamId: null,
     speaking: false, savingTranscript: false, sfu: null, issuedAtMs: 1 });
-  assert.deepEqual({ ...list[1], sfu: { ...list[1].sfu, tracks: [...list[1].sfu.tracks] } }, { peerId: 'b', kind: 'human', handle: null, mode: 'av', muted: true, cameraOn: true,
+  assert.deepEqual({ ...list[1], sfu: { ...list[1].sfu, tracks: [...list[1].sfu.tracks] } }, { peerId: 'b', session: null, kind: 'human', handle: null, mode: 'av', muted: true, cameraOn: true,
     screenStreamId: 'scr-1', speaking: true, savingTranscript: true, sfu: { session: 's-1', tracks: ['t-1'] }, issuedAtMs: 1 });
   assert.equal(list[2].handle, null);
   assert.equal(list[2].sfu, null);
+});
+
+test('callParticipants from presence members: one participant per device, naming the session in the call', () => {
+  const s = n => String(n).repeat(32);
+  const list = callParticipants([
+    // Two tabs of one profile: only the second is in the call
+    entry('g', { who: { label: 'G' } }, { session: s(1), issuedAtMs: 9 }),
+    entry('g', { call: { id: 'main', mode: 'av' } }, { session: s(2), issuedAtMs: 5 }),
+    // Two tabs of another, both in the call: the same one every time, however they refresh
+    entry('h', { call: { id: 'main', mode: 'av' } }, { session: s(4), issuedAtMs: 7 }),
+    entry('h', { call: { id: 'main', mode: 'audio' } }, { session: s(3), issuedAtMs: 1 }),
+    // A malformed session names none
+    entry('k', { call: { id: 'main', mode: 'av' } }, { session: 'not-a-session' }),
+  ], 'main');
+  assert.deepEqual(list.map(p => [p.peerId, p.session, p.mode]), [['g', s(2), 'av'], ['h', s(3), 'audio'], ['k', null, 'av']]);
 });
 
 test('agentCardOf checks every field of an agent card, and presenceAgents keeps only valid ones', () => {

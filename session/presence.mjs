@@ -15,8 +15,10 @@
 // helpers/presence.mjs reads what peers published (untrusted: every field is checked) for each
 // "who is here" view.
 //
-// Two tabs of one browser profile are one device (they share its key): the device's presence is
-// whichever tab published last, and a tab does not see its sibling in the list.
+// Two tabs of one browser profile are one device (they share its key) but each run their own
+// session: Chronolog lists the device once (`entries`, with its latest session's state) and each
+// session apart (`members`). A call addresses the session in it, not the device; a tab does not
+// see its sibling in either list.
 
 export const PRESENCE_SECTIONS = Object.freeze(['who', 'activity', 'call', 'agent']);
 /** Chronolog's bound on one device's presence state, in bytes of its JSON. */
@@ -41,7 +43,7 @@ export function pagePresence(session) {
   if (!source || typeof source.set !== 'function' || typeof source.list !== 'function') {
     return Object.freeze({
       available: false, self: selfOf(session), ttlMs: null,
-      entries: () => [], online: () => [], get: () => undefined, section: () => null, fits: () => false, onChange: () => () => {},
+      entries: () => [], online: () => [], members: () => [], get: () => undefined, section: () => null, fits: () => false, onChange: () => () => {},
       set: () => Promise.reject(presenceError('PRESENCE_UNAVAILABLE', 'This session has no presence: it is not a page log session')),
     });
   }
@@ -84,6 +86,8 @@ export function pagePresence(session) {
     /** Online devices other than this one. */
     online: () => source.list().filter(entry => entry.online && entry.device !== self),
     get: device => source.get?.(device),
+    /** Each online session of the other devices (Chronolog's `presence.members()`). */
+    members: () => (typeof source.members === 'function' ? source.members() : source.list()).filter(entry => entry.online && entry.device !== self),
     onChange(listener) {
       // Listening takes part: this device publishes (an empty state at least) and hears the others
       source.start?.();
