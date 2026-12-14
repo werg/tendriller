@@ -272,6 +272,16 @@ jobs:
       - name: Start Linux audio output for real Web Audio tests
         run: bash scripts/start-ci-audio.sh
       - run: node scripts/test-browser.mjs
+      # The executable resolves the service and per-page origins through the system resolver. A desktop's resolver
+      # (systemd-resolved) answers every *.localhost name with loopback; this job container only forwards DNS, so a
+      # local dnsmasq does the same and forwards every other name to the container's resolver.
+      - name: Resolve *.localhost to loopback, as a desktop resolver does
+        run: |
+          apt-get install --yes --no-install-recommends dnsmasq-base
+          upstream=$(awk '/^nameserver/ {print $2; exit}' /etc/resolv.conf)
+          dnsmasq --user=root --listen-address=127.0.0.1 --bind-interfaces --no-resolv --server="$upstream" --address=/localhost/127.0.0.1
+          echo 'nameserver 127.0.0.1' > /etc/resolv.conf
+          getent hosts service.localhost check.pages.localhost
       # Both CLI routes: the release's standalone tendril executable (the recommended one) here, and the
       # npm kit installed on Node 24 in the two runs after it.
       - name: Qualify the first-app journey with the release's tendril executable
