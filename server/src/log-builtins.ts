@@ -12,6 +12,7 @@
 // The `source` topic (`chronolog/source`) does not count: it folds only when a push arrives, and the
 // device's own declared-bindings hint prefetches it at low priority then.
 import type { Tendril } from './tendril';
+import { boundImageRoots, notePageImages } from './shared-content';
 import { logServiceHost, pageLogId } from './log-service';
 
 export type ProvidedBuiltin = 'chronolog:sqlite' | 'chronolog:machine';
@@ -103,5 +104,17 @@ export async function pageBuiltins(t: Tendril): Promise<readonly ProvidedBuiltin
     try { return (await service.cas.get(hash, 'public'))?.bytes ?? null; } catch { return null; }
   });
   t.db.set(KEY, { key, builtins });
+  // The host's shared OS images this page names stay hot while it does (shared-content.ts)
+  const images = boundImageRoots(bindings);
+  await notePageImages(t.env, t.tid, t.db.get<string[]>(IMAGES_KEY, []), images).then(() => t.db.set(IMAGES_KEY, images),
+    error => console.error('Recording the page\'s shared images failed; the next change of its bindings records them', error));
   return builtins;
+}
+
+const IMAGES_KEY = 'shared_image_roots';
+
+/** A deleted page names no shared image any more. */
+export async function releasePageImages(t: Tendril, id: string): Promise<void> {
+  await notePageImages(t.env, id, t.db.get<string[]>(IMAGES_KEY, []), []);
+  t.db.set(IMAGES_KEY, []);
 }

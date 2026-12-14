@@ -607,6 +607,9 @@ jobs:
           && npx wrangler deploy --config server/wrangler.staging.deploy.jsonc --no-bundle --durable-objects-code-update-mode immediate
           --var "SERVICE_SOURCE_COMMIT:$TENDRILLER_EXPECTED_SOURCE_COMMIT"
           --var "SERVICE_COMPOSITION_ID:$TENDRILLER_EXPECTED_COMPOSITION_ID"
+      # The release's OS images, once per host: every page then shares them (docs/design/SHARED_OS_IMAGE.md)
+      - if: steps.current.outputs.current == 'true'
+        run: node scripts/fill-shared-images.mjs https://staging.tendriller.dev
       - if: steps.current.outputs.current == 'true'
         id: smoke
         run: |
@@ -687,6 +690,9 @@ jobs:
           && npx wrangler deploy --config server/wrangler.production.deploy.jsonc --no-bundle --durable-objects-code-update-mode immediate
           --var "SERVICE_SOURCE_COMMIT:$TENDRILLER_EXPECTED_SOURCE_COMMIT"
           --var "SERVICE_COMPOSITION_ID:$TENDRILLER_EXPECTED_COMPOSITION_ID"
+      # The release's OS images, once per host: every page then shares them (docs/design/SHARED_OS_IMAGE.md)
+      - if: steps.current.outputs.current == 'true'
+        run: node scripts/fill-shared-images.mjs https://tendriller.dev
       - if: steps.current.outputs.current == 'true'
         run: >-
           node scripts/check-deployment.mjs https://tendriller.dev --assistant

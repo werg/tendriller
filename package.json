@@ -63,6 +63,7 @@
     "bench:gate": "node scripts/bench/gate.mjs",
     "bench:mesh": "node scripts/bench/mesh.mjs",
     "bench:desktop-os": "node scripts/bench/desktop-os.mjs",
+    "bench:desktop-create": "node scripts/bench/desktop-create.mjs",
     "bench:finality": "node scripts/bench/finality-guard.mjs",
     "bench:compare": "node scripts/bench/compare.mjs",
     "programs:generate": "node scripts/compile-program-sources.mjs",

@@ -282,6 +282,28 @@ export async function releaseSharedRoot(env: Env, root: string, tid: string): Pr
   if (HEX.test(root)) await env.FILES.delete(REFS + root + '/' + tid);
 }
 
+const OS_IMAGE_REF = /^cas:sha256-([0-9a-f]{64})$/u;
+
+/** The image roots a page's bindings name (`config.osImage`, chronolog-os `createOs`). */
+export function boundImageRoots(bindings: Iterable<{ readonly config?: unknown }>): string[] {
+  const roots = new Set<string>();
+  for (const binding of bindings) {
+    const ref = (binding.config as { osImage?: unknown } | null | undefined)?.osImage;
+    const hash = typeof ref === 'string' ? OS_IMAGE_REF.exec(ref)?.[1] : undefined;
+    if (hash !== undefined) roots.add(hash);
+  }
+  return [...roots].sort();
+}
+
+/**
+ * Bring a page's references to shared roots from `before` to `roots`: a root it names now keeps
+ * its record hot (only a root this host holds), and one it no longer names is released.
+ */
+export async function notePageImages(env: Env, tid: string, before: readonly string[], roots: readonly string[]): Promise<void> {
+  for (const root of roots) if (!before.includes(root) && (await sharedRoot(env, root)) !== null) await referenceSharedRoot(env, root, tid);
+  for (const root of before) if (!roots.includes(root)) await releaseSharedRoot(env, root, tid);
+}
+
 // --- Retention ----------------------------------------------------------------------------------
 
 export interface SharedSweepResult {

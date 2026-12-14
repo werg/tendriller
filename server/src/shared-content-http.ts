@@ -5,12 +5,13 @@
 //   The host vouches for nothing: a reader checks the bytes against the hash it asked for.
 // - `GET /_tendril/shared/roots/<root>`: whether this host holds an image root whole, and whether
 //   its release admits it (`{ admitted, state }`, state null when the host has none of it).
+// - `GET /_tendril/shared/roots`: the image roots this host's release admits (`{ images }`).
 // - `POST /_tendril/shared/roots/<root>` (`put_shared_content`): send nodes of an admitted root's
 //   graph, parent before child, as frames `hash (32 bytes) | length (u32 BE) | node bytes`. The
 //   answer says what was stored, what was refused and which nodes the root still lacks. An empty
 //   body only asks. A root the release does not list is refused, so nothing else gets in.
 import type { Env } from './env';
-import { errorResponse, json } from './http';
+import { HttpError, errorResponse, json } from './http';
 import { assetResponse, immutableObject, type CacheContext } from './immutable-cache';
 import { requireWritesOpen } from './service-state';
 import {
@@ -37,6 +38,7 @@ async function limited(req: Request, env: Env): Promise<boolean> {
   return !(await limiter.limit({ key })).success;
 }
 
+/** Frames of `put_shared_content` (scripts/fill-shared-images.mjs writes the same). */
 export function decodeSharedFrames(body: Uint8Array): { hash: string; bytes: Uint8Array }[] {
   const out: { hash: string; bytes: Uint8Array }[] = [];
   const view = new DataView(body.buffer, body.byteOffset, body.byteLength);
@@ -67,6 +69,7 @@ export function encodeSharedFrames(nodes: readonly { readonly hash: string; read
 export async function handleSharedContent(req: Request, env: Env, path: string, context?: CacheContext): Promise<Response | null> {
   const node = /^cas\/([0-9a-f]{64})$/u.exec(path);
   const root = /^roots\/([0-9a-f]{64})$/u.exec(path);
+  if (path === 'roots' && req.method === 'GET') return json({ images: [...releaseImageRoots()] }, 200, { ...HEADERS, 'Cache-Control': 'public, max-age=300' });
   if (node === null && root === null) return null;
   if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: { ...HEADERS, 'Cache-Control': 'public, max-age=600' } });
   if (await limited(req, env)) return errorResponse(429, 'rate_limited', 'Too many shared content requests from this address. Try again shortly.', undefined, { ...NO_STORE, 'Retry-After': '60' });
@@ -89,22 +92,28 @@ export async function handleSharedContent(req: Request, env: Env, path: string, 
   }
 
   const hash = root![1]!;
-  const admitted = releaseImageRoots().has(hash);
-  if (req.method === 'GET') {
-    const record = await sharedRoot(env, hash);
-    return json({ root: hash, admitted, state: record?.state ?? null }, 200, NO_STORE);
-  }
+  if (req.method === 'GET') return json(await sharedRootStatus(env, hash), 200, NO_STORE);
   if (req.method !== 'POST') return errorResponse(405, 'method_not_allowed', 'Only GET, POST and OPTIONS.', undefined, NO_STORE);
-  if (!admitted) return errorResponse(403, 'shared_root_not_admitted', 'This host\'s release does not admit that image. An operator admits an image with the release that ships it.', undefined, NO_STORE);
-  await requireWritesOpen(env);
   if (Number(req.headers.get('Content-Length') ?? '0') > MAX_UPLOAD_BYTES) return errorResponse(413, 'shared_upload_too_large', `At most ${MAX_UPLOAD_BYTES} bytes per call.`, undefined, NO_STORE);
   const body = new Uint8Array(await req.arrayBuffer());
   if (body.byteLength > MAX_UPLOAD_BYTES) return errorResponse(413, 'shared_upload_too_large', `At most ${MAX_UPLOAD_BYTES} bytes per call.`, undefined, NO_STORE);
   let nodes: { hash: string; bytes: Uint8Array }[];
   try { nodes = decodeSharedFrames(body); } catch { return errorResponse(400, 'shared_frames_invalid', 'Expected frames of hash (32 bytes), length (u32 BE) and node bytes.', undefined, NO_STORE); }
-  if (nodes.length > SHARED_BATCH_NODES) return errorResponse(413, 'shared_upload_too_large', `At most ${SHARED_BATCH_NODES} nodes per call.`, undefined, NO_STORE);
-  await admitSharedRoot(env, hash);
-  const put = await putSharedNodes(env, hash, nodes);
-  const advance = await advanceSharedRoot(env, hash);
-  return json({ root: hash, ...put, ...advance }, 200, NO_STORE);
+  try { return json(await sendSharedNodes(env, hash, nodes), 200, NO_STORE); }
+  catch (error) { if (error instanceof HttpError) return errorResponse(error.status, error.code, error.message, undefined, NO_STORE); throw error; }
+}
+
+/** Whether this host's release admits `root`, and what of it the host holds (`state`, null for none). */
+export async function sharedRootStatus(env: Env, root: string): Promise<{ root: string; admitted: boolean; state: string | null }> {
+  return { root, admitted: releaseImageRoots().has(root), state: (await sharedRoot(env, root))?.state ?? null };
+}
+
+/** `put_shared_content`: take nodes of admitted `root` and say what it still lacks. */
+export async function sendSharedNodes(env: Env, root: string, nodes: readonly { readonly hash: string; readonly bytes: Uint8Array }[]) {
+  if (!releaseImageRoots().has(root)) throw new HttpError(403, 'shared_root_not_admitted', 'This host\'s release does not admit that image. An operator admits an image with the release that ships it.');
+  if (nodes.length > SHARED_BATCH_NODES) throw new HttpError(413, 'shared_upload_too_large', `At most ${SHARED_BATCH_NODES} nodes per call.`);
+  await requireWritesOpen(env);
+  await admitSharedRoot(env, root);
+  const put = await putSharedNodes(env, root, nodes);
+  return { root, ...put, ...await advanceSharedRoot(env, root) };
 }

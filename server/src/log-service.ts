@@ -1242,6 +1242,7 @@ export const LOG_SERVICE_READ_ONLY = new Set<LogServiceMethod>([
   'proveExportedViewLookup',
   'genesisOf',
   'hasCasNode',
+  'holdsContent',
   'getContent',
   'readExportedView',
 ]);

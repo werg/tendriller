@@ -25,6 +25,8 @@ import { isEmojiIcon, validateShortcuts, type PageShortcut } from './pwa';
 import { sendPushNotification } from './push';
 import { setPageSubdomain } from './subdomains';
 import { handleAgentLog, pageLogId } from './log-service';
+import { releaseImageRoots } from './shared-content';
+import { sendSharedNodes, sharedRootStatus } from './shared-content-http';
 
 const ROLES = new Set(["owner", "guest", "display"]);
 
@@ -175,6 +177,20 @@ export function tendrilMeta(t: Tendril) {
 
 route('GET', /^$/, async (t, _req, _url, _by, _params, principal) => json({ ...await tendrilInfo(t, principal.agentId), scopes: principal.scopes }));
 route('GET', /^service$/, t => json(serviceDescriptor(t.env)));
+// A page's setup asks whether the host holds its OS image, and sends the nodes it lacks once for
+// every page of the host (shared-content-http.ts: the same answers as /_tendril/shared/roots)
+route('GET', /^shared-images$/, async t => json({ images: await Promise.all([...releaseImageRoots()].map(root => sharedRootStatus(t.env, root))) }));
+// Any agent of the page may send them: only nodes of an image the release admits are taken, each
+// checked against its hash and reached from the root (shared-content.ts)
+route('POST', /^shared-images\/([0-9a-f]{64})$/, async (t, req, _url, _by, [root]) => {
+  const body = await readJson<{ nodes?: unknown }>(req, 12_000_000);
+  if (!Array.isArray(body.nodes)) throw new HttpError(400, 'shared_nodes_invalid', 'Expected { nodes: [{ hash, bytes (base64) }] }.');
+  const nodes = body.nodes.map((n: { hash?: unknown; bytes?: unknown }) => {
+    if (typeof n?.hash !== 'string' || typeof n.bytes !== 'string') throw new HttpError(400, 'shared_nodes_invalid', 'Expected { nodes: [{ hash, bytes (base64) }] }.');
+    return { hash: n.hash, bytes: Uint8Array.from(atob(n.bytes), c => c.charCodeAt(0)) };
+  });
+  return json(await sendSharedNodes(t.env, root!, nodes));
+});
 route('POST', /^proc-deadline$/, async (t, req, _url, _by, _params, principal) => {
   const body = await readJson<{ nextDeadlineMs?: unknown }>(req, 256);
   return json(setProcDeadline(t, principal, body?.nextDeadlineMs));
