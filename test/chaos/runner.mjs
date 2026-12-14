@@ -14,6 +14,7 @@ import { tokenOf } from './text.mjs';
 import { openHeal, openSweep } from './open.mjs';
 import { hostedHeal } from './hosted.mjs';
 import { forksHeal } from './forks.mjs';
+import { diagnoseAgentKeys, readDeviceKey } from './agent-keys.mjs';
 // History executors (the `history` preset) register themselves on import.
 import './history.mjs';
 import './unified.mjs';
@@ -143,6 +144,26 @@ export async function runChaos({ world, config, planner, replay, injectFault, lo
     return out;
   }
 
+  /**
+   * Per page with a tab that is stuck or missing notes at a failed heal: the agent's sync error,
+   * pending writes, whether it may key members, its key candidates and whether each stuck device
+   * is in its member view (test/chaos/agent-keys.mjs).
+   */
+  async function agentKeysAtHeal(state) {
+    const stuck = new Set([...Object.keys(state.notConnected ?? {}), ...Object.keys(state.tabMissing ?? {})]);
+    const bySlug = {};
+    for (const { profile, tab } of liveTabs(model)) {
+      const id = `${profile.id}/${tab.id}`;
+      if (!stuck.has(id)) continue;
+      const page = runtime.profiles.get(profile.id)?.tabs.get(tab.id);
+      (bySlug[tab.slug] ??= {})[id] = page && !page.isClosed() ? await readDeviceKey(page) : null;
+    }
+    const out = {};
+    for (const [slug, devices] of Object.entries(bySlug)) out[slug] = await diagnoseAgentKeys(world, slug, devices);
+    log(`chaos heal: agent keys ${JSON.stringify(out).slice(0, 4_000)}`);
+    return out;
+  }
+
   async function heal(entry) {
     const result = { restored: [] };
     // Bring every actor back: faults off, agent running, profiles open and online.
@@ -232,8 +253,10 @@ export async function runChaos({ world, config, planner, replay, injectFault, lo
     count('converges'); count('not-stuck-connecting'); count('live-update');
     const found = [];
     last ??= {};
+    // Before any reload: how the agent sees key delivery on each page with a stuck tab
+    const agentKeys = converged.ok ? null : await agentKeysAtHeal(last);
     if (!converged.ok && (Object.values(last.agentMissing ?? {}).some(list => list.length) || Object.keys(last.tabMissing ?? {}).length)) found.push({ invariant: 'converges', deadlineMs: deadline,
-      agentMissing: clip(last.agentMissing), tabMissing: clip(last.tabMissing), required: Object.fromEntries(pages.map(slug => [slug, required[slug].length])) });
+      agentMissing: clip(last.agentMissing), tabMissing: clip(last.tabMissing), required: Object.fromEntries(pages.map(slug => [slug, required[slug].length])), agentKeys });
     if (!converged.ok && Object.keys(last.notConnected ?? {}).length) {
       // Diagnosis, not a second chance: does a stuck tab recover when a person reloads it?
       // `recoversOnReload` separates "no automatic recovery" from "broken across reloads".
@@ -261,10 +284,10 @@ export async function runChaos({ world, config, planner, replay, injectFault, lo
         const recovered = await poll(() => readTabState(page), isLocallyReady, { timeoutMs: 60_000, intervalMs: 1_000 });
         afterReload[id] = recovered.ok ? 'recovered' : { peer: recovered.value?.peer ?? null, data: recovered.value?.data ?? null };
       }
-      found.push({ invariant: 'not-stuck-connecting', deadlineMs: deadline, tabs: clip(last.notConnected), recoversOnReload: clip(afterReload), stuckTimeline });
+      found.push({ invariant: 'not-stuck-connecting', deadlineMs: deadline, tabs: clip(last.notConnected), recoversOnReload: clip(afterReload), stuckTimeline, agentKeys });
     }
     if (!converged.ok && Object.keys(last.staleUi ?? {}).length) found.push({ invariant: 'live-update', deadlineMs: deadline, tabs: clip(last.staleUi) });
-    if (!converged.ok && !found.length) found.push({ invariant: 'converges', deadlineMs: deadline, observation: clip(last) });
+    if (!converged.ok && !found.length) found.push({ invariant: 'converges', deadlineMs: deadline, observation: clip(last), agentKeys });
     fail(found, entry);
     // Persistence: every tab reloads and still shows every saved note.
     let persistedAt = null;
