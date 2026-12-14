@@ -29,6 +29,11 @@ import { contentImports } from './log-page.mjs';
 export const RELEASES_MODULE = 'tendriller/releases';
 /** Files at most this big are opened with the release; larger ones on demand (`privatePub.readFile`). */
 export const EAGER_FILE_BYTES = 512 * 1024;
+/**
+ * Most bytes of small files opened with the release, beside the entry, `app.html` and the CSS: an
+ * app with many small files opens with the first of them and reads the rest when it asks.
+ */
+export const EAGER_TOTAL_BYTES = 2 * 1024 * 1024;
 /** Most files in one private release. */
 export const PRIVATE_RELEASE_MAX_FILES = 4096;
 
@@ -270,12 +275,20 @@ function knownRelease(app, record) {
 
 /**
  * Open `release` (a record from `readPrivateReleases`): checks its `treeRoot` against its files,
- * reads every file up to `eagerBytes` (and the entry, `app.html` and the CSS), each verified by its
- * SHA-256, and reads larger files on demand (`readFile`).
+ * reads the entry, `app.html` and the CSS, then files up to `eagerBytes` each in release order
+ * until they total `eagerTotalBytes`, each verified by its SHA-256. Every other file is read on
+ * demand (`readFile`).
  */
-export async function openPrivateRelease(app, release, { eagerBytes = EAGER_FILE_BYTES } = {}) {
+export async function openPrivateRelease(app, release, { eagerBytes = EAGER_FILE_BYTES, eagerTotalBytes = EAGER_TOTAL_BYTES } = {}) {
   const readFile = await privateReleaseReader(app, release);
-  const eager = release.files.filter(f => f.path === release.entry || f.path === 'app.html' || (release.css ?? []).includes(f.path) || f.size <= eagerBytes);
+  const needed = f => f.path === release.entry || f.path === 'app.html' || (release.css ?? []).includes(f.path);
+  let budget = eagerTotalBytes;
+  const eager = release.files.filter(f => {
+    if (needed(f)) return true;
+    if (f.size > eagerBytes || f.size > budget) return false;
+    budget -= f.size;
+    return true;
+  });
   const files = [];
   for (let i = 0; i < eager.length; i += 4) files.push(...await Promise.all(eager.slice(i, i + 4).map(f => readFile(f.path))));
   const opened = new Set(files.map(f => f.path));
