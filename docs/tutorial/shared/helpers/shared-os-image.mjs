@@ -11,16 +11,26 @@ const toBase64 = bytes => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byte
  * the host: it answers what it still waits for, parent before child, and this device sends exactly
  * those from its own store. Ends when the host holds the root whole.
  */
+/** Node bytes per setup upload call: base64 of this stays under the host route's 12 MB body. */
+export const UPLOAD_BYTES = 7 * 1024 * 1024;
+
 export async function uploadSharedImage(cas, host, root) {
   const send = nodes => host.request(`/shared-images/${root}`, { method: 'POST', body: { nodes } });
   let answer = await send([]);
   for (let rounds = 0; answer.state !== 'complete'; rounds++) {
     if (rounds > 100_000) throw new Error(`SHARED_IMAGE_STALLED:${root}`);
+    // The host's route takes 12 MB of JSON a call: send at most UPLOAD_BYTES of nodes (base64
+    // grows them by a third); what is not sent stays missing and the next answer asks again
     const nodes = [];
+    let bytes = 0;
     for (const hash of answer.missing.slice(0, 64)) {
       const node = await cas.get(hash, 'public');
       if (node === null) throw new Error(`SHARED_IMAGE_NODE_MISSING:${hash}`);
-      nodes.push({ hash, bytes: toBase64(encodeCasNode(node.bytes, node.links)) });
+      const encoded = encodeCasNode(node.bytes, node.links);
+      if (nodes.length > 0 && bytes + encoded.byteLength > UPLOAD_BYTES) break;
+      if (encoded.byteLength > UPLOAD_BYTES) throw new Error(`SHARED_IMAGE_NODE_TOO_LARGE:${hash}:${encoded.byteLength}`);
+      nodes.push({ hash, bytes: toBase64(encoded) });
+      bytes += encoded.byteLength;
     }
     answer = await send(nodes);
   }

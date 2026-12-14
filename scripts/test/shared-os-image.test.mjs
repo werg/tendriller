@@ -133,3 +133,45 @@ test('a host that holds its images whole, or lists none, is not filled and its i
   const older = async () => new Response('not found', { status: 404 });
   assert.deepEqual(await fillHostImages('https://host.test', { fetch: older }), { filled: [], complete: [], missing: [] });
 });
+
+test('an image of large nodes goes up in calls the host takes: the setup under its 12 MB route, the fill under its 64 MiB route', async () => {
+  const { fillSharedImage, FILL_BYTES } = await import('../fill-shared-images.mjs');
+  const { UPLOAD_BYTES } = await import('../../docs/tutorial/shared/helpers/shared-os-image.mjs');
+  const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
+  // 24 chunks of 3 MiB: 72 MiB, more than one call of either route
+  const chunks = [];
+  for (let i = 0; i < 24; i++) { const bytes = new Uint8Array(3 * 1024 * 1024); bytes.fill(i + 1); chunks.push(await cas.put(bytes, [], 'public')); }
+  const root = await cas.put(utf8('large image'), chunks, 'public');
+
+  // Setup: every call's JSON stays under the agent route's 12,000,000 bytes (server/src/agent.ts)
+  const setupHost = fakeHost({ admitted: [root] });
+  const request = setupHost.request;
+  const bodies = [];
+  setupHost.request = async (path, options = {}) => {
+    if (options.body) { const size = JSON.stringify(options.body).length; bodies.push(size); assert.ok(size <= 12_000_000, `a setup call of ${size} bytes`); }
+    return request(path, options);
+  };
+  await uploadSharedImage(cas, setupHost, root);
+  for (const hash of [root, ...chunks]) assert.ok(setupHost.held.get(hash) instanceof Uint8Array, `the host holds ${hash}`);
+  assert.ok(bodies.filter(size => size > 100).length > 1, 'the setup split the image over several calls');
+  assert.ok(UPLOAD_BYTES * 4 / 3 < 12_000_000);
+
+  // Fill: every call's body stays under the shared route's 64 MiB (server/src/shared-content-http.ts)
+  const host = fakeHost({ admitted: [root] });
+  const posts = [];
+  const fetch = async (url, { body }) => {
+    assert.ok(body.byteLength <= 64 * 1024 * 1024, `a fill call of ${body.byteLength} bytes`);
+    const view = new DataView(body.buffer, body.byteOffset, body.byteLength);
+    const frames = [];
+    for (let at = 0; at < body.byteLength;) {
+      const length = view.getUint32(at + 32);
+      frames.push({ hash: Buffer.from(body.subarray(at, at + 32)).toString('hex'), bytes: Buffer.from(body.subarray(at + 36, at + 36 + length)).toString('base64') });
+      at += 36 + length;
+    }
+    posts.push(body.byteLength);
+    return Response.json(await host.request(new URL(url).pathname.replace('/_tendril/shared/roots/', '/shared-images/'), { method: 'POST', body: { nodes: frames } }));
+  };
+  assert.equal(await fillSharedImage('https://host.test', cas, root, { fetch }), chunks.length + 1);
+  for (const hash of [root, ...chunks]) assert.ok(host.held.get(hash) instanceof Uint8Array, `the host holds ${hash}`);
+  assert.ok(posts.filter(size => size > 0).length > 1 && Math.max(...posts) <= FILL_BYTES, 'the fill split the image under FILL_BYTES a call');
+});
