@@ -25,6 +25,7 @@ import { checkOnboard } from './desktop-onboard-scenario.mjs';
 import { checkOffline } from './desktop-offline-scenario.mjs';
 import { checkTimeTravel } from './desktop-timetravel-scenario.mjs';
 import { checkA11y } from './desktop-a11y-scenario.mjs';
+import { auditA11y } from './desktop-a11y-audit.mjs';
 import { checkMobile, PHONE } from './desktop-mobile-scenario.mjs';
 import { DESKTOP_BROWSER, launchDesktopBrowser } from './desktop-browsers.mjs';
 import { setGlobalDispatcher } from 'undici';
@@ -287,7 +288,7 @@ const scenarioName = [
   [onboardTest, 'Desktop onboarding: alone invitation, a second device joins, live presence and the tour'],
   [offlineTest, 'Desktop offline: edits wait on the device and sync on reconnect'],
   [timeTravelTest, 'Desktop time travel: rm -rf, scrub back, restore, fork from there, and a link to the moment'],
-  [a11yTest, 'Desktop keyboard only: windows, terminal, help, panes, minimise, close and theme'],
+  [a11yTest, 'Desktop keyboard only (windows, terminal, help, panes, minimise, close, theme), then axe-core, 200% zoom and forced colours'],
   [mobileTest, 'Desktop on a phone: one window at a time, swipes, and the key bar\'s Ctrl-C stops a program'],
   [packageFile, 'Desktop package installation, own-browser steps and recovery'],
   [coop, 'Desktop WM E2E co-op, admission, replay and disconnect'],
@@ -372,6 +373,7 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
       }
       if (a11yTest) {
         await checkA11y(owner);
+        await auditA11y(owner, { launch });
         assertHealthy();
         return;
       }
