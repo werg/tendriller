@@ -69,7 +69,7 @@ export const SCENES = Object.freeze(Object.fromEntries([
   { id: 'excalidraw', app: 'excalidraw', run: 'app' },
   { id: 'chess', app: 'chess', run: 'app' },
   { id: 'fork', app: 'terminal', run: 'fork' },
-  { id: 'life', app: 'life-sim', run: 'app' },
+  { id: 'life', app: 'life', run: 'app' },
   { id: 'terminal', app: 'terminal', run: 'terminal' },
   { id: 'rewind', app: 'fifteen', run: 'rewind' },
 ].map(scene => [scene.id, Object.freeze(scene)])));

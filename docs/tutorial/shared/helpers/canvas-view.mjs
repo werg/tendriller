@@ -1,6 +1,6 @@
 /**
  * Retina Canvas2D display-list renderer & coalesced semantic input dispatcher
- * for `chronolog-canvas/v1` and `v2` Wasm apps such as `life-sim`.
+ * for `chronolog-canvas/v1` and `v2` Wasm apps.
  */
 
 const PALETTE = ['#f59e0b', '#22d3ee', '#34d399', '#fb7185', '#a78bfa', '#f8fafc'];
@@ -438,9 +438,8 @@ function button(label, handler) {
   return element;
 }
 
-// Life gets its simulation controls. Any other app gets drawing tools.
-export function createCanvasAppView(container, { appName = null, onAction, onCursor = null, onDraftOverlay = null, authorLabel = 'peer' } = {}) {
-  const isLife = appName === 'life-sim';
+// Drawing tools: pen, line, rectangle and circle, with undo and clear.
+export function createCanvasAppView(container, { onAction, onCursor = null, onDraftOverlay = null, authorLabel = 'peer' } = {}) {
   let tool = 'pen';
   let history = [];
   let preview = null;
@@ -453,8 +452,6 @@ export function createCanvasAppView(container, { appName = null, onAction, onCur
   let ghost = null;
   let pendingOps = [];
   let rafId = null;
-  let playing = false;
-  let playTimer = null;
   const remoteCursors = new Map();
   // One deadline per view. A moving pointer updates its stamp without
   // creating a new timer per packet. An idle view still clears stale ink.
@@ -481,61 +478,39 @@ export function createCanvasAppView(container, { appName = null, onAction, onCur
 
   const metaEl = document.createElement('span');
   metaEl.className = 'canvas-meta';
-  metaEl.textContent = isLife ? 'gen 0' : '0 shapes';
+  metaEl.textContent = '0 shapes';
 
   const send = action => onAction?.(action);
   const actionButton = (label, type) => button(label, () => void send({ type }));
 
-  if (isLife) {
-    const playBtn = button('▶ Play', () => {
-      playing = !playing;
-      playBtn.textContent = playing ? '⏸ Pause' : '▶ Play';
-      clearInterval(playTimer);
-      playTimer = null;
-      if (playing) {
-        playTimer = setInterval(() => {
-          if (!preview) void send({ type: 'step' });
-        }, 900);
-      }
-    });
-    playBtn.className = 'primary';
-    bar.appendChild(playBtn);
-    for (const [label, type] of [['Step', 'step'], ['Step ×10', 'step10'], ['+ Glider', 'glider'], ['+ Pulsar', 'pulsar'], ['Clear', 'clear']]) {
-      const btn = actionButton(label, type);
-      btn.dataset.lifeAction = type;
-      bar.appendChild(btn);
-    }
-    bar.appendChild(metaEl);
-  } else {
-    const tools = ['pen', 'line', 'rect', 'circle'];
-    const toolBtns = tools.map(t => {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.textContent = t;
-      btn.className = t === tool ? 'on' : '';
-      btn.onclick = () => {
-        tool = t;
-        ghost = null;
-        render();
-        toolBtns.forEach(b => b.classList.toggle('on', b.textContent === t));
-      };
-      return btn;
-    });
-    const swatches = PALETTE.map(c => {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = `swatch${c === color ? ' on' : ''}`;
-      btn.style.background = c;
-      btn.title = c;
-      btn.onclick = () => {
-        color = c;
-        swatches.forEach(s => s.classList.toggle('on', s === btn));
-      };
-      return btn;
-    });
-    bar.append(...toolBtns, ...swatches);
-    bar.append(actionButton('Undo', 'undo'), actionButton('Clear', 'clear'), metaEl);
-  }
+  const tools = ['pen', 'line', 'rect', 'circle'];
+  const toolBtns = tools.map(t => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.textContent = t;
+    btn.className = t === tool ? 'on' : '';
+    btn.onclick = () => {
+      tool = t;
+      ghost = null;
+      render();
+      toolBtns.forEach(b => b.classList.toggle('on', b.textContent === t));
+    };
+    return btn;
+  });
+  const swatches = PALETTE.map(c => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `swatch${c === color ? ' on' : ''}`;
+    btn.style.background = c;
+    btn.title = c;
+    btn.onclick = () => {
+      color = c;
+      swatches.forEach(s => s.classList.toggle('on', s === btn));
+    };
+    return btn;
+  });
+  bar.append(...toolBtns, ...swatches);
+  bar.append(actionButton('Undo', 'undo'), actionButton('Clear', 'clear'), metaEl);
 
   const canvas = document.createElement('canvas');
   canvas.className = 'canvas-surface';
@@ -640,7 +615,7 @@ export function createCanvasAppView(container, { appName = null, onAction, onCur
     if (preview) return;
     const p = toCoords(event);
     onCursor?.({ x: p.x, y: p.y, color });
-    if (!dragStart || isLife) return;
+    if (!dragStart) return;
     if (tool === 'pen') {
       const prev = freehandPts[freehandPts.length - 1];
       if (!prev || Math.hypot(p.x - prev[0], p.y - prev[1]) >= 4) {
@@ -686,9 +661,7 @@ export function createCanvasAppView(container, { appName = null, onAction, onCur
     ghost = null;
     onDraftOverlay?.(null);
     let action;
-    if (isLife) {
-      action = { type: 'toggle', x: p.x, y: p.y };
-    } else if (tool === 'pen') {
+    if (tool === 'pen') {
       action = pts.length >= 2
         ? { type: 'polyline', points: pts, color, width: 3 }
         : { type: 'circle', x: start.x, y: start.y, r: 8, color, label: authorLabel.slice(0, 6) };
@@ -758,9 +731,7 @@ export function createCanvasAppView(container, { appName = null, onAction, onCur
       renderScrubber();
       const count = frame?.count ?? 0;
       const step = liveStep;
-      metaEl.textContent = isLife
-        ? `gen ${step} · ${count} alive`
-        : `${count} shape${count === 1 ? '' : 's'} · step ${step}`;
+      metaEl.textContent = `${count} shape${count === 1 ? '' : 's'} · step ${step}`;
     },
     setHistory(entries, options = {}) {
       history = entries.slice();
@@ -780,8 +751,6 @@ export function createCanvasAppView(container, { appName = null, onAction, onCur
         rafId = null;
       }
       pendingOps = [];
-      clearInterval(playTimer);
-      playTimer = null;
     },
   };
 }

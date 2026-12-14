@@ -80,10 +80,13 @@ test('Welcome anchors open their section; a plain visit opens Welcome only the f
 });
 
 test('one launcher resolves built-in windows, bundled GUI apps and registered programs; absent apps hide their scenes', () => {
-  const context = { gui: new Set(['fifteen', 'freedoom']), procs: { 'life-sim': { kind: 'canvas' }, pi: { kind: 'tui' } } };
+  const context = { gui: new Set(['fifteen', 'freedoom', 'life']), procs: { pi: { kind: 'tui' } } };
   assert.deepEqual(resolveLauncher('terminal', context), { type: 'builtin', id: 'terminal' });
   assert.deepEqual(resolveLauncher('freedoom', context), { type: 'gui', id: 'freedoom' });
-  assert.deepEqual(resolveLauncher('life-sim', context), { type: 'proc', id: 'life-sim', kind: 'canvas' });
+  assert.deepEqual(resolveLauncher('life', context), { type: 'gui', id: 'life' });
+  assert.deepEqual(resolveLauncher('pi', context), { type: 'proc', id: 'pi', kind: 'tui' });
+  // The one Game of Life is the shared simulation; no program answers to the old name
+  assert.equal(resolveLauncher('life-sim', context), null);
   assert.equal(resolveLauncher('excalidraw', context), null);
   assert.equal(resolveLauncher('toString', context), null);
   assert.equal(resolveLauncher('', context), null);

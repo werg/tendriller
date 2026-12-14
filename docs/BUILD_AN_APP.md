@@ -360,7 +360,7 @@ Any Tendriller page can declare a shared `@chronolog/wasm-os` computer (`os/<nam
     "topics": ["vfs", "procs", "source/studio"],
     "writes": ["procs", "source/studio"],
     "tools": ["jq", "rg", "fd", "sqlite3"],
-    "apps": [{ "name": "pi", "kind": "tui" }, { "name": "life-sim", "kind": "canvas" }],
+    "apps": [{ "name": "pi", "kind": "tui" }],
     "dirs": ["/shared", "/shared/app"],
     "seed": [{ "path": "/shared/README.md", "text": "# Shared Workspace\n" }]
   }
@@ -372,5 +372,5 @@ From browser page code, drive the shared computer through `@tendriller/core/os-b
 - `createOsBridge(session, { topic, vfsTopic, procTopic })` (`@tendriller/core/os-bridge`; `topic` is the `os/<name>` topic, default `os/desktop`): unified client for `os.run()`, `os.execBin()`, `os.file(path)`, `os.job`, `os.presence`, and `buildSelfContainedPreviewHtml(built)`.
 - `createChronologView(container, options)` (`@tendriller/kit`): declarative `chronolog-view/v1` UI renderer (tables, forms, SVG charts, real Markdown, preserved scroll & input focus).
 - `createTerminalWidget(container, options)` (`@tendriller/kit`): command + raw-key TUI terminal with clickable `/mnt` and `/home` links.
-- `createCanvasAppView(container, options)` (`@tendriller/kit`): interactive HTML5 canvas for `life-sim` (play/pause, step, glider, pulsar, live multiplayer cursors); any other display-list app gets pen, line, rectangle and circle tools.
+- `createCanvasAppView(container, options)` (`@tendriller/kit`): interactive HTML5 canvas for `chronolog-canvas/v1` display-list programs, with pen, line, rectangle and circle tools and live multiplayer cursors.
 - `createVfsBridge(os)` (`@tendriller/kit`): reactive file read/write/tree helper over `chronolog/vfs`.

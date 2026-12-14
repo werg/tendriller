@@ -19,7 +19,6 @@ export function mountDesktopDock({ getOs, canWrite, launchProcApp, launchDemoWor
   };
   if ($('open-pi')) $('open-pi').onclick = () => void launchProcApp('pi', { kind: 'tui', tty: { cols: 72, rows: 16, raw: true }, args: ['pi', '/mnt/shared'] });
   if ($('open-files')) $('open-files').onclick = () => { setTour(false); openLocalWorkspaceApp('local-files', 'File Explorer', 'file-explorer'); };
-  $('open-life').onclick = () => void launchProcApp('life-sim', { kind: 'canvas' });
   const openForksGallery = () => {
     setTour(false);
     closeDesktopDock();
@@ -85,7 +84,7 @@ export function mountDesktopDock({ getOs, canWrite, launchProcApp, launchDemoWor
         if (existing) focusAnyWindow(existing);
         else $('open-pi')?.click();
       } else if (target === 'life') {
-        const existing = wins.find(w => w.appName === 'life-sim');
+        const existing = wins.find(w => w.appName === 'life');
         if (existing) focusAnyWindow(existing);
         else $('open-life')?.click();
       } else if (target === 'shell') {

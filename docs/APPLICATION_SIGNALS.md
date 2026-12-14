@@ -57,7 +57,7 @@ The desktop puts each shared window it shows in its own group (`joinWindowGroup`
 `@tendriller/kit/helpers/window-group`, topic `window/<id>`): showing the window joins, hiding or
 closing it leaves. Its live input drafts, canvas cursors and previews go to that group alone, so
 they reach exactly the devices that have the window open, and its titlebar shows them
-(`presenceViewers`). The desktop's real-time simulations (Freedoom co-op, Life together) send each
+(`presenceViewers`). The desktop's real-time simulations (Freedoom co-op, Game of Life) send each
 seat's inputs to the window's group with the kit's `simulation-runtime`: every frame repeats the
 inputs no peer has acknowledged yet, so a lost frame costs nothing, and a replica that lacks an
 input predicts it and rolls back when it arrives. The same inputs are committed to the log, which

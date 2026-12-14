@@ -315,6 +315,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
       const segments = await segmentsFrom(sim, base.from);
       if (!valid()) return;
       paint(canvas, booted.frame);
+      showPlayers(booted.frame.players);
       canvas.hidden = false;
       intro.hidden = true;
       run({ worker, lifetime: lifetime.signal, valid, durable: { sealed: sim.sealed * S, segments } });

@@ -5,6 +5,7 @@ import { STARTER_BUILD_APPS } from '@tendriller/kit/helpers/wasm-builder';
 import { openNativePage } from '@tendriller/kit/native-page';
 import { definition, imports, topics } from './domain.mjs';
 import { REPORT_PATH, REPORT_SCRIPT } from './desktop-scenes.mjs';
+import { EXPLORE_NOTEBOOK_PATH, EXPLORE_NOTEBOOK_TEXT } from './notebook-seed.mjs';
 
 const STARTER_INDEX = '<!doctype html><html><body style="margin:0;padding:12px;color-scheme:light dark;background:light-dark(#fffdf7,#111c17);color:CanvasText;font-family:system-ui,sans-serif"><div id="app">Loading…</div><script type="module" src="./page.mjs"></script></body></html>';
 const STARTER_PAGE = [
@@ -63,6 +64,8 @@ export const DESKTOP_SANDBOX = Object.freeze({
     { path: '/shared/notes.txt', text: STARTER_NOTES, mediaType: 'text/markdown' },
     // The program the Welcome scene "Fork a running program" runs
     { path: REPORT_PATH, text: REPORT_SCRIPT, mediaType: 'text/x-python' },
+    // The notebook the Notebook app opens with; its cells read /mnt/shared/sales.csv
+    { path: EXPLORE_NOTEBOOK_PATH, text: EXPLORE_NOTEBOOK_TEXT, mediaType: 'application/x-ipynb+json' },
     ...STARTER_BUILD_APPS.flatMap(app => [
       { path: app.sourcePath, text: app.source, mediaType: 'text/plain' },
       ...(app.manifestPath && app.manifest ? [{ path: app.manifestPath, text: app.manifest, mediaType: 'text/plain' }] : []),
@@ -80,7 +83,6 @@ export const DESKTOP_SANDBOX = Object.freeze({
   ],
   apps: [
     { name: 'pi', kind: 'tui' },
-    { name: 'life-sim', kind: 'canvas' },
   ],
 });
 

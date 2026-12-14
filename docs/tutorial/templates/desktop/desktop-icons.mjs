@@ -24,10 +24,10 @@ const ICONS = {
   app: ['', '#7f9a8c', '#3d5a4c'],
 };
 
-const NAMES = { 'life-sim': 'Game of Life', pi: 'Pi Agent' };
+const NAMES = { pi: 'Pi Agent' };
 
 const BY_APP = {
-  'life-sim': 'life', pi: 'pi', fifteen: 'fifteen', nethack: 'dungeon', freedoom: 'target', life: 'life',
+  pi: 'pi', fifteen: 'fifteen', nethack: 'dungeon', freedoom: 'target', life: 'life',
   excalidraw: 'whiteboard', chess: 'chess', puzzles: 'puzzle',
 };
 const BY_KIND = {
