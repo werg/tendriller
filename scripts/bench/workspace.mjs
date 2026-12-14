@@ -42,7 +42,7 @@ export async function buildIdentity(root) {
     source: proof?.source ?? null, dirty: proof?.dirty ?? null };
 }
 
-export async function prepareWorld({ root, directory, port, pages, log = console.log, rateLimit, frames = false, trackSockets = false }) {
+export async function prepareWorld({ root, directory, port, pages, log = console.log, rateLimit, frames = false, trackSockets = false, pageSettlement }) {
   const version = (await jsonFile(join(root, 'package.json'))).version;
   const archive = name => join(root, 'dist', `tendriller-${name}-${version}.tgz`);
   const chronolog = await selectChronologArchives(root);
@@ -55,7 +55,7 @@ export async function prepareWorld({ root, directory, port, pages, log = console
   await run('tar', ['-xzf', archive('engine'), '-C', engine]);
   log('bench: start isolated packed host');
   const host = await startPackedHost({ root: await benchConfigRoot({ root, directory, rateLimit }), engine, directory, port,
-    proxyScript: benchProxyWorker({ frames, trackSockets }) });
+    proxyScript: benchProxyWorker({ frames, trackSockets }), ...(pageSettlement ? { pageSettlement } : {}) });
   try {
     const SERVICE = host.service;
     const readiness = await (await fetch(SERVICE + '/api/readiness')).json();

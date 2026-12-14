@@ -469,7 +469,7 @@ jobs:
     name: Performance and regression gate
     needs: [artifacts]
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 75
     container: mcr.microsoft.com/playwright:v1.65.0-noble@sha256:f6fe3cf9a493670b9a20f33597a807262abb25c40c31839ba4ac1dbc51fe7366
     steps:
       - uses: actions/checkout@v4
@@ -494,23 +494,39 @@ jobs:
           TENDRILLER_EXPECTED_MANIFEST_SHA256: ${{ needs.artifacts.outputs.manifest_sha256 }}
       - run: npm --prefix tools ci
       # The bench measures the built dist/ + server/public (scripts/bench/README.md).
-      - run: npm run build
+      - id: build
+        run: npm run build
       - name: Bench unified Log Service, SQLite-CAS clean fork & memory ceiling
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: npm run bench:log-service -- --assert --out .results/performance/log-service.json
       - name: Bench Project Hub scale & FTS5 gate
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: npm run bench:hub
       - name: Bench Home and team roster scale (members, pages, guarded Homes at N and 10N)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: npm run bench:home-scale -- --assert --out .results/performance/home-scale.json
-      - name: Bench cold, warm and fresh-device loads
-        run: npm run bench -- --runs 5 --scenarios cold,warm,fresh-large,cold-agent --out .results/performance/bench.json
-      - name: Gate on the committed budgets (counters + memory ceilings; warn on wall-clock times)
+      # Every bench, the gate and both chaos seeds run whenever the build succeeded, each failing on
+      # its own: a failing home-scale step once skipped the load bench, its gate and the chaos seeds.
+      # The large page (2,000 operations, 2 MiB, desktop and phone, cold and warm) runs here too:
+      # the gate fails a budgeted scenario that did not run.
+      - name: Bench cold, warm, fresh-device and large-page loads
+        id: bench
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: >-
+          npm run bench -- --runs 5 --scenarios cold,warm,fresh-large,cold-agent,large
+          --large-runs 1 --large-ops 2000 --large-state-bytes 2097152 --skip-cold-object
+          --out .results/performance/bench.json
+      - name: Gate on the committed budgets (counters + memory ceilings + checkpoint publication cost; warn on wall-clock times)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && hashFiles('.results/performance/bench.json') != '' }}
         run: node scripts/bench/gate.mjs --result .results/performance/bench.json
       - name: Membership chaos (seed 31)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           npm run test:chaos -- --preset membership --seed 31 --steps 80 \
             --first-app-archive "dist/tendriller-first-app-$(node -p "require('./package.json').version").tgz" \
             --report .results/performance/chaos-membership-31.json
       - name: SQL + unified chaos (seed 19)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           npm run test:chaos -- --profile sql --preset unified --seed 19 --steps 40 \
             --first-app-archive "dist/tendriller-first-app-$(node -p "require('./package.json').version").tgz" \

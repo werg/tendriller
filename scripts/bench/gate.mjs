@@ -13,7 +13,8 @@
 //   machine, so they are reported, and fail the gate only with --enforce-times (once the budgets
 //   were written on the runner that enforces them).
 // The large-page scenarios (large, large-warm, large-phone, large-phone-warm; `--scenarios large`)
-// are opt-in and heavy, so their budgets are `optional` (a result without them skips them) and
+// are heavy, so their budgets are `optional` (written only from a result that has them; a result
+// without them fails the gate, as every skipped scenario does) and
 // pinned to the fixture they were measured on (`fixture`: result.options.large; another fixture
 // fails, its counters are not comparable). Their time budgets are tighter: the baseline median
 // +20%, but at least the median + 1,000 ms (a floor, so short metrics such as a warm reopen do not
@@ -28,6 +29,12 @@
 // enforced; formation, write, signal and presence times only with --enforce-times.
 // Every result is also checked by the finality-wait guard (finality-guard.mjs, `finalityWaits`):
 // a new `.finalized(` call in shipped code fails.
+// Pinned counters (`pinnedCounters.<scenario>`) are ceilings a baseline never rewrites: what an open
+// may do at all, not what it did last time (a warm open of an unchanged page runs no reducer; a
+// fresh device folds and checks only the facts after the page's checkpoint). An absent counter is 0.
+// Checkpoint publication cost (`checkpoints.<page>`, from the bench's `checkpoints`): publications
+// per seeded page, requests and bytes uploaded per publication, so a cadence that publishes too
+// eagerly or a bundle that grows shows up as cost. Both are always enforced and kept on rewrite.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -104,7 +111,9 @@ export function check(result, budgets, { enforceTimes = false } = {}) {
   const rows = [...failures].map(name => ({ scenario: name, kind: 'scenario', metric: 'completed', value: false, budget: true, ok: false, enforced: true }));
   for (const [name, budget] of Object.entries(budgets.scenarios)) {
     const scenario = result.scenarios?.[name];
-    if (!scenario?.summary && budget.optional) { rows.push({ scenario: name, kind: 'scenario', metric: 'skipped', value: null, budget: null, ok: true, enforced: false }); continue; }
+    // A budgeted scenario that did not run gives no evidence: it fails (`optional` only marks the
+    // heavy large-page scenarios, which run with `--scenarios large` and their fixture)
+    if (!scenario?.summary && budget.optional) { rows.push({ scenario: name, kind: 'scenario', metric: 'skipped', value: null, budget: null, ok: false, enforced: true }); continue; }
     if (!scenario?.summary) { rows.push({ scenario: name, kind: 'scenario', metric: 'present', value: null, budget: null, ok: false, enforced: true }); continue; }
     if (budget.fixture) {
       // Counters of another page shape are not comparable.
@@ -127,10 +136,38 @@ export function check(result, budgets, { enforceTimes = false } = {}) {
     }
     const seen = byCounterKey(scenario.counters);
     if (!Object.keys(seen).length) rows.push({ scenario: name, kind: 'counter', metric: 'worker:perf-counters', value: null, budget: null, ok: false, enforced: true });
+    const pinned = budgets.pinnedCounters?.[name] ?? {};
     for (const [metric, value] of Object.entries(seen)) {
-      if (!isCount(metric)) continue;
+      if (!isCount(metric) || metric in pinned) continue;
       const limit = budget.counters[metric] ?? budgets.newCounterAllowance;
       rows.push({ scenario: name, kind: 'counter', metric, value: value.max, budget: limit, ok: value.max <= limit, enforced: true });
+    }
+    for (const [metric, limit] of Object.entries(pinned)) {
+      if (metric.startsWith('//')) continue;
+      const value = seen[metric]?.max ?? 0;
+      rows.push({ scenario: name, kind: 'counter', metric, value, budget: limit, ok: value <= limit, enforced: true, pinned: true });
+    }
+  }
+  rows.push(...checkCheckpointCost(result, budgets));
+  return rows;
+}
+
+/**
+ * Rows for the checkpoint publication cost (`result.checkpoints`, written once the seeded pages
+ * settled) against `budgets.checkpoints`: a result with fresh-large must carry the small and large
+ * pages', one with the large-page scenarios the bulk page's.
+ */
+export function checkCheckpointCost(result, budgets) {
+  const rows = [];
+  for (const [page, limits] of Object.entries(budgets.checkpoints ?? {})) {
+    if (page.startsWith('//') || !result.scenarios?.[page === 'bulk' ? 'large' : 'fresh-large']) continue;
+    const measured = result.checkpoints?.[page];
+    if (!measured) { rows.push({ scenario: `checkpoints-${page}`, kind: 'checkpoint', metric: 'present', value: null, budget: null, ok: false, enforced: true }); continue; }
+    for (const [metric, limit] of Object.entries(limits)) {
+      const value = measured[metric] ?? null;
+      // A publication count is a floor and a ceiling: none means new devices replay the page
+      const ok = value !== null && (Array.isArray(limit) ? value >= limit[0] && value <= limit[1] : value <= limit);
+      rows.push({ scenario: `checkpoints-${page}`, kind: 'checkpoint', metric, value, budget: Array.isArray(limit) ? limit.join('..') : limit, ok, enforced: true });
     }
   }
   return rows;
@@ -280,7 +317,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     // --scenarios: add or refresh only these, keeping the file's other budgets.
     const only = values.scenarios?.split(',').map(name => name.trim()).filter(Boolean);
     const fresh = budgetsFrom(result, only ? { scenarios: only } : {});
-    const written = only && existsSync(values.budgets) ? mergeBudgets(JSON.parse(readFileSync(values.budgets, 'utf8')), fresh) : fresh;
+    const kept = existsSync(values.budgets) ? JSON.parse(readFileSync(values.budgets, 'utf8')) : null;
+    // Pinned counters and checkpoint cost budgets are decisions, not measurements: a rewrite keeps them
+    const written = only && kept ? mergeBudgets(kept, fresh)
+      : { ...fresh, ...(kept?.pinnedCounters ? { pinnedCounters: kept.pinnedCounters } : {}), ...(kept?.checkpoints ? { checkpoints: kept.checkpoints } : {}) };
     writeFileSync(values.budgets, JSON.stringify(written, null, 2) + '\n');
     console.log(`perf gate: wrote budgets to ${values.budgets}`);
   } else {
@@ -290,9 +330,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     // The measured checkout's shipped code must not add a finality wait.
     if (budgets.finalityWaits) rows.push(...checkFinality(resolve(result.environment?.measuredRoot ?? new URL('../..', import.meta.url).pathname), budgets).filter(row => !row.ok || row.kind === 'count'));
     const failed = rows.filter(row => !row.ok && row.enforced), over = rows.filter(row => !row.ok && !row.enforced);
-    for (const row of rows.filter(row => row.kind !== 'counter'))
+    for (const row of rows.filter(row => row.kind !== 'counter' || row.pinned))
       console.log(`${row.ok ? 'ok  ' : row.enforced ? 'FAIL' : 'warn'} ${row.scenario.padEnd(12)} ${row.kind.padEnd(8)} ${row.metric.padEnd(48)} ${String(row.value).padStart(10)} / ${row.budget}`);
-    for (const row of rows.filter(row => row.kind === 'counter' && !row.ok))
+    for (const row of rows.filter(row => row.kind === 'counter' && !row.pinned && !row.ok))
       console.log(`FAIL ${row.scenario.padEnd(12)} counter  ${row.metric.padEnd(48)} ${String(row.value).padStart(10)} / ${row.budget}`);
     console.log(`perf gate: ${rows.length} checks, ${failed.length} failed${over.length ? `, ${over.length} time budget(s) over (not enforced)` : ''}`);
     process.exitCode = failed.length ? 1 : 0;

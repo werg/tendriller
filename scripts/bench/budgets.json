@@ -192,11 +192,28 @@
         "hostRssMiB": 702
       },
       "counters": {
-        "cbor.decode": 229,
-        "cbor.encode": 549,
-        "mldsa65.memo": 92,
-        "mldsa65.verify": 42,
-        "sha256Sync": 500
+        "cbor.decode": 3172,
+        "cbor.encode": 5711,
+        "mldsa65.keygen": 22,
+        "mldsa65.memo": 17,
+        "mldsa65.memo:chronolog/fact/v1": 17,
+        "mldsa65.sign": 36,
+        "mldsa65.sign:chronolog/boot-auth/v3": 18,
+        "mldsa65.sign:chronolog/fact/v1": 17,
+        "mldsa65.sign:chronolog/host-request/v3": 24,
+        "mldsa65.verify": 169,
+        "mldsa65.verify:chronolog/anchor/v1": 138,
+        "mldsa65.verify:chronolog/fact/v1": 24,
+        "mldsa65.verify:chronolog/join-attestation/v4": 17,
+        "sha256Sync": 4901,
+        "mldsa65.sign:chronolog/log-signal/v1": 24,
+        "mldsa65.verify:chronolog/log-checkpoint/v1": 17,
+        "mldsa65.verify:chronolog/log-signal/v1": 22,
+        "session.live-fold.refolded": 15,
+        "signal.sign:chronolog:presence": 18,
+        "signal.sign:rtc": 21,
+        "signal.verify:chronolog:presence": 17,
+        "signal.verify:rtc": 21
       }
     },
     "large-warm": {
@@ -231,18 +248,18 @@
         "hostRssMiB": 727
       },
       "counters": {
-        "cbor.decode": 16438,
-        "cbor.encode": 77825,
-        "mldsa65.memo": 364,
-        "mldsa65.verify": 8143,
-        "sha256Sync": 61870,
-        "vm.bridge.host": 13517,
-        "vm.bridge.member": 2715,
-        "vm.bridge.view": 5415,
-        "vm.image.capture": 17,
-        "vm.image.restore": 2714,
-        "vm.newContext": 18,
-        "vm.reduce": 2715
+        "cbor.decode": 406,
+        "cbor.encode": 878,
+        "mldsa65.keygen": 18,
+        "mldsa65.sign": 20,
+        "mldsa65.sign:chronolog/boot-auth/v3": 17,
+        "mldsa65.sign:chronolog/host-request/v3": 17,
+        "mldsa65.sign:chronolog/log-signal/v1": 17,
+        "mldsa65.verify": 17,
+        "mldsa65.verify:chronolog/join-attestation/v4": 17,
+        "session.live-fold.refolded": 15,
+        "sha256Sync": 458,
+        "signal.sign:chronolog:presence": 17
       }
     },
     "large-phone": {
@@ -278,11 +295,25 @@
         "hostRssMiB": 720
       },
       "counters": {
-        "cbor.decode": 226,
-        "cbor.encode": 557,
-        "mldsa65.memo": 79,
-        "mldsa65.verify": 51,
-        "sha256Sync": 504
+        "cbor.decode": 3179,
+        "cbor.encode": 5430,
+        "mldsa65.keygen": 24,
+        "mldsa65.memo": 17,
+        "mldsa65.memo:chronolog/fact/v1": 17,
+        "mldsa65.sign": 28,
+        "mldsa65.sign:chronolog/boot-auth/v3": 18,
+        "mldsa65.sign:chronolog/fact/v1": 17,
+        "mldsa65.sign:chronolog/host-request/v3": 24,
+        "mldsa65.verify": 169,
+        "mldsa65.verify:chronolog/anchor/v1": 138,
+        "mldsa65.verify:chronolog/fact/v1": 26,
+        "mldsa65.verify:chronolog/join-attestation/v4": 18,
+        "mldsa65.verify:chronolog/log-checkpoint/v1": 17,
+        "mldsa65.verify:chronolog/log-signal/v1": 32,
+        "session.live-fold.refolded": 15,
+        "sha256Sync": 4631,
+        "signal.verify:chronolog:presence": 29,
+        "signal.verify:dev/telemetry": 18
       }
     },
     "large-phone-warm": {
@@ -317,19 +348,95 @@
         "hostRssMiB": 733
       },
       "counters": {
-        "cbor.decode": 16441,
-        "cbor.encode": 77862,
-        "mldsa65.memo": 369,
-        "mldsa65.verify": 8151,
-        "sha256Sync": 61908,
-        "vm.bridge.host": 13517,
-        "vm.bridge.member": 2715,
-        "vm.bridge.view": 5415,
-        "vm.image.capture": 17,
-        "vm.image.restore": 2714,
-        "vm.newContext": 18,
-        "vm.reduce": 2715
+        "cbor.decode": 591,
+        "cbor.encode": 1271,
+        "mldsa65.keygen": 20,
+        "mldsa65.sign": 20,
+        "mldsa65.sign:chronolog/boot-auth/v3": 17,
+        "mldsa65.sign:chronolog/host-request/v3": 17,
+        "mldsa65.sign:chronolog/log-signal/v1": 17,
+        "mldsa65.verify": 29,
+        "mldsa65.verify:chronolog/join-attestation/v4": 18,
+        "session.live-fold.refolded": 15,
+        "sha256Sync": 666,
+        "signal.sign:chronolog:presence": 17,
+        "mldsa65.verify:chronolog/log-signal/v1": 26,
+        "signal.verify:chronolog:presence": 21,
+        "signal.verify:rtc": 21
       }
+    }
+  },
+  "pinnedCounters": {
+    "//": "Ceilings no baseline rewrite changes (gate.mjs): an absent counter is 0. warm: a reload of the unchanged 10-note page restores its fold (fs/<domain>) and its verified facts, so it runs no reducer, refolds nothing and checks no fact signature. fresh-large: a new device on the 200-note page starts from the owner's checkpoint (PAGE_CHECKPOINTS: publishEvery 32, minIntervalMs 60 s, the bench page settled) and folds and checks only the tail after it: at most one cadence step of facts, plus the page's own membership facts. large, large-phone (the 2,000-op page's first visit) and large-warm, large-phone-warm (its warm reopen) likewise.",
+    "warm": {
+      "vm.reduce": 0,
+      "vm.image.restore": 0,
+      "session.live-fold.refolded": 0,
+      "mldsa65.verify:chronolog/fact/v1": 0,
+      "mldsa65.verify:chronolog/enc-fact-outer/v1": 0
+    },
+    "fresh-large": {
+      "vm.reduce": 40,
+      "vm.image.restore": 40,
+      "session.live-fold.refolded": 40,
+      "mldsa65.verify:chronolog/enc-fact-outer/v1": 40,
+      "mldsa65.verify:chronolog/fact/v1": 50,
+      "mldsa65.verify:chronolog/log-checkpoint/v1": 2
+    },
+    "large": {
+      "vm.reduce": 40,
+      "vm.image.restore": 40,
+      "session.live-fold.refolded": 40,
+      "mldsa65.verify:chronolog/enc-fact-outer/v1": 40,
+      "mldsa65.verify:chronolog/fact/v1": 50,
+      "mldsa65.verify:chronolog/log-checkpoint/v1": 2
+    },
+    "large-phone": {
+      "vm.reduce": 40,
+      "vm.image.restore": 40,
+      "session.live-fold.refolded": 40,
+      "mldsa65.verify:chronolog/enc-fact-outer/v1": 40,
+      "mldsa65.verify:chronolog/fact/v1": 50,
+      "mldsa65.verify:chronolog/log-checkpoint/v1": 2
+    },
+    "large-warm": {
+      "vm.reduce": 0,
+      "vm.image.restore": 0,
+      "session.live-fold.refolded": 0,
+      "mldsa65.verify:chronolog/fact/v1": 0,
+      "mldsa65.verify:chronolog/enc-fact-outer/v1": 0
+    },
+    "large-phone-warm": {
+      "vm.reduce": 0,
+      "vm.image.restore": 0,
+      "session.live-fold.refolded": 0,
+      "mldsa65.verify:chronolog/fact/v1": 0,
+      "mldsa65.verify:chronolog/enc-fact-outer/v1": 0
+    }
+  },
+  "checkpoints": {
+    "//": "Checkpoint publication cost per seeded page (bench `checkpoints`, gate.mjs): publications [floor, ceiling], putContent + publishCheckpoint requests and request bytes per publication. Measured 2026-12-14 (local, 2 runs): small (10 notes) 0 publications (below publishEvery); large (200 notes of 5-16 KB) 1 publication, 2 requests, 1,390,482 bytes (the whole state: a bundle is the domain's state and every content node it references, not a delta). bulk (the large-page scenarios' 2,000 ops, 2 MiB of notes): 1-2 publications, 5 requests and 10,509,264 bytes for the full one (plus a 255,712-byte one early in the seeding).",
+    "small": {
+      "publications": [
+        0,
+        0
+      ]
+    },
+    "large": {
+      "publications": [
+        1,
+        3
+      ],
+      "requestsPerPublication": 4,
+      "bytesPerPublication": 1900000
+    },
+    "bulk": {
+      "publications": [
+        1,
+        8
+      ],
+      "requestsPerPublication": 8,
+      "bytesPerPublication": 14200000
     }
   },
   "finalityWaits": {
