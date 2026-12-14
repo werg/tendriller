@@ -21,6 +21,7 @@ import {
 import { catalog as guiCatalog } from './gui-catalog.mjs';
 import { showInvite } from './invite.mjs';
 import { guestName } from './guest-name.mjs';
+import { osUpdateAvailable, osUpdateNote } from './os-update.mjs';
 
 // Lazy-loaded heavy desktop modules (kept off the initial boot bundle until opened).
 let _pkgRegPromise = null;
@@ -137,6 +138,8 @@ const boot = async () => {
   const tabId = crypto.randomUUID().slice(0, 8);
   let names = null;
   let administrator = false;
+  // An administrator sees when the log's OS is older than the image this page ships.
+  let osUpdate = false;
   let publicWorkspace = false;
   let anonymousWrite = false;
   let pageAccess = null;
@@ -1541,6 +1544,7 @@ const boot = async () => {
     } else {
       statusEl.textContent = shortWho();
     }
+    if (osUpdate) statusEl.append(' · ', osUpdateNote());
     const apps = snapshot.wm?.apps ?? {};
     const bindAppBtn = (id, appName, optional = false) => {
       const btn = $(id);
@@ -2105,6 +2109,10 @@ const boot = async () => {
       const [pageName, admission] = await Promise.all(['name.state', 'admission.state'].map(method => session.extensions.call(method, []).catch(() => null)));
       names = pageName;
       administrator = Boolean(admission?.administrator);
+      if (!administrator) osUpdate = false;
+      else void osUpdateAvailable(session).then(available => {
+        if (available !== osUpdate) { osUpdate = available; renderStatus(); }
+      }).catch(() => {});
       rebasing.update(admission);
       publicWorkspace = Boolean(admission?.canOpenAccess);
       if (publicWorkspace && signedIn() && !cloudChecked) {
