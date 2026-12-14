@@ -28,6 +28,10 @@ export function costsSince(before, after) {
   return costsOf(Object.fromEntries(COST_COUNTERS.map(name => [name, before?.[name] == null || after?.[name] == null ? null : after[name] - before[name]])));
 }
 
+/** Whether `error` says the page Worker has no such method (an older Worker): the owner refuses it by name. */
+export const workerLacks = error =>
+  /LOG_OWNER_METHOD_REFUSED|ENDPOINT_METHOD_UNKNOWN|DEMAND_UNAVAILABLE|not available here|unknown method/iu.test(`${error?.code ?? ''} ${error?.message ?? ''}`);
+
 /**
  * The demand interface of `session`: its own (`session.demand`, a session opened in this thread),
  * else its page Worker's (`demand.*` methods, demand-worker.mjs), else the stand-in. A Worker
@@ -50,10 +54,8 @@ export function sessionDemand(session) {
   const call = (method, args) => Promise.resolve().then(() => session.extensions.call(method, args));
   const local = standIn(session);
   let workerHas = null; // unknown until the first answer
-  // A Worker without the method (an older page Worker): the owner refuses it by name
   const absent = error => {
-    const said = `${error?.code ?? ''} ${error?.message ?? ''}`;
-    if (/LOG_OWNER_METHOD_REFUSED|ENDPOINT_METHOD_UNKNOWN|DEMAND_UNAVAILABLE|not available here|unknown method/iu.test(said)) { workerHas = false; return true; }
+    if (workerLacks(error)) { workerHas = false; return true; }
     return false;
   };
   return Object.freeze({
