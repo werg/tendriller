@@ -55,11 +55,12 @@ test('one default browser SDK covers the starter page and Worker imports without
   for (const key of ['@tendriller/kit/native-page', '@tendriller/kit/page-build', '@chronolog/peer-session/native']) {
     assert.equal(Object.hasOwn(sdk.imports, key), false);
   }
-  for (const name of ['commons', 'notes', 'session', 'project-hub']) {
+  for (const name of ['commons', 'notes', 'session', 'project-hub', 'verified-poll']) {
     const dir = join(repo, 'docs/tutorial/templates', name);
     const paths = ['index.html', 'page.mjs', 'worker.mjs', 'domain.mjs'];
     if (name === 'commons') paths.push('processes.mjs');
     if (name === 'notes') paths.push('evidence.mjs');
+    if (name === 'verified-poll') paths.push('view.mjs');
     const files = new Map(await Promise.all(paths.map(async path => ['page/' + path, await readFile(join(dir, path))])));
     const built = await buildRuntimePage({ runtime: sdk, params: { ...params, workerEntry: 'worker.mjs' }, files, esbuild });
     for (const path of ['page.mjs', 'worker.mjs']) {

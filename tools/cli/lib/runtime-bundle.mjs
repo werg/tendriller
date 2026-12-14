@@ -28,10 +28,10 @@ const defaultModules = [
   ...[
     'agent-pipe', 'agent-requests', 'boot-fetch', 'branch-view', 'browser-profile',
     'dev-telemetry', 'devices-view', 'diagnostics-panel', 'forks-view', 'hub-tools',
-    'lazy-media', 'markdown', 'member-names', 'name-line', 'operation-view', 'page-element',
+    'lazy-media', 'markdown', 'member-names', 'name-line', 'operation-view', 'page-api', 'page-element',
     'page-storage', 'page-worker', 'persisted-view', 'pinned-interface', 'presence', 'project-hub',
     'retained-feed', 'router', 'session-companion', 'signal-request', 'submission-state',
-    'tunnel', 'upstream-upgrade', 'view-renderer', 'xterm-terminal',
+    'tunnel', 'upstream-upgrade', 'verified-observations', 'view-renderer', 'xterm-terminal',
   ].map(name => '@tendriller/kit/helpers/' + name),
   '@tendriller/kit/media/panel', '@tendriller/kit/ui/charts', '@tendriller/kit/ui/chat-session',
   '@tendriller/kit/ui/design', '@tendriller/kit/ui/session-components',
