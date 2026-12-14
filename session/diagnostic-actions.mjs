@@ -11,6 +11,25 @@
 const words = value => value.toLowerCase().replaceAll('_', ' ');
 
 export const EXACT = Object.freeze({
+  // Newer Chronolog runtime codes (page observations, outbox, ML-DSA, genesis and submit)
+  BEFORE_GENESIS: "The write is dated before the page log was created, so the service will not store it. Check this device's clock, then author the write again; it is dated now.",
+  MLDSA65_CONTEXT_LENGTH: 'A signature context was longer than ML-DSA allows (255 bytes). This is a programming error in the caller: pass a shorter context string and sign again.',
+  MLDSA65_RANDOMNESS_LENGTH: 'ML-DSA signing was given randomness that is not 32 bytes. This is a programming error in the caller: pass exactly 32 random bytes, or let the library draw them.',
+  MLDSA65_SEED_LENGTH: 'An ML-DSA key seed was the wrong length, so no key was made. Restore the key from its original 32-byte seed; a truncated or re-encoded seed cannot be used.',
+  PAGE_OBSERVATION_CONSENT_REFUSED: "The source page has not declared consent to share this export, so no packet was built. Ask the source page's owner to declare the share on its log, then export again.",
+  PAGE_OBSERVATION_CONSENT_WITHDRAWN: "The source page withdrew its consent to share this export. The packet is no longer accepted; ask the source page's owner whether to declare the share again.",
+  PAGE_OBSERVATION_FACT_OUT_OF_SCOPE: 'The packet carries a fact from another log or domain than the export it claims. Do not rely on it; ask the source page to export again from its own log.',
+  PAGE_OBSERVATION_FACT_SIGNATURE: 'A fact in the packet carries a signature that does not verify, so the packet was refused. Do not rely on it; ask the source page to export again from a synced device.',
+  PAGE_OBSERVATION_NOT_CONSENTED: "The source page has not consented to share this export with this page. Ask the source page's owner to name this page in the share declaration, then deliver it again.",
+  PAGE_OBSERVATION_NOT_PROVABLE: 'This export is not a page-sequence projection, so it cannot be proved. Share it as a replayable export instead, or define it as a page-sequence projection.',
+  PAGE_OBSERVATION_PROOF_TOO_MANY_FACTS: 'The export covers more facts than one page proof can hold. Narrow the export (fewer topics or a shorter range) and prove it again, or share it unproved.',
+  PAGE_OBSERVATION_TOO_MANY_FACTS: 'The export carries more facts than one packet can hold. Narrow the export (fewer topics or a shorter range) and export it again.',
+  PAGE_OUTBOX_DOMAIN_NOT_PUBLIC: 'The outbox sends only exports of public domains. Move the export to a public domain, or prove it so receivers never see the private facts.',
+  PAGE_OUTBOX_NOT_CONSENTED: "This page has not consented to send that export to the target page. Declare the share for that target on this page's log, then send again.",
+  PAGE_OUTBOX_NOT_INSTALLED: 'This page has no outbox topic bound, so it cannot send exports. Bind the standard outbox program on the page, then send again.',
+  PAGE_OUTBOX_PRIVATE_REPLAY: 'A replayable export of a private domain would hand the receiver private facts, so it was not sent. Send a proved export instead, or share from a public domain.',
+  PAGE_SEQUENCE_AUTHENTICATION_DUPLICATE: 'The same authentication receipt was supplied twice for one page proof. Supply each receipt once and verify again.',
+  SUBMIT_ACK_LOCKED: 'The service stored the write, but this device could not apply the acknowledgement because its local copy was busy with another update. Nothing is lost: sync again and the write appears.',
   // Page-log topic assumptions and SQL branches (log-sql-branch.d.ts)
   ASSUMPTION_CROSS_DOMAIN: 'A write can assume only the current state of topics in its own domain, and the topic it assumed belongs to another. Drop that assumption, or assume a topic bound in the same domain as the one you write.',
   SQL_BRANCH_REFUSED: 'The page\'s reducer refused that statement, so the branch did not take it. Read the reason in the error (a constraint, a permission or a limit), change the statement and run it again; the statements the branch already accepted are kept.',
