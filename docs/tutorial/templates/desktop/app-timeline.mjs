@@ -1,7 +1,8 @@
 import { probesAvailable, planAction, verifyAction, reconstruct, tilePath } from './app-actions.mjs';
 import { mountJournal } from './app-journal.mjs';
 import { createAppFrame } from './app-frame.mjs';
-import { guiReplayPlan, replayGuiCommand, guiFingerprint } from '@tendriller/kit/helpers/gui-runtime';
+import { guiReplayPlan, replayGuiCommand, guiFingerprint, guiRestoreReply } from '@tendriller/kit/helpers/gui-runtime';
+import { replaysPoint } from './verify-policy.mjs';
 import { guiCheckpointFormat, guiSameCheckpoint } from '@tendriller/kit/helpers/gui-reconcile';
 
 export function mountLocalApp(body, win, focus) {
@@ -44,7 +45,7 @@ export function mountLocalApp(body, win, focus) {
   let seed = Array.isArray(win.seed) && win.seed.length ? win.seed : null, seeding = false;
   const queue = [];
   const validations = new Set();
-  const journal = mountJournal(panel, app, index => seek(branch, index), play);
+  const journal = mountJournal(panel, app, index => seek(branch, index), play, index => verifyAt(index));
   const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
   function verifyNext() {
     if (disposed || checking || !queue.length) return;
@@ -61,6 +62,14 @@ export function mountLocalApp(body, win, focus) {
       checking = null;
       if (!disposed) { render(); verifyNext(); }
     });
+  }
+  // Verify, on demand: replay a point this device took from its signed checkpoint.
+  function verifyAt(index) {
+    const entry = branch.entries[index];
+    if (disposed || entry?.action?.verdict !== 'attested') return;
+    entry.action.verdict = 'pending';
+    render();
+    check(branch, entry);
   }
   function check(record, entry) {
     if (entry?.action?.verdict !== 'pending') return;
@@ -499,14 +508,18 @@ export function mountLocalApp(body, win, focus) {
       busy = true;
       current.frame.inert = true;
       try {
-        await replayGuiCommand(current, replay);
+        // Checkpoint-first: show the point its author saved and signed. Replaying the step (an
+        // engine's search, say) here is Verify's work, or a sampled audit's.
+        const here = replaysPoint(point);
+        if (here) await replayGuiCommand(current, replay);
+        else guiRestoreReply(await current.request('restore', await saves.load(next, point, app), action.observed), action.observed);
         if (disposed) return false;
         for (const entry of next.entries) {
           const prior = branch.entries.find(p=>p.id===entry.id);
           if (prior) entry.action = prior.action;
         }
-        const probe = probesAvailable(app);
-        action.verdict = probe ? 'pending' : 'matched';
+        const probe = here && probesAvailable(app);
+        action.verdict = !here ? 'attested' : probe ? 'pending' : 'matched';
         branch = next;
         selected = next.entries.length-1;
         if (probe) check(branch,point);

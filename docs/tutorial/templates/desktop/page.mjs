@@ -1,6 +1,6 @@
 import { desktopIndex } from './startup.mjs';
 import { rebasePreference } from './rebase.mjs';
-import { processScheduler } from '@tendriller/kit/helpers/process-scheduler';
+import { processScheduler, wakeableHere } from '@tendriller/kit/helpers/process-scheduler';
 import { mountAppearance } from './appearance.mjs';
 import { connectLocalApps, mountLocalApp, mountPuzzlePicker, warmLocalApp } from './local-apps.mjs';
 import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
@@ -262,10 +262,15 @@ const boot = async () => {
     dispatch:args=>dispatchWake(args,false),
     onError:e=>{if(!/continuation_fenced|deadline_not_due|terminated/.test(e.message))console.warn('Shared continuation',e.message);}
   });
+  // The shared processes whose windows this tab shows (syncWindows keeps it).
+  let shownPids = new Set();
   function scheduleProcesses(){
     const visible=document.visibilityState==='visible';
     localClock.update(visible?localProcs:{});
-    sharedClock.update(visible && canWrite()?snapshot.procs:{});
+    // Lazy by default: a shared process steps on the device that shows it or started it. Others'
+    // background processes are folded from their signed steps and never run here.
+    const mine = wakeableHere(snapshot.procs, { shown: shownPids, publicKeyHex: session?.publicKeyHex ?? null, principal: names?.account ?? null });
+    sharedClock.update(visible && canWrite()?mine:{});
   }
   const procOf = win => (win?.isLocal ? localProcs[win.pid] : snapshot.procs?.[win?.pid]);
   const jobFor = win => (win?.isLocal ? localJob : os.job);
@@ -1065,7 +1070,6 @@ const boot = async () => {
   }
   let lastNavSig = '';
   function syncWindows() {
-    scheduleProcesses();
     const all = allWindows();
     const activeIds = new Set(all.map(w => w.id));
     const newlyArrived = [];
@@ -1382,7 +1386,7 @@ const boot = async () => {
         let controller;
         if (win.kind === 'gui') {
           el.dataset.sharedApp = win.appName;
-          controller = gui.mount(body,win,onSyncStatus,forkSetter(win));
+          controller = gui.mount(body,win,onSyncStatus,forkSetter(win),{visible:visibleIds.has(win.id)});
         } else if (win.isLocal && win.kind === 'local-app') {
           el.dataset.localApp = win.app.id;
           controller = mountLocalApp(body, {...win,setFork:forkSetter(win),...(win.app.kernel && {kernel:kernelOf(win,'private')})}, () => {
@@ -1429,6 +1433,11 @@ const boot = async () => {
       const shouldHide = !visibleIds.has(win.id);
       entry.el.classList.toggle('focused', win.id === focused);
       entry.el.hidden = shouldHide;
+      // Lazy by default: a window off stage stops replaying and rendering until it is shown again.
+      if (wasHidden !== shouldHide || entry.shown === undefined) {
+        entry.shown = !shouldHide;
+        entry.controller.visibility?.(!shouldHide);
+      }
       // In the window's group while it is shown here
       if (entry.group && entry.group.isOpen === shouldHide) {
         if (shouldHide) entry.group.hide(); else entry.group.open();
@@ -1462,6 +1471,8 @@ const boot = async () => {
       entry.controller.update?.(win);
     }
     renderInspector(all.find(w => w.id === focused));
+    shownPids = new Set(all.filter(w => !w.isLocal && w.pid && visibleIds.has(w.id)).map(w => w.pid));
+    scheduleProcesses();
   }
 
   function renderInspector(win) {
@@ -2031,7 +2042,18 @@ const boot = async () => {
     $('open-room-chat').onclick = () => { closeDesktopDock(); window.tendril?.chat?.open(); };
 
 
+    // Pi's private scratchpad and descriptor load when someone reaches for Pi, not for every visitor.
     let sandboxWarmed = false;
+    const warmPi = () => {
+      const descriptorRef = snapshot.wm?.apps?.pi?.descriptorRef;
+      if (sandboxWarmed || !workspaceReady || !descriptorRef) return;
+      sandboxWarmed = true;
+      void session.extensions.call('sandbox.warm', [{ domain: 'os', casRefs: [descriptorRef] }]).catch(() => {});
+    };
+    for (const launcher of [$('open-pi'), ...document.querySelectorAll('[data-quick-exp="pi"]')]) {
+      launcher?.addEventListener('pointerenter', warmPi);
+      launcher?.addEventListener('focus', warmPi);
+    }
     live = createLiveView({
       onChange: listener => session.onChange(listener),
       onStatus: listener => session.onStatus(listener),
@@ -2076,13 +2098,6 @@ const boot = async () => {
               void followLink(link);
             }
           });
-        }
-        if (!sandboxWarmed && Object.keys(snapshot.wm?.apps ?? {}).length > 0) {
-          sandboxWarmed = true;
-          const casRefs = ['pi']
-            .map(name => snapshot.wm?.apps?.[name]?.descriptorRef)
-            .filter(Boolean);
-          void session.extensions.call('sandbox.warm', [{ domain: 'os', casRefs }]).catch(() => {});
         }
         if (resolveInitialSnapshot && Object.keys(snapshot.wm?.apps ?? {}).length > 0) {
           resolveInitialSnapshot();

@@ -52,7 +52,7 @@ export function sharedGui({
       throw error;
     }
   }
-  function mount(body, win, status, setFork = () => {}) {
+  function mount(body, win, status, setFork = () => {}, { visible = true } = {}) {
     const lifetime=new AbortController();
     let simulation,
       advancing = false,
@@ -66,7 +66,9 @@ export function sharedGui({
       error,
       hold = false,
       recovery,
-      retryTimer;
+      retryTimer,
+      // Lazy by default: off stage, the window neither replays nor reloads; it catches up when shown.
+      shown = visible;
     let opening = openings.get(win.id);
     openings.delete(win.id);
     // A shared save shows at once; its device copy stays until the save settles, marked with the
@@ -241,7 +243,8 @@ export function sharedGui({
     let waitingForStart, loading = false;
     function sync() {
       if (closed) return;
-      if (!app) return ensureApp();
+      if (!app) return shown ? ensureApp() : undefined;
+      if (!shown && app.runtime !== 'fixed') return;
       if (app.runtime === 'fixed') {
         if (!simulation) {
           // Take over: a new shared window continues the match from a sealed tick
@@ -327,6 +330,7 @@ export function sharedGui({
           latest = w;
           controller.update(w);
         },
+        visibility: visible => controller.visibility?.(visible),
         flush: controller.flush,
         machinePoint: controller.machinePoint,
         destroy() {
@@ -382,6 +386,12 @@ export function sharedGui({
       update(w) {
         latest = w;
         sync();
+      },
+      visibility(visible) {
+        if (shown === visible) return;
+        shown = visible;
+        if (simulation) simulation.visibility?.(visible);
+        else if (visible) sync();
       },
       machinePoint: () => controller?.machinePoint(),
       flush: () => controller?.flush?.() || Promise.resolve(),

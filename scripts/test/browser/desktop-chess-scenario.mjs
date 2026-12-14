@@ -1,7 +1,7 @@
 // DESKTOP_CHESS: two peers share one Chess window. An illegal move is refused
 // in place; of two moves on one position exactly one lands and the other is
-// kept as a recovered copy; an engine move is re-run and verified in the other
-// browser; a fork from an earlier move plays a second future, and the engine
+// kept as a recovered copy; the other browser shows an engine move as signed
+// and re-runs its search only when asked to verify it; a fork from an earlier move plays a second future, and the engine
 // continues both. Wired into desktop-wm-e2e.test.mjs as checkChess(owner, visitor, {launch}).
 import { expect } from '@playwright/test';
 
@@ -23,7 +23,10 @@ export async function checkChess(a, b, { launch }) {
     await game(window).locator(`#board rect[data-square="${to}"]`).click();
   };
   const engineMove = window => game(window).getByRole('button', { name: 'Engine move' }).click();
+  // Lazy by default: the other browser shows the signed move and re-runs the search on Verify.
   const verified = async window => {
+    await expect(game(window).locator('#proof')).toHaveClass(/\bsigned\b/, { timeout: 60_000 });
+    await game(window).getByRole('button', { name: 'Verify' }).click();
     await expect(game(window).locator('#proof')).toHaveClass(/\bok\b/, { timeout: 60_000 });
     await expect(game(window).locator('#proof span')).toContainText('Verified in this browser');
   };
@@ -65,7 +68,7 @@ export async function checkChess(a, b, { launch }) {
   const recovered = b.locator('.wm-window.local').filter({ has: b.locator('iframe[title="Chess"]') }).first();
   await expect(game(recovered).locator('#moves .m.last')).toHaveText('d5', { timeout: 30_000 });
 
-  // Ada asks Stockfish for White's move. Bob's browser re-runs the same search.
+  // Ada asks Stockfish for White's move. Bob's browser shows it signed, and re-runs the search on Verify.
   await engineMove(original(a));
   await seen(original(a), '3 / 3');
   await described(original(a), 'Engine: ');
@@ -74,9 +77,12 @@ export async function checkChess(a, b, { launch }) {
   await seen(original(b), '3 / 3');
   await expect(last(original(b))).toContainText(reply);
   await verified(original(b));
-  // The Desktop's own check: the recorded input replayed from its parent.
-  await expect(original(b).locator('.action-journal .journal-line[data-verdict="matched"]').filter({ hasText: 'Engine: ' }))
-    .toHaveCount(1, { timeout: 60_000 });
+  // The Desktop took Ada's signed checkpoint; its own check replays the recorded input on request.
+  const engineLine = verdict => original(b).locator(`.action-journal .journal-line[data-verdict="${verdict}"]`).filter({ hasText: 'Engine: ' });
+  await expect(engineLine('attested')).toHaveCount(1, { timeout: 60_000 });
+  await original(b).locator('[data-step=history]').click();
+  await original(b).locator('.action-journal .journal-verify').click();
+  await expect(engineLine('matched')).toHaveCount(1, { timeout: 60_000 });
 
   // One position, two futures: Ada forks the opening position, Bob plays the
   // main line 4…d5 there, and the engine answers in both windows.

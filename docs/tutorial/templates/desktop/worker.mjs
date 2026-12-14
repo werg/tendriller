@@ -2,6 +2,7 @@ import { grantStep, auditStep, stepExperiments } from './step-grants.mjs';
 import { servePageWorker } from '@tendriller/kit/helpers/page-worker';
 import { casRef, putBlobDag, putPackageDag } from '@chronolog/peer-session/kernel';
 import { definition, imports, topics } from './domain.mjs';
+import { lazyCounters } from './lazy-counters.mjs';
 
 servePageWorker({
   definition,
@@ -11,8 +12,11 @@ servePageWorker({
   localSandbox: true,
   // The desktop binds SQL and machine tools even in rooms that never run them.
   prefetch: false,
-  extensions: ({ app }) => ({
+  extensions: ({ app }) => {
+   const lazy = lazyCounters(app);
+   return {
     methods: {
+      ...lazy.methods,
       'compute.grant': (bytes) => grantStep(app, bytes),
       'compute.compare': stepExperiments(app),
       'compute.audit': (input) => auditStep(app, input),
@@ -52,11 +56,13 @@ servePageWorker({
       },
     },
     access: {
+      ...lazy.access,
       'compute.compare': 'read',
       'compute.audit': 'read',
       'compute.grant': 'admin',
       'compute.enabled': 'read',
       'os.installWasiTool': 'admin',
     },
-  }),
+   };
+  },
 });
