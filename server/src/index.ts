@@ -17,7 +17,6 @@ import { pruneCloudAgentRequests } from './cloud-agent';
 
 // Every Worker (staging, production, local development, the public test fixture and freshly provisioned ones from `scripts/provision.mjs`) binds these storage-revision classes.
 export { Tendril as TendrilS22 } from "./tendril";
-export { Admission, Admission as AdmissionS22 } from "./creation-gate";
 export { AgentHub as AgentHubS22 } from "./agent-hub";
 
 // Staging and production still hold revision 21's namespaces. Cloudflare deletes a class only once

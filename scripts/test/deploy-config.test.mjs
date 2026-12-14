@@ -34,8 +34,6 @@ test('every Worker config binds exactly the live, exported Durable Object classe
   const entry = readFileSync(new URL('../../server/src/index.ts', import.meta.url), 'utf8');
   const current = new Set([...entry.matchAll(/^export \{ ([^}]+) \} from/gm)].flatMap(([, names]) =>
     names.split(',').map(name => name.trim().split(/\s+as\s+/).at(-1))));
-  // Admission is also a public API export; it is not an additional migrated class.
-  assert.ok(current.delete('Admission'), 'the packaged Worker keeps its unversioned Admission export');
   // An earlier revision's classes the deployed Workers still hold, exported as the unbound
   // RetiredStorage until the migration that deletes them is deployed (Cloudflare deletes no class
   // the live version binds)
@@ -67,4 +65,20 @@ test('every Worker config binds exactly the live, exported Durable Object classe
     for (const name of live) assert.ok(exported.has(name), `${file} keeps ${name} alive, which server/src/index.ts does not export`);
     for (const name of current) assert.ok(live.has(name), `${file} does not keep ${name} alive, which server/src/index.ts exports`);
   }
+});
+
+test('the creation gate has no Durable Object: revision 22 never creates one, and AdmissionS21 retires with revision 21', async () => {
+  const read = file => JSON.parse(readFileSync(new URL(`../../server/${file}`, import.meta.url), 'utf8').replace(/^\s*\/\/.*$/gm, ''));
+  const entry = readFileSync(new URL('../../server/src/index.ts', import.meta.url), 'utf8');
+  // Deployed Workers still hold AdmissionS21: retired with the other revision 21 classes until storage-22-drop-old
+  assert.match(entry, /^export \{ RetiredStorage as AdmissionS21 \};$/m);
+  assert.doesNotMatch(entry, /creation-gate/);
+  const configs = [read('wrangler.jsonc'), read('wrangler.public-test.jsonc'), read('wrangler.staging.jsonc'), read('wrangler.production.jsonc'),
+    deploymentConfig({ worker: 'w', service: 'service.tendriller.dev', pages: 'tendriller.site', database: 'd', bucket: 'b' }, 'id', 'account')];
+  for (const config of configs) {
+    assert.ok(config.durable_objects.bindings.every(binding => binding.name !== 'ADMISSION' && !binding.class_name.startsWith('Admission')));
+    const step = config.migrations.find(m => m.tag === 'storage-22');
+    assert.deepEqual(step.new_sqlite_classes, ['TendrilS22', 'AgentHubS22']);
+  }
+  assert.equal('ADMISSION' in durableObjectClasses(await requiredStorageSchema()), false);
 });

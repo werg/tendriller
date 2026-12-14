@@ -46,7 +46,7 @@ owner. Heavy builtins (SQLite-CAS, the Linux machine) load the first time a prog
 (Chronolog's `createBuiltinRuntime`); the host announces them for pages whose programs use them
 (`server/src/log-builtins.ts`), and no page imports their WASM eagerly.
 
-`@tendriller/core` publishes host/participant and browser contracts. The runtime archive contains exact code/assets plus kernel and voice declarations. The engine exports the generic Worker, its Durable Object classes (`TendrilS21`, `AdmissionS21`, `AgentHubS21`), account schema and public test fixture. Tools are a separate self-contained Node archive with `tendril` and `tendril-preview` executables and preview/pack/session exports.
+`@tendriller/core` publishes host/participant and browser contracts. The runtime archive contains exact code/assets plus kernel and voice declarations. The engine exports the generic Worker, its Durable Object classes (`TendrilS21`, `AgentHubS21`), account schema and public test fixture. Tools are a separate self-contained Node archive with `tendril` and `tendril-preview` executables and preview/pack/session exports.
 
 Run `contract:generate` after executable metadata-schema edits. `contract:check` rejects stale generated files. `check:boundaries` examines source imports and built dependency graphs. It also enforces layering: `contract/` is the lowest layer, `server/` sits above it, and `session/` sits above both, so `server/src` and `contract/` never import `session/` (and `contract/` never imports `server/` or `runtime/`), and the built Worker graph contains no `session/` file. Pure code the host and the participant owners share (passkey keyring derivation and the Git source repository client) lives in `contract/`. The page's log service is `server/src/log-service.ts` (Chronolog's `LogService`, one per page Durable Object; `server/node-service.mjs` runs it self-hosted); the anonymous-creation gate Durable Object is `server/src/creation-gate.ts` and the host attestation key and signing live in `server/src/host-attestation.ts`. The host has no control engine of its own: membership, roles and publication are decided by the log's on-log authority. `test:consumer` installs only public archives in an independent directory and checks runtime imports and strict declarations.
 
@@ -132,7 +132,7 @@ must reproduce the existing bytes or fail; it cannot silently replace a release.
 The workflow's existing readiness, storage-schema, current-main and environment
 gates still apply. No local check performs publication or deployment.
 
-Fresh deployments apply the D1 migrations in `server/migrations/` to a fresh account database and bind new Durable Object classes (storage revision 22: `TendrilS22`, `AdmissionS22`, `AgentHubS22`). `node scripts/storage-schema.mjs` reports the current baseline. Existing mismatched storage is rejected without mutation. See [operations](OPERATIONS.md).
+Fresh deployments apply the D1 migrations in `server/migrations/` to a fresh account database and bind new Durable Object classes (storage revision 22: `TendrilS22`, `AgentHubS22`). `node scripts/storage-schema.mjs` reports the current baseline. Existing mismatched storage is rejected without mutation. See [operations](OPERATIONS.md).
 
 For a candidate spanning core, Chronolog, and cookbooks, use the [three-repository qualification guide](RELEASE_COMPOSITION.md).
 

@@ -3,7 +3,6 @@ import type { CloudAgentBinding } from './cloud-agent';
 
 export interface Env {
   TENDRIL: DurableObjectNamespace;
-  ADMISSION: DurableObjectNamespace;
   AGENT_HUB: DurableObjectNamespace;
   ACCOUNTS: D1Database;
   CREATE_RATE?: RateLimit;

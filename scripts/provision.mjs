@@ -68,8 +68,8 @@ export function deploymentConfig(plan, databaseId, account) {
     $schema: '../node_modules/wrangler/config-schema.json', name: plan.worker,
     main: '../dist/engine/worker.mjs', compatibility_date: '2026-11-01', compatibility_flags: ['nodejs_compat'],
     assets: { directory: './public', binding: 'ASSETS', run_worker_first: assetRouting() },
-    durable_objects: { bindings: [{ name: 'TENDRIL', class_name: 'TendrilS22' }, { name: 'ADMISSION', class_name: 'AdmissionS22' }, { name: 'AGENT_HUB', class_name: 'AgentHubS22' }] },
-    migrations: [{ tag: 'storage-22', new_sqlite_classes: ['TendrilS22', 'AdmissionS22', 'AgentHubS22'] }],
+    durable_objects: { bindings: [{ name: 'TENDRIL', class_name: 'TendrilS22' }, { name: 'AGENT_HUB', class_name: 'AgentHubS22' }] },
+    migrations: [{ tag: 'storage-22', new_sqlite_classes: ['TendrilS22', 'AgentHubS22'] }],
     d1_databases: [{ binding: 'ACCOUNTS', database_name: plan.database, database_id: databaseId, migrations_dir: 'migrations' }],
     r2_buckets: [{ binding: 'FILES', bucket_name: plan.bucket }], triggers: { crons: ['*/15 * * * *'] },
     ratelimits: [

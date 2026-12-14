@@ -13,11 +13,10 @@
   ] },
   "durable_objects": { "bindings": [
     { "name": "TENDRIL", "class_name": "TendrilS22" },
-    { "name": "ADMISSION", "class_name": "AdmissionS22" },
     { "name": "AGENT_HUB", "class_name": "AgentHubS22" }
   ] },
   "migrations": [
-    { "tag": "storage-22", "new_sqlite_classes": ["TendrilS22", "AdmissionS22", "AgentHubS22"] }
+    { "tag": "storage-22", "new_sqlite_classes": ["TendrilS22", "AgentHubS22"] }
   ],
   "d1_databases": [{ "binding": "ACCOUNTS", "database_name": "tendriller-public-test",
     "database_id": "00000000-0000-4000-8000-000000000001", "migrations_dir": "migrations" }],

@@ -4,7 +4,7 @@
   "isolated": true,
   "account": "REPLACE_32_HEX_ACCOUNT",
   "worker": "tendriller-idle-soak-UNIQUE",
-  "namespaces": ["REPLACE_TENDRIL_NAMESPACE_32_HEX", "REPLACE_ADMISSION_NAMESPACE_32_HEX"],
+  "namespaces": ["REPLACE_TENDRIL_NAMESPACE_32_HEX"],
   "pageUrl": "https://DEDICATED-STAGING-ORIGIN/t/REPLACE",
   "provenance": {
     "sourceCommit": "REPLACE_DEPLOYED_40_HEX_COMMIT",
