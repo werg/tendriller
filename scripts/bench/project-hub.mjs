@@ -32,14 +32,25 @@ const pct = (samples, q) => {
   return Number(sorted[Math.min(sorted.length - 1, Math.floor((sorted.length - 1) * q))].toFixed(2));
 };
 
-const settle = op => op.materialized({ signal: AbortSignal.timeout(20_000) });
+// A write's local fold settles on microtasks alone, so a loop of writes would starve the session's
+// timers: the write-triggered push never ran, and every write reached the host at the final sync,
+// past its settlement window, and was refused as late. Each write gives the event loop one turn
+// (outside the timed span) so the device pushes as it writes, as a page does.
+const nextTurn = () => new Promise(resolve => setTimeout(resolve, 0));
+const settle = async op => {
+  const res = await op.materialized({ signal: AbortSignal.timeout(20_000) });
+  await nextTurn();
+  return res;
+};
 
 async function timeOp(fn) {
   const t0 = performance.now();
   const op = await fn();
-  const res = await settle(op);
+  const res = await op.materialized({ signal: AbortSignal.timeout(20_000) });
+  const ms = performance.now() - t0;
+  await nextTurn();
   if (res.outcome !== 'accepted') throw Error(`Benchmark op rejected: ${res.rejectionCode}`);
-  return performance.now() - t0;
+  return ms;
 }
 
 export async function runProjectHubBench() {
