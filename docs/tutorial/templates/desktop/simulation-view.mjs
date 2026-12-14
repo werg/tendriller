@@ -423,8 +423,10 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     }));
   }
 
+  // What has arrived of the app's data, out of its size (download-progress.mjs), while a match loads
+  let loadingReport = null;
   async function data() {
-    asset ??= unpackAsset(app.id, app.parts).then(a => {
+    asset ??= unpackAsset(app.id, app.parts, text => loadingReport?.(text)).then(a => {
       if (a.digest !== app.digest) throw Error('Application data changed');
       return a;
     });
@@ -571,8 +573,9 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     const lifetime = new AbortController();
     live = { close() { lifetime.abort(); worker.close(); } };
     status.textContent = 'Loading the match…';
+    loadingReport = text => { if (valid()) status.textContent = 'Loading the match · ' + text; };
     try {
-      const bytes = await data();
+      const bytes = await data().finally(() => { loadingReport = null; });
       if (app.sound) sound ??= createSoundPlayer({ wad: bytes });
       let sim = current.sim, base, booted;
       const skip = new Set();

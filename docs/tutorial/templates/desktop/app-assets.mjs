@@ -1,5 +1,6 @@
 import { fingerprint } from './app-saves.mjs';
 import { catalog } from './gui-catalog.mjs';
+import { downloadProgress } from './download-progress.mjs';
 
 const loading = new Map();
 export const builtinIsReady = id => loading.get(id)?.done === true;
@@ -18,12 +19,13 @@ async function asset(name, progress = () => {}) {
   }));
   return new Response(stream).json();
 }
+// `report(text, progress)`: progress is download-progress.mjs's reading (bytes so far, and of how
+// many once every part's size is known)
 export async function unpackAsset(name, parts, report = () => {}) {
-  const sizes = new Map();
-  const fetchPart = part => asset(part, bytes => {
-    sizes.set(part, bytes);
-    const kb = Math.ceil([...sizes.values()].reduce((sum,n)=>sum+n,0)/1024);
-    report('Downloaded ' + kb.toLocaleString() + ' KiB');
+  const tally = downloadProgress({ files: parts + 1 });
+  const fetchPart = part => asset(part, (received, total) => {
+    const progress = tally.update(part, received, total);
+    report(progress.text, progress);
   });
   const pack = await fetchPart(name);
   if (pack.parts !== parts) throw Error('Application manifest mismatch.');
