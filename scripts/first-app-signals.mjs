@@ -44,7 +44,9 @@ export async function qualifyFirstAppSignals({ page, peer, expect, agentKey }) {
     await window.tendril.signals.send(topic, label, { ttlMs: 10_000, ...options });
   }, { topic: TOPIC, label, options });
   const begun = await peer.request('signal-qualification-begin');
-  assert.equal(begun.available, true); assert.equal(begun.delivery, 'relay');
+  // The agent links peers (native-page.mjs gives its session a link factory): its signals go over
+  // its peer links, and through the page's relay to a reader it has no link to
+  assert.equal(begun.available, true); assert.equal(begun.delivery, 'peers');
   const browserKey = await page.locator('#public-key').inputValue();
   // The subscription starts its relay watch on its first wait: retry the first send until it lands
   await expect.poll(async () => { await send('first'); return (await labels()).includes('first'); }, { timeout: 30_000, intervals: [1000, 2000] }).toBe(true);
