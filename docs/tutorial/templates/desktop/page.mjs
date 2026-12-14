@@ -28,6 +28,7 @@ import { offerSeat } from './seat-invites.mjs';
 import './games-tour.mjs';
 import { mountObservedWindow, mountWhenShown, partOfWindow } from './observed-window.mjs';
 import { createDemand, savesData } from '@tendriller/kit/helpers/demand';
+import { sessionBuilds } from '@tendriller/kit/helpers/builds-session';
 import { sessionPreviews } from '@tendriller/kit/helpers/previews';
 import { createDesktopTrust } from './trust-ui.mjs';
 import { trustBadge } from '@tendriller/kit/helpers/trust';
@@ -39,7 +40,7 @@ import { windowMenuButton } from './window-menu.mjs';
 import { deepLinkUrl, parseDeepLink } from '@tendriller/kit/helpers/deep-link';
 import { osUpdateAvailable, osUpdateNote } from './os-update.mjs';
 import { mountModeration } from './moderation.mjs';
-import { buildEnv, compileNote, pipNote, readBranchBytes } from './build-note.mjs';
+import { buildEnv, compileNote, desktopBuildClaims, pipNote, readBranchBytes } from './build-note.mjs';
 import { desktopEgress } from './egress-approval.mjs';
 import { mountTouchWm } from './touch-wm.mjs';
 import { mountKeyBar, registerTerminal } from './key-bar.mjs';
@@ -633,6 +634,18 @@ const boot = async () => {
     ...demand.views(v => v.visible && v.target).map(v => ({ id: v.id, title: mounted.get(v.id)?.titleSpan?.textContent || v.id, target: v.target })),
   ] });
   document.getElementById('sb-settings')?.before(desktopTrust.trayButton());
+  // A compile is claimed as a build of its inputs on the OS topic (build-note.mjs). Inert until a
+  // run's result carries its read set: until then compileNote claims nothing.
+  let buildsHeld = null;
+  const buildsNow = () => (buildsHeld?.session === session ? buildsHeld
+    : (buildsHeld = { session, builds: sessionBuilds(session, { domain: 'os', topic: OS_TOPIC }) })).builds;
+  const buildClaims = desktopBuildClaims({
+    builds: { key: spec => buildsNow().key(spec), find: key => buildsNow().find(key), built: (...args) => buildsNow().built(...args) },
+    image: async () => {
+      const view = await session.readView();
+      try { return await view.query(OS_TOPIC, { query: 'image' }).catch(() => null); } finally { view.release?.(); }
+    },
+  });
   const windowView = win => demand.get(win.id) ?? demand.view(win.id, { pid: win.pid,
     target: win.kind === 'gui' ? { topic: 'wm' } : win.pid && !win.isLocal ? { topic: PROCS_TOPIC } : null });
   function focusAnyWindow(win) {
@@ -876,7 +889,8 @@ const boot = async () => {
         // A compile's note: how long it took in this browser and the sha256 of what it made (build-note.mjs).
         const runCwd = cwd, started = performance.now();
         const noteBuild = res => void compileNote({ line: cmd, cwd: runCwd, ms: performance.now() - started, result: res,
-          readBytes: win.isLocal ? path => readBranchBytes(branch, path) : path => os.file(path).readBytes() })
+          readBytes: win.isLocal ? path => readBranchBytes(branch, path) : path => os.file(path).readBytes(),
+          claims: buildClaims, onBuild: build => desktopTrust.onBuild(build) })
           .then(text => text && term.appendBlock({ text, meta: 'build' })).catch(reportError);
 
         if (win.isLocal) {
