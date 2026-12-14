@@ -18,6 +18,15 @@ test('a baseline passes its own budgets; totals in ms are not counted', () => {
   assert.deepEqual(check(result(), budgets).filter(row => !row.ok), []);
 });
 
+test('per-kind byte sizes are not counted, while their call counts are', () => {
+  // Chronolog counts a signed signal as `signal.sign:<topic>` and its size as `signal.bytes:<topic>`
+  const budgets = budgetsFrom(result());
+  const rows = check(result({ 'vm.native.call': 18, 'cbor.encode': 464, 'signal.bytes:rtc': 11_390, 'signal.sign:rtc': 120 }), budgets);
+  assert.equal(rows.some(row => row.metric === 'signal.bytes:rtc'), false);
+  assert.deepEqual(rows.filter(row => !row.ok && row.enforced).map(row => `${row.scenario} ${row.metric}`),
+    ['cold signal.sign:rtc', 'warm signal.sign:rtc', 'fresh-large signal.sign:rtc', 'cold-agent signal.sign:rtc']);
+});
+
 test('a new hot path fails at once, whatever the machine: the 70,835 view-bridge calls', () => {
   const budgets = budgetsFrom(result());
   const failed = check(result({ 'vm.native.call': 18, 'cbor.encode': 464, 'vm.bridge.view': 70_835 }), budgets).filter(row => !row.ok && row.enforced);

@@ -48,8 +48,9 @@ const MEMORY_FACTOR = 1.5, MEMORY_FLOOR_MIB = 32;
 export const LARGE_TIME = Object.freeze({ factor: 1.2, floorMs: 1000 });
 const largeTimeBudget = median => Math.round(Math.max(median * LARGE_TIME.factor, median + LARGE_TIME.floorMs));
 const memoryBudget = maxMiB => Math.ceil(Math.max(maxMiB * MEMORY_FACTOR, maxMiB + MEMORY_FLOOR_MIB));
-// Totals and byte counts are timings or sizes, not call counts.
-const isCount = name => !name.endsWith('.ms') && !name.endsWith('.bytes');
+// Totals and byte counts are timings or sizes, not call counts (a per-kind byte count is named
+// `<name>.bytes:<kind>`, as Chronolog's `signal.bytes:<topic>`).
+const isCount = name => !name.endsWith('.ms') && !/\.bytes(?::|$)/u.test(name);
 
 /**
  * Reducer counters are named `reducer.<mode>.<module hash prefix>:<export>.<metric>`. The hash
