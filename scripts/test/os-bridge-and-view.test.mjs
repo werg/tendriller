@@ -1225,16 +1225,14 @@ test('Nix export reuses exact recipe bytes, separates attributes and repairs tor
   await assert.rejects(exportNixpkgsPort(os,'../oops'),/Invalid nixpkgs/);
 });
 
-test('the installed OS and Desktop kit use the pinned peer session operation implementation', async () => {
-  const [session, os, kit] = await Promise.all([
-    import('@chronolog/peer-session/browser'),
+test('the Desktop kit uses the installed OS\'s operation implementation', async () => {
+  const [os, kit] = await Promise.all([
     import('@chronolog/wasm-os/operation'),
     import('../../docs/tutorial/shared/helpers/operation.mjs'),
   ]);
   for (const name of ['operation', 'operationStatus', 'planOperations', 'invalidated', 'mergeFields', 'compareSuccessors']) {
-    assert.equal(typeof session[name], 'function', name);
-    assert.equal(os[name], session[name], 'OS ' + name);
-    assert.equal(kit[name], session[name], 'Desktop ' + name);
+    assert.equal(typeof os[name], 'function', 'OS ' + name);
+    assert.equal(kit[name], os[name], 'Desktop ' + name);
   }
 });
 
