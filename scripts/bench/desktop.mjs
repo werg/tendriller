@@ -1,5 +1,5 @@
-// Measure a published Desktop in a fresh guest context. Only type in the
-// dedicated private Python launcher, even if the room defaults to Shared.
+// Measure a published Desktop in a fresh guest context. Choose Private first so
+// the Terminal launcher opens a private terminal even where guests may write.
 import { chromium } from '@playwright/test';
 
 const url = new URL(process.argv[2]);
@@ -16,9 +16,12 @@ try {
   });
   const start = performance.now();
   await page.goto(url.href, { waitUntil: 'domcontentloaded' });
-  await page.waitForFunction(() => typeof document.querySelector('#open-py-repl')?.onclick === 'function');
-  await page.evaluate(() => document.querySelector('#open-py-repl').click());
-  const terminal = page.locator('.wm-window.local[data-win-id^="local-py-"]:visible')
+  await page.waitForFunction(() => typeof document.querySelector('#open-local-shell')?.onclick === 'function');
+  await page.evaluate(() => {
+    document.querySelector('#scope-btn-private')?.click();
+    document.querySelector('#open-local-shell').click();
+  });
+  const terminal = page.locator('.wm-window.local[data-win-kind="terminal"]:visible')
     .first();
   const screen = terminal.locator('.cterm-screen');
   async function run(line, result) {
