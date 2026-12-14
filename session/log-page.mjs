@@ -284,6 +284,8 @@ export async function bindPageTopics(app, { cas, imports, topics }) {
   return bound;
 }
 
+/** The page's agents and hosted connections, as a key group declared for `agents` names them. */
+const AGENTS_GROUP = 'grp:agents';
 const AGENT_ACCOUNT = /^agent:/u;
 const HOSTED_ACCOUNT = /^mcp:/u;
 
@@ -329,6 +331,15 @@ export async function syncAgentRoles(app, agents, hosted = []) {
     const subject = accountSubject(accountId), held = grantsTo(regs, subject);
     for (const role of roles) if (!held.includes(role)) assertions.push({ relation: 'grant', subject, role, target: PAGE });
     for (const role of held) if (!roles.includes(role)) assertions.push({ relation: 'revoke_grant', subject, role, target: PAGE });
+  }
+  // The page's agents group (`grp:agents`: a key group declared for `agents` reads through it)
+  const agentsGroup = new Set([...(regs?.groupMembers.values() ?? [])].filter(m => m.group === AGENTS_GROUP).map(m => m.member));
+  for (const accountId of [...want.keys()].sort()) {
+    if (!agentsGroup.has(accountSubject(accountId))) assertions.push({ relation: 'group_member', group: AGENTS_GROUP, member: accountSubject(accountId) });
+  }
+  for (const member of [...agentsGroup].sort()) {
+    const accountId = member.startsWith('acct:') ? member.slice('acct:'.length) : null;
+    if (accountId !== null && !want.has(accountId) && (AGENT_ACCOUNT.test(accountId) || HOSTED_ACCOUNT.test(accountId))) assertions.push({ relation: 'group_member', group: AGENTS_GROUP, member, remove: true });
   }
   if (assertions.length > 0) {
     const res = await app.session.submitAuthority(assertions);

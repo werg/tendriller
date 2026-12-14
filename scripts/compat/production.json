@@ -7,6 +7,6 @@
     "fixtureMaker": "scripts/fixtures/make-bdf636bb-page-log.mjs"
   },
   "freshStarts": {
-    "22": "2026-12-14, owner decision: production held seven pages and two accounts, so revision 22 starts fresh on Chronolog main instead of carrying them over. Owners create their pages again (docs/OPERATIONS.md, storage revision cutover)."
+    "23": "2026-12-14, owner decision: production held seven pages and two accounts, so revision 23 starts fresh on Chronolog's development line (feat/ledger-cr1-cr8) instead of carrying them over. Revision 22 (the same fresh start on Chronolog main batch5) never deployed. Owners create their pages again (docs/OPERATIONS.md, storage revision cutover)."
   }
 }

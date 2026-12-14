@@ -6,7 +6,7 @@
 import { keyringIdentity as deriveKeyring, KEYRING_LABEL, KEYRING_SUBJECT, keyringScope } from '../contract/keyring.mjs';
 import { bindingExtensions } from './log-bindings.mjs';
 import { domainLabel } from '@chronolog/peer-session';
-import { groupLabelOfDomain, groupPolicyOf, logGroupPolicy, normalizeGroupDeclaration, setGroupPolicy } from './log-groups.mjs';
+import { groupLabelOfDomain, groupPolicyOf, logGroupPolicy, normalizeGroupDeclaration, normalizeSelector, setGroupPolicy } from './log-groups.mjs';
 export { guestDecidersOf, ownerGrantOf, setGuestDeciders, setOwnerGrant } from './log-grants.mjs';
 import { ANYONE, PAGE, SIGNED_IN, accountRoleOf, accountRoles, guestWritesOf, liveGrants, openRolesOf, ownerGrantOf, registersOf, setGrant, setOwnerGrant, signedInRoleOf } from './log-grants.mjs';
 import { sourceExtensions } from './log-source.mjs';
@@ -740,6 +740,24 @@ export function groupExtensions(app) {
         await setGroupPolicy(app, g.group, policy ?? null);
         return { group: g.group, policy: groupPolicyOf(registersOf(app), g.group) };
       },
+      /**
+       * Add one member selector to a declared group's policy, or take it out (`remove`): `owner`,
+       * `agents`, `home-recovery`, `role:admin|writer|reader`, `account:<id>` or `pk:<principal id>`
+       * (`logGroupPolicy`). `role:reader` stands for every member: adding it lifts the group's cut.
+       */
+      'groups.member': async (group, selector, { remove = false } = {}) => {
+        const g = list().find(x => x.group === group && x.id !== 'default');
+        if (!g) throw refused('GROUP_UNKNOWN', 'No declared group of this page has that id.');
+        if (!app.can('admit')) throw refused('GROUP_POLICY_ADMIN', 'Only an administrator changes who holds a group.');
+        const one = logGroupPolicy({ members: [normalizeSelector(selector)] }, { pageGrants: liveGrants(registersOf(app)) });
+        const key = x => `${x.subject} ${x.role}`;
+        let next;
+        if (one === null) next = remove ? (g.policy ?? []) : null;
+        else if (remove) next = g.policy === null ? null : g.policy.filter(x => !one.some(o => key(o) === key(x)));
+        else next = g.policy === null ? null : [...g.policy, ...one.filter(o => !g.policy.some(x => key(x) === key(o)))];
+        await setGroupPolicy(app, g.group, next);
+        return { group: g.group, policy: groupPolicyOf(registersOf(app), g.group) };
+      },
       /** Bring a declared group's members on the log in line with its declaration (`apply`: write it). */
       'groups.declare': async (raw, { apply = false } = {}) => {
         const decl = normalizeGroupDeclaration(raw?.label, raw);
@@ -753,6 +771,6 @@ export function groupExtensions(app) {
         return { label: decl.label, status: 'updated', policy };
       },
     },
-    access: { 'groups.status': 'read', 'groups.visibility': 'read', 'groups.declare': 'write', 'groups.setPolicy': 'write' },
+    access: { 'groups.status': 'read', 'groups.visibility': 'read', 'groups.declare': 'write', 'groups.setPolicy': 'write', 'groups.member': 'write' },
   };
 }
