@@ -7,15 +7,19 @@
 //   session.demand.verify(target)             the user pressed Verify
 //   session.attestation(target)               { executed, claimed, proven, pending, verified, overturned, claimers }
 //   session.costs()                           counters since open; `.since(mark)` the difference
+//   session.derivationEvidence                overturns and disputes this session saw
 //
-// A session that has them is used as is. Until Chronolog ships them, this file stands in: leases
-// are kept here (they change no work yet), Verify re-runs nothing in the session (apps still run
-// their own check), attestation is unknown, and costs come from the page Worker's `lazy.counters`.
-// Delete the stand-in when every pinned session has `demand`; nothing else changes.
+// A session that has them is used as is. A page's session is a client of its Worker, which holds
+// the real one: until Chronolog's client serves these, the page asks the Worker for them
+// (`trust-worker.mjs`: `trust.attestation`, `trust.verify`, `trust.costs`, `trust.evidence`).
+// Where the Worker's session lacks one too, this file stands in: leases are kept here (they change
+// no work yet), Verify answers `unavailable` (apps still run their own check), attestation is
+// unknown (null), and costs come from the Worker's `lazy.counters`. Every answer may be a promise.
+// Delete the stand-in when every pinned client has `demand`; nothing else changes.
 
 /** Every counter a cost snapshot has. Null: not counted by this session. */
 export const COST_COUNTERS = Object.freeze(['instantiations', 'fetches', 'bytes', 'nodes', 'checkpointBytes', 'executedSteps', 'trustedSteps',
-  'provenSteps', 'pendingSteps', 'verifiedSteps', 'overturnedSteps', 'reducerCalls', 'foldedFacts']);
+  'provenSteps', 'pendingSteps', 'verifiedSteps', 'overturnedSteps', 'reducerCalls', 'foldedFacts', 'fuel']);
 
 const costsOf = raw => Object.freeze(Object.fromEntries(COST_COUNTERS.map(name => [name, Number.isFinite(raw?.[name]) ? raw[name] : null])));
 
@@ -33,8 +37,10 @@ export function sessionDemand(session) {
       verify: target => session.demand.verify(target),
       attestation: target => session.attestation?.(target) ?? null,
       costs: async () => costsOf(await session.costs()),
+      evidence: async () => [...(session.derivationEvidence ?? [])],
     });
   }
+  const call = (method, args) => Promise.resolve().then(() => session?.extensions?.call?.(method, args)).catch(() => undefined);
   const leases = new Set();
   return Object.freeze({
     native: false,
@@ -47,10 +53,13 @@ export function sessionDemand(session) {
       leases.add(lease);
       return lease;
     },
-    /** Nothing in the session re-runs yet: the app's own Verify does the work. */
-    verify: async () => ({ verified: 0, overturned: 0 }),
-    attestation: () => null,
-    costs: async () => costsOf(await session?.extensions?.call?.('lazy.counters', []).catch?.(() => null)),
+    /** The Worker's Verify, else `unavailable`: nothing in the session re-runs, the app's own Verify does the work. */
+    verify: async target => (await call('trust.verify', [target])) ?? { verified: 0, overturned: 0, unavailable: true },
+    /** The Worker's attestation state for the target, else null (unknown). */
+    attestation: async target => (await call('trust.attestation', [target])) ?? null,
+    costs: async () => costsOf((await call('trust.costs', [])) ?? (await call('lazy.counters', [])) ?? null),
+    /** Overturns and disputes the Worker's session saw (`{ kind, topic, claimedOutputRoot, executedOutputRoot, claimers }`). */
+    evidence: async () => (await call('trust.evidence', [])) ?? [],
     /** The leases held now (the stand-in only, for diagnostics and tests). */
     leases: () => [...leases].map(l => ({ target: l.target, acting: l.acting })),
   });

@@ -217,7 +217,7 @@ export function createDemand({
         const [checked, ...apps] = await Promise.all([target ? backend().verify(target) : null, ...[...verifiers].map(fn => fn())]);
         return { session: checked, apps };
       },
-      /** How the target's value was obtained (`{ claimed, verified, claimers, … }`), or null if unknown. */
+      /** How the target's value was obtained (`{ claimed, verified, claimers, … }`), or null if unknown. May be a promise. */
       attestation() { return target ? backend().attestation(target) : null; },
       /**
        * Run `open` while the view is visible: at once if it is, and each time it is shown again.
@@ -270,6 +270,12 @@ export function createDemand({
     },
     /** The session's cost counters now (`costsSince(before, after)` for a difference). */
     costs: () => backend().costs(),
+    /** How a target's value was obtained, without a view (no lease: a badge or panel reads it). May be a promise. */
+    attestation: target => backend().attestation(target),
+    /** The user's Verify on a target with no view of its own (a terminal result, a file). */
+    verify: target => backend().verify(target),
+    /** Overturns and disputes the session saw: what differed when a check failed. */
+    evidence: async () => (await backend().evidence?.()) ?? [],
     /** `fn(view)` when any view changes. Returns `stop()`. */
     onChange(fn) { watchers.add(fn); return () => watchers.delete(fn); },
     close() {

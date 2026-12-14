@@ -87,23 +87,47 @@ test('this device runs others\' steps only when its user acts or the policy pick
   assert.equal(costs.foldedFacts, null, 'a counter the session does not report is null, not zero');
 });
 
-test('without the session API the stand-in keeps leases here and reads costs from the page Worker', async () => {
+test('without the session API the stand-in keeps leases here, asks the page Worker, and says when Verify is unavailable', async () => {
   const calls = [];
-  const session = { extensions: { call: async (method, args) => { calls.push(method); return { instantiations: 1, fetches: 4, bytes: 10, nodes: 2, checkpointBytes: 0, executedSteps: null, trustedSteps: null }; } } };
+  // A Worker that serves only `lazy.counters` (a pin whose session has no attestation or Verify).
+  const session = { extensions: { call: async method => {
+    calls.push(method);
+    if (method === 'lazy.counters') return { instantiations: 1, fetches: 4, bytes: 10, nodes: 2, checkpointBytes: 0, executedSteps: null, trustedSteps: null };
+    throw new Error('UNKNOWN_METHOD');
+  } } };
   const backend = sessionDemand(session);
   assert.equal(backend.native, false);
   const demand = createDemand({ session, document: fakeDocument(), policy: () => 'never' });
   const view = demand.view('term', { target: { topic: 'procs' } });
   view.set({ visible: true, interacting: true });
-  assert.deepEqual(await view.verify(), { session: { verified: 0, overturned: 0 }, apps: [] });
-  assert.equal(view.attestation(), null, 'unknown until the session tells');
+  assert.deepEqual(await view.verify(), { session: { verified: 0, overturned: 0, unavailable: true }, apps: [] }, 'nothing re-ran, and it says so');
+  assert.equal(await view.attestation(), null, 'unknown until the session tells');
+  assert.deepEqual(await demand.evidence(), []);
   const before = await demand.costs();
-  assert.deepEqual(calls, ['lazy.counters']);
+  assert.deepEqual(calls, ['trust.verify', 'trust.attestation', 'trust.evidence', 'trust.costs', 'lazy.counters']);
   assert.equal(before.fetches, 4);
   assert.equal(before.verifiedSteps, null);
   assert.deepEqual(costsSince({ fetches: 1, bytes: 4 }, { fetches: 4, bytes: 10 }).fetches, 3);
   assert.equal(costsSince({ fetches: 1 }, { fetches: 4 }).bytes, null);
   assert.equal((await sessionDemand(null).costs()).fetches, null, 'no session: nothing counted');
+});
+
+test("with the Worker's trust methods the stand-in answers the Worker's attestation, Verify, costs and evidence", async () => {
+  const asked = [];
+  const answers = {
+    'trust.attestation': { executed: 0, claimed: 2, proven: 0, verified: 0, overturned: 0, claimers: ['ada'] },
+    'trust.verify': { verified: 2, overturned: 1 },
+    'trust.costs': { fetches: 3, bytes: 2048, executedSteps: 2, trustedSteps: 5, verifiedSteps: 2, overturnedSteps: 1 },
+    'trust.evidence': [{ kind: 'overturn', topic: 'procs', claimedOutputRoot: 'cas:sha256-' + 'a'.repeat(64), executedOutputRoot: 'cas:sha256-' + 'b'.repeat(64), claimers: ['ada'] }],
+  };
+  const session = { extensions: { call: async (method, args) => { asked.push([method, ...args]); return answers[method]; } } };
+  const demand = createDemand({ session, document: fakeDocument(), policy: () => 'never' });
+  const view = demand.view('term', { target: { topic: 'procs' } });
+  assert.deepEqual(await view.attestation(), answers['trust.attestation']);
+  assert.deepEqual((await view.verify()).session, { verified: 2, overturned: 1 });
+  assert.equal((await demand.costs()).trustedSteps, 5);
+  assert.equal((await demand.evidence())[0].kind, 'overturn');
+  assert.deepEqual(asked.slice(0, 2), [['trust.attestation', { topic: 'procs' }], ['trust.verify', { topic: 'procs' }]], 'each call names the view target');
 });
 
 test('a prefetch needs intent, a known size within the bound, and no data saver', async () => {

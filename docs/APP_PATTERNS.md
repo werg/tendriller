@@ -186,8 +186,34 @@ prefetchOnIntent(openButton, () => import('./editor.mjs'), { bytes: 90_000 });
   replica spent: `fetches`, `bytes`, `nodes`, `checkpointBytes`, `instantiations`,
   `executedSteps`, `trustedSteps`, and more.
 - The leases, Verify, attestation and costs come from Chronolog's session (`session.demand`,
-  `session.attestation`, `session.costs`). Until the pinned session has them, `demand-session.mjs`
-  stands in: leases are kept locally, and costs come from the page Worker's `lazy.counters`.
+  `session.attestation`, `session.costs`). A page's session is a client of its Worker, so until
+  Chronolog's client serves them the page asks the Worker (`trust.attestation`, `trust.verify`,
+  `trust.costs`, `trust.evidence`, served by `servePageWorker`). Where the Worker's session lacks
+  them too, `demand-session.mjs` stands in: leases are kept locally, Verify answers
+  `unavailable`, attestation is unknown, and costs come from `lazy.counters`.
+- `demand.attestation(target)` and `demand.verify(target)` do the same for a target with no view
+  (a badge on one result, a file), without taking a lease.
+
+`@tendriller/kit/helpers/trust` turns that evidence into plain words, so every page says the same
+thing the same way:
+
+```js
+import { trustBadge, runVerify, progressText, verifySummary, explainCosts } from '@tendriller/kit/helpers/trust';
+
+const b = trustBadge({ signer: 'Ada', signerKey, mine, attestation: await view.attestation() }, { name });
+// b.state: 'signed' | 'checked' | 'proved' | 'ran-here' | 'pending' | 'overturned' | 'preview' | …
+// b.text:  "Signed by Ada · not checked", "Signed by Ada · checked in your browser", "Proved (zk)"
+// b.tone:  a design-system tone; b.detail: one sentence for a tooltip or screen reader
+const run = await runVerify({ verify: () => view.verify(), costs: () => demand.costs(), evidence: () => demand.evidence(),
+  onProgress: p => { status.textContent = progressText(p); } });   // real counters, read while it runs
+status.textContent = verifySummary(run, { signer: 'Ada' });       // matches / overturned and what differed
+panel.textContent = explainCosts(await demand.costs()).sentence;   // "You downloaded 1.2 MB; you trusted 14 signed steps and checked 1."
+```
+
+A badge says "checked" only when at least one answer ran again here and matched and none is
+still taken on trust alone, "proved" only with a checked proof and nothing taken on trust, and
+"overturned" whenever any answer did not match. A peer's preview (`app.previews`) is labelled as
+that person's preview, never as checked. `scripts/test/trust.test.mjs` mutates each guard.
 
 Page Workers that trust signed answers (`derive: 'submitters'`) set `prefetch: false`, so a
 visitor fetches no program until something runs it. Images below the fold use
