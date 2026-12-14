@@ -15,6 +15,7 @@ import { applicationCommand, bindApplicationSession, bytesToHex, normalizeJsonVa
 import { computeBlobDagHash, computeCasHash, encodeTreeNode, putBlobDag } from '@chronolog/peer-session/kernel';
 import type { LogApplicationSession, LogOperation } from '@chronolog/peer-session/log-service';
 import type { BytesStore } from '@chronolog/peer-session';
+import { readHistoryEvents } from '../../contract/history-events.mjs';
 import { activeGrant } from './accounts/oauth-data';
 import { allows, type PagePrincipal } from './access';
 import { addActivity } from './activity';
@@ -589,33 +590,24 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
       meterCall();
       const topics = Array.isArray(params.topics) ? params.topics.slice(0, 24).map(v => string(v, 128)) : undefined;
       const limit = params.limit === undefined ? 50 : Math.min(256, Math.max(1, Math.floor(Number(params.limit)) || 1));
-      const cursor = typeof params.cursor === 'string' && params.cursor ? string(params.cursor, 4096) : undefined;
+      // The cursor remembers the not-yet-final commands it delivered (contract/history-events.mjs)
+      const cursor = typeof params.cursor === 'string' && params.cursor ? string(params.cursor, 262_144) : undefined;
       return hosted(async ({ app }) => {
+        // Commands as they happen, in authored order: the final ones, then, once the reader has caught
+        // up, the ones not final yet as this device folds them (`final: false`). An agent sees a write
+        // as soon as the page does, never waiting for finality, and once: it comes again only if its
+        // outcome changes (`revised`), if it settles with another outcome (`final`, `revised`), or if
+        // it leaves the log without settling (`refused`). The opId is the same each time.
         let page;
-        try { page = app.history({ final: true, ...(topics?.length ? { topics } : {}), limit, ...(cursor ? { cursor } : {}) }); }
+        try { page = await readHistoryEvents(app, { ...(topics?.length ? { topics } : {}), limit, ...(cursor ? { cursor } : {}) }); }
         catch (error) {
           if ((error as { code?: unknown }).code === 'HISTORY_CURSOR_INVALID') throw new HttpError(400, 'cursor_invalid', 'Pass the cursor a previous read_application_events returned.');
           throw error;
         }
-        // Each final command the page's log holds, in authored order: who wrote it, when, what it
-        // asked of which topic, and whether the app's program accepted it. Then, once the reader has
-        // caught up, the commands not final yet as this device folds them (`final: false`): an agent
-        // sees a write as soon as the page does, never waiting for finality. A pending event appears
-        // again, final, once it is; its `opId` is the same.
         type Part = { topic: string; command?: string; input?: unknown; outcome?: string; reason?: string };
-        type Listed = { factId: string; authorHex: string; authorTimeMs: number | null; parts: readonly Part[]; final: boolean };
-        const listed: Listed[] = page.commands.map(c => ({ ...c, parts: c.parts as readonly Part[], final: true }));
-        if (!page.more) {
-          const snapshot = app.session.captureSnapshot();
-          for (const domain of app.session.domains.map(d => d.domain)) {
-            for (const c of app.session.foldedCommands(snapshot, domain)) {
-              if (c.final) continue;
-              const parts = c.parts as readonly Part[];
-              if (!topics?.length || parts.some(p => topics.includes(p.topic))) listed.push({ factId: c.factId, authorHex: c.authorHex, authorTimeMs: c.authorTimeMs, parts, final: false });
-            }
-          }
-        }
-        const events = listed.flatMap(c => c.parts.map((part, partIndex) => {
+        const listed = page.commands.map(c => ({ ...c, parts: c.parts as readonly Part[] }));
+        type Event = { opId: string; partIndex: number | null; author: string | null; authorTimeMs: number | null; topic: string | null; command: string | null; input: unknown; outcome: string; final: boolean; revised?: true; refused?: true; reason?: string };
+        const events = listed.flatMap((c): Event[] => c.refused ? [{ opId: c.factId, partIndex: null, author: null, authorTimeMs: null, topic: null, command: null, input: null, outcome: 'refused', final: false, refused: true }] : c.parts.map((part, partIndex): Event => {
           // An application command is invoked as `{ command, arguments }`: show what its caller sent
           const invoked = part.input && typeof part.input === 'object' && !Array.isArray(part.input)
             && typeof (part.input as { command?: unknown }).command === 'string' && Object.hasOwn(part.input, 'arguments')
@@ -623,13 +615,14 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
           return {
             opId: c.factId,
             partIndex,
-            author: c.authorHex,
-            authorTimeMs: c.authorTimeMs,
+            author: c.authorHex ?? null,
+            authorTimeMs: c.authorTimeMs ?? null,
             topic: part.topic,
             command: invoked?.command ?? part.command ?? null,
             input: invoked ? invoked.arguments ?? null : part.input ?? null,
             outcome: part.outcome ?? 'pending',
             final: c.final,
+            ...(c.revised ? { revised: true as const } : {}),
             ...(part.reason ? { reason: part.reason } : {}),
           };
         }));

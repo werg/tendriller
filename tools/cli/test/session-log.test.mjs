@@ -92,7 +92,7 @@ test('describe, commands, queries, events and topics go through the page log', a
   assert.equal(doctor.definition.id, 'notes');
 });
 
-test('event watches follow the settled history from a cursor', async t => {
+test('event watches follow the history from a cursor and deliver a write before it is final', async t => {
   const { owned } = await page(t);
   await runSessionCommand(owned, 'command', ['add', '{"text":"before"}'], { operation: 'w-1', wait: 'finalized' });
   const stop = new AbortController(), seen = [];

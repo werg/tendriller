@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { watchSession } from '../lib/session.mjs';
+import { decodeHistoryEventsCursor } from '@tendriller/core/history-events';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
@@ -16,44 +17,62 @@ const change = { kind: 'materialized', revision, changedTopics: [] };
 const page = (commands, next, more = false) => ({ commands, next, more });
 const quiet = signal => new Promise(resolve => { signal.addEventListener('abort', resolve, { once: true }); if (signal.aborted) resolve(); });
 
-test('a quiet owner gives its settled history at once, without waiting for a new write', async () => {
+/** A history over `log` (`{ t, factId, final }`), paging by place like Chronolog's: final commands, then provisional ones. */
+const fakeHistory = (log, calls = []) => async ({ final = false, cursor, limit = 50, ...rest } = {}) => {
+  calls.push({ final, ...rest });
+  const place = c => `${String(c.t).padStart(9, '0')}:${c.factId}`;
+  const after = cursor ?? '';
+  const listed = log.filter(c => place(c) > after && (!final || c.final)).sort((a, b) => place(a) < place(b) ? -1 : 1);
+  const run = final ? listed : [...listed.filter(c => c.final), ...listed.filter(c => !c.final)];
+  const taken = run.slice(0, limit);
+  const last = final || taken.every(c => c.final) ? taken.at(-1) : taken.filter(c => c.final).at(-1);
+  return page(taken.map(c => ({ domain: 'd', factId: c.factId, final: c.final, parts: [{ topic: 'notes', outcome: 'accepted' }] })), last ? place(last) : after, run.length > limit);
+};
+
+test('a quiet owner gives its history at once, without waiting for a new write', async () => {
   const stop = new AbortController(); let subscribed = false;
+  const history = fakeHistory([{ t: 1, factId: 'settled', final: true }, { t: 2, factId: 'pending', final: false }]);
   const session = { revision,
     async *changes({ signal }) { subscribed = true; await quiet(signal); },
-    async history() { assert.equal(subscribed, true, 'listen before reading so a write meanwhile is not lost'); return page([{ opId: 'settled' }], 'c1'); },
+    async history(params) { assert.equal(subscribed, true, 'listen before reading so a write meanwhile is not lost'); return history(params); },
   };
   const output = [];
   await watchSession({ session }, value => { output.push(value); stop.abort(); }, { signal: stop.signal, events: true });
-  assert.deepEqual(output, [{ kind: 'snapshot', revision, events: [{ opId: 'settled' }], cursor: 'c1', hasMore: false }]);
+  assert.equal(output.length, 1);
+  assert.deepEqual(output[0].events.map(e => [e.factId, e.final]), [['settled', true], ['pending', false]]);
+  assert.deepEqual({ ...output[0], events: undefined, cursor: undefined }, { kind: 'snapshot', revision, events: undefined, cursor: undefined, hasMore: false });
+  assert.deepEqual([...decodeHistoryEventsCursor(output[0].cursor).pending.keys()], ['pending']);
 });
 
-test('event watches page through the history with backpressure, read on from the last cursor after each change, and skip empty pages', async () => {
+test('event watches page with backpressure, read on from the last cursor after each change, deliver a provisional write at once and skip empty reads', async () => {
   const stop = new AbortController(), changed = Promise.withResolvers(), calls = [];
-  const pages = [page([{ opId: 'a' }], 'c1', true), page([{ opId: 'b' }], 'c2'), page([], 'c2'), page([{ opId: 'c' }], 'c3')];
+  const log = [{ t: 1, factId: 'a', final: true }, { t: 2, factId: 'b', final: true }];
+  const history = fakeHistory(log, calls);
   const session = { revision,
-    async *changes({ signal }) { await changed.promise; yield change; yield change; await quiet(signal); },
-    async history(params) { calls.push(params); return pages.shift(); },
+    async *changes({ signal }) { await changed.promise; yield change; log.push({ t: 3, factId: 'c', final: false }); yield change; await quiet(signal); },
+    history,
   };
   const output = [];
   const result = await watchSession({ session }, async value => {
-    output.push(value.events.map(e => e.opId));
-    if (value.cursor === 'c2') changed.resolve();
-    if (value.cursor === 'c3') stop.abort();
+    output.push(value.events.map(e => e.factId));
+    if (value.events.some(e => e.factId === 'b')) changed.resolve();
+    if (value.events.some(e => e.factId === 'c')) stop.abort();
   }, { signal: stop.signal, events: true, topics: ['notes'], limit: 1 });
+  // a, b one page each; the first change finds nothing new (no output); the second brings c, not final
   assert.deepEqual(output, [['a'], ['b'], ['c']]);
-  assert.deepEqual(calls, [{ topics: ['notes'], limit: 1 }, { cursor: 'c1', topics: ['notes'], limit: 1 }, { cursor: 'c2', topics: ['notes'], limit: 1 }, { cursor: 'c2', topics: ['notes'], limit: 1 }]);
-  assert.equal(result.cursor, 'c3');
+  assert.ok(calls.every(call => JSON.stringify(call.topics) === '["notes"]'));
+  assert.deepEqual([...decodeHistoryEventsCursor(result.cursor).pending.keys()], ['c']);
   assert.equal(result.reason, 'interrupted');
 });
 
 test('failed output keeps the cursor of the last page delivered', async () => {
   const failure = Error('stdout closed');
   const session = { revision, async *changes({ signal }) { await quiet(signal); },
-    history: async ({ cursor }) => (cursor === undefined ? page([{ opId: 'a' }], 'c1', true) : page([{ opId: 'b' }], 'c2')) };
-  let n = 0;
-  await assert.rejects(watchSession({ session }, () => { if (++n === 2) throw failure; }, { events: true, cursor: undefined }), error => {
+    history: fakeHistory([{ t: 1, factId: 'a', final: true }, { t: 2, factId: 'b', final: true }]) };
+  const delivered = [];
+  await assert.rejects(watchSession({ session }, value => { delivered.push(value.cursor); if (delivered.length === 2) throw failure; }, { events: true, limit: 1 }), error => {
     assert.equal(error, failure);
-    assert.equal(error.watch.cursor, 'c1');
+    assert.equal(error.watch.cursor, delivered[0]);
     return true;
   });
 });
@@ -62,7 +81,7 @@ test('a read failure is a failure even when cancellation arrives meanwhile; canc
   const stop = new AbortController(), failure = Object.assign(Error('CURSOR_INVALID'), { code: 'LOG_HISTORY_CURSOR_INVALID' });
   const failing = { revision, async *changes({ signal }) { await quiet(signal); },
     async history() { stop.abort(Object.assign(Error('Invocation timed out'), { code: 'invocation_timeout' })); throw failure; } };
-  await assert.rejects(watchSession({ session: failing }, () => {}, { signal: stop.signal, events: true, cursor: 'bad' }), error => error === failure && error.watch.cursor === 'bad');
+  await assert.rejects(watchSession({ session: failing }, () => {}, { signal: stop.signal, events: true }), error => error === failure && error.watch.cursor === null);
   const later = new AbortController();
   const cancelled = { revision, async *changes({ signal }) { await quiet(signal); },
     async history() { later.abort(Object.assign(Error('Invocation timed out'), { code: 'invocation_timeout' })); const error = Error('aborted'); error.name = 'AbortError'; throw error; } };

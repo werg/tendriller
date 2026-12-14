@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { diagnosePageSession } from '@tendriller/core/diagnostics';
 import { logGroupPolicy, normalizeSelector } from '@tendriller/core/log-groups';
+import { readHistoryEvents } from '@tendriller/core/history-events';
 import { describeQueries, defaultQueryInput } from './page-export.mjs';
 
 function invocationFailure(error, signal) {
@@ -195,8 +196,9 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
     return observe(operation, options, signal);
   }
   if (command === 'events') {
-    // The log's final commands, from a cursor (final pages never change, so the cursor is stable)
-    return session.history({ final: true, ...(options.cursor === undefined ? {} : { cursor: options.cursor }),
+    // Commands as they happen: final ones, then the provisional ones as folded here. The cursor
+    // remembers what was delivered, so a revision or a refusal comes as an event (contract/history-events.mjs)
+    return readHistoryEvents(session, { ...(options.cursor === undefined ? {} : { cursor: options.cursor }),
       ...(options.topics === undefined ? {} : { topics: jsonInput(options.topics, 'topic array JSON') }),
       ...(options.limit === undefined ? {} : { limit: Number(options.limit) }) });
   }
@@ -492,12 +494,13 @@ export async function watchSession(owned, emit, { signal, events = false, cursor
     for await (const change of initialAndChanges(session, signal)) {
       signal?.throwIfAborted();
       if (!events) { await emitDelivered(change); continue; }
-      // The log's settled history only grows: read it on from the cursor after each change
+      // After each change, the commands as they happen from the cursor: new ones at once, provisional
+      // or final, and a revised or refused one again (contract/history-events.mjs)
       try {
         for (;;) {
           signal?.throwIfAborted();
-          const batch = await session.history({ final: true, ...(lastCursor === null ? {} : { cursor: lastCursor }),
-            ...(topics === undefined ? {} : { topics }), ...(limit === undefined ? {} : { limit }) });
+          const batch = await readHistoryEvents(session, { ...(lastCursor === null ? {} : { cursor: lastCursor }),
+            ...(topics === undefined ? {} : { topics }), ...(limit === undefined ? {} : { limit }), ...(signal ? { signal } : {}) });
           if (batch.commands.length > 0) await emitDelivered({ kind: 'snapshot', revision: session.revision, events: batch.commands, cursor: batch.next, hasMore: batch.more });
           if (!batch.more) break;
         }

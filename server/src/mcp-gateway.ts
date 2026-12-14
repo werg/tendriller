@@ -294,7 +294,7 @@ const tools = [
     ['applicationId', 'commands'], false),
   tool('inspect_application_operation', 'Inspect an operation’s stored and materialized status by its original operationId.',
     'applications:read', { ...app, operationId: schemaString }, ['applicationId', 'operationId']),
-  tool('read_application_events', 'Catch up during the current turn on what happened on the page: its final commands in authored order, then the commands not final yet (`final: false`, shown again once final with the same opId) — writes show at once, never waiting for finality (author, time, topic, command, input, outcome, final). Keep the returned cursor (it covers final history) for the next turn.',
+  tool('read_application_events', 'Catch up during the current turn on what happened on the page: commands in authored order as they happen — final ones, then the ones not final yet (`final: false`) as soon as the page folds them, never waiting for finality (author, time, topic, command, input, outcome, final). Each comes once; the same opId comes again only if its outcome changes (`revised: true`), if it settles with another outcome (`final: true, revised: true`), or if it is refused (`refused: true`, outcome `refused`). Keep the returned cursor for the next turn.',
     'applications:read',
     {
       ...app,
