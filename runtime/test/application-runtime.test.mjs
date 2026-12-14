@@ -34,13 +34,17 @@ function backend() {
 }
 
 class Element extends EventTarget {
-  constructor(tagName) { super(); this.tagName = tagName; this.style = {}; this.children = []; this.attributes = new Map(); this.parentNode = null; }
+  constructor(tagName) { super(); this.tagName = tagName; this.style = {}; this.dataset = {}; this.children = []; this.attributes = new Map(); this.parentNode = null; }
   setAttribute(name, value) { this.attributes.set(name, value); }
   append(...children) { for (const child of children) { child.remove(); child.parentNode = this; this.children.push(child); } }
   remove() { if (this.parentNode) this.parentNode.children.splice(this.parentNode.children.indexOf(this), 1); this.parentNode = null; }
   attachShadow() { return this.shadowRoot = new Element('shadow-root'); }
   get firstChild() { return this.children[0]; }
   focus() {}
+  // As a detached node's root, the element tree is its own root; nothing in it has focus
+  getRootNode() { let node = this; while (node.parentNode) node = node.parentNode; return node; }
+  get activeElement() { return null; }
+  contains(other) { for (let node = other; node; node = node.parentNode) if (node === this) return true; return false; }
 }
 
 function environment({ defaultEntry = false } = {}) {

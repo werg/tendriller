@@ -7,7 +7,8 @@ const compiled = await build({
   entryPoints: [new URL('../src/utility.ts', import.meta.url).pathname],
   bundle: true, platform: 'browser', format: 'iife', globalName: 'Utility', write: false,
 });
-const context = {};
+// A browser global the utility's modules use at load (the conversation relay's byte budget)
+const context = { TextEncoder };
 runInNewContext(compiled.outputFiles[0].text, context);
 const summary = context.Utility.sensorSummary;
 
