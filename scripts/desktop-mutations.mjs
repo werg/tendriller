@@ -19,6 +19,8 @@ const presence = 'docs/tutorial/shared/helpers/live-presence.mjs', presenceTest 
 const recording = 'docs/tutorial/templates/desktop/sim-recording.mjs', recordingTape = 'docs/tutorial/templates/desktop/sim-tape.mjs';
 const recordingTest = 'scripts/test/sim-recording.test.mjs';
 
+const net = 'docs/tutorial/shared/helpers/network-status.mjs', netTest = 'scripts/test/network-status.test.mjs';
+
 /** [test file, test name, source file, [[from, to, assertion message that must fail]]] */
 export const sites = [
   [timelineTest, 'viewing a moment puts the whole Desktop in the past, where every shared write is refused, until Back to now', timeline, [
@@ -127,9 +129,23 @@ export const sites = [
     ['  const until = Math.min(sim.sealed * S, sim.split ?? Infinity);', '  const until = sim.sealed * S;', 'the recording stops where the replicas disagree'],
     ['    at.set(tick, at.has(tick) && at.get(tick) !== digest ? null : digest);', '    at.set(tick, digest);', 'a disputed digest is not kept'],
   ]],
+  // UX3: the network indicator and Go offline (session.network.pause, never a stand-in)
+  [netTest, 'the indicator says what the session reports, and claims nothing about reading it does not know', net, [
+    ['const direct = online.filter(person => linked.has(person.device)).length;', 'const direct = online.length;', 'only people with a link count as direct'],
+  ]],
+  [netTest, 'the tally waits for every waiting write, and a reconnect with nothing waiting reports nothing', net, [
+    ['      if (waiting > 0) return null;\n', '', 'two still on their way'],
+  ]],
+  [netTest, 'pausing takes the page off the network through session.network, and the indicator says what the status says', net, [
+    ["  } else if (net === 'paused') {", '  } else if (false) {', 'paused takes the page off the network'],
+  ]],
+  [netTest, 'a session without network.pause is refused, never faked with setOnline', net, [
+    ["export const canPauseNetwork = session => typeof session?.network?.pause === 'function' && typeof session.network.resume === 'function';",
+      "export const canPauseNetwork = session => typeof session?.setOnline === 'function';", 'an older session cannot pause'],
+  ]],
 ];
 export const inputs = ['docs/tutorial/templates/desktop', 'docs/tutorial/shared/helpers'];
-const EXPECTED = 37;
+const EXPECTED = 41;
 
 const escape = text => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
 
