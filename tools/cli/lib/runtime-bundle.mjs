@@ -2,6 +2,7 @@
 // No page-supplied specifier ever reaches the host package resolver.
 import { posix, resolve, relative, sep, join } from 'node:path';
 import { existsSync } from 'node:fs';
+import { noContinuationCompiler } from './no-compiler.mjs';
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { WASM_PAGE_PROTOCOL } from './wasm-page-build.mjs';
 export { createWasmPageExecutor, WASM_PAGE_PROTOCOL } from './wasm-page-build.mjs';
@@ -27,7 +28,7 @@ const defaultModules = [
   '@tendriller/kit', '@tendriller/kit/connection',
   ...[
     'agent-pipe', 'agent-requests', 'boot-fetch', 'branch-view', 'browser-profile',
-    'dev-telemetry', 'devices-view', 'diagnostics-panel', 'forks-view', 'hub-tools',
+    'demand', 'dev-telemetry', 'devices-view', 'diagnostics-panel', 'forks-view', 'hub-tools',
     'lazy-media', 'markdown', 'member-names', 'name-line', 'operation-view', 'page-api', 'page-element',
     'page-storage', 'page-worker', 'persisted-view', 'pinned-interface', 'presence', 'project-hub',
     'retained-feed', 'router', 'session-companion', 'signal-request', 'submission-state',
@@ -133,7 +134,7 @@ export async function buildRuntimeBundle({ cas, workspaceRoot, modules = default
         const path = candidates.map(p => resolve(kit, p)).find(existsSync);
         return path ? { path } : undefined;
       });
-    } }],
+    } }, noContinuationCompiler],
   });
   const files = new Map(result.outputFiles.map(({ path, contents }) => [relative(root, path).split(sep).join('/'), contents]));
   files.set(MAP, encoder.encode(JSON.stringify({ imports }) + '\n'));

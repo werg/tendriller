@@ -27,6 +27,7 @@ import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
 import { reportProgress } from './progress.mjs';
+import { isCompilerImport, noContinuationCompiler } from './no-compiler.mjs';
 
 // Chronolog loads lazily, like every CLI library: the tools archive runs without it installed.
 let chronolog;
@@ -403,6 +404,9 @@ export async function collectPageBuild({ esbuild, workspaceRoot, pageDir, rootDi
         // A Node built-in a dependency imports dynamically (Chronolog's WASI process isolation,
         // guarded by try/catch) stays an import the browser never runs
         if (args.kind === 'dynamic-import' && args.path.startsWith('node:')) { resolutions[key] = null; return { path: args.path, external: true }; }
+        // Chronolog's continuation compiler (`import('binaryen')`) only runs on a node device: a page
+        // runs programs compiled there, so the import stays one the browser never runs
+        if (isCompilerImport(args)) { resolutions[key] = null; return { path: args.path, external: true }; }
         let abs = null;
         if (/^@tendriller\/kit(?:\/|$)/u.test(args.path)) {
           abs = kitCandidates(args.path).find(candidate => existsSync(candidate)) ?? null;
@@ -900,6 +904,7 @@ export async function buildTwoLayerPrivatePage({
 
   const publicPlugins = [
     kitResolvePlugin,
+    noContinuationCompiler,
     {
       name: 'tendriller-virtual-shell',
       setup(build) {
@@ -990,7 +995,7 @@ export async function buildTwoLayerPrivatePage({
 
   const hasDomain = existsSync(join(resolve(rootDir), 'domain.mjs'));
   const entrySpec = `./${entry.replace(/^\.\//u, '')}`;
-  const appPlugins = [kitResolvePlugin];
+  const appPlugins = [kitResolvePlugin, noContinuationCompiler];
   let appEntryPoint = join(resolve(rootDir), entry);
   if (hasDomain) {
     appEntryPoint = 'virtual:tendril-private-entry';
@@ -1037,7 +1042,7 @@ export async function buildTwoLayerPrivatePage({
       absWorkingDir: resolve(rootDir),
       nodePaths,
       external: sharedExternalSpecs,
-      plugins: [kitResolvePlugin],
+      plugins: [kitResolvePlugin, noContinuationCompiler],
       entryPoints: { [modPath.replace(/\.(?:m?js)$/u, '')]: join(resolve(rootDir), modPath) },
     });
     for (const file of modBuild.outputFiles) {
