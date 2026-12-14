@@ -386,4 +386,14 @@ test('the panel says who each visitor is and what they may do, from the page rul
   assert.equal(m.moderationRefusal('rejected: wm:guest_read_only'), 'An administrator made this window watch-only for guests.');
   assert.equal(m.moderationRefusal('quota'), 'Too many changes this minute. Wait a moment and try again.');
   assert.equal(m.moderationRefusal('wm:gui_stale'), null);
+
+  // A program window: watch-only is typing and Ctrl-C for members (the process tree's setPermissions)
+  assert.deepEqual(m.processAccessUpdate('p1', true).input, { command: 'setPermissions', arguments: { pid: 'p1', permissions: { deliver: 'members', signal: 'members' } } });
+  const { roomProcessPermissions } = await import('@tendriller/kit/helpers/provisional-proc');
+  assert.deepEqual(m.processAccessUpdate('p1', false, roomProcessPermissions(anyone)).input.arguments.permissions, { deliver: 'anyone', signal: 'owner' },
+    'opening it again gives back the page\'s rules for guests');
+  assert.deepEqual(m.processAccessUpdate('p1', false, roomProcessPermissions(null)).input.arguments.permissions, { deliver: 'writers', signal: 'writers' });
+  assert.equal(m.processWatchOnly({ permissions: { deliver: 'members', signal: 'members', compute: 'anyone' } }), true);
+  assert.equal(m.processWatchOnly({ permissions: { deliver: 'members', signal: 'anyone' } }), false, 'a guest who can still stop it is not only watching');
+  assert.equal(m.moderationRefusal('rejected: proc:deliver_denied'), 'An administrator made this window watch-only for guests.');
 });
