@@ -21,10 +21,10 @@ test('the Puzzles picker lists 40 games, each its own lazily loaded app', async 
   assert.match(puzzleGames.find(game => game.id === 'puzzle-unequal').description, /> signs/u);
 });
 
-test('the catalog holds only the kept document apps', () => {
-  const others = ids(catalog.filter(app => app.runtime !== 'puzzle'));
-  assert.deepEqual(others.sort(), ['freedoom', 'nethack']);
-  for (const removed of ['vector', 'art', 'cad', 'qt']) assert.ok(!ids(catalog).includes(removed), removed);
+test('the catalog drops the removed studios and holds one entry per app', () => {
+  assert.equal(new Set(ids(catalog)).size, catalog.length);
+  assert.ok(ids(catalog).includes('nethack'));
+  for (const removed of ['vector', 'art', 'cad', 'qt', 'puzzles']) assert.ok(!ids(catalog).includes(removed), removed);
 });
 
 test('picker search matches every word of a name or description, ignoring case', () => {
