@@ -1319,3 +1319,24 @@ test('batch stats share one view, cap concurrency and drain in-flight reads befo
   await assert.rejects(os.writeFiles(entries),/read interrupted/);
   assert.deepEqual({views,released,writes},{views:2,released:2,writes:35});
 });
+
+test('file writes and removes resolve on the local fold and never wait for finality', async () => {
+  // A notary that never settles: finalized() never resolves.
+  const never = new Promise(() => {});
+  let finalizedCalls = 0;
+  const op = { materialized: async () => ({ outcome: 'accepted' }), finalized: () => { finalizedCalls++; return never; } };
+  const os = createOsBridge({
+    readView: async () => ({ query: async () => ({ text: 'old', version: 3, pageRoot: 'root' }) }),
+    write: async () => op,
+  });
+  const file = os.file('/note.txt');
+  const written = await file.writeText('new');
+  assert.equal(written.version, 4);
+  await file.writeBytes(new Uint8Array([1, 2]));
+  await file.remove();
+  assert.equal(finalizedCalls, 0);
+  // There is no settle option (writeFiles takes push): a caller that needs finality holds the
+  // session write's own op.finalized()
+  assert.equal((await file.writeText('again', { settle: true })).version, 4);
+  assert.equal(finalizedCalls, 0);
+});

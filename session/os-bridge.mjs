@@ -326,7 +326,7 @@ export function createOsBridge(session, {
       writeBytes(bytes, options = {}) {
         return write({base64:bytesToBase64(new Uint8Array(bytes)),mediaType:options.mediaType ?? 'application/octet-stream'}, options);
       },
-      async remove() {
+      async remove(options = {}) {
         const op = await session.write(vfsTopic, 'delete', {command:'delete', arguments:{path}});
         return acceptedWrite(await op.materialized());
       },

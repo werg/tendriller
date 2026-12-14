@@ -20,7 +20,13 @@ export interface BrowserOwnerOptions {
   definition?: unknown;
   createPeerConnection?: (configuration: RTCConfiguration) => RtcPeerConnection;
   signal?: AbortSignal;
+  /**
+   * How long the Worker may stay silent while it opens (default 30 s); it posts a heartbeat every
+   * 5 s, so an open that keeps working is never cut off. Opening as a whole is bounded at 15 minutes.
+   */
   timeoutMs?: number;
+  /** Called on each heartbeat of a Worker that is still opening (`elapsedMs` since its boot). */
+  onProgress?: (progress: { readonly elapsedMs: number }) => void;
   /** Retry an open that failed for a transient reason (default true). */
   retry?: boolean;
   /** Called before each automatic retry wait. */
