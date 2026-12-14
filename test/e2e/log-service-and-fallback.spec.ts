@@ -2,7 +2,7 @@
 // 1. Live Cloudflare Worker DO `/_tendril/log/*`:
 //    - `/capabilities` (tier: 'worker', hosting: 'persistent', fallback: 'node-service').
 //    - Owner-only `createLog`, `/attest` sign-in attestation, real Chromium `LogSession` 1-RTT
-//      `bootFromHost()` unwrapping ML-KEM lockboxes, `hideMetadata: true` encrypted writes,
+//      `bootFromHost()` unwrapping ML-KEM lockboxes, sealed-metadata (domain privacy) encrypted writes,
 //      `rotateGroupEpoch` + offline-writer auto-rewrap, and `proveGroupEpoch` verified in Chromium
 //      via pure-JS `verifyGroupEpochProof`.
 // 2. Live Standalone Node 24+ Fallback Server (`createNodeLogServiceServer` from `server/node-service.mjs`):
@@ -55,7 +55,7 @@ async function buildBrowserLogBundle(): Promise<string> {
             creator: owner,
             domains: [
               { domain: 'feed', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['feed'] },
-              { domain: 'team', privacy: { content: { group } }, isDefaultDomain: true, topics: ['notes'] },
+              { domain: 'team', privacy: { content: { group }, authorTime: 'sealed', author: 'pseudonym' }, isDefaultDomain: true, topics: ['notes'] },
             ],
             initialGroups: [groupEpoch(group, k1, 1, [aliceP1.publicKey, bobP1.publicKey])],
           });
@@ -91,7 +91,6 @@ async function buildBrowserLogBundle(): Promise<string> {
               { domain: 'feed', topic: 'feed', programHash: notesProg.hash, initialState: [] },
               { domain: 'team', topic: 'notes', programHash: notesProg.hash, initialState: [] },
             ],
-            hideMetadata: true,
           });
 
           const aliceS = makeSession(alice);

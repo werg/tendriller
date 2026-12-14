@@ -83,7 +83,7 @@ export const UNIFIED_EXECUTORS = {
       const p1 = createPseudonym();
       const genesis = await createLog(api, {
         creator: owner,
-        domains: [{ domain: 'team', privacy: { content: { group } }, isDefaultDomain: true, topics: ['notes'] }],
+        domains: [{ domain: 'team', privacy: { content: { group }, authorTime: 'sealed', author: 'pseudonym' }, isDefaultDomain: true, topics: ['notes'] }],
         initialGroups: [groupEpoch(group, k1, 1, [p1.publicKey])],
       });
       const lb1 = await sealGroupLockbox({
@@ -95,7 +95,6 @@ export const UNIFIED_EXECUTORS = {
       const bobS = new LogSession({
         logId: genesis.logId, identity: bob, host: api, domains: genesis.domains, programs: [notesProg],
         initialBindings: [{ domain: 'team', topic: 'notes', programHash: notesProg.hash, initialState: [] }],
-        hideMetadata: true,
       });
       await bobS.bootFromHost();
       bobS.authorCommand({ domain: 'team', topic: 'notes', command: 'add', input: { epoch: params.epoch }, authorTimeMs: Date.now() });
