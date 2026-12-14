@@ -199,8 +199,10 @@ export async function invokeLogTool(session, {
   const op = await session.submit({ domain, operationId: opId, attest: effectiveAttest, updates });
   let done;
   if (effectiveAttest === 'deferred') {
+    // A deferred intent folds here once the service has it back: that fold answers, not finality
+    // (chronolog-os machines.mjs does the same)
     if (typeof session.sync === 'function') await session.sync();
-    done = await op.finalized();
+    done = await op.materialized();
   } else {
     done = await op.materialized();
     if (typeof session.sync === 'function') await session.sync();

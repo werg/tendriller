@@ -3,6 +3,13 @@
 > Status: committed direction (2026-12-07). Scope: `chronolog`, `tendriller`, `tendriller-contrib`.
 > Pre-publication: breaking changes, no compatibility aliases, storage cut over in place,
 > delivered as **one cut**.
+>
+> Superseded in part (2026-12-13): the clock and settlement sections (the hosted sequencer, the
+> `throughMs` watermark and its lag, `arrival` order, timestamp receipts) no longer describe
+> Chronolog or Tendriller. Every fact now sorts by its signed `(authorTime, factId)`, and finality
+> comes from anchor statements signed by the log's settlement signers (by default a page's host;
+> its owner and admin devices when the page chose `finality: 'owners'`). See
+> [time and finality](../TIME_AND_FINALITY.md). Other sections are kept as written.
 
 ## 1. Purpose and promises
 
@@ -285,7 +292,7 @@ contract {
 
 | Kind | Committee | Final per | Typical use |
 | --- | --- | --- | --- |
-| **Sequencer** | one principal, threshold 1 (the hosted service, a home server, an agent) | statement (conditional on non-takeover, section 4.7) | the Tendriller default |
+| **Sequencer** | one principal, threshold 1 (the hosted service, a home server, an agent) | statement (conditional on non-takeover, section 4.7) | the Tendriller default as briefed (superseded: see the status note) |
 | **Committee** | Raft (crash-tolerant majority) or Tendermint (`n = 3f + 1`, `2f + 1` threshold) | certified height | settled ledgers, governance |
 | **Notary or external** | a custom verifier: an external finalized chain, a timestamping notary | its own rule | anchoring |
 | **None** | no contract: positions are author times, `(authorTime, author, factId)` | never (revisable) | peer-to-peer, Paranoid |
@@ -423,7 +430,7 @@ never depend directly on command outcomes. Domains communicate through **effects
 imports (section 6.3): domain A emits an effect, and domain B imports it at A's settled position
 under an import rule, the same mechanism as cross-log messages (section 8.2).
 
-A log on one sequencer, the Tendriller default, has one clock and one domain per label: one total
+A log on one sequencer, the Tendriller default as briefed, has one clock and one domain per label: one total
 order over everything, and trivial links.
 
 ### 4.5 Producing clocks: services and drivers

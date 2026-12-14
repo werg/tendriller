@@ -14,8 +14,8 @@
 // changes. They import it under `roster` and delegate to it the same way (`delegateToRoster`), so a
 // member who leaves the team loses its roles with the next cut, which the host relays at once.
 //
-// A following page has no default join role (`default_join_role` null): a signed-in device holds a
-// role only from Home's list, its account's own role on the page (the owner, agents), an
+// A following page grants `@signed-in` nothing: a signed-in device holds a
+// role only from Home's list, its account's own grant on the page (the owner, agents), an
 // organization group rule or its own approval. So when Home drops an account its devices hold
 // nothing on the page, checked by the page's log, with no host stopgap; an account Home does not
 // list waits as a join request. Approvals of a listed account's devices inherit (`approveJoin(key,
@@ -25,6 +25,8 @@
 // cut is published (server/src/home-delegation.ts), and any member device of the page as it opens
 // (`followHomeDelegation`): on paranoid pages, or with central access off, that is the only way.
 import { connectLogService, delegationViewRoot, parseDelegationViewEntries } from '@chronolog/peer-session/log-service';
+import { deviceSubjectOf } from '@chronolog/peer-session';
+import { PAGE, SIGNED_IN, accountRoleOf, grantsTo, registersOf, setGrant, signedInRoleOf } from './log-grants.mjs';
 
 /** The alias a page log imports Home's delegation view under. */
 export const HOME_DELEGATION_ALIAS = 'home';
@@ -40,8 +42,8 @@ export const ROSTER_DELEGATION_MAX_ROLE = 'admin';
 export const HOME_DELEGATION_MAX_ROLE = 'admin';
 /** The two sources a page follows: Home's own list and its team's roster. */
 const FOLLOWED = Object.freeze({
-  [HOME_DELEGATION_ALIAS]: { view: HOME_DELEGATION_VIEW, maxRole: HOME_DELEGATION_MAX_ROLE },
-  [ROSTER_DELEGATION_ALIAS]: { view: ROSTER_DELEGATION_VIEW, maxRole: ROSTER_DELEGATION_MAX_ROLE },
+  [HOME_DELEGATION_ALIAS]: { view: HOME_DELEGATION_VIEW, max: HOME_DELEGATION_MAX_ROLE },
+  [ROSTER_DELEGATION_ALIAS]: { view: ROSTER_DELEGATION_VIEW, max: ROSTER_DELEGATION_MAX_ROLE },
 });
 /**
  * The role a person holds on each linked page, from their role on Home. A delegation never gives
@@ -51,7 +53,7 @@ const FOLLOWED = Object.freeze({
 export const PAGE_ROLE_OF = Object.freeze({ owner: 'admin', admin: 'admin', writer: 'writer', reader: 'reader' });
 /** Entries one delegation view holds at most (Chronolog's `MAX_DELEGATION_GRANTS`). */
 export const MAX_HOME_GRANTS = 100_000;
-const ROLE_RANK = { admin: 3, 'key-courier': 2, writer: 1, reader: 0 };
+const ROLE_RANK = { admin: 3, 'courier': 2, writer: 1, reader: 0 };
 const DELEGABLE = new Set(Object.keys(ROLE_RANK));
 const refused = (code, message) => Object.assign(new Error(message), { code });
 
@@ -215,7 +217,7 @@ export function watchHomeDelegation(app, grantsOf, { delayMs = 500, onError = ()
 
 /** A page's route to a log it follows through its host: `_tendril/log/home/*` (its Home) or `_tendril/log/roster/*` (its team's roster). */
 function delegationSource(base, route, fetcher) {
-  return connectLogService(new URL(`_tendril/log/${route}`, base).href, { fetch: (input, init = {}) => fetcher(input, { credentials: 'same-origin', cache: 'no-store', ...init }), webSocket: false });
+  return connectLogService(new URL(`_tendril/log/${route}`, base).href, { fetch: (input, init = {}) => fetcher(input, { credentials: 'same-origin', cache: 'no-store', ...init }), signals: false });
 }
 /** A page's route to its owner's Home log (`_tendril/log/home/*` on the page origin): `genesisOf`, `readExportedView`. */
 export function homeDelegationSource(base, fetcher = globalThis.fetch) {
@@ -247,9 +249,9 @@ const declaredImport = (app, alias) => app.session.authority?.latest().registers
 export function homeFollowing(app) {
   const d = homeDelegationOf(app);
   const r = rosterDelegationOf(app);
-  const roster = r ? { rosterLogId: r.sourceLogId, maxRole: r.maxRole, cutTimeMs: r.cutTimeMs, grants: r.grants.length } : null;
+  const roster = r ? { rosterLogId: r.sourceLogId, maxRole: r.max, cutTimeMs: r.cutTimeMs, grants: r.grants.length } : null;
   return d
-    ? { following: true, homeLogId: d.sourceLogId, maxRole: d.maxRole, cutTimeMs: d.cutTimeMs, grants: d.grants.length, roster }
+    ? { following: true, homeLogId: d.sourceLogId, maxRole: d.max, cutTimeMs: d.cutTimeMs, grants: d.grants.length, roster }
     : { following: false, homeLogId: declaredImport(app, HOME_DELEGATION_ALIAS)?.sourceLogId ?? null, roster };
 }
 
@@ -260,15 +262,15 @@ export function homeFollowing(app) {
  * off unless `force`. Returns `{ following, cutTimeMs }`, `{ pending: true }` before the source
  * published its view, or null when this device cannot act.
  */
-async function delegateTo(app, alias, { sourceLogId, source, maxRole = FOLLOWED[alias].maxRole, force = false }) {
+async function delegateTo(app, alias, { sourceLogId, source, maxRole = FOLLOWED[alias].max, force = false }) {
   if (typeof sourceLogId !== 'string' || !/^[0-9a-f]{64}$/u.test(sourceLogId) || !source || sourceLogId === app.logId) return null;
   if (!app.isMember?.() || !app.can('admin')) return null;
   const declared = declaredImport(app, alias);
   const current = delegationOf(app, alias);
-  if (current?.sourceLogId === sourceLogId && (current.maxRole === maxRole || !force)) {
-    // A log that followed before it lost its default join role loses it now (no pins: an account
+  if (current?.sourceLogId === sourceLogId && (current.max === maxRole || !force)) {
+    // A log that followed before it lost its `@signed-in` grant loses it now (no pins: an account
     // it would keep is one the source dropped)
-    await dropDefaultJoinRole(app, { keep: false });
+    await dropSignedInGrant(app, { keep: false });
     return { following: true, cutTimeMs: current.cutTimeMs };
   }
   if (declared?.sourceLogId === sourceLogId && !current && !force) return { following: false, off: true };
@@ -280,13 +282,22 @@ async function delegateTo(app, alias, { sourceLogId, source, maxRole = FOLLOWED[
   const imported = sameSource && declared.cutTimeMs >= cutTimeMs
     ? { cutTimeMs: declared.cutTimeMs }
     : await app.importView({ alias, sourceHost: source, ...(sameSource ? {} : { sourceLogId, viewName: FOLLOWED[alias].view }) });
-  // No staleness bound: a source publishes only when its list changes, so an old cut is a current one
-  await app.setDelegation(alias, maxRole);
+  // No staleness bound: a source publishes only when its list changes, so an old cut is a current one.
+  // A role above `maxRole` gives `maxRole` (Chronolog drops an entry `max` does not dominate)
+  await app.setDelegation(alias, maxRole, { map: cappedRoles(maxRole) });
   // The source's list decides from now on: a sign-in nothing names waits for approval. Devices
   // already here through the default keep it as the log's own grant (`keep`), so turning following
   // on takes nobody's access away; the list decides for the accounts it names.
-  await dropDefaultJoinRole(app, { keep: !current || current.sourceLogId !== sourceLogId });
+  await dropSignedInGrant(app, { keep: !current || current.sourceLogId !== sourceLogId });
   return { following: true, cutTimeMs: imported.cutTimeMs };
+}
+
+// Source roles from strongest to weakest, as a delegation maps them
+const CAPPED_ORDER = ['owner', 'admin', 'writer', 'reader'];
+/** Each source role mapped to itself, or to `max` when stronger. */
+function cappedRoles(max) {
+  const cap = CAPPED_ORDER.indexOf(max);
+  return Object.fromEntries(CAPPED_ORDER.map((role, i) => [role, cap >= 0 && i < cap ? max : role]));
 }
 
 /** Follow Home's list (`home`): `delegateTo` Home's log (`homeLogId`), read through `source` (`homeDelegationSource`). */
@@ -303,48 +314,49 @@ export function delegateToRoster(app, { rosterLogId, ...options }) {
 export const PERSON_ACCOUNT = accountId => typeof accountId === 'string' && accountId !== '' && !/^(keyring|agent|mcp):/u.test(accountId);
 
 /**
- * The page's devices that hold their role only through the default join role: a signed-in device
- * of an account the page names no other way (no account role, not listed by a delegation, no
- * organization group, not admitted with a role of its own). Keyrings, agents and hosted accounts
- * have roles of their own.
+ * The page's devices that hold their role only through the page's `@signed-in` grant: a signed-in
+ * device of an account the page names no other way (no account grant, not listed by a delegation,
+ * no organization group, no grant of its own). Keyrings, agents and hosted accounts have grants of
+ * their own.
  */
-function defaultRoleMembers(app) {
-  const regs = app.session.authority?.latest().registers;
-  const role = app.defaultJoinRole;
+function signedInMembers(app) {
+  const regs = registersOf(app);
+  const role = signedInRoleOf(regs);
   if (!regs || role === null) return [];
   const listed = new Set(app.delegations?.().flatMap(d => d.grants.map(g => g.accountId).filter(Boolean)) ?? []);
-  return app.members().filter(m => regs.settledJoins.has(m.principalHex) && !regs.roles.has(m.principalHex)
+  return app.members().filter(m => regs.settledJoins.has(m.principalHex) && grantsTo(regs, deviceSubjectOf(m.principalHex)).length === 0
     && m.principalHex !== app.genesis.creatorPublicKeyHex && PERSON_ACCOUNT(m.accountId)
-    && !regs.accountRoles.has(m.accountId) && !listed.has(m.accountId) && !(regs.joinGroups?.get(m.principalHex)?.length))
+    && accountRoleOf(regs, m.accountId) === null && !listed.has(m.accountId) && !(regs.joinGroups?.get(m.principalHex)?.length))
     .map(m => ({ principalHex: m.principalHex, accountId: m.accountId, role }));
 }
 
-/** Set the page's default join role to none, first admitting `keep`'s default-role devices with that role. */
-async function dropDefaultJoinRole(app, { keep }) {
-  if (app.defaultJoinRole === null || !app.can('admin')) return;
-  if (keep) for (const m of defaultRoleMembers(app)) await app.admitMember(m);
-  await app.setDefaultJoinRole(null);
+/** Take the page's `@signed-in` grant away, first granting `keep`'s devices that held their role through it that role. */
+async function dropSignedInGrant(app, { keep }) {
+  if (signedInRoleOf(registersOf(app)) === null || !app.can('admin')) return;
+  if (keep) for (const m of signedInMembers(app)) await app.grant({ subject: m.principalHex, role: m.role, target: PAGE });
+  await setGrant(app, SIGNED_IN, null);
 }
 
 /**
  * Stop letting Home's list (and the team's roster, which a page follows through its team's Home)
- * give roles here (the imports stay declared, so the page stays off). The page's default join role
+ * give roles here (the imports stay declared, so the page stays off). The page's `@signed-in` grant
  * comes back (the genesis's: Tendriller pages set no other), so signed-in devices of accounts the
  * page names no other way hold a role again; devices of accounts the lists took out while the page
  * followed them are removed first, so what they took away stays away (their accounts may ask to
- * join again). Then signed-in devices the lists gave a role keep one through the default.
+ * join again). Then signed-in devices the lists gave a role keep one through that grant.
  */
 export async function stopFollowingHome(app) {
   const followed = Object.keys(FOLLOWED).filter(alias => delegationOf(app, alias));
   if (!followed.length) return { following: false };
-  if (app.defaultJoinRole === null && app.genesis.defaultSelfAdmitRole) {
-    const regs = app.session.authority?.latest().registers;
+  const genesisRole = app.genesis.grants.find(g => g.subject === SIGNED_IN && g.target === PAGE)?.role ?? null;
+  if (signedInRoleOf(registersOf(app)) === null && genesisRole !== null) {
+    const regs = registersOf(app);
     const members = new Set(app.members().map(m => m.principalHex));
     for (const [principalHex, accountId] of regs?.settledJoins ?? []) {
       if (members.has(principalHex) || regs.revoked.has(principalHex) || !PERSON_ACCOUNT(accountId) || principalHex === app.genesis.creatorPublicKeyHex) continue;
       await app.removeMember(principalHex);
     }
-    await app.setDefaultJoinRole(app.genesis.defaultSelfAdmitRole);
+    await setGrant(app, SIGNED_IN, genesisRole);
   }
   for (const alias of followed) await app.setDelegation(alias, null);
   return { following: false };
@@ -362,7 +374,8 @@ export function homeListsAccount(app, accountId) {
  * `fallback` (a device nothing names would otherwise hold no role at all).
  */
 export function approvalRole(app, request, fallback = 'writer') {
-  if (request?.accountId && homeListsAccount(app, request.accountId)) return 'inherit';
+  // A device of an account Home lists, or the page grants a role: it holds what its account holds
+  if (request?.accountId && (homeListsAccount(app, request.accountId) || accountRoleOf(registersOf(app), request.accountId) !== null)) return 'inherit';
   return request?.role ?? fallback;
 }
 

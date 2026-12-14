@@ -9,6 +9,140 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
 
 ## Unreleased
 
+- **Fix: a role given by another member's device takes effect at once.** A page's owner who signed
+  in while its agent ran stayed read-only: the agent gave the owner's account its role, the fact
+  arrived over their direct link, and Chronolog takes link-carried facts without a sync, while a
+  device with links puts off its next sync for up to ten minutes. Until then the page saw the old
+  status (`canAuthor` false), and an admin did not seal the page keys for a member admitted the
+  same way. Chronolog now applies authority facts from a link at once: it refreshes the status and
+  hands linked members their keys over the link, without a request to the service.
+- **Fix: the Devices sheet no longer stays open by itself once a device holds the page keys.** A
+  device that needs Home to open the page brings Devices & access forward; it now puts it away again
+  when the keys arrive. Turning central access off made this happen on the next reopen: the device
+  rotates the page keys and, for a moment, reads as waiting for the new key, so the sheet opened
+  over the page and stayed.
+- **Fix: a call participant whose link opened before their presence arrived is seen and heard.**
+  The call room takes only the link to the session in the call, so a link that was already open
+  (a mesh neighbour) was passed over while that session was still unknown, and nothing attached it
+  later: the other side's camera, microphone and data streams never reached this device. The call
+  room now attaches it once presence names the session.
+- **Desktop programs can reach the internet, from their owner's browser.** A guest's `await_http`
+  request (https only) is released by the Desktop tab of the account that owns the process, after a
+  per-origin prompt: Allow once, Always for this origin, or Deny. "Always" is remembered per browser
+  profile and revoked under Settings → Internet access. The tab fetches directly; no host relays
+  the request, so an origin that refuses cross-origin requests answers with an error. The answer is
+  recorded as a `chronolog-http-response/v2` receipt (approval, origin, `via: direct`) that every
+  replica replays; a denial or failure completes the wait with an error. Other members' tabs,
+  administrators and the agent program never release someone else's request. Breaking:
+  `DESKTOP_SANDBOX.egress` is removed and rejected; the kit helper is `@tendriller/kit/helpers/http-egress`.
+- **Fix: verified-poll shows the asked question, and a device admitted after the page opened can
+  vote.** The page read the poll query's envelope instead of its value ("No question yet" for owner
+  and visitors), and decided once at open whether the device may vote, so the owner of a newly
+  claimed page could not vote until a reload. The kit and the starter now ship
+  `templates/verified-poll/view.mjs`, which the page imports.
+- **Fix: no refused reads of a page's key-group domains.** On Chronolog batch5 (which includes
+  6e3594cb and d941798e) a page following another page's outbox reads only its public domains, and a
+  session asks for a key-group domain only while the log names it a reader. A visitor of a verified
+  poll (and every page following one) no longer sends a refused `pullAfter` of `g-ballots` on every
+  sync (`PULL_UNAUTHORIZED:REQUEST_UNAUTHORIZED:read`).
+- **`page_observation_prove` finds RISC Zero's `r0vm`** (RISC0_SERVER_PATH, PATH, then
+  `$CARGO_HOME/bin`) and refuses with `page_prover_unavailable` before reading any witness when
+  there is none; a failing prover's message names its error, not only its stack.
+
+- **A branch restricted to an organization group opens for that group's members.** The host's
+  member records named only each device's account, so a branch read rule by group (`read.groups`,
+  `tendril ... --read-groups`) let nobody but administrators in. A member's record now carries the
+  organization groups its join attestation named, and a device removed from the log carries none.
+
+- **A public copy of a private page opens for anyone.** A copy listed as a public fork had no app
+  ("Encrypted publication needs a private page") and its host sent signed-out visitors to the
+  sign-in page. Its owner now publishes the app as public content in the copy's own public domain,
+  which the loader opens like a sealed release, and the copy's log opens the reader role. A public
+  copy never takes a declared key group's topics or releases, even from a member of the group: they
+  stay encrypted in the parent and are listed as skipped. A private copy still re-seals the app
+  under its own keys.
+- **Breaking: storage revision 23, a fresh start on Chronolog's development line.** Staging and
+  production move to fresh Durable Object classes (`TendrilS23`, `AgentHubS23`, migration
+  `storage-23`) and fresh accounts databases (`tendriller-{staging,production}-s22-accounts`,
+  created for revision 22 and never used: revision 22 never deployed, and 23 replaces it). No page or account carries over from revision 21:
+  their owners create them again. Page logs use Chronolog's grant authority (roles granted on
+  targets, `@signed-in` and `@anyone` for access levels, key groups as grants on `keys:<group>`). Revision 21's classes stay alive, unbound
+  and inert (`RetiredStorage`), until the next deploy's `storage-23-drop-old` deletes them.
+- **Breaking: access mode is stored, never inferred.** Sign-in no longer looks up a Personal Home
+  to grant Home access to an account without an access mode. Naming a Personal Home without
+  having chosen a mode records `unified`.
+- **Breaking: an ICE policy answer must carry `expiresAtMs`.** Every host has sent it; an answer
+  without one is now `ICE_POLICY_INVALID` instead of standing ten minutes.
+
+- **Breaking: agents see commands as they happen.** `tendril events`, `tendril watch --events` and
+  MCP `read_application_events` deliver a command as soon as the page folds it (`final: false`)
+  instead of after finality (a window of minutes). Each comes once: the cursor (`contract/history-events.mjs`,
+  `@tendriller/core/history-events`) keeps the final history's place and the provisional commands
+  it delivered, so the same operation comes again only when its outcome changes (`revised: true`),
+  when it settles with another outcome (`final: true, revised: true`) or when it is refused
+  (`refused: true`). Cursors from earlier versions are refused (`HISTORY_CURSOR_INVALID`).
+- **A page build or publication times out on silence, not on duration, and shows its progress.**
+  `page new|publish|build` (and the other build commands) failed with `invocation_timeout` after
+  300 s even while building: a page bundled with the pinned esbuild-wasm (no native esbuild in the
+  workspace) took longer than that. `--timeout` now bounds the time without progress (default
+  300 s). Each module the bundler resolves or loads, each phase and each answered host request
+  counts as progress, and the invocation is capped at an hour overall. Progress goes to stderr as
+  `{"progress":{"step","modules","elapsedS"}}` lines, at most one every 10 s per step.
+- **Fix: collecting a page build is about 7 times faster under esbuild-wasm.** It bundled the page
+  and its Worker in two passes and asked esbuild to resolve every import from every importer:
+  about 4,700 resolutions, each a run of Go-to-Node file-system calls under wasm (391 s for the
+  poll template). The page and Worker are now collected in one pass, and each specifier is
+  resolved once per directory and import kind (about 230): 58 s. The resolution lock and the
+  release bytes are unchanged.
+- **Fix: the owner of a public page claimed while its agent runs joins at once.** On a `read`,
+  `write` or `write-anonymous` page an agent opened before anyone claimed it, the owner's browser
+  took the guest path (the log named no role for its account yet) and stayed outside, waiting for an
+  approval nobody could see, until the agent restarted. The host names the owner (`role: 'owner'`),
+  so its device now joins, and the agent's device gives the account its owner role.
+- **Security: a published release no longer names the owner's page link.** `configuration.json`
+  carried the agent's keyed `/s/<key>/` link as `page_url`; it now carries the page's bare address.
+  A browser opened at its own link still addresses the page through it (`pageApiBase`), so device
+  invitations and fork calls from the owner's browser are unchanged. The build refuses a public
+  configuration that names any keyed page link (`public_owner_link`), and `publishPage` refuses a
+  release in which any file contains the page's link key.
+- **Breaking: direct links and calls address one session of a device.** Chronolog's multi-session mesh
+  (Chronolog main batch5) links every tab and process of a device on its own. `attachment.rtc` and
+  `nativePeerHandles` hold one handle per linked session (`peerSession`, always set).
+  `getPeer(peer, session)`, `connect(peer, session)` and `release(peer, session)` require the
+  session, and `peers.connect`/`peers.release` hold per member. `pagePresence` gains `members()`
+  (each online session of the other devices) while `entries()` still shows a device once.
+  `callParticipants` lists one participant per device with the `session` in the call; an entry that
+  names no valid session is no participant. The call room and `followCall` hold and attach the link
+  to that session, never another tab's, and a call to a participant without one throws
+  `CALL_SESSION_UNKNOWN`.
+- `ensureAgentRunning` finds the agent program where `endpoint.json` says it listens (a socket
+  moved off a long workspace path, or loopback TCP). It no longer waits out 15 s for each hub
+  command.
+- **Breaking: signals travel over the page's signal socket only.** A session sends its rendezvous,
+  presence and call frames as `{ relay, args }` on the `/_tendril/log/signals` socket the page
+  answered and hears others' there (Chronolog main batch5). `POST log/relaySignalFrame` and
+  `POST log/readSignals` are gone: the page answers them 404. A dropped socket reconnects with
+  backoff (250 ms, doubling to 4 s) and catches up from the page's ring; while it is down a send
+  fails with `SIGNAL_STREAM_UNAVAILABLE` or `SIGNAL_STREAM_CLOSED`. The page object checks each
+  frame for the page's traffic budget, the write switch and the authority mark the Worker last
+  committed. `openLogPage`'s `webSocket` option is now `signals` (`false` opens no signals).
+  The Node service's `/log/signals` socket takes relayed frames too; it was receive-only.
+- **Breaking: Chronolog main batch5 (8a9ab1ad), and no `@chronolog/authority`.** Tendriller pins
+  `@chronolog/peer-session` and `@chronolog/pack` at 8a9ab1ad (main 159cddf6 plus the old-layout
+  refusal fix). Signing and the record codec come from `@chronolog/peer-session/signing`, and
+  releases, workspaces and kits ship no authority archive. A guest write refused as quota now
+  reads `refused` (re-authored in the next metering window) instead of staying `provisional`.
+- `op.materialized()` answers with the local fold and never waits for finality (from Chronolog
+  main batch5). The desktop's shared shell echo no longer waits for the host's debounced anchor.
+- `tendril page restore` waits up to 150 s for the running agent program to re-seed a deleted
+  host copy (it waited 20 s, less than a re-seed of a few MB takes).
+- **Breaking: one signal relay.** `pollSignals` (the long poll) and `sendSignal` are gone with
+  Chronolog's one relay path. The page object relays from a memory copy of the log's head: no log
+  transaction per frame. Each frame names the authority the Worker last committed (D1 migration
+  `0034_relay_authority_mark.sql`), so a removed member is refused on its next frame.
+  The listener lease renews every 20 minutes instead of every 4. The host notary signs its closing
+  statement when the window behind the last fact it listed passes, then schedules nothing.
+
 - **Breaking: the host meters call media itself.** SFU usage is no longer what clients report.
   Each pulled SFU track is charged at its bitrate ceiling while pulled (audio 128 kbps, video
   2.5 Mbps at 720p or 4.5 Mbps at 1080p), prepaid a minute ahead. The SDP answers the host returns

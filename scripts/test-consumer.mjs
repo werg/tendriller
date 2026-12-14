@@ -28,7 +28,7 @@ try {
   const core = JSON.parse(readFileSync(join(directory, 'node_modules/@tendriller/core/package.json')));
   const runtime = JSON.parse(readFileSync(join(directory, 'node_modules/@tendriller/runtime/package.json')));
   const engine = JSON.parse(readFileSync(join(directory, 'node_modules/@tendriller/engine/package.json')));
-  for (const [alias, file] of [['do-quotas-and-d1-offload', '0031_do_quotas_and_d1_offload.sql'], ['stateless-notary-log', '0032_stateless_notary_log.sql'], ['turn-metering', '0033_turn_metering.sql']]) {
+  for (const [alias, file] of [['do-quotas-and-d1-offload', '0031_do_quotas_and_d1_offload.sql'], ['stateless-notary-log', '0032_stateless_notary_log.sql'], ['turn-metering', '0033_turn_metering.sql'], ['relay-authority-mark', '0034_relay_authority_mark.sql']]) {
     assert.equal(engine.exports[`./${alias}-schema`], `./migrations/${file}`);
     assert.deepEqual(readFileSync(join(directory, 'node_modules/@tendriller/engine/migrations', file)), readFileSync(join(root, 'server/migrations', file)));
   }
@@ -56,9 +56,12 @@ try {
   assert.equal(kit.dependencies, undefined);
   for (const artifact of packagesProof.artifacts)
     assert.equal(createHash('sha256').update(readFileSync(join(root, 'dist', artifact.file))).digest('hex'), artifact.sha256);
-  const peerProof = JSON.parse(readFileSync(join(directory, 'node_modules/@tendriller/engine/authority-provenance.json')));
-  assert.equal(peerProof.dirty, false); assert.equal(peerProof.profile, 'chronolog-interpretation-v1');
-  assert.ok(peerProof.inputs.every(input => !/(?:materializer|peer-session|transport-ssb|node-core\/src\/node\.ts|node:)/.test(input)));
+  // The engine records the Chronolog session package its Worker was compiled from, and installs none.
+  const sessionProof = JSON.parse(readFileSync(join(directory, 'node_modules/@tendriller/engine/session-provenance.json')));
+  assert.equal(sessionProof.dirty, false); assert.equal(sessionProof.profile, 'chronolog-interpretation-v1');
+  assert.equal(sessionProof.format, 'chronolog-peer-session-package/v3');
+  assert.equal(readFileSync(join(directory, 'node_modules/@tendriller/engine/session-provenance.json'), 'utf8'),
+    readFileSync(join(root, 'node_modules/@chronolog/peer-session/provenance.json'), 'utf8'), 'The engine is compiled from the pinned session');
   assert.equal(existsSync(join(directory, 'node_modules/@chronolog')), false, 'The engine embeds its portable participant dependency');
   for (const key of ['./records', './members', './scopes', './host', './assistant']) assert.equal(core.exports[key], undefined);
   assert.equal(runtime.exports['./preview-support'], undefined);
@@ -210,8 +213,8 @@ application.inspectRecovery();
 operation.applied();
 `);
   writeFileSync(join(directory, 'worker.mts'), `
-import worker, {Admission, AdmissionS21, TendrilS21, AgentHubS21} from '@tendriller/engine';
-void AgentHubS21;
+import worker, {TendrilS23, AgentHubS23} from '@tendriller/engine';
+void AgentHubS23;
 import {initializeTestService, createTestPage} from '@tendriller/engine/testing';
 void initializeTestService([{name:'empty.sql',queries:[]}]);
 async function test() {
@@ -219,7 +222,7 @@ async function test() {
   await page.api('GET', ''); await page.asset('page.mjs'); await page.restart();
 }
 void test;
-export {Admission, AdmissionS21, TendrilS21};
+export {TendrilS23};
 export default {
   fetch(request, env, context) { return worker.fetch(request, env, context); },
   scheduled(event, env, context) { return worker.scheduled(event, env, context); },

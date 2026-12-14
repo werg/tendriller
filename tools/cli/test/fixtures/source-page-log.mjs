@@ -27,7 +27,7 @@ export async function withSourcePageLog(stateDir, fn, { create = false } = {}) {
     const host = new LogService({ identity: retained(join(stateDir, 'service.identity'), () => createLogIdentity()), store: hostStore });
     const identity = retained(join(stateDir, 'owner.identity'), () => createLogIdentity());
     const genesis = existsSync(genesisFile) ? decodeLogWire(readFileSync(genesisFile, 'utf8'))
-      : await createLog(host, { creator: identity, domains: [{ domain: 'app', label: 'public', isDefaultDomain: true, topics: ['source'], order: 'authored' }] });
+      : await createLog(host, { creator: identity, domains: [{ domain: 'app', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['source'] }] });
     writeFileSync(genesisFile, encodeLogWire(genesis), { mode: 0o600 });
     app = await LogApplicationSession.open({ genesis, identity, host, store, syncIntervalMs: 0 });
     await app.sync();

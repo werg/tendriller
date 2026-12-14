@@ -15,10 +15,8 @@ import { preparePublication, publishPageRelease } from './publication.mjs';
 import {
   DEFAULT_SDK_IMPORTMAP_PATH,
   inspectPageAstOnSandbox,
-  invokeLogTool,
   runSandboxPageBuild,
   SANDBOX_BUILD_PROTOCOL,
-  shellQuote,
 } from '../contract/sandbox-tools.mjs';
 
 export { auditPageBuild, verifyPageBuild } from './page-compute.mjs';
@@ -177,26 +175,6 @@ export async function installTendrillerSdkPackage(session, {
 
 /** Inspect a JS/TS/JSX/TSX file's AST symbols ephemerally via `/pkg/tendril-build ast`. */
 export const inspectPageAst = (session, opts) => inspectPageAstOnSandbox(session, opts);
-
-/** Deterministically lint a Chronolog/Tendriller reducer file (`domain.mjs`) on-sandbox. */
-export async function lintReducerOnSandbox(session, { topic = undefined, domain = 'os', path = '/mnt/domain.mjs' } = {}) {
-  const run = await invokeLogTool(session, {
-    topic: topic ?? 'os/commons',
-    domain,
-    cmd: `tendril-build lint ${shellQuote(path)}`,
-    preview: true,
-  });
-  let parsed = null;
-  try { parsed = JSON.parse(run.result?.stdout ?? ''); } catch {}
-  return {
-    ok: run.accepted && run.result?.exitCode === 0 && parsed?.ok === true,
-    topic: topic ?? 'os/commons',
-    path,
-    exitCode: run.result?.exitCode ?? 1,
-    stderr: run.result?.stderr ?? '',
-    ...(parsed ?? {}),
-  };
-}
 
 /**
  * Build a Tendriller page 100% on-sandbox inside `os/<name>` using `/pkg/tendril-build` (Oxc Wasm)

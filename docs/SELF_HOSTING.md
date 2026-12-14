@@ -9,7 +9,7 @@ Tendriller is open-source and runs on a single Cloudflare Worker with D1, R2, an
 
 ## 1. Provision Worker, D1, R2, and domains
 
-Requires Node 22.15+ and a Cloudflare account with your service and page domains active:
+Requires Node 24+ and a Cloudflare account with your service and page domains active:
 
 ```sh
 git clone https://github.com/werg/tendriller.git
@@ -60,14 +60,14 @@ Polar.sh billing secrets (`POLAR_ACCESS_TOKEN`, `POLAR_WEBHOOK_SECRET`, `POLAR_P
 
 Every self-hosted instance automatically unlocks both Tier A (`agent-held`), Tier B (`host-brokered`, personal & shared team `page` custody), BYO custom OAuth 2.1 providers (`custom:<slug>`), and GitHub/Google org group admission:
 
-- **Dedicated config encryption key (recommended):** Set `OAUTH_CONFIG_KEY` (32 random bytes) so BYO `client_secret`s and inbound HMAC webhook secrets are AES-256-GCM encrypted in D1 independently of `HOST_ATTESTATION_KEY`.
+- **Dedicated config encryption key (recommended):** Set `OAUTH_CONFIG_KEY` (32 random bytes) so BYO `client_secret`s and inbound HMAC webhook secrets are AES-256-GCM encrypted in D1 independently of `HOST_ATTESTATION_KEY`. Without `OAUTH_CONFIG_KEY` or `HOST_ATTESTATION_KEY` the host refuses to store these secrets. A database an older host wrote without either key is re-sealed once with `scripts/reseal-oauth-secrets.mjs` (see [operations](OPERATIONS.md#re-sealing-plaintext-oauth-config-secrets)).
 - **Built-in third-party providers:** GitHub and Google automatically reuse your existing login OAuth apps and `/auth/callback/{github,google}` callback URLs out of the box (with Google incremental authorization `include_granted_scopes=true`), or you can override either with a dedicated client in `OUTBOUND_OAUTH_CLIENTS_JSON`. For other providers, register OAuth apps with redirect URI `https://app.yourdomain.com/auth/outbound/callback/<provider>` and upload them via `OUTBOUND_OAUTH_CLIENTS_JSON` (or run `node scripts/setup-oauth.mjs --config server/wrangler.my-tendriller.jsonc`).
 - **Instant GitHub org offboarding (optional):** Set `GITHUB_ORG_WEBHOOK_SECRET` and point org/GitHub App webhooks (`organization`, `membership`) to `https://app.yourdomain.com/api/webhooks/github-org`.
 
 ## 4. Move an existing workspace to your self-hosted instance
 
 1. Download your account export from `/dashboard/export` on your previous host if you want an archive.
-2. In your workspace, point `tendriller.json` (or initialize a fresh workspace via `npx tendril workspace init --service https://app.yourdomain.com ...`) to your new service origin.
-3. Run `npm run init -- <slug>` and `npm run deploy -- <slug>` for each page you want to host there.
+2. In your workspace, point `tendriller.json` (or initialize a fresh workspace via `tendril workspace init --service https://app.yourdomain.com ...`) to your new service origin.
+3. Run `tendril page init <slug>` and `tendril page publish <slug>` for each page you want to host there.
 
 See [Host operations](OPERATIONS.md) for deployment verification, OAuth setup, and storage schema details, and [WebRTC media](WEBRTC_MEDIA.md) for direct media rooms.

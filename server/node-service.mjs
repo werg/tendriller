@@ -1,5 +1,5 @@
 import { forSignalSocket } from '../contract/signal-delivery.mjs';
-// Standalone Node 22+ Chronolog Log Service: the same `@chronolog/peer-session/log-service` the
+// Standalone Node 24+ Chronolog Log Service: the same `@chronolog/peer-session/log-service` the
 // page Durable Objects host (server/src/log-service.ts), for a self-hosted or fallback notary.
 // One service over a store in `node:sqlite`, each call committed in one transaction; a restart
 // goes on at once, loading only the head records of each log it is asked about;
@@ -23,11 +23,20 @@ import {
   LOG_SIGNAL_PROTOCOL,
   LOG_STORAGE_SCHEMA_SQL,
   openLogServiceHost,
-  PULL_CACHE_TAIL_SECONDS,
 } from '@chronolog/peer-session/log-service';
+import { installMLDSA65Module } from '@chronolog/peer-session';
 
 const proc = globalThis.process;
 const builtin = name => proc.getBuiltinModule(name);
+
+// Chronolog signs and verifies ML-DSA-65 with one wasm module. Install the module the package ships
+// before any signature, as the Worker does. In a process that has already signed (a test or tool
+// that embeds this service), the package compiled the same bytes from its embedded copy.
+try {
+  installMLDSA65Module(new WebAssembly.Module(builtin('node:fs').readFileSync(new URL(import.meta.resolve('@chronolog/peer-session/mldsa65.wasm')))));
+} catch (error) {
+  if (!String(error?.message).startsWith('MLDSA65_ALREADY_LOADED')) throw error;
+}
 
 /** `node:sqlite` as the storage's SQL, with a transaction for each batch the service commits. */
 function nodeSqlRunner(db) {
@@ -59,7 +68,8 @@ const NODE_ADMIN_METHODS = new Set([
 
 /**
  * A Fetch-API handler for the Node Log Service over `dbPath` (`:memory:` by default). The
- * notary key is made on first start and kept in the database beside the store.
+ * service key (join attestations, and anchors for logs whose settlement names it) is made on first
+ * start and kept in the database beside the store.
  * When `options.adminToken` (or `TENDRILLER_NODE_SERVICE_TOKEN`) is set, log creation requires `Authorization: Bearer <token>`.
  */
 export async function createNodeLogServiceHandler(options = {}) {
@@ -94,16 +104,7 @@ export async function createNodeLogServiceHandler(options = {}) {
     store: createSqlLogStorage(nodeSqlRunner(db)),
   });
   const serve = createLogServiceHandler(host, { prefix: '/log' });
-  // A pull's last page carries the watermark a fact settles at: a browser keeps it one second, not
-  // Chronolog's 30 s (server/src/log-edge.ts, PULL_TAIL_CACHE_SECONDS)
-  const boundPullTail = res => {
-    if (res.headers.get('cache-control') !== `public, max-age=${PULL_CACHE_TAIL_SECONDS}`) return res;
-    const headers = new Headers(res.headers);
-    headers.set('cache-control', 'public, max-age=1');
-    return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
-  };
   const withCors = (req, res) => {
-    res = boundPullTail(res);
     const origin = req.headers.get('origin');
     if (!origin) return res;
     const headers = new Headers(res.headers);
@@ -149,7 +150,7 @@ export async function createNodeLogServiceHandler(options = {}) {
   return { handle, host, close: () => db.close() };
 }
 
-// ── Live signals: a minimal receive-only WebSocket (RFC 6455, text frames) on node:http ──
+// ── Live signals: a minimal WebSocket (RFC 6455, text frames) on node:http, the only signal channel ──
 const MAX_SIGNAL_SOCKETS = 256;
 /** How long a signal socket may stay open without its signed request. */
 const SIGNAL_AUTH_GRACE_MS = 10_000;
@@ -189,7 +190,11 @@ function wsFrames(buffer) {
   return { frames, rest: buffer.subarray(at) };
 }
 
-/** Accept signal sockets on `/log/signals` and push them the host's relayed signals. */
+/**
+ * Accept signal sockets on `/log/signals`: the first message is the listener's signed `signal_poll`
+ * request; the service then pushes it the host's relayed signals, and each later message is a frame
+ * the session relays (`{ relay, args }`, answered `{ relayed, result | error }` on the socket).
+ */
 function serveSignalSockets(server, host) {
   const { createHash } = builtin('node:crypto');
   const sockets = new Set();
@@ -203,11 +208,11 @@ function serveSignalSockets(server, host) {
   host.service.signalListener = (logId, signal) => {
     for (const entry of sockets) {
       const state = entry.state;
-      if (state === null || state.logId !== logId || !forSignalSocket(signal, state.signerHex)) continue;
-      // A removed reader stops hearing the log
-      host.service.canReadLog(logId, state.signerHex).then(allowed => {
-        if (!allowed) close(entry, 4003, 'Signal access revoked');
-        else send(entry, { ring: state.ring, cursor: signal.seq, signals: [signal] });
+      if (state === null || state.logId !== logId || !forSignalSocket(signal, state.signerId)) continue;
+      // As this listener may see it: a removed reader stops hearing the log, a guest hears no private part
+      host.service.signalFor(logId, state.signerHex, signal).then(seen => {
+        if (seen === null) close(entry, 4003, 'Signal access revoked');
+        else send(entry, { ring: state.ring, cursor: signal.seq, signals: [seen] });
       }, () => {});
     }
   };
@@ -239,20 +244,40 @@ function serveSignalSockets(server, host) {
         if (frame.opcode === 0x8) return close(entry, 1000, 'closed');
         if (frame.opcode === 0x9) { try { socket.write(wsFrame(0xA, frame.payload)); } catch { /* gone */ } continue; }
         if (frame.opcode === 0xA) continue;
-        if (entry.state !== null || entry.authorizing) return close(entry, 1008, 'Signal sockets are receive-only');
+        if (entry.state === null && entry.authorizing) return close(entry, 1008, 'Signal watch not answered yet');
         entry.message.push(frame.payload);
         if (entry.message.reduce((n, part) => n + part.length, 0) > MAX_SIGNAL_REQUEST_BYTES) return close(entry, 1009, 'Request too large');
         if (!frame.fin) continue;
-        entry.authorizing = true;
         const text = Buffer.concat(entry.message).toString('utf8');
         entry.message = [];
+        // An answered socket's messages are frames its session relays, checked as the service checks any
+        if (entry.state !== null) {
+          let relay;
+          try {
+            const decoded = decodeLogWire(text);
+            relay = decoded?.relay;
+            if (typeof relay !== 'number' || !Number.isSafeInteger(relay) || !Array.isArray(decoded.args)) throw Error('not a relay');
+            const args = decoded.args;
+            if (args[0] !== entry.state.logId) {
+              send(entry, { relayed: relay, error: 'SIGNAL_UNAUTHORIZED: not the log this socket listens to' });
+              continue;
+            }
+            host.call('relaySignalFrame', args).then(
+              result => send(entry, { relayed: relay, result }),
+              err => send(entry, { relayed: relay, error: err instanceof Error ? err.message : String(err) }));
+          } catch {
+            return close(entry, 1008, 'Signal sockets take relayed frames only');
+          }
+          continue;
+        }
+        entry.authorizing = true;
         (async () => {
           try {
             const request = decodeLogWire(text);
             const answer = await host.service.authorizeSignalWatch(request);
             if (entry.closed) return;
-            entry.state = { logId: request.logId, signerHex: answer.signerHex, ring: answer.ring };
-            send(entry, { ring: answer.ring, cursor: answer.cursor, signals: answer.signals.filter(item => forSignalSocket(item, answer.signerHex)) });
+            entry.state = { logId: request.logId, signerHex: answer.signerHex, signerId: answer.signerId, ring: answer.ring };
+            send(entry, { ring: answer.ring, cursor: answer.cursor, signals: answer.signals.filter(item => forSignalSocket(item, answer.signerId)) });
           } catch (err) {
             send(entry, { error: err instanceof Error ? err.message : String(err) });
             close(entry, 1008, 'Signal watch refused');

@@ -2,10 +2,10 @@
 // 1. Live Cloudflare Worker DO `/_tendril/log/*`:
 //    - `/capabilities` (tier: 'worker', hosting: 'persistent', fallback: 'node-service').
 //    - Owner-only `createLog`, `/attest` sign-in attestation, real Chromium `LogSession` 1-RTT
-//      `bootFromHost()` unwrapping ML-KEM lockboxes, `hideMetadata: true` encrypted writes,
+//      `bootFromHost()` unwrapping ML-KEM lockboxes, sealed-metadata (domain privacy) encrypted writes,
 //      `rotateGroupEpoch` + offline-writer auto-rewrap, and `proveGroupEpoch` verified in Chromium
 //      via pure-JS `verifyGroupEpochProof`.
-// 2. Live Standalone Node 22+ Fallback Server (`createNodeLogServiceServer` from `server/node-service.mjs`):
+// 2. Live Standalone Node 24+ Fallback Server (`createNodeLogServiceServer` from `server/node-service.mjs`):
 //    - Identical `connectLogService` + `LogSession` + `proveGroupEpoch` + `verifyGroupEpochProof`
 //      parity over real HTTP (`tier: 'node-service'`, `hosting: 'persistent'`).
 import { test, expect } from '@playwright/test';
@@ -33,7 +33,6 @@ async function buildBrowserLogBundle(): Promise<string> {
           createLog,
           createLogIdentity,
           rotateGroupEpoch,
-          verifyNotaryReceipt,
         } from '@chronolog/peer-session/log-service';
 
         const notesProg = {
@@ -55,8 +54,8 @@ async function buildBrowserLogBundle(): Promise<string> {
           const genesis = await createLog(api, {
             creator: owner,
             domains: [
-              { domain: 'feed', label: 'public', isDefaultDomain: true, topics: ['feed'], order: 'arrival' },
-              { domain: 'team', label: group, isDefaultDomain: true, topics: ['notes'], order: 'arrival' },
+              { domain: 'feed', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['feed'] },
+              { domain: 'team', privacy: { content: { group }, authorTime: 'sealed', author: 'pseudonym' }, isDefaultDomain: true, topics: ['notes'] },
             ],
             initialGroups: [groupEpoch(group, k1, 1, [aliceP1.publicKey, bobP1.publicKey])],
           });
@@ -92,7 +91,6 @@ async function buildBrowserLogBundle(): Promise<string> {
               { domain: 'feed', topic: 'feed', programHash: notesProg.hash, initialState: [] },
               { domain: 'team', topic: 'notes', programHash: notesProg.hash, initialState: [] },
             ],
-            hideMetadata: true,
           });
 
           const aliceS = makeSession(alice);
@@ -101,7 +99,7 @@ async function buildBrowserLogBundle(): Promise<string> {
           const bBoot = await bobS.bootFromHost();
 
           // Bob queues an offline epoch-1 edit before rotation
-          await bobS.authorCommand({ domain: 'team', topic: 'notes', command: 'add', input: { text: 'bob-rewrapped' }, authorTimeMs: 1_700_000_001_000 });
+          await bobS.authorCommand({ domain: 'team', topic: 'notes', command: 'add', input: { text: 'bob-rewrapped' }, authorTimeMs: Date.now() });
 
           // Rotate epoch to 2
           const k2 = generateEpochKey();
@@ -118,17 +116,17 @@ async function buildBrowserLogBundle(): Promise<string> {
 
           // Alice writes at epoch 2 + public feed; Bob syncs and auto-rewraps his offline epoch-1 edit
           await aliceS.bootFromHost();
-          await aliceS.authorCommand({ domain: 'team', topic: 'notes', command: 'add', input: { text: 'alice-e2' }, authorTimeMs: 1_700_000_002_000 });
-          await aliceS.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { text: 'pub-msg' }, authorTimeMs: 1_700_000_003_000 });
+          await aliceS.authorCommand({ domain: 'team', topic: 'notes', command: 'add', input: { text: 'alice-e2' }, authorTimeMs: Date.now() });
+          await aliceS.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { text: 'pub-msg' }, authorTimeMs: Date.now() });
 
           await aliceS.syncWithHost();
           await bobS.syncWithHost();
           await aliceS.syncWithHost();
 
-          // Verify group epoch state and ML-DSA-65 notary receipts inside Chromium!
+          // Verify group epoch state and the stored entries inside Chromium (order is authored: no receipts)
           const epochInfo = await api.getGroupEpochInfo(genesis.logId, group);
-          const feedPage = await api.pullAfter(genesis.logId, 'feed', 0);
-          const receiptsValid = feedPage.entries.length > 0 && feedPage.entries.every(e => verifyNotaryReceipt(e.receipt, genesis.notaryPublicKeyHex));
+          const feedPage = await api.pullAfter(genesis.logId, 'feed', '');
+          const receiptsValid = feedPage.entries.length > 0 && feedPage.entries.every(e => /^[0-9a-f]{64}$/u.test(e.factId));
 
           return {
             tier: cap.tier,
@@ -159,7 +157,7 @@ async function buildBrowserLogBundle(): Promise<string> {
 
 const HARNESS_HTML = '<!doctype html><html><body><h1>Log Service E2E</h1><script type="module" src="./harness.mjs"></script></body></html>';
 
-test.describe('Unified Log Service E2E (Cloudflare Worker DO + Node 22+ Fallback Parity)', () => {
+test.describe('Unified Log Service E2E (Cloudflare Worker DO + Node 24+ Fallback Parity)', () => {
   test('live Cloudflare Worker DO /_tendril/log/* runs persistent LogSession, /attest, epoch rotation rewrap, and browser-verified Prolly group epoch proof', async ({ page, context }) => {
     test.setTimeout(90_000);
     const handle = await createPage();
@@ -193,7 +191,7 @@ test.describe('Unified Log Service E2E (Cloudflare Worker DO + Node 22+ Fallback
     }
   });
 
-  test('live standalone Node 22+ fallback server (server/node-service.mjs) provides identical LogSession & Prolly proof parity in Chromium', async ({ page }) => {
+  test('live standalone Node 24+ fallback server (server/node-service.mjs) provides identical LogSession & Prolly proof parity in Chromium', async ({ page }) => {
     test.setTimeout(90_000);
     const harnessJs = await buildBrowserLogBundle();
     const nodeSrv = await createNodeLogServiceServer({ port: 0, host: '127.0.0.1' });

@@ -76,10 +76,10 @@ function fixture(t) {
       url: `https://github.com/werg/tendriller/releases/download/source-${source}/${file}` };
   };
   const identity = { repository: 'werg/tendriller', source, sourceTree, dirty: false };
-  const components = ['sdk', 'runtime', 'engine', 'tools', 'kit', 'authority', 'session', 'starter'].map(role =>
+  const components = ['sdk', 'runtime', 'engine', 'tools', 'kit', 'session', 'starter'].map(role =>
     component(role, role === 'tools' ? 'tool.mjs' : role + '.tgz', `immutable ${role} bytes\n`));
   const compositionBody = { format: 'tendriller-release-composition-v1', version: '1.2.3', contract: 3,
-    core: identity, runtime: 'c'.repeat(64), chronolog: { session: chronolog, authority: chronolog }, profiles: FIRST_APP_PROFILES, components };
+    core: identity, runtime: 'c'.repeat(64), chronolog: { session: chronolog }, profiles: FIRST_APP_PROFILES, components };
   const composition = { ...compositionBody, id: digest(JSON.stringify(compositionBody)) };
   const artifacts = [...components, component('plugin', 'tendriller-chatgpt-plugin.zip', 'plugin bytes'), component('composition', 'composition.json', composition),
     component('first-app', 'tendriller-first-app-1.2.3.tgz', 'complete first-app bytes'),
@@ -193,7 +193,7 @@ test('publication refuses a checkout changed after release preparation', t => {
 
 test('publication refuses an incomplete composition before creating a release', t => {
   const f = fixture(t);
-  for (const role of ['sdk', 'runtime', 'engine', 'tools', 'kit', 'authority', 'session', 'starter', 'composition', 'first-app', 'core-provenance', 'tools-provenance', 'plugin']) {
+  for (const role of ['sdk', 'runtime', 'engine', 'tools', 'kit', 'session', 'starter', 'composition', 'first-app', 'core-provenance', 'tools-provenance', 'plugin']) {
     f.setManifest({ artifacts: f.manifest.artifacts.filter(item => item.role !== role) });
     const result = f.publish();
     assert.notEqual(result.status, 0, role);

@@ -126,7 +126,7 @@ describe('trusted contacts between Personal Homes', () => {
     expect((await call(ana, 'openLog', [])).status).toBe(404);
     expect((await call(ana, 'pullAfter', ['ab'.repeat(32), null])).text).toContain('FORBIDDEN');
     // A fact other than Ana's own recovery_share is refused before it reaches the log
-    const other = createAuthorityFact({ logId: genesis.logId, author: anaKey, authorTimeMs: Date.now(), assertions: [{ relation: 'account_role', accountId: 'acct:ana', role: 'admin' }] });
+    const other = createAuthorityFact({ logId: genesis.logId, author: anaKey, authorTimeMs: Date.now(), assertions: [{ relation: 'grant', subject: 'acct:acct:ana', role: 'admin', target: 'page' }] });
     expect((await call(ana, 'submitAuthorityFact', [genesis.logId, other, {}])).status).toBe(403);
 
     // A recovery request (the owner's account, signed in), and Ana's approval through her route
@@ -139,12 +139,13 @@ describe('trusted contacts between Personal Homes', () => {
     const stranger = createAuthorityFact({ logId: genesis.logId, author: eveKey, authorTimeMs: Date.now(),
       assertions: [{ relation: 'recovery_share', principalHex: device.publicKeyHex, sealedShare: { encapsulatedKeyHex: 'ab'.repeat(1088), ciphertextHex: 'cd'.repeat(64) } } as never] });
     expect((await call(ana, 'submitAuthorityFact', [genesis.logId, stranger, {}])).status).toBe(403);
-    const guardian = await LogApplicationSession.open({ genesis, identity: anaKey, host: connectLogService(route(ana), { fetch: ana.fetcher, webSocket: false }),
+    const guardian = await LogApplicationSession.open({ genesis, identity: anaKey, host: connectLogService(route(ana), { fetch: ana.fetcher, signals: false }),
       store: new MemoryBytesStore(), syncIntervalMs: 0, sandbox: sandbox() });
     await guardian.sync();
     expect(guardian.recoveryRequests().map(r => [r.label, r.matchCode])).toEqual([['new laptop', asked.matchCode]]);
     await guardian.approveRecovery(device.publicKeyHex, anaKey);
-    expect(await recovering.completeRecovery()).toMatchObject({ role: 'admin' });
+    // The recovered device holds what the owner's account holds: the owner grant
+    expect(await recovering.completeRecovery()).toMatchObject({ role: 'owner' });
     // Ana got a notice when the request appeared
     let notice: { reason: string } | null = null;
     for (let i = 0; i < 50 && !notice; i++) {

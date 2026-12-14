@@ -84,7 +84,7 @@ async function main() {
     } else if (pendingTotal > 0) {
       notes.push(`Tendriller workspace (${root}): ${pendingTotal} unanswered page request(s) recorded by a previous Antigravity bridge. Inspect with \`tendril status\` and \`tendril --page <slug> query agentFeed null\`.`);
     } else if (!attachExists) {
-      notes.push(`Tendriller workspace detected at ${root} (native participant not currently attached). Run \`npm run agent\` if browsers need admission or live agent responses.`);
+      notes.push(`Tendriller workspace detected at ${root} (native participant not currently attached). Run \`tendril agent run\` if browsers need admission or live agent responses.`);
     }
   }
 

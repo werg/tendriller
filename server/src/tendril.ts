@@ -1,5 +1,5 @@
 import { pageSummary, persistPageSummary, SUMMARY_METADATA, summaryTableVersion } from './page-summary-cache';
-import { recordDoUsage } from './do-quotas';
+import { DO_USAGE_HEADER, USAGE_TO_CALLER, recordDoUsage, type ChargedUsage } from './do-quotas';
 import { releaseAnonymousCreation } from './creation-gate';
 import { reconcilePageSessionRevocation } from './page-session-revocation';
 import { cleanupPageCustomDomain } from './custom-domains';
@@ -44,8 +44,7 @@ import { sweepNotaryGarbage } from './log-r2-store';
 import { centralDue, deliverCentralIfDue } from './central-access';
 import { handleHomeDelegationInternal, nextFollowerDeadline, retryBehindFollowers } from "./home-delegation";
 import { handleGuardianInternal } from "./home-guardians";
-import { grantedNotaryAccounts, openStatelessLogHost, setSignalLease } from './notary-log';
-import { logWire, pushSignal, handleNotaryControl, refreshNotaryProjection, checkLogInvite, logBranchState, pageLogId, pageLogParanoid, sweepPageLogContent, closeLogSignalSocket, evictLogServiceHost, handleLogService, handleLogSignalMessage, handleOwnerLogProxy, isLogSignalSocket } from './log-service';
+import { logWire, pushSignal, noteAuthorityMark, holdSignalLease, signalLeaseRenewAt, handleNotaryControl, refreshNotaryProjection, checkLogInvite, logBranchState, pageLogId, pageLogParanoid, sweepPageLogContent, closeLogSignalSocket, evictLogServiceHost, handleLogService, handleLogSignalMessage, handleOwnerLogProxy, isLogSignalSocket, anchorDutyDue, runPageAnchorDuty } from './log-service';
 import { serveIconBlob } from './page-icon';
 import { isEmojiIcon } from './pwa';
 import { enforceOrgDepartureOnPage, matchingPageGroupRule } from './groups/org-groups';
@@ -177,7 +176,8 @@ export class Tendril extends DurableObject<Env> {
   // excludes rows already charged by another completed event and excludes cold-start work.
   private billedReads = 0;
   private billedWrites = 0;
-  private meterEvent(principal: string | null) {
+  /** `handBack`: the internal caller charges this request's usage (returned) with its others, in its own row write. */
+  private meterEvent(principal: string | null, handBack = false) {
     const beforeRead = this.db.rowsRead, beforeWritten = this.db.rowsWritten;
     const owner = this.db.get<string | null>('owner_account', null);
     return () => {
@@ -186,20 +186,23 @@ export class Tendril extends DurableObject<Env> {
         readBudgetOf(this).charge(principal, Math.min(rowsRead, this.db.rowsRead - this.billedReads));
         writeBudgetOf(this).charge(principal, Math.min(rowsWritten, this.db.rowsWritten - this.billedWrites));
       }
-      recordDoUsage(this, owner ?? this.db.get<string | null>('owner_account', null), {
+      const charged: ChargedUsage = {
+        owner: owner ?? this.db.get<string | null>('owner_account', null),
         requests: 1, rowsRead: this.db.rowsRead - this.billedReads, rowsWritten: this.db.rowsWritten - this.billedWrites,
-      });
+      };
+      if (!handBack) recordDoUsage(this, charged.owner, charged);
       this.billedReads = this.db.rowsRead; this.billedWrites = this.db.rowsWritten;
-      return { rowsRead, rowsWritten };
+      return { rowsRead, rowsWritten, charged };
     };
   }
 
   async fetch(req: Request): Promise<Response> {
+    // The Worker names the page log's authority it last committed (internal: clients' x-tendril-*
+    // headers are stripped): the relay reloads its copy of the log's head on a change
+    noteAuthorityMark(this, req.headers.get('x-tendril-authority'));
     if (new URL(req.url).pathname === '/log/push-signal' && req.method === 'POST') {
-      const tid = req.headers.get('x-tendril-id')!;
-      const {logId,signal} = logWire.decode(await req.text()) as {logId:string;signal:Parameters<typeof pushSignal>[3]};
-      const host = openStatelessLogHost(this.env,tid,{suspendedAccount:await grantedNotaryAccounts(this.env,tid)});
-      await pushSignal(this,host,logId,signal);
+      const {logId,signal} = logWire.decode(await req.text()) as {logId:string;signal:Parameters<typeof pushSignal>[2]};
+      await pushSignal(this,logId,signal);
       return new Response(null,{status:204});
     }
     const timing = requestTiming(req);
@@ -215,13 +218,23 @@ export class Tendril extends DurableObject<Env> {
     // only for client-metered request kinds (never billing internal/lifecycle/steward routes).
     const kind = new URL(req.url).pathname.split("/")[1] ?? "";
     const metered = READ_METERED_KINDS.has(kind);
-    const principal = readPrincipal(req), finish = this.meterEvent(metered ? principal : null);
+    // An internal caller (never a client: the Worker strips their x-tendril-* headers) that pushes to
+    // many objects charges their usage itself, in one row write for the round
+    const handBack = kind === "home-delegation" && req.headers.get(USAGE_TO_CALLER) === "1";
+    const principal = readPrincipal(req), finish = this.meterEvent(metered ? principal : null, handBack);
     let res: Response;
+    let charged: ChargedUsage | null = null;
     try { res = await this.handle(req, principal); }
     finally {
       await this.syncSummaryChange();
-      const { rowsRead, rowsWritten } = finish();
-      timing.describe('do-ops', `r=${rowsRead},w=${rowsWritten}`);
+      const meter = finish();
+      charged = meter.charged;
+      timing.describe('do-ops', `r=${meter.rowsRead},w=${meter.rowsWritten}`);
+    }
+    if (handBack) {
+      // An internal JSON answer: its headers are this object's own
+      res = new Response(res.body, { status: res.status, statusText: res.statusText, headers: res.headers });
+      res.headers.set(DO_USAGE_HEADER, JSON.stringify(charged));
     }
     const total = Date.now() - started;
     timing.add("object", total);
@@ -245,7 +258,7 @@ export class Tendril extends DurableObject<Env> {
         throw new HttpError(404, "not_found", "No such tendril");
       }
       await refreshNotaryProjection(this);
-      if (['/log/check-link','/log/check-session','/log/sync-authority'].includes(url.pathname)) return await handleNotaryControl(this,req,url.pathname);
+      if (['/log/check-link','/log/check-session','/log/sync-authority','/log/anchor-due'].includes(url.pathname)) return await handleNotaryControl(this,req,url.pathname);
       if (kind === "lifecycle") return await handleLifecycle(this, req, url);
       if (kind === "steward" && url.pathname === "/steward/bootstrap" && req.method === "POST") {
         return await bootstrapStewardPage(this, req);
@@ -281,7 +294,9 @@ export class Tendril extends DurableObject<Env> {
       if (kind === "agent" || kind === "page" || kind === "claim" || kind === "log") {
         await recoverLifetimeChange(this);
         const owner = this.db.get<string | null>("owner_account", null);
-        if (owner && kind !== "page" && url.pathname !== "/claim/check") {
+        // A Team's session withdrawal only removes access (a held page takes it too); its own read
+        // of the page's row is the one it needs
+        if (owner && kind !== "page" && url.pathname !== "/claim/check" && url.pathname !== "/claim/team-revoke") {
           if (await this.checkPagePolicy() === "page") {
             throw new HttpError(403, "disabled", "This tendril is unavailable");
           }
@@ -1053,9 +1068,13 @@ export class Tendril extends DurableObject<Env> {
       });
     }
     if (url.pathname === "/claim/team-revoke" && req.method === "POST") {
-      const b = await readJson(req, 4096);
-      if (typeof b.account_id !== "string" || typeof b.token !== 'string') throw new HttpError(400, "bad_request");
-      return json({ revoked: await reconcilePageSessionRevocation(this,b.account_id,b.token) });
+      const b = await readJson(req, 256 * 1024);
+      const accounts: unknown[] = Array.isArray(b.account_ids) ? b.account_ids : [b.account_id];
+      if (!accounts.length || !accounts.every((a: unknown) => typeof a === "string") || typeof b.token !== 'string') throw new HttpError(400, "bad_request");
+      // Applied here; the Team change acknowledges every page's withdrawals at once (`revoked`)
+      const revoked: string[] = [];
+      for (const account of accounts as string[]) if (await reconcilePageSessionRevocation(this,account,b.token,false)) revoked.push(account);
+      return json({ revoked });
     }
     if (url.pathname === "/claim/org" && req.method === "POST") {
       const b = await readJson(req, 4096);
@@ -1443,12 +1462,14 @@ export class Tendril extends DurableObject<Env> {
   private scheduleCommittedAlarm(): Promise<void> | void {
     if (!this.exists()) return;
     const now = this.now(), times = [this.db.get<number>('next_cleanup', now + DAY)];
-    if (this.ctx.getWebSockets('log-signals').length) times.push(now + 4*60_000);
+    if (this.ctx.getWebSockets('log-signals').length) times.push(signalLeaseRenewAt(now));
     const expires = this.expiresAt();
     const procDue = nextProcDeadline(this);
     if (procDue !== null) times.push(procDue);
     // A Home's following pages a push missed (home-delegation.ts)
     const keysDue=centralDue(this); if(keysDue!==null) times.push(keysDue);
+    // The host's anchoring duty on a page with host finality (log-anchors.ts)
+    const anchorDue = anchorDutyDue(this); if (anchorDue !== null) times.push(anchorDue);
     const followersDue = nextFollowerDeadline(this);
     if (followersDue !== null) times.push(followersDue);
     // Call SFU leases and quiet sessions (realtime.ts): media is never left running unmetered
@@ -1475,8 +1496,10 @@ export class Tendril extends DurableObject<Env> {
       // records immediately before deletion would only add reads and writes.
       const due = this.expiresAt();
       if (due !== null && due <= this.now() && !lifetimeChangePending(this)) { await this.destroy(); return; }
-      if (this.ctx.getWebSockets('log-signals').length) await setSignalLease(this.env,this.tid,Date.now()+5*60_000);
+      if (this.ctx.getWebSockets('log-signals').length) await holdSignalLease(this);
       await deliverCentralIfDue(this);
+      try { await runPageAnchorDuty(this); }
+      catch (error) { console.error('Anchoring the page log remains pending', error); }
       try { await retryBehindFollowers(this); }
       catch (error) { console.error('Moving following pages remains pending', error); }
       try { await sweepSfuSessions(this); }

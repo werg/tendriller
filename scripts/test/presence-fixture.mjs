@@ -2,7 +2,12 @@
 // publishes one state (`set`), every other device lists its latest entry with the signal topics it
 // joined, and an entry goes offline when its device leaves and disappears when its TTL lapses.
 // `presence(key)` is what a page session serves as `session.presence` (core `pagePresence`).
+// Each device runs one session (`sessionOf(key)`), which `members()` names as Chronolog's does.
+import { createHash } from 'node:crypto';
 import { pagePresence } from '../../session/presence.mjs';
+
+/** The one session id (32 hex) device `key` publishes from in this fixture. */
+export const sessionOf = key => createHash('sha256').update(String(key)).digest('hex').slice(0, 32);
 
 export function presenceNetwork({ ttlMs = 30_000, now = () => Date.now() } = {}) {
   const entries = new Map(); // device -> entry
@@ -33,6 +38,7 @@ export function presenceNetwork({ ttlMs = 30_000, now = () => Date.now() } = {})
       sets: [],
       async set(state) { this.sets.push(state); publish(key, { state: state ?? null, online: true }); },
       list: () => listFor(key),
+      members: () => listFor(key).map(entry => Object.freeze({ ...entry, session: sessionOf(entry.device) })),
       online: () => listFor(key).filter(entry => entry.online),
       get: other => listFor(key).find(entry => entry.device === other),
       onChange(listener) { device.listeners.add(listener); return () => device.listeners.delete(listener); },

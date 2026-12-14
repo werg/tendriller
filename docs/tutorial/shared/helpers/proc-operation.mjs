@@ -132,14 +132,42 @@ export function createProcOutbox({ storage, key, scope, pid, author, lookup, ret
     onSettled({ id: entry.task.id, status, affected, ordered: entry.task.intent.ordered,
       reason: inspection?.materialized?.rejectionCode ?? null });
   };
-  // inspect() reads a local snapshot. On an otherwise quiet pushed log
-  // only an explicit finality waiter schedules a pull past the watermark.
-  // Follow one receipt per journal. The session coalesces its sync work.
+  // A provisional outcome is reported at once, but the log can still revise it: a peer's input
+  // authored earlier and arriving later can turn an accepted input into a rejected one. Keep
+  // following such inputs (in memory) until they are final, and report a changed outcome again,
+  // so the controller flags input that no longer applies instead of losing it silently.
+  const watching = new Map();
+  const localStatus = (task, ref, inspection) => {
+    const signed = operationStatus({ ...task, author, opId: ref.id }, inspection);
+    const status = signed === 'provisional'
+      ? (inspection.materialized.conflictRecorded ? 'conflicted' : inspection.materialized.outcome) : signed;
+    return { status, final: signed !== 'provisional' && signed !== 'pending' };
+  };
+  const watch = (task, ref, reported) => {
+    watching.set(task.id, { task, ref, reported });
+    if (typeof ref.finalized === 'function') {
+      void Promise.resolve().then(() => ref.finalized()).then(() => recheck(task.id), () => {});
+    }
+  };
+  const recheck = async id => {
+    const watched = watching.get(id);
+    if (!watched) return;
+    const inspection = await watched.ref.inspect();
+    const { status, final } = localStatus(watched.task, watched.ref, inspection);
+    if (final || status === 'unknown') watching.delete(id);
+    if (status === watched.reported || !['accepted', 'rejected', 'excluded', 'conflicted'].includes(status)) return;
+    watched.reported = status;
+    onSettled({ id, status, affected: status === 'accepted' ? [] : [id], ordered: watched.task.intent.ordered,
+      reason: inspection?.materialized?.rejectionCode ?? null, revised: true });
+  };
+  // inspect() reads a local snapshot. An input is done once it is folded here
+  // (its local outcome): nothing waits for finality, which the log decides later.
+  // Follow one operation per journal. The session coalesces its sync work.
   // Always re-inspect before changing the journal, including after a timeout.
   let running, following;
   function follow(ref) {
-    if (following || typeof ref.finalized !== 'function') return;
-    following = Promise.resolve().then(() => ref.finalized()).catch(() => {
+    if (following || typeof ref.materialized !== 'function') return;
+    following = Promise.resolve().then(() => ref.materialized()).catch(() => {
       // The next recovery pass checks the original operation again.
     }).finally(() => { following = undefined; });
   }
@@ -149,10 +177,13 @@ export function createProcOutbox({ storage, key, scope, pid, author, lookup, ret
     const ref = await lookup(task.id);
     if (!ref) return null;
     const inspection = await ref.inspect();
-    const status = operationStatus({ ...task, author, opId: ref.id }, inspection);
+    // Provisional is done for the journal (its local outcome is what everyone folds on arrival),
+    // and stays watched until final in case the log revises it
+    const { status, final } = localStatus(task, ref, inspection);
     if (status === 'unknown') throw Error('Process receipt scope mismatch.');
     if (['accepted', 'rejected', 'excluded', 'conflicted'].includes(status)) {
       settle(entry, status, inspection);
+      if (!final) watch(task, ref, status);
     } else {
       follow(ref);
       if (entry.phase !== 'stored')
@@ -191,6 +222,7 @@ export function createProcOutbox({ storage, key, scope, pid, author, lookup, ret
       return resend ? recover({ resend: true }) : undefined;
     }
     running = (async () => {
+      for (const id of [...watching.keys()]) await recheck(id).catch(() => {});
       for (const id of [...records.keys()]) {
         const entry = records.get(id);
         if (!entry || entry.sending) continue;
@@ -229,7 +261,8 @@ export function createProcOutbox({ storage, key, scope, pid, author, lookup, ret
     },
     status() {
       const entries = [...records.values()];
-      return { unreadable, pending: entries.length, unknown: entries.some(entry => entry.phase === 'prepared' && !entry.sending) };
+      return { unreadable, pending: entries.length, watching: watching.size,
+        unknown: entries.some(entry => entry.phase === 'prepared' && !entry.sending) };
     },
   };
 }

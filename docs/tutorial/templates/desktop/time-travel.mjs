@@ -145,7 +145,7 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
     const { logId, genesis } = handle.branch;
     const id = 'fork-' + logId.slice(0, 16);
     try {
-      await submitWm('recordFork', { id, name: label, branch: logId, genesis, ...(at ? { moment: at.factId } : {}) }, 'fork.' + logId);
+      await submitWm('recordFork', { id, name: label, branch: logId, genesis: JSON.stringify(genesis), ...(at ? { moment: at.factId } : {}) }, 'fork.' + logId);
     } catch (error) {
       await handle.discard();
       throw error;

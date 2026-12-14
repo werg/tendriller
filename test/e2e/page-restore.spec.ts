@@ -42,7 +42,7 @@ test('an archived page whose host copy was deleted is re-seeded by tendril page 
     }
     const modules = join(app, 'node_modules');
     // The pinned Chronolog packages and the bundler with their whole (hoisted) dependency closure.
-    const closure = new Set<string>(), pending = ['@chronolog/peer-session', '@chronolog/authority', '@chronolog/pack', 'ws', 'esbuild', `@esbuild/${process.platform}-${process.arch}`];
+    const closure = new Set<string>(), pending = ['@chronolog/peer-session', '@chronolog/pack', 'ws', 'esbuild', `@esbuild/${process.platform}-${process.arch}`];
     for (let name; (name = pending.pop());) {
       if (closure.has(name)) continue;
       closure.add(name);

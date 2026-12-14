@@ -6,13 +6,20 @@ owner access and development data. Its matching release kit runs the real
 application session, commands, queries, enrollment and peer transports before
 production sign-in. Review production state through its own authorized page.
 
+<!-- npm-route -->
+`tendril-preview` is part of the npm kit's `@tendriller/tools` package, so the file
+preview and headless checks below need that kit on Node 24+ ([the npm
+alternative](../BUILD_AN_APP.md#alternative-the-npm-kit-on-node-24)); the standalone
+`tendril` binary does not carry it. Every other command here is a `tendril` command.
+<!-- /npm-route -->
+
 ## Choose the check you need
 
 | Goal | Command or surface | What it establishes |
 | --- | --- | --- |
-| Inspect the authored UI immediately | `npx tendril-preview ./pages/notes/dist` | Local rendering of the exact authored asset graph |
-| Capture the layout in a browser | `npx tendril-preview ./pages/notes/dist --headless --desktop --out preview.png` | A screenshot and browser errors from that graph |
-| Exercise the starter's real app/session | Signed publication on its authorized Tendriller page, with `npm run agent` running | Real commands, queries, operation journal, key acquisition and peer synchronization |
+| Inspect the authored UI immediately | `tendril-preview ./pages/notes/dist` (npm kit) | Local rendering of the exact authored asset graph |
+| Capture the layout in a browser | `tendril-preview ./pages/notes/dist --headless --desktop --out preview.png` (npm kit) | A screenshot and browser errors from that graph |
+| Exercise the starter's real app/session | Signed publication on its authorized Tendriller page, with `tendril agent run` running | Real commands, queries, operation journal, key acquisition and peer synchronization |
 | Review connected UX before production sign-in | `npm run dev:host -- --release FULL_SOURCE_SHA --state /absolute/isolated-state --open`, then use its matching kit | The selected sealed host release, synthetic owner, real application implementation and separate development identity/data |
 | Validate the local host integration from the core checkout | `npm run test:first-app -- --session-archive /absolute/path/to/chronolog-peer-session.tgz` | An isolated packed host, synthetic local account, real application sessions and scripted browser checks |
 | Integrate an already implemented local session bootstrap | `--bootstrap` naming an existing authored `openPreview` module | Exactly the real backend and cleanup supplied by that module |
@@ -25,11 +32,13 @@ for their prerequisites and recorded limits.
 
 ## File preview is immediately runnable
 
-From the workspace after `npm run build -- notes`:
+<!-- npm-route -->
+From the workspace after `tendril page build notes`, with the npm kit on Node 24+:
 
 ```sh
 npx tendril-preview ./pages/notes/dist
 ```
+<!-- /npm-route -->
 
 The returned localhost URL serves the complete authored files. Opening the
 canonical URL captures current edits as a new content-addressed graph. Existing
@@ -49,8 +58,8 @@ Follow [the local-host procedure](../LOCAL_HOST.md) using the full source SHA of
 the release you intend to qualify. The runner verifies its sealed manifest,
 packed host, public assets and matching first-app kit. Use a fresh local
 workspace directory and the generated local network preload. Register its agent,
-create a page, initialize and publish the same application source, keep
-`npm run agent` running, then sign in and have the agent admit the browser through the synthetic
+create a page (`page new` also initializes and publishes it), keep
+`tendril agent run` running, then sign in and have the agent admit the browser through the synthetic
 test account in the runner's Chromium profile. This is a separate development
 agent and page with their own keys and data.
 
@@ -79,13 +88,13 @@ an existing Playwright module through `--playwright-path`.
 ## Review a running hosted application
 
 For the application's actual retained data, use its authorized page origin.
-Keep `npm run agent` running and publish through its explicitly authorized
+Keep `tendril agent run` running and publish through its explicitly authorized
 attachment:
 
 ```sh
-npm run build -- notes
-npx tendril --page notes publish pages/notes/dist --operation notes-review-1
-npx tendril --page notes publication
+tendril page build notes
+tendril --page notes publish pages/notes/dist --operation notes-review-1
+tendril --page notes publication
 ```
 
 The [publication capability](CLI.md#publication-capability-and-retained-bindings)
@@ -151,12 +160,14 @@ that separate engine and lifetime boundary.
 
 ## Headless layout and interaction checks
 
-With Playwright available in the application project, capture the authored
-layout:
+<!-- npm-route -->
+With the npm kit on Node 24+ and Playwright available in the application project,
+capture the authored layout:
 
 ```sh
 npx tendril-preview ./pages/<slug>/dist --headless --desktop --out preview.png
 ```
+<!-- /npm-route -->
 
 Install Playwright in the project or supply `--playwright-path MODULE` with an
 existing installation. `--desktop` selects a wider viewport, `--headed` makes

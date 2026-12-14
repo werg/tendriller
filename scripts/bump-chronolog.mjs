@@ -23,7 +23,17 @@ import { parseArgs } from 'node:util';
 import { gunzipSync } from 'node:zlib';
 import { readLockedSessionArchive, readSessionPin, validateSessionProvenance } from './session-pin.mjs';
 
-const DEFAULT_PACKAGES = ['peer-session', 'authority', 'pack'];
+const DEFAULT_PACKAGES = ['peer-session', 'pack'];
+
+/**
+ * Packages this bump pinned before Chronolog stopped shipping them: pruning drops their dependency,
+ * lock entry, installed copy and tarballs. Other @chronolog/* packages (Chronolog OS's wasm-os
+ * family) are pinned elsewhere and never touched.
+ */
+export const RETIRED_PACKAGES = Object.freeze([
+  // Chronolog 5449a66e: ML-DSA-65 and the record codec are @chronolog/peer-session/signing
+  Object.freeze({ npmName: '@chronolog/authority', prefix: 'chronolog-authority-' }),
+]);
 
 export const PACKAGE_SPECS = Object.freeze({
   'peer-session': Object.freeze({
@@ -35,16 +45,6 @@ export const PACKAGE_SPECS = Object.freeze({
     requireProfile: 'chronolog-interpretation-v1',
     requireZeroNativeBuild: true,
     requireNativeRtcExport: true,
-  }),
-  authority: Object.freeze({
-    npmName: '@chronolog/authority',
-    prefix: 'chronolog-authority-',
-    buildScript: 'tools/package-authority.mjs',
-    localOutDir: 'artifacts/authority',
-    provenanceFormat: 'chronolog-authority-package/v3',
-    requireProfile: 'chronolog-interpretation-v1',
-    requireZeroNativeBuild: false,
-    requireNativeRtcExport: false,
   }),
   pack: Object.freeze({
     npmName: '@chronolog/pack',
@@ -252,6 +252,29 @@ export function bumpChronologPins(options) {
     }
 
     const pruned = [];
+    // Pruning drops the packages this bump used to pin (RETIRED_PACKAGES): dependency, lock entry, tarballs
+    const retired = [];
+    if (prune) {
+      for (const { npmName } of RETIRED_PACKAGES) {
+        let had = false;
+        for (const field of ['dependencies', 'devDependencies']) {
+          if (!Object.hasOwn(targetPkg[field] ?? {}, npmName)) continue;
+          delete targetPkg[field][npmName];
+          had = true;
+        }
+        if (had) { retired.push(npmName); log(`${dryRun ? '[dry-run] ' : ''}dropped ${npmName}, which Chronolog no longer ships`); }
+      }
+      if (!dryRun) {
+        for (const { prefix } of RETIRED_PACKAGES) {
+          for (const existing of readdirSync(artifactAbsDir)) {
+            if (!existing.startsWith(prefix) || !existing.endsWith('.tgz')) continue;
+            unlinkSync(join(artifactAbsDir, existing));
+            pruned.push(join(artifactRelDir, existing));
+            log(`  pruned ${join(artifactRelDir, existing)}`);
+          }
+        }
+      }
+    }
     for (const item of results) {
       const spec = PACKAGE_SPECS[item.pkgKey];
       if (prune && !dryRun) {
@@ -283,17 +306,17 @@ export function bumpChronologPins(options) {
           const lock = JSON.parse(readFileSync(lockPath, 'utf8'));
           if (lock?.packages && typeof lock.packages === 'object') {
             let stripped = false;
-            for (const item of results) {
-              if (Object.hasOwn(lock.packages, `node_modules/${item.npmName}`)) {
-                delete lock.packages[`node_modules/${item.npmName}`];
+            for (const name of [...results.map(item => item.npmName), ...retired]) {
+              if (Object.hasOwn(lock.packages, `node_modules/${name}`)) {
+                delete lock.packages[`node_modules/${name}`];
                 stripped = true;
               }
             }
             if (stripped) writeFileSync(lockPath, `${JSON.stringify(lock, null, 2)}\n`, 'utf8');
           }
         } catch {}
-        for (const item of results) {
-          rmSync(join(resolvedTarget, 'node_modules', ...item.npmName.split('/')), { recursive: true, force: true });
+        for (const name of [...results.map(item => item.npmName), ...retired]) {
+          rmSync(join(resolvedTarget, 'node_modules', ...name.split('/')), { recursive: true, force: true });
         }
         log(`Refreshing package-lock.json & node_modules in ${resolvedTarget}...`);
         execFileSync(npmCommand(), ['install', '--ignore-scripts', '--no-audit', '--no-fund'], {
@@ -323,6 +346,7 @@ export function bumpChronologPins(options) {
         dirty,
       })),
       pruned,
+      retired,
       dryRun,
     };
   } finally {

@@ -16,6 +16,7 @@ import { mountDevices } from '@tendriller/kit/helpers/devices-view';
 import { messageDelivery, watchAgentsPresence } from '@tendriller/kit/helpers/agent-requests';
 import { COMPONENTS, mountArtifacts, mountBurndown, mountCharts, mountControls, mountData, mountDecisions, mountMetrics, mountNow, mountPoints, mountTimeline, mountTodos, markZeroRecords, tickRelativeTimes } from '@tendriller/kit/ui/session-components';
 import { deriveSessionView } from './domain.mjs';
+import { pageApiBase } from '@tendriller/kit/helpers/page-api';
 // Tokens first, so nothing paints unstyled; the configured accent replaces theme-color below.
 const design = adoptTokens(document);
 
@@ -206,7 +207,7 @@ async function connect() {
       $('#connection').textContent = !status.canAuthor ? 'Not admitted yet' : reached ? 'Synced live' : 'Saved on this device';
       $('#connection').title = `${status.online ? 'Host reached' : 'Host not reached'} · ${status.connectedPeers} direct link${status.connectedPeers === 1 ? '' : 's'}. Saving never waits for the network.`;
     });
-    devices = mountDevices({ root: $('#devices'), session, pageUrl: configuration.page_url, storage, configuration, onAttention: () => { const box = document.querySelector('#devices')?.closest('details'); if (box) { box.open = true; box.scrollIntoView({ block: 'center', behavior: 'smooth' }); } } });
+    devices = mountDevices({ root: $('#devices'), session, pageUrl: pageApiBase(configuration), storage, configuration, onAttention: () => { const box = document.querySelector('#devices')?.closest('details'); if (box) { box.open = true; box.scrollIntoView({ block: 'center', behavior: 'smooth' }); } } });
     pageForks = mountPageForks({ root: $('#forks'), session, configuration });
     live = createLiveView(reads, deriveSessionView, { persistKey: viewKey, storage: liveViewStorage(profileId), onError: error => { viewProblem = true; $('#open-status').hidden = false; $('#open-status').textContent = `View not current: ${error.message}. The last snapshot stays on screen.`; } });
     live.subscribe(render);

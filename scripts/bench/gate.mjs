@@ -13,16 +13,33 @@
 //   machine, so they are reported, and fail the gate only with --enforce-times (once the budgets
 //   were written on the runner that enforces them).
 // The large-page scenarios (large, large-warm, large-phone, large-phone-warm; `--scenarios large`)
-// are opt-in and heavy, so their budgets are `optional` (a result without them skips them) and
+// are heavy, so their budgets are `optional` (written only from a result that has them; a result
+// without them fails the gate, as every skipped scenario does) and
 // pinned to the fixture they were measured on (`fixture`: result.options.large; another fixture
 // fails, its counters are not comparable). Their time budgets are tighter: the baseline median
 // +20%, but at least the median + 1,000 ms (a floor, so short metrics such as a warm reopen do not
 // fail on scheduling noise). Add or refresh only them, keeping every other budget:
 //   node scripts/bench/gate.mjs --result <large-baseline.json> --write-budgets --scenarios large,large-warm,large-phone,large-phone-warm
 // Exit 1 when an enforced budget is exceeded or a scenario is missing; the report goes to stdout.
+// Desktop results (`node scripts/bench/desktop-os.mjs`) are gated against `budgets.desktop`: no
+// failed step and host requests per step always; desktop times only with --enforce-times.
+// Peer mesh results (`node scripts/bench/mesh.mjs`, format tendriller-bench-mesh-v1) are gated
+// against `budgets.mesh` per member count: link shortfalls, missed deliveries, host requests per
+// write and per member-minute, sockets per member and the modelled USD per page-month are
+// enforced; formation, write, signal and presence times only with --enforce-times.
+// Every result is also checked by the finality-wait guard (finality-guard.mjs, `finalityWaits`):
+// a new `.finalized(` call in shipped code fails.
+// Pinned counters (`pinnedCounters.<scenario>`) are ceilings a baseline never rewrites: what an open
+// may do at all, not what it did last time (a warm open of an unchanged page runs no reducer; a
+// fresh device folds and checks only the facts after the page's checkpoint). An absent counter is 0.
+// Checkpoint publication cost (`checkpoints.<page>`, from the bench's `checkpoints`): publications
+// per seeded page, requests and bytes uploaded per publication, so a cadence that publishes too
+// eagerly or a bundle that grows shows up as cost. Both are always enforced and kept on rewrite.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import { checkFinality } from './finality-guard.mjs';
 
 // cold-agent: a fresh device whose only online member is the agent program (no owner browser as a
 // peer). A staging regression once left such devices waiting ~16 s for admission and without data
@@ -38,8 +55,9 @@ const MEMORY_FACTOR = 1.5, MEMORY_FLOOR_MIB = 32;
 export const LARGE_TIME = Object.freeze({ factor: 1.2, floorMs: 1000 });
 const largeTimeBudget = median => Math.round(Math.max(median * LARGE_TIME.factor, median + LARGE_TIME.floorMs));
 const memoryBudget = maxMiB => Math.ceil(Math.max(maxMiB * MEMORY_FACTOR, maxMiB + MEMORY_FLOOR_MIB));
-// Totals and byte counts are timings or sizes, not call counts.
-const isCount = name => !name.endsWith('.ms') && !name.endsWith('.bytes');
+// Totals and byte counts are timings or sizes, not call counts (a per-kind byte count is named
+// `<name>.bytes:<kind>`, as Chronolog's `signal.bytes:<topic>`).
+const isCount = name => !name.endsWith('.ms') && !/\.bytes(?::|$)/u.test(name);
 
 /**
  * Reducer counters are named `reducer.<mode>.<module hash prefix>:<export>.<metric>`. The hash
@@ -93,7 +111,9 @@ export function check(result, budgets, { enforceTimes = false } = {}) {
   const rows = [...failures].map(name => ({ scenario: name, kind: 'scenario', metric: 'completed', value: false, budget: true, ok: false, enforced: true }));
   for (const [name, budget] of Object.entries(budgets.scenarios)) {
     const scenario = result.scenarios?.[name];
-    if (!scenario?.summary && budget.optional) { rows.push({ scenario: name, kind: 'scenario', metric: 'skipped', value: null, budget: null, ok: true, enforced: false }); continue; }
+    // A budgeted scenario that did not run gives no evidence: it fails (`optional` only marks the
+    // heavy large-page scenarios, which run with `--scenarios large` and their fixture)
+    if (!scenario?.summary && budget.optional) { rows.push({ scenario: name, kind: 'scenario', metric: 'skipped', value: null, budget: null, ok: false, enforced: true }); continue; }
     if (!scenario?.summary) { rows.push({ scenario: name, kind: 'scenario', metric: 'present', value: null, budget: null, ok: false, enforced: true }); continue; }
     if (budget.fixture) {
       // Counters of another page shape are not comparable.
@@ -116,11 +136,151 @@ export function check(result, budgets, { enforceTimes = false } = {}) {
     }
     const seen = byCounterKey(scenario.counters);
     if (!Object.keys(seen).length) rows.push({ scenario: name, kind: 'counter', metric: 'worker:perf-counters', value: null, budget: null, ok: false, enforced: true });
+    const pinned = budgets.pinnedCounters?.[name] ?? {};
     for (const [metric, value] of Object.entries(seen)) {
-      if (!isCount(metric)) continue;
+      if (!isCount(metric) || metric in pinned) continue;
       const limit = budget.counters[metric] ?? budgets.newCounterAllowance;
       rows.push({ scenario: name, kind: 'counter', metric, value: value.max, budget: limit, ok: value.max <= limit, enforced: true });
     }
+    for (const [metric, limit] of Object.entries(pinned)) {
+      if (metric.startsWith('//')) continue;
+      const value = seen[metric]?.max ?? 0;
+      rows.push({ scenario: name, kind: 'counter', metric, value, budget: limit, ok: value <= limit, enforced: true, pinned: true });
+    }
+  }
+  rows.push(...checkCheckpointCost(result, budgets));
+  return rows;
+}
+
+/**
+ * Rows for the checkpoint publication cost (`result.checkpoints`, written once the seeded pages
+ * settled) against `budgets.checkpoints`: a result with fresh-large must carry the small and large
+ * pages', one with the large-page scenarios the bulk page's.
+ */
+export function checkCheckpointCost(result, budgets) {
+  const rows = [];
+  for (const [page, limits] of Object.entries(budgets.checkpoints ?? {})) {
+    if (page.startsWith('//') || !result.scenarios?.[page === 'bulk' ? 'large' : 'fresh-large']) continue;
+    const measured = result.checkpoints?.[page];
+    if (!measured) { rows.push({ scenario: `checkpoints-${page}`, kind: 'checkpoint', metric: 'present', value: null, budget: null, ok: false, enforced: true }); continue; }
+    for (const [metric, limit] of Object.entries(limits)) {
+      const value = measured[metric] ?? null;
+      // A publication count is a floor and a ceiling: none means new devices replay the page
+      const ok = value !== null && (Array.isArray(limit) ? value >= limit[0] && value <= limit[1] : value <= limit);
+      rows.push({ scenario: `checkpoints-${page}`, kind: 'checkpoint', metric, value, budget: Array.isArray(limit) ? limit.join('..') : limit, ok, enforced: true });
+    }
+  }
+  return rows;
+}
+
+/** The gated numbers of one member count of a mesh result: `counts` (always enforced) and `times`. */
+export function meshMetrics(entry) {
+  const counts = {
+    'formation.membersShort': entry.formation?.membersShort,
+    'write.missed': entry.write?.missed,
+    'signal.missed': entry.signal?.missed,
+    'presence.missed': entry.presence?.missed,
+    'write.hostRequestsPerWrite': entry.write?.hostRequestsPerWrite,
+    'writeLinksOnly.missed': entry.writeLinksOnly?.missed,
+    'idle.requestsPerMemberMinute': entry.idle?.requestsPerMemberMinute,
+    'idle.socketsPerMember': entry.idle?.socketsPerMember,
+    'idle.usdPerPageMonth': entry.idle?.usdPerPageMonth,
+    'active.requestsPerMemberMinute': entry.active?.requestsPerMemberMinute,
+    'active.usdPerPageMonth': entry.active?.usdPerPageMonth,
+  };
+  const times = {
+    'formation.allExpectedLinksMs': entry.formation?.allExpectedLinksMs,
+    'join.firstLinkMs.median': entry.join?.firstLinkMs?.median,
+    'write.remoteMs.p90': entry.write?.remoteMs?.p90,
+    'writeLinksOnly.remoteMs.p90': entry.writeLinksOnly?.remoteMs?.p90,
+    'signal.ms.median': entry.signal?.ms?.median,
+    'presence.ms.median': entry.presence?.ms?.median,
+  };
+  const known = values => Object.fromEntries(Object.entries(values).filter(([, value]) => Number.isFinite(value)));
+  return { counts: known(counts), times: known(times) };
+}
+
+/** Mesh budgets from a baseline mesh result: rates and costs at 1.5x (+ a small floor), misses and shortfalls at 0, times at 2x. */
+export function meshBudgetsFrom(result) {
+  const sizes = {};
+  for (const [size, entry] of Object.entries(result.sizes ?? {})) {
+    const { counts, times } = meshMetrics(entry);
+    sizes[size] = {
+      counts: Object.fromEntries(Object.entries(counts).map(([key, value]) => [key,
+        /missed|membersShort/.test(key) ? 0 : /usd/.test(key) ? Math.round(Math.max(value * 1.5, value + 0.01) * 1e4) / 1e4 : Math.round(Math.max(value * 1.5, value + 1) * 100) / 100])),
+      times: Object.fromEntries(Object.entries(times).map(([key, value]) => [key, Math.round(Math.max(value * 2, value + 1000))])),
+    };
+  }
+  return { measuredOn: { gitHead: result.environment?.build?.source ?? null, noLinks: result.options?.noLinks ?? false, loadAverageAtStart: result.environment?.loadAverageAtStart }, sizes };
+}
+
+/** Rows for a mesh result against `budgets.mesh`. */
+export function checkMesh(result, budgets, { enforceTimes = false } = {}) {
+  const rows = [];
+  if (result.error) rows.push({ scenario: 'mesh', kind: 'scenario', metric: 'completed', value: false, budget: true, ok: false, enforced: true });
+  for (const [size, budget] of Object.entries(budgets.mesh?.sizes ?? {})) {
+    const entry = result.sizes?.[size];
+    if (!entry) { rows.push({ scenario: `mesh-${size}`, kind: 'scenario', metric: 'present', value: null, budget: null, ok: !result.options?.sizes || !result.options.sizes.includes(Number(size)), enforced: Boolean(result.options?.sizes?.includes(Number(size))) }); continue; }
+    const { counts, times } = meshMetrics(entry);
+    for (const [metric, limit] of Object.entries(budget.counts ?? {})) {
+      const value = counts[metric] ?? null;
+      rows.push({ scenario: `mesh-${size}`, kind: 'count', metric, value, budget: limit, ok: value !== null && value <= limit, enforced: true });
+    }
+    for (const [metric, limit] of Object.entries(budget.times ?? {})) {
+      const value = times[metric] ?? null;
+      rows.push({ scenario: `mesh-${size}`, kind: 'time', metric, value, budget: limit, ok: value !== null && value <= limit, enforced: enforceTimes });
+    }
+  }
+  return rows;
+}
+
+/** The gated numbers of a desktop result (`desktop-os.mjs`): `counts` (always enforced) and `times`. */
+export function desktopMetrics(result) {
+  const summary = result.summary ?? {};
+  const median = (sample, key) => summary[sample]?.[key]?.median;
+  const counts = {
+    'failedSamples': (result.runs ?? []).reduce((n, run) => n + run.samples.filter(sample => sample.error).length, 0),
+    'local echo.hostRequests': median('local echo', 'hostRequests'),
+    'shared echo.hostRequests': median('shared echo', 'hostRequests'),
+    'shared shell window.hostRequests': median('shared shell window', 'hostRequests'),
+    'shared app window.hostRequests': median('shared app window', 'hostRequests'),
+    'warm reload.hostRequests': median('warm reload', 'hostRequests'),
+  };
+  const times = {
+    'cold load.desktop.interactive': median('cold load', 'desktop.interactive'),
+    'sign in to shared.canWrite': median('sign in to shared', 'canWrite'),
+    'local echo.roundTripMs': median('local echo', 'roundTripMs'),
+    'shared echo.roundTripMs': median('shared echo', 'roundTripMs'),
+    'shared app window.ms': median('shared app window', 'ms'),
+    'shared echo seen by peer.visibleMs': median('shared echo seen by peer', 'visibleMs'),
+    'warm reload.desktop.session-ready': median('warm reload', 'desktop.session-ready'),
+  };
+  const known = values => Object.fromEntries(Object.entries(values).filter(([, value]) => Number.isFinite(value)));
+  return { counts: known(counts), times: known(times) };
+}
+
+/** Desktop budgets from a baseline: no failed step, host requests at 1.5x (+2), times at 2x (+1 s). */
+export function desktopBudgetsFrom(result) {
+  const { counts, times } = desktopMetrics(result);
+  return {
+    measuredOn: { gitHead: result.environment?.build?.source ?? null, loadAverageAtStart: result.environment?.loadAverageAtStart },
+    counts: Object.fromEntries(Object.entries(counts).map(([key, value]) => [key, key === 'failedSamples' ? 0 : Math.round(Math.max(value * 1.5, value + 2))])),
+    times: Object.fromEntries(Object.entries(times).map(([key, value]) => [key, Math.round(Math.max(value * 2, value + 1000))])),
+  };
+}
+
+/** Rows for a desktop result against `budgets.desktop`. */
+export function checkDesktop(result, budgets, { enforceTimes = false } = {}) {
+  const rows = [];
+  if (result.error) rows.push({ scenario: 'desktop', kind: 'scenario', metric: 'completed', value: false, budget: true, ok: false, enforced: true });
+  const { counts, times } = desktopMetrics(result);
+  for (const [metric, limit] of Object.entries(budgets.desktop?.counts ?? {})) {
+    const value = counts[metric] ?? null;
+    rows.push({ scenario: 'desktop', kind: 'count', metric, value, budget: limit, ok: value !== null && value <= limit, enforced: true });
+  }
+  for (const [metric, limit] of Object.entries(budgets.desktop?.times ?? {})) {
+    const value = times[metric] ?? null;
+    rows.push({ scenario: 'desktop', kind: 'time', metric, value, budget: limit, ok: value !== null && value <= limit, enforced: enforceTimes });
   }
   return rows;
 }
@@ -147,19 +307,32 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   } });
   if (!values.result) throw Error('--result <bench.json> is required');
   const result = JSON.parse(readFileSync(values.result, 'utf8'));
-  if (values['write-budgets']) {
+  const mesh = result.format === 'tendriller-bench-mesh-v1', desktop = result.format === 'tendriller-bench-desktop-os-v1';
+  if ((mesh || desktop) && values['write-budgets']) {
+    const budgets = existsSync(values.budgets) ? JSON.parse(readFileSync(values.budgets, 'utf8')) : {};
+    const added = mesh ? { mesh: meshBudgetsFrom(result) } : { desktop: desktopBudgetsFrom(result) };
+    writeFileSync(values.budgets, JSON.stringify({ ...budgets, ...added }, null, 2) + '\n');
+    console.log(`perf gate: wrote ${Object.keys(added)[0]} budgets to ${values.budgets}`);
+  } else if (values['write-budgets']) {
     // --scenarios: add or refresh only these, keeping the file's other budgets.
     const only = values.scenarios?.split(',').map(name => name.trim()).filter(Boolean);
     const fresh = budgetsFrom(result, only ? { scenarios: only } : {});
-    const written = only && existsSync(values.budgets) ? mergeBudgets(JSON.parse(readFileSync(values.budgets, 'utf8')), fresh) : fresh;
+    const kept = existsSync(values.budgets) ? JSON.parse(readFileSync(values.budgets, 'utf8')) : null;
+    // Pinned counters and checkpoint cost budgets are decisions, not measurements: a rewrite keeps them
+    const written = only && kept ? mergeBudgets(kept, fresh)
+      : { ...fresh, ...(kept?.pinnedCounters ? { pinnedCounters: kept.pinnedCounters } : {}), ...(kept?.checkpoints ? { checkpoints: kept.checkpoints } : {}) };
     writeFileSync(values.budgets, JSON.stringify(written, null, 2) + '\n');
     console.log(`perf gate: wrote budgets to ${values.budgets}`);
   } else {
-    const rows = check(result, JSON.parse(readFileSync(values.budgets, 'utf8')), { enforceTimes: values['enforce-times'] });
+    const budgets = JSON.parse(readFileSync(values.budgets, 'utf8'));
+    const gate = mesh ? checkMesh : desktop ? checkDesktop : check;
+    const rows = gate(result, budgets, { enforceTimes: values['enforce-times'] });
+    // The measured checkout's shipped code must not add a finality wait.
+    if (budgets.finalityWaits) rows.push(...checkFinality(resolve(result.environment?.measuredRoot ?? new URL('../..', import.meta.url).pathname), budgets).filter(row => !row.ok || row.kind === 'count'));
     const failed = rows.filter(row => !row.ok && row.enforced), over = rows.filter(row => !row.ok && !row.enforced);
-    for (const row of rows.filter(row => row.kind !== 'counter'))
+    for (const row of rows.filter(row => row.kind !== 'counter' || row.pinned))
       console.log(`${row.ok ? 'ok  ' : row.enforced ? 'FAIL' : 'warn'} ${row.scenario.padEnd(12)} ${row.kind.padEnd(8)} ${row.metric.padEnd(48)} ${String(row.value).padStart(10)} / ${row.budget}`);
-    for (const row of rows.filter(row => row.kind === 'counter' && !row.ok))
+    for (const row of rows.filter(row => row.kind === 'counter' && !row.pinned && !row.ok))
       console.log(`FAIL ${row.scenario.padEnd(12)} counter  ${row.metric.padEnd(48)} ${String(row.value).padStart(10)} / ${row.budget}`);
     console.log(`perf gate: ${rows.length} checks, ${failed.length} failed${over.length ? `, ${over.length} time budget(s) over (not enforced)` : ''}`);
     process.exitCode = failed.length ? 1 : 0;

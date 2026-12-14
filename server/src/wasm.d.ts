@@ -13,6 +13,11 @@ declare module '@chronolog/peer-session/sqlite-cas.wasm' {
   export default mod;
 }
 
+declare module '@chronolog/peer-session/mldsa65.wasm' {
+  const mod: WebAssembly.Module;
+  export default mod;
+}
+
 declare module '*node-service.mjs' {
   import type { LogServiceHost } from '@chronolog/peer-session/log-service';
   export function nodeServiceCapabilities(): { readonly v: 2; readonly tier: 'node-service'; readonly methods: readonly string[]; readonly hosting: 'persistent' };

@@ -15,7 +15,8 @@ import { measureDetailNavigation } from '../harness/detail-navigation.mjs';
 import { buildIdentity, prepareWorld } from './workspace.mjs';
 import { launchBrowser, measureLoad, MILESTONES, newProfile, throttlePage } from './browser.mjs';
 import { backgroundAfterFirstData, LARGE_FLAG_NAMES, largeFlagName, largeOptionsFromFlags, openOwnerTab, planLargePage, seedLargePage, watchHistory } from './large-page.mjs';
-import { aggregateRoutes, flattenPerf, medianRun, parseServerTiming, perfCounters, summarize, summarizeRuns, table } from './stats.mjs';
+import { aggregateRoutes, checkpointPublicationCost, flattenPerf, medianRun, parseServerTiming, perfCounters, summarize, summarizeRuns, table } from './stats.mjs';
+import { PAGE_CHECKPOINTS } from '../../session/log-page-checkpoints.mjs';
 
 const root = resolve(import.meta.dirname, '../..');
 const execute = promisify(execFile);
@@ -24,7 +25,7 @@ const ALL = ['cold', 'warm', 'converge', 'fresh-large', 'large', 'navigation', '
 const DEFAULT_SCENARIOS = ALL.filter(name => name !== 'large');
 const LARGE_FLAGS = LARGE_FLAG_NAMES.map(name => largeFlagName(name, 'large-'));
 // Report rows of the large-page load scenarios.
-const LARGE_LOADS = ['large', 'large-warm', 'large-phone', 'large-phone-warm'];
+const LARGE_LOADS = ['large', 'large-warm', 'large-catchup', 'large-phone', 'large-phone-warm'];
 const LARGE_KEYS = ['historyCurrent', 'backgroundMs', 'backgroundSpanMs', 'backgroundBytes', 'backgroundRequests', 'releaseSaved', 'documentFromServiceWorker'];
 const USAGE = `Usage: npm run bench -- [options]
   --runs N            repetitions per load scenario (default 5)
@@ -46,12 +47,14 @@ const USAGE = `Usage: npm run bench -- [options]
   --h1                browsers talk to the host over Miniflare's HTTP/1.1 directly (default: through an
                       HTTP/2 front, as to Cloudflare; HTTP/1.1's six connections per host distort load)
   --frames            proxy WebSockets and record host-to-client frames (cold-agent runs keep them)
-  --cpu-profile       save DevTools CPU profiles (page + workers) of the first cold and fresh-large run
+  --cpu-profile       save DevTools CPU profiles (page + workers) of the first cold, warm reload and fresh-large run
                       next to the result JSON, and print their top self-time functions
   --large-runs N      cold loads per large-page variant (desktop, phone; default --runs)
   --large-ops N, --large-notes N, --large-deletes N, --large-records N, --large-state-bytes N, --large-seed N
                       the large page's fixture (scripts/bench/large-page.mjs; defaults 5000 ops,
-                      ~5 MiB of notes, 4 records of 50-200 KB)
+                      ~5 MiB of notes of at most 2,000 characters)
+  --large-gap N       catch-up: after the first desktop warm reopen the owner writes N notes, then the
+                      device reopens (scenario large-catchup; default 0, off)
   --large-phone-cpu N CPU slowdown of the phone variant (default 4; viewport 390x844)
   --skip-cold-object  skip the large page's cold page-object visit (restarts the local host)
   --headed            show the browser
@@ -59,7 +62,7 @@ const USAGE = `Usage: npm run bench -- [options]
 const { values } = parseArgs({ options: {
   runs: { type: 'string', default: '5' }, ops: { type: 'string', default: '10' }, scenarios: { type: 'string', default: DEFAULT_SCENARIOS.join(',') },
   ...Object.fromEntries(LARGE_FLAGS.map(name => [name, { type: 'string' }])),
-  'large-runs': { type: 'string' }, 'large-phone-cpu': { type: 'string', default: '4' }, 'skip-cold-object': { type: 'boolean' },
+  'large-runs': { type: 'string' }, 'large-gap': { type: 'string', default: '0' }, 'large-phone-cpu': { type: 'string', default: '4' }, 'skip-cold-object': { type: 'boolean' },
   items: { type: 'string', default: '200' }, 'small-items': { type: 'string', default: '10' }, shape: { type: 'string', default: 'plain' },
   throttle: { type: 'boolean' }, cpu: { type: 'string' }, latency: { type: 'string' },
   port: { type: 'string', default: '8795' }, root: { type: 'string' }, out: { type: 'string' }, headed: { type: 'boolean' }, keep: { type: 'boolean' }, 'cpu-profile': { type: 'boolean' }, h1: { type: 'boolean' }, frames: { type: 'boolean' }, 'rate-limit': { type: 'string', default: '100000' },
@@ -68,7 +71,7 @@ const { values } = parseArgs({ options: {
 if (values.help) { console.log(USAGE); process.exit(0); }
 const int = (name, min = 1) => { const value = Number(values[name]); if (!Number.isSafeInteger(value) || value < min) throw Error(`--${name} must be an integer >= ${min}`); return value; };
 const runs = int('runs'), ops = int('ops'), items = int('items'), smallItems = int('small-items'), port = int('port', 1024);
-const largeRuns = values['large-runs'] === undefined ? runs : int('large-runs'), largePhoneCpu = int('large-phone-cpu');
+const largeRuns = values['large-runs'] === undefined ? runs : int('large-runs'), largePhoneCpu = int('large-phone-cpu'), largeGap = int('large-gap', 0);
 const scenarios = values.scenarios.split(',').map(value => value.trim()).filter(Boolean);
 for (const scenario of scenarios) if (!ALL.includes(scenario)) throw Error(`Unknown scenario ${scenario}. ${USAGE}`);
 // Validated now, so a bad --large-* flag fails before the world is set up.
@@ -86,6 +89,27 @@ const dispatcher = createLocalDispatcher();
 setGlobalDispatcher(dispatcher);
 const log = message => console.log(`[${new Date().toISOString().slice(11, 23)}] ${message}`);
 const sleep = ms => new Promise(done => setTimeout(done, ms));
+/** The settlement windows of the bench host's page logs (see prepareWorld below). */
+const BENCH_PAGE_SETTLEMENT = Object.freeze({ slackMs: 10_000, intervalMs: 5_000 });
+
+/**
+ * Catch the page session the notes page registers with `tendril.transport.install` (window.tendril
+ * is frozen, so a copy with a wrapped `transport` is defined in its place, as mesh.mjs does), so
+ * the owner tab can read `log.checkpointStatus`. Measurement only; the owner's profile only.
+ */
+function captureSession() {
+  const define = Object.defineProperty;
+  Object.defineProperty = function (target, key, descriptor) {
+    if (target === window && key === 'tendril' && descriptor?.value?.transport?.install) {
+      Object.defineProperty = define;
+      const api = descriptor.value, transport = api.transport;
+      const wrapped = Object.freeze({ ...transport, install(session) { window.__benchSession = session; return transport.install(session); } });
+      const copy = Object.create(Object.getPrototypeOf(api), { ...Object.getOwnPropertyDescriptors(api), transport: { value: wrapped, enumerable: true } });
+      descriptor = { ...descriptor, value: Object.freeze(copy) };
+    }
+    return define.call(Object, target, key, descriptor);
+  };
+}
 
 const build = await buildIdentity(measured);
 const git = async args => (await execute('git', args, { cwd: measured })).stdout.trim();
@@ -106,7 +130,13 @@ const agentLines = [];
 const profiles = [];
 try {
   const setupStarted = Date.now();
-  world = await prepareWorld({ root: measured, directory, port, pages: ['small', 'large', ...(largePlan ? ['bulk'] : [])], log, frames: Boolean(values.frames), rateLimit: Number(values['rate-limit']) });
+  // Page logs settle within 10 s here instead of a deployed host's 5 minutes (TEST_PAGE_SETTLEMENT_JSON,
+  // loopback only), with the deployed host's 5 s statement interval: the scenarios open pages whose
+  // notes are older than the settlement window, as a reader of a page usually does, so the owner's
+  // checkpoint can cover them (a checkpoint holds only final facts) and a warm reload sees no fact
+  // turn final between two reloads.
+  world = await prepareWorld({ root: measured, directory, port, pages: ['small', 'large', ...(largePlan ? ['bulk'] : [])], log, frames: Boolean(values.frames), rateLimit: Number(values['rate-limit']),
+    pageSettlement: BENCH_PAGE_SETTLEMENT });
   result.setup.worldMs = Date.now() - setupStarted;
   result.setup.pages = world.pages;
   result.setup.chronolog = world.chronolog;
@@ -131,7 +161,9 @@ try {
   // online for the whole run as the member that admits every new device.
   log('bench: owner browser creates page data and seeds notes');
   const owner = await profile({ label: 'owner', expected: 0 });
+  await owner.context.addInitScript(captureSession);
   const ownerTabs = {};
+  const seedSeq = await hostLog.seq();
   for (const [slug, count] of [['small', smallItems], ['large', items]]) {
     const tab = ownerTabs[slug] = await owner.context.newPage();
     const started = Date.now();
@@ -230,13 +262,13 @@ setInterval(() => {
     if (timedOut.length) throw Error(`${name}: ${timedOut.length} load(s) timed out: ${timedOut[0].timedOut}`);
     log(`bench: ${name}: dataRendered median ${summary.dataRendered?.median} ms p90 ${summary.dataRendered?.p90} ms`);
   };
-  const coldLoad = async (slug, expected, label, { viewport, cpu = throttle.cpu, initScript, timeoutMs } = {}) => {
+  const coldLoad = async (slug, expected, label, { viewport, cpu = throttle.cpu, initScript, timeoutMs, profileUntil } = {}) => {
     const fresh = await profile({ label, expected, ...(viewport ? { viewport } : {}) });
     if (initScript) await fresh.context.addInitScript(initScript);
     const page = await fresh.context.newPage();
     await throttlePage(page, { cpu });
     const load = await measureLoad({ profile: fresh, page, url: world.pages[slug].page_url, hostLog, ...(timeoutMs ? { timeoutMs } : {}),
-      ...(profileDir && !profiled.has(slug) ? { cpuProfile: join(profileDir, `${label}`) } : {}) });
+      ...(profileDir && !profiled.has(slug) ? { cpuProfile: join(profileDir, `${label}`), ...(profileUntil ? { profileUntil } : {}) } : {}) });
     profiled.add(slug);
     load.errors = fresh.errors;
     // The admitting owner tab's timeline during this load, rebased onto the new device's clock
@@ -252,6 +284,44 @@ setInterval(() => {
     return { fresh, page, load };
   };
 
+  /**
+   * The owner tab's checkpoint status of a page (`log.checkpointStatus`): per domain, its final
+   * facts (`tip`) and how many the device's newest checkpoint covers (`checkpointed`).
+   */
+  const checkpointStatus = slug => ownerTabs[slug].evaluate(async () => {
+    const extensions = window.__benchSession?.extensions;
+    return typeof extensions?.call === 'function' ? await extensions.call('log.checkpointStatus', []).catch(() => null) : null;
+  });
+  /**
+   * Wait (bounded) until all `count` seeded notes of a page are final and, when there are at least
+   * `publishEvery` of them, the owner published a checkpoint within one cadence step of them.
+   */
+  const awaitSettled = async (slug, count, limitMs = PAGE_CHECKPOINTS.minIntervalMs * 2 + 30_000) => {
+    const started = Date.now();
+    let status = null;
+    while (Date.now() - started < limitMs) {
+      status = await checkpointStatus(slug).catch(() => null);
+      const domains = (status ?? []).filter(domain => (domain.tip ?? 0) > 0);
+      const tip = domains.reduce((sum, domain) => sum + domain.tip, 0);
+      if (tip >= count && domains.every(domain => count < PAGE_CHECKPOINTS.publishEvery || domain.tip - domain.checkpointed < PAGE_CHECKPOINTS.publishEvery))
+        return { covered: true, waitMs: Date.now() - started, status };
+      await sleep(1_000);
+    }
+    return { covered: false, waitMs: Date.now() - started, status };
+  };
+  // Every scenario opens settled pages, as a page's readers usually meet it: the seeded notes are
+  // final and the owner published the checkpoint its cadence owes (a new device starts from it).
+  // Then record what the publications cost the service for each seeded page.
+  await runScenario('checkpoints', async () => {
+    const small = await awaitSettled('small', smallItems), large = await awaitSettled('large', items);
+    log(`bench: seeded pages ${small.covered && large.covered ? 'settled' : 'NOT settled'} after ${small.waitMs + large.waitMs} ms: ${JSON.stringify({ small: small.status, large: large.status })}`);
+    const hostItems = await hostLog.since(seedSeq);
+    result.checkpoints = { cadence: { ...PAGE_CHECKPOINTS }, settlement: { ...BENCH_PAGE_SETTLEMENT },
+      small: { ...small, ...checkpointPublicationCost(hostItems, world.pages.small.id) },
+      large: { ...large, ...checkpointPublicationCost(hostItems, world.pages.large.id) } };
+    log(`bench: checkpoint publications: small ${JSON.stringify(checkpointPublicationCost(hostItems, world.pages.small.id))}, large ${JSON.stringify(checkpointPublicationCost(hostItems, world.pages.large.id))}`);
+    if (!small.covered || !large.covered) throw Error(`seeded pages not settled with a checkpoint within ${PAGE_CHECKPOINTS.publishEvery} facts after ${small.waitMs + large.waitMs} ms`);
+  });
   let warm;
   if (scenarios.includes('cold')) await runScenario('cold', async () => {
     const loads = [];
@@ -268,15 +338,30 @@ setInterval(() => {
     warm = await coldLoad('small', smallItems, 'warm');
     if (scenarios.includes('warm')) {
       const loads = [];
+      // A retained reload is one after the first visit saved the release (the runtime registers the
+      // page's Service Worker 3 s after ready, then on idle). A faster cold visit must not move the
+      // first reload ahead of that and measure a network document instead.
+      const savedAtMs = await warm.page.evaluate(async limit => {
+        const started = performance.now();
+        while (performance.now() - started < limit) {
+          const registration = await navigator.serviceWorker?.getRegistration?.().catch(() => null);
+          if (registration?.active?.state === 'activated') return Math.round(performance.now());
+          await new Promise(resolve => setTimeout(resolve, 250));
+        }
+        return null;
+      }, 60_000);
+      log(`bench: warm profile's release saved offline at ${savedAtMs ?? 'never (60 s)'} ms`);
       for (let index = 0; index < runs; index++) {
         // A provisional view can be usable before the device has verified its history.
         // Start each retained reload after the preceding visit has caught up.
         await warm.page.locator('#count[data-sync="current"][data-current="true"]').waitFor({ state: 'attached', timeout: 120_000 });
         log(`bench: warm reload ${index + 1}/${runs}`);
         await sleep(500);
-        loads.push(await measureLoad({ profile: warm.fresh, page: warm.page, reload: true, hostLog }));
+        loads.push(await measureLoad({ profile: warm.fresh, page: warm.page, reload: true, hostLog,
+          ...(profileDir && index === 0 ? { cpuProfile: join(profileDir, 'warm-reload') } : {}) }));
       }
       loadScenario('warm', loads);
+      result.scenarios.warm.releaseSavedAtMs = savedAtMs;
     }
   });
 
@@ -352,8 +437,11 @@ setInterval(() => {
     result.setup.bulk = { firstBrowserCreateMs: created, ...seeded };
     log(`bench: large page seeded in ${seeded.seedMs} ms (${seeded.msPerOp} ms/op)`);
     await checkpoint();
-    // A long-lived page's owner has settled its writes before a new device arrives.
-    await sleep(5_000);
+    // A long-lived page's owner has settled its writes and published its checkpoint before a new device arrives.
+    const settledBulk = await awaitSettled('bulk', plan.totals.ops);
+    log(`bench: large page ${settledBulk.covered ? 'settled' : 'NOT settled'} after ${settledBulk.waitMs} ms: ${JSON.stringify(settledBulk.status)}`);
+    result.checkpoints = { ...result.checkpoints, bulk: { ...settledBulk, ...checkpointPublicationCost(await hostLog.since(seedSeq), bulk.id) } };
+    if (!settledBulk.covered) throw Error(`large page not settled with a checkpoint within ${PAGE_CHECKPOINTS.publishEvery} facts after ${settledBulk.waitMs} ms`);
     const timeoutMs = 300_000;
     /** After first data: wait until history is current, then record the background work. */
     const settle = async (page, load, profileValue) => {
@@ -384,10 +472,10 @@ setInterval(() => {
     const desktop = { width: 1280, height: 900 }, phone = { width: 390, height: 844 };
     let keep = null;
     for (const [name, viewport, cpu] of [['large', desktop, throttle.cpu], ['large-phone', phone, largePhoneCpu]]) {
-      const loads = [], reopens = [];
+      const loads = [], reopens = [], catchups = [];
       for (let index = 0; index < largeRuns; index++) {
         log(`bench: ${name} cold first visit ${index + 1}/${largeRuns} (cpu ${cpu}x)`);
-        const { fresh, page, load } = await coldLoad('bulk', plan.expectedNotes, `${name}-${index}`, { viewport, cpu, initScript: watchHistory, timeoutMs });
+        const { fresh, page, load } = await coldLoad('bulk', plan.expectedNotes, `${name}-${index}`, { viewport, cpu, initScript: watchHistory, timeoutMs, profileUntil: 'historyCurrent' });
         load.errors = fresh.errors;
         loads.push(await settle(page, load, fresh));
         const saved = await releaseSaved(page);
@@ -397,15 +485,43 @@ setInterval(() => {
         const reopen = await fresh.context.newPage();
         await throttlePage(reopen, { cpu });
         log(`bench: ${name} warm reopen ${index + 1}/${largeRuns}`);
-        const warmLoad = await measureLoad({ profile: fresh, page: reopen, url, hostLog, timeoutMs });
+        const warmLoad = await measureLoad({ profile: fresh, page: reopen, url, hostLog, timeoutMs,
+          ...(profileDir && index === 0 ? { cpuProfile: join(profileDir, `${name}-warm`), profileUntil: 'historyCurrent' } : {}) });
         reopens.push(await settle(reopen, warmLoad, fresh));
         await reopen.close();
+        // Catch-up after a gap: the owner writes while this device is away, then it reopens.
+        if (name === 'large' && largeGap > 0 && index === 0) {
+          log(`bench: large catch-up: the owner writes ${largeGap} notes while the device is away`);
+          const gapStarted = Date.now();
+          for (let from = 0; from < largeGap; from += 16) {
+            const refused = await ownerTabs.bulk.evaluate(async ({ from, count }) => {
+              const backend = window.tendril.application.backend, pending = [];
+              for (let j = 0; j < count; j++) pending.push(await backend.submit({ operationId: crypto.randomUUID(), updates: [{ topic: 'notes',
+                input: { command: 'putNote', arguments: { noteId: `gap-${from + j}`, text: `gap note ${from + j} ${'lorem ipsum dolor '.repeat(12)}` } } }] }));
+              const done = await Promise.all(pending.map(operation => operation.materialized()));
+              return done.filter(item => item.outcome !== 'accepted').length;
+            }, { from, count: Math.min(16, largeGap - from) });
+            if (refused) throw Error(`large catch-up: ${refused} writes rejected`);
+          }
+          await ownerTabs.bulk.waitForFunction(() => { try { return window.tendril.application.backend.status?.pendingOperations === 0; } catch { return false; } },
+            null, { timeout: 180_000, polling: 250 }).catch(() => log('bench: large catch-up: the owner still holds writes'));
+          await sleep(5_000);
+          const back = await fresh.context.newPage();
+          await throttlePage(back, { cpu });
+          log(`bench: large catch-up reopen (${largeGap} new notes)`);
+          const gapLoad = await measureLoad({ profile: fresh, page: back, url, hostLog, timeoutMs,
+            ...(profileDir ? { cpuProfile: join(profileDir, 'large-catchup'), profileUntil: 'historyCurrent' } : {}) });
+          catchups.push(await settle(back, gapLoad, fresh));
+          await back.close();
+          result.setup.largeGap = { ops: largeGap, writeMs: Date.now() - gapStarted };
+        }
         // The last desktop profile (admitted, release saved) makes the cold page-object visit.
         if (name === 'large' && index === largeRuns - 1 && !values['skip-cold-object']) keep = fresh;
         else { await fresh.context.close(); profiles.splice(profiles.indexOf(fresh), 1); }
       }
       loadScenario(name, loads);
       loadScenario(`${name}-warm`, reopens);
+      if (catchups.length) loadScenario(`${name}-catchup`, catchups);
       await checkpoint();
     }
 

@@ -8,10 +8,18 @@ import {
   createLogIdentity,
   generateEpochKey,
   groupEpoch,
+  notaryPolicy,
   type LogServiceApi,
+  type SettlementPolicy,
 } from '@chronolog/peer-session/log-service';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
+import { deliverCentralKeys, onlyWithdrewImportedGrants } from '../src/central-access';
+import { runPageAnchorDuty } from '../src/log-service';
 import { create, inDO, req, type Handle } from './helpers';
+// @ts-expect-error: a plain JS session module (no declarations)
+import { syncCentralAccess } from '../../session/log-central-access.mjs';
+
+const OWNERS_FAST: SettlementPolicy = { signers: { roles: ['owner', 'admin'] }, quorum: 'majority', slackMs: 300, intervalMs: 20 };
 
 const logBase = (h: Handle) => `${h.page_url.endsWith('/') ? h.page_url : `${h.page_url}/`}_tendril/log`;
 const client = (h: Handle): LogServiceApi => connectLogService(logBase(h), { fetch: (input, init) => req(input, init) });
@@ -25,23 +33,23 @@ const open = (genesis: any, identity: any, h: Handle) => LogApplicationSession.o
 });
 
 /** A private page log as the page Worker makes it: one key group, sign-ins attested by the page's service. */
-async function privatePage(h: Handle) {
-  const page = (await getJson(h, 'page')).body as { notaryPublicKeyHex: string };
+async function privatePage(h: Handle, settlement?: (page: { anchorKeyHex: string }) => SettlementPolicy) {
+  const page = (await getJson(h, 'page')).body as { issuerPublicKeyHex: string; anchorKeyHex: string };
   const owner = createLogIdentity({ accountId: h.account! });
   const group = bytesHex(crypto.getRandomValues(new Uint8Array(32)));
   const key = generateEpochKey();
   const genesis = await createLog(client(h), {
     creator: owner,
-    domains: [{ domain: 'page', label: group, isDefaultDomain: true, topics: ['notes'], order: 'arrival' }],
-    admissionPreset: 'attestedAdmission',
-    trustedIssuers: [page.notaryPublicKeyHex],
-    defaultSelfAdmitRole: 'writer',
+    domains: [{ domain: 'page', privacy: { content: { group } }, isDefaultDomain: true, topics: ['notes'] }],
+    trustedIssuers: [page.issuerPublicKeyHex],
+    grants: [{ subject: '@signed-in', role: 'writer', target: 'page' }],
     initialGroups: [groupEpoch(group, key)],
+    ...(settlement ? { finality: settlement(page) } : {}),
   });
   const app = await open(genesis, owner, h);
   app.session.setGroupKey(group, 1, key);
   await app.sync();
-  return { app, genesis, group, owner };
+  return { app, genesis, group, owner, key };
 }
 
 /** A new device of the owner's account: attested by the host, joined, its wrap key published. */
@@ -64,9 +72,9 @@ async function eventually<T>(read: () => Promise<T>, ok: (value: T) => boolean):
 }
 
 describe('central access (the host as a key courier on a private page log)', () => {
-  it('seals the page keys to a new device of the account once the owner admitted its keyring, and forgets them when removed', async () => {
+  it('seals the page keys to a new device of the account once the host made its admission final, and forgets them when removed', { timeout: 120_000 }, async () => {
     const h = await create();
-    const { app, genesis, group } = await privatePage(h);
+    const { app, genesis, group } = await privatePage(h, page => notaryPolicy(page.anchorKeyHex, { slackMs: 180_000, intervalMs: 5_000 }));
     const devices: LogApplicationSession[] = [];
     try {
       // The owner's device is offered the host's keyring and admits it as a key courier
@@ -74,25 +82,35 @@ describe('central access (the host as a key courier on a private page log)', () 
       expect(offer.keyring).toMatch(/^[0-9a-f]{3904}$/u);
       expect(JSON.stringify(await getJson(h, 'page'))).not.toMatch(/secret/u);
       expect((await getJson(h, 'central-access')).body).toMatchObject({ state: 'on', onLog: false });
-      await app.admitMember({ principalHex: offer.keyring, role: 'key-courier', accountId: 'keyring:central', wrapKeyHex: offer.wrapKey });
+      await syncCentralAccess(app, offer);
       expect((await getJson(h, 'central-access')).body).toMatchObject({ state: 'on', onLog: true, keyring: offer.keyring });
 
-      // With the owner's device gone, a new device of the account still gets the keys
-      await new Promise(resolve=>setTimeout(resolve,genesis.watermarkLagMs+1));
+      // With every owner device gone, the host's keyring seals the keys to a new device as soon as
+      // its admission is seen: nobody waits for finality
       await app.sync();
       await app.close();
       const device = await newDevice(h, genesis);
       devices.push(device);
-      const keyed = await eventually(async () => { await device.sync(); return device.session.getGroupKey(group, 1); }, key => key !== null);
+      const keyed = await eventually(async () => {
+        await inDO(h.id, t => deliverCentralKeys(t));
+        await device.sync();
+        return device.session.getGroupKey(group, 1);
+      }, k => k !== null);
       expect(keyed).not.toBeNull();
       expect(device.status.awaitingKeys).toBe(false);
+      // The admission is not final yet, and need not be
+      expect(device.finality('authority').finalThroughMs ?? 0).toBeLessThan(device.session.authority!.latestTimeMs);
 
       // Removing the keyring rotates the keys; the host forgets its secret and offers nothing more
       const owner = await open(genesis, createLogIdentity({ accountId: h.account! }), h);
       devices.push(owner);
       const attestation = (await getJson(h, 'attest', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deviceHex: owner.publicKeyHex }) })).body;
       await owner.join({ accountId: h.account!, attestation });
-      await eventually(async () => { await owner.sync(); return owner.session.getGroupKey(group, 1); }, key => key !== null);
+      await eventually(async () => {
+        await inDO(h.id, t => deliverCentralKeys(t));
+        await owner.sync();
+        return owner.session.getGroupKey(group, 1);
+      }, k => k !== null);
       await owner.removeMember(offer.keyring);
       const off = await eventually(async () => (await getJson(h, 'central-access')).body, s => s.state === 'off');
       expect(off).toMatchObject({ state: 'off', onLog: false, keyring: null });
@@ -114,24 +132,58 @@ describe('central access (the host as a key courier on a private page log)', () 
     }
   });
 
-  it('opens a private page open to anyone with its link: a device that joined with an open role gets the keys', async () => {
+  it('opens a private page open to anyone with its link with nobody online, the host anchoring its log', { timeout: 120_000 }, async () => {
     const h = await create();
-    const { app, genesis, group } = await privatePage(h);
+    const { app, genesis, group } = await privatePage(h, page => notaryPolicy(page.anchorKeyHex, { slackMs: 180_000, intervalMs: 5_000 }));
     const devices: LogApplicationSession[] = [];
     try {
       const offer = (await getJson(h, 'page')).body.centralAccess as { keyring: string; wrapKey: string };
-      await app.admitMember({ principalHex: offer.keyring, role: 'key-courier', accountId: 'keyring:central', wrapKeyHex: offer.wrapKey });
-      await app.setOpenRoles(['reader']);
-      await new Promise(resolve=>setTimeout(resolve,genesis.watermarkLagMs+1));
+      await syncCentralAccess(app, offer);
+      await app.setOpenRole('reader');
       await app.sync();
       await app.close();
-      // A throwaway key, no account: joins as a reader and reads with nobody online
+      // A throwaway key, no account: joins as a reader and reads with nobody online. The page
+      // object's alarm runs the host's anchoring duty; once the join is final the keyring seals the keys
       const visitor = await open(genesis, createLogIdentity(), h);
       devices.push(visitor);
-      await visitor.join({ openRole: 'reader' });
+      await visitor.join({ open: true });
       await visitor.sync();
-      const keyed = await eventually(async () => { await visitor.sync(); return visitor.session.getGroupKey(group, 1); }, key => key !== null);
+      const keyed = await eventually(async () => {
+        await inDO(h.id, t => deliverCentralKeys(t));
+        await visitor.sync();
+        return visitor.session.getGroupKey(group, 1);
+      }, k => k !== null);
       expect(keyed).not.toBeNull();
+      expect(visitor.finality('authority').policy?.keys).toEqual([(await getJson(h, 'page')).body.anchorKeyHex]);
+    } finally {
+      for (const d of devices) await d.close().catch(() => {});
+      await app.close().catch(() => {});
+    }
+  });
+
+  it('seals the keys to a new device on a page whose owners anchor its log, with no owner device online', { timeout: 120_000 }, async () => {
+    const h = await create();
+    expect((await getJson(h, 'finality', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ finality: 'owners' }) })).status).toBe(200);
+    const { app, genesis, group } = await privatePage(h, () => OWNERS_FAST);
+    const devices: LogApplicationSession[] = [];
+    try {
+      const offer = (await getJson(h, 'page')).body.centralAccess as { keyring: string; wrapKey: string };
+      await syncCentralAccess(app, offer);
+      await app.sync();
+      await app.close();
+      const device = await newDevice(h, genesis);
+      devices.push(device);
+      // The host signs no anchor here, and nothing is final without an owner device: the keys go out all the same
+      expect(await inDO(h.id, t => runPageAnchorDuty(t))).toBe(0);
+      const keyed = await eventually(async () => {
+        await inDO(h.id, t => deliverCentralKeys(t));
+        await device.sync();
+        return device.session.getGroupKey(group, 1);
+      }, k => k !== null);
+      expect(keyed).not.toBeNull();
+      const f = device.finality('authority');
+      expect(f.finalThroughMs ?? 0).toBeLessThan(device.session.authority!.latestTimeMs);
+      expect(f.waitingOn).toEqual([app.publicKeyHex]);
     } finally {
       for (const d of devices) await d.close().catch(() => {});
       await app.close().catch(() => {});
@@ -165,5 +217,26 @@ describe('central access (the host as a key courier on a private page log)', () 
       expect((await home('deleteLog', { method: 'POST', body: '[]' })).status).toBe(404);
       expect((await home('info', { method: 'POST', body: '[]' })).status).toBe(200);
     } finally { await app.close(); }
+  });
+
+  it('delivers no keys after a change that only took imported grants away, and after any other change does', () => {
+    const grant = (role: string) => ({ role, accountId: 'x' });
+    const regs = (grants: [string, ReturnType<typeof grant>][], extra: Record<string, unknown> = {}) => ({
+      revoked: new Set<string>(), wrapKeys: new Map([['k1', 'w1']]), groups: new Map([['g', { currentEpoch: 1 }]]),
+      imports: new Map([['roster', { sourceLogId: 's', viewName: 'roster', exporterHex: 'e', cutTimeMs: grants.length, root: `r${grants.length}`, grants: new Map(grants) }]]),
+      ...extra,
+    });
+    const before = regs([['account:a', grant('writer')], ['account:b', grant('writer')]]);
+    // A member left the roster: nobody new needs a key
+    expect(onlyWithdrewImportedGrants(before, regs([['account:a', grant('writer')]]))).toBe(true);
+    // ...even when one who held a group's keys left (the group is due a rotation, an owner's duty)
+    expect(onlyWithdrewImportedGrants({ ...before, staleGroups: new Set() }, regs([['account:a', grant('writer')]], { staleGroups: new Set(['g']) }))).toBe(true);
+    expect(onlyWithdrewImportedGrants({ ...before, staleGroups: new Set(['g']) }, regs([['account:a', grant('writer')]], { staleGroups: new Set() }))).toBe(false);
+    // Someone joined, or a grant changed: delivery runs
+    expect(onlyWithdrewImportedGrants(before, regs([['account:a', grant('writer')], ['account:b', grant('writer')], ['account:c', grant('writer')]]))).toBe(false);
+    expect(onlyWithdrewImportedGrants(before, regs([['account:a', grant('reader')]]))).toBe(false);
+    // Anything else changed with it: delivery runs
+    expect(onlyWithdrewImportedGrants(before, regs([['account:a', grant('writer')]], { wrapKeys: new Map([['k1', 'w1'], ['k2', 'w2']]) }))).toBe(false);
+    expect(onlyWithdrewImportedGrants(before, regs([['account:a', grant('writer')]], { groups: new Map([['g', { currentEpoch: 2 }]]) }))).toBe(false);
   });
 });

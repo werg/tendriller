@@ -6,8 +6,8 @@
 // `createRequire(import.meta.url)`) throws on the first SQL call. The server's vitest pool cannot
 // show this: its module runner gives every module a URL.
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile, writeFile } from 'node:fs/promises';
+import { tempDir } from './helpers/temp-dir.mjs';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { build } from 'esbuild';
@@ -18,6 +18,8 @@ import { packedEngineModules } from '../packed-engine-modules.mjs';
 const root = resolve(import.meta.dirname, '../..');
 
 const ENTRY = `
+// As the engine Worker does first: workerd compiles no wasm, so ML-DSA-65 is installed as a module.
+import './server/src/mldsa65.ts';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import { LogService, MemoryBytesStore, QuickJsSandbox, createBuiltinRuntime, createLogIdentity, createLogServiceHandler, machineProvider, sqliteProvider } from '@chronolog/peer-session/log-service';
@@ -64,10 +66,10 @@ export default {
       // As hosted sessions do: SQLite-CAS from the statically injected module, loaded on first use
       const builtins = createBuiltinRuntime({ providers: [sqliteProvider({ module: sqliteCasWasm }), machineProvider()], prefetch: false });
       const page = await openLogPage({
-        base: 'https://page.test/', store: new MemoryBytesStore(), fetch, webSocket: false, syncIntervalMs: 0,
+        base: 'https://page.test/', store: new MemoryBytesStore(), fetch, signals: false, syncIntervalMs: 0,
         imports: { 'app/inventory': REDUCER }, topics: { inventory: { module: 'app/inventory' } },
         builtins, sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm, builtins }),
-        pageInfo: async () => ({ logId, notaryPublicKeyHex: sequencer.publicKeyHex, accountId: 'acct:owner', role: 'owner' }),
+        pageInfo: async () => ({ logId, issuerPublicKeyHex: sequencer.publicKeyHex, anchorKeyHex: sequencer.publicKeyHex, finality: 'host', accountId: 'acct:owner', role: 'owner' }),
         attest: async deviceHex => service.issueJoinAttestation(logId, { deviceHex, accountId: 'acct:owner', issuedAtMs: Date.now() }),
         homeSeal: async () => null, inviteEmail: async () => null, stateDefinition: async () => {},
       });
@@ -103,11 +105,12 @@ export default {
 };
 `;
 
-test('a page-log SQL reducer session runs in workerd from the engine-style bundle', { timeout: 120_000 }, async t => {
-  const directory = await mkdtemp(join(tmpdir(), 'workerd-sql-'));
-  const entry = join(root, `.workerd-sql-entry-${process.pid}.mjs`), out = join(directory, 'out');
+/** Bundle `source` as the engine Worker is bundled and serve it from workerd. */
+async function serveInWorkerd(t, name, source) {
+  const directory = await tempDir(t, 'workerd-sql-');
+  const entry = join(root, `.workerd-${name}-entry-${process.pid}.mjs`), out = join(directory, 'out');
   // The entry sits in the repository so its bare imports resolve from this install.
-  await writeFile(entry, ENTRY);
+  await writeFile(entry, source);
   const wasm = new Set();
   try {
     await build({
@@ -121,10 +124,34 @@ test('a page-log SQL reducer session runs in workerd from the engine-style bundl
     await rm(entry, { force: true });
   }
   await writeFile(join(out, 'wasm-assets.json'), JSON.stringify([...wasm].sort()));
-  const host = new Miniflare({ ...convertV4MiniflareOptions({ workers: [{ name: 'workerd-sql', ...await packedEngineModules(out),
+  const host = new Miniflare({ ...convertV4MiniflareOptions({ workers: [{ name, ...await packedEngineModules(out),
     compatibilityDate: '2026-11-01', compatibilityFlags: ['nodejs_compat'] }] }),
   resourceTmpPath: join(directory, 'tmp'), enableDevRegistry: false, logRequests: false });
   t.after(() => host.dispose());
+  return { host, out };
+}
+
+const SIGN_ONLY = install => `
+${install ? "import './server/src/mldsa65.ts';" : ''}
+import { createLogIdentity } from '@chronolog/peer-session/log-service';
+export default {
+  fetch() {
+    try { return Response.json({ signer: typeof createLogIdentity({ accountId: 'page-sequencer' }) }); }
+    catch (error) { return Response.json({ error: String(error) }, { status: 500 }); }
+  },
+};
+`;
+
+test('workerd signs only after the Worker installs the ML-DSA-65 module', { timeout: 120_000 }, async t => {
+  const bare = await (await serveInWorkerd(t, 'mldsa-bare', SIGN_ONLY(false))).host.dispatchFetch('http://mldsa-bare/');
+  assert.equal(bare.status, 500);
+  assert.match((await bare.json()).error, /Wasm code generation disallowed/);
+  const installed = await (await serveInWorkerd(t, 'mldsa-installed', SIGN_ONLY(true))).host.dispatchFetch('http://mldsa-installed/');
+  assert.deepEqual({ status: installed.status, body: await installed.json() }, { status: 200, body: { signer: 'object' } });
+});
+
+test('a page-log SQL reducer session runs in workerd from the engine-style bundle', { timeout: 120_000 }, async t => {
+  const { host, out } = await serveInWorkerd(t, 'workerd-sql', ENTRY);
   const response = await host.dispatchFetch('http://workerd-sql/');
   const body = await response.json();
   // The conditions that broke it: workerd reports Node, and a bundled module has no URL.

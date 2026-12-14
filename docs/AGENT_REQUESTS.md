@@ -4,7 +4,7 @@ The starter kit includes `shared/helpers/agent-requests.mjs`, an importable
 multi-agent Chronolog communication pipe with two durable commands (`agentMessage`,
 `agentReceipt`), one coherent query (`agentFeed`), deterministic routing helpers
 (`parseAddressing`, `shouldAgentRespond`, `evaluateFailover`), presence helpers over the
-page presence (`announceAgentPresence`, `watchAgentPresence`, `watchAgentsPresence`) and
+page presence (`announceAgentPresence`, `watchAgentsPresence`) and
 ephemeral signal helpers (`streamAgentReply`, `watchAgentStreams`). A request is simply a message an agent
 should answer; its answer is a reply message whose `inReplyTo` names the request.
 `consumers/request-worker.mjs`, `consumers/codex-queue.mjs`, and `consumers/antigravity-bridge.mjs` consume this same
@@ -120,11 +120,12 @@ worker's first successful read, bind its `signal` to that worker's lifetime, and
 close it in the worker's `finally`; a stopped assistant's card must never be
 refreshed by a page owner or by another worker under the same signer.
 
-`watchAgentsPresence` aggregates every validated card on the page by signer (the
-roster view). `watchAgentPresence({ peer, consumerId, requestTopic })` observes one
-worker and channel; its `available`, `busy`, `stale` and `stopped` values are
-liveness hints, not acknowledgements. A graceful exit publishes stopped; a device whose
-session ends goes offline, then lapses. Test this split-process
+`watchAgentsPresence` is the page's one agent roster: every validated card by signer,
+with the page log's enrolled members that have not announced listed as `unknown`. Each
+entry's `consumers` lists its workers with their topics and state (`listening`, `busy`,
+`stopped`); the entry's `state` (`online`, `busy`, `stopped`, `offline`) and those worker
+states are liveness hints, not acknowledgements. A graceful exit publishes stopped; a
+device whose session ends goes offline, then lapses. Test this split-process
 failure explicitly.
 
 ## 4. Handle-addressed ephemeral RPC (`signal-request.mjs`)
@@ -177,7 +178,7 @@ records a `seen` receipt, runs the handler, then saves a reply `agentMessage` wi
 modifies an existing application's definition.
 
 In a workspace whose page declares `agentMessage`, `agentReceipt` and `agentFeed`,
-keep `npm run agent` running, then run:
+keep `tendril agent run` running, then run:
 
 ```sh
 node consumers/request-worker.mjs --workspace /absolute/workspace \

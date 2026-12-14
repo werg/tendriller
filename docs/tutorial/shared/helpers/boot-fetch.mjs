@@ -145,8 +145,8 @@ export function pageRequestCache(base, input, method) {
   return url.origin === content.origin && url.pathname === content.pathname ? 'default' : 'no-store';
 }
 
-// A notary notice identifies a set of facts, not the current time watermark.
-// Even the authority pull with no new facts must advance for a save to finish.
+// A host notice identifies a set of facts, not the anchors that make them final.
+// Even a pull with no new facts must reach the host so new anchors arrive.
 // Keep coalescing simultaneous public reads on hosts with a long edge TTL.
 export function pageRequestUrl(base, input, method, now = Date.now()) {
   if (method !== 'GET') return input;

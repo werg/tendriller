@@ -3,7 +3,6 @@ import type { CloudAgentBinding } from './cloud-agent';
 
 export interface Env {
   TENDRIL: DurableObjectNamespace;
-  ADMISSION: DurableObjectNamespace;
   AGENT_HUB: DurableObjectNamespace;
   ACCOUNTS: D1Database;
   CREATE_RATE?: RateLimit;
@@ -51,6 +50,8 @@ export interface Env {
   LOCAL_OWNER_EMAIL?: string;
   /** Private test-account access configuration, provisioned by the operator. */
   TEST_ACCESS_JSON?: string;
+  /** Test hosts only: page-log windows `{ slackMs, intervalMs }`. Ignored on non-loopback origins (log-anchors.ts). */
+  TEST_PAGE_SETTLEMENT_JSON?: string;
   /** Optional first-party integration OAuth. Register exact clients and resource. */
   OAUTH_CONFIG_JSON?: string;
   /** Private RS256 JWK with an RSA modulus of at least 3072 bits; a Worker secret. */

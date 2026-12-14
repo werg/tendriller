@@ -1,9 +1,6 @@
 {
   "format": "tendriller-perf-budgets/v1",
   "newCounterAllowance": 50,
-  "notes": {
-    "warm.mldsa65.verify": "Temporary deploy-1 re-baseline: 181 = CI's worst 123 x 1.35 + 15 (run 49210707460). The vendored Chronolog verifies every log-signal frame the relay replays (120 s window) before dropping expired or not-for-me ones, so the count grows with each reload. Over 5 warm reloads: a constant 45 per load (enc-fact-outer 10, fact 17, notary-receipt 17, join-attestation 1) plus log-signal 16, 34, 57, 87, 122. Chronolog main filters before verifying: 7-11 in total on the same bench. Deploy 2 tightens this to about 30."
-  },
   "scenarios": {
     "cold": {
       "times": {
@@ -69,7 +66,7 @@
         "cbor.encode": 3824,
         "kernel.materialize": 59,
         "mldsa65.memo": 120,
-        "mldsa65.verify": 181,
+        "mldsa65.verify": 90,
         "reducer.metered.attestedAdmission.calls": 56,
         "reducer.metered.attestedAdmission.fuel": 185,
         "session.open.listed": 122,
@@ -161,6 +158,422 @@
         "vm.reduce": 119,
         "vm.verify": 53
       }
+    },
+    "large": {
+      "optional": true,
+      "fixture": {
+        "ops": 2000,
+        "notes": 1200,
+        "deletes": 20,
+        "largeRecords": 0,
+        "largeRecordBytes": [
+          2000,
+          2000
+        ],
+        "maxNoteBytes": 2000,
+        "stateBytes": 2097152,
+        "seed": 1,
+        "runs": 2,
+        "phoneCpu": 4,
+        "expectedNotes": 1180
+      },
+      "timeRule": {
+        "factor": 1.2,
+        "floorMs": 1000
+      },
+      "times": {
+        "tendrilReady": 3827,
+        "dataRendered": 33863,
+        "usable": 33863,
+        "historyCurrent": 3757
+      },
+      "memory": {
+        "jsHeapUsedMiB": 43,
+        "hostRssMiB": 702
+      },
+      "counters": {
+        "cbor.decode": 3172,
+        "cbor.encode": 5711,
+        "mldsa65.keygen": 22,
+        "mldsa65.memo": 17,
+        "mldsa65.memo:chronolog/fact/v1": 17,
+        "mldsa65.sign": 36,
+        "mldsa65.sign:chronolog/boot-auth/v3": 18,
+        "mldsa65.sign:chronolog/fact/v1": 17,
+        "mldsa65.sign:chronolog/host-request/v3": 24,
+        "mldsa65.verify": 169,
+        "mldsa65.verify:chronolog/anchor/v1": 138,
+        "mldsa65.verify:chronolog/fact/v1": 24,
+        "mldsa65.verify:chronolog/join-attestation/v4": 17,
+        "sha256Sync": 4901,
+        "mldsa65.sign:chronolog/log-signal/v1": 24,
+        "mldsa65.verify:chronolog/log-checkpoint/v1": 17,
+        "mldsa65.verify:chronolog/log-signal/v1": 22,
+        "session.live-fold.refolded": 15,
+        "signal.sign:chronolog:presence": 18,
+        "signal.sign:rtc": 21,
+        "signal.verify:chronolog:presence": 17,
+        "signal.verify:rtc": 21
+      }
+    },
+    "large-warm": {
+      "optional": true,
+      "fixture": {
+        "ops": 2000,
+        "notes": 1200,
+        "deletes": 20,
+        "largeRecords": 0,
+        "largeRecordBytes": [
+          2000,
+          2000
+        ],
+        "maxNoteBytes": 2000,
+        "stateBytes": 2097152,
+        "seed": 1,
+        "runs": 2,
+        "phoneCpu": 4,
+        "expectedNotes": 1180
+      },
+      "timeRule": {
+        "factor": 1.2,
+        "floorMs": 1000
+      },
+      "times": {
+        "tendrilReady": 30648,
+        "dataRendered": 30648,
+        "usable": 30648
+      },
+      "memory": {
+        "jsHeapUsedMiB": 44,
+        "hostRssMiB": 727
+      },
+      "counters": {
+        "cbor.decode": 406,
+        "cbor.encode": 878,
+        "mldsa65.keygen": 18,
+        "mldsa65.sign": 20,
+        "mldsa65.sign:chronolog/boot-auth/v3": 17,
+        "mldsa65.sign:chronolog/host-request/v3": 17,
+        "mldsa65.sign:chronolog/log-signal/v1": 17,
+        "mldsa65.verify": 17,
+        "mldsa65.verify:chronolog/join-attestation/v4": 17,
+        "session.live-fold.refolded": 15,
+        "sha256Sync": 458,
+        "signal.sign:chronolog:presence": 17
+      }
+    },
+    "large-phone": {
+      "optional": true,
+      "fixture": {
+        "ops": 2000,
+        "notes": 1200,
+        "deletes": 20,
+        "largeRecords": 0,
+        "largeRecordBytes": [
+          2000,
+          2000
+        ],
+        "maxNoteBytes": 2000,
+        "stateBytes": 2097152,
+        "seed": 1,
+        "runs": 2,
+        "phoneCpu": 4,
+        "expectedNotes": 1180
+      },
+      "timeRule": {
+        "factor": 1.2,
+        "floorMs": 1000
+      },
+      "times": {
+        "tendrilReady": 3494,
+        "dataRendered": 32470,
+        "usable": 32470,
+        "historyCurrent": 3424
+      },
+      "memory": {
+        "jsHeapUsedMiB": 44,
+        "hostRssMiB": 720
+      },
+      "counters": {
+        "cbor.decode": 3179,
+        "cbor.encode": 5430,
+        "mldsa65.keygen": 24,
+        "mldsa65.memo": 17,
+        "mldsa65.memo:chronolog/fact/v1": 17,
+        "mldsa65.sign": 28,
+        "mldsa65.sign:chronolog/boot-auth/v3": 18,
+        "mldsa65.sign:chronolog/fact/v1": 17,
+        "mldsa65.sign:chronolog/host-request/v3": 24,
+        "mldsa65.verify": 169,
+        "mldsa65.verify:chronolog/anchor/v1": 138,
+        "mldsa65.verify:chronolog/fact/v1": 26,
+        "mldsa65.verify:chronolog/join-attestation/v4": 18,
+        "mldsa65.verify:chronolog/log-checkpoint/v1": 17,
+        "mldsa65.verify:chronolog/log-signal/v1": 32,
+        "session.live-fold.refolded": 15,
+        "sha256Sync": 4631,
+        "signal.verify:chronolog:presence": 29,
+        "signal.verify:dev/telemetry": 18
+      }
+    },
+    "large-phone-warm": {
+      "optional": true,
+      "fixture": {
+        "ops": 2000,
+        "notes": 1200,
+        "deletes": 20,
+        "largeRecords": 0,
+        "largeRecordBytes": [
+          2000,
+          2000
+        ],
+        "maxNoteBytes": 2000,
+        "stateBytes": 2097152,
+        "seed": 1,
+        "runs": 2,
+        "phoneCpu": 4,
+        "expectedNotes": 1180
+      },
+      "timeRule": {
+        "factor": 1.2,
+        "floorMs": 1000
+      },
+      "times": {
+        "tendrilReady": 32430,
+        "dataRendered": 32430,
+        "usable": 32430
+      },
+      "memory": {
+        "jsHeapUsedMiB": 45,
+        "hostRssMiB": 733
+      },
+      "counters": {
+        "cbor.decode": 591,
+        "cbor.encode": 1271,
+        "mldsa65.keygen": 20,
+        "mldsa65.sign": 20,
+        "mldsa65.sign:chronolog/boot-auth/v3": 17,
+        "mldsa65.sign:chronolog/host-request/v3": 17,
+        "mldsa65.sign:chronolog/log-signal/v1": 17,
+        "mldsa65.verify": 29,
+        "mldsa65.verify:chronolog/join-attestation/v4": 18,
+        "session.live-fold.refolded": 15,
+        "sha256Sync": 666,
+        "signal.sign:chronolog:presence": 17,
+        "mldsa65.verify:chronolog/log-signal/v1": 26,
+        "signal.verify:chronolog:presence": 21,
+        "signal.verify:rtc": 21
+      }
     }
+  },
+  "pinnedCounters": {
+    "//": "Ceilings no baseline rewrite changes (gate.mjs): an absent counter is 0. warm: a reload of the unchanged 10-note page restores its fold (fs/<domain>) and its verified facts, so it runs no reducer, refolds nothing and checks no fact signature. fresh-large: a new device on the 200-note page starts from the owner's checkpoint (PAGE_CHECKPOINTS: publishEvery 32, minIntervalMs 60 s, the bench page settled) and folds and checks only the tail after it: at most one cadence step of facts, plus the page's own membership facts. large, large-phone (the 2,000-op page's first visit) and large-warm, large-phone-warm (its warm reopen) likewise.",
+    "warm": {
+      "vm.reduce": 0,
+      "vm.image.restore": 0,
+      "session.live-fold.refolded": 0,
+      "mldsa65.verify:chronolog/fact/v1": 0,
+      "mldsa65.verify:chronolog/enc-fact-outer/v1": 0
+    },
+    "fresh-large": {
+      "vm.reduce": 40,
+      "vm.image.restore": 40,
+      "session.live-fold.refolded": 40,
+      "mldsa65.verify:chronolog/enc-fact-outer/v1": 40,
+      "mldsa65.verify:chronolog/fact/v1": 50,
+      "mldsa65.verify:chronolog/log-checkpoint/v1": 2
+    },
+    "large": {
+      "vm.reduce": 40,
+      "vm.image.restore": 40,
+      "session.live-fold.refolded": 40,
+      "mldsa65.verify:chronolog/enc-fact-outer/v1": 40,
+      "mldsa65.verify:chronolog/fact/v1": 50,
+      "mldsa65.verify:chronolog/log-checkpoint/v1": 2
+    },
+    "large-phone": {
+      "vm.reduce": 40,
+      "vm.image.restore": 40,
+      "session.live-fold.refolded": 40,
+      "mldsa65.verify:chronolog/enc-fact-outer/v1": 40,
+      "mldsa65.verify:chronolog/fact/v1": 50,
+      "mldsa65.verify:chronolog/log-checkpoint/v1": 2
+    },
+    "large-warm": {
+      "vm.reduce": 0,
+      "vm.image.restore": 0,
+      "session.live-fold.refolded": 0,
+      "mldsa65.verify:chronolog/fact/v1": 0,
+      "mldsa65.verify:chronolog/enc-fact-outer/v1": 0
+    },
+    "large-phone-warm": {
+      "vm.reduce": 0,
+      "vm.image.restore": 0,
+      "session.live-fold.refolded": 0,
+      "mldsa65.verify:chronolog/fact/v1": 0,
+      "mldsa65.verify:chronolog/enc-fact-outer/v1": 0
+    }
+  },
+  "checkpoints": {
+    "//": "Checkpoint publication cost per seeded page (bench `checkpoints`, gate.mjs): publications [floor, ceiling], putContent + publishCheckpoint requests and request bytes per publication. Measured 2026-12-14 (local, 2 runs): small (10 notes) 0 publications (below publishEvery); large (200 notes of 5-16 KB) 1 publication, 2 requests, 1,390,482 bytes (the whole state: a bundle is the domain's state and every content node it references, not a delta). bulk (the large-page scenarios' 2,000 ops, 2 MiB of notes): 1-2 publications, 5 requests and 10,509,264 bytes for the full one (plus a 255,712-byte one early in the seeding).",
+    "small": {
+      "publications": [
+        0,
+        0
+      ]
+    },
+    "large": {
+      "publications": [
+        1,
+        3
+      ],
+      "requestsPerPublication": 4,
+      "bytesPerPublication": 1900000
+    },
+    "bulk": {
+      "publications": [
+        1,
+        8
+      ],
+      "requestsPerPublication": 8,
+      "bytesPerPublication": 14200000
+    }
+  },
+  "finalityWaits": {
+    "note": "Every .finalized( call in shipped code (scripts/bench/finality-guard.mjs). opt-in: the flow asked for finality; debt: a normal flow waiting for finality, a list that may only shrink.",
+    "maxDebt": 0,
+    "sites": {
+      "contract/serverless.mjs: else if (wait === 'finalized') await handle.finalized({signal, timeoutMs});": {
+        "kind": "opt-in",
+        "why": "the caller asked for wait: \"finalized\""
+      },
+      "docs/tutorial/templates/desktop/shared-gui.mjs: if (operation && !closed) await operation.finalized().then(final => settledHeld(copy, final));": {
+        "kind": "opt-in",
+        "why": "background (void): after a reload, re-attaches the settlement listener of an unsettled shared save so its device copy is dropped or offered back in Resume; the window opens and shows the save at once"
+      },
+      "docs/tutorial/templates/desktop/shared-points.mjs: if (onSettled) void Promise.resolve().then(() => op.finalized()).then(onSettled, () => {});": {
+        "kind": "opt-in",
+        "why": "background (void) and opt-in by onSettled: the save returns on materialized(); only a caller keeping a device copy listens for settlement"
+      },
+      "docs/tutorial/shared/ui/finality.mjs: const final = await op.finalized({ signal });": {
+        "kind": "opt-in",
+        "why": "opt-in: confirmTransaction, the documented finality hook for a genuine transaction (payment, unique claim); pages show materialized()"
+      },
+      "docs/tutorial/shared/helpers/proc-operation.mjs: void Promise.resolve().then(() => ref.finalized()).then(() => recheck(task.id), () => {});": {
+        "kind": "opt-in",
+        "why": "background (void): follows a reported provisional process input until final and re-reports it if the log revised its outcome (revised: true); nothing waits on it"
+      }
+    }
+  },
+  "mesh": {
+    "measuredOn": {
+      "gitHead": "b03d1ad7fe0f1dee4353bf452341d4211284ad6e",
+      "noLinks": false,
+      "loadAverageAtStart": [
+        6.2,
+        9.3,
+        8.4
+      ]
+    },
+    "sizes": {
+      "2": {
+        "counts": {
+          "formation.membersShort": 0,
+          "write.missed": 0,
+          "signal.missed": 0,
+          "presence.missed": 0,
+          "write.hostRequestsPerWrite": 10.5,
+          "writeLinksOnly.missed": 0,
+          "idle.requestsPerMemberMinute": 2,
+          "idle.socketsPerMember": 3,
+          "idle.usdPerPageMonth": 0.0388,
+          "active.requestsPerMemberMinute": 10.5,
+          "active.usdPerPageMonth": 2.3667
+        },
+        "times": {
+          "formation.allExpectedLinksMs": 19702,
+          "join.firstLinkMs.median": 32857,
+          "write.remoteMs.p90": 1283,
+          "writeLinksOnly.remoteMs.p90": 1218,
+          "signal.ms.median": 1028,
+          "presence.ms.median": 1032
+        }
+      },
+      "6": {
+        "counts": {
+          "formation.membersShort": 0,
+          "write.missed": 0,
+          "signal.missed": 0,
+          "presence.missed": 0,
+          "write.hostRequestsPerWrite": 20.1,
+          "writeLinksOnly.missed": 0,
+          "idle.requestsPerMemberMinute": 2,
+          "idle.socketsPerMember": 3,
+          "idle.usdPerPageMonth": 0.1167,
+          "active.requestsPerMemberMinute": 22.5,
+          "active.usdPerPageMonth": 7.9272
+        },
+        "times": {
+          "formation.allExpectedLinksMs": 44162,
+          "join.firstLinkMs.median": 53217,
+          "write.remoteMs.p90": 1439,
+          "writeLinksOnly.remoteMs.p90": 1673,
+          "signal.ms.median": 1033,
+          "presence.ms.median": 1043
+        }
+      },
+      "12": {
+        "counts": {
+          "formation.membersShort": 0,
+          "write.missed": 0,
+          "signal.missed": 0,
+          "presence.missed": 0,
+          "write.hostRequestsPerWrite": 28.5,
+          "writeLinksOnly.missed": 0,
+          "idle.requestsPerMemberMinute": 2,
+          "idle.socketsPerMember": 3.12,
+          "idle.usdPerPageMonth": 0.2333,
+          "active.requestsPerMemberMinute": 38.69,
+          "active.usdPerPageMonth": 12.329
+        },
+        "times": {
+          "formation.allExpectedLinksMs": 15144,
+          "join.firstLinkMs.median": 168000,
+          "write.remoteMs.p90": 1988,
+          "writeLinksOnly.remoteMs.p90": 1878,
+          "signal.ms.median": 1050,
+          "presence.ms.median": 1072
+        }
+      }
+    },
+    "note": "Counts from mesh-int-cost (integration b03d1ad7 dist, chronolog 771ba027, push-counting cost model e3758a6d, load 6-16), each the looser of that run and mesh-int (load 12-55); links-only entries from mesh-int. Counts are enforced; times only with --enforce-times. USD is modelled with Track R prices (active cost is mostly Durable Object duration)."
+  },
+  "desktop": {
+    "measuredOn": {
+      "gitHead": "b03d1ad7fe0f1dee4353bf452341d4211284ad6e",
+      "loadAverageAtStart": [
+        5.9,
+        9.6,
+        9.1
+      ]
+    },
+    "counts": {
+      "failedSamples": 0,
+      "local echo.hostRequests": 4,
+      "shared echo.hostRequests": 8,
+      "shared shell window.hostRequests": 3,
+      "shared app window.hostRequests": 11,
+      "warm reload.hostRequests": 182
+    },
+    "times": {
+      "cold load.desktop.interactive": 1201,
+      "sign in to shared.canWrite": 5889,
+      "local echo.roundTripMs": 1030,
+      "shared echo.roundTripMs": 1181,
+      "shared app window.ms": 1496,
+      "shared echo seen by peer.visibleMs": 1295,
+      "warm reload.desktop.session-ready": 14397
+    },
+    "note": "Written from desktop-int (integration b03d1ad7 dist, 3 devices, 5 commands each, load 5-10). Counts are medians at 1.5x and always enforced; times only with --enforce-times. A private shell echo should cost 0 host requests; its 2 (p90 12) are mesh rendezvous (sendSignal), see docs/PERFORMANCE_FINDINGS.md finding 8."
   }
 }

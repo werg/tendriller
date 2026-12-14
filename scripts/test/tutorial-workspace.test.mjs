@@ -22,7 +22,7 @@ async function kit(t) {
   const directory = await mkdtemp(join(tmpdir(), 'kit-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   await cp(join(root, 'docs/tutorial'), directory, { recursive: true, filter: src => !/(?:^|[/\\])shared(?:[/\\]|$)/u.test(src.slice(join(root, 'docs/tutorial').length)) });
-  for (const [scope, name, source] of [['@tendriller', 'core', 'dist/sdk'], ['@chronolog', 'peer-session', 'node_modules/@chronolog/peer-session'], ['@chronolog', 'authority', 'node_modules/@chronolog/authority'], ['@chronolog', 'pack', 'node_modules/@chronolog/pack'], ['@jitl', 'quickjs-ng-wasmfile-release-sync', 'node_modules/@jitl/quickjs-ng-wasmfile-release-sync']]) {
+  for (const [scope, name, source] of [['@tendriller', 'core', 'dist/sdk'], ['@chronolog', 'peer-session', 'node_modules/@chronolog/peer-session'], ['@chronolog', 'pack', 'node_modules/@chronolog/pack'], ['@jitl', 'quickjs-ng-wasmfile-release-sync', 'node_modules/@jitl/quickjs-ng-wasmfile-release-sync']]) {
     await mkdir(join(directory, 'node_modules', scope), { recursive: true });
     await symlink(join(root, source), join(directory, 'node_modules', scope, name));
   }
@@ -53,7 +53,7 @@ async function pageContext(directory, slug, { signal, requests = [] } = {}) {
     async request(path, options) {
       requests.push({ path, ...options });
       // The page has no log yet: its owner's first browser creates it
-      if (path === '/log/page') return { logId: null, notaryPublicKeyHex: 'ab'.repeat(1952), accountId: null, role: null, mayCreate: true };
+      if (path === '/log/page') return { logId: null, issuerPublicKeyHex: 'ab'.repeat(1952), anchorKeyHex: 'ab'.repeat(1952), finality: 'host', accountId: null, role: null, mayCreate: true };
       return { proposed: 'd'.repeat(64), reviewUrl: 'https://service.test/review', approved: false, applicationId: '74'.repeat(32) };
     },
     socket() { const socket = new EventTarget(); socket.readyState = 1; socket.close = () => { socket.readyState = 3; socket.dispatchEvent(Object.assign(new Event('close'), { code: 1000 })); }; queueMicrotask(() => socket.dispatchEvent(new Event('open'))); return socket; },

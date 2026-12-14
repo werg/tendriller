@@ -8,7 +8,7 @@ import {
 } from '../../docs/tutorial/shared/helpers/proposals.mjs';
 import {
   listUnresolvedConflicts,
-  resolveConflictEntry,
+  resolveConflictEntry, confirmTransaction,
 } from '../../docs/tutorial/shared/ui/finality.mjs';
 import { pageClient, pageLogHost } from './page-log-fixture.mjs';
 
@@ -101,4 +101,26 @@ test('Human + Agent Data PRs (proposals.mjs) and the conflict inbox (ui/finality
   const resolved = await resolveConflictEntry(sAdmin, { sqlTopic: 'db', opId: conflicts[0].opId, resolution: 'kept-50' });
   assert.equal(resolved.ok, true);
   assert.equal((await listUnresolvedConflicts(sAdmin, 'db')).length, 0);
+});
+
+test('confirmTransaction shows the local outcome at once and resolves with the final one', async () => {
+  const op = outcome => {
+    let release;
+    const final = new Promise(resolve => { release = resolve; });
+    return { op: { materialized: async () => ({ outcome: 'accepted' }), finalized: () => final }, release: () => release({ outcome }) };
+  };
+  // Won: pending shown before anything is final, then confirmed
+  const won = op('accepted');
+  const pending = [];
+  const confirming = confirmTransaction(won.op, { onPending: local => pending.push(local.outcome) });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(pending, ['accepted']);
+  won.release();
+  assert.equal((await confirming).confirmed, true);
+  // Lost: accepted here, but an earlier claim won in the final order
+  const lost = op('rejected');
+  const losing = confirmTransaction(lost.op);
+  lost.release();
+  const result = await losing;
+  assert.deepEqual([result.local.outcome, result.final.outcome, result.confirmed], ['accepted', 'rejected', false]);
 });

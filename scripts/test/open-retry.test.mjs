@@ -91,3 +91,21 @@ test('opening waits for a Worker that keeps answering past timeoutMs, and fails 
   assert.deepEqual(worker.posted, ['boot', 'retire'], 'the silent Worker was retired, after one boot');
   assert.ok(progress.length >= 10, `each heartbeat reported progress (${progress.length})`);
 });
+
+test('a tab without WebRTC tells its Worker so (`rtc: false`): the page session then opens no peer mesh', async () => {
+  const boots = async options => {
+    const worker = slowWorker({ beatMs: 20, aliveMs: 0 });
+    const sent = [];
+    const post = worker.postMessage;
+    worker.postMessage = message => { if (message?.type === 'boot') sent.push(message); post(message); };
+    await openBrowserOwner({ workerUrl: 'https://page.example/worker.mjs', profileId: 'p', applicationId: 'a'.repeat(64), retry: false,
+      timeoutMs: 100, runtime: { takeWorker: () => worker }, configuration: { applicationId: 'a'.repeat(64) }, ...options }).catch(() => {});
+    worker.stop?.();
+    return sent.map(message => message.configuration);
+  };
+  // Node has no RTCPeerConnection: a tab like that
+  assert.equal(typeof globalThis.RTCPeerConnection, 'undefined');
+  assert.deepEqual(await boots({}), [{ applicationId: 'a'.repeat(64), rtc: false }]);
+  // A tab that can connect peers hands its configuration over unchanged
+  assert.deepEqual(await boots({ createPeerConnection: () => ({}) }), [{ applicationId: 'a'.repeat(64) }]);
+});

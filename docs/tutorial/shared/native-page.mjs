@@ -46,9 +46,9 @@ function agentPageRoutes(context) {
     homeSeal: async body => body === undefined ? (await host.request('/log/home-seal')).seal ?? null : host.request('/log/home-seal', { method: 'PUT', body }),
     // The Home log whose list the page follows (`homeLogId` in log/page): a managing agent sets
     // following up itself, so the page follows Home before the owner's browser opens it
-    homeSource: connectLogService(`${host.base}/log/home`, { fetch: (input, init) => host.fetch(input, init), webSocket: false }),
+    homeSource: connectLogService(`${host.base}/log/home`, { fetch: (input, init) => host.fetch(input, init), signals: false }),
     // The team's roster log a team's page follows (`rosterLogId` in log/page), set up the same way
-    rosterSource: connectLogService(`${host.base}/log/roster`, { fetch: (input, init) => host.fetch(input, init), webSocket: false }),
+    rosterSource: connectLogService(`${host.base}/log/roster`, { fetch: (input, init) => host.fetch(input, init), signals: false }),
     async openLog(param) {
       const response = await host.fetch(`${host.base}/log/openLog`, {
         method: 'POST', headers: { 'content-type': 'application/json' }, body: encodeLogWire([param]),
@@ -107,7 +107,7 @@ const agentBuiltins = () => (nativeBuiltins ??= createBuiltinRuntime({ providers
 let nativeRunLane = null;
 const agentRunLane = () => (nativeRunLane ??= createNodeWasiRunLane({ workerUrl: new URL(import.meta.resolve('@chronolog/peer-session/reducer-worker')) }));
 
-export async function openNativePage(context, { definition, imports, topics, privateLog, groups, derive, builders, compute, checkpoints = { publishEvery: 64 } } = {}) {
+export async function openNativePage(context, { definition, imports, topics, privateLog, groups, derive, builders, compute, settlement, checkpoints = { publishEvery: 64 }, observations = null } = {}) {
   context.signal?.throwIfAborted();
   const store = await NativeBytesStore.open(context.devicePath ?? join(context.page.directory, 'log.sqlite'));
   let opened;
@@ -126,6 +126,7 @@ export async function openNativePage(context, { definition, imports, topics, pri
       ...(groups ? { groups } : {}),
       identity,
       ...(privateLog === undefined ? {} : { privateLog }),
+      ...(settlement ? { settlement } : {}),
       builtins: agentBuiltins(), runLane: agentRunLane(), builders, compute, checkpoints,
       jetRegistry: compute === 'audit' ? null : await nativeJets(),
       // `'submitters'` when submitters run and attest their own machine commands (see `pageDerive`)
@@ -148,7 +149,9 @@ export async function openNativePage(context, { definition, imports, topics, pri
   const stopRoles = watchAccountRoles(app, opened.refreshRoles, {
     onError: error => context.report({ admission: 'roles_failed', code: error?.code ?? 'roles_failed' }),
   });
-  const owned = pageOwnerExtensions(app, { definition, onJoined: opened.bindTopics, inviteEmail: opened.inviteEmail });
+  // The pinned sequence verifier ships with Chronolog's package (the session checks its hash)
+  const verifier = async () => new Uint8Array(await (await import('node:fs/promises')).readFile(new URL(import.meta.resolve('@chronolog/peer-session/sequence-verifier.wasm'))));
+  const owned = pageOwnerExtensions(app, { definition, onJoined: opened.bindTopics, inviteEmail: opened.inviteEmail, observations, store, verifier });
   const forks = forkExtensions(app), releases = privateReleaseExtensions(app), branches = branchExtensions(app);
   const extensions = { ...owned, methods: { ...owned.methods, ...forks.methods, ...releases.methods, ...branches.methods }, access: { ...owned.access, ...forks.access, ...releases.access, ...branches.access } };
   // Report each device (or passkey) that joins while the agent runs; it seals them the page keys
@@ -200,6 +203,9 @@ export async function openNativePage(context, { definition, imports, topics, pri
       stopNotices?.();
       rtc.close();
       links.close();
+      await owned.close?.().catch(() => {});
+      // The open's housekeeping (roles, Home, central access) lands before the agent lets go
+      await opened.background;
       try { await app.close(); } finally { await store.close?.(); }
     })(),
   };

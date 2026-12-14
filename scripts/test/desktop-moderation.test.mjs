@@ -10,7 +10,8 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { bindPageTopics, pageLogDomains } from '../../session/log-page.mjs';
 import { withdrawSince } from '../../session/log-admission.mjs';
-import { createBuiltinRuntime, createLog, createLogIdentity, LogApplicationSession, LogService, machineProvider, sqliteProvider } from '@chronolog/peer-session/log-service';
+import { createBuiltinRuntime, createLog, createLogIdentity, LogApplicationSession, LogService, machineProvider, notaryPolicy, sqliteProvider } from '@chronolog/peer-session/log-service';
+import { setGrant } from '../../session/log-grants.mjs';
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
 import { imports, topics } from '../../docs/tutorial/templates/desktop/domain.mjs';
 
@@ -174,13 +175,18 @@ test('wm moderation guards: every mutation fails its designated assertion', asyn
 // The same rules on a real page log: the fold refuses on every replica alike, trusting and
 // executing, warm and cold, and a ban is the log's own authority fact.
 const update = (topic, command, args) => ({ topic, command, input: { command, arguments: args } });
-const settle = async (app, ...updates) => (await app.submit({ domain: 'os', updates })).finalized();
+// The writer's own fold of the write (nothing waits for finality), then the others' facts
+const settle = async (app, ...updates) => { const op = await app.submit({ domain: 'os', updates }); const done = await op.materialized(); await app.sync(); return done; };
+/** Visitors write in the OS domain without joining: a `writer` grant to `@anyone` on `domain:os`. */
+const openOsToGuests = app => setGrant(app, '@anyone', 'writer', 'domain:os');
 const TRUST = { mode: 'trust', threshold: 1, trustedSigners: '*' };
 
 async function fixture(t) {
-  const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
+  const hostIdentity = createLogIdentity();
+  const host = new LogService({ identity: hostIdentity, store: new MemoryBytesStore() });
   const identity = createLogIdentity();
-  const genesis = await createLog(host, { creator: identity, watermarkLagMs: 10, domains: pageLogDomains({ topics: { ...topics, 'os/desktop': { domain: 'os' }, procs: { domain: 'os' } }, privateLog: false }) });
+  // Anchored by its host, as a page log is by default, with windows short enough for a test
+  const genesis = await createLog(host, { creator: identity, finality: notaryPolicy(hostIdentity.publicKeyHex, { slackMs: 3_000, intervalMs: 20 }), domains: pageLogDomains({ topics: { ...topics, 'os/desktop': { domain: 'os' }, procs: { domain: 'os' } }, privateLog: false }) });
   async function open(who = createLogIdentity(), store = new MemoryBytesStore(), policy = { mode: 'execute' }) {
     const app = await LogApplicationSession.open({ host, genesis, identity: who, store, syncIntervalMs: 0, prefetch: false, derive: { policy, attest: true },
       builtins: createBuiltinRuntime({ providers: [sqliteProvider(), machineProvider()] }) });
@@ -190,7 +196,7 @@ async function fixture(t) {
   }
   const owner = await open(identity);
   await bindPageTopics(owner, { cas: owner.cas, topics, imports });
-  await owner.setGuestWrites({ who: 'anyone', topics: null });
+  await openOsToGuests(owner);
   await owner.sync();
   return { owner, open };
 }
@@ -299,12 +305,14 @@ async function undoScenario(t, withdrawSince) {
 test('undo since a time withdraws only what a guest did after it, on every replica, and lists what others built on it; a guest cannot undo',
   t => undoScenario(t, withdrawSince));
 
-// A copy of session/log-admission.mjs with one guard changed, importing its neighbours from where they are
+// A copy of session/log-admission.mjs with one guard changed, importing its neighbours and packages from where they are
 async function mutatedAdmission(t, fragment, replacement) {
   const dir = new URL('../../session/', import.meta.url);
   const source = readFileSync(new URL('log-admission.mjs', dir), 'utf8');
   assert.equal(source.split(fragment).length - 1, 1, `the fragment ${fragment} matches exactly once`);
-  const copy = source.replace(fragment, replacement).replace(/from '(\.\.?\/[^']+)'/gu, (_, rel) => `from '${new URL(rel, dir).href}'`);
+  const copy = source.replace(fragment, replacement).replace(/from '(\.\.?\/[^']+)'/gu, (_, rel) => `from '${new URL(rel, dir).href}'`)
+    // and its packages from this checkout's node_modules (the copy lives outside it)
+    .replace(/from '(@chronolog\/[^']+)'/gu, (_, name) => `from '${import.meta.resolve(name)}'`);
   const folder = mkdtempSync(join(tmpdir(), 'moderation-mutant-'));
   t.after(() => rmSync(folder, { recursive: true, force: true }));
   const file = join(folder, 'log-admission.mjs');
@@ -313,10 +321,10 @@ async function mutatedAdmission(t, fragment, replacement) {
 }
 
 const UNDO_MUTATIONS = [
-  ['.filter(c => (c.authorTimeMs ?? 0) >= sinceMs && c.withdrawn !== true)', '.filter(c => c.withdrawn !== true)', 'only the guest\'s facts since the time are withdrawn'],
+  ["const start = { authorTimeMs: sinceMs - 1, factId: 'f'.repeat(64) };", 'const start = undefined;', 'only the guest\'s facts since the time are withdrawn'],
   ['(account !== null ? c.credentialAccount === account : c.authorHex === subject)', '(account !== null ? c.credentialAccount === account : true)', 'only the guest\'s facts since the time are withdrawn'],
   ['others.has(c.factId) && !accepted(c)', 'false', 'a fact built on them is listed as refused'],
-  ['(c.authorTimeMs ?? 0) >= sinceMs && c.withdrawn !== true', '(c.authorTimeMs ?? 0) >= sinceMs', 'nothing already withdrawn is withdrawn again'],
+  ['out.filter(c => c.withdrawn !== true)', 'out', 'nothing already withdrawn is withdrawn again'],
   ['if (!WITHDRAW_SUBJECT.test(subject) || ', 'if (', 'a subject is a key or an account'],
 ];
 

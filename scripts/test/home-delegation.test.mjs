@@ -8,9 +8,13 @@
 // drops loses its roles with no device online.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { LogService, LogSession, MemoryBytesStore, connectLogService, createLog, createLogIdentity, createLogServiceHandler, createBuiltinRuntime, defaultJoinRoleOf, effectiveRole } from '@chronolog/peer-session/log-service';
+import { LogService, LogSession, MemoryBytesStore, connectLogService, createLog, createLogIdentity, createLogServiceHandler, createBuiltinRuntime } from '@chronolog/peer-session/log-service';
+import { deviceSubjectOf, membersOf, pageRoleOf } from '@chronolog/peer-session';
+import { accountRoleOf, accountSubject, grantsTo, registersOf, signedInRoleOf } from '../../session/log-grants.mjs';
 import { bytesToHex } from '@chronolog/peer-session';
-import { openLogPage } from '../../session/log-page.mjs';
+import { openLogPage as openPageLog } from '../../session/log-page.mjs';
+// These tests follow Home as each open keeps the page in step: wait for that housekeeping
+const openLogPage = async options => { const opened = await openPageLog(options); await opened.background; return opened; };
 import { admissionExtensions } from '../../session/log-admission.mjs';
 import { homeExtensions, homePageRoutes } from '../../session/log-home.mjs';
 import { homeFollowing } from '../../session/log-home-delegation.mjs';
@@ -36,7 +40,7 @@ function host({ owner = 'acct:owner', home = null, team = false } = {}) {
   const offer = () => (central ? { keyring: central.publicKeyHex, wrapKey: bytesToHex(central.wrapPublicKey) } : null);
   const self = {
     service,
-    notaryPublicKeyHex: identity.publicKeyHex,
+    issuerPublicKeyHex: identity.publicKeyHex, anchorKeyHex: identity.publicKeyHex, finality: 'host',
     get logId() { return logId; },
     get central() { return central; },
     get homeSeal() { return homeSeal.seal; },
@@ -46,7 +50,7 @@ function host({ owner = 'acct:owner', home = null, team = false } = {}) {
       const url = new URL(input instanceof URL ? input.href : typeof input === 'string' ? input : input.url);
       const request = new Request(url, init);
       if (url.pathname === '/_tendril/log/page') {
-        return Response.json({ logId, notaryPublicKeyHex: identity.publicKeyHex, accountId: account, role: account === owner ? 'owner' : account ? 'guest' : null,
+        return Response.json({ logId, issuerPublicKeyHex: identity.publicKeyHex, anchorKeyHex: identity.publicKeyHex, finality: 'host', accountId: account, role: account === owner ? 'owner' : account ? 'guest' : null,
           ...(account === owner ? { centralAccess: offer(), homeInbox, ...(home ? { homeLogId: home.logId } : {}), ...(rosterOf() ? { rosterLogId: rosterOf() } : {}) } : {}) });
       }
       if (url.pathname === '/_tendril/log/home-seal') return homeSeal.respond(request);
@@ -75,7 +79,7 @@ function host({ owner = 'acct:owner', home = null, team = false } = {}) {
     /** As server/src/team-roster.ts does whenever the team's roster changes: publish the roster log's next cut. */
     async publishRoster(members) {
       if (rosterLogId === null) {
-        rosterLogId = (await createLog(service, { creator: rosterKeyring, domains: [{ domain: 'roster', label: 'public', isDefaultDomain: true, topics: ['roster'], order: 'arrival' }], defaultSelfAdmitRole: 'reader' })).logId;
+        rosterLogId = (await createLog(service, { creator: rosterKeyring, domains: [{ domain: 'roster', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['roster'] }], grants: [{ subject: '@signed-in', role: 'reader', target: 'page' }] })).logId;
       }
       const ROLE = { owner: 'admin', admin: 'admin', member: 'writer' };
       const grants = members.filter(([, role]) => ROLE[role]).map(([accountId, role]) => ({ accountId, role: ROLE[role] }));
@@ -83,7 +87,7 @@ function host({ owner = 'acct:owner', home = null, team = false } = {}) {
       await session.bootFromHost();
       return session.publishDelegationView(grants, { viewName: 'roster', domain: 'roster' });
     },
-    role: async publicKey => effectiveRole(await service.authorityRegisters(logId), await service.genesisOf(logId), publicKey),
+    role: async publicKey => pageRoleOf(await service.genesisOf(logId), await service.authorityRegisters(logId), publicKey),
   };
   return self;
 }
@@ -116,23 +120,22 @@ test('a linked page follows Home\'s list: listed accounts join with Home\'s role
       if (sub === 'access') {
         const regs = await pageHost.service.authorityRegisters(pageHost.logId);
         const genesis = await pageHost.service.genesisOf(pageHost.logId);
-        const keys = new Set([...regs.roles.keys(), ...regs.settledJoins.keys(), ...(regs.delegatedJoins?.keys() ?? [])]);
-        const members = [...keys].filter(pk => !regs.revoked.has(pk) && effectiveRole(regs, genesis, pk) !== null)
-          .map(publicKey => ({ publicKey, role: effectiveRole(regs, genesis, publicKey), accountId: regs.accounts.get(publicKey) ?? regs.settledJoins.get(publicKey) ?? null }));
+        const members = [...membersOf(genesis, regs)].filter(pk => pageRoleOf(genesis, regs, pk) !== null)
+          .map(publicKey => ({ publicKey, role: pageRoleOf(genesis, regs, publicKey), accountId: regs.accounts.get(publicKey) ?? regs.settledJoins.get(publicKey) ?? null }));
         const d = regs.delegations?.get('home'), imp = regs.imports.get('home');
         // As server/src/log-service.ts pageAccessSummary: a request's role (null: nothing names it) and whether Home lists it
         const requests = [...regs.joinRequests].map(([publicKey, r]) => ({ publicKey, accountId: r.accountId ?? null,
           ...(d && imp?.grants?.has(`account:${r.accountId}`) ? { throughHome: true } : {}),
-          role: r.role ?? regs.accountRoles.get(r.accountId) ?? defaultJoinRoleOf(regs, genesis) }));
-        return Response.json({ logId: pageHost.logId, admissionMode: regs.admissionMode, members, requests, homeLinked: true, defaultJoinRole: defaultJoinRoleOf(regs, genesis),
-          homeDelegation: d && imp ? { sourceLogId: imp.sourceLogId, maxRole: d.maxRole, cutTimeMs: imp.cutTimeMs, grants: imp.grants?.size ?? 0 } : null });
+          role: r.role ?? accountRoleOf(regs, r.accountId) ?? signedInRoleOf(regs) }));
+        return Response.json({ logId: pageHost.logId, admissionMode: regs.admissionMode, members, requests, homeLinked: true, defaultJoinRole: signedInRoleOf(regs),
+          homeDelegation: d && imp ? { sourceLogId: imp.sourceLogId, maxRole: d.max, cutTimeMs: imp.cutTimeMs, grants: imp.grants?.size ?? 0 } : null });
       }
       return pageHost.handler(new Request(new URL(`/_tendril/log/${sub}`, PAGE), { method: init.method, headers: init.headers, body: init.body }));
     }) }).methods;
 
   // Home lists two more people: an administrator and a writer (each holds a Home device)
   for (const [accountId, role] of [['acct:partner', 'admin'], ['acct:friend', 'writer']]) {
-    assert.equal((await homeDevice.app.session.submitAuthority([{ relation: 'account_role', accountId, role }])).ok, true);
+    assert.equal((await homeDevice.app.session.submitAuthority([{ relation: 'grant', subject: accountSubject(accountId), role, target: 'page' }])).ok, true);
   }
   const partnerHome = await openHome('acct:partner');
   const friendHome = await openHome('acct:friend');
@@ -149,10 +152,10 @@ test('a linked page follows Home\'s list: listed accounts join with Home\'s role
   pageHost.putCentral();
   const openPage = (account, store = new MemoryBytesStore()) => openLogPage({ base: PAGE, store, imports, topics, builtins, syncIntervalMs: 0, fetch: pageHost.fetchAs(account) });
   const laptop = await openPage('acct:owner');
-  assert.deepEqual(laptop.app.delegations().map(d => [d.alias, d.maxRole, d.sourceLogId, d.grants.length]), [['home', 'admin', homeDevice.app.logId, 3]]);
+  assert.deepEqual(laptop.app.delegations().map(d => [d.alias, d.max, d.sourceLogId, d.grants.length]), [['home', 'admin', homeDevice.app.logId, 3]]);
   assert.equal(homeFollowing(laptop.app).following, true);
   // Home's list decides: a signed-in account the page names no other way gets no role
-  assert.equal(laptop.app.defaultJoinRole, null);
+  assert.equal(signedInRoleOf(registersOf(laptop.app)), null);
   assert.deepEqual((await homeMethods['homePages.access'](PAGE_ID)).followsHome, { sourceLogId: homeDevice.app.logId, maxRole: 'admin', cutTimeMs: laptop.app.delegations()[0].cutTimeMs, grants: 3, homeCutTimeMs: status.cutTimeMs, current: true });
 
   // The partner's page device joins and holds the role Home gives it (above the page's default)
@@ -202,7 +205,7 @@ test('a linked page follows Home\'s list: listed accounts join with Home\'s role
   const again = await openPage('acct:owner');
   assert.equal(homeFollowing(again.app).following, false);
   // Off, the page's own default join role is back (the partner Home dropped stays out)
-  assert.equal(again.app.defaultJoinRole, 'writer');
+  assert.equal(signedInRoleOf(registersOf(again.app)), 'writer');
   assert.equal(await pageHost.role(partnerPage.app.publicKeyHex), null);
   const guest = await openPage('acct:guest');
   assert.equal(await pageHost.role(guest.app.publicKeyHex), 'writer');
@@ -211,7 +214,7 @@ test('a linked page follows Home\'s list: listed accounts join with Home\'s role
   // Following again takes nobody's access away: the guest keeps its role as the page's own grant
   assert.equal(await pageHost.role(guest.app.publicKeyHex), 'writer');
   await again.app.sync();
-  assert.equal(again.app.defaultJoinRole, null);
+  assert.equal(signedInRoleOf(registersOf(again.app)), null);
   for (const s of [guest, again]) await s.app.close();
   for (const s of [partnerHome, friendHome, homeDevice]) await s.app.close();
 });
@@ -224,7 +227,7 @@ test('a paranoid page follows Home\'s list through its members, with no host mov
     definition: home.definition, builtins, syncIntervalMs: 0, fetch: homeHost.fetchAs(account) });
   const homeDevice = await openHome('acct:owner');
   const homeMethods = homeExtensions(homeDevice.app, { identity: homeDevice.identity, backup: async () => ({}) }).methods;
-  assert.equal((await homeDevice.app.session.submitAuthority([{ relation: 'account_role', accountId: 'acct:friend', role: 'writer' }])).ok, true);
+  assert.equal((await homeDevice.app.session.submitAuthority([{ relation: 'grant', subject: accountSubject('acct:friend'), role: 'writer', target: 'page' }])).ok, true);
   const friendHome = await openHome('acct:friend');
   await homeDevice.app.sync();
   await homeMethods['homeDelegation.publish']();
@@ -249,7 +252,8 @@ test('a paranoid page follows Home\'s list through its members, with no host mov
   // Approved with no role chosen, a listed account's device inherits: its role follows Home's list
   await admission['admission.approve'](friendPage.app.publicKeyHex);
   assert.equal(await pageHost.role(friendPage.app.publicKeyHex), 'writer');
-  assert.equal((await pageHost.service.authorityRegisters(pageHost.logId)).roles.has(friendPage.app.publicKeyHex), false);
+  // No grant of its own: it holds what its account is given
+  assert.deepEqual(grantsTo(await pageHost.service.authorityRegisters(pageHost.logId), deviceSubjectOf(friendPage.app.publicKeyHex)), []);
 
   // Home drops the friend; no host moves a paranoid page: the owner's next open does
   await homeMethods['admission.removeHomeDevice'](friendHome.app.publicKeyHex);
@@ -280,8 +284,8 @@ test('an organization Home and its team pages follow the host\'s roster log: a m
     definition: home.definition, builtins, syncIntervalMs: 0, fetch: homeHost.fetchAs(account) });
   const homeDevice = await openHome('acct:steward');
   // Home's own log follows the roster (the host names it in log/page), up to administrator
-  assert.deepEqual(homeDevice.app.delegations().map(d => [d.alias, d.maxRole, d.sourceLogId]), [['roster', 'admin', homeHost.rosterLogId]]);
-  assert.equal(homeDevice.app.defaultJoinRole, null);
+  assert.deepEqual(homeDevice.app.delegations().map(d => [d.alias, d.max, d.sourceLogId]), [['roster', 'admin', homeHost.rosterLogId]]);
+  assert.equal(signedInRoleOf(registersOf(homeDevice.app)), null);
   const homeMethods = homeExtensions(homeDevice.app, { identity: homeDevice.identity, backup: async () => ({}) }).methods;
   // Home's sheet lists the roster's members, device or not; Home's own view lists only what Home's
   // own log decides (its steward): pages follow the roster themselves
@@ -304,10 +308,10 @@ test('an organization Home and its team pages follow the host\'s roster log: a m
   const openPage = (account, store = new MemoryBytesStore()) => openLogPage({ base: PAGE, store, imports, topics, builtins, syncIntervalMs: 0, fetch: pageHost.fetchAs(account) });
   const creatorStore = new MemoryBytesStore();
   const creator = await openPage('acct:lead', creatorStore);
-  assert.deepEqual(creator.app.delegations().map(d => [d.alias, d.maxRole, d.sourceLogId]).sort(),
+  assert.deepEqual(creator.app.delegations().map(d => [d.alias, d.max, d.sourceLogId]).sort(),
     [['home', 'admin', homeDevice.app.logId], ['roster', 'admin', homeHost.rosterLogId]]);
   assert.equal(homeFollowing(creator.app).roster.rosterLogId, homeHost.rosterLogId);
-  assert.equal(creator.app.defaultJoinRole, null);
+  assert.equal(signedInRoleOf(registersOf(creator.app)), null);
   // Roster members sign in on the team page for the first time and hold the roster's role at once
   const coowner = await openPage('acct:coowner');
   assert.equal(await pageHost.role(coowner.app.publicKeyHex), 'admin');
@@ -355,7 +359,7 @@ test('a Personal Home follows no roster: it lists its own people, and an account
   const homeDevice = await openLogPage({ base: HOME, store: new MemoryBytesStore(), imports: home.imports, topics: home.topics, groups: home.groups,
     definition: home.definition, builtins, syncIntervalMs: 0, fetch: homeHost.fetchAs('acct:owner') });
   const homeMethods = homeExtensions(homeDevice.app, { identity: homeDevice.identity, backup: async () => ({}) }).methods;
-  assert.equal((await homeDevice.app.session.submitAuthority([{ relation: 'account_role', accountId: 'acct:friend', role: 'writer' }])).ok, true);
+  assert.equal((await homeDevice.app.session.submitAuthority([{ relation: 'grant', subject: accountSubject('acct:friend'), role: 'writer', target: 'page' }])).ok, true);
   assert.deepEqual(homeDevice.app.delegations(), []);
   assert.equal(homeRoster(homeDevice.app).rosterLogId, undefined);
   await homeMethods['homeDelegation.publish']();
@@ -371,7 +375,7 @@ test('a page an agent opens follows Home before the owner\'s browser opens it', 
     definition: home.definition, builtins, syncIntervalMs: 0, fetch: homeHost.fetchAs(account) });
   const homeDevice = await openHome('acct:owner');
   const homeMethods = homeExtensions(homeDevice.app, { identity: homeDevice.identity, backup: async () => ({}) }).methods;
-  assert.equal((await homeDevice.app.session.submitAuthority([{ relation: 'account_role', accountId: 'acct:friend', role: 'writer' }])).ok, true);
+  assert.equal((await homeDevice.app.session.submitAuthority([{ relation: 'grant', subject: accountSubject('acct:friend'), role: 'writer', target: 'page' }])).ok, true);
   const friendHome = await openHome('acct:friend');
   await homeDevice.app.sync();
   await homeMethods['homeDelegation.publish']();
@@ -382,12 +386,12 @@ test('a page an agent opens follows Home before the owner\'s browser opens it', 
   const agentFetch = pageHost.fetchAs('agent:a1');
   const agent = await openLogPage({ base: PAGE, store: new MemoryBytesStore(), imports, topics, builtins, syncIntervalMs: 0, fetch: agentFetch,
     identity: createLogIdentity({ accountId: 'agent:a1' }),
-    pageInfo: async () => ({ logId: pageHost.logId, notaryPublicKeyHex: pageHost.notaryPublicKeyHex, accountId: 'agent:a1', role: 'agent',
+    pageInfo: async () => ({ logId: pageHost.logId, issuerPublicKeyHex: pageHost.issuerPublicKeyHex, anchorKeyHex: pageHost.anchorKeyHex, finality: 'host', accountId: 'agent:a1', role: 'agent',
       mayCreate: pageHost.logId === null, owner: 'acct:owner', agents: [{ accountId: 'agent:a1', role: 'admin' }], homeLogId: homeDevice.app.logId }),
-    homeSource: connectLogService(new URL('_tendril/log', HOME).href, { fetch: homeHost.fetchAs('agent:a1'), webSocket: false }) });
+    homeSource: connectLogService(new URL('_tendril/log', HOME).href, { fetch: homeHost.fetchAs('agent:a1'), signals: false }) });
   assert.equal(agent.created, true);
   assert.equal(homeFollowing(agent.app).following, true);
-  assert.equal(agent.app.defaultJoinRole, null);
+  assert.equal(signedInRoleOf(registersOf(agent.app)), null);
   // Home's people hold their roles at once; others ask
   const openPage = account => openLogPage({ base: PAGE, store: new MemoryBytesStore(), imports, topics, builtins, syncIntervalMs: 0, fetch: pageHost.fetchAs(account) });
   const friend = await openPage('acct:friend');

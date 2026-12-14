@@ -145,6 +145,25 @@ test('standalone zero-dependency bootstrapper probes, extracts nondestructively,
   ], { encoding: 'utf8' }), error => error.status === 3);
 });
 
+test('the bootstrapper (the npm kit route) refuses a Node older than 24 before touching the project', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'tendriller-boot-node-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const preload = join(dir, 'node22.mjs'), projectDir = join(dir, 'project'), kitPath = join(dir, 'kit.tgz');
+  writeFileSync(preload, "Object.defineProperty(process, 'versions', { value: { ...process.versions, node: '22.15.0' } });\n");
+  const bytes = packTarGz([{ path: 'README.md', bytes: 'starter' }]);
+  writeFileSync(kitPath, bytes);
+  const bootstrap = join(root, 'scripts/tendriller-bootstrap.mjs');
+  let failure;
+  try { execFileSync(process.execPath, ['--import', preload, bootstrap, '--archive-file', kitPath, '--expected-sha256', sha256(bytes), '--project', projectDir], { encoding: 'utf8', stdio: 'pipe' }); }
+  catch (error) { failure = error; }
+  assert.equal(failure?.status, 2, 'exit 2: a capability is missing and another route is viable');
+  const out = JSON.parse(failure.stdout);
+  assert.equal(out.error.code, 'node_unsupported');
+  assert.match(out.error.message, /Node 24 or newer; this is Node 22\.15\.0/);
+  assert.ok(out.error.viableRoutes.includes('standalone-tendril-binary'));
+  assert.equal(existsSync(projectDir), false, 'nothing was extracted');
+});
+
 test('cross-platform IPC naming and exclusive SQLite owner fence', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'tendriller-ipc-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -169,7 +188,7 @@ test('connectOrStartNativeSession supports bounded zero-IPC mode and concurrent 
   const { connectPageOwner } = await import('../../session/native.mjs');
   const host = new log.LogService({ identity: log.createLogIdentity(), store: new log.MemoryBytesStore() });
   const identity = log.createLogIdentity();
-  const genesis = await log.createLog(host, { creator: identity, domains: [{ domain: 'values', label: 'public', isDefaultDomain: true, topics: ['values'], order: 'arrival' }] });
+  const genesis = await log.createLog(host, { creator: identity, domains: [{ domain: 'values', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['values'] }] });
   const setupStore = new log.MemoryBytesStore();
   const cas = new log.ContentAddressedStore({ store: setupStore });
   const setup = new log.LogSession({ logId: genesis.logId, identity, host, domains: genesis.domains, modules: { cas, sandbox: new log.QuickJsSandbox() } });
@@ -216,7 +235,7 @@ test('connectOrStartNativeSession supports bounded zero-IPC mode and concurrent 
   assert.equal([first.startedSupervisor, second.startedSupervisor].filter(Boolean).length, 1);
   assert.equal(first.session.identity.publicKey,second.session.identity.publicKey);
   const operation=await first.session.command('add',{a:42},{operationId:'my-verbatim-op-42'});
-  assert.equal(operation.stored,true);await operation.finalized();
+  assert.equal(operation.stored,true);assert.equal((await operation.materialized()).outcome,'accepted');
   assert.equal((await operation.inspect()).operationId,'my-verbatim-op-42');
   assert.equal((await second.session.query('list',null)).value.count,1);
   assert.equal(opened,2,'one explicit bounded owner plus exactly one shared retained owner');

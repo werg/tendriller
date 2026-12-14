@@ -11,7 +11,7 @@ export async function runObservationReceiver({
   onOpened = () => {},
   onClosed = () => {},
 }) {
-  if (typeof attach !== 'function') throw Error('Supply the page attachment; start npm run agent first.');
+  if (typeof attach !== 'function') throw Error('Supply the page attachment; start tendril agent run first.');
   const attached = await attach({ signal });
   onOpened();
   let receiver;

@@ -4,12 +4,16 @@ import { SEQUENCE_VERIFIER_SHA256, casRef, putBlobDag, putPackageDag } from '@ch
 import { zkVerifierLoader } from '@chronolog/wasm-os/zk-verifier';
 import sequenceVerifierUrl from '@chronolog/peer-session/sequence-verifier.wasm';
 import { definition, imports, topics } from './domain.mjs';
+import { osSettlement } from '@tendriller/kit/helpers/os-settlement';
 
 servePageWorker({
   definition,
   imports,
   topics,
   derive: 'submitters',
+  // A page that runs Chronolog OS: its host anchors the log (2-minute window), unless the page keeps
+  // its host out (owners); nothing in the desktop waits for finality either way
+  settlement: osSettlement,
   localSandbox: true,
   // The desktop binds SQL and machine tools even in rooms that never run them.
   prefetch: false,

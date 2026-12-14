@@ -1,5 +1,6 @@
 import { openBrowserOwner } from '@tendriller/core/browser-owner';
-import { createApplicationBackend, createLiveView, createViewStore } from '@chronolog/peer-session';
+import { createLiveView, createViewStore } from '@chronolog/peer-session';
+import { createApplicationBackend } from '@chronolog/peer-session/browser';
 import { browserProfileId } from '../../shared/helpers/browser-profile.mjs';
 import { createOwnerConnection } from '../../shared/connection.mjs';
 import { mountConnectionView } from '../../shared/connect-view.mjs';

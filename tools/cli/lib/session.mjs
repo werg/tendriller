@@ -5,7 +5,8 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { diagnosePageSession } from '@tendriller/core/diagnostics';
-import { logGroupPolicy, normalizeSelector } from '@tendriller/core/log-groups';
+import { normalizeSelector } from '@tendriller/core/log-groups';
+import { readHistoryEvents } from '@tendriller/core/history-events';
 import { describeQueries, defaultQueryInput } from './page-export.mjs';
 
 function invocationFailure(error, signal) {
@@ -195,8 +196,9 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
     return observe(operation, options, signal);
   }
   if (command === 'events') {
-    // The log's settled commands, from a cursor
-    return session.history({ ...(options.cursor === undefined ? {} : { cursor: options.cursor }),
+    // Commands as they happen: final ones, then the provisional ones as folded here. The cursor
+    // remembers what was delivered, so a revision or a refusal comes as an event (contract/history-events.mjs)
+    return readHistoryEvents(session, { ...(options.cursor === undefined ? {} : { cursor: options.cursor }),
       ...(options.topics === undefined ? {} : { topics: jsonInput(options.topics, 'topic array JSON') }),
       ...(options.limit === undefined ? {} : { limit: Number(options.limit) }) });
   }
@@ -365,7 +367,7 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
     // Recovery with trusted contacts (session/log-recovery.mjs, the page owner's `recovery.*`)
     if (sub === 'recovery-status') return ownerCall(session, 'recovery.status');
     if (sub === 'recovery-setup') {
-      return ownerCall(session, 'recovery.setup', jsonInput(args[1], 'recovery-setup JSON ({ guardians: [{ publicKey, wrapKey, label? }], threshold?, delayMs?, role? })'));
+      return ownerCall(session, 'recovery.setup', jsonInput(args[1], 'recovery-setup JSON ({ guardians: [{ publicKey, wrapKey, label? }], threshold?, delayMs? })'));
     }
     if (sub === 'recovery-clear') return ownerCall(session, 'recovery.clear');
     if (sub === 'recovery-request') return ownerCall(session, 'recovery.request', args[1] ? { label: args[1] } : {});
@@ -386,18 +388,11 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
     if (sub === 'get') return find(required(args[1], 'a group label or id'));
     if (sub === 'of') return ownerCall(session, 'groups.visibility', required(args[1], 'a topic'));
     if (sub === 'add-member' || sub === 'remove-member') {
-      // One member selector (owner, agents, role:X, account:<id>, pk:<key fingerprint>) more or less in the group's policy
+      // One member selector (owner, agents, role:X, account:<id>, pk:<principal id>) more or less in the group's grants
       const g = await find(required(args[1], 'a group label or id'));
       if (g.id === 'default') throw Error('The page\'s own group is every member\'s; change membership with admission set-member|remove-member.');
-      const one = logGroupPolicy({ members: [normalizeSelector(required(args[2], 'a member: owner, agents, role:admin|writer|reader, account:<id> or pk:<key fingerprint>'))] });
-      const next = { ...(g.policy ?? {}) };
-      for (const [key, value] of Object.entries(one)) {
-        if (key === 'owners') { if (sub === 'add-member') next.owners = true; else delete next.owners; continue; }
-        const set = new Set(next[key] ?? []);
-        for (const v of value) sub === 'add-member' ? set.add(v) : set.delete(v);
-        if (set.size) next[key] = [...set].sort(); else delete next[key];
-      }
-      await ownerCall(session, 'groups.setPolicy', g.group, next);
+      const selector = normalizeSelector(required(args[2], 'a member: owner, agents, role:admin|writer|reader, account:<id> or pk:<principal id>'));
+      await ownerCall(session, 'groups.member', g.group, selector, { remove: sub === 'remove-member' });
       return find(g.group);
     }
     throw Error('Use groups list|status|get <label>|of <topic>|add-member <label> <member>|remove-member <label> <member>');
@@ -492,12 +487,13 @@ export async function watchSession(owned, emit, { signal, events = false, cursor
     for await (const change of initialAndChanges(session, signal)) {
       signal?.throwIfAborted();
       if (!events) { await emitDelivered(change); continue; }
-      // The log's settled history only grows: read it on from the cursor after each change
+      // After each change, the commands as they happen from the cursor: new ones at once, provisional
+      // or final, and a revised or refused one again (contract/history-events.mjs)
       try {
         for (;;) {
           signal?.throwIfAborted();
-          const batch = await session.history({ ...(lastCursor === null ? {} : { cursor: lastCursor }),
-            ...(topics === undefined ? {} : { topics }), ...(limit === undefined ? {} : { limit }) });
+          const batch = await readHistoryEvents(session, { ...(lastCursor === null ? {} : { cursor: lastCursor }),
+            ...(topics === undefined ? {} : { topics }), ...(limit === undefined ? {} : { limit }), ...(signal ? { signal } : {}) });
           if (batch.commands.length > 0) await emitDelivered({ kind: 'snapshot', revision: session.revision, events: batch.commands, cursor: batch.next, hasMore: batch.more });
           if (!batch.more) break;
         }

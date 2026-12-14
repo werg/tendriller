@@ -37,7 +37,7 @@ const definition = defineApplication({
 async function page(t) {
   const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
   const owner = createLogIdentity();
-  const genesis = await createLog(host, { creator: owner, watermarkLagMs: 20, domains: [{ domain: 'notes', label: 'public', isDefaultDomain: true, topics: ['notes', 'counter'], order: 'arrival' }] });
+  const genesis = await createLog(host, { creator: owner, finality: { signers: { roles: ['owner', 'admin'] }, slackMs: 3_000, intervalMs: 20 }, domains: [{ domain: 'notes', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['notes', 'counter'] }] });
   const store = new MemoryBytesStore();
   const cas = new ContentAddressedStore({ store });
   const setup = new LogSession({ logId: genesis.logId, identity: owner, host, domains: genesis.domains, modules: { cas, sandbox: new QuickJsSandbox() } });
@@ -92,7 +92,7 @@ test('describe, commands, queries, events and topics go through the page log', a
   assert.equal(doctor.definition.id, 'notes');
 });
 
-test('event watches follow the settled history from a cursor', async t => {
+test('event watches follow the history from a cursor and deliver a write before it is final', async t => {
   const { owned } = await page(t);
   await runSessionCommand(owned, 'command', ['add', '{"text":"before"}'], { operation: 'w-1', wait: 'finalized' });
   const stop = new AbortController(), seen = [];
@@ -150,7 +150,7 @@ test('admission recovery-* names trusted contacts on the log, lists requests, an
   const contacts = [createLogIdentity(), createLogIdentity()];
   const setup = JSON.stringify({ guardians: contacts.map((c, i) => ({ publicKey: c.publicKeyHex, wrapKey: bytesToHex(c.wrapPublicKey), label: `contact ${i}` })), threshold: 2 });
   const set = await run('admission', ['recovery-setup', setup]);
-  assert.deepEqual([set.guardians.threshold, set.guardians.role, set.guardians.contacts.map(c => c.label)], [2, 'admin', ['contact 0', 'contact 1']]);
+  assert.deepEqual([set.guardians.threshold, set.guardians.contacts.map(c => c.label)], [2, ['contact 0', 'contact 1']]);
   assert.equal(app.guardians.threshold, 2);
   await assert.rejects(run('admission', ['recovery-setup', JSON.stringify({ guardians: [{ publicKey: 'ab', wrapKey: 'cd' }] })]), error => error.code === 'RECOVERY_GUARDIAN_INVALID');
   await assert.rejects(run('admission', ['recovery-approve']), /publicKey/u);
@@ -169,7 +169,7 @@ test('a removed device reads its removal from the log authority, so the runtime 
   const { admissionState } = await import('@tendriller/core/log-admission');
   const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
   const owner = createLogIdentity(), guest = createLogIdentity();
-  const genesis = await createLog(host, { creator: owner, watermarkLagMs: 20, domains: [{ domain: 'notes', label: 'public', isDefaultDomain: true, topics: ['notes'], order: 'arrival' }] });
+  const genesis = await createLog(host, { creator: owner, finality: { signers: { roles: ['owner', 'admin'] }, slackMs: 3_000, intervalMs: 20 }, domains: [{ domain: 'notes', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['notes'] }] });
   const admin = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0 });
   t.after(() => admin.close());
   await admin.sync();

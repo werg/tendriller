@@ -3,7 +3,7 @@
 // and Memory Ceiling Benchmark.
 //
 // Measures hot paths that the notes-starter browser bench (`scripts/bench/run.mjs`) does not cover:
-//   1. Standalone Node 22+ persistent Log Service (`server/node-service.mjs`) over real HTTP:
+//   1. Standalone Node 24+ persistent Log Service (`server/node-service.mjs`) over real HTTP:
 //      - `createLog` + 50-member `admitPrincipal` + `LogSession.bootFromHost()` (1-RTT boot + lockbox unwrap)
 //      - `LogSession.syncWithHost()` (20 ML-DSA-65 signed commands) + `pullAfter` + `reconcileUnsequenced`
 //      - `publishExportedView` + `proveExportedViewLookup` + `rotateGroupEpoch`
@@ -27,8 +27,8 @@ import {
   connectLogService,
   createLog,
   createLogIdentity,
+  publishExportedView,
   rotateGroupEpoch,
-  signHostRequest,
 } from '@chronolog/peer-session/log-service';
 import { createNodeLogServiceServer } from '../../server/node-service.mjs';
 
@@ -76,8 +76,8 @@ async function benchNodeLogService() {
     const genesis = await createLog(api, {
       creator: owner,
       domains: [
-        { domain: 'feed', label: 'public', isDefaultDomain: true, topics: ['feed'], order: 'arrival' },
-        { domain: 'team', label: group, isDefaultDomain: true, topics: ['notes'], order: 'arrival' },
+        { domain: 'feed', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['feed'] },
+        { domain: 'team', privacy: { content: { group } }, isDefaultDomain: true, topics: ['notes'] },
       ],
       initialGroups: [groupEpoch(group, key1, 1, [memberPseudo.publicKey])],
     });
@@ -119,7 +119,6 @@ async function benchNodeLogService() {
           { domain: 'feed', topic: 'feed', programHash: notesProg.hash, initialState: [] },
           { domain: 'team', topic: 'notes', programHash: notesProg.hash, initialState: [] },
         ],
-        hideMetadata: true,
       });
       const t0 = performance.now();
       const booted = await s.bootFromHost();
@@ -138,14 +137,15 @@ async function benchNodeLogService() {
         { domain: 'feed', topic: 'feed', programHash: notesProg.hash, initialState: [] },
         { domain: 'team', topic: 'notes', programHash: notesProg.hash, initialState: [] },
       ],
-      hideMetadata: true,
     });
     await writer.bootFromHost();
 
     const submitTimes = [];
+    // Writes are dated after the log's creation (the log refuses earlier author times).
+    const firstAuthorTimeMs = Math.max(Date.now(), genesis.createdAtMs) + 1;
     for (let i = 0; i < iters; i++) {
-      await writer.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { i }, authorTimeMs: 1_700_000_000_000 + i });
-      await writer.authorCommand({ domain: 'team', topic: 'notes', command: 'add', input: { i }, authorTimeMs: 1_700_000_000_000 + i });
+      await writer.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { i }, authorTimeMs: firstAuthorTimeMs + i });
+      await writer.authorCommand({ domain: 'team', topic: 'notes', command: 'add', input: { i }, authorTimeMs: firstAuthorTimeMs + i });
       const t0 = performance.now();
       const synced = await writer.syncWithHost();
       submitTimes.push(performance.now() - t0);
@@ -156,7 +156,7 @@ async function benchNodeLogService() {
     const pullTimes = [];
     for (let i = 0; i < iters; i++) {
       const t0 = performance.now();
-      const pulled = await api.pullAfter(genesis.logId, 'feed', 0);
+      const pulled = await api.pullAfter(genesis.logId, 'feed', '');
       pullTimes.push(performance.now() - t0);
       if (pulled.entries.length !== iters) throw new Error(`expected ${iters} entries, got ${pulled.entries.length}`);
     }
@@ -171,20 +171,12 @@ async function benchNodeLogService() {
 
     // Exported Prolly lookup view publish + selective-disclosure inclusion proof
     const tExport0 = performance.now();
-    const published = await api.publishExportedView(
-      genesis.logId,
-      signHostRequest({
-        action: 'publish_export',
-        logId: genesis.logId,
-        body: {
-          domain: 'feed',
-          viewName: 'directory',
-          entries: Array.from({ length: 20 }, (_, idx) => [`member-${idx}`, new TextEncoder().encode(`role:${idx}`)]),
-        },
-        issuedAtMs: Date.now(),
-        signer: owner,
-      }),
-    );
+    // The creator signs the cut over the root the service drafts from the body (batch5 export request).
+    const published = await publishExportedView(api, genesis.logId, owner, {
+      domain: 'feed',
+      viewName: 'directory',
+      entries: Array.from({ length: 20 }, (_, idx) => [`member-${idx}`, new TextEncoder().encode(`role:${idx}`)]),
+    });
     const proofBundle = await api.proveExportedViewLookup(
       genesis.logId,
       'directory',

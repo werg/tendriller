@@ -11,10 +11,11 @@
  * Commands and queries follow the application definition the owner's device or agent stated
  * (`_tendril/log/definition`). Hosted MCP is host-trusted: the host runs it with your keys.
  */
-import { applicationCommand, bindApplicationSession, bytesToHex, normalizeJsonValue, type ApplicationDefinition } from '@chronolog/peer-session';
+import { PAGE, SIGNED_IN, applicationCommand, bindApplicationSession, bytesToHex, normalizeJsonValue, type ApplicationDefinition } from '@chronolog/peer-session';
 import { computeBlobDagHash, computeCasHash, encodeTreeNode, putBlobDag } from '@chronolog/peer-session/kernel';
 import type { LogApplicationSession, LogOperation } from '@chronolog/peer-session/log-service';
 import type { BytesStore } from '@chronolog/peer-session';
+import { readHistoryEvents } from '../../contract/history-events.mjs';
 import { activeGrant } from './accounts/oauth-data';
 import { allows, type PagePrincipal } from './access';
 import { addActivity } from './activity';
@@ -156,7 +157,7 @@ function hostedSourceSession(app: LogApplicationSession) {
       log: true,
       available: app.genesis.domains.some(d => d.topics.includes('source')),
       bound,
-      privateLog: app.genesis.domains.some(d => d.label !== 'public'),
+      privateLog: app.genesis.domains.some(d => d.privacy.content !== 'public'),
       paranoid: app.admissionMode === 'approval',
       // Writers push; the first push binds the topic, which needs `bind`
       canPush: app.can('writer') && (bound || app.can('bind')),
@@ -487,9 +488,9 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
           membership: {
             memberCount: members.length,
             role: members.find(m => m.principalHex === app.publicKeyHex)?.role ?? null,
-            // The role a signed-in account the log names no other way gets: the log's default join
-            // role register once set (none on a page that follows Home), else its genesis's
-            selfAdmitRole: (app as { defaultJoinRole?: string | null }).defaultJoinRole ?? null,
+            // The role a signed-in account the log names no other way gets: the `@signed-in` grant
+            // on the page (none on a page that follows Home)
+            selfAdmitRole: app.grants().find(g => g.subject === SIGNED_IN && g.target === PAGE)?.role ?? null,
             canRead: app.can('read'),
           },
         };
@@ -589,17 +590,24 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
       meterCall();
       const topics = Array.isArray(params.topics) ? params.topics.slice(0, 24).map(v => string(v, 128)) : undefined;
       const limit = params.limit === undefined ? 50 : Math.min(256, Math.max(1, Math.floor(Number(params.limit)) || 1));
-      const cursor = typeof params.cursor === 'string' && params.cursor ? string(params.cursor, 4096) : undefined;
+      // The cursor remembers the not-yet-final commands it delivered (contract/history-events.mjs)
+      const cursor = typeof params.cursor === 'string' && params.cursor ? string(params.cursor, 262_144) : undefined;
       return hosted(async ({ app }) => {
+        // Commands as they happen, in authored order: the final ones, then, once the reader has caught
+        // up, the ones not final yet as this device folds them (`final: false`). An agent sees a write
+        // as soon as the page does, never waiting for finality, and once: it comes again only if its
+        // outcome changes (`revised`), if it settles with another outcome (`final`, `revised`), or if
+        // it leaves the log without settling (`refused`). The opId is the same each time.
         let page;
-        try { page = app.history({ ...(topics?.length ? { topics } : {}), limit, ...(cursor ? { cursor } : {}) }); }
+        try { page = await readHistoryEvents(app, { ...(topics?.length ? { topics } : {}), limit, ...(cursor ? { cursor } : {}) }); }
         catch (error) {
           if ((error as { code?: unknown }).code === 'HISTORY_CURSOR_INVALID') throw new HttpError(400, 'cursor_invalid', 'Pass the cursor a previous read_application_events returned.');
           throw error;
         }
-        // Each settled command the page's log holds, in settled order: who wrote it, when, what it
-        // asked of which topic, and whether the app's program accepted it
-        const events = page.commands.flatMap(c => c.parts.map((part, partIndex) => {
+        type Part = { topic: string; command?: string; input?: unknown; outcome?: string; reason?: string };
+        const listed = page.commands.map(c => ({ ...c, parts: c.parts as readonly Part[] }));
+        type Event = { opId: string; partIndex: number | null; author: string | null; authorTimeMs: number | null; topic: string | null; command: string | null; input: unknown; outcome: string; final: boolean; revised?: true; refused?: true; reason?: string };
+        const events = listed.flatMap((c): Event[] => c.refused ? [{ opId: c.factId, partIndex: null, author: null, authorTimeMs: null, topic: null, command: null, input: null, outcome: 'refused', final: false, refused: true }] : c.parts.map((part, partIndex): Event => {
           // An application command is invoked as `{ command, arguments }`: show what its caller sent
           const invoked = part.input && typeof part.input === 'object' && !Array.isArray(part.input)
             && typeof (part.input as { command?: unknown }).command === 'string' && Object.hasOwn(part.input, 'arguments')
@@ -607,13 +615,14 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
           return {
             opId: c.factId,
             partIndex,
-            author: c.authorHex,
-            authorTimeMs: c.authorTimeMs,
-            settledAtMs: c.receivedAtMs,
+            author: c.authorHex ?? null,
+            authorTimeMs: c.authorTimeMs ?? null,
             topic: part.topic,
             command: invoked?.command ?? part.command ?? null,
             input: invoked ? invoked.arguments ?? null : part.input ?? null,
             outcome: part.outcome ?? 'pending',
+            final: c.final,
+            ...(c.revised ? { revised: true as const } : {}),
             ...(part.reason ? { reason: part.reason } : {}),
           };
         }));

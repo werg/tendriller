@@ -121,7 +121,7 @@ export async function openPage(context) {
   let genesis;
   if (existsSync(genesisFile)) genesis = log.decodeLogWire(readFileSync(genesisFile, 'utf8'));
   else {
-    genesis = await log.createLog(host, { creator: identity, watermarkLagMs: 20, domains: [{ domain: 'app', label: 'public', isDefaultDomain: true, topics: ['notes'], order: 'arrival' }] });
+    genesis = await log.createLog(host, { creator: identity, finality: { signers: { roles: ['owner', 'admin'] }, slackMs: 3_000, intervalMs: 20 }, domains: [{ domain: 'app', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['notes'] }] });
     const cas = new log.ContentAddressedStore({ store });
     const setup = new log.LogSession({ logId: genesis.logId, identity, host, domains: genesis.domains, modules: { cas, sandbox: new log.QuickJsSandbox() } });
     await setup.bootFromHost();

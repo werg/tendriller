@@ -6,7 +6,7 @@
 > - optional RV64 Linux compatibility fallback (`TENDRIL_COMMONS_RUNTIME=linux`, `vm/commons`, accelerated by native Cranelift N-API jet) for unmodified ELF binaries;
 > - **one reducer per process tree (`chronolog/proc-tree`, `chronolog-proc-spec/v1`)** for long-running / resumable WASI+Asyncify continuations with deterministic halt, permission, inbox (`deliver`), interrupt (`signal`), and O(1) CoW `fork` policies;
 > - **execution-proven auto-ephemeral reads** (`ephemeral: 'auto'`): read-only shell commands run locally in ~12 ms with 0 log facts;
-> - **shared-computer fast path (`attest: 'deferred'`)**: interactive modifying commands sequence immediately (~2 ms) without waiting for local computation, reducing lag contention across participants;
+> - **shared-computer fast path (`attest: 'deferred'`)**: interactive modifying commands are signed and sent immediately (~2 ms) without waiting for local computation, reducing lag contention across participants;
 > - owned homes, local ephemeral branches (`app.branch({ domain: 'os' })`, "try locally" mode with `Publish` / `Reset`), hooks, unified `chronolog-tool/v1` MCP discovery (`app_discover` + `page_tool_run`, legacy external AF_VSOCK `sandbox.mjs` retired), and live multi-user Chromium E2E (`scripts/test/browser/commons-template.test.mjs`).
 
 ## Principles
@@ -68,21 +68,21 @@ reducer over the log-backed machine state, with three complementary latency opti
      outputs (`driveOutput.commands.length === 0` and `staged.topics` empty).
    - Pure read-only commands (`ls`, `cat`, `pwd`, `cd`, `grep`, `awk`, `git status`, `python3 -c 'print(...)'`,
      `chronolog sql 'SELECT ...'`) finish immediately in **~12 ms** with a `local (read-only)` badge,
-     writing **0 facts** to the shared log and causing **zero sequencer contention**. Refused writes
+     writing **0 facts** to the shared log and causing **zero contention** with other writers. Refused writes
      (e.g. writing into someone else's `/home/<other>`) also fail fast locally without wasting a round-trip.
 2. **Shared-computer fast path (`attest: 'deferred'`):**
    - When a command **does** modify shared state (or runs on a heavy shared RV64 Linux `vm/commons`),
      blocking inline attestation (`attest: true`) would stall the submitter's tab while computing
-     locally *before* sending the intent to the sequencer—causing head-of-line lag contention and
+     locally *before* sending the intent—causing head-of-line lag contention and
      stale read-sets whenever two people type concurrently.
    - Instead, `page.mjs` submits shared-computer runs with **`attest: 'deferred'`**:
-     - `session.submit({ updates, attest: 'deferred' })` signs and enqueues the command intent to
-       the sequencer immediately (**~1–2 ms**, zero local preflight computation).
-     - Concurrent users' intents sequence immediately in true arrival order.
-     - Once settled, the fastest executor (or the submitter's background `syncWithHost()`) executes
-       the derivation **once** against the exact settled predecessor state and publishes a standalone
+     - `session.submit({ updates, attest: 'deferred' })` signs and sends the command intent
+       immediately (**~1–2 ms**, zero local preflight computation).
+     - Concurrent users' intents sort by their signed `(authorTime, factId)`.
+     - The fastest executor (or the submitter's background `syncWithHost()`) then executes
+       the derivation **once** against the command's predecessor state and publishes a standalone
        execution claim via `publishAttestations()` (also supported for signed-in guests, scoped
-       strictly to their own settled `factId`).
+       strictly to their own `factId`).
      - Every trusting tab adopts the deferred claim with zero local re-execution.
    - **Rule of thumb for demos & interactive apps:** use **`attest: 'deferred'`** for interactive
      shared-computer commands (multiple participants, heavy VMs); keep **`attest: true`** when

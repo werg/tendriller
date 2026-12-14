@@ -23,15 +23,17 @@ and the key exchange that protects application data.
 | Hosted MCP key material, external OAuth token handoffs and tunnel frames | Chronolog ML-KEM-768 HPKE with an application-specific authenticated purpose and context | Same ML-KEM-768 sizes; ciphertext includes a 16-byte GCM tag |
 
 Chronolog owns application identity, signed records and HPKE. Tendriller consumes
-its public authority and session interfaces. Broadcasts use the same fixed
+its public session interfaces (`@chronolog/peer-session/signing` for signed records). Broadcasts use the same fixed
 FIPS context `chronolog/ML-DSA-65/v1`; their signed message is
 `tendriller.broadcast.v1`, a newline and the canonical broadcast payload.
-The browser broadcast verifier imports only the precisely pinned
-`@noble/post-quantum` 0.7.1 ML-DSA primitive, using the same fixed FIPS context.
-This keeps passive browser imports inert and excludes the Chronolog application
-runtime from the kernel. A bidirectional test checks interoperability with the
-public Chronolog authority. The independently packed SDK bundles this primitive;
-all application key envelopes reuse the public Chronolog HPKE implementation.
+Broadcasts are signed and verified with Chronolog's one ML-DSA-65 implementation
+(`@chronolog/peer-session`, its `mldsa65.wasm`); the Worker installs the compiled
+module. The browser runtime carries only the broadcast codec and loads the
+verifier beside it (`broadcast-verify.mjs`) once a broadcast arrives, so passive
+browser imports stay inert and the kernel holds no Chronolog code. A test checks
+that signatures made by the former `@noble/post-quantum` path still verify. The
+independently packed SDK bundles the verifier; all application key envelopes
+reuse the public Chronolog HPKE implementation.
 
 `@tendriller/core/key-envelope` provides the application envelope
 `{v:1, alg:"ML-KEM-768/HKDF-SHA256/AES-256-GCM", enc, ct}` over Chronolog's

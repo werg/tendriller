@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createProcessTimers } from '../lib/proc-timers.mjs';
 
-function setup({ config = 'page:procs:bot', due = 100, now = 50, outcome = 'accepted', settled = true } = {}) {
+function setup({ config = 'page:procs:bot', due = 100, now = 50, outcome = 'accepted', readable = true } = {}) {
   const calls = [], writes = [], reports = [];
   const row = { pid: 'bot', status: 'waiting', lifecycle: 'resident', waitReason: 'input', nextDeadlineMs: due,
     pendingContinuation: { incarnation: 1, checkpointRoot: 'root', stepId: 'step-1', reason: 'input', wakeAtMs: due } };
@@ -15,21 +15,22 @@ function setup({ config = 'page:procs:bot', due = 100, now = 50, outcome = 'acce
     onChange(fn) { listener = fn; return () => { listener = undefined; }; },
     async sync() { syncs++; },
     session: {
-      serviceNowMs: () => now,
+      nextAuthorTime: () => now,
       domainOfTopic: topic => ['procs', 'vfs'].includes(topic) ? 'os' : undefined,
-      async queryFinal(domain, topic, input) {
-        if (input.query === 'get') {
-          assert.deepEqual(input.arguments, { pid: 'bot' });
-          return { kind: 'final', value: { pendingContinuation: row.pendingContinuation, inbox: row.inbox } };
-        }
-        assert.deepEqual([domain, topic, input], ['os', 'procs', { query: 'tree', arguments: {} }]);
-        return { kind: settled ? 'final' : 'pending', value: rows };
-      },
+    },
+    async query(topic, input) {
+      if (!readable) throw new Error('fixture_unreadable');
+      if (input.query === 'get') {
+        assert.deepEqual([topic, input], ['procs', { query: 'get', arguments: { pid: 'bot' } }]);
+        return { pendingContinuation: row.pendingContinuation, inbox: row.inbox };
+      }
+      assert.deepEqual([topic, input], ['procs', { query: 'tree', arguments: {} }]);
+      return rows;
     },
     async submit(submission) {
       writes.push(submission);
       if (outcome === 'accepted') { row.status = 'exited'; listener?.({ changedTopics: ['procs'] }); }
-      return { finalized: async () => ({ outcome }) };
+      return { materialized: async () => ({ outcome }) };
     },
   };
   const watcher = createProcessTimers({ pageId: 'page', config, app, report: r => reports.push(r),
@@ -37,7 +38,7 @@ function setup({ config = 'page:procs:bot', due = 100, now = 50, outcome = 'acce
   return { watcher, writes, calls, rows, reports, row, state, advance: at => { now = at; }, syncs: () => syncs, listener: () => listener };
 }
 
-test('agent registers only a timestamp and wakes a single authorised settled continuation', async () => {
+test('agent registers only a timestamp and wakes a single authorised continuation', async () => {
   const { watcher, writes, calls, advance, listener, syncs } = setup();
   await watcher.ready;
   assert.deepEqual(calls, [['/proc-deadline', 'POST', { nextDeadlineMs: 100 }]]);
@@ -84,8 +85,8 @@ test('reconnect catches up and suppresses repeat rejections until the continuati
   watcher.close();
 });
 
-test('a pending read never overrides the existing alarm', async () => {
-  const { watcher, writes, calls, reports } = setup({ now: 100, settled: false });
+test('a failed read never overrides the existing alarm', async () => {
+  const { watcher, writes, calls, reports } = setup({ now: 100, readable: false });
   await watcher.ready;
   assert.deepEqual(reports, [{ state: 'proc_timer_retry' }]);
   assert.deepEqual(writes, []);
@@ -93,7 +94,7 @@ test('a pending read never overrides the existing alarm', async () => {
   watcher.close();
 });
 
-test('a settled inbox requests a wake without injecting a synthetic timer and commits its drive delta', async () => {
+test('a queued inbox requests a wake without injecting a synthetic timer and commits its drive delta', async () => {
   const { watcher, writes, listener, row, state, calls } = setup({ due: null });
   await watcher.ready;
   row.inboxLen = 1;
@@ -136,10 +137,12 @@ test('real signed log replays a resident Asyncify wait, then a single agent wake
   const [{ readFile }, { LogApplicationSession, LogService, createLog, createLogIdentity, MemoryBytesStore },
     { putWasiProcV3Descriptor, putWasmContinuationProgram, seedStandardModules, WASI_PROC_V3_DESCRIPTOR_FORMAT, WASI_PROC_V3_PROFILE }] =
     await Promise.all([import('node:fs/promises'), import('@chronolog/peer-session/log-service'), import('@chronolog/peer-session/kernel')]);
-  const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
+  // The service anchors the log, as a page's host does; nothing below waits for it
+  const service = createLogIdentity();
+  const host = new LogService({ identity: service, store: new MemoryBytesStore() });
   const identity = createLogIdentity({ accountId: 'worker' });
-  const genesis = await createLog(host, { creator: identity, domains: [
-    { domain: 'os', label: 'public', isDefaultDomain: true, topics: ['procs'], order: 'arrival' },
+  const genesis = await createLog(host, { creator: identity, finality: { signers: { keys: [service.publicKeyHex] }, quorum: 1, slackMs: 180_000, intervalMs: 5_000 }, domains: [
+    { domain: 'os', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['procs'] },
   ] });
   const app = await LogApplicationSession.open({ host, identity, genesis, syncIntervalMs: 0,
     store: new MemoryBytesStore(), derive: { policy: { mode: 'execute' }, attest: true } });
@@ -158,7 +161,7 @@ test('real signed log replays a resident Asyncify wait, then a single agent wake
   await app.sync();
   const started = await app.submit({ updates: [{ topic, input: { command: 'spawn', arguments: { pid: 'bot' } } }] });
   await app.sync();
-  assert.equal((await started.finalized()).outcome, 'accepted');
+  assert.equal((await started.materialized()).outcome, 'accepted');
   const get = () => app.query(topic, { query: 'get', arguments: { pid: 'bot' } });
   assert.equal((await get()).status, 'waiting');
   const reports = [], alarms = [];

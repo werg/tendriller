@@ -106,7 +106,7 @@ if (config.network) {
   }
 }
 
-const work = await makeWorkDirectory();
+const work = makeWorkDirectory({ keep: values.keep });
 // A run killed with SIGINT/SIGTERM must not leave its agent program, browsers or host running:
 // orphans keep the same page identities and would deliver their work into the next run's host.
 let activeWorld = null, interrupted = false;
@@ -126,9 +126,8 @@ for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => {
   // running keeps delivering into the next run's host on this port (seen in practice).
   killAgentNow();
   const hard = setTimeout(() => process.exit(130), 30_000); hard.unref();
-  void (activeWorld?.close() ?? Promise.resolve()).catch(() => {})
-    .then(() => values.keep ? undefined : rm(work, { recursive: true, force: true }).catch(() => {}))
-    .finally(() => process.exit(130));
+  // (exiting removes the work directory)
+  void (activeWorld?.close() ?? Promise.resolve()).catch(() => {}).finally(() => process.exit(130));
 });
 const goldenDirectory = values.fixture ? resolve(values.fixture) : join(work, 'golden');
 // Media presets need the call page (and fake media devices) in the fixture.
@@ -264,8 +263,7 @@ try {
   if (report.status !== 'passed') exitCode = 1;
   console.log(`chaos seed: ${seed} (replay with: npm run test:chaos -- --replay ${reportPath})`);
 } finally {
-  if (!values.keep) await rm(work, { recursive: true, force: true }).catch(() => {});
-  else console.log(`chaos: work directory retained: ${work}`);
+  if (values.keep) console.log(`chaos: work directory retained: ${work}`);
   await dispatcher.close().catch(() => {});
 }
 process.exit(exitCode);

@@ -63,23 +63,66 @@ test('two members link by themselves and carry a fact over the link while the se
   gate.paused = false;
 });
 
+test('a role another member gives over a link reaches this device\'s status at once, with no service request', { timeout: 120_000 }, async t => {
+  const host = pageLogHost();
+  t.after(() => host.close());
+  const owner = await host.open({ ...PAGE, peers: PEERS, syncIntervalMs: 500 });
+  // The agent's device syncs on nothing but what it hears: no timer
+  const gate = { paused: false };
+  const requests = [];
+  const agent = await host.open({ ...PAGE, account: 'agent:scribe', peers: PEERS, gate, requests });
+  await host.syncAll();
+  await until(() => owner.app.isReader(agent.app.publicKeyHex) && agent.app.isReader(owner.app.publicKeyHex), 'both members');
+  await until(() => owner.app.peers.list().some(info => info.peer === agent.app.publicKeyHex) && agent.app.peers.list().some(info => info.peer === owner.app.publicKeyHex), 'the members link', 60_000);
+  await until(() => agent.app.status.canAuthor === true, 'the agent writes');
+  const heard = [];
+  const stop = agent.app.onStatus(status => heard.push(status.canAuthor));
+  t.after(() => stop());
+
+  // The owner makes signed-in accounts the page names no other way (the agent's) readers; the fact
+  // reaches the agent over its link alone
+  gate.paused = true;
+  const asked = requests.length;
+  const res = await owner.app.session.submitAuthority([
+    { relation: 'grant', subject: '@signed-in', role: 'reader', target: 'page' },
+    { relation: 'revoke_grant', subject: '@signed-in', role: 'writer', target: 'page' },
+  ]);
+  assert.equal(res.ok, true);
+  await until(() => !agent.app.isWriter() && agent.app.isReader(), 'the role reaches the agent over the link', 30_000);
+  // Its status says so within moments, not at a sync ten minutes on
+  await until(() => heard.includes(false), 'the agent\'s status drops canAuthor', 10_000);
+  assert.equal(agent.app.status.canAuthor, false);
+  // Chronolog takes the change locally: the agent asked the service for nothing (no sync per fact)
+  assert.deepEqual(requests.slice(asked), []);
+  gate.paused = false;
+});
+
 test('a held link is to members only, never this device; native handles carry media and streams', { timeout: 120_000 }, async t => {
   const { owner, agent } = await twoMembers(t);
   const ownerPeers = nativePeerHandles(owner.app), agentPeers = nativePeerHandles(agent.app);
   t.after(() => { ownerPeers.close(); agentPeers.close(); });
-  await assert.rejects(ownerPeers.connect(createLogIdentity().publicKeyHex), /LOG_RTC_NOT_A_MEMBER|LOG_PEERS?_/);
-  await assert.rejects(ownerPeers.connect(owner.app.publicKeyHex), /LOG_RTC_SELF|LOG_PEERS?_/);
-  await assert.rejects(ownerPeers.connect('not-a-key'), /Expected a peer device key/);
+  const agentSession = agent.app.signals.session, ownerSession = owner.app.signals.session;
+  await assert.rejects(ownerPeers.connect(createLogIdentity().publicKeyHex, 'a'.repeat(32)), /LOG_RTC_NOT_A_MEMBER|LOG_PEERS?_/);
+  await assert.rejects(ownerPeers.connect(owner.app.publicKeyHex, ownerSession), /LOG_RTC_SELF|LOG_PEERS?_/);
+  await assert.rejects(ownerPeers.connect('not-a-key', agentSession), /Expected a peer device key/);
+  await assert.rejects(ownerPeers.connect(agent.app.publicKeyHex, 'not-a-session'), /Expected a peer session id/);
+  // A link is to one session of a device: a call that names none is refused
+  await assert.rejects(ownerPeers.connect(agent.app.publicKeyHex), /Expected a peer session id/);
 
-  await Promise.all([ownerPeers.connect(agent.app.publicKeyHex), agentPeers.connect(owner.app.publicKeyHex)]);
-  const mine = ownerPeers.getPeer(agent.app.publicKeyHex), theirs = agentPeers.getPeer(owner.app.publicKeyHex);
+  await Promise.all([ownerPeers.connect(agent.app.publicKeyHex, agentSession), agentPeers.connect(owner.app.publicKeyHex, ownerSession)]);
+  const mine = ownerPeers.getPeer(agent.app.publicKeyHex, agentSession), theirs = agentPeers.getPeer(owner.app.publicKeyHex, ownerSession);
   assert.equal(mine.transportKind, 'direct');
   assert.equal(mine.media.available, true);
   assert.equal(theirs.streams.available, true);
   assert.ok(owner.app.peers.list().find(info => info.peer === agent.app.publicKeyHex).reasons.includes('requested'));
+  // A handle names the session it links (a device's tabs and processes each link on their own)
+  assert.equal(mine.peerSession, agentSession);
+  assert.equal(ownerPeers.getPeer(agent.app.publicKeyHex, 'f'.repeat(32)), undefined);
+  assert.equal(ownerPeers.getPeer(agent.app.publicKeyHex), undefined, 'a handle is found by its session only');
   // Asking again while linked is a no-op
-  await ownerPeers.connect(agent.app.publicKeyHex);
+  await ownerPeers.connect(agent.app.publicKeyHex, agentSession);
   assert.equal(ownerPeers.peers().length, 1);
+  ownerPeers.release(agent.app.publicKeyHex, agentSession);
 });
 
 test('two members with a shared window open are each other\'s viewers, linked by its group, and its drafts cross', { timeout: 120_000 }, async t => {
@@ -122,11 +165,11 @@ test('a native call agent in audio mode receives a person\'s audio over its link
   const personSession = pageClient(owner);
   await personSession.presence.set('call', { id: 'main', mode: 'av' });
   await until(() => call.participants().some(p => p.peerId === person), 'the agent sees the person in the call');
-  await personPeers.connect(agent.app.publicKeyHex);
+  await personPeers.connect(agent.app.publicKeyHex, agent.app.signals.session);
   await until(() => call.directPeers().includes(person), 'the agent holds a link to the person', 60_000);
 
   // The person sends audio: the agent gets a receiver attributed to them, with RTP flowing
-  const peer = personPeers.getPeer(agent.app.publicKeyHex);
+  const peer = personPeers.getPeer(agent.app.publicKeyHex, agent.app.signals.session);
   const audio = createNativeAudioTrack();
   peer.media.addTrack(audio.raw);
   // 20 ms frames of a stand-in codec (the receiver hands RTP payloads on as they come)

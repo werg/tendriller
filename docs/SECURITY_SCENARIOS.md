@@ -1,6 +1,6 @@
 # Decide the security scenario
 
-Most Tendriller security settings are chosen once when the page's log is created and managed afterwards with a `tendril` command. The browser shows only simple decisions to people: approve or remove a device, accept an invite, recover with the Home recovery code or passkey. Complexity is the agent's job. Before `npm run init`, work out the app's security scenario, choose the settings below, and tell the person what you chose and why, in plain words ("Only you and people you invite can read this; if you lose every device, your Home recovery code opens it again").
+Most Tendriller security settings are chosen once when the page's log is created and managed afterwards with a `tendril` command. The browser shows only simple decisions to people: approve or remove a device, accept an invite, recover with the Home recovery code or passkey. Complexity is the agent's job. Before `tendril page new` (or `tendril page init`), work out the app's security scenario, choose the settings below, and tell the person what you chose and why, in plain words ("Only you and people you invite can read this; if you lose every device, your Home recovery code opens it again").
 
 See [Membership, admission and key groups](MEMBERSHIP.md) for the mechanics and [Authority and publications](AUTHORITY_AND_PUBLICATIONS.md) for the host's role.
 
@@ -11,7 +11,7 @@ Ask (or infer from the request, then confirm) five things:
 1. **Who reads?** Only the owner, invited people, a team with sub-groups, or anyone with the link?
 2. **Who writes?** Same as readers, a smaller set, or strangers (guestbook)? Which writes need review?
 3. **What must be private to a subset?** Notes for one project, one child's photos, an admin-only topic. These become key groups.
-4. **What must become final?** Prices, ledger entries, published results, the reducer code itself. The page's log service sequences and settles every write, so a settled command is final (`op.finalized()`). Irreversibly freezing a reducer or a JSON path (seals) and closing history with a signed frontier or a quorum are not on the page log yet: limit who holds `bind` (owners and admins) instead, since only they change a topic's binding.
+4. **What must become final?** Prices, ledger entries, published results, the reducer code itself. A command is final once an anchor statement from the log's settlement signers covers it (the page's host by default, or its owner and admin devices with `finality: 'owners'`). Only these genuine transactions should use the opt-in hook (`op.finalized()`, see [time and finality](TIME_AND_FINALITY.md)); ordinary views act on provisional state, and a write that reaches no signer within the backdating window is refused as `late`. Irreversibly freezing a reducer or a JSON path (seals) and closing history with a signed frontier or a quorum are not on the page log yet: limit who holds `bind` (owners and admins) instead, since only they change a topic's binding.
 5. **What could an attacker or a removed member do?** Spam a public page, replay or backdate writes, keep reading after removal, lose every device, or impersonate the assistant.
 
 Then pick the owner grant, Paranoid mode, open roles, groups, invites and recovery from the tables, and report the choice.
@@ -31,7 +31,7 @@ Pick the narrowest row that fits and adjust. Live signals (presence, live frames
 
 ### State verification
 
-Every device verifies state itself: it folds the log's signed facts, provisionally at first and then in the order the page's log service settled them. There are no host snapshots or history archives to trust, and no setting gives a checkpoint signer authority to assert state. A checkpoint is derived from facts the device already holds.
+Every device verifies state itself: it folds the log's signed facts, in authored order (`(authorTime, factId)`), provisionally until an anchor statement makes them final. There are no host snapshots or history archives to trust, and no setting gives a checkpoint signer authority to assert state. A checkpoint is derived from facts the device already holds.
 
 ### Fuel tier
 
@@ -44,7 +44,7 @@ The page log has no fuel tier setting: the unmetered `trusted` tier is not on it
 ### Setup (agent-created page)
 
 ```sh
-npm run init -- <slug> [--access private|read|write|write-anonymous] [--owner-grant reader|writer|admin] [--paranoid]
+tendril page init <slug> [--access private|read|write|write-anonymous] [--owner-grant reader|writer|admin] [--paranoid]
 ```
 
 `tendril page new --template NAME` takes the same flags. `--owner-grant` and `--paranoid` are applied when the agent creates the log; on a `--browser-first` page set them after the first open with `tendril page owner-grant` and `tendril page paranoid`.
@@ -85,7 +85,7 @@ One per-page switch turns off every optimization that trades security for speed:
 - each published file is authorized on every request (no 5-second grant cache);
 - every fold is metered, as on every page log.
 
-`tendril page paranoid <slug> on|off` (an administrator action; no value prints the state), the **Paranoid mode** checkbox in Devices and access, or `admission.paranoid(true)` in the page owner. `npm run init -- <slug> --paranoid` or `tendril page new --paranoid` (`initializePageData({ paranoid: true })`) creates the page paranoid. It applies from the fact onward: members admitted before stay, so review them with `tendril page devices <slug>`. Any admitter may turn it on. Only one of the owner's own devices turns it off: an agent, a passkey keyring or another account's device cannot, and neither can the host.
+`tendril page paranoid <slug> on|off` (an administrator action; no value prints the state), the **Paranoid mode** checkbox in Devices and access, or `admission.paranoid(true)` in the page owner. `tendril page init <slug> --paranoid` or `tendril page new --paranoid` (`initializePageData({ paranoid: true })`) creates the page paranoid. It applies from the fact onward: members admitted before stay, so review them with `tendril page devices <slug>`. Any admitter may turn it on. Only one of the owner's own devices turns it off: an agent, a passkey keyring or another account's device cannot, and neither can the host.
 
 The account setting **Paranoid mode for new pages** (dashboard settings) makes the host refuse any new page that is not paranoid, including pages agents create (`paranoid_required`); `tendril page new` applies it by itself. With it on, the dashboard, `tendril pages` and `tendril status` flag every page you take part in that is not paranoid, and such a page shows you a notice naming what it trades. Your preference is never written to any page log.
 
@@ -129,7 +129,7 @@ Trusted contacts are a further Home recovery method: other Tendriller accounts t
 None of these is on the page log yet.
 
 - **Seals.** Pages cannot create path seals. `tendril --page <slug> seals inspect` lists sealed actions and program hashes. A binding names its module by content address, and only holders of `bind` (owners and admins) change it; dry-run a risky write first with `tendril simulate`.
-- **History admission schedules.** There are none: the page's log service sequences and settles every write, and `op.finalized()` resolves once it has, so there is no signed frontier to close.
+- **History admission schedules.** There are none: a page log's writes become final through its settlement signers' anchor statements, so there is no separate signed frontier to close.
 - **Settlement consensus.** There is none on the page log. Sealed external effects and replayable query witnesses are not on the page log either.
 
 ### Hosted MCP
@@ -140,7 +140,7 @@ Connecting an assistant admits it as a member sealed to its OAuth grant's key, s
 
 - **The host holds ciphertext of private data, app reducers, and encrypted UI payloads.** On private pages, application data, SQLite-CAS databases, Git `source`, and private releases and confidential branches (app files sealed under a key group's epoch key and published as ciphertext CAS nodes, with each branch's release record in the encrypted `tendriller.releases[.<domain>]` topic) are encrypted under device-held epoch keys. The host's log service sequences and stores signed facts and ciphertext: it learns how many opaque objects a release has and their sizes, never file paths or plaintext. It serves the shared generic boot shell and preloaded public dependencies (plus any optional `publicBranding` or explicit `publicAssets` the page opts into), and reads the log's public authority facts to serve releases and branches. Under device-held recovery the host stores ciphertext. Choosing account recovery explicitly gives the service an encrypted copy of the Home recovery secret and the ability to read content linked to that credential. Central access, on by default for pages that are not paranoid, keeps a keyring secret at the host so it can deliver keys to new devices; with it on, the host could read the page. The owner turns it off from Home or with `DELETE _tendril/log/central-access`. (Legacy or explicit `publication: 'public'` pages still store plaintext HTML/JS in R2, where server-side `scanContent()` applies.)
 - **Hosted MCP is host-trusted, never blind.** The host runs the page in RAM with the assistant's keys, and the server seals each grant's wrap key under its own signing key. Tell the person that opting a page into hosted MCP lets the host operator read it while connected. Prefer a local agent for sensitive pages (and note that Paranoid Mode refuses Hosted MCP).
-- **A removed member keeps what they already synced.** Removal plus key rotation protects only data written afterwards. Rotate before writing anything the removed person must not see; key disclosure cannot be undone. An honest removed browser does delete its own copy: once the log's settled `revoke_device` for its key reaches it, the page wipes that device's keys, journal, view snapshots, in-memory private SW mounts, and saved releases and shows a removal page. A modified or offline browser need not, so never rely on the wipe for secrecy.
+- **A removed member keeps what they already synced.** Removal plus key rotation protects only data written afterwards. Rotate before writing anything the removed person must not see; key disclosure cannot be undone. An honest removed browser does delete its own copy: once the log's `revoke_device` for its key reaches it, the page wipes that device's keys, journal, view snapshots, in-memory private SW mounts, and saved releases and shows a removal page. A modified or offline browser need not, so never rely on the wipe for secrecy.
 - **Published public shell files are checked once per visit.** A page's immutable public publication files (its shared boot shell and public dependencies, not its data or encrypted UI) are authorized once per visit and version, then served for up to 5 s without a new check. A revoked session may read already-granted immutable files of the same version for up to 5 s; documents, encrypted blobs, data and sync are checked on every request.
 - **An expired sign-in keeps the device copy.** When only the host session lapsed (a sign-in redirect or 401), the saved release and local data keep working with a "Sign in to sync" notice; the host still authenticates every request, so nothing new is granted. A page that is unavailable or gone (403, 404, 410) drops its saved release. See [local-first page loading](LOCAL_FIRST.md).
 - **Sign-out offers removal.** Page options → **Sign out** ends this browser's page session and keeps the device copy; **Sign out and remove this page's data from this device** also wipes it, for shared computers. Neither signs the account out of the service itself.

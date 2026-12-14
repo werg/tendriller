@@ -7,7 +7,7 @@ import { setNotaryPageState, invalidateNotaryPage } from './notary-log';
  * when the account has active headroom.
  *
  * Host data deleted: the page keeps a tombstone (its identity, links, grants, owner, its
- * log's id and a publication pointer) and its log service's sequencer key, and frees its log,
+ * log's id and a publication pointer) and frees its log,
  * CAS, snapshots and published files. Re-seeding is Chronolog's restore: an administrator's
  * device (or the agent) holding the log's whole verified history gives it back
  * (`LogApplicationSession.restoreHost`; the page routes only the tombstone's log, see
@@ -132,7 +132,7 @@ async function archive(t: Tendril, body: Record<string, unknown>): Promise<Respo
 async function tombstoneOf(t: Tendril, archivedAt: number, bytes: number): Promise<Tombstone> {
   const regs = await pageLogRegisters(t).catch(() => null);
   const release = regs?.releases?.get(regs.routes?.get('default') ?? DEFAULT_BRANCH) ?? null;
-  const members = regs ? [...new Set([...regs.roles.keys(), ...regs.openJoins.keys(), ...regs.settledJoins.keys()])].filter(key => !regs.revoked.has(key)) : [];
+  const members = regs ? [...regs.devices.values()].filter(key => !regs.revoked.has(key)) : [];
   return {
     archived_at: archivedAt,
     host_data_deleted_at: t.now(),

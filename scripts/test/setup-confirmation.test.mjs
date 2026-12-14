@@ -209,26 +209,27 @@ async function connectArrivalModule() {
   return import(`data:text/javascript;base64,${Buffer.from(out.outputFiles[0].text).toString('base64')}`);
 }
 
-test('Connect to Home says "You can close this window" only once the host holds the connection, and says so when it refuses it', async () => {
+test('Connect to Home says "You can close this window" once the connection is applied and handed to the host, never waiting for finality, and says so when it is refused', async () => {
   const { saveHomeConnection } = await connectArrivalModule();
   const request = { pageId: 'abcdefghijkl', origin: 'https://notes.test' };
   const item = { title: 'Notes', url: 'https://notes.test/', logId: 'f'.repeat(64) };
-  let settle;
-  const session = { command: async (name, input) => {
-    assert.equal(name, 'connectLink');
-    assert.equal(input.logId, item.logId);
-    // Applied on this device at once; the host settles it later
-    return { materialized: async () => ({ outcome: 'accepted' }), finalized: () => new Promise(resolve => { settle = resolve; }) };
-  } };
+  const steps = [];
   const status = { textContent: '' };
-  const saving = saveHomeConnection(session, request, item, status);
-  for (let i = 0; i < 100 && !settle; i++) await new Promise(resolve => setTimeout(resolve, 1));
-  assert.equal(status.textContent, 'Saving the connection in your Home…');
-  settle({ outcome: 'accepted' });
-  await saving;
+  const session = {
+    command: async (name, input) => {
+      assert.equal(name, 'connectLink');
+      assert.equal(input.logId, item.logId);
+      steps.push(['command', status.textContent]);
+      // Applied on this device at once; finality is never asked for
+      return { materialized: async () => ({ outcome: 'accepted' }), finalized: () => { throw Error('finality is never awaited'); } };
+    },
+    sync: async () => { steps.push(['sync', status.textContent]); },
+  };
+  await saveHomeConnection(session, request, item, status);
+  assert.deepEqual(steps, [['command', 'Saving the connection in your Home…'], ['sync', 'Saving the connection in your Home…']]);
   assert.equal(status.textContent, 'Connected to Home. You can close this window.');
 
-  const refusing = { command: async () => ({ finalized: async () => ({ outcome: 'rejected', rejectionCode: 'CONTENT_UNAVAILABLE' }) }) };
+  const refusing = { command: async () => ({ materialized: async () => ({ outcome: 'rejected', rejectionCode: 'CONTENT_UNAVAILABLE' }) }), sync: async () => { throw Error('a refused connection is not handed on'); } };
   const refused = { textContent: '' };
   await assert.rejects(saveHomeConnection(refusing, request, item, refused), /CONTENT_UNAVAILABLE/u);
   assert.equal(refused.textContent, 'Saving the connection in your Home…');

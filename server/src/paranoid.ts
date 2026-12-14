@@ -30,8 +30,7 @@ async function paranoidTrades(t: Tendril): Promise<string[] | null> {
   const regs = await pageLogRegisters(t);
   if (regs === null || regs.admissionMode === 'approval') return null;
   const out = ['auto-admits-devices'];
-  const accounts = [...regs.accounts.values(), ...regs.settledJoins.values()];
-  if (accounts.some(account => account.startsWith('keyring:'))) out.push('keyrings');
+  if (regs.keyringScopes.size > 0) out.push('keyrings');
   if (t.db.one('SELECT 1 AS x FROM mcp_connections LIMIT 1')) out.push('hosted-mcp');
   return out;
 }

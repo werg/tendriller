@@ -3,6 +3,7 @@
 // and any hosted ephemeral fork (`configuration.expiresAt`).
 import { createBrowserPageForkProvider } from '@tendriller/core/browser-forks';
 import { createSourceRepo } from '@tendriller/core/source';
+import { pageApiBase } from '../helpers/page-api.mjs';
 import { useStyle } from './foundation.mjs';
 
 const escapeHtml = value => String(value ?? '')
@@ -42,7 +43,7 @@ export function mountPublicStarterBar({
 } = {}) {
   let expiresAt = Number.isFinite(configuration.expiresAt) ? configuration.expiresAt : null;
   const isEphemeral = expiresAt !== null && expiresAt > 0;
-  const pageEndpoint = configuration.page_url ? new URL('_tendril/', configuration.page_url) : null;
+  const pageEndpoint = configuration.page_url ? new URL('_tendril/', pageApiBase(configuration)) : null;
   const forkPage = pageEndpoint && session?.extensions?.call ? createBrowserPageForkProvider({ session, configuration }) : null;
   if (!openRead && !isEphemeral) return { unmount() {} };
   // The page log's content reads source blobs from the device or the log service, which the

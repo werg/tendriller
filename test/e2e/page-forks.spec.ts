@@ -1,7 +1,8 @@
 // A copy of a page in the browser, on the page log: the owner's notes page seals the notes it can
 // read to the new page's Worker, which creates the copy's log with them (session/log-forks.mjs).
-// The page is private and its app a private release; listed as a public fork, the copy publishes
-// the app as public content and anyone opens it. The copy goes on independently of its parent.
+// The notes page is private: its app is a sealed release, which the host does not copy. Listed as
+// a public fork, the copy is a public page: the new page's Worker publishes the app as public
+// content of the copy, and anyone opens it. The copy goes on independently of its parent.
 import { test, expect } from '@playwright/test';
 import { createAgentWorkspace } from './agent-workspace';
 import { claim, OWNER, OWNER_TOKEN, SERVICE, signInFixture } from './local-helpers';
@@ -43,6 +44,7 @@ test('the owner copies a notes page with its notes into a new page that goes on 
     await page.getByRole('button', { name: 'Fork this page' }).click();
     const copy = await popup;
     await expect(page.getByRole('status').filter({ hasText: 'Your copy is ready' }).first()).toBeVisible({ timeout: 150_000 });
+    // The copy's shell boots the app from the copy's own release: without it the notes never show
     await expect(copy.locator('#connection-status')).toHaveAttribute('data-ready', 'author', { timeout: 90_000 });
     await expect(copy.locator('body')).toContainText(kept, { timeout: 30_000 });
     const listed = page.locator('section').filter({ hasText: 'Public forks listed on this page' });

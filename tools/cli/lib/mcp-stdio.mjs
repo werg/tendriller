@@ -1,6 +1,11 @@
 // Local stdio MCP server for coding agents. JSON-RPC 2.0 over newline-delimited
 // stdin/stdout, serving every workspace page; each tool names its `page`.
 import { once } from 'node:events';
+import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { homedir, tmpdir } from 'node:os';
+import { delimiter, join } from 'node:path';
 import { buildTools, runBuildTool } from './sandbox-build.mjs';
 import { computerTools, isComputerTool, runComputerTool } from './computer-tools.mjs';
 import { studioTools, isStudioTool, runStudioTool } from './studio-tools.mjs';
@@ -308,6 +313,62 @@ const TOOL_SPECS = [
     inputSchema: { type: 'object', properties: { accountId: { type: 'string', minLength: 1, maxLength: 256 } }, required: ['accountId'], additionalProperties: false },
   },
   {
+    name: 'page_observations',
+    description: 'Verified observations on this page (docs/INFORMATION_SHARING.md): its exports (projections it shares), its connections (results it expects from other pages) with this device\'s verdict for each (verified, behind, incomparable, pending, conflict), and the evidence this device verified.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    name: 'page_observation_export',
+    description: 'Define an export: a named projection of one topic another page or anyone can verify (`query`: the topic program\'s answer to that input; else the topic state at `path`; or `program`, a page program over the signed facts of the topic\'s domain that is shared only with a proof, page_observation_prove). Defined on this agent\'s device. `withdraw: true` removes it.',
+    inputSchema: { type: 'object', properties: {
+      name: { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$' }, topic: { type: 'string', minLength: 1, maxLength: 256 },
+      query: {}, path: { type: 'array', items: { anyOf: [{ type: 'string' }, { type: 'integer' }] }, maxItems: 64 },
+      program: { type: 'object', description: 'A PageSequenceProgram (Chronolog docs/PAGE_OBSERVATIONS.md, "Proof evidence")' },
+      domain: { type: 'string', minLength: 1, maxLength: 64 }, withdraw: { type: 'boolean' },
+    }, required: ['name'], additionalProperties: false },
+  },
+  {
+    name: 'page_observation_consent',
+    description: 'Declare on this page\'s log, signed, that an export may be shared with `to` (`*` for anyone, `self` for this page, or page log ids): every certificate then carries this consent and receivers refuse what it does not cover. Replaces the export\'s earlier consent. `withdraw: true` withdraws it (receivers refuse its certificates from then on). Administrator only; the outbox must be installed.',
+    inputSchema: { type: 'object', properties: {
+      name: { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$' },
+      to: { anyOf: [{ type: 'string', maxLength: 64 }, { type: 'array', items: { type: 'string', maxLength: 64 }, minItems: 1, maxItems: 64 }] },
+      withdraw: { type: 'boolean' },
+    }, required: ['name'], additionalProperties: false },
+  },
+  {
+    name: 'page_observation_prove',
+    description: 'Prove a page-program export (one defined with `program`) on this machine and attach the proof: the agent reads the export\'s signed facts, runs Chronolog\'s owner-run prover (`prover`: the path of tools/prove-page-observation.mjs in a Chronolog checkout with built proof artifacts, or CHRONOLOG_PAGE_PROVER; RISC Zero, several GiB of memory, about 2.8M cycles per signed fact: CPU hours for a handful of facts, a GPU prover beyond a few dozen), verifies the receipts with the pinned verifier and keeps them for sharing. The facts and traces stay on this machine and are deleted afterwards. `bundle` attaches a proof made elsewhere instead. With `to` (`self` or a page log id), also delivers the proof certificate through the outbox. Administrator only.',
+    inputSchema: { type: 'object', properties: {
+      name: { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$' }, prover: { type: 'string', minLength: 1, maxLength: 4096 },
+      bundle: { type: 'string', minLength: 2, maxLength: 67108864 }, to: { type: 'string', pattern: '^(?:self|[0-9a-f]{64})$' },
+      timeoutMinutes: { type: 'integer', minimum: 1, maximum: 2880, default: 720 },
+    }, required: ['name'], additionalProperties: false },
+  },
+  {
+    name: 'page_observation_share',
+    description: 'Share an export\'s current result. Returns the certificate id, the result and the packet (text): anyone verifies it with page_observation_verify, the static verifier at <service>/verify/, or verifyPageObservation, with nothing else. With `to` (another page\'s 64-hex log id), also delivers it through this page\'s outbox (a public page; its administrator installs the outbox, `install: true`), where that page\'s devices take and verify it. Replay packets disclose the facts they cover; a page-program export shares its attached proof (page_observation_prove), which discloses none. Every packet carries the export\'s consent (page_observation_consent): receivers refuse what it does not cover.',
+    inputSchema: { type: 'object', properties: {
+      name: { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$' }, to: { type: 'string', pattern: '^(?:self|[0-9a-f]{64})$' },
+      install: { type: 'boolean' }, includePacket: { type: 'boolean', default: true },
+    }, required: ['name'], additionalProperties: false },
+  },
+  {
+    name: 'page_observation_verify',
+    description: 'Verify a packet (as page_observation_share or a page\'s "Download certificate" gives it) on this agent\'s device: re-fold its signed facts, or check its proof with the pinned verifier. Returns what it establishes (source log, domain, projection, result, coverage, evidence). `keep: true` keeps it as this device\'s evidence of its source (it then counts for matching connections).',
+    inputSchema: { type: 'object', properties: { packet: { type: 'string', minLength: 2, maxLength: 67108864 }, keep: { type: 'boolean' } }, required: ['packet'], additionalProperties: false },
+  },
+  {
+    name: 'page_observation_connect',
+    description: 'Expect a result from another page under a local name: its 64-hex log id, the projection (`topic` with `query` or `path`) and, to follow its outbox, its page address (`sourcePage`, https). The agent reads that page\'s public log as any visitor can and verifies each delivery addressed to this page. `disconnect: true` removes the connection. Returns the connection\'s state.',
+    inputSchema: { type: 'object', properties: {
+      name: { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$' }, source: { type: 'string', pattern: '^[0-9a-f]{64}$' },
+      sourcePage: { type: 'string', maxLength: 2048 }, topic: { type: 'string', minLength: 1, maxLength: 256 },
+      query: {}, path: { type: 'array', items: { anyOf: [{ type: 'string' }, { type: 'integer' }] }, maxItems: 64 },
+      domain: { type: 'string', minLength: 1, maxLength: 64 }, disconnect: { type: 'boolean' },
+    }, required: ['name'], additionalProperties: false },
+  },
+  {
     name: 'seals_inspect',
     description: 'The actions sealed on this page\'s log and the program (content hash) each topic is bound to.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
@@ -340,6 +401,47 @@ async function observeSubmission(operation, wait, signal) {
 }
 
 const invalid = message => Object.assign(new Error(message), { code: 'invalid_arguments' });
+
+/**
+ * Run Chronolog's owner-run prover on a page-program export's witnesses (its decrypted signed
+ * facts) in a private temporary directory, and return the bundle (JSON text). The prover's output
+ * goes to stderr: stdout is this server's protocol channel.
+ */
+/**
+ * RISC Zero's prover server (`r0vm`, pinned by Chronolog's tools/install-proof-toolchain.sh), which
+ * the page provers start: RISC0_SERVER_PATH, else `r0vm` on PATH, else cargo's bin folder.
+ */
+export function findR0vm(env = process.env, home = homedir()) {
+  if (env.RISC0_SERVER_PATH) return existsSync(env.RISC0_SERVER_PATH) ? env.RISC0_SERVER_PATH : null;
+  const candidates = [...String(env.PATH ?? '').split(delimiter).filter(Boolean).map(dir => join(dir, 'r0vm')), join(env.CARGO_HOME ?? join(home, '.cargo'), 'bin', 'r0vm')];
+  return candidates.find(path => existsSync(path)) ?? null;
+}
+
+async function provePageExport(session, args) {
+  const prover = args.prover ?? process.env.CHRONOLOG_PAGE_PROVER;
+  if (!prover) throw invalid('Proving runs Chronolog\'s tools/prove-page-observation.mjs: pass `prover` (its path in a Chronolog checkout with built proof artifacts) or set CHRONOLOG_PAGE_PROVER, or pass a `bundle` proven elsewhere.');
+  const r0vm = findR0vm();
+  if (!r0vm) throw Object.assign(new Error('Proving needs RISC Zero\'s r0vm (3.1.0): install it with Chronolog\'s tools/install-proof-toolchain.sh, then set RISC0_SERVER_PATH or put r0vm on PATH.'), { code: 'page_prover_unavailable' });
+  const witnesses = await session.extensions.call('observations.witnesses', [args.name]);
+  const dir = await mkdtemp(join(tmpdir(), 'tendril-prove-'));
+  try {
+    const input = join(dir, 'witnesses.json'), output = join(dir, 'bundle.json');
+    await writeFile(input, JSON.stringify(witnesses), { mode: 0o600 });
+    const child = spawn(process.execPath, [prover, input, output, join(dir, 'work')], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, RISC0_SERVER_PATH: r0vm } });
+    let tail = '';
+    const keep = chunk => { process.stderr.write(chunk); tail = (tail + chunk).slice(-4000); };
+    child.stdout.on('data', keep);
+    child.stderr.on('data', keep);
+    const timer = setTimeout(() => child.kill('SIGTERM'), (args.timeoutMinutes ?? 720) * 60_000);
+    const [code] = await once(child, 'close').finally(() => clearTimeout(timer));
+    // The prover's own error (its first `Error:` line), not only the stack under it
+    const lines = tail.trim().split('\n'), cause = lines.find(line => /^\s*Error\b/u.test(line));
+    if (code !== 0) throw Object.assign(new Error(`The prover failed (exit ${code}): ${[cause, ...lines.slice(-2)].filter(Boolean).join(' ')}`), { code: 'page_proof_failed' });
+    return await readFile(output, 'utf8');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
 const plain = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 function validateArguments(name, args, tools) {
   const spec = tools.find(tool => tool.name === name)?.inputSchema;
@@ -643,8 +745,8 @@ export async function handleStdioMcpMessage(pages, message, { signal } = {}) {
           members: state.members, pending: state.pending, invites: state.invites });
       }
       if (name === 'page_access') {
-        const { access, openRoles, defaultJoinRole, guests } = await session.extensions.call('admission.access', [args.access ?? null]);
-        return toolOk({ page: args.page, access, openRoles, defaultJoinRole, ...(guests !== undefined ? { guests } : {}) });
+        const { access, openRole, signedInRole, guests } = await session.extensions.call('admission.access', [args.access ?? null]);
+        return toolOk({ page: args.page, access, openRole, signedInRole, ...(guests !== undefined ? { guests } : {}) });
       }
       if (name === 'page_guests') {
         const input = args.topics !== undefined || args.limits !== undefined ? { ...(args.topics !== undefined ? { topics: args.topics } : {}), ...(args.limits !== undefined ? { limits: args.limits } : {}) } : null;
@@ -671,6 +773,51 @@ export async function handleStdioMcpMessage(pages, message, { signal } = {}) {
       }
       if (name === 'device_remove') return toolOk(await session.extensions.call('admission.remove', [args.publicKey]));
       if (name === 'account_remove') return toolOk(await session.extensions.call('admission.removeAccount', [args.accountId]));
+      if (name === 'page_observations') {
+        const call = (method, list = []) => session.extensions.call(method, list);
+        const connections = await call('observations.connections');
+        return toolOk({ page: args.page, exports: await call('observations.exports'),
+          connections: await Promise.all(connections.map(async c => ({ ...c, state: await call('observations.get', [c.name]) }))),
+          evidence: await call('observations.evidence') });
+      }
+      if (name === 'page_observation_export') {
+        if (args.withdraw) { await session.extensions.call('observations.withdrawExport', [args.name]); return toolOk({ page: args.page, withdrawn: args.name }); }
+        if (typeof args.topic !== 'string' && !(args.program && args.domain)) throw invalid('An export names its topic');
+        const spec = { name: args.name, ...(typeof args.topic === 'string' ? { topic: args.topic } : {}),
+          ...(args.program ? { projection: { kind: 'page-sequence', program: args.program } } : Object.hasOwn(args, 'query') ? { query: args.query } : { path: args.path ?? [] }),
+          ...(args.domain ? { domain: args.domain } : {}) };
+        return toolOk({ page: args.page, export: await session.extensions.call('observations.defineExport', [spec]) });
+      }
+      if (name === 'page_observation_consent') {
+        if (args.withdraw) return toolOk({ page: args.page, ...await session.extensions.call('observations.withdrawConsent', [args.name]) });
+        if (args.to === undefined) return toolOk({ page: args.page, consent: await session.extensions.call('observations.consentOf', [args.name]) });
+        return toolOk({ page: args.page, consent: await session.extensions.call('observations.consent', [args.name, args.to]) });
+      }
+      if (name === 'page_observation_prove') {
+        const bundle = args.bundle ?? await provePageExport(session, args);
+        const out = { page: args.page, verdict: await session.extensions.call('observations.attachProof', [args.name, bundle]) };
+        if (args.to) Object.assign(out, { delivered: await session.extensions.call('outbox.send', [args.name, args.to, { evidence: 'proof' }]) });
+        return toolOk(out);
+      }
+      if (name === 'page_observation_share') {
+        const shared = await session.extensions.call('observations.share', [args.name, {}]);
+        const out = { page: args.page, name: shared.name, certificate: shared.certificate, source: shared.source, result: shared.result, ...(args.includePacket === false ? {} : { packet: shared.packet }) };
+        if (args.to) {
+          if (args.install) Object.assign(out, { outbox: await session.extensions.call('outbox.install', []) });
+          Object.assign(out, { delivered: await session.extensions.call('outbox.send', [args.name, args.to, {}]) });
+        }
+        return toolOk(out);
+      }
+      if (name === 'page_observation_verify') {
+        return toolOk({ page: args.page, kept: args.keep === true, verdict: await session.extensions.call(args.keep ? 'observations.receive' : 'observations.verify', [args.packet]) });
+      }
+      if (name === 'page_observation_connect') {
+        if (args.disconnect) { await session.extensions.call('observations.disconnect', [args.name]); return toolOk({ page: args.page, disconnected: args.name }); }
+        if (args.source === undefined || typeof args.topic !== 'string') throw invalid('A connection names its source log id and topic');
+        const connection = await session.extensions.call('observations.connect', [{ name: args.name, source: args.source, topic: args.topic,
+          ...(Object.hasOwn(args, 'query') ? { query: args.query } : { path: args.path ?? [] }), ...(args.sourcePage ? { page: args.sourcePage } : {}), ...(args.domain ? { domain: args.domain } : {}) }]);
+        return toolOk({ page: args.page, connection, state: await session.extensions.call('observations.get', [args.name]) });
+      }
       if (name === 'seals_inspect') {
         const { logBindings } = await import('./reducer-publish.mjs');
         const { sealed, topics } = await logBindings(session);

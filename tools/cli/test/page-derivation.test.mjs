@@ -7,7 +7,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ContentAddressedStore, MemoryBytesStore } from '@chronolog/peer-session/log-service';
 import { parseCasRef } from '@chronolog/peer-session/kernel';
-import { buildPageDirectory, createPageBuildRunner, loadPageBuilder, pinnedPageBuild, preparePageBuild, runPreparedBuild } from '../lib/page-derivation.mjs';
+import { buildPageDirectory, collectPageBuild, createPageBuildRunner, loadPageBuilder, pinnedPageBuild, preparePageBuild, runPreparedBuild } from '../lib/page-derivation.mjs';
+import { onProgress } from '../lib/progress.mjs';
 
 // The pinned esbuild-wasm ships with @chronolog/pack.
 const builder = await loadPageBuilder();
@@ -163,7 +164,7 @@ test('prebuilt SDK reopens from CAS and builds a Worker from source bytes alone 
     const { evaluateDerivation } = await import('@chronolog/peer-session/kernel');
     const { putOutputTree } = await import('../lib/page-derivation.mjs');
     const { drvRef, builderRef } = await recordRuntimeBuild(cas, inputs);
-    const replay = await evaluateDerivation({ cas, drvRefOrHash: drvRef, wasiRunners: { [builderRef]: createRuntimePageRunner() } });
+    const replay = await evaluateDerivation({ cas, drvRefOrHash: drvRef, runners: { 'wasi-cas-v1': { [builderRef]: createRuntimePageRunner() } } });
     assert.equal(replay.outputRef, await putOutputTree(scratchCas(), page));
     await assert.rejects(readRuntimeBundle(scratchCas(), sdk.treeRoot), { code: 'runtime_tree_mismatch' });
   } finally {
@@ -202,7 +203,7 @@ test('public SDK builds pin nested HTML, TypeScript and Worker inputs with flat 
   assert.equal(built.has(manifest.html), false);
   assert.equal(inputs.files.get('page/index.html').toString(), 'unused');
   const { drvRef, builderRef } = await recordRuntimeBuild(cas, inputs);
-  const replay = await evaluateDerivation({ cas, drvRefOrHash: drvRef, wasiRunners: { [builderRef]: createRuntimePageRunner() } });
+  const replay = await evaluateDerivation({ cas, drvRefOrHash: drvRef, runners: { 'wasi-cas-v1': { [builderRef]: createRuntimePageRunner() } } });
   assert.equal(replay.outputRef, await putOutputTree(scratchCas(), built));
   await assert.rejects(buildPublicSnapshot({ ...snapshot, wasm: {} }), { code: 'page_build_unsupported' });
   for (const [key, path, code] of [
@@ -212,4 +213,40 @@ test('public SDK builds pin nested HTML, TypeScript and Worker inputs with flat 
     put('tendril.json', JSON.stringify({ ...manifest, [key]: path }));
     await assert.rejects(buildPublicSnapshot(snapshot), { code });
   }
+});
+
+test('collecting a page and its Worker resolves each import once per directory, locks both graphs and reports progress', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'tendril-build-c-'));
+  const events = [], stop = onProgress(event => events.push(event));
+  try {
+    const page = join(root, 'pages', 'shared-graph');
+    mkdirSync(join(page, 'lib'), { recursive: true });
+    mkdirSync(join(root, 'node_modules', 'left-pad'), { recursive: true });
+    writeFileSync(join(page, 'index.html'), '<!doctype html><html><head></head><body></body></html>\n');
+    // The page and its Worker share their graph, as a page and its Worker share the session SDK
+    writeFileSync(join(page, 'page.mjs'), "import { pad } from 'left-pad';\nimport { label } from './lib/label.mjs';\nimport { more } from './lib/more.mjs';\ndocument.title = pad(label + more, 9);\n");
+    writeFileSync(join(page, 'worker.mjs'), "import { pad } from 'left-pad';\nimport { label } from './lib/label.mjs';\nself.ready = pad(label, 9);\n");
+    writeFileSync(join(page, 'lib', 'label.mjs'), "import { pad } from 'left-pad';\nexport const label = pad('demo', 5);\n");
+    writeFileSync(join(page, 'lib', 'more.mjs'), "import { pad } from 'left-pad';\nexport const more = pad('more', 5);\n");
+    writeFileSync(join(root, 'node_modules', 'left-pad', 'package.json'), '{"name":"left-pad","version":"1.0.0","main":"index.js"}\n');
+    writeFileSync(join(root, 'node_modules', 'left-pad', 'index.js'), 'exports.pad = (s, n) => String(s).padStart(n);\n');
+    writeFileSync(join(root, 'package.json'), '{"name":"ws","private":true}\n');
+    // The pinned esbuild-wasm, counting the resolutions the collection asks of it
+    const asked = [];
+    const counting = { ...builder.esbuild, build: options => builder.esbuild.build({ ...options, plugins: options.plugins.map(plugin => ({ ...plugin, setup(build) {
+      const resolve = build.resolve.bind(build);
+      build.resolve = (path, opts) => { if (opts?.pluginData?.collect) asked.push(`${opts.resolveDir}\0${opts.kind}\0${path}`); return resolve(path, opts); };
+      return plugin.setup(build);
+    } })) }) };
+    const collected = await collectPageBuild({ esbuild: counting, workspaceRoot: root, pageDir: page, rootDir: page, entry: 'page.mjs', workerEntry: 'worker.mjs' });
+    // left-pad from pages/shared-graph and from its lib/, ./lib/label.mjs and ./lib/more.mjs: each asked once
+    assert.deepEqual(asked.toSorted(), [...new Set(asked)].toSorted(), 'no resolution is asked twice');
+    assert.equal(asked.length, 4);
+    const r = collected.lock.resolutions;
+    for (const importer of ['page/page.mjs', 'page/worker.mjs', 'page/lib/label.mjs', 'page/lib/more.mjs']) {
+      assert.equal(r[`${importer}\0left-pad`], 'node_modules/left-pad/index.js', importer);
+    }
+    assert.equal(r['page/worker.mjs\0./lib/label.mjs'], 'page/lib/label.mjs');
+    assert.ok(events.some(event => event.step === 'build:collect' && event.modules >= 1), 'the collection reports progress');
+  } finally { stop(); rmSync(root, { recursive: true, force: true }); }
 });

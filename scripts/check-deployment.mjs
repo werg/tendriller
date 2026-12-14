@@ -161,7 +161,7 @@ if (assistant) {
         guide.readiness?.serviceOrigin !== base ||
         guide.onboarding?.interfaces?.register_agent?.url !== `${base}/api/agents` ||
         guide.onboarding?.interfaces?.create_page?.url !== `${base}/api/agent/pages` ||
-        !guide.text?.includes('Node 22.15+'))
+        !guide.text?.includes(`curl -fsSL ${base}/install.sh | sh`))
       throw new Error('Assistant app-building guidance is unavailable or targets another deployment');
     checkBuild(guide.build, 'Assistant guide');
     checkBuild(guide.readiness.build, 'Assistant guide readiness');

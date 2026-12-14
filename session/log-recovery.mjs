@@ -3,12 +3,12 @@
 // Chronolog's threshold recovery (`LogApplicationSession.setGuardians`, `requestRecovery`,
 // `approveRecovery`, `cancelRecovery`, `completeRecovery`; docs/design/HOME_KEYRING.md "Trusted
 // contacts"): an administrator names guardians and how many of them must answer; a fresh recovery
-// keyring (a reader member sealed every epoch's keys) holds what the recovered role holds, its
+// keyring (a reader member sealed every epoch's keys) holds what the recovered account reads, its
 // secret Shamir-split among the guardians. A device that lost everything asks, shows a six-digit
 // match code, and once `delayMs` has passed (a day by default, while the account's live devices can
 // cancel) the threshold of guardians reseal their shares to it; it then rebuilds the keyring, takes
-// the role and adopts the keys with nobody else online. The keyring holds the key groups the
-// recovered role and account hold (Home's owner-only `access` group included), so the recovered
+// the setter's account's grants and adopts the keys with nobody else online. The keyring holds the
+// key groups the recovered account holds (Home's owner-only `access` group included), so the recovered
 // device opens everything a device of the account would. Guardians never become members and never
 // read application data.
 //
@@ -16,10 +16,11 @@
 // these methods. Home's trusted contacts are guardian keys Home derives per account; a page's CLI
 // guardian is the agent's own device key (`recovery.approve`).
 import { DEFAULT_RECOVERY_DELAY_MS } from '@chronolog/peer-session/log-service';
+import { deviceSubjectOf } from '@chronolog/peer-session';
+import { confirmMemberKeys } from './log-member-keys.mjs';
 
 const SIGNING_KEY = /^[0-9a-f]{3904}$/u;
 const WRAP_KEY = /^[0-9a-f]{2368}$/u;
-const ROLES = new Map([['administrator', 'admin'], ['admin', 'admin'], ['writer', 'writer'], ['reader', 'reader']]);
 const refused = (code, message) => Object.assign(Error(message), { code });
 
 /** A guardian as callers name it: `{ publicKey | publicKeyHex, wrapKey | wrapKeyHex, label? }`. */
@@ -39,7 +40,7 @@ export function recoveryStatus(app) {
   const requests = app.recoveryRequests().map(r => ({ ...r, self: r.principalHex === app.publicKeyHex }));
   return {
     guardians: g ? {
-      threshold: g.threshold, role: g.role, delayMs: g.delayMs, setAtMs: g.setAtMs, keyringHex: g.keyringHex,
+      threshold: g.threshold, delayMs: g.delayMs, setAtMs: g.setAtMs, keyringHex: g.keyringHex,
       ...(g.accountId !== undefined ? { accountId: g.accountId } : {}),
       contacts: g.guardians.map(x => ({ publicKey: x.principalHex, ...(x.label !== undefined ? { label: x.label } : {}) })),
     } : null,
@@ -53,20 +54,48 @@ export function recoveryStatus(app) {
   };
 }
 
-/** Name (or replace) the log's guardians; under a quorum an administrator role is proposed. */
-export async function setGuardians(app, { guardians, threshold, delayMs, role, expiresAtMs } = {}) {
+/**
+ * Name (or replace) the log's guardians; under a quorum the change is proposed. A recovered device
+ * holds what the setter's account holds (its grants), so there is no role to choose.
+ */
+export async function setGuardians(app, { guardians, threshold, delayMs, expiresAtMs } = {}) {
   if (!Array.isArray(guardians) || guardians.length === 0) throw refused('RECOVERY_GUARDIANS_REQUIRED', 'Choose at least one trusted contact.');
   const specs = guardians.map(guardianSpec);
   if (new Set(specs.map(s => s.publicKeyHex)).size !== specs.length) throw refused('RECOVERY_GUARDIAN_DUPLICATE', 'Each trusted contact counts once.');
   const n = Number(threshold ?? Math.min(2, specs.length));
   if (!Number.isSafeInteger(n) || n < 1 || n > specs.length) throw refused('RECOVERY_THRESHOLD_INVALID', `Choose how many must help: 1 to ${specs.length}.`);
-  const logRole = role === undefined ? undefined : ROLES.get(role);
-  if (role !== undefined && !logRole) throw refused('RECOVERY_ROLE_INVALID', 'A recovered device is an administrator, writer or reader.');
+  const before = app.session.authority?.latest().registers.guardians?.keyringHex ?? null;
   const proposal = await app.setGuardians({
     guardians: specs, threshold: n, delayMs: delayMs ?? DEFAULT_RECOVERY_DELAY_MS,
-    ...(logRole ? { role: logRole } : {}), ...(expiresAtMs ? { expiresAtMs } : {}),
+    ...(expiresAtMs ? { expiresAtMs } : {}),
   });
+  if (!proposal) await keyringReadsGroups(app, before);
   return proposal ? { proposed: proposal } : recoveryStatus(app);
+}
+
+/**
+ * The recovery keyring holds the key groups the recovered account holds. Chronolog grants it
+ * `reader` on the page, and a key group cut from the page (a declared group: Home's owner-only
+ * `access`) admits only who it names: so each such group this device holds names the keyring too
+ * (`reader` on `keys:<group>`), the replaced keyring's grants go, and the keyring is sealed the keys.
+ */
+async function keyringReadsGroups(app, replaced) {
+  const regs = app.session.authority?.latest().registers;
+  const keyring = regs?.guardians?.keyringHex;
+  if (!keyring) return;
+  const subject = deviceSubjectOf(keyring), old = replaced && replaced !== keyring ? deviceSubjectOf(replaced) : null;
+  const assertions = [];
+  for (const group of regs.groups.keys()) {
+    if (!app.holdsGroup(group) || app.holdsGroup(group, keyring)) continue;
+    assertions.push({ relation: 'grant', subject, role: 'reader', target: `keys:${group}` });
+  }
+  for (const g of regs.grants.values()) {
+    if (old !== null && g.subject === old && g.target.startsWith('keys:')) assertions.push({ relation: 'revoke_grant', subject: old, role: g.role, target: g.target });
+  }
+  if (assertions.length === 0) return;
+  const res = await app.session.submitAuthority(assertions);
+  if (!res.ok) throw refused(res.code, `The trusted contacts' keyring was not given the page's key groups: ${res.code}`);
+  await confirmMemberKeys(app, keyring);
 }
 
 /**
@@ -83,7 +112,7 @@ export function requestRecovery(app, { label, attestation } = {}) {
  * The `recovery.*` owner methods of a page Worker or agent program:
  * - `recovery.status`: guardians, pending requests (label, ready time, shares of threshold, match
  *   code) and this device's own request;
- * - `recovery.setup({ guardians: [{ publicKey, wrapKey, label? }], threshold, delayMs?, role? })`
+ * - `recovery.setup({ guardians: [{ publicKey, wrapKey, label? }], threshold, delayMs? })`
  *   and `recovery.clear()` (an administrator);
  * - `recovery.request({ label? })` (with the host's sign-in attestation, `signIn()`, when the page
  *   Worker has one) and `recovery.complete()` on the device that lost access;

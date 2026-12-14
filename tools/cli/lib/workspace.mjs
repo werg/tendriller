@@ -16,6 +16,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createWorkspacePage } from './page-creation.mjs';
 import { bareUrlForPage } from './page-urls.mjs';
+import { reportProgress } from './progress.mjs';
 import { hasPageModule, pageSource } from './templates.mjs';
 import { collectUpgradeAdvisories } from './upgrade-advisories.mjs';
 import { agentCredential, createAgentClient, describeReadiness, describeService, evaluateBroadcastMatch, fetchBroadcastKeys, fetchBroadcasts, fetchChangelog, joinAgent, registerAgent, requireCreationReady, requireService, requireServiceOrigin, validateClientVersions, verifyBroadcastSignature } from '@tendriller/core';
@@ -778,7 +779,9 @@ export async function openWorkspace({ root = findWorkspace(), fetch: fetcher, We
     /** Everything a page module needs; it never sees the agent token or private key bytes. */
     async pageContext(ref, { signal, report = () => {}, roster, broadcasts } = {}) {
       const page = await workspace.page(ref), agent = await getClient(), shared = await workspace.signer(), { wrapKey: wrap } = await workspace.wrapKeys();
-      const host = agent.page(page.id, { applicationId: page.application.id });
+      const pageClient = agent.page(page.id, { applicationId: page.application.id });
+      // Each answered host request is progress: a publication's uploads keep its invocation alive
+      const host = { ...pageClient, request: (path, options) => pageClient.request(path, options).finally(() => reportProgress({ step: 'host', path: String(path).split('?')[0] })) };
       const privatePath = name => {
         if (typeof name !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(name)) throw failure('invalid_private_name', 'Private record names are plain file names.');
         return join(page.directory, name);
@@ -819,7 +822,7 @@ export async function openWorkspace({ root = findWorkspace(), fetch: fetcher, We
       });
     },
     // A template instance runs its template's agent.mjs; a declarative tendril.json page uses
-    // @tendriller/kit's default openNativePage(context, { definition }) without boilerplate agent.mjs.
+    // @tendriller/kit's default openNativePage(context, { definition, observations }) without boilerplate agent.mjs.
     pageModule: async page => {
       const source = await pageSource(root, page.slug);
       const agentPath = join(source.directory, 'agent.mjs');
@@ -831,7 +834,9 @@ export async function openWorkspace({ root = findWorkspace(), fetch: fetcher, We
         const nativeMod = existsSync(localNative)
           ? await import(pathToFileURL(localNative).href)
           : await import('@tendriller/kit/native-page');
-        return { openPage: context => nativeMod.openNativePage(context, { ...(domain.definition ? { definition: domain.definition } : {}) }) };
+        // Verified observations the page declares (domain.mjs `observations`, else tendril.json "observations")
+        const observations = domain.observations ?? source.manifest.observations ?? null;
+        return { openPage: context => nativeMod.openNativePage(context, { ...(domain.definition ? { definition: domain.definition } : {}), ...(observations ? { observations } : {}) }) };
       }
       return import(pathToFileURL(agentPath).href);
     },
@@ -845,20 +850,18 @@ export async function detectWorkspaceVersions(root, kit) {
     const pkg = await readJson(join(root, rel), true);
     return typeof pkg?.version === 'string' ? pkg.version.trim() : null;
   };
-  const [core, tools, chronolog, authority, rootPkg] = await Promise.all([
+  const [core, tools, chronolog, rootPkg] = await Promise.all([
     readPkgVersion('node_modules/@tendriller/core/package.json'),
     readPkgVersion('node_modules/@tendriller/tools/package.json'),
     readPkgVersion('node_modules/@chronolog/peer-session/package.json'),
-    readPkgVersion('node_modules/@chronolog/authority/package.json'),
     readJson(join(root, 'package.json'), true),
   ]);
   const packages = {};
   if (core) packages['@tendriller/core'] = core;
   if (tools) packages['@tendriller/tools'] = tools;
   if (chronolog) packages['@chronolog/peer-session'] = chronolog;
-  if (authority) packages['@chronolog/authority'] = authority;
   const declared = { ...(rootPkg?.dependencies ?? {}), ...(rootPkg?.devDependencies ?? {}) };
-  for (const name of ['@tendriller/core', '@tendriller/tools', '@chronolog/peer-session', '@chronolog/authority']) {
+  for (const name of ['@tendriller/core', '@tendriller/tools', '@chronolog/peer-session']) {
     if (!packages[name] && typeof declared[name] === 'string' && /^[0-9]/.test(declared[name].replace(/^[\^~]/, ''))) {
       packages[name] = declared[name].replace(/^[\^~]/, '');
     }
@@ -867,7 +870,6 @@ export async function detectWorkspaceVersions(root, kit) {
     ...(packages['@tendriller/core'] ? { core: packages['@tendriller/core'] } : {}),
     ...(packages['@tendriller/tools'] ? { tools: packages['@tendriller/tools'] } : {}),
     ...(packages['@chronolog/peer-session'] ? { chronolog: packages['@chronolog/peer-session'] } : {}),
-    ...(packages['@chronolog/authority'] ? { authority: packages['@chronolog/authority'] } : {}),
     node: process.versions.node,
     ...(typeof kit === 'string' && /^[A-Za-z0-9.+_-]{1,64}$/.test(kit) ? { kit } : {}),
     ...(Object.keys(packages).length ? { packages } : {}),
@@ -1020,7 +1022,6 @@ const ROLE_TO_PACKAGE = Object.freeze({
   sdk: '@tendriller/core',
   kit: '@tendriller/kit',
   tools: '@tendriller/tools',
-  authority: '@chronolog/authority',
   session: '@chronolog/peer-session',
 });
 
@@ -1050,7 +1051,7 @@ export async function verifyWorkspaceComposition(root, { requireInstalled = true
   }
   const profile = await readJson(join(dir, 'first-app-profile.json'), true);
   const selectedRoles = Array.isArray(profile?.packages) ? profile.packages
-    : ['sdk', 'tools', 'authority', 'session'];
+    : ['sdk', 'tools', 'session'];
   const components = Array.isArray(composition.components) ? composition.components : [];
   const expectedArchives = new Map();
   for (const role of selectedRoles) {
@@ -1319,7 +1320,7 @@ async function writeAtomically(source, target) {
  * A workspace whose installed CLI predates `workspace upgrade` runs this from the new kit's own
  * tools archive (`node <tools>/bin/tendril.mjs workspace upgrade --workspace <dir> --kit <kit>`).
  */
-const MANAGED_ARCHIVE_RE = /^(?:chronolog-(?:authority|peer-session|pack)-|tendriller-(?:sdk|kit|tools)-).+\.tgz$/u;
+const MANAGED_ARCHIVE_RE = /^(?:chronolog-(?:peer-session|pack)-|tendriller-(?:sdk|kit|tools)-).+\.tgz$/u;
 
 async function fetchVerifiedKitFromService(serviceOrigin, { fetcher = globalThis.fetch, signal } = {}) {
   const origin = new URL(serviceOrigin).origin;
@@ -1411,6 +1412,10 @@ export async function upgradeWorkspace(root, {
       const next = await verifiedKit(nextStage.dir, 'Upgrade kit');
       const installed = await readJson(join(dir, 'composition.json'), true);
       let baseline = null, baselineSource = null;
+      // Kept on purpose: workspaces installed from a release before 2026-11-28 have no kit-files.json,
+      // and they live on people's own disks, where no migration reaches them. Nothing produces them
+      // any more (every release kit since writes kit-files.json). Remove this, and kitOwnedFiles'
+      // no-manifest branch, once the CLI stops accepting kits from before that release.
       if (previousKit) {
         const previousStage = await stageKit(dir, previousKit, 'Previous kit'); staged.push(previousStage);
         const previous = await verifiedKit(previousStage.dir, 'Previous kit');
@@ -1499,13 +1504,16 @@ export async function upgradeWorkspace(root, {
 
     const composition = await readJson(join(dir, 'composition.json'));
     const profile = await readJson(join(dir, 'first-app-profile.json'), true);
-    const selectedRoles = Array.isArray(profile?.packages) ? profile.packages : ['sdk', 'tools', 'authority', 'session'];
+    const selectedRoles = Array.isArray(profile?.packages) ? profile.packages : ['sdk', 'tools', 'session'];
     const pkgPath = join(dir, 'package.json');
     const pkgJson = await readJson(pkgPath, true) ?? { name: 'tendriller-pages', private: true, type: 'module', dependencies: {} };
     if (kitPkg?.engines?.node && (!pkgJson.engines?.node || pkgJson.engines.node === '>=24')) {
       pkgJson.engines = { ...(pkgJson.engines ?? {}), node: kitPkg.engines.node };
     }
     pkgJson.dependencies = { ...(pkgJson.dependencies ?? {}) };
+    // A package the new kit no longer ships (its archive was removed above) leaves the dependencies too.
+    for (const [name, spec] of Object.entries(pkgJson.dependencies))
+      if (typeof spec === 'string' && spec.startsWith('file:packages/') && !existsSync(join(dir, spec.slice('file:'.length)))) delete pkgJson.dependencies[name];
     for (const role of selectedRoles) {
       const comp = (composition.components ?? []).find(item => item.role === role);
       const pkgName = ROLE_TO_PACKAGE[role];
@@ -1608,12 +1616,14 @@ export async function describeWorkspace(workspace, { signal, remote = true } = {
       const coreBehind = Boolean(installedCore && hostCore && compareSemver(installedCore, hostCore) === -1);
       const installedCompositionId = compositionCheck.compositionId;
       const hostCompositionId = readinessInfo?.build?.compositionId ?? null;
-      const fallbackBuild = !compositionCheck.present ? await detectInstalledPackageBuild(workspace.root) : null;
+      // A workspace the standalone binary made has no kit of its own: the binary's embedded packages are its installed build.
+      const binaryRuntime = !compositionCheck.present && process.env.TENDRIL_SEA === '1' && process.env.TENDRIL_SEA_RUNTIME_DIR ? process.env.TENDRIL_SEA_RUNTIME_DIR : null;
+      const fallbackBuild = !compositionCheck.present ? await detectInstalledPackageBuild(binaryRuntime ?? workspace.root) : null;
       const installedSourceCommit = compositionCheck.sourceCommit ?? fallbackBuild?.sourceCommit ?? null;
       const installedRuntimeId = compositionCheck.runtimeId ?? fallbackBuild?.runtimeId ?? null;
       const hostSourceCommit = readinessInfo?.build?.sourceCommit ?? null;
       const hostRuntimeId = readinessInfo?.build?.runtimeId ?? null;
-      const compositionMissing = !compositionCheck.present && Boolean(hostCompositionId || hostSourceCommit);
+      const compositionMissing = !compositionCheck.present && !binaryRuntime && Boolean(hostCompositionId || hostSourceCommit);
       const compositionBehind = Boolean(
         (installedCompositionId && hostCompositionId && installedCompositionId !== hostCompositionId) ||
         (installedSourceCommit && hostSourceCommit && installedSourceCommit !== hostSourceCommit) ||
@@ -1658,7 +1668,9 @@ export async function describeWorkspace(workspace, { signal, remote = true } = {
           counts,
           changelogUrl: `${origin}/changelog.md`,
           nextAction: (compositionBehind || compositionMissing || archiveMismatch)
-            ? `Workspace composition or installed archives do not match the host release. Run ${cmdHint} (fetches and verifies the host kit, regenerates package-lock.json, and verifies installed archives) and review ${origin}/changelog.md.`
+            ? binaryRuntime
+              ? `This tendril binary is behind the host release. Run ${cmdHint} (replaces the binary with the host's release binary, verified against its SHA256SUMS) and review ${origin}/changelog.md.`
+              : `Workspace composition or installed archives do not match the host release. Run ${cmdHint} (fetches and verifies the host kit, regenerates package-lock.json, and verifies installed archives) and review ${origin}/changelog.md.`
             : `Run ${cmdHint} or read ${origin}/changelog.md before modifying or redeploying this workspace.`,
         };
       }

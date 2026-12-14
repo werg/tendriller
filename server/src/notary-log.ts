@@ -1,10 +1,6 @@
-import { NotarySignalRoom } from './notary-signals';
 import {
-  credentialPart,
-  credentialOf,
-  effectiveRole,
-  guestStanding,
   guestLimitsOf,
+  opensWrites,
   deriveLogPrincipal,
   LOG_SERVICE_METHODS,
   openLogServiceHost,
@@ -17,12 +13,20 @@ import type { Env } from './env';
 import { HttpError } from './http';
 import { transact, createPureR2LogStore } from './log-r2-store';
 export { createPureR2LogStore } from './log-r2-store';
+// The Chronolog log types the host's own modules use (log-anchors.ts), from this adapter only
+export type { AnchorStatement, DomainLogGenesis, SettlementPolicy } from '@chronolog/peer-session/log-service';
 import { hmac } from '@noble/hashes/hmac.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 
 const encoder = new TextEncoder();
 const identities = new Map<string, LogPrincipalIdentity>();
-export function notaryIdentityForPage(env: Env, pageId: string): LogPrincipalIdentity {
+/**
+ * The page's service key: it signs the host's sign-in (join) attestations, which a page log trusts
+ * (`trustedIssuers`), and anchor statements only for a log whose settlement names it (a page that
+ * opted in to host finality, log-anchors.ts). It signs no receipts. Derived from the operator secret
+ * per page, so it survives a host copy's deletion.
+ */
+export function serviceIdentityForPage(env: Env, pageId: string): LogPrincipalIdentity {
   const hostname = new URL(env.PUBLIC_BASE).hostname;
   const secret =
     env.NOTARY_SECRET ||
@@ -52,13 +56,18 @@ function rememberSignedRead(method: string, args: unknown[], tid: string, clock:
       ? last?.authProof
       : ['listLockboxes', 'lockboxPresence'].includes(method)
         ? (args[1] as Proof)
-        : ['sendSignal', 'pollSignals', 'authorizeSignalWatch'].includes(method)
+        : method === 'authorizeSignalWatch'
           ? (args[0] as Proof)
-          : ['pullAfter', 'reconcileUnsequenced', 'getEntriesByFactIds', 'fetchLockbox'].includes(method)
+          : ['pullAfter', 'anchorsAfter', 'reconcileUnsequenced', 'getEntriesByFactIds', 'fetchLockbox'].includes(method)
             ? last?.reader
             : undefined;
-  if (!proof) return;
   const now = clock();
+  if (method === 'relaySignalFrame' && args[1] instanceof Uint8Array) {
+    // A frame a signal socket relays (the object's host call) authenticates itself; the same bytes again inside its freshness are a replay
+    rememberNonce(tid + ':SIGNAL_FRAME:' + btoa(String.fromCharCode(...sha256(args[1]))), now, now + 300_000, 'SIGNAL_REQUEST');
+    return;
+  }
+  if (!proof) return;
   const domain =
     method === 'boot' ? 'BOOT_AUTH_PROOF' : method.toLowerCase().includes('signal') ? 'SIGNAL_REQUEST' : 'REQUEST';
   const key =
@@ -71,47 +80,40 @@ function rememberSignedRead(method: string, args: unknown[], tid: string, clock:
       proof.principal ?? proof.signer,
       proof.nonce,
     ]);
-  const digest = btoa(String.fromCharCode(...sha256(encoder.encode(key))));
+  rememberNonce(btoa(String.fromCharCode(...sha256(encoder.encode(key)))), now, proof.issuedAtMs + 300_000, domain);
+}
+function rememberNonce(digest: string, now: number, until: number, domain: string) {
   if ((readNonces.get(digest) ?? -Infinity) >= now) throw Error(domain + '_REPLAYED');
-  if (readNonces.size >= 8192) for (const [k, until] of readNonces) if (until < now) readNonces.delete(k);
+  if (readNonces.size >= 8192) for (const [k, kept] of readNonces) if (kept < now) readNonces.delete(k);
   if (readNonces.size >= 8192) throw Error(domain + '_NONCE_CAPACITY');
-  readNonces.set(digest, proof.issuedAtMs + 300_000);
+  readNonces.set(digest, until);
 }
 
 type Service = LogServiceHost['service'];
 type FactInput = Parameters<Service['submitEntry']>[1];
 type Upload = Parameters<Service['putContent']>[0];
 
-// The protocol library meters guests in RAM. Mirror its window in the manifest transaction,
-// counting only newly notarized guest facts and non-empty authenticated guest uploads.
-async function guestMeter(service: Service, store: BytesStore, id: string, now: number) {
+// Chronolog counts guest facts from the log itself (log-guest-quota.ts: every replica and the
+// service refuse one past a limit as `quota`), but a guest's content uploads only in the service's
+// RAM, which here lasts one call. Count those in the manifest transaction instead: non-empty
+// authenticated uploads of keys that write without joining, per key, account and log.
+async function guestUploadMeter(service: Service, store: BytesStore, id: string, now: number) {
   const regs = await service.authorityRegisters(id);
-  if (!regs.guestWrites) return null;
+  if (!opensWrites(regs)) return null;
   const genesis = await service.genesisOf(id),
-    limits = guestLimitsOf(regs.guestWrites);
+    limits = guestLimitsOf(regs.guestLimits);
   const bucket = Math.floor(now / limits.windowMs),
-    key = `tendriller/guest-writes/${id}`;
+    key = `tendriller/guest-uploads/${id}`;
   const saved = await store.get(key);
   let w: { bucket: number; windowMs: number; counts: Record<string, number> } = saved
     ? JSON.parse(new TextDecoder().decode(saved))
     : null;
   if (!w || w.bucket !== bucket || w.windowMs !== limits.windowMs) w = { bucket, windowMs: limits.windowMs, counts: {} };
-  return async (author: Uint8Array, credential: Upload['body']['credential'] | null | undefined, charge: boolean) => {
+  return async (author: Uint8Array, credential: Upload['body']['credential'] | null | undefined) => {
     const hex = Array.from(author, (b) => b.toString(16).padStart(2, '0')).join('');
-    const role = effectiveRole(regs, genesis, hex);
-    if (role && role !== 'reader') return;
-    // Guest content, including deferred claims, uses the same credential checks but no topic restriction.
-    const standing = guestStanding(
-      genesis,
-      { guestWrites: { ...regs.guestWrites!, topics: null }, banned: regs.banned },
-      {
-        author,
-        parts: credential ? [credentialPart(credential.accountId, credential)] : [],
-        target: { kind: 'log', logId: id },
-      },
-      '',
-      now,
-    );
+    // A joined device uploads as itself; a key that has not joined, as a guest of its grants
+    if (isJoined(regs, hex)) return;
+    const standing = guestContentStanding(genesis, regs, hex, credential ?? null, now);
     if (!standing) return;
     const subjects: [string, number][] = [
       ['log', limits.perLog],
@@ -127,10 +129,8 @@ async function guestMeter(service: Service, store: BytesStore, id: string, now: 
           bucket: BigInt(bucket),
           expiredTuples: 0,
         };
-    if (charge) {
-      for (const [k] of subjects) w.counts[k] = (w.counts[k] ?? 0) + 1;
-      await store.put(key, encoder.encode(JSON.stringify(w)));
-    }
+    for (const [k] of subjects) w.counts[k] = (w.counts[k] ?? 0) + 1;
+    await store.put(key, encoder.encode(JSON.stringify(w)));
   };
 }
 
@@ -148,32 +148,33 @@ async function finishSubmits(
       throw Error('NOTARY_RECEIPT_NOT_STORED');
 }
 
-type HostOptions = Omit<Parameters<typeof openLogServiceHost>[0], 'store' | 'casStore' | 'identity'> & {
+type HostOptions = Omit<Parameters<typeof openLogServiceHost>[0], 'store' | 'casStore' | 'identity' | 'autoAnchor'> & {
   pageRpc?: boolean;
-  signalRoom?: NotarySignalRoom;
+  /** A write reached a log this host signs anchors for (log-anchors.ts): its duty is due. */
+  onAnchorDue?: (genesis: DomainLogGenesis) => void;
 };
+/** Calls that add facts to a log, after which a host that anchors the log owes a statement. */
+const WRITES = new Set(['openLog', 'submitEntry', 'submitEntries', 'submitAuthorityFact', 'selfAdmit', 'completeRestore']);
 export function openStatelessLogHost(env: Env, tid: string, opts: HostOptions = {}): LogServiceHost {
-  const identity = notaryIdentityForPage(env, tid);
-  const front = openLogServiceHost({
-    ...opts,
-    identity,
-    store: createPureR2LogStore(env, tid),
-    casStore: createPureR2LogStore(env, tid, 'casStore'),
-  });
+  const identity = serviceIdentityForPage(env, tid);
+  // Each call runs on a service built for its transaction, which ends with the call: no timer of
+  // its own outlives it, so anchoring runs on the page object's alarm (log-anchors.ts)
+  // `pageRpc` is this host's own; Chronolog refuses an option it does not know (OPTION_UNKNOWN)
+  const { onAnchorDue, pageRpc: _pageRpc, ...serviceOpts } = opts;
+  const open = (store: BytesStore, casStore: BytesStore) => openLogServiceHost({ ...serviceOpts, identity, store, casStore, autoAnchor: false });
+  const front = open(createPureR2LogStore(env, tid), createPureR2LogStore(env, tid, 'casStore'));
   const listeners = front.service;
   const run = async (method: keyof typeof front.service, args: unknown[]): Promise<unknown> => {
-    let sent: RelayedSignal | undefined;
+    let wrote = null as DomainLogGenesis | null;
     const { value, notify } = await transact(env, tid, async ({ store, casStore, dirty }) => {
-      const service = openLogServiceHost({ ...opts, identity, store, casStore }).service;
+      wrote = null;
+      const service = open(store, casStore).service;
       const notify: (() => void)[] = [];
       service.authorityListener = (...a) => {
         notify.push(() => listeners.authorityListener?.(...a));
       };
       service.signalListener = (logId, signal) => {
-        notify.push(() => {
-          sent = opts.signalRoom && method === 'sendSignal' ? opts.signalRoom.append(signal) : signal;
-          listeners.signalListener?.(logId, sent);
-        });
+        notify.push(() => listeners.signalListener?.(logId, signal));
       };
       const first = args[0] as { genesis?: { logId?: string }; logId?: string } | string | null;
       const id = typeof first === 'string' ? first : (first?.logId ?? first?.genesis?.logId);
@@ -187,61 +188,23 @@ export function openStatelessLogHost(env: Env, tid: string, opts: HostOptions = 
       } else if (opts.pageRpc && !['info', 'hasCasNode'].includes(method) && (!id || state?.logId !== id))
         throw new Error('LOG_NOT_FOUND');
       const invoke = () =>
-        Reflect.apply(
-          service[method === 'pollSignals' && opts.signalRoom ? 'authorizeSignalWatch' : method] as (
-            ...a: unknown[]
-          ) => unknown,
-          service,
-          args,
-        );
+        Reflect.apply(service[method] as (...a: unknown[]) => unknown, service, args);
       let value: unknown;
-      const meter =
-        id && ['putContent', 'submitEntry', 'submitEntries'].includes(method)
-          ? await guestMeter(service, store, id, opts.now?.() ?? Date.now())
-          : null;
-      if (meter && method === 'putContent') {
+      const meter = id && method === 'putContent' ? await guestUploadMeter(service, store, id, opts.now?.() ?? Date.now()) : null;
+      if (meter) {
         const req = args[0] as Upload;
         value = await invoke(); // validate request, including credentials, before accounting
         if (req.body.roots.length || req.body.nodes.length)
-          if (await meter(req.signer, req.body.credential, true)) throw Error('CONTENT_RATE_LIMITED:INGRESS_RATE_LIMITED');
-      } else if (meter && id && (method === 'submitEntry' || method === 'submitEntries')) {
+          if (await meter(req.signer, req.body.credential)) throw Error('CONTENT_RATE_LIMITED:INGRESS_RATE_LIMITED');
+      } else if (id && (method === 'submitEntry' || method === 'submitEntries')) {
         const input = args[1] as FactInput & Parameters<Service['submitEntries']>[1];
-        const items = method === 'submitEntry' ? [input] : input.items;
-        if (items.length > 256) throw Error('SUBMIT_BATCH_TOO_LARGE: at most 256 entries');
-        const results = [];
-        for (const item of items) {
-          const fact = item.publicFact;
-          // A refusal rolls back this item, not the other valid items in the same RPC.
-          const before = new Map(dirty),
-            notices = notify.length;
-          const memberHost = openLogServiceHost({ ...opts, identity, store, casStore }).service;
-          memberHost.signalListener = service.signalListener;
-          const result = await memberHost.submitEntry(id, { ...item, domain: input.domain });
-          await finishSubmits(memberHost, store, id, [result]);
-          const entryKey = result.ok ? `l:log/${id}/d/${encodeURIComponent(input.domain)}/f/${result.entry.factId}` : '';
-          if (result.ok && fact && dirty.has(entryKey) && !before.has(entryKey)) {
-            const refused = await meter(fact.author, credentialOf(fact), true);
-            if (refused) {
-              dirty.clear();
-              for (const [k, v] of before) dirty.set(k, v);
-              notify.length = notices;
-              results.push(refused);
-              continue;
-            }
-          }
-          results.push(result);
-        }
-        value = method === 'submitEntry' ? results[0] : results;
+        if (method === 'submitEntries' && input.items.length > 256) throw Error('SUBMIT_BATCH_TOO_LARGE: at most 256 entries');
+        value = await invoke();
+        await finishSubmits(service, store, id, (method === 'submitEntries' ? value : [value]) as Awaited<ReturnType<Service['submitEntries']>>);
       } else {
         value = await invoke();
-        if (id && (method === 'submitEntry' || method === 'submitEntries'))
-          await finishSubmits(
-            service,
-            store,
-            id,
-            (method === 'submitEntries' ? value : [value]) as Awaited<ReturnType<Service['submitEntries']>>,
-          );
       }
+      if (id && WRITES.has(method) && onAnchorDue) wrote = await service.genesisOf(id).catch(() => null);
       if (method === 'sweepUnretainedRoots') {
         const current = await readState(store);
         if (current?.sweep) await writeState(store, { ...current, sweep: false });
@@ -257,15 +220,7 @@ export function openStatelessLogHost(env: Env, tid: string, opts: HostOptions = 
     });
     rememberSignedRead(method, args, tid, opts.now ?? Date.now);
     for (const send of notify) send();
-    if (opts.signalRoom && sent && method === 'sendSignal') return { ring: opts.signalRoom.id, seq: sent.seq };
-    if (opts.signalRoom && (method === 'pollSignals' || method === 'authorizeSignalWatch')) {
-      const { signerHex } = value as { signerHex: string };
-      const request = args[0] as Parameters<typeof listeners.authorizeSignalWatch>[0];
-      const read = await opts.signalRoom.read(signerHex, request.body, method === 'pollSignals');
-      if (method === 'pollSignals' && !(await run('canReadLog', [request.logId, signerHex])))
-        throw Error('SIGNAL_UNAUTHORIZED');
-      return method === 'pollSignals' ? read : { ...read, signerHex };
-    }
+    if (wrote) onAnchorDue?.(wrote);
     return value;
   };
   const service = new Proxy(front.service, {
@@ -287,13 +242,16 @@ export function openStatelessLogHost(env: Env, tid: string, opts: HostOptions = 
   );
 }
 
-import { createLogServiceHandler, encodeLogWire, type RelayedSignal } from '@chronolog/peer-session/log-service';
+import { createLogServiceHandler, encodeLogWire, type DomainLogGenesis, type RelayedSignal } from '@chronolog/peer-session/log-service';
+import { anchorDutyAfterWrite } from './log-anchors';
+import { guestContentStanding, isJoined, openReads, openRolesOf, openWrites, orgGroupGrantsOf } from './log-authority';
+import { CENTRAL_KEYRING_SCOPE } from './central-access';
 import { TtlCache } from './isolate-cache';
 import { json } from './http';
 import type { PageRoute } from './urls';
 import type { CacheContext } from './immutable-cache';
 import { LOG_SERVICE_READ_ONLY, logServiceCapabilities } from './log-service';
-import { boundPullTail, cachedLogPull, keepLogPull } from './log-edge';
+import { cachedLogPull, keepLogPull } from './log-edge';
 import { admitPageTraffic } from './traffic-budget';
 import { requireWritesOpen } from './service-state';
 import { sha256Hex } from './ids';
@@ -324,6 +282,14 @@ interface PageIndex {
 const pageIndex = new TtlCache<PageIndex | null>(10_000, 0);
 const keyedLinks = new TtlCache<boolean>(10_000);
 export const invalidateNotaryPage = (tid: string) => pageIndex.delete(tid);
+/**
+ * The page log's authority version as the Worker last committed it (D1 `authority_mark`; '' before
+ * any change). The router sends it with each relay call to the page's object, which reloads its copy
+ * of the log's head when it differs, so a removed member is refused on its next call.
+ */
+export async function relayAuthorityMark(env: Env, tid: string): Promise<string> {
+  return (await env.ACCOUNTS.prepare('SELECT authority_mark FROM tendrils WHERE id=?').bind(tid).first<string | null>('authority_mark')) ?? '';
+}
 export async function setSignalLease(env: Env, tid: string, until: number | null) {
   await env.ACCOUNTS.prepare('UPDATE tendrils SET signal_listeners_until=? WHERE id=?').bind(until, tid).run();
   invalidateNotaryPage(tid);
@@ -341,8 +307,9 @@ export async function grantedNotaryAccounts(env: Env, tid: string) {
   const allowed = new Set(results.map((r) => r.id));
   return (_logId: string, id: string) => /^(?:agent|mcp):/.test(id) && !allowed.has(id);
 }
-const internalOnly = new Set(['push-signal', 'sync-authority', 'check-link', 'check-session']);
-const onObject = new Set(['openLog', 'sendSignal', 'pollSignals']);
+const internalOnly = new Set(['push-signal', 'sync-authority', 'check-link', 'check-session', 'anchor-due']);
+// Opening a log goes through the page's object (signals travel over its sockets, not log calls)
+const onObject = new Set(['openLog']);
 const notaryMethods = LOG_SERVICE_METHODS.filter((m) => !onObject.has(m));
 const restores = new Set(['beginRestore', 'restoreRecords', 'completeRestore', 'abortRestore']);
 
@@ -395,7 +362,13 @@ export async function handleStatelessLogRoute(
     if (hit) return hit;
   }
   const suspendedAccount = await grantedNotaryAccounts(env, tid);
-  const host = openStatelessLogHost(env, tid, { suspendedAccount, pageRpc: true });
+  const serviceKey = serviceIdentityForPage(env, tid).publicKeyHex;
+  const host = openStatelessLogHost(env, tid, {
+    suspendedAccount,
+    pageRpc: true,
+    // A page whose log the host anchors (host finality): its object runs the duty, debounced
+    onAnchorDue: (genesis) => anchorDutyAfterWrite(env, tid, genesis, serviceKey, context ? (p) => context.waitUntil(p) : undefined),
+  });
   let notify: RelayedSignal | null = null,
     authority: Parameters<NonNullable<typeof host.service.authorityListener>>[1] | null = null;
   host.service.signalListener = (_id, s) => {
@@ -458,22 +431,23 @@ export async function handleStatelessLogRoute(
     },
     { methods: notaryMethods },
   );
-  const answer = await handler(new Request(`https://notary.internal/log/${method}${url.search}`, req));
+  const res = await handler(new Request(`https://notary.internal/log/${method}${url.search}`, req));
   if (denied) return denied;
-  if (!answer) throw new HttpError(404, 'not_found');
-  const res = boundPullTail(answer);
+  if (!res) throw new HttpError(404, 'not_found');
+  let authorityMark: string | null = null;
   if (authority) {
     const { before, after } = authority as Parameters<NonNullable<typeof host.service.authorityListener>>[1];
-    await env.ACCOUNTS.prepare('UPDATE tendrils SET open_readers=?,open_writers=? WHERE id=?')
-      .bind(+after.openRoles.includes('reader'), +after.openRoles.includes('writer'), tid)
+    authorityMark = crypto.randomUUID();
+    await env.ACCOUNTS.prepare('UPDATE tendrils SET open_readers=?,open_writers=?,authority_mark=? WHERE id=?')
+      .bind(+openReads(openRolesOf(after)), +openWrites(openRolesOf(after)), authorityMark, tid)
       .run();
     invalidateNotaryPage(tid);
     const changed = (a: unknown, b: unknown) => encodeLogWire(a) !== encodeLogWire(b);
-    const central = [...after.accounts.values(), ...before.accounts.values()].includes('keyring:central');
+    const central = [...after.keyringScopes.values(), ...before.keyringScopes.values()].includes(CENTRAL_KEYRING_SCOPE);
     if (
       changed(before.imports, after.imports) ||
       changed(before.delegations, after.delegations) ||
-      changed(before.orgGroupRoles, after.orgGroupRoles) ||
+      changed(orgGroupGrantsOf(before), orgGroupGrantsOf(after)) ||
       changed(before.routes, after.routes) ||
       changed(before.releases, after.releases) ||
       changed(before.guardians, after.guardians) ||
@@ -487,15 +461,22 @@ export async function handleStatelessLogRoute(
       if (!sync.ok) throw new HttpError(503, 'authority_sync_failed');
     }
   }
-  if (
-    notify &&
-    ((await env.ACCOUNTS.prepare('SELECT signal_listeners_until FROM tendrils WHERE id=?')
-      .bind(tid)
-      .first<number>('signal_listeners_until')) ?? 0) > Date.now()
-  ) {
+  // The page's object serves the relay from its memory. Every relay call the router forwards, and
+  // every push, names the authority mark committed above (`relayAuthorityMark`): after a change (a
+  // member removed, a role changed) the object reads the log's head again before it relays, answers
+  // or pushes anything more. Nothing else is sent to it: an ordinary log RPC never wakes it
+  const row =
+    notify === null
+      ? null
+      : await env.ACCOUNTS.prepare('SELECT signal_listeners_until,authority_mark FROM tendrils WHERE id=?')
+          .bind(tid)
+          .first<{ signal_listeners_until: number | null; authority_mark: string | null }>();
+  const listening = (row?.signal_listeners_until ?? 0) > Date.now();
+  if (listening && notify !== null) {
+    const mark = authorityMark ?? row?.authority_mark ?? null;
     const push = room(env, tid, 'push-signal', {
       method: 'POST',
-      headers: { 'x-tendril-id': tid },
+      headers: { 'x-tendril-id': tid, ...(mark !== null ? { 'x-tendril-authority': mark } : {}) },
       body: encodeLogWire({ logId: effectiveLogId, signal: notify }),
     });
     if (context) context.waitUntil(push);

@@ -10,7 +10,7 @@ Start from the exact service origin requested by the user (e.g. `https://tendril
 | --- | --- | --- | --- | --- |
 | Workspace `AGENTS.md`, `.agents/skills/`, `.agents/rules/` | Auto-discovered | Auto-discovered | Auto-discovered | Auto-discovered |
 | Native Tendriller plugin (`plugin/antigravity/`, strict-validated, zero findings) | `agy plugin install tendriller@antigravity-plugins-partners` | 1-click Marketplace install (immediately enabled) | Auto-discovered in `.agents/plugins/` | Discovers `.agents/mcp_config.json` |
-| Standalone SEA binary or Node 22.15+ shell & `tendril agent run` | Yes (check sandbox via `--doctor`) | Yes (check sandbox via `--doctor`) | Yes (check sandbox via `--doctor`) | Yes (with `CapabilitiesConfig()`) |
+| Standalone `tendril` binary in a shell & `tendril agent run` | Yes (check sandbox via `--doctor`) | Yes (check sandbox via `--doctor`) | Yes (check sandbox via `--doctor`) | Yes (with `CapabilitiesConfig()`) |
 | Streamable HTTP MCP (`/mcp`) + OAuth PKCE / CIMD | Yes (`agy mcp add` or plugin `mcp_config.json`) | Yes (Customizations → MCP Servers) | Yes (`v2.6.0+` for CIMD) | Yes (`.agents/mcp_config.json`) |
 | Interactive MCP Apps (`open_tendriller_inbox` → `ui://tendriller/inbox.html`) | Plain-text fallback | Yes (`v2.34.0+`: `aux_pane` side panel + `global` full page) | Plain-text fallback | Plain-text fallback |
 | Same-conversation continuous bridge (`--mode agentapi`) | Yes while `agy` session stays open; auto-releases lock on LS exit | Yes — and survives restarts via supervised Sidecar | Session-scoped when `agentapi` is exposed | Programmatic via `agent.chat()` |
@@ -22,7 +22,7 @@ Start from the exact service origin requested by the user (e.g. `https://tendril
 
 End users do **not** need to edit config files, create OAuth apps, or configure sidecars to use Tendriller with Antigravity:
 
-1. **Prompt-only (works today with zero install):** Tell Antigravity what to build, mention `https://tendriller.dev` (or your service origin), and give your sign-in email. Antigravity reads `BUILD_AN_APP.md`, installs the starter (`npm ci --ignore-scripts`), publishes the signed browser UI, starts `npm run agent`, and — when live page wake is requested — starts `node consumers/antigravity-bridge.mjs --workspace /abs/workspace --pages <slug>` automatically using `$ANTIGRAVITY_CONVERSATION_ID`.
+1. **Prompt-only (works today with zero install):** Tell Antigravity what to build, mention `https://tendriller.dev` (or your service origin), and give your sign-in email. Antigravity reads `BUILD_AN_APP.md`, installs the `tendril` binary from the service ([CLI install](tools/CLI.md#install)), publishes the signed browser UI, starts `tendril agent run`, and — when live page wake is requested — starts `node consumers/antigravity-bridge.mjs --workspace /abs/workspace --pages <slug>` automatically using `$ANTIGRAVITY_CONVERSATION_ID`.
 2. **One-click MCP & Side-Panel Inbox (after operator CIMD/Marketplace setup):** Install the **Tendriller** plugin from the Antigravity Marketplace (or run `agy mcp add tendriller https://tendriller.dev/mcp`) and click **Authenticate**. On Antigravity App (`v2.34.0+`), `open_tendriller_inbox` immediately docks the interactive **Tendriller Inbox** in the side panel (`aux_pane`) and left sidebar (`global`) with zero extra setup.
 
 ## 2. One-time operator setup (enables zero-setup for all Antigravity users)
@@ -34,14 +34,12 @@ As the Tendriller host operator, two one-time steps eliminate manual setup for e
 
 ## 3. Agent & troubleshooting reference (local workspace & sandbox)
 
-Follow the standard starter flow (standalone SEA `tendril` binary, or Node 22.15+ with `npm ci --ignore-scripts`):
+Follow the standard flow with the standalone `tendril` binary ([install it](tools/CLI.md#install) first; the npm kit on Node 24+ is an [alternative](BUILD_AN_APP.md#alternative-the-npm-kit-on-node-24)). `page new` creates the page, initializes its log, and builds and publishes it:
 
 ```sh
-npx tendril workspace init --service https://tendriller.dev --owner you@example.com --handle atlas
-npm run page:new -- tracker --template inventory --name "Team Tracker"
-npm run init -- tracker
-npm run deploy -- tracker
-npm run agent
+tendril workspace init --service https://tendriller.dev --owner you@example.com --handle atlas
+tendril page new tracker --template inventory --name "Team Tracker"
+tendril agent run
 ```
 
 ### Diagnose sandbox & connectivity (`--doctor`)
@@ -58,7 +56,7 @@ node consumers/antigravity-bridge.mjs --doctor --workspace /absolute/workspace
 {
   "permissions": {
     "allow": [
-      "command(npx tendril)",
+      "command(tendril)",
       "command(node consumers/antigravity-bridge.mjs)",
       "read_url(tendriller.dev)"
     ]

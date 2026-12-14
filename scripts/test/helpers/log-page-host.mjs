@@ -1,12 +1,17 @@
 // The in-process page host the page log tests run against (scripts/test/log-page*.test.mjs):
 // Chronolog's log service handler under `_tendril/log/*`, plus the host's `page` and `attest`
 // routes, with a signed-in account per request.
-import { LogService, MemoryBytesStore, createLogIdentity, createLogServiceHandler } from '@chronolog/peer-session/log-service';
+import { LogService, MemoryBytesStore, createLogIdentity, createLogServiceHandler, encodeLogWire } from '@chronolog/peer-session/log-service';
 import { openLogPage as openPage } from '../../../session/log-page.mjs';
 import { homeSealSlot } from './home-seal.mjs';
 
-// Keep a positive receipt lag while exercising real watermark advancement.
-export const openLogPage = options => openPage({ watermarkLagMs: 10, ...options });
+// Windows short enough for finality within a test, long enough that a write pushed after its
+// local fold still reaches the host's signer in time (a shorter window refuses it as late).
+export const openLogPage = options => openPage({ settlement: { slackMs: 3_000, intervalMs: 20 }, ...options });
+
+// A device that may admit seals the page keys to new members as soon as it folds their admission
+// (Chronolog's delivery takes provisional admissions); syncing twice brings the keys back to the host
+export const handKeys = async page => { await page.app.sync(); await page.app.sync(); };
 
 export const BASE = 'https://page.test/';
 
@@ -59,8 +64,11 @@ export function pageHost({ owner = 'acct:owner' } = {}) {
     const url = new URL(input instanceof URL ? input.href : typeof input === 'string' ? input : input.url);
     const request = new Request(url, init);
     if (url.pathname === '/_tendril/log/page') {
-      return Response.json({ logId, notaryPublicKeyHex: identity.publicKeyHex, accountId: account, role: role ?? (account === owner ? 'owner' : account ? 'guest' : null),
-        ...(account === owner ? { agents: [...agents].map(accountId => ({ accountId, role: managers.has(accountId) ? 'admin' : 'key-courier' })), homeInbox, homeSeal: homeSeal.hint() } : {}), ...(invitedGuests.has(account) ? { invite: invitedGuests.get(account) } : {}) });
+      // As server/src/log-service.ts: the genesis inline when the service holds the log
+      let genesisWire;
+      if (logId) try { genesisWire = encodeLogWire(await service.genesisOf(logId)); } catch { /* lost: the device asks */ }
+      return Response.json({ logId, ...(genesisWire ? { genesisWire } : {}), issuerPublicKeyHex: identity.publicKeyHex, anchorKeyHex: identity.publicKeyHex, finality: 'host', accountId: account, role: role ?? (account === owner ? 'owner' : account ? 'guest' : null),
+        ...(account === owner ? { agents: [...agents].map(accountId => ({ accountId, role: managers.has(accountId) ? 'admin' : 'courier' })), homeInbox, homeSeal: homeSeal.hint() } : {}), ...(invitedGuests.has(account) ? { invite: invitedGuests.get(account) } : {}) });
     }
     if (url.pathname === '/_tendril/log/home-seal') {
       if (request.method !== 'GET' && account !== owner) return Response.json({ error: 'forbidden' }, { status: 403 });
@@ -88,7 +96,7 @@ export function pageHost({ owner = 'acct:owner' } = {}) {
   // A granted agent asks through its page API: the same answers for account `agent:<id>`
   let claimedBy = null;
   const agentRoutes = agentId => ({
-    pageInfo: async () => ({ logId, notaryPublicKeyHex: identity.publicKeyHex, accountId: `agent:${agentId}`, role: 'agent',
+    pageInfo: async () => ({ logId, issuerPublicKeyHex: identity.publicKeyHex, anchorKeyHex: identity.publicKeyHex, finality: 'host', accountId: `agent:${agentId}`, role: 'agent',
       mayCreate: logId === null, ...(claimedBy ? { owner: claimedBy, homeInbox, homeSeal: homeSeal.hint() } : {}) }),
     homeSeal: homeSeal.route,
     attest: async deviceHex => service.issueJoinAttestation(logId, { deviceHex, accountId: `agent:${agentId}`, issuedAtMs: Date.now() }),

@@ -172,7 +172,7 @@ and no packet fault is active. Within `--heal-deadline`:
   (polled every 50 ms through one DevTools session per tab): `removal.closed` (the removed tab's `tendril.local.closed` or its
   removal page) and `removal.wipe` (the origin empty). `report.removals[]` keeps the removed
   tab's timeline and console for that window; `removal.wipeAtHeal` is the heal-time fallback.
-  Target: `removal.wipe` within moments of the removal settling on the page log (the device wipes when its next sync, woken by a pushed notice, shows its key in the settled `revoke_device` register).
+  Target: `removal.wipe` within moments of the removal reaching the page log (the device wipes when its next sync, woken by a pushed notice, shows its key in the `revoke_device` register).
 - `no-false-empty`: a tab never shows the empty state ("No notes yet") while its page held a
   live note applied by the agent at least 10 s before the tab's last navigation (checked every
   step; notes are never deleted in chaos, so one applied note means the page has a live record).

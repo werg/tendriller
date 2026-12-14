@@ -17,7 +17,7 @@ export async function requiredStorageSchema() {
  */
 export function durableObjectClasses(revision) {
   if (!Number.isSafeInteger(revision) || revision < 1) throw Error('A storage revision is a positive integer.');
-  return { TENDRIL: `TendrilS${revision}`, ADMISSION: `AdmissionS${revision}`, AGENT_HUB: `AgentHubS${revision}` };
+  return { TENDRIL: `TendrilS${revision}`, AGENT_HUB: `AgentHubS${revision}` };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) console.log(await requiredStorageSchema());

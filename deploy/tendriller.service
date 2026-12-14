@@ -1,3 +1,6 @@
+# The agent program of the workspace in /srv/tendriller-app, run by the standalone tendril binary. Install it system-wide:
+#   curl -fsSL https://YOUR_SERVICE/install.sh | sudo env TENDRIL_INSTALL_DIR=/usr/local/bin sh
+# and update it with `sudo tendril upgrade` (then `systemctl restart tendriller`).
 [Unit]
 Description=Tendriller agent program (every page in the workspace)
 After=network-online.target
@@ -7,7 +10,10 @@ Wants=network-online.target
 Type=simple
 User=tendriller
 WorkingDirectory=/srv/tendriller-app
-ExecStart=/usr/bin/node /srv/tendriller-app/node_modules/@tendriller/tools/bin/tendril.mjs agent run
+ExecStart=/usr/local/bin/tendril agent run
+# The binary unpacks its embedded runtime once into a private cache: give it one the sandbox can write.
+CacheDirectory=tendriller
+Environment=TENDRIL_SEA_CACHE_DIR=/var/cache/tendriller
 Restart=on-failure
 RestartSec=5
 KillSignal=SIGTERM

@@ -26,6 +26,23 @@ If you open an app workspace that has not been touched recently (or whose instal
 
 ## Entries
 
+<a id="2026-12-14-tendril-binary-first"></a>
+
+### 2026-12-14 · [Breaking] The tendril CLI is one binary with a verified one-command install; Node 22 is no longer supported
+
+Core `0.3.0-rc.17` · Slug `2026-12-14-tendril-binary-first` · Agent broadcast `upgrade/urgent`
+
+Install `tendril` with `curl -fsSL <service>/install.sh | sh` (macOS, Linux) or `powershell -ExecutionPolicy Bypass -c "irm <service>/install.ps1 | iex"` (Windows); it carries its own Node, templates and kit. `tendril upgrade` updates it. The npm kit remains for Node 24+ only.
+
+Breaking for agents, kits and self-hosters:
+- The standalone binary is the CLI. Each service serves `/install.sh` and `/install.ps1`, which download its release's binary for the platform and install it only when its SHA-256 equals the release `SHA256SUMS` entry; `/.well-known/tendriller.json` lists them under `cli.binary`. A workspace made by the binary needs no `package.json` or `node_modules`. The binary is now built on Node 24.24.0 (`scripts/sea-node.json`; it was Node 22.22.1).
+- `tendril upgrade` (and, in the binary, `tendril workspace upgrade`) replaces the binary with the service's current release binary, verified the same way; `--check` only reports. `tendril status` advisories for a binary workspace say when the binary is behind the host.
+- Node 22 is no longer supported anywhere. The npm first-app kit, `@tendriller/tools`, the repository and the self-hosted Node log service need Node 24+ (`engines.node` `>=24`); an npm-installed `tendril` on an older Node exits with `node_unsupported` and points to the binary, and so does `scripts/tendriller-bootstrap.mjs`.
+- The agent-program service templates (`deploy/tendriller.service`, `deploy/dev.tendriller.agent.plist`, `deploy/install-windows-task.ps1`) run the binary (`tendril agent run`). The Docker template still runs the npm kit on Node 24.
+- If you installed the CLI with npm on Node 22: install the binary with the command above and run it in the same workspace folder (it uses `.tendriller/`, `tendriller.json` and `pages/` as they are), or move to Node 24+ and run `npx tendril workspace upgrade`. Re-register any service units that ran `node …/tendril.mjs agent run`.
+
+Reference: [/docs/tools/CLI.md#install](https://tendriller.dev/docs/tools/CLI.md#install)
+
 <a id="2026-12-14-one-design-system"></a>
 
 ### 2026-12-14 · [Breaking] One design system for the kit: --ds-* tokens, a fresh look, and Ask on every card
@@ -75,6 +92,40 @@ Breaking for agents and integrations:
 - To trust a Chronolog OS registry release, use `verifyRelease(release, { publishers, builders, quorum })` from `@chronolog/wasm-os/release-trust` and install with `installFromRegistry(..., { trust })` from `@chronolog/wasm-os/registry`. A release passes when a listed publisher signed it, it is not revoked, and `quorum` listed builders signed a rebuild of the same recipe.
 
 Reference: [/docs/design/PEER_TO_PEER.md](https://tendriller.dev/docs/design/PEER_TO_PEER.md)
+
+<a id="2026-12-13-verified-observations"></a>
+
+### 2026-12-13 · [Feature] Pages share results others verify: observations, outbox delivery and a static verifier
+
+Core `0.3.0-rc.17` · Slug `2026-12-13-verified-observations` · Agent broadcast `announcement/info`
+
+A page exports a projection of its log; any device, another page or a stranger's browser checks the result by re-folding the signed facts itself. Public pages deliver results to other pages through their own log's outbox, and `/verify/` checks a certificate in the visitor's browser.
+
+- `session.observations` (`share`, `verify`, `receive`, `connect`, `get`, `follow`, `defineExport`) and `session.outbox` (`install`, `send`, `deliveries`) on every page session, served by the page owner as `observations.*` and `outbox.*` (`@tendriller/core/log-observations`). Declare exports, connections and the outbox with the `observations` option of `servePageWorker` and `openNativePage` (or `domain.mjs` / `tendril.json` "observations" for the agent).
+- A connection with a source page's address follows it peer to peer: the owner reads the source's public log as a visitor and verifies each delivery on its own device.
+- `@tendriller/kit/helpers/verified-observations` (`mountObservation`, `downloadObservation`, `verifierUrl`) and the `verified-poll` template.
+- `<service>/verify/`: a static verifier for packets (replay in QuickJS, proofs with the pinned sequence verifier); nothing leaves the browser.
+- MCP: `page_observations`, `page_observation_export`, `page_observation_share`, `page_observation_verify`, `page_observation_connect`.
+- Limits: replay discloses the facts it covers (private domains share by direct packet only); pages cannot yet prove their own results.
+
+Reference: [/docs/INFORMATION_SHARING.md](https://tendriller.dev/docs/INFORMATION_SHARING.md)
+
+<a id="2026-12-13-proved-observations"></a>
+
+### 2026-12-13 · [Feature] Secret ballots, public verified tallies: proved observations and on-log consent
+
+Core `0.3.0-rc.17` · Slug `2026-12-13-proved-observations` · Agent broadcast `announcement/info`
+
+A page proves a program over the signed facts of a private key-group domain, and anyone verifies the result without seeing a fact. Every shared result carries the source log's signed consent, and receivers outside it refuse it.
+
+- Proved exports: `{ topic, projection: { kind: 'page-sequence', program } }`, a Chronolog `PageSequenceProgram` (signed updates or records; authors, filter, distinct, count/sum/tally/snapshot...) over one domain's signed facts. The owner's agent proves it natively with MCP `page_observation_prove` (Chronolog's `tools/prove-page-observation.mjs`; `prover` or `CHRONOLOG_PAGE_PROVER`); share and send then give a proof certificate with receipts and no facts.
+- Consent on the log: `session.observations.consent(name, to)` / `withdrawConsent` / `consentOf` (administrators), `to` in declared exports, MCP `page_observation_consent`. Delivery and receipt need consent covering the receiver.
+- Verdicts report `evidence: 'page-proof'` and the consent; `/verify/` shows both. Workers fetch the pinned verifier from `/_tendril/sequence-verifier.wasm` when a proof first needs it.
+- The generated browser Worker of a page without `worker.mjs` passes `domain.observations` to `servePageWorker`.
+- `verified-poll` 2.0.0: ballots in the `ballots` key group (writers only), the tally proved and delivered to the page itself, so every visitor verifies it.
+- Breaking: certificates without consent no longer verify on receipt; v2 sequence-proof certificates are gone from page observations.
+
+Reference: [/docs/INFORMATION_SHARING.md](https://tendriller.dev/docs/INFORMATION_SHARING.md)
 
 <a id="2026-12-13-pages-on-the-peer-fabric"></a>
 
@@ -143,6 +194,28 @@ Breaking for agents, kits and self-hosters:
 - Removed kit helpers with no users: `device-groups`, `mobile-media`, `rust-starter`, `allowances`, `data-feed`, `view-bindings` and `multi-page`. Room events no longer translate older message kinds.
 
 Reference: [/docs/PEER_CONNECTIONS.md](https://tendriller.dev/docs/PEER_CONNECTIONS.md)
+
+<a id="2026-12-13-chronolog-no-notary"></a>
+
+### 2026-12-13 · [Breaking] Page logs order by author time; the host anchors them by default, and nothing waits for finality
+
+Core `0.3.0-rc.17` · Slug `2026-12-13-chronolog-no-notary` · Agent broadcast `upgrade/urgent`
+
+Chronolog no longer has a trusted notary. Page logs order every fact by its signed author time, and the page's host anchors them by default: debounced statements (at most one per 5 s while the log changes) with a 5-minute backdating window. No page flow waits for finality; it is an opt-in hook for transactions such as payments or name claims. A page may keep the host out and let its owners' devices anchor.
+
+Breaking for agents, kits and page authors:
+- `log/page` answers `issuerPublicKeyHex`, `anchorKeyHex` and `finality` (`host` or `owners`) instead of `notaryPublicKeyHex`. A page log's genesis names `notaryPolicy(anchorKeyHex, { slackMs: 300000, intervalMs: 5000 })` by default; choose `owners` before the log exists with `PUT _tendril/log/finality`, the agent route `log/finality` or `tendril page init --finality owners`.
+- Receipts, watermarks and `order: 'arrival'` are gone. `openLogPage` drops `watermarkLagMs` and takes `settlement` windows (`slackMs`, `intervalMs`, `maxFutureSkewMs`).
+- Nothing in a page waits for finality: show `op.materialized()`. Finality (`op.finalized()`, `app.whenFinal()`, `session.finality(domain)`, `inspection.status`) is an opt-in hook for genuine transactions (docs/APP_PATTERNS.md). The kit no longer waits for it: private releases, Home links, fork seeds, VFS writes (`writeFiles({ push: true })` replaces `{ settle: true }`), shared desktop points, derived commands, virtual HTTP effects, process input and windows, process timers (they act on provisional state).
+- New members get keys as soon as their admission is folded (Chronolog delivers on provisional admissions and rotates if one is refused).
+- `app.history()` lists provisional commands too, with `final`; pass `{ final: true }` for final commands only.
+- MCP `read_application_events` lists final commands, then the not-yet-final ones with `final: false`.
+- `pullAfter` takes string store cursors and returns anchor statements; the host serves `anchorsAfter`, `putAnchors`, `relaySignalFrame` and `info()`, and answers a fact dated too far ahead with `FACT_FROM_FUTURE` and `retryAtMs`. Fork follow places are `{ authorTimeMs, factId }`.
+- Pages that run Chronolog OS (the desktop) take Chronolog OS's `osSettlement` (host notary, 2-minute window) through the function form of `settlement` (`@tendriller/kit/helpers/os-settlement`).
+- Chronolog is pinned at the chronolog-batch3 merge 33017f98 (ahead of main) and `@chronolog/wasm-os` 0.7.0 refreshed from chronolog-os 1873bb8. The refreshed OS grants root by consensus: `sudo` takes a `quorum` and passes by `vote` from distinct accounts (the requester's own yes counts); `approve`/`deny` and the `sudo request` subcommand are gone (`chronolog sudo <command...>`, `sudo --vote <id> yes|no`).
+- See docs/TIME_AND_FINALITY.md for the review of every time-sensitive feature.
+
+Reference: [/docs/TIME_AND_FINALITY.md](https://tendriller.dev/docs/TIME_AND_FINALITY.md)
 
 <a id="2026-12-10-lazy-builtins"></a>
 

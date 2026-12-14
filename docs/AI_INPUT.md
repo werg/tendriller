@@ -71,7 +71,7 @@ the key the owner's browser proved and the owner granted as that page's device
 email, agent token, page ID or the native device key. The inference
 allowlist is an additional permission to use the native provider budget.
 
-Keep `npm run agent` running. The inference launcher **attaches** to one page of
+Keep `tendril agent run` running. The inference launcher **attaches** to one page of
 that program and never opens a signer or the page's exclusive device store.
 Ctrl-C detaches the launcher only.
 
@@ -422,7 +422,7 @@ Keep these observations distinct:
 | Stored command | The session retained the command's signed intent under its operation ID |
 | Materialized accepted command | The declared command was accepted in the current replay at that revision; an earlier operation can still revise it |
 | Retained coverage | Another peer reported the specific retained coverage; this is not finality |
-| Finalized | Present only when a finality policy is configured and its proof verifies |
+| Finalized | Present only once an anchor statement from the log's settlement signers covers the command |
 
 Neither analysis nor a materialized command is a general external-action transaction.
 The example is **credential-protected inference**, not a protected frontier

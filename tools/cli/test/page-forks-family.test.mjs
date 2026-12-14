@@ -3,7 +3,7 @@
 // (session/log-forks.mjs `forks.familyFacts` / `forks.importFamily`).
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { LogApplicationSession, LogService, MemoryBytesStore, createLog, createLogIdentity, familyRootOf } from '@chronolog/peer-session/log-service';
+import { LogApplicationSession, LogService, MemoryBytesStore, createLog, createLogIdentity, familyRootOf, notaryPolicy } from '@chronolog/peer-session/log-service';
 import { forkExtensions } from '@tendriller/core/log-forks';
 import { followWorkspacePage, mergeWorkspacePages } from '../lib/page-forks.mjs';
 import { parseArgs } from '../lib/args.mjs';
@@ -12,10 +12,13 @@ const BOARD = `export default {
   reduce(state, tx) { return { ok: true, state: [...(Array.isArray(state) ? state : []), String(tx.payload.text)] }; },
   query(state) { return Array.isArray(state) ? state : []; },
 };`;
-const DOMAINS = [{ domain: 'app', label: 'public', isDefaultDomain: true, topics: ['board'], order: 'authored' }];
+const DOMAINS = [{ domain: 'app', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['board'] }];
 
 async function page(host, owner, origin) {
-  const genesis = await createLog(host, { creator: owner, domains: DOMAINS, ...(origin ? { origin } : {}) });
+  // Following carries the final history (`familyFacts`): the host anchors these logs, as a page's host
+  // does, with windows short enough for a test (a log naming no finality takes Chronolog's ten minutes)
+  const finality = notaryPolicy(host.identity.publicKeyHex, { slackMs: 3_000, intervalMs: 20 });
+  const genesis = await createLog(host, { creator: owner, domains: DOMAINS, finality, ...(origin ? { origin } : {}) });
   const app = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0, writeTarget: 'family' });
   await app.sync();
   const module = `cas:sha256-${await app.cas.put(new TextEncoder().encode(BOARD), [], 'public')}`;
@@ -59,6 +62,9 @@ test('page follow and page merge carry signed commands between a copy and its pa
   assert.deepEqual(await followWorkspacePage(ws, 'copy', { attach, dryRun: true }), { slug: 'copy', parent: 'notes', imported: 0, known: 0, refused: 0, codes: {}, pending: 1 });
   const followed = await followWorkspacePage(ws, 'copy', { attach });
   assert.equal(followed.imported, 1);
+  // The copy's log took the commands; the copy's device folds them on its next sync (a running
+  // page's device hears the host's notice; these sessions have no socket and no sync timer)
+  await copy.sync();
   assert.deepEqual(copy.topic('board'), ['later']);
   // The place moved on: nothing again
   assert.equal((await followWorkspacePage(ws, 'copy', { attach })).imported, 0);
@@ -81,9 +87,11 @@ test('page follow and page merge carry signed commands between a copy and its pa
   const chosen = copy.familyFacts().facts.find(f => f.fact.parts[0].input.text === 'copy B').factId;
   const one = await mergeWorkspacePages(ws, 'copy', 'notes', { attach, operations: chosen });
   assert.deepEqual([one.imported, one.operations], [1, [chosen]]);
+  await notes.sync();
   assert.deepEqual(notes.topic('board').filter(t => t.startsWith('copy')), ['copy B']);
   const all = await mergeWorkspacePages(ws, 'copy', 'notes', { attach });
   assert.deepEqual([all.imported, all.known, all.refused], [1, 2, 0]);
+  await notes.sync();
   assert.deepEqual(notes.topic('board').filter(t => t.startsWith('copy')).sort(), ['copy A', 'copy B']);
   await assert.rejects(mergeWorkspacePages(ws, 'copy', 'notes', { attach, operations: 'nope' }), { code: 'invalid_merge' });
   for (const app of [strangerApp, copy, notes]) await app.close();

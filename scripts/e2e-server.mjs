@@ -2,9 +2,8 @@
 import { spawn } from "node:child_process";
 import { LOCAL_WORKER_PORT, LOCAL_WORKER_SERVICE } from "./e2e-network.mjs";
 import { createAttestationKey } from "./attestation-key.mjs";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { ownedTempDir } from "./lib/owned-temp-dir.mjs";
+import { resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { parseArgs } from "node:util";
 
@@ -12,7 +11,8 @@ const { values } = parseArgs({ options: { entry: { type: "string" }, 'no-bundle'
 const entry = values.entry ? [resolve(values.entry)] : [];
 const bundle = values['no-bundle'] ? ['--no-bundle', '--local'] : [];
 
-const state = mkdtempSync(join(tmpdir(), "tendriller-e2e-"));
+// Removed however this process ends; a run killed outright is swept by the next one
+const state = ownedTempDir("tendriller-e2e-");
 const config = "server/wrangler.jsonc";
 const token = "tendriller-local-e2e-session";
 const hash = createHash("sha256").update(token).digest("hex");
@@ -137,7 +137,6 @@ async function main() {
   worker.once("exit", code => { console.error(`local Worker exited ${code}`); cleanup(); process.exit(code ?? 1); });
 }
 
-function cleanup() { worker?.kill("SIGTERM"); rmSync(state, { recursive: true, force: true }); }
-process.on("SIGINT", () => { cleanup(); process.exit(0); });
-process.on("SIGTERM", () => { cleanup(); process.exit(0); });
+function cleanup() { worker?.kill("SIGTERM"); }
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => { cleanup(); process.exit(0); });
 main().catch(err => { console.error(err); cleanup(); process.exit(1); });

@@ -2,6 +2,10 @@
 
 > Build a session-connected web application from a user's request. Tendriller hosts authenticated UI, each page's Chronolog log service, and account-linked `/mcp`; each page is one Chronolog log whose session supplies QuickJS-NG Import-Map ES Module reducers, built-in deterministic SQLite-CAS (`chronolog:sqlite`) + write RLS (`chronolog/rls`), live signals, and zero-native-build replication through the page's log service.
 
+## Install the CLI first
+
+Run one verified command from the service you use. It installs the standalone `tendril` binary (it carries its own Node, so no Node or npm is needed) after checking its SHA-256 against the release's `SHA256SUMS`; `tendril upgrade` updates it later. macOS and Linux: `curl -fsSL https://tendriller.dev/install.sh | sh`. Windows (x64): `powershell -ExecutionPolicy Bypass -c "irm https://tendriller.dev/install.ps1 | iex"`. Use the exact service origin you were given in place of `https://tendriller.dev`; its `/.well-known/tendriller.json` lists the same commands under `cli.binary.install.commands`. Developers on Node 24+ can use the npm kit instead (see the npm alternative in the build guide below).
+
 ## Start here, in order
 
 - [Build an app](https://tendriller.dev/docs/BUILD_AN_APP.md): complete first application in an agent workspace; register the agent → create a page → define state → prepare publisher policy and publish the signed UI → owner sign-in → browser initializes its own root and keys locally → add devices explicitly → verify.

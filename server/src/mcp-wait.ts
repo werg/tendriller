@@ -20,7 +20,7 @@ import { HttpError, isPlainObject } from './http';
 import { sha256Hex } from './ids';
 import { base64url } from './accounts/oauth-support';
 import { pageLogId } from './log-service';
-import { humanMemberKeyTest, lastReceipt, logDomains, scanAuthors } from './owner-writes';
+import { humanMemberKeyTest, lastEntryCursor, logDomains, scanAuthors } from './owner-writes';
 import type { Env } from './env';
 import type { Tendril } from './tendril';
 
@@ -47,7 +47,7 @@ const LOG_TAG_BYTES = 6;
 /** Sentinel cursor for a brand-new page whose log has not been opened yet (6 zero bytes, base64url). */
 const PRE_LOG_CURSOR = 'AAAAAAAA';
 const SCAN_MAX = 2_048;
-const MEMO_KEY = 'mcp_wait_receipts';
+const MEMO_KEY = 'mcp_wait_cursors';
 const MEMO_MAX = 128;
 /** Claude polls a task for up to 7 days; a memo outlives that a little. */
 const MEMO_TTL_MS = 8 * 24 * 3_600_000;
@@ -113,12 +113,12 @@ export const unknownTask = () => new HttpError(400, 'unknown_task', 'Unknown tas
 
 // ── Cursor (page) ──
 
-interface Cursor { readonly tag: string; readonly receipts: string[] }
+interface Cursor { readonly tag: string; readonly cursors: string[] }
 
 const logTag = async (logId: string) => (await sha256Hex(`tendriller-wait-log:${logId}`)).slice(0, LOG_TAG_BYTES * 2);
 
-async function encodeCursor(t: Tendril,tag: string, receipts: readonly string[]): Promise<string> {
-  const body = JSON.stringify({tag,receipts});
+async function encodeCursor(t: Tendril,tag: string, cursors: readonly string[]): Promise<string> {
+  const body = JSON.stringify({tag,cursors});
   const digest = await sha256Hex(body);
   await t.env.FILES.put(`t/${t.tid}/wait-cursors/${digest}`,body,{onlyIf:{etagDoesNotMatch:'*'}});
   return digest;
@@ -130,7 +130,7 @@ async function decodeCursor(t: Tendril, cursor: string, domains: number): Promis
   if (!object) return null;
   const body = await object.text(); if (await sha256Hex(body)!==cursor) return null;
   const value = JSON.parse(body) as Cursor;
-  return value.receipts.length === domains ? value : null;
+  return value.cursors.length === domains ? value : null;
 }
 
 function pageName(t: Tendril): string {
@@ -152,49 +152,49 @@ export async function startOwnerWait(t: Tendril, params: Record<string, unknown>
   const domains = await logDomains(t, logId);
   const tag = await logTag(logId);
   let cursor: string | null = null;
-  let afterReceipts: string[] | null = null;
+  let afterCursors: string[] | null = null;
   if (params.after !== undefined) {
     if (typeof params.after !== 'string' || !CURSOR_RE.test(params.after)) throw new HttpError(400, 'invalid_arguments', '`after` must be a cursor from wait_for_owner.');
     if (params.after === PRE_LOG_CURSOR) {
-      afterReceipts = domains.map(() => '');
-      cursor = await encodeCursor(t,tag, afterReceipts);
+      afterCursors = domains.map(() => '');
+      cursor = await encodeCursor(t,tag, afterCursors);
     } else {
       const decoded = await decodeCursor(t,params.after, domains.length);
       if (!decoded) throw new HttpError(400, 'invalid_arguments', '`after` is not a cursor of this page.');
       // A cursor of a replaced log waits from now
       if (decoded.tag === tag) {
         cursor = params.after;
-        afterReceipts = decoded.receipts;
+        afterCursors = decoded.cursors;
       }
     }
   }
-  if (cursor === null || afterReceipts === null) {
-    cursor = await encodeCursor(t,tag, await Promise.all(domains.map(d => lastReceipt(t, logId, d))));
+  if (cursor === null || afterCursors === null) {
+    cursor = await encodeCursor(t,tag, await Promise.all(domains.map(d => lastEntryCursor(t, logId, d))));
     return { pageId: t.tid, name: pageName(t), after: cursor, ownerWrote: false };
   }
-  const found = await firstHumanWrite(t, logId, domains, afterReceipts, SCAN_MAX);
+  const found = await firstHumanWrite(t, logId, domains, afterCursors, SCAN_MAX);
   return {
     pageId: t.tid,
     name: pageName(t),
     after: cursor,
     ownerWrote: found.write !== null,
-    ...(found.write !== null ? { next: await encodeCursor(t,tag, await Promise.all(domains.map(d => lastReceipt(t, logId, d)))) } : {}),
+    ...(found.write !== null ? { next: await encodeCursor(t,tag, await Promise.all(domains.map(d => lastEntryCursor(t, logId, d)))) } : {}),
   };
 }
 
 async function firstHumanWrite(t: Tendril, logId: string, domains: readonly string[], after: readonly string[], max: number) {
   // Fast path on idle polls: avoid loading authority registers when no domain has moved past `after`.
-  const last = await Promise.all(domains.map(d=>lastReceipt(t,logId,d)));
-  if (!last.some((c,i)=>c>(after[i]??''))) return {write:null,receipts:[...after],truncated:false};
+  const last = await Promise.all(domains.map(d=>lastEntryCursor(t,logId,d)));
+  if (!last.some((c,i)=>c>(after[i]??''))) return {write:null,cursors:[...after],truncated:false};
   const isHuman = await humanMemberKeyTest(t);
   const scan = await scanAuthors(t, logId, domains, after, max, isHuman ?? undefined);
-  return { write: scan.matched, receipts: scan.receipts, truncated: scan.truncated };
+  return { write: scan.matched, cursors: scan.cursors, truncated: scan.truncated };
 }
 
 interface Memo {
   readonly touched: number;
   readonly logId?: string;
-  readonly receipts: string[];
+  readonly cursors: string[];
   readonly done: { readonly at: number; readonly mark: string; readonly next: string; readonly name: string } | null;
   readonly cancelledAt?: number;
 }
@@ -233,25 +233,25 @@ export async function checkOwnerWait(t: Tendril, params: Record<string, unknown>
   }
   const domains = await logDomains(t, logId);
   const tag = await logTag(logId);
-  let baseReceipts: string[];
+  let baseCursors: string[];
   if (cursor === PRE_LOG_CURSOR) {
-    baseReceipts = domains.map(() => '');
+    baseCursors = domains.map(() => '');
   } else {
     const decoded = await decodeCursor(t,cursor, domains.length);
     if (!decoded || decoded.tag !== tag) {
       throw new HttpError(409, 'wait_log_replaced', 'The page log this task waited on was replaced. Call wait_for_owner again.');
     }
-    baseReceipts = decoded.receipts;
+    baseCursors = decoded.cursors;
   }
-  const from = memo && (!memo.logId || memo.logId === logId) && memo.receipts.length === domains.length ? memo.receipts : baseReceipts;
+  const from = memo && (!memo.logId || memo.logId === logId) && memo.cursors.length === domains.length ? memo.cursors : baseCursors;
   const found = await firstHumanWrite(t, logId, domains, from, SCAN_MAX);
   if (found.write) {
-    const done = { at: now, mark: `${found.write.domain}:${found.write.receipt}`, next: await encodeCursor(t,tag, await Promise.all(domains.map(d => lastReceipt(t, logId, d)))), name: pageName(t) };
-    saveMemo(t, memos, memoKey, { touched: now, logId, receipts: found.receipts, done }, now);
+    const done = { at: now, mark: `${found.write.domain}:${found.write.cursor}`, next: await encodeCursor(t,tag, await Promise.all(domains.map(d => lastEntryCursor(t, logId, d)))), name: pageName(t) };
+    saveMemo(t, memos, memoKey, { touched: now, logId, cursors: found.cursors, done }, now);
     return { status: 'completed' as const, pageId: t.tid, ...done };
   }
-  if (!memo || memo.logId !== logId || found.receipts.some((p, i) => p !== from[i]) || now - memo.touched > 60_000) {
-    saveMemo(t, memos, memoKey, { touched: now, logId, receipts: found.receipts, done: null }, now);
+  if (!memo || memo.logId !== logId || found.cursors.some((p, i) => p !== from[i]) || now - memo.touched > 60_000) {
+    saveMemo(t, memos, memoKey, { touched: now, logId, cursors: found.cursors, done: null }, now);
   }
   return { status: 'working' as const, pageId: t.tid, name: pageName(t), behind: found.truncated };
 }
@@ -268,7 +268,7 @@ export async function cancelOwnerWait(t: Tendril, params: Record<string, unknown
   const memo = memos[memoKey];
   if (memo?.done) return { status: 'completed' as const, pageId: t.tid, ...memo.done };
   if (memo?.cancelledAt !== undefined) return { status: 'cancelled' as const, pageId: t.tid, at: memo.cancelledAt };
-  saveMemo(t, memos, memoKey, { touched: now, receipts: memo?.receipts ?? [], done: null, cancelledAt: now }, now);
+  saveMemo(t, memos, memoKey, { touched: now, cursors: memo?.cursors ?? [], done: null, cancelledAt: now }, now);
   return { status: 'cancelled' as const, pageId: t.tid, at: now };
 }
 

@@ -120,20 +120,14 @@ export function shapeHubView(raw = {}) {
     worktrees,
     orphanedWorktrees: worktrees.filter(w => w.orphaned),
     goals,
-    plans: (raw.plans ?? []).map(row => {
-      // Summary rows have 11 cols (preview_md, content_len); tolerate legacy 10-col rows too.
-      if (row.length >= 11) {
-        const [id, slug, title, repoId, filePath, previewMd, contentLen, status, authorHandle, sessionId, updatedTs] = row;
-        return {
-          id: String(id), slug: String(slug), title: String(title),
-          repoId: repoId ? String(repoId) : null, filePath: filePath ? String(filePath) : null,
-          previewMd: String(previewMd ?? ''), contentLength: Number(contentLen ?? 0), contentMd: null,
-          status: String(status), authorHandle: authorHandle ? String(authorHandle) : null,
-          sessionId: sessionId ? String(sessionId) : null, updatedAt: Number(updatedTs),
-        };
-      }
-      return mapPlanFullRow(row);
-    }),
+    // Summary rows: a 240-character preview and the full length (hubPlan reads one plan whole)
+    plans: (raw.plans ?? []).map(([id, slug, title, repoId, filePath, previewMd, contentLen, status, authorHandle, sessionId, updatedTs]) => ({
+      id: String(id), slug: String(slug), title: String(title),
+      repoId: repoId ? String(repoId) : null, filePath: filePath ? String(filePath) : null,
+      previewMd: String(previewMd ?? ''), contentLength: Number(contentLen ?? 0), contentMd: null,
+      status: String(status), authorHandle: authorHandle ? String(authorHandle) : null,
+      sessionId: sessionId ? String(sessionId) : null, updatedAt: Number(updatedTs),
+    })),
     channels: (raw.channels ?? []).map(([id, title, kind, repoId, sessionId, description, archived, updatedTs]) => ({
       id: String(id), title: String(title), kind: String(kind),
       repoId: repoId ? String(repoId) : null, sessionId: sessionId ? String(sessionId) : null,

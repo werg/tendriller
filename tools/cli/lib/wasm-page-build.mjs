@@ -19,7 +19,7 @@ async function startBuilder(root, workspaceRoot) {
   const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
   const identity = createLogIdentity({ accountId: 'builder' });
   const genesis = await createLog(host, { creator: identity, domains: [
-    { domain: 'build', label: 'public', isDefaultDomain: true, topics: ['os/build', 'vfs'], order: 'arrival' },
+    { domain: 'build', isDefaultDomain: true, topics: ['os/build', 'vfs'] },
   ] });
   const app = await LogApplicationSession.open({ genesis, identity, host, store: new MemoryBytesStore(),
     jetRegistry: process.env.CHRONOLOG_WASI_JET

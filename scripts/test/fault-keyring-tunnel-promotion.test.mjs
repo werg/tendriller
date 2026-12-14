@@ -16,7 +16,7 @@ import { createLogIdentity, createLogServiceHandler, LogService, MemoryBytesStor
 import { openLogPage } from '../../session/log-page.mjs';
 import { admissionExtensions, setAccess } from '../../session/log-admission.mjs';
 import { createTunnelClient, serveLocalTunnel, watchTunnels } from '../../session/tunnel.mjs';
-import { pageClient, pageLogHost, PAGE_BASE, testBuiltins } from './page-log-fixture.mjs';
+import { memorySignalSockets, pageClient, pageLogHost, PAGE_BASE, testBuiltins } from './page-log-fixture.mjs';
 
 const notesSource = `
 export default {
@@ -67,6 +67,7 @@ function signalPageHost({ owner = 'acct:owner', privateLog = false } = {}) {
   const seqIdentity = createLogIdentity({ accountId: 'page-sequencer' });
   const service = new LogService({ identity: seqIdentity, store: new MemoryBytesStore() });
   const handler = createLogServiceHandler({ service, call: (method, args) => service[method](...args) }, { prefix: '/_tendril/log' });
+  const signalSockets = memorySignalSockets(service);
   let logId = null;
   let httpFaultsRemaining = 0;
   const fetch = async (input, init = {}) => {
@@ -87,11 +88,11 @@ function signalPageHost({ owner = 'acct:owner', privateLog = false } = {}) {
     injectStoreLockbox500s(count) { httpFaultsRemaining = count; },
     async open({ account = owner, store = new MemoryBytesStore(), syncIntervalMs = 0 } = {}) {
       const page = await openLogPage({
-        base: PAGE_BASE, store, imports, topics, privateLog, watermarkLagMs: 10, fetch, webSocket: false, syncIntervalMs,
+        base: PAGE_BASE, store, imports, topics, privateLog, settlement: { slackMs: 3_000, intervalMs: 20 }, fetch, signals: signalSockets.Socket, syncIntervalMs,
         builtins: testBuiltins(),
         pageInfo: async () => ({
           logId,
-          notaryPublicKeyHex: seqIdentity.publicKeyHex,
+          issuerPublicKeyHex: seqIdentity.publicKeyHex, anchorKeyHex: seqIdentity.publicKeyHex, finality: 'host',
           accountId: account,
           role: account === owner ? 'owner' : account ? 'guest' : null,
         }),
@@ -110,6 +111,7 @@ function signalPageHost({ owner = 'acct:owner', privateLog = false } = {}) {
     },
     async close() {
       for (const p of opened.splice(0)) await p.app.close().catch(() => {});
+      signalSockets.closeAll();
     },
   };
 }
@@ -171,7 +173,7 @@ test('guest auto-joins on live promotion, tunnels E2EE HTTP+WS with anti-spoof a
   await transientGuest.app.close();
 
   // Owner grants acct:alice the writer role while guest's session stays open -> joinOnceNamed auto-joins!
-  const granted = await owner.app.session.submitAuthority([{ relation: 'account_role', accountId: 'acct:alice', role: 'writer' }]);
+  const granted = await owner.app.session.submitAuthority([{ relation: 'grant', subject: 'acct:acct:alice', role: 'writer', target: 'page' }]);
   assert.equal(granted.ok, true);
   await host.syncAll();
   const joinDeadline = Date.now() + 15_000;

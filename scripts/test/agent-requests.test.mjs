@@ -404,24 +404,24 @@ test('a fresh worker checkpoint does not repeat a message this agent already ans
 test('worker presence rides the page\'s presence: the watcher sees the card, its handle and its stop', { timeout: 20000 }, async t => {
   const f = await pair(t);
   const workerSession = f.agent, pageSession = f.user;
-  const { announceAgentPresence, watchAgentPresence, watchAgentsPresence } = await import('../../docs/tutorial/shared/helpers/agent-requests.mjs');
+  const { announceAgentPresence, watchAgentsPresence } = await import('../../docs/tutorial/shared/helpers/agent-requests.mjs');
   const signalsSent = [], send = workerSession.signals.send;
   const presence = announceAgentPresence(workerSession, { consumerId: 'assistant', topics: ['chat'], handle: 'assistant', role: 'request-worker' });
   t.after(() => presence.close());
-  const watcher = watchAgentPresence(pageSession, { peer: workerSession.identity.publicKey, consumerId: 'assistant', requestTopic: 'chat' });
   const roster = watchAgentsPresence(pageSession);
-  t.after(() => { watcher.close(); roster.close(); });
+  t.after(() => roster.close());
+  const agent = () => roster.snapshot()[workerSession.identity.publicKey];
+  const assistant = () => agent()?.consumers.find(c => c.consumerId === 'assistant' && c.topics.includes('chat'));
   // Chronolog's signed presence over the page log service: full ML-DSA keys, no signal of the helper's own
-  await eventually(() => watcher.snapshot().status === 'available');
+  await eventually(() => agent()?.state === 'online' && assistant()?.state === 'listening');
   assert.deepEqual(signalsSent, []);
-  assert.equal(watcher.snapshot().consumer.author, workerSession.identity.publicKey);
-  assert.equal(watcher.snapshot().consumer.handle, 'assistant');
-  assert.equal(roster.snapshot()[workerSession.identity.publicKey].chatReceiverActive, true);
+  assert.equal(agent().handle, 'assistant');
+  assert.equal(agent().chatReceiverActive, true);
   // The worker sees its own card too (for its own delivery check)
   assert.equal(watchAgentsPresence(workerSession).snapshot()[workerSession.identity.publicKey].state, 'online');
   await presence.close();
-  await eventually(() => watcher.snapshot().status === 'stopped');
-  assert.equal(roster.snapshot()[workerSession.identity.publicKey].state, 'stopped');
+  await eventually(() => assistant()?.state === 'stopped');
+  assert.equal(agent().state, 'stopped');
   assert.equal(workerSession.signal?.aborted ?? false, false);
   assert.equal(pageSession.signal?.aborted ?? false, false);
   void send;

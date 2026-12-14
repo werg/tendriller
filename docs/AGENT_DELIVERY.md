@@ -4,9 +4,9 @@ A request to build an app includes setup, signed publication, real device-owned 
 
 ## Start provisioning early
 
-Read the exact service's `/api/service`, discovery and `/api/readiness` before package acquisition. Continue only with open creation readiness; stop on a pause or unavailable readiness and keep the same origin. Register the workspace agent once (`tendril workspace init` with the owner's verified email, `workspace join` with a dashboard code, or MCP `register_agent` plus `workspace adopt`; see [Build an app](BUILD_AN_APP.md)). The workspace holds one agent credential, one signing key and one wrap key for every page. Create each page with `npm run page:new` (the creating agent is granted it automatically); an existing page needs the owner's explicit per-agent grant (dashboard checkbox or the page's **Add people & devices → An agent**). Retain the private workspace (`.tendriller/`) across lost replies. The host derives the verified owner.
+Read the exact service's `/api/service`, discovery and `/api/readiness` before package acquisition. Continue only with open creation readiness; stop on a pause or unavailable readiness and keep the same origin. Register the workspace agent once (`tendril workspace init` with the owner's verified email, `workspace join` with a dashboard code, or MCP `register_agent` plus `workspace adopt`; see [Build an app](BUILD_AN_APP.md)). The workspace holds one agent credential, one signing key and one wrap key for every page. Create each page with `tendril page new` (the creating agent is granted it automatically); an existing page needs the owner's explicit per-agent grant (dashboard checkbox or the page's **Add people & devices → An agent**). Retain the private workspace (`.tendriller/`) across lost replies. The host derives the verified owner.
 
-Create the page's log as the agent (`npm run init`) and publish the complete signed UI before owner sign-in. Start `npm run agent`, then give the human the ready page link without asking for a claimed reply: `open_url` (the first-open link, which starts at the service's sign-in step and saves a round trip on their first visit), or `page_url` when the CLI or API returned no `open_url`. Either way the browser ends on `page_url`, the address they bookmark or install. They perform their own sign-in; the browser joins the page's log with the host's join attestation for their account, and an online member (the agent program) seals it the page's keys. Additional devices, paranoid-mode approval and invites use the same admission; see [admitting devices](SESSION_BOOTSTRAP.md#admit-devices-without-distributing-secrets).
+`tendril page new` creates the page's log as the agent (`tendril page init`) and publishes the complete signed UI before owner sign-in. Start `tendril agent run`, then give the human the ready page link without asking for a claimed reply: `open_url` (the first-open link, which starts at the service's sign-in step and saves a round trip on their first visit), or `page_url` when the CLI or API returned no `open_url`. Either way the browser ends on `page_url`, the address they bookmark or install. They perform their own sign-in; the browser joins the page's log with the host's join attestation for their account, and an online member (the agent program) seals it the page's keys. Additional devices, paranoid-mode approval and invites use the same admission; see [admitting devices](SESSION_BOOTSTRAP.md#admit-devices-without-distributing-secrets).
 
 ## Browser and optional process lifetime
 
@@ -15,14 +15,14 @@ The browser's owned signer/store can durably author with no peer, agent program 
 The workspace's optional local program is:
 
 ```sh
-npm run agent        # tendril agent run
+tendril agent run
 ```
 
 It holds one hub connection to the host for every page's control traffic (setup notices) and opens one page log session per initialized page (`openNativePage`), each with its own device store, the agent's shared signing key and wrap key, and the page owner's `admission.*` methods; it seals the page keys to each device that joins. Page sync data (WebRTC, relay) keeps per-page connections and never uses the hub. Start it in the supported execution environment and retain enough process information to monitor, stop and restart it; the private workspace must survive future invocations. CLI queries, commands and publication attach to it with `--page <slug|id>`; an unavailable program is `OWNER_UNREACHABLE`, never a reason to open a second signer. UI publication attaches through an explicitly authorized [publication binding](tools/CLI.md#publication-capability-and-retained-bindings). For an agent integration, connect the page's requests to the agent's actual execution loop with a supervised worker (`consumers/request-worker.mjs` over `consumeNativeEvents` from `@tendriller/kit/helpers/agent-consumer`; see [agent requests](AGENT_REQUESTS.md#6-run-a-supervised-worker-with-a-handled-checkpoint)); merely printing changes does not make an LLM respond.
 
 Report the program's PID/process manager, start command, retained state location and stop/resume behavior only when actually established. A detached child may die when the execution environment ends. Do not call it permanent, resident or resumable merely because an adapter is installed. Root locks protect one physical profile, not global data order.
 
-The page's log service settles every write; `operation.finalized()` resolves with the settled outcome. History admission schedules are not on the page log. An unreachable log service delays settlement, never local authoring or provisional reads.
+Every write orders by its signed author time and shows at once from the local fold; nothing in the agent's normal flow waits for finality. A write becomes final once an anchor statement from the log's settlement signers covers it ([time and finality](TIME_AND_FINALITY.md)); `operation.finalized()` is an opt-in hook for genuine transactions only. History admission schedules are not on the page log. An unreachable host or signer delays finality, never local authoring or provisional reads.
 
 The page owner, request worker and conversation receiver have separate lifetimes,
 even when they share a machine or signer. Bind `announceAgentPresence` and any
@@ -63,11 +63,11 @@ Provide the ready page link (`open_url`, else `page_url`) and concise evidence:
 
 - Actual page URL, application identity, owner claim status, a domain-fitting favicon (never the default plain green initial letter), and the workspace agent (one credential, one signing key, one wrap key) that maintains it.
 - Verified signed publication ID/receipt and exact package/source composition tested.
-- Page keys created by `npm run init`; the owner's first browser admitted by the running agent after sign-in (or, on a `--browser-first` page, created by that browser).
+- Page keys created by `tendril page init` (run by `page new`); the owner's first browser admitted by the running agent after sign-in (or, on a `--browser-first` page, created by that browser).
 - A real command acknowledged **stored locally**, then its coherent **materialized locally** result (revisable).
 - Offline graph acknowledgment, disconnect, offline CRUD and reload retaining identity/drafts/operations.
 - A second genuinely separate profile/device shown waiting, then admitted with a **New device signed in** notice on the first; both replicas converge from authenticated operations. Remove device stops it receiving new changes under the rotated key.
-- Authenticated peer retention evidence, separately from execution. Report a write as settled only once the log service settled it (`finalized()`); never report fake finality.
+- Authenticated peer retention evidence, separately from execution. Report a write as final only once `finalized()` says so; never report fake finality.
 - Late earlier state/schema/outcome revisions and preserved draft/focus/deep links.
 - Actual browser and agent-program/provider lifetimes, private-state resume path and explicit untested boundaries.
 - Agent receipt for the in-scope events: actual destination, live/scheduled/on-demand coverage, and a real event observed there (including the handled receipt or reply where supported). Say what remains pending, unavailable or opted out and how to finish or resume. An owner process, browser admission, and sync are not this evidence.

@@ -12,11 +12,11 @@ import { progressWriter } from './idle-progress.mjs';
 // browser's way to the service; the work afterwards proves both devices converged through it.
 
 // `receipt` is the note's receipt as the page renders it (#receipt data attributes): its own
-// operation, stored locally, accepted locally, and settled by the page's log service.
+// operation, stored locally and accepted. Finality is not awaited: it comes minutes later, when
+// the page log's signer anchors the note, and no page flow waits for it.
 export function currentOperationApplied(priorOperation, operationId, receipt) {
   return typeof operationId === 'string' && operationId.length > 0 && operationId !== priorOperation &&
-    receipt?.operationId === operationId && receipt.stored === 'true' && receipt.outcome === 'accepted' &&
-    receipt.finalized === 'true';
+    receipt?.operationId === operationId && receipt.stored === 'true' && receipt.outcome === 'accepted';
 }
 /** Read a note's receipt where a person finds it: open the note, read, close. */
 export async function readNoteReceipt(page, expect, text) {

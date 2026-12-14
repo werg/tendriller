@@ -196,15 +196,13 @@ test('host activity keeps bounded receipt metadata, fixed labels and no private 
     ['/api/agent/hub', 'agent-hub'],
     ['/api/agent/pages/private/setup/watch', 'setup-watch'],
     ['/s/private/publication-ready', 'publication-watch'],
-    ['/api/agent/pages/private/_tendril/log/sync', 'page-log'],
-    ['/s/private/_tendril/log/write', 'page-log'],
+    ['/api/agent/pages/private/_tendril/log/pullAfter', 'page-log'],
+    ['/s/private/_tendril/log/submitEntries', 'page-log'],
     ['/s/private/_tendril/log', 'page-log'],
     ['/s/private/_tendril/icon-raster', 'icon-raster'],
     ['/s/private/_tendril/push/subscribe', 'push'],
     ['/s/private/_tendril/auth/logout', 'auth'],
     ['/api/agent/hubs', 'api-control'], ['/api/agent/pages', 'api-control'],
-    // The removed host peer routes have no category of their own
-    ['/api/agent/pages/private/peers/relay', 'api-control'], ['/s/private/peers/discovery', 'other'],
     ['/api/agent/pages/private', 'access-probe'],
     ['/s/private/_tendril/sw.js', 'service-worker'],
     ['/favicon.ico', 'favicon'],
@@ -225,8 +223,8 @@ test('host activity keeps bounded receipt metadata, fixed labels and no private 
   assert.ok(snapshot.items.every(x => x.receivedAt >= before && x.receivedAt <= Date.now()));
   assert.ok(snapshot.items.every(x => JSON.stringify(Object.keys(x)) === JSON.stringify(['sequence', 'receivedAt', 'method', 'category', 'surface'])));
   const surfaceOf = path => snapshot.items[paths.findIndex(x => x[0] === path)].surface;
-  assert.equal(surfaceOf('/api/agent/pages/private/_tendril/log/sync'), 'agent-api');
-  assert.equal(surfaceOf('/s/private/_tendril/log/write'), 'page');
+  assert.equal(surfaceOf('/api/agent/pages/private/_tendril/log/pullAfter'), 'agent-api');
+  assert.equal(surfaceOf('/s/private/_tendril/log/submitEntries'), 'page');
   assert.equal(surfaceOf('/api/private'), 'api');
   assert.equal(surfaceOf('/favicon.ico'), 'other');
   for (const secret of ['private', 'token', 'Authorization', 'Bearer', 'private-body', 'PRIVATE-METHOD', 'secret']) {
@@ -246,8 +244,8 @@ test('host activity keeps bounded receipt metadata, fixed labels and no private 
 test('page log operations remain opaque to path-only receipt classification', () => {
   const activity = createFirstAppRequestActivity();
   for (const method of ['GET', 'PUT', 'POST', 'DELETE']) activity.record({
-    method, url: 'https://private.invalid/api/agent/pages/private/_tendril/log/sync',
-    get body() { assert.fail('must never inspect a sync body to classify it'); },
+    method, url: 'https://private.invalid/api/agent/pages/private/_tendril/log/pullAfter',
+    get body() { assert.fail('must never inspect a log call body to classify it'); },
     get headers() { assert.fail('must never inspect auth headers'); },
   });
   assert.deepEqual(activity.snapshot().items.map(x => [x.method, x.category]),

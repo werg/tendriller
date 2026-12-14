@@ -45,9 +45,9 @@ function partitionableHost() {
     setOffline(tag, isOff) { if (isOff) offline.add(tag); else offline.delete(tag); },
     async open({ tag, account, role = 'guest', store = new MemoryBytesStore() }) {
       const page = await openLogPage({
-        base: PAGE_BASE, store, imports, topics, privateLog: true, fetch: makeFetch(tag), webSocket: false, watermarkLagMs: 10, syncIntervalMs: 50,
+        base: PAGE_BASE, store, imports, topics, privateLog: true, fetch: makeFetch(tag), signals: false, settlement: { slackMs: 3_000, intervalMs: 20 }, syncIntervalMs: 50,
         builtins: testBuiltins(),
-        pageInfo: async () => ({ logId, notaryPublicKeyHex: seqIdentity.publicKeyHex, accountId: account, role }),
+        pageInfo: async () => ({ logId, issuerPublicKeyHex: seqIdentity.publicKeyHex, anchorKeyHex: seqIdentity.publicKeyHex, finality: 'host', accountId: account, role }),
         attest: async deviceHex => service.issueJoinAttestation(logId, { deviceHex, accountId: account, issuedAtMs: Date.now() }),
         homeSeal: async () => null,
         inviteEmail: async () => null,
@@ -76,8 +76,8 @@ test('offline owner devices and collaborator rewrap across epoch rotation with p
   // 1. Owner laptop creates the private log; owner phone, collaborator (carol) and soon-to-be-removed (eve) join
   const laptop = await host.open({ tag: 'laptop', account: 'acct:owner', role: 'owner' });
   const roles = await laptop.app.session.submitAuthority([
-    { relation: 'account_role', accountId: 'acct:carol', role: 'writer' },
-    { relation: 'account_role', accountId: 'acct:eve', role: 'writer' },
+    { relation: 'grant', subject: 'acct:acct:carol', role: 'writer', target: 'page' },
+    { relation: 'grant', subject: 'acct:acct:eve', role: 'writer', target: 'page' },
   ]);
   assert.equal(roles.ok, true);
   await host.syncOnline();
@@ -112,7 +112,8 @@ test('offline owner devices and collaborator rewrap across epoch rotation with p
 
   // 3. While they are offline, laptop removes eve -> rotates the page key group to epoch 2 and bumps minWriteEpoch!
   await laptop.app.removeMember(eve.app.publicKeyHex);
-  await (await laptop.app.write('notes', 'add', { command: 'add', arguments: { id: 'laptop-e2', text: 'written after rotation' } })).finalized();
+  // (applied, not awaited to finality: the offline devices' writes stay inside the log's window)
+  await (await laptop.app.write('notes', 'add', { command: 'add', arguments: { id: 'laptop-e2', text: 'written after rotation' } })).materialized();
   await host.syncOnline();
 
   // 4. Reconnect phone, carol, and eve
@@ -129,7 +130,7 @@ test('offline owner devices and collaborator rewrap across epoch rotation with p
   // Wait for honest operations to finalize
   for (const op of [phoneOp1, phoneOp2, carolOp]) {
     const done = await op.finalized({ signal: AbortSignal.timeout(15_000) });
-    assert.equal(done.outcome, 'accepted', `offline op ${op.operationId} should rewrap and settle`);
+    assert.equal(done.outcome, 'accepted', `offline op ${op.operationId} should rewrap and settle: ${JSON.stringify(done)}`);
   }
 
   // Eve's offline write must NOT be accepted

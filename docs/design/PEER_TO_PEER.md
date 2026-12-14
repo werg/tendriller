@@ -25,8 +25,8 @@ refused everything but host candidates. This document is the target and the remo
 
 ## Principles
 
-1. Peers replicate facts to each other. The log service is one more peer: it notarizes, stores
-   and relays for members who have no link. It never has to be in the path between two members
+1. Peers replicate facts to each other. The log service is one more peer: it stores and relays
+   for members who have no link (and, on a page with host finality, signs anchor statements). It never has to be in the path between two members
    who can reach each other.
 2. One mechanism per job: one link, one fact protocol, one signal protocol, one presence, one ICE
    policy, one registry, one approval mechanism.
@@ -56,16 +56,15 @@ refused everything but host candidates. This document is the target and the remo
 
 - On link open, the two sides reconcile over the `facts` channel with Negentropy
   (`LogSession.exportNegentropyItems`), exchanging `StoredLogEntry` values: the public fact or the
-  encrypted envelope, plus its notary receipt when it has one. A member sends only labels the
-  other may read.
+  encrypted envelope. A member sends only labels the other may read.
 - New local facts, and facts received from a neighbour, are pushed to the other neighbours, with
   per-link de-duplication. This is the overlay forwarding pages had before December.
-- Ingest: a receipted entry is checked against the notary key pinned in genesis
-  (`validReceiptedEntry`) and settles exactly as if pulled from the service. An unreceipted entry
-  is checked against its author's signature, folds provisionally, and is forwarded to the service
-  (`submitEntries` accepts relayed facts).
-- Finality still needs the service's watermark. New: the notary signs its `throughMs` frontier,
-  so a peer can carry it too.
+- Ingest: an entry is checked against its author's signature and folds at once in
+  `(authorTime, factId)` order, exactly as if pulled from the service, and is forwarded to the
+  service (`submitEntries` accepts relayed facts).
+- Finality comes from the log's anchor statements, signed by its settlement signers (the host by
+  default, or the owners' devices). Statements are signed, so a peer can carry them
+  ([time and finality](../TIME_AND_FINALITY.md)).
 
 ### Signals and groups
 

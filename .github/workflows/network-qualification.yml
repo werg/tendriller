@@ -38,9 +38,10 @@ jobs:
           # Harness source and restored product source are recorded separately.
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: ./.github/actions/node-modules
         with:
           node-version: '24.22.2'
+          ignore-scripts: 'true'
       - uses: actions/download-artifact@v4
         with:
           name: public-packages
@@ -53,7 +54,6 @@ jobs:
           EXPECTED_MANIFEST_SHA256: ${{ inputs.manifest_sha256 }}
         run: |
           node --input-type=module -e 'import assert from "node:assert/strict";import{readFile}from"node:fs/promises";import{createHash}from"node:crypto";const s=process.env.EXPECTED_SOURCE;assert.match(s,/^[a-f0-9]{40}$/);const b=await readFile("dist/manifest.json");assert.equal(createHash("sha256").update(b).digest("hex"),process.env.EXPECTED_MANIFEST_SHA256);assert.equal(JSON.parse(b).source_commit,s);'
-      - run: npm ci --ignore-scripts
       - name: Restore the exact sealed deployment before the read-only container mount
         run: node scripts/deployment-bundle.mjs
         env:

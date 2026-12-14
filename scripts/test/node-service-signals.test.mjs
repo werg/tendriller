@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setTimeout as sleep } from 'node:timers/promises';
 import * as log from '@chronolog/peer-session/log-service';
-import { MemoryBytesStore } from '@chronolog/peer-session';
+import { MemoryBytesStore, createAuthorityFact, signLogSignalFrame } from '@chronolog/peer-session';
 import { createNodeLogServiceServer } from '../../server/node-service.mjs';
 
 const poll = async (read, expected, timeoutMs = 10_000) => {
@@ -18,7 +18,9 @@ test('the Node service pushes notices of new facts on its signal socket: a reade
   const host = log.connectLogService(`${server.url}/log`, { fetch: counted });
   try {
     const owner = log.createLogIdentity(), bob = log.createLogIdentity();
-    const genesis = await log.createLog(host, { creator: owner, watermarkLagMs: 20, domains: [{ domain: 'notes', label: 'public', isDefaultDomain: true, topics: ['notes'], order: 'arrival' }] });
+    // The service anchors the log on its own timers, as a page's host does (docs/TIME_AND_FINALITY.md)
+    const { anchorKeyHex } = await host.info();
+    const genesis = await log.createLog(host, { creator: owner, finality: log.notaryPolicy(anchorKeyHex, { slackMs: 3_000, intervalMs: 20 }), domains: [{ domain: 'notes', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['notes'] }] });
     const cas = new log.ContentAddressedStore({ store: new MemoryBytesStore() });
     const setup = new log.LogSession({ logId: genesis.logId, identity: owner, host, domains: genesis.domains, modules: { cas, sandbox: new log.QuickJsSandbox() } });
     await setup.bootFromHost();
@@ -44,21 +46,64 @@ test('the Node service pushes notices of new facts on its signal socket: a reade
       const settledAtB = n => poll(() => b.topic('notes').length, n);
       const write = async text => {
         const op = await a.write('notes', 'add', { text });
-        // Both readers have deliberately slow idle timers. Only the writer advances its
-        // watermark explicitly; the other device must still learn the write by push.
+        // Both readers have deliberately slow idle timers. Only the writer syncs explicitly and
+        // waits for the service's anchors; the other device must still learn the write by push.
         await a.sync();
-        await sleep(genesis.watermarkLagMs + 1);
-        await a.sync();
-        await op.finalized({ signal: AbortSignal.timeout(5000) });
+        await op.finalized({ signal: AbortSignal.timeout(10_000) });
       };
       await write('pushed');
       await settledAtB(1);
-      // Quiet while nothing settles: no timer pulls
+      // Quiet while nothing changes: no timer pulls. (The host's closing anchor statements, signed
+      // one window after the last write, are changes too: let them pass first.)
+      await sleep(4_500);
       const before = pulls;
       await sleep(500);
       assert.equal(pulls, before, 'A reader with an open signal socket does not poll');
       await write('again');
       await settledAtB(2);
+    } finally { await a.close(); await b.close(); }
+  } finally { await server.close(); }
+});
+
+test('signals travel over the Node signal socket only: a dropped socket reconnects within seconds and presence arrives with no signal request', { timeout: 60_000 }, async () => {
+  const server = await createNodeLogServiceServer({ port: 0, host: '127.0.0.1' });
+  // Every signal request a session might make by HTTP, and every socket it opens
+  const signalPosts = [];
+  const counted = (input, init) => { if (/\/log\/relaySignalFrame$/u.test(String(input))) signalPosts.push(String(input)); return fetch(input, init); };
+  const sockets = [];
+  class Recorded extends WebSocket { constructor(url, protocols) { super(url, protocols); sockets.push(this); } }
+  const connect = () => log.connectLogService(`${server.url}/log`, { fetch: counted, signals: Recorded });
+  const host = connect();
+  try {
+    const owner = log.createLogIdentity(), bob = log.createLogIdentity();
+    const genesis = await log.createLog(host, { creator: owner, domains: [{ domain: 'notes', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['notes'] }] });
+    const open = (identity, through) => log.LogApplicationSession.open({ genesis, identity, host: through, store: new MemoryBytesStore(), syncIntervalMs: 600_000 });
+    const a = await open(owner, host);
+    await a.sync();
+    await a.admitMember({ principalHex: bob.publicKeyHex, role: 'writer' });
+    const b = await open(bob, connect());
+    try {
+      await b.sync();
+      assert.equal(a.signals.canSend, true);
+      // A frame from one device reaches the other over the sockets
+      const heard = (async () => { for await (const signal of b.signals.subscribe({ topics: ['hello'] })) return signal; })();
+      let delivered = null;
+      for (let attempt = 0; attempt < 50 && !delivered; attempt++) {
+        await a.signals.send('hello', 'up', { ttlMs: 10_000 }).catch(() => {});
+        delivered = await Promise.race([heard, sleep(200).then(() => null)]);
+      }
+      assert.equal(delivered?.payload, 'up');
+      // Every socket drops at once (a restart, a network change): each session opens another after
+      // SIGNAL_STREAM_RETRY_MS, doubling up to SIGNAL_STREAM_RETRY_MAX_MS
+      const before = sockets.length;
+      const dropped = Date.now();
+      for (const ws of sockets) ws.close();
+      await poll(() => sockets.slice(before).filter(ws => ws.readyState === WebSocket.OPEN).length >= 2, true, 3_000);
+      assert.ok(Date.now() - dropped <= 3_000, 'both sessions reconnect within three seconds');
+      // A presence frame set after the reconnect arrives over the new sockets
+      await a.presence.set({ status: 'back' });
+      await poll(() => b.presence.get(owner.publicKeyHex)?.state?.status ?? null, 'back', 10_000);
+      assert.deepEqual(signalPosts, [], 'no signal goes by request');
     } finally { await a.close(); await b.close(); }
   } finally { await server.close(); }
 });
@@ -92,7 +137,7 @@ test('a bystander signal socket skips device-addressed setup in catch-up and liv
   t.after(()=>server.close());
   const host=log.connectLogService(server.url+'/log');
   const [owner,bob,observer]=Array.from({length:3},()=>log.createLogIdentity());
-  const genesis=await log.createLog(host,{creator:owner,domains:[{domain:'notes',label:'public',isDefaultDomain:true,topics:['notes'],order:'arrival'}]});
+  const genesis=await log.createLog(host,{creator:owner,domains:[{domain:'notes',privacy:{content:'public'},isDefaultDomain:true,topics:['notes']}]});
   const open=identity=>log.LogApplicationSession.open({genesis,identity,host,store:new MemoryBytesStore(),syncIntervalMs:600000});
   const a=await open(owner);
   try {
@@ -118,4 +163,46 @@ test('a bystander signal socket skips device-addressed setup in catch-up and liv
       } finally {stop.abort();await Promise.all(captures.map(c=>c.watching));}
     } finally {await Promise.all(receivers.map(app=>app.close()));}
   } finally {await a.close();}
+});
+
+test('the Node signal socket answers relayed frames on it and closes a removed listener with 4003 before pushing it more', { timeout: 30_000 }, async t => {
+  const server = await createNodeLogServiceServer({ port: 0, host: '127.0.0.1' });
+  t.after(() => server.close());
+  const host = log.connectLogService(`${server.url}/log`, { signals: false });
+  const owner = log.createLogIdentity(), member = log.createLogIdentity();
+  const genesis = await log.createLog(host, { creator: owner, domains: [{ domain: 'feed', privacy: { content: { group: 'default' } }, isDefaultDomain: true, topics: ['feed'] }] });
+  await log.admitPrincipal(host, genesis.logId, { admitter: owner, principalHex: member.publicKeyHex, role: 'reader' });
+  const url = `${server.url.replace(/^http/, 'ws')}/log/signals`;
+  const watch = async who => {
+    const ws = new WebSocket(url, log.LOG_SIGNAL_PROTOCOL);
+    const frames = [];
+    let closed = null;
+    ws.addEventListener('message', event => frames.push(log.decodeLogWire(String(event.data))));
+    ws.addEventListener('close', event => { closed = { code: event.code, reason: event.reason }; });
+    ws.addEventListener('error', () => {});
+    await new Promise(resolve => ws.addEventListener('open', resolve, { once: true }));
+    ws.send(log.encodeLogWire(log.signHostRequest({ action: 'signal_poll', logId: genesis.logId, body: { ring: null, after: 0 }, issuedAtMs: Date.now(), signer: who })));
+    await poll(() => frames.length > 0 && Array.isArray(frames[0].signals), true);
+    return { ws, frames, closed: () => closed };
+  };
+  let seq = 0;
+  const frame = () => {
+    const issuedAtMs = Date.now();
+    return signLogSignalFrame(owner.signingSeed, { logId: genesis.logId, author: owner.publicKeyHex, session: 'ab'.repeat(16), seq: ++seq, issuedAtMs,
+      expiresAtMs: issuedAtMs + 30_000, topic: 'ping', to: null, body: { kind: 'clear', text: '{"hi":1}' } }).bytes;
+  };
+  const listener = await watch(member), sender = await watch(owner);
+  const pings = () => listener.frames.flatMap(f => (f.signals ?? []).filter(s => s.topic === 'ping'));
+  sender.ws.send(log.encodeLogWire({ relay: 1, args: [genesis.logId, frame(), null] }));
+  await poll(() => sender.frames.some(f => f.relayed === 1 && f.result?.seq > 0), true);
+  await poll(() => pings().length, 1);
+  // Removed: the next push for it re-checks and closes its socket instead
+  const removal = createAuthorityFact({ logId: genesis.logId, author: owner, authorTimeMs: Date.now(), assertions: [{ relation: 'revoke_device', principalHex: member.publicKeyHex }] });
+  assert.equal((await host.submitAuthorityFact(genesis.logId, removal)).ok, true);
+  sender.ws.send(log.encodeLogWire({ relay: 2, args: [genesis.logId, frame(), null] }));
+  await poll(() => sender.frames.some(f => f.relayed === 2 && f.result?.seq > 0), true);
+  await poll(() => listener.closed()?.code, 4003);
+  assert.equal(listener.closed().reason, 'Signal access revoked');
+  assert.equal(pings().length, 1);
+  sender.ws.close();
 });

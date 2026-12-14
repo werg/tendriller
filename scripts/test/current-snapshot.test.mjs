@@ -47,7 +47,9 @@ test('a pre-current empty reply cannot claim emptiness, and the newer nonempty v
   const fresh = await f.read(2);
   assert.deepEqual(f.painted, [{ value: [], state: 'syncing' }], 'delivery after current does not certify a read begun before current');
   assert.equal(f.state, 'syncing');
-  assert.equal(fresh.options.provisional, true, 'the live view keeps its prompt provisional read; only the claim of emptiness waits');
+  // A page log's readView has one mode, its current fold with the provisional tail: the live view
+  // asks for nothing slower, and only the claim of emptiness waits
+  assert.deepEqual(fresh.options ?? {}, {}, 'the live view keeps its prompt read');
   fresh.release();
   await refreshed;
   assert.deepEqual(f.shown.value, ['first', 'second']);

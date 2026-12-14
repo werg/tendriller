@@ -1,5 +1,6 @@
 import { readdir, readFile } from 'node:fs/promises';
 import { preparePublication, publishPageRelease } from '@tendriller/core/publication';
+import { refuseLinkKey } from './helpers/public-links.mjs';
 
 /**
  * Publish the built files under `root` as the page's release on `branch` (default `main`): the
@@ -22,6 +23,7 @@ export async function publishPage(context, { root, session, derivation, branch }
     }
   }
   await visit(root);
+  refuseLinkKey(entries, context.page.pageUrl);
   const { files, assets, treeRoot } = await preparePublication(entries);
   const { uploaded, version = null } = await publishPageRelease({
     request: (path, init) => context.host.request(path, init), session, files, assets, treeRoot, ...(branch ? { branch } : {}),
