@@ -20,6 +20,7 @@ import {
 } from './desktop-scenes.mjs';
 import { catalog as guiCatalog } from './gui-catalog.mjs';
 import { showInvite } from './invite.mjs';
+import { guestName } from './guest-name.mjs';
 
 // Lazy-loaded heavy desktop modules (kept off the initial boot bundle until opened).
 let _pkgRegPromise = null;
@@ -150,8 +151,8 @@ const boot = async () => {
   };
   const signedIn = () => member || Boolean(names?.signedIn);
   const canWrite = () => workspaceReady && (signedIn() ? (member || names?.mode === 'guest' || anonymousWrite) : anonymousWrite);
-  // A visitor without a name shows as guest-<first hex of its device key>: the same on every visit
-  const shortWho = () => (names?.name || names?.account || `guest-${names?.alias || tabId.slice(0, 4)}`).slice(0, 14);
+  // A visitor without a name shows a name from its device key, like "Calm Otter 3f", on every visit
+  const shortWho = () => (names?.name || names?.account)?.slice(0, 14) || guestName(names?.alias) || 'Visitor';
   // Queued launches replay privately: they were asked for before the workspace opened
   let replayingQueue = false;
   const sharedScope = () => canWrite() && !replayingQueue && $('app-scope').value === 'shared';

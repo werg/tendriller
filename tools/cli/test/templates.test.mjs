@@ -126,6 +126,20 @@ test('workspace publication honors branch groups and rejects attempts to publish
   assert.equal(existsSync(join(pageDir, 'dist')), false);
 });
 
+test('the desktop demo preset starts a page anonymous-writable; a preset with an unknown access is invalid', async () => {
+  const root = await workspaceFolder();
+  const demo = await loadTemplate(root, 'desktop', { preset: 'demo' });
+  assert.deepEqual(demo.chain, ['desktop-demo', 'desktop']);
+  assert.equal(demo.manifest.access, 'write-anonymous');
+  assert.equal(demo.manifest.params.demoMode.default, true);
+  assert.equal((await loadTemplate(root, 'desktop')).manifest.access, undefined, 'a plain desktop keeps the default access');
+  const folder = join(root, 'templates', 'open-anything');
+  await mkdir(folder, { recursive: true });
+  await writeFile(join(folder, 'template.json'), JSON.stringify({ format: 'tendriller-template/v1', name: 'open-anything', version: '1.0.0',
+    title: 'Open', description: 'Bad preset', extends: 'desktop', presets: { wide: { access: 'everyone' } } }));
+  await assert.rejects(loadTemplate(root, 'open-anything'), { code: 'template_invalid', message: /preset "wide" access is one of/ });
+});
+
 test('the starter ships manifests for the 4 core templates; session presets resolve via --preset and legacy <base>-<preset> aliases', async () => {
   const root = await workspaceFolder();
   const names = (await listTemplates(root)).map(item => item.name);

@@ -53,6 +53,9 @@ async function writeJson(path, value) {
   await rename(temporary, path);
 }
 
+// A template or preset may name the access a new page starts with; `--access` still wins
+const PAGE_ACCESS = ['private', 'read', 'write', 'write-anonymous'];
+
 /** Validate one manifest as written (before `extends` is resolved). */
 export function validateManifest(value, name) {
   const where = `templates/${name}/${TEMPLATE_FILE}`;
@@ -70,6 +73,7 @@ export function validateManifest(value, name) {
     if (!PARAM.test(key) || !spec || typeof spec !== 'object' || !PARAM_TYPES.has(spec.type)) throw failure('template_invalid', `${where} param ${key} needs a type: ${[...PARAM_TYPES].join(', ')}.`);
     if (spec.default !== undefined) coerceParam(key, spec, spec.default, where);
   }
+  if (value.access !== undefined && !PAGE_ACCESS.includes(value.access)) throw failure('template_invalid', `${where} "access" is one of ${PAGE_ACCESS.join(', ')}.`);
   const page = value.page ?? {};
   if (typeof page !== 'object' || Array.isArray(page) || Object.keys(page).some(key => !['name', 'icon', 'themeColor'].includes(key))) throw failure('template_invalid', `${where} "page" takes name, icon and themeColor.`);
   if (value.presets !== undefined) {
@@ -81,6 +85,9 @@ export function validateManifest(value, name) {
       }
       if (preset.params !== undefined && (!preset.params || typeof preset.params !== 'object' || Array.isArray(preset.params))) {
         throw failure('template_invalid', `${where} preset "${presetKey}" params must be an object.`);
+      }
+      if (preset.access !== undefined && !PAGE_ACCESS.includes(preset.access)) {
+        throw failure('template_invalid', `${where} preset "${presetKey}" access is one of ${PAGE_ACCESS.join(', ')}.`);
       }
     }
   }
@@ -255,6 +262,7 @@ function presetOverlayManifest(baseName, baseManifest, presetKey, aliasName) {
     extends: baseName,
     params,
     ...(preset.page ? { page: preset.page } : {}),
+    ...(preset.access ? { access: preset.access } : {}),
   };
 }
 
@@ -1133,6 +1141,7 @@ export async function createPageFromTemplate(workspace, { template: name, preset
   const timings = {}, started = performance.now();
   const effectiveRepo = givenRepoRoot ?? session?.repo ?? detectRepoRoot();
   const template = await loadTemplate(workspace.root, name, { repoRoot: effectiveRepo, preset });
+  if (genesis.access === undefined && !genesis.browserFirst && template.manifest.access) genesis = { ...genesis, access: template.manifest.access };
   if (session) {
     const existing = await findSessionInstance(workspace.root, session.id);
     if (existing) {

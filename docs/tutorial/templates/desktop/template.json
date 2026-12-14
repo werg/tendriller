@@ -23,6 +23,14 @@
       "description": "Auto-launch the interactive public demo workspace (Game of Life and a shell) on arrival"
     }
   },
+  "presets": {
+    "demo": {
+      "title": "Chronolog OS Demo",
+      "description": "The public Chronolog OS demo: anyone with the link can use the desktop without an account, and the primary scene starts on arrival.",
+      "params": { "title": "Chronolog OS Demo", "demoMode": true },
+      "access": "write-anonymous"
+    }
+  },
   "page": {
     "name": "{{title}}",
     "icon": "🖥️",
