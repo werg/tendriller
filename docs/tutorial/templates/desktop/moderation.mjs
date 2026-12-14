@@ -9,7 +9,7 @@
 // - the OS: only members ask for root, and two of them must agree (setup.mjs DESKTOP_SUDO).
 // The panel reads those rules and says them in plain words. Guests are named by their key
 // ("Calm Otter 3f", from guest-name.mjs) and a fingerprint, never by the name they announce.
-import { announce, badge, button, openDialog, toast } from './desktop-design.mjs';
+import { badge, button, openDialog, toast } from './desktop-design.mjs';
 import { guestName } from './guest-name.mjs';
 
 const MINUTE = 60_000;
@@ -138,7 +138,7 @@ export function kickUpdates(subject, pids = []) {
   const update = (topic, command, args) => ({ topic, command, input: { command, arguments: args } });
   return {
     wm: [update('wm', 'kick', { subject })],
-    procs: pids.map(pid => [update('procs', 'signal', { pid, signal: 'SIGKILL', step: true })]),
+    procs: pids.map(pid => [update('procs', 'signal', { pid, signal: 'SIGKILL' })]),
   };
 }
 
@@ -158,6 +158,7 @@ const ACCESS = [
   ['write-anonymous', 'Anyone with the link can use it', 'No account needed. Cheapest for vandals: a ban can be dodged by clearing the browser.'],
   ['write', 'Signed-in visitors can use it', 'Bans then follow the account, which is much harder to replace.'],
   ['read', 'Visitors can only watch', 'Nobody but members changes anything.'],
+  ['private', 'Only people let in', 'Visitors see nothing until the owner lets them in.'],
 ];
 const UNDO = [['600000', 'the last 10 minutes'], ['3600000', 'the last hour'], ['0', 'all time this device holds']];
 
@@ -245,7 +246,7 @@ function act(label, run, refresh) {
   return async () => {
     try {
       const said = await run();
-      announce(said ?? `${label}: done`);
+      // A toast also tells screen readers
       toast(said ?? `${label}: done`, { tone: 'ok' });
     } catch (error) {
       const words = moderationRefusal(error?.code ?? error?.message) ?? String(error?.message ?? error).slice(0, 200);
