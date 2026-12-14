@@ -205,8 +205,9 @@ my-pages/
 
 - `openNativeDevice({ path, create, managedSigner })` reuses one agent key.
 - A store pool serves many native stores from one worker thread.
-- `mergeSessionChanges(sessions)` combines change feeds with a cursor per
-  application; the per-session exit listener is removed.
+- The agent reports each running page's changes from that page's own
+  `changes()` feed (Chronolog's `mergeSessionChanges` went with its v2
+  application stack); a feed ends with its page.
 
 ## Cross-page federated queries (Hosted MCP)
 
