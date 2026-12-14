@@ -227,6 +227,7 @@ test('an agent granted host:manage is an admin on the log and delivers the page 
   host.agents.add('agent:a1');
   host.managers.add('agent:a1');
   const owner = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0 });
+  await owner.background; // the open gives granted agents their roles once the device is open
   await (await owner.app.write('notes', 'add', { command: 'add', arguments: { text: 'before the agent' } })).finalized();
   // The agent joins with its own identity, attested as its agent account
   const agentIdentity = createLogIdentity();
@@ -237,6 +238,7 @@ test('an agent granted host:manage is an admin on the log and delivers the page 
   // The owner's device gives it the admin role and delivers it the key
   await owner.app.sync();
   const roles = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0 });
+  assert.deepEqual(await roles.background, { failures: [] });
   await roles.app.sync();
   await handKeys(owner);
   await agent.app.sync();
@@ -252,6 +254,7 @@ test('an agent granted host:manage is an admin on the log and delivers the page 
   // The grant is withdrawn: the owner's next open removes the agent's device
   host.agents.delete('agent:a1');
   const later = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0 });
+  assert.deepEqual(await later.background, { failures: [] });
   assert.equal((await later.app.members()).some(m => m.principalHex === agentIdentity.publicKeyHex), false);
   for (const s of [agent, guest, later]) await s.app.close();
 });
@@ -373,6 +376,7 @@ test('an invite link carries the page keys: a visitor opens a private page with 
   // The owner's device comes back: the used-up invite's keyring retires (rotating the keys), and the
   // visitor, a member now, gets the new epoch from the owner
   const again = await open('acct:owner', ownerStore);
+  assert.deepEqual(await again.background, { failures: [] });
   const ownerAgain = admissionExtensions(again.app);
   const after = await ownerAgain.methods['admission.state']();
   assert.equal(after.members.some(m => m.accountId?.startsWith('keyring:invite:')), false, 'The used-up invite no longer carries keys');

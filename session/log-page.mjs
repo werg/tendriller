@@ -25,6 +25,7 @@ import { syncCentralAccess } from './log-central-access.mjs';
 import { retireInviteKeyrings } from './log-invite-keyring.mjs';
 import { pageNames } from './log-names.mjs';
 import { createIcePolicy, pageIceFetch } from './ice-policy.mjs';
+import { mark } from './timeline.mjs';
 
 const IDENTITY_KEY = 'tendriller/log-identity';
 const PAGE_GROUP_KEY = 'tendriller/log-page-group';
@@ -419,10 +420,12 @@ export function watchAccountRoles(app, refreshRoles, { delayMs = 2_000, onError 
  *   result; `fetchIce` overrides the page origin's `_tendril/peers/ice`). `presenceTtlMs` sets how
  *   long a published presence lives (`app.presence`).
  *
- * Returns `{ app, ice, created, joined, page, bindTopics, names }`. A signed-in device that is not a member yet
+ * Returns `{ app, ice, created, joined, page, bindTopics, names, background }`. A signed-in device that is not a member yet
  * joins with the host's sign-in attestation (and its name); a visitor without an account opens outside the log
- * (`app.isMember()` false) and joins by redeeming an invite. A device that already holds the page
- * opens from its store without the host and catches up in the background.
+ * (`app.isMember()` false) and joins by redeeming an invite. A member device that kept the page's log
+ * opens from its store with no log service round trip and catches up in the background. Keeping the
+ * log in step with the host's record (roles, Home, central access, invite keyrings, the stated
+ * definition) runs after the open returns; `background` resolves with the steps that failed.
  *
  * - Host loss: when the host no longer holds the page's log (its host copy was deleted, so `log/page`
  *   names it as `restoreLogId`, or it answers `LOG_NOT_FOUND`), the page never starts another log.
@@ -462,10 +465,10 @@ export async function openLogPage({
   // Public pulls go as GETs the page's router answers from its edge cache (server/src/log-edge.ts)
   const host = connectLogService(new URL('_tendril/log', base).href, { fetch: pageFetch, pullByGet: true, ...(signals !== undefined ? { signals } : {}) });
   // Offline, the page opens from what its last open kept, and syncs once the host is back
-  const retained = async () => {
-    const kept = await store.get(PAGE_OPENED_KEY);
-    return kept ? decodeLogWire(new TextDecoder().decode(kept)) : null;
-  };
+  // (read once, while the host is asked for the page: a warm device opens from it)
+  // (a record this device cannot read counts as none)
+  const keptAtOpen = store.get(PAGE_OPENED_KEY).then(kept => kept ? decodeLogWire(new TextDecoder().decode(kept)) : null).catch(() => null);
+  const retained = () => keptAtOpen;
   let page, offlineGenesis = null;
   try {
     page = pageInfo ? await pageInfo() : await fetchPageLog(base, { fetch: doFetch, signal });
@@ -615,15 +618,29 @@ export async function openLogPage({
       await app.sync().catch(() => {});
       const noop = async () => {};
       return { app, ice, created, joined, identity, page, offline: true, ...(restoring ? { awaitingRestore: true, ...(restoreError ? { restoreError } : {}) } : {}),
-        bindTopics: noop, refreshRoles: noop, inviteEmail, names };
+        bindTopics: noop, refreshRoles: noop, inviteEmail, names, background: Promise.resolve({ failures: [] }) };
     }
-    await app.sync();
-    await store.put(PAGE_OPENED_KEY, textEncoder.encode(encodeLogWire({ page, genesis })));
+    // A device that kept this very log and is a member opens from its own store, with no round trip
+    // to the log service before the page shows (AGENTS.md rule 8): syncing catches up in the
+    // background. A new device syncs first, since it joins on what the log holds.
+    const kept = await retained();
+    const warm = !created && !restoring && seed === null && kept?.genesis?.logId === genesis.logId && app.isMember();
+    const catchUp = async () => {
+      await app.sync();
+      await store.put(PAGE_OPENED_KEY, textEncoder.encode(encodeLogWire({ page, genesis })));
+    };
     // The host's fresh sign-in attestation of this device for the signed-in account (a join, or a
     // guardian recovery request, session/log-recovery.mjs)
     const signIn = async () => (attest ? attest(identity.publicKeyHex) : readJson(await pageFetch(new URL('_tendril/log/attest', base), {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ deviceHex: identity.publicKeyHex }),
     })));
+    // A signed-in device that is no member yet asks for its attestation while it syncs: its join
+    // (or its first guest write) takes it
+    let early = !warm && !created && page.accountId && !page.invite && !app.isMember() ? signIn() : null;
+    early?.catch(() => {});
+    const attestation = () => { const given = early ?? signIn(); early = null; return given; };
+    if (warm) await store.put(PAGE_OPENED_KEY, textEncoder.encode(encodeLogWire({ page, genesis })));
+    else await catchUp();
     // A visitor without an account stays outside until it redeems an invite (`admission.redeem`)
     // A guest who came through an invite redeems it on the log instead (`admission.redeem`): its role holds
     // On a page that takes guest writes (`write`, `write-anonymous` access), a signed-in visitor the
@@ -639,13 +656,13 @@ export async function openLogPage({
     };
     renewGuest = async () => {
       if (app.status.phase === 'closed' || app.isMember() || !writesAsGuest()) return;
-      const attestation = await signIn().catch(() => null);
-      if (!attestation) return;
+      const signedIn = await attestation().catch(() => null);
+      if (!signedIn) return;
       // A guest's writes carry a name only once it kept one here; otherwise it writes anonymously
       const displayName = await names.guestName();
       clearTimeout(guestRenewal);
-      app.writeAsGuest({ accountId: page.accountId, attestation, ...(displayName !== undefined ? { displayName } : {}) });
-      const left = attestation.expiresAtMs - Date.now();
+      app.writeAsGuest({ accountId: page.accountId, attestation: signedIn, ...(displayName !== undefined ? { displayName } : {}) });
+      const left = signedIn.expiresAtMs - Date.now();
       guestRenewal = setTimeout(() => { renewGuest(); }, Math.max(30_000, left - 120_000));
       guestRenewal.unref?.();
     };
@@ -671,13 +688,11 @@ export async function openLogPage({
       } else {
         // The join carries the name this person shows here (none when they stay anonymous)
         const displayName = await names.joinName();
-        await app.join({ accountId: page.accountId, attestation: await signIn(), ...(displayName !== undefined ? { displayName } : {}) });
+        await app.join({ accountId: page.accountId, attestation: await attestation(), ...(displayName !== undefined ? { displayName } : {}) });
         // A page that requires approval keeps the device as a join request until an admitter lets it in
         joined = app.isMember();
       }
     }
-    // A member whose chosen name changed (here, on another page, in Home) puts it on the log, once per change
-    await names.sync().catch(() => {});
     const bindTopics = async () => {
       if (!app.can('bind')) return;
       if (builders && Object.hasOwn(topics ?? {}, '$builders')) throw new Error('PAGE_BUILDERS_RESERVED');
@@ -690,14 +705,11 @@ export async function openLogPage({
         } });
       }
     };
-    // Seed a copy (or finish seeding one) before the app's own programs are bound
+    // Seed a copy (or finish seeding one) before the app's own programs are bound. Binding stays
+    // before the open returns: the device's next write folds under the app's current programs
     const seeding = app.can('bind') ? await seedForkLog(app, store, seed, { contentImports, bindLayout: Object.keys(topics ?? {}).length === 0 }) : null;
     await bindTopics();
     await seeding?.finish?.();
-    // Keeping roles in step is housekeeping: a refusal (a role only the creator may change) never
-    // keeps the page from opening; the next open, or `refreshRoles`, tries again
-    if (page.agents) await syncAgentRoles(app, page.agents, page.hosted).catch(() => {});
-    if (page.owner) await syncOwnerRole(app, page.owner).catch(() => {});
     // Link a private page to the owner's Home, so a new device of the account opens it through Home.
     // The host's `log/page` answer names the stored seal's keyring and inbox (`homeSeal`): when the
     // log agrees with it, linking needs no request of its own
@@ -721,30 +733,50 @@ export async function openLogPage({
       const home = info.homeLogId ? { logId: info.homeLogId, source: homeSource } : null;
       const roster = info.rosterLogId ? { logId: info.rosterLogId, source: rosterSource } : null;
       const expectAdmin = info.role === 'owner' || info.role === 'agent';
-      const link = () => linkPageToHome(app, { homeInbox: info.homeInbox, seal: homeSeal, sealHint: info.homeSeal, home, roster, expectAdmin }).catch(() => null);
+      const link = () => linkPageToHome(app, { homeInbox: info.homeInbox, seal: homeSeal, sealHint: info.homeSeal, home, roster, expectAdmin });
       if ((await link())?.pending !== true || linkRetry) return;
       linkRetry = (async () => {
         for (let tries = 0; tries < 200 && app.status.phase !== 'closed'; tries++) {
           await new Promise(resolve => setTimeout(resolve, 3_000));
-          if (app.status.phase === 'closed' || (await link())?.pending !== true) break;
+          if (app.status.phase === 'closed' || (await link().catch(() => null))?.pending !== true) break;
         }
         linkRetry = null;
       })();
     };
-    await linkHome(page);
     // Any member moves the page to Home's latest list and its team's latest roster (the host does
     // too, as the page's central access keyring; on a paranoid page, or with central access off,
     // only members do)
     const followHome = async () => {
-      await followHomeDelegation(app, homeSource).catch(() => null);
-      await followRosterDelegation(app, rosterSource).catch(() => null);
+      const [home, roster] = await Promise.allSettled([followHomeDelegation(app, homeSource), followRosterDelegation(app, rosterSource)]);
+      for (const settled of [home, roster]) if (settled.status === 'rejected') throw settled.reason;
     };
-    await followHome();
-    // Central access: admit the host's keyring the owner is offered (or remove a withdrawn one)
-    await syncCentralAccess(app, page.centralAccess).catch(() => null);
-    // Invites that were withdrawn, expired or used up no longer carry the page keys
-    await retireInviteKeyrings(app).catch(() => {});
-    if (definition && (page.role === 'owner' || page.role === 'agent')) {
+    // Keeping the log in step with the host's page record is housekeeping, done once the device is
+    // open: the agents' and the owner's roles (a refusal, say a role only the creator may change,
+    // never keeps the page from opening; the next open, or `refreshRoles`, tries again), the Home
+    // link and the Home and roster cuts, central access, and invites that were withdrawn, expired
+    // or used up (they no longer carry the page keys). These write the page's authority one after
+    // another; stating the app's definition to the host runs beside them. A step that fails is
+    // reported (`background`, and a `log-page:background-failed` timeline mark), never thrown.
+    const failures = [];
+    const step = async (name, run) => {
+      try { await run(); } catch (error) {
+        if (app.status.phase === 'closed') return;
+        const failure = { step: name, code: String(error?.code ?? error?.message ?? 'failed').split(':')[0].slice(0, 80), message: String(error?.message ?? error).slice(0, 300) };
+        failures.push(failure);
+        mark('log-page:background-failed', failure);
+      }
+    };
+    const keepInStep = async info => {
+      if (info.agents) await step('agent-roles', () => syncAgentRoles(app, info.agents, info.hosted));
+      if (info.owner) await step('owner-role', () => syncOwnerRole(app, info.owner));
+      await step('home-link', () => linkHome(info));
+      await step('home-follow', followHome);
+      // Central access: admit the host's keyring the owner is offered (or remove a withdrawn one)
+      await step('central-access', () => syncCentralAccess(app, info.centralAccess));
+      await step('invite-keyrings', () => retireInviteKeyrings(app));
+    };
+    const stateIt = async () => {
+      if (!definition || (page.role !== 'owner' && page.role !== 'agent')) return;
       // Best effort: an agent without the manage scope is refused, and hosted MCP then has none.
       // The host names the digest of the definition it holds (`definitionDigest`): the same one is not sent again
       const plain = interfaceOf(definition);
@@ -752,20 +784,31 @@ export async function openLogPage({
         const res = await pageFetch(new URL('_tendril/log/definition', base), { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
         if (!res.ok) throw Object.assign(Error(`Stating the application definition failed (${res.status})`), { code: 'PAGE_DEFINITION_REFUSED' });
       });
-      if (!page.definitionDigest || page.definitionDigest !== await definitionDigest(plain)) await state({ definition: plain }).catch(() => {});
-    }
+      if (!page.definitionDigest || page.definitionDigest !== await definitionDigest(plain)) await state({ definition: plain });
+    };
+    const background = Promise.all([
+      step('definition', stateIt),
+      (async () => {
+        // (Chronolog's sync never throws: it keeps what failed as `status.syncError` and retries)
+        if (warm) await step('sync', async () => { await catchUp(); if (app.status.syncError) throw Error(app.status.syncError); });
+        // A member whose chosen name changed (here, on another page, in Home) puts it on the log, once per change
+        await step('name', () => names.sync());
+        await keepInStep(page);
+      })(),
+    ]).then(() => ({ failures: failures.slice() }));
     // Ask the host again whom the page's roles belong to (after a claim, or a change of grants)
     const refreshRoles = async () => {
+      await background;
       if (!app.can('admin')) return;
       const now = pageInfo ? await pageInfo() : await fetchPageLog(base, { fetch: doFetch, signal });
       if (now.agents) await syncAgentRoles(app, now.agents, now.hosted);
       if (now.owner) await syncOwnerRole(app, now.owner);
-      await linkHome(now);
-      await followHome();
+      await linkHome(now).catch(() => null);
+      await followHome().catch(() => null);
       await syncCentralAccess(app, now.centralAccess).catch(() => null);
       await retireInviteKeyrings(app).catch(() => {});
     };
-    return { app, ice, created, joined, identity, page, ...(restored ? { restored } : {}), bindTopics, refreshRoles, inviteEmail, names, ...(page.accountId ? { signIn } : {}) };
+    return { app, ice, created, joined, identity, page, ...(restored ? { restored } : {}), bindTopics, refreshRoles, inviteEmail, names, background, ...(page.accountId ? { signIn } : {}) };
   } catch (error) {
     await app.close().catch(() => {});
     throw error;

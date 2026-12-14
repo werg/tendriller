@@ -1,7 +1,7 @@
 // The in-process page host the page log tests run against (scripts/test/log-page*.test.mjs):
 // Chronolog's log service handler under `_tendril/log/*`, plus the host's `page` and `attest`
 // routes, with a signed-in account per request.
-import { LogService, MemoryBytesStore, createLogIdentity, createLogServiceHandler } from '@chronolog/peer-session/log-service';
+import { LogService, MemoryBytesStore, createLogIdentity, createLogServiceHandler, encodeLogWire } from '@chronolog/peer-session/log-service';
 import { openLogPage as openPage } from '../../../session/log-page.mjs';
 import { homeSealSlot } from './home-seal.mjs';
 
@@ -64,7 +64,10 @@ export function pageHost({ owner = 'acct:owner' } = {}) {
     const url = new URL(input instanceof URL ? input.href : typeof input === 'string' ? input : input.url);
     const request = new Request(url, init);
     if (url.pathname === '/_tendril/log/page') {
-      return Response.json({ logId, issuerPublicKeyHex: identity.publicKeyHex, anchorKeyHex: identity.publicKeyHex, finality: 'host', accountId: account, role: role ?? (account === owner ? 'owner' : account ? 'guest' : null),
+      // As server/src/log-service.ts: the genesis inline when the service holds the log
+      let genesisWire;
+      if (logId) try { genesisWire = encodeLogWire(await service.genesisOf(logId)); } catch { /* lost: the device asks */ }
+      return Response.json({ logId, ...(genesisWire ? { genesisWire } : {}), issuerPublicKeyHex: identity.publicKeyHex, anchorKeyHex: identity.publicKeyHex, finality: 'host', accountId: account, role: role ?? (account === owner ? 'owner' : account ? 'guest' : null),
         ...(account === owner ? { agents: [...agents].map(accountId => ({ accountId, role: managers.has(accountId) ? 'admin' : 'key-courier' })), homeInbox, homeSeal: homeSeal.hint() } : {}), ...(invitedGuests.has(account) ? { invite: invitedGuests.get(account) } : {}) });
     }
     if (url.pathname === '/_tendril/log/home-seal') {

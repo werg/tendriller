@@ -281,8 +281,13 @@ test('a page with stray Home keyrings keeps only the one the host\'s seal names 
   host.agents.add('agent:helper');
   host.setHomeInbox((await createWrapKeyPair()).publicKey);
   const agentStore = new MemoryBytesStore(), agentIdentity = createLogIdentity();
-  const openAgent = () => openLogPage({ base: BASE, store: agentStore, imports, topics, builtins, syncIntervalMs: 0,
-    fetch: host.fetchAs(null), identity: agentIdentity, ...host.agentRoutes('helper') });
+  // Each open links the page to Home as its housekeeping, once the device is open
+  const openAgent = async () => {
+    const opened = await openLogPage({ base: BASE, store: agentStore, imports, topics, builtins, syncIntervalMs: 0,
+      fetch: host.fetchAs(null), identity: agentIdentity, ...host.agentRoutes('helper') });
+    assert.deepEqual(await opened.background, { failures: [] });
+    return opened;
+  };
   let agent = await openAgent();
   await (await agent.app.write('notes', 'add', { command: 'add', arguments: { text: 'linked' } })).finalized();
   const sealed = host.homeSeal.keyring;

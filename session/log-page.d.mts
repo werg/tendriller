@@ -100,6 +100,14 @@ export interface OpenedLogPage {
   readonly offline?: boolean;
   bindTopics(): Promise<void>;
   refreshRoles(): Promise<void>;
+  /**
+   * The housekeeping the open left running once the device was open: on a device that kept the
+   * page, its catch-up sync; then its name, the agents' and owner's roles, the Home link and cuts,
+   * central access, retired invite keyrings, and the app's definition stated to the host. Resolves
+   * (never rejects) with the steps that failed; each is also a `log-page:background-failed`
+   * timeline mark.
+   */
+  readonly background: Promise<{ readonly failures: readonly { readonly step: string; readonly code: string; readonly message: string }[] }>;
   /** The host's fresh sign-in attestation for this device and the page's account (signed-in pages only). */
   signIn?(): Promise<unknown>;
   /** The name this person shows on the page (session/log-names.mjs). */
