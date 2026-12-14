@@ -2180,6 +2180,8 @@ const boot = async () => {
       // Comparison forks left running are found among this device's forks (notebook-host.mjs).
       list: async mode => (mode === 'private' ? localProcs : snapshot.procs) ?? {},
       deviceKey: () => session?.publicKeyHex ?? null,
+      // Bytes of the Python image and packages a cold kernel start downloads (shown under the cell).
+      onContentProgress: (mode, listener) => session.onContentProgress?.(listener) ?? (() => {}),
       // A cell's badge, as the terminal's: who signed it, whether this tab ran it, what was checked.
       async trust(mode, { by, mine }) {
         const attestation = mode === 'shared' ? await Promise.resolve(demand.attestation({ topic: PROCS_TOPIC })).catch(() => null) : null;
