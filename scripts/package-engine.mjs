@@ -17,25 +17,25 @@ const sha256 = path => createHash('sha256').update(readFileSync(path)).digest('h
 const workersTypes = JSON.parse(readFileSync(join(root, 'node_modules/@cloudflare/workers-types/package.json'), 'utf8')).version;
 const source = readFileSync(join(engine, 'worker.mjs'), 'utf8');
 if (!source.includes('Tendril')) throw Error('Build the participant host Worker first');
-const authorityRoot = join(root, 'node_modules/@chronolog/authority');
-const authorityProofBytes = readFileSync(join(authorityRoot, 'provenance.json'));
-const authorityProof = JSON.parse(authorityProofBytes.toString('utf8'));
+// The engine carries the provenance of the exact Chronolog session package its Worker was compiled from.
+const sessionRoot = join(root, 'node_modules/@chronolog/peer-session');
+const sessionProofBytes = readFileSync(join(sessionRoot, 'provenance.json'));
+const sessionProof = JSON.parse(sessionProofBytes.toString('utf8'));
 const allowDirty = process.argv.slice(2).includes('--allow-dirty');
-if ((authorityProof.dirty !== false && !(allowDirty && authorityProof.dirty === true)) || authorityProof.format !== 'chronolog-authority-package/v3' || authorityProof.profile !== 'chronolog-interpretation-v1' ||
-    !/^[0-9a-f]{40}$/.test(authorityProof.source) || !Array.isArray(authorityProof.inputs) ||
-    Object.values(authorityProof.runtimeModules ?? {}).some(module => module.inputs.some(input => /(?:materializer|peer-session|node:)/.test(input))))
-  throw Error('Application authority must identify a clean portable Chronolog source checkpoint');
+if ((sessionProof.dirty !== false && !(allowDirty && sessionProof.dirty === true)) || sessionProof.format !== 'chronolog-peer-session-package/v3' ||
+    sessionProof.profile !== 'chronolog-interpretation-v1' || !/^[0-9a-f]{40}$/.test(sessionProof.source))
+  throw Error('The Chronolog session must identify a clean Chronolog source checkpoint');
 // A diagnostic dependency must taint the complete artifact graph, even if this
 // checkout itself is clean. Normal builds and release qualification stay strict.
-if (authorityProof.dirty) identity.dirty = true;
-for (const [name, expected] of Object.entries(authorityProof.sha256)) {
-  if (sha256(join(authorityRoot, name)) !== expected) throw Error(`Application authority digest mismatch for ${name}`);
+if (sessionProof.dirty) identity.dirty = true;
+for (const [name, expected] of Object.entries(sessionProof.sha256)) {
+  if (sha256(join(sessionRoot, name)) !== expected) throw Error(`Chronolog session digest mismatch for ${name}`);
 }
-const compiledAuthority = JSON.parse(readFileSync(join(engine, 'authority-inputs.json'), 'utf8'));
-if (compiledAuthority.provenanceSha256 !== createHash('sha256').update(authorityProofBytes).digest('hex') ||
-    JSON.stringify(compiledAuthority.files) !== JSON.stringify(authorityProof.sha256))
-  throw Error('The Worker must be built from the exact installed authority archive');
-copyFileSync(join(authorityRoot, 'provenance.json'), join(engine, 'authority-provenance.json'));
+const compiledSession = JSON.parse(readFileSync(join(engine, 'session-inputs.json'), 'utf8'));
+if (compiledSession.provenanceSha256 !== createHash('sha256').update(sessionProofBytes).digest('hex') ||
+    JSON.stringify(compiledSession.files) !== JSON.stringify(sessionProof.sha256))
+  throw Error('The Worker must be built from the exact installed Chronolog session archive');
+copyFileSync(join(sessionRoot, 'provenance.json'), join(engine, 'session-provenance.json'));
 writeFileSync(join(engine, 'index.d.mts'), readFileSync(join(root, 'contract/engine.d.mts'), 'utf8'));
 const migrationDir = join(engine, 'migrations');
 rmSync(migrationDir, { recursive: true, force: true });
@@ -66,13 +66,13 @@ writeFileSync(join(engine, 'package.json'), JSON.stringify({
     './turn-metering-schema': './migrations/0033_turn_metering.sql',
     './relay-authority-mark-schema': './migrations/0034_relay_authority_mark.sql',
     './testing': { types: './testing.d.mts', import: './testing.mjs' }, './testing-ratelimits': './testing-ratelimits.json', './provenance': './provenance.json',
-    './authority-provenance': './authority-provenance.json' },
-  files: ['worker.mjs', ...wasmAssets, 'wasm-assets.json', 'index.d.mts', 'migrations', 'testing.mjs', 'testing.d.mts', 'testing-ratelimits.json', 'provenance.json', 'authority-provenance.json', 'authority-inputs.json'], peerDependencies: { '@tendriller/core': CORE_RELEASE },
+    './session-provenance': './session-provenance.json' },
+  files: ['worker.mjs', ...wasmAssets, 'wasm-assets.json', 'index.d.mts', 'migrations', 'testing.mjs', 'testing.d.mts', 'testing-ratelimits.json', 'provenance.json', 'session-provenance.json', 'session-inputs.json'], peerDependencies: { '@tendriller/core': CORE_RELEASE },
   dependencies: { '@cloudflare/workers-types': workersTypes },
   tendriller: { contract: CONTRACT_VERSION },
 }, null, 2) + '\n');
 const files = ['worker.mjs', ...wasmAssets, 'wasm-assets.json', 'index.d.mts', 'testing.mjs', 'testing.d.mts', 'testing-ratelimits.json', ...migrations.map(name => `migrations/${name}`),
-  'package.json', 'authority-provenance.json', 'authority-inputs.json'];
+  'package.json', 'session-provenance.json', 'session-inputs.json'];
 writeFileSync(join(engine, 'provenance.json'), JSON.stringify({ ...identity, storageSchemaRevision,
   files: Object.fromEntries(files.map(name => [name, sha256(join(engine, name))])) }, null, 2) + '\n');
 const packed = JSON.parse(execFileSync('npm', ['pack', '--json', '--pack-destination', dist], { cwd: engine, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }))[0];

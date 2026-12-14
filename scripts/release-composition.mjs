@@ -15,7 +15,7 @@ import { SEA_SENTINEL, seaFile, seaRole } from './sea.mjs';
 import { verifyAdhocMachoSignature } from './macho-signature.mjs';
 import { macCpu } from './sea-codesign.mjs';
 
-const UNIVERSAL_PACKAGES = Object.freeze(['sdk', 'kit', 'tools', 'authority', 'session']);
+const UNIVERSAL_PACKAGES = Object.freeze(['sdk', 'kit', 'tools', 'session']);
 export const FIRST_APP_PROFILES = Object.freeze({
   events: Object.freeze({ session: 'session', packages: UNIVERSAL_PACKAGES }),
   sql: Object.freeze({ session: 'session', packages: UNIVERSAL_PACKAGES }),
@@ -35,9 +35,7 @@ const ACCEPTED_BUILD_DEPENDENCIES = new Set([FIRST_APP_BUILD_DEPENDENCY, 'esbuil
 export function verifyFirstAppProfiles(composition, manifest) {
   if (!isDeepStrictEqual(composition.profiles, FIRST_APP_PROFILES))
     throw Error('The current release requires exact events and browser SQL composition profiles.');
-  const authority = composition.chronolog?.authority;
-  cleanIdentity(authority ?? {}, 'werg/chronolog', 'Composition authority');
-  cleanIdentity(composition.chronolog?.session ?? {}, 'werg/chronolog', 'Composition session', authority);
+  cleanIdentity(composition.chronolog?.session ?? {}, 'werg/chronolog', 'Composition session');
   const kit = manifest.first_app;
   const file = `tendriller-first-app-${manifest.version}.tgz`;
   if (kit?.profile !== 'universal' || kit.file !== file ||
@@ -162,7 +160,7 @@ export function verifyReleaseArtifacts(root, manifest, { requireSea = false } = 
       manifest.contract < 1 || !/^[a-f0-9]{64}$/.test(manifest.runtime ?? ''))
     fail('Release manifest must identify the exact clean source tree, contract and runtime.');
   const seaRoles = verifySeaManifest(manifest, manifest.version, { require: requireSea });
-  const required = [...seaRoles, ...roles, 'authority', 'session', 'starter', 'composition', 'first-app', 'core-provenance', 'tools-provenance', 'plugin'];
+  const required = [...seaRoles, ...roles, 'session', 'starter', 'composition', 'first-app', 'core-provenance', 'tools-provenance', 'plugin'];
   if (!Array.isArray(manifest.artifacts) || manifest.artifacts.length !== required.length + (manifest.artifacts.some(item => item.role === 'deployment') ? 1 : 0) ||
       required.some(role => manifest.artifacts.filter(item => item.role === role).length !== 1))
     fail('Release manifest must contain the complete SDK/runtime/engine/tools/kit/session/starter composition and its proofs.');
@@ -190,10 +188,9 @@ export function verifyReleaseArtifacts(root, manifest, { requireSea = false } = 
       composition.contract !== manifest.contract || composition.runtime !== manifest.runtime)
     fail('Release composition identity does not match the manifest and its contents.');
   cleanIdentity(composition.core ?? {}, 'werg/tendriller', 'Release composition source', identity);
-  for (const role of ['session', 'authority'])
-    cleanIdentity(composition.chronolog?.[role] ?? {}, 'werg/chronolog', `Release composition ${role}`);
+  cleanIdentity(composition.chronolog?.session ?? {}, 'werg/chronolog', 'Release composition session');
   verifyFirstAppProfiles(composition, manifest);
-  const componentRoles = [...roles, 'authority', 'session', 'starter'];
+  const componentRoles = [...roles, 'session', 'starter'];
   if (!Array.isArray(composition.components) || composition.components.length !== componentRoles.length ||
       componentRoles.some(role => {
         const entries = composition.components.filter(item => item.role === role);
@@ -232,7 +229,7 @@ export function prepareRelease({ root, version, contract }) {
   }
   packageExports(packages.sdk, REQUIRED_SDK_EXPORTS, 'SDK');
   packageExports(packages.runtime, ['./kernel', './voice', './manifest'], 'Runtime');
-  packageExports(packages.engine, ['.', './provenance', './authority-provenance'], 'Engine');
+  packageExports(packages.engine, ['.', './provenance', './session-provenance'], 'Engine');
   packageExports(packages.tools, ['./pack', './session', './preview'], 'Tools');
   packageExports(packages.kit, REQUIRED_KIT_EXPORTS, 'Kit');
   if (packages.kit.package.peerDependencies?.['@tendriller/core'] !== version)
@@ -251,18 +248,15 @@ export function prepareRelease({ root, version, contract }) {
   cleanIdentity(hostProof, 'werg/tendriller', 'Packed engine provenance', identity);
   for (const [file, hash] of Object.entries(hostProof.files ?? {}))
     if (digest(packages.engine.read(file)) !== hash) fail(`Packed engine provenance mismatch: ${file}`);
-  const authorityBytes = packages.engine.read('authority-provenance.json');
-  const authorityProof = JSON.parse(authorityBytes.toString('utf8'));
-  const authority = cleanIdentity(authorityProof, 'werg/chronolog', 'Embedded authority dependency');
-  if (authorityProof.profile !== 'chronolog-interpretation-v1' || authorityProof.format !== 'chronolog-authority-package/v3')
-    fail('Embedded authority profile is not supported.');
-  const authorityInputBytes = packages.engine.read('authority-inputs.json');
-  const authorityInputs = JSON.parse(authorityInputBytes.toString('utf8'));
-  if (hostProof.files?.['authority-provenance.json'] !== digest(authorityBytes) ||
-      hostProof.files?.['authority-inputs.json'] !== digest(authorityInputBytes) ||
-      authorityInputs.provenanceSha256 !== digest(authorityBytes) ||
-      JSON.stringify(authorityInputs.files) !== JSON.stringify(authorityProof.sha256))
-    fail('The engine must bind the exact authority bytes used when compiling its Worker.');
+  const compiledBytes = packages.engine.read('session-provenance.json');
+  const compiledProof = JSON.parse(compiledBytes.toString('utf8'));
+  const compiledInputBytes = packages.engine.read('session-inputs.json');
+  const compiledInputs = JSON.parse(compiledInputBytes.toString('utf8'));
+  if (hostProof.files?.['session-provenance.json'] !== digest(compiledBytes) ||
+      hostProof.files?.['session-inputs.json'] !== digest(compiledInputBytes) ||
+      compiledInputs.provenanceSha256 !== digest(compiledBytes) ||
+      JSON.stringify(compiledInputs.files) !== JSON.stringify(compiledProof.sha256))
+    fail('The engine must bind the exact Chronolog session bytes used when compiling its Worker.');
 
   const pin = json(join(root, 'package.json')).devDependencies?.['@chronolog/peer-session'];
   if (typeof pin !== 'string' || !pin.startsWith('file:')) fail('Pin the public Chronolog session archive in package.json.');
@@ -272,27 +266,14 @@ export function prepareRelease({ root, version, contract }) {
   if (sessionArchive.package.name !== '@chronolog/peer-session' || sessionProof.profile !== 'chronolog-interpretation-v1' ||
       sessionProof.format !== 'chronolog-peer-session-package/v3' || sessionProof.zeroNativeBuild !== true)
     fail('The first-app composition requires the pinned zero-native-build Chronolog session package.');
-  if (session.source !== authority.source || session.sourceTree !== authority.sourceTree)
-    fail('Session and embedded authority must come from the same clean Chronolog checkpoint.');
+  if (digest(sessionArchive.read('provenance.json')) !== digest(compiledBytes))
+    fail('The first-app session archive must exactly match the Chronolog session compiled into the Worker.');
   packageExports(sessionArchive, ['.', './native', './browser', './worker', './kernel', './webrtc', './webrtc-native', './websocket'], 'Chronolog session');
   const hasBundledWerift = sessionProof.nativeRtc === true && sessionProof.bundledNativeRtc === 'werift@0.27.0' && sessionArchive.package.dependencies?.werift === undefined;
   const hasPinnedWerift = sessionArchive.package.dependencies?.werift === '0.27.0';
   if ((!hasBundledWerift && !hasPinnedWerift) ||
       sessionArchive.package.peerDependencies?.werift !== undefined || sessionArchive.package.peerDependenciesMeta?.werift !== undefined)
     fail('The default session must include native RTC with bundled or pinned werift@0.27.0.');
-  const authorityPin = json(join(root, 'package.json')).devDependencies?.['@chronolog/authority'];
-  if (typeof authorityPin !== 'string' || !authorityPin.startsWith('file:'))
-    fail('Pin the public Chronolog authority archive in package.json.');
-  const authorityPath = resolve(root, authorityPin.slice(5)), authorityArchive = packedArchive(authorityPath);
-  if (authorityArchive.package.name !== '@chronolog/authority' ||
-      digest(authorityArchive.read('provenance.json')) !== digest(authorityBytes))
-    fail('The first-app authority archive must exactly match the dependency embedded in the Worker.');
-  packageExports(authorityArchive, ['.'], 'Chronolog authority');
-  for (const [file, hash] of Object.entries(authorityProof.sha256 ?? {}))
-    if (digest(authorityArchive.read(file)) !== hash) fail(`Authority archive digest mismatch: ${file}`);
-  const authorityFile = `chronolog-authority-${authority.source}.tgz`;
-  copyFileSync(authorityPath, join(dist, authorityFile));
-  components.push(component(dist, 'authority', authorityFile));
   const sessionFile = `chronolog-peer-session-${session.source}.tgz`;
   copyFileSync(sessionPath, join(dist, sessionFile));
   components.push(component(dist, 'session', sessionFile));
@@ -309,7 +290,7 @@ export function prepareRelease({ root, version, contract }) {
   copyFileSync(starterPath, join(dist, starterFile));
   components.push(component(dist, 'starter', starterFile));
   const compositionBody = { format: 'tendriller-release-composition-v1', version, contract, core: identity,
-    runtime: runtime.id, chronolog: { session, authority }, profiles: FIRST_APP_PROFILES, components };
+    runtime: runtime.id, chronolog: { session }, profiles: FIRST_APP_PROFILES, components };
   const composition = { ...compositionBody, id: digest(JSON.stringify(compositionBody)) };
   writeJson(join(dist, 'composition.json'), composition);
 

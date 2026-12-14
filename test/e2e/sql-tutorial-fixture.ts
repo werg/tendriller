@@ -78,7 +78,6 @@ export async function prepareSqlTutorial(consumer?: string) {
       await cp(resolve('node_modules/esbuild'), join(modules, 'esbuild'), { recursive: true, dereference: true });
       if (existsSync(resolve('node_modules/@esbuild'))) await cp(resolve('node_modules/@esbuild'), join(modules, '@esbuild'), { recursive: true, dereference: true });
     }
-    await cp(resolve('node_modules/@chronolog/authority'), join(modules, '@chronolog/authority'), { recursive: true, dereference: true });
     if (!existsSync(join(modules, '@chronolog/pack'))) await cp(resolve('node_modules/@chronolog/pack'), join(modules, '@chronolog/pack'), { recursive: true, dereference: true });
     const load = (path: string) => import(pathToFileURL(join(workspaceRoot, path)).href);
     const tools = await load('node_modules/@tendriller/tools/lib/workspace.mjs');

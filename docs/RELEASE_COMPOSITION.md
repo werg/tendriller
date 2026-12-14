@@ -33,11 +33,10 @@ substitute a registry package or rebuild a moving companion branch.
 | --- | --- |
 | SDK, runtime, engine and tools | Archive SHA-256 and size, core source commit/tree, clean provenance, contract and runtime ID |
 | First-app source | Allowlisted starter archive SHA-256 and size, checked byte-for-byte against this core checkpoint |
-| Chronolog session | Public archive SHA-256 and size, full source commit/tree, clean `chronolog-interpretation-v1` profile, zero native build |
-| Chronolog authority | Portable authority/publication/admission package (`chronolog-authority-package/v3`, profile `chronolog-interpretation-v1`) with full source commit/tree and clean provenance, also embedded and verified inside the hashed engine archive |
+| Chronolog session | Public archive SHA-256 and size, full source commit/tree, clean `chronolog-interpretation-v1` profile, zero native build. Its provenance is also embedded in the hashed engine archive (`session-provenance.json`, bound by `session-inputs.json`), and must equal the archive's byte for byte: the Worker is compiled from this exact session |
 
 The versioned `tendriller-first-app-VERSION.tgz` contains that starter,
-`composition.json` and local SDK, tools, authority and session packages. `manifest.json` binds
+`composition.json` and local SDK, kit, tools and session packages. `manifest.json` binds
 the kit's own bytes, the separate composition file and build provenance. Its
 composition ID does not include the kit hash, avoiding a self-referential archive.
 `SHA256SUMS` covers every published component. Preserve the whole manifest and

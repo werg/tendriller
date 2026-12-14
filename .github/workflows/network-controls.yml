@@ -21,7 +21,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24.22.2'
-      # The first-app receipt tests import the pinned Chronolog authority package.
+      # The browser controls mount the installed node_modules.
       - run: npm ci --ignore-scripts
       - run: node --test test/e2e/network-qualification/*.test.mjs
       - run: docker build -t tendriller-network-lab:playwright-1.65 test/e2e/network-qualification

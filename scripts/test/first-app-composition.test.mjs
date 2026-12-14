@@ -34,16 +34,15 @@ async function fixture(t) {
     components.push({ role, file, sha256: digest(bytes), size: bytes.byteLength });
   }
   const chronolog = {repository:'werg/chronolog',source:'c'.repeat(40),sourceTree:'d'.repeat(40),dirty:false};
-  for (const role of ['authority','session']) {
-    const dir=join(directory,role); await mkdir(join(dir,'package'),{recursive:true});
-    await writeFile(join(dir,'package/package.json'),JSON.stringify({name:role==='authority'?'@chronolog/authority':'@chronolog/peer-session'}));
-    await writeFile(join(dir,'package/provenance.json'),JSON.stringify({...chronolog,profile:'chronolog-interpretation-v1',format:role==='authority'?'chronolog-authority-package/v3':'chronolog-peer-session-package/v3',zeroNativeBuild:true}));
-    const file=role+'.tgz',path=join(directory,file);execFileSync('tar',['-czf',path,'-C',dir,'package']);archives[role]=path;
-    const bytes=await readFile(path);components.push({role,file,sha256:digest(bytes),size:bytes.length});
-  }
+  const sessionDir=join(directory,'session'); await mkdir(join(sessionDir,'package'),{recursive:true});
+  await writeFile(join(sessionDir,'package/package.json'),JSON.stringify({name:'@chronolog/peer-session'}));
+  await writeFile(join(sessionDir,'package/provenance.json'),JSON.stringify({...chronolog,profile:'chronolog-interpretation-v1',format:'chronolog-peer-session-package/v3',zeroNativeBuild:true}));
+  archives.session=join(directory,'session.tgz'); execFileSync('tar',['-czf',archives.session,'-C',sessionDir,'package']);
+  const sessionBytes=await readFile(archives.session);
+  components.push({role:'session',file:'session.tgz',sha256:digest(sessionBytes),size:sessionBytes.length});
   const source = { source: 'a'.repeat(40), sourceTree: 'b'.repeat(40), dirty: false };
   const composition = { format: 'tendriller-release-composition-v1', version, contract,
-    runtime: runtime.id, core: source, profiles:FIRST_APP_PROFILES, chronolog:Object.fromEntries(['authority','session'].map(role=>[role,chronolog])), components };
+    runtime: runtime.id, core: source, profiles:FIRST_APP_PROFILES, chronolog:{session:chronolog}, components };
   identify(composition);
   const firstApp = { file: `tendriller-first-app-${version}.tgz`, profile: 'universal', packages: FIRST_APP_PROFILES.events.packages, build_dependency: 'esbuild-wasm@0.28.2' };
   const release = { format: 'tendriller-core-release', version, contract, runtime: runtime.id,

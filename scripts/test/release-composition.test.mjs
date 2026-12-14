@@ -20,7 +20,7 @@ const writeJson = (path, value) => writeFileSync(path, JSON.stringify(value, nul
 const readJson = path => JSON.parse(readFileSync(path, 'utf8'));
 
 function fixture(t, { sessionDirty = false, sqlEngines = [], nativeRtc = true, werift = '0.27.0',
-  authoritySource = 'a'.repeat(40), corruptAuthorityBinding = false, sessionProof = {} } = {}) {
+  compiledSource = null, corruptSessionBinding = false, sessionProof = {} } = {}) {
   const scratch = tmpdir();
   mkdirSync(scratch, { recursive: true });
   const root = mkdtempSync(join(scratch, 'composition-test-'));
@@ -28,16 +28,19 @@ function fixture(t, { sessionDirty = false, sqlEngines = [], nativeRtc = true, w
   for (const directory of ['dist', '.build', 'server/public/downloads', 'docs/tutorial']) mkdirSync(join(root, directory), { recursive: true });
   const version = '1.2.3', contract = 3;
   writeFileSync(join(root, '.gitignore'), 'dist/\n.build/\nserver/public/\nserver/src/runtime-release.json\n');
-  writeJson(join(root, 'package.json'), { version, devDependencies: { '@chronolog/peer-session': 'file:session.tgz', '@chronolog/authority': 'file:authority.tgz' } });
+  writeJson(join(root, 'package.json'), { version, devDependencies: { '@chronolog/peer-session': 'file:session.tgz' } });
   for (const file of TUTORIAL_FILES) {
     mkdirSync(dirname(tutorialSource(root, file)), { recursive: true });
     writeFileSync(tutorialSource(root, file), `fixture ${file}\n`);
   }
   const chronolog = { repository: 'werg/chronolog', source: 'a'.repeat(40), sourceTree: 'b'.repeat(40),
     dirty: false, profile: 'chronolog-interpretation-v1' };
-  const authorityProof = { ...chronolog, source: authoritySource, format: 'chronolog-authority-package/v3',
-    sha256: { 'control.mjs': digest('authority fixture') } };
-  const authorityInputs = { provenanceSha256: corruptAuthorityBinding ? '0'.repeat(64) : digest(JSON.stringify(authorityProof)), files: authorityProof.sha256 };
+  const sessionSource = 'export const session = true;';
+  const archivedSession = { ...chronolog, format: 'chronolog-peer-session-package/v3', dirty: sessionDirty,
+    zeroNativeBuild: sqlEngines.length === 0 && nativeRtc, ...sessionProof, sha256: { 'index.mjs': digest(sessionSource) } };
+  // The session the engine's Worker was compiled from: the archived one unless a test selects another checkpoint.
+  const compiledSession = compiledSource ? { ...archivedSession, source: compiledSource } : archivedSession;
+  const sessionInputs = { provenanceSha256: corruptSessionBinding ? '0'.repeat(64) : digest(JSON.stringify(compiledSession)), files: compiledSession.sha256 };
   const pack = (name, files, destination) => {
     const directory = join(root, '.build', name);
     rmSync(directory, { recursive: true, force: true });
@@ -48,10 +51,7 @@ function fixture(t, { sessionDirty = false, sqlEngines = [], nativeRtc = true, w
     execFileSync('tar', ['--sort=name', '--mtime=@0', '--owner=0', '--group=0', '--numeric-owner', '-czf', destination, '-C', directory, 'package']);
   };
   pack('session', { 'package.json': { name: '@chronolog/peer-session', dependencies: { werift }, exports: Object.fromEntries(['.', './native', './browser', './worker', './kernel', './webrtc', './webrtc-native', './websocket'].map(key => [key, './index.mjs'])) },
-    'index.mjs': 'export const session = true;', 'provenance.json': { ...chronolog, format: 'chronolog-peer-session-package/v3', dirty: sessionDirty, zeroNativeBuild: sqlEngines.length === 0 && nativeRtc, ...sessionProof } }, join(root, 'session.tgz'));
-  pack('authority', { 'package.json': { name: '@chronolog/authority', version: '0.0.0-gaaaaaaaa',
-    exports: { '.': './control.mjs' } },
-    'control.mjs': 'authority fixture', 'provenance.json': authorityProof }, join(root, 'authority.tgz'));
+    'index.mjs': sessionSource, 'provenance.json': archivedSession }, join(root, 'session.tgz'));
   // Copy only the enumerated public plugin sources: the authoritative review fixture list plus the manifest files.
   // Nothing is wildcard-copied, so private device state or generated data can never enter the ZIP inventory.
   for (const source of [...['plugin.json', 'mcp.json', 'skills/connect-tendriller/SKILL.md'].map(file => `plugin/${file}`),
@@ -73,12 +73,12 @@ function fixture(t, { sessionDirty = false, sqlEngines = [], nativeRtc = true, w
     runtime: { 'package.json': { ...metadata('@tendriller/runtime'), tendriller: { contract, runtime: runtime.id },
       exports: { './kernel': './index.mjs', './voice': './index.mjs', './manifest': './assets/manifest.json' } },
       'index.mjs': 'export const runtime = true;', 'assets/manifest.json': runtime },
-    engine: { 'package.json': { ...metadata('@tendriller/engine'), exports: { '.': './index.mjs', './provenance': './provenance.json', './authority-provenance': './authority-provenance.json' } },
+    engine: { 'package.json': { ...metadata('@tendriller/engine'), exports: { '.': './index.mjs', './provenance': './provenance.json', './session-provenance': './session-provenance.json' } },
       'index.mjs': 'export const engine = true;',
       'provenance.json': { ...identity, files: { 'index.mjs': digest('export const engine = true;'),
-        'authority-provenance.json': digest(JSON.stringify(authorityProof)),
-        'authority-inputs.json': digest(JSON.stringify(authorityInputs)) } },
-      'authority-provenance.json': authorityProof, 'authority-inputs.json': authorityInputs },
+        'session-provenance.json': digest(JSON.stringify(compiledSession)),
+        'session-inputs.json': digest(JSON.stringify(sessionInputs)) } },
+      'session-provenance.json': compiledSession, 'session-inputs.json': sessionInputs },
     tools: { 'package.json': { ...metadata('@tendriller/tools'), tendriller: { contract, runtime: runtime.id },
       exports: { './pack': './index.mjs', './session': './index.mjs', './preview': './index.mjs' } }, 'index.mjs': 'export const tools = true;' },
     kit: { 'package.json': { ...metadata('@tendriller/kit'), peerDependencies: { '@tendriller/core': version },
@@ -106,7 +106,7 @@ function fixture(t, { sessionDirty = false, sqlEngines = [], nativeRtc = true, w
 test('universal first-app kit selects its single portable exact graph for both events and SQL', t => {
   const f = fixture(t), manifest = f.prepare();
   const composition = readJson(join(f.root, 'dist/composition.json'));
-  assert.deepEqual(composition.profiles.sql, { session: 'session', packages: ['sdk', 'kit', 'tools', 'authority', 'session'] });
+  assert.deepEqual(composition.profiles.sql, { session: 'session', packages: ['sdk', 'kit', 'tools', 'session'] });
   assert.deepEqual(composition.profiles.events, composition.profiles.sql);
   assert.equal(manifest.first_apps, undefined);
   const archive = join(f.root, 'dist', manifest.first_app.file);
@@ -127,19 +127,19 @@ test('universal first-app kit selects its single portable exact graph for both e
   assert.deepEqual(verifyReleaseArtifacts(f.root, manifest), f.identity);
 });
 
-for (const [name, sessionProof] of [['dirty', { dirty: true }], ['source', { source: 'c'.repeat(40) }],
-  ['tree', { sourceTree: 'c'.repeat(40) }], ['native build', { zeroNativeBuild: false }],
+for (const [name, sessionProof] of [['dirty', { dirty: true }], ['source', { source: 'not-a-commit' }],
+  ['tree', { sourceTree: 'not-a-tree' }], ['native build', { zeroNativeBuild: false }],
   ['v1 profile', { profile: 'chronolog-crdt-v1' }]])
   test(`release rejects session ${name} evidence`, t => assert.throws(fixture(t, { sessionProof }).prepare));
 
-test('release rejects authority compiled from a different clean Chronolog checkpoint', t => {
-  const f = fixture(t, { authoritySource: 'c'.repeat(40) });
-  assert.throws(f.prepare, /same clean Chronolog checkpoint/);
+test('release rejects a session archive other than the one its Worker was compiled from', t => {
+  const f = fixture(t, { compiledSource: 'c'.repeat(40) });
+  assert.throws(f.prepare, /exactly match the Chronolog session compiled into the Worker/);
 });
 
-test('release rejects a changed authority build binding even with matching outer archive hashes', t => {
-  const f = fixture(t, { corruptAuthorityBinding: true });
-  assert.throws(f.prepare, /exact authority bytes/);
+test('release rejects a changed session build binding even with matching outer archive hashes', t => {
+  const f = fixture(t, { corruptSessionBinding: true });
+  assert.throws(f.prepare, /exact Chronolog session bytes/);
 });
 
 test('release identity binds actual package bytes, starter, companion and complete install archive deterministically', t => {
@@ -148,13 +148,13 @@ test('release identity binds actual package bytes, starter, companion and comple
   const { id, ...body } = composition;
   assert.equal(id, digest(JSON.stringify(body)));
   assert.equal(manifest.composition.id, id);
-  assert.deepEqual(composition.components.map(item => item.role), ['sdk', 'runtime', 'engine', 'tools', 'kit', 'authority', 'session', 'starter']);
+  assert.deepEqual(composition.components.map(item => item.role), ['sdk', 'runtime', 'engine', 'tools', 'kit', 'session', 'starter']);
   assert.equal(composition.core.source, f.identity.source);
   assert.equal(composition.chronolog.session.source, 'a'.repeat(40));
   const archive = join(f.root, 'dist', manifest.first_app.file);
   for (const file of TUTORIAL_FILES)
     assert.equal(execFileSync('tar', ['-xOf', archive, file]).toString(), readFileSync(tutorialSource(f.root, file), 'utf8'));
-  for (const component of composition.components.filter(item => ['sdk', 'kit', 'tools', 'authority', 'session'].includes(item.role)))
+  for (const component of composition.components.filter(item => ['sdk', 'kit', 'tools', 'session'].includes(item.role)))
     assert.equal(digest(execFileSync('tar', ['-xOf', archive, `packages/${component.file}`])), component.sha256);
   const bytes = digest(readFileSync(archive));
   assert.deepEqual(f.prepare(), manifest);

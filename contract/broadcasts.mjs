@@ -309,7 +309,6 @@ export function validateClientVersions(input) {
   const core = checkStr(input.core, 'core');
   const tools = checkStr(input.tools, 'tools');
   const chronolog = checkStr(input.chronolog, 'chronolog');
-  const authority = checkStr(input.authority, 'authority');
   const node = checkStr(input.node, 'node');
   const kit = checkStr(input.kit, 'kit');
   const packages = validatePackagesMap(input.packages, 'packages', false) ?? null;
@@ -317,7 +316,6 @@ export function validateClientVersions(input) {
     ...(core ? { core } : {}),
     ...(tools ? { tools } : {}),
     ...(chronolog ? { chronolog } : {}),
-    ...(authority ? { authority } : {}),
     ...(node ? { node } : {}),
     ...(kit ? { kit } : {}),
     ...(packages ? { packages } : {}),
@@ -450,7 +448,6 @@ export function evaluateBroadcastMatch(payload, context = {}) {
       ...(context.versions?.core ? { '@tendriller/core': context.versions.core } : {}),
       ...(context.versions?.tools ? { '@tendriller/tools': context.versions.tools } : {}),
       ...(context.versions?.chronolog ? { '@chronolog/peer-session': context.versions.chronolog } : {}),
-      ...(context.versions?.authority ? { '@chronolog/authority': context.versions.authority } : {}),
       ...(context.coreRelease ? { '@tendriller/core': context.coreRelease } : {}),
     };
     let anyMatched = false;

@@ -13,7 +13,7 @@ legacy verifier, algorithm negotiation, or upgrade path.
 
 ## Required application boundaries
 
-- Pin clean, matching Chronolog authority, session and pack archives containing
+- Pin clean, matching Chronolog session and pack archives containing
   ML-DSA-65 identities and mandatory ML-KEM-768 key encapsulation.
 - Use the complete 1,952-byte signing public key and 3,309-byte signature for
   identities, host attestations, broadcasts and signed request proofs.

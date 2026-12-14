@@ -848,20 +848,18 @@ export async function detectWorkspaceVersions(root, kit) {
     const pkg = await readJson(join(root, rel), true);
     return typeof pkg?.version === 'string' ? pkg.version.trim() : null;
   };
-  const [core, tools, chronolog, authority, rootPkg] = await Promise.all([
+  const [core, tools, chronolog, rootPkg] = await Promise.all([
     readPkgVersion('node_modules/@tendriller/core/package.json'),
     readPkgVersion('node_modules/@tendriller/tools/package.json'),
     readPkgVersion('node_modules/@chronolog/peer-session/package.json'),
-    readPkgVersion('node_modules/@chronolog/authority/package.json'),
     readJson(join(root, 'package.json'), true),
   ]);
   const packages = {};
   if (core) packages['@tendriller/core'] = core;
   if (tools) packages['@tendriller/tools'] = tools;
   if (chronolog) packages['@chronolog/peer-session'] = chronolog;
-  if (authority) packages['@chronolog/authority'] = authority;
   const declared = { ...(rootPkg?.dependencies ?? {}), ...(rootPkg?.devDependencies ?? {}) };
-  for (const name of ['@tendriller/core', '@tendriller/tools', '@chronolog/peer-session', '@chronolog/authority']) {
+  for (const name of ['@tendriller/core', '@tendriller/tools', '@chronolog/peer-session']) {
     if (!packages[name] && typeof declared[name] === 'string' && /^[0-9]/.test(declared[name].replace(/^[\^~]/, ''))) {
       packages[name] = declared[name].replace(/^[\^~]/, '');
     }
@@ -870,7 +868,6 @@ export async function detectWorkspaceVersions(root, kit) {
     ...(packages['@tendriller/core'] ? { core: packages['@tendriller/core'] } : {}),
     ...(packages['@tendriller/tools'] ? { tools: packages['@tendriller/tools'] } : {}),
     ...(packages['@chronolog/peer-session'] ? { chronolog: packages['@chronolog/peer-session'] } : {}),
-    ...(packages['@chronolog/authority'] ? { authority: packages['@chronolog/authority'] } : {}),
     node: process.versions.node,
     ...(typeof kit === 'string' && /^[A-Za-z0-9.+_-]{1,64}$/.test(kit) ? { kit } : {}),
     ...(Object.keys(packages).length ? { packages } : {}),
@@ -1023,7 +1020,6 @@ const ROLE_TO_PACKAGE = Object.freeze({
   sdk: '@tendriller/core',
   kit: '@tendriller/kit',
   tools: '@tendriller/tools',
-  authority: '@chronolog/authority',
   session: '@chronolog/peer-session',
 });
 
@@ -1053,7 +1049,7 @@ export async function verifyWorkspaceComposition(root, { requireInstalled = true
   }
   const profile = await readJson(join(dir, 'first-app-profile.json'), true);
   const selectedRoles = Array.isArray(profile?.packages) ? profile.packages
-    : ['sdk', 'tools', 'authority', 'session'];
+    : ['sdk', 'tools', 'session'];
   const components = Array.isArray(composition.components) ? composition.components : [];
   const expectedArchives = new Map();
   for (const role of selectedRoles) {
@@ -1322,7 +1318,7 @@ async function writeAtomically(source, target) {
  * A workspace whose installed CLI predates `workspace upgrade` runs this from the new kit's own
  * tools archive (`node <tools>/bin/tendril.mjs workspace upgrade --workspace <dir> --kit <kit>`).
  */
-const MANAGED_ARCHIVE_RE = /^(?:chronolog-(?:authority|peer-session|pack)-|tendriller-(?:sdk|kit|tools)-).+\.tgz$/u;
+const MANAGED_ARCHIVE_RE = /^(?:chronolog-(?:peer-session|pack)-|tendriller-(?:sdk|kit|tools)-).+\.tgz$/u;
 
 async function fetchVerifiedKitFromService(serviceOrigin, { fetcher = globalThis.fetch, signal } = {}) {
   const origin = new URL(serviceOrigin).origin;
@@ -1506,13 +1502,16 @@ export async function upgradeWorkspace(root, {
 
     const composition = await readJson(join(dir, 'composition.json'));
     const profile = await readJson(join(dir, 'first-app-profile.json'), true);
-    const selectedRoles = Array.isArray(profile?.packages) ? profile.packages : ['sdk', 'tools', 'authority', 'session'];
+    const selectedRoles = Array.isArray(profile?.packages) ? profile.packages : ['sdk', 'tools', 'session'];
     const pkgPath = join(dir, 'package.json');
     const pkgJson = await readJson(pkgPath, true) ?? { name: 'tendriller-pages', private: true, type: 'module', dependencies: {} };
     if (kitPkg?.engines?.node && (!pkgJson.engines?.node || pkgJson.engines.node === '>=24')) {
       pkgJson.engines = { ...(pkgJson.engines ?? {}), node: kitPkg.engines.node };
     }
     pkgJson.dependencies = { ...(pkgJson.dependencies ?? {}) };
+    // A package the new kit no longer ships (its archive was removed above) leaves the dependencies too.
+    for (const [name, spec] of Object.entries(pkgJson.dependencies))
+      if (typeof spec === 'string' && spec.startsWith('file:packages/') && !existsSync(join(dir, spec.slice('file:'.length)))) delete pkgJson.dependencies[name];
     for (const role of selectedRoles) {
       const comp = (composition.components ?? []).find(item => item.role === role);
       const pkgName = ROLE_TO_PACKAGE[role];

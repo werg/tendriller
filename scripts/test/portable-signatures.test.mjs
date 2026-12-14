@@ -3,7 +3,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 import { build } from 'esbuild';
 import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
-import { mldsa65PublicKeyFromSeedSync, signMLDSA65Sync, verifyMLDSA65, SIGNING_CONTEXT as CHRONOLOG_CONTEXT } from '@chronolog/authority';
+import { mldsa65PublicKeyFromSeedSync, signMLDSA65Sync, verifyMLDSA65, SIGNING_CONTEXT as CHRONOLOG_CONTEXT } from '@chronolog/peer-session/signing';
 import { SIGNING_CONTEXT, signingPublicKey, signBytes, verifyBytes } from '../../contract/signatures.mjs';
 
 test('portable signing is interoperable with Chronolog and binds the fixed FIPS context', async () => {
