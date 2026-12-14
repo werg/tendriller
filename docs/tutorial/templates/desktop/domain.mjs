@@ -30,6 +30,13 @@ const MAX_WINDOWS_PER_USER = 10;
 // A guest (no account on the log, signed in or not) keeps fewer shared windows, and never
 // evicts anyone else's: one visitor cannot fill or churn the room.
 const MAX_WINDOWS_PER_GUEST = 4;
+// Whole-computer forks (UX1): each names a shared branch of this log, so a fork link opens for
+// anyone who can read the page. A guest keeps fewer; a full list refuses, it never evicts.
+const MAX_FORKS = 16;
+const MAX_FORKS_PER_USER = 8;
+const MAX_FORKS_PER_GUEST = 2;
+const MAX_GENESIS_CHARS = 16384;
+const HEX64_RE = /^[0-9a-f]{64}$/;
 const ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
 const KINDS = new Set(['gui', 'terminal', 'tui', 'canvas', 'view', 'procs']);
 // A moderation subject, as the log's bans name it: a device key (hex) or account:<id>
@@ -56,6 +63,7 @@ function normalize(state) {
       windows: {},
       apps: {}, packages: {},
       builds: {},
+      forks: {},
     };
   }
   return {
@@ -64,6 +72,7 @@ function normalize(state) {
     windows: { ...(state.windows ?? {}) },
     apps: { ...(state.apps ?? {}) }, packages: { ...(state.packages ?? {}) },
     builds: { ...(state.builds ?? {}) },
+    forks: { ...(state.forks ?? {}) },
   };
 }
 
@@ -352,6 +361,35 @@ const implementation = {
       return { ok: true, state: cur };
     }
 
+    // Whole-computer forks (UX1): record a shared branch's genesis under a name; its maker or an
+    // administrator discards the record. The branch itself is the log's; this is how others find it.
+    if (input.action === 'recordFork') {
+      const id = typeof input.id === 'string' && ID_RE.test(input.id) ? input.id : '';
+      const name = typeof input.name === 'string' ? input.name.trim() : '';
+      const genesis = input.genesis;
+      let size = Infinity;
+      try { size = JSON.stringify(genesis).length; } catch {}
+      if (!id || !name || name.length > 80 || typeof input.branch !== 'string' || !HEX64_RE.test(input.branch) ||
+          !genesis || typeof genesis !== 'object' || Array.isArray(genesis) || genesis.logId !== input.branch || size > MAX_GENESIS_CHARS ||
+          (input.moment != null && (typeof input.moment !== 'string' || !HEX64_RE.test(input.moment))))
+        return {ok:false,code:'wm:invalid_fork'};
+      if (cur.forks[id]) return {ok:false,code:'wm:fork_exists'};
+      if (!admin) {
+        const mine = Object.values(cur.forks).filter(f => f.maker === who).length;
+        if (mine >= (isGuest(tx) ? MAX_FORKS_PER_GUEST : MAX_FORKS_PER_USER)) return {ok:false,code:'wm:fork_limit'};
+      }
+      if (Object.keys(cur.forks).length >= MAX_FORKS) return {ok:false,code:'wm:fork_limit'};
+      cur.forks[id] = {id,name,branch:input.branch,genesis,moment:input.moment ?? null,maker:who,author:String(tx.author),at,opId:tx.opId};
+      return {ok:true,state:cur};
+    }
+    if (input.action === 'discardFork') {
+      const fork = cur.forks[typeof input.id === 'string' ? input.id : ''];
+      if (!fork) return {ok:true,state:cur};
+      if (fork.maker !== who && !admin) return {ok:false,code:'wm:not_fork_maker'};
+      delete cur.forks[fork.id];
+      return {ok:true,state:cur};
+    }
+
     if (input.action === 'closeWindow') {
       const id = typeof input.id === 'string' ? input.id : '';
       const existing = cur.windows[id];
@@ -382,6 +420,8 @@ const implementation = {
       apps: cur.apps, packages:cur.packages,
       builds: cur.builds,
       buildList,
+      forks: cur.forks,
+      forkList: Object.values(cur.forks).sort((a, b) => (a.at - b.at) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
     };
   },
 };
@@ -416,6 +456,8 @@ export const definition = defineApplication({
     saveGui: defineCommand({ description: 'Append a shared application checkpoint at the expected parent.', input: anyObj, topic: 'wm', command: 'saveGui' }),
     closeWindow: defineCommand({ description: 'Close a shared window.', input: anyObj, topic: 'wm', command: 'closeWindow' }),
     setWindowAccess: defineCommand({ description: 'Make an app window watch-only for guests, or usable again (an administrator, or its member owner).', input: anyObj, topic: 'wm', command: 'setWindowAccess' }),
+    recordFork: defineCommand({ description: 'Name a shared branch that forks the whole computer, so others can open it.', input: anyObj, topic: 'wm', command: 'recordFork' }),
+    discardFork: defineCommand({ description: 'Remove a fork\'s record (its maker or an administrator).', input: anyObj, topic: 'wm', command: 'discardFork' }),
     kick: defineCommand({ description: 'Remove a guest\'s shared windows and free its seats (administrators).', input: anyObj, topic: 'wm', command: 'kick' }),
     vfsWrite: defineCommand({ description: 'Write a UTF-8 file directly to the shared VFS.', input: anyObj, topic: 'vfs', command: 'writeFile' }),
     vfsMkdir: defineCommand({ description: 'Create a directory in the shared VFS.', input: anyObj, topic: 'vfs', command: 'mkdir' }),

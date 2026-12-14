@@ -116,11 +116,49 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
   let ownsAddress = false;
   let ui = null;
   let names = new Map();
-  // Forks of the whole computer made in this tab, on branches of the page's log (machine-forks.mjs)
-  const shelf = createForkShelf({
-    fork: async ({ at }) => (await loadFork()).forkComputer(deps.session, { follow: false, ...(at ? { at } : {}) }),
-    onChange: list => ui?.renderForks?.(list),
-  });
+  // Forks of the whole computer: each a shared branch of the page's log, recorded in the window
+  // manager (`recordFork`) so its link opens for anyone who can read the page. The shelf holds
+  // the ones open in this tab (machine-forks.mjs).
+  const shelf = createForkShelf({ fork: ({ at, label }) => newFork({ at, label }), onChange: () => void refreshForks() });
+  const wmUpdate = (command, args) => ({ topic: 'wm', command, input: { command, arguments: args } });
+  const FORK_REFUSED = {
+    'wm:fork_limit': 'This page keeps as many forks as it allows for you. Discard one first.',
+    'wm:not_fork_maker': 'Only whoever made a fork, or an administrator, can discard it.',
+    'wm:invalid_fork': 'This fork could not be recorded.',
+  };
+  async function submitWm(command, args, operationId) {
+    // A fork's record changes the present on purpose, also while the past is shown: the session itself
+    const op = await deps.session.submit({ domain: 'os', operationId, updates: [wmUpdate(command, args)] });
+    const done = await op.materialized();
+    if (done.outcome !== 'accepted') throw Object.assign(Error(FORK_REFUSED[done.rejectionCode] ?? `Refused: ${done.rejectionCode ?? 'unknown reason'}`), { code: done.rejectionCode });
+  }
+  async function newFork({ at, label }) {
+    const { forkComputer } = await loadFork();
+    const handle = await forkComputer(deps.session, { shared: true, follow: false, ...(at ? { at } : {}) });
+    const { logId, genesis } = handle.branch;
+    const id = 'fork-' + logId.slice(0, 16);
+    try {
+      await submitWm('recordFork', { id, name: label, branch: logId, genesis, ...(at ? { moment: at.factId } : {}) }, 'fork.' + logId);
+    } catch (error) {
+      await handle.discard();
+      throw error;
+    }
+    return Object.assign(handle, { id });
+  }
+  // Open a recorded fork in this tab: join its branch once
+  const joinFork = record => shelf.make({ id: record.id, label: record.name, at: record.moment ? { factId: record.moment } : null, open: async () => {
+    const branch = await deps.session.joinBranch(record.genesis);
+    return { id: record.id, branch, query: (topic, input) => branch.query(topic, input), discard: () => branch.close() };
+  } });
+  async function forkRecords() {
+    const wm = await deps.session.query('wm', { query: 'wm', arguments: {} }).catch(() => null);
+    return Array.isArray(wm?.forkList) ? wm.forkList : [];
+  }
+  async function refreshForks() {
+    const records = deps ? await forkRecords() : [];
+    ui?.renderForks?.(records, shelf.list());
+    forksDialog?.render(records, shelf.list());
+  }
   // Each shared window's title-bar menu copies its link (while the past is shown, each window's
   // card under "Windows then" copies its link at that moment)
   addWindowMenuItem(win => (win?.isLocal || !win?.id ? null
@@ -170,6 +208,7 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
     if (!deps) return;
     ensureTimeline();
     ui.showBar(true);
+    void refreshForks();
     await timeline.load();
   }
 
@@ -353,7 +392,7 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
 
     return {
       showBar, render,
-      renderForks(list) { forksBtn.textContent = list.length ? `Forks (${list.length})` : 'Forks'; forksDialog?.render(list); },
+      renderForks(records) { forksBtn.textContent = records.length ? `Forks (${records.length})` : 'Forks'; },
       selectFile: null,
       highlightWindow(id) {
         for (const node of pastLayer.querySelectorAll('.tt-win')) node.dataset.highlight = String(node.dataset.window === id);
@@ -433,7 +472,8 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
     opens: kind => kind === 'file',
   });
   const pastSource = state => ({ machine: state.past, key: state.selected.id, label: stamp(state.selected.atMs ?? Date.now()), what: 'at that moment' });
-  const forkSource = entry => ({ machine: entry.handle, key: `${entry.id}.${entry.createdAtMs}`, label: entry.label, what: 'in ' + entry.label });
+  // A fork keeps changing, so each look at it restores under its own operation id
+  const forkSource = entry => ({ machine: entry.handle, key: `${entry.id}.${crypto.randomUUID()}`, label: entry.label, what: 'in ' + entry.label });
 
   /** Compare two machines (`{ label, machine, open(item), opens?(kind) }`) in a dialog: what differs, each side openable. */
   async function compareMachines(left, right, { title = `${left.label} and ${right.label}` } = {}) {
@@ -498,7 +538,7 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
   // ─────────────────────────────────────────────── forks
   async function makeFork({ at = null, label = null } = {}) {
     try {
-      const entry = await shelf.make({ at, label });
+      const entry = await shelf.make({ at, label: label ?? `Fork ${stamp(Date.now())}` });
       emit('forked', { moment: at?.factId ?? null, fork: entry.id });
       const separate = deps.signedIn?.() ? { text: 'Make it a separate page', onClick: () => deps.openForks?.() } : undefined;
       toast(at ? `Forked the computer as it was at ${label?.replace(/^From /u, '') ?? 'that moment'}` : `Forked the computer: ${entry.label}`,
@@ -514,58 +554,77 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
     return makeFork({ at: { factId: state.selected.id }, label: `From ${stamp(state.selected.atMs ?? Date.now())}` });
   }
 
+  async function discardFork(id) {
+    try {
+      await submitWm('discardFork', { id }, `fork.discard.${id}`);
+      await shelf.discard(id);
+      toast('Fork discarded');
+    } catch (error) { toast(error.message, { tone: 'danger' }); }
+  }
+
   // A fork's files, read-only, with Bring to now (a restore from the fork into the present)
   function showForkFiles(entry, path = null) {
     const source = forkSource(entry);
     const browser = filesBrowser(entry.handle, {
       label: `Files in ${entry.label}`, missing: p => `${p} is not in ${entry.label}.`,
       actions: item => [button(item.kind === 'dir' ? 'Bring this folder to now' : 'Bring this file to now', { variant: 'primary', onClick: () => void restore(source, item.path) }),
-        button('Compare with now', { onClick: () => void compareMachines(presentSide('Main'), forkSide(entry)) })],
+        button('Compare with now', { onClick: () => void compareMachines(presentSide('Main'), forkSide(entry)) }),
+        button('Copy link', { onClick: () => void copyLink({ fork: entry.id, file: item.path }, `${item.path} in ${entry.label}`) })],
     });
-    openDialog({ title: `Files in ${entry.label}`, body: [el(doc, 'div', { className: 'tt-dialog' }, el(doc, 'p', { className: 'tt-note' },
+    openDialog({ title: `Files in ${entry.label}`, body: [el(doc, 'div', { className: 'tt-dialog', dataset: { forkFiles: entry.id } }, el(doc, 'p', { className: 'tt-note' },
       'A fork changes nothing here. Bring a file or folder back to have it in the present.'), ...browser.nodes)] });
     if (path) void browser.select(path);
   }
 
-  // The Forks dialog: make a fork of now, and for each fork its files, Compare and Discard
+  // The Forks dialog: the page's forks, anyone's, and for each its files, Compare, a link and Discard
   let forksDialog = null;
   function showForks() {
     const body = el(doc, 'div', { className: 'tt-dialog' });
-    const make = button('Fork this computer now', { variant: 'shared', title: 'A copy of the whole computer as it is now, in this tab', onClick: () => void makeFork() });
+    const make = button('Fork this computer now', { variant: 'shared', title: 'A copy of the whole computer as it is now, that others can open', onClick: () => void makeFork() });
     make.dataset.action = 'tt-fork-now';
     const dialog = openDialog({ title: 'Forks of this computer', body: [body] });
-    const render = list => {
+    const withOpen = (record, run) => async () => {
+      try { const entry = await joinFork(record); dialog.close('open'); run(entry); }
+      catch (error) { toast('Could not open the fork: ' + error.message, { tone: 'danger' }); }
+    };
+    const render = (records, open) => {
       if (!dialog.dialog.open) return;
-      const ready = list.filter(f => f.status === 'ready');
-      const rows = list.map(f => {
-        const entry = shelf.get(f.id);
-        const others = ready.filter(o => o.id !== f.id);
-        const pick = others.length ? el(doc, 'select', { 'aria-label': `Compare ${f.label} with` },
-          ...others.map(o => el(doc, 'option', { value: o.id }, o.label))) : null;
-        const actions = f.status !== 'ready' ? [el(doc, 'span', { className: 'tt-note', role: 'status' }, 'Making the fork…')] : [
-          button('Files', { size: 'sm', onClick: () => { dialog.close('files'); showForkFiles(entry); } }),
-          button('Compare with main', { size: 'sm', onClick: () => { dialog.close('compare'); void compareMachines(presentSide('Main'), forkSide(entry)); } }),
-          ...(pick ? [pick, button('Compare', { size: 'sm', onClick: () => {
-            const other = shelf.get(pick.value);
+      const making = open.filter(f => f.status === 'making' && !records.some(r => r.id === f.id));
+      const rows = records.map(record => {
+        const others = records.filter(o => o.id !== record.id);
+        const pick = others.length ? el(doc, 'select', { 'aria-label': `Compare ${record.name} with` },
+          ...others.map(o => el(doc, 'option', { value: o.id }, o.name))) : null;
+        const actions = [
+          button('Files', { size: 'sm', onClick: withOpen(record, entry => showForkFiles(entry)) }),
+          button('Compare with main', { size: 'sm', onClick: withOpen(record, entry => void compareMachines(presentSide('Main'), forkSide(entry))) }),
+          ...(pick ? [pick, button('Compare', { size: 'sm', onClick: async () => {
+            const other = records.find(o => o.id === pick.value);
             if (!other) return;
-            dialog.close('compare');
-            void compareMachines(forkSide(other), forkSide(entry));
+            try {
+              const [a, b] = await Promise.all([joinFork(other), joinFork(record)]);
+              dialog.close('compare');
+              void compareMachines(forkSide(a), forkSide(b));
+            } catch (error) { toast('Could not open the forks: ' + error.message, { tone: 'danger' }); }
           } })] : []),
-          button('Discard', { size: 'sm', variant: 'danger', onClick: () => void shelf.discard(f.id) }),
+          button('Copy link', { size: 'sm', onClick: () => void copyLink({ fork: record.id }, record.name) }),
+          button('Discard', { size: 'sm', variant: 'danger', onClick: () => void discardFork(record.id) }),
         ];
-        return el(doc, 'div', { className: 'tt-fork', dataset: { fork: f.id } },
-          el(doc, 'strong', {}, f.label),
-          el(doc, 'span', { className: 'tt-note' }, `${f.at ? 'From an earlier moment' : 'From the computer as it was'} · made ${stamp(f.createdAtMs)} in this tab`),
+        const by = record.author === deps.session.publicKeyHex ? 'you' : names.get(record.author) ?? 'a visitor';
+        return el(doc, 'div', { className: 'tt-fork', dataset: { fork: record.id } },
+          el(doc, 'strong', {}, record.name),
+          el(doc, 'span', { className: 'tt-note' }, `${record.moment ? 'From an earlier moment' : 'From the computer as it was'} · made by ${by} at ${stamp(record.at)}`),
           el(doc, 'div', { className: 'tt-actions' }, ...actions));
       });
       body.replaceChildren(
-        el(doc, 'p', { className: 'tt-note' }, 'A fork is a copy of the whole computer: files, windows and processes. It lives in this tab until you discard it or close the page, and changes nothing here.'),
+        el(doc, 'p', { className: 'tt-note' }, 'A fork is a copy of the whole computer: files, windows and processes. Anyone who can see this page can open it from its link. It changes nothing here.'),
         el(doc, 'div', { className: 'tt-actions' }, make),
-        ...(rows.length ? rows : [el(doc, 'p', { className: 'tt-note' }, 'No forks yet.')]));
+        ...making.map(f => el(doc, 'p', { className: 'tt-note', role: 'status', dataset: { fork: f.id } }, `Making ${f.label}…`)),
+        ...(rows.length || making.length ? rows : [el(doc, 'p', { className: 'tt-note' }, 'No forks yet.')]));
     };
     forksDialog = { render };
     void dialog.closed.then(() => { if (forksDialog?.render === render) forksDialog = null; });
-    render(shelf.list());
+    body.append(el(doc, 'p', { className: 'tt-note', role: 'status' }, 'Reading the forks…'));
+    void refreshForks();
   }
 
   // ─────────────────────────────────────────────── links
@@ -573,12 +632,15 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
   async function follow(link) {
     if (!link) return null;
     if (!deps) { pending = link; return null; }
+    let forkLinked = false;
     const resolution = await resolveDeepLink(link, {
-      // A fork lives in the tab that made it; others' forks open once forks are shared on the page
-      fork: id => {
-        const entry = shelf.get(id);
-        if (!entry?.handle) return { status: 'unsupported', message: 'Links to forks open only in the tab that made the fork, for now.' };
-        showForkFiles(entry);
+      // A fork is recorded in the window manager: anyone who can read the page joins its branch
+      fork: async id => {
+        const record = (await forkRecords()).find(r => r.id === id);
+        if (!record) return { status: 'gone', message: 'That fork was discarded. Showing this computer now.' };
+        const entry = await joinFork(record);
+        showForkFiles(entry, link.file ?? null);
+        forkLinked = true;
         return { status: 'ok' };
       },
       at: async id => {
@@ -598,6 +660,7 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
         return deps.focusWindow(id) ? { status: 'ok' } : { status: 'gone', message: 'That window has been closed. The rest of the desktop is here.' };
       },
       file: async path => {
+        if (forkLinked) return { status: 'ok' };
         if (timeline?.state.mode === 'past') {
           focus = { ...focus, file: path };
           if (!timeline.state.past) return { status: 'not-yet', message: 'Files at earlier moments open once this page runs a newer Chronolog.' };
@@ -625,12 +688,16 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
     on,
     /** The forks of this computer made in this tab (machine-forks.mjs). */
     forks: shelf,
-    /** Compare two of: the present (`'now'`), a fork's id. */
-    compare(leftId, rightId) {
-      const side = id => (id === 'now' ? presentSide('Main') : shelf.get(id)?.handle ? forkSide(shelf.get(id)) : null);
-      const [left, right] = [side(leftId), side(rightId)];
-      if (!left || !right) throw Object.assign(Error('No such fork in this tab.'), { code: 'FORK_UNKNOWN' });
-      return compareMachines(left, right);
+    /** Compare two of: the present (`'now'`), a recorded fork's id. */
+    async compare(leftId, rightId) {
+      const records = await forkRecords();
+      const side = async id => {
+        if (id === 'now') return presentSide('Main');
+        const record = records.find(r => r.id === id);
+        if (!record) throw Object.assign(Error('That fork was discarded.'), { code: 'FORK_UNKNOWN' });
+        return forkSide(await joinFork(record));
+      };
+      return compareMachines(await side(leftId), await side(rightId));
     },
     /** A link to a moment, window, file or cell of this page (`deepLinkUrl`). */
     linkTo: linkFor,
@@ -658,7 +725,7 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
       let refresh = null;
       deps.session.onChange?.(() => {
         if (!timeline || doc.getElementById('tt-bar')?.hidden || refresh) return;
-        refresh = setTimeout(() => { refresh = null; void timeline.load(); }, 1000);
+        refresh = setTimeout(() => { refresh = null; void timeline.load(); void refreshForks(); }, 1000);
       });
       if (pending) { const link = pending; pending = null; void follow(link); }
     },

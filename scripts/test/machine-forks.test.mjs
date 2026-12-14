@@ -72,3 +72,20 @@ test('two machines differ in sections a person reads, each item opening on the s
   assert.deepEqual(diffSections({ vfs: { added: [], modified: [], deleted: [] }, procs: [] }), []);
   assert.equal(diffSummary([]), 'They are the same.');
 });
+
+test('a fork takes its record\'s name, and a known fork opens once however often it is asked for', async () => {
+  let opened = 0;
+  const shelf = createForkShelf({ fork: async () => Object.assign(handle('new'), { id: 'fork-abc' }) });
+  const made = await shelf.make({ label: 'Mine' });
+  assert.deepEqual([made.id, made.label], ['fork-abc', 'Mine'], 'a new fork is known by its record');
+  const open = async () => { opened += 1; await Promise.resolve(); return handle('joined'); };
+  const [a, b] = await Promise.all([shelf.make({ id: 'fork-xyz', label: 'Theirs', open }), shelf.make({ id: 'fork-xyz', label: 'Theirs', open })]);
+  assert.equal(opened, 1, 'a known fork is joined once');
+  assert.deepEqual([a.id, b.id, a.handle.name], ['fork-xyz', 'fork-xyz', 'joined']);
+  assert.equal((await shelf.make({ id: 'fork-xyz', open })).handle.name, 'joined');
+  assert.equal(opened, 1);
+  // A known fork's id is never replaced by its handle's
+  const named = await shelf.make({ id: 'fork-q', open: async () => Object.assign(handle('q'), { id: 'fork-abc' }) });
+  assert.equal(named.id, 'fork-q');
+  assert.deepEqual(shelf.list().map(f => f.id), ['fork-abc', 'fork-xyz', 'fork-q']);
+});
