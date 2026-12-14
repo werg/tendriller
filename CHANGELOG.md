@@ -9,6 +9,19 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
 
 ## Unreleased
 
+- **A page build or publication times out on silence, not on duration, and shows its progress.**
+  `page new|publish|build` (and the other build commands) failed with `invocation_timeout` after
+  300 s even while building: a page bundled with the pinned esbuild-wasm (no native esbuild in the
+  workspace) took longer than that. `--timeout` now bounds the time without progress (default
+  300 s). Each module the bundler resolves or loads, each phase and each answered host request
+  counts as progress, and the invocation is capped at an hour overall. Progress goes to stderr as
+  `{"progress":{"step","modules","elapsedS"}}` lines, at most one every 10 s per step.
+- **Fix: collecting a page build is about 7 times faster under esbuild-wasm.** It bundled the page
+  and its Worker in two passes and asked esbuild to resolve every import from every importer:
+  about 4,700 resolutions, each a run of Go-to-Node file-system calls under wasm (391 s for the
+  poll template). The page and Worker are now collected in one pass, and each specifier is
+  resolved once per directory and import kind (about 230): 58 s. The resolution lock and the
+  release bytes are unchanged.
 - **Fix: the owner of a public page claimed while its agent runs joins at once.** On a `read`,
   `write` or `write-anonymous` page an agent opened before anyone claimed it, the owner's browser
   took the guest path (the log named no role for its account yet) and stayed outside, waiting for an

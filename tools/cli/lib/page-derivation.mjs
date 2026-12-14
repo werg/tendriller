@@ -26,6 +26,7 @@
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
+import { reportProgress } from './progress.mjs';
 
 // Chronolog loads lazily, like every CLI library: the tools archive runs without it installed.
 let chronolog;
@@ -163,9 +164,11 @@ function vfsPlugin(files, lock) {
         const target = lock.resolutions[key];
         return target === null ? { path: args.path, external: true } : { path: target, namespace: 'vfs' };
       });
+      let loaded = 0;
       build.onLoad({ filter: /.*/, namespace: 'vfs' }, args => {
         const bytes = files.get(args.path);
         if (bytes === undefined) return { errors: [{ text: `PAGE_INPUT_MISSING:${args.path}` }] };
+        reportProgress({ step: 'build:bundle', modules: ++loaded });
         return { contents: bytes, loader: loaderOf(args.path) };
       });
     },
@@ -357,6 +360,16 @@ export async function collectPageBuild({ esbuild, workspaceRoot, pageDir, rootDi
     throw failure('page_build_input_outside', `The page build reads ${abs}, outside the workspace and any package.`);
   };
   const hostOf = new Map(), packageNames = new Map();
+  // esbuild's resolver answers a specifier by the importing directory and import kind alone, so
+  // each is resolved once for the whole collection. Resolution is most of a collection's time
+  // under esbuild-wasm, which reaches the file system through Go-to-Node calls (minutes for a page
+  // whose Worker and page share the session SDK); the lock records the same targets either way.
+  const resolved = new Map();
+  const resolveOnce = (build, path, kind, resolveDir) => {
+    const key = `${resolveDir}\0${kind}\0${path}`;
+    if (!resolved.has(key)) resolved.set(key, build.resolve(path, { kind, resolveDir, pluginData: { collect: true } }));
+    return resolved.get(key);
+  };
   /** Record the package (nearest package.json with a name) that holds `abs`. */
   const notePackage = async abs => {
     for (let dir = dirname(abs); dir !== dirname(dir); dir = dirname(dir)) {
@@ -384,6 +397,7 @@ export async function collectPageBuild({ esbuild, workspaceRoot, pageDir, rootDi
           return { path: args.path, namespace: 'vfs' };
         }
         const key = `${args.importer}\0${args.path}`;
+        reportProgress({ step: 'build:collect', modules: files.size, resolved: resolved.size });
         // A Node built-in a dependency imports dynamically (Chronolog's WASI process isolation,
         // guarded by try/catch) stays an import the browser never runs
         if (args.kind === 'dynamic-import' && args.path.startsWith('node:')) { resolutions[key] = null; return { path: args.path, external: true }; }
@@ -392,7 +406,7 @@ export async function collectPageBuild({ esbuild, workspaceRoot, pageDir, rootDi
           abs = kitCandidates(args.path).find(candidate => existsSync(candidate)) ?? null;
           if (!abs) return { errors: [{ text: `Cannot resolve ${args.path} in ${sharedDir}` }] };
         } else {
-          const found = await build.resolve(args.path, { kind: args.kind, resolveDir: dirname(hostOf.get(args.importer)), pluginData: { collect: true } });
+          const found = await resolveOnce(build, args.path, args.kind, dirname(hostOf.get(args.importer)));
           if (found.errors.length) return { errors: found.errors };
           if (found.external) { resolutions[key] = null; return { path: args.path, external: true }; }
           abs = found.path;
@@ -409,6 +423,7 @@ export async function collectPageBuild({ esbuild, workspaceRoot, pageDir, rootDi
       build.onLoad({ filter: /.*/, namespace: 'vfs' }, async args => {
         const bytes = args.path === generated ? encoder.encode(generatedWorkerSource) : new Uint8Array(await readFile(hostOf.get(args.path)));
         if (args.path !== generated) files.set(args.path, bytes);
+        reportProgress({ step: 'build:collect', modules: files.size, resolved: resolved.size });
         return { contents: bytes, loader: loaderOf(args.path) };
       });
     },
@@ -417,8 +432,8 @@ export async function collectPageBuild({ esbuild, workspaceRoot, pageDir, rootDi
   const seaNodeModules = process.env.TENDRIL_SEA_RUNTIME_DIR ? [join(process.env.TENDRIL_SEA_RUNTIME_DIR, 'node_modules')] : [];
   const options = { ...BUNDLER, minify: false, metafile: false, absWorkingDir: '/', outdir: '/dist', splitting: true, plugins: [plugin], nodePaths: [join(root, 'node_modules'), ...seaNodeModules] };
   const entries = entriesOf({ root: vroot, entry, workerEntry });
-  await esbuild.build({ ...options, entryPoints: { page: entries.page } });
-  await esbuild.build({ ...options, entryPoints: { worker: entries.worker } });
+  // The page and its Worker in one pass: they share most of their graph (the session SDK)
+  await esbuild.build({ ...options, entryPoints: { page: entries.page, worker: entries.worker } });
   for (const module of modules) await esbuild.build({ ...options, splitting: false, entryPoints: { [module.replace(/\.(?:m?js)$/u, '')]: posix.join(vroot, module) } });
   for (const file of ['index.html', ...copy]) files.set(posix.join(vroot, file), new Uint8Array(await readFile(join(resolve(rootDir), file))));
   const sorted = Object.fromEntries(Object.entries(resolutions).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
