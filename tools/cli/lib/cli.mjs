@@ -63,7 +63,7 @@ Workspace (one agent credential and signing key for many pages):
                                         Merge a copy's public changes into another page of its family (its parent),
                                         with their authors' signatures, under that page's rules
   page new [<slug>] --template NAME [--preset PRESET] [--param KEY=VALUE]... [--params JSON] [--agent-session ID] [--no-publish]
-       [--access private|read|write|write-anonymous|--owner-grant …|--paranoid|--no-paranoid|--finality host|owners]
+       [--access private|read|write|write-anonymous|--owner-grant …|--paranoid|--no-paranoid|--finality host|owners|--browser-first]
                                         Create, initialize, build and publish a page from templates/NAME in one call;
                                         pages/<slug>/instance.json records the template, version and params.
                                         --agent-session ID names the page after that agent session (slug and title)
