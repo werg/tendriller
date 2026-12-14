@@ -8,8 +8,6 @@ export interface HomeSetup {
   readonly applicationId: string;
 }
 export declare const HOME_SETUP_FORMAT: 'tendriller-home-setup/v1';
-export declare const HOME_INITIALIZATION_DOMAIN: 'tendriller-home-genesis/v1';
 export declare const HOME_SETUP_KEY: 'home_owner_setup';
 export declare function homeInitializationPayload(setup: HomeSetup, logId: string): {pageId:string;applicationId:string;scope:string;logId:string};
 
-export declare function validHomeOutbox(policy: unknown): boolean;

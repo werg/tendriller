@@ -79,14 +79,6 @@ export async function virtualReceipt(effect, response, claimToken) {
     receiptDigest:await hash(canonicalJson(response,limits)) };
 }
 
-export function auditVirtualReceipt(expected, record) {
-  if (record?.status!=='completed') return {surface:'Virtual HTTP receipt',outcome:'blocked'};
-  if (!['id','incarnation','claimToken','requestId','receiptDigest'].every(key=>
-    (key==='incarnation' ? expected[key]!=null : typeof expected[key]==='string' && expected[key]) && expected[key]===record[key]))
-    throw Error('Virtual HTTP receipt changed.');
-  return {surface:'Virtual HTTP receipt',outcome:'replayed'};
-}
-
 /** A final log claim authorizes one dispatch. Recovery only releases a retained receipt. */
 export function createVirtualHttpEffects({ scope, author, journal = virtualHttpJournal, submit, invoke, live, notice, onReceipt }) {
   const running = new Map();

@@ -13,7 +13,6 @@ const MAX_ENTRIES = 400;
 const PREFIX = 'tendril:';
 const entries = [];
 const listeners = new Set();
-const once = new Set();
 
 const perf = globalThis.performance;
 const epochNow = () => perf?.timeOrigin !== undefined && typeof perf.now === 'function' ? perf.timeOrigin + perf.now() : Date.now();
@@ -43,13 +42,6 @@ export function mark(name, detail) {
   const entry = { name, at: round(epochNow()), ...(clean(detail) ? { detail: clean(detail) } : {}) };
   toPerformance(entry);
   return record(entry);
-}
-
-/** Record a named instant only the first time it happens in this realm (e.g. `admission:member`). */
-export function markOnce(name, detail) {
-  if (once.has(name)) return null;
-  once.add(name);
-  return mark(name, detail);
 }
 
 /** Record a span that started at `startedAt` (epoch ms from `now()`) and ends now. */
@@ -101,25 +93,7 @@ export function replayTimeline(list, { source = 'worker' } = {}) {
   }
 }
 
-/**
- * Summarize a timeline relative to `origin` (epoch ms, default the realm's timeOrigin):
- * `{ origin, marks: { name: msSinceOrigin }, spans: { name: { start, ms } }, entries }`.
- * Repeated names keep their first occurrence in `marks`/`spans`; `entries` keeps all.
- */
-export function summarizeTimeline(list = entries, origin = perf?.timeOrigin ?? (list[0]?.at ?? 0)) {
-  const marks = {}, spans = {};
-  const rows = list.map(entry => ({ name: entry.name, t: round(entry.at - origin), ...(entry.ms !== undefined ? { ms: entry.ms } : {}),
-    ...(entry.source ? { source: entry.source } : {}), ...(entry.detail ? { detail: entry.detail } : {}) }));
-  for (const row of rows) {
-    if (row.ms === undefined) { if (!(row.name in marks)) marks[row.name] = row.t; }
-    else if (!(row.name in spans)) spans[row.name] = { start: row.t, ms: row.ms };
-  }
-  return { origin, marks, spans, entries: rows };
-}
-
 function errorCode(error) {
   return String(error?.code ?? error?.message ?? error ?? 'error').slice(0, 80);
 }
 
-/** Test helper: forget every entry and once-marker in this realm. */
-export function resetTimeline() { entries.length = 0; once.clear(); }

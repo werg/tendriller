@@ -27,13 +27,6 @@ export declare function publishPageRelease(input: {
   readonly entry?: string;
   readonly branch?: string;
 }): Promise<{ branch: string; treeRoot: string; uploaded: number; version?: number; bootstrap?: true }>;
-/** Sign a host-seeded version on-log as a release with the treeRoot the host kept for it. */
-export declare function publishSeededRelease(
-  session: { publishRelease(options: Record<string, unknown>): Promise<{ materialized(): Promise<{ outcome: string; rejectionCode?: string | null }> }> },
-  seeded: { readonly version?: number; readonly entry?: string; readonly files: readonly PublicationFile[]; readonly treeRoot?: string },
-  options?: { readonly operationId?: string },
-): Promise<{ materialized(): Promise<{ outcome: string; rejectionCode?: string | null }> }>;
-
 export interface LogBranchPolicy {
   readonly kind?: 'personal';
   readonly owner?: { readonly accountId?: string; readonly publicKey?: string };
