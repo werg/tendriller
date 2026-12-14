@@ -170,7 +170,7 @@ test('the Node signal socket answers relayed frames on it and closes a removed l
   t.after(() => server.close());
   const host = log.connectLogService(`${server.url}/log`, { signals: false });
   const owner = log.createLogIdentity(), member = log.createLogIdentity();
-  const genesis = await log.createLog(host, { creator: owner, domains: [{ domain: 'feed', privacy: { content: { group: 'private' } }, isDefaultDomain: true, topics: ['feed'] }] });
+  const genesis = await log.createLog(host, { creator: owner, domains: [{ domain: 'feed', privacy: { content: { group: 'default' } }, isDefaultDomain: true, topics: ['feed'] }] });
   await log.admitPrincipal(host, genesis.logId, { admitter: owner, principalHex: member.publicKeyHex, role: 'reader' });
   const url = `${server.url.replace(/^http/, 'ws')}/log/signals`;
   const watch = async who => {
