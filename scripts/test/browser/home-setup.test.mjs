@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {chromium} from '@playwright/test';
 import {createServer} from 'node:http';
-import {build} from 'esbuild';
+import {build} from '../../lib/esbuild.mjs';
 const helperBundle=()=>build({entryPoints:[new URL('../../../docs/tutorial/shared/helpers/home-setup.mjs',import.meta.url).pathname],bundle:true,format:'esm',platform:'browser',write:false}).then(result=>result.outputFiles[0].text);
 
 test('a device that asked to join is let in only after an explicit approval, on Home or on one page as its Home keyring',async()=>{

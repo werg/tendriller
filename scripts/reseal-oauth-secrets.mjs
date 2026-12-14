@@ -26,7 +26,7 @@
  * --allow-unchecked-key is required. reseal can be run again: rows already sealed are skipped,
  * and each write only lands if the row still holds the value that was read.
  */
-import { build } from 'esbuild';
+import { build } from './lib/esbuild.mjs';
 import { constants } from 'node:fs';
 import { appendFile, open, readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';

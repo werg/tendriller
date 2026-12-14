@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runInNewContext } from 'node:vm';
-import { build } from 'esbuild';
+import { build } from '../../scripts/lib/esbuild.mjs';
 
 const compiled = await build({ entryPoints: [new URL('../src/installation.ts', import.meta.url).pathname],
   bundle: true, format: 'iife', globalName: 'Installation', platform: 'browser', write: false });

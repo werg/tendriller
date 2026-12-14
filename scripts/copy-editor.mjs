@@ -14,7 +14,7 @@ import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rm
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { build as esbuild } from "esbuild";
+import { build as esbuild } from "./lib/esbuild.mjs";
 import { computeCopyEditorFingerprint, startCopyEditorSourceWatcher } from "./copy-editor-app/source-watch.mjs";
 import { monitorAgentProcess } from "../docs/tutorial/shared/helpers/daemon-health.mjs";
 

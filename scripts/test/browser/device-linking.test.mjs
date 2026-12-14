@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { chromium } from '@playwright/test';
-import { build } from 'esbuild';
+import { build } from '../../lib/esbuild.mjs';
 
 // Device linking in the real devices view (docs/tutorial/shared/helpers/devices-view.mjs) and the
 // runtime's real QR encoder, in Chromium at desktop and phone sizes. The admission extension is a

@@ -10,7 +10,7 @@
 //      parity over real HTTP (`tier: 'node-service'`, `hosting: 'persistent'`).
 import { test, expect } from '@playwright/test';
 import { createServer } from 'node:http';
-import { build } from 'esbuild';
+import { build } from '../../scripts/lib/esbuild.mjs';
 import { createNodeLogServiceServer } from '../../server/node-service.mjs';
 import { claim, createPage, deletePage, openClaimed, OWNER, publishFiles, SERVICE, signInFixture } from './local-helpers';
 

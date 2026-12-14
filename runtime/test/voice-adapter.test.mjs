@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runInNewContext } from 'node:vm';
-import { build } from 'esbuild';
+import { build } from '../../scripts/lib/esbuild.mjs';
 const built = await build({ entryPoints: [new URL('../src/voice/index.ts', import.meta.url).pathname], bundle: true, format: 'iife', globalName: 'Voice', platform: 'browser', write: false });
 const tick = async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); };
 function environment(consent = () => true) {

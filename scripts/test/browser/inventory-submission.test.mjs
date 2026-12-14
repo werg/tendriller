@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { chromium } from '@playwright/test';
-import { build } from 'esbuild';
+import { build } from '../../lib/esbuild.mjs';
 
 // The actual docs/tutorial inventory page, helpers and DOM in Chromium. The deterministic boundary is the browser owner:
 // a fixture implementing the current public session surface (identity, status/onStatus, readView/onChange, command,

@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {chromium} from '@playwright/test';
 import {createServer} from 'node:http';
-import {build} from 'esbuild';
+import {build} from '../../lib/esbuild.mjs';
 
 const helperBundle = () => build({ entryPoints: [new URL('../../../docs/tutorial/shared/helpers/home-access.mjs', import.meta.url).pathname], bundle: true, format: 'esm', platform: 'browser', write: false }).then(r => r.outputFiles[0].text);
 

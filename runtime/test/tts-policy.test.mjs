@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { build } from 'esbuild';
+import { build } from '../../scripts/lib/esbuild.mjs';
 
 const compiled = await build({ stdin: { contents: 'export { createSpeechOutput } from "./voice/output"; export { createPreferences } from "./voice/preferences";', resolveDir: new URL('../src/', import.meta.url).pathname, loader: 'ts' }, bundle: true, format: 'esm', platform: 'node', write: false });
 const { createSpeechOutput, createPreferences } = await import(`data:text/javascript;base64,${Buffer.from(compiled.outputFiles[0].text).toString('base64')}`);

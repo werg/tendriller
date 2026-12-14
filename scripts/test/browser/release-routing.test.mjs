@@ -3,7 +3,7 @@ import test from 'node:test';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
-import { build } from 'esbuild';
+import { build } from '../../lib/esbuild.mjs';
 import { chromium } from '@playwright/test';
 
 // Real Chromium: a private release is fetched alongside service-worker readiness, and a

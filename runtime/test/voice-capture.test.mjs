@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runInNewContext } from 'node:vm';
-import { build } from 'esbuild';
+import { build } from '../../scripts/lib/esbuild.mjs';
 
 const built = await build({ entryPoints: [new URL('../src/voice/capture.ts', import.meta.url).pathname], bundle: true, format: 'iife', globalName: 'Capture', platform: 'browser', write: false });
 const tick = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };

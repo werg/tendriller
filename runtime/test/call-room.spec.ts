@@ -1,5 +1,5 @@
 import { createServer, type Server } from "node:http";
-import { build } from "esbuild";
+import { build } from "../../scripts/lib/esbuild.mjs";
 import { test, expect } from "@playwright/test";
 
 let origin: string;

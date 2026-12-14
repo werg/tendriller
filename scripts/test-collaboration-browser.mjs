@@ -1,7 +1,7 @@
 // Actual browser/storage qualification of the single-active-tab dedicated Worker owner composition over a
 // page log: the test origin serves a real Log Service at `/_tendril/log/*`, as a page's host does.
 import assert from 'node:assert/strict';
-import { build } from 'esbuild';
+import { build } from './lib/esbuild.mjs';
 import { chromium } from '@playwright/test';
 import {launchNetworkBrowser} from '../test/e2e/network-qualification/browser-launch.mjs';
 import { createServer } from 'node:http';

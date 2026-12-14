@@ -1,4 +1,4 @@
-import {buildSync} from 'esbuild';
+import {buildSync} from './lib/esbuild.mjs';
 import {resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 

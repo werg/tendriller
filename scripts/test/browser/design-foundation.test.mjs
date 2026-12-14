@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { build } from 'esbuild';
+import { build } from '../../lib/esbuild.mjs';
 import { chromium } from '@playwright/test';
 import {
   accentPalette, contrastRatio, parseSuggestionReply, suggestionRequest, syncPillState, SUGGEST_PROTOCOL,

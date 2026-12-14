@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runInNewContext } from 'node:vm';
 import { createHash, webcrypto } from 'node:crypto';
-import { build } from 'esbuild';
+import { build } from '../../scripts/lib/esbuild.mjs';
 
 const compiled = await build({ entryPoints: [new URL('../src/voice/worker.ts', import.meta.url).pathname], bundle: true, format: 'iife', platform: 'browser', write: false });
 const digest = data => createHash('sha256').update(data).digest('hex');

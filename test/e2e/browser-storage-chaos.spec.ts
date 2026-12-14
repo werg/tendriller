@@ -2,7 +2,7 @@
 // (`@chronolog/peer-session/log-service`), one offline across a member removal and epoch
 // rotation; the offline writer rewraps and both converge.
 import { test, expect } from '@playwright/test';
-import { build } from 'esbuild';
+import { build } from '../../scripts/lib/esbuild.mjs';
 import { claim, createPage, deletePage, localPageUrl, openClaimed, publishFiles, signInFixture } from './local-helpers';
 
 let cachedLogBundle: string | null = null;

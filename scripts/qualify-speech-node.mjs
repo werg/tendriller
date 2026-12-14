@@ -7,7 +7,7 @@ import { createContext, runInContext } from 'node:vm';
 import { execFileSync } from 'node:child_process';
 import { resolve, join } from 'node:path';
 import { performance } from 'node:perf_hooks';
-import { build } from 'esbuild';
+import { build } from './lib/esbuild.mjs';
 import { RUNTIME_RESOURCES, RUNTIME_FEATURES } from '../runtime/resources.mjs';
 import { wordErrorRate } from '../test/e2e/speech-fixture.mjs';
 

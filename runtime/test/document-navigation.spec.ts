@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { build } from 'esbuild';
+import { build } from '../../scripts/lib/esbuild.mjs';
 
 // Real browser URL resolution and navigation, using the policy/kernel source.
 // Every request is intercepted; no account, service or persistent profile exists.

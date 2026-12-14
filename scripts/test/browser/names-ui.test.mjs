@@ -3,7 +3,7 @@ import test from 'node:test';
 import { mkdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { chromium } from '@playwright/test';
-import { build } from 'esbuild';
+import { build } from '../../lib/esbuild.mjs';
 
 // Names in real Chromium (docs/MEMBERSHIP.md "Names"): the runtime's first-connect notice
 // (runtime/src/name-notice.ts), the name line beside one's own entry in the members list and on

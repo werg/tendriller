@@ -197,7 +197,7 @@ test('central access is on only once the host holds its keyring\'s keys; a faile
 
 // Home's side of "Connect to Home" (docs/tutorial/templates/home/connect-arrival.mjs), its imports stubbed
 async function connectArrivalModule() {
-  const { build } = await import('esbuild');
+  const { build } = await import('../lib/esbuild.mjs');
   const entry = new URL('../../docs/tutorial/templates/home/connect-arrival.mjs', import.meta.url).pathname;
   const out = await build({ entryPoints: [entry], bundle: true, format: 'esm', platform: 'neutral', write: false, plugins: [{
     name: 'stub-imports',

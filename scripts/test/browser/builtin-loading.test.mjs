@@ -3,7 +3,7 @@ import test from 'node:test';
 import { mkdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { chromium } from '@playwright/test';
-import { build } from 'esbuild';
+import { build } from '../../lib/esbuild.mjs';
 
 // The heavy builtin loading line in real Chromium (runtime/src/builtin-loading.ts over the page
 // owner's `builtins.*` methods, session/log-builtins.mjs): shown only after a load has run a moment,

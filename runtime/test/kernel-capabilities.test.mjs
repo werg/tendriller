@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runInNewContext } from 'node:vm';
-import { build } from 'esbuild';
+import { build } from '../../scripts/lib/esbuild.mjs';
 
 // Keep the real kernel and capability observer. Substitute only the connection,
 // push setup and sensor source so permission replies and browser signals can race.

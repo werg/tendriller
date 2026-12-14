@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { webcrypto } from 'node:crypto';
-import { build } from 'esbuild';
+import { build } from '../lib/esbuild.mjs';
 import { RUNTIME_FEATURES } from '../../runtime/resources.mjs';
 
 const sources = { Camera: '../../docs/tutorial/shared/media/camera.mjs', VoiceControls: '../../docs/tutorial/shared/media/voice.mjs',

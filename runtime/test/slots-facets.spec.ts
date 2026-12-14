@@ -1,5 +1,5 @@
 import { test, expect, type WebSocketRoute } from '@playwright/test';
-import { build } from 'esbuild';
+import { build } from '../../scripts/lib/esbuild.mjs';
 import { createServer, type Server } from 'node:http';
 
 // Real Chromium verification of atomic publication hot-swapping & URL-addressable facets:

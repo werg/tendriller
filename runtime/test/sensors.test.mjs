@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runInNewContext } from 'node:vm';
-import { build } from 'esbuild';
+import { build } from '../../scripts/lib/esbuild.mjs';
 const built = await build({ entryPoints: [new URL('../src/sensors.ts', import.meta.url).pathname], bundle: true, platform: 'browser', format: 'iife', globalName: 'Sensors', write: false });
 const flush = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
 function deferred() {

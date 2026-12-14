@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runInNewContext } from 'node:vm';
-import { build } from 'esbuild';
+import { build } from '../../scripts/lib/esbuild.mjs';
 
 // The runtime's local-copy controller (runtime/src/device.ts) against browser-like globals:
 // removal wipe trigger, sign-out choices and on-demand durable storage.

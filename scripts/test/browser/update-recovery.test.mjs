@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {build} from 'esbuild';
+import {build} from '../../lib/esbuild.mjs';
 import {chromium} from '@playwright/test';
 
 test('updates explain connection and verification failures and allow safe retry on desktop and phone',async()=>{

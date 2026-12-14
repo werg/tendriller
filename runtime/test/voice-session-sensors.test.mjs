@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runInNewContext } from 'node:vm';
-import { build } from 'esbuild';
+import { build } from '../../scripts/lib/esbuild.mjs';
 import { RUNTIME_FEATURES } from '../resources.mjs';
 
 // Bundle independently, like tendril.js and the lazily imported voice.mjs. The

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runInNewContext } from 'node:vm';
-import { build } from 'esbuild';
+import { build } from '../../scripts/lib/esbuild.mjs';
 import { generateBroadcastKeyPair, signBroadcastPayload, verifyBroadcastSignature } from '../../contract/broadcasts.mjs';
 
 const built = await build({

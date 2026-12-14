@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runInNewContext } from 'node:vm';
 import { createHash, webcrypto } from 'node:crypto';
-import { build } from 'esbuild';
+import { build } from '../../scripts/lib/esbuild.mjs';
 import { RUNTIME_FEATURES, RUNTIME_RESOURCES } from '../resources.mjs';
 
 const workerBundle = await build({
