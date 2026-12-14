@@ -1,15 +1,15 @@
-// Needs a Chronolog pin with previews (lazy-replicas 2a15b1ff): move it to scripts/test/ then.
+// Previews (Chronolog lazy-replicas 2a15b1ff and later; it fails until the pin has them).
 // Ada writes with a signed 12 KiB picture; Bob folds the write and lists it without fetching,
 // a hidden summary reads nothing, and a shown one reads exactly its one node.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { countingFetch, lazyCounters } from '../../../docs/tutorial/shared/helpers/lazy-counters.mjs';
-import { previewOfWrite, sessionPreviews, showPreview } from '../../../docs/tutorial/shared/helpers/previews.mjs';
-import { PREVIEW_BUDGETS, overBudget, spent } from '../lazy-budgets.mjs';
-import { pageClient, pageLogHost } from '../page-log-fixture.mjs';
+import { countingFetch, lazyCounters } from '../../docs/tutorial/shared/helpers/lazy-counters.mjs';
+import { previewOfWrite, sessionPreviews, showPreview } from '../../docs/tutorial/shared/helpers/previews.mjs';
+import { PREVIEW_BUDGETS, overBudget, spent } from './lazy-budgets.mjs';
+import { pageClient, pageLogHost } from './page-log-fixture.mjs';
 
 test('a peer\'s signed picture costs a hidden visitor nothing and a shown one exactly one node', { timeout: 120_000 }, async t => {
-  const { definition, imports, topics } = await import('../../../docs/tutorial/templates/session/domain.mjs');
+  const { definition, imports, topics } = await import('../../docs/tutorial/templates/session/domain.mjs');
   const host = pageLogHost();
   try {
     const actorPage = await host.open({ imports, topics, definition });
