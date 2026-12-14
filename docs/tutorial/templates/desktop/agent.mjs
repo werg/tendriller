@@ -2,6 +2,7 @@
 // new devices. It runs no process, network, compute or build service: every
 // browser runs its own operations.
 import { openNativePage } from '@tendriller/kit/native-page';
+import { osSettlement } from '@tendriller/kit/helpers/os-settlement';
 import { upgradeWasmOsServices, upgradeWasmOsTopic } from '@tendriller/kit/helpers/wasm-os-setup';
 import { definition, imports, topics } from './domain.mjs';
 import { DESKTOP_SANDBOX, DESKTOP_SUDO } from './setup.mjs';
@@ -13,7 +14,7 @@ export { definition, imports, topics };
 // image's indexes and binds nothing. A failure is reported as an error, which the agent's health
 // shows the owner (the page also keeps showing administrators "Update available").
 export const openPage = async context => {
-  const owner = await openNativePage(context, { definition, imports, topics, derive: 'submitters' });
+  const owner = await openNativePage(context, { definition, imports, topics, derive: 'submitters', settlement: osSettlement });
   setTimeout(() => {
     upgradeWasmOsTopic(owner.app, DESKTOP_SANDBOX).then(
       result => { if (result.upgraded) context.report?.({ state: 'os_upgraded', image: result.image }); },

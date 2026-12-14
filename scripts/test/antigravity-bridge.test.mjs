@@ -827,6 +827,7 @@ test('runAntigravityDoctor detects sandbox network block and outputs exact permi
     assert.deepEqual(report.sandboxPermissionsSnippet, {
       permissions: {
         allow: [
+          'command(tendril)',
           'command(npx tendril)',
           'command(node consumers/antigravity-bridge.mjs)',
           'read_url(tendriller.dev)',

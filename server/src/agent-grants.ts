@@ -127,18 +127,18 @@ export function mirroredAgents(t: Tendril): string[] {
 
 /**
  * The page's granted agents as page-log accounts (`agent:<id>`) with the role their scopes give
- * them: an agent that may manage the page (`host:manage`) is an admin; any other is a key
- * courier, which writes and delivers page keys to new members when no person's device is online,
+ * them: an agent that may manage the page (`host:manage`) is an admin; any other a courier
+ * (and writer on the log), which writes and delivers page keys to new members when no person's device is online,
  * but cannot rebind topics, admit or remove members, or publish releases. A member's own agent
  * (sponsored) is a writer: it takes part like its sponsor and delivers no keys.
  */
-export function agentLogAccounts(t: Tendril, prefix: string): { accountId: string; role: 'admin' | 'key-courier' | 'writer' }[] {
+export function agentLogAccounts(t: Tendril, prefix: string): { accountId: string; role: 'admin' | 'courier' | 'writer' }[] {
   return t.db.all<{ agent_id: string; scopes: string; granted_by: string }>('SELECT agent_id, scopes, granted_by FROM agent_grants ORDER BY agent_id')
     .map(row => {
       let scopes: unknown = [];
       try { scopes = JSON.parse(row.scopes); } catch { /* no scopes */ }
       const manage = Array.isArray(scopes) && scopes.includes('host:manage');
-      const role = sponsorOf(row.granted_by) ? 'writer' as const : manage ? 'admin' as const : 'key-courier' as const;
+      const role = sponsorOf(row.granted_by) ? 'writer' as const : manage ? 'admin' as const : 'courier' as const;
       return { accountId: `${prefix}${row.agent_id}`, role };
     });
 }

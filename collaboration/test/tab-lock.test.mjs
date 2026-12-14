@@ -77,7 +77,7 @@ test('multi-tab lock-free browser owners open concurrently over direct MessagePo
     const log = await import('@chronolog/peer-session/log-service');
     const host = new log.LogService({ identity: log.createLogIdentity(), store: new log.MemoryBytesStore() });
     const identity = log.createLogIdentity();
-    const genesis = await log.createLog(host, { creator: identity, domains: [{ domain: 'app', label: 'public', isDefaultDomain: true, topics: ['notes'], order: 'arrival' }] });
+    const genesis = await log.createLog(host, { creator: identity, domains: [{ domain: 'app', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['notes'] }] });
     return { log, host, genesis, identity };
   })();
 

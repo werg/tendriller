@@ -97,6 +97,19 @@ function spawnCliJson({ cwd, preload, cli, args, env = {} }) {
   };
 }
 
+// The CLI may print progress lines ({"progress":…}) before its one result line; the result is the
+// last JSON line that is not a progress report.
+function lastResult(text) {
+  const lines = String(text).trim().split('\n').map(line => line.trim()).filter(Boolean)
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    try {
+      const value = JSON.parse(lines[i])
+      if (!(value && typeof value === 'object' && 'progress' in value && Object.keys(value).length === 1)) return value
+    } catch { /* not JSON */ }
+  }
+  return null
+}
+
 async function runCli({ cwd, preload, cli, args, expectFail = false, timeout = 120_000 }) {
   try {
     const { stdout, stderr } = await execute(process.execPath, ['--import', preload, cli, ...args], {
@@ -105,12 +118,12 @@ async function runCli({ cwd, preload, cli, args, expectFail = false, timeout = 1
       maxBuffer: 32 * 1024 * 1024,
     });
     if (expectFail) assert.fail(`Expected CLI failure for: ${args.join(' ')}, got stdout: ${stdout}`);
-    return { stdout, stderr, json: (() => { try { return JSON.parse(stdout.trim()); } catch { return null; } })() };
+    return { stdout, stderr, json: lastResult(stdout) };
   } catch (error) {
     if (!expectFail) {
       throw new Error(`CLI failed (${args.join(' ')}): ${error.stderr || error.stdout || error.message}`);
     }
-    const parsedErr = (() => { try { return JSON.parse(String(error.stderr ?? '').trim()); } catch { return null; } })();
+    const parsedErr = lastResult(String(error.stderr ?? ''));
     return { code: error.code, stdout: error.stdout ?? '', stderr: error.stderr ?? '', error: parsedErr };
   }
 }
@@ -243,7 +256,7 @@ test('Agentic DX E2E: discovery, handle guardrails, prepare-before-claim, select
     fetch: humanFetch,
     builtins,
     syncIntervalMs: 300,
-    webSocket: false,
+    signals: false,
   });
   humanApp = humanOpened.app;
   const humanSession = pageClient(humanOpened, hubDefinition);

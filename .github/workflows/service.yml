@@ -5,40 +5,236 @@ on:
     branches: ['**']
   pull_request:
   workflow_dispatch:
+    inputs:
+      full:
+        description: Run every test file, ignoring cached passes, and report any cached pass that would have differed
+        type: boolean
+        default: false
+  # Weekly full run on main: the test cache is ignored, and any test whose cached pass would
+  # differ from a fresh run (a flake, or an input the tracer missed) is reported. Never deploys.
+  schedule:
+    - cron: '23 3 * * 0'
 
 concurrency:
   # Qualify both branch and PR refs without cancelling checks at the same commit.
   # Newer runs supersede their own ref; main push/manual promotions stay serialized.
-  group: public-service-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.ref }}
+  # The weekly full run has its own group, so it never displaces a pending promotion.
+  group: public-service-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.ref }}${{ github.event_name == 'schedule' && '-weekly-full' || '' }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
   contents: read
   actions: read
 
+env:
+  # scripts/test-cache/run.mjs: run every file and compare with what the cache would have reused.
+  TENDRILLER_TEST_CACHE_FULL: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full)) && '1' || '0' }}
+
 jobs:
-  check:
+  # `npm run check` once per commit, as three stages: the build and static checks (`check:build`)
+  # here; the Node test suites in shards (`test`); and `check`, which requires every test unit to
+  # have run and passed in exactly one shard or been reused from a stored pass with identical
+  # inputs. The artifact job packages this build's output instead of building again.
+  build:
+    name: Build and static checks
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     outputs:
       storage_schema: ${{ steps.storage.outputs.revision }}
+      node: ${{ steps.deps.outputs.node }}
+      node_version: ${{ steps.deps.outputs.version }}
+      test_cache_key: ${{ steps.test-cache.outputs.cache-matched-key }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - id: deps
+        uses: ./.github/actions/node-modules
+        with:
+          node-version: 24
+      - uses: ./.github/actions/production-compat
+      # esbuild outputs and tsc build info, reused only when their recorded inputs are unchanged
+      # (scripts/lib/build-cache.mjs); build-audit compares the result with a from-scratch build.
+      - name: Restore the build cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            .cache/build
+            .cache/tsc
+          key: build-v1-${{ runner.os }}-${{ steps.deps.outputs.node }}-${{ github.sha }}
+          restore-keys: build-v1-${{ runner.os }}-${{ steps.deps.outputs.node }}-
+      - run: rm -f .cache/build/.updated
+      - run: npm run check:build
+      - name: Identify required storage schema
+        id: storage
+        run: echo "revision=$(node scripts/storage-schema.mjs)" >> "$GITHUB_OUTPUT"
+      - id: build-cache
+        run: if [ -f .cache/build/.updated ]; then echo "updated=true" >> "$GITHUB_OUTPUT"; fi
+      - name: Save the build cache
+        if: steps.build-cache.outputs.updated == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            .cache/build
+            .cache/tsc
+          key: build-v1-${{ runner.os }}-${{ steps.deps.outputs.node }}-${{ github.sha }}
+      # Results of passing test files with their recorded inputs (scripts/test-cache/). Branches
+      # read main's newest store; every job of this run uses the store this step restored.
+      - name: Restore the test cache
+        id: test-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .cache/test-results
+          key: test-results-v1-${{ runner.os }}-${{ steps.deps.outputs.node }}-${{ github.sha }}
+          restore-keys: test-results-v1-${{ runner.os }}-${{ steps.deps.outputs.node }}-
+      - name: Assign every test unit to a shard
+        run: node scripts/test-cache/run.mjs --plan .results/test-plan.json --shards 4 --server-parts 2
+      - run: node scripts/build-output.mjs pack "$RUNNER_TEMP/build-output.tar"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: build-output
+          path: ${{ runner.temp }}/build-output.tar
+          compression-level: 3
+          retention-days: 7
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: test-plan
+          path: .results/test-plan.json
+          include-hidden-files: true
+          retention-days: 7
+          if-no-files-found: error
+
+  test:
+    name: Tests (shard ${{ matrix.shard }}/4)
+    needs: [build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        node: ["22.15.0"]
+        shard: [1, 2, 3, 4]
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/node-modules
+        with:
+          node-version: ${{ needs.build.outputs.node_version }}
+      - uses: ./.github/actions/production-compat
+      - uses: actions/download-artifact@v4
+        with:
+          name: build-output
+          path: ${{ runner.temp }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: test-plan
+          path: .results
+      - run: node scripts/build-output.mjs unpack "$RUNNER_TEMP/build-output.tar"
+      - run: npm --prefix tools ci
+      - name: Restore the test cache the plan was made with
+        if: needs.build.outputs.test_cache_key != ''
+        uses: actions/cache/restore@v4
+        with:
+          path: .cache/test-results
+          key: ${{ needs.build.outputs.test_cache_key }}
+      - name: Run this shard's test units
+        run: >-
+          node scripts/test-cache/run.mjs --plan-file .results/test-plan.json --shard ${{ matrix.shard }} --keep-going
+          --report .results/test-shard/report.json --new-entries .results/test-shard/entries
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-shard-${{ matrix.shard }}
+          path: .results/test-shard/
+          include-hidden-files: true
+          retention-days: 7
+          if-no-files-found: ignore
+
+  check:
+    name: Check
+    needs: [build, test]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      storage_schema: ${{ needs.build.outputs.storage_schema }}
+    steps:
+      - name: Require the build
+        if: needs.build.result != 'success'
+        run: |
+          echo "::error::The build failed (${{ needs.build.result }}): no test unit has evidence"
+          exit 1
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: ${{ matrix.node }}
-          cache: npm
-      - run: npm ci
-      - name: Identify required storage schema
-        id: storage
-        run: echo "revision=$(node scripts/storage-schema.mjs)" >> "$GITHUB_OUTPUT"
-      - run: npm run check
+          node-version: ${{ needs.build.outputs.node_version }}
+      - name: Restore the test cache the plan was made with
+        if: needs.build.outputs.test_cache_key != ''
+        uses: actions/cache/restore@v4
+        with:
+          path: .cache/test-results
+          key: ${{ needs.build.outputs.test_cache_key }}
+      - run: rm -f .cache/test-results/.updated
+      - uses: actions/download-artifact@v4
+        with:
+          name: test-plan
+          path: .results
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: test-shard-*
+          path: .results/test-shards
+      # Fails unless every unit at this commit ran and passed or was reused from identical inputs,
+      # exactly once; lists each unit as "ran" or "reused from <commit> (inputs <digest>)".
+      - name: Verify every test unit ran or was validly reused
+        id: summary
+        run: node scripts/test-cache/summary.mjs --plan .results/test-plan.json --reports .results/test-shards --store .cache/test-results
+      - id: test-cache
+        if: always()
+        run: if [ -f .cache/test-results/.updated ]; then echo "updated=true" >> "$GITHUB_OUTPUT"; fi
+      # Only passes are stored; a failed shard's passes are kept too, since each stands on its own inputs.
+      - name: Save the test cache with this run's passes
+        if: always() && steps.test-cache.outputs.updated == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .cache/test-results
+          key: test-results-v1-${{ runner.os }}-${{ needs.build.outputs.node }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Require every shard to have finished
+        if: needs.test.result != 'success'
+        run: |
+          echo "::error::Test shards: ${{ needs.test.result }}"
+          exit 1
+
+  # On main (and the weekly full run): the cached build must equal a from-scratch build, byte for
+  # byte, so a stale build cache can never ship. Publication requires it.
+  build-audit:
+    name: Build cache audit
+    needs: [build]
+    if: (github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')) || github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/node-modules
+        with:
+          node-version: ${{ needs.build.outputs.node_version }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: build-output
+          path: ${{ runner.temp }}
+      - name: Build from scratch with every cache off
+        env:
+          TENDRILLER_BUILD_CACHE: '0'
+        run: npm run check:build
+      - run: node scripts/build-output.mjs compare "$RUNNER_TEMP/build-output.tar"
 
   browser:
     needs: [artifacts]
@@ -51,15 +247,14 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: npm
       - name: Install native build and browser audio tools
         run: |
           apt-get update
           apt-get install --yes --no-install-recommends build-essential python3 pulseaudio pulseaudio-utils
-      - run: npm ci
+      - uses: ./.github/actions/node-modules
+        with:
+          node-version: 24
+          flavor: playwright-v1.65.0-noble
       - uses: actions/download-artifact@v4
         with:
           name: public-packages
@@ -77,9 +272,21 @@ jobs:
       - name: Start Linux audio output for real Web Audio tests
         run: bash scripts/start-ci-audio.sh
       - run: node scripts/test-browser.mjs
-      - name: Qualify the exact immutable first-app kit
-        run: npm run test:first-app -- --first-app-archive "dist/tendriller-first-app-$(node -p "require('./package.json').version").tgz"
-      - name: Qualify the immutable first-app kit without SharedWorker
+      # The executable resolves the service and per-page origins through the system resolver. A desktop's resolver
+      # (systemd-resolved) answers every *.localhost name with loopback; this job container only forwards DNS, so a
+      # local dnsmasq does the same and forwards every other name to the container's resolver.
+      - name: Resolve *.localhost to loopback, as a desktop resolver does
+        run: |
+          apt-get install --yes --no-install-recommends dnsmasq-base
+          upstream=$(awk '/^nameserver/ {print $2; exit}' /etc/resolv.conf)
+          dnsmasq --user=root --listen-address=127.0.0.1 --bind-interfaces --no-resolv --server="$upstream" --address=/localhost/127.0.0.1
+          echo 'nameserver 127.0.0.1' > /etc/resolv.conf
+          getent hosts service.localhost check.pages.localhost
+      # Both CLI routes: the release's standalone tendril executable (the recommended one) here, and the
+      # npm kit installed on Node 24 in the two runs after it.
+      - name: Qualify the first-app journey with the release's tendril executable
+        run: npm run test:first-app -- --first-app-archive "dist/tendriller-first-app-$(node -p "require('./package.json').version").tgz" --tendril-binary
+      - name: Qualify the immutable first-app kit, installed with npm on Node 24, without SharedWorker
         env:
           FIRST_APP_NO_SHARED_WORKER: '1'
         run: npm run test:first-app -- --first-app-archive "dist/tendriller-first-app-$(node -p "require('./package.json').version").tgz" --report .results/first-app-elected.json
@@ -125,15 +332,14 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: npm
       - name: Install native build tools
         run: |
           apt-get update
           apt-get install --yes --no-install-recommends build-essential python3
-      - run: npm ci
+      - uses: ./.github/actions/node-modules
+        with:
+          node-version: 24
+          flavor: playwright-v1.65.0-noble
       - uses: actions/download-artifact@v4
         with:
           name: public-packages
@@ -162,11 +368,9 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: ./.github/actions/node-modules
         with:
           node-version: 24
-          cache: npm
-      - run: npm ci
       - uses: actions/download-artifact@v4
         with:
           name: public-packages
@@ -179,9 +383,11 @@ jobs:
 
   artifacts:
     name: Public package artifacts
-    # Retain independently checked package inputs promptly for paired consumers.
-    # A newer PR commit may cancel the longer browser matrix; these are CI
-    # artifacts; deployments also require the full check, browser and native jobs.
+    # Packages the build job's output (the same bytes the test shards check) rather than
+    # building again, so it runs beside the shards. A newer PR commit may cancel the longer
+    # browser matrix; these are CI artifacts; deployments also require the check, the
+    # build audit, browser and native jobs.
+    needs: [build]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -199,12 +405,15 @@ jobs:
           # Consumers pin a source commit, not GitHub's temporary PR merge ref.
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: ./.github/actions/node-modules
         with:
-          node-version: 24
-          cache: npm
-      - run: npm ci
-      - run: npm run check
+          node-version: ${{ needs.build.outputs.node_version }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: build-output
+          path: ${{ runner.temp }}
+      - run: node scripts/build-output.mjs unpack "$RUNNER_TEMP/build-output.tar"
+      - run: npm --prefix tools ci
       # Builds the real executables from the pinned Node and runs them (the core gate leaves these slow, network-bound tests out).
       - run: npm run test:sea
       - run: npm run release:artifacts
@@ -231,7 +440,6 @@ jobs:
             dist/tendriller-*.tgz
             dist/tendriller-chatgpt-plugin.zip
             dist/chronolog-peer-session-*.tgz
-            dist/chronolog-authority-*.tgz
             dist/manifest.json
             dist/composition.json
             dist/provenance.json
@@ -261,7 +469,7 @@ jobs:
     name: Performance and regression gate
     needs: [artifacts]
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 75
     container: mcr.microsoft.com/playwright:v1.65.0-noble@sha256:f6fe3cf9a493670b9a20f33597a807262abb25c40c31839ba4ac1dbc51fe7366
     steps:
       - uses: actions/checkout@v4
@@ -269,15 +477,14 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: npm
       - name: Install native build tools
         run: |
           apt-get update
           apt-get install --yes --no-install-recommends build-essential python3
-      - run: npm ci
+      - uses: ./.github/actions/node-modules
+        with:
+          node-version: 24
+          flavor: playwright-v1.65.0-noble
       - uses: actions/download-artifact@v4
         with:
           name: public-packages
@@ -287,23 +494,39 @@ jobs:
           TENDRILLER_EXPECTED_MANIFEST_SHA256: ${{ needs.artifacts.outputs.manifest_sha256 }}
       - run: npm --prefix tools ci
       # The bench measures the built dist/ + server/public (scripts/bench/README.md).
-      - run: npm run build
+      - id: build
+        run: npm run build
       - name: Bench unified Log Service, SQLite-CAS clean fork & memory ceiling
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: npm run bench:log-service -- --assert --out .results/performance/log-service.json
       - name: Bench Project Hub scale & FTS5 gate
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: npm run bench:hub
       - name: Bench Home and team roster scale (members, pages, guarded Homes at N and 10N)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: npm run bench:home-scale -- --assert --out .results/performance/home-scale.json
-      - name: Bench cold, warm and fresh-device loads
-        run: npm run bench -- --runs 5 --scenarios cold,warm,fresh-large,cold-agent --out .results/performance/bench.json
-      - name: Gate on the committed budgets (counters + memory ceilings; warn on wall-clock times)
+      # Every bench, the gate and both chaos seeds run whenever the build succeeded, each failing on
+      # its own: a failing home-scale step once skipped the load bench, its gate and the chaos seeds.
+      # The large page (2,000 operations, 2 MiB, desktop and phone, cold and warm) runs here too:
+      # the gate fails a budgeted scenario that did not run.
+      - name: Bench cold, warm, fresh-device and large-page loads
+        id: bench
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: >-
+          npm run bench -- --runs 5 --scenarios cold,warm,fresh-large,cold-agent,large
+          --large-runs 1 --large-ops 2000 --large-state-bytes 2097152 --skip-cold-object
+          --out .results/performance/bench.json
+      - name: Gate on the committed budgets (counters + memory ceilings + checkpoint publication cost; warn on wall-clock times)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && hashFiles('.results/performance/bench.json') != '' }}
         run: node scripts/bench/gate.mjs --result .results/performance/bench.json
       - name: Membership chaos (seed 31)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           npm run test:chaos -- --preset membership --seed 31 --steps 80 \
             --first-app-archive "dist/tendriller-first-app-$(node -p "require('./package.json').version").tgz" \
             --report .results/performance/chaos-membership-31.json
       - name: SQL + unified chaos (seed 19)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           npm run test:chaos -- --profile sql --preset unified --seed 19 --steps 40 \
             --first-app-archive "dist/tendriller-first-app-$(node -p "require('./package.json').version").tgz" \
@@ -318,7 +541,7 @@ jobs:
 
   publish:
     if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
-    needs: [check, browser, performance, feedback-qualification, native-owner, sql-starter, network-qualification, speech-qualification, artifacts]
+    needs: [check, build-audit, browser, performance, feedback-qualification, native-owner, sql-starter, network-qualification, speech-qualification, artifacts]
     permissions:
       contents: write
     uses: ./.github/workflows/release.yml
@@ -348,15 +571,13 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: ./.github/actions/node-modules
         with:
           node-version: 24
-          cache: npm
       # A normal deployed host advertises these public versioned downloads.
       # Keep intentional unpublished branch previews in their separate workflow.
       - name: Require the exact public release before deployment
         run: node scripts/check-published-release.mjs
-      - run: npm ci
       - uses: actions/download-artifact@v4
         with:
           name: public-packages
@@ -432,13 +653,11 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: ./.github/actions/node-modules
         with:
           node-version: 24
-          cache: npm
       - name: Require the exact public release before deployment
         run: node scripts/check-published-release.mjs
-      - run: npm ci
       - uses: actions/download-artifact@v4
         with:
           name: public-packages

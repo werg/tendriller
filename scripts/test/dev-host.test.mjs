@@ -45,11 +45,11 @@ async function fixture(t) {
     const value = Buffer.from(content); bytes.set(file, value);
     return { role, file, url: base + file, sha256: hash(value), size: value.length };
   };
-  const components = ['sdk', 'runtime', 'engine', 'tools', 'kit', 'authority', 'session', 'starter']
+  const components = ['sdk', 'runtime', 'engine', 'tools', 'kit', 'session', 'starter']
     .map(role => artifact(role, `${role}-${version}.tgz`));
   const body = { format: 'tendriller-release-composition-v1', version, contract: 3,
     core: { repository: 'werg/tendriller', source, sourceTree: tree, dirty: false }, runtime, profiles:FIRST_APP_PROFILES,
-    chronolog:Object.fromEntries(['authority','session'].map(role=>[role,{repository:'werg/chronolog',source:'d'.repeat(40),sourceTree:'e'.repeat(40),dirty:false}])),
+    chronolog:{session:{repository:'werg/chronolog',source:'d'.repeat(40),sourceTree:'e'.repeat(40),dirty:false}},
     components: components.map(({ role, file, sha256, size }) => ({ role, file, sha256, size })) };
   const composition = { ...body, id: hash(JSON.stringify(body)) };
   const kit = packTarGz([{ path: 'package.json', bytes: json({ name: 'local-app', private: true }) },
@@ -77,6 +77,7 @@ async function fixture(t) {
     ['dist/engine/migrations/0031_do_quotas_and_d1_offload.sql', Buffer.from('SELECT 1;')],
     ['dist/engine/migrations/0032_stateless_notary_log.sql', Buffer.from('SELECT 1;')],
     ['dist/engine/migrations/0033_turn_metering.sql', Buffer.from('SELECT 1;')],
+    ['dist/engine/migrations/0034_relay_authority_mark.sql', Buffer.from('SELECT 1;')],
     ['server/public/llms.txt', Buffer.from('Exact public guide.')],
     ['server/src/runtime-release.json', json({ id: 'a'.repeat(64) })],
   ]);
@@ -147,8 +148,8 @@ test('authenticated deployment archives still reject foreign paths, missing file
   for (const [name, change, message] of [
     ['outside public roots', f => f.files.set('outside.txt', Buffer.from('unrelated')), /outside the public release graph/],
     ['missing public guide', f => f.files.delete('server/public/llms.txt'), /missing server\/public\/llms.txt/],
-    ...['0031_do_quotas_and_d1_offload.sql', '0032_stateless_notary_log.sql', '0033_turn_metering.sql'].map(name =>
-      [name, f => { f.files.delete('dist/engine/migrations/' + name); delete f.proof.files['migrations/' + name]; }, /missing dist\/engine\/migrations\/003[123]_/]),
+    ...['0031_do_quotas_and_d1_offload.sql', '0032_stateless_notary_log.sql', '0033_turn_metering.sql', '0034_relay_authority_mark.sql'].map(name =>
+      [name, f => { f.files.delete('dist/engine/migrations/' + name); delete f.proof.files['migrations/' + name]; }, /missing dist\/engine\/migrations\/003[1234]_/]),
     ['changed packed Worker', f => f.files.set('dist/engine/worker.mjs', Buffer.from('different executable')), /packed engine failed verification/],
   ]) await t.test(name, async t => {
     const f = await fixture(t); change(f); f.seal();
@@ -196,9 +197,8 @@ test('a failed database initialization pins partial state to its source and mani
   // its deliberately incomplete account schema. This is a partial start, not
   // an early metadata or command-line validation rejection.
   const worker = Buffer.from(`import { DurableObject } from 'cloudflare:workers';
-    export class TendrilS21 extends DurableObject { fetch() { return new Response('fixture'); } }
-    export class AdmissionS21 extends DurableObject { fetch() { return new Response('fixture'); } }
-    export class AgentHubS21 extends DurableObject { fetch() { return new Response('fixture'); } }
+    export class TendrilS23 extends DurableObject { fetch() { return new Response('fixture'); } }
+    export class AgentHubS23 extends DurableObject { fetch() { return new Response('fixture'); } }
     export default { fetch() { return new Response('fixture'); } };`);
   f.files.set('dist/engine/worker.mjs', worker); f.proof.files['worker.mjs'] = hash(worker); f.seal();
   const port = await freePort();
@@ -223,9 +223,8 @@ test('a failed database initialization pins partial state to its source and mani
 test('the listening host forwards to the packed Worker, serves assets and resumes its synthetic owner database', { timeout: 20_000 }, async t => {
   const f = await fixture(t), port = await freePort();
   const worker = Buffer.from(`import { DurableObject } from 'cloudflare:workers';
-    export class TendrilS21 extends DurableObject {}
-    export class AdmissionS21 extends DurableObject {}
-    export class AgentHubS21 extends DurableObject {
+    export class TendrilS23 extends DurableObject {}
+    export class AgentHubS23 extends DurableObject {
       fetch() { return Response.json({ hub: 'ok' }); }
     }
     export default { async fetch(request, env) {

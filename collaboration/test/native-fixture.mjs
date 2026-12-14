@@ -64,7 +64,7 @@ export async function preparePage(root, { identity: given } = {}) {
   const host = await serviceFor(root);
   const store = await NativeBytesStore.open(join(root, 'device.sqlite'));
   try {
-    const created = await log.createLog(host.service, { creator: identity, domains: [{ domain: 'app', label: 'public', isDefaultDomain: true, topics: ['events'], order: 'arrival' }] });
+    const created = await log.createLog(host.service, { creator: identity, domains: [{ domain: 'app', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['events'] }] });
     const cas = new log.ContentAddressedStore({ store });
     const setup = new log.LogSession({ logId: created.logId, identity, host: host.service, domains: created.domains, modules: { cas, sandbox: new log.QuickJsSandbox() } });
     await setup.bootFromHost();

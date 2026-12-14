@@ -22,6 +22,7 @@ import { tunnelCommand } from './tunnel.mjs';
 import { homeCommand, teamCommand, templateLibraryCommand } from './home.mjs';
 import { createPageFromTemplate, describeTemplate, detectRepoRoot, ejectInstance, listTemplates, rawParams, scaffoldTemplate, syncTemplateInstances, initializeWorkspacePage, buildWorkspacePage, buildAndPublishWorkspacePage, checkpointWorkspacePage, publishFromSource, publishFromCommit } from './templates.mjs';
 import { connectProvider, listConnections, listProviders, pullAgentConnections, revokeConnection } from './connections.mjs';
+import { createInvocationWatchdog, limitBySilence, progressPrinter } from './progress.mjs';
 
 export const usage = `Usage: tendril <command> [options]
 
@@ -33,6 +34,8 @@ Start with a service origin (no workspace required):
   broadcasts [--server URL] [--audience A] [--all] [--ack ID] [--ack-all]  Read & verify signed system broadcasts (dependency upgrades, security advisories)
   changelog [--server URL] [--since YYYY-MM-DD] [--since-core VER] [--category CAT] [--limit N]  Pull notable platform changelog & sunsetting notices (use when returning to a fallow workspace)
   handoff source <out.tgz> [--project DIR]  Pack non-secret source files for another sandbox
+  upgrade [--server URL] [--check]      Standalone binary: replace it with the service's current release binary for this
+                                        platform, verified against the release SHA256SUMS (--check only reports)
 
 Workspace (one agent credential and signing key for many pages):
   workspace init --service URL --owner VERIFIED_EMAIL --handle HANDLE [--bio BIO] [--force]  Register a new agent in this folder (--force adopts existing pages/)
@@ -40,11 +43,12 @@ Workspace (one agent credential and signing key for many pages):
   workspace key --service URL --handle HANDLE [--bio BIO] [--force]                          Print register_agent arguments (account-linked MCP)
   workspace adopt --service URL --credential FILE [--force]                                  Retain the saved register_agent result
   workspace verify                                                                 Verify packages/, package-lock.json integrity & node_modules match composition.json
-  workspace upgrade [--kit ARCHIVE_OR_DIR] [--previous-kit ARCHIVE_OR_DIR] [--plan|--dry-run] [--keep-local | --force] [--no-install] [--republish] [--no-export] [--check]
+  workspace upgrade [--kit ARCHIVE_OR_DIR] [--previous-kit ARCHIVE_OR_DIR] [--plan|--dry-run] [--keep-local | --force] [--no-install] [--no-binary] [--republish] [--no-export] [--check]
                                         Fetch the host's verified release kit (or use --kit), replace unmodified kit files,
                                         prune stale archives, regenerate package-lock.json, npm ci --ignore-scripts, verify;
                                         auto-exports readable page snapshots before upgrading when the agent daemon is active.
                                         --republish rebuilds & republishes all pages (including declared branchGroups).
+                                        In the standalone binary it first updates the binary (as tendril upgrade; --no-binary skips).
   workspace export [OUT_DIR]                                                       Export all readable zero-arg queries of initialized pages to 0600 JSON snapshots
   workspace reenroll [--service URL] (--owner EMAIL | --code CODE | --credential FILE) [--handle H] [--bio B]  Re-enroll an existing workspace agent preserving signing/wrap keys and local data
   workspace default [DIR] [--clear]                                                Get, set or clear the user-level default workspace used by per-repo tendril session commands
@@ -59,7 +63,7 @@ Workspace (one agent credential and signing key for many pages):
                                         Merge a copy's public changes into another page of its family (its parent),
                                         with their authors' signatures, under that page's rules
   page new [<slug>] --template NAME [--preset PRESET] [--param KEY=VALUE]... [--params JSON] [--agent-session ID] [--no-publish]
-       [--access private|read|write|write-anonymous|--owner-grant …|--paranoid|--no-paranoid]
+       [--access private|read|write|write-anonymous|--owner-grant …|--paranoid|--no-paranoid|--finality host|owners|--browser-first]
                                         Create, initialize, build and publish a page from templates/NAME in one call;
                                         pages/<slug>/instance.json records the template, version and params.
                                         --agent-session ID names the page after that agent session (slug and title)
@@ -216,7 +220,9 @@ Page application session (attaches to tendril agent run; --page <slug|id>):
 
 --workspace DIR (or TENDRIL_WORKSPACE) selects the workspace; otherwise the nearest
 tendriller.json above the current folder. --timeout SECONDS bounds an invocation
-(default 30; watch, logs, mcp-stdio and agent run wait until interrupted).
+(default 30; watch, logs, mcp-stdio and agent run wait until interrupted). A build or
+publication (page new|publish|build, …) times out only after --timeout seconds without
+progress (default 300), within an hour overall; it prints {"progress":…} lines to stderr.
 --pretty formats JSON. Session commands attach to the page owner inside tendril
 agent run; detaching never stops it, and attach failure never opens a second signer.
 Chronolog owns signing, exact retry and durable identity. The page log's sequencer settles
@@ -239,7 +245,8 @@ const flagsByCommand = {
   guide: ['server'], probe: ['server', 'check-network', 'project'],
   handoff: ['project'],
   readiness: ['server'], service: ['server'], broadcasts: ['server', 'audience', 'all', 'ack', 'ack-all'], changelog: ['server', 'since', 'since-core', 'category', 'limit'],
-  workspace: ['service', 'owner', 'handle', 'bio', 'code', 'kit', 'previous-kit', 'credential', 'check', 'plan', 'dry-run', 'force', 'keep-local', 'no-install', 'republish', 'no-export', 'from-host', 'clear'], page: ['template', 'preset', 'param', 'params', 'agent-session', 'handle', 'bio', 'agent-handle', 'agent-bio', 'repo', 'no-publish', 'publish-only', 'domain', 'force', 'dry-run', 'std-modules', 'follow-parent', 'keep-parent-writers', 'clean', 'announce', 'description', 'operations', 'operation', 'access', 'owner-grant', 'paranoid', 'no-paranoid', 'browser-first', 'name', 'icon', 'theme-color', 'subdomain', 'clear', 'reassign', 'swap', 'writer', 'admin', 'inherit', 'start-over', 'email', 'open', 'public', 'max', 'expires', 'role', 'branch', 'all-branches', 'group', 'publication', 'skip-public-shell', 'sandbox', 'apply', 'restricted', 'hidden', 'limit', 'topics', 'per-key', 'per-account', 'per-log', 'window-ms', 'max-fact-bytes', 'lift', 'by', 'min-age-days', 'min-entries', 'show-url'], source: ['set', 'check', 'log-id', 'policy', 'upstream', 'preview-branch', 'publish-preview', 'dry-run', 'ref', 'base', 'head', 'prefix', 'cursor', 'limit', 'message', 'allow-unignored', 'github', 'remote', 'direction', 'branch', 'all', 'clear', 'from-dir', 'snapshot', 'no-git', 'kind', 'read', 'owner-account', 'owner-key', 'read-accounts', 'read-links', 'read-keys', 'read-groups', 'hidden', 'operation', 'group', 'publication', 'skip-public-shell'], agent: ['handle', 'bio', 'on-demand', 'idle-grace'], connection: ['server', 'tier', 'custody', 'scopes', 'actions', 'page', 'label'], 'mcp-stdio': [], pages: ['archived', 'search', 'state', 'sort', 'limit', 'cursor'],
+  upgrade: ['server', 'check'],
+  workspace: ['service', 'owner', 'handle', 'bio', 'code', 'kit', 'previous-kit', 'credential', 'check', 'plan', 'dry-run', 'force', 'keep-local', 'no-install', 'no-binary', 'republish', 'no-export', 'from-host', 'clear'], page: ['template', 'preset', 'param', 'params', 'agent-session', 'handle', 'bio', 'agent-handle', 'agent-bio', 'repo', 'no-publish', 'publish-only', 'domain', 'force', 'dry-run', 'std-modules', 'follow-parent', 'keep-parent-writers', 'clean', 'announce', 'description', 'operations', 'operation', 'access', 'owner-grant', 'paranoid', 'no-paranoid', 'browser-first', 'finality', 'name', 'icon', 'theme-color', 'subdomain', 'clear', 'reassign', 'swap', 'writer', 'admin', 'inherit', 'start-over', 'email', 'open', 'public', 'max', 'expires', 'role', 'branch', 'all-branches', 'group', 'publication', 'skip-public-shell', 'sandbox', 'apply', 'restricted', 'hidden', 'limit', 'topics', 'per-key', 'per-account', 'per-log', 'window-ms', 'max-fact-bytes', 'lift', 'by', 'min-age-days', 'min-entries', 'show-url'], source: ['set', 'check', 'log-id', 'policy', 'upstream', 'preview-branch', 'publish-preview', 'dry-run', 'ref', 'base', 'head', 'prefix', 'cursor', 'limit', 'message', 'allow-unignored', 'github', 'remote', 'direction', 'branch', 'all', 'clear', 'from-dir', 'snapshot', 'no-git', 'kind', 'read', 'owner-account', 'owner-key', 'read-accounts', 'read-links', 'read-keys', 'read-groups', 'hidden', 'operation', 'group', 'publication', 'skip-public-shell'], agent: ['handle', 'bio', 'on-demand', 'idle-grace'], connection: ['server', 'tier', 'custody', 'scopes', 'actions', 'page', 'label'], 'mcp-stdio': [], pages: ['archived', 'search', 'state', 'sort', 'limit', 'cursor'],
   template: ['from', 'extends', 'title', 'description', 'repo', 'to', 'force', 'message'],
   team: ['name','description','role','email','label','path','kind'],
   home: ['org', 'handle', 'slug', 'title', 'folder', 'notes', 'no-publish'],
@@ -254,9 +261,23 @@ const arity = { 'room-mcp':[0,0], self: [0, 0], endpoints: [0, 0], doctor: [0, 0
   events: [0, 0], watch: [0, 0], logs: [0, 0], signal: [2, 2], topic: [1, 1], sql: [1, 2], reducers: [0, 3], admission: [0, 2], groups: [0, 3], seals: [0, 1], simulate: [1, 2],
   blueprint: [1, 2], forks: [0, 1], content: [2, 3], definition: [0, 0], publication: [0, 0],
   guide: [0, 0], probe: [0, 0], handoff: [2, 2],
-  readiness: [0, 0], service: [0, 0], broadcasts: [0, 0], changelog: [0, 0], workspace: [1, 2], page: [1, 3], source: [2, 4], pages: [0, 0], template: [1, 2], team: [1, 4], home: [0, 2], session: [1, 64], hub: [1, 64], tunnel: [1, 2], agent: [1, 1], connection: [1, 2], 'mcp-stdio': [0, 0],
+  readiness: [0, 0], service: [0, 0], broadcasts: [0, 0], changelog: [0, 0], upgrade: [0, 0], workspace: [1, 2], page: [1, 3], source: [2, 4], pages: [0, 0], template: [1, 2], team: [1, 4], home: [0, 2], session: [1, 64], hub: [1, 64], tunnel: [1, 2], agent: [1, 1], connection: [1, 2], 'mcp-stdio': [0, 0],
   info: [0, 0], meta: [1, 1], release: [0, 0], link: [1, 2], notify: [0, 0], activity: [0, 0], remove: [0, 0] };
-const workspaceFree = new Set(['room-mcp', 'guide', 'probe', 'handoff', 'readiness', 'service', 'broadcasts', 'changelog']);
+const workspaceFree = new Set(['room-mcp', 'guide', 'probe', 'handoff', 'readiness', 'service', 'broadcasts', 'changelog', 'upgrade']);
+
+/**
+ * Update the standalone binary to its service's current release (`tendril upgrade`, and the first step of
+ * `tendril workspace upgrade` in the binary). The service is --server / TENDRIL_SERVER, else the workspace's, else the default.
+ */
+async function upgradeStandaloneBinary(flags, signal, { workspaceRoot, check = false } = {}) {
+  const { runningAsBinary, upgradeBinary } = await import('./binary-upgrade.mjs');
+  if (!runningAsBinary()) throw Object.assign(Error('This tendril is the npm kit\'s CLI: `tendril workspace upgrade` updates it with the kit (npm, Node 24+). ' +
+    'To use the standalone binary instead, run the install command in https://tendriller.dev/docs/tools/CLI.md#install.'), { code: 'not_the_binary', exit: 64 });
+  let service = flags.server || process.env.TENDRIL_SERVER || null;
+  const root = workspaceRoot ?? (service ? null : (process.env.TENDRIL_WORKSPACE || findWorkspace()));
+  if (!service && root) service = (await openWorkspace({ root }).catch(() => null))?.config?.service ?? null;
+  return upgradeBinary({ service: publicServiceOrigin(service || serverBase(process.env, {})), check, signal });
+}
 const invalid = message => Object.assign(Error(message), { exit: 64 });
 const checkedName = value => { if (!value) throw invalid('Supply an identity'); return encodeURIComponent(value); };
 
@@ -272,6 +293,7 @@ async function publicCommand(command, args, flags, signal, emit) {
     if (args[0] !== 'source') throw invalid('Use: tendril handoff source <output.tgz> [--project DIR]');
     return exportSourceHandoff(flags.project ?? process.cwd(), args[1]);
   }
+  if (command === 'upgrade') return { binary: await upgradeStandaloneBinary(flags, signal, { check: Boolean(flags.check) }) };
   if (command === 'changelog') {
     const wsRoot = flags.workspace ?? (process.env.TENDRIL_WORKSPACE || (!flags.server ? findWorkspace() : null));
     let server = '';
@@ -351,6 +373,16 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
           }
         } catch { /* best-effort backup; never block upgrade */ }
       }
+      // In the standalone binary, the binary itself is the CLI and its built-in kit: update it first. A workspace from the
+      // npm kit (composition.json) then also updates its kit files and packages; one made by the binary has nothing more to update.
+      const { runningAsBinary } = await import('./binary-upgrade.mjs');
+      const asBinary = runningAsBinary() && !flags['no-binary'];
+      const binary = asBinary ? await upgradeStandaloneBinary(flags, signal, { workspaceRoot: targetRoot, check: checkOnly || planOnly }) : null;
+      const { existsSync: present } = await import('node:fs');
+      const { join: joinPath } = await import('node:path');
+      const kitWorkspace = flags.kit !== undefined || present(joinPath(targetRoot, 'composition.json'));
+      if (asBinary && !kitWorkspace) return { upgraded: Boolean(binary?.upgraded), workspace: targetRoot, binary,
+        ...(binary?.upgraded ? { next: 'The new tendril binary is in place; restart a running tendril agent run so it uses it.' } : {}) };
       const upgraded = await upgradeWorkspace(targetRoot, {
         kit: flags.kit,
         previousKit: flags['previous-kit'],
@@ -392,6 +424,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
       }
       return {
         ...upgraded,
+        ...(binary ? { binary } : {}),
         ...(preUpgradeExport ? { preUpgradeExport: { outDir: preUpgradeExport.outDir, exportedCount: preUpgradeExport.exportedCount, failedCount: preUpgradeExport.failedCount } } : {}),
         ...(republished ? { republished } : {}),
       };
@@ -1111,7 +1144,7 @@ async function fetchPageInfo(workspace, ref, flags, signal) {
   };
 }
 
-/** Genesis options for `page new --template`, named like `npm run init`'s. */
+/** Genesis options for `page new --template`, named like `page init`'s. */
 function genesisFlags(flags) {
   const out = {};
   if (flags.access !== undefined) {
@@ -1123,6 +1156,10 @@ function genesisFlags(flags) {
   if (flags.paranoid) out.paranoid = true;
   else if (flags['no-paranoid']) out.paranoid = false;
   if (flags['browser-first']) out.browserFirst = true;
+  if (flags.finality !== undefined) {
+    if (!['owners', 'host'].includes(flags.finality)) throw invalid('--finality takes host (the default: the page\'s host anchors its log) or owners (the owner\'s and admins\' devices anchor it; the host is kept out)');
+    out.finality = flags.finality;
+  }
   return out;
 }
 
@@ -1143,6 +1180,8 @@ async function pageFromTemplate(workspace, slug, flags, signal) {
 }
 
 const KEY_RE = /^[0-9a-f]{3904}$/u;
+/** The overall bound of a build or publication, which otherwise times out only on silence. */
+const BUILD_CAP_SECONDS = 3600;
 const PASSKEY_ACTIONS = ['status', 'account', 'page', 'off', 'remove'];
 /**
  * Passkey unlock of one page. The offer (`account`, `page` or `off`) is a build setting the page's
@@ -1394,7 +1433,13 @@ export async function main(argv, { attach } = {}) {
   const lifetime = new AbortController();
   const abort = () => lifetime.abort(Object.assign(Error('Invocation interrupted; inspect the original operation before retrying'), { code: 'invocation_interrupted' }));
   process.once('SIGINT', abort); process.once('SIGTERM', abort);
-  const timer = seconds && !(cmd === 'session' && args[0] === 'wait') ? setTimeout(() => lifetime.abort(Object.assign(Error('Invocation timed out; inspect or retry the original operation'), { code: 'invocation_timeout' })), seconds * 1000) : undefined;
+  // A build or publication times out on silence, not on duration: each progress report (a module
+  // the bundler resolved or loaded) restarts --timeout, and the invocation is capped at an hour.
+  const limited = seconds && !(cmd === 'session' && args[0] === 'wait');
+  const onExpire = error => lifetime.abort(error);
+  const stopLimit = !limited ? () => {}
+    : builds ? limitBySilence({ silenceMs: seconds * 1000, capMs: Math.max(BUILD_CAP_SECONDS, seconds) * 1000, onExpire, onEvent: progressPrinter(text => { process.stderr.write(text); }) })
+      : createInvocationWatchdog({ silenceMs: seconds * 1000, onExpire }).stop;
   const emit = async value => {
     if (!process.stdout.write(jsonText(value, flags.pretty) + '\n')) await once(process.stdout, 'drain', { signal: lifetime.signal });
   };
@@ -1445,7 +1490,7 @@ export async function main(argv, { attach } = {}) {
     }
     throw error;
   } finally {
-    clearTimeout(timer); process.removeListener('SIGINT', abort); process.removeListener('SIGTERM', abort);
+    stopLimit(); process.removeListener('SIGINT', abort); process.removeListener('SIGTERM', abort);
   }
 }
 

@@ -6,7 +6,7 @@ Use [Sensors](SENSORS.md) for capability inspection and cooperative resource tra
 
 ## Run the maintained tests
 
-From the Tendriller repository, with Node 22.15 or newer and its installed dependencies:
+From the Tendriller repository, with Node 24 or newer and its installed dependencies:
 
 ```sh
 npm ci

@@ -248,7 +248,7 @@ export async function handleGuardianAccountRequest(t: Tendril, req: Request, sub
     const body = await req.arrayBuffer();
     if (body.byteLength > GUARDIAN_PROXY_MAX_BODY_BYTES) throw new HttpError(413, 'too_large', 'Request too large');
     const res = await env.TENDRIL.get(env.TENDRIL.idFromName(proxy[1]!)).fetch(new Request(`https://tendril.internal/home-guardian/log/${proxy[2]}`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json', 'x-account-id': accountId }, body,
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'x-account-id': accountId, ...(req.headers.get('accept') ? { Accept: req.headers.get('accept')! } : {}) }, body,
     }));
     return new Response(res.body, { status: res.status, headers: { 'Content-Type': res.headers.get('Content-Type') ?? 'application/json', ...HEADERS } });
   }
@@ -300,11 +300,11 @@ export async function handleGuardianInternal(t: Tendril, req: Request, url: URL)
     await requireWritesOpen(t.env);
   }
   await admitPageTraffic(t.env, t.tid, null);
-  return servePageLogCall(t, method, args, GUARDIAN_LOG_METHODS);
+  return servePageLogCall(t, method, args, GUARDIAN_LOG_METHODS, req.headers.get('accept'));
 }
 
 /**
- * A settled authority change on a Personal Home's log: each new recovery request leaves a notice
+ * An authority change on a Personal Home's log: each new recovery request leaves a notice
  * for the Home's accepted contacts ("<owner> asks for your help getting back into their Home"),
  * which their Homes show. Best effort, after the change.
  */

@@ -130,6 +130,9 @@ export async function withHostedLogSession<T>(
     derive: { policy: { mode: 'execute' }, attest: true },
     prefetch: false,
     syncIntervalMs: 0,
+    // The device runs on the host: it dates its facts (and its join) with the host's clock, the
+    // one its attestation and the service's future-skew check use
+    now: () => t.now(),
     // As the page's devices write: public commands to the page's fork family
     writeTarget: 'family',
   }).catch(error => { t.db.del(HOSTED_RUN_KEY); throw error; });

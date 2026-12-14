@@ -3,7 +3,9 @@ import { initializePageData } from '@tendriller/kit/helpers/page-data';
 import { importWasmOs, provisionDeclarativeSandbox } from '@tendriller/kit/helpers/wasm-os-setup';
 import { STARTER_BUILD_APPS } from '@tendriller/kit/helpers/wasm-builder';
 import { openNativePage } from '@tendriller/kit/native-page';
+import { osSettlement } from '@tendriller/kit/helpers/os-settlement';
 import { definition, imports, topics } from './domain.mjs';
+import { guestsOf, setGuestDeciders } from '@tendriller/core/log-admission';
 import { REPORT_PATH, REPORT_SCRIPT } from './desktop-scenes.mjs';
 import { EXPLORE_NOTEBOOK_PATH, EXPLORE_NOTEBOOK_TEXT } from './notebook-seed.mjs';
 
@@ -99,7 +101,7 @@ export async function initializePage(context, { groups = null, browserFirst = fa
 }
 
 async function setUpDesktop(context) {
-  const owner = await openNativePage(context, { definition, imports, topics, derive: 'submitters' });
+  const owner = await openNativePage(context, { definition, imports, topics, derive: 'submitters', settlement: osSettlement });
   try {
     const app = owner.app;
     const { registeredApps } = await provisionDeclarativeSandbox(app, DESKTOP_SANDBOX, {
@@ -110,10 +112,10 @@ async function setUpDesktop(context) {
     const mail = bindings.has('mail') ? null : 'mail';
     const sudo = bindings.has('sudo') ? null : 'sudo';
     if (mail || sudo) await bindOsServices(app, { name: 'desktop', mail, sudo, ...DESKTOP_SUDO });
-    const guestWho = app.guestWrites?.()?.who ?? null;
-    if ((guestWho === 'anyone' || guestWho === 'signed-in') && typeof app.setDerivationDeciders === 'function') {
-      await app.setDerivationDeciders({ roles: ['writer'], guests: guestWho });
-    }
+    // Guests of a page that takes guest writes decide derivations too (their runs count for
+    // trusting readers): the owner opts them in
+    const guestWho = guestsOf(app)?.who ?? null;
+    if (guestWho !== null) await setGuestDeciders(app, guestWho);
     // The notebook kernel (`python3 -u -m chronolog_kernel`) runs on the OS's CPython process
     // program: the same descriptor, packages and per-input budget as `python` in a terminal.
     const python = bindings.get('os/desktop')?.config?.jobs?.python3;

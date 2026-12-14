@@ -31,10 +31,9 @@ it('counts SQLite writes including metadata and enforces the write burst with Re
   expect((await req(h.page_url+'_tendril/info')).headers.get('Server-Timing')).toMatch(/do-ops;desc="r=\d+,w=\d+"/);
 });
 
-it('serializes competing creations in D1, without using the Admission namespace', async () => {
+it('serializes competing creations in D1', async () => {
   await env.ACCOUNTS.prepare('DELETE FROM anonymous_creations').run();
-  const admission = noWake();
-  const e = { ...env, ADMISSION:admission, PUBLIC_UNCLAIMED_CAP:'1', PUBLIC_CREATIONS_PER_HOUR:'2' } as unknown as Env;
+  const e = { ...env, PUBLIC_UNCLAIMED_CAP:'1', PUBLIC_CREATIONS_PER_HOUR:'2' } as unknown as Env;
   const ids = ['aaaaaaaaaaaa','bbbbbbbbbbbb'];
   const replies = await Promise.all(ids.map(id => reserveAnonymousCreation(e,id)));
   expect(replies.map(r => r.status).sort()).toEqual([200,503]);
@@ -49,7 +48,6 @@ it('serializes competing creations in D1, without using the Admission namespace'
   await env.ACCOUNTS.prepare('INSERT INTO anonymous_creations(id,ts,released) VALUES(?,0,1)').bind('dddddddddddd').run();
   await reserveAnonymousCreation(e,first);
   expect(await (await statusAnonymousCreation(e,'dddddddddddd')).json()).toEqual({state:'absent'});
-  expect(admission.get).not.toHaveBeenCalled();
 });
 
 it('flushes daily account and global deltas and rejects the next over-quota request before opening a page stub', async () => {

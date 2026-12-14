@@ -277,7 +277,7 @@ checkpoint (`broadcasts.json`) so an agent with multiple pages receives one noti
 Broadcasts use the same active-turn steering and idle queue/resume route, preserve
 `interrupted` conversation stops, report `resume-unconfirmed` / unavailable wake
 explicitly, and never auto-acknowledge (`broadcastAcknowledged: false`). The injected notice names the
-broadcast id and points the conversation at `npx tendril broadcasts`, whose default
+broadcast id and points the conversation at `tendril broadcasts`, whose default
 `active` list shows every verified, unacknowledged, unexpired notice with its full signed
 text, no matter which process (agent program, bridge or `tendril status`) fetched it first.
 Only `tendril broadcasts --ack ID` acknowledges.
@@ -584,7 +584,7 @@ do) can wait for the page owner without a routine, a token or a push route:
 2. The client polls `tasks/get` (Tendriller asks every 5 seconds; a cloud
    client may slow to every 30 seconds on an older task, for up to 7 days).
    Each poll checks the page log lazily: the page reads only who signed the
-   entries settled after the task's cursor (each envelope's author key, mapped
+   entries after the task's cursor (each envelope's author key, mapped
    to an account through the log's authority registers) and decrypts nothing.
 3. When the owner or any invited human member writes, the task completes and
    the idle session wakes with a result naming `applicationId`, the page, and

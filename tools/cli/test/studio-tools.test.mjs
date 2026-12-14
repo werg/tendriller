@@ -165,7 +165,7 @@ test('studioTools reads, lists, and writes against a real chronolog/vfs reducer'
   const creator = createLogIdentity({ accountId: 'studio-real-vfs' });
   const genesis = await createLog(host, {
     creator,
-    domains: [{ domain: 'os', label: 'public', isDefaultDomain: true, topics: ['vfs'], order: 'arrival' }],
+    domains: [{ domain: 'os', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['vfs'] }],
   });
   const app = await LogApplicationSession.open({
     genesis,

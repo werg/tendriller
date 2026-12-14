@@ -4,10 +4,10 @@ import type { FamilyPlace } from './log-forks.mjs';
 /** A public page's log, read without joining and verified as a signed-out visitor's session verifies it. */
 export interface PublicLogReader {
   readonly logId: string;
-  readonly genesis: { readonly logId: string; readonly domains: readonly { readonly domain: string; readonly label: string }[] };
-  /** The read-only session: `app.topic`, `app.session.settledCommands`, … */
+  readonly genesis: { readonly logId: string; readonly domains: readonly { readonly domain: string; readonly privacy: { readonly content: 'public' | { readonly group: string } } }[] };
+  /** The read-only session: `app.topic`, `app.session.finalCommands`, … */
   readonly app: LogApplicationSession;
-  /** Verify what came since; resolves once the reader holds the host's latest watermark. */
+  /** Verify what came since; resolves once the reader holds what the host served. */
   sync(): Promise<void>;
   /** The log's settled commands for its fork family after `after`, as signed (`app.fetchFamilyFacts`: reaches before the reader's checkpoint). */
   familyFacts(after?: FamilyPlace, limit?: number): Promise<{ readonly facts: readonly { readonly domain: string; readonly factId: string; readonly fact: unknown }[]; readonly next: FamilyPlace }>;

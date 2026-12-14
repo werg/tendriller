@@ -99,6 +99,19 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: source/package-lock.json
+      # The image tarballs the branch installs from test/artifacts/external/ (not in git), through
+      # the branch's own fetch script (a branch from before it has nothing to fetch)
+      - uses: actions/cache@v4
+        if: steps.before_build.outputs.current == 'true' && hashFiles('source/test/artifacts/external.json') != ''
+        with:
+          path: ${{ runner.temp }}/tendriller-artifacts
+          key: tendriller-artifacts-v1-${{ hashFiles('source/test/artifacts/external.json') }}
+      - name: Fetch branch artifacts
+        if: steps.before_build.outputs.current == 'true' && hashFiles('source/test/artifacts/external.json') != ''
+        working-directory: source
+        env:
+          TENDRILLER_ARTIFACT_CACHE: ${{ runner.temp }}/tendriller-artifacts
+        run: node scripts/fetch-artifacts.mjs
       - name: Install branch dependencies
         if: steps.before_build.outputs.current == 'true'
         working-directory: source

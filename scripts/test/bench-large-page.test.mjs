@@ -2,18 +2,28 @@
 // requested shape, and every edit or delete aimed at a live note.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { backgroundAfterFirstData, largeFlagName, largeOptionsFromFlags, noteIdOf, noteText, planLargePage } from '../bench/large-page.mjs';
+import { backgroundAfterFirstData, largeFlagName, largeOptionsFromFlags, noteIdOf, noteText, opInputs, planLargePage } from '../bench/large-page.mjs';
 
-test('the full-size plan: 5,000 ops, ~5 MiB alive, records of 50-200 KB', () => {
+test('the full-size plan: 5,000 ops, ~5 MiB alive, every note within the notes app\'s 2,000-character limit', () => {
   const plan = planLargePage();
   const ops = plan.steps.flatMap(step => step.ops);
   assert.ok(plan.steps.every(step => step.kind === 'ops'));
   assert.equal(ops.length, 5000);
   assert.equal(plan.totals.ops, 5000);
   assert.equal(ops.filter(op => op.action === 'deleteNote').length, 50);
-  assert.deepEqual(plan.totals.largeRecordSizes, [51_200, 102_400, 153_600, 204_800]);
+  assert.deepEqual(plan.totals.largeRecordSizes, []);
   assert.ok(Math.abs(plan.totals.finalTextBytes - 5 * 1024 * 1024) < 0.1 * 5 * 1024 * 1024, `alive text ${plan.totals.finalTextBytes}`);
-  assert.equal(plan.expectedNotes, 3000 - 50 + 4);
+  assert.equal(Math.max(...ops.filter(op => op.bytes).map(op => op.bytes)), 2000);
+  assert.ok(opInputs(plan, ops).every(input => input.command === 'deleteNote' || input.arguments.text.length <= 2000));
+  assert.equal(plan.expectedNotes, 3000 - 50);
+});
+
+test('the reduced plan the bench runs (2,000 ops, 2 MiB) fits the limit; records or state it cannot hold are refused', () => {
+  const plan = planLargePage({ ops: 2000, stateBytes: 2 * 1024 * 1024 });
+  assert.ok(plan.steps.flatMap(step => step.ops).every(op => op.bytes === undefined || op.bytes <= 2000));
+  assert.ok(Math.abs(plan.totals.finalTextBytes - 2 * 1024 * 1024) < 0.1 * 2 * 1024 * 1024, `alive text ${plan.totals.finalTextBytes}`);
+  assert.throws(() => planLargePage({ largeRecords: 2, largeRecordBytes: [50 * 1024, 200 * 1024] }), /above maxNoteBytes/);
+  assert.throws(() => planLargePage({ ops: 100, stateBytes: 5 * 1024 * 1024 }), /cannot hold/);
 });
 
 test('every edit and delete targets a note created earlier and still alive', () => {
@@ -29,8 +39,8 @@ test('every edit and delete targets a note created earlier and still alive', () 
 });
 
 test('plans, ids and text are deterministic per seed', () => {
-  assert.deepEqual(planLargePage({ ops: 200, seed: 9 }), planLargePage({ ops: 200, seed: 9 }));
-  assert.notDeepEqual(planLargePage({ ops: 200, seed: 1 }).steps, planLargePage({ ops: 200, seed: 2 }).steps);
+  assert.deepEqual(planLargePage({ ops: 200, stateBytes: 200_000, seed: 9 }), planLargePage({ ops: 200, stateBytes: 200_000, seed: 9 }));
+  assert.notDeepEqual(planLargePage({ ops: 200, stateBytes: 200_000, seed: 1 }).steps, planLargePage({ ops: 200, stateBytes: 200_000, seed: 2 }).steps);
   assert.match(noteIdOf(1, 7), /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-a[0-9a-f]{3}-[0-9a-f]{12}$/);
   assert.notEqual(noteIdOf(1, 7), noteIdOf(1, 8));
   assert.equal(noteText(1, 7, 2, 5000).length, 5000);

@@ -69,6 +69,22 @@ export function mountFinality(container, state = 'unknown', { reason } = {}) {
   return Object.freeze({ element: mark, update, remove: () => mark.remove() });
 }
 
+/**
+ * Confirm one transaction that everyone must agree on before something irreversible happens (a
+ * payment handed to an outside system, a unique name claim, an announced result). Not for saves,
+ * edits or anything a page shows: those read `op.materialized()` and never wait for finality.
+ *
+ * `onPending(local)` gets the local outcome at once, to show as pending; the promise resolves
+ * with the final outcome once the page log's signer has anchored the write (minutes, by default),
+ * or rejects on `signal`. `final.outcome` may differ from the local one: an earlier claim won.
+ */
+export async function confirmTransaction(op, { onPending, signal } = {}) {
+  const local = await op.materialized();
+  onPending?.(local);
+  const final = await op.finalized({ signal });
+  return { local, final, confirmed: final.outcome === 'accepted' };
+}
+
 /** List unresolved assumption/precondition conflicts recorded in a `chronolog/sql` topic. */
 export async function listUnresolvedConflicts(session, sqlTopic = 'db') {
   const res = await session.query(sqlTopic, { query: 'conflicts', arguments: { unresolvedOnly: true } });

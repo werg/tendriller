@@ -8,6 +8,7 @@ import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import {
   LogApplicationSession, MemoryBytesStore, QuickJsSandbox, connectLogService, createLog, createLogIdentity,
 } from '@chronolog/peer-session/log-service';
+import { createAuthorityFact } from '@chronolog/peer-session';
 import { servedVersion } from '../src/files';
 import { sha256Hex } from '../src/ids';
 import { create, inDO, req, type Handle } from './helpers';
@@ -34,7 +35,12 @@ async function pageWithLog() {
     await app.publishRelease({ branch, treeRoot: `cas:sha256-${hash}`, entry: 'index.html',
       files: { 'index.html': { hash, size: bytes.byteLength, type: 'text/html' } } });
   };
-  return { h, app, publish };
+  /** Settle `assertions` on the log as the owner. */
+  const settle = async (assertions: Parameters<typeof createAuthorityFact>[0]['assertions']) => {
+    expect(await host.submitAuthorityFact(genesis.logId, createAuthorityFact({ logId: genesis.logId, author: owner, authorTimeMs: Date.now(), assertions }))).toMatchObject({ ok: true });
+    await app.sync();
+  };
+  return { h, app, publish, settle };
 }
 
 /** A signed-in guest account on the page, through a guest link it redeemed. */
@@ -147,6 +153,52 @@ describe('published branches from the page log', () => {
       const ownerRoot = await req(h.page_url);
       expect(ownerRoot.status).toBe(200);
       expect(await ownerRoot.text()).toContain('Owner Only');
+    } finally { await app.close(); }
+  });
+
+  it('serves a branch restricted to an organization group to the devices whose join attestation named it', async () => {
+    const { h, app, publish, settle } = await pageWithLog();
+    try {
+      await publish('main', '<!doctype html><title>Main</title><body>Main View</body>');
+      await publish('core', '<!doctype html><title>Core</title><body>Core Team</body>');
+      // Signed-in devices join as readers; the host attests each device's verified organization groups
+      await app.setOpenRole('reader');
+      const now = Date.now();
+      /** A signed-in guest whose device joined the log, holding `groups` verified when it joined. */
+      const joined = async (email: string, groups: string[]) => {
+        const g = await guest(h, email);
+        await env.ACCOUNTS.prepare("INSERT INTO identities (provider, subject, account_id, login, email, created_at) VALUES ('google', ?, ?, ?, ?, ?)").bind(g.account, g.account, email, email, now).run();
+        for (const group of groups) await env.ACCOUNTS.prepare(`INSERT INTO identity_groups (provider, subject, account_id, group_id, display_name, verified_at, expires_at)
+          VALUES ('google', ?, ?, ?, 'Acme', ?, ?)`).bind(g.account, g.account, group, now, now + 86_400_000).run();
+        const fetchAs = (input: RequestInfo | URL, init: RequestInit = {}) => req(String(input), { ...init, headers: { ...(init.headers as Record<string, string> ?? {}), ...g.headers }, anonymous: true });
+        const host = connectLogService(`${g.url}_tendril/log`, { fetch: fetchAs, signals: false });
+        const device = createLogIdentity({ accountId: g.account });
+        const session = await LogApplicationSession.open({ genesis: app.genesis, identity: device, host, store: new MemoryBytesStore(), syncIntervalMs: 0,
+          sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }) });
+        const attested = await fetchAs(`${g.url}_tendril/log/attest`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deviceHex: device.publicKeyHex }) });
+        expect(attested.status, await attested.clone().text()).toBe(200);
+        await session.join({ accountId: g.account, attestation: await attested.json() as never });
+        await session.close();
+        return { ...g, device };
+      };
+      const mia = await joined('mia@acme.test', ['google-domain:acme.com']);
+      const nora = await joined('nora@other.test', ['google-domain:other.com']);
+      const ada = await joined('ada@other.test', []);
+      await app.sync();
+      await settle([{ relation: 'grant', subject: `acct:${ada.account}`, role: 'admin', target: 'page' }]);
+      await app.setBranchPolicy('core', { kind: 'shared', read: { mode: 'restricted', groups: ['google-domain:acme.com'] } });
+
+      // A member of the group reads the branch; another group's member is refused; an administrator reads every branch
+      const core = await mia.get('~core/');
+      expect(core.status).toBe(200);
+      expect(await core.text()).toContain('Core Team');
+      expect((await nora.get('~core/')).status).toBe(403);
+      expect((await ada.get('~core/')).status).toBe(200);
+      expect((await req(`${h.page_url}~core/`)).status).toBe(200);
+
+      // Removed from the log, the group member's device no longer carries its attested groups
+      await app.removeMember(mia.device.publicKeyHex);
+      expect((await mia.get('~core/')).status).toBe(403);
     } finally { await app.close(); }
   });
 });

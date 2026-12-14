@@ -9,23 +9,22 @@ changed since its last checkpoint, not to its age.
 
 ## What a checkpoint is
 
-A `NotaryCheckpointClaim` signs the state root of a `chronolog-notary-checkpoint/v1` bundle (`LogSession.exportCheckpoint`). Neither the claim nor the bundle names a statement or height. The bundle records:
-- a domain's fold state at the settled time cut `throughMs`;
-- the matching authority cut `authorityThroughMs`;
-- in an authored domain, `lastAuthorKey`, the greatest `(authorTime, factId)` folded (when nonempty);
+A `LogCheckpointClaim` signs the state root of a `chronolog-log-checkpoint/v2` bundle (`LogSession.exportCheckpoint`). The bundle records:
+- a domain's final fold through its final cut `throughMs`, an author time sealed by the log's anchor statements (see [time and finality](TIME_AND_FINALITY.md));
+- the number of facts the fold applied;
 - referenced content such as SQLite pages. Large immutable public nodes may be fetched lazily from CAS.
 
 The bundle is stored as content on the page log. On a private domain it is encrypted under the
 domain's key group, so only members can open it. The claim is signed by the device that published
-it. Owner and admin devices publish checkpoints as facts settle: a domain gets a new checkpoint
-once 256 facts have settled past its last one (`checkpoints.publishEvery`), subject to the page opener’s minimum interval (five minutes by default). The Node page agent sets a shorter interval of 64. As an admin device it can publish even when no person’s device is online. After an encrypted publication on an ordinary private log, the CLI also checks for domains at least 64 settled entries past their checkpoint. An unavailable checkpoint does not invalidate a successful publication.
+it. Owner and admin devices publish checkpoints as facts become final: a domain gets a new checkpoint
+once 256 facts have become final past its last one (`checkpoints.publishEvery`), subject to the page opener’s minimum interval (five minutes by default). The Node page agent sets a shorter interval of 64. As an admin device it can publish even when no person’s device is online. After an encrypted publication on an ordinary private log, the CLI also checks for domains at least 64 final entries past their checkpoint. An unavailable checkpoint does not invalidate a successful publication.
 
 ## What a reader checks
 
 `installCheckpoints` accepts a checkpoint only if all of these hold:
-- the signed claim names this log and domain, the state root and the bundle's exact time cuts and `lastAuthorKey`;
-- the data and authority cuts match, and the authority cut is not ahead of the verified authority watermark;
-- the claimer is an owner or admin in those registers;
+- the signed claim names this log and domain, the state root and the bundle's exact cut;
+- the cut is inside the authority's final prefix as this reader's own anchor statements show, so no later authority fact can change who could sign it;
+- the claimer is an owner or admin in the final authority at that cut;
 - the bundle hashes to the root the claim signs, and carries every content node it names.
 
 If any check fails, the reader replays that domain from the genesis instead. `checkpointNotes`
@@ -45,15 +44,15 @@ On a Paranoid page (`approval_scope: 'every'`), no checkpoints are used:
 
 Every reader of a Paranoid page replays the history it can read.
 
-## When the tail sorts before the checkpoint
+## Nothing sorts before the checkpoint
 
-`throughMs` is a cut in **receipt time**, not author time. A later receipt can bring an offline edit whose `(authorTime, factId)` sorts at or before `lastAuthorKey`. Appending that edit to the saved fold would give the wrong state. The device discards that domain’s checkpoint base and cursor, pulls its history again and folds in authored order. Other domains keep their bases.
+`throughMs` is a final cut in author time. A fact dated at or before a final cut that no signer took within the window is refused as `late`, so nothing new can sort before a checkpoint's cut and the saved fold never has to be rewound.
 
 ## How much history the service keeps
 
-The Worker stores receipts and fact bodies in R2; it does not store writes as rows in the page object. The `auto` policy may prune **arrival-ordered** bodies only: a newer checkpoint must advance past the previous one, the body must be covered by the previous cut and old enough (30 days by default), and the domain must have reached its minimum entry count (default 10,000). Pruning is batched. The receipt, including its fact ID and timestamp, remains.
+The Worker stores signed facts and their bodies in R2; it does not store writes as rows in the page object. The `auto` policy may prune old bodies a checkpoint covers: a newer checkpoint must advance past the previous one, the body must be covered by the previous cut and old enough (30 days by default), and the domain must have reached its minimum entry count (default 10,000). Pruning is batched.
 
-Retention never prunes authored-domain bodies: an inversion may require replay from genesis. It also preserves authority history, family facts needed by following forks, and Paranoid history. `all` disables checkpoint-driven pruning.
+Retention preserves authority history, family facts needed by following forks, and Paranoid history. `all` disables checkpoint-driven pruning.
 
 A reader that comes back after the content it had not read was dropped gets `HISTORY_PRUNED` and
 starts that part of the page again from the newest checkpoint. Its own unsent writes are kept. A
@@ -66,4 +65,4 @@ Set it with `tendril page retention <slug> all|auto [--min-age-days N] [--min-en
 ## Reopen
 
 The device store keeps the checkpoint the device started from. A reopen folds only the facts
-stored after it unless an authored-order inversion or another invalidation requires a replay.
+stored after it unless an invalidation requires a replay.

@@ -28,5 +28,14 @@ test('onboarding identifies its canonical service and keeps every setup route on
       archive: `https://github.com/werg/tendriller/releases/download/source-unbuilt/tendriller-first-app-${CORE_RELEASE}.tgz`,
       checksums: "https://github.com/werg/tendriller/releases/download/source-unbuilt/SHA256SUMS",
     });
+    // The CLI: the standalone binary first, installed from this origin and verified against the same release SHA256SUMS.
+    const { binary, npm } = descriptor.cli;
+    assert.equal(binary.checksums, descriptor.firstApp.release.checksums);
+    assert.deepEqual(binary.install.scripts, { sh: origin + '/install.sh', ps1: origin + '/install.ps1' });
+    assert.equal(binary.install.commands.linux, `curl -fsSL ${origin}/install.sh | sh`);
+    assert.equal(binary.assets['linux-x64'], `https://github.com/werg/tendriller/releases/download/source-unbuilt/tendriller-sea-linux-x64-${CORE_RELEASE}.tgz`);
+    assert.equal(new URL(binary.guide).origin, origin);
+    assert.equal(npm.node, '>=24');
+    assert.equal(new URL(npm.guide).origin, origin);
   }
 });

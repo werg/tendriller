@@ -505,9 +505,6 @@ export function announceAgentPresence(session, {
   });
 }
 
-const consumerOf = (device, card, worker) => ({ consumerId: worker.consumerId, role: worker.role, topics: [...worker.topics],
-  state: worker.state, startedAtMs: worker.startedAtMs, ...cardFieldsOf(card), author: device });
-const cardFieldsOf = card => Object.fromEntries(Object.entries(card).filter(([key]) => key !== 'workers'));
 const lifetimeOf = (session, signal) => {
   const stop = new AbortController();
   return { stop, lifetime: AbortSignal.any([stop.signal, signal, session.signal].filter(Boolean)) };
@@ -516,53 +513,6 @@ const ended = lifetime => new Promise(resolve => {
   if (lifetime.aborted) resolve();
   else lifetime.addEventListener('abort', () => resolve(), { once: true });
 });
-
-/**
- * Observe one actual worker/topic from the page's presence; a connected peer alone is not
- * availability. `available`/`busy` while the agent's device is online with that worker listening
- * or busy, `stopped` once it stopped, `stale` once its device went offline or its presence lapsed,
- * `unknown` before it was ever seen.
- */
-export function watchAgentPresence(session, { peer, consumerId, requestTopic, onChange, signal } = {}) {
-  const presence = presenceOf(session);
-  if (!presence) throw Error('AGENT_PRESENCE_SESSION_REQUIRED');
-  if ((consumerId !== undefined && !presenceText(consumerId))
-    || (requestTopic !== undefined && !presenceText(requestTopic))) throw Error('AGENT_PRESENCE_OPTIONS_INVALID');
-  const { stop, lifetime } = lifetimeOf(session, signal);
-  let latest = null, seenAtMs = 0;
-  const matching = () => {
-    let best = null, online = false;
-    for (const agent of presenceAgents(presence.entries())) {
-      if (peer && agent.device !== peer) continue;
-      for (const worker of agent.card.workers) {
-        if (consumerId !== undefined && worker.consumerId !== consumerId) continue;
-        if (requestTopic !== undefined && !worker.topics.includes(requestTopic)) continue;
-        const rank = (agent.online ? 2 : 0) + (worker.state === 'stopped' ? 0 : 1);
-        if (!best || rank > best.rank) best = { rank, consumer: consumerOf(agent.device, agent.card, worker), issuedAtMs: agent.issuedAtMs };
-        online ||= agent.online;
-      }
-    }
-    return best && { ...best, online };
-  };
-  const snapshot = (now = Date.now()) => {
-    if (lifetime.aborted || !latest) return { status: 'unknown', consumer: latest, ageMs: null };
-    const current = matching();
-    const ageMs = Math.max(0, now - seenAtMs);
-    if (!current) return { status: latest.state === 'stopped' ? 'stopped' : 'stale', consumer: latest, ageMs };
-    if (current.consumer.state === 'stopped') return { status: 'stopped', consumer: current.consumer, ageMs };
-    if (!current.online) return { status: 'stale', consumer: current.consumer, ageMs };
-    return { status: current.consumer.state === 'busy' ? 'busy' : 'available', consumer: current.consumer, ageMs };
-  };
-  const observe = () => {
-    const current = matching();
-    if (current) { latest = current.consumer; seenAtMs = current.issuedAtMs; }
-    try { onChange?.(snapshot()); } catch { /* UI callback */ }
-  };
-  const off = presence.onChange(observe);
-  lifetime.addEventListener('abort', () => { off(); try { onChange?.(snapshot()); } catch { /* UI callback */ } }, { once: true });
-  observe();
-  return Object.freeze({ snapshot, done: ended(lifetime), close() { stop.abort(); } });
-}
 
 /**
  * Watch every agent's card on the page, from its presence. Each agent may run several workers;

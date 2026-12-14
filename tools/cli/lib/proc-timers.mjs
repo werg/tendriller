@@ -1,5 +1,8 @@
 // A host alarm is a hint. Only a local agent explicitly assigned a page,
-// topic and PID can turn it into a signed step, after a fresh settled read.
+// topic and PID can turn it into a signed step, after a fresh read of the
+// state as this device holds it. A timer never waits for finality
+// (docs/TIME_AND_FINALITY.md): the step's fence (incarnation, checkpoint,
+// consumed step) makes a step that another continuation overtook a no-op.
 import { createHash } from 'node:crypto';
 
 function selectedTimers(config, pageId) {
@@ -31,30 +34,30 @@ function timer(topic, row) {
 export function createProcessTimers({ pageId, app, request, report, signal, config = process.env.TENDRIL_PROC_TIMERS ?? '' }) {
   const topics = selectedTimers(config, pageId);
   if (!topics.size || signal?.aborted) return;
-  if (!app?.session?.queryFinal || !app.simulate || !app.submit) { report({ state: 'proc_timers_unavailable' }); return; }
+  if (!app?.query || !app.simulate || !app.submit) { report({ state: 'proc_timers_unavailable' }); return; }
 
   const lifetime = new AbortController();
   const active = AbortSignal.any([lifetime.signal, ...(signal ? [signal] : [])]);
   let scheduled, running, retry, dirty = false, wakeRequested = false;
   const refused = new Set();
+  // Steps this agent submitted: not stepped again while the same continuation still shows
+  const submitted = new Set();
 
   async function pendingTimers() {
     const items = [];
     for (const [topic, pids] of topics) {
       const domain = app.session.domainOfTopic(topic);
       if (!domain) continue;
-      const result = await app.session.queryFinal(domain, topic, { query: 'tree', arguments: {} });
-      if (result.kind !== 'final') throw new Error('proc_tree_unsettled');
-      for (const row of result.value) {
+      const tree = await app.query(topic, { query: 'tree', arguments: {} });
+      for (const row of tree ?? []) {
         if (!pids.has(row.pid)) continue;
         // Some proc-tree versions omit inboxLen from tree summaries. Only
-        // query the assigned PID locally and use the same settled checkpoint.
+        // query the assigned PID locally, for the same continuation.
         let inboxLen = row.inboxLen;
         if (inboxLen === undefined && row.pendingContinuation && ['input', 'quantum'].includes(row.waitReason)) {
-          const detail = await app.session.queryFinal(domain, topic, { query: 'get', arguments: { pid: row.pid } });
-          if (detail.kind !== 'final' || detail.value?.pendingContinuation?.stepId !== row.pendingContinuation.stepId)
-            throw new Error('proc_tree_changed');
-          inboxLen = detail.value.inbox?.length ?? 0;
+          const detail = await app.query(topic, { query: 'get', arguments: { pid: row.pid } });
+          if (detail?.pendingContinuation?.stepId !== row.pendingContinuation.stepId) throw new Error('proc_tree_changed');
+          inboxLen = detail.inbox?.length ?? 0;
         }
         const item = timer(topic, { ...row, inboxLen });
         if (item) items.push(item);
@@ -63,7 +66,8 @@ export function createProcessTimers({ pageId, app, request, report, signal, conf
     // A rejection cannot be retried with the same operation ID. Keep at
     // most one refusal per assigned PID until its continuation changes.
     for (const id of refused) if (!items.some(item => item.operationId === id)) refused.delete(id);
-    return items.filter(item => !refused.has(item.operationId));
+    for (const id of submitted) if (!items.some(item => item.operationId === id)) submitted.delete(id);
+    return items.filter(item => !refused.has(item.operationId) && !submitted.has(item.operationId));
   }
 
   async function reconcile(wake) {
@@ -71,7 +75,8 @@ export function createProcessTimers({ pageId, app, request, report, signal, conf
     let items = await pendingTimers();
     if (wake) {
       for (const { topic, args, operationId, at } of items) {
-        const authorTimeMs = app.session.serviceNowMs();
+        // The step is dated by this device's log clock: never before what it has seen in the domain
+        const authorTimeMs = app.session.nextAuthorTime(app.session.domainOfTopic(topic));
         if (at > authorTimeMs) continue;
         active.throwIfAborted();
         const updates = [{ topic, command: 'step', input: { command: 'step', arguments: args } }];
@@ -96,11 +101,12 @@ export function createProcessTimers({ pageId, app, request, report, signal, conf
         active.throwIfAborted();
         const op = await app.submit({ updates, authorTimeMs, operationId, target: 'log', attest: true });
         await app.sync();
-        const result = await op.finalized({ signal: AbortSignal.any([active, AbortSignal.timeout(30_000)]) });
+        // Folded here at its authored place; the fence makes a step that lost a race a no-op.
+        const result = await op.materialized();
         if (result.outcome !== 'accepted') {
           refused.add(operationId);
           report({ state: 'proc_timer_rejected' });
-        }
+        } else submitted.add(operationId);
       }
       items = await pendingTimers();
     }

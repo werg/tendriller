@@ -2,12 +2,13 @@
 // scripts/test-chaos.mjs): loopback-only networking, the packed host under
 // Miniflare with synthetic account sessions, the agent program process and the
 // synthetic owner claim. Nothing here is shipped; it consumes built public artifacts.
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { createHash, X509Certificate } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { readFile, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 import { createInterface } from 'node:readline';
 import { packedEngineModules } from './packed-engine-modules.mjs';
 import { createAttestationKey } from './attestation-key.mjs';
@@ -26,6 +27,16 @@ delete process.env.TENDRIL_WORKSPACE;
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
 export const DEFAULT_FIXTURE_PORT = 8790;
+/**
+ * The windows of page logs on the first-app runs' host (`startPackedHost({ pageSettlement })`). A
+ * write is final once the host's window behind it closes, so the runs that check the host settles a
+ * write wait a few windows (`FIRST_APP_SETTLE_WAIT_MS`), not the default five minutes. The window
+ * still outlasts the run's deliberately late writes (an earlier-dated note or SQL change submitted
+ * after later ones, an offline save): a write that reaches the host after its window closed is
+ * refused as late.
+ */
+export const FIRST_APP_PAGE_SETTLEMENT = Object.freeze({ slackMs: 30_000, intervalMs: 1_000 });
+export const FIRST_APP_SETTLE_WAIT_MS = 3 * FIRST_APP_PAGE_SETTLEMENT.slackMs;
 export const serviceOrigin = (port = DEFAULT_FIXTURE_PORT) => `https://service.localhost:${port}`;
 export const FIXTURE_OWNER = Object.freeze({ account: 'e2e-owner', email: 'owner@example.test', token: 'tendriller-local-e2e-session' });
 
@@ -102,6 +113,20 @@ export async function localCertificatePin(port = DEFAULT_FIXTURE_PORT) {
   });
 }
 
+/**
+ * A self-signed certificate (2 days, in `directory`) naming the fixture's service and page origins, for a client that
+ * verifies TLS as usual and trusts this one certificate as an extra root (NODE_EXTRA_CA_CERTS): the release's tendril
+ * executable, which runs no preload. Node matches no wildcard over a single label such as *.localhost, so the
+ * service name is listed itself. Pass it to `startPackedHost({ certificate })`.
+ */
+export async function fixtureCertificate(directory) {
+  const key = join(directory, 'fixture-key.pem'), cert = join(directory, 'fixture-cert.pem');
+  await promisify(execFile)('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-days', '2',
+    '-subj', '/CN=service.localhost', '-addext', 'subjectAltName=DNS:service.localhost,DNS:pages.localhost,DNS:*.pages.localhost,DNS:localhost,IP:127.0.0.1',
+    '-addext', 'basicConstraints=CA:FALSE', '-keyout', key, '-out', cert]);
+  return { key: await readFile(key, 'utf8'), cert: await readFile(cert, 'utf8'), certPath: cert };
+}
+
 /** Chromium options that trust only this loopback fixture certificate and
  * route every *.localhost page origin to the fixture port. With `frontPort` (an HTTP/2 front,
  * scripts/harness/h2-front.mjs), the browser reaches the host through that front instead; the
@@ -120,11 +145,16 @@ export function fixtureBrowserOptions({ certificatePin, port = DEFAULT_FIXTURE_P
  * are seeded. `restart()` disposes and reopens the same storage (same OAuth key).
  */
 export async function startPackedHost({ root, engine, directory, kit, port = DEFAULT_FIXTURE_PORT, seed = true,
-  // The isolated first-app qualifier supplies a bundle carrying the public authority publication
-  // decoder (same selected authority archive); the default proxy is dependency-free and gate-inert.
+  // Callers may supply their own proxy (the bench counts frames, chaos tracks sockets); the
+  // default proxy is dependency-free and gate-inert.
   proxyScript = FIRST_APP_WEBSOCKET_PROXY_WORKER,
   // Scopes the synthetic OAuth client may hold (chaos adds applications:read/write for hosted MCP).
-  oauthScopes = ['tendrils:create', 'tendrils:list'] }) {
+  oauthScopes = ['tendrils:create', 'tendrils:list'],
+  // Windows `{ slackMs, intervalMs }` for page logs created on this host (TEST_PAGE_SETTLEMENT_JSON):
+  // a run that checks the host settles a write passes them; others keep the default.
+  pageSettlement,
+  // `fixtureCertificate()` to serve instead of Miniflare's built-in one (which names only localhost).
+  certificate } = {}) {
   const SERVICE = serviceOrigin(port);
   // Use the public runtime API directly: address-printing in the dev CLI needs
   // network-interface inspection that restricted execution hosts may disallow.
@@ -149,7 +179,7 @@ export async function startPackedHost({ root, engine, directory, kit, port = DEF
   }
   const engineModules = await packedEngineModules(join(engine, 'package'));
   const options = () => ({ ...convertV4MiniflareOptions({
-    host: '127.0.0.1', port, https: true, cf: false,
+    host: '127.0.0.1', port, https: true, cf: false, ...(certificate ? { httpsKey: certificate.key, httpsCert: certificate.cert } : {}),
     workers: [
       { name: 'first-app-network', modules: true, script: proxyScript,
         compatibilityDate: workerOptions.compatibilityDate, serviceBindings: { PACKED_HOST: 'first-app-packed-host' } },
@@ -157,6 +187,7 @@ export async function startPackedHost({ root, engine, directory, kit, port = DEF
         ...engineModules,
         bindings: { ...workerOptions.bindings, PUBLIC_BASE: SERVICE, PAGE_BASE_DOMAIN: 'pages.localhost',
           OAUTH_SIGNING_JWK: JSON.stringify(oauthJwk), OAUTH_CONFIG_JSON: JSON.stringify(oauthConfiguration), HOST_ATTESTATION_KEY: attestationKey,
+          ...(pageSettlement ? { TEST_PAGE_SETTLEMENT_JSON: JSON.stringify(pageSettlement) } : {}),
           ...(kit ? { SERVICE_SOURCE_COMMIT: kit.composition.core.source, SERVICE_COMPOSITION_ID: kit.composition.id } : {}) } },
     ],
   }), resourcePersistencePath: join(directory, 'host-state'), resourceTmpPath: join(directory, 'host-tmp'),

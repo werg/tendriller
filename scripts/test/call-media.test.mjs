@@ -4,7 +4,7 @@ import { callCommands, callQueries, callSignalTopics, callImports, callBindings,
 import { createRtpAudioPublisher, createRtpAudioReceiver, encodeWavPcm16, resampleInt16 } from '../../docs/tutorial/shared/media/native-audio.mjs';
 import { followCall } from '../../docs/tutorial/shared/media/call-agent.mjs';
 import { adaptiveVideoConstraints, createMediaRoom } from '../../docs/tutorial/shared/media/call-room.mjs';
-import { presenceNetwork } from './presence-fixture.mjs';
+import { presenceNetwork, sessionOf } from './presence-fixture.mjs';
 
 /** Device `key` is in call 'main' (its `call` presence section), as a person or, with `handle`, an agent. */
 async function joinCall(net, key, call = {}, { agent } = {}) {
@@ -147,8 +147,9 @@ test('followCall attributes per-person transcripts, detects @handle addressing, 
   const connects = [], releases = [];
   let unsubscribed = 0;
   const rtc = {
-    async connect(peerId) { connects.push(peerId); },
-    release(peerId) { releases.push(peerId); },
+    // Each link is to the participant's session in the call
+    async connect(peerId, session) { assert.equal(session, sessionOf(peerId)); connects.push(peerId); },
+    release(peerId, session) { assert.equal(session, sessionOf(peerId)); releases.push(peerId); },
     onPeer(fn) { peerListeners.add(fn); return () => { unsubscribed++; peerListeners.delete(fn); }; },
   };
   const alicePort = bus.createPort(aliceKey);
@@ -195,12 +196,17 @@ test('followCall attributes per-person transcripts, detects @handle addressing, 
   const opened = [];
   const alice = {
     peerId: aliceKey,
+    peerSession: sessionOf(aliceKey),
     connectionId: 'link-1',
     transportKind: 'direct',
     signal: stop.signal,
     media: { available: true, onTrack(fn) { trackCallbacks.add(fn); return () => trackCallbacks.delete(fn); } },
     streams: { available: true, onStream: () => () => {}, open: (label, options) => { opened.push({ label, options }); return { label }; } },
   };
+  // A link to another tab of Alice's device (another session) is not the call's
+  for (const fn of peerListeners) fn({ type: 'connected', peer: { ...alice, peerSession: 'f'.repeat(32), connectionId: 'link-other-tab' } });
+  assert.equal(trackCallbacks.size, 0);
+  assert.deepEqual(call.directPeers(), []);
   for (const fn of peerListeners) fn({ type: 'connected', peer: alice });
   for (const fn of trackCallbacks) fn({ track: { kind: 'audio', onRtp: () => () => {} } });
 

@@ -9,6 +9,7 @@ import { env } from 'cloudflare:workers';
 import { inject, it } from 'vitest';
 import {
   LogSession,
+  deviceSubjectOf,
   activateForeignImport,
   createLog,
   createLogIdentity,
@@ -31,6 +32,7 @@ declare module 'vitest' {
 const HEX = (b: Uint8Array) => Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
 const LOG_KEY = 'log_service_log';
 const FOLLOWERS_KEY = 'home_delegation_followers';
+const SUBSCRIBED_KEY = 'home_delegation_subscribed';
 
 // --- Counters: every D1 statement and every Durable Object request, wherever it runs ---
 
@@ -100,6 +102,8 @@ function snapshot() {
     doRequestsTotal: [...counts.doRequests.values()].reduce((a, b) => a + b, 0),
     signatures: perf['mldsa65.sign'] ?? 0,
     verifications: perf['mldsa65.verify'] ?? 0,
+    // By what was signed (Chronolog's purpose tags), and verifications its memo answered
+    signed: Object.fromEntries(Object.entries(perf).filter(([k]) => /^mldsa65\.(sign|verify|memo):[^.]*$/u.test(k)).sort()),
   };
 }
 function reset() { counts.d1 = 0; counts.d1Sql.clear(); counts.doRequests.clear(); resetPerfCounters(); }
@@ -148,18 +152,42 @@ const serviceCalls = (id: string) => inDO(id, () => {
   return out;
 });
 
+/**
+ * Finish an object's deferred setup writes before a measurement: its page summary (setup that runs
+ * inside the object skips the request path that syncs it) and its debounced DO-usage row, so neither
+ * lands in a later operation's count by timing (a 15 s timer, or the object's next request).
+ */
+const settle = (id: string) => inDO(id, async t => {
+  await (t as unknown as { syncSummaryChange(): Promise<void> }).syncSummaryChange();
+  await (await import('../../src/do-quotas')).flushDoUsageNow(t);
+});
+/**
+ * Hold what would split an operation's count by timing: objects' DO-usage rows (written at its end,
+ * not by their 15 s timer, nor early by size in whichever order concurrent work lands) and Home's
+ * first retry of a page whose push was lost (the durable phase's), however long it runs on a slow
+ * machine...
+ */
+const holdTimers = (id: string, hold: boolean) => inDO(id, async () => {
+  const { doUsageDebounce } = await import('../../src/do-quotas');
+  Object.assign(doUsageDebounce, hold
+    ? { ms: 3_600_000, requests: Infinity, rowsRead: Infinity, rowsWritten: Infinity }
+    : { ms: 15_000, requests: 25, rowsRead: 1000, rowsWritten: 100 });
+  (await import('../../src/home-delegation')).followerRetry.ms = hold ? 3_600_000 : 15_000;
+});
+/** ...then write the usage rows, so each object's one row counts in it. */
+const flushUsage = (ids: readonly string[]) => Promise.all(ids.map(id => inDO(id, async t => (await import('../../src/do-quotas')).flushDoUsageNow(t))));
+
 /** A private page log made on the page's own service, as its owner's device would (no HTTP round trips). */
 async function ownPrivateLog(t: Tendril, owner: LogPrincipalIdentity) {
   const { logServiceHost } = await import('../../src/log-service');
   const service = logServiceHost(t).service;
   const group = HEX(crypto.getRandomValues(new Uint8Array(32)));
   const key = generateEpochKey();
-  const sequencer = (await service.info()) as { notaryPublicKeyHex?: string };
+  const { issuerPublicKeyHex } = await service.info();
   const genesis = await createLog(service, {
     creator: owner,
-    watermarkLagMs: 0,
-    domains: [{ domain: 'page', label: group, isDefaultDomain: true, topics: ['notes'], order: 'arrival' }],
-    admissionPreset: 'attestedAdmission', trustedIssuers: [sequencer.notaryPublicKeyHex!], defaultSelfAdmitRole: 'writer',
+    domains: [{ domain: 'page', privacy: { content: { group } }, isDefaultDomain: true, topics: ['notes'] }],
+    trustedIssuers: [issuerPublicKeyHex], grants: [{ subject: '@signed-in', role: 'writer', target: 'page' }],
     initialGroups: [groupEpoch(group, key)],
   });
   t.db.set(LOG_KEY, genesis.logId);
@@ -211,8 +239,9 @@ async function rosterScenario(members: number, pages: number, failPercent = 0) {
   const setup0 = performance.now();
   // An account keeps at most 20 active pages: a fresh agent's account every 18
   let maker: Handle = home, made = 1;
+  const makers = [home.id];
   for (let i = 0; i < pages; i++) {
-    if (made >= 18) { maker = await create(); made = 1; }
+    if (made >= 18) { maker = await create(); makers.push(maker.id); made = 1; }
     const p = await createPage({ token: maker.token, agent: maker.agent });
     made += 1;
     await env.ACCOUNTS.prepare('UPDATE tendrils SET owner_team_id = ? WHERE id = ?').bind(teamId, p.id).run();
@@ -221,22 +250,33 @@ async function rosterScenario(members: number, pages: number, failPercent = 0) {
       const { service, session, logId } = await ownPrivateLog(t, follower);
       const offer = (await centralAccessOffer(t))!;
       await submit(session, [
-        { relation: 'admit', principalHex: offer.keyring, role: 'key-courier', accountId: 'keyring:central' },
+        { relation: 'admit', principalHex: offer.keyring, keyringScope: 'central' },
+        { relation: 'grant', subject: deviceSubjectOf(offer.keyring), role: 'courier', target: 'page' },
         { relation: 'member_wrap_key', principalHex: offer.keyring, wrapKeyHex: offer.wrapKey },
       ]);
       await activateForeignImport(service, logId, {
         activator: follower, alias: 'roster', sourceLogId: rosterLogId, viewName: 'roster', sourceGenesis: source.genesis,
         cut: source.cut, grants: { set: source.grants, removed: [] },
       });
-      await submit(session, [{ relation: 'delegate', alias: 'roster', maxRole: 'admin' }, { relation: 'default_join_role', role: null }]);
-      // Subscribed with Home below (as the page does once it follows)
-      t.db.set('home_delegation_subscribed', rosterLogId);
+      // Follow the roster up to admin (a higher source role gives admin), and take away the page's
+      // `@signed-in` grant, as session/log-home-delegation.mjs does when a page follows a list
+      const capped = { reader: 'reader', writer: 'writer', admin: 'admin', owner: 'admin' };
+      await submit(session, [
+        { relation: 'delegate', alias: 'roster', delegation: { map: capped, max: 'admin' } },
+        { relation: 'revoke_grant', subject: '@signed-in', role: 'writer', target: 'page' },
+      ]);
       instrument(t.env);
     });
+    // Following subscribes the page with Home (and caches its Home): done here, not in the announce
+    for (const until = performance.now() + 30_000; await inDO(p.id, t => t.db.get<string | null>(SUBSCRIBED_KEY, null)) !== rosterLogId;) {
+      if (performance.now() > until) throw new Error(`page ${p.id} did not subscribe with Home`);
+      await new Promise(r => setTimeout(r, 5));
+    }
     pageIds.push(p.id);
     handles.push(p);
   }
   const setupMs = Math.round(performance.now() - setup0);
+  for (const id of [...makers, ...pageIds]) await settle(id);
   await inDO(home.id, t => {
     const known = new Set(t.db.get<{ pageId: string }[]>(FOLLOWERS_KEY, []).map(f => f.pageId));
     t.db.set(FOLLOWERS_KEY, [...t.db.get<{ pageId: string; at: number }[]>(FOLLOWERS_KEY, []), ...pageIds.filter(id => !known.has(id)).map(pageId => ({ pageId, at: t.now() }))]);
@@ -264,6 +304,7 @@ async function rosterScenario(members: number, pages: number, failPercent = 0) {
   const failing = failPercent > 0 ? pageIds.filter((_, i) => i % Math.round(100 / failPercent) === 0) : [];
   for (const id of failing) failPushes.add(id);
   let answeredMs = 0, moved = 0;
+  await holdTimers(home.id, true);
   const announce = await measure(async () => {
     const t0 = performance.now();
     await removeTeamMember(env, owner, slug, leaving);
@@ -274,7 +315,13 @@ async function rosterScenario(members: number, pages: number, failPercent = 0) {
       const held = await behind();
       if (moved + held.length >= pages && held.every(b => b.tries > 0)) break;
     }
+    // Each object's DO-usage row for this operation, written now rather than by its 15 s timer
+    await flushUsage([home.id, ...pageIds]);
   });
+  await holdTimers(home.id, false);
+  // The member's session withdrawals: pending only on the pages whose push was lost, until Home's retry
+  const pendingWithdrawals = async () => (await env.ACCOUNTS.prepare('SELECT COUNT(*) AS n FROM page_session_revocations WHERE account_id = ?').bind(leaving).first<{ n: number }>())?.n ?? 0;
+  const withdrawalsAfterAnnounce = await pendingWithdrawals();
   // Durable convergence: Home's alarm rounds (its clock moved past each retry) until no page is behind, counted
   const pushedMoved = moved;
   let rounds = 0;
@@ -284,6 +331,7 @@ async function rosterScenario(members: number, pages: number, failPercent = 0) {
   }
   moved = await movedNow();
   const durable = { failed: failing.length, movedByPush: pushedMoved, rounds, behind: (await behind()).length };
+  const withdrawals = { afterAnnounce: withdrawalsAfterAnnounce, afterDurable: await pendingWithdrawals() };
 
   // The scheduled sweep with nothing due: what every cron run pays
   const { retryTeamRosters } = await import('../../src/team-roster');
@@ -297,8 +345,8 @@ async function rosterScenario(members: number, pages: number, failPercent = 0) {
   report('roster', {
     members, pages, setupMs,
     firstCut: { ms: first.ms, d1: first.d1, signatures: first.signatures },
-    announce: { ms: announce.ms, answeredMs, d1: announce.d1, d1Top: announce.d1Top, doRequests: announce.doRequests, doRequestsTotal: announce.doRequestsTotal, signatures: announce.signatures, verifications: announce.verifications },
-    moved, durable,
+    announce: { ms: announce.ms, answeredMs, d1: announce.d1, d1Top: announce.d1Top, doRequests: announce.doRequests, doRequestsTotal: announce.doRequestsTotal, signatures: announce.signatures, verifications: announce.verifications, signed: announce.signed },
+    moved, durable, withdrawals,
     sweep: { d1: sweep.d1, doRequestsTotal: sweep.doRequestsTotal },
     logPage: { ms: open.ms, d1: open.d1, doRequests: open.doRequests },
   });
@@ -321,7 +369,8 @@ async function deliveryScenario(members: number) {
     const keys = await keyringPublicKeys(secret, logId);
     const box = await sealGroupLockbox({ logId, group, epoch: 1, epochKey: key, recipientPublicKeyHex: keys.publicKeyHex, recipientWrapPublicKey: Uint8Array.from(keys.wrapKeyHex.match(/../gu)!, b => parseInt(b, 16)) });
     await submit(session, [
-      { relation: 'admit', principalHex: keys.publicKeyHex, role: 'key-courier', accountId: 'keyring:central' },
+      { relation: 'admit', principalHex: keys.publicKeyHex, keyringScope: 'central' },
+        { relation: 'grant', subject: deviceSubjectOf(keys.publicKeyHex), role: 'courier', target: 'page' },
       { relation: 'member_wrap_key', principalHex: keys.publicKeyHex, wrapKeyHex: keys.wrapKeyHex },
     ], [box]);
     for (let i = 0; i < devices.length; i += 40) {

@@ -2,7 +2,7 @@
 // (`sea-<platform>`, shipped as tendriller-sea-<platform>-<version>.tgz holding the executable).
 //
 // Built only from verified inputs:
-//   - the release's own sdk, kit, tools, authority and session archives, each hashed against the release component record and extracted
+//   - the release's own sdk, kit, tools and session archives, each hashed against the release component record and extracted
 //     with extractVerifiedTarGz (nothing is copied from the checkout's dist trees or node_modules);
 //   - the third-party packages those archives declare (quickjs, esbuild-wasm), each fetched by the exact version and SRI integrity in
 //     package-lock.json;
@@ -23,7 +23,7 @@ import { adhocSignMacho } from './sea-codesign.mjs';
 
 export const SEA_SENTINEL = 'NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2';
 /** The release components the executable is built from, and the package each one installs as. */
-export const SEA_INPUT_PACKAGES = Object.freeze({ sdk: '@tendriller/core', kit: '@tendriller/kit', tools: '@tendriller/tools', authority: '@chronolog/authority', session: '@chronolog/peer-session' });
+export const SEA_INPUT_PACKAGES = Object.freeze({ sdk: '@tendriller/core', kit: '@tendriller/kit', tools: '@tendriller/tools', session: '@chronolog/peer-session' });
 export const seaRole = platform => `sea-${platform}`;
 export const seaFile = (version, platform) => `tendriller-sea-${platform}-${version}.tgz`;
 export const seaPlatforms = () => Object.keys(SEA_PLATFORMS);
@@ -180,7 +180,7 @@ export async function buildSeaAssets({ root = resolve(import.meta.dirname, '..')
 
 /**
  * The inputs of a local build (`npm run build:artifacts`, no release manifest): the SDK, kit and tools archives hashed against the
- * build's own provenance records, and the authority and session archives named by the file: pins in package.json.
+ * build's own provenance records, and the session archive named by the file: pin in package.json.
  */
 export function localSeaComponents(root, dist = join(root, 'dist')) {
   const json = path => JSON.parse(readFileSync(path, 'utf8'));
@@ -200,5 +200,5 @@ export function localSeaComponents(root, dist = join(root, 'dist')) {
   };
   return [{ role: 'sdk', ...recorded(core, `tendriller-sdk-${pkg.version}`) }, { role: 'kit', ...recorded(core, `tendriller-kit-${pkg.version}`) },
     { role: 'tools', ...recorded(tools, `tendriller-tools-${pkg.version}`) },
-    { role: 'authority', ...pinned('@chronolog/authority') }, { role: 'session', ...pinned('@chronolog/peer-session') }];
+    { role: 'session', ...pinned('@chronolog/peer-session') }];
 }

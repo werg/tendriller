@@ -12,6 +12,7 @@ import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { installSandboxBuilder, installTendrillerSdkPackage } from '@tendriller/core/sandbox-build';
+import { setGuestDeciders } from '@tendriller/core/log-admission';
 import {
   casRef,
   putBlobDag,
@@ -479,12 +480,13 @@ export async function provisionDeclarativeSandbox(app, spec, { callerDir = null 
     callerDir,
   });
 
-  // 5. Apply optional OS policy (`writes`, `env`, `maxFuel`, `egress`) atomically if declared.
+  // 5. Apply optional OS policy (`writes`, `env`, `maxFuel`) atomically if declared. Outbound HTTP is
+  //    not OS policy: each request's owner approves it in their own tab (helpers/http-egress.mjs).
   const policy = {};
   if (Array.isArray(spec.writes) && spec.writes.length > 0) policy.writes = spec.writes;
   if (spec.env && typeof spec.env === 'object' && !Array.isArray(spec.env)) policy.env = spec.env;
   if (Number.isSafeInteger(spec.limits?.maxFuel) && spec.limits.maxFuel > 0) policy.maxFuel = spec.limits.maxFuel;
-  if (spec.egress && typeof spec.egress === 'object') policy.egress = spec.egress;
+  if (spec.egress !== undefined) throw new Error('DESKTOP_SANDBOX egress was removed: programs ask their owner per origin.');
   if (Object.keys(policy).length > 0) {
     const cur = await app.query(topic, { query: 'environment' }).catch(() => null);
     const same = JSON.stringify(cur?.policy ?? {}) === JSON.stringify(policy);
@@ -522,13 +524,9 @@ export async function provisionDeclarativeSandbox(app, spec, { callerDir = null 
     });
   }
 
-  // 7. Apply optional declarative per-log derivation deciders (`derivation_deciders`) if declared.
-  if (spec.derivationDeciders !== undefined && typeof app.setDerivationDeciders === 'function') {
-    const current = typeof app.derivationDeciders === 'function' ? app.derivationDeciders() : null;
-    if (JSON.stringify(current) !== JSON.stringify(spec.derivationDeciders)) {
-      await app.setDerivationDeciders(spec.derivationDeciders);
-    }
-  }
+  // 7. Let guests decide derivations when the spec says so (`derivationDeciders: { guests }`):
+  // members decide by their role (`writer` holds `decide`); guests only by the page's `decider` grant
+  if (spec.derivationDeciders !== undefined) await setGuestDeciders(app, spec.derivationDeciders?.guests ?? 'none');
 
   await app.sync();
   return { topic, drive, domain, registeredApps };

@@ -100,7 +100,7 @@ mode keeps none of what follows.
   view lists only what Home's log itself decides.
 - **An organization Home follows the host's roster.** The host keeps one **team roster log** per
   team (`server/src/team-roster.ts`), next to Home's own log in the team Home's object (the same
-  sequencer). Its only member is an identity the host derives from a per-team secret it keeps there,
+  log service). Its only member is an identity the host derives from a per-team secret it keeps there,
   as it keeps central access's `keyring:central` secret. Whenever the team's roster changes (a
   member joins through an invite, leaves or is removed, changes role or expiry, the team or a
   member's account is deleted: `announceTeamRoster` in `server/src/teams.ts` and
@@ -133,8 +133,8 @@ mode keeps none of what follows.
   (`_tendril/log/home/*`, which forwards `genesisOf`, `readExportedView` and `takeoversOf` to Home's
   object) and delegates to it up to `admin`; given `rosterLogId` (a team's page, or the team's Home
   itself) it imports the roster's view under `roster` the same way (`_tendril/log/roster/*`). A
-  paranoid page follows too (no keyring needed). The page's log checks every cut against the
-  source's sequencer signature. Turned off from Home's sheet (`homePages.follow(page, false)`, or
+  paranoid page follows too (no keyring needed). The page's log checks every cut's signature by an
+  exporter of the source log. Turned off from Home's sheet (`homePages.follow(page, false)`, or
   unlinking the page), both imports stay declared and the page stays off: opening it again does not
   turn following back on.
 - **Team pages and agents.** A page a team owns follows the team's Home and roster (`homeOfPage`:
@@ -161,12 +161,11 @@ mode keeps none of what follows.
   and each time four times later up to an hour, until every follower is current. Paranoid pages and
   pages with central access off are moved by any member device as it opens
   (`followHomeDelegation`, `followRosterDelegation`), and by an administrator's `refreshRoles`.
-- **No default join role.** A page that follows Home sets `default_join_role` to none
-  (`setDefaultJoinRole(null)`) in the same step: a signed-in device holds a role only from Home's
-  list, its account's role on the page (the owner, agents), an organization group rule, an invite or
-  its own approval. Devices that held the page's default role when following was turned on keep it
-  as the page's own grant (admitted with that role), so turning following on takes nobody's access
-  away. Turned off, the default comes back (the genesis's `writer`; Tendriller pages set no other),
+- **No `@signed-in` grant.** A page that follows Home takes its `@signed-in` grant away in the
+  same step: a signed-in device holds a role only from Home's list, its account's role on the page
+  (the owner, agents), an organization grant (`org:<group>`), an invite or its own approval. Devices
+  that held their role through the `@signed-in` grant when following was turned on keep it as their
+  own grant, so turning following on takes nobody's access away. Turned off, the grant comes back (the genesis's `writer`; Tendriller pages set no other),
   after the devices whose role Home's list took away are removed, so what Home took away stays away.
 - **What a dropped account loses.** Everything Home's list gave it, on the page's own log: with the
   next cut its devices hold no role (Chronolog: a settled join whose sources give no role is no

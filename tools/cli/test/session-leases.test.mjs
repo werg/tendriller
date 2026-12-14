@@ -1,16 +1,17 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdir, mkdtemp, stat } from 'node:fs/promises';
+import { mkdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
 import { runAgent } from '../lib/agent.mjs';
 import { listenLocalIpc } from '@tendriller/core/ipc';
 import {
   acquireLease, ensureAgentRunning, isAgentSocketReachable, readDaemonState, releaseLease, spawnLockPath, sweepLeases, touchLease,
 } from '../lib/session-leases.mjs';
+import { tempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 
-async function fakeWorkspace() {
-  const root = await mkdtemp(join(tmpdir(), 'leases-'));
+/** A workspace the test `t` removes when it ends. */
+async function fakeWorkspace(t) {
+  const root = await tempDir(t, 'leases-');
   const secret = join(root, '.tendriller');
   const agent = join(secret, 'agent');
   const owner = join(agent, 'owner');
@@ -29,15 +30,15 @@ async function fakeWorkspace() {
   };
 }
 
-test('a missing daemon executable rejects startup and releases the spawn lock', async () => {
-  const ws = await fakeWorkspace();
+test('a missing daemon executable rejects startup and releases the spawn lock', async t => {
+  const ws = await fakeWorkspace(t);
   await assert.rejects(ensureAgentRunning(ws, { cli: join(ws.root, 'missing-tendril'), waitMs: 200 }), { code: 'ENOENT' });
   await assert.rejects(stat(spawnLockPath(ws)), { code: 'ENOENT' });
 });
 
-test('a running agent program is found where it listens: a socket moved off a long workspace path, or loopback TCP', async () => {
+test('a running agent program is found where it listens: a socket moved off a long workspace path, or loopback TCP', async t => {
   // owner/owner.sock past 100 bytes: the agent program binds its socket in the runtime directory
-  const ws = await fakeWorkspace();
+  const ws = await fakeWorkspace(t);
   const deep = join(ws.root, 'w'.repeat(60), 'x'.repeat(40));
   Object.assign(ws, { root: deep }, { paths: { ...ws.paths, owner: join(deep, '.tendriller', 'agent', 'owner'), agent: join(deep, '.tendriller', 'agent') } });
   await mkdir(ws.paths.owner, { recursive: true, mode: 0o700 });
@@ -59,8 +60,8 @@ test('a running agent program is found where it listens: a socket moved off a lo
   }
 });
 
-test('sweepLeases evicts dead PIDs, prior-boot leases, and expired TTLs while keeping active leases', async () => {
-  const ws = await fakeWorkspace();
+test('sweepLeases evicts dead PIDs, prior-boot leases, and expired TTLs while keeping active leases', async t => {
+  const ws = await fakeWorkspace(t);
   const now = 1_000_000;
   await acquireLease(ws, { sessionId: 'alive-1', host: 'claude-code', pid: 4242, bootId: 'boot-A', ttlMs: 60_000, now });
   await acquireLease(ws, { sessionId: 'dead-pid', host: 'codex', pid: 9999, bootId: 'boot-A', ttlMs: 60_000, now });
@@ -83,8 +84,8 @@ test('sweepLeases evicts dead PIDs, prior-boot leases, and expired TTLs while ke
   assert.equal((await sweepLeases(ws, { now: now + 500, bootId: 'boot-A' })).active.length, 0);
 });
 
-test('runAgent --on-demand stays alive across concurrent sessions, cancels countdown on new session, and exits cleanly once all leases release', async () => {
-  const ws = await fakeWorkspace();
+test('runAgent --on-demand stays alive across concurrent sessions, cancels countdown on new session, and exits cleanly once all leases release', async t => {
+  const ws = await fakeWorkspace(t);
   await acquireLease(ws, { sessionId: 'sess-1', host: 'claude-code' });
   await acquireLease(ws, { sessionId: 'sess-2', host: 'codex' });
 

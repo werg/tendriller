@@ -6,7 +6,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { MemoryBytesStore, createLogIdentity, createBuiltinRuntime, encodeLogWire } from '@chronolog/peer-session/log-service';
-import { bytesToHex } from '@chronolog/peer-session';
+import { bytesToHex, domainLabel } from '@chronolog/peer-session';
+import { registersOf } from '../../session/log-grants.mjs';
+import { groupPolicyOf } from '../../session/log-groups.mjs';
 import { deviceLogIdentity } from '../../session/log-page.mjs';
 import { forkExtensions, openForkSeed } from '../../session/log-forks.mjs';
 import { openPublicLog } from '../../session/log-public-reader.mjs';
@@ -14,7 +16,10 @@ import { admissionExtensions } from '../../session/log-admission.mjs';
 import { privateReleaseExtensions, releasesTopic } from '../../session/private-publication.mjs';
 import { branchExtensions } from '../../session/publication.mjs';
 import { rollbackToRelease } from '../../session/upstream.mjs';
-import { BASE, imports, openLogPage, pageHost, topics } from './helpers/log-page-host.mjs';
+import { BASE, imports, openLogPage, pageHost, topics, handKeys } from './helpers/log-page-host.mjs';
+
+/** Every command the device holds is final or refused: its host has closed their windows. */
+const windowsClosed = app => Promise.all(['authority', ...app.genesis.domains.map(d => d.domain)].map(domain => app.whenFinal(domain)));
 
 test('a copy of a page starts its own log with the parent\'s data: JSON and SQLite topics, sealed to the target device, replayed alike on another device', { timeout: 180_000 }, async () => {
   const builtins = createBuiltinRuntime();
@@ -62,7 +67,7 @@ export default {
   // Another device of the account replays the copy's log to the same data
   const phone = await open(childHost, new MemoryBytesStore());
   assert.equal(phone.joined, true);
-  await child.app.sync(); // seals the copy's keys to the new device
+  await handKeys(child); // seals the copy's keys to the new device
   await phone.app.sync();
   assert.deepEqual(await phone.app.query('table', {}), ['first', 'second', 'only in the copy']);
   assert.deepEqual(phone.app.topic('notes').map(n => n.text), ['kept in the copy']);
@@ -100,6 +105,11 @@ test('a copy of a public page follows its parent and merges back with the origin
     return { results, next: page.next };
   };
   assert.deepEqual((await follow(parent, child, seed.familyPlace)).results, [], 'Nothing new since the copy');
+  // The parent offers only final commands, a whole window old, so the copy takes them only while
+  // its host has signed nothing past their windows. Its open's own commands close their windows
+  // first: otherwise that closing (due just before the parent's next write's window ends) could
+  // land past it and refuse the write as late (the next test)
+  await windowsClosed(child.app);
 
   // The parent's owner and a guest writer go on; the copy follows. Only authors the copy lets
   // write get in, unless its owner admits the parent's writers it follows (--keep-parent-writers)
@@ -112,10 +122,11 @@ test('a copy of a public page follows its parent and merges back with the origin
   assert.deepEqual(first.results.map(r => [r.ok, r.code]), [[false, 'UNAUTHORIZED'], [false, 'UNAUTHORIZED']]);
   assert.deepEqual(child.app.topic('notes').map(n => n.text), ['before the copy']);
   const again = await follow(parent, child, seed.familyPlace, { admitAuthors: true });
-  assert.deepEqual(again.results.map(r => [r.ok, Boolean(r.known)]), [[true, false], [true, false]]);
+  assert.deepEqual(again.results.map(r => [r.ok, Boolean(r.known)]), [[true, false], [true, false]], JSON.stringify(again.results));
   assert.deepEqual(child.app.topic('notes').map(n => n.text).sort(), ['before the copy', 'guest, later', 'owner, later']);
-  // The imported commands are the authors' own: one fact id on both pages
-  const ids = app => new Set(app.session.settledCommands('app').map(c => c.factId));
+  // The imported commands are the authors' own: each import carries the parent's signed command,
+  // one fact id on both pages (history() lists provisional commands too, before the copy anchors them)
+  const ids = app => new Set(app.history({ limit: 500 }).commands.map(c => c.imported?.factId ?? c.factId));
   const later = parent.app.familyFacts(seed.familyPlace).facts.map(f => f.factId);
   assert.equal(later.length, 2);
   for (const id of later) assert.ok(ids(child.app).has(id), id);
@@ -127,8 +138,9 @@ test('a copy of a public page follows its parent and merges back with the origin
   const refusedMerge = await follow(child, parent, {});
   assert.ok(refusedMerge.results.some(r => !r.ok && r.code === 'UNAUTHORIZED'));
   assert.ok(!parent.app.topic('notes').some(n => n.text === 'made in the copy'));
-  await parent.app.admitMember({ principalHex: child.app.publicKeyHex, role: 'writer' });
-  const merged = await follow(child, parent, {});
+  // Its owner admits the copy's writer where its facts are authored (an admission dated now would
+  // not cover work authored before it), within the log's backdating window
+  const merged = await follow(child, parent, {}, { admitAuthors: true });
   assert.ok(merged.results.some(r => r.ok && !r.known));
   assert.ok(merged.results.every(r => r.ok), JSON.stringify(merged.results));
   assert.deepEqual(parent.app.topic('notes').map(n => n.text).sort(), ['before the copy', 'guest, later', 'made in the copy', 'owner, later']);
@@ -137,6 +149,43 @@ test('a copy of a public page follows its parent and merges back with the origin
   await assert.rejects(Promise.resolve().then(() => forkExtensions(guest.app).methods['forks.importFamily']({ facts: [], admitAuthors: true })), { code: 'PAGE_FORK_ADMIT_REQUIRED' });
   await guest.app.close();
   await child.app.close();
+  await parent.app.close();
+});
+
+test('a copy that closed a window past its parent\'s write still keeps that write when it follows, once, after reopening too', { timeout: 180_000 }, async () => {
+  const builtins = createBuiltinRuntime();
+  const open = (host, store, extra = {}) => openLogPage({ base: BASE, store, imports, topics, privateLog: false, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0, ...extra });
+  const parentHost = pageHost(), childHost = pageHost();
+  const parent = await open(parentHost, new MemoryBytesStore());
+  const childStore = new MemoryBytesStore();
+  const target = await deviceLogIdentity(childStore, { accountId: 'acct:owner' });
+  const request = { requestId: 'page-fork-follow-late', publicKey: target.publicKeyHex, wrapKey: bytesToHex(target.wrapPublicKey), starter: 'state', mode: 'open' };
+  const { sealed, familyPlace } = await forkExtensions(parent.app).methods['page.branch.prepare'](request);
+  const child = await open(childHost, childStore, { forkSeed: () => openForkSeed(sealed, target, `${request.requestId}/${target.publicKeyHex}`) });
+
+  // The parent writes, then the copy: the copy's host closes its write's window past the parent's
+  const parentWrite = await parent.app.write('notes', 'add', { command: 'add', arguments: { text: 'parent, first' } });
+  const copyWrite = await child.app.write('notes', 'add', { command: 'add', arguments: { text: 'copy, after' } });
+  await Promise.all([parentWrite.finalized(), copyWrite.finalized()]);
+  const page = await forkExtensions(parent.app).methods['forks.familyFacts']({ after: familyPlace });
+  assert.equal(page.facts.length, 1);
+  const importing = () => forkExtensions(child.app).methods['forks.importFamily']({ facts: page.facts.map(f => f.fact), admitAuthors: true });
+  // The copy takes it in as an import dated now: its closed window cannot refuse it
+  const { results } = await importing();
+  assert.deepEqual(results.map(r => [r.factId, r.ok, r.known === true]), [[page.facts[0].factId, true, false]], JSON.stringify(results));
+  await child.app.sync();
+  assert.deepEqual(child.app.topic('notes').map(n => n.text).sort(), ['copy, after', 'parent, first']);
+  // Importing it again is known and folds nothing twice
+  assert.deepEqual((await importing()).results.map(r => [r.ok, r.known === true]), [[true, true]]);
+  await child.app.sync();
+  assert.equal(child.app.topic('notes').length, 2);
+  // A reopened copy holds the same notes
+  await child.app.close();
+  const reopened = await open(childHost, childStore);
+  await reopened.app.sync();
+  assert.deepEqual(reopened.app.topic('notes').map(n => n.text).sort(), ['copy, after', 'parent, first']);
+  await reopened.app.close();
+  assert.deepEqual(parent.app.topic('notes').map(n => n.text), ['parent, first']);
   await parent.app.close();
 });
 
@@ -232,7 +281,7 @@ test('private releases: the owner seals the app as the page group\'s content; me
   assert.equal(refused.rejectionCode, 'private_release_invalid');
   // A guest account's device (a writer in the page group) lists and opens the release
   const guest = await open('acct:guest');
-  await owner.app.sync();
+  await handKeys(owner);
   await guest.app.sync();
   const guestExt = privateReleaseExtensions(guest.app);
   const listed = guestExt.methods['privatePub.list']().publicationsByGroup;
@@ -255,13 +304,13 @@ test('private releases: the owner seals the app as the page group\'s content; me
   const secret = await ext.methods['privatePub.publish']({ files: [{ path: 'index.html', bytes: text('ONLY_THE_OWNER') }], entry: 'index.html', group: 'journal', branch: 'supervisor' });
   assert.equal(secret.group, owner.app.groupOfTopic('journal'));
   for (const plain of ['ONLY_THE_OWNER', 'supervisor']) assert.equal(await host.serviceStore.holds(plain), false, plain);
-  await owner.app.sync();
+  await handKeys(owner);
   await guest.app.sync();
   assert.deepEqual(Object.keys(ext.methods['privatePub.list']().publicationsByGroup).sort(), ['default', secret.group].sort());
   assert.deepEqual(Object.keys(guestExt.methods['privatePub.list']().publicationsByGroup), ['default']);
   // A second device of the owner opens both
   const again = await open('acct:owner');
-  await owner.app.sync();
+  await handKeys(owner);
   await again.app.sync();
   const both = privateReleaseExtensions(again.app).methods['privatePub.list']().publicationsByGroup;
   const supervisor = both[secret.group].branches.supervisor.current;
@@ -270,77 +319,90 @@ test('private releases: the owner seals the app as the page group\'s content; me
   for (const s of [again, guest, owner]) await s.app.close();
 });
 
-test('declared groups: placing source in a declared group keeps it out of app and private from guests', { timeout: 60_000 }, async () => {
-  const host = pageHost();
+test('a copy of a private page carries its sealed app: the forking member seals the release again for the copy\'s keys; a member who cannot read it cannot copy the app', { timeout: 180_000 }, async () => {
   const builtins = createBuiltinRuntime();
-  const groupImports = { ...imports, 'app/settings': imports['app/notes'] };
-  const groupTopics = { ...topics, settings: { module: 'app/settings', initialState: [] } };
-  const groups = { owner: { members: ['owner'], topics: ['settings', 'source'] } };
-  const open = account => openLogPage({ base: BASE, store: new MemoryBytesStore(), imports: groupImports, topics: groupTopics, groups, builtins, syncIntervalMs: 0, fetch: host.fetchAs(account) });
-  const owner = await open('acct:owner');
-  const appDomain = owner.app.genesis.domains.find(d => d.domain === 'app');
-  const ownerDomain = owner.app.genesis.domains.find(d => d.domain === 'g-owner');
-  assert.equal(appDomain.topics.includes('source'), false, 'source is not duplicated in default app domain');
-  assert.equal(ownerDomain.topics.includes('source'), true, 'source lives exclusively in g-owner');
-  assert.equal(owner.app.groupOfTopic('source'), owner.app.groupOfTopic('settings'));
-  assert.notEqual(owner.app.groupOfTopic('source'), owner.app.groupOfTopic('notes'));
-  await owner.app.close();
-});
-
-test('a copy of a private page carries its app and programs: a Worker that names no topics creates the copy with the parent\'s, and publishes its release as its own', { timeout: 180_000 }, async () => {
-  const builtins = createBuiltinRuntime();
-  const open = (host, store, extra = {}) => openLogPage({ base: BASE, store, imports, topics, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0, ...extra });
-  const parent = await open(pageHost(), new MemoryBytesStore());
+  const groupImports = { ...imports, 'app/journal': imports['app/notes'] };
+  const groupTopics = { ...topics, journal: { module: 'app/journal', initialState: [] } };
+  const groups = { journal: { members: ['owner'], agents: false, topics: ['journal'] } };
+  const open = (host, account, store = new MemoryBytesStore(), extra = {}) => openLogPage({ base: BASE, store, imports: groupImports, topics: groupTopics, groups, builtins, syncIntervalMs: 0, fetch: host.fetchAs(account), ...extra });
   const text = value => new TextEncoder().encode(value);
-  const big = new Uint8Array(700 * 1024).fill(9); // opened on demand, past the eager size
-  const files = [{ path: 'app.html', bytes: text('<main>COPIED_APP_MARKER</main>'), type: 'text/html' }, { path: 'large.bin', bytes: big }];
-  const parentExt = privateReleaseExtensions(parent.app).methods;
-  await parentExt['privatePub.publish']({ files, entry: 'app.html', params: { title: 'Copied' } });
-  await parentExt['privatePub.publish']({ files: files.slice(0, 1), entry: 'app.html', branch: 'draft' });
-  await (await parent.app.write('notes', 'add', { command: 'add', arguments: { text: 'kept with the app' } })).finalized();
-  const parentBinding = parent.app.session.authority.latest().registers.bindings.get('notes');
-  const parentContent = parentExt['privatePub.list']().publicationsByGroup.default.branches.main.current.files[0].content;
+  const host = pageHost();
+  const owner = await open(host, 'acct:owner');
+  const ext = privateReleaseExtensions(owner.app).methods;
+  const big = new Uint8Array(700 * 1024).map((_, i) => i % 251);
+  const app = [
+    { path: 'app.html', bytes: text('<main id="secret">FORKED_APP_MARKER</main>') },
+    { path: 'app.mjs', bytes: text('export const marker = "FORKED_APP_MARKER";') },
+    { path: 'large.bin', bytes: big },
+  ];
+  // The page's app is first a release sealed to an owner-only group
+  await ext['privatePub.publish']({ files: [{ path: 'index.html', bytes: text('ONLY_THE_OWNER') }], entry: 'index.html', group: 'journal', branch: 'supervisor' });
+  await (await owner.app.write('notes', 'add', { command: 'add', arguments: { text: 'note kept in the copy' } })).finalized();
+  const guest = await open(host, 'acct:guest');
+  await handKeys(owner);
+  await guest.app.sync();
+  assert.ok(guest.app.holdsGroup(guest.app.groupOfTopic('notes')));
+  assert.equal(guest.app.holdsGroup(guest.app.groupOfTopic('journal')), false);
+  const guestForks = forkExtensions(guest.app).methods;
+  const childStore = new MemoryBytesStore();
+  const target = await deviceLogIdentity(childStore, { accountId: 'acct:guest' });
+  const request = { requestId: 'page-fork-release-1', publicKey: target.publicKeyHex, wrapKey: bytesToHex(target.wrapPublicKey), starter: 'state', mode: 'closed' };
+  // A member who cannot read the page's app cannot copy it with the app, clean or with its data
+  await assert.rejects(guestForks['page.branch.prepare'](request), { code: 'PAGE_FORK_RELEASE_UNREADABLE' });
+  await assert.rejects(guestForks['page.branch.prepare']({ ...request, starter: 'clean' }), { code: 'PAGE_FORK_RELEASE_UNREADABLE' });
+  // The owner seals the app for the whole page group
+  const published = await ext['privatePub.publish']({ files: app, entry: 'app.mjs', params: { title: 'FORK_PARAM_MARKER' } });
+  await handKeys(owner);
+  await guest.app.sync();
 
-  const forks = forkExtensions(parent.app).methods;
-  for (const starter of ['state', 'clean']) {
-    const childStore = new MemoryBytesStore();
-    const target = await deviceLogIdentity(childStore, { accountId: 'acct:owner' });
-    const request = { requestId: `page-fork-release-${starter}`, publicKey: target.publicKeyHex, wrapKey: bytesToHex(target.wrapPublicKey), starter, mode: 'closed' };
-    const { sealed, skipped } = await forks['page.branch.prepare'](request);
-    assert.deepEqual(skipped, []);
-    const seed = await openForkSeed(sealed, target, `${request.requestId}/${target.publicKeyHex}`);
-    assert.deepEqual(seed.releases.map(r => r.branch), ['draft', 'main']);
-    assert.deepEqual(Object.keys(seed.layout.topics), ['notes']);
-    // The generic Worker of a private release names no topics or imports of its own
-    const childHost = pageHost();
-    const child = await open(childHost, childStore, { imports: undefined, topics: undefined, forkSeed: async () => seed });
-    assert.equal(child.created, true);
-    const binding = child.app.session.authority.latest().registers.bindings.get('notes');
-    assert.equal(binding.module, parentBinding.module, `${starter}: the copy runs the parent's program`);
-    assert.deepEqual(child.app.topic('notes').map(n => n.text), starter === 'state' ? ['kept with the app'] : []);
-    await (await child.app.write('notes', 'add', { command: 'add', arguments: { text: 'only in the copy' } })).finalized();
-    assert.deepEqual(child.app.topic('notes').map(n => n.text), starter === 'state' ? ['kept with the app', 'only in the copy'] : ['only in the copy']);
-    // The copy's release is its own content, under its own keys: it opens with the same bytes
-    const childExt = privateReleaseExtensions(child.app).methods;
-    const listed = childExt['privatePub.list']().publicationsByGroup.default.branches;
-    assert.deepEqual(Object.keys(listed).sort(), ['draft', 'main']);
-    assert.notEqual(listed.main.current.files[0].content.applicationId, parentContent.applicationId);
-    // A private copy keeps its app encrypted: its host holds ciphertext only
-    assert.ok(listed.main.current.files.every(f => f.content.profile === 'authored-content-v1'));
-    assert.equal(await childHost.serviceStore.holds('COPIED_APP_MARKER'), false);
-    const opened = await childExt['privatePub.open']({ release: listed.main.current });
-    assert.equal(new TextDecoder().decode(opened.files.find(f => f.path === 'app.html').bytes), '<main>COPIED_APP_MARKER</main>');
-    assert.deepEqual(opened.params, { title: 'Copied' });
-    const large = await childExt['privatePub.readFile']({ release: listed.main.current, path: 'large.bin' });
-    assert.deepEqual(large.bytes, big);
-    // Reopened on the same device, the copy opens its log and binds nothing again
-    await child.app.close();
-    const again = await open(childHost, childStore, { imports: undefined, topics: undefined });
-    assert.equal(again.created, false);
-    assert.deepEqual(again.app.topic('notes').map(n => n.text), starter === 'state' ? ['kept with the app', 'only in the copy'] : ['only in the copy']);
-    await again.app.close();
-  }
-  await parent.app.close();
+  // The member copies the page with the app it opens; the owner-only group's release stays behind
+  const { sealed, skipped } = await guestForks['page.branch.prepare']({ ...request, requestId: 'page-fork-release-2' });
+  assert.ok(skipped.includes(releasesTopic('g-journal')), 'the release the member cannot read is not carried');
+  const childHost = pageHost({ owner: 'acct:guest' });
+  // The copy opens in the page's generic shell, which knows no topics, programs or groups: the
+  // copy's genesis and programs come from the parent's log, through the seed
+  const shell = { imports: {}, topics: {}, groups: undefined };
+  const child = await open(childHost, 'acct:guest', childStore, { ...shell, forkSeed: () => openForkSeed(sealed, target, `page-fork-release-2/${target.publicKeyHex}`) });
+  assert.equal(child.created, true);
+  assert.deepEqual(child.app.genesis.domains.map(d => [d.domain, d.topics]), owner.app.genesis.domains.map(d => [d.domain, d.topics]));
+  assert.notEqual(child.app.groupOfTopic('journal'), owner.app.groupOfTopic('journal'));
+  assert.deepEqual(groupPolicyOf(registersOf(child.app), child.app.groupOfTopic('journal')), groupPolicyOf(registersOf(owner.app), owner.app.groupOfTopic('journal')));
+  assert.ok(child.app.holdsGroup(child.app.groupOfTopic('journal')), 'the copy\'s owner holds its own group');
+  assert.deepEqual(child.app.topic('notes').map(n => n.text), ['note kept in the copy']);
+  // The parent's program runs on in the copy
+  const parentNotes = owner.app.session.authority.latest().registers.bindings.get('notes');
+  assert.equal(child.app.session.authority.latest().registers.bindings.get('notes').module, parentNotes.module);
+  await (await child.app.write('notes', 'add', { command: 'add', arguments: { text: 'only in the copy' } })).finalized();
+  assert.deepEqual(child.app.topic('notes').map(n => n.text), ['note kept in the copy', 'only in the copy']);
+  const childExt = privateReleaseExtensions(child.app).methods;
+  const listed = childExt['privatePub.list']().publicationsByGroup;
+  assert.deepEqual(Object.keys(listed), ['default']);
+  assert.deepEqual(Object.keys(listed.default.branches), ['main']);
+  const record = listed.default.branches.main.current;
+  // The same files, sealed under the copy's key as the copy's content: so a release identity of its own
+  const parentRecord = owner.app.topic(releasesTopic('app')).branches.main.current;
+  assert.deepEqual(record.files.map(f => [f.path, f.hash, f.size, f.type]), parentRecord.files.map(f => [f.path, f.hash, f.size, f.type]));
+  assert.notDeepEqual(record.files.map(f => f.content.id), parentRecord.files.map(f => f.content.id));
+  assert.notEqual(record.treeRoot, published.treeRoot);
+  assert.equal(record.entry, 'app.mjs');
+  const opened = await childExt['privatePub.open']({ release: record });
+  assert.equal(new TextDecoder().decode(opened.files.find(f => f.path === 'app.html').bytes), '<main id="secret">FORKED_APP_MARKER</main>');
+  assert.deepEqual(opened.params, { title: 'FORK_PARAM_MARKER' });
+  assert.deepEqual((await childExt['privatePub.readFile']({ release: record, path: 'large.bin' })).bytes, big);
+  // The copy's host holds only ciphertext of the app it now serves
+  assert.ok(childHost.serviceStore.seen.size > 0);
+  for (const plain of ['FORKED_APP_MARKER', 'FORK_PARAM_MARKER', 'large.bin', 'ONLY_THE_OWNER', 'supervisor']) assert.equal(await childHost.serviceStore.holds(plain), false, plain);
+  // Its copy is the copy's alone: another device of the copy's owner opens it once the copy's keys reach it
+  const phone = await open(childHost, 'acct:guest', new MemoryBytesStore(), shell);
+  await handKeys(child);
+  await phone.app.sync();
+  const phoneExt = privateReleaseExtensions(phone.app).methods;
+  const phoneRecord = phoneExt['privatePub.list']().publicationsByGroup.default.branches.main.current;
+  assert.equal(new TextDecoder().decode((await phoneExt['privatePub.open']({ release: phoneRecord })).files.find(f => f.path === 'app.html').bytes), '<main id="secret">FORKED_APP_MARKER</main>');
+  assert.deepEqual(phone.app.topic('notes').map(n => n.text), ['note kept in the copy', 'only in the copy']);
+  // The parent's devices cannot decrypt the copy's content: its key is the copy's
+  await assert.rejects(privateReleaseExtensions(owner.app).methods['privatePub.open']({ release: record }));
+  for (const s of [phone, child, guest, owner]) await s.app.close();
 });
 
 test('a public copy of a private page publishes its app as public content a signed-out visitor opens; the parent\'s key group data and app stay out of it', { timeout: 180_000 }, async () => {
@@ -362,18 +424,28 @@ test('a public copy of a private page publishes its app as public content a sign
   const request = { requestId: 'page-fork-public-copy', publicKey: target.publicKeyHex, wrapKey: bytesToHex(target.wrapPublicKey), starter: 'state', mode: 'closed', publicRead: true };
   const { sealed, skipped } = await forkExtensions(parent.app).methods['page.branch.prepare'](request);
   const seed = await openForkSeed(sealed, target, `${request.requestId}/${target.publicKeyHex}`);
-  // What stays encrypted: the key group's topic and its releases never enter the copy
-  const groupReleases = Object.keys(Object.fromEntries(parent.app.session.authority.latest().registers.bindings)).find(t => t.startsWith('tendriller.releases.'));
-  assert.deepEqual(skipped.sort(), ['journal', groupReleases].sort());
-  assert.deepEqual(Object.keys(seed.layout.topics), ['notes']);
-  assert.deepEqual(seed.releases.map(r => r.branch), ['main']);
+  // What stays encrypted: the key group's topic and its releases never enter the copy, though
+  // the forking device holds the group; neither do its domain or programs
+  assert.ok(parent.app.holdsGroup(parent.app.groupOfTopic('journal')));
+  assert.deepEqual(skipped.sort(), ['journal', releasesTopic('g-journal')].sort());
+  assert.deepEqual(Object.keys(seed.seeds), ['notes']);
+  assert.deepEqual(Object.keys(seed.layout.bindings), ['notes']);
+  assert.deepEqual(seed.layout.domains.map(d => d.domain), ['app']);
+  assert.deepEqual(seed.releases.map(r => [r.domain, r.branch]), [['app', 'main']]);
+  assert.deepEqual(seed.publicAccess, { openRead: true });
   for (const secret of ['JOURNAL_SECRET', 'GROUP_APP_SECRET', groupRelease.treeRoot]) assert.equal(encodeLogWire(seed).includes(secret), false, secret);
+  // A private copy of the same page still takes what its member reads, sealed for the copy's keys
+  const sealedCopy = await forkExtensions(parent.app).methods['page.branch.prepare']({ ...request, requestId: 'page-fork-private-copy', publicRead: undefined });
+  assert.deepEqual(sealedCopy.skipped, []);
 
-  // The copy is a public page served by the generic Worker: no topics of its own
+  // The copy is a public page served by the generic Worker: no topics, programs or groups of its own
   const childHost = pageHost();
-  const child = await openLogPage({ base: BASE, store: childStore, privateLog: false, fetch: childHost.fetchAs('acct:owner'), builtins, syncIntervalMs: 0, forkSeed: async () => seed });
+  const shell = { imports: {}, topics: {}, groups: undefined, privateLog: false, builtins, syncIntervalMs: 0 };
+  const child = await openLogPage({ base: BASE, store: childStore, ...shell, fetch: childHost.fetchAs('acct:owner'), forkSeed: async () => seed });
   assert.equal(child.created, true);
+  assert.deepEqual(child.app.genesis.domains.map(d => [d.domain, domainLabel(d)]), [['app', 'public']]);
   assert.deepEqual(child.app.topic('notes').map(n => n.text), ['kept in the public copy']);
+  assert.equal(child.app.session.authority.latest().registers.bindings.has('journal'), false);
   const release = privateReleaseExtensions(child.app).methods['privatePub.list']().publicationsByGroup.default.branches.main.current;
   assert.ok(release.files.every(f => f.content.profile === 'chronolog-blob-v2' && f.content.visibility === 'public'));
   assert.equal(await childHost.serviceStore.holds('PUBLIC_COPY_APP'), true, 'the public app is unencrypted');
@@ -383,7 +455,7 @@ test('a public copy of a private page publishes its app as public content a sign
   await child.app.sync();
 
   // A signed-out visitor opens the copy's app and its notes, as the generic shell does
-  const visitor = await openLogPage({ base: BASE, store: new MemoryBytesStore(), privateLog: false, fetch: childHost.fetchAs(null), builtins, syncIntervalMs: 0 });
+  const visitor = await openLogPage({ base: BASE, store: new MemoryBytesStore(), ...shell, fetch: childHost.fetchAs(null) });
   assert.equal(visitor.app.isMember(), false);
   const visitorExt = privateReleaseExtensions(visitor.app).methods;
   const listed = visitorExt['privatePub.list']().publicationsByGroup;
@@ -393,7 +465,83 @@ test('a public copy of a private page publishes its app as public content a sign
   assert.deepEqual(opened.params, { title: 'Field' });
   assert.deepEqual(visitor.app.topic('notes').map(n => n.text), ['kept in the public copy']);
   await assert.rejects(visitorExt['privatePub.publish']({ files: [{ path: 'app.html', bytes: text('x') }], entry: 'app.html' }), { code: 'private_release_bind_required' });
+  // The releases program takes a public file reference only in that shape: a file naming neither content is refused
+  const bare = { ...release, files: release.files.map(({ content: _content, ...f }) => ({ ...f, content: { visibility: 'public' } })) };
+  const refused = await (await child.app.write(releasesTopic('app'), 'publish', { command: 'publish', branch: 'bare', release: bare })).finalized();
+  assert.equal(refused.rejectionCode, 'private_release_invalid');
   for (const s of [visitor, child, parent]) await s.app.close();
+});
+
+test('declared groups: placing source in a declared group keeps it out of app and private from guests', { timeout: 60_000 }, async () => {
+  const host = pageHost();
+  const builtins = createBuiltinRuntime();
+  const groupImports = { ...imports, 'app/settings': imports['app/notes'] };
+  const groupTopics = { ...topics, settings: { module: 'app/settings', initialState: [] } };
+  const groups = { owner: { members: ['owner'], topics: ['settings', 'source'] } };
+  const open = account => openLogPage({ base: BASE, store: new MemoryBytesStore(), imports: groupImports, topics: groupTopics, groups, builtins, syncIntervalMs: 0, fetch: host.fetchAs(account) });
+  const owner = await open('acct:owner');
+  const appDomain = owner.app.genesis.domains.find(d => d.domain === 'app');
+  const ownerDomain = owner.app.genesis.domains.find(d => d.domain === 'g-owner');
+  assert.equal(appDomain.topics.includes('source'), false, 'source is not duplicated in default app domain');
+  assert.equal(ownerDomain.topics.includes('source'), true, 'source lives exclusively in g-owner');
+  assert.equal(owner.app.groupOfTopic('source'), owner.app.groupOfTopic('settings'));
+  assert.notEqual(owner.app.groupOfTopic('source'), owner.app.groupOfTopic('notes'));
+  await owner.app.close();
+});
+
+test('a copy of a private page carries every release branch and the parent\'s programs, clean or with its data, and reopens without binding again', { timeout: 180_000 }, async () => {
+  const builtins = createBuiltinRuntime();
+  const open = (host, store, extra = {}) => openLogPage({ base: BASE, store, imports, topics, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0, ...extra });
+  const parent = await open(pageHost(), new MemoryBytesStore());
+  const text = value => new TextEncoder().encode(value);
+  const big = new Uint8Array(700 * 1024).fill(9); // opened on demand, past the eager size
+  const files = [{ path: 'app.html', bytes: text('<main>COPIED_APP_MARKER</main>'), type: 'text/html' }, { path: 'large.bin', bytes: big }];
+  const parentExt = privateReleaseExtensions(parent.app).methods;
+  await parentExt['privatePub.publish']({ files, entry: 'app.html', params: { title: 'Copied' } });
+  await parentExt['privatePub.publish']({ files: files.slice(0, 1), entry: 'app.html', branch: 'draft' });
+  await (await parent.app.write('notes', 'add', { command: 'add', arguments: { text: 'kept with the app' } })).finalized();
+  const parentBinding = parent.app.session.authority.latest().registers.bindings.get('notes');
+  const parentContent = parentExt['privatePub.list']().publicationsByGroup.default.branches.main.current.files[0].content;
+
+  const forks = forkExtensions(parent.app).methods;
+  for (const starter of ['state', 'clean']) {
+    const childStore = new MemoryBytesStore();
+    const target = await deviceLogIdentity(childStore, { accountId: 'acct:owner' });
+    const request = { requestId: `page-fork-release-${starter}`, publicKey: target.publicKeyHex, wrapKey: bytesToHex(target.wrapPublicKey), starter, mode: 'closed' };
+    const { sealed, skipped } = await forks['page.branch.prepare'](request);
+    assert.deepEqual(skipped, []);
+    const seed = await openForkSeed(sealed, target, `${request.requestId}/${target.publicKeyHex}`);
+    assert.deepEqual(seed.releases.map(r => r.branch).sort(), ['draft', 'main']);
+    assert.deepEqual(Object.keys(seed.layout.bindings), ['notes']);
+    // The generic Worker of a private release names no topics or imports of its own
+    const childHost = pageHost();
+    const child = await open(childHost, childStore, { imports: undefined, topics: undefined, forkSeed: async () => seed });
+    assert.equal(child.created, true);
+    const binding = child.app.session.authority.latest().registers.bindings.get('notes');
+    assert.equal(binding.module, parentBinding.module, `${starter}: the copy runs the parent's program`);
+    assert.deepEqual(child.app.topic('notes').map(n => n.text), starter === 'state' ? ['kept with the app'] : []);
+    await (await child.app.write('notes', 'add', { command: 'add', arguments: { text: 'only in the copy' } })).finalized();
+    assert.deepEqual(child.app.topic('notes').map(n => n.text), starter === 'state' ? ['kept with the app', 'only in the copy'] : ['only in the copy']);
+    // The copy's release is its own content, under its own keys: it opens with the same bytes
+    const childExt = privateReleaseExtensions(child.app).methods;
+    const listed = childExt['privatePub.list']().publicationsByGroup.default.branches;
+    assert.deepEqual(Object.keys(listed).sort(), ['draft', 'main']);
+    assert.notEqual(listed.main.current.files[0].content.id, parentContent.id);
+    // A private copy keeps its app encrypted: its host holds ciphertext only
+    assert.equal(await childHost.serviceStore.holds('COPIED_APP_MARKER'), false);
+    const opened = await childExt['privatePub.open']({ release: listed.main.current });
+    assert.equal(new TextDecoder().decode(opened.files.find(f => f.path === 'app.html').bytes), '<main>COPIED_APP_MARKER</main>');
+    assert.deepEqual(opened.params, { title: 'Copied' });
+    const large = await childExt['privatePub.readFile']({ release: listed.main.current, path: 'large.bin' });
+    assert.deepEqual(large.bytes, big);
+    // Reopened on the same device, the copy opens its log and binds nothing again
+    await child.app.close();
+    const again = await open(childHost, childStore, { imports: undefined, topics: undefined });
+    assert.equal(again.created, false);
+    assert.deepEqual(again.app.topic('notes').map(n => n.text), starter === 'state' ? ['kept with the app', 'only in the copy'] : ['only in the copy']);
+    await again.app.close();
+  }
+  await parent.app.close();
 });
 
 test('a private page rolls back to an earlier private release through the owner extensions, keeping its bytes', { timeout: 120_000 }, async () => {
@@ -451,18 +599,19 @@ test('page access: the owner opens a public page to readers, to signed-in guests
   const page = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, privateLog: false, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0 });
   const access = admissionExtensions(page.app).methods['admission.access'];
   assert.equal((await access(null)).access, 'private');
-  for (const [level, openRoles, defaultJoinRole, guests] of [['read', ['reader'], 'reader', null], ['write', ['reader'], 'reader', 'signed-in'], ['write-anonymous', ['reader'], 'reader', 'anyone'], ['private', [], 'writer', null]]) {
+  // What `@anyone` and `@signed-in` are granted on the page, and who writes as a guest
+  for (const [level, openRole, signedInRole, guests] of [['read', 'reader', 'reader', null], ['write', 'reader', 'reader', 'signed-in'], ['write-anonymous', 'reader', 'reader', 'anyone'], ['private', null, 'writer', null]]) {
     const set = await access(level);
     assert.equal(set.access, level);
-    assert.deepEqual([...set.openRoles].sort(), openRoles);
-    assert.equal(set.defaultJoinRole, defaultJoinRole);
+    assert.equal(set.openRole ?? null, openRole);
+    assert.equal(set.signedInRole, signedInRole);
     assert.equal(set.guests?.who ?? null, guests);
     assert.equal(set.state.access, level);
   }
   // Setting the level the log already reads writes nothing
-  const before = page.app.session.watermarkOf('authority').count;
+  const before = page.app.session.authority.latestTimeMs;
   await access('private');
-  assert.equal(page.app.session.watermarkOf('authority').count, before);
+  assert.equal(page.app.session.authority.latestTimeMs, before);
   await assert.rejects(access('everyone'), { code: 'ACCESS_INPUT_INVALID' });
   await page.app.close();
 
@@ -530,7 +679,14 @@ test('a signed-in visitor of a write page writes as a guest under its account wi
   const admission = admissionExtensions(owner.app).methods;
   await admission['admission.access']('write');
   await new Promise(r => setTimeout(r, 2));
-  await admission['admission.guests']({ limits: { perAccount: 2 } });
+  // The service meters guests in fixed windows of wall time (`floor(now / windowMs)`) and a
+  // refused write stays in its author's outbox, retried at every sync: past a window boundary it
+  // is admitted. With the default minute window the test straddled one about once in ten runs.
+  // A day window that the test never starts near the end of keeps every write in one window.
+  const windowMs = 86_400_000;
+  const leftMs = windowMs - (Date.now() % windowMs);
+  if (leftMs < 200_000) await new Promise(r => setTimeout(r, leftMs + 10));
+  await admission['admission.guests']({ limits: { perAccount: 2, windowMs } });
 
   const visitor = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports: guestImports, topics: guestTopics, privateLog: false, fetch: host.fetchAs('acct:visitor'), builtins, syncIntervalMs: 0 });
   assert.equal(visitor.joined, false);
@@ -542,9 +698,16 @@ test('a signed-in visitor of a write page writes as a guest under its account wi
   // No device record for the visitor on the log
   assert.equal((await owner.app.members()).some(m => m.principalHex === visitor.identity.publicKeyHex), false);
   // Past the account's limit the service refuses it
-  await (await visitor.app.write('book', 'sign', { text: 'two' })).finalized();
-  await visitor.app.write('book', 'sign', { text: 'three' });
+  const secondWrite = await (await visitor.app.write('book', 'sign', { text: 'two' })).finalized();
+  assert.equal(secondWrite.outcome, 'accepted', secondWrite.rejectionCode);
+  const third = await visitor.app.write('book', 'sign', { text: 'three' });
+  // Pushed and refused as quota (INGRESS_RATE_LIMITED): recorded as refused, and re-authored only in
+  // the next metering window (a revision of the same operation), which this test never reaches
+  await handKeys(visitor);
   await visitor.app.sync();
+  const refused = await third.inspect();
+  assert.equal(refused.status, 'refused');
+  assert.deepEqual(refused.revisions, []);
   await owner.app.sync();
   assert.equal((await owner.app.query('book', null)).length, 2);
 

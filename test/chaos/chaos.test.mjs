@@ -549,3 +549,28 @@ test('not-stuck-connecting rejects tabs stuck with pendingOperations > 0 or a sy
   assert.equal(isLocallyReady({ ...ready, syncPillKind: 'syncing' }), false);
   assert.equal(isConnectedAndReady({ ...ready, syncPillKind: 'syncing' }), false);
 });
+
+test('a failed heal records how the agent sees key delivery: sync error, keying right, candidates, stuck devices', async () => {
+  const { summarizeAgentKeys } = await import('./agent-keys.mjs');
+  const agent = 'a'.repeat(64), owner = 'b'.repeat(64), stuck = 'c'.repeat(64), unknown = 'd'.repeat(64);
+  const summary = summarizeAgentKeys({
+    status: { phase: 'ready', online: true, pendingOperations: 2, syncError: 'MISSING_GROUP_KEY: No key for g@2', canAuthor: true, awaitingKeys: false, extensions: {} },
+    admission: { self: agent, members: [
+      { principalHex: agent, role: 'admin', accountId: 'agent:ag_1', capabilities: ['read', 'write', 'admit'], wrapKey: true },
+      { principalHex: owner, role: 'owner', accountId: 'acct', capabilities: ['read', 'write', 'admit'], wrapKey: true },
+      { principalHex: stuck, role: 'owner', accountId: 'acct', capabilities: ['read', 'write', 'admit'], wrapKey: false },
+    ] },
+    devices: { 'b0/t0': stuck, 'b1/t2': unknown, 'b2/t3': null },
+  });
+  assert.deepEqual(summary.status, { phase: 'ready', online: true, pendingOperations: 2, syncError: 'MISSING_GROUP_KEY: No key for g@2', canAuthor: true, awaitingKeys: false });
+  assert.equal(summary.mayKey, true);
+  assert.deepEqual(summary.keyCandidates, [{ key: owner.slice(0, 16), role: 'owner', accountId: 'acct' }]);
+  assert.deepEqual(summary.devices['b0/t0'], { key: stuck.slice(0, 16), inAgentView: true, role: 'owner', accountId: 'acct', capabilities: ['read', 'write', 'admit'], wrapKey: false, keyCandidate: false });
+  assert.deepEqual(summary.devices['b1/t2'], { key: unknown.slice(0, 16), inAgentView: false });
+  assert.deepEqual(summary.devices['b2/t3'], { key: null, error: 'device key unreadable' });
+  // A courier without admit/deliver_keys, and a failed member query, are said so
+  const courier = summarizeAgentKeys({ status: { error: 'timeout' }, admission: { self: agent, members: [{ principalHex: agent, capabilities: ['read'], wrapKey: true }] } });
+  assert.equal(courier.mayKey, false);
+  assert.deepEqual(courier.status, { error: 'timeout' });
+  assert.deepEqual(summarizeAgentKeys({ status: {}, admission: { error: 'no agent' } }).members, { error: 'no agent' });
+});

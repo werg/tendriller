@@ -186,6 +186,8 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
   // Set while a passkey enrollment is in flight: the card keeps its "Setting up" status until the host holds the keyring and its keys
   let passkeyEnrolling = false;
   let homeUnlockShown = null, homeUnlockEditing = false, homeSharing;
+  // Whether the view brought itself forward because this device needs Home to open the page
+  let unlockAttention = false;
   void passkeySupported().then(value => { passkeyAllowed = value; if (state) renderPasskey(state); });
   let linkShown = null, invitePanel = null, waitingSince = null, graceTimer;
   const notices = element('ul', { className: 'admission-notices', ariaLabel: 'Device notices' });
@@ -462,8 +464,11 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
     const kind = waiting ? `unlock:${savedHome && !homeUnlockEditing ? 'saved' : 'input'}`
       : value.phase === 'admitted' && hasHome ? 'on' : value.phase === 'admitted' && connecting ? 'connecting' : 'none';
     if (kind === homeUnlockShown) return;
-    // Bring the view forward once: this is how this device opens the page
-    if (kind.startsWith('unlock:') && !homeUnlockShown?.startsWith('unlock:')) attention();
+    // Bring the view forward once: this is how this device opens the page. Once it holds the keys
+    // (another device or Home sent them, or a key rotation this device made itself has finished),
+    // that reason is gone: the page may put the view away again
+    if (kind.startsWith('unlock:') && !unlockAttention) { unlockAttention = true; attention(); }
+    else if (!kind.startsWith('unlock:') && unlockAttention) { unlockAttention = false; dismissAttention(); }
     homeUnlockShown = kind;
     homeUnlockCard.dataset.homeUnlock = kind.split(':')[0];
     homeUnlockCard.classList.toggle('card', kind !== 'none');

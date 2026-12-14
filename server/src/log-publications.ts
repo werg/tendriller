@@ -2,7 +2,7 @@
 // by the page's log service) names its files' content hashes, sizes and types, its HTML entry and
 // its `chronolog-tree/v1` root. The host stores the files' bytes ahead of the release (`assets`),
 // and serves each branch's current release once it settles (`servePageLogReleases`, run after
-// every settled authority fact). Before the page has a log, a granted agent publishes a bootstrap
+// every authority fact). Before the page has a log, a granted agent publishes a bootstrap
 // release the host serves until the log names one (a browser-first page's first deploy).
 import { cachedAccountEntitlements } from './billing/entitlements';
 import { DEFAULT_BRANCH } from './branch-delivery';

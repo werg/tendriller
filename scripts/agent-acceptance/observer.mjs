@@ -8,7 +8,7 @@ import { MeasurementError, need, same, at, loadObserverConfig, recordFile, proce
 import { hash, now, checks } from './evidence.mjs';
 import { mcpDiscovery, domainDiscovery } from './discovery.mjs';
 
-/** The pinned genesis identifies the notary that signs receipt times; a receipt alone does not establish finality. */
+/** The pinned genesis names who anchors the log; only their anchor statements establish finality. */
 function policyEvidence(authority) {
   if (!authority) return null;
   return { ...authority.finality };

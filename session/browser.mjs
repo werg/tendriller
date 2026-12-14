@@ -62,8 +62,11 @@ export async function openBrowserOwner(options) {
     }
   }
   const handoff = openForkHandoffReceiver(options.configuration);
-  const configured = options.configuration?.forkHandoff ? { ...options,
-    configuration: { ...options.configuration, forkReceiverPresent: Boolean(handoff) },
+  // A tab without WebRTC tells its Worker so: the session then stays on the log service (`peers:
+  // false`) instead of signalling links no one can connect
+  const rtc = Boolean(options.createPeerConnection) || typeof globalThis.RTCPeerConnection === 'function';
+  const configured = options.configuration?.forkHandoff || (!rtc && options.configuration) ? { ...options,
+    configuration: { ...options.configuration, ...(options.configuration.forkHandoff ? { forkReceiverPresent: Boolean(handoff) } : {}), ...(rtc ? {} : { rtc: false }) },
     ...(handoff ? { timeoutMs: 120_000 } : {}) } : options;
   try {
     for (let attempt = 1; ; attempt++) {

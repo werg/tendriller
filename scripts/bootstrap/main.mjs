@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Standalone, zero-dependency, single-file ESM bootstrapper (W6).
-// Runs directly under Node 22.15+ / Node 24+ without npm registry access or GNU tar/bash.
+// The npm route's kit installer: runs directly under Node 24+ without npm registry access or GNU tar/bash. (The standalone
+// tendril binary needs none of this; see docs/tools/CLI.md#install.)
 // Outputs structured JSON on stdout, progress/diagnostics on stderr.
 // Exit codes: 0=ready, 2=capability missing (with viable route), 3=integrity/verification failure, 4=lock conflict.
 import { createHash } from 'node:crypto';
@@ -18,7 +19,17 @@ const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const log = message => { process.stderr.write(`[tendriller-bootstrap] ${message}\n`); };
 const fail = (exitCode, code, message, extra = {}) => Object.assign(new Error(message), { exitCode, code, ...extra });
 
+const MINIMUM_NODE_MAJOR = 24;
+
 async function run() {
+  const nodeMajor = Number.parseInt(process.versions.node.split('.')[0], 10);
+  // Bun and Deno report their own Node-compatibility version; the minimum is about Node itself.
+  if (!process.versions.bun && !globalThis.Deno && !(nodeMajor >= MINIMUM_NODE_MAJOR)) {
+    throw fail(EXIT.CAPABILITY_MISSING, 'node_unsupported',
+      `The npm-route kit needs Node ${MINIMUM_NODE_MAJOR} or newer; this is Node ${process.versions.node}. Install the standalone tendril binary instead (it carries its own Node): https://tendriller.dev/docs/tools/CLI.md#install`, {
+        viableRoutes: ['standalone-tendril-binary', 'upgrade-node-24'],
+      });
+  }
   const { values } = parseArgs({
     options: {
       origin: { type: 'string' },

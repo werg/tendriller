@@ -7,7 +7,18 @@ import { localSandboxExtensions } from '../../docs/tutorial/shared/helpers/local
 import { resolveWasmArtifact } from '../../tools/cli/lib/wasm-os-runtime.mjs';
 import { captureForkSeed, seedForkLog } from '../../session/log-forks.mjs';
 import { bindPageTopics, contentImports, pageLogDomains } from '../../session/log-page.mjs';
-import { createBuiltinRuntime, createLog, createLogIdentity, createLogServiceHandler, LogApplicationSession, LogService, machineProvider, sqliteProvider } from '@chronolog/peer-session/log-service';
+import { setGrant } from '../../session/log-grants.mjs';
+
+/**
+ * Who writes in the OS domain without joining (`anyone`, `signed-in`, or null: nobody): a `writer`
+ * grant on `domain:os`, not the page, so visitors write as guests (within the guest limits) and
+ * never become members.
+ */
+async function setOsGuestWrites(app, who) {
+  const want = who === 'anyone' ? '@anyone' : who === 'signed-in' ? '@signed-in' : null;
+  for (const subject of ['@anyone', '@signed-in']) await setGrant(app, subject, subject === want ? 'writer' : null, 'domain:os');
+}
+import { createBuiltinRuntime, createLog, createLogIdentity, createLogServiceHandler, LogApplicationSession, LogService, machineProvider, notaryPolicy, sqliteProvider } from '@chronolog/peer-session/log-service';
 import { MemoryBytesStore, putBlobDag, putWasmContinuationProgram, putWasiProcV3Descriptor, seedStandardModules, WASI_PROC_V3_DESCRIPTOR_FORMAT, WASI_PROC_V3_PROFILE } from '@chronolog/peer-session/kernel';
 import { bindOsServices } from '@chronolog/wasm-os';
 import { putProcTreeProgram } from '@chronolog/wasm-os/proc-tree';
@@ -81,11 +92,14 @@ test('desktop wm guardrails protect pinned windows and enforce owner-only close'
 });
 
 const update = (topic, command, args) => ({ topic, command, input: { command, arguments: args } });
-const result = async (app, ...updates) => (await app.submit({ domain: 'os', updates })).finalized();
+// The outcome as the writer folds it, pushed to the host (no page flow waits for finality)
+const result = async (app, ...updates) => { const op = await app.submit({ domain: 'os', updates }); const done = await op.materialized(); await app.sync(); return done; };
 const newFixture = async t => {
-  const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
+  const hostIdentity = createLogIdentity();
+  const host = new LogService({ identity: hostIdentity, store: new MemoryBytesStore() });
   const identity = createLogIdentity();
-  const genesis = await createLog(host, { creator: identity, watermarkLagMs: 10, domains: pageLogDomains({ topics: { ...topics, 'os/desktop': { domain: 'os' }, procs: { domain: 'os' } }, privateLog: false }) });
+  // Anchored by its host, as a page log is by default, with windows short enough for a test
+  const genesis = await createLog(host, { creator: identity, finality: notaryPolicy(hostIdentity.publicKeyHex, { slackMs: 3_000, intervalMs: 20 }), domains: pageLogDomains({ topics: { ...topics, 'os/desktop': { domain: 'os' }, procs: { domain: 'os' } }, privateLog: false }) });
   async function open(who = createLogIdentity(), store = new MemoryBytesStore(), policy = {mode:"execute"}) {
     const app = await LogApplicationSession.open({ host, genesis, identity: who, store, syncIntervalMs: 0, prefetch: false, derive: { policy, attest: true },
       builtins: createBuiltinRuntime({ providers: [sqliteProvider(), machineProvider()] }),
@@ -96,7 +110,7 @@ const newFixture = async t => {
   }
   const owner = await open(identity);
   await bindPageTopics(owner, { cas: owner.cas, topics, imports });
-  await owner.setGuestWrites({ who: 'anyone', topics: null });
+  await setOsGuestWrites(owner, 'anyone');
   await owner.sync();
   return { owner, open, identity, host };
 };
@@ -171,7 +185,7 @@ test('desktop scratchpad faults in cold CAS, keeps all nodes local, and shares o
   assert.equal((await owner.session.bindTopic({ domain: 'os', topic: 'procs', module: await putProcTreeProgram(owner.cas), imports: std,
     config: { derive: { descriptors: [descriptorRef] } },
   })).ok, true);
-  await owner.setGuestWrites({ who: 'signed-in', topics: null });
+  await setOsGuestWrites(owner, 'signed-in');
   const store = new MemoryBytesStore();
   const reader = await open(createLogIdentity(), store);
   assert.equal(reader.can('write'), false);
@@ -193,12 +207,16 @@ test('desktop scratchpad faults in cold CAS, keeps all nodes local, and shares o
   const send = (pid, text) => update('procs', 'deliver', { pid, kind: 'stdin', data: `${text}\r`, step: true });
   let requestedCold = false, faultCold = true;
   const getContent = host.getContent.bind(host);
-  host.getContent = (logId, hashes, options) => {
+  // The host withholds the program, asked for or carried in a closure answer (a descriptor's
+  // closure brings its program along)
+  host.getContent = async (logId, hashes, options) => {
     if (hashes.includes(programHash)) {
       requestedCold = true;
-      if (faultCold) return Promise.resolve({ nodes: [], absent: [programHash] });
+      if (faultCold) return { nodes: [], absent: [programHash] };
     }
-    return getContent(logId, hashes, options);
+    const got = await getContent(logId, hashes, options);
+    if (faultCold && got.nodes?.some(node => node.hash === programHash)) requestedCold = true;
+    return faultCold ? { ...got, nodes: got.nodes.filter(node => node.hash !== programHash) } : got;
   };
   await assert.rejects(privateSubmit([spawn]), { reason: 'missing-content' });
   assert.deepEqual(await store.entries(), entries);
@@ -220,10 +238,10 @@ test('desktop scratchpad faults in cold CAS, keeps all nodes local, and shares o
   await assert.rejects(branch.exportCas([scratchProc.checkpointRoot], { maxBytes: 1 }), /BRANCH_EXPORT_LIMIT_EXCEEDED/);
   assert.deepEqual(await store.entries(), entries);
   const share = { sourcePid: 'scratch', window: { pid: 'shared-copy', appName: 'pi', kind: 'tui', title: 'Shared copy' } };
-  await owner.setGuestWrites(null);
+  await setOsGuestWrites(owner, null);
   await reader.sync();
   await assert.rejects(scratch.methods['sandbox.shareDesktopProcess'](share), /Sign in/);
-  await owner.setGuestWrites({ who: 'anyone', topics: null });
+  await setOsGuestWrites(owner, 'anyone');
   await reader.sync();
   assert.equal((await scratch.methods['sandbox.reset']()).ok, true);
   await assert.rejects(branch.exportCas([scratchProc.checkpointRoot]), /BRANCH_CLOSED/);
@@ -249,6 +267,7 @@ test('desktop scratchpad faults in cold CAS, keeps all nodes local, and shares o
     sourcePid: share.sourcePid, window: { ...share.window, pid: 'owner-copy' },
   });
   assert.equal((await owner.query('procs', procQuery('owner-copy'))).permissions.deliver, 'owner');
+  await owner.sync();
   await reader.sync();
   const fork = [
     update('procs', 'fork', { pid: 'shared-copy', childPid: 'writer-child' }),
@@ -283,22 +302,27 @@ test('desktop scratchpad faults in cold CAS, keeps all nodes local, and shares o
   assert.equal((await result(owner, update('procs', 'fork', { pid: 'shared-copy', childPid: 'missing', fromStep: 9999 }))).rejectionCode, 'proc:unknown_checkpoint');
 });
 
-test('desktop signed mail is attributed to the signer, and only admins can record a sudo decision', async t => {
+test('desktop signed mail is attributed to the signer, and sudo passes only by votes of distinct accounts', async t => {
   const { owner, open } = await newFixture(t);
   const guest = await open();
   const accountModule = await owner.cas.put(new TextEncoder().encode(`export default { reduce(state) { return { ok: true, state }; }, query(state) { return state; } };`), [], 'public');
-  const principal = 'sha256-' + createHash('sha256').update(guest.publicKeyHex).digest('hex');
+  const principalOf = key => 'sha256-' + createHash('sha256').update(key).digest('hex');
   assert.equal((await owner.session.bindTopic({ domain: 'os', topic: 'os/desktop', module: `cas:sha256-${accountModule}`,
-    initialState: { accounts: { [principal]: { user: 'guest-test', uid: 1000 } } },
+    initialState: { accounts: { [principalOf(guest.publicKeyHex)]: { user: 'guest-test', uid: 1000 },
+      [principalOf(owner.publicKeyHex)]: { user: 'owner-test', uid: 1001 } } },
   })).ok, true);
   assert.equal((await result(owner, update('os/desktop', 'activate', {}))).outcome, 'accepted');
-  await bindOsServices(owner, { name: 'desktop' });
+  // The guest here is anonymous (no sign-in on its facts): by default only members and signed-in
+  // guests ask for root or vote (an anonymous key costs nothing), so this page lets anyone
+  await bindOsServices(owner, { name: 'desktop', voters: 'anyone' });
+  await owner.sync();
   await guest.sync();
   assert.equal((await result(guest, update('mail', 'send', { to: 'admin', body: 'Hello', from: 'forged' }))).rejectionCode, 'mail:invalid_message');
   assert.equal((await result(guest, update('mail', 'send', { to: 'admin', body: 'Hello' }))).outcome, 'accepted');
   assert.equal((await result(guest, update('vfs', 'writeFile', { path: '/var/mail/admin.mbox', text: 'Forged message' }),
     update('vfs', 'writeFile', { path: '/var/spool/sudo/approved.json', text: '{"status":"approved"}' }))).outcome, 'accepted');
-  assert.equal((await result(guest, update('sudo', 'request', { argv: ['touch', '/mnt/shared/never-created'], cwd: '/mnt' }))).outcome, 'accepted');
+  assert.equal((await result(guest, update('sudo', 'request', { argv: ['touch', '/mnt/shared/never-created'], cwd: '/mnt' }))).rejectionCode, 'sudo:invalid_request');
+  assert.equal((await result(guest, update('sudo', 'request', { argv: ['touch', '/mnt/shared/never-created'], cwd: '/mnt', quorum: 2 }))).outcome, 'accepted');
   await owner.sync();
   const [message] = (await owner.query('mail', null)).messages;
   assert.equal((await owner.query('mail', null)).messages.length, 1);
@@ -307,10 +331,11 @@ test('desktop signed mail is attributed to the signer, and only admins can recor
   const requests = Object.values((await owner.query('sudo', null)).requests);
   assert.equal(requests.length, 1);
   const [req] = requests;
-  assert.equal((await result(guest, update('sudo', 'approve', { id: req.id }))).rejectionCode, 'sudo:admin_only');
-  assert.equal((await result(owner, update('sudo', 'approve', { id: req.id }))).outcome, 'accepted');
+  assert.equal(req.status, 'voting', 'the requester\'s own yes is one of two votes');
+  assert.equal((await result(guest, update('sudo', 'vote', { id: req.id, approve: true }))).rejectionCode, 'sudo:already_voted');
+  assert.equal((await result(owner, update('sudo', 'vote', { id: req.id, approve: true }))).outcome, 'accepted');
   assert.equal((await owner.query('sudo', null)).requests[req.id].status, 'approved');
-  assert.equal((await result(owner, update('sudo', 'deny', { id: req.id }))).rejectionCode, 'sudo:already_decided');
+  assert.equal((await result(owner, update('sudo', 'vote', { id: req.id, approve: false }))).rejectionCode, 'sudo:voting_closed');
   assert.equal(await owner.query('vfs', { query: 'stat', arguments: { path: '/shared/never-created' } }), null);
 });
 
@@ -367,7 +392,7 @@ test('pageForkRequest schema and captureForkSeed carry public CAS OS state while
   const fakeApp = ({ privateTopic = false, attachment = false } = {}) => ({
     logId: '1'.repeat(64),
     familyRootLogId: '1'.repeat(64),
-    genesis: { domains: [{ domain: 'other', label: 'public' }, { domain: 'os', label: privateTopic ? 'team' : 'public' }] },
+    genesis: { domains: [{ domain: 'other', privacy: { content: 'public' } }, { domain: 'os', privacy: { content: privateTopic ? { group: 'team' } : 'public' } }] },
     session: {
       authority: {
         latest: () => ({
@@ -378,7 +403,7 @@ test('pageForkRequest schema and captureForkSeed carry public CAS OS state while
           },
         }),
       },
-      watermarkOf: () => ({ throughMs: 1, count: 1 }),
+      finality: domain => ({ domain, policy: null, finalThroughMs: 1, finalCount: 1, signers: [], waitingOn: [], refused: 0, equivocations: [] }),
     },
     groupOfTopic: () => null,
     holdsGroup: () => true,
@@ -389,11 +414,8 @@ test('pageForkRequest schema and captureForkSeed carry public CAS OS state while
   assert.equal(pubSeed.parentUrl, 'https://demo.example/');
   assert.deepEqual(pubSeed.publicCasRoots, [hashA, hashB]);
   assert.equal(pubSeed.publicBindings.vfs.module, hashA);
-  assert.deepEqual(pubSeed.publicAccess, {
-    openRead: true,
-    guestWrites: { who: 'anyone', topics: null },
-    derivationDeciders: { roles: ['writer'], guests: 'anyone' },
-  });
+  // Opened to readers, and anyone writes (and decides derivations) as a guest
+  assert.deepEqual(pubSeed.publicAccess, { openRead: true, anyoneWrites: true });
 
   const roSeed = await captureForkSeed(fakeApp(), { starter: 'state', parentUrl: 'https://demo.example/', publicWrite: false });
   assert.equal(roSeed.publicAccess, undefined);
@@ -409,17 +431,19 @@ test('pageForkRequest schema and captureForkSeed carry public CAS OS state while
   );
 });
 
-test('per-log derivation_deciders defaults to writer+ only and supports signed-in, public demo opt-in, and reset', async t => {
+test('derivation deciders: writers by default; guests decide only by the page\'s opt-in (`decider` granted to @signed-in or @anyone), and back', async t => {
   const { LogApplicationSession } = await import('@chronolog/peer-session');
-  const { LogService, canDecideDerivation, createLog, createLogIdentity } = await import('@chronolog/peer-session/log-service');
+  const { LogService, canDecideDerivation, createLog, createLogIdentity, notaryPolicy } = await import('@chronolog/peer-session/log-service');
   const { MemoryBytesStore } = await import('@chronolog/peer-session/kernel');
+  const { guestDecidersOf, registersOf, setGuestDeciders } = await import('../../session/log-grants.mjs');
 
-  const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
+  const hostIdentity = createLogIdentity();
+  const host = new LogService({ identity: hostIdentity, store: new MemoryBytesStore() });
   const owner = createLogIdentity({ accountId: 'acct:owner' });
   const anon = createLogIdentity();
   const genesis = await createLog(host, {
-    creator: owner, watermarkLagMs: 10,
-    domains: [{ domain: 'os', label: 'public', isDefaultDomain: true, topics: ['vfs', 'os/sandbox'], order: 'arrival' }],
+    creator: owner, finality: notaryPolicy(hostIdentity.publicKeyHex, { slackMs: 3_000, intervalMs: 20 }),
+    domains: [{ domain: 'os', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['vfs', 'os/sandbox'] }],
   });
   const app = await LogApplicationSession.open({
     genesis,
@@ -431,38 +455,36 @@ test('per-log derivation_deciders defaults to writer+ only and supports signed-i
   });
   t.after(() => app.close());
   await app.sync();
+  // As Chronolog's authorityGenesisOf
+  const authGenesis = { logId: genesis.logId, creatorPublicKeyHex: genesis.creatorPublicKeyHex, creatorAccountId: genesis.creatorAccountId, authorityRules: genesis.authorityRules,
+    roles: genesis.roles, grants: genesis.grants, trustedIssuers: genesis.trustedIssuers, maxAttestationSkewMs: genesis.maxAttestationSkewMs, domains: genesis.domains };
+  const decides = hex => canDecideDerivation(authGenesis, app.session.authority.latest().registers, hex);
 
-  const authGenesis = {
-    logId: genesis.logId,
-    trustedIssuers: [],
-    creatorPublicKeyHex: owner.publicKeyHex,
-    defaultSelfAdmitRole: 'reader',
-  };
-
-  // Default per-log derivation_deciders excludes guests even after guest_writes is opened
-  assert.deepEqual(app.derivationDeciders(), { roles: ['writer'], guests: 'none' });
-  await app.setGuestWrites({ who: 'anyone', topics: null });
+  // Guests writing (`writer` on the domain for @anyone) do not decide
+  assert.equal(guestDecidersOf(registersOf(app)), 'none');
+  await app.grant({ subject: '@anyone', role: 'writer', target: 'domain:os' });
   await app.sync();
-  assert.equal(canDecideDerivation(authGenesis, app.session.authority.latest().registers.toRecord(), owner.publicKeyHex), true);
-  assert.equal(canDecideDerivation(authGenesis, app.session.authority.latest().registers.toRecord(), anon.publicKeyHex), false);
+  assert.equal(decides(owner.publicKeyHex), true);
+  assert.equal(decides(anon.publicKeyHex), false);
 
-  // Signed-in guest opt-in keeps anonymous visitors excluded
-  await app.setDerivationDeciders({ roles: ['writer'], guests: 'signed-in' });
+  // Signed-in guests opted in: anonymous visitors still do not decide
+  await setGuestDeciders(app, 'signed-in');
   await app.sync();
-  assert.deepEqual(app.derivationDeciders(), { roles: ['writer'], guests: 'signed-in' });
-  assert.equal(canDecideDerivation(authGenesis, app.session.authority.latest().registers.toRecord(), anon.publicKeyHex), false);
+  assert.equal(guestDecidersOf(registersOf(app)), 'signed-in');
+  assert.equal(decides(anon.publicKeyHex), false);
 
-  // Public free-for-all demo opt-in permits anonymous visitors
-  await app.setDerivationDeciders({ roles: ['writer'], guests: 'anyone' });
+  // A public free-for-all demo: anyone decides
+  await setGuestDeciders(app, 'anyone');
   await app.sync();
-  assert.deepEqual(app.derivationDeciders(), { roles: ['writer'], guests: 'anyone' });
-  assert.equal(canDecideDerivation(authGenesis, app.session.authority.latest().registers.toRecord(), anon.publicKeyHex), true);
+  assert.equal(guestDecidersOf(registersOf(app)), 'anyone');
+  assert.equal(decides(anon.publicKeyHex), true);
 
-  // Resetting via null restores default writer+ policy
-  await app.setDerivationDeciders(null);
+  // Back to writers only
+  await setGuestDeciders(app, 'none');
   await app.sync();
-  assert.deepEqual(app.derivationDeciders(), { roles: ['writer'], guests: 'none' });
-  assert.equal(canDecideDerivation(authGenesis, app.session.authority.latest().registers.toRecord(), anon.publicKeyHex), false);
+  assert.equal(guestDecidersOf(registersOf(app)), 'none');
+  assert.equal(decides(anon.publicKeyHex), false);
+  await assert.rejects(setGuestDeciders(app, 'everyone'), { code: 'DERIVATION_DECIDERS_INVALID' });
 });
 
 test('shared GUI rejects a stale cascade and forks a retained point without changing the source', async () => {
@@ -683,6 +705,8 @@ test('a writer runs its own pinned steps and fresh and trusting readers recover 
     assert.equal(await submitStep(participant,await read(participant),'tab',[i===1?0:1,0,0]),null);
     assert.equal((await read(participant)).points.length,i);
   }
+  // The steps show at once on the participant; the owner sees them once they reach it
+  await participant.sync();
   await owner.sync();
   assert.equal((await read(owner)).points.length,3);
   const cold=await open();
@@ -773,8 +797,8 @@ test('a publisher cannot self-certify a compiler result',async t=>{
 
 test('process promotion refuses a split domain before exporting private bytes',async()=>{
   const scratch=localSandboxExtensions({app:{
-    guestWrites:()=>null,can:()=>true,
-    genesis:{domains:[{domain:'os',label:'public'}]},
+    can:()=>true,
+    genesis:{domains:[{domain:'os',privacy:{content:'public'}}]},
     session:{domainOfTopic:topic=>topic==='procs'?'os':'windows'},
     branch:async()=>assert.fail('accessed private checkpoint before validating the destination'),
   }});
@@ -806,10 +830,12 @@ test('unrecognized Wasm package compares both orders, rebases a stale peer once,
   ]) assert.equal((await result(owner, update('wm',command,args))).outcome, 'accepted');
   const read = async app => (await app.query('wm',{query:'wm',arguments:{}})).windows[id];
   await submitStep(owner, await read(owner), 'alice', [0,0,0]);
+  await owner.sync();
   await peer.sync();
   const first = await read(peer);
   const more = [1,0,0], twice = [2,0,0], tap = [-1,0,0];
   await submitStep(owner, first, 'alice', more);
+  await owner.sync();
   await peer.sync();
   const compare = stepExperiments(peer);
   const second = await read(peer);
@@ -935,7 +961,7 @@ test('a second stale head holds the proposal while a lost reply permits no repla
     const requests=[];
     const session={submit:async input=>{
       requests.push(input);
-      return {finalized:async()=>{
+      return {materialized:async()=>{
         if (requests.length===lost) throw Error('reply lost');
         return refused;
       }};
@@ -969,7 +995,7 @@ test('high trust stops at a second race, changed program, missing ancestor, or u
       readView:async()=>({query:async()=>({windows:{room:next}}),release(){released++}}),
       submit:async op=>{
         sent.push(op);
-        return {finalized:async()=>{
+        return {materialized:async()=>{
           if(scenario==='lost'||(scenario==='lost-retry'&&sent.length===2))throw Error('uncertain');
           return {outcome:'rejected',rejectionCode:'wm:gui_stale'};
         }};

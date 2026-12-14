@@ -74,7 +74,7 @@ export function homeGuardianExtensions(app, { links, accessHolder, route }) {
     if (!entry) {
       const origin = new URL(globalThis.location?.href ?? 'https://localhost').origin;
       const secret = bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
-      await (await app.write('homeAccess', 'link', { command: 'link', arguments: { logId: HOME_GUARDIAN_ENTRY, origin, pageId: HOME_GUARDIAN_PAGE, secret } })).finalized();
+      await (await app.write('homeAccess', 'link', { command: 'link', arguments: { logId: HOME_GUARDIAN_ENTRY, origin, pageId: HOME_GUARDIAN_PAGE, secret } })).materialized();
       entry = links()[HOME_GUARDIAN_ENTRY];
       if (!entry) throw refused('HOME_GUARDIAN_UNAVAILABLE', 'Home could not keep your trusted-contact key.');
     }
@@ -98,9 +98,11 @@ export function homeGuardianExtensions(app, { links, accessHolder, route }) {
     if (!open) {
       open = (async () => {
         const identity = await ownGuardian();
-        const host = connectLogService(route.logUrl(home.homeId), { fetch: route.fetch, webSocket: false });
+        const host = connectLogService(route.logUrl(home.homeId), { fetch: route.fetch, signals: false });
         try {
-          const session = await LogApplicationSession.open({ genesis: await host.genesisOf(home.logId), identity, host, store: new MemoryBytesStore(), syncIntervalMs: 0 });
+          // On this device's clock (the Home session's): the approval's author time is what the
+          // recovery delay is measured against
+          const session = await LogApplicationSession.open({ genesis: await host.genesisOf(home.logId), identity, host, store: new MemoryBytesStore(), syncIntervalMs: 0, now: () => app.session.nowMs() });
           return { session, identity, close: async () => { await session.close().catch(() => {}); wipe(identity); } };
         } catch (error) { wipe(identity); throw error; }
       })();

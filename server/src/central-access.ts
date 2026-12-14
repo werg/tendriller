@@ -2,8 +2,8 @@
 // "Central access").
 //
 // The page's Durable Object keeps one 32-byte secret per page log. The keyring it derives
-// (contract/keyring.mjs; account `keyring:central`) is admitted by the owner's device as a
-// `key-courier` with its wrap key in the same fact, so members seal it every epoch's keys like any
+// (contract/keyring.mjs; a keyring of scope `central`) is admitted by the owner's device as a
+// `courier` with its wrap key in the same fact, so members seal it every epoch's keys like any
 // member's. When a device of a signed-in account joins and lacks keys, the host opens the keys
 // sealed to the keyring and seals them to that device (`storeLockboxes`): a new device of the
 // account opens Home and the account's private pages with nothing else online.
@@ -16,12 +16,13 @@
 import { HttpError, json, readJson } from './http';
 import { requireWritesOpen } from './service-state';
 import { deliverKeyringKeys, keyringPublicKeys, logServiceHost, pageLogId } from './log-service';
+import { holdsPageGrant, type AuthorityRegisters } from './log-authority';
 import type { Tendril } from './tendril';
 
-/** The account a central-access keyring is admitted under. */
-export const CENTRAL_KEYRING_ACCOUNT = 'keyring:central';
-/** The role it holds: a writer that may also deliver keys (`deliver_keys`), never an admitter. */
-export const CENTRAL_KEYRING_ROLE = 'key-courier';
+/** The scope a central-access keyring is admitted under (`keyring:central` names its keyrings). */
+export const CENTRAL_KEYRING_SCOPE = 'central';
+/** The role it holds: it reads and delivers keys (`courier`), never writes or admits. */
+export const CENTRAL_KEYRING_ROLE = 'courier';
 
 const RECORD_KEY = 'central_access';
 const HEX = (bytes: Uint8Array) => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
@@ -75,7 +76,7 @@ export async function centralAccessStatus(t: Tendril): Promise<{
   let onLog = false;
   if (at && keyring) {
     const regs = await logServiceHost(t).service.authorityRegisters(at.logId);
-    onLog = regs.roles.has(keyring) && !regs.revoked.has(keyring);
+    onLog = holdsPageGrant(regs, keyring, CENTRAL_KEYRING_ROLE);
   }
   if (!at) return { state: 'unavailable', reason: 'no_log', onLog, keyring };
   if (!at.private) return { state: 'unavailable', reason: 'public', onLog, keyring };
@@ -95,14 +96,75 @@ export async function setCentralAccess(t: Tendril, on: boolean): Promise<void> {
 }
 
 /**
- * After a settled authority change: forget the secret once its keyring left the log (removed by the
+ * After an authority change: forget the secret once its keyring left the log (removed by the
  * owner, or by paranoid mode), and otherwise seal keys to devices that joined without them.
  */
-export function noteCentralAuthority(t: Tendril, after: { readonly revoked: ReadonlySet<string> }): void {
+export function noteCentralAuthority(t: Tendril, after: { readonly revoked: ReadonlySet<string> }, before?: object): void {
   const current = record(t);
   if (!current?.secret || !current.keyring) return;
   if (after.revoked.has(current.keyring)) { t.db.set(RECORD_KEY, { state: 'off' } satisfies CentralRecord); return; }
+  // A change that only took people away (a roster member's removal reaching every team page) leaves
+  // no one needing a key: no delivery, and no keyring boot to check that on each page
+  if (before && onlyWithdrewImportedGrants(before, after)) return;
   scheduleCentralDelivery(t);
+}
+
+/**
+ * Whether an authority change only moved imported lists (Home's, a team's roster) to cuts that took
+ * grants away and changed nothing else: every imported grant after it held before, unchanged (so did every
+ * device a delegation lists), and every other register is equal, but for groups now due a
+ * rotation because someone who held their keys left (`staleGroups`, an owner device's duty, not the
+ * keyring's). Anything else (an added or changed grant, a join, a wrap key, a group epoch or policy,
+ * a rule) is not.
+ */
+export function onlyWithdrewImportedGrants(before: object, after: object): boolean {
+  const b = before as Record<string, unknown>, a = after as Record<string, unknown>;
+  const keys = new Set([...Object.keys(b), ...Object.keys(a)]);
+  for (const key of keys) {
+    // The authority time moves with every fact
+    if (key === 'imports' || key === 'timeMs') continue;
+    if (key === 'staleGroups' && b[key] instanceof Set && a[key] instanceof Set && [...b[key]].every(g => (a[key] as Set<unknown>).has(g))) continue;
+    if (!sameValue(b[key], a[key])) return false;
+  }
+  const bi = b.imports as ReadonlyMap<string, Record<string, unknown>> | undefined, ai = a.imports as ReadonlyMap<string, Record<string, unknown>> | undefined;
+  if (!(bi instanceof Map) || !(ai instanceof Map) || bi.size !== ai.size) return false;
+  for (const [alias, imp] of ai) {
+    const prior = bi.get(alias);
+    if (!prior || prior.sourceLogId !== imp.sourceLogId || prior.viewName !== imp.viewName || prior.exporterHex !== imp.exporterHex) return false;
+    if (!within(imp.grants ?? new Map(), prior.grants ?? new Map())) return false;
+  }
+  return true;
+}
+
+/** `small`'s entries are all in `big`, with equal values (Maps). */
+function within(small: unknown, big: unknown): boolean {
+  if (!(small instanceof Map) || !(big instanceof Map)) return small === big;
+  for (const [k, v] of small) if (!big.has(k) || !sameValue(v, big.get(k))) return false;
+  return true;
+}
+
+function sameValue(x: unknown, y: unknown): boolean {
+  if (Object.is(x, y)) return true;
+  if (typeof x !== 'object' || typeof y !== 'object' || x === null || y === null) return false;
+  if (x instanceof Map || y instanceof Map) {
+    if (!(x instanceof Map) || !(y instanceof Map) || x.size !== y.size) return false;
+    for (const [k, v] of x) if (!y.has(k) || !sameValue(v, y.get(k))) return false;
+    return true;
+  }
+  if (x instanceof Set || y instanceof Set) {
+    if (!(x instanceof Set) || !(y instanceof Set) || x.size !== y.size) return false;
+    for (const v of x) if (!y.has(v)) return false;
+    return true;
+  }
+  if (ArrayBuffer.isView(x) || ArrayBuffer.isView(y)) {
+    if (!ArrayBuffer.isView(x) || !ArrayBuffer.isView(y) || x.byteLength !== y.byteLength) return false;
+    const xb = new Uint8Array(x.buffer, x.byteOffset, x.byteLength), yb = new Uint8Array(y.buffer, y.byteOffset, y.byteLength);
+    return xb.every((v, i) => v === yb[i]);
+  }
+  if (Array.isArray(x) !== Array.isArray(y)) return false;
+  const xk = Object.keys(x), yk = Object.keys(y);
+  if (xk.length !== yk.length) return false;
+  return xk.every(k => Object.hasOwn(y, k) && sameValue((x as Record<string, unknown>)[k], (y as Record<string, unknown>)[k]));
 }
 
 const DELIVERY_DEADLINE = 'central_delivery_due';
@@ -138,8 +200,8 @@ export async function deliverCentralKeys(t: Tendril): Promise<number> {
   const logId = pageLogId(t);
   if (!current?.secret || current.state !== 'on' || logId === null || current.logId !== logId) return 0;
   const regs = await logServiceHost(t).service.authorityRegisters(logId);
-  if (regs.admissionMode === 'approval' || regs.roles.get(current.keyring!) !== CENTRAL_KEYRING_ROLE || regs.revoked.has(current.keyring!)) return 0;
-  return deliverKeyringKeys(t, current.secret, CENTRAL_KEYRING_ACCOUNT);
+  if (regs.admissionMode === 'approval' || !holdsPageGrant(regs, current.keyring!, CENTRAL_KEYRING_ROLE)) return 0;
+  return deliverKeyringKeys(t, current.secret);
 }
 
 /**
@@ -147,10 +209,10 @@ export async function deliverCentralKeys(t: Tendril): Promise<number> {
  * registers), for the host to act as the keyring (home-delegation.ts moves a page to Home's latest
  * cut with it). Never leaves this object.
  */
-export function centralKeyringSecret(t: Tendril, regs: { readonly roles: ReadonlyMap<string, string>; readonly revoked: ReadonlySet<string>; readonly admissionMode?: string }): string | null {
+export function centralKeyringSecret(t: Tendril, regs: Pick<AuthorityRegisters, 'grants' | 'timeMs' | 'revoked' | 'admissionMode'>): string | null {
   const current = record(t);
   if (!current?.secret || current.state !== 'on' || current.logId !== pageLogId(t) || !current.keyring) return null;
-  if (regs.admissionMode === 'approval' || regs.roles.get(current.keyring) !== CENTRAL_KEYRING_ROLE || regs.revoked.has(current.keyring)) return null;
+  if (regs.admissionMode === 'approval' || !holdsPageGrant(regs, current.keyring, CENTRAL_KEYRING_ROLE)) return null;
   return current.secret;
 }
 

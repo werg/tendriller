@@ -40,8 +40,10 @@ async function holdHome(session, configuration, status) {
 export async function saveHomeConnection(session, request, item, status) {
   status.textContent = 'Saving the connection in your Home…';
   const bookmark = await session.command('connectLink', {id:request.pageId, title:item.title, url:item.url, origin:request.origin, logId:item.logId});
-  const result = await bookmark.finalized();
+  const result = await bookmark.materialized();
   if (result?.outcome && result.outcome !== 'accepted') throw Error(result.rejectionCode || 'Home could not save the connected page.');
+  // Hand it to the host now; it becomes final once Home's devices anchor it, window closed or not
+  await session.sync?.();
   status.textContent = 'Connected to Home. You can close this window.';
 }
 

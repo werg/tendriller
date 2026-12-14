@@ -11,7 +11,7 @@ export async function grantWasiProgram(
   { topic, domain, source, key, program, metadata, maxFuel, maxMemoryBytes }
 ) {
   if (!app.can('bind')) throw Error('A page administrator must enable this program.');
-  if (app.genesis.domains.find((d) => d.domain === domain)?.label !== 'public')
+  if (app.genesis.domains.find((d) => d.domain === domain)?.privacy.content !== 'public')
     throw Error('Attested commands need a public log domain.');
   if (!/^[a-f0-9]{64}$/.test(key)) throw Error('Invalid build.');
   const current = app.session.authority.latest().registers.bindings.get(topic);

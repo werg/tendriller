@@ -114,7 +114,7 @@ async function waitForMark(page, name, timeoutMs) {
  * Navigate (or reload) and collect milestones, navigation/resource timing and
  * the context's requests up to dataRendered. `hostLog` attributes host requests to the load.
  */
-export async function measureLoad({ profile, page, url, reload = false, until = 'usable', timeoutMs = 120_000, hostLog, settleMs = 750, cpuProfile = null }) {
+export async function measureLoad({ profile, page, url, reload = false, until = 'usable', timeoutMs = 120_000, hostLog, settleMs = 750, cpuProfile = null, profileUntil = null }) {
   const profiler = cpuProfile ? await startCpuProfiles(page) : null;
   const fromRequest = profile.requests.length;
   const hostSeq = hostLog ? await hostLog.seq() : 0;
@@ -127,6 +127,8 @@ export async function measureLoad({ profile, page, url, reload = false, until = 
   // A persisted first paint can render before the session opens. Still record
   // when the live view first becomes available.
   if (!timedOut && until !== 'tendrilReady') await waitForMark(page, 'tendrilReady', timeoutMs).catch(error => { timedOut = String(error.message).split('\n')[0]; });
+  // A profile can go on past the load, to a later mark (`historyCurrent`: the history caught up)
+  if (profiler && profileUntil && !timedOut) await waitForMark(page, profileUntil, timeoutMs).catch(() => {});
   const profiles = profiler ? await profiler.stop(cpuProfile).catch(error => ({ error: String(error?.message ?? error) })) : null;
   await page.waitForTimeout(settleMs);
   const snapshot = await page.evaluate(() => {

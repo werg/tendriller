@@ -8,7 +8,7 @@
     "test:browser": "playwright test --config preview/test/preview.playwright.config.ts"
   },
   "engines": {
-    "node": ">=22.15.0"
+    "node": ">=24"
   },
   "dependencies": {
     "@tendriller/core": "file:../dist/sdk",

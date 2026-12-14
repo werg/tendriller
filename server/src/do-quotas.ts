@@ -11,6 +11,11 @@ interface Delta extends Usage { account: string; day: string }
 type Host = { env: Env; ctx: Pick<DurableObjectState, 'waitUntil'> };
 interface Batch { pending: Map<string, Delta>; cancelTimer?: () => void; flushing?: Promise<void> }
 const batches = new WeakMap<Host, Batch>();
+/**
+ * How long an object's usage waits for more before its row is written, and the row sizes that write
+ * it sooner (the home-scale bench holds both over the operation it measures).
+ */
+export const doUsageDebounce = { ms: 15_000, requests: 25, rowsRead: 1000, rowsWritten: 100 };
 const globalCaps = (env: Env) => [env.DO_GLOBAL_DAILY_REQUESTS, env.DO_GLOBAL_DAILY_ROWS_READ, env.DO_GLOBAL_DAILY_ROWS_WRITTEN]
   .map(raw => raw === undefined || raw === '' ? null : Number(raw));
 function merge(batch: Batch, delta: Delta): Delta {
@@ -29,12 +34,13 @@ export async function flushDoUsageNow(host: Host): Promise<void> {
   const rows = [...batch.pending.values()];
   batch.pending.clear();
   const db = host.env.ACCOUNTS;
+  // Every account's row in one statement (one bound parameter, however many accounts)
   batch.flushing = (async () => {
-    await db.batch(rows.map(r => db.prepare(`INSERT INTO account_daily_do_usage
-      (account_id,day_utc,requests,rows_read,rows_written,updated_at) VALUES(?,?,?,?,?,?)
+    await db.prepare(`INSERT INTO account_daily_do_usage (account_id,day_utc,requests,rows_read,rows_written,updated_at)
+      SELECT r.value->>0, r.value->>1, r.value->>2, r.value->>3, r.value->>4, ?2 FROM json_each(?1) r WHERE true
       ON CONFLICT(account_id,day_utc) DO UPDATE SET requests=requests+excluded.requests,
       rows_read=rows_read+excluded.rows_read, rows_written=rows_written+excluded.rows_written, updated_at=excluded.updated_at`)
-      .bind(r.account, r.day, r.requests, r.rowsRead, r.rowsWritten, Date.now())));
+      .bind(JSON.stringify(rows.map(r => [r.account, r.day, r.requests, r.rowsRead, r.rowsWritten])), Date.now()).run();
   })().catch(error => {
     for (const row of rows) merge(batch, row);
     throw error;
@@ -42,7 +48,26 @@ export async function flushDoUsageNow(host: Host): Promise<void> {
   await batch.flushing;
 }
 
-export function recordDoUsage(host: Host, ownerAccount: string | null, usage: Usage): void {
+/** One object request's usage, as an object hands it to the internal caller that charges it. */
+export interface ChargedUsage extends Usage { owner: string | null }
+/** The request header by which an internal caller takes the charge, and the answer's header carrying it. */
+export const USAGE_TO_CALLER = 'x-tendril-usage-to-caller', DO_USAGE_HEADER = 'x-tendril-do-usage';
+
+/** Charge usage an object handed back (its answer's `DO_USAGE_HEADER`) with this object's own. */
+export function recordHandedUsage(host: Host, res: Response): void {
+  let usage: ChargedUsage | null = null;
+  try { usage = JSON.parse(res.headers.get(DO_USAGE_HEADER) ?? 'null') as ChargedUsage | null; } catch { usage = null; }
+  if (!usage || typeof usage.requests !== 'number') return;
+  recordDoUsage(host, typeof usage.owner === 'string' ? usage.owner : null,
+    { requests: usage.requests, rowsRead: Number(usage.rowsRead) || 0, rowsWritten: Number(usage.rowsWritten) || 0 }, true);
+}
+
+/**
+ * Charge `usage` to its owner's daily row, written with this object's next row (its 15 s timer, or
+ * sooner once a row grows large). `deferred`: the caller writes the rows itself (`flushDoUsageNow`)
+ * once it charged a round of requests, so a large row does not write early.
+ */
+export function recordDoUsage(host: Host, ownerAccount: string | null, usage: Usage, deferred = false): void {
   const accounts = ownerAccount ? [ownerAccount] : [];
   if (globalCaps(host.env).some(cap => cap !== null)) accounts.push(GLOBAL);
   if (!accounts.length) return;
@@ -50,12 +75,12 @@ export function recordDoUsage(host: Host, ownerAccount: string | null, usage: Us
   if (!batch) batches.set(host, batch = { pending: new Map() });
   const day = utcDay(Date.now());
   const ready = accounts.map(account => merge(batch, { account, day, ...usage }))
-    .some(r => r.requests >= 25 || r.rowsRead >= 1000 || r.rowsWritten >= 100);
-  if (ready) host.ctx.waitUntil(flushDoUsageNow(host));
+    .some(r => r.requests >= doUsageDebounce.requests || r.rowsRead >= doUsageDebounce.rowsRead || r.rowsWritten >= doUsageDebounce.rowsWritten);
+  if (ready && !deferred) host.ctx.waitUntil(flushDoUsageNow(host));
   else if (!batch.cancelTimer) {
     const state = batch;
     host.ctx.waitUntil(new Promise<boolean>(resolve => {
-      const timer = setTimeout(() => { state.cancelTimer = undefined; resolve(true); }, 15_000);
+      const timer = setTimeout(() => { state.cancelTimer = undefined; resolve(true); }, doUsageDebounce.ms);
       state.cancelTimer = () => { clearTimeout(timer); state.cancelTimer = undefined; resolve(false); };
     }).then(expired => expired ? flushDoUsageNow(host) : undefined));
   }

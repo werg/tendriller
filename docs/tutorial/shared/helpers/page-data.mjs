@@ -1,15 +1,15 @@
-// Agent-first page data. `npm run init -- <slug>` opens the page's log as this agent before any
+// Agent-first page data. `tendril page init <slug>` opens the page's log as this agent before any
 // browser exists: the agent creates the log (its app topics bound to their pinned modules, the
 // app's domain encrypted under a key group unless the page is public), holds the page's keys, and
 // gives the owner's account the owner role once someone claims the page. A browser-first page
 // (`browserFirst: true`) leaves the log to the owner's first browser.
-import { setAccess, accessOf } from '@tendriller/core/log-admission';
+import { accessOf, ownerGrantOf, setAccess, setOwnerGrant } from '@tendriller/core/log-admission';
 import { openNativePage } from '../native-page.mjs';
 
 // Log roles for the owner grant (the devices view's words: admin, writer, reader)
 const OWNER_GRANT_ROLES = { admin: 'owner', administrator: 'owner', owner: 'owner', writer: 'writer', reader: 'reader' };
 
-export async function initializePageData(context, { imports, topics, browserFirst = false, privateLog, privateReducers, paranoid = false, ownerGrant, groups: givenGroups, access = null } = {}) {
+export async function initializePageData(context, { imports, topics, browserFirst = false, privateLog, paranoid = false, ownerGrant, groups: givenGroups, access = null } = {}) {
   // Declared key groups: `tendril.json` "groups" as the CLI reads them, or the declarations themselves
   const groups = givenGroups?.declarations ?? givenGroups ?? null;
   const declaredLabels = Object.keys(groups ?? {});
@@ -32,7 +32,6 @@ export async function initializePageData(context, { imports, topics, browserFirs
     // The owner's first browser creates a browser-first log: set these once it exists
     throw Object.assign(Error('A browser-first page takes paranoid mode, the owner grant and its access level after its first open: run `tendril page paranoid <slug> on`, `tendril page owner-grant <slug> <role>` or `tendril page access <slug> <level>` then.'), { code: 'page_setting_browser_first' });
   }
-  void privateReducers; // A private log's bindings are under its key group already
   const marker = { applicationId: context.page.applicationId, publicKey: context.signer.publicKey, creator: browserFirst ? 'browser' : 'agent' };
   const existing = await context.readPrivate('initialized.json', true);
   if (existing && JSON.stringify({ ...existing, creator: marker.creator }) !== JSON.stringify(marker)) {
@@ -53,7 +52,7 @@ export async function initializePageData(context, { imports, topics, browserFirs
       }
       // The agent created the log, so it holds the owner role these settings need
       if (paranoid && owner.app.admissionMode !== 'approval') await owner.app.setAdmissionMode('approval');
-      if (grantRole && owner.app.ownerGrant !== grantRole) await owner.app.setOwnerGrant(grantRole);
+      if (grantRole && ownerGrantOf(owner.app.session.authority?.latest().registers) !== grantRole) await setOwnerGrant(owner.app, grantRole);
       if (access !== null && accessOf(owner.app) !== access) await setAccess(owner.app, access);
       dataInitialized = true;
     } finally {

@@ -24,6 +24,7 @@
 // The page Worker (and the agent program) serve `privatePub.*` (privateReleaseExtensions): the
 // loader lists and opens releases through them, and `tendril page publish` publishes through them.
 // Group keys never leave the session that holds them.
+import { domainLabel } from '@chronolog/peer-session';
 import { contentImports } from './log-page.mjs';
 
 export const RELEASES_MODULE = 'tendriller/releases';
@@ -123,8 +124,8 @@ export async function privateReleaseTreeRoot(files) {
  */
 function privateDomains(app) {
   return (app.session.domains ?? [])
-    .filter(spec => typeof spec.label === 'string' && HEX32.test(spec.label))
-    .map(spec => ({ domain: spec.domain, group: spec.label, key: spec.isDefaultDomain ? 'default' : spec.label }));
+    .filter(spec => HEX32.test(domainLabel(spec)))
+    .map(spec => ({ domain: spec.domain, group: domainLabel(spec), key: spec.isDefaultDomain ? 'default' : domainLabel(spec) }));
 }
 
 /**
@@ -134,7 +135,7 @@ function privateDomains(app) {
 function releaseDomains(app) {
   const domains = privateDomains(app);
   if (domains.some(d => d.key === 'default')) return domains;
-  const own = (app.session.domains ?? []).find(spec => spec.isDefaultDomain && spec.label === 'public');
+  const own = (app.session.domains ?? []).find(spec => spec.isDefaultDomain && domainLabel(spec) === 'public');
   return own ? [...domains, { domain: own.domain, group: null, key: 'default', public: true }] : domains;
 }
 
@@ -206,13 +207,29 @@ async function ensureReleasesBound(app, { domain }) {
  * file as the group's private content (published to the log service as ciphertext), then write
  * the release record to the group's encrypted releases topic. Needs `bind` and the group's key.
  */
-export async function publishPrivateRelease(app, { files, entry, css = [], params = {}, group = 'default', branch = 'main', timestampMs = Date.now(), signal } = {}) {
+export async function publishPrivateRelease(app, options = {}) {
   if (!app.can('bind')) throw fail('private_release_bind_required', 'Publish from the page owner’s device or its agent: publishing needs the bind right.');
+  return sealPrivateRelease(app, domainFor(app, options.group ?? 'default'), options);
+}
+
+/**
+ * Seal a release copied from another page (`copy`: a domain, branch, entry, CSS, params, author
+ * time and files with their bytes, from `capturePrivateReleases`) as this page's release of the
+ * same domain, under this page's key group for it. A public copy publishes it as public content
+ * in its own public domain instead. Needs `bind` and, on a private page, the group's key.
+ */
+export async function copyPrivateRelease(app, copy) {
+  if (!app.can('bind')) throw fail('private_release_bind_required', 'Only the copy’s owner can seal its app.');
+  const target = releaseDomains(app).find(d => d.domain === copy?.domain);
+  if (!target) throw fail('private_release_domain_missing', `This page has no domain ${copy?.domain} for the copied app.`);
+  return sealPrivateRelease(app, target, copy);
+}
+
+async function sealPrivateRelease(app, target, { files, entry, css = [], params = {}, branch = 'main', timestampMs = Date.now(), signal } = {}) {
   if (typeof branch !== 'string' || !BRANCH.test(branch)) throw fail('publication_branch_invalid', 'Use a publication branch of 1–48 lowercase letters, digits, underscores or dashes.');
   if (!Array.isArray(files) || files.length === 0) throw fail('private_release_invalid', 'A private release needs files.');
   if (files.length > PRIVATE_RELEASE_MAX_FILES) throw fail('private_release_too_large', `A private release has at most ${PRIVATE_RELEASE_MAX_FILES} files.`);
   if (typeof entry !== 'string' || !files.some(f => f.path === entry)) throw fail('private_release_invalid', `The release's entry ${entry} is not one of its files.`);
-  const target = domainFor(app, group);
   if (!readsDomain(app, target)) throw fail('private_release_group_not_held', 'This device does not hold the group’s key, so it cannot publish its private release.');
   const out = [];
   for (const file of [...files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))) {
@@ -236,10 +253,12 @@ export async function publishPrivateRelease(app, { files, entry, css = [], param
       && JSON.stringify([previous.current.css, previous.current.params]) === JSON.stringify([release.css, release.params])) {
     return { branch, group: target.key, treeRoot: release.treeRoot, revision: previous.revision, unchanged: true };
   }
+  // Readers see it as soon as it reaches them; it is final once the log's signers anchor it
   const op = await app.write(topic, 'publish', { command: 'publish', branch, release });
-  const result = await op.finalized();
+  const result = await op.materialized();
   if (result.outcome !== 'accepted') throw fail(result.rejectionCode ?? 'private_publication_rejected', `Private release rejected (${result.rejectionCode ?? result.outcome})`);
-  return { branch, group: target.key, treeRoot: release.treeRoot, revision: app.topic(topic)?.branches?.[branch]?.revision ?? (previous?.revision ?? 0) + 1, opId: op.id ?? null };
+  await app.sync().catch(() => {});
+  return { branch, group: target.key, treeRoot: release.treeRoot, revision: app.topic(topic)?.branches?.[branch]?.revision ?? (previous?.revision ?? 0) + 1, opId: op.id ?? null, final: false };
 }
 
 /** Every private release this device can read: `{ [group]: state }` (`default` for the page's own). */
@@ -251,6 +270,48 @@ export function readPrivateReleases(app) {
     if (state && typeof state === 'object' && state.branches && Object.keys(state.branches).length > 0) out[target.key] = state;
   }
   return out;
+}
+
+/** Whether `topic` holds a domain's private releases. */
+export const isReleasesTopic = topic => topic === 'tendriller.releases' || (typeof topic === 'string' && topic.startsWith('tendriller.releases.'));
+
+/**
+ * Every private release this device can read, opened for a copy of the page: per domain and
+ * branch, its record with each file's bytes (checked against its hash and the release's
+ * `treeRoot`). The copy's owner seals them again under the copy's key groups (`copyPrivateRelease`);
+ * the bytes travel only inside the copy's seed, sealed to the copy's device.
+ * `unreadable`: the releases topics of key groups this device does not hold. With `pageOnly` (a
+ * public copy) only the page's own releases come along: a declared key group's stay encrypted,
+ * even for a member, and are listed in `withheld`.
+ */
+export async function capturePrivateReleases(app, { maxBytes = Infinity, pageOnly = false } = {}) {
+  const releases = [], unreadable = [], withheld = [];
+  const bindings = app.session.authority?.latest().registers.bindings ?? new Map();
+  const domains = privateDomains(app);
+  const pageGroup = domains.find(d => d.key === 'default')?.group;
+  let bytes = 0;
+  for (const target of domains) {
+    const topic = releasesTopic(target.domain);
+    if (!bindings.has(topic)) continue;
+    if (pageOnly && target.group !== pageGroup) { withheld.push(topic); continue; }
+    if (!app.holdsGroup(target.group)) { unreadable.push(topic); continue; }
+    const branches = app.topic(topic)?.branches ?? {};
+    for (const branch of Object.keys(branches).sort()) {
+      const record = branches[branch]?.current;
+      if (!record || !Array.isArray(record.files)) continue;
+      const read = await privateReleaseReader(app, record);
+      const files = [];
+      for (const file of record.files) {
+        bytes += file.size;
+        if (bytes > maxBytes) throw fail('PAGE_FORK_TOO_LARGE', 'This page’s app is too large to copy.');
+        const opened = await read(file.path);
+        files.push({ path: file.path, type: file.type, bytes: opened.bytes });
+      }
+      releases.push({ domain: target.domain, branch, entry: record.entry, css: record.css ?? [], params: record.params ?? {},
+        timestampMs: Number(record.timestampMs) || 0, files });
+    }
+  }
+  return { releases, unreadable, withheld, bytes };
 }
 
 /**
@@ -314,7 +375,7 @@ async function privateReleaseReader(app, release) {
 }
 
 /**
- * `group`'s private releases of `branch` this device can read, oldest first, from the settled
+ * `group`'s private releases of `branch` this device can read, oldest first, from the final
  * history of its encrypted releases topic: each accepted publish, with the revision the releases
  * program gave it (an unpublish starts the count again) and its author time as `publishedAtMs`.
  */
@@ -333,7 +394,7 @@ export function privateReleaseHistory(app, { group = 'default', branch = 'main' 
         if (part.input.command === 'unpublish') revision = 0;
         else if (part.input.command === 'publish') {
           revision += 1;
-          out.push({ ...part.input.release, revision, publishedAtMs: command.authorTimeMs ?? command.receivedAtMs });
+          out.push({ ...part.input.release, revision, publishedAtMs: command.authorTimeMs });
         }
       }
     }
@@ -348,7 +409,8 @@ export async function unpublishPrivateRelease(app, { group = 'default', branch }
   if (typeof branch !== 'string' || !BRANCH.test(branch)) throw fail('publication_branch_invalid', 'Use a publication branch of 1–48 lowercase letters, digits, underscores or dashes.');
   const topic = releasesTopic(domainFor(app, group).domain);
   if (!app.topic(topic)?.branches?.[branch]) return { unpublished: false, branch };
-  const result = await (await app.write(topic, 'unpublish', { command: 'unpublish', branch })).finalized();
+  const result = await (await app.write(topic, 'unpublish', { command: 'unpublish', branch })).materialized();
+  await app.sync().catch(() => {});
   if (result.outcome !== 'accepted') throw fail(result.rejectionCode ?? 'private_publication_rejected', `Withdrawing the private release was refused (${result.rejectionCode ?? result.outcome})`);
   return { unpublished: true, branch };
 }

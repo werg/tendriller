@@ -23,7 +23,7 @@ test('local computer operations on real owner', async t => {
   const identity = createLogIdentity({ accountId: 'alice' });
   const genesis = await createLog(host, {
     creator: identity,
-    domains: [{ domain: 'os', label: 'public', isDefaultDomain: true, topics: ['os/dev', 'vfs', 'db', 'procs'], order: 'arrival' }],
+    domains: [{ domain: 'os', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['os/dev', 'vfs', 'db', 'procs'] }],
   });
   const app = await LogApplicationSession.open({
     genesis, host, identity, store: new MemoryBytesStore(), syncIntervalMs: 0,
@@ -151,7 +151,7 @@ test('Oxc builds a fresh TypeScript page and generated Worker per fork with the 
   try {
     const cas = new ContentAddressedStore({ store });
     const evaluate = runner => evaluateDerivation({ cas, drvRefOrHash: recorded.drvRef,
-      wasiRunners: { [recorded.builderRef]: runner } });
+      runners: { 'wasi-cas-v1': { [recorded.builderRef]: runner } } });
     await assert.rejects(evaluate(createRuntimePageRunner({ wasm: {
       compiler: async () => ({ ref: 'cas:sha256-' + '0'.repeat(64) }),
     } })), { code: 'compiler_pin_mismatch' });

@@ -2,7 +2,7 @@
 // Home follows the host's roster").
 //
 // The team's Home object hosts one Chronolog log per team, next to Home's own log on the same
-// service (same sequencer). Its only member is its creator, an identity the host derives from a
+// service. Its only member is its creator, an identity the host derives from a
 // 32-byte secret it keeps in Home's object (like central access's keyring secret). Whenever the
 // team's roster changes (teams.ts: a member joins, leaves, changes role, the team is deleted, an
 // account is deleted), the host publishes that log's delegation view (`roster`, entries
@@ -188,12 +188,26 @@ export function bumpTeamRoster(env: Env, teamId: string, now = Date.now()): D1Pr
  * pages.
  */
 export async function announceTeamRoster(env: Env, team: { id: string; home: string | null | undefined }): Promise<boolean> {
-  if (!team.home) return false;
-  const ok = await env.TENDRIL.get(env.TENDRIL.idFromName(team.home)).fetch(new Request('https://tendril.internal/home-delegation/roster', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}', signal: AbortSignal.timeout(20_000),
-  })).then(async res => { await res.body?.cancel(); return res.ok; }, () => false);
-  if (!ok) await noteTeamRosterRetry(env, team.id).catch(() => undefined);
-  return ok;
+  return (await postTeamRoster(env, team, {})) !== null;
+}
+
+/**
+ * `announceTeamRoster` for a member's removal: the push to the pages that follow the roster also
+ * carries the member's session withdrawal (`token`, pending in the directory for every team page).
+ * Answers the pages it reaches that way; the caller delivers the others' (none when Home failed).
+ */
+export async function announceTeamRemoval(env: Env, team: { id: string; home: string | null | undefined }, account: string, token: string): Promise<Set<string>> {
+  const out = await postTeamRoster(env, team, { revoke: { account, token } });
+  return new Set(Array.isArray(out?.revoking) ? out.revoking.filter((id): id is string => typeof id === 'string') : []);
+}
+
+async function postTeamRoster(env: Env, team: { id: string; home: string | null | undefined }, body: object): Promise<{ revoking?: unknown[] } | null> {
+  if (!team.home) return null;
+  const out = await env.TENDRIL.get(env.TENDRIL.idFromName(team.home)).fetch(new Request('https://tendril.internal/home-delegation/roster', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(20_000),
+  })).then(async res => res.ok ? await res.json().catch(() => ({})) as { revoking?: unknown[] } : (await res.body?.cancel(), null), () => null);
+  if (!out) await noteTeamRosterRetry(env, team.id).catch(() => undefined);
+  return out;
 }
 
 /** Set back a pending roster change's (or a deleted team's tombstone's) next retry, while it is still pending. */

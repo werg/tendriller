@@ -15,7 +15,8 @@ import { openKeyBytes, sealKeyBytes } from '../contract/key-envelope.mjs';
 import { keyringIdentity } from '../contract/keyring.mjs';
 import { delegateToHome, delegateToRoster } from './log-home-delegation.mjs';
 
-export const HOME_KEYRING_ACCOUNT = 'keyring:home';
+/** The scope Home's keyring is admitted under (`keyring:home` names Home's keyrings on a page). */
+export const HOME_KEYRING_SCOPE = 'home';
 /** Home manages the page's access through its keyring: it is one of the page's owners. */
 export const HOME_KEYRING_ROLE = 'owner';
 export const HOME_SEAL_DOMAIN = 'tendriller/home-keyring/v1';
@@ -31,7 +32,7 @@ const sealContext = (logId, keyringHex) => JSON.stringify([logId, keyringHex]);
 
 /** A keyring's log identity from its secret on this log; the caller wipes it. */
 export async function homeKeyringIdentity(secret, logId) {
-  return keyringIdentity(secret, logId, { accountId: HOME_KEYRING_ACCOUNT });
+  return keyringIdentity(secret, logId);
 }
 const wipe = keyring => { keyring.signingSeed.fill(0); keyring.wrapSecretKey.fill(0); };
 
@@ -88,7 +89,7 @@ async function linkOnce(app, { homeInbox, seal, sealHint, home = null, roster = 
 /** How long a link waits for a keyring another device sealed to appear on the log before replacing it. */
 export const HOME_SEAL_ADMIT_GRACE_MS = 30_000;
 /** The page's Home keyrings on the log (one, once linking settled). */
-export const homeKeyrings = app => app.members().filter(m => m.accountId === HOME_KEYRING_ACCOUNT);
+export const homeKeyrings = app => app.keyrings({ scope: HOME_KEYRING_SCOPE });
 // Per session: the sealed keyring this device waits to see admitted, and since when
 const awaitedKeyring = new WeakMap();
 
@@ -168,7 +169,7 @@ async function replaceKeyring(app, { homeInbox, inbox, seal, replaces }) {
     const answer = await seal({ keyring: keyring.publicKeyHex, inbox, box, replaces });
     if (!answer?.stored) return { seal: answer?.seal ?? null };
     // An owner, its wrap key in the same fact: members seal it every epoch's keys from now on
-    await app.admitMember({ principalHex: keyring.publicKeyHex, role: HOME_KEYRING_ROLE, accountId: HOME_KEYRING_ACCOUNT, wrapKeyHex: bytesToHex(keyring.wrapPublicKey) });
+    await app.admitMember({ principalHex: keyring.publicKeyHex, role: HOME_KEYRING_ROLE, keyringScope: HOME_KEYRING_SCOPE, wrapKeyHex: bytesToHex(keyring.wrapPublicKey) });
     awaitedKeyring.delete(app);
     return { linked: true, removed: await retireOtherKeyrings(app, keyring.publicKeyHex) };
   } finally {

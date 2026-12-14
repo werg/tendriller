@@ -12,8 +12,9 @@
 //   - guardians: a trusted contact's status with K guarded Homes and no recovery request: host requests.
 // Server side (`server/test/bench/home-scale.bench.ts` under workerd, unless --no-server):
 //   - roster: one member leaves a team of N members whose roster M pages follow: Durable Object
-//     requests, D1 statements and signature checks of the announce, the scheduled sweep, and the
-//     page owner's `log/page` answer.
+//     requests, D1 statements and signatures (by what was signed) of the announce, the member's
+//     session withdrawals (riding in Home's push: pending only where a push was lost, until Home's
+//     retry), the scheduled sweep, and the page owner's `log/page` answer.
 //   - delivery: the host's central keyring seals page keys to N members (cold, nothing missing,
 //     one newcomer): Log Service calls, lockboxes sealed, signature checks.
 //
@@ -89,8 +90,8 @@ const ids = n => Array.from({ length: n }, (_, i) => `acct${String(i).padStart(6
 async function ownedLog(service, { accountId = 'acct:owner', domain = 'home' } = {}) {
   const owner = createLogIdentity({ accountId });
   const genesis = await createLog(service, {
-    creator: owner, domains: [{ domain, label: 'public', isDefaultDomain: true, topics: [domain], order: 'arrival' }],
-    admissionPreset: 'attestedAdmission', defaultSelfAdmitRole: 'writer',
+    // Signed-in accounts write by default (createLog's default grants)
+    creator: owner, domains: [{ domain, privacy: { content: 'public' }, isDefaultDomain: true, topics: [domain] }],
   });
   const app = await LogApplicationSession.open({ genesis, identity: owner, host: service, store: new MemoryBytesStore(), syncIntervalMs: 0 });
   await app.sync();
@@ -174,7 +175,7 @@ async function pageOpen() {
   const { app: homeApp } = await ownedLog(home.api);
   await homeApp.publishDelegationView(ids(50).map(accountId => ({ accountId, role: 'writer' })), { viewName: 'delegation' });
   const rosterKeyring = createLogIdentity({ accountId: 'host:team-roster' });
-  const rosterLogId = (await createLog(home.api, { creator: rosterKeyring, domains: [{ domain: 'roster', label: 'public', isDefaultDomain: true, topics: ['roster'], order: 'arrival' }], defaultSelfAdmitRole: 'reader' })).logId;
+  const rosterLogId = (await createLog(home.api, { creator: rosterKeyring, domains: [{ domain: 'roster', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['roster'] }], grants: [{ subject: '@signed-in', role: 'reader', target: 'page' }] })).logId;
   const roster = new LogSession({ logId: rosterLogId, identity: rosterKeyring, host: home.api, domains: [] });
   await roster.bootFromHost();
   await roster.publishDelegationView(ids(50).map(accountId => ({ accountId, role: 'writer' })), { viewName: 'roster', domain: 'roster' });
@@ -196,7 +197,7 @@ async function pageOpen() {
     const path = new URL(request.url).pathname.replace(/^\/_tendril\/log\/?/u, '') || 'page';
     requests[path] = (requests[path] ?? 0) + 1;
     if (path === 'page') {
-      return Response.json({ logId, notaryPublicKeyHex: sequencer.publicKeyHex, accountId: owner, role: 'owner', agents: [], hosted: [], homeInbox: inbox,
+      return Response.json({ logId, issuerPublicKeyHex: sequencer.publicKeyHex, anchorKeyHex: sequencer.publicKeyHex, finality: 'host', accountId: owner, role: 'owner', agents: [], hosted: [], homeInbox: inbox,
         homeLogId: homeApp.logId, rosterLogId, centralAccess: { keyring: central.publicKeyHex, wrapKey: bytesToHex(central.wrapPublicKey) },
         homeSeal: seal.hint(),
         ...(definition ? { definitionDigest: definition } : {}) });
@@ -212,17 +213,22 @@ async function pageOpen() {
     return res;
   };
   const store = new MemoryBytesStore();
-  const open = () => openLogPage({ base: 'https://page.test/', store, imports, topics, fetch, webSocket: false, syncIntervalMs: 0, definition: { id: 'bench', version: '1', commands: {}, queries: {} } });
+  const open = () => openLogPage({ base: 'https://page.test/', store, imports, topics, fetch, signals: false, syncIntervalMs: 0, definition: { id: 'bench', version: '1', commands: {}, queries: {} } });
+  // The open returns before its housekeeping (roles, Home and roster cuts, the stated definition):
+  // `background` resolves once that is done, with the steps that failed
   const first = await open();
+  const firstFailures = (await first.background).failures;
   const following = first.app.delegations().map(d => d.alias).sort();
   await first.app.close();
   for (const k of Object.keys(requests)) delete requests[k];
   const t0 = performance.now();
   const warm = await open();
   const ms = performance.now() - t0;
+  // A warm open's host requests: those before it returns and those of its housekeeping
+  const warmFailures = (await warm.background).failures;
   await warm.app.close();
   await homeApp.close();
-  return { following, warm: { requests: { ...requests }, total: Object.values(requests).reduce((a, b) => a + b, 0), ms: Math.round(ms) } };
+  return { following, failures: [...firstFailures, ...warmFailures], warm: { requests: { ...requests }, total: Object.values(requests).reduce((a, b) => a + b, 0), ms: Math.round(ms) } };
 }
 
 async function digest(text) {
@@ -238,7 +244,7 @@ async function guardians(k) {
     const service = new LogService({ identity: createLogIdentity({ accountId: `home-${i}` }), store: new MemoryBytesStore() });
     const owner = createLogIdentity({ accountId: `owner-${i}` });
     const group = bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
-    const genesis = await createLog(service, { creator: owner, domains: [{ domain: 'home', label: group, isDefaultDomain: true, topics: ['homeAccess'], order: 'arrival' }], admissionPreset: 'attestedAdmission', defaultSelfAdmitRole: 'writer', initialGroups: [groupEpoch(group, generateEpochKey())] });
+    const genesis = await createLog(service, { creator: owner, domains: [{ domain: 'home', privacy: { content: { group } }, isDefaultDomain: true, topics: ['homeAccess'] }], initialGroups: [groupEpoch(group, generateEpochKey())] });
     const homeId = `home${String.fromCharCode(97 + (i % 26))}${'abcdefg'.slice(0, 7)}${String.fromCharCode(97 + Math.floor(i / 26) % 26)}`.slice(0, 12);
     services.set(homeId, createLogServiceHandler({ call: (m, a) => service[m](...a) }, { prefix: `/_tendril/account/guarding/${homeId}/log` }));
     homes.push({ homeId, owner: `owner-${i}@example.com`, acceptedAt: i, logId: genesis.logId, listed: false, pending: 0 });
@@ -304,8 +310,13 @@ function gate(r) {
   const check = (ok, message) => { if (!ok) v.push(message); };
   const [p100, p1000] = [r.homePublish[0], r.homePublish.at(-1)];
   for (const p of r.homePublish) {
-    // One person in, one out: Home publishes the change, not its list
-    check(p.publish.bytesSent < 16_000, `home-publish N=${p.n}: Home sent ${p.publish.bytesSent} bytes for a change of two people (budget 16,000)`);
+    // One person in, one out: Home publishes the change, not its list. Chronolog batch5 publishes a
+    // view in two signed requests (draftExportedView, then publishExportedView carrying the cut Home
+    // signs over the drafted root): three ML-DSA-65 signatures with their signer keys, 23,054 bytes on
+    // the wire (7,239 per request, 8,576 for the cut) whatever the change; the publish sends 23,648
+    // bytes at N=100 and N=1000 alike. The budget is that fixed cost and a few hundred bytes, so a
+    // change that grows what Home sends for two people fails here.
+    check(p.publish.bytesSent < 24_000, `home-publish N=${p.n}: Home sent ${p.publish.bytesSent} bytes for a change of two people (budget 24,000)`);
     check(p.follow.moved && p.follow.facts === 1, `home-publish N=${p.n}: a following page moved in ${p.follow.facts} facts (budget 1)`);
     check(p.follow.factBytes < 32_000, `home-publish N=${p.n}: the page's import fact is ${p.follow.factBytes} bytes (budget 32,000)`);
     check(p.follow.bytesRead < 48_000, `home-publish N=${p.n}: the page read ${p.follow.bytesRead} bytes of Home's view to move (budget 48,000)`);
@@ -317,6 +328,7 @@ function gate(r) {
   check(h1000.grants === h1000.n + 1, `home-roster N=${h1000.n}: ${h1000.grants} grants (every person and the owner expected)`);
   check(h1000.medianMs < 2_000, `home-roster N=${h1000.n}: ${h1000.medianMs} ms (budget 2,000 ms)`);
   check(ratio(h1000.medianMs, h100.medianMs) < 40, `home-roster: ${ratio(h1000.medianMs, h100.medianMs).toFixed(1)}x from N=${h100.n} to N=${h1000.n} (budget 40x, linear is 10x)`);
+  check(r.pageOpen.failures.length === 0, `page-open: housekeeping failed: ${JSON.stringify(r.pageOpen.failures)}`);
   check(r.pageOpen.following.join(',') === 'home,roster', `page-open: the page follows ${r.pageOpen.following.join(',') || 'nothing'}`);
   check(r.pageOpen.warm.total <= 12, `page-open: a warm open made ${r.pageOpen.warm.total} host requests (budget 12): ${JSON.stringify(r.pageOpen.warm.requests)}`);
   for (const route of ['home-seal', 'definition']) check(!r.pageOpen.warm.requests[route], `page-open: a warm open asked ${route} (the log/page answer tells whether it changed)`);
@@ -327,8 +339,14 @@ function gate(r) {
     // Pages whose push was lost converge through Home's alarm, in counted rounds, with nobody online
     if (s.durable?.failed) check(s.durable.behind === 0 && s.durable.rounds <= 2, `roster ${s.members}x${s.pages}: ${s.durable.failed} lost pushes left ${s.durable.behind} pages behind after ${s.durable.rounds} alarm rounds (budget 2)`);
     check(!s.announce.doRequests['/home-delegation/read'], `roster ${s.members}x${s.pages}: pages called Home back ${s.announce.doRequests['/home-delegation/read']} times (the push carries the change)`);
-    check(s.announce.doRequestsTotal <= 4 + 2 * s.pages, `roster ${s.members}x${s.pages}: ${s.announce.doRequestsTotal} object requests (budget 4 + 2 per page: the advance and the session revocation)`);
-    check(s.announce.d1 <= 40 + 4 * s.pages, `roster ${s.members}x${s.pages}: ${s.announce.d1} D1 statements (budget 40 + 4 per page: revocation + DO quota/signal accounting)`);
+    check(s.announce.doRequestsTotal <= 2 + s.pages, `roster ${s.members}x${s.pages}: ${s.announce.doRequestsTotal} object requests (budget 2 + 1 per page: the push, which carries the session withdrawal)`);
+    // A page signs (and its log checks) its own import fact; the roster's cut is checked once for all
+    // of them, and a change that only took people away boots no keyring to deliver keys
+    check(s.announce.signatures <= 4 + s.pages && s.announce.verifications <= 4 + s.pages, `roster ${s.members}x${s.pages}: ${s.announce.signatures} signatures, ${s.announce.verifications} checks (budget 4 + 1 per page each: the page's import fact)`);
+    // Home reads the withdrawals for every page at once, acknowledges them in one statement and
+    // writes the pages' DO usage with its own: no statement per page
+    check(s.announce.d1 <= 24, `roster ${s.members}x${s.pages}: ${s.announce.d1} D1 statements (budget 24, none per page)`);
+    check(s.withdrawals?.afterAnnounce === s.durable.failed && s.withdrawals?.afterDurable === 0, `roster ${s.members}x${s.pages}: ${s.withdrawals?.afterAnnounce} session withdrawals pending after the announce (${s.durable.failed} pushes lost), ${s.withdrawals?.afterDurable} after Home's retries (budget 0)`);
     check(s.announce.ms < 60_000 + s.pages * 1_000, `roster ${s.members}x${s.pages}: ${s.announce.ms} ms (budget ${60_000 + s.pages * 1_000} ms)`);
     check(s.sweep.d1 <= 2 && s.sweep.doRequestsTotal === 0, `roster ${s.members}x${s.pages}: an idle sweep made ${s.sweep.d1} D1 statements, ${s.sweep.doRequestsTotal} object requests`);
     check(s.logPage.d1 <= 8, `roster ${s.members}x${s.pages}: log/page made ${s.logPage.d1} D1 statements (budget 8)`);

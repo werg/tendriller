@@ -250,7 +250,7 @@ describe("helpers", () => {
   it("discovers templates in the selected workspace in both landing prompt variants", () => {
     const base = "https://tendriller.dev";
     const prompt = buildAgentPrompt(base);
-    const command = "npm run page:new -- <slug> --template <installed-template>";
+    const command = "tendril page new <slug> --template <installed-template>";
     expect(prompt).toContain(command);
     expect(prompt).toContain("tendril template list");
     const html = landingPage(base);

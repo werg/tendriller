@@ -49,10 +49,11 @@ const mockOwner = `
         async visibility(topic) { return { canRead: topic !== 'personal' || personal,
           everyone: topic !== 'personal', members: [{ publicKey: key, self: true }] }; },
       },
-      async readView(options = {}) {
+      async readView() {
         const captured = structuredClone(values), rev = revision();
         // A held live-view read has already captured its coherent revision and value; its reply is still crossing the Worker port.
-        if (holdLive && options.provisional === true) await new Promise(resolve => heldLive.push(resolve));
+        // (A page log's readView has one mode and takes no options: the live view's reads are these.)
+        if (holdLive) await new Promise(resolve => heldLive.push(resolve));
         return { applicationId, revision: rev, release() {}, async query(topic) {
           reads.push(topic);
           if (topic === 'personal' && held) await gate;

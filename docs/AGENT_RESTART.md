@@ -50,7 +50,7 @@ replaced; publishing UI code alone does not require a new owner incarnation.
    pending operation IDs, exact inputs and durable work results. Keep evidence
    of uncertain external effects. Do not advance the checkpoint to the latest
    cursor just to make pending work disappear.
-3. Start the workspace's agent program (`npm run agent`), then check `tendril
+3. Start the workspace's agent program (`tendril agent run`), then check `tendril
    --page <slug> self` and `doctor`. Verify the expected application, signer,
    definition and new owner incarnation. An unavailable agent program is a
    failure, not permission to open the page device under a second signer.
@@ -227,27 +227,32 @@ archive. Keep the agent program running separately and attach to one page with `
 
 ```sh
 # Query invalidations; useful when the consumer re-reads a declared query.
-npx tendril --page notes watch
+tendril --page notes watch
 
 # Retained event batches with an opaque cursor on every emitted batch.
-npx tendril --page notes watch --events \
+tendril --page notes watch --events \
   --topics '["agent/request"]'
 
 # On restart, pass the last cursor durably committed with handled work.
-npx tendril --page notes watch --events \
+tendril --page notes watch --events \
   --topics '["agent/request"]' --cursor "$HANDLED_CURSOR"
 
 # Or explicitly fetch one batch from that same checkpoint.
-npx tendril --page notes events \
+tendril --page notes events \
   --topics '["agent/request"]' --cursor "$HANDLED_CURSOR"
 
 # Without --page, one combined stream covers every initialized page; its
 # --cursor is a JSON object of page id to cursor.
-npx tendril watch --events --cursor '{"PAGE_ID":"'"$HANDLED_CURSOR"'"}'
+tendril watch --events --cursor '{"PAGE_ID":"'"$HANDLED_CURSOR"'"}'
 ```
 
 Plain `watch` preserves its coalesced change output; it is not a journal event
 replay. The explicit `--events` mode reads retained batches and exposes a cursor.
+Events come as they happen, never after finality: a command is delivered once as
+soon as the page folds it (`final: false`). The same operation is delivered again
+only if its outcome changes (`revised: true`), if it settles with another outcome
+(`final: true, revised: true`), or if it is refused (`refused: true`); handle those
+by its operation ID.
 A delivered cursor is an observation watermark, **not** acknowledgment of work.
 Commit a handled cursor only after the related work/receipt/answer has a durable
 outcome. A supervisor's last stdout line or failure diagnostic alone is not such

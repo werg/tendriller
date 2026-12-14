@@ -38,11 +38,11 @@ On the sending page, after installing its own session's signal port:
 await tendril.signals.send('typing', { active: true }, { ttlMs: 1000 });
 ```
 
-A received signal is `{ topic, payload, authorId, sentAtMs, via }`. `authorId` is the sending
-device's key, checked from the signed frame; a payload cannot claim another sender's identity. A
+A received signal is `{ topic, payload, authorId, session, sentAtMs, via }`. `authorId` is the sending
+device's key and `session` the sending session of it (a tab or process), checked from the signed frame; a payload cannot claim another sender's identity. A
 subscription yields signals from other devices until its `signal` aborts or the session closes; a
 device does not receive its own sends, and tabs of one browser profile are one device. Pass `to` (a
-device key) to address one member; the others never receive it. Topics under `chronolog:` and the
+device key) to address one member (each of its sessions receives it); the others never receive it. Topics under `chronolog:` and the
 topic `rtc` are the fabric's own (`SIGNAL_TOPIC_RESERVED`). A topic is not a read grant: every
 member of the page can join it.
 

@@ -7,8 +7,9 @@
 // is online. The code may also be kept by the account (sealed by the host, opened only to a device
 // of the account on Home's log) or by a passkey (sealed with the passkey's PRF output); both
 // copies belong to one enrollment, the keyring's key hash, so a new code retires them.
-import { bytesToHex, createWrapKeyPair, hexToBytes } from '@chronolog/peer-session';
-import { LogApplicationSession, MemoryBytesStore, connectLogService, effectiveRole } from '@chronolog/peer-session/log-service';
+import { bytesToHex, createWrapKeyPair, hexToBytes, pageRoleOf } from '@chronolog/peer-session';
+import { LogApplicationSession, MemoryBytesStore, connectLogService } from '@chronolog/peer-session/log-service';
+import { accountRoleOf, accountRoles, registersOf } from './log-grants.mjs';
 import { openKeyBytes } from '../contract/key-envelope.mjs';
 import { keyringIdentity, recoveryEnrollmentId } from '../contract/keyring.mjs';
 import { admissionExtensions } from './log-admission.mjs';
@@ -22,17 +23,19 @@ export { homeGuardianRoutes } from './log-home-guardians.mjs';
 import { PAGE_ROLE_OF, PERSON_ACCOUNT, delegateToHome, delegateToRoster, homeDelegationGrants, homeDelegationCutTime, readHomeDelegation, rosterDelegationOf, rosterDelegationSource, stopFollowingHome, watchHomeDelegation } from './log-home-delegation.mjs';
 export { rosterDelegationSource };
 
-const RECOVERY_ACCOUNT = 'keyring:recovery';
+/** The scope Home's recovery keyring is admitted under (`keyring:recovery`). */
+const RECOVERY_SCOPE = 'recovery';
 
 /**
  * The role a member holds on Home through Home's own log: what its delegations (the team's roster)
- * do not give it. A delegation-free view of the registers, so `effectiveRole` reads the same rules.
+ * do not give it. A delegation-free view of the registers, so `pageRoleOf` reads the same rules.
  */
-function ownRole(app, principalHex) {
-  const regs = app.session.authority?.latest().registers;
-  if (!regs) return null;
+function ownRoles(app) {
+  const regs = registersOf(app);
+  if (!regs) return () => null;
+  // One view of the registers without the delegations, for every member asked about
   const own = new Proxy(regs, { get: (target, prop) => (prop === 'delegations' ? new Map() : Reflect.get(target, prop, target)) });
-  return effectiveRole(own, app.genesis, principalHex);
+  return principalHex => pageRoleOf(app.genesis, own, principalHex);
 }
 
 /**
@@ -55,17 +58,18 @@ function ownRole(app, principalHex) {
  *   Home's view does not repeat it.
  */
 export function homeRoster(app, links = {}) {
-  const people = m => m.role && (m.accountId === undefined || m.accountId === null || PERSON_ACCOUNT(m.accountId));
+  const people = m => m.role && m.keyringScope === undefined && (m.accountId === undefined || m.accountId === null || PERSON_ACCOUNT(m.accountId));
   const byAccount = new Map();
+  const ownRole = ownRoles(app);
   for (const m of app.members().filter(people)) {
     const key = m.accountId ?? `pk:${m.principalHex}`;
-    const own = ownRole(app, m.principalHex);
+    const own = ownRole(m.principalHex);
     const entry = byAccount.get(key) ?? { accountId: m.accountId ?? null, homeRole: own ?? m.role, source: own ? 'home' : 'roster', devices: [] };
     if (own && entry.source !== 'home') Object.assign(entry, { homeRole: own, source: 'home' });
     entry.devices.push(m.principalHex);
     byAccount.set(key, entry);
   }
-  for (const [accountId, role] of app.session.authority?.latest().registers.accountRoles ?? []) {
+  for (const [accountId, role] of accountRoles(registersOf(app))) {
     if (role === 'owner' && PERSON_ACCOUNT(accountId) && !byAccount.has(accountId)) byAccount.set(accountId, { accountId, homeRole: role, source: 'home', devices: [] });
   }
   // The team's roster, as Home's log imported it: its members are on the list with no Home device too
@@ -111,7 +115,7 @@ function seedBytes(seed) {
   return hexToBytes(hex);
 }
 
-const recoveryKeyring = async (logId, bytes) => keyringIdentity(bytes, logId, { accountId: RECOVERY_ACCOUNT });
+const recoveryKeyring = async (logId, bytes) => keyringIdentity(bytes, logId);
 const wipe = keyring => { keyring.signingSeed.fill(0); keyring.wrapSecretKey.fill(0); };
 
 async function passkeyCipher(prf, logId, enrollment) {
@@ -138,7 +142,7 @@ async function passkeyCipher(prf, logId, enrollment) {
 export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null, pages = null, central = null, roster: rosterSource = null, guardians: guardianRoute = null }) {
   /** The active recovery keyring on the log, if any: its key and enrollment id. */
   const active = async () => {
-    const found = app.members().filter(m => m.accountId === RECOVERY_ACCOUNT).at(-1);
+    const found = app.keyrings({ scope: RECOVERY_SCOPE }).at(-1);
     return found ? { publicKey: found.principalHex, enrollment: await recoveryEnrollmentId(found.principalHex) } : null;
   };
   const requireActive = async () => {
@@ -202,13 +206,12 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
   async function approveWithCode(keyring) {
     const request = (app.joinRequests?.() ?? []).find(r => r.principalHex === app.publicKeyHex);
     const approver = app.members().find(m => m.principalHex === keyring.publicKeyHex);
-    const registers = app.session.authority?.latest().registers;
-    const accountRole = request ? registers?.accountRoles.get(request.accountId) : undefined;
+    const accountRole = request ? accountRoleOf(registersOf(app), request.accountId) : null;
     if (!request || !approver?.capabilities.includes('admit') || !accountRole) {
       throw refused('HOME_RECOVERY_APPROVAL', 'This Home requires approval for new devices: approve this device from another Home device, then use your code again.');
     }
-    const role = accountRole === 'owner' ? (registers.ownerGrant ?? 'owner') : accountRole;
-    const res = await app.session.submitAuthorityAs(keyring, [{ relation: 'admit', principalHex: app.publicKeyHex, role, accountId: request.accountId }]);
+    // Approved with no role of its own: the device holds its account's grant
+    const res = await app.session.submitAuthorityAs(keyring, [{ relation: 'approve_join', principalHex: app.publicKeyHex }]);
     if (!res.ok) throw refused('HOME_RECOVERY_APPROVAL', `Your recovery code could not approve this device (${res.code}).`);
     await app.sync();
   }
@@ -227,7 +230,7 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
     if (!entry) {
       const origin = new URL(globalThis.location?.href ?? 'https://localhost').origin;
       const secret = bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
-      await (await app.write('homeAccess', 'link', { command: 'link', arguments: { logId: HOME_INBOX_ENTRY, origin, pageId: HOME_INBOX_PAGE, secret } })).finalized();
+      await (await app.write('homeAccess', 'link', { command: 'link', arguments: { logId: HOME_INBOX_ENTRY, origin, pageId: HOME_INBOX_PAGE, secret } })).materialized();
       entry = links()[HOME_INBOX_ENTRY];
       if (!entry) throw refused('HOME_INBOX_UNAVAILABLE', 'Home could not keep its inbox key.');
     }
@@ -266,7 +269,7 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
         const summary = await pages.json(pageId, 'access');
         if (!summary.logId) throw refused('HOME_PAGE_NO_LOG', 'This page has no log yet: open it once.');
         if (summary.admissionMode === 'approval') throw refused('HOME_PAGE_PARANOID', 'This page requires approval for every device (paranoid mode): manage it from one of its approved devices.');
-        const host = connectLogService(pages.logUrl(pageId), { fetch: pages.fetch, webSocket: false });
+        const host = connectLogService(pages.logUrl(pageId), { fetch: pages.fetch, signals: false });
         const secret = await pageSecret(pageId, summary.logId);
         let identity;
         try { identity = await homeKeyringIdentity(secret, summary.logId); } finally { secret.fill(0); }
@@ -356,7 +359,7 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
     if (!app.can('admit')) throw refused('HOME_DEVICE_MANAGER', 'Use a Home device that can manage access.');
     const accountId = app.members().find(m => m.principalHex === publicKey)?.accountId ?? null;
     const home = await governed(app, () => app.removeMember(publicKey));
-    const accountGone = home.applied && accountId && !accountId.startsWith('keyring:') && accountId !== identity?.accountId
+    const accountGone = home.applied && accountId && accountId !== identity?.accountId
       && !app.members().some(m => m.accountId === accountId && m.role)
       // An owner account of Home stays on its list with no device left (homeRoster); a member the
       // team's roster names keeps what the roster gives (pages follow the roster themselves)
@@ -395,7 +398,7 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
   /** Remove every recovery keyring but `except`; returns how many left (each removal rotates the page keys). */
   const removeRecoveryKeyrings = async (except = null) => {
     let removed = 0;
-    for (const m of app.members()) if (m.accountId === RECOVERY_ACCOUNT && m.principalHex !== except) { await app.removeMember(m.principalHex); removed += 1; }
+    for (const m of app.keyrings({ scope: RECOVERY_SCOPE })) if (m.principalHex !== except) { await app.removeMember(m.principalHex); removed += 1; }
     return removed;
   };
   return {
@@ -417,7 +420,7 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
         if (!central) throw refused('HOME_CENTRAL_UNAVAILABLE', 'Central access is not available here.');
         // On the log, and its keys stored with the host (a keyring this device is still setting up does not count)
         const settingUp = keyringsSettingUp(app);
-        return { ...(await central()), centralOnLog: app.members().some(m => m.accountId === 'keyring:central' && !settingUp.has(m.principalHex)) };
+        return { ...(await central()), centralOnLog: app.keyrings({ scope: 'central' }).some(m => !settingUp.has(m.principalHex)) };
       },
       'homeCentral.set': async on => {
         if (!central) throw refused('HOME_CENTRAL_UNAVAILABLE', 'Central access is not available here.');
@@ -438,7 +441,7 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
             // On an approval-required Home the code approves its own new device: its keyring is an
             // owner (only owners admit owner devices), as the code is the owner's alone there.
             // Enrolling again finishes an earlier attempt that stopped part way (Chronolog repairs it)
-            const enroll = () => app.enrollKeyring(keyring, RECOVERY_ACCOUNT, app.admissionMode === 'approval' ? { role: 'owner' } : {});
+            const enroll = () => app.enrollKeyring(keyring, { scope: RECOVERY_SCOPE, ...(app.admissionMode === 'approval' ? { role: 'owner' } : {}) });
             await enroll();
             // One code at a time: the previous keyring leaves (its groups rotate)
             if (await removeRecoveryKeyrings(keyring.publicKeyHex) > 0) {
@@ -478,7 +481,7 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
         const existing = links()[logId];
         const secret = existing?.origin === origin ? existing.secret : bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
         if (existing?.secret !== secret || existing.pageId !== pageId) {
-          await (await app.write('homeAccess', 'link', { command: 'link', arguments: { logId, origin, pageId, secret } })).finalized();
+          await (await app.write('homeAccess', 'link', { command: 'link', arguments: { logId, origin, pageId, secret } })).materialized();
         }
         return { secret };
       },
@@ -501,7 +504,7 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
         try {
           const secret = bytesToHex(bytes);
           if (entry?.secret !== secret || entry.origin !== origin || entry.pageId !== pageId) {
-            await (await app.write('homeAccess', 'link', { command: 'link', arguments: { logId, origin, pageId, secret } })).finalized();
+            await (await app.write('homeAccess', 'link', { command: 'link', arguments: { logId, origin, pageId, secret } })).materialized();
           }
           return { secret, pageId };
         } finally { bytes.fill(0); }
@@ -519,7 +522,7 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
         const pageId = links()[logId]?.pageId;
         let following = null;
         if (pages && pageId) following = await actOn(pageId, ({ page }) => stopFollowingHome(page)).then(() => false, () => null);
-        await (await app.write('homeAccess', 'unlink', { command: 'unlink', arguments: { logId } })).finalized();
+        await (await app.write('homeAccess', 'unlink', { command: 'unlink', arguments: { logId } })).materialized();
         return { unlinked: true, ...(following === false ? { following: false } : {}) };
       },
       /** Turn recovery off: the keyring leaves (Home's keys rotate) and the account forgets its copies. */

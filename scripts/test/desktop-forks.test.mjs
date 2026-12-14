@@ -5,7 +5,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { bindPageTopics, pageLogDomains } from '../../session/log-page.mjs';
-import { createBuiltinRuntime, createLog, createLogIdentity, LogApplicationSession, LogService, machineProvider, sqliteProvider } from '@chronolog/peer-session/log-service';
+import { createBuiltinRuntime, createLog, createLogIdentity, LogApplicationSession, LogService, machineProvider, notaryPolicy, sqliteProvider } from '@chronolog/peer-session/log-service';
+import { setGrant } from '../../session/log-grants.mjs';
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
 import { imports, topics } from '../../docs/tutorial/templates/desktop/domain.mjs';
 
@@ -33,7 +34,7 @@ const tx = (author, command, args = {}, { guest = !members.has(author), at = 10_
   author, authorTimestampMs: at, opId: 'op-' + command, ...(guest ? { guest: { account: null } } : {}), payload: { command, arguments: args },
 });
 const hex = n => n.toString(16).padStart(64, '0');
-const fork = (id, n, extra = {}) => ({ id, name: 'Fork ' + id, branch: hex(n), genesis: { v: 1, logId: hex(n) }, ...extra });
+const fork = (id, n, extra = {}) => ({ id, name: 'Fork ' + id, branch: hex(n), genesis: JSON.stringify({ v: 1, logId: hex(n) }), ...extra });
 const run = (wm, s, author, command, args) => wm.reduce(s, tx(author, command, args), ctx());
 
 const checks = {
@@ -41,12 +42,12 @@ const checks = {
     let r = run(wm, null, MEMBER, 'recordFork', fork('f1', 1, { moment: hex(99) }));
     assert.equal(r.ok, true, r.code);
     let s = r.state;
-    assert.deepEqual(s.forks.f1, { id: 'f1', name: 'Fork f1', branch: hex(1), genesis: { v: 1, logId: hex(1) }, moment: hex(99), maker: MEMBER, author: MEMBER, at: 10_000, opId: 'op-recordFork' });
+    assert.deepEqual(s.forks.f1, { id: 'f1', name: 'Fork f1', branch: hex(1), genesis: JSON.stringify({ v: 1, logId: hex(1) }), moment: hex(99), maker: MEMBER, author: MEMBER, at: 10_000, opId: 'op-recordFork' });
     assert.deepEqual(wm.query(s, { query: 'wm', arguments: {} }).forkList.map(f => f.id), ['f1']);
     // Nearest refused: a genesis for another branch, a bad name, a taken id
-    assert.equal(run(wm, s, MEMBER, 'recordFork', { ...fork('f2', 2), genesis: { v: 1, logId: hex(3) } }).code, 'wm:invalid_fork', 'a fork names the branch its genesis commits to');
+    assert.equal(run(wm, s, MEMBER, 'recordFork', { ...fork('f2', 2), genesis: JSON.stringify({ v: 1, logId: hex(3) }) }).code, 'wm:invalid_fork', 'a fork names the branch its genesis commits to');
     assert.equal(run(wm, s, MEMBER, 'recordFork', { ...fork('f2', 2), name: '  ' }).code, 'wm:invalid_fork');
-    assert.equal(run(wm, s, MEMBER, 'recordFork', { ...fork('f2', 2), genesis: { v: 1, logId: hex(2), pad: 'x'.repeat(17_000) } }).code, 'wm:invalid_fork', 'a fork record stays small');
+    assert.equal(run(wm, s, MEMBER, 'recordFork', { ...fork('f2', 2), genesis: JSON.stringify({ v: 1, logId: hex(2), pad: 'x'.repeat(66_000) }) }).code, 'wm:invalid_fork', 'a fork record stays small');
     assert.equal(run(wm, s, OTHER, 'recordFork', fork('f1', 5)).code, 'wm:fork_exists', 'a fork id is never taken over');
     // A guest keeps two forks; a member eight; an administrator is bound only by the list's sixteen
     for (const n of [10, 11]) { r = run(wm, s, GUEST, 'recordFork', fork('g' + n, n)); assert.equal(r.ok, true, r.code); s = r.state; }
@@ -125,13 +126,18 @@ test('wm fork guards: every mutation fails its designated assertion', async () =
 
 // The same rules on a real page log, and the point of the record: a guest opens the branch it names
 const update = (topic, command, args) => ({ topic, command, input: { command, arguments: args } });
-const settle = async (app, ...updates) => (await app.submit({ domain: 'os', updates })).finalized();
+// The writer's own fold of the write (nothing waits for finality), then the others' facts
+const settle = async (app, ...updates) => { const op = await app.submit({ domain: 'os', updates }); const done = await op.materialized(); await app.sync(); return done; };
+/** Visitors write in the OS domain without joining: a `writer` grant to `@anyone` on `domain:os`. */
+const openOsToGuests = app => setGrant(app, '@anyone', 'writer', 'domain:os');
 const TRUST = { mode: 'trust', threshold: 1, trustedSigners: '*' };
 
 async function fixture(t) {
-  const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
+  const hostIdentity = createLogIdentity();
+  const host = new LogService({ identity: hostIdentity, store: new MemoryBytesStore() });
   const identity = createLogIdentity();
-  const genesis = await createLog(host, { creator: identity, watermarkLagMs: 10, domains: pageLogDomains({ topics: { ...topics, 'os/desktop': { domain: 'os' }, procs: { domain: 'os' } }, privateLog: false }) });
+  // Anchored by its host, as a page log is by default, with windows short enough for a test
+  const genesis = await createLog(host, { creator: identity, finality: notaryPolicy(hostIdentity.publicKeyHex, { slackMs: 3_000, intervalMs: 20 }), domains: pageLogDomains({ topics: { ...topics, 'os/desktop': { domain: 'os' }, procs: { domain: 'os' } }, privateLog: false }) });
   async function open(who = createLogIdentity(), store = new MemoryBytesStore(), policy = { mode: 'execute' }) {
     const app = await LogApplicationSession.open({ host, genesis, identity: who, store, syncIntervalMs: 0, prefetch: false, derive: { policy, attest: true },
       builtins: createBuiltinRuntime({ providers: [sqliteProvider(), machineProvider()] }) });
@@ -141,7 +147,7 @@ async function fixture(t) {
   }
   const owner = await open(identity);
   await bindPageTopics(owner, { cas: owner.cas, topics, imports });
-  await owner.setGuestWrites({ who: 'anyone', topics: null });
+  await openOsToGuests(owner);
   await owner.sync();
   return { owner, open };
 }
@@ -156,7 +162,9 @@ test('a recorded fork opens for a guest on its shared branch; the rules hold on 
   assert.equal(typeof branch.logId, 'string');
   const wrote = await branch.submit({ updates: [update('vfs', 'writeFile', { path: '/shared/fork-only.txt', text: 'on the fork' })] });
   assert.equal(wrote.accepted, true);
-  const recorded = await settle(owner, update('wm', 'recordFork', { id: 'f1', name: 'Try it', branch: branch.logId, genesis: branch.genesis }));
+  // Its write reaches the host (a shared branch's submit pushes it on its own; this waits for that)
+  await branch.rebase();
+  const recorded = await settle(owner, update('wm', 'recordFork', { id: 'f1', name: 'Try it', branch: branch.logId, genesis: JSON.stringify(branch.genesis) }));
   assert.equal(recorded.outcome, 'accepted', recorded.rejectionCode);
   // A guest finds it and opens the same branch; the present is untouched
   const guest = await open();

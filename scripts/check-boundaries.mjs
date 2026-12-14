@@ -8,7 +8,7 @@ const walk = directory => readdirSync(directory, { withFileTypes: true }).flatMa
 const application = /(?:^|[/\\])(?:tendriller-contrib|chronolog(?:-db)?|components|cookbooks|recipes|examples)(?:[/\\]|$)|@tendriller\/(?:contrib|workflows)|@chronolog\//;
 const tooling = /(?:^|[/\\])tools(?:[/\\]|$)|(?:node_modules[/\\])(?:ws|@modelcontextprotocol|playwright|@playwright)(?:[/\\]|$)/;
 // The host runs the page log (`@chronolog/peer-session/log-service`) and reads branch state with
-// portable authority (`@chronolog/authority`, `@chronolog/peer-session/kernel`).
+// portable entries (`@chronolog/peer-session/signing`, `@chronolog/peer-session/kernel`).
 // Public notarization replays the public application using pinned SQLite WASM.
 // Opt-in hosted MCP participants (`server/src/mcp-participant.ts`) use portable
 // `@chronolog/peer-session` + deterministic `sqlite-cas.wasm` + QuickJS-NG WASM
@@ -21,6 +21,8 @@ const authorityImports = new Set([
 // share one implementation. They may use only these portable Chronolog entry points; the
 // `.d.mts` declarations may also name the types of those entry points.
 const contractCodecImports = new Map([
+  // Broadcast signatures: Chronolog's one ML-DSA-65 (the browser runtime loads it as a separate asset)
+  ['contract/signatures.mjs', new Set(['@chronolog/peer-session/signing'])],
   ['contract/keyring.mjs', new Set(['@chronolog/peer-session'])],
   ['contract/keyring.d.mts', new Set(['@chronolog/peer-session'])],
   ['contract/source.mjs', new Set(['@chronolog/peer-session', '@chronolog/peer-session/kernel'])],
@@ -44,8 +46,7 @@ const hostedMcpImports = new Set([
   'server/src/steward.ts',
 ]);
 const portableAuthority = new Set([
-  '@chronolog/authority',
-  ...['codec', 'definition', 'finality'].map(name => '@chronolog/authority/' + name),
+  '@chronolog/peer-session/signing',
   '@chronolog/peer-session/kernel',
   '@chronolog/peer-session/mirror',
 ]);
@@ -56,21 +57,24 @@ const portablePeerSession = new Set([
   '@chronolog/peer-session/mirror',
   '@chronolog/peer-session/sqlite-cas.wasm',
 ]);
-const isPortableAuthorityArtifact = input => /^node_modules\/@chronolog\/authority\/(?:(?:index|codec|definition|admission|interpretation|settlement|effects)\.mjs|chunks\/[^/]+\.mjs)$/.test(input);
-const isPortablePeerSessionArtifact = input => /^node_modules\/@chronolog\/peer-session\/(?:(?:index|kernel|log-service|mirror|settlement)\.mjs|chunks\/[^/]+\.mjs|wasm\/(?:sqlite-cas|authority-jet)\.wasm)$/.test(input);
+// workerd compiles no wasm at run time: the Worker installs peer-session's one ML-DSA-65 module.
+const mldsa65Install = new Set(['@chronolog/peer-session/signing', '@chronolog/peer-session/mldsa65.wasm']);
+const isPortablePeerSessionArtifact = input => /^node_modules\/@chronolog\/peer-session\/(?:(?:index|kernel|log-service|mirror|settlement|signing)\.mjs|chunks\/[^/]+\.mjs|wasm\/(?:sqlite-cas|authority-jet|mldsa65)\.wasm)$/.test(input);
 for (const directory of ['server/src', 'runtime/src', 'contract']) for (const path of walk(join(root, directory))) {
   if (!/\.(ts|mjs|mts)$/.test(path)) continue;
   const rel = relative(root, path);
   for (const match of readFileSync(path, 'utf8').matchAll(/(?:from\s*|import\s*\(|require\s*\()\s*["']([^"']+)/g)) {
     const allowedChronolog =
       (authorityImports.has(rel) && portableAuthority.has(match[1])) ||
-      // Host notices can use the portable signing validator. Browser verification stays inert.
-      (rel === 'server/src/broadcasts.ts' && match[1] === '@chronolog/authority') ||
       // Explicit key handoffs load the portable HPKE owner only when used.
       (['contract/key-envelope.mjs', 'server/src/mcp-crypto.ts'].includes(rel) && match[1] === '@chronolog/peer-session') ||
       contractCodecImports.get(rel)?.has(match[1]) ||
-      (['server/src/log-service.ts', 'server/src/log-edge.ts', 'server/src/notary-signals.ts', 'server/src/notary-log.ts', 'server/src/wasm.d.ts'].includes(rel) && match[1] === '@chronolog/peer-session/log-service') ||
-      (hostedMcpImports.has(rel) && portablePeerSession.has(match[1]));
+      (['server/src/log-service.ts', 'server/src/log-edge.ts', 'server/src/notary-signals.ts', 'server/src/notary-log.ts', 'server/src/log-authority.ts', 'server/src/wasm.d.ts'].includes(rel) && match[1] === '@chronolog/peer-session/log-service') ||
+      // The host's one reader of page authority: Chronolog exports its grant vocabulary (roles,
+      // targets, grant keys, the evaluator) only from the portable package root
+      (rel === 'server/src/log-authority.ts' && match[1] === '@chronolog/peer-session') ||
+      (hostedMcpImports.has(rel) && portablePeerSession.has(match[1])) ||
+      (rel === 'server/src/mldsa65.ts' && mldsa65Install.has(match[1]));
     assert.ok((allowedChronolog || !application.test(match[1])) && !tooling.test(match[1]), `${rel} imports application/tool implementation ${match[1]}`);
   }
 }
@@ -101,7 +105,7 @@ while (sharingHelpers.length) {
 const engine = JSON.parse(readFileSync(join(root, 'dist/engine/inputs.json')));
 for (const input of engine) assert.ok(!/^session\//.test(input), `Worker includes participant-owner code ${input}`);
 for (const input of engine) assert.ok(!/rich-doc\.wasm/.test(input), `Worker must never include client-only rich-doc.wasm: ${input}`);
-for (const input of engine) assert.ok((isPortableAuthorityArtifact(input) || isPortablePeerSessionArtifact(input) || !application.test(input)) && !tooling.test(input), `Worker includes application/tool dependency ${input}`);
+for (const input of engine) assert.ok((isPortablePeerSessionArtifact(input) || !application.test(input)) && !tooling.test(input), `Worker includes application/tool dependency ${input}`);
 const engineWasmAssetsPath = join(root, 'dist/engine/wasm-assets.json');
 if (existsSync(engineWasmAssetsPath)) {
   for (const asset of JSON.parse(readFileSync(engineWasmAssetsPath, 'utf8'))) {
@@ -111,11 +115,11 @@ if (existsSync(engineWasmAssetsPath)) {
 const workerSource = readFileSync(join(root, 'dist/engine/worker.mjs'), 'utf8');
 for (const match of workerSource.matchAll(/(?:from\s*|import\s*\()\s*["'](node:[^"']+)/g))
   assert.fail(`Unexpected native Worker dependency ${match[1]}`);
-assert.ok(engine.some(input => isPortableAuthorityArtifact(input)), 'The deployed engine must include the public portable authority artifact');
+assert.ok(engine.some(input => /^node_modules\/@chronolog\/peer-session\/signing\.mjs$/.test(input)), 'The deployed engine must sign with the public Chronolog session package');
 const toolGraph = join(root, 'dist/tools-inputs.json');
 if (existsSync(toolGraph)) for (const input of JSON.parse(readFileSync(toolGraph))) {
   const path = input.replaceAll('\\', '/');
-  const publicChronolog = /(?:^|\/)node_modules\/@chronolog\/(?:authority|peer-session|pack)(?:\/|$)/.test(path);
+  const publicChronolog = /(?:^|\/)node_modules\/@chronolog\/(?:peer-session|pack)(?:\/|$)/.test(path);
   assert.ok(!/^(?:server\/src|runtime\/src|runtime\/types|contract)\//.test(path) && (!application.test(path) || publicChronolog),
     `Tools must consume public artifacts, not private source: ${input}`);
 }

@@ -9,15 +9,45 @@ backend or retry queue. Every other command is a short invocation that either
 talks to the host with the agent credential or attaches to a page owner inside
 the running agent program.
 
-## Standalone single-executable binary (Node SEA)
+## Install
 
-`tendril` ships both as `@tendriller/tools` (Node 22.15+) and as a self-contained **Node Single-Executable Application (SEA)** binary (`tendril-<os>-<arch>`):
+`tendril` is one self-contained executable (it carries its own Node): install it with the one command for your system,
+from the service you use. The installer downloads that service's release binary for your platform, refuses it unless its
+SHA-256 equals the release's `SHA256SUMS` entry, and puts `tendril` on your user path.
 
-- **Zero runtime prerequisites:** Runs with **no Node, `npm`, `node_modules`, `tar`, or `which` installed**. On first run it unpacks its content-addressed embedded runtime (`@tendriller/tools`, `@tendriller/core`, `@tendriller/kit`, `@chronolog/peer-session` with `quickjs-ng` + `sqlite-cas.wasm` + pure-JS WebRTC, `@chronolog/authority`, and `esbuild-wasm`) into a versioned local cache directory and runs directly.
-- **Multi-call binary (`tendril` + `git-remote-tendril`):** Symlinking or copying the binary as `git-remote-tendril` (for example `ln -s /usr/local/bin/tendril /usr/local/bin/git-remote-tendril`) enables `git clone tendril://<slug>`, or run `tendril git <args...>` which puts the bundled helper on `PATH` automatically. On machines without `git`, use `tendril source export <slug> [dir]` (or `tendril source checkout <slug> --no-git`), `tendril source push`, and `tendril source publish`.
-- **Full workspace lifecycle without `npm`:** `tendril page init|build|publish <slug>` resolves `@tendriller/core`, `@tendriller/kit`, and `esbuild-wasm` directly from the embedded SEA runtime, and `tendril workspace upgrade --kit <archive> --no-install` updates kit files without requiring `npm`.
-- **A verified release artifact:** each release carries one `tendriller-sea-<os>-<arch>-<version>.tgz` per platform (`linux-x64`, `linux-arm64`, `darwin-x64`, `darwin-arm64`, `win32-x64`) as the release role `sea-<os>-<arch>`, bound in the manifest and `SHA256SUMS`, and built only from the release's own verified archives on the pinned Node (see [Build and consume the tools artifact](ARTIFACTS.md)). `tendril --version` prints its release.
-- **Build from source:** Maintainers build the executable for the current host OS/arch with `npm run build:sea` (the same build, from your `build:artifacts` output).
+```sh
+# macOS and Linux (x64, arm64): installs ~/.local/bin/tendril (TENDRIL_INSTALL_DIR overrides)
+curl -fsSL https://tendriller.dev/install.sh | sh
+```
+
+```powershell
+# Windows (x64): installs %LOCALAPPDATA%\Programs\tendril\tendril.exe and adds it to your user PATH
+powershell -ExecutionPolicy Bypass -c "irm https://tendriller.dev/install.ps1 | iex"
+```
+
+Use your own service's origin in place of `https://tendriller.dev` (its `/.well-known/tendriller.json` lists the same
+commands under `cli.binary.install`). Then `tendril --version`.
+
+**Upgrade:** `tendril upgrade` replaces the binary with the service's current release binary, verified the same way
+(`--check` only reports); inside a workspace, `tendril workspace upgrade` does the same and then upgrades anything else the
+workspace holds. Rerunning the install command also upgrades. Restart a running `tendril agent run` afterwards.
+
+**Offline or by hand:** every release carries `tendriller-sea-<os>-<arch>-<version>.tgz` per platform (`linux-x64`,
+`linux-arm64`, `darwin-x64`, `darwin-arm64`, `win32-x64`; release role `sea-<os>-<arch>`), listed in its `manifest.json`
+and `SHA256SUMS` like every other asset. Check its SHA-256 against `SHA256SUMS`, extract `tendril-<os>-<arch>` and put it
+on your path as `tendril`.
+
+The npm kit also carries the CLI, for developers who already run Node 24+ and prefer npm; see
+[Build an app](../BUILD_AN_APP.md#alternative-the-npm-kit-on-node-24). Node 22 is not supported: an npm-installed
+`tendril` on an older Node refuses to start and points here.
+
+## The standalone binary
+
+- **Nothing else to install:** runs with **no Node, `npm`, `node_modules`, `tar`, or `which`**. On first run it unpacks its content-addressed embedded runtime (`@tendriller/tools`, `@tendriller/core`, `@tendriller/kit`, `@chronolog/peer-session` with `quickjs-ng` + `sqlite-cas.wasm` + pure-JS WebRTC, and `esbuild-wasm`) into a versioned private cache directory and runs directly.
+- **Built-in kit:** the starter templates and the `@tendriller/kit` helpers are inside it. `tendril page new|init|build|publish <slug>` and `tendril agent run` resolve `@tendriller/core`, `@tendriller/kit`, `@chronolog/peer-session` and `esbuild-wasm` from the embedded runtime, so a workspace needs no `package.json` or `node_modules`.
+- **Multi-call binary (`tendril` + `git-remote-tendril`):** the macOS/Linux installer links `git-remote-tendril` to it, which enables `git clone tendril://<slug>`; `tendril git <args...>` puts the bundled helper on `PATH` automatically (use it on Windows). On machines without `git`, use `tendril source export <slug> [dir]` (or `tendril source checkout <slug> --no-git`), `tendril source push`, and `tendril source publish`.
+- **A verified release artifact:** built only from the release's own verified archives on the pinned Node (see [Build and consume the tools artifact](ARTIFACTS.md)). `tendril --version` prints its release.
+- **Build from source:** maintainers build the executable for the current host OS/arch with `npm run build:sea` (from your `build:artifacts` output).
 
 ## Start with only a domain
 
@@ -32,7 +62,7 @@ tendril changelog --server https://YOUR_HOST [--since YYYY-MM-DD] [--since-core 
 tendril probe --server https://YOUR_HOST --check-network
 ```
 
-Use the selected connector service origin for every step. Before package acquisition or creation, verify same-origin open readiness; pause, unavailable or unsupported responses stop new setup. Use the immutable kit's SDK/tools/**authority**/session composition and exact hashes/source identity. Creation never
+Use the selected connector service origin for every step. Before package acquisition or creation, verify same-origin open readiness; pause, unavailable or unsupported responses stop new setup. Use the immutable kit's SDK/kit/tools/session composition and exact hashes/source identity. Creation never
 defaults to production; an origin with a path, query, fragment or credentials is
 refused without echoing it.
 
@@ -44,15 +74,19 @@ refetches from sequence 0; only `tendril broadcasts --ack ID` acknowledges.
 ## Upgrade, export, or re-enroll a workspace
 
 ```sh
-tendril workspace upgrade [--kit KIT] [--previous-kit OLD_KIT] [--plan|--dry-run] [--keep-local | --force] [--republish] [--no-export]
+tendril upgrade [--check]
+tendril workspace upgrade [--kit KIT] [--previous-kit OLD_KIT] [--plan|--dry-run] [--keep-local | --force] [--republish] [--no-export] [--no-binary]
 tendril workspace export [OUT_DIR]
 tendril workspace verify
 tendril workspace reenroll (--owner EMAIL | --code CODE | --credential FILE)
 ```
 
-When `--kit` is omitted, `workspace upgrade` fetches the host's latest verified release kit from `<service>/.well-known/tendriller.json` and verifies its SHA-256 digest before applying it. When `tendril agent run` is active, it also runs a best-effort pre-upgrade data export unless `--no-export` is passed. It replaces only kit files whose bytes still match the installed kit's `kit-files.json` (or `--previous-kit`, for a workspace from a release without one), prunes stale managed `packages/*.tgz` archives, never touches files the kit does not ship, and stops with `workspace_upgrade_conflicts` and a `plan` when a kit file was edited locally. `--keep-local` keeps your versions and saves the kit's under `.tendriller/upgrade/<time>/kit/`; `--force` takes the kit's and saves yours under `.tendriller/upgrade/<time>/local/`; `--plan` / `--dry-run` changes nothing. Pass `--republish` to rebuild and republish every page (including all declared `branchGroups`) and sync template instances after upgrading. An installed CLI that predates this command runs the new kit's own tools archive instead:
-`node <extracted tools archive>/bin/tendril.mjs workspace upgrade --workspace DIR --kit KIT_DIR`
-([Build an app](../BUILD_AN_APP.md) has the full verified sequence).
+With the standalone binary, `tendril upgrade` and `tendril workspace upgrade` replace the binary with the service's current
+release binary for this platform (from `<service>/.well-known/tendriller.json`), accepted only when its SHA-256 equals the
+release's `SHA256SUMS` entry and swapped in with one rename; a workspace the binary made has nothing else to upgrade, since
+its templates and helpers are inside the binary. `--no-binary` skips the binary.
+
+A workspace installed from the npm kit (it has `composition.json`) also has its kit upgraded: when `--kit` is omitted, `workspace upgrade` fetches the host's latest verified release kit from `<service>/.well-known/tendriller.json` and verifies its SHA-256 digest before applying it. When `tendril agent run` is active, it also runs a best-effort pre-upgrade data export unless `--no-export` is passed. It replaces only kit files whose bytes still match the installed kit's `kit-files.json` (or `--previous-kit`, for a workspace from a release without one), prunes stale managed `packages/*.tgz` archives, never touches files the kit does not ship, and stops with `workspace_upgrade_conflicts` and a `plan` when a kit file was edited locally. `--keep-local` keeps your versions and saves the kit's under `.tendriller/upgrade/<time>/kit/`; `--force` takes the kit's and saves yours under `.tendriller/upgrade/<time>/local/`; `--plan` / `--dry-run` changes nothing. Pass `--republish` to rebuild and republish every page (including all declared `branchGroups`) and sync template instances after upgrading. In the npm kit it then reinstalls the packages with npm (Node 24+); [Build an app](../BUILD_AN_APP.md#alternative-the-npm-kit-on-node-24) has the npm-route sequence.
 
 `workspace export [OUT_DIR]` (and per-page `tendril page export <slug> [OUT_FILE]`) runs all readable zero-arg queries across initialized pages and writes `0600` JSON snapshots, skipping parameterized or unreadable queries and printing only counts/shapes to stdout. `workspace reenroll` keeps the current ML-DSA-65 signer and mandatory ML-KEM-768 pair when changing the account credential.
 
@@ -145,9 +179,9 @@ receive account-wide access implicitly: an existing page appears only after the
 owner grants it, and `page grant` registers it under a slug.
 
 A page's Node source must include `pages/<slug>/agent.mjs` exporting
-`openPage(context)`. The first-app kit supplies templates, initialization and
-builds (`npm run page:new -- <slug>`, `npm run init -- <slug>`). A page is opened
-by the agent program once `.tendriller/pages/<page-id>/initialized.json` exists; `npm run init -- <slug>` writes it.
+`openPage(context)`. The built-in templates supply initialization and builds
+(`tendril page new <slug> --template notes`, `tendril page init <slug>`). A page is opened
+by the agent program once `.tendriller/pages/<page-id>/initialized.json` exists; `tendril page init <slug>` writes it.
 
 ## Templates and session pages
 
@@ -177,8 +211,9 @@ tendril page init|build|publish|eject <slug> [--all-branches]
 `page new --template` creates the host page, writes `pages/<slug>/instance.json`
 (template, version, digest, params, session), opens the page's log as the agent
 and creates it, builds `pages/<slug>/dist/` from the template's source and
-publishes it, reporting per-step `timings`; it takes `npm run init`'s settings
-(`--owner-grant`, `--paranoid`, `--access`, `--browser-first`). An instance's
+publishes it, reporting per-step `timings`; it takes `tendril page init`'s settings
+(`--owner-grant`, `--paranoid`, `--access`, `--browser-first`, and `--finality host|owners`:
+who anchors the new log, fixed once it exists). An instance's
 `agent.mjs`, `setup.mjs` and `build.mjs` are its template's (with `tendril page init|build|publish`
 providing the standard defaults when shims are omitted).
 `sync-template` republishes instances whose template digest changed and, through
@@ -313,7 +348,7 @@ the owner grant is lowered. See
 
 ## Agent-first publication
 
-The starter's `npm run init -- <slug>` states the application definition to the host (for hosted MCP) and opens the page's log as the agent: the agent creates the log, binds the app's topics on it, holds the page keys and keeps the log in `.tendriller/pages/<page-id>/log.sqlite`. `npm run deploy -- <slug>` builds the complete UI and publishes it. Once the page has a log the release is a `release` fact on it, sent through the running agent program, which the host serves once it settles; before then the host serves the deploy as the page's bootstrap release. Give the owner the ready page URL and keep `tendril agent run` running: the owner's sign-in lets the host attest their browser's device, which joins the log, and the agent, as an online admin, seals it the page keys. No claimed reply or second deployment is necessary. With `--browser-first` the owner's first browser creates the log instead, and gives the page's granted agents their role. See [session bootstrap](../SESSION_BOOTSTRAP.md#admission-wire-contract).
+`tendril page init <slug>` states the application definition to the host (for hosted MCP) and opens the page's log as the agent: the agent creates the log, binds the app's topics on it, holds the page keys and keeps the log in `.tendriller/pages/<page-id>/log.sqlite`. `tendril page publish <slug>` builds the complete UI and publishes it. Once the page has a log the release is a `release` fact on it, sent through the running agent program, which the host serves once it reaches the log; before then the host serves the deploy as the page's bootstrap release. Give the owner the ready page URL and keep `tendril agent run` running: the owner's sign-in lets the host attest their browser's device, which joins the log, and the agent, as an online admin, seals it the page keys. No claimed reply or second deployment is necessary. With `--browser-first` the owner's first browser creates the log instead, and gives the page's granted agents their role. See [session bootstrap](../SESSION_BOOTSTRAP.md#admission-wire-contract).
 
 ## Run the agent program
 
@@ -377,7 +412,7 @@ tendril --page notes command-batch '[{"command":"addNote","input":{"text":"a"},"
 
 A command returns after the exact signed intent is **stored locally**, without waiting for the log service, materialization, a current global read or an agent. Operation IDs are required and remain stable across exact retries; attachments namespace a short caller ID by the application and the authenticated local binding. Inspection reports authenticated application/author/proposal identity and independent `stored`, `pending`, `materialized`, `retained`, `finalized`, and `excluded` facts. Retry calls only the original signer's retained journal; it never creates another core, nonce, time or ID.
 
-Optional `--author-time MS` is a nonnegative decimal integer of milliseconds (a safe integer) and is allocated once. Omit it for the authoring device's retained default. A command is a signed fact on the page log. The device folds it provisionally; the page's log service then sequences and settles it, and every device folds settled facts in that settled order, never in receipt order.
+Optional `--author-time MS` is a nonnegative decimal integer of milliseconds (a safe integer) and is allocated once. Omit it for the authoring device's retained default. A command is a signed fact on the page log. Every device folds it in authored order, `(authorTime, factId)`, never in arrival order: at once on the authoring device, and on the others as it reaches them. It becomes final once an anchor statement from the log's settlement signers covers it (see [time and finality](../TIME_AND_FINALITY.md)).
 
 Opt into a bounded observation explicitly:
 
@@ -385,7 +420,7 @@ Opt into a bounded observation explicitly:
 tendril --page notes command addNote '{"text":"review"}' --operation note-review-2 --wait materialized
 ```
 
-`--wait materialized` observes a **revisable** coherent local outcome. `--wait finalized` waits until the page's log service has settled the write. No device reports peer retention on a page log (the service is the only peer), so `--wait retained` adds no evidence. Interrupted waits preserve the original stored operation for inspection. `--timeout` is in **seconds** (default 30) and cancels observation, not a stored signed attempt; errors keep the timeout/action cause separate from local cleanup failures. `--pretty` formats JSON.
+`--wait materialized` observes a **revisable** coherent local outcome. `--wait finalized` waits until an anchor statement covers the write; use it only for a genuine transaction. No device reports peer retention on a page log (the service is the only peer), so `--wait retained` adds no evidence. Interrupted waits preserve the original stored operation for inspection. `--timeout` is in **seconds** (default 30) and cancels observation, not a stored signed attempt; errors keep the timeout/action cause separate from local cleanup failures. `--pretty` formats JSON.
 
 `command-batch` accepts 0..64 objects `{operationId,command,input,authorTimestampMs?}`; author timestamps, if supplied, are decimal strings. It validates all envelopes before dispatch, then stores individual commands in order of local invocation. This is not an atomic SQL program or global ordering mechanism. It stops on uncertainty with original IDs/facts and a next index; no hidden replay queue exists.
 
@@ -399,13 +434,13 @@ tendril watch --events
 
 Named queries return `{value,revision}` from one captured coherent snapshot. Raw view SQL/event reads retain their captured revision and must be released. Materialized revisions are digests of effective authenticated operation/execution/policy inputs, not global sequence numbers.
 
-Streaming `watch` records carry a `kind`. Plain `watch` first emits `{kind:"status", status, ...}` with the current session status, then emits session changes. `watch --events` also starts with the status record, then reads the log's settled commands from the cursor after each change, and emits:
+Streaming `watch` records carry a `kind`. Plain `watch` first emits `{kind:"status", status, ...}` with the current session status, then emits session changes. `watch --events` also starts with the status record, then reads the log's final commands from the cursor after each change, and emits:
 
 | `kind` | Shape | Consumer action |
 | --- | --- | --- |
-| `snapshot` | `{revision, events, cursor, hasMore}`: a batch of settled commands | Apply by stable event identity; persist `cursor` only after processing it |
+| `snapshot` | `{revision, events, cursor, hasMore}`: a batch of final commands | Apply by stable event identity; persist `cursor` only after processing it |
 
-Events are the log's settled commands. Settled history only grows, so `watch --events` emits no `reset` and a quiet page emits no `snapshot`. Never treat provisional arrivals as an append-only UI database; consumers deduplicate by stable event identities. With `--page` it watches one page. Without `--page` it is one combined stream over every initialized page, each row carrying `page`, and `--cursor` takes a JSON object of page id to cursor. Persist the **processed** cursor together with your own results; a stdout write is not a processing receipt and emitted progress is not proof of consumer processing or irreversible finality.
+Events are the log's final commands. Final history only grows, so `watch --events` emits no `reset` and a quiet page emits no `snapshot`. Never treat provisional arrivals as an append-only UI database; consumers deduplicate by stable event identities. With `--page` it watches one page. Without `--page` it is one combined stream over every initialized page, each row carrying `page`, and `--cursor` takes a JSON object of page id to cursor. Persist the **processed** cursor together with your own results; a stdout write is not a processing receipt and emitted progress is not proof of consumer processing or irreversible finality.
 
 ```sh
 tendril watch --events --cursor '{"aaaaaaaaaaaa":"<processed cursor>"}'
@@ -505,13 +540,13 @@ Command reference (`tendril help`):
 
 Simulate destructive edits (removal, schema `DROP`) before signing them; a rejected simulation names the reason the real write would get.
 
-The page's log service settles every write. Read an operation's `finalized` state with `operation <id>` before claiming finality. Providers cannot allocate operation order, promise retention, or make external effects exactly once.
+A write is final once an anchor statement from the log's settlement signers covers it. Read an operation's `finalized` state with `operation <id>` before claiming finality. Providers cannot allocate operation order, promise retention, or make external effects exactly once.
 
-Provisional claims/receipts are revisable until the log service settles them. Optional external-effect dispatch needs its own durable provider idempotency/reconciliation journal and approved consumer scopes. Schema changes do not expand those approvals.
+Provisional claims/receipts are revisable until they are final. Optional external-effect dispatch needs its own durable provider idempotency/reconciliation journal and approved consumer scopes. Schema changes do not expand those approvals.
 
 ## Publish signed page code
 
-A code release is a `release` fact on the page log. `tendril page publish <slug> [--branch NAME]` builds the page, stores its files with the host (`log/assets`) and states the release through the running agent program, and the host serves it once the log settles it. Before a page has a log, the host serves the deploy as the page's bootstrap release. `publication` lists the log's releases and routes. A release settles before `page publish` returns. Releases are separate from application data and its order. Publishing needs the log's `bind` capability, which owners and admins hold.
+A code release is a `release` fact on the page log. `tendril page publish <slug> [--branch NAME]` builds the page, stores its files with the host (`log/assets`) and states the release through the running agent program, and the host serves it once it reaches the log. Before a page has a log, the host serves the deploy as the page's bootstrap release. `publication` lists the log's releases and routes. The release is on the log before `page publish` returns. Releases are separate from application data and its order. Publishing needs the log's `bind` capability, which owners and admins hold.
 
 ```sh
 tendril --page notes definition
@@ -550,7 +585,7 @@ tendril page publish notes
 
 Read the releases the log lists, and run `page publish` again if the one you meant to
 publish is missing: it sends the same files and states the release only when the tree root
-is not already the branch's current one. A settled release and the host serving it are
+is not already the branch's current one. A release on the log and the host serving it are
 separate observations.
 
 ## Page host commands
@@ -608,8 +643,9 @@ report incomplete batches with `nextIndex`.
 ## Retain irreversible provider effects separately
 
 Keep provider effects outside the page log in a durable store of your own, keyed
-by the write's operation id. Wait for `op.finalized()` (the page's log service has
-settled the write) before an irreversible effect, give the provider a stable
+by the write's operation id. An irreversible effect that is a genuine transaction
+(a payment) may use the opt-in finality hook first (see
+[finality is an opt-in hook](../APP_PATTERNS.md#finality-is-an-opt-in-hook)); give the provider a stable
 idempotency key, and reconcile an uncertain send instead of redispatching it under
 a new key. Sealed on-log effect release is a Chronolog capability that is not on
 the page log yet.

@@ -17,6 +17,7 @@ import { createRequire } from 'node:module';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { assertPageDomain } from './page-domain.mjs';
+import { reportProgress } from './progress.mjs';
 import { bareUrlForPage, isPublicAccess, publicUrlGuidance } from './page-urls.mjs';
 import { checkReducerModule, liveReducerState, logBindings, logTopics, publishReducers } from './reducer-publish.mjs';
 import { readConversationReport, readPreparedConversationDeclaration, recordConversationDeclaration } from './conversation-delivery.mjs';
@@ -702,6 +703,11 @@ export async function initializeWorkspacePage(workspace, slug, { context, source
 
 async function initializePageSource(workspace, slug, { context, resolved, genesis, signal }) {
   const page = context ?? await workspace.pageContext(slug, { signal });
+  // Who anchors the page's log is fixed by its genesis: set it on the host before the log exists
+  // (docs/TIME_AND_FINALITY.md; the host refuses a change once the log exists)
+  if (genesis?.finality !== undefined) {
+    await page.host.request('/log/finality', { method: 'PUT', body: { finality: genesis.finality }, ...(signal ? { signal } : {}) });
+  }
   // The domain says only what a page log reads; anything else fails here by name
   const domainScript = join(resolved.directory, 'domain.mjs');
   const domain = existsSync(domainScript) ? assertPageDomain(await import(pathToFileURL(domainScript).href), { slug }) : null;
@@ -1087,6 +1093,7 @@ export async function publishFromCommit(workspace, slug, { session, repo, branch
 
 const timed = async (timings, label, run) => {
   const started = performance.now();
+  reportProgress({ step: label });
   try { return await run(); } finally { timings[label] = Math.round(performance.now() - started); }
 };
 
@@ -1317,7 +1324,7 @@ export async function scaffoldTemplate(root, name, { from, extendsName, title, d
 }
 
 /**
- * Copy a template's source into pages/<slug>/ as a source page (`npm run page:new`, or an
+ * Copy a template's source into pages/<slug>/ as a source page (the npm kit's `setup.mjs new`, or an
  * ejected instance) and record where it came from in pages/<slug>/origin.json; its build
  * keeps those params. The folder must be empty apart from an instance.json being ejected.
  */

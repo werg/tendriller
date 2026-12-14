@@ -45,6 +45,7 @@ jobs:
         with:
           node-version: 24
           cache: npm
+      - uses: ./.github/actions/external-artifacts
       - run: npm ci
       - run: npm run build:artifacts
       - run: npm run release:artifacts
@@ -107,6 +108,7 @@ jobs:
         run: |
           apt-get update
           apt-get install --yes --no-install-recommends build-essential python3
+      - uses: ./.github/actions/external-artifacts
       - run: npm ci
       - uses: actions/download-artifact@v4
         with:

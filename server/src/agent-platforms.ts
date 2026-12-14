@@ -69,8 +69,8 @@ function makePlatform(
 
 export const AGENT_PLATFORMS: readonly AgentPlatform[] = [
   makePlatform("claude-code", "Claude Code", "cli-and-mcp", (base) => [
-    `You have direct shell access: verify ${base}/api/readiness, ${base}/api/service, and ${base}/.well-known/tendriller.json before downloading the immutable first-app release archive.`,
-    `Use the standalone Node SEA binary (\`tendril-<os>-<arch>\`, zero Node/npm required) or Node 22.15+ for the workspace CLI (\`tendril workspace init\`, \`tendril page init|build|publish\`, or \`npm run page:new|init|deploy\`).`,
+    `You have direct shell access: verify ${base}/api/readiness, ${base}/api/service, and ${base}/.well-known/tendriller.json before installing anything.`,
+    `Install the standalone \`tendril\` binary from this service (macOS and Linux: \`curl -fsSL ${base}/install.sh | sh\`; Windows x64: \`powershell -ExecutionPolicy Bypass -c "irm ${base}/install.ps1 | iex"\`; no Node or npm needed), then use the workspace CLI (\`tendril workspace init\`, \`tendril page new|init|build|publish\`).`,
     `Prepare and publish the signed UI before asking the owner to sign in. For interactive pages, use the Claude Code session hooks or an armed waiter where supported; verify that a page request reaches the intended session. A running page process alone does not establish that.`,
   ]),
   makePlatform("codex", "Codex", "cli-and-mcp", (base) => [
@@ -79,13 +79,13 @@ export const AGENT_PLATFORMS: readonly AgentPlatform[] = [
     `Deliver the signed page URL for owner claim and verify durability plus offline reload. Set up session hooks or the Codex App Server bridge where supported. Verify active steering and idle queueing only if those modes are available in this host.`,
   ]),
   makePlatform("antigravity", "Antigravity", "cli-and-mcp", (base) => [
-    `Zero user setup required: read ${base}/api/readiness, ${base}/api/service, ${base}/.well-known/tendriller.json, and ${base}/docs/BUILD_AN_APP.md, use the standalone SEA \`tendril-<os>-<arch>\` binary or install the universal Chronolog kit with Node 22.15+ (\`npm ci --ignore-scripts\`), publish the signed UI before claim, and return the ready page URL.`,
+    `Zero user setup required: read ${base}/api/readiness, ${base}/api/service, ${base}/.well-known/tendriller.json, and ${base}/docs/BUILD_AN_APP.md, install the standalone \`tendril\` binary with \`curl -fsSL ${base}/install.sh | sh\` (Windows x64: \`powershell -ExecutionPolicy Bypass -c "irm ${base}/install.ps1 | iex"\`; no Node or npm needed), publish the signed UI before claim, and return the ready page URL.`,
     `For interactive pages, qualify the Antigravity conversation bridge. Use \`agentapi\` where the actual host exposes it and verify the intended conversation ID. Use \`--mode wait\` only if reactive background tasks are supported, and re-arm after each handled wake; otherwise use retained on-demand catch-up.`,
     `If Tendriller MCP (${base}/mcp) is already connected, call \`tendril_guide\` (\`topic: "build"\`) or \`open_tendriller_inbox\` (renders as a docked side panel in Antigravity App v2.34.0+). Never ask the end user to hand-edit config JSON files; see ${base}/docs/ANTIGRAVITY_INTEGRATION.md for details.`,
   ]),
   makePlatform("meta-muse", "Meta Muse", "agent-url", (base) => [
-    `Fetch ${base}/agent.md and ${base}/docs/BUILD_AN_APP.md, then check ${base}/api/readiness before installing packages.`,
-    `If your runtime has a shell (standalone SEA \`tendril-<os>-<arch>\` binary or Node 22.15+), complete the workspace setup and publish the signed UI directly. If sandboxed without persistent shell execution, report the missing capability and hand off the exact commands and ${base} origin.`,
+    `Fetch ${base}/agent.md and ${base}/docs/BUILD_AN_APP.md, then check ${base}/api/readiness before installing anything.`,
+    `If your runtime has a shell (it installs the standalone \`tendril\` binary with \`curl -fsSL ${base}/install.sh | sh\`), complete the workspace setup and publish the signed UI directly. If sandboxed without persistent shell execution, report the missing capability and hand off the exact commands and ${base} origin.`,
   ]),
   makePlatform("instinct", "Instinct", "agent-url", (base) => [
     `Start at ${base}/api/readiness, ${base}/api/service, and ${base}/.well-known/tendriller.json.`,

@@ -22,6 +22,7 @@ import {
 import { deriveNotes } from './domain.mjs';
 import { preparePhotoSource } from './evidence.mjs';
 import { mountNameLine } from '@tendriller/kit/helpers/name-line';
+import { pageApiBase } from '@tendriller/kit/helpers/page-api';
 
 // A shared notebook: write on any device, even offline. Every note opens on its own page (#/notes/<id>);
 // saves that need attention wait in "Needs attention" with a retry of the exact original save; system tools
@@ -210,7 +211,7 @@ const detail = mountSheet({
       // The first line is the sheet's title; the body is everything after it.
       const rest = n.text.split('\n').slice(n.text.split('\n').findIndex(line => line.trim()) + 1).join('\n').trim();
       body.append(el('div.sheet-section', el('p.note-body', { id: 'detail-text', hidden: !rest }, rest || n.text)));
-      // Where this note is: saved here, reached other devices, settled for good. Only for notes this device can trace.
+      // Where this note is: saved here, accepted by the page's signers, final for good. Only for notes this device can trace.
       const steps = el('ul.receipt', { id: 'receipt', dataset: { operationId: n.operationId ?? '' } });
       const section = el('div.sheet-section', { hidden: true }, el('h3', 'Where it is ', whatsThis('Notes save on your device first, then reach everyone else as their devices sync. You never have to wait for that to keep writing.', { title: 'Saving and syncing' })), steps);
       body.append(section);
@@ -223,13 +224,16 @@ const detail = mountSheet({
           steps.dataset.retainedBy = inspection.retained.map(item => item.signer).filter(signer => signer !== session.identity.publicKey).join(' ');
           steps.dataset.finalized = String(Boolean(inspection.finalized));
           const others = inspection.retained.filter(item => item.signer !== session.identity.publicKey).length;
-          // On a page log the server settles each note for everyone: settled is shared with every device
-          const shared = others > 0 || Boolean(inspection.finalized);
+          // The page's signers (its owners' devices, or its host with host finality) accept each note
+          // with anchors: accepted means every device will count it; final means nothing can come before it
+          const accepted = Boolean(inspection.finalized) || inspection.status === 'accepted' || inspection.status === 'final';
+          steps.dataset.status = inspection.status ?? '';
+          const shared = others > 0 || accepted;
           const row = (key, done, text) => el('li', { dataset: { step: key, done: String(done) } }, el('span.dot', done ? '✓' : ''), el('span', text));
           steps.replaceChildren(
             row('stored', inspection.stored, inspection.stored ? 'Saved on this device' : 'Not saved on this device yet'),
-            row('shared', shared, others > 0 ? `Reached ${others} other ${others === 1 ? 'device' : 'devices'}` : shared ? 'Shared with everyone on this page' : 'Waiting to reach other devices'),
-            ...(inspection.finalized ? [row('final', true, 'Settled for good')] : []),
+            row('shared', shared, others > 0 ? `Reached ${others} other ${others === 1 ? 'device' : 'devices'}` : shared ? 'Accepted for everyone on this page' : 'Waiting for the page’s owners to accept it'),
+            ...(inspection.finalized ? [row('final', true, 'Final')] : []),
             ...(inspection.excluded ? [el('li', { dataset: { step: 'excluded', done: 'false' } }, icon('alert'), el('span', 'This edit arrived too late to count. Your words are kept in Needs attention.'))] : []),
             ...(inspection.materialized?.outcome === 'rejected' ? [el('li', { dataset: { step: 'rejected', done: 'false' } }, icon('alert'), el('span', 'Another edit landed first.'))] : []));
         } });
@@ -586,7 +590,7 @@ async function connect() {
     telemetry = mountDevTelemetry({ session, runtime: window.tendril });
     unregisterFlush = registerLifecycleFlush(() => telemetry.sendSnapshot());
     devices = mountDevices({
-      root: $('#devices'), session, pageUrl: configuration.page_url, storage, configuration,
+      root: $('#devices'), session, pageUrl: pageApiBase(configuration), storage, configuration,
       onAttention: () => { if (!document.querySelector('dialog[open] #devices')) { autoOpenedDevices = true; system.open('devices'); } },
       onAttentionEnd: () => { if (autoOpenedDevices && document.querySelector('dialog[open] #devices')) { autoOpenedDevices = false; system.close(); } },
     });

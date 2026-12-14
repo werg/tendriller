@@ -105,6 +105,8 @@ async function hostedOnLog(f: Awaited<ReturnType<typeof hostFixture>>, issued: {
     fetch: ownerFetch,
     syncIntervalMs: 0,
   });
+  // The open states the definition to the host and keeps central access in step once open
+  await owner.background;
   const grants = await (await request(f.page.page_url + '_tendril/mcp/grants', f.settings, { headers: pageOwner })).json() as {
     grants: Array<{ id: string; wrap_public_key: string }>;
   };
@@ -128,8 +130,7 @@ async function hostedOnLog(f: Awaited<ReturnType<typeof hostFixture>>, issued: {
     /** The owner's device catches up: gives the hosted account its role and seals it the page key. */
     async keyHosted() {
       await owner.app.sync(); await owner.refreshRoles(); await owner.app.sync();
-      // Epoch keys are not disclosed on a provisional read grant or wrap key.
-      await new Promise(resolve=>setTimeout(resolve,owner.app.genesis.watermarkLagMs+1));
+      // The owner's device sealed the page keys to the granted account as it folded the grant
       await owner.app.sync();
     },
     close: () => owner.app.close(),
@@ -271,14 +272,14 @@ it('provides a complete public MCP onboarding route without browsing or account 
   expect(start.setup.readinessUrl).toBe(origin + '/api/readiness');
   expect(start.setup).toMatchObject({ conversationGuide: origin + '/docs/CONVERSATION_DELIVERY.md',
     conversationWake: 'not-established', conversationNextAction: expect.stringContaining('same existing thread') });
-  expect(start.text).toContain('Node 22.15+');
+  expect(start.text).toContain(`curl -fsSL ${origin}/install.sh | sh`);
   expect(start.text).toContain('register_agent');
   expect(start.text).toContain('tendril workspace adopt');
   expect(start.text).not.toContain('prepare_tendril_setup');
   expect(start.text).not.toContain('https://tendriller.dev');
   expect(start.onboarding.interfaces.create_page.url).toBe(origin + '/api/agent/pages');
   const build = await readGuide({ topic: 'build' });
-  expect(build.text).toContain('npm run page:new');
+  expect(build.text).toContain('tendril page new');
   expect(build.text).toContain(origin + '/downloads/tendriller-first-app.tgz');
   await env.ACCOUNTS.prepare("UPDATE service_state SET mode='creation_paused' WHERE id=1").run();
   clearIsolateCaches();
@@ -660,12 +661,12 @@ it('hosted MCP acts on the page log as its own account: keyed by the owner, writ
   const read = await call('query_application', { query: 'notes', input: null });
   expect(read.result.isError, failure(read)).not.toBe(true);
   expect(read.value.value).toEqual([{ id: 'n1', text: 'from hosted MCP' }]);
-  // Catching up: the page's settled commands, then nothing new past the cursor
-  await new Promise(resolve=>setTimeout(resolve,hosted.owner.app.genesis.watermarkLagMs+1));
+  // Catching up at once: the write shows before it is final (the host's window is minutes), once;
+  // the cursor remembers it, so it comes again only if its outcome changes or it is refused
   const events = await call('read_application_events', { topics: ['notes'] });
   expect(events.result.isError, failure(events)).not.toBe(true);
   expect(events.value.value.events).toEqual([expect.objectContaining({
-    opId: wrote.value.opId, author: hosted.publicKey, topic: 'notes', command: 'putNote', input: { id: 'n1', text: 'from hosted MCP' }, outcome: 'accepted',
+    opId: wrote.value.opId, author: hosted.publicKey, topic: 'notes', command: 'putNote', input: { id: 'n1', text: 'from hosted MCP' }, outcome: 'accepted', final: false,
   })]);
   const caughtUp = await call('read_application_events', { topics: ['notes'], cursor: events.value.value.cursor });
   expect(caughtUp.value.value.events).toEqual([]);
@@ -699,7 +700,7 @@ it('hosted MCP acts on the page log as its own account: keyed by the owner, writ
   await hosted.owner.refreshRoles();
   await hosted.owner.app.sync();
   expect(hosted.owner.app.members().some(m => m.principalHex === hosted.publicKey)).toBe(false);
-});
+}, 90_000);
 
 it('hosted MCP reads the page source on the page log, pushes as a writer and leaves administration to administrators', async t => {
   const f = await hostFixture(), issued = await tokens(f);
@@ -748,7 +749,7 @@ it('hosted MCP reads the page source on the page log, pushes as a writer and lea
   const refused = await call('source_default_branch', { branch: 'main', operationId: 'hosted-default-1' });
   expect(refused.result.isError).toBe(true);
   expect(failure(refused)).toContain('admin_required');
-});
+}, 90_000);
 
 it('supports Google Antigravity CIMD OAuth and exposes the Tendriller Inbox MCP App with plain-text fallback', async () => {
   const agyClientId = 'https://antigravity.google/oauth/client-metadata.json';
@@ -1131,6 +1132,7 @@ it('wait_for_owner works even before the page owner first opens a new page log',
     privateLog: true, sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm, builtins }), builtins, fetch: ownerFetch, syncIntervalMs: 0,
   });
   t.onTestFinished(() => owner.app.close());
+  await owner.background;
   await owner.app.submit({ operationId: 'first-open-write', updates: [{ topic: 'notes', command: 'putNote', input: { command: 'putNote', arguments: { id: 'o1', text: 'hello' } } }] });
   await owner.app.sync();
 

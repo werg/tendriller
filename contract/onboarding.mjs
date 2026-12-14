@@ -11,6 +11,20 @@ export const ASSISTANT_GUIDES = Object.freeze({
 const RELEASE_SOURCE = 'unbuilt';
 
 import { CONTRACT_VERSION, CORE_RELEASE } from './index.mjs';
+import { CLI_PLATFORMS, cliAssetFile, cliInstallCommands, cliInstallPowerShell, cliInstallShell, cliRelease } from './cli-install.mjs';
+
+export { CLI_PLATFORMS, cliAssetFile, cliInstallCommands, cliRelease };
+
+/** The GitHub release this build's binaries and kit come from. */
+export const releaseAssetBase = () => `https://github.com/werg/tendriller/releases/download/source-${RELEASE_SOURCE}`;
+
+/** The install script this service serves for the standalone binary: `sh` (Linux, macOS) or `ps1` (Windows). */
+export function cliInstallScript(base, kind) {
+  const options = { releaseBase: releaseAssetBase(), version: CORE_RELEASE, origin: new URL(base).origin };
+  if (kind === 'sh') return cliInstallShell(options);
+  if (kind === 'ps1') return cliInstallPowerShell(options);
+  throw Error('Choose the sh or ps1 install script');
+}
 
 export const DEFAULT_GLOBAL_TEMPLATE_CATALOG = 'https://cookbooks.tendriller.dev/templates/index.json';
 
@@ -18,7 +32,7 @@ export const DEFAULT_GLOBAL_TEMPLATE_CATALOG = 'https://cookbooks.tendriller.dev
 export function onboardingDescriptor(base, { templateCatalogUrl = DEFAULT_GLOBAL_TEMPLATE_CATALOG } = {}) {
   const origin = new URL(base).origin;
   const url = (path) => new URL(path, origin).href;
-  const releaseAssets = `https://github.com/werg/tendriller/releases/download/source-${RELEASE_SOURCE}`;
+  const releaseAssets = releaseAssetBase();
   const starterArchive = `${releaseAssets}/tendriller-first-app-${CORE_RELEASE}.tgz`;
   return {
     schema_version: 1,
@@ -31,6 +45,14 @@ export function onboardingDescriptor(base, { templateCatalogUrl = DEFAULT_GLOBAL
     agent_instructions: url('/agent.md'),
     starter: url('/downloads/tendriller-first-app.tgz'),
     templates: { global: templateCatalogUrl || DEFAULT_GLOBAL_TEMPLATE_CATALOG },
+    // The CLI is the standalone binary (one verified install command per OS; `tendril upgrade` updates it). The npm kit
+    // (firstApp) also carries it for developers on Node 24+.
+    cli: {
+      binary: { ...cliRelease({ releaseBase: releaseAssets, version: CORE_RELEASE }),
+        install: { scripts: { sh: url('/install.sh'), ps1: url('/install.ps1') }, commands: cliInstallCommands(origin) },
+        upgrade: 'tendril upgrade', guide: url('/docs/tools/CLI.md#install') },
+      npm: { node: '>=24', guide: url('/docs/BUILD_AN_APP.md#alternative-the-npm-kit-on-node-24') },
+    },
     firstApp: { release: {
       manifest: `${releaseAssets}/manifest.json`,
       archive: starterArchive,
@@ -81,7 +103,7 @@ export function onboardingDescriptor(base, { templateCatalogUrl = DEFAULT_GLOBAL
     workflow: [
       { id: 'create', action: 'Register the agent once (one token, one signing key for all its pages), then create a page in the workspace and keep its stable application.id. Continue preparing without waiting for claim.' },
       { id: 'define', action: 'Define domain commands, queries and state in one Chronolog application.' },
-      { id: 'configure', action: 'Choose explicit finality/availability semantics (none by default), prepare host execution metadata and an independent publisher policy, and create the page keys as the agent (npm run init); no fixed schema is required.' },
+      { id: 'configure', action: 'Choose explicit finality/availability semantics (none by default), prepare host execution metadata and an independent publisher policy, and create the page keys as the agent (tendril page init); no fixed schema is required.' },
       { id: 'publish', action: 'Publish the complete signed UI before owner sign-in; the publisher right is independent of data access.' },
       { id: 'claim', action: 'Give the owner the ready page URL and any permission-review URL. The owner signs in to the existing published code; any online page member (the agent program or an earlier device) admits the owner-account browser and wraps its keys. No claimed reply or new deployment is needed.' },
       { id: 'connect', action: 'Every further device or agent is admitted by one mechanism: host account attestation, invite redemption or paranoid-mode approval, then signed membership and keys wrapped to its own key. Background peers/finalizers never gate local Save.' },

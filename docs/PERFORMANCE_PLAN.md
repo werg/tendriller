@@ -4,8 +4,8 @@ Status: historical (written 2026-11-28 and 2026-11-29). Pre-launch, so wire form
 APIs may change freely. Constraint: every step stays peer-to-peer capable; central
 resources (Worker, DO, R2, Cache API) are optional accelerators only.
 
-Page data has since moved onto Chronolog's page log ([Architecture](ARCHITECTURE.md)): each page's
-Durable Object hosts a `LogService` at `/_tendril/log/<method>`, and devices sync with `pullAfter`,
+Page data has since moved onto Chronolog's page log ([Architecture](ARCHITECTURE.md)): the stateless
+Worker hosts each page's `LogService` at `/_tendril/log/<method>` over R2, and devices sync with `pullAfter`,
 content-intrinsic Negentropy and notices over `_tendril/log/signals`. That replaced the sync-v3 link,
 the encrypted mailbox, control replay, the inlined control bundle, snapshot bootstrap and the
 admission push described below, so the sync, control, snapshot and admission parts of sections 3 to 5

@@ -1,4 +1,4 @@
 export declare function forSignalSocket(
-  message: { readonly from: string, readonly to?: string | null, readonly payload?: unknown },
-  signerHex: string,
+  message: { readonly from: string, readonly to?: string | null },
+  signerId: string,
 ): boolean;

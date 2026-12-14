@@ -103,7 +103,6 @@ export interface ClientVersions {
   core?: string;
   tools?: string;
   chronolog?: string;
-  authority?: string;
   node?: string;
   kit?: string;
   packages?: Record<string, string>;

@@ -1,4 +1,3 @@
-import { personalHomeId } from '../home-tendrils';
 import { authFormAction, usesPlainHttpLoopback } from './local-auth';
 import { isAllowedPageHost } from '../hostnames';
 import { pageOriginForHost, publicBase } from '../urls';
@@ -51,12 +50,6 @@ export function accessSetupUrl(destination: string) {
   return chooser + '?next=' + encodeURIComponent(next === '/' ? '/dashboard' : next);
 }
 
-// Older accounts already chose a Home before access_mode existed. Treat that
-// established choice as Home access without rewriting preferences or recovery.
-export async function effectiveAccessMode(env: Env, account: string, stored: AccessMode | null): Promise<AccessMode | null> {
-  return stored ?? (await personalHomeId(env, account) ? 'unified' : null);
-}
-
 export async function afterSignIn(env: Env, account: string, mode: AccessMode | null, value: string) {
   const next = safeReturn(value);
   const path = new URL(next, 'https://service.invalid').pathname;
@@ -65,8 +58,7 @@ export async function afterSignIn(env: Env, account: string, mode: AccessMode | 
   const humanPage = ['/', '/auth/page', '/home', '/fork', '/dashboard'].includes(path)
     || path.startsWith('/invite/');
   if (!humanPage) return next;
-  const effective = await effectiveAccessMode(env, account, mode);
-  if (effective === 'unified' || effective === 'separate') return next;
+  if (mode === 'unified' || mode === 'separate') return next;
   return accessSetupUrl(next);
 }
 
@@ -208,7 +200,7 @@ async function separateDashboard(env: Env, account: string, cursor: string | nul
 }
 
 export async function accountLanding(env: Env, account: string): Promise<string> {
-  const mode = await effectiveAccessMode(env, account, await accessMode(env, account));
+  const mode = await accessMode(env, account);
   if (mode === 'separate') return '/dashboard/pages';
   const home = await resolvePersonalHome(env, account);
   return home ?? (mode === 'unified' ? '/dashboard/recovery' : chooser);
@@ -241,7 +233,7 @@ export async function accessPage(req: Request, env: Env, account: string, url: U
     return redirect(next ?? '/dashboard', name + '=; ' + cookieFlags + '; Max-Age=0');
   }
   if (url.pathname !== chooser) throw new HttpError(404, 'not_found');
-  const mode = await effectiveAccessMode(env, account, await accessMode(env, account));
+  const mode = await accessMode(env, account);
   if (req.method === 'GET') {
     if (mode === 'unified') return redirect(url.searchParams.has('next')
       ? safeReturn(url.searchParams.get('next')) : await accountLanding(env, account));
@@ -292,10 +284,12 @@ export async function accessPage(req: Request, env: Env, account: string, url: U
   if (method) fragment.set('method', method);
   // A cross-site trip to Home can lose the temporary service cookie. Pass only an
   // encrypted, short-lived continuation; the target may include a private link key.
-  // Keep the cookie for currently published Home bundles that don't forward resume.
+  // The service cookie is kept for Personal Homes bootstrapped before 6b4b6f83 (2026-12-05): a Home
+  // runs the bundle published into its own log, and those first-run pages don't forward resume
+  // until their owner takes a Home update. Drop the cookie (and the cookie read above) once no
+  // Personal Home's published bundle predates 6b4b6f83.
   if (env.OAUTH_CONFIG_KEY || env.HOST_ATTESTATION_KEY) {
-    const resume = await sealHostConfigSecret(env, JSON.stringify([next, Date.now() + setupLifetimeSeconds * 1000]), resumeContext(account, flow));
-    if (resume.startsWith('enc:v1:')) fragment.set('resume', resume);
+    fragment.set('resume', await sealHostConfigSecret(env, JSON.stringify([next, Date.now() + setupLifetimeSeconds * 1000]), resumeContext(account, flow)));
   }
   destination.hash = fragment.toString();
   return redirect(destination.href, `${cookiePrefix}${flow}=${saved}; ${cookieFlags}; Max-Age=${setupLifetimeSeconds}`);

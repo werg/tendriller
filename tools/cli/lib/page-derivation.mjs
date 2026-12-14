@@ -26,6 +26,7 @@
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
+import { reportProgress } from './progress.mjs';
 
 // Chronolog loads lazily, like every CLI library: the tools archive runs without it installed.
 let chronolog;
@@ -59,7 +60,9 @@ const loaderOf = path => {
   return loader;
 };
 const GENERATED_WORKER = 'tendriller-generated-worker.mjs';
-const generatedWorkerSource = `import { servePageWorker } from '@tendriller/kit/helpers/page-worker';\nimport { definition } from './domain.mjs';\nservePageWorker({ definition });\n`;
+// A declarative page's Worker: its domain's definition and, when it exports them, its verified
+// observations (exports and outbox), as a page with its own worker.mjs passes them
+const generatedWorkerSource = `import { servePageWorker } from '@tendriller/kit/helpers/page-worker';\nimport * as domain from './domain.mjs';\nservePageWorker({ definition: domain.definition, observations: domain.observations ?? null });\n`;
 
 let builder;
 /** `{ esbuild, descriptor, ref }`: @chronolog/pack's pinned esbuild-wasm (each file hash-checked) under this protocol. */
@@ -163,9 +166,11 @@ function vfsPlugin(files, lock) {
         const target = lock.resolutions[key];
         return target === null ? { path: args.path, external: true } : { path: target, namespace: 'vfs' };
       });
+      let loaded = 0;
       build.onLoad({ filter: /.*/, namespace: 'vfs' }, args => {
         const bytes = files.get(args.path);
         if (bytes === undefined) return { errors: [{ text: `PAGE_INPUT_MISSING:${args.path}` }] };
+        reportProgress({ step: 'build:bundle', modules: ++loaded });
         return { contents: bytes, loader: loaderOf(args.path) };
       });
     },
@@ -302,7 +307,7 @@ export async function putOutputTree(cas, files, partition = 'public') {
 }
 
 /**
- * The verifier: a `wasiRunners[PAGE_BUILDER_REF]` runner that re-derives a release from CAS alone.
+ * The verifier: a `runners['wasi-cas-v1'][PAGE_BUILDER_REF]` runner that re-derives a release from CAS alone.
  * A private page's source is not public CAS: pass `readSource(sourceRef)` (a member's
  * `Map<path, bytes>` of that tree) to verify one.
  */
@@ -357,6 +362,16 @@ export async function collectPageBuild({ esbuild, workspaceRoot, pageDir, rootDi
     throw failure('page_build_input_outside', `The page build reads ${abs}, outside the workspace and any package.`);
   };
   const hostOf = new Map(), packageNames = new Map();
+  // esbuild's resolver answers a specifier by the importing directory and import kind alone, so
+  // each is resolved once for the whole collection. Resolution is most of a collection's time
+  // under esbuild-wasm, which reaches the file system through Go-to-Node calls (minutes for a page
+  // whose Worker and page share the session SDK); the lock records the same targets either way.
+  const resolved = new Map();
+  const resolveOnce = (build, path, kind, resolveDir) => {
+    const key = `${resolveDir}\0${kind}\0${path}`;
+    if (!resolved.has(key)) resolved.set(key, build.resolve(path, { kind, resolveDir, pluginData: { collect: true } }));
+    return resolved.get(key);
+  };
   /** Record the package (nearest package.json with a name) that holds `abs`. */
   const notePackage = async abs => {
     for (let dir = dirname(abs); dir !== dirname(dir); dir = dirname(dir)) {
@@ -384,6 +399,7 @@ export async function collectPageBuild({ esbuild, workspaceRoot, pageDir, rootDi
           return { path: args.path, namespace: 'vfs' };
         }
         const key = `${args.importer}\0${args.path}`;
+        reportProgress({ step: 'build:collect', modules: files.size, resolved: resolved.size });
         // A Node built-in a dependency imports dynamically (Chronolog's WASI process isolation,
         // guarded by try/catch) stays an import the browser never runs
         if (args.kind === 'dynamic-import' && args.path.startsWith('node:')) { resolutions[key] = null; return { path: args.path, external: true }; }
@@ -392,7 +408,7 @@ export async function collectPageBuild({ esbuild, workspaceRoot, pageDir, rootDi
           abs = kitCandidates(args.path).find(candidate => existsSync(candidate)) ?? null;
           if (!abs) return { errors: [{ text: `Cannot resolve ${args.path} in ${sharedDir}` }] };
         } else {
-          const found = await build.resolve(args.path, { kind: args.kind, resolveDir: dirname(hostOf.get(args.importer)), pluginData: { collect: true } });
+          const found = await resolveOnce(build, args.path, args.kind, dirname(hostOf.get(args.importer)));
           if (found.errors.length) return { errors: found.errors };
           if (found.external) { resolutions[key] = null; return { path: args.path, external: true }; }
           abs = found.path;
@@ -409,6 +425,7 @@ export async function collectPageBuild({ esbuild, workspaceRoot, pageDir, rootDi
       build.onLoad({ filter: /.*/, namespace: 'vfs' }, async args => {
         const bytes = args.path === generated ? encoder.encode(generatedWorkerSource) : new Uint8Array(await readFile(hostOf.get(args.path)));
         if (args.path !== generated) files.set(args.path, bytes);
+        reportProgress({ step: 'build:collect', modules: files.size, resolved: resolved.size });
         return { contents: bytes, loader: loaderOf(args.path) };
       });
     },
@@ -417,31 +434,67 @@ export async function collectPageBuild({ esbuild, workspaceRoot, pageDir, rootDi
   const seaNodeModules = process.env.TENDRIL_SEA_RUNTIME_DIR ? [join(process.env.TENDRIL_SEA_RUNTIME_DIR, 'node_modules')] : [];
   const options = { ...BUNDLER, minify: false, metafile: false, absWorkingDir: '/', outdir: '/dist', splitting: true, plugins: [plugin], nodePaths: [join(root, 'node_modules'), ...seaNodeModules] };
   const entries = entriesOf({ root: vroot, entry, workerEntry });
-  await esbuild.build({ ...options, entryPoints: { page: entries.page } });
-  await esbuild.build({ ...options, entryPoints: { worker: entries.worker } });
+  // The page and its Worker in one pass: they share most of their graph (the session SDK)
+  await esbuild.build({ ...options, entryPoints: { page: entries.page, worker: entries.worker } });
   for (const module of modules) await esbuild.build({ ...options, splitting: false, entryPoints: { [module.replace(/\.(?:m?js)$/u, '')]: posix.join(vroot, module) } });
   for (const file of ['index.html', ...copy]) files.set(posix.join(vroot, file), new Uint8Array(await readFile(join(resolve(rootDir), file))));
   const sorted = Object.fromEntries(Object.entries(resolutions).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
   return { files, root: vroot, lock: { format: PAGE_LOCK_FORMAT, resolutions: sorted } };
 }
 
-/** The page's public `configuration.json`: its identity, passkey offer, template and params (after `prepared.json` proves this agent prepared this exact page). */
+/** A keyed page link's `/s/<key>/` segment: the link is the owner's or a guest's, never public. */
+const KEYED_PAGE_LINK = /\/s\/[A-Za-z0-9_-]{8,}(?:\/|$)/u;
+
+/**
+ * Refuse a public artifact that names a keyed page link (`/s/<key>/`) or the page's own link key:
+ * the published release is readable by anyone the page serves, so only the page's bare address
+ * may appear. `secrets` are further strings (the page key) that may never appear anywhere.
+ */
+export function assertNoOwnerLinks(value, { secrets = [], where = 'configuration.json' } = {}) {
+  const keys = secrets.filter(secret => typeof secret === 'string' && secret.length >= 8);
+  const visit = (item, path) => {
+    if (typeof item === 'string') {
+      if (KEYED_PAGE_LINK.test(item) || keys.some(key => item.includes(key))) {
+        throw failure('public_owner_link', `${where} ${path || 'value'} names a keyed page link; a public artifact may name only the page's bare address.`);
+      }
+    } else if (Array.isArray(item)) item.forEach((entry, index) => visit(entry, `${path}[${index}]`));
+    else if (item && typeof item === 'object') for (const [name, entry] of Object.entries(item)) { visit(name, path); visit(entry, path ? `${path}.${name}` : name); }
+  };
+  visit(value, '');
+  return value;
+}
+
+/** The page's public address: its origin, without the `/s/<key>/` link the agent holds. */
+function barePageAddress(pageUrl) {
+  return typeof pageUrl === 'string' && pageUrl ? `${new URL(pageUrl).origin}/` : pageUrl;
+}
+
+/** The page link key in `pageUrl`, if it is a keyed link. */
+function pageLinkKey(pageUrl) {
+  try { return /^\/s\/([A-Za-z0-9_-]+)\//u.exec(new URL(pageUrl).pathname)?.[1] ?? null; } catch { return null; }
+}
+
+/**
+ * The page's public `configuration.json`: its identity (the bare address, never the agent's keyed
+ * link), passkey offer, template and params (after `prepared.json` proves this agent prepared this
+ * exact page). Refuses a configuration that names a keyed page link.
+ */
 export async function pageConfiguration(context, { configuration = {}, template, params = {} } = {}) {
   const prepared = await context.readPrivate('prepared.json');
   if (prepared.applicationId !== context.page.applicationId || prepared.publisherKey !== context.signer.publicKey) {
     throw failure('page_not_prepared', 'Resume preparation for this exact workspace page first.');
   }
   const passkey = (await context.readPrivate('passkey.json', true).catch(() => null))?.scope;
-  return {
+  return assertNoOwnerLinks({
     applicationId: context.page.applicationId,
-    page_url: context.page.pageUrl,
+    page_url: barePageAddress(context.page.pageUrl),
     serviceOrigin: context.service,
     pageId: context.page.id,
     ...(['page', 'off'].includes(passkey) ? { passkey } : {}),
     ...configuration,
     ...(template ? { template: { name: template.name, version: template.version } } : {}),
     ...(Object.keys(params).length ? { params } : {}),
-  };
+  }, { secrets: [pageLinkKey(context.page.pageUrl)] });
 }
 
 let natives;
@@ -688,14 +741,14 @@ async function start() {
     }
     unlockRequested = true;
     if (unlockDevicesHandle || unlockDevicesLoading) return;
-    unlockDevicesLoading = import('@tendriller/kit/helpers/devices-view').then(({mountDevices}) => {
+    unlockDevicesLoading = Promise.all([import('@tendriller/kit/helpers/devices-view'), import('@tendriller/kit/helpers/page-api')]).then(([{mountDevices}, {pageApiBase}]) => {
       if (!unlockRequested || attachment.session.signal?.aborted) return;
       const shell = root.querySelector('#tendril-private-shell') || root;
       unlockDevicesHost = document.createElement('div');
       // The view's cards are light: keep their text dark on the shell's dark page
       unlockDevicesHost.style.cssText = 'width:min(100%,34rem);margin:1rem auto 0;text-align:left;color-scheme:light;color:#1d2330';
       shell.append(unlockDevicesHost);
-      unlockDevicesHandle = mountDevices({root:unlockDevicesHost, session:attachment.session, pageUrl:configuration?.page_url || location.href, configuration});
+      unlockDevicesHandle = mountDevices({root:unlockDevicesHost, session:attachment.session, pageUrl:configuration?.page_url ? pageApiBase(configuration) : location.href, configuration});
     }).catch(() => {
       if (!unlockRequested) return;
       setShellStatus('Access controls could not load', 'Reload to try again. Your saved page data stays on this device.');

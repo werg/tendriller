@@ -55,20 +55,53 @@ export function aggregateRoutes(items) {
   for (const item of items) {
     const key = `${item.method} ${item.route}${item.ws ? ' [ws]' : ''}`;
     let group = groups.get(key);
-    if (!group) groups.set(key, group = { endpoint: key, count: 0, ms: [], statuses: {}, serverTiming: {}, bytes: 0, requestBytes: 0 });
+    if (!group) groups.set(key, group = { endpoint: key, count: 0, ms: [], statuses: {}, serverTiming: {}, bytes: 0, requestBytes: 0, errors: {} });
     group.count++;
     if (Number.isFinite(item.ms)) group.ms.push(item.ms);
     group.statuses[item.status ?? 'none'] = (group.statuses[item.status ?? 'none'] ?? 0) + 1;
     if (Number.isFinite(item.bytes)) group.bytes += item.bytes;
     if (Number.isFinite(item.requestBytes)) group.requestBytes += item.requestBytes;
+    if (item.errorBody) { const reason = `${item.status} ${item.errorBody}`; group.errors[reason] = (group.errors[reason] ?? 0) + 1; }
     for (const [name, dur] of Object.entries(parseServerTiming(item.serverTiming)))
       if (Number.isFinite(dur)) (group.serverTiming[name] ??= []).push(dur);
   }
   return [...groups.values()].sort((a, b) => b.count - a.count).map(group => ({
     endpoint: group.endpoint, count: group.count, statuses: group.statuses, bytes: group.bytes, requestBytes: group.requestBytes,
+    // Refusal reasons (status and body start) with their counts, most frequent first
+    ...(Object.keys(group.errors).length ? { errors: Object.fromEntries(Object.entries(group.errors).sort((a, b) => b[1] - a[1]).slice(0, 5)) } : {}),
     ms: summarize(group.ms),
     serverTiming: Object.fromEntries(Object.entries(group.serverTiming).map(([name, values]) => [name, summarize(values)])),
   }));
+}
+
+/**
+ * What a page's checkpoint publications cost the service, from the host log (`item.page` is the
+ * page's subdomain): `publications` accepted `publishCheckpoint` requests, `requests` those plus the
+ * page's `putContent` requests after its first fact and before its last publication (the bundle
+ * parts; a notes page puts no other content while it is seeded and idle, so this is the bundles'
+ * cost or an upper bound of it), `bytes` their request bodies, and the same per publication.
+ */
+export function checkpointPublicationCost(items, page) {
+  const mine = items.filter(item => item.page === page).sort((a, b) => a.seq - b.seq);
+  // The page's own content (its programs, put when the log is created) goes up before its first
+  // fact; a publication's parts go up after that, ahead of its publishCheckpoint.
+  const firstFact = mine.find(item => /\/_tendril\/log\/submitEntr/.test(item.route ?? ''))?.seq ?? Infinity;
+  const publishes = mine.filter(item => item.route?.endsWith('/_tendril/log/publishCheckpoint') && item.status === 200);
+  const lastPublish = publishes.at(-1)?.seq ?? -Infinity;
+  const puts = mine.filter(item => item.route?.endsWith('/_tendril/log/putContent') && item.seq > firstFact && item.seq < lastPublish);
+  const bytes = [...publishes, ...puts].reduce((sum, item) => sum + (item.requestBytes ?? 0), 0);
+  const publications = publishes.length;
+  // Refused or failed publishCheckpoint requests, by status (their parts count above)
+  const refused = {};
+  for (const item of mine) if (item.route?.endsWith('/_tendril/log/publishCheckpoint') && item.status !== 200) refused[item.status ?? 'none'] = (refused[item.status ?? 'none'] ?? 0) + 1;
+  return { publications, refused, requests: publishes.length + puts.length, bytes,
+    requestsPerPublication: publications ? Math.round((publishes.length + puts.length) / publications * 10) / 10 : null,
+    bytesPerPublication: publications ? Math.round(bytes / publications) : null,
+    perPublication: publishes.map((publish, index) => {
+      const after = index ? publishes[index - 1].seq : firstFact;
+      const parts = puts.filter(item => item.seq > after && item.seq < publish.seq);
+      return { requests: 1 + parts.length, bytes: (publish.requestBytes ?? 0) + parts.reduce((sum, item) => sum + (item.requestBytes ?? 0), 0) };
+    }) };
 }
 
 /**
@@ -93,4 +126,18 @@ export function flattenPerf(perf) {
   for (const [name, t] of Object.entries(perf.marks ?? {})) out[`at ${name}`] = t;
   for (const [name, value] of Object.entries(perf.spans ?? {})) { out[`span ${name}`] = value.ms; out[`span ${name}@start`] = value.start; }
   return out;
+}
+
+/**
+ * A desktop result (`desktop-os.mjs`, format tendriller-bench-desktop-os-v1) as bench-shaped
+ * scenarios: one scenario per step, one run per sample, its numeric fields and marks as metrics.
+ */
+export function desktopScenarios(result) {
+  const scenarios = {};
+  for (const run of result.runs ?? []) for (const sample of run.samples ?? []) {
+    const metrics = {};
+    for (const [key, value] of Object.entries({ ...sample, ...(sample.marks ?? {}) })) if (Number.isFinite(value)) metrics[key] = value;
+    (scenarios[sample.name] ??= { runs: [] }).runs.push({ metrics });
+  }
+  return scenarios;
 }

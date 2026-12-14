@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { PassThrough } from 'node:stream';
-import { TOOLS, handleStdioMcpMessage, serveStdioMcp } from '../lib/mcp-stdio.mjs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { TOOLS, findR0vm, handleStdioMcpMessage, serveStdioMcp } from '../lib/mcp-stdio.mjs';
 
 const call = (name, args) => ({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: { page: 'notes', ...args } } });
 const pagesOf = owned => ({ list: async () => [{ slug: 'notes', id: 'aaaaaaaaaaaa' }], open: async page => { assert.equal(page, 'notes'); return owned; } });
@@ -108,14 +111,98 @@ test('seals_inspect reads the sealed actions and program hashes the page log bin
   assert.ok(!TOOLS.some(tool => ['seals_spec_set', 'verifications_audit'].includes(tool.name)));
 });
 
+test('observation tools call the page owner\'s observations and outbox, and deliver only when asked', async () => {
+  const calls = [];
+  const source = 'a'.repeat(64), target = 'b'.repeat(64);
+  const owned = { session: { extensions: { call: async (method, args) => {
+    calls.push([method, args]);
+    if (method === 'observations.share') return { name: 'tally', certificate: 'cas:sha256-' + 'c'.repeat(64), source, result: { present: true, value: 3 }, packet: '{"format":"x"}' };
+    if (method === 'observations.connect') return { name: 'poll', source, domain: 'app', projection: args[0].query, page: 'https://poll.test/' };
+    if (method === 'observations.get') return { name: args[0], status: 'verified' };
+    if (method === 'observations.verify') return { source, evidence: 'replay' };
+    return { ok: true };
+  } } } };
+  const shared = await mcp(owned, call('page_observation_share', { name: 'tally', includePacket: false }));
+  assert.deepEqual(shared.result.structuredContent, { page: 'notes', name: 'tally', certificate: 'cas:sha256-' + 'c'.repeat(64), source, result: { present: true, value: 3 } });
+  await mcp(owned, call('page_observation_share', { name: 'tally', to: target, install: true }));
+  await mcp(owned, call('page_observation_export', { name: 'tally', topic: 'poll', query: { query: 'tally', arguments: null } }));
+  const connected = await mcp(owned, call('page_observation_connect', { name: 'poll', source, sourcePage: 'https://poll.test', topic: 'poll', query: { kind: 'tally' } }));
+  assert.equal(connected.result.structuredContent.state.status, 'verified');
+  assert.deepEqual((await mcp(owned, call('page_observation_verify', { packet: '{"format":"x"}' }))).result.structuredContent, { page: 'notes', kept: false, verdict: { source, evidence: 'replay' } });
+  assert.deepEqual(calls.map(([method]) => method), ['observations.share', 'observations.share', 'outbox.install', 'outbox.send',
+    'observations.defineExport', 'observations.connect', 'observations.get', 'observations.verify']);
+  assert.deepEqual(calls[3][1], ['tally', target, {}]);
+  assert.deepEqual(calls[5][1], [{ name: 'poll', source, topic: 'poll', query: { kind: 'tally' }, page: 'https://poll.test' }]);
+});
+
+test('proof and consent tools attach a bundle, declare consent and deliver the proof certificate', async () => {
+  const calls = [];
+  const program = { profile: { kind: 'signed-updates' }, output: { kind: 'count' } };
+  const owned = { session: { extensions: { call: async (method, args) => {
+    calls.push([method, args]);
+    if (method === 'observations.attachProof') return { source: 'a'.repeat(64), evidence: 'page-proof', result: { present: true, value: 2 } };
+    if (method === 'observations.consent') return { name: args[0], to: args[1] };
+    return { ok: true };
+  } } } };
+  await mcp(owned, call('page_observation_export', { name: 'tally', topic: 'ballots', program }));
+  const consent = await mcp(owned, call('page_observation_consent', { name: 'tally', to: '*' }));
+  assert.deepEqual(consent.result.structuredContent, { page: 'notes', consent: { name: 'tally', to: '*' } });
+  const proved = await mcp(owned, call('page_observation_prove', { name: 'tally', bundle: '{"format":"chronolog-page-proof-bundle/v1"}', to: 'self' }));
+  assert.equal(proved.result.structuredContent.verdict.evidence, 'page-proof');
+  await mcp(owned, call('page_observation_consent', { name: 'tally', withdraw: true }));
+  assert.deepEqual(calls, [
+    ['observations.defineExport', [{ name: 'tally', topic: 'ballots', projection: { kind: 'page-sequence', program } }]],
+    ['observations.consent', ['tally', '*']],
+    ['observations.attachProof', ['tally', '{"format":"chronolog-page-proof-bundle/v1"}']],
+    ['outbox.send', ['tally', 'self', { evidence: 'proof' }]],
+    ['observations.withdrawConsent', ['tally']],
+  ]);
+  // Without a bundle, proving needs Chronolog's prover; the witnesses are never read without one
+  delete process.env.CHRONOLOG_PAGE_PROVER;
+  const refused = await mcp(owned, call('page_observation_prove', { name: 'tally' }));
+  assert.match(JSON.stringify(refused), /prove-page-observation/);
+  assert.equal(calls.length, 5);
+});
+
+test('proving starts the prover with RISC Zero\'s r0vm, and refuses before reading witnesses without one', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'tendril-prove-test-'));
+  const saved = { PATH: process.env.PATH, RISC0_SERVER_PATH: process.env.RISC0_SERVER_PATH, CARGO_HOME: process.env.CARGO_HOME };
+  t.after(() => { for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v; rmSync(dir, { recursive: true, force: true }); });
+  // A stand-in prover: writes a bundle naming the r0vm it was given
+  const prover = join(dir, 'prove.mjs'), r0vm = join(dir, 'bin', 'r0vm');
+  writeFileSync(prover, "import { writeFileSync } from 'node:fs';\nwriteFileSync(process.argv[3], JSON.stringify({ r0vm: process.env.RISC0_SERVER_PATH }));\n");
+  const calls = [];
+  const owned = { session: { extensions: { call: async (method, args) => {
+    calls.push([method, args]);
+    if (method === 'observations.witnesses') return { authenticate: {}, project: {} };
+    if (method === 'observations.attachProof') return { evidence: 'page-proof', bundle: args[1] };
+    return { ok: true };
+  } } } };
+  // No r0vm anywhere: refused, and the witnesses (the private ballots) are never read
+  delete process.env.RISC0_SERVER_PATH; process.env.PATH = join(dir, 'bin'); process.env.CARGO_HOME = join(dir, 'cargo');
+  assert.equal(findR0vm(), null);
+  const refused = await mcp(owned, call('page_observation_prove', { name: 'tally', prover }));
+  assert.equal(refused.result.structuredContent.code, 'page_prover_unavailable');
+  assert.deepEqual(calls, []);
+  // r0vm on PATH: the prover runs with it as RISC0_SERVER_PATH
+  mkdirSync(join(dir, 'bin'), { recursive: true }); writeFileSync(r0vm, '');
+  assert.equal(findR0vm(), r0vm);
+  const proved = await mcp(owned, call('page_observation_prove', { name: 'tally', prover }));
+  assert.deepEqual(JSON.parse(proved.result.structuredContent.verdict.bundle), { r0vm });
+  assert.deepEqual(calls.map(([method]) => method), ['observations.witnesses', 'observations.attachProof']);
+  // An explicit RISC0_SERVER_PATH wins, and must exist
+  process.env.RISC0_SERVER_PATH = join(dir, 'missing-r0vm');
+  assert.equal(findR0vm(), null);
+});
+
 test('page_access reads and sets who reads and writes without an invite', async () => {
   const calls = [];
   const owned = { session: { extensions: { call: async (method, args) => {
     calls.push([method, args]);
-    return { access: args[0] ?? 'private', openRoles: args[0] === 'write' ? ['reader'] : [], defaultJoinRole: 'writer', state: { ignored: true } };
+    return { access: args[0] ?? 'private', openRole: args[0] === 'write' ? 'reader' : null, signedInRole: args[0] === 'write' ? 'reader' : 'writer', state: { ignored: true } };
   } } } };
-  assert.deepEqual((await mcp(owned, call('page_access', {}))).result.structuredContent, { page: 'notes', access: 'private', openRoles: [], defaultJoinRole: 'writer' });
-  assert.deepEqual((await mcp(owned, call('page_access', { access: 'write' }))).result.structuredContent, { page: 'notes', access: 'write', openRoles: ['reader'], defaultJoinRole: 'writer' });
+  assert.deepEqual((await mcp(owned, call('page_access', {}))).result.structuredContent, { page: 'notes', access: 'private', openRole: null, signedInRole: 'writer' });
+  assert.deepEqual((await mcp(owned, call('page_access', { access: 'write' }))).result.structuredContent, { page: 'notes', access: 'write', openRole: 'reader', signedInRole: 'reader' });
   assert.deepEqual(calls, [['admission.access', [null]], ['admission.access', ['write']]]);
 });
 

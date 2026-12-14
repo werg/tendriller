@@ -1,7 +1,7 @@
 import { resolveWasmArtifact, resolveWasmOsDir } from '../tools/cli/lib/wasm-os-runtime.mjs';
 import './compile-program-sources.mjs';
 // Build the application-neutral engine and its public SDK/runtime artifacts.
-import { build } from "esbuild";
+import { createBuildCache, buildCacheEnabled } from "./lib/build-cache.mjs";
 import { createWorkerdWasmPlugin } from "@chronolog/peer-session/workerd-plugin";
 import { cpSync, mkdirSync, existsSync, lstatSync, readdirSync, copyFileSync, rmSync, symlinkSync, watch, writeFileSync, readFileSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
@@ -20,6 +20,12 @@ const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const out = join(root, "server/public");
 const dist = join(root, "dist");
 const watching = process.argv.includes("--watch");
+// esbuild through the content-keyed build cache (scripts/lib/build-cache.mjs): a build is reused
+// only when its inputs, this script and the workerd plugin are byte-identical. Plugins defined
+// here declare a key for the state they close over; builds whose plugins declare none always run.
+const workerdPlugin = fileURLToPath(import.meta.resolve("@chronolog/peer-session/workerd-plugin"));
+const buildCache = createBuildCache({ root, scripts: [fileURLToPath(import.meta.url), workerdPlugin], enabled: !watching && buildCacheEnabled() });
+const build = (options, extra) => buildCache.build(options, extra);
 const sha256 = data => createHash("sha256").update(data).digest("hex");
 export function filesUnder(directory) {
   return readdirSync(directory, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name)).flatMap(entry =>
@@ -56,6 +62,14 @@ export async function buildPublicArtifacts() {
     const result = await build({ ...common, format, entryPoints: [join(root, source)], outfile: join(assets, target), metafile: true });
     const inputs = Object.keys(result.metafile.inputs).map(path => relative(root, join(process.cwd(), path)).replaceAll("\\", "/")).sort();
     graphs[target] = { inputs, bytes: readFileSync(join(assets, target)).length, gzip: gzipSync(readFileSync(join(assets, target))).length };
+  }
+  // Broadcast verification (Chronolog's ML-DSA-65) beside the runtime, loaded once a broadcast arrives.
+  // The tab realm loads no peer-session root entry, which does not tree-shake (about 1.3 MB): this
+  // asset takes ML-DSA from its portable `@chronolog/peer-session/signing` entry alone
+  {
+    const result = await build({ ...common, format: "esm", stdin: { contents: "export { verifyBroadcastSignature } from './contract/broadcasts.mjs';", resolveDir: root, loader: "js" },
+      outfile: join(assets, "broadcast-verify.mjs"), metafile: true });
+    graphs["broadcast-verify.mjs"] = { inputs: Object.keys(result.metafile.inputs).map(path => relative(root, join(process.cwd(), path)).replaceAll("\\", "/")).sort(), bytes: readFileSync(join(assets, "broadcast-verify.mjs")).length, gzip: gzipSync(readFileSync(join(assets, "broadcast-verify.mjs"))).length };
   }
   writeJson(join(runtime, "inputs.json"), graphs["kernel.mjs"].inputs);
   writeJson(join(runtime, "build-metrics.json"), graphs);
@@ -144,7 +158,7 @@ export async function buildPublicArtifacts() {
     outfile: join(sdk, 'session/wasm-os-preview.mjs'), bundle: true, format: 'esm',
     external: ['@chronolog/peer-session', '@chronolog/peer-session/*'], target: 'es2022',
   });
-  writeJson(join(sdk, "package.json"), { name: "@tendriller/core", version: CORE_RELEASE, type: "module", description: "Tendriller page-host client and owned application session contract", exports: { ".": { types: "./client.d.mts", import: "./client.mjs" }, "./setup": { types: "./setup.d.mts", import: "./setup.mjs" }, "./authority": { types: "./authority.d.mts", import: "./authority.mjs" }, "./browser-forks": { types: "./session/browser-forks.d.mts", import: "./session/browser-forks.mjs" }, "./source": { types: "./source.d.mts", import: "./source.mjs" }, "./upstream": { types: "./session/upstream.d.mts", import: "./session/upstream.mjs" }, "./source-tools": { types: "./source-tools.d.mts", import: "./source-tools.mjs" }, "./publication": { types: "./session/publication.d.mts", import: "./session/publication.mjs" }, "./private-publication": { types: "./session/private-publication.d.mts", import: "./session/private-publication.mjs" }, "./broadcasts": { types: "./broadcasts.d.mts", import: "./broadcasts.mjs" }, "./key-envelope": { types: "./key-envelope.d.mts", import: "./key-envelope.mjs" }, "./connections": { types: "./connections.d.mts", import: "./connections.mjs" }, "./contract": { types: "./index.d.mts", import: "./index.mjs" }, "./onboarding": { types: "./onboarding.d.mts", import: "./onboarding.mjs" }, "./browser": { types: "./browser.d.mts" }, "./voice": { types: "./voice.d.mts" }, "./limits": { types: "./limits.d.mts", import: "./limits.mjs" }, "./application": { types: "./application.d.mts", import: "./application.mjs" }, "./signals": { types: "./signals.d.mts", import: "./signals.mjs" }, "./archive": { types: "./archive.d.mts", import: "./archive.mjs" }, "./release-verify": { types: "./release-verify.d.mts", import: "./release-verify.mjs" }, "./probe": { types: "./transport-probe.d.mts", import: "./transport-probe.mjs" }, "./serverless": { types: "./serverless.d.mts", import: "./serverless.mjs" }, "./browser-owner": { types: "./session/browser.d.mts", import: "./session/browser.mjs" }, "./worker-owner": { types: "./session/worker.d.mts", import: "./session/worker.mjs" }, "./log-page": "./session/log-page.mjs", "./log-forks": { types: "./session/log-forks.d.mts", import: "./session/log-forks.mjs" }, "./log-builtins": { types: "./session/log-builtins.d.mts", import: "./session/log-builtins.mjs" }, "./log-public-reader": { types: "./session/log-public-reader.d.mts", import: "./session/log-public-reader.mjs" }, "./log-public-source": { types: "./session/log-public-source.d.mts", import: "./session/log-public-source.mjs" }, "./log-admission": { types: "./session/log-admission.d.mts", import: "./session/log-admission.mjs" }, "./log-groups": "./session/log-groups.mjs", "./log-peers": { types: "./session/log-peers.d.mts", import: "./session/log-peers.mjs" }, "./presence": { types: "./session/presence.d.mts", import: "./session/presence.mjs" }, "./log-home": "./session/log-home.mjs", "./home-link": "./session/home-link.mjs", "./page-session": "./session/page-session.mjs", "./tool-discovery": "./session/tool-discovery.mjs", "./sandbox-build": "./session/sandbox-build.mjs", "./os-bridge": "./session/os-bridge.mjs", "./view-protocol": "./view-protocol.mjs", "./native-owner": { types: "./session/native.d.mts", import: "./session/native.mjs" }, "./ipc": { types: "./session/ipc.d.mts", import: "./session/ipc.mjs" }, "./transport-diagnostics": { types: "./session/transport-diagnostics.d.mts", import: "./session/transport-diagnostics.mjs" }, "./diagnostics": { types: "./session/diagnostics.d.mts", import: "./session/diagnostics.mjs" }, "./timeline": { types: "./session/timeline.d.mts", import: "./session/timeline.mjs" }, "./tunnel": { types: "./session/tunnel.d.mts", import: "./session/tunnel.mjs" }, "./publication-blobs": { types: "./session/publication-blobs.d.mts", import: "./session/publication-blobs.mjs" }, "./schema": "./v3.json" }, peerDependencies: { "@chronolog/peer-session": "*" }, peerDependenciesMeta: { "@chronolog/peer-session": { optional: true } }, tendriller: { contract: CONTRACT_VERSION, sourceCommit: releaseSource } });
+  writeJson(join(sdk, "package.json"), { name: "@tendriller/core", version: CORE_RELEASE, type: "module", description: "Tendriller page-host client and owned application session contract", exports: { ".": { types: "./client.d.mts", import: "./client.mjs" }, "./setup": { types: "./setup.d.mts", import: "./setup.mjs" }, "./authority": { types: "./authority.d.mts", import: "./authority.mjs" }, "./browser-forks": { types: "./session/browser-forks.d.mts", import: "./session/browser-forks.mjs" }, "./source": { types: "./source.d.mts", import: "./source.mjs" }, "./upstream": { types: "./session/upstream.d.mts", import: "./session/upstream.mjs" }, "./source-tools": { types: "./source-tools.d.mts", import: "./source-tools.mjs" }, "./publication": { types: "./session/publication.d.mts", import: "./session/publication.mjs" }, "./private-publication": { types: "./session/private-publication.d.mts", import: "./session/private-publication.mjs" }, "./broadcasts": { types: "./broadcasts.d.mts", import: "./broadcasts.mjs" }, "./key-envelope": { types: "./key-envelope.d.mts", import: "./key-envelope.mjs" }, "./connections": { types: "./connections.d.mts", import: "./connections.mjs" }, "./contract": { types: "./index.d.mts", import: "./index.mjs" }, "./onboarding": { types: "./onboarding.d.mts", import: "./onboarding.mjs" }, "./browser": { types: "./browser.d.mts" }, "./voice": { types: "./voice.d.mts" }, "./limits": { types: "./limits.d.mts", import: "./limits.mjs" }, "./application": { types: "./application.d.mts", import: "./application.mjs" }, "./history-events": { types: "./history-events.d.mts", import: "./history-events.mjs" }, "./signals": { types: "./signals.d.mts", import: "./signals.mjs" }, "./archive": { types: "./archive.d.mts", import: "./archive.mjs" }, "./release-verify": { types: "./release-verify.d.mts", import: "./release-verify.mjs" }, "./probe": { types: "./transport-probe.d.mts", import: "./transport-probe.mjs" }, "./serverless": { types: "./serverless.d.mts", import: "./serverless.mjs" }, "./browser-owner": { types: "./session/browser.d.mts", import: "./session/browser.mjs" }, "./worker-owner": { types: "./session/worker.d.mts", import: "./session/worker.mjs" }, "./log-page": "./session/log-page.mjs", "./log-forks": { types: "./session/log-forks.d.mts", import: "./session/log-forks.mjs" }, "./log-builtins": { types: "./session/log-builtins.d.mts", import: "./session/log-builtins.mjs" }, "./log-public-reader": { types: "./session/log-public-reader.d.mts", import: "./session/log-public-reader.mjs" }, "./log-observations": { types: "./session/log-observations.d.mts", import: "./session/log-observations.mjs" }, "./log-public-source": { types: "./session/log-public-source.d.mts", import: "./session/log-public-source.mjs" }, "./log-admission": { types: "./session/log-admission.d.mts", import: "./session/log-admission.mjs" }, "./log-groups": "./session/log-groups.mjs", "./log-peers": { types: "./session/log-peers.d.mts", import: "./session/log-peers.mjs" }, "./presence": { types: "./session/presence.d.mts", import: "./session/presence.mjs" }, "./log-home": "./session/log-home.mjs", "./home-link": "./session/home-link.mjs", "./page-session": "./session/page-session.mjs", "./tool-discovery": "./session/tool-discovery.mjs", "./sandbox-build": "./session/sandbox-build.mjs", "./os-bridge": "./session/os-bridge.mjs", "./view-protocol": "./view-protocol.mjs", "./native-owner": { types: "./session/native.d.mts", import: "./session/native.mjs" }, "./ipc": { types: "./session/ipc.d.mts", import: "./session/ipc.mjs" }, "./transport-diagnostics": { types: "./session/transport-diagnostics.d.mts", import: "./session/transport-diagnostics.mjs" }, "./diagnostics": { types: "./session/diagnostics.d.mts", import: "./session/diagnostics.mjs" }, "./timeline": { types: "./session/timeline.d.mts", import: "./session/timeline.mjs" }, "./tunnel": { types: "./session/tunnel.d.mts", import: "./session/tunnel.mjs" }, "./publication-blobs": { types: "./session/publication-blobs.d.mts", import: "./session/publication-blobs.mjs" }, "./schema": "./v3.json" }, peerDependencies: { "@chronolog/peer-session": "*" }, peerDependenciesMeta: { "@chronolog/peer-session": { optional: true } }, tendriller: { contract: CONTRACT_VERSION, sourceCommit: releaseSource } });
   // Build standalone @tendriller/kit package from docs/tutorial/shared/ + built-in starter templates
   // (never imported by server/ or runtime/). Including templates/ makes the standalone SEA binary
   // and npm workspaces without copied templates/ fully self-contained.
@@ -244,6 +258,19 @@ export async function buildPublicArtifacts() {
   writeFileSync(interaction, readFileSync(interaction, 'utf8')
     .replace("'@chronolog/wasm-os/interaction'", "'../wasm-os/src/interaction.mjs'")
     .replace("'@chronolog/wasm-os/persistent-surface'", "'../wasm-os/src/persistent-surface.mjs'"));
+  // Operation planning data is Chronolog OS's (wasm-os/src/operation.mjs, no imports of its own)
+  const kitOperation = join(kit, 'helpers/operation.mjs');
+  writeFileSync(kitOperation, readFileSync(kitOperation, 'utf8').replace("'@chronolog/wasm-os/operation'", "'../wasm-os/src/operation.mjs'"));
+  // The desktop's internet access runs the one portable gateway shipped in wasm-os/src.
+  const kitHttpEgress = join(kit, 'helpers/http-egress.mjs');
+  writeFileSync(kitHttpEgress, readFileSync(kitHttpEgress, 'utf8').replace("'@chronolog/wasm-os/http'", "'../wasm-os/src/http.mjs'"));
+  const kitOsSettlement = join(kit, 'helpers/os-settlement.mjs');
+  if (existsSync(kitOsSettlement)) {
+    writeFileSync(
+      kitOsSettlement,
+      readFileSync(kitOsSettlement, 'utf8').replace("'@chronolog/wasm-os/browser'", "'../wasm-os/src/os-browser.mjs'"),
+    );
+  }
   const kitNativeJets = join(kit, 'helpers/native-jets.mjs');
   if (existsSync(kitNativeJets)) {
     writeFileSync(
@@ -324,7 +351,29 @@ export async function buildPublicArtifacts() {
   mkdirSync(join(out, "contract"), { recursive: true });
   copyFileSync(join(root, "contract/v3.json"), join(out, "contract/v3.json"));
   buildOnboardingAssets(root, out);
+  await buildVerifierPage(out);
   return manifest;
+}
+
+/**
+ * The static outsider verifier at `/verify/` (verifier/): one page and its bundle, with the QuickJS,
+ * SQLite-CAS and pinned sequence verifier WASM beside it. It verifies in the visitor's browser;
+ * the service only serves these files. Page hosts serve the same verifier bytes at
+ * `/_tendril/sequence-verifier.wasm` for page Workers that receive proofs.
+ */
+export async function buildVerifierPage(publicDir) {
+  const target = join(publicDir, "verify");
+  rmSync(target, { recursive: true, force: true });
+  mkdirSync(target, { recursive: true });
+  await build({
+    entryPoints: [join(root, "verifier/verifier.mjs")], outdir: target, entryNames: "[name]", assetNames: "[name]-[hash]",
+    outExtension: { ".js": ".mjs" }, bundle: true, format: "esm", platform: "browser", target: "es2022",
+    minify: !watching && !process.env.NO_MINIFY, loader: { ".wasm": "file" }, logLevel: "warning",
+  });
+  copyFileSync(join(root, "verifier/index.html"), join(target, "index.html"));
+  // A stable name too: page Workers fetch it from their own host (`/_tendril/sequence-verifier.wasm`)
+  // when a proof first needs it, and check its pinned hash before use
+  copyFileSync(join(root, "node_modules/@chronolog/peer-session/wasm/sequence-verifier.wasm"), join(target, "sequence-verifier.wasm"));
 }
 
 export async function buildHomeBundle(sdkDir, kitDir, runtimeId) {
@@ -391,7 +440,7 @@ export async function buildHomeBundle(sdkDir, kitDir, runtimeId) {
     loader: { ".wasm": "file" },
     plugins: [tendrillerPackages],
     logLevel: "silent",
-  });
+  }, { name: "home-bundle", pluginKeys: { "tendriller-packages": runtimeId }, inputs: () => [join(sdkDir, "package.json"), join(kitDir, "package.json")] });
   const rawHomeHtml = readFileSync(join(homeSrc, "index.html"), "utf8");
   const stampedHomeHtml = releaseSource
     ? rawHomeHtml.replace("</head>", `  <meta name="tendriller-bundle-commit" content="${releaseSource}">\n</head>`)
@@ -560,7 +609,7 @@ export async function buildSharedSdkBundle(sdkDir, kitDir, runtimeId) {
     outExtension: { ".js": ".mjs" },
     plugins: [sharedRuntimePlugin],
     logLevel: "warning",
-  });
+  }, { name: "shared-sdk", pluginKeys: { "tendriller-shared-sdk": runtimeId }, inputs: () => [join(sdkDir, "package.json"), join(kitDir, "package.json")] });
   const importmap = {
     imports: {
       "@tendriller/core": "/_tendril/sdk/core.mjs",
@@ -629,25 +678,26 @@ const noNodeDynamicImports = { name: 'no-node-dynamic-imports', setup(builder) {
 
 async function buildEngine() {
   mkdirSync(join(dist, "engine"), { recursive: true });
-  const authorityRoot = join(root, 'node_modules/@chronolog/authority');
-  const authoritySnapshot = () => {
-    const bytes = readFileSync(join(authorityRoot, 'provenance.json'));
+  // The engine binds the exact Chronolog session package its Worker is compiled from.
+  const sessionRoot = join(root, 'node_modules/@chronolog/peer-session');
+  const sessionSnapshot = () => {
+    const bytes = readFileSync(join(sessionRoot, 'provenance.json'));
     const proof = JSON.parse(bytes.toString('utf8'));
-    if (proof.profile !== 'chronolog-interpretation-v1' || proof.format !== 'chronolog-authority-package/v3')
-      throw new Error('Build requires the Chronolog authority package');
+    if (proof.profile !== 'chronolog-interpretation-v1' || proof.format !== 'chronolog-peer-session-package/v3')
+      throw new Error('Build requires the Chronolog session package');
     const files = Object.fromEntries(Object.entries(proof.sha256).map(([name, expected]) => {
-      const actual = sha256(readFileSync(join(authorityRoot, name)));
-      if (actual !== expected) throw new Error(`Authority package content changed: ${name}`);
+      const actual = sha256(readFileSync(join(sessionRoot, name)));
+      if (actual !== expected) throw new Error(`Session package content changed: ${name}`);
       return [name, actual];
     }));
     return { provenanceSha256: sha256(bytes), files };
   };
-  const authority = authoritySnapshot();
-  const wasmAssets = new Set();
+  const session = sessionSnapshot();
+  const wasmAssets = new Set(), wasmSources = new Map();
   const wasmBundlePlugin = createWorkerdWasmPlugin({
     outDir: join(dist, 'engine'),
     rootDir: root,
-    onAsset: name => wasmAssets.add(name),
+    onAsset: (name, source) => { wasmAssets.add(name); wasmSources.set(name, source); },
   });
   const result = await build({
     entryPoints: [join(root, "server/src/index.ts")],
@@ -661,13 +711,22 @@ async function buildEngine() {
     external: ["cloudflare:workers"],
     metafile: true,
     logLevel: "warning",
+  }, {
+    // The commit is stamped in, so the Worker is reused only within one commit. The wasm plugin
+    // copies each WASM module beside the Worker and reports it: those copies are outputs too.
+    name: "engine-worker",
+    pluginKeys: { "release-source": releaseSource, "chronolog-workerd-wasm": "dist/engine", "no-node-dynamic-imports": "v1" },
+    inputs: () => [...wasmSources.values()],
+    outputs: () => [...wasmSources.keys()].map(name => join(dist, "engine", name)),
+    data: () => [...wasmAssets].sort(),
+    replay: names => names.forEach(name => wasmAssets.add(name)),
   });
-  if (JSON.stringify(authoritySnapshot()) !== JSON.stringify(authority)) throw new Error('Authority package changed while building the Worker');
-  writeJson(join(dist, "engine/authority-inputs.json"), authority);
+  if (JSON.stringify(sessionSnapshot()) !== JSON.stringify(session)) throw new Error('Session package changed while building the Worker');
+  writeJson(join(dist, "engine/session-inputs.json"), session);
   writeJson(join(dist, "engine/wasm-assets.json"), [...wasmAssets].sort());
   writeJson(join(dist, "engine/inputs.json"), Object.keys(result.metafile.inputs).sort());
 }
-export async function buildAll() { await buildPublicArtifacts(); if (!process.argv.includes("--artifacts-only")) await buildEngine(); console.log("Built core SDK, runtime and engine artifacts"); }
+export async function buildAll() { await buildPublicArtifacts(); if (!process.argv.includes("--artifacts-only")) await buildEngine(); console.log(`Built core SDK, runtime and engine artifacts (${buildCache.summary()})`); }
 if (!process.argv.includes("--skip-initial")) await buildAll();
 if (watching) {
   let timer, building = false, again = false;

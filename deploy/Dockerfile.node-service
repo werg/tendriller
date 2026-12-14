@@ -1,4 +1,4 @@
-# Self-hosted Node 22+ Chronolog Log Service for Tendriller.
+# Self-hosted Node 24+ Chronolog Log Service for Tendriller.
 #
 # Runs `server/node-service.mjs` over Node 24's built-in `node:sqlite`, hosting the
 # same `@chronolog/peer-session/log-service` that each page's Durable Object runs

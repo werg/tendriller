@@ -41,7 +41,7 @@ import { agentPlatformHtml, agentPlatformIndexHtml, agentPlatformIndexMd, agentP
 import { internalHeaders, routeAgentApi } from "./agents";
 import { serviceDescriptor } from "./descriptor";
 import { hostAttestationKey } from "./host-attestation";
-import { onboardingDescriptor, onboardingLinks } from "./onboarding";
+import { cliInstallScript, onboardingDescriptor, onboardingLinks } from "./onboarding";
 import { capabilityCatalog } from "./capability-catalog";
 import { isBranchPreview, parseBarePagePath, parseKeyedPagePath, parsePageHostLabel, publicBase, type PageRoute } from "./urls";
 import { serviceReadiness } from "./service-state";
@@ -50,7 +50,7 @@ import { pinnedAssetResponse, resolvePinnedFile, type PinnedGrant } from "./file
 import { pinnedGrant, pinnedGrantKey } from "./pinned-grants";
 import { verifyIconToken } from "./page-icon";
 import type { CacheContext } from "./immutable-cache";
-import { handleStatelessLogRoute, invalidateNotaryPage } from "./notary-log";
+import { handleStatelessLogRoute, invalidateNotaryPage, relayAuthorityMark } from "./notary-log";
 import { ServerTiming, withServerTiming } from "./server-timing";
 import { TtlCache } from "./isolate-cache";
 
@@ -66,6 +66,9 @@ function stub(env: Env, id: string): DurableObjectStub {
 const LOG_SUB_PATH = /^(?:\/(?:home\/|roster\/)?[A-Za-z][A-Za-z0-9_-]{0,63})?$/u;
 
 /** Forwards a request to the tendril's Durable Object under an internal path. */
+/** The page's signal socket, which the object's relay serves from its memory copy of the log's head. */
+const RELAY_SUB_PATHS = new Set(["/signals"]);
+
 async function forward(env: Env, id: string, kind: string, req: Request, url: URL, headers: Record<string, string>): Promise<Response> {
   const target = new URL(`https://tendril.internal/${kind}${url.search}`);
   // The object trusts its internal kinds (`abuse`, `lifecycle`, `home-delegation`, …): a kind must
@@ -442,7 +445,9 @@ async function routeInner(
     if (rest === "_tendril/log" || rest.startsWith("_tendril/log/")) {
       const subPath = rest === "_tendril/log" ? "" : rest.slice("_tendril/log".length);
       if (!LOG_SUB_PATH.test(subPath)) return errorResponse(404, "not_found", "Not found");
-      const res = await handleStatelessLogRoute(req,env,page,subPath,context) ?? await timing.time("do", () => forward(env, page.id, `log${subPath}`, req, url, {
+      const res = await handleStatelessLogRoute(req,env,page,subPath,context) ?? await timing.time("do", async () => forward(env, page.id, `log${subPath}`, req, url, {
+        // The relay's calls name the authority the Worker last committed (the object reloads on a change)
+        ...(RELAY_SUB_PATHS.has(subPath) ? { "x-tendril-authority": await relayAuthorityMark(env, page.id) } : {}),
         "x-tendril-key": page.key,
         ...(page.bare ? { "x-tendril-bare": "1" } : {}),
         "x-tendril-origin": url.origin,
@@ -479,6 +484,13 @@ async function routeInner(
       if (brand) return asset(env, url, `/${rest}`, undefined, req);
     }
     const resource = /^_tendril\/assets\/([a-f0-9]{64})\/([A-Za-z0-9_-][A-Za-z0-9_.-]{0,199})$/.exec(rest);
+    // The pinned sequence verifier, for page Workers that verify proofs: the session refuses any
+    // bytes but the pinned ones, so this host can withhold it, never substitute it
+    if (rest === '_tendril/sequence-verifier.wasm' && publicRead) {
+      const verifier = await asset(env, url, '/verify/sequence-verifier.wasm', { 'Content-Type': 'application/wasm', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'public, max-age=86400' }, req);
+      if (req.method === 'HEAD') { await verifier.body?.cancel(); return new Response(null, verifier); }
+      return verifier;
+    }
     if (rest === '_tendril/sw.js' && publicRead) {
       const sw = await asset(env, url, '/_tendril/sw.js', { 'Service-Worker-Allowed': page.base, 'Cache-Control': 'private, max-age=300' }, req);
       if (req.method === 'HEAD') { await sw.body?.cancel(); return new Response(null, sw); }
@@ -755,6 +767,13 @@ async function routeInner(
     const response = json({ ...descriptor, attestationKey: hostAttestationKey(env), ...(keys.length ? { broadcast_keys: keys } : {}) }, 200, { Link: onboardingLinks(publicBase(env)) });
     return req.method === "HEAD" ? new Response(null, response) : response;
   }
+  // The standalone CLI's installers: they fetch this build's release binary and verify it against the release SHA256SUMS.
+  if ((path === "/install.sh" || path === "/install.ps1") && publicRead) {
+    const body = cliInstallScript(publicBase(env), path === "/install.sh" ? "sh" : "ps1");
+    return new Response(req.method === "HEAD" ? null : body, {
+      headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff", Link: onboardingLinks(publicBase(env)) },
+    });
+  }
   if (path === "/.well-known/tendriller-broadcast-keys.json" && publicRead) {
     const response = withCors(json(await publicBroadcastKeys(env), 200, { "Cache-Control": "public, max-age=300", Link: onboardingLinks(publicBase(env)) }));
     return req.method === "HEAD" ? new Response(null, response) : response;
@@ -767,6 +786,19 @@ async function routeInner(
     const response = await asset(env, url, path, {
       "Content-Type": "application/gzip", "Content-Disposition": 'attachment; filename="tendriller-first-app.tgz"',
       "X-Content-Type-Options": "nosniff", Link: onboardingLinks(publicBase(env)),
+    }, req);
+    if (req.method === "HEAD") { await response.body?.cancel(); return new Response(null, response); }
+    return response;
+  }
+  // The outsider verifier (verifier/): static files that verify in the visitor's browser
+  if ((path === "/verify" || path === "/verify/" || /^\/verify\/[A-Za-z0-9_-]+\.(?:mjs|wasm)$/.test(path)) && publicRead) {
+    if (path === "/verify") return Response.redirect(new URL("/verify/", url.origin).href, 301);
+    const file = path === "/verify/" ? "/verify/index.html" : path;
+    const type = file.endsWith(".html") ? "text/html; charset=utf-8" : file.endsWith(".mjs") ? "text/javascript; charset=utf-8" : "application/wasm";
+    const response = await asset(env, url, file, {
+      "Content-Type": type, "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
+      // Nothing leaves the page: it fetches only its own files and compiles their WASM
+      "Content-Security-Policy": "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; style-src 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
     }, req);
     if (req.method === "HEAD") { await response.body?.cancel(); return new Response(null, response); }
     return response;

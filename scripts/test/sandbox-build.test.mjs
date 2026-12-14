@@ -30,10 +30,9 @@ test('on-sandbox Tendriller page build (Oxc Wasm + CAS importmap + reducer lint 
     creator: alice,
     domains: [{
       domain: 'os',
-      label: 'public',
+      privacy: { content: 'public' },
       isDefaultDomain: true,
       topics: ['vfs', 'os/commons'],
-      order: 'arrival',
     }],
   });
   const app = await LogApplicationSession.open({

@@ -20,6 +20,7 @@ import { HUB_MACHINE_SIGNAL_TOPIC, isHubRunnerId } from '@tendriller/kit/helpers
 import { createToolSessionBridge, loadToolModule, mountAssetTree } from '@tendriller/kit/helpers/hub-tools';
 import { mountTunnelPreview, watchTunnels } from '@tendriller/kit/helpers/tunnel';
 import { mountUpstreamUpdateBanner } from '@tendriller/kit/helpers/upstream-upgrade';
+import { pageApiBase } from '@tendriller/kit/helpers/page-api';
 import { createMediaUrlCache, whenNearScreen } from '@tendriller/kit/helpers/lazy-media';
 // Tokens first, so nothing paints unstyled; the configured accent replaces theme-color below.
 const design = adoptTokens(document);
@@ -2001,7 +2002,7 @@ async function connect() {
         node.textContent = label;
       }
     });
-    devices = mountDevices({ root: $('#devices'), session, pageUrl: configuration.page_url, storage, configuration, onAttention: () => { const box = document.querySelector('#devices')?.closest('details'); if (box) { box.open = true; box.scrollIntoView({ block: 'center', behavior: 'smooth' }); } } });
+    devices = mountDevices({ root: $('#devices'), session, pageUrl: pageApiBase(configuration), storage, configuration, onAttention: () => { const box = document.querySelector('#devices')?.closest('details'); if (box) { box.open = true; box.scrollIntoView({ block: 'center', behavior: 'smooth' }); } } });
     pageForks = mountPageForks({ root: $('#forks'), session, configuration });
     branchSwitcher = mountBranchSwitcher($('#branch-switcher-slot'), { label: 'UI Branch' });
     mobileBranchSwitcher = mountBranchSwitcher($('#mobile-branch-slot'), { label: 'UI Branch' });

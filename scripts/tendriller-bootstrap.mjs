@@ -309,7 +309,19 @@ var log = (message) => {
 `);
 };
 var fail3 = (exitCode, code, message, extra = {}) => Object.assign(new Error(message), { exitCode, code, ...extra });
+var MINIMUM_NODE_MAJOR = 24;
 async function run() {
+  const nodeMajor = Number.parseInt(process.versions.node.split(".")[0], 10);
+  if (!process.versions.bun && !globalThis.Deno && !(nodeMajor >= MINIMUM_NODE_MAJOR)) {
+    throw fail3(
+      EXIT.CAPABILITY_MISSING,
+      "node_unsupported",
+      `The npm-route kit needs Node ${MINIMUM_NODE_MAJOR} or newer; this is Node ${process.versions.node}. Install the standalone tendril binary instead (it carries its own Node): https://tendriller.dev/docs/tools/CLI.md#install`,
+      {
+        viableRoutes: ["standalone-tendril-binary", "upgrade-node-24"]
+      }
+    );
+  }
   const { values } = parseArgs({
     options: {
       origin: { type: "string" },

@@ -19,9 +19,9 @@ function fixture(t) {
     return { role, file, size: bytes.length, sha256: hash(bytes) };
   };
   // These synthetic bytes test identity matching; package execution is qualified separately.
-  const components = ['sdk', 'runtime', 'engine', 'tools', 'kit', 'authority', 'session', 'starter'].map(role => artifact(role, role + '.tgz', 'current-' + role));
+  const components = ['sdk', 'runtime', 'engine', 'tools', 'kit', 'session', 'starter'].map(role => artifact(role, role + '.tgz', 'current-' + role));
   const body = { format: 'tendriller-release-composition-v1', version: '0.3.0-test', contract: 3, core: source,
-    runtime: 'e'.repeat(64), profiles: FIRST_APP_PROFILES, chronolog: Object.fromEntries(['authority', 'session'].map(role => [role, { repository: 'werg/chronolog', source: 'c'.repeat(40), sourceTree: 'd'.repeat(40), dirty: false }])), components };
+    runtime: 'e'.repeat(64), profiles: FIRST_APP_PROFILES, chronolog: { session: { repository: 'werg/chronolog', source: 'c'.repeat(40), sourceTree: 'd'.repeat(40), dirty: false } }, components };
   const composition = { ...body, id: hash(JSON.stringify(body)) };
   const extras = [artifact('composition', 'composition.json', JSON.stringify(composition)), artifact('first-app', 'tendriller-first-app-0.3.0-test.tgz', 'complete-kit')];
   const firstApp = { file: 'tendriller-first-app-0.3.0-test.tgz', profile: 'universal', packages: FIRST_APP_PROFILES.events.packages, build_dependency: 'esbuild@0.28.2' };
@@ -31,9 +31,8 @@ function fixture(t) {
   writeFileSync(join(root, 'dist/manifest.json'), JSON.stringify(manifest));
   writeFileSync(join(root, 'test/artifacts/current.tgz'), 'current-session');
   writeFileSync(join(root, 'test/artifacts/old.tgz'), 'old-session');
-  writeFileSync(join(root, 'test/artifacts/authority.tgz'), 'current-authority');
   writeFileSync(join(root, 'package.json'), JSON.stringify({ version: body.version,
-    devDependencies: { '@chronolog/peer-session': 'file:test/artifacts/current.tgz', '@chronolog/authority': 'file:test/artifacts/authority.tgz' } }));
+    devDependencies: { '@chronolog/peer-session': 'file:test/artifacts/current.tgz' } }));
   return { root, source, qualified: reviewComposition(root, { source }) };
 }
 function readiness(origin, composition, mode = 'open') {
@@ -65,11 +64,10 @@ test('review composition selects exact current SDK/session bytes and publishes o
   const { root, qualified } = fixture(t);
   assert.equal(qualified.packagePaths.session, join(root, 'dist/session.tgz'));
   assert.equal(qualified.session.sha256, hash('current-session'));
-  assert.equal(qualified.packagePaths.authority, join(root, 'dist/authority.tgz'));
-  assert.equal(qualified.authority.sha256, hash('current-authority'));
+  assert.equal(qualified.packagePaths.authority, undefined);
   const proof = reviewProvenance(qualified, readiness('https://selected.example', qualified));
   assert.equal(proof.sessionArtifact.sourceCommit, 'c'.repeat(40));
-  assert.equal(proof.authorityArtifact.sha256, hash('current-authority'));
+  assert.equal(proof.sessionArtifact.sha256, hash('current-session'));
   assert.equal(proof.compositionId, qualified.build.compositionId);
   assert(!JSON.stringify(proof).includes(root), 'Public evidence must omit private filesystem paths');
 });
@@ -160,17 +158,13 @@ test('early readiness checks need no packages or private access and remain disti
   assert.throws(() => reviewSource(root, { source: { ...source, dirty: true } }), /clean source/);
 });
 
-test('an authority archive that differs from the source pin, or an unpinned authority, fails before networking', t => {
+test('an unpinned session, or a session pin outside the checkout, fails before networking', t => {
   const { root, source } = fixture(t);
-  const pin = join(root, 'test/artifacts/authority.tgz');
-  writeFileSync(pin, 'old-authority');
-  assert.throws(() => reviewComposition(root, { source }), /different authority than the source pin/);
-  writeFileSync(pin, 'current-authority');
   const pkg = JSON.parse(readFileSync(join(root, 'package.json')));
-  delete pkg.devDependencies['@chronolog/authority'];
+  delete pkg.devDependencies['@chronolog/peer-session'];
   writeFileSync(join(root, 'package.json'), JSON.stringify(pkg));
-  assert.throws(() => reviewComposition(root, { source }), /pinned public authority archive/);
-  pkg.devDependencies['@chronolog/authority'] = 'file:../outside/authority.tgz';
+  assert.throws(() => reviewComposition(root, { source }), /pinned public session archive/);
+  pkg.devDependencies['@chronolog/peer-session'] = 'file:../outside/session.tgz';
   writeFileSync(join(root, 'package.json'), JSON.stringify(pkg));
   assert.throws(() => reviewComposition(root, { source }), /escapes the source checkout/);
 });

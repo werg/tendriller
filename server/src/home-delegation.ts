@@ -6,7 +6,7 @@
 // delegates to it (session/log-home-delegation.mjs). A team's Home object also keeps the team's
 // roster log (team-roster.ts), whose view the host publishes whenever the roster changes; a team's
 // Home and its pages import it under `roster` and delegate to it too. Chronolog verifies every cut
-// a log takes against the source sequencer's signature. This file is what the host adds:
+// a log takes against the source creator's signed cut. This file is what the host adds:
 //
 // - The page's route to those logs (`_tendril/log/home/<method>`, `_tendril/log/roster/<method>` on
 //   the page origin): `genesisOf`, `readExportedView` of the view, forwarded to
@@ -22,9 +22,9 @@
 //   lists, the roster's only through the roster route (log-service.ts), and both through the
 //   internal routes only to Home's own pages.
 // - Host access: an account a page's verified delegations list may sign in on the page. A page
-//   that follows Home has no default join role (session/log-home-delegation.mjs), so once a later
-//   cut drops an account its devices hold no role on the page's log itself, and the host's mirror
-//   of who may sign in (`member_account_ids`, log-service.ts) follows the log's effective roles:
+//   that follows Home grants `@signed-in` nothing (session/log-home-delegation.mjs), so once a
+//   later cut drops an account its devices hold no grant on the page's log itself, and the host's
+//   mirror of who may sign in (`member_account_ids`, log-service.ts) follows the log's members:
 //   the host keeps no list of its own and refuses nothing the log would grant.
 // - Team pages: a page a team owns follows the team's (organization) Home and roster, as a personal
 //   page follows its owner's Personal Home (`homeOfPage`).
@@ -35,6 +35,8 @@ import { isCanonicalPersonalHome, personalHomeId } from './home-tendrils';
 import { TENDRIL_ID_RE } from './ids';
 import { advanceDelegationAsKeyring, logServiceHost, logWire, pageLogId, pageLogRegisters, readViewChanges, type DelegationChanges, type DelegationSource } from './log-service';
 import { centralKeyringSecret } from './central-access';
+import { USAGE_TO_CALLER, flushDoUsageNow, recordHandedUsage } from './do-quotas';
+import { acknowledgeRevocations, applyPushedRevocations, pendingRevocations, type PushedRevocation } from './page-session-revocation';
 import { TEAM_ROSTER_ALIAS, TEAM_ROSTER_VIEW, announceTeamRoster, ensureTeamRosterLog, isTeamMember, noteTeamRosterRetry, publishTeamRoster, teamOfHome, teamRosterLogId } from './team-roster';
 
 /** The view Home publishes (session/log-home-delegation.mjs `HOME_DELEGATION_VIEW`). */
@@ -57,9 +59,14 @@ const PUSH_ANSWER_MS = 10_000;
  * every following page with nobody online.
  */
 const BEHIND_KEY = 'home_delegation_behind';
-type Behind = Record<string, { readonly cutTimeMs: number | null; readonly tries: number; readonly retryAt: number }>;
-/** The first retry of a page a push missed; each later one waits four times longer, up to an hour. */
-const BEHIND_RETRY_MS = 15_000;
+/** A Team's session withdrawal a push carries (`account token`), until the page applied it. */
+type Withdrawal = readonly [account: string, token: string];
+type Behind = Record<string, { readonly cutTimeMs: number | null; readonly tries: number; readonly retryAt: number; readonly revoke?: readonly Withdrawal[] }>;
+/**
+ * The first retry of a page a push missed; each later one waits four times longer, up to an hour.
+ * (The home-scale bench holds it over the announce it measures, whose retries it counts apart.)
+ */
+export const followerRetry = { ms: 15_000 };
 const BEHIND_RETRY_MAX_MS = 3_600_000;
 /** Wire bytes of changes a push carries at most; a page moved by a larger change reads it itself. */
 const PUSH_CHANGES_MAX_BYTES = 96 * 1024;
@@ -68,7 +75,7 @@ const HOME_CACHE_MS = 5 * 60_000;
 const SUBSCRIBED_KEY = 'home_delegation_subscribed';
 
 interface DelegationRegisters {
-  readonly delegations?: ReadonlyMap<string, { readonly maxRole: string }>;
+  readonly delegations?: ReadonlyMap<string, { readonly max: string }>;
   readonly imports: ReadonlyMap<string, { readonly sourceLogId: string; readonly cutTimeMs: number; readonly grants?: ReadonlyMap<string, { readonly role: string; readonly expiresAtMs?: number }> }>;
 }
 
@@ -93,11 +100,11 @@ export function delegationSummary(regs: unknown, alias: FollowedAlias): { source
   const d = r.delegations?.get(alias);
   const imp = r.imports.get(alias);
   if (!d || !imp) return null;
-  return { sourceLogId: imp.sourceLogId, maxRole: d.maxRole, cutTimeMs: imp.cutTimeMs, grants: imp.grants?.size ?? 0 };
+  return { sourceLogId: imp.sourceLogId, maxRole: d.max, cutTimeMs: imp.cutTimeMs, grants: imp.grants?.size ?? 0 };
 }
 
 /**
- * After a settled authority change of the page log: the accounts its delegations list (they may
+ * After an authority change of the page log: the accounts its delegations list (they may
  * sign in on the page before their first device joins). Subscribes the page with its Home when it
  * follows Home's list or the team's roster.
  */
@@ -110,10 +117,13 @@ export function noteHomeDelegation(t: Tendril, regs: DelegationRegisters): Set<s
 
 const homeStub = (t: Tendril, id: string) => t.env.TENDRIL.get(t.env.TENDRIL.idFromName(id));
 
-async function internal<T>(t: Tendril, id: string, path: string, body: unknown): Promise<T> {
+/** `chargeUsage`: this object charges the request's DO usage, with its round's (`flushDoUsageNow`), not the target. */
+async function internal<T>(t: Tendril, id: string, path: string, body: unknown, chargeUsage = false): Promise<T> {
   const res = await homeStub(t, id).fetch(new Request(`https://tendril.internal/home-delegation/${path}`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(5_000),
+    method: 'POST', headers: { 'Content-Type': 'application/json', ...(chargeUsage ? { [USAGE_TO_CALLER]: '1' } : {}) },
+    body: JSON.stringify(body), signal: AbortSignal.timeout(5_000),
   }));
+  if (chargeUsage) recordHandedUsage(t, res);
   const data = await res.json().catch(() => ({})) as T & { error?: { message?: string } };
   if (!res.ok) throw new HttpError(res.status === 404 ? 404 : 502, 'home_unreachable', data?.error?.message ?? "The owner's Home could not answer");
   return data;
@@ -266,14 +276,20 @@ async function formerTeamFollower(t: Tendril, pageId: unknown): Promise<boolean>
  */
 export async function handleHomeDelegationInternal(t: Tendril, req: Request, url: URL): Promise<Response> {
   if (req.method !== 'POST') throw new HttpError(405, 'method_not_allowed');
-  const body = await readJson(req, 128 * 1024) as { pageId?: unknown; method?: unknown; args?: unknown; sourceLogId?: unknown; from?: unknown; changes?: unknown };
+  const body = await readJson(req, 128 * 1024) as { pageId?: unknown; method?: unknown; args?: unknown; sourceLogId?: unknown; from?: unknown; changes?: unknown; revocations?: unknown; revoke?: unknown };
   const sub = url.pathname.slice('/home-delegation/'.length);
   if (sub === 'advance') {
     let changes: DelegationChanges | undefined;
     try { changes = typeof body.changes === 'string' ? logWire.decode(body.changes) as DelegationChanges : undefined; } catch { changes = undefined; }
-    return json(await advanceFollowedLog(t, body.sourceLogId, undefined, typeof body.from === 'string' ? body.from : undefined, changes));
+    // A Team change's session withdrawals ride in its push, applied before the page moves
+    const revoked = await applyPushedRevocations(t, body.revocations);
+    const moved = await advanceFollowedLog(t, body.sourceLogId, undefined, typeof body.from === 'string' ? body.from : undefined, changes);
+    return json(revoked.length ? { ...moved, revoked } : moved);
   }
-  if (sub === 'roster') return json(await teamRosterChanged(t));
+  if (sub === 'roster') {
+    const r = body.revoke as { account?: unknown; token?: unknown } | undefined;
+    return json(await teamRosterChanged(t, typeof r?.account === 'string' && typeof r.token === 'string' ? [r.account, r.token] : undefined));
+  }
   const kind = await ownPage(t, body.pageId);
   if (!kind) {
     // A deleted team's pages are detached, yet still follow its roster log: they read its last,
@@ -303,7 +319,7 @@ export async function handleHomeDelegationInternal(t: Tendril, req: Request, url
  * here: a page that holds that cut moves without calling back. Pages that stopped following are
  * forgotten.
  */
-async function pushToFollowers(t: Tendril, sourceLogId: string, viewName: string, changedFrom?: number | null): Promise<void> {
+async function pushToFollowers(t: Tendril, sourceLogId: string, viewName: string, changedFrom?: number | null, revoke?: Withdrawal, onRevoking?: (pageIds: string[]) => void): Promise<void> {
   const followers = t.db.get<{ pageId: string; at: number }[]>(FOLLOWERS_KEY, []);
   if (!followers.length) return;
   const service = logServiceHost(t).service;
@@ -322,12 +338,16 @@ async function pushToFollowers(t: Tendril, sourceLogId: string, viewName: string
   const behind = t.db.get<Behind>(BEHIND_KEY, {});
   for (const f of followers) {
     const held = behind[`${f.pageId} ${sourceLogId}`];
-    behind[`${f.pageId} ${sourceLogId}`] = { cutTimeMs: Math.max(held?.cutTimeMs ?? 0, cutTimeMs ?? 0) || null, tries: held?.tries ?? 0, retryAt: now + BEHIND_RETRY_MS };
+    const withdrawals = [...(held?.revoke ?? []), ...(revoke ? [revoke] : [])];
+    behind[`${f.pageId} ${sourceLogId}`] = {
+      cutTimeMs: Math.max(held?.cutTimeMs ?? 0, cutTimeMs ?? 0) || null, tries: held?.tries ?? 0, retryAt: now + followerRetry.ms,
+      ...(withdrawals.length ? { revoke: withdrawals } : {}),
+    };
   }
   t.db.set(BEHIND_KEY, behind);
   t.scheduleAlarm();
   if (cutTimeMs !== null) t.db.set(PUSHED_KEY(sourceLogId), cutTimeMs);
-  await moveFollowers(t, followers.map(f => `${f.pageId} ${sourceLogId}`), changes);
+  await moveFollowers(t, followers.map(f => `${f.pageId} ${sourceLogId}`), changes, onRevoking);
 }
 
 /**
@@ -336,32 +356,60 @@ async function pushToFollowers(t: Tendril, sourceLogId: string, viewName: string
  * members move it: a paranoid page, or one without central access) is no longer behind; one that
  * failed is retried later, each time four times later, up to an hour.
  */
-async function moveFollowers(t: Tendril, keys: readonly string[], changes?: string): Promise<void> {
+async function moveFollowers(t: Tendril, keys: readonly string[], changes?: string, onRevoking?: (pageIds: string[]) => void): Promise<void> {
   const behind = t.db.get<Behind>(BEHIND_KEY, {});
   const reached = new Map<string, number>(), failed = new Set<string>(), gone = new Set<string>();
   const queue = keys.filter(k => behind[k]);
+  // The withdrawals these pushes carry, read for all of them at once; one gone from the directory
+  // (applied and acknowledged, or replaced) is dropped, and an unreadable set waits for the retry
+  const asked = queue.flatMap(key => (behind[key]!.revoke ?? []).map(([account, token]) => [key.split(' ')[0]!, account, token] as const));
+  const pending = asked.length ? await pendingRevocations(t.env, asked).catch(() => null) : new Map<string, PushedRevocation[]>();
+  onRevoking?.(pending ? [...pending.keys()] : []);
+  const settledRevocations = new Map<string, Withdrawal[]>(), acknowledged: (readonly [string, string, string])[] = [];
   await Promise.all(Array.from({ length: Math.min(PUSH_CONCURRENCY, queue.length) }, async () => {
     for (let key = queue.shift(); key; key = queue.shift()) {
       const [pageId, sourceLogId] = key.split(' ') as [string, string];
       const target = behind[key]!.cutTimeMs;
+      const revocations = pending?.get(pageId) ?? [];
       // A page that is gone (404) follows no more
-      const res: { following?: boolean; cutTimeMs?: number } | null = await internal<{ following?: boolean; cutTimeMs?: number }>(t, pageId, 'advance', { sourceLogId, from: t.tid, ...(changes ? { changes } : {}) })
-        .catch(error => (error instanceof HttpError && error.status === 404 ? { following: false } : null));
+      const res: { following?: boolean; cutTimeMs?: number; revoked?: unknown } | null = await internal<{ following?: boolean; cutTimeMs?: number; revoked?: unknown }>(t, pageId, 'advance', {
+        sourceLogId, from: t.tid, ...(changes ? { changes } : {}), ...(revocations.length ? { revocations } : {}),
+      }, true).catch(error => (error instanceof HttpError && error.status === 404 ? { following: false } : null));
       if (res === null) failed.add(key);
       else {
         if (res.following === false) gone.add(pageId);
         if (res.cutTimeMs === undefined || target === null || res.cutTimeMs >= target) reached.set(key, res.cutTimeMs ?? Infinity);
         else failed.add(key);
       }
+      // Settled: applied on the page, or no longer pending in the directory
+      if (pending) {
+        const applied = new Set(Array.isArray(res?.revoked) ? res.revoked as string[] : []);
+        for (const r of revocations) if (applied.has(r.account)) acknowledged.push([pageId, r.account, r.token]);
+        settledRevocations.set(key, (behind[key]!.revoke ?? []).filter(([account]) => applied.has(account) || !revocations.some(r => r.account === account)));
+      }
     }
   }));
+  // One acknowledgment and one usage row write for the whole round
+  if (acknowledged.length) await acknowledgeRevocations(t.env, acknowledged).catch(() => undefined);
+  await flushDoUsageNow(t).catch(() => undefined);
   // Pushes that landed meanwhile may have changed the record: settle against the stored one
   const now = t.now();
   const latest = t.db.get<Behind>(BEHIND_KEY, {});
-  for (const [key, cutTimeMs] of reached) if (latest[key] && cutTimeMs >= (latest[key]!.cutTimeMs ?? 0)) delete latest[key];
+  for (const [key, settled] of settledRevocations) {
+    const held = latest[key];
+    if (!held?.revoke) continue;
+    const left = held.revoke.filter(w => !settled.some(s => s[0] === w[0] && s[1] === w[1]));
+    latest[key] = left.length ? { ...held, revoke: left } : (({ revoke: _, ...rest }) => rest)(held);
+  }
+  // A page that moved is no longer behind, unless a withdrawal is still to reach it
+  for (const [key, cutTimeMs] of reached) {
+    if (!latest[key] || cutTimeMs < (latest[key]!.cutTimeMs ?? 0)) continue;
+    if (latest[key]!.revoke?.length) failed.add(key);
+    else delete latest[key];
+  }
   for (const key of failed) {
     const held = latest[key];
-    if (held) latest[key] = { ...held, tries: held.tries + 1, retryAt: now + Math.min(BEHIND_RETRY_MS * 4 ** Math.min(held.tries, 8), BEHIND_RETRY_MAX_MS) };
+    if (held) latest[key] = { ...held, tries: held.tries + 1, retryAt: now + Math.min(followerRetry.ms * 4 ** Math.min(held.tries, 8), BEHIND_RETRY_MAX_MS) };
   }
   for (const key of Object.keys(latest)) if (gone.has(key.split(' ')[0]!)) delete latest[key];
   t.db.set(BEHIND_KEY, latest);
@@ -403,18 +451,21 @@ export function scheduleHomeDelegationPush(t: Tendril, changedFrom: number | nul
  * Home's own log to it (as Home's central keyring) and push it to every page that follows it, so a
  * departure takes effect with no device online. The answer waits for the pushes up to a bound.
  */
-export async function teamRosterChanged(t: Tendril): Promise<{ logId: string | null; cutTimeMs?: number; published: boolean; since?: number | null }> {
+export async function teamRosterChanged(t: Tendril, revoke?: Withdrawal): Promise<{ logId: string | null; cutTimeMs?: number; published: boolean; since?: number | null; revoking?: string[] }> {
   const out = await publishTeamRoster(t);
   if (!out) return { logId: null, published: false };
+  let revoking: string[] = [];
   if (out.published) {
     await advanceFollowedLog(t, out.logId, localSource(t)).catch(() => null);
     // The pages move before the answer while that is quick; past a bound the push goes on after it
-    // (the announce's caller waits for at most 20 s), and a page it misses catches up as it opens
-    const push = pushToFollowers(t, out.logId, TEAM_ROSTER_VIEW, out.since).catch(() => undefined);
+    // (the announce's caller waits for at most 20 s), and a page it misses catches up as it opens.
+    // A member's session withdrawal (`revoke`) rides in the same push, retried with it until applied.
+    const push = pushToFollowers(t, out.logId, TEAM_ROSTER_VIEW, out.since, revoke, pages => { revoking = pages; }).catch(() => undefined);
     t.ctx.waitUntil(push);
     await Promise.race([push, new Promise(resolve => setTimeout(resolve, PUSH_ANSWER_MS))]);
   }
-  return out;
+  // The pages whose withdrawal this push delivers (the caller delivers the others')
+  return revoke ? { ...out, revoking } : out;
 }
 
 /**
@@ -479,7 +530,7 @@ export async function advanceFollowedLog(t: Tendril, sourceLogId: unknown, sourc
     if (!ours && !(alias === TEAM_ROSTER_ALIAS && relayedBy)) return { following };
     from = homeSource(t, ours ? home! : { tendrilId: relayedBy! });
   }
-  // What a push carries is checked like any relayed cut: the log takes it only against the source sequencer's signed root
+  // What a push carries is checked like any relayed cut: the log takes it only against the source creator's signed cut
   const cutTimeMs = await advanceDelegationAsKeyring(t, secret, alias, from, pushed);
   return { following, ...(cutTimeMs !== null ? { cutTimeMs } : {}) };
 }

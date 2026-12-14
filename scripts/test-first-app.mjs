@@ -1,22 +1,25 @@
-// Exercise the downloaded first-app source as an independent public-package consumer.
+// Exercise the downloaded first-app source as an independent public-package consumer (the npm kit on Node 24+), or, with
+// --tendril-binary, the release's standalone tendril executable for this platform in an empty workspace folder.
 // The local host has synthetic account sessions; no OAuth provider or live service is used.
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { lookup } from 'node:dns/promises';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
-import { cp, mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { cp, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { parseArgs, promisify } from 'node:util';
 import { setGlobalDispatcher } from 'undici';
 import { chromium, expect } from '@playwright/test';
 import { measureDetailNavigation } from './harness/detail-navigation.mjs';
 import { TUTORIAL_FILES } from './onboarding.mjs';
+import { ownedTempDir } from './lib/owned-temp-dir.mjs';
 import { readBrowserRtcEvidence, hasNonTurnTraffic } from './first-app-rtc-evidence.mjs';
-import { chooseSeparateAccess, createLocalDispatcher, localCertificatePin, startPackedHost, writeLocalNetworkPreload,
-  fixtureBrowserOptions } from './first-app-fixture.mjs';
+import { chooseSeparateAccess, createLocalDispatcher, fixtureCertificate, localCertificatePin, startPackedHost, writeLocalNetworkPreload,
+  fixtureBrowserOptions, FIRST_APP_PAGE_SETTLEMENT, FIRST_APP_SETTLE_WAIT_MS } from './first-app-fixture.mjs';
 import { verifyFirstAppComposition } from './first-app-composition.mjs';
 import { FIRST_APP_PROFILES } from './release-composition.mjs';
+import { CLI_PLATFORMS } from '../contract/cli-install.mjs';
 import {prepareWorkspaceQualification,qualifyFirstAppWorkspace} from './first-app-workspace.mjs';
 import { CONTRACT_VERSION } from '../contract/index.mjs';
 
@@ -24,14 +27,13 @@ const root = resolve(import.meta.dirname, '..');
 const require = createRequire(import.meta.url);
 const execute = promisify(execFile);
 const { values } = parseArgs({ options: {
-  'session-archive': { type: 'string' }, 'authority-archive': { type: 'string' }, 'first-app-archive': { type: 'string' },
+  'session-archive': { type: 'string' }, 'first-app-archive': { type: 'string' },
   profile: { type: 'string' }, 'ux-second-pass': { type: 'boolean' }, diagnostic: { type: 'boolean' },
   'native-workspace':{type:'boolean'},'native-only':{type:'boolean'},'feedback-qualification':{type:'boolean'},'network-lab-profile':{type:'string'},
-  report: { type: 'string' }, keep: { type: 'boolean' }, transport: { type: 'string', default: 'direct' },
+  report: { type: 'string' }, keep: { type: 'boolean' }, transport: { type: 'string', default: 'direct' }, 'tendril-binary': { type: 'boolean' },
 } });
-if (!values['session-archive'] && !values['first-app-archive']) throw Error('Use --first-app-archive FILE or explicit --session-archive FILE --authority-archive FILE. Select --profile events|sql for the app to qualify.');
+if (!values['session-archive'] && !values['first-app-archive']) throw Error('Use --first-app-archive FILE or explicit --session-archive FILE. Select --profile events|sql for the app to qualify.');
 if (values['session-archive'] && values['first-app-archive']) throw Error('Do not override the session in an immutable first-app kit');
-if (values['session-archive'] && !values['authority-archive']) throw Error('An explicitly selected session also needs its matching public --authority-archive');
 if (!['direct','relay'].includes(values.transport)) throw Error('Choose --transport direct or relay');
 const selectedKitProfile = values['first-app-archive'] ? JSON.parse((await execute('tar', ['-xOf', resolve(values['first-app-archive']), 'first-app-profile.json'], { maxBuffer: 16 * 1024 })).stdout) : null;
 if (selectedKitProfile && selectedKitProfile.profile !== 'universal') throw Error('The first-app kit must be the universal kit (first-app-profile.json profile universal)');
@@ -44,14 +46,26 @@ const feedbackQualification=Boolean(values['feedback-qualification']),networkLab
 const nativeWorkspace=Boolean(values['native-workspace']||values['native-only']||feedbackQualification||networkLab);
 if(nativeWorkspace&&sqlBrowser)throw Error('Native workspace, feedback and network qualification use the events profile; the sql profile qualifies the browser journey');
 if(networkLab&&(process.env.TENDRILLER_NETWORK_LAB!=='1'||values.transport!=='direct'||!values['first-app-archive']))throw Error('Network lab requires an isolated container, real RTC and an immutable first-app kit');
+// The binary route: the release's own executable runs every CLI step; the kit only proves the release graph.
+const binaryRoute=Boolean(values['tendril-binary']);
+if(binaryRoute&&(nativeWorkspace||!values['first-app-archive']))throw Error('--tendril-binary qualifies the release executable on the browser journey: use it with --first-app-archive and without native workspace options');
 let sessionArchive = values['session-archive'] ? resolve(values['session-archive']) : undefined;
 const reportPath = resolve(values.report ?? join(root, `.results/${sqlBrowser ? 'first-app-sql-browser' : 'first-app'}.json`));
-const directory = await mkdtemp(join(tmpdir(), 'tfa-'));
+// Removed however the run ends, unless --keep (a run killed outright is swept by the next one)
+const directory = ownedTempDir('tfa-', { keep: values.keep });
 const app = join(directory, 'application');
 const npmCache = process.env.FIRST_APP_NPM_CACHE ? resolve(process.env.FIRST_APP_NPM_CACHE) : join(directory, 'npm-cache');
 const portInput = process.env.FIRST_APP_PORT ?? '8790';
 if (!/^[0-9]{1,5}$/.test(portInput) || Number(portInput) < 1 || Number(portInput) > 65535) throw Error('FIRST_APP_PORT must be an integer from 1 through 65535');
 const PORT = Number(portInput), SERVICE = `https://service.localhost:${PORT}`;
+// The executable resolves the service and page origins through this machine, as on a user's desktop: systemd-resolved
+// answers every *.localhost name with loopback (RFC 6761). A container that only forwards DNS needs a resolver that does
+// the same (CI runs dnsmasq --address=/localhost/127.0.0.1); a hosts-file line cannot cover the per-page names.
+if (binaryRoute) for (const name of ['service.localhost', 'first-app-preflight.pages.localhost']) {
+  const addresses = await lookup(name, { all: true }).catch(() => []);
+  if (!addresses.length || addresses.some(({ address }) => !/^127\./.test(address) && address !== '::1'))
+    throw Error(`--tendril-binary needs every *.localhost name to resolve to loopback on this machine; ${name} resolves to ${addresses.map(item => item.address).join(', ') || 'nothing'}. Run a resolver that answers *.localhost with 127.0.0.1 (systemd-resolved, or dnsmasq --address=/localhost/127.0.0.1).`);
+}
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const jsonFile = async path => JSON.parse(await readFile(path, 'utf8'));
 const report = { status: 'running', qualification: sqlBrowser ? 'isolated-browser-first-sql' : 'isolated-browser-first-events',
@@ -105,7 +119,6 @@ try {
   const toolsProof = await jsonFile(join(root, 'dist/tools-manifest.json'));
   const archives = Object.fromEntries(['sdk', 'kit', 'tools', 'engine', 'runtime'].map(name =>
     [name, join(root, 'dist', `tendriller-${name}-${version}.tgz`)]));
-  if (values['authority-archive']) archives.authority = resolve(values['authority-archive']);
   if (sessionArchive) archives[profileSpec.session] = sessionArchive;
   if (!values.diagnostic) assert.equal(proof.dirty, false, 'A release qualification requires clean core artifacts');
   for (const artifact of [...proof.artifacts, ...toolsProof.artifacts]) {
@@ -150,13 +163,16 @@ try {
     assert.equal(sha256(await readFile(join(engine, 'package', path))), hash, `Packed engine changed: ${path}`);
 
   // Decode only the actual canonical publication envelope in this private
-  // qualifier. Bundle the exact selected PUBLIC authority archive, not host or
+  // qualifier. Bundle the exact selected PUBLIC Chronolog session archive, not host or
   // kernel sources. The raw/dev proxy remains dependency-free and gate-inert.
   checkpoint('start isolated packed host');
   let existing;
   try { existing = await fetch(`${SERVICE}/health`, { signal: AbortSignal.timeout(1_000) }); } catch {}
   if (existing) { await existing.body?.cancel(); throw Error(`Port ${PORT} already serves a host. Choose an unused FIRST_APP_PORT for this isolated test; do not stop another session’s process.`); }
-  host = await startPackedHost({ root, engine, directory, kit, port: PORT });
+  // The executable takes no preload (a single executable application ignores NODE_OPTIONS), so it verifies TLS as
+  // usual: the host serves a certificate naming the service and page origins, trusted through NODE_EXTRA_CA_CERTS.
+  const certificate = binaryRoute ? await fixtureCertificate(directory) : undefined;
+  host = await startPackedHost({ root, engine, directory, kit, port: PORT, pageSettlement: FIRST_APP_PAGE_SETTLEMENT, certificate });
   const { ownerToken, oauthToken } = host;
   if (kit) {
     const readiness = await (await fetch(SERVICE + '/api/readiness')).json();
@@ -177,18 +193,20 @@ try {
   if (kit) {
     const { archive: firstAppArchive, composition, record } = kit;
     assert.equal(sha256(await readFile(firstAppArchive)), record.sha256, 'The first-app archive changed after preflight.');
-    await run('tar', ['-xzf', firstAppArchive, '-C', app]);
-    assert.deepEqual(await jsonFile(join(app, 'composition.json')), composition, 'Extracted first-app identity changed after preflight.');
+    // The binary route keeps the kit out of the workspace: the executable carries its own templates and packages.
+    const kitRoot = binaryRoute ? join(directory, 'kit') : app; if (binaryRoute) await mkdir(kitRoot);
+    await run('tar', ['-xzf', firstAppArchive, '-C', kitRoot]);
+    assert.deepEqual(await jsonFile(join(kitRoot, 'composition.json')), composition, 'Extracted first-app identity changed after preflight.');
     assert.equal(composition.components.find(item => item.role === 'starter')?.sha256, report.tutorial_sha256,
       'The isolated host must serve the starter bound by the release composition.');
     // Compare every extracted source file with the actual served archive, then
     // install the archives carried by the release kit, not checkout dependencies.
     for (const file of TUTORIAL_FILES) {
       const original = await execute('tar', ['-xOf', sourceArchive, file], { encoding: 'buffer', maxBuffer: 16 * 1024 * 1024 });
-      assert.equal(sha256(await readFile(join(app, file))), sha256(original.stdout), `First-app source changed: ${file}`);
+      assert.equal(sha256(await readFile(join(kitRoot, file))), sha256(original.stdout), `First-app source changed: ${file}`);
     }
     for (const item of composition.components.filter(item => profileSpec.packages.includes(item.role))) {
-      const path = join(app, 'packages', item.file);
+      const path = join(kitRoot, 'packages', item.file);
       assert.equal(sha256(await readFile(path)), item.sha256, `First-app package changed: ${item.role}`);
       if (item.role === profileSpec.session) { sessionArchive = path; archives[item.role] = path; }
       else {
@@ -199,32 +217,56 @@ try {
     assert.ok(sessionArchive, 'The first-app archive must carry its pinned session package.');
     report.composition = { id: composition.id, first_app_sha256: record.sha256 };
   } else await run('tar', ['-xzf', sourceArchive, '-C', app]);
-  await run('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund',
-    '--cache', npmCache, archives.sdk, archives.kit, archives.tools, archives.authority, sessionArchive]);
-  const sessionProof = await jsonFile(join(app, 'node_modules/@chronolog/peer-session/provenance.json'));
+  if (!binaryRoute) await run('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund',
+    '--cache', npmCache, archives.sdk, archives.kit, archives.tools, sessionArchive]);
+  const sessionProof = binaryRoute ? JSON.parse(await run('tar', ['-xzOf', sessionArchive, 'package/provenance.json']))
+    : await jsonFile(join(app, 'node_modules/@chronolog/peer-session/provenance.json'));
   if (!values.diagnostic) assert.equal(sessionProof.dirty, false, 'Use a clean, explicitly selected public Chronolog archive.');
-  const authorityProof = await jsonFile(join(app, 'node_modules/@chronolog/authority/provenance.json'));
-  if (!values.diagnostic) assert.equal(authorityProof.dirty, false, 'Use matching clean public authority artifacts');
-  assert.equal(authorityProof.source, sessionProof.source, 'Authority and session must share a source checkpoint');
-  assert.equal(authorityProof.sourceTree, sessionProof.sourceTree, 'Authority and session must share a source tree');
   report.chronolog = { source: sessionProof.source, dirty: sessionProof.dirty, sha256: sha256(await readFile(sessionArchive)) };
   report.profile = selectedProfile;
 
 
   const preload = await writeLocalNetworkPreload(join(directory, 'local-network.mjs'));
-  const slug=sqlBrowser?'stock':'notes',project=join(app,'pages',slug);
+  const slug=sqlBrowser?'stock':'notes',mainSlug=slug,project=join(app,'pages',slug);
   const node=async(args,options={})=>run(process.execPath,['--import',preload,...args],{cwd:app,...options});
   const cli=join(app,'node_modules/@tendriller/tools/bin/tendril.mjs');
-  const tendril=async(args,options)=>JSON.parse(await node([cli,...args],options));
-  const setup=async args=>JSON.parse(await node([join(app,'setup.mjs'),...args]));
+  let tendril=async(args,options)=>JSON.parse(await node([cli,...args],options));
+  let setup=async args=>JSON.parse(await node([join(app,'setup.mjs'),...args]));
+  if(binaryRoute){
+    // The release's executable for this platform, verified against the release manifest. It resolves the service and
+    // page origins through this machine (checked in preflight) and trusts only the fixture's certificate beyond the
+    // system roots. A dead proxy for every other origin (NODE_USE_ENV_PROXY) keeps it on loopback .localhost names.
+    const platform=`${process.platform}-${process.arch}`,record=kit.release.artifacts.find(item=>item.role===`sea-${platform}`);
+    assert.ok(record&&CLI_PLATFORMS[platform],`The release must carry the ${platform} executable`);
+    const asset=join(root,'dist',record.file);assert.equal(sha256(await readFile(asset)),record.sha256,'The executable asset must match the release manifest');
+    const bin=join(directory,'bin');await mkdir(bin);await run('tar',['-xzf',asset,'-C',bin,CLI_PLATFORMS[platform]]);
+    const executable=join(bin,CLI_PLATFORMS[platform]);
+    const proxy='http://127.0.0.1:9',fence={NODE_USE_ENV_PROXY:'1',HTTPS_PROXY:proxy,https_proxy:proxy,HTTP_PROXY:proxy,http_proxy:proxy,NO_PROXY:'localhost,.localhost',no_proxy:'localhost,.localhost'};
+    const env={...process.env,...fence,NODE_OPTIONS:'',NODE_EXTRA_CA_CERTS:certificate.certPath,TENDRIL_SEA_CACHE_DIR:join(directory,'sea-cache'),TENDRIL_WORKSPACE:'',TENDRIL_SERVER:''};
+    tendril=async(args,options={})=>JSON.parse(await run(executable,args,{env,timeout:600_000,...options}));
+    // setup.mjs's new/init/deploy, as the binary does them: `page new --no-publish` creates and initializes, `page publish` deploys.
+    const creators=new Map();
+    setup=async([action,slug,...args])=>{
+      if(action==='new'){const made=await tendril(['page','new',slug,...args,'--no-publish',...(slug===mainSlug?['--browser-first']:[])]);if(!made.resumed)creators.set(slug,made.creator);return made;}
+      if(action==='init'){assert.ok(creators.has(slug),`page new initialized ${slug}`);return{slug,creator:creators.get(slug)};}
+      if(action==='deploy')return tendril(['page','publish',slug]);
+      throw Error(`No binary step for setup ${action}`);
+    };
+    report.cli={route:'binary',platform,file:record.file,sha256:record.sha256};
+  } else report.cli={route:'npm',node:process.versions.node};
+  const cliVersion=await tendril(['--version']);
+  assert.equal(cliVersion.tendril,version,'The CLI reports the release version');assert.equal(cliVersion.contract,CONTRACT_VERSION);
+  passed(`tendril --version from the ${binaryRoute?'release executable':'npm kit on Node '+process.versions.node}`);
   passed('domain-served workspace templates/shared helpers and independently installed exact public packages');
   checkpoint('register one workspace agent, grant pages, prepare and publish before browser roots or native agent');
   const enrolled=await tendril(['workspace','init','--service',SERVICE,'--owner','owner@example.test','--handle','first-app']);
   if (sqlBrowser) await cp(join(root, 'test/fixtures/templates/inventory'), join(app, 'templates/inventory'), { recursive: true });
   const workspaceFile=await jsonFile(join(app,'tendriller.json')),credential=await jsonFile(join(app,'.tendriller/agent/credential.json'));
   assert.match(credential.token,/^ta_[a-z2-7]{32}$/);assert.equal(JSON.stringify(enrolled).includes(credential.token),false);assert.equal(JSON.stringify(workspaceFile).includes(credential.token),false);
-  const created=await setup(['new',slug,'--template',sqlBrowser?'inventory':'notes','--name',sqlBrowser?'SQL browser qualification':'Browser qualification','--agent-handle',`first-app-${slug}`]);
-  const resumed=await setup(['new',slug,'--template',sqlBrowser?'inventory':'notes','--agent-handle',`first-app-${slug}`]);assert.equal(resumed.id,created.id);
+  // The exact same call again resumes the page (`page new` refuses a retry whose creation intent, such as the name, differs).
+  const pageNew=['new',slug,'--template',sqlBrowser?'inventory':'notes','--name',sqlBrowser?'SQL browser qualification':'Browser qualification','--agent-handle',`first-app-${slug}`];
+  const created=await setup(pageNew);
+  const resumed=await setup(pageNew);assert.equal(resumed.id,created.id);
   const journal=await setup(['new','journal','--template','notes','--name','Second explicitly granted workspace page','--agent-handle','first-app-journal']);
   const journalInit=await setup(['init','journal']);assert.equal(journalInit.creator,'agent');const journalPublication=await setup(['deploy','journal']);assert.match(journalPublication.treeRoot,/^(?:cas|tree):sha256-[a-f0-9]{64}$/);
   const pageRecord=await jsonFile(join(app,'.tendriller/pages',created.id,'page.json'));
@@ -292,6 +334,11 @@ try {
   // The device key shows once the admission state reaches the page, which may follow the save button.
   await expect(page.locator('#public-key')).toHaveValue(/^[a-f0-9]{3904}$/, { timeout: 60_000 });
   const firstKey = await page.locator('#public-key').inputValue();
+  // A write may not be dated before the log's creation (AUTHOR_TIME_BEFORE_GENESIS). The late, earlier
+  // writes below are dated from this moment: the page is open (its log created, this device admitted)
+  // and nothing is written yet, so they precede every ordinary write that follows.
+  const openedAtMs = await page.evaluate(() => Date.now());
+  await page.waitForTimeout(5);
   report.owner_route = process.env.FIRST_APP_NO_SHARED_WORKER === '1' || sqlBrowser ? 'elected' : 'shared-or-elected';
   const screenshot = async (target, label) => { const file = `first-app-${sqlBrowser ? 'sql-' : ''}${label}.png`; await target.screenshot({ path: join(dirname(reportPath), file), fullPage: true }); report.screenshots[label] = file; };
   await screenshot(page, 'desktop-before');
@@ -326,18 +373,18 @@ try {
   }
   let originalOperation;
   if (sqlBrowser) {
-    await devTools(page); await page.locator('#author-time').fill('1000'); await page.locator('#initialize').click();
+    await devTools(page); await page.locator('#author-time').fill(String(openedAtMs + 2)); await page.locator('#initialize').click();
     await expect(page.locator('#stock a.ds-item')).toHaveCount(2, { timeout: 60_000 });
     originalOperation = await page.locator('#op-id').inputValue(); await closeSheet(page);
     await selectDomainWithoutNavigation('#stock a.ds-item');
     await page.locator('#move').click(); await page.locator('#from').fill('source'); await page.locator('#to').fill('destination'); await page.locator('#units').fill('2');
     await page.locator('#review-balances').click(); await closeSheet(page);
     await page.locator('#bin-id').fill('unsent-bin-draft');
-    await devTools(page); await page.locator('#author-time').fill('0'); await page.locator('#initialize').click();
+    await devTools(page); await page.locator('#author-time').fill(String(openedAtMs)); await page.locator('#initialize').click();
     await page.locator('#op-id').fill(originalOperation); await page.locator('#inspect').click();
     await expect(page.locator('#result')).toContainText('rejected', { timeout: 60_000 });
     await expect(page.locator('#bin-id')).toHaveValue('unsent-bin-draft');
-    await page.locator('#author-time').fill('2000'); await page.locator('#add-labels').click();
+    await page.locator('#author-time').fill(String(openedAtMs + 4)); await page.locator('#add-labels').click();
     await expect(page.locator('#label-editor')).toBeVisible({ timeout: 60_000 });
     await expect(page.locator('#schema')).toContainText('label');
     await page.locator('#author-time').fill(''); await closeSheet(page);
@@ -353,11 +400,13 @@ try {
     await page.locator('#note').fill('unsent draft survives earlier operation');
     if(values['ux-second-pass']){await page.keyboard.press('Home');await page.keyboard.press('ArrowRight');}
     const selectedCaret=values['ux-second-pass']?await page.locator('#note').evaluate(node=>[node.selectionStart,node.selectionEnd]):null;
-    await page.evaluate(async () => {
-      const operation = await window.tendril.application.backend.submit({ operationId: 'late-earlier-note', authorTimeMs: 1,
+    // How long after its author time the late note reached the log: the host's window must outlast it
+    report.late_earlier_note = { submittedAfterMs: await page.evaluate(async authorTimeMs => {
+      const operation = await window.tendril.application.backend.submit({ operationId: 'late-earlier-note', authorTimeMs,
         updates: [{ topic: 'notes', input: { command: 'putNote', arguments: { noteId: 'earlier-stable-id', text: 'late earlier note'  } } }] });
       await operation.materialized();
-    });
+      return Date.now() - authorTimeMs;
+    }, openedAtMs) };
     await expect(page.locator('#notes a.ds-item')).toHaveCount(2);
     // Newest first: the late, earlier-authored note slots in below, by its author time.
     await expect(page.locator('#notes a.ds-item').last()).toContainText('late earlier note');
@@ -517,13 +566,18 @@ try {
   await expect.poll(() => page.evaluate(async id => {
     const operation = await window.tendril.application.backend.operations.get(id);
     return operation ? (await operation.inspect()).finalized : false;
-  }, originalOperation), { timeout: 30_000 }).toBe(true);
+  }, originalOperation), { timeout: FIRST_APP_SETTLE_WAIT_MS }).toBe(true);
   passed('the second browser holds the first browser\'s write, which the page log service settled');
   const selectedOperation = await page.evaluate(async id => { const operation = await window.tendril.application.backend.operations.get(id); return operation ? operation.inspect() : null; }, originalOperation);
   assert.ok(selectedOperation?.stored); report.operation_facts = { stored: selectedOperation.stored, materialized: selectedOperation.materialized?.outcome, retained: selectedOperation.retained.length, finalized: selectedOperation.finalized, excluded: selectedOperation.excluded };
   // The page's log service settles every write: the final wait resolves with the settled outcome
   const settled = await page.evaluate(async id => (await (await window.tendril.application.backend.operations.get(id)).finalized()).outcome, originalOperation);
   assert.equal(settled, 'accepted'); passed('the page log settles the browser\'s write: its final wait resolves with the settled outcome');
+  if (!sqlBrowser) {
+    // The late, earlier note reached the host inside its window, so the host settles it as accepted (not late)
+    report.late_earlier_note.final = await page.evaluate(async id => (await (await window.tendril.application.backend.operations.get(id)).finalized()).outcome, 'late-earlier-note');
+    assert.equal(report.late_earlier_note.final, 'accepted', `The late, earlier note was refused once final (${report.late_earlier_note.submittedAfterMs} ms after its author time): the host's window is shorter than the run's late writes`);
+  }
   await screenshot(second.page, 'phone-after');
   assert.equal(await second.page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, '320px must not horizontally scroll');
   await second.page.reload(); await expect(saveButton(second.page)).toBeEnabled({ timeout: 60_000 }); await expect(second.page.locator('#public-key')).toHaveValue(secondKey);
@@ -560,5 +614,5 @@ try {
 } finally {
   await (labBrowser?labBrowser.close():browser?.close())?.catch(() => {}); await host?.dispose().catch(() => {}); await dispatcher.close().catch(() => {});
   await mkdir(dirname(reportPath), { recursive: true }); await writeFile(reportPath, JSON.stringify(report, null, 2) + '\n');
-  if (values.keep) console.log(`Private test directory retained: ${directory}`); else await rm(directory, { recursive: true, force: true });
+  if (values.keep) console.log(`Private test directory retained: ${directory}`);
 }

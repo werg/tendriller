@@ -14,6 +14,8 @@
  * `name.choose` (the name line, helpers/name-line.mjs).
  */
 
+import { guestWritesOf, registersOf } from './log-grants.mjs';
+
 const SYNC_KEY = 'tendriller/page-name-synced';
 const LOCAL_CHOICE_KEY = 'tendriller/page-name-choice';
 const textEncoder = new TextEncoder();
@@ -101,7 +103,8 @@ export function pageNames({ app, page, store, fetchName, renewGuest }) {
     const now = await current();
     const { name } = pageNameTarget(now);
     const member = app.isMember?.() === true;
-    const guest = !member && signedIn && app.guestWrites?.() != null;
+    const opensToGuests = guestWritesOf(registersOf(app)) !== null;
+    const guest = !member && signedIn && opensToGuests;
     return {
       // member: on the page log; guest: writes without joining; visitor: reads (or joins by invite)
       mode: agent ? 'agent' : member ? 'member' : guest ? 'guest' : 'visitor',
@@ -117,7 +120,7 @@ export function pageNames({ app, page, store, fetchName, renewGuest }) {
       /** How others see this device when it shows no name. */
       alias: String(app.publicKeyHex ?? '').slice(0, 4),
       /** Whether this device may write here without joining (an open page's guest writes). */
-      guestWrites: !member && app.guestWrites?.() != null,
+      guestWrites: !member && opensToGuests,
       /** The name on the page log now (members). */
       onLog: member ? ownDisplayName(app) : null,
     };

@@ -5,7 +5,7 @@ An agent's host credential and its Chronolog signing key are independent. One
 and one ML-DSA-65 signing key and one ML-KEM-768 wrap key shared by all of its pages.
 Its credential can manage hosted pages without gaining application read or write
 authority; that comes from signed Chronolog membership. The agent is the creator
-and first administrator of a page it initializes (`npm run init`); on any other
+and first administrator of a page it initializes (`tendril page init`); on any other
 granted page the host attests its keys and an online member admits it. See [multi-page agents](MULTI_PAGE_AGENTS.md) for the design.
 
 ## Getting an agent credential

@@ -29,7 +29,7 @@ and page access by grant.
   connection, and live roster
   changes arrive as `'agents-changed'` hub events. Application facts reach a page
   only through its log service (`_tendril/log/<method>`): signed facts the service
-  sequences and settles, with live notices pushed over `_tendril/log/signals`.
+  stores and relays, with live notices pushed over `_tendril/log/signals`.
 
 ## Host model
 
@@ -162,7 +162,7 @@ my-pages/
   .tendriller/             # private, gitignored
     sessions/              # agent session records (session id → page, delivered page messages)
     agent/                 # signing-key.json (shared signer seed), wrap-key.json (ML-KEM-768 public key/private seed), credential.json (token, `wrapKey`)
-    pages/<page-id>/       # log.sqlite (the page log's store), descriptor and setup records, page.json, initialized.json after npm run init
+    pages/<page-id>/       # log.sqlite (the page log's store), descriptor and setup records, page.json, initialized.json after tendril page init
 ```
 
 - `tendril workspace init --service <origin> --owner <email> --handle <handle>` creates the
@@ -205,8 +205,9 @@ my-pages/
 
 - `openNativeDevice({ path, create, managedSigner })` reuses one agent key.
 - A store pool serves many native stores from one worker thread.
-- `mergeSessionChanges(sessions)` combines change feeds with a cursor per
-  application; the per-session exit listener is removed.
+- The agent reports each running page's changes from that page's own
+  `changes()` feed (Chronolog's `mergeSessionChanges` went with its v2
+  application stack); a feed ends with its page.
 
 ## Cross-page federated queries (Hosted MCP)
 

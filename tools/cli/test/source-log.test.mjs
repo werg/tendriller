@@ -13,10 +13,10 @@ import { branchExtensions } from '@tendriller/core/publication';
 import { privateReleaseExtensions } from '@tendriller/core/private-publication';
 import { createSourceRepo } from '@tendriller/core/source';
 
-async function page(t, { topics = ['notes', 'source'], label = 'public' } = {}) {
+async function page(t, { topics = ['notes', 'source'], content = 'public' } = {}) {
   const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
   const owner = createLogIdentity();
-  const genesis = await createLog(host, { creator: owner, domains: [{ domain: 'app', label, isDefaultDomain: true, topics, order: 'authored' }] });
+  const genesis = await createLog(host, { creator: owner, domains: [{ domain: 'app', privacy: { content }, isDefaultDomain: true, topics }] });
   const app = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0 });
   await app.sync();
   const { port1, port2 } = new MessageChannel();
@@ -80,7 +80,7 @@ test('a page log created without a source topic says so', { timeout: 60_000 }, a
 
 test("on a private page the source is the page's private content: commits and reads work under the page key", { timeout: 120_000 }, async t => {
   const group = Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, '0')).join('');
-  const { session } = await page(t, { label: group });
+  const { session } = await page(t, { content: { group } });
   const repo = createSourceRepo(session);
   assert.equal(await repo.isPrivateLog(), true);
   const done = await repo.commit({ files: { 'secret.md': 'launch codes\n' }, ref: 'refs/heads/main', message: 'Private' });

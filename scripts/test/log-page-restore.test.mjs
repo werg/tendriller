@@ -45,7 +45,7 @@ function pageHost({ owner = 'acct:owner' } = {}) {
     const method = url.pathname.slice('/_tendril/log/'.length);
     calls.push(method);
     if (method === 'page') {
-      return Response.json({ logId, ...(restoreLogId ? { restoreLogId } : {}), ...(logId === null && deletedLogId ? { deletedLogId } : {}), notaryPublicKeyHex: identity.publicKeyHex, accountId: account,
+      return Response.json({ logId, ...(restoreLogId ? { restoreLogId } : {}), ...(logId === null && deletedLogId ? { deletedLogId } : {}), issuerPublicKeyHex: identity.publicKeyHex, anchorKeyHex: identity.publicKeyHex, finality: 'host', accountId: account,
         role: account === owner ? 'owner' : account ? 'guest' : null });
     }
     if (method === 'attest') {
@@ -74,11 +74,14 @@ function pageHost({ owner = 'acct:owner' } = {}) {
 
 const notesOf = app => app.topic('notes').map(n => n.text);
 
+// A device that may admit seals the page keys to new members as it folds their admission
+const handKeys = async page => { await page.app.sync(); await page.app.sync(); };
+
 test('a page whose host copy was deleted is restored by the owner\'s device that kept it; others wait, none starts a new log', { timeout: 180_000 }, async t => {
   const host = pageHost();
   const builtins = createBuiltinRuntime();
   const open = async (account, store) => {
-    const page = await openLogPage({ watermarkLagMs: 10, base: BASE, store, imports, topics, fetch: host.fetchAs(account), builtins, syncIntervalMs: 0 });
+    const page = await openLogPage({ settlement: { slackMs: 3_000, intervalMs: 20 }, base: BASE, store, imports, topics, fetch: host.fetchAs(account), builtins, syncIntervalMs: 0 });
     t.after(() => page.app.close());
     return page;
   };
@@ -90,7 +93,7 @@ test('a page whose host copy was deleted is restored by the owner\'s device that
   // A writer of another account joins and writes too
   const guest = await open('acct:guest', guestStore);
   assert.ok(guest.app.isWriter() && !guest.app.isAdministrator());
-  await first.app.sync();
+  await handKeys(first);
   await guest.app.sync();
   await (await guest.app.write('notes', 'add', { command: 'add', arguments: { text: 'by guest' } })).finalized();
   await first.app.sync();
@@ -122,26 +125,32 @@ test('a page whose host copy was deleted is restored by the owner\'s device that
   assert.equal(host.calls.filter(m => m === 'openLog').length, 1, 'no new log');
   assert.deepEqual(notesOf(restored.app), ['kept', 'by guest']);
   // It goes on from the restored log, and the writer syncs on from where it was
-  await (await restored.app.write('notes', 'add', { command: 'add', arguments: { text: 'after restore' } })).finalized();
+  await (await restored.app.write('notes', 'add', { command: 'add', arguments: { text: 'after restore' } })).materialized();
   const back = await open('acct:guest', guestStore);
   assert.equal(back.awaitingRestore, undefined);
-  await restored.app.sync();
+  await handKeys(restored);
   await back.app.sync();
   assert.deepEqual(notesOf(back.app), ['kept', 'by guest', 'after restore']);
-  await (await back.app.write('notes', 'add', { command: 'add', arguments: { text: 'guest again' } })).finalized();
+  await (await back.app.write('notes', 'add', { command: 'add', arguments: { text: 'guest again' } })).materialized();
+  await back.app.sync();
   // A new device of the owner's account joins the restored log and reads it all
   const fresh = await open('acct:owner', new MemoryBytesStore());
   assert.equal(fresh.joined, true);
-  await restored.app.sync();
+  await handKeys(restored);
   await fresh.app.sync();
   assert.deepEqual(notesOf(fresh.app), ['kept', 'by guest', 'after restore', 'guest again']);
+  // The host that got the log back goes on anchoring it: its statements continue the chain the
+  // devices hold, so the restored log's writes become final. (Fails on Chronolog 2207779f: the
+  // restored service signs its chain again from seq 0, an equivocation, and finality stalls.)
+  await restored.app.sync();
+  assert.deepEqual(restored.app.session.finality('app').equivocations.map(e => e.seq), [], 'the restored host continues its anchor chain');
   for (const s of [restored, back, fresh]) await s.app.close();
 });
 
 test('a host whose store lost the page log while its record kept the log id is restored the same way', { timeout: 120_000 }, async () => {
   const host = pageHost();
   const builtins = createBuiltinRuntime();
-  const open = (account, store) => openLogPage({ watermarkLagMs: 10, base: BASE, store, imports, topics, fetch: host.fetchAs(account), builtins, syncIntervalMs: 0 });
+  const open = (account, store) => openLogPage({ settlement: { slackMs: 3_000, intervalMs: 20 }, base: BASE, store, imports, topics, fetch: host.fetchAs(account), builtins, syncIntervalMs: 0 });
   const ownerStore = new MemoryBytesStore();
   const first = await open('acct:owner', ownerStore);
   await (await first.app.write('notes', 'add', { command: 'add', arguments: { text: 'one' } })).finalized();
@@ -154,7 +163,8 @@ test('a host whose store lost the page log while its record kept the log id is r
   assert.ok(again.restored?.restored);
   assert.equal(host.logId, logId);
   assert.equal((await host.service.genesisOf(logId)).logId, logId);
-  await (await again.app.write('notes', 'add', { command: 'add', arguments: { text: 'two' } })).finalized();
+  await (await again.app.write('notes', 'add', { command: 'add', arguments: { text: 'two' } })).materialized();
+  await again.app.sync();
   assert.deepEqual(notesOf(again.app), ['one', 'two']);
   await again.app.close();
 });
@@ -162,7 +172,7 @@ test('a host whose store lost the page log while its record kept the log id is r
 test('with no device holding the lost log, the owner starts the page over: a new log, and the old one is not brought back', { timeout: 180_000 }, async () => {
   const host = pageHost();
   const builtins = createBuiltinRuntime();
-  const open = (account, store) => openLogPage({ watermarkLagMs: 10, base: BASE, store, imports, topics, fetch: host.fetchAs(account), builtins, syncIntervalMs: 0 });
+  const open = (account, store) => openLogPage({ settlement: { slackMs: 3_000, intervalMs: 20 }, base: BASE, store, imports, topics, fetch: host.fetchAs(account), builtins, syncIntervalMs: 0 });
   const ownerStore = new MemoryBytesStore(), guestStore = new MemoryBytesStore();
   const first = await open('acct:owner', ownerStore);
   const lost = host.logId;
@@ -187,7 +197,7 @@ test('with no device holding the lost log, the owner starts the page over: a new
   const back = await open('acct:guest', guestStore);
   assert.equal(back.page.logId, host.logId);
   assert.equal(back.awaitingRestore, undefined);
-  await fresh.app.sync();
+  await handKeys(fresh);
   await back.app.sync();
   assert.deepEqual(notesOf(back.app), []);
   for (const s of [fresh, back]) await s.app.close();
@@ -200,7 +210,7 @@ test('public pages can seed a builder quorum, audit and re-open as deferred work
   const identities = [createLogIdentity(), createLogIdentity(), createLogIdentity()];
   const keys = identities.map(id => id.publicKeyHex);
   const builders = { builders: keys, threshold: 2 };
-  const opts = { base: BASE, watermarkLagMs: 10, store, imports, topics, fetch: host.fetchAs('acct:owner'), builtins: createBuiltinRuntime(), syncIntervalMs: 0 };
+  const opts = { base: BASE, settlement: { slackMs: 3_000, intervalMs: 20 }, store, imports, topics, fetch: host.fetchAs('acct:owner'), builtins: createBuiltinRuntime(), syncIntervalMs: 0 };
   await assert.rejects(openLogPage({ ...opts, builders }), { code: 'PAGE_COMPUTE_PRIVATE' });
   await assert.rejects(openLogPage({ ...opts, builders: { ...builders, builders: [keys[0], keys[0]] } }), { code: 'PAGE_BUILDERS_INVALID' });
   await assert.rejects(openLogPage({ ...opts, compute: 'worker', derive: 'submitters' }), { code: 'PAGE_COMPUTE_INVALID' });
@@ -250,7 +260,7 @@ test('governed publication checks bytes, independent audits and the latest sanct
   const host = pageHost(), store = new MemoryBytesStore();
   const [one, two, audit] = [createLogIdentity(), createLogIdentity(), createLogIdentity()];
   const { app } = await openLogPage({
-    watermarkLagMs: 10,
+    settlement: { slackMs: 3_000, intervalMs: 20 },
     base: BASE, store, imports, topics, fetch: host.fetchAs('acct:owner'), builtins: createBuiltinRuntime(),
     syncIntervalMs: 0, privateLog: false, builders: { builders: [one.publicKeyHex, two.publicKeyHex],
       auditors: [audit.publicKeyHex], threshold: 2, requireAudit: true },
@@ -271,6 +281,16 @@ test('governed publication checks bytes, independent audits and the latest sanct
     ...(verdict ? { verdict } : {}) }, identity.publicKeyHex, await importSigningPrivateKey(identity.signingSeed, false));
   const [a, b, c] = await Promise.all([sign(one), sign(two), sign(audit, 'approved')]);
   const check = claims => verifyPageBuild(app, { claims, drvRef, outputRef, runtime });
+  // A build claim is trusted only under the page's final builder policy (never a provisional one)
+  // The host signs its closing anchor once the window after the last entry has passed
+  const buildersDomain = app.session.domainOfTopic('$builders'), deadline = Date.now() + 30_000;
+  for (;;) {
+    await host.service.anchor();
+    await app.sync();
+    if ((await app.session.queryFinal(buildersDomain, '$builders', {})).kind === 'final') break;
+    assert.ok(Date.now() < deadline, 'the builder policy becomes final');
+    await new Promise(resolve => setTimeout(resolve, 250));
+  }
   assert.equal((await check([a, b, c])).builders.length, 2);
   await assert.rejects(check([a, a, c]), /THRESHOLD_UNMET/u);
   await assert.rejects(check([a, b]), /AUDIT_REQUIRED/u);

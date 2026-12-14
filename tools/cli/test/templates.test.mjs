@@ -1,19 +1,17 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
-import { fileURLToPath } from 'node:url';
 import { attachOrOpenPageSession, buildAndPublishWorkspacePage, checkpointWorkspacePage, copyTemplateToPage, createPageFromTemplate, describeTemplate, ejectInstance, findSessionInstance, hasPageModule, initializeWorkspacePage, listTemplates, loadTemplate, pageSource, publishFromCommit, publishFromSource, rawParams, resolveParams, scaffoldTemplate, sessionIdentity, syncTemplateInstances } from '../lib/templates.mjs';
 import { parseArgs } from '../lib/args.mjs';
+import { tempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
+import { copyStarterTemplates } from './support/starter-templates.mjs';
 
-const starter = fileURLToPath(new URL('../../../docs/tutorial/', import.meta.url));
-
-/** A workspace folder with the starter's real templates/ and a scripted page module set for `tiny`. */
-async function workspaceFolder() {
-  const root = await mkdtemp(join(tmpdir(), 'templates-'));
-  await cp(join(starter, 'templates'), join(root, 'templates'), { recursive: true });
+/** A workspace folder with the starter's real templates/ and a scripted page module set for `tiny`, removed with `t`. */
+async function workspaceFolder(t) {
+  const root = await tempDir(t, 'templates-');
+  await copyStarterTemplates(join(root, 'templates'));
   const tiny = join(root, 'templates', 'tiny');
   await mkdir(tiny);
   await writeFile(join(tiny, 'template.json'), JSON.stringify({ format: 'tendriller-template/v1', name: 'tiny', version: '1.0.0', title: 'Tiny', description: 'A test template.',
@@ -42,8 +40,7 @@ function stubWorkspace(root) {
 }
 
 test('historical custom publication runs the selected commit scripts and rejects encrypted custom builds', async t => {
-  const root = await workspaceFolder();
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await workspaceFolder(t);
   const { workspace } = stubWorkspace(root);
   await workspace.createPage('demo', {});
   const pageDir = join(root, 'pages', 'demo');
@@ -82,8 +79,7 @@ test('historical custom publication runs the selected commit scripts and rejects
 });
 
 test('workspace publication honors branch groups and rejects attempts to publish them on a public log', async t => {
-  const root = await workspaceFolder();
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await workspaceFolder(t);
   const pageDir = join(root, 'pages', 'demo');
   await mkdir(pageDir, { recursive: true });
   await writeFile(join(pageDir, 'tendril.json'), JSON.stringify({
@@ -126,8 +122,8 @@ test('workspace publication honors branch groups and rejects attempts to publish
   assert.equal(existsSync(join(pageDir, 'dist')), false);
 });
 
-test('the desktop demo preset starts a page anonymous-writable; a preset with an unknown access is invalid', async () => {
-  const root = await workspaceFolder();
+test('the desktop demo preset starts a page anonymous-writable; a preset with an unknown access is invalid', async t => {
+  const root = await workspaceFolder(t);
   const demo = await loadTemplate(root, 'desktop', { preset: 'demo' });
   assert.deepEqual(demo.chain, ['desktop-demo', 'desktop']);
   assert.equal(demo.manifest.access, 'write-anonymous');
@@ -140,8 +136,8 @@ test('the desktop demo preset starts a page anonymous-writable; a preset with an
   await assert.rejects(loadTemplate(root, 'open-anything'), { code: 'template_invalid', message: /preset "wide" access is one of/ });
 });
 
-test('the starter ships manifests for the 4 core templates; session presets resolve via --preset and legacy <base>-<preset> aliases', async () => {
-  const root = await workspaceFolder();
+test('the starter ships manifests for the 4 core templates; session presets resolve via --preset and legacy <base>-<preset> aliases', async t => {
+  const root = await workspaceFolder(t);
   const names = (await listTemplates(root)).map(item => item.name);
   for (const name of ['home', 'notes', 'project-hub', 'session', 'tiny']) assert.ok(names.includes(name), name);
   for (const removed of ['session-brief', 'session-chat', 'session-monitor', 'session-review']) assert.equal(names.includes(removed), false, `${removed} should be an inline preset, not a separate folder`);
@@ -162,8 +158,8 @@ test('the starter ships manifests for the 4 core templates; session presets reso
   assert.deepEqual(resolveParams(monitor, { layout: 'now,chat' }).layout, ['now', 'chat']);
 });
 
-test('params: defaults, coercion, unknown names and repeatable --param flags', async () => {
-  const root = await workspaceFolder();
+test('params: defaults, coercion, unknown names and repeatable --param flags', async t => {
+  const root = await workspaceFolder(t);
   const tiny = await loadTemplate(root, 'tiny');
   assert.deepEqual(resolveParams(tiny, {}), { title: 'Tiny page', size: 2 });
   assert.deepEqual(resolveParams(tiny, { size: '5' }), { title: 'Tiny page', size: 5 });
@@ -185,8 +181,8 @@ test('a session names its page: stable slug from the session id, title from the 
   assert.throws(() => sessionIdentity({ id: 'bad id with spaces' }), { code: 'session_id_invalid' });
 });
 
-test('page new --template creates, initializes, builds and publishes a thin instance; the same session resumes it', async () => {
-  const root = await workspaceFolder();
+test('page new --template creates, initializes, builds and publishes a thin instance; the same session resumes it', async t => {
+  const root = await workspaceFolder(t);
   const { workspace, created } = stubWorkspace(root);
   globalThis.calls = [];
   const first = await createPageFromTemplate(workspace, { template: 'tiny', params: { size: '7' }, session: { id: 'sess-1', host: 'claude-code', cwd: '/work/app', repo: '/work/app' }, genesis: { ownerGrant: 'writer' } });
@@ -216,8 +212,7 @@ test('page new --template creates, initializes, builds and publishes a thin inst
 });
 
 test('one-step template publication reports unconfirmed owner chat before an agent runs', async t => {
-  const root = await workspaceFolder();
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await workspaceFolder(t);
   const { workspace } = stubWorkspace(root);
   const pageId = 'a'.repeat(12);
   const directory = join(workspace.paths.pages, pageId);
@@ -236,8 +231,8 @@ test('one-step template publication reports unconfirmed owner chat before an age
   assert.equal(page.conversationDelivery.finding.severity, 'error');
 });
 
-test('page new --no-publish initializes the page, so the suggested tendril page publish can build and sign it', async () => {
-  const root = await workspaceFolder();
+test('page new --no-publish initializes the page, so the suggested tendril page publish can build and sign it', async t => {
+  const root = await workspaceFolder(t);
   const { workspace } = stubWorkspace(root);
   globalThis.calls = [];
   const page = await createPageFromTemplate(workspace, { template: 'tiny', slug: 'later', publish: false });
@@ -247,8 +242,8 @@ test('page new --no-publish initializes the page, so the suggested tendril page 
   assert.equal(page.next, 'tendril page publish later');
 });
 
-test('sync-template republishes only instances whose template changed; eject copies the source and keeps params', async () => {
-  const root = await workspaceFolder();
+test('sync-template republishes only instances whose template changed; eject copies the source and keeps params', async t => {
+  const root = await workspaceFolder(t);
   const { workspace } = stubWorkspace(root);
   globalThis.calls = [];
   const page = await createPageFromTemplate(workspace, { template: 'tiny', slug: 'one' });
@@ -274,8 +269,8 @@ test('sync-template republishes only instances whose template changed; eject cop
   assert.equal(source.kind, 'source'); assert.deepEqual(source.params, { title: 'Tiny page', size: 2 });
 });
 
-test('sync-template binds changed reducers through the owner\'s log.bind in one call, and reports topics the log does not have', async () => {
-  const root = await workspaceFolder();
+test('sync-template binds changed reducers through the owner\'s log.bind in one call, and reports topics the log does not have', async t => {
+  const root = await workspaceFolder(t);
   const { workspace } = stubWorkspace(root);
   globalThis.calls = [];
   // The page is created from a template with no domain yet; the domain arrives with the template's next version
@@ -293,7 +288,7 @@ test('sync-template binds changed reducers through the owner\'s log.bind in one 
       submit: async () => { throw Error('bytes and bindings travel in one log.bind call'); },
       extensions: {
         call: async (name, args) => {
-          if (name === 'log.bindings') return { logId: 'l', domains: [{ domain: 'app', label: 'group', topics: ['agent/message'] }], topics: {runs:{module:'cas:sha256-'+ 'a'.repeat(64),config:{grants:{pinned:true}}}}, sealed: [] };
+          if (name === 'log.bindings') return { logId: 'l', domains: [{ domain: 'app', privacy: { content: { group: 'default' } }, topics: ['agent/message'] }], topics: {runs:{module:'cas:sha256-'+ 'a'.repeat(64),config:{grants:{pinned:true}}}}, sealed: [] };
           if (name === 'log.bind' && refuse) throw Error('upgrade denied');
           if (name === 'log.bind') { seen.push(args[0]); return { bound: 1, topics: {} }; }
           throw Error(`unexpected ${name}`);
@@ -315,8 +310,8 @@ test('sync-template binds changed reducers through the owner\'s log.bind in one 
   assert.deepEqual(seen[0].topics, { 'agent/message': { module: 'app/pipe' }, 'later/topic': { module: 'app/pipe', config:{ policy:{locked:true} } } });
 });
 
-test('template new scaffolds a manifest-only variant or a source copy', async () => {
-  const root = await workspaceFolder();
+test('template new scaffolds a manifest-only variant or a source copy', async t => {
+  const root = await workspaceFolder(t);
   const variant = await scaffoldTemplate(root, 'triage', { extendsName: 'session-review', title: 'Incident triage' });
   assert.equal(variant.extends, 'session-review');
   assert.equal(existsSync(join(root, 'templates', 'triage', 'page.mjs')), false);
@@ -332,8 +327,8 @@ test('template new scaffolds a manifest-only variant or a source copy', async ()
   assert.equal((await pageSource(root, 'diary')).kind, 'source');
 });
 
-test('manifests are validated', async () => {
-  const root = await workspaceFolder();
+test('manifests are validated', async t => {
+  const root = await workspaceFolder(t);
   await mkdir(join(root, 'templates', 'broken'));
   await writeFile(join(root, 'templates', 'broken', 'template.json'), JSON.stringify({ format: 'tendriller-template/v1', name: 'other', version: '1', title: 'x', description: 'y' }));
   await assert.rejects(loadTemplate(root, 'broken'), { code: 'template_invalid' });
@@ -344,8 +339,8 @@ test('manifests are validated', async () => {
   await assert.rejects(loadTemplate(root, 'broken'), /extends itself/);
 });
 
-test('initializeWorkspacePage supports declarative domain-only pages without setup.mjs', async () => {
-  const root = await workspaceFolder();
+test('initializeWorkspacePage supports declarative domain-only pages without setup.mjs', async t => {
+  const root = await workspaceFolder(t);
   const { workspace } = stubWorkspace(root);
   await workspace.createPage('decl', { name: 'Declarative' });
   const dir = join(root, 'pages', 'decl');
@@ -362,8 +357,8 @@ test('initializeWorkspacePage supports declarative domain-only pages without set
   assert.deepEqual(result, { hostPrepared: 'decl', slug: 'decl', creator: 'agent', topics: ['x'] });
 });
 
-test('initializeWorkspacePage refuses a domain.mjs export no page log reads, with or without setup.mjs, and names it', async () => {
-  const root = await workspaceFolder();
+test('initializeWorkspacePage refuses a domain.mjs export no page log reads, with or without setup.mjs, and names it', async t => {
+  const root = await workspaceFolder(t);
   const { workspace } = stubWorkspace(root);
   const kitDir = join(root, 'node_modules', '@tendriller', 'kit');
   await mkdir(join(kitDir, 'helpers'), { recursive: true });
@@ -399,8 +394,8 @@ test('initializeWorkspacePage refuses a domain.mjs export no page log reads, wit
   }
 });
 
-test('a declarative page\'s declared groups reach page creation with their topic bindings', async () => {
-  const root = await workspaceFolder();
+test('a declarative page\'s declared groups reach page creation with their topic bindings', async t => {
+  const root = await workspaceFolder(t);
   const { workspace } = stubWorkspace(root);
   await workspace.createPage('grouped', { name: 'Grouped' });
   const dir = join(root, 'pages', 'grouped');
@@ -419,9 +414,9 @@ test('a declarative page\'s declared groups reach page creation with their topic
   assert.deepEqual(Object.keys(groups.imports), ['app/x']);
 });
 
-test('repo-scoped .tendriller/templates/ take precedence, extend workspace templates, and persist templateRepo on instances', async () => {
-  const root = await workspaceFolder();
-  const repo = await mkdtemp(join(tmpdir(), 'tendriller-repo-tpl-'));
+test('repo-scoped .tendriller/templates/ take precedence, extend workspace templates, and persist templateRepo on instances', async t => {
+  const root = await workspaceFolder(t);
+  const repo = await tempDir(t, 'tendriller-repo-tpl-');
   await mkdir(join(repo, '.git'), { recursive: true });
   const { workspace } = stubWorkspace(root);
 
@@ -459,16 +454,15 @@ test('repo-scoped .tendriller/templates/ take precedence, extend workspace templ
   assert.equal(resolved.template.scope, 'repo');
   assert.equal(resolved.directory, join(repo, '.tendriller', 'templates', 'repo-tiny'));
 
-  await rm(repo, { recursive: true, force: true });
 });
 
-test('standalone workspaces without a local templates/ folder fall back to built-in @tendriller/kit templates (including SEA runtime)', async () => {
-  const emptyWs = await mkdtemp(join(tmpdir(), 'tendriller-builtin-ws-'));
-  const fakeSea = await mkdtemp(join(tmpdir(), 'tendriller-fake-sea-'));
+test('standalone workspaces without a local templates/ folder fall back to built-in @tendriller/kit templates (including SEA runtime)', async t => {
+  const emptyWs = await tempDir(t, 'tendriller-builtin-ws-');
+  const fakeSea = await tempDir(t, 'tendriller-fake-sea-');
   const prevSea = process.env.TENDRIL_SEA_RUNTIME_DIR;
   try {
     // 1. Direct fallback to installed @tendriller/kit/templates in an empty workspace (no copied templates/ folder)
-    await cp(join(starter, 'templates'), join(emptyWs, 'node_modules', '@tendriller', 'kit', 'templates'), { recursive: true });
+    await copyStarterTemplates(join(emptyWs, 'node_modules', '@tendriller', 'kit', 'templates'));
     const listed = await listTemplates(emptyWs);
     const names = listed.map(item => item.name);
     for (const expected of ['home', 'notes', 'project-hub', 'session']) {
@@ -480,23 +474,19 @@ test('standalone workspaces without a local templates/ folder fall back to built
     assert.equal(sessionReview.codeName, 'session');
 
     // 2. Workspace templates/ overrides builtin with scope: workspace; repo extends builtin seamlessly
-    const repo = await mkdtemp(join(tmpdir(), 'tendriller-builtin-repo-'));
-    try {
-      await mkdir(join(repo, '.git'), { recursive: true });
-      const repoVariant = await scaffoldTemplate(emptyWs, 'custom-review', {
-        extendsName: 'session-review',
-        repoRoot: repo,
-        title: 'Custom Review',
-        description: 'Extends built-in session review without any workspace templates/ folder.',
-      });
-      assert.equal(repoVariant.scope, 'repo');
-      assert.equal(repoVariant.extends, 'session-review');
-      const loaded = await loadTemplate(emptyWs, 'custom-review', { repoRoot: repo });
-      assert.deepEqual(loaded.chain, ['custom-review', 'session-review', 'session']);
-      assert.equal(loaded.scope, 'repo');
-    } finally {
-      await rm(repo, { recursive: true, force: true });
-    }
+    const repo = await tempDir(t, 'tendriller-builtin-repo-');
+    await mkdir(join(repo, '.git'), { recursive: true });
+    const repoVariant = await scaffoldTemplate(emptyWs, 'custom-review', {
+      extendsName: 'session-review',
+      repoRoot: repo,
+      title: 'Custom Review',
+      description: 'Extends built-in session review without any workspace templates/ folder.',
+    });
+    assert.equal(repoVariant.scope, 'repo');
+    assert.equal(repoVariant.extends, 'session-review');
+    const loaded = await loadTemplate(emptyWs, 'custom-review', { repoRoot: repo });
+    assert.deepEqual(loaded.chain, ['custom-review', 'session-review', 'session']);
+    assert.equal(loaded.scope, 'repo');
 
     // 3. TENDRIL_SEA_RUNTIME_DIR takes precedence for built-in resolution in SEA mode
     const seaTplDir = join(fakeSea, 'node_modules', '@tendriller', 'kit', 'templates', 'sea-only');
@@ -517,8 +507,6 @@ test('standalone workspaces without a local templates/ folder fall back to built
   } finally {
     if (prevSea === undefined) delete process.env.TENDRIL_SEA_RUNTIME_DIR;
     else process.env.TENDRIL_SEA_RUNTIME_DIR = prevSea;
-    await rm(emptyWs, { recursive: true, force: true });
-    await rm(fakeSea, { recursive: true, force: true });
   }
 });
 
@@ -533,8 +521,7 @@ test('page new identifies literal schema violations and tells the caller to reus
       schema: '{type:"object"}', rule: /must declare a properties object/ },
   ];
   for (const { helper, name, code, field, schema, rule } of cases) {
-    const root = await workspaceFolder();
-    t.after(() => rm(root, { recursive: true, force: true }));
+    const root = await workspaceFolder(t);
     const directory = join(root, 'templates', 'tiny');
     await writeFile(join(directory, 'setup.mjs'), 'export { initializePage } from "./domain.mjs";');
     const routeField = helper === 'defineCommand' ? `command:${JSON.stringify(name)}` : `query:${JSON.stringify(name)}`;
@@ -568,8 +555,7 @@ test('page new identifies literal schema violations and tells the caller to reus
 });
 
 test('checkpointWorkspacePage calls log.checkpoint through attached page session and forwards domain/minDelta', async t => {
-  const root = await workspaceFolder();
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await workspaceFolder(t);
   const { workspace } = stubWorkspace(root);
   await workspace.createPage('chk', { name: 'Checkpoint Page' });
   const calls = [];

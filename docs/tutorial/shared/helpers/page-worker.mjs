@@ -127,16 +127,19 @@ const workerRunLane = () => (runLane ??= createBrowserWasiRunLane());
  * (`openLogPage`) over the profile's IndexedDB store and serves it to the tab. SQL and machine
  * programs load their builtins when they first run; the tab shows that while a fold waits on one.
  * A page with machines passes `derive: 'submitters'`: the tab runs the commands it submits and
- * signs their results, and takes the results others signed for theirs.
+ * signs their results, and takes the results others signed for theirs. `settlement` sets the
+ * windows of a log this tab creates, or is a function of the page info that returns the app's own
+ * policy (a Chronolog OS page passes `osSettlement`; `openLogPage`, docs/TIME_AND_FINALITY.md).
  */
 export function servePageWorker({
   definition,
   imports,
   topics,
   groups,
+  observations,
   extensions: extra = null,
   configUrl = './configuration.json',
-  derive = undefined, builders, compute,
+  derive = undefined, builders, compute, settlement,
   localSandbox = false,
   prefetch,
   // `{ loadVerifier }` to check process proofs (`@chronolog/wasm-os/zk-verifier`); loaded on first use.
@@ -176,6 +179,7 @@ export function servePageWorker({
               topics: definition?.topics ?? topics,
               ...(groups ? { groups } : {}),
               privateLog: configuration.privateLog !== false, builders, compute,
+              ...(settlement ? { settlement } : {}),
               sandbox,
               builtins,
               ...(derive !== undefined ? { derive } : {}),
@@ -184,8 +188,9 @@ export function servePageWorker({
               ...(definition ? { definition } : {}),
               // A copy of another page: its data arrives from the source page's tab
               ...(configuration.forkHandoff ? { forkSeed: ({ identity }) => receiveForkSeed({ configuration, identity, signal: openSignal }) } : {}),
-              // The peer mesh: links signed and signalled here, connected by the tab
-              peers: { endpoint: rtcEndpoint },
+              // The peer mesh: links signed and signalled here, connected by the tab (none when
+              // the tab has no WebRTC: `rtc: false` in the configuration it hands over)
+              peers: configuration.rtc === false ? false : { endpoint: rtcEndpoint },
               signal: openSignal,
             }));
             mark('worker:log-opened', { created: opened.created, joined: opened.joined });
@@ -197,7 +202,10 @@ export function servePageWorker({
             const stopRoles = watchAccountRoles(opened.app, opened.refreshRoles, { onError: error => mark('worker:roles-failed', { error: error?.code ?? 'roles_failed' }) });
             // A copy that follows its parent takes the parent's later commands while it is open
             let stopFollowing = () => {};
-            const page = pageOwnerExtensions(opened.app, { definition, onJoined: opened.bindTopics, inviteEmail: opened.inviteEmail, signIn: opened.signIn, names: opened.names });
+            // The pinned sequence verifier, from the page's own host when a proof first needs it (the
+              // session checks its hash: the host can withhold it, never substitute it)
+              const verifier = async () => new Uint8Array(await (await fetch(new URL('_tendril/sequence-verifier.wasm', pageApiBase(configuration)))).arrayBuffer());
+              const page = pageOwnerExtensions(opened.app, { definition, onJoined: opened.bindTopics, inviteEmail: opened.inviteEmail, signIn: opened.signIn, names: opened.names, observations: observations ?? null, store, verifier });
             const forks = forkExtensions(opened.app, { configuration, store }), releases = privateReleaseExtensions(opened.app), branches = branchExtensions(opened.app);
             // Which heavy builtin a fold waits on, for the tab's loading line
             const loading = builtinExtensions(opened.app);
@@ -222,7 +230,7 @@ export function servePageWorker({
               session: opened.app,
               extensions: more ? { ...owned, methods: { ...owned.methods, ...more.methods }, access: { ...owned.access, ...more.access } } : owned,
               onWake() { void opened.app.sync().catch(() => {}); if (forks.follower && opened.app.can('admin')) void forks.follower.follow().catch(() => {}); },
-              async close() { stopRoles(); stopFollowing(); loading.close(); await local?.close?.().catch(() => {}); rtc.close(); await forks.follower?.close().catch(() => {}); store.close?.(); },
+              async close() { stopRoles(); stopFollowing(); loading.close(); await page.close?.().catch(() => {}); await local?.close?.().catch(() => {}); rtc.close(); await forks.follower?.close().catch(() => {}); store.close?.(); },
             };
           } catch (error) {
             store.close?.();

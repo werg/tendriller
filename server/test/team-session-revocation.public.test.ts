@@ -44,6 +44,56 @@ for (const action of ['remove','delete'] as const) it(`persists Team ${action} w
   expect(await env.ACCOUNTS.prepare('SELECT 1 FROM page_session_revocations WHERE page_id=? AND account_id=?').bind(page,member).first()).toBeNull();
 });
 
+const pendingRow = (page: string, member: string) =>
+  env.ACCOUNTS.prepare('SELECT 1 FROM page_session_revocations WHERE page_id=? AND account_id=?').bind(page,member).first();
+
+it('applies a removed member\'s withdrawal with one page read and acknowledges it with the Team change',async () => {
+  const {owner,member,team,page} = await teamFixture();
+  const statements: string[] = [];
+  let restore = () => {};
+  await inDO(page,t => { restore = interceptD1(t,async (_method,sql,_bindings,execute) => { statements.push(sql.replace(/\s+/gu,' ')); return execute(); }); });
+  try { await removeTeamMember(env,owner,team.slug,member); } finally { restore(); }
+  await inDO(page,t => {
+    expect(t.db.one("SELECT 1 FROM page_sessions WHERE hash='before-removal'")).toBeNull();
+    expect(t.db.get(`page-session-revocation:${member}`,0)).toBeGreaterThan(0);
+  });
+  expect(await pendingRow(page,member)).toBeNull();
+  // The withdrawal's own read, no page-policy read before it, and no acknowledgment of its own
+  expect(statements.filter(sql => sql.includes('LEFT JOIN page_session_revocations'))).toHaveLength(1);
+  expect(statements.filter(sql => sql.includes('AS visitor_active'))).toHaveLength(0);
+  expect(statements.filter(sql => sql.startsWith('DELETE FROM page_session_revocations WHERE page_id=?'))).toHaveLength(0);
+});
+
+it('keeps a held page\'s Team withdrawal pending until its next access',async () => {
+  const {owner,member,team,page} = await teamFixture();
+  await inDO(page,t => { t.db.set('disabled',true); });
+  await removeTeamMember(env,owner,team.slug,member);
+  expect(await pendingRow(page,member)).not.toBeNull();
+  await inDO(page,async t => {
+    t.db.set('disabled',false);
+    expect(await pagePolicy(t,member)).toBe('visitor');
+    expect(t.db.one("SELECT 1 FROM page_sessions WHERE hash='before-removal'")).toBeNull();
+  });
+  expect(await pendingRow(page,member)).toBeNull();
+});
+
+it('leaves an unapplied Team withdrawal pending for the page\'s next access',async () => {
+  const {owner,member,team,page} = await teamFixture();
+  let restore = () => {};
+  await inDO(page,t => { restore = interceptD1(t,async (_method,sql,_bindings,execute) => {
+    if (sql.includes('LEFT JOIN page_session_revocations')) throw Error('page read unavailable');
+    return execute();
+  }); });
+  try { await removeTeamMember(env,owner,team.slug,member); } finally { restore(); }
+  expect(await pendingRow(page,member)).not.toBeNull();
+  await inDO(page,async t => {
+    expect(t.db.one("SELECT 1 FROM page_sessions WHERE hash='before-removal'")).not.toBeNull();
+    expect(await pagePolicy(t,member)).toBe('visitor');
+    expect(t.db.one("SELECT 1 FROM page_sessions WHERE hash='before-removal'")).toBeNull();
+  });
+  expect(await pendingRow(page,member)).toBeNull();
+});
+
 it('hands physical page ownership to the surviving owner before issuing a new owner session',async () => {
   const {owner,member,team,page} = await teamFixture();
   await env.ACCOUNTS.prepare("UPDATE team_members SET role='owner' WHERE team_id=? AND account_id=?").bind(team.id,member).run();

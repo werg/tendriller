@@ -1,6 +1,6 @@
 # Develop and verify Tendriller
 
-Use Node 22.15 or newer and `npm ci`. Core builds independently of contrib. There is one application contract and one fresh host storage baseline.
+Use Node 24 or newer, `node scripts/fetch-artifacts.mjs` (the artifacts too large for git, `test/artifacts/external.json`, verified by SHA-256 and cached in `~/.cache/tendriller-artifacts`) and then `npm ci`. Core builds independently of contrib. There is one application contract and one fresh host storage baseline.
 
 | Command | Result |
 | --- | --- |
@@ -18,7 +18,8 @@ Use Node 22.15 or newer and `npm ci`. Core builds independently of contrib. Ther
 | `npm run test:first-app -- --session-archive /absolute/path/to/chronolog-peer-session.tgz` | After `build:artifacts`: run the downloaded first-app tutorial against an isolated packed host and real Chromium |
 | `npm run test:first-app:feedback -- --first-app-archive /absolute/tendriller-first-app-VERSION.tgz` | Qualify resident signed publication, explicit enrollment recovery and signal freshness on the selected public composition |
 | `npm run test:chaos -- --seed N --steps 80` | After `release:artifacts`: seeded monkey testing of the first-app workspace (agent kills/pauses, offline browsers, reloads, publications) with replay and shrinking; see [chaos testing](CHAOS_TESTING.md) |
-| `npm run check` | Contract generation, a committed-bootstrap freshness check (`scripts/check-bootstrap.mjs`: `scripts/tendriller-bootstrap.mjs` must equal what `scripts/build-bootstrap.mjs` generates, so regenerate and commit it whenever `scripts/bootstrap/` or a contract module it bundles changes), types, build boundaries, Node/Worker tests, independent package consumer and tools |
+| `npm run check` | Contract generation, a committed-bootstrap freshness check (`scripts/check-bootstrap.mjs`: `scripts/tendriller-bootstrap.mjs` must equal what `scripts/build-bootstrap.mjs` generates, so regenerate and commit it whenever `scripts/bootstrap/` or a contract module it bundles changes), types, build boundaries, Node/Worker tests, independent package consumer and tools. Test files whose recorded inputs are unchanged since they passed are reused, not rerun; see [incremental checks](#incremental-checks) |
+| `npm run check:build` | The build and static part of `check` (everything before the Node test suites), which CI runs once and shares with the test shards and the artifact job |
 | `npm run test:sea` | The real-build executable tests (`scripts/test/sea/`): download the pinned Node, build the linux/darwin executables, run the host's one and verify the darwin signatures. Network-bound and minutes long, so outside `npm run check`; run by `check:release` and by the CI artifacts job before `release:artifacts` |
 | `npm run check:release` | Core checks, the real-build executable tests (`test:sea`) and browser qualification |
 | `npm run test:e2e:voice-controls` | Chromium, Firefox, desktop WebKit and mobile WebKit controls plus real AudioWorklet fixtures; deterministic inference |
@@ -30,7 +31,7 @@ Use Node 22.15 or newer and `npm ci`. Core builds independently of contrib. Ther
 
 ## Boundaries
 
-Chronolog owns application execution, signing identity, local bytes, command attempts and replication. The ordinary host path is the page's log service, which sequences and settles signed facts.
+Chronolog owns application execution, signing identity, local bytes, command attempts and replication. The ordinary host path is the page's log service, which stores and relays signed facts and anchor statements; facts order by their signed author time.
 The optional Cloudflare assistant uses hibernating inbound sockets to route
 approved operations to the existing application participants. The host verifies
 published schemas and retains delivery state. Participants execute their own code. See [Cloudflare assistant setup](CLOUDFLARE_ASSISTANT.md). Browser composition exposes an installed session, signals and explicit host operations. Optional voice remains outside the kernel dependency graph.
@@ -46,7 +47,7 @@ owner. Heavy builtins (SQLite-CAS, the Linux machine) load the first time a prog
 (Chronolog's `createBuiltinRuntime`); the host announces them for pages whose programs use them
 (`server/src/log-builtins.ts`), and no page imports their WASM eagerly.
 
-`@tendriller/core` publishes host/participant and browser contracts. The runtime archive contains exact code/assets plus kernel and voice declarations. The engine exports the generic Worker, its Durable Object classes (`TendrilS21`, `AdmissionS21`, `AgentHubS21`), account schema and public test fixture. Tools are a separate self-contained Node archive with `tendril` and `tendril-preview` executables and preview/pack/session exports.
+`@tendriller/core` publishes host/participant and browser contracts. The runtime archive contains exact code/assets plus kernel and voice declarations. The engine exports the generic Worker, its Durable Object classes (`TendrilS21`, `AgentHubS21`), account schema and public test fixture. Tools are a separate self-contained Node archive with `tendril` and `tendril-preview` executables and preview/pack/session exports.
 
 Run `contract:generate` after executable metadata-schema edits. `contract:check` rejects stale generated files. `check:boundaries` examines source imports and built dependency graphs. It also enforces layering: `contract/` is the lowest layer, `server/` sits above it, and `session/` sits above both, so `server/src` and `contract/` never import `session/` (and `contract/` never imports `server/` or `runtime/`), and the built Worker graph contains no `session/` file. Pure code the host and the participant owners share (passkey keyring derivation and the Git source repository client) lives in `contract/`. The page's log service is `server/src/log-service.ts` (Chronolog's `LogService`, one per page Durable Object; `server/node-service.mjs` runs it self-hosted); the anonymous-creation gate Durable Object is `server/src/creation-gate.ts` and the host attestation key and signing live in `server/src/host-attestation.ts`. The host has no control engine of its own: membership, roles and publication are decided by the log's on-log authority. `test:consumer` installs only public archives in an independent directory and checks runtime imports and strict declarations.
 
@@ -96,9 +97,9 @@ composition, first-app archive and provenance files for immutable publication.
 
 Commit and push incremental changes before publishing clean artifacts. A source build may update the tracked runtime manifest; include that generated update in a checkpoint, then rebuild from the clean tree.
 
-The Public service workflow builds/checks once on Node 24, seals a deployment
+The Public service workflow builds and checks once on Node 24 ([incremental checks](#incremental-checks)), seals a deployment
 bundle into the manifest, then qualifies those same bytes in browser, exact-kit
-and native jobs. Browser qualification runs the exact first-app kit in independent contexts and checks retained state, direct RTC and relay. Node 22 retains a separate compatibility check. PR and branch
+and native jobs. Browser qualification runs the exact first-app kit in independent contexts and checks retained state, direct RTC and relay. PR and branch
 jobs have read-only permissions and never publish or deploy. Push and PR events
 both qualify, in separate full-ref concurrency groups, so one cannot cancel the
 other's checks at the same source commit. Newer runs supersede older runs for the
@@ -132,7 +133,7 @@ must reproduce the existing bytes or fail; it cannot silently replace a release.
 The workflow's existing readiness, storage-schema, current-main and environment
 gates still apply. No local check performs publication or deployment.
 
-Fresh deployments apply the D1 migrations in `server/migrations/` to a fresh account database and bind new Durable Object classes (storage revision 21: `TendrilS21`, `AdmissionS21`, `AgentHubS21`). `node scripts/storage-schema.mjs` reports the current baseline. Existing mismatched storage is rejected without mutation. See [operations](OPERATIONS.md).
+Fresh deployments apply the D1 migrations in `server/migrations/` to a fresh account database and bind new Durable Object classes (storage revision 23: `TendrilS23`, `AgentHubS23`). `node scripts/storage-schema.mjs` reports the current baseline. Existing mismatched storage is rejected without mutation. See [operations](OPERATIONS.md).
 
 For a candidate spanning core, Chronolog, and cookbooks, use the [three-repository qualification guide](RELEASE_COMPOSITION.md).
 
@@ -331,3 +332,36 @@ The Worker, readiness check, page origins and claim redirects use that same port
 Do not reuse or stop another session's fixture to make a test pass. Full Chrome
 installability tests keep their temporary data inside the selected scratch directory;
 on Linux a short directory-descriptor alias avoids Unix socket path limits.
+
+## Incremental checks
+
+`npm run check` reuses work only where the reused result is provably the one a fresh run would give.
+
+**Test files.** The Node suites (`test:ci`, `test:contract`, `test:collaboration`, `test:runtime-unit`, `test:tools`) run through `scripts/test-cache/run.mjs`, with the flags and files they had before (`scripts/test-cache/suites.mjs`). Each test file's process, every worker thread and every Node process it starts load `scripts/test-cache/tracer.mjs` (through `NODE_OPTIONS`), which records what the test actually depended on: every module it loaded (a `module.registerHooks` hook), every file it read, directory it listed and path it probed through `fs` and `fs/promises`, every glob it expanded, and, for esbuild (whose service binary reads files itself), each build's metafile inputs plus the package.json, tsconfig.json and sibling listings that decided resolution. A passing file is stored in `.cache/test-results/` under a key of the Node version, OS, both lockfiles, the suite's runner flags and working directory, the tracer version and the values of an allowlist of environment variables (`ENV_EXACT` and `ENV_PREFIXES` in `scripts/test-cache/store.mjs`: `TENDRIL*`, `CHRONOLOG*`, `E2E_*`, `FIRST_APP_*`, `PLAYWRIGHT_*`, `LC_*`, `VITEST*`, `CI`, `TZ`, `LANG`, `NODE_ENV` and a few more; add a name there when a test starts to read one). A later run reuses the pass only when the key is equal and every recorded input hashes as it did; otherwise the file runs.
+
+A file always runs, and is never stored, when:
+
+- it failed, crashed, or had no passing test (only passes are stored; a skip is no evidence);
+- it is denylisted by path (`chaos`, `browser`, `e2e`, `perf`, `bench`) or opts out with a `// test-cache: never` line, which a test should carry when its outcome depends on the clock (dates, expiry) or anything else the tracer cannot see;
+- it, or a process it started, connected or sent beyond loopback or resolved a non-loopback name, watched the file system, ran a shell or any program the tracer cannot follow (`git`, `npm` lifecycle scripts, workerd, Playwright browsers; only Node children and the esbuild service are followed), started an esbuild build that failed or watched, or wrote inside the repository outside its temporary directory;
+- a file it read changed while it ran, or the stored pass is older than seven days (`TENDRILLER_TEST_CACHE_MAX_AGE_DAYS`).
+
+The Worker suite (`test:server`, workerd) and `test:consumer` (npm installs) always run. Build outputs stamp the source commit and tree: when hashing a test's inputs, those two IDs are replaced by a placeholder, so a commit that changes only, say, documentation does not invalidate every test that loads `@tendriller/core`; a test whose outcome depends on the stamped value itself has to compare it with git, an untraced child, so it is never cached. File modification times, sizes reported by `stat` and other environment variables are not inputs.
+
+**Evidence.** A reused result is evidence only because its recorded inputs are byte-identical now; it is never a skip. Every run prints, per file, `ran` or `reused from <commit> (inputs <digest>)`, and CI's step summary lists every unit. A file that was neither run nor validly reused fails the run, as does an empty suite. `TENDRILLER_TEST_CACHE=0` runs every file exactly as `node --test` would (no tracer, no reuse); `TENDRILLER_TEST_CACHE_FULL=1` runs every file and reports any whose cached pass would have differed (a failure it would have hidden is an error; different input sets are warnings); `TENDRILLER_TEST_CACHE_DIR` moves the store.
+
+**Builds.** `scripts/lib/build-cache.mjs` keys each esbuild build in `build.mjs`, `package-engine.mjs` and `build-tools.mjs` on its options (absolute paths made repository-relative, each plugin replaced by the key its caller declares for the state it closes over) and validates the same kind of recorded inputs, including the build script itself; a hit writes back the exact stored bytes and modes. Builds whose plugins declare no key always run. The engine Worker embeds the commit, so it is reused only within one commit. `npm run typecheck` (`scripts/typecheck.mjs`) is incremental, with its `.tsbuildinfo` files in `.cache/tsc/`. `TENDRILLER_BUILD_CACHE=0` turns both off.
+
+**CI.** The Public service workflow runs `check:build` once on Node 24 (`build`), packs its output (`scripts/build-output.mjs`), and assigns every test unit (test files, plus the Worker suite in two vitest shards) to four shards by measured duration (`run.mjs --plan`; deterministic for the plan's inputs). The shards run their units with the store the plan was made with; `check` then requires every unit at the commit, recomputed from the suites, to appear in exactly one shard report as run-and-passed or validly reused, merges the shards' new passes into the store and saves it. Branches read main's newest store. The artifact job packages the build job's output; on main the build audit rebuilds from scratch with every cache off and fails on any byte that differs from the cached build, and publication requires it. A weekly scheduled run, and a manual run with `full`, ignores the test cache and reports every divergence.
+
+## Temporary directories
+
+A test removes every temporary directory it makes, however it ends: make them with
+`tempDir(t, prefix)` or `tempDirSync(t, prefix)` from `scripts/test/helpers/temp-dir.mjs`,
+which register their removal with the test. A script that keeps a directory for its whole run
+(`scripts/e2e-server.mjs`, the first-app and chaos harnesses) uses `ownedTempDir(prefix)` from
+`scripts/lib/owned-temp-dir.mjs`: it goes on exit, on an uncaught error and on SIGINT, SIGTERM or
+SIGHUP, and the next run sweeps what a process killed outright left. The node test suites run
+through `scripts/private-tmp.mjs`, which gives the run its own `TMPDIR` and fails it on anything
+left there, naming each entry. Test workspaces copy the starter's templates without the desktop's
+content packs (`tools/cli/test/support/starter-templates.mjs`): they are about 60 MB.

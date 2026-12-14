@@ -20,10 +20,9 @@ test('chronolog-tool/v1 auto-discovery and branch-preview-by-default invocation 
     creator: alice,
     domains: [{
       domain: 'os',
-      label: 'public',
+      privacy: { content: 'public' },
       isDefaultDomain: true,
       topics: ['vfs', 'procs', 'os/commons', 'source/commons'],
-      order: 'arrival',
     }],
   });
   const app = await LogApplicationSession.open({

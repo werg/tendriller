@@ -51,22 +51,21 @@ export async function verifyFirstAppComposition({ release, composition, coreProo
   }
   verifyFirstAppProfiles(composition, release);
   assert(Object.hasOwn(FIRST_APP_PROFILES, profile), 'Select the events or sql first-app profile explicitly.');
-  for (const role of ['authority', FIRST_APP_PROFILES[profile].session]) {
-    const component = one(composition.components, item => item.role === role, `${role} component`);
-    const record = one(release.artifacts, item => item.role === role, `${role} release artifact`);
-    assert.equal(typeof archives[role], 'string', `The selected ${role} archive is required.`);
-    assert.equal(basename(archives[role]), component.file);
-    for (const key of ['file', 'sha256', 'size']) assert.equal(component[key], record[key]);
-    const bytes = await readFile(archives[role]);
-    assert.equal(digest(bytes), component.sha256, `The actual ${role} archive does not match the first-app composition.`);
-    assert.equal(bytes.length, component.size);
-    const archive = packedArchive(archives[role]);
-    const proof = archive.json('provenance.json'), source = composition.chronolog[role];
-    for (const key of ['repository', 'source', 'sourceTree', 'dirty']) assert.equal(proof[key], source[key]);
-    assert.equal(proof.profile, 'chronolog-interpretation-v1');
-    assert.equal(proof.format, role === 'authority' ? 'chronolog-authority-package/v3' : 'chronolog-peer-session-package/v3');
-    if (role === 'session') assert.equal(proof.zeroNativeBuild, true);
-  }
+  const role = FIRST_APP_PROFILES[profile].session;
+  const component = one(composition.components, item => item.role === role, `${role} component`);
+  const record = one(release.artifacts, item => item.role === role, `${role} release artifact`);
+  assert.equal(typeof archives[role], 'string', `The selected ${role} archive is required.`);
+  assert.equal(basename(archives[role]), component.file);
+  for (const key of ['file', 'sha256', 'size']) assert.equal(component[key], record[key]);
+  const bytes = await readFile(archives[role]);
+  assert.equal(digest(bytes), component.sha256, `The actual ${role} archive does not match the first-app composition.`);
+  assert.equal(bytes.length, component.size);
+  const archive = packedArchive(archives[role]);
+  const proof = archive.json('provenance.json'), source = composition.chronolog[role];
+  for (const key of ['repository', 'source', 'sourceTree', 'dirty']) assert.equal(proof[key], source[key]);
+  assert.equal(proof.profile, 'chronolog-interpretation-v1');
+  assert.equal(proof.format, 'chronolog-peer-session-package/v3');
+  assert.equal(proof.zeroNativeBuild, true);
   const runtime = verifyRuntimeManifest(packedArchive(archives.runtime).json('assets/manifest.json'));
   assert.equal(runtime.id, composition.runtime, 'The packed runtime does not match the first-app runtime identity.');
   assert.equal(runtime.version, version);
