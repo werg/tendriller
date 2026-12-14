@@ -1,7 +1,16 @@
 # The OS image, once per host
 
-> **Status:** design, not built. To build after the demo-flagship merge (owner, 2026-12-14).
-> Tracker: `~/.local/share/chronolog-rework/TRACKER.md`, "Shared OS image".
+> **Status:** being built (owner, 2026-12-14). Tracker: `~/.local/share/chronolog-rework/TRACKER.md`,
+> "Shared OS image".
+>
+> - Built in Chronolog: the `holdsContent` probe, the service's read-through to a host's shared
+>   store (`LogServiceOptions.sharedContent`), and descriptors that name an image
+>   (`putWasiImage`, `wasiProcV3Packages`).
+> - Built in Tendriller: the shared store, admission, `put_shared_content`, cross-host serving
+>   and retention ([below](#as-built-in-tendriller)).
+> - Still to do: the Chronolog pin that carries the above into Tendriller and chronolog-os, the
+>   OS image root in chronolog-os, the page service reading through to the store, the deploy
+>   fill step, and setup's probe-then-upload.
 
 ## Problem
 
@@ -200,3 +209,40 @@ Decided by the owner on 2026-12-14.
 
 Pages still bound to a collected image keep working. Their peers serve the nodes, and
 `upgradeOsServices` moves them to the current root.
+
+## As built in Tendriller
+
+`server/src/shared-content.ts` holds the store and its records, and
+`server/src/shared-content-http.ts` serves them.
+
+- **Admission.** `runtime-release.json` lists the release's image roots as `osImages`. A root it
+  lists is admitted the first time it is asked about or uploaded to.
+- **Records,** all under `shared/` in `FILES`:
+  - `roots/v1/<root>`: the root's state (`filling`, `complete` or `collecting`), the day it was
+    admitted and the day it was last served;
+  - `pending/v1/<root>/<hash>`: nodes the root waits for;
+  - `members/v1/<root>/<hash>`: its confirmed nodes;
+  - `node-roots/v1/<hash>`: the roots each node belongs to (the admission index);
+  - `refs/v1/<root>/<tid>`: pages whose binding names the root.
+- **Upload,** `POST /_tendril/shared/roots/<root>` (`put_shared_content`):
+  - The body is frames: a 32-byte hash, a big-endian u32 length, then the node, at most 64 nodes
+    a call, parent before child.
+  - A node is taken only while the root is waiting for it, and only if it hashes to its name.
+  - A node the store already holds for another image is confirmed without being sent.
+  - The answer lists what was stored, what was refused and what the root still lacks. An empty
+    body only asks.
+  - The root is complete once nothing is pending. Each confirmed node's links are pending or
+    members, so a complete root's whole graph is stored.
+- **Probe.** `GET /_tendril/shared/roots/<root>` returns `{ admitted, state }`.
+- **Serving.**
+  - `GET /_tendril/shared/cas/<hash>` returns a node to anyone, this host's devices or another
+    host's pages, edge-cached and immutable.
+  - It is limited per requester address (`SHARED_RATE`, 3,000 a minute).
+  - It answers 404 for a node of no live root, including one being collected, so the reader
+    asks a peer.
+- **Retention.** The 15-minute cron runs `sweepSharedRoots`. It never collects a root the current
+  release lists. A collecting root the release lists again is collected to the end, then filled
+  again.
+- **Known race.** If one image is filled while another that shares nodes with it is collected,
+  a shared node can be deleted under the filling image. A reader then misses the node at the
+  host and takes it from a peer. Both are rare, operator-paced events.

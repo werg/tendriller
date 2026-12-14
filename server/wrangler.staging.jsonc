@@ -133,6 +133,14 @@
         "limit": 5,
         "period": 60
       }
+    },
+    {
+      "name": "SHARED_RATE",
+      "namespace_id": "109",
+      "simple": {
+        "limit": 3000,
+        "period": 60
+      }
     }
   ],
   "vars": {
