@@ -6,7 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { MemoryBytesStore, createLogIdentity, createBuiltinRuntime } from '@chronolog/peer-session/log-service';
-import { bytesToHex, hexToBytes } from '@chronolog/peer-session';
+import { bytesToHex, hexToBytes, pageRoleOf } from '@chronolog/peer-session';
 import { admissionExtensions } from '../../session/log-admission.mjs';
 import { HOME_INBOX_ENTRY, homeExtensions } from '../../session/log-home.mjs';
 import { HOME_LINK_SOURCE, requestHomeUnlock } from '../../session/home-link.mjs';
@@ -80,7 +80,9 @@ test('Home recovery on an approval-required Home: the private code approves its 
   await assert.rejects(home.methods['homeRecovery.enable'](code, { hosted: true }), { code: 'HOME_RECOVERY_PRIVATE_ONLY' });
   await home.methods['homeRecovery.enable']('7b'.repeat(32), {});
   await home.methods['homeRecovery.enable'](code, {}); // replaces the earlier code
-  const kit = (await admission.methods['admission.state']()).members.filter(m => m.accountId === 'keyring:recovery');
+  const state = await admission.methods['admission.state']();
+  const recovery = new Set(state.keyrings.filter(k => k.scope === 'recovery').map(k => k.publicKey));
+  const kit = state.members.filter(m => recovery.has(m.publicKey));
   assert.equal(kit.length, 1);
   assert.equal(kit[0].administrator, true, 'The code may approve devices');
   await first.app.close(); // nobody who holds a key is online
@@ -191,11 +193,12 @@ test('Home stands in for a keyring: an agent-created private page links itself t
     fetch: host.fetchAs(null), identity: createLogIdentity(), ...host.agentRoutes('helper') });
   await (await agent.app.write('notes', 'add', { command: 'add', arguments: { text: 'written by the agent' } })).finalized();
   assert.ok(host.homeSeal, 'the agent sealed the page\'s Home keyring secret to Home');
-  assert.ok(agent.app.members().some(m => m.accountId === 'keyring:home'), 'and admitted the keyring');
-  assert.equal((await host.service.authorityRegisters(agent.app.logId)).roles.get(host.homeSeal.keyring), 'owner', 'the host holds the keyring\'s admission');
+  assert.ok(agent.app.members().some(m => m.keyringScope === 'home'), 'and admitted the keyring');
+  assert.equal(pageRoleOf(await host.service.genesisOf(agent.app.logId), await host.service.authorityRegisters(agent.app.logId), host.homeSeal.keyring), 'owner',
+    'the host holds the keyring\'s admission');
   // Opening again does not link twice
   await agent.refreshRoles();
-  assert.equal(agent.app.members().filter(m => m.accountId === 'keyring:home').length, 1);
+  assert.equal(agent.app.members().filter(m => m.keyringScope === 'home').length, 1);
   await agent.app.close();
 
   // A new device of the owner's account: nobody else online
@@ -263,7 +266,7 @@ test('Home has one keyring per page: an agent and the owner\'s browser linking a
   await Promise.all([agent.refreshRoles(), laptop.refreshRoles()]);
   await agent.app.sync(); await laptop.app.sync();
   // Keys by their first 8 hex digits, as the devices view shows them
-  const keyrings = app => app.members().filter(m => m.accountId === 'keyring:home').map(m => m.principalHex.slice(0, 8));
+  const keyrings = app => app.members().filter(m => m.keyringScope === 'home').map(m => m.principalHex.slice(0, 8));
   const sealed = host.homeSeal.keyring.slice(0, 8);
   assert.deepEqual(keyrings(agent.app), [sealed], 'one keyring, the one the host\'s seal names');
   assert.deepEqual(keyrings(laptop.app), [sealed]);
@@ -280,43 +283,52 @@ test('a page with stray Home keyrings keeps only the one the host\'s seal names 
   host.claim('acct:owner');
   host.agents.add('agent:helper');
   host.setHomeInbox((await createWrapKeyPair()).publicKey);
-  const agentStore = new MemoryBytesStore(), agentIdentity = createLogIdentity();
-  // Each open links the page to Home as its housekeeping, once the device is open
-  const openAgent = async () => {
-    const opened = await openLogPage({ base: BASE, store: agentStore, imports, topics, builtins, syncIntervalMs: 0,
-      fetch: host.fetchAs(null), identity: agentIdentity, ...host.agentRoutes('helper') });
+  // The agent creates the page, links it to Home and gives it to its owner: Home's keyrings are
+  // owners, so keeping them in step is the job of the owner's devices from then on
+  const agent = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, builtins, syncIntervalMs: 0,
+    fetch: host.fetchAs(null), identity: createLogIdentity(), ...host.agentRoutes('helper') });
+  assert.deepEqual(await agent.background, { failures: [] });
+  await (await agent.app.write('notes', 'add', { command: 'add', arguments: { text: 'linked' } })).finalized();
+  const sealed = host.homeSeal.keyring;
+  const keyrings = app => app.members().filter(m => m.keyringScope === 'home').map(m => m.principalHex).sort();
+  assert.deepEqual(keyrings(agent.app), [sealed]);
+  assert.equal(agent.app.can('admin'), false, 'the agent handed the page to its owner');
+  // Each open of the owner's laptop links the page to Home as its housekeeping, once it holds the keys
+  const laptopStore = new MemoryBytesStore(), laptopIdentity = createLogIdentity({ accountId: 'acct:owner' });
+  const openLaptop = async () => {
+    const opened = await openLogPage({ base: BASE, store: laptopStore, imports, topics, builtins, syncIntervalMs: 0,
+      fetch: host.fetchAs('acct:owner'), identity: laptopIdentity });
     assert.deepEqual(await opened.background, { failures: [] });
     return opened;
   };
-  let agent = await openAgent();
-  await (await agent.app.write('notes', 'add', { command: 'add', arguments: { text: 'linked' } })).finalized();
-  const sealed = host.homeSeal.keyring;
-  const keyrings = app => app.members().filter(m => m.accountId === 'keyring:home').map(m => m.principalHex).sort();
-  assert.deepEqual(keyrings(agent.app), [sealed]);
+  let laptop = await openLaptop();
+  for (let i = 0; i < 20 && laptop.app.status.awaitingKeys; i++) { await handKeys(agent); await laptop.app.sync(); await new Promise(r => setTimeout(r, 200)); }
+  assert.equal(laptop.app.can('admin'), true);
   // Two keyrings no seal names, as concurrent links left them before linking converged
   const strays = [];
   for (const fill of ['11', '22']) {
-    const stray = await homeKeyringIdentity(hexToBytes(fill.repeat(32)), agent.app.logId);
-    await agent.app.admitMember({ principalHex: stray.publicKeyHex, role: 'owner', keyringScope: 'home', wrapKeyHex: bytesToHex(stray.wrapPublicKey) });
+    const stray = await homeKeyringIdentity(hexToBytes(fill.repeat(32)), laptop.app.logId);
+    await laptop.app.admitMember({ principalHex: stray.publicKeyHex, role: 'owner', keyringScope: 'home', wrapKeyHex: bytesToHex(stray.wrapPublicKey) });
     strays.push(stray.publicKeyHex);
   }
-  assert.equal(keyrings(agent.app).length, 3);
-  const [group] = [...agent.app.session.authority.latest().registers.groups.keys()];
-  const epoch = () => agent.app.session.authority.latest().registers.groups.get(group).currentEpoch;
+  assert.equal(keyrings(laptop.app).length, 3);
+  const [group] = [...laptop.app.session.authority.latest().registers.groups.keys()];
+  const epoch = () => laptop.app.session.authority.latest().registers.groups.get(group).currentEpoch;
   const before = epoch();
-  await agent.app.close();
+  await laptop.app.close();
   // The next open removes them, each removal rotating the page keys
-  agent = await openAgent();
-  assert.deepEqual(keyrings(agent.app), [sealed]);
+  laptop = await openLaptop();
+  assert.deepEqual(keyrings(laptop.app), [sealed]);
   assert.equal(host.homeSeal.keyring, sealed, 'the seal stays');
   assert.equal(epoch(), before + strays.length);
-  const regs = await host.service.authorityRegisters(agent.app.logId);
+  const regs = await host.service.authorityRegisters(laptop.app.logId);
   for (const stray of strays) assert.ok(regs.revoked.has(stray), 'the host holds each removal');
   // Disconnected from Home (its keyring removed): the next link seals and admits a new one in its place
-  await agent.app.removeMember(sealed);
-  await agent.refreshRoles();
+  await laptop.app.removeMember(sealed);
+  await laptop.refreshRoles();
   assert.notEqual(host.homeSeal.keyring, sealed);
-  assert.deepEqual(keyrings(agent.app), [host.homeSeal.keyring]);
+  assert.deepEqual(keyrings(laptop.app), [host.homeSeal.keyring]);
+  await laptop.app.close();
   await agent.app.close();
 });
 

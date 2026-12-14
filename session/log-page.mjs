@@ -775,7 +775,9 @@ export async function openLogPage({
       if (!info?.homeInbox && !info?.homeLogId && !info?.rosterLogId) return;
       const home = info.homeLogId ? { logId: info.homeLogId, source: homeSource } : null;
       const roster = info.rosterLogId ? { logId: info.rosterLogId, source: rosterSource } : null;
-      const expectAdmin = info.role === 'owner' || info.role === 'agent';
+      // Home's keyrings are owners: only a device that governs the page links it. The owner's devices
+      // wait to govern; an agent links only the page it created, until it gives it to its owner
+      const expectAdmin = info.role === 'owner';
       const link = () => linkPageToHome(app, { homeInbox: info.homeInbox, seal: homeSeal, sealHint: info.homeSeal, home, roster, expectAdmin });
       if ((await link())?.pending !== true || linkRetry) return;
       linkRetry = (async () => {
