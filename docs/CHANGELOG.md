@@ -57,8 +57,6 @@ Breaking for pages and templates:
 - New `@tendriller/kit/ui/ask`: `askAbout({ label, data })` and `askButton(context, { title, onAsk })` open the page chat with an "About: …" chip. Dashboard `mountMetricCard` / `mountFeedListCard` and `mountUpstreamUpdateBanner` replace `onAskAgent` with `ask` (default: the page chat; `false`: no button; a function: your hand-off).
 - Agents: `pendingMessages` returns a message's `context` (`{ label, data }`), and `tendril session wait` prints it as `About: <label> — <data>`.
 
-Reference: [/docs/tutorial/shared/ui/DESIGN.md](https://tendriller.dev/docs/tutorial/shared/ui/DESIGN.md)
-
 <a id="2026-12-14-one-conversation"></a>
 
 ### 2026-12-14 · [Breaking] One conversation for people and agents: asks, relays, bring your own agent and Needs you
@@ -76,7 +74,7 @@ Breaking for pages, agents and integrations:
 - Attention: `POST _tendril/attention` (members) and `POST /api/agent/pages/<id>/attention` (agents) send content-free Web Push to the addressed people and list the page under Needs you on Home. `tendril session ask|approval` and `tendril hub review` call it. Apply D1 migrations `0034_account_attention.sql` and `0035_sponsored_agent_grants.sql`.
 - Chat labels: a message stored on this device reads **Saved here** (was "Saved locally" / "Sent").
 
-Reference: [/docs/design/CONVERSATIONS.md](https://tendriller.dev/docs/design/CONVERSATIONS.md)
+Reference: [/docs/ROOM_CHAT.md](https://tendriller.dev/docs/ROOM_CHAT.md)
 
 <a id="2026-12-14-desktop-package-catalog-removed"></a>
 
@@ -90,8 +88,6 @@ Breaking for agents and integrations:
 - Desktop: the terminal's `pkg search`, `pkg info`, `pkg install` and `pkg port` commands are removed. The commands the Desktop ships are preinstalled under `/pkg`. `npm`, `pip` and `cargo` installs are unchanged.
 - Kit: `@tendriller/kit/helpers/pkg-registry` and `@tendriller/kit` no longer export `DEFAULT_TRUST_POLICY`, `TRUST_POLICIES`, `REGISTRY_CATALOG`, `normalizeTrustPolicy`, `evaluatePackageTrust`, `searchRegistryPackages`, `getRegistryPackageInfo`, `readEnvTrustPolicy`, `exportNixpkgsPort` or `installRegistryPackage`. The catalog's attestations were hard-coded, and its binaries came from an HTTP mirror.
 - To trust a Chronolog OS registry release, use `verifyRelease(release, { publishers, builders, quorum })` from `@chronolog/wasm-os/release-trust` and install with `installFromRegistry(..., { trust })` from `@chronolog/wasm-os/registry`. A release passes when a listed publisher signed it, it is not revoked, and `quorum` listed builders signed a rebuild of the same recipe.
-
-Reference: [/docs/design/PEER_TO_PEER.md](https://tendriller.dev/docs/design/PEER_TO_PEER.md)
 
 <a id="2026-12-13-verified-observations"></a>
 
