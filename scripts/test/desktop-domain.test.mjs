@@ -517,26 +517,34 @@ test('two shared GUI writers publish exactly one successor, atomically with its 
   }
 });
 
-test('fixed session seats bind the clock to one writer and retire the previous epoch on handoff',async()=>{
+test('simulation windows: free seats, the freeze rule in the reducer, no checkpoint saves, take-over forks',async()=>{
   const wm=await loadWm(),id='game',build='d'.repeat(64);
-  const win={id,kind:'gui',appName:'freedoom',build};
+  const win={id,kind:'gui',appName:'life',build};
   let state=wm.reduce(null,tx('a','openWindow',win),ctx()).state;
+  assert.deepEqual(state.windows[id].sim,{start:0,sealed:0,base:0,open:[],tail:[],tape:[],snaps:[],marks:[],split:null,origin:null});
   const join=(who,slot,epoch,join=true)=>wm.reduce(state,tx(who,'setSeat',{id,client:who,slot,epoch,join}),ctx());
   state=join('a',0,0).state;
   assert.equal(join('b',0,1).code,'wm:seat_taken');
   assert.equal(join('a',1,1).code,'wm:already_seated');
   assert.equal(join('b',1,0).code,'wm:seat_changed');
   state=join('b',1,1).state;
-  const save=(who,epoch)=>wm.reduce(state,tx(who,'saveGui',{id,build,epoch,client:who,base:null,
-    point:{id:'tick',file:'tick',parent:null,size:1,length:1,gzip:false,path:'/',label:'Tick',digest:build,action:{summary:'Tick'}}}),ctx());
-  assert.equal(save('b',2).code,'wm:stale_clock');
-  assert.equal(save('a',2).ok,true);
+  const runs=[[24,[0,0,0,0,0]]];
+  const input=(who,seat,k,r=runs)=>wm.reduce(state,tx(who,'simInput',{id,seat,k,runs:r}),ctx());
+  assert.equal(input('b',0,0).code,'wm:sim_not_seated');
+  assert.equal(input('a',0,0,[[24,[11,0,0,0,0]]]).code,'wm:sim_invalid');
+  for(let k=0;k<3;k++) state=input('a',0,k).state;
+  assert.equal(state.windows[id].sim.sealed,1);
+  assert.equal(input('b',1,0).code,'wm:sim_sealed');
+  state=input('b',1,1).state;
+  const save=wm.reduce(state,tx('a','saveGui',{id,build,base:null,point:{id:'p',file:'p',parent:null,size:1,length:1,
+    gzip:false,path:'/',label:'P',digest:build,action:{summary:'P'}}}),ctx());
+  assert.equal(save.code,'wm:sim_window');
   assert.equal(join('other',1,2,false).code,'wm:seat_owner');
-  state=join('b',1,2,false).state;
-  assert.equal(save('a',2).code,'wm:stale_clock');
-  assert.equal(save('a',3).ok,true);
+  const fork=(tick)=>wm.reduce(state,tx('c','openWindow',{id:'fork',kind:'gui',appName:'life',build,source:{id,tick}}),ctx());
+  assert.equal(fork(48).code,'wm:sim_unsealed');
+  const forked=fork(24).state.windows.fork;
+  assert.deepEqual([forked.sim.start,forked.seats,forked.sim.origin.parts[0].from],[1,[null,null,null,null],0]);
 });
-
 test('small repetitive shared checkpoints compress, round trip and reject a false digest', async () => {
   const {encode,decodePoint}=await import('../../docs/tutorial/templates/desktop/app-saves.mjs');
   const bytes=new TextEncoder().encode(JSON.stringify({

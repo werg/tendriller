@@ -1,0 +1,74 @@
+// The engine and its rollback core live here, so a correction re-simulates without a round trip.
+// Only the trusted page catalog chooses a module: no executable URL or code comes from the room,
+// an input frame or a saved match. A live worker plays one match; a replay worker rebuilds any
+// sealed range (verification, the timeline, joining) from a snapshot and the tape.
+import { createRollback, simulationProfile } from '@tendriller/kit/helpers/simulation-runtime';
+
+let engine, profile, fresh, rb, reported = 0;
+
+async function load(spec, seat, bytes) {
+  if (!/^[a-z0-9-]{1,48}$/.test(spec.engine) || !/^[a-z]{1,16}$/.test(spec.dataKey)) throw Error('Unknown engine');
+  profile = simulationProfile(spec);
+  const { createEngine } = await import(new URL('../' + spec.engine + '.mjs', import.meta.url).href);
+  engine = await createEngine({ [spec.dataKey]: bytes, seat: Math.max(seat, 0), seats: profile.seats });
+  fresh = engine.save();
+}
+
+function start(state, digest, tick, finalsLimit) {
+  engine.restore(state ?? fresh);
+  if (digest && engine.stateDigest() !== digest) throw Error('The snapshot does not match its recorded state');
+  rb = createRollback({ profile, engine, tick, finalsLimit });
+  reported = tick;
+}
+
+function view(transfer) {
+  const frame = engine.frame();
+  transfer.push(frame.rgba.buffer);
+  return { width: frame.width, height: frame.height, rgba: frame.rgba, players: engine.players?.() };
+}
+
+function finals() {
+  const out = rb.finals().filter(([t]) => t > reported);
+  if (out.length) reported = out.at(-1)[0];
+  return out;
+}
+
+const handlers = {
+  async boot({ spec, seat, bytes, state, digest, tick }, transfer) {
+    await load(spec, seat, bytes);
+    start(state, digest, tick);
+    return { tick, digest: rb.digest(), frame: view(transfer) };
+  },
+  step({ live = [], durable, vacant, target }, transfer) {
+    if (vacant) rb.setVacant(vacant);
+    for (const [s, t, v] of live) rb.receive(s, t, v);
+    if (durable) rb.durable(durable);
+    const result = rb.advance(target);
+    return { ...result, sealed: rb.sealed, finals: finals(), digest: result.rendered ? rb.digest() : undefined,
+      frame: result.rendered ? view(transfer) : undefined };
+  },
+  final({ tick }, transfer) {
+    const state = rb.finalState(tick);
+    if (state) transfer.push(state.bytes.buffer);
+    return state;
+  },
+  // Rebuild [tick, until) from a state and sealed segments; report every boundary's final digest
+  async replay({ spec, bytes, state, digest, tick, segments, until }, transfer) {
+    if (!engine) await load(spec, -1, bytes);
+    start(state, digest, tick, Infinity);
+    rb.durable({ sealed: until, segments });
+    const result = rb.advance(until, { render: true });
+    if (result.lost) throw Error('The tape does not cover the range');
+    return { tick: result.tick, digest: rb.digest(), finals: rb.finals(), frame: view(transfer) };
+  },
+};
+
+self.onmessage = async ({ data: { id, op, ...args } }) => {
+  const transfer = [];
+  try {
+    const result = await handlers[op](args, transfer);
+    self.postMessage({ id, result }, transfer);
+  } catch (e) {
+    self.postMessage({ id, error: e.message || String(e) });
+  }
+};

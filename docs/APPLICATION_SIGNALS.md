@@ -57,8 +57,12 @@ The desktop puts each shared window it shows in its own group (`joinWindowGroup`
 `@tendriller/kit/helpers/window-group`, topic `window/<id>`): showing the window joins, hiding or
 closing it leaves. Its live input drafts, canvas cursors and previews go to that group alone, so
 they reach exactly the devices that have the window open, and its titlebar shows them
-(`presenceViewers`). The desktop's Freedoom co-op uses a group per game with `createOrderedLane`,
-which numbers, batches, acknowledges and resends its packets so the lockstep never misses a step.
+(`presenceViewers`). The desktop's real-time simulations (Freedoom co-op, Life together) send each
+seat's inputs to the window's group with the kit's `simulation-runtime`: every frame repeats the
+inputs no peer has acknowledged yet, so a lost frame costs nothing, and a replica that lacks an
+input predicts it and rolls back when it arrives. The same inputs are committed to the log, which
+seals them; nobody leads and nobody waits. `createOrderedLane` remains for protocols that need
+every packet in order.
 
 ## The page presence
 

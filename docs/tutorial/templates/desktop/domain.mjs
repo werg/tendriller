@@ -1,6 +1,8 @@
 import { planBuild, buildPackage, publicationPlan } from '@tendriller/kit/helpers/build-plan';
 import { stepValidation } from './step-program.mjs';
 import { catalog } from './gui-catalog.mjs';
+import { simulations } from './simulation-catalog.mjs';
+import { ledgerProfile, simulationLedger } from '@tendriller/kit/helpers/simulation-runtime';
 import { pinApplicationInterface } from '@tendriller/kit/helpers/pinned-interface';
 import { defineApplication, defineCommand, defineQuery } from '@chronolog/peer-session/browser';
 
@@ -20,6 +22,8 @@ const planBuild = (${planBuild.toString()});
 const buildPackage = (${buildPackage.toString()});
 ${stepValidation}
 const profiles = ${JSON.stringify(Object.fromEntries(catalog.map(app=>[app.id,app.seats||0])))};
+// Shared real-time simulations: the freeze rule, tape, snapshots and forks (one definition with the runtime)
+const simLedger = (${simulationLedger.toString()})(${JSON.stringify(Object.fromEntries(simulations.map(s=>[s.id,ledgerProfile(s)])))}, text => sha256(text));
 const WM_FORMAT = 'chronolog-wm/v4';
 const MAX_WINDOWS = 16;
 const MAX_WINDOWS_PER_USER = 10;
@@ -170,24 +174,22 @@ const implementation = {
     }
 
     if (input.action === 'setSeat') {
+      // A seat is free, or its holder committed nothing for a while; the owner may free any seat
       const w = cur.windows[input.id];
-      const slot = input.slot;
-      if (!w?.seats || !Number.isInteger(slot) || slot<0 || slot>=w.seats.length ||
-          typeof input.client !== 'string' || !ID_RE.test(input.client) || typeof input.join!=='boolean')
-        return {ok:false,code:'wm:invalid_seat'};
-      if (w.epoch !== input.epoch) return {ok:false,code:'wm:seat_changed'};
-      const seats = w.seats.slice();
-      const occupied = seats[slot];
-      if (input.join) {
-        if (occupied && occupied.author !== tx.author) return {ok:false,code:'wm:seat_taken'};
-        if (seats.some((s,i)=>i!==slot && s?.author===tx.author)) return {ok:false,code:'wm:already_seated'};
-        seats[slot] = {author:tx.author,client:input.client};
-      } else {
-        if (!occupied || (occupied.author!==tx.author && w.owner!==who && !admin))
-          return {ok:false,code:'wm:seat_owner'};
-        seats[slot] = null;
-      }
-      cur.windows[w.id] = {...w,seats,epoch:w.epoch+1,updatedAtMs:at};
+      const r = simLedger.seat(w, input, tx.author, Boolean(w) && (w.owner === who || admin));
+      if (!r.ok) return r;
+      cur.windows[w.id] = {...r.w,updatedAtMs:at};
+      return {ok:true,state:cur};
+    }
+    if (input.action === 'simInput' || input.action === 'simTape' || input.action === 'simSnapshot') {
+      // A seat's inputs for one segment, a compacted tape, or a final-state snapshot
+      const w = cur.windows[input.id];
+      if (!w?.sim) return {ok:false,code:'wm:sim_missing'};
+      const r = input.action === 'simInput' ? simLedger.input(w, input, tx.author)
+        : input.action === 'simTape' ? simLedger.tape(w, input, tx.author)
+        : simLedger.snapshot(w, input, tx.author, at);
+      if (!r.ok) return r;
+      cur.windows[w.id] = {...r.w,updatedAtMs:at};
       return {ok:true,state:cur};
     }
 
@@ -210,8 +212,7 @@ const implementation = {
     if (input.action === 'saveGui') {
       const w = cur.windows[input.id];
       if (!w || w.kind !== 'gui' || w.build !== input.build) return {ok:false,code:'wm:gui_missing'};
-      if (w.seats && (input.epoch!==w.epoch || w.seats[0]?.author!==tx.author || w.seats[0]?.client!==input.client))
-        return {ok:false,code:'wm:stale_clock'};
+      if (w.sim) return {ok:false,code:'wm:sim_window'};
       if(w.pkg) return {ok:false,code:'wm:derived_only'};
       const head = w.points.at(-1)?.id ?? null;
       if (head !== input.base) return {ok:false,code:'wm:gui_stale'};
@@ -250,10 +251,20 @@ const implementation = {
         }
         const slots = profiles[input.appName];
         if (slots) {
+          // A simulation starts fresh, or takes over another match at a sealed tick
+          let origin = null;
+          if (input.source) {
+            const src = cur.windows[input.source.id];
+            if (!src?.sim || src.build!==input.build || src.appName!==input.appName) return {ok:false,code:'wm:gui_missing'};
+            const r = simLedger.fork(src, input.source.tick);
+            if (!r.ok) return r;
+            origin = r.origin;
+          }
           gui.seats = Array(slots).fill(null);
           gui.epoch = 0;
-        }
-        if (input.source) {
+          gui.sim = simLedger.open(input.appName, origin);
+          if (!gui.sim) return {ok:false,code:'wm:gui_invalid'};
+        } else if (input.source) {
           const src = cur.windows[input.source.id];
           const origin = src?.points?.find(p=>p.id===input.source.point);
           if (!origin || src.build!==input.build || src.appName!==input.appName) return {ok:false,code:'wm:gui_missing'};
@@ -347,6 +358,9 @@ export const definition = defineApplication({
     registerApp: defineCommand({ description: 'Register a pre-compiled proc-tree Wasm app descriptor (admin only).', input: anyObj, topic: 'wm', command: 'registerApp' }),
     openWindow: defineCommand({ description: 'Open a shared multiplayer window in the workspace.', input: anyObj, topic: 'wm', command: 'openWindow' }),
     setSeat: defineCommand({ description: 'Claim or release a control slot at the expected session epoch.', input: anyObj, topic: 'wm', command: 'setSeat' }),
+    simInput: defineCommand({ description: 'Commit one seat\'s inputs for one segment of a shared simulation.', input: anyObj, topic: 'wm', command: 'simInput' }),
+    simTape: defineCommand({ description: 'Move sealed simulation segments into a content-addressed tape file.', input: anyObj, topic: 'wm', command: 'simTape' }),
+    simSnapshot: defineCommand({ description: 'Record a final-state simulation snapshot staged as content-addressed chunks.', input: anyObj, topic: 'wm', command: 'simSnapshot' }),
     commitStep: defineCommand({description:'Advance a window from the current signed derivation.',input:anyObj,topic:'wm',command:'commitStep'}),
     saveGui: defineCommand({ description: 'Append a shared application checkpoint at the expected parent.', input: anyObj, topic: 'wm', command: 'saveGui' }),
     closeWindow: defineCommand({ description: 'Close a shared window.', input: anyObj, topic: 'wm', command: 'closeWindow' }),

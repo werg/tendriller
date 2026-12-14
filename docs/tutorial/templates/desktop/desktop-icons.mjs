@@ -27,7 +27,7 @@ const ICONS = {
 const NAMES = { 'life-sim': 'Game of Life', pi: 'Pi Agent' };
 
 const BY_APP = {
-  'life-sim': 'life', pi: 'pi', fifteen: 'fifteen', nethack: 'dungeon', freedoom: 'target',
+  'life-sim': 'life', pi: 'pi', fifteen: 'fifteen', nethack: 'dungeon', freedoom: 'target', life: 'life',
   excalidraw: 'whiteboard', chess: 'chess', puzzles: 'puzzle',
 };
 const BY_KIND = {

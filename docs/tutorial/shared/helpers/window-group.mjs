@@ -133,7 +133,7 @@ export function joinWindowGroup(session, { id } = {}) {
 
 /**
  * An ordered, reliable lane over a group's disposable signals, for a protocol that must not miss a
- * step (the desktop's co-op lockstep). Each sender numbers its packets and resends them until every
+ * step. Each sender numbers its packets and resends them until every
  * device it has heard on the lane acknowledges them; a receiver delivers each sender's packets once
  * and in order, starting from the oldest one the sender still holds when they first meet.
  * Packets go out in batches, one signed frame every `flushMs` at most, so a 35 Hz protocol does not

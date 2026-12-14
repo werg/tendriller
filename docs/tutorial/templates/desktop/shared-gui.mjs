@@ -243,21 +243,18 @@ export function sharedGui({
       if (!app) return ensureApp();
       if (app.runtime === 'fixed') {
         if (!simulation) {
-          const fork = (r, i) =>
-            launch(app, null, { id: r.id, point: r.entries[i].id }).catch((e) =>
-              status({ phase: 'conflict', text: e.message })
-            );
+          // Take over: a new shared window continues the match from a sealed tick
+          const fork = tick => launch(app, null, { id: latest.id, tick });
+          setFork(null);
           simulation = mountSimulation(body, {
             app,
             win: latest,
+            os,
             session,
             tabId,
             canWrite,
             setSeat,
-            saves,
-            record,
             fork,
-            setFork,
           });
           controller = simulation;
         } else simulation.update(latest);
