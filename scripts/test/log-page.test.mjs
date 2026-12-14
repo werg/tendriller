@@ -10,6 +10,7 @@ import { deviceSubjectOf, domainLabel } from '@chronolog/peer-session';
 import { accountRoleOf, grantsTo, registersOf } from '../../session/log-grants.mjs';
 import { PAGE_HOST_SETTLEMENT, bindPageTopics, pageDerive, pageLogDomains, pageRunOptions, pageSettlement, sameStringMap, watchAccountRoles } from '../../session/log-page.mjs';
 import { admissionExtensions, groupExtensions } from '../../session/log-admission.mjs';
+import { branchExtensions } from '../../session/publication.mjs';
 import { keyFingerprint, normalizeSelector } from '../../session/log-groups.mjs';
 import { retireInviteKeyrings } from '../../session/log-invite-keyring.mjs';
 import { BASE, imports, openLogPage, pageHost, topics, handKeys } from './helpers/log-page-host.mjs';
@@ -319,6 +320,17 @@ test('an agent prepares the page log before anyone claims it, and gives the clai
   await owner.app.sync();
   assert.ok(owner.app.isAdministrator(), 'the claiming account is the owner');
   assert.deepEqual(owner.app.topic('notes').map(n => n.text), ['prepared by the agent']);
+  // Given away, the agent administers the page (host:manage) without owning it: it sets who reads
+  // a branch (the log asks `bind`), and only the owner routes participants (`admin`)
+  await agent.app.sync();
+  assert.equal(agent.app.can('admin'), false, 'the owner governs');
+  assert.equal(agent.app.can('administrator'), true, 'the agent administers');
+  const agentBranches = branchExtensions(agent.app).methods;
+  await agentBranches['branches.setPolicy']('supervisor', { read: { mode: 'restricted', accounts: ['acct:claimer'], hidden: true } });
+  await assert.rejects(agentBranches['branches.route']('default', 'supervisor'), { code: 'branch_admin_required' });
+  await owner.app.sync();
+  assert.equal(owner.app.branchPolicies().supervisor?.read?.hidden, true);
+  await branchExtensions(owner.app).methods['branches.route']('default', 'supervisor');
   stopRoles();
   // Withdrawing the grant of the agent that created the log never keeps the owner's page from
   // opening (only the creator may remove the creator)
