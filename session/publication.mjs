@@ -180,8 +180,12 @@ export function logReleaseHistory(app, branch = 'main') {
   return out;
 }
 
+// What the log asks of each branch fact (Chronolog's datalog authority): a read policy needs `bind`,
+// which a page administrator holds (`administrator`: admins and up); a route needs `admin`, the
+// owner's governing action. Checked here first so the refusal names the page's words.
 async function submitBranchFacts(app, assertions) {
-  if (!app.can('admin')) throw branchFailure('branch_admin_required', 'Only a page administrator sets who reads a branch or where participants land.');
+  if (assertions.some(a => a.relation === 'route') && !app.can('admin')) throw branchFailure('branch_admin_required', 'Only the page\'s owner sets where participants land.');
+  if (!app.can('bind')) throw branchFailure('branch_admin_required', 'Only a page administrator sets who reads a branch.');
   const res = await app.session.submitAuthority(assertions);
   if (!res.ok) throw branchFailure(res.code ?? 'branch_rejected', `${res.code}: ${res.reason ?? ''}`);
   return res;
