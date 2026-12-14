@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { MemoryBytesStore, createLogIdentity, createBuiltinRuntime } from '@chronolog/peer-session/log-service';
 import { keyFingerprint as chronologKeyFingerprint } from '@chronolog/peer-session';
-import { bindPageTopics, pageDerive, pageLogDomains, sameStringMap, watchAccountRoles } from '../../session/log-page.mjs';
+import { bindPageTopics, followNotaryFinality, pageDerive, pageLogDomains, sameStringMap, watchAccountRoles } from '../../session/log-page.mjs';
 import { admissionExtensions, groupExtensions } from '../../session/log-admission.mjs';
 import { keyFingerprint, normalizeSelector } from '../../session/log-groups.mjs';
 import { retireInviteKeyrings } from '../../session/log-invite-keyring.mjs';
@@ -497,9 +497,11 @@ test('another device\'s write settles in this device\'s history once the waterma
   const builtins = createBuiltinRuntime();
   // A lag long enough to look at the history before the watermark passes the write
   const options = { base: BASE, imports, topics, builtins, syncIntervalMs: 0, watermarkLagMs: 1_500 };
-  const first = await openLogPage({ ...options, store: new MemoryBytesStore(), fetch: host.fetchAs('acct:owner') });
+  const requests = [];
+  const counted = (fetch, who) => (input, init) => { requests.push(`${who} ${init?.method ?? 'GET'} ${String(input?.url ?? input)}`); return fetch(input, init); };
+  const first = await openLogPage({ ...options, store: new MemoryBytesStore(), fetch: counted(host.fetchAs('acct:owner'), 'writer') });
   await (await first.app.write('notes', 'add', { command: 'add', arguments: { text: 'before' } })).finalized();
-  const second = await openLogPage({ ...options, store: new MemoryBytesStore(), fetch: host.fetchAs('acct:owner') });
+  const second = await openLogPage({ ...options, store: new MemoryBytesStore(), fetch: counted(host.fetchAs('acct:owner'), 'reader') });
   // The page key reaches the second device once its join settles
   for (const until = Date.now() + 10_000; Date.now() < until && second.app.history({ topics: ['notes'] }).commands.length === 0;) {
     await first.app.sync();
@@ -525,5 +527,60 @@ test('another device\'s write settles in this device\'s history once the waterma
   assert.equal(second.app.history({ topics: ['notes'] }).commands.length, before + 1);
   const settled = second.app.session.watermarkOf(second.app.genesis.domains[0].domain);
   assert.ok(settled.throughMs >= settled.lastReceivedAtMs);
+  // Settled, both devices go idle: no request to the host, from the writer or the reader
+  await new Promise(r => setTimeout(r, 3_000));
+  const quiet = requests.length;
+  await new Promise(r => setTimeout(r, 4_000));
+  assert.deepEqual(requests.slice(quiet), []);
   for (const s of [first, second]) await s.app.close();
+});
+
+/** A stand-in app for `followNotaryFinality`: one domain's notary mark, and a sync that moves it as `pull` says. */
+function finalityApp({ lag, pull }) {
+  const listeners = new Set();
+  let mark = { lastReceivedAtMs: 0, throughMs: 0 };
+  const app = {
+    syncs: 0,
+    genesis: { watermarkLagMs: lag, domains: [{ domain: 'app' }] },
+    status: { phase: 'ready' },
+    session: { watermarkOf: domain => (domain === 'app' ? mark : undefined), serviceNowMs: () => Date.now() },
+    onChange: fn => { listeners.add(fn); return () => listeners.delete(fn); },
+    onStatus: () => () => {},
+    async sync() { app.syncs += 1; mark = pull(mark); for (const fn of listeners) fn(); },
+    receive(atMs) { mark = { ...mark, lastReceivedAtMs: atMs }; for (const fn of listeners) fn(); },
+  };
+  return app;
+}
+
+test('the notary finality follower pulls once a write is due, then makes no request while idle, whether the watermark passed it or not', { timeout: 30_000 }, async () => {
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+  const lag = 40, marginMs = 20;
+  // The watermark passes the write at the due pull: one pull, then nothing
+  const passes = finalityApp({ lag, pull: m => ({ ...m, throughMs: Date.now() - lag }) });
+  const stopPasses = followNotaryFinality(passes, { marginMs });
+  passes.receive(Date.now());
+  await wait(1_500);
+  assert.equal(passes.syncs, 1);
+  stopPasses();
+  // A pull that does not move the mark (a domain this device cannot decrypt, a refused pull): one pull, then nothing
+  const stuck = finalityApp({ lag, pull: m => m });
+  const stopStuck = followNotaryFinality(stuck, { marginMs });
+  stuck.receive(Date.now());
+  await wait(1_500);
+  assert.equal(stuck.syncs, 1);
+  // A fact received since is due again, once
+  stuck.receive(Date.now());
+  await wait(1_000);
+  assert.equal(stuck.syncs, 2);
+  stopStuck();
+  // A watermark that moves but stays behind (another clock): a few pulls back off, then nothing
+  const behind = finalityApp({ lag, pull: m => ({ ...m, throughMs: Math.min(m.lastReceivedAtMs - 1, m.throughMs + 1) }) });
+  const stopBehind = followNotaryFinality(behind, { marginMs });
+  behind.receive(Date.now());
+  await wait(3_000);
+  const pulled = behind.syncs;
+  assert.ok(pulled >= 2 && pulled <= 4, `bounded retries, got ${pulled}`);
+  await wait(2_000);
+  assert.equal(behind.syncs, pulled);
+  stopBehind();
 });
