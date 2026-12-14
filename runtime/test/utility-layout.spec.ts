@@ -49,10 +49,69 @@ async function fixture(page: Page) {
       } },
     };
     w.mount = () => w.disposeUtility = w.Layout.mountUtility(w.api);
+    // The page's one conversation: an in-memory agent pipe the chat reads and writes like a page log
+    w.installPipe = ({ title, sink }: { title?: string; sink?: unknown[] } = {}) => {
+      const self = 'e'.repeat(64);
+      const keys: Record<string, string> = { atlas: 'a'.repeat(64), scout: 'b'.repeat(64) };
+      let messages: any[] = [];
+      const waiters = new Set<() => void>();
+      const changed = () => { for (const wake of [...waiters]) wake(); };
+      const op = (operationId: string) => ({ operationId, materialized: async () => ({ outcome: 'accepted' }) });
+      const stored = new Set<string>();
+      const backend = {
+        identity: { publicKey: self },
+        genesis: { privateLog: true },
+        status: { phase: 'ready', keyState: 'ready', canAuthor: true, canAuthorData: true, connectedPeers: 1 },
+        onStatus: () => () => {},
+        describe: () => ({ commands: ['agentMessage', 'agentReceipt', 'agentReaction', 'agentDecide', 'agentRoom'], queries: ['agentFeed'] }),
+        async query() { return { value: { messages, activity: [], receipts: {}, controls: {} } }; },
+        async command(name: string, input: any, { operationId }: { operationId: string }) {
+          if (name === 'agentMessage') {
+            sink?.push(JSON.parse(JSON.stringify(input)));
+            stored.add(operationId);
+            messages = [...messages, { author: self, operationId, channel: 'chat', to: input.to ?? [], text: input.text, atMs: Date.now(), ...(input.room ? { room: input.room } : {}), ...(input.inReplyTo ? { inReplyTo: input.inReplyTo } : {}) }];
+            setTimeout(changed, 0);
+          }
+          return op(operationId);
+        },
+        operations: { retry: async (id: string) => stored.has(id) ? op(id) : null },
+        async *changes({ signal }: { signal?: AbortSignal } = {}) {
+          while (!signal?.aborted) {
+            await new Promise<void>(resolve => { const wake = () => { waiters.delete(wake); resolve(); }; waiters.add(wake); signal?.addEventListener('abort', wake, { once: true }); });
+            if (signal?.aborted) return;
+            yield { kind: 'change' };
+          }
+        },
+      };
+      // Show a conversation given as chat rows: my rows are mine, an agent's are signed by its key
+      w.pipe = {
+        show(rows: any[]) {
+          messages = rows.map((row, i) => ({
+            author: row.isSelf ? self : row.role === 'agent' ? keys[row.senderHandle] ?? 'c'.repeat(64) : 'd'.repeat(64),
+            operationId: row.id, channel: 'chat', to: [], text: row.text, atMs: 1_700_000_000_000 + i * 60_000,
+            ...(row.replyTo ? { inReplyTo: { author: rows.find(r => r.id === row.replyTo)?.isSelf ? self : 'a'.repeat(64), operationId: row.replyTo } } : {}),
+          }));
+          changed();
+        },
+      };
+      w.api.application = { available: true, backend };
+      w.disposeUtility?.();
+      w.mount();
+      if (title) w.chatStore.api.configure({ title });
+    };
     w.mount();
     w.tabs = [];
     document.querySelectorAll('#tabs button').forEach(button => button.addEventListener('click', () => w.tabs.push(button.textContent)));
   });
+}
+
+/** The page's agents, so the conversation knows @atlas's key as an agent's. */
+async function routeRoster(page: Page) {
+  await page.route('https://layout.test/_tendril/agents', route => route.fulfill({ json: {
+    primary_agent_id: 'ag_atlas', can_manage: true, viewer: { role: 'owner', handle: 'alex' },
+    people: [{ id: 'acc_alex', handle: 'alex', role: 'owner', is_self: true }],
+    agents: [{ id: 'ag_atlas', handle: 'atlas', bio: 'Planner', public_key: 'a'.repeat(64), kind: 'workspace', is_primary: true, granted_at: 1 }],
+  } }));
 }
 
 async function geometry(page: Page) {
@@ -274,18 +333,16 @@ test('Talk button glows on incoming messages, opens modal chat with agent & user
   await page.evaluate(() => {
     const w = window as any;
     w.sent = [];
-    w.chatStore.api.register({
-      title: 'Workspace chat',
-      onSend(input: unknown) { w.sent.push(input); },
-    });
-    w.chatStore.api.setPeople([
-      { id: 'acc_alex', handle: 'alex', role: 'owner', is_self: true },
-      { id: 'acc_sam', handle: 'sam', role: 'guest', is_self: false },
-    ]);
-    w.chatStore.api.setMessages([
+    w.installPipe({ title: 'Workspace chat', sink: w.sent });
+    w.pipe.show([
       { id: 'm1', role: 'user', senderHandle: 'alex', senderRole: 'owner', isSelf: true, text: 'Hello @atlas' },
     ]);
-    w.chatStore.api.setMessages([
+  });
+  // The first conversation the chat reads is history; what arrives after it is new
+  await page.waitForFunction(() => (window as any).chatStore.api.snapshot().messages.length === 1);
+  await page.evaluate(() => {
+    const w = window as any;
+    w.pipe.show([
       { id: 'm1', role: 'user', senderHandle: 'alex', senderRole: 'owner', isSelf: true, text: 'Hello @atlas' },
       { id: 'm2', role: 'agent', senderHandle: 'atlas', isPrimary: true, text: 'Hi @alex, ready to help!' },
     ]);
@@ -313,7 +370,7 @@ test('Talk button glows on incoming messages, opens modal chat with agent & user
   await input.fill('@scout check this');
   await input.press('Enter');
   expect(await page.evaluate(() => (window as any).sent)).toEqual([
-    expect.objectContaining({ text: '@scout check this', via: 'text' }),
+    expect.objectContaining({ text: '@scout check this' }),
   ]);
 
   // Quick config drawer exposes handle, voice, and wake word settings
@@ -360,7 +417,7 @@ test('desktop chat icon hover-expands to reveal mic without shifting, supporting
     const w = window as any;
     w.voiceSent = [];
     w.api.assetUrl = () => 'https://layout.test/voice-fixture.mjs';
-    w.chatStore.api.register({ title: 'Dark chat', onSend(input: unknown) { w.voiceSent.push(input); } });
+    w.installPipe({ title: 'Dark chat', sink: w.voiceSent });
   });
   const talkBtn = page.getByRole('button', { name: 'Talk to assistant', exact: true });
   const voiceBtn = page.getByRole('button', { name: 'Voice input', exact: true });
@@ -395,7 +452,7 @@ test('desktop chat icon hover-expands to reveal mic without shifting, supporting
   await page.screenshot({ path: testInfo.outputPath('hold-to-talk-dark.png') });
   await page.mouse.up();
   await expect.poll(() => page.evaluate(() => (window as any).voiceSent)).toEqual([
-    expect.objectContaining({ text: 'Check the greenhouse sensors', via: 'voice' }),
+    expect.objectContaining({ text: 'Check the greenhouse sensors' }),
   ]);
 
   // 2) Quick tap/click on the mic button -> tap-to-toggle recording
@@ -462,11 +519,12 @@ test('toggling spoken replies in chat modal speaks new agent messages and suppor
       };
     }`,
   }));
+  await routeRoster(page);
   await page.evaluate(() => {
     const w = window as any;
     w.api.assetUrl = () => 'https://layout.test/voice-speak-fixture.mjs';
-    w.chatStore.api.register({ title: 'Voice chat', onSend() {} });
-    w.chatStore.api.setMessages([
+    w.installPipe({ title: 'Voice chat' });
+    w.pipe.show([
       { id: 'm1', role: 'agent', senderHandle: 'atlas', text: 'Earlier message before speaker enabled.' },
     ]);
   });
@@ -482,7 +540,7 @@ test('toggling spoken replies in chat modal speaks new agent messages and suppor
   // New arriving agent reply IS spoken aloud automatically
   await page.evaluate(() => {
     const w = window as any;
-    w.chatStore.api.setMessages([
+    w.pipe.show([
       { id: 'm1', role: 'agent', senderHandle: 'atlas', text: 'Earlier message before speaker enabled.' },
       { id: 'm2', role: 'agent', senderHandle: 'atlas', text: 'Greenhouse temperature is 22 degrees.' },
     ]);
@@ -503,7 +561,7 @@ test('toggling spoken replies in chat modal speaks new agent messages and suppor
   await expect(speakerBtn).toHaveAttribute('aria-pressed', 'false');
   await page.evaluate(() => {
     const w = window as any;
-    w.chatStore.api.setMessages([
+    w.pipe.show([
       { id: 'm1', role: 'agent', senderHandle: 'atlas', text: 'Earlier message before speaker enabled.' },
       { id: 'm2', role: 'agent', senderHandle: 'atlas', text: 'Greenhouse temperature is 22 degrees.' },
       { id: 'm3', role: 'agent', senderHandle: 'atlas', text: 'Should stay silent.' },
@@ -592,7 +650,7 @@ test('tapping outside closes Page options and chat composer merges Stop+Send vs 
     const w = window as any;
     w.sentMsgs = [];
     w.api.assetUrl = () => 'https://layout.test/voice-composer-fixture.mjs';
-    w.chatStore.api.register({ title: 'Clean chat', onSend(input: unknown) { w.sentMsgs.push(input); } });
+    w.installPipe({ title: 'Clean chat', sink: w.sentMsgs });
   });
 
   // 1) Tapping anywhere else on the page closes the Page options popover
@@ -623,7 +681,7 @@ test('tapping outside closes Page options and chat composer merges Stop+Send vs 
   await page.screenshot({ path: testInfo.outputPath('chat-composer-voice-send.png') });
   await stopAndSend.click();
   await expect.poll(() => page.evaluate(() => (window as any).sentMsgs)).toEqual([
-    expect.objectContaining({ text: 'Water the tomatoes', via: 'voice' }),
+    expect.objectContaining({ text: 'Water the tomatoes' }),
   ]);
 
   // 4) Switching to "Review in box" mode shows "Done" button and puts transcript into textarea
@@ -647,8 +705,8 @@ test('mobile full-screen chat tracks visualViewport when soft keyboard opens wit
     await fixture(page);
     await page.evaluate(() => {
       const w = window as any;
-      w.chatStore.api.register({ title: 'Mobile chat', onSend() {} });
-      w.chatStore.api.setMessages([
+      w.installPipe({ title: 'Mobile chat' });
+      w.pipe.show([
         { id: 'm1', role: 'user', senderHandle: 'alex', isSelf: true, text: 'First check-in' },
         { id: 'm2', role: 'agent', senderHandle: 'atlas', isPrimary: true, text: 'Everything looks steady.' },
         { id: 'm3', role: 'user', senderHandle: 'alex', isSelf: true, text: 'How is the soil moisture?' },
@@ -789,10 +847,10 @@ test('failed voice send on ENDPOINT_CLOSED preserves transcript without overwrit
   await expect.poll(() => page.evaluate(() => (window as any).submitted.length)).toBe(2);
   const [firstOpId, secondOpId] = await page.evaluate(() => (window as any).submitted.map((r: any) => r.operationId));
   expect(secondOpId).toBe(firstOpId);
-  await expect(dialog).toContainText('Saved locally');
+  await expect(dialog).toContainText('Saved here');
 });
 
-test('voice review remains a draft after admission arrives, and provider registration refreshes existing controls', async ({ page }) => {
+test('voice review remains a draft after admission arrives, and a page notice gates the composer without losing it', async ({ page }) => {
   await page.setViewportSize({ width: 900, height: 700 });
   await fixture(page);
   await page.route('https://layout.test/voice-review-race.mjs', route => route.fulfill({
@@ -854,15 +912,20 @@ test('voice review remains a draft after admission arrives, and provider registr
   await page.evaluate(() => (window as any).setLocked(true));
   await expect(send).toBeDisabled();
   await expect(dialog.getByText('Waiting for the page key.', { exact: false })).toBeVisible();
-  await page.evaluate(() => {
-    const w = window as any;
-    w.removeProvider = w.chatStore.api.register({ onSend() { w.voiceSends++; } });
-  });
+  await page.evaluate(() => (window as any).setLocked(false));
   await expect(send).toBeEnabled();
   await expect(dialog.getByText('Waiting for the page key.', { exact: false })).toBeHidden();
   await expect(box).toHaveValue('Review this transcript first');
-  await page.evaluate(() => (window as any).removeProvider());
+  // A page notice that disables the composer keeps the draft, and undoing it re-enables Send
+  await page.evaluate(() => {
+    const w = window as any;
+    w.undoNotice = w.chatStore.api.configure({ notice: { message: 'The room is paused.', disableComposer: true } });
+  });
   await expect(send).toBeDisabled();
+  await expect(box).toHaveValue('Review this transcript first');
+  await page.evaluate(() => (window as any).undoNotice());
+  await expect(send).toBeEnabled();
+  expect(await page.evaluate(() => (window as any).voiceSends)).toBe(0);
 });
 
 test('the page options bar drags to any corner, snaps there, remembers it and still opens on a tap', async ({ page }, testInfo) => {
@@ -1140,11 +1203,12 @@ test('single talk voice input can upgrade in 1 tap to talk-back and model wakewo
       };
     }`,
   }));
+  await routeRoster(page);
   await page.evaluate(() => {
     const w = window as any;
     w.sent = [];
     w.api.assetUrl = () => 'https://layout.test/voice-upgrade-fixture.mjs';
-    w.chatStore.api.register({ title: 'Hands-free chat', onSend(input: unknown) { w.sent.push(input); } });
+    w.installPipe({ title: 'Hands-free chat', sink: w.sent });
   });
 
   // 1) Start a single talk inside the chat modal, then upgrade in the same go while recording
@@ -1165,7 +1229,7 @@ test('single talk voice input can upgrade in 1 tap to talk-back and model wakewo
 
   // Agent replies -> spoken aloud -> automatically re-arms model wake word after playback completes
   await page.evaluate(() => {
-    (window as any).chatStore.api.setMessages([
+    (window as any).pipe.show([
       { id: 'u1', role: 'user', text: 'Check the greenhouse sensors' },
       { id: 'a1', role: 'agent', senderHandle: 'atlas', text: 'Humidity is 62 percent.' },
     ]);
@@ -1592,4 +1656,31 @@ test('Agents & MCP modal supports Publisher only role toggle for owners and Fork
   await expect(forkBtn).toBeVisible();
   await forkBtn.click();
   expect(await page.evaluate(() => (window as any).__forkClicked)).toBe(1);
+});
+
+test('a page hands the next message a card context: the chip shows, the message carries it once, and it clears', async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 700 });
+  await fixture(page);
+  await routeRoster(page);
+  await page.evaluate(() => {
+    const w = window as any;
+    w.sent = [];
+    w.installPipe({ sink: w.sent });
+    w.chatStore.api.configure({ context: { label: 'Server CPU (92%)', data: { cpu: 0.92 } } });
+  });
+  await page.getByRole('button', { name: 'Talk to assistant', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Assistant' });
+  await expect(dialog.getByText('About: Server CPU (92%)', { exact: true })).toBeVisible();
+  const input = dialog.getByRole('textbox', { name: 'Message', exact: true });
+  await input.fill('Why is this high?');
+  await input.press('Enter');
+  await expect.poll(() => page.evaluate(() => (window as any).sent.length)).toBe(1);
+  const [sent] = await page.evaluate(() => (window as any).sent);
+  expect(sent.text).toBe('Why is this high?');
+  expect(JSON.parse(sent.data)).toEqual({ context: { label: 'Server CPU (92%)', data: { cpu: 0.92 } } });
+  await expect(dialog.getByText('About: Server CPU (92%)', { exact: true })).toBeHidden();
+  await input.fill('And now?');
+  await input.press('Enter');
+  await expect.poll(() => page.evaluate(() => (window as any).sent.length)).toBe(2);
+  expect(await page.evaluate(() => (window as any).sent[1].data)).toBeUndefined();
 });

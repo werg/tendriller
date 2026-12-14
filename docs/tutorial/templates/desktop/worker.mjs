@@ -1,6 +1,8 @@
 import { grantStep, auditStep, stepExperiments } from './step-grants.mjs';
 import { servePageWorker } from '@tendriller/kit/helpers/page-worker';
-import { casRef, putBlobDag, putPackageDag } from '@chronolog/peer-session/kernel';
+import { SEQUENCE_VERIFIER_SHA256, casRef, putBlobDag, putPackageDag } from '@chronolog/peer-session/kernel';
+import { zkVerifierLoader } from '@chronolog/wasm-os/zk-verifier';
+import sequenceVerifierUrl from '@chronolog/wasm-os-tools/sequence-verifier.wasm';
 import { definition, imports, topics } from './domain.mjs';
 import { osSettlement } from '@tendriller/kit/helpers/os-settlement';
 
@@ -15,7 +17,13 @@ servePageWorker({
   localSandbox: true,
   // The desktop binds SQL and machine tools even in rooms that never run them.
   prefetch: false,
-  extensions: ({ app }) => ({
+  // "Check the proof again" needs the process-proof verifier; it is fetched (and its digest
+  // checked) only when a proof is first checked, never when the Desktop opens.
+  processProofs: {
+    loadVerifier: zkVerifierLoader({ url: new URL(sequenceVerifierUrl, self.location.href), sha256: SEQUENCE_VERIFIER_SHA256 }),
+  },
+  extensions: ({ app }) => {
+   return {
     methods: {
       'compute.grant': (bytes) => grantStep(app, bytes),
       'compute.compare': stepExperiments(app),
@@ -62,5 +70,6 @@ servePageWorker({
       'compute.enabled': 'read',
       'os.installWasiTool': 'admin',
     },
-  }),
+   };
+  },
 });

@@ -63,11 +63,6 @@ export function shapeSessionView(raw) {
     events: (raw.events ?? []).map(([op, ts, kind, text, detail, url, author]) => ({ id: String(op), at: Number(ts), kind: String(kind), text: String(text), detail: detail === null ? null : String(detail), url: url === null ? null : String(url), author: String(author), ...(itemMeta.has(`event:${op}`) ? { meta: itemMeta.get(`event:${op}`) } : {}) })),
     charts,
     artifacts: (raw.artifacts ?? []).map(([id, title, kind, url, note, ts]) => ({ id: String(id), title: String(title), kind: String(kind), url: url === null ? null : String(url), note: note === null ? null : String(note), at: Number(ts), ...(itemMeta.has(`artifact:${id}`) ? { meta: itemMeta.get(`artifact:${id}`) } : {}) })),
-    decisions: (raw.decisions ?? []).map(([id, kind, title, detail, options, by, ts, decision, note, decidedBy, decidedTs]) => ({
-      id: String(id), kind: String(kind), title: String(title), detail: detail === null ? null : String(detail), options: JSON.parse(String(options)),
-      requestedBy: String(by), requestedAt: Number(ts), decision: decision === null ? null : String(decision), note: note === null ? null : String(note),
-      decidedBy: decidedBy === null ? null : String(decidedBy), decidedAt: decidedTs === null ? null : Number(decidedTs),
-    })),
     data,
     dataMeta,
   };

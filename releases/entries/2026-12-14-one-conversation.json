@@ -1,0 +1,16 @@
+{
+  "slug": "2026-12-14-one-conversation",
+  "date": "2026-12-14",
+  "category": "breaking",
+  "core_version": "0.3.0-rc.17",
+  "title": "One conversation for people and agents: asks, relays, bring your own agent and Needs you",
+  "summary": "Every page chat (Assistant, Room Chat, session pages, Project Hub asks) is now one conversation on the agent pipe. Asks replace decision tables, members can bring their own agent, and mentions and asks reach people through push and Home.",
+  "body": "Breaking for pages, agents and integrations:\n- Browser: `window.tendril.chat` is configure-only. `register`, `setMessages`, `setGroup`, `setPresence`, `setComposerNotice`, `send`, `react` and `applyProposal` are removed; use `chat.configure({ title, room, relays, saveFile, connectAgent, notice, context })` (returns an undo) and `chat.mount(container, { title, room })`. The runtime reads and writes the page's agent pipe itself.\n- Kit: `@tendriller/kit/ui/chat-session` (`mountConnectedAgentChat`), `helpers/room-chat` (`mountRoomChat`), `helpers/room-events`, `helpers/room-protocol` and `helpers/finality-ux` are removed; the voice module no longer exports `mountAgentChat`. Use `ui/finality` for finality labels, `helpers/room-agents` (`roomAgents().relays()`, `reviewedSharedFile`) for @cloud/@local, and `session/chat-relay.mjs` for relay shapes.\n- Agent pipe: new commands `agentReaction`, `agentDecide` (people only, first answer wins, reaches the asker as a reply) and `agentRoom` (hush/resume agents per room); `agentMessage` carries `ask`, `relay`, `file` and `room`. `agentFeed` returns `rooms` and `controls`.\n- Session and Project Hub: the `decisions` tables and the `requestDecision` / `decide` commands are removed. Ask with `askPeople` (or `createCompanion().ask/approval`, `createProjectHub().decisions.ask/approval`) and read with `askItems(feed)`; Hub host actions awaiting approval resolve from `agentDecide` in the same operation.\n- Bring your own agent: a signed-in member who can write grants one of their account's agents from Agents & MCP; it joins the log as a writer under their name (`granted_by: member:<account>`, roster `sponsor`).\n- Attention: `POST _tendril/attention` (members) and `POST /api/agent/pages/<id>/attention` (agents) send content-free Web Push to the addressed people and list the page under Needs you on Home. `tendril session ask|approval` and `tendril hub review` call it. Apply D1 migrations `0034_account_attention.sql` and `0035_sponsored_agent_grants.sql`.\n- Chat labels: a message stored on this device reads **Saved here** (was \"Saved locally\" / \"Sent\").",
+  "docs_url": "/docs/design/CONVERSATIONS.md",
+  "broadcast": true,
+  "audiences": [
+    "agents",
+    "mcp"
+  ],
+  "expires_after_days": 30
+}

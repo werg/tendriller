@@ -1,6 +1,6 @@
 /**
  * Retina Canvas2D display-list renderer & coalesced semantic input dispatcher
- * for `chronolog-canvas/v1` and `v2` Wasm apps (`canvas-paint`, `life-sim`, etc.).
+ * for `chronolog-canvas/v1` and `v2` Wasm apps.
  */
 
 const PALETTE = ['#f59e0b', '#22d3ee', '#34d399', '#fb7185', '#a78bfa', '#f8fafc'];
@@ -438,34 +438,9 @@ function button(label, handler) {
   return element;
 }
 
-// The bundled Calc Grid v2 guest draws its grid at these logical coordinates
-// and publishes only the selected cell's formula. A supplied layout takes precedence.
-const calcLayout = {x:64,y:48,columns:8,rows:16,cellWidth:110,cellHeight:28};
-const selectedFormula = (frame,cell) => frame?.selected === cell
-  ? frame.selectedExpr ?? '' : frame?.cells?.[cell]?.expr ?? '';
-
-function spreadsheetCell(frame, point) {
-  const { columns = 8, rows = 12, x = 0, y = 0, cellWidth, cellHeight } = frame?.cellGrid ?? (frame?.app === 'calc-grid' ? calcLayout : {});
-  const width = cellWidth ?? ((frame?.width || 640) - x) / columns;
-  const height = cellHeight ?? ((frame?.height || 360) - y) / rows;
-  let col = Math.floor((point.x - x) / width);
-  const row = Math.floor((point.y - y) / height);
-  if (!(col >= 0 && col < columns && row >= 0 && row < rows)) return null;
-  let letters = '';
-  for (col += 1; col > 0; col = Math.floor((col - 1) / 26)) {
-    letters = String.fromCharCode(65 + (col - 1) % 26) + letters;
-  }
-  return letters + (row + 1);
-}
-
-export function createCanvasAppView(container, { appName = 'canvas-paint', onAction, onCursor = null, onDraftOverlay = null, authorLabel = 'peer' } = {}) {
-  const isLife = appName === 'life-sim';
-  const isCalc = appName === 'calc-grid';
-  const isDiagram = appName === 'canvas-diagram';
-  const isChip = appName === 'chip8';
-  let tool = isDiagram ? 'box' : 'pen';
-  let selectedCell = 'A1';
-  let arrowStart = null;
+// Drawing tools: pen, line, rectangle and circle, with undo and clear.
+export function createCanvasAppView(container, { onAction, onCursor = null, onDraftOverlay = null, authorLabel = 'peer' } = {}) {
+  let tool = 'pen';
   let history = [];
   let preview = null;
   let onFork;
@@ -477,8 +452,6 @@ export function createCanvasAppView(container, { appName = 'canvas-paint', onAct
   let ghost = null;
   let pendingOps = [];
   let rafId = null;
-  let playing = false;
-  let playTimer = null;
   const remoteCursors = new Map();
   // One deadline per view. A moving pointer updates its stamp without
   // creating a new timer per packet. An idle view still clears stale ink.
@@ -505,160 +478,39 @@ export function createCanvasAppView(container, { appName = 'canvas-paint', onAct
 
   const metaEl = document.createElement('span');
   metaEl.className = 'canvas-meta';
-  metaEl.textContent = isLife ? 'gen 0' : '0 shapes';
+  metaEl.textContent = '0 shapes';
 
   const send = action => onAction?.(action);
   const actionButton = (label, type) => button(label, () => void send({ type }));
-  const keypad = document.createElement('div');
-  keypad.className = 'canvas-keypad';
-  let cellBadge;
-  let formula;
-  let formulaDirty = false;
-  let calcStatus, exportPath;
-  const heldKeys = new Set();
-  let chipQueue = Promise.resolve();
-  let playStepPending = false;
-  function chipActions(...actions) {
-    const result = chipQueue.then(async () => {
-      for (const action of actions) await send(action);
-    });
-    // Keep later inputs usable after a failed action.
-    chipQueue = result.catch(error => console.error('CHIP-8 action failed', error));
-    return chipQueue;
-  }
 
-  if (isLife || isChip) {
-    const playBtn = button('▶ Play', () => {
-      playing = !playing;
-      playBtn.textContent = playing ? '⏸ Pause' : '▶ Play';
-      clearInterval(playTimer);
-      playTimer = null;
-      if (playing) {
-        playTimer = setInterval(() => {
-          if (preview || playStepPending) return;
-          if (!isChip) {
-            void send({ type: 'step' });
-            return;
-          }
-          playStepPending = true;
-          void chipActions({ type: 'step' }).finally(() => { playStepPending = false; });
-        }, isChip ? 100 : 900);
-      }
-    });
-    playBtn.className = 'primary';
-    bar.appendChild(playBtn);
-    if (isLife) {
-      for (const [label, type] of [['Step', 'step'], ['Step ×10', 'step10'], ['+ Glider', 'glider'], ['+ Pulsar', 'pulsar'], ['Clear', 'clear']]) {
-        const btn = actionButton(label, type);
-        btn.dataset.lifeAction = type;
-        bar.appendChild(btn);
-      }
-    } else {
-      const rom = document.createElement('select');
-      rom.setAttribute('aria-label', 'ROM');
-      for (const name of ['bouncer', 'maze', 'pong']) {
-        const option = document.createElement('option');
-        option.value = name;
-        option.textContent = name;
-        rom.appendChild(option);
-      }
-      rom.onchange = () => void chipActions({ type: 'load_rom', rom: rom.value });
-      bar.append(button('Step', () => void chipActions({ type: 'step' })),
-        button('Reset', () => void chipActions({ type: 'reset' })), rom);
-      keypad.style.cssText = 'display:grid;grid-template-columns:repeat(4, minmax(0, 3rem));gap:.2rem;padding:.3rem;justify-content:center;touch-action:none';
-      keypad.setAttribute('role', 'group');
-      keypad.setAttribute('aria-label', 'CHIP-8 keypad');
-      for (const label of '123C456D789EA0BF') {
-        const key = parseInt(label, 16);
-        const down = () => {
-          if (preview || heldKeys.has(key)) return;
-          heldKeys.add(key);
-          void chipActions({ type: 'key_down', key }, { type: 'step' });
-        };
-        const up = () => {
-          if (!heldKeys.delete(key)) return;
-          void chipActions({ type: 'key_up', key }, { type: 'step' });
-        };
-        const btn = button(label, event => {
-          if (event.detail === 0 && !heldKeys.has(key)) {
-            down();
-            up();
-          }
-        });
-        btn.onpointerdown = event => {
-          if (event.button > 0) return;
-          btn.setPointerCapture?.(event.pointerId);
-          down();
-        };
-        btn.onpointerup = up;
-        btn.onpointercancel = up;
-        btn.onlostpointercapture = up;
-        keypad.appendChild(btn);
-      }
-    }
-    bar.appendChild(metaEl);
-  } else if (isCalc) {
-    cellBadge = document.createElement('span');
-    cellBadge.className = 'canvas-meta';
-    cellBadge.textContent = selectedCell;
-    formula = document.createElement('input');
-    formula.type = 'text';
-    formula.placeholder = 'Formula';
-    formula.setAttribute('aria-label', 'Cell formula');
-    formula.oninput = () => { formulaDirty = true; };
-    const apply = () => {
-      const cell = selectedCell;
-      const expr = formula.value;
-      void Promise.resolve(send({ type: 'set_cell', cell, expr })).then(() => {
-        if (selectedCell === cell && formula.value === expr) formulaDirty = false;
-      });
+  const tools = ['pen', 'line', 'rect', 'circle'];
+  const toolBtns = tools.map(t => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.textContent = t;
+    btn.className = t === tool ? 'on' : '';
+    btn.onclick = () => {
+      tool = t;
+      ghost = null;
+      render();
+      toolBtns.forEach(b => b.classList.toggle('on', b.textContent === t));
     };
-    formula.onkeydown = event => {
-      if (event.key === 'Enter' && !event.isComposing) {
-        event.preventDefault();
-        apply();
-      }
+    return btn;
+  });
+  const swatches = PALETTE.map(c => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `swatch${c === color ? ' on' : ''}`;
+    btn.style.background = c;
+    btn.title = c;
+    btn.onclick = () => {
+      color = c;
+      swatches.forEach(s => s.classList.toggle('on', s === btn));
     };
-    calcStatus = document.createElement('span');
-    calcStatus.setAttribute('role','status');
-    bar.append(cellBadge, formula, button('Apply', apply),
-      button('Export CSV', () => {
-        exportPath = '/mnt/shared/sheet-' + crypto.randomUUID() + '.csv';
-        calcStatus.textContent = 'Export requested · ' + exportPath;
-        void send({type:'export_csv',path:exportPath});
-      }), actionButton('Sample', 'sample'),calcStatus);
-  } else {
-    const tools = isDiagram ? ['box', 'sticky', 'circle', 'arrow'] : ['pen', 'line', 'rect', 'circle'];
-    const toolBtns = tools.map(t => {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.textContent = t;
-      btn.className = t === tool ? 'on' : '';
-      btn.onclick = () => {
-        tool = t;
-        arrowStart = null;
-        ghost = null;
-        render();
-        toolBtns.forEach(b => b.classList.toggle('on', b.textContent === t));
-      };
-      return btn;
-    });
-    const swatches = (isDiagram ? [] : PALETTE).map(c => {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = `swatch${c === color ? ' on' : ''}`;
-      btn.style.background = c;
-      btn.title = c;
-      btn.onclick = () => {
-        color = c;
-        swatches.forEach(s => s.classList.toggle('on', s === btn));
-      };
-      return btn;
-    });
-    bar.append(...toolBtns, ...swatches);
-    if (isDiagram) bar.append(actionButton('Auto Layout', 'auto_layout'), actionButton('Export SVG', 'export_svg'));
-    bar.append(actionButton('Undo', 'undo'), actionButton('Clear', 'clear'), metaEl);
-  }
+    return btn;
+  });
+  bar.append(...toolBtns, ...swatches);
+  bar.append(actionButton('Undo', 'undo'), actionButton('Clear', 'clear'), metaEl);
 
   const canvas = document.createElement('canvas');
   canvas.className = 'canvas-surface';
@@ -688,11 +540,6 @@ export function createCanvasAppView(container, { appName = 'canvas-paint', onAct
       rafId = null;
     }
     const frame = preview ? preview.frame : currentFrame;
-    if (isChip && frame?.width > 0 && frame?.height > 0) {
-      canvas.style.aspectRatio = `${frame.width} / ${frame.height}`;
-      canvas.style.height = 'auto';
-      canvas.style.imageRendering = 'pixelated';
-    }
     const overlays = preview || !pendingOps.length ? null : pendingOps.map(item => item.op);
     drawDisplayList(canvas, frame, preview ? null : ghost, preview ? null : remoteCursors, overlays, preview ? null : remoteDrafts);
   }
@@ -715,9 +562,6 @@ export function createCanvasAppView(container, { appName = 'canvas-paint', onAct
     if (action.type === 'polyline') return { op: 'polyline', points: action.points, color: action.color, width: action.width };
     if (action.type === 'circle') return { op: 'circle', x: action.x, y: action.y, r: action.r ?? 28, color: action.color || '#34d399', label: action.label };
     if (action.type === 'rect') return { op: 'rect', x: action.x, y: action.y, w: action.w, h: action.h, color: action.color };
-    if (action.type === 'arrow') return { op: 'arrow', x1: action.x1, y1: action.y1, x2: action.x2, y2: action.y2, color: '#f59e0b', width: 2 };
-    if (action.type === 'box') return { op: 'roundRect', x: action.x - 52, y: action.y - 24, w: 104, h: 48, r: 8, color: '#22d3ee' };
-    if (action.type === 'sticky') return { op: 'roundRect', x: action.x - 46, y: action.y - 24, w: 92, h: 48, r: 6, color: '#f59e0b' };
     return null;
   }
 
@@ -733,13 +577,11 @@ export function createCanvasAppView(container, { appName = 'canvas-paint', onAct
     liveBtn.disabled = !preview;
     forkBtn.disabled = !preview || !onFork;
     bar.inert = Boolean(preview);
-    keypad.inert = Boolean(preview);
   }
 
   function selectPreview(entry) {
     preview = entry;
     dragStart = null;
-    arrowStart = null;
     freehandPts = [];
     ghost = null;
     onDraftOverlay?.(null);
@@ -756,13 +598,13 @@ export function createCanvasAppView(container, { appName = 'canvas-paint', onAct
     const x = ((event.clientX - rect.left) / rect.width) * w;
     const y = ((event.clientY - rect.top) / rect.height) * h;
     return {
-      x: Math.max(0, Math.min(w, isCalc ? x : Math.round(x))),
-      y: Math.max(0, Math.min(h, isCalc ? y : Math.round(y))),
+      x: Math.max(0, Math.min(w, Math.round(x))),
+      y: Math.max(0, Math.min(h, Math.round(y))),
     };
   };
 
   canvas.addEventListener('pointerdown', event => {
-    if (preview || isChip || event.button > 0) return;
+    if (preview || event.button > 0) return;
     canvas.setPointerCapture?.(event.pointerId);
     dragStart = toCoords(event);
     freehandPts = [[dragStart.x, dragStart.y]];
@@ -773,7 +615,7 @@ export function createCanvasAppView(container, { appName = 'canvas-paint', onAct
     if (preview) return;
     const p = toCoords(event);
     onCursor?.({ x: p.x, y: p.y, color });
-    if (!dragStart || isLife || isCalc || isDiagram) return;
+    if (!dragStart) return;
     if (tool === 'pen') {
       const prev = freehandPts[freehandPts.length - 1];
       if (!prev || Math.hypot(p.x - prev[0], p.y - prev[1]) >= 4) {
@@ -819,33 +661,7 @@ export function createCanvasAppView(container, { appName = 'canvas-paint', onAct
     ghost = null;
     onDraftOverlay?.(null);
     let action;
-    if (isCalc) {
-      const cell = spreadsheetCell(currentFrame, p);
-      if (cell && cell !== selectedCell) {
-        selectedCell = cell;
-        cellBadge.textContent = cell;
-        formulaDirty = false;
-        formula.value = selectedFormula(currentFrame,cell);
-        if (currentFrame?.selected !== undefined) void send({type:'select',cell});
-      }
-      return;
-    }
-    if (isDiagram) {
-      if (tool === 'arrow') {
-        if (!arrowStart) {
-          arrowStart = p;
-          ghost = { type: 'circle', ...p, r: 5 };
-          render();
-          return;
-        }
-        action = { type: 'arrow', x1: arrowStart.x, y1: arrowStart.y, x2: p.x, y2: p.y };
-        arrowStart = null;
-      } else {
-        action = { type: tool, x: p.x, y: p.y };
-      }
-    } else if (isLife) {
-      action = { type: 'toggle', x: p.x, y: p.y };
-    } else if (tool === 'pen') {
+    if (tool === 'pen') {
       action = pts.length >= 2
         ? { type: 'polyline', points: pts, color, width: 3 }
         : { type: 'circle', x: start.x, y: start.y, r: 8, color, label: authorLabel.slice(0, 6) };
@@ -886,9 +702,7 @@ export function createCanvasAppView(container, { appName = 'canvas-paint', onAct
     }
   });
 
-  wrap.append(bar, canvas);
-  if (isChip) wrap.appendChild(keypad);
-  wrap.appendChild(scrubber);
+  wrap.append(bar, canvas, scrubber);
   container.replaceChildren(wrap);
 
   return {
@@ -913,22 +727,11 @@ export function createCanvasAppView(container, { appName = 'canvas-paint', onAct
       }
       currentFrame = frame;
       liveStep = nextStep;
-      if (isCalc) {
-        if (!formulaDirty) {
-          selectedCell = frame?.selected ?? selectedCell;
-          cellBadge.textContent = selectedCell;
-          formula.value = selectedFormula(frame,selectedCell);
-        }
-        calcStatus.textContent = frame?.status || (exportPath ? 'Export requested · '+exportPath : '');
-      }
       render();
       renderScrubber();
       const count = frame?.count ?? 0;
       const step = liveStep;
-      metaEl.textContent = isLife
-        ? `gen ${step} · ${count} alive`
-        : isChip ? `step ${step}`
-        : `${count} shape${count === 1 ? '' : 's'} · step ${step}`;
+      metaEl.textContent = `${count} shape${count === 1 ? '' : 's'} · step ${step}`;
     },
     setHistory(entries, options = {}) {
       history = entries.slice();
@@ -948,10 +751,6 @@ export function createCanvasAppView(container, { appName = 'canvas-paint', onAct
         rafId = null;
       }
       pendingOps = [];
-      clearInterval(playTimer);
-      playTimer = null;
-      for (const key of heldKeys) void chipActions({ type: 'key_up', key }, { type: 'step' });
-      heldKeys.clear();
     },
   };
 }

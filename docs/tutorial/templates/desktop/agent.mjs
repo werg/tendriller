@@ -3,6 +3,28 @@
 // browser runs its own operations.
 import { openNativePage } from '@tendriller/kit/native-page';
 import { osSettlement } from '@tendriller/kit/helpers/os-settlement';
+import { upgradeWasmOsServices, upgradeWasmOsTopic } from '@tendriller/kit/helpers/wasm-os-setup';
 import { definition, imports, topics } from './domain.mjs';
+import { DESKTOP_SANDBOX, DESKTOP_SUDO } from './setup.mjs';
 export { definition, imports, topics };
-export const openPage = context => openNativePage(context, { definition, imports, topics, derive: 'submitters', settlement: osSettlement });
+
+// The owner's device also brings the Desktop's OS to the image this checkout ships, so a page made
+// with an older image gets new commands and jobs; running processes keep their programs. It starts
+// after the page is open and never delays it: when the OS is current it costs one digest of the
+// image's indexes and binds nothing. A failure is reported as an error, which the agent's health
+// shows the owner (the page also keeps showing administrators "Update available").
+export const openPage = async context => {
+  const owner = await openNativePage(context, { definition, imports, topics, derive: 'submitters', settlement: osSettlement });
+  setTimeout(() => {
+    upgradeWasmOsTopic(owner.app, DESKTOP_SANDBOX).then(
+      result => { if (result.upgraded) context.report?.({ state: 'os_upgraded', image: result.image }); },
+      error => context.report?.({ error: { code: 'os_upgrade_failed',
+        message: `The Desktop's OS could not be upgraded to this checkout's image: ${String(error?.message ?? error).slice(0, 300)}` } }))
+      // Mail and the root vote get this checkout's reducer and the Desktop's root-vote rules
+      .then(() => upgradeWasmOsServices(owner.app, { name: DESKTOP_SANDBOX.name, ...DESKTOP_SUDO }))
+      .then(result => { if (result.upgraded.length) context.report?.({ state: 'os_services_upgraded', topics: result.upgraded }); },
+        error => context.report?.({ error: { code: 'os_services_upgrade_failed',
+          message: `The Desktop's mail and root vote could not be upgraded: ${String(error?.message ?? error).slice(0, 300)}` } }));
+  }, 0);
+  return owner;
+};

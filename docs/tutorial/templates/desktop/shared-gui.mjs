@@ -6,9 +6,12 @@ import { mountSimulation } from './simulation-view.mjs';
 import { builtin } from './app-frame.mjs';
 import { record, readPoint, writePoint } from './shared-points.mjs';
 import { mountLocalApp } from './app-timeline.mjs';
+import { frameSeats } from './turn-seats.mjs';
+import { keyName } from './trust-ui.mjs';
 import { appSaves, encode } from './app-saves.mjs';
 import { guiCheckpointFormat, guiRecoveryBasis, reconcileGuiCheckpoint } from '@tendriller/kit/helpers/gui-reconcile';
 import { operation } from '@tendriller/kit/helpers/operation';
+import { rebasePlan } from '@tendriller/kit/helpers/interaction';
 
 // The WM orders edits. Small checkpoints and their parent check are one log
 // operation. Larger immutable data is staged before the head becomes visible.
@@ -26,23 +29,26 @@ export function sharedGui({
   processStorage,
   allowOrdered=()=>false,
   loadApp = builtin,
+  kernelFor = null,
 }) {
   const openings = new Map();
   const reconcilers = new Map();
   const authored = new Set();
   const deviceSaves = appSaves(page);
 
-  async function launch(app, tour, source) {
+  async function launch(app, tour, source, { seed = null, recording = null } = {}) {
     const id = 'gui-' + crypto.randomUUID();
-    openings.set(id, { tour });
+    openings.set(id, { tour, seed });
     try {
       await open({
         kind: 'gui',
         id,
         appName: app.id,
         build: app.build,
-        title: app.title + (source ? ' · fork' : ''),
+        title: app.title + (source ? ' · fork' : recording ? ' · from a recording' : ''),
         ...(source && { source }),
+        // A recording's match taken over (sim-tape.mjs adoptRecording)
+        ...(recording && { recording }),
       });
       return id;
     } catch (error) {
@@ -50,7 +56,8 @@ export function sharedGui({
       throw error;
     }
   }
-  function mount(body, win, status, setFork = () => {}) {
+  function mount(body, win, status, setFork = () => {}, { visible = true, demand = null, link = null } = {}) {
+    let wantCell = null; // a cell link that came before the app mounted
     const lifetime=new AbortController();
     let simulation,
       advancing = false,
@@ -64,7 +71,9 @@ export function sharedGui({
       error,
       hold = false,
       recovery,
-      retryTimer;
+      retryTimer,
+      // Lazy by default: off stage, the window neither replays nor reloads; it catches up when shown.
+      shown = visible;
     let opening = openings.get(win.id);
     openings.delete(win.id);
     // A shared save shows at once; its device copy stays until the save settles, marked with the
@@ -90,7 +99,7 @@ export function sharedGui({
     const saves = {
       async verdict() {}, // Verification is independent on each replica.
       load: (branch, point) => win.pkg ? readStep(session,branch,point) : readPoint(os, win.build, branch, point),
-      async save(branch, bytes, label, parent, route, action, inverse = false) {
+      async save(branch, bytes, label, parent, route, action, inverse = false, { preview = null } = {}) {
         writing = true;
         hold = false;
         status({ phase: 'provisional', text: 'Sharing…' });
@@ -99,7 +108,7 @@ export function sharedGui({
         let held, captured, failure, format;
         const savePoint = (record, payload, title, ancestor, proposal, pointId, packed) => writePoint({
           os, session, win, branch:record, bytes:payload, label:title, parent:ancestor,
-          route, action:proposal, tabId, term, closed:() => closed, id:pointId, packed,
+          route, action:proposal, tabId, term, closed:() => closed, id:pointId, packed, preview,
           onSettled: held ? final => void marked.then(copy => settledHeld(copy, final)) : null,
         });
         // The copy names the shared save once the session folds it, until that save settles
@@ -151,7 +160,14 @@ export function sharedGui({
           const path=intervening(current.entries,parent);
           const ordered=allowOrdered() && path && parent===branch.head &&
             path.every(p=>p.path===route) && latest.build===win.build && latest.epoch===term;
-          const replay=ordered && action.kind==='input' && action.command;
+          // Strict mode replays the input at the head only when the app's
+          // commutation profile says it commutes with every intervening input.
+          // The profile skips holding it for review, never a check: the copy
+          // must still restore and resave, and the WM admits it as any save.
+          const commutes=!ordered && path && parent===branch.head && path.every(p=>p.path===route) &&
+            latest.build===win.build && latest.epoch===term && action.kind==='input' && action.command &&
+            rebasePlan(app?.profile,app?.build,path.map(p=>p.action?.command),action.command).decision==='skip';
+          const replay=(ordered || commutes) && action.kind==='input' && action.command;
           if (!inverse && cause.rejected && cause.code==='wm:gui_stale' && canWrite() && !closed &&
               (format || replay) && base && head?.path===route && head.id!==base.id) {
             try {
@@ -232,24 +248,24 @@ export function sharedGui({
     let waitingForStart, loading = false;
     function sync() {
       if (closed) return;
-      if (!app) return ensureApp();
+      if (!app) return shown ? ensureApp() : undefined;
+      if (!shown && app.runtime !== 'fixed') return;
       if (app.runtime === 'fixed') {
         if (!simulation) {
-          const fork = (r, i) =>
-            launch(app, null, { id: r.id, point: r.entries[i].id }).catch((e) =>
-              status({ phase: 'conflict', text: e.message })
-            );
+          // Take over: a new shared window continues the match from a sealed tick
+          const fork = tick => launch(app, null, { id: latest.id, tick });
+          setFork(null);
           simulation = mountSimulation(body, {
             app,
             win: latest,
+            os,
             session,
             tabId,
             canWrite,
             setSeat,
-            saves,
-            record,
             fork,
-            setFork,
+            adopt: recording => launch(app, null, null, { recording }),
+            visible: shown,
           });
           controller = simulation;
         } else simulation.update(latest);
@@ -268,6 +284,8 @@ export function sharedGui({
         advancing = false;
         if (closed || controller !== replica) return;
         if (ok === null) retrySync();
+        // Not on screen: the point waits until the window is shown (`visibility`, the tab, a scroll)
+        else if (ok === 'later') laterSync();
         else if (ok) {
           applied = head;
           sync();
@@ -277,6 +295,11 @@ export function sharedGui({
     function retrySync() {
       clearTimeout(retryTimer);
       retryTimer = setTimeout(sync,180);
+    }
+    // A slow look while the frame is off screen (scrolled away, background tab): cheap, no remount.
+    function laterSync() {
+      clearTimeout(retryTimer);
+      retryTimer = setTimeout(sync, document.hidden ? 5000 : 1500);
     }
     function restore() {
       if (!app || closed || writing || hold) return;
@@ -291,10 +314,18 @@ export function sharedGui({
         );
       controller = mountLocalApp(
         body,
-        { app, saves, branch, refresh() {}, fork, setFork, shared: true, canWrite, recovery:() => recovery,
-          tour: !head && opening?.tour },
+        { app, saves, branch, refresh() {}, fork, setFork, shared: true, canWrite, recovery:() => recovery, demand, link,
+          tour: !head && opening?.tour, seed: !head && opening?.seed,
+          // White and Black in a turn-based window (Chess): told to the app, claimed by setSeat
+          ...(latest.seats && !latest.sim && {
+            seats: () => frameSeats(latest.seats, session.identity?.publicKey, keyName),
+            takeSeat: (slot, join) => setSeat({ id: latest.id, slot, client: tabId, join, epoch: latest.epoch }),
+          }),
+          // A notebook runs its cells in the window's shared kernel process (notebook-host.mjs).
+          kernel: app.kernel && kernelFor ? kernelFor(latest, 'shared') : undefined },
         () => focus(latest)
       );
+      if (wantCell) { const want = wantCell; wantCell = null; void controller.reveal(want.cell).then(want.resolve); }
       if (error) {
         status({ phase:recovery.phase, text:'Edit kept in Apps → Resume' });
         error = null;
@@ -312,6 +343,7 @@ export function sharedGui({
         record,
         saves,
         opening,
+        visible: shown,
         fork: (source) => launch({ id: win.appName, build: win.build, title: win.pkg.title }, false, source),
       });
       return {
@@ -319,6 +351,7 @@ export function sharedGui({
           latest = w;
           controller.update(w);
         },
+        visibility: visible => controller.visibility?.(visible),
         flush: controller.flush,
         machinePoint: controller.machinePoint,
         destroy() {
@@ -330,7 +363,7 @@ export function sharedGui({
     }
     function ensureApp() {
       if (loading) return;
-      if (!latest.points.length && !opening && !latest.seats) {
+      if (!latest.points.length && !opening && !latest.sim) {
         if (waitingForStart === canWrite()) return;
         waitingForStart = canWrite();
         body.textContent = latest.appName === 'nethack'
@@ -374,8 +407,22 @@ export function sharedGui({
       update(w) {
         latest = w;
         sync();
+        controller?.seatsChanged?.();
+      },
+      visibility(visible) {
+        if (shown === visible) return;
+        shown = visible;
+        if (simulation) simulation.visibility?.(visible);
+        else if (visible) sync();
       },
       machinePoint: () => controller?.machinePoint(),
+      // A cell link: the app as it is mounted now (a restore remounts it), or false
+      reveal(cell) {
+        if (controller?.reveal) return controller.reveal(cell);
+        if (closed) return Promise.resolve(false);
+        wantCell?.resolve(false);
+        return new Promise(resolve => { wantCell = { cell, resolve }; });
+      },
       flush: () => controller?.flush?.() || Promise.resolve(),
       destroy() {
         lifetime.abort();

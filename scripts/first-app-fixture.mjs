@@ -21,6 +21,9 @@ import { unstable_getMiniflareWorkerOptions, unstable_splitSqlQuery } from 'wran
 import { FIRST_APP_WEBSOCKET_PROXY_WORKER } from './first-app-websocket-host.mjs';
 
 const require = createRequire(import.meta.url);
+// Harnesses are hermetic: the CLIs and agent programs they spawn find their workspace from their own
+// directory, never a TENDRIL_WORKSPACE the developer's shell or a session hook exports.
+delete process.env.TENDRIL_WORKSPACE;
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
 export const DEFAULT_FIXTURE_PORT = 8790;

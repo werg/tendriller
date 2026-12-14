@@ -6,6 +6,8 @@ import { openNativePage } from '@tendriller/kit/native-page';
 import { osSettlement } from '@tendriller/kit/helpers/os-settlement';
 import { definition, imports, topics } from './domain.mjs';
 import { guestsOf, setGuestDeciders } from '@tendriller/core/log-admission';
+import { REPORT_PATH, REPORT_SCRIPT } from './desktop-scenes.mjs';
+import { EXPLORE_NOTEBOOK_PATH, EXPLORE_NOTEBOOK_TEXT } from './notebook-seed.mjs';
 
 const STARTER_INDEX = '<!doctype html><html><body style="margin:0;padding:12px;color-scheme:light dark;background:light-dark(#fffdf7,#111c17);color:CanvasText;font-family:system-ui,sans-serif"><div id="app">Loading…</div><script type="module" src="./page.mjs"></script></body></html>';
 const STARTER_PAGE = [
@@ -27,11 +29,12 @@ const STARTER_CSV = [
 const STARTER_NOTES = [
   '# Chronolog Workspace Notes',
   '',
-  'Edit this file in **Markdown Preview**, `tui-edit`, or via an MCP agent.',
+  'Edit this file in **Files**, from the **Terminal**, or ask **Pi Agent**.',
   '',
   '## Included Tools',
   '- `/pkg/tendril-build` — Oxc Wasm TypeScript/JSX compiler',
-  '- `/pkg/sqlite3` — SQLite 3 CLI over demand-paged `/mnt`',
+  '- `/pkg/nano`, `/pkg/sqlite3`, `/pkg/bc` — run in the terminal: try `nano notes.txt`',
+  '- `/pkg/less`, `/pkg/lua`, `/pkg/gawk`, `/pkg/sed`, `/pkg/diff`, `/pkg/xz` and more from nixpkgs',
   '- `/pkg/jq`, `/pkg/rg`, `/pkg/fd` — fast data & code search',
   '- CAS-native `git` — commit, log, and diff without a server',
   '',
@@ -48,10 +51,12 @@ export const DESKTOP_SANDBOX = Object.freeze({
   writes: ['procs', 'source/desktop', 'mail', 'sudo'],
   installBuilder: true,
   installSdk: true,
+  // The preinstalled /pkg image includes the programs built with Wasm exceptions (less, lua, diff).
+  exceptions: 'wasm-eh-v1',
   dirs: [
     '/shared', '/shared/app', '/shared/assets', '/shared/packages', '/shared/builds',
     '/shared/apps', '/shared/apps/plasma-c', '/shared/apps/mandelbrot-wat',
-    '/shared/apps/wordstats-c', '/shared/apps/rust-life', '/shared/apps/rust-life/src',
+    '/shared/apps/wordstats-c', '/shared/apps/rust-life', '/shared/apps/rust-life/src', '/shared/demo',
   ],
   seed: [
     { path: '/shared/app/index.html', text: STARTER_INDEX, mediaType: 'text/html' },
@@ -59,6 +64,10 @@ export const DESKTOP_SANDBOX = Object.freeze({
     { path: '/shared/app/tendril.json', text: STARTER_MANIFEST, mediaType: 'application/json' },
     { path: '/shared/sales.csv', text: STARTER_CSV, mediaType: 'text/csv' },
     { path: '/shared/notes.txt', text: STARTER_NOTES, mediaType: 'text/markdown' },
+    // The program the Welcome scene "Fork a running program" runs
+    { path: REPORT_PATH, text: REPORT_SCRIPT, mediaType: 'text/x-python' },
+    // The notebook the Notebook app opens with; its cells read /mnt/shared/sales.csv
+    { path: EXPLORE_NOTEBOOK_PATH, text: EXPLORE_NOTEBOOK_TEXT, mediaType: 'application/x-ipynb+json' },
     ...STARTER_BUILD_APPS.flatMap(app => [
       { path: app.sourcePath, text: app.source, mediaType: 'text/plain' },
       ...(app.manifestPath && app.manifest ? [{ path: app.manifestPath, text: app.manifest, mediaType: 'text/plain' }] : []),
@@ -66,9 +75,7 @@ export const DESKTOP_SANDBOX = Object.freeze({
   ],
   tools: [
     { name: 'js', description: 'JavaScript (QuickJS)' },
-    { name: 'py', description: 'Python (RustPython)' },
     { name: 'jq', description: 'jaq JSON processor (wasm32-wasip1)' },
-    { name: 'sqlite3', description: 'SQLite 3 CLI over /mnt VFS (wasm32-wasip1)' },
     { name: 'rg', description: 'ripgrep fast recursive search (wasm32-wasip1)' },
     { name: 'fd', description: 'fd fast file finder (wasm32-wasip1)' },
     { name: 'tree-sitter', description: 'tree-sitter AST parser CLI (wasm32-wasip1)' },
@@ -76,19 +83,16 @@ export const DESKTOP_SANDBOX = Object.freeze({
     { name: 'wcc', description: 'Self-hosted C-to-Wasm compiler (XCC, 340 KiB, Nix-built) with libc/headers' },
   ],
   apps: [
-    { name: 'tui-repl', kind: 'tui' },
-    { name: 'tui-edit', kind: 'tui' },
-    { name: 'kilo', kind: 'tui' },
     { name: 'pi', kind: 'tui' },
-    { name: 'canvas-paint', kind: 'canvas' },
-    { name: 'data-explorer', kind: 'view' },
-    { name: 'life-sim', kind: 'canvas' },
-    { name: 'chip8', kind: 'canvas' },
-    { name: 'calc-grid', kind: 'canvas' },
-    { name: 'canvas-diagram', kind: 'canvas' },
   ],
 });
 
+// Root by consensus counts members only, at least two of them: anyone may write on the public demo,
+// and an anonymous identity costs nothing, so guests' ballots would let one person vote root
+// through alone. agent.mjs brings pages bound before this rule to it.
+export const DESKTOP_SUDO = Object.freeze({ voters: 'members', minQuorum: 2 });
+
+// `--access` (or the template's `demo` preset, which sets write-anonymous) decides who may use it
 export async function initializePage(context, { groups = null, browserFirst = false, ownerGrant, access, paranoid } = {}) {
   const prepared = await prepareHost(context, { definition });
   const data = await initializePageData(context, { imports, topics, groups, browserFirst, ownerGrant, access, paranoid });
@@ -107,11 +111,16 @@ async function setUpDesktop(context) {
     const bindings = app.session.authority.latest().registers.bindings;
     const mail = bindings.has('mail') ? null : 'mail';
     const sudo = bindings.has('sudo') ? null : 'sudo';
-    if (mail || sudo) await bindOsServices(app, { name: 'desktop', mail, sudo });
+    if (mail || sudo) await bindOsServices(app, { name: 'desktop', mail, sudo, ...DESKTOP_SUDO });
     // Guests of a page that takes guest writes decide derivations too (their runs count for
     // trusting readers): the owner opts them in
     const guestWho = guestsOf(app)?.who ?? null;
     if (guestWho !== null) await setGuestDeciders(app, guestWho);
+    // The notebook kernel (`python3 -u -m chronolog_kernel`) runs on the OS's CPython process
+    // program: the same descriptor, packages and per-input budget as `python` in a terminal.
+    const python = bindings.get('os/desktop')?.config?.jobs?.python3;
+    const pythonDescriptor = typeof python === 'string' ? python : python?.descriptor;
+    if (typeof pythonDescriptor === 'string') registeredApps.push({ name: 'python-kernel', kind: 'kernel', descriptorRef: pythonDescriptor });
     if (registeredApps.length > 0) {
       const op = await app.submit({
         domain: 'os',

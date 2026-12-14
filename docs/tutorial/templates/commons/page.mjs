@@ -1,13 +1,19 @@
 import { mountProcesses } from './processes.mjs';
+import { adoptTokens } from '@tendriller/kit/ui/foundation';
 import { openBrowserOwner } from '@tendriller/core/browser-owner';
-import { buildSelfContainedPreviewHtml } from '@tendriller/core/os-bridge';
-import { buildPageOnSandbox, publishSandboxBuild, handleOsPreview } from '@tendriller/core/sandbox-build';
+// Build, preview and publish load their code on first use, not for every reader
+const loadBuildTools = () => Promise.all([import('@tendriller/core/os-bridge'), import('@tendriller/core/sandbox-build')])
+  .then(([bridge, build]) => ({ ...bridge, ...build }));
 import { createLiveView } from '@chronolog/peer-session/browser';
 import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
 import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
+import { whileShown } from '@tendriller/kit/helpers/demand';
+import { liveViewKey, liveViewStorage } from '@tendriller/kit/helpers/persisted-view';
 import { untilLocalOpen } from '@tendriller/kit/helpers/page-element';
 import { presencePeople } from '@tendriller/kit/helpers/presence';
 
+// The page wears the kit's tokens; its amber accent comes from <meta name="theme-color">.
+adoptTokens(document);
 const $ = id => document.getElementById(id);
 const node = (tag, props = {}, ...children) => {
   const el = Object.assign(document.createElement(tag), props);
@@ -138,13 +144,12 @@ async function boot() {
   let lastBuild = null, buildBusy = false;
 
   async function derive(view) {
-    const [commons, processes, rawHomes, board, shared, sourceRefs, sharedShownText] = await Promise.all([
+    const [commons, processes, rawHomes, board, shared, sharedShownText] = await Promise.all([
       machineOf(view, COMMONS),
       view.query('procs', { query: 'tree', arguments: {} }).catch(() => null),
       view.query('vfs', { query: 'homes', arguments: {} }).catch(() => null),
       view.query('wall', { query: 'wall', arguments: null }).catch(() => null),
       readdir(view, '/shared').catch(() => []),
-      view.query(SOURCE_TOPIC, { kind: 'refs' }).catch(() => null),
       shown && shown.startsWith('/shared/') ? readText(view, shown).catch(() => null) : null,
     ]);
     // A home's owner is its Linux user on the commons machine (principal -> user there)
@@ -162,7 +167,6 @@ async function boot() {
     ]);
     const mine = own ? { plan: ownPlan, files: ownFiles ?? [] } : null;
     const machines = { [COMMONS]: commons };
-    const hasSource = sourceRefs !== null;
     const finger = fingerTarget
       ? {
           name: fingerTarget,
@@ -172,7 +176,7 @@ async function boot() {
         }
       : null;
     return {
-      homes, wall, shared, mine, processes, machines, hasSource, finger,
+      homes, wall, shared, mine, processes, machines, finger,
       sharedShown: shown && shown.startsWith('/shared/') ? { path: shown, text: sharedShownText } : null,
     };
   }
@@ -401,9 +405,19 @@ async function boot() {
     if (atBottom) box.scrollTop = box.scrollHeight;
   }
 
+  // Whether the page's source topic is bound. Its program runs on SQLite, so only someone running
+  // a command asks (a visitor who only reads the commons loads no SQLite). Once bound it stays bound.
+  let sourceBound = null;
+  async function hasSource() {
+    if (sourceBound) return true;
+    const view = await session.readView();
+    try { sourceBound = (await view.query(SOURCE_TOPIC, { kind: 'refs' }).catch(() => null)) !== null; } finally { view.release?.(); }
+    return sourceBound;
+  }
+
   async function runOnMachine(name, cmd) {
     const topic = topicOf(name), cwd = cwdOf(name);
-    const useSource = Boolean(data.hasSource);
+    const useSource = await hasSource();
     const operationId = `os.${crypto.randomUUID()}`;
     const runInput = {
       command: { cmd, cwd },
@@ -489,7 +503,12 @@ async function boot() {
     if (moved) { localStorage.setItem(cwdKey(name), moved); render(); }
   }
 
-  const live = createLiveView(session, derive, { onError: error => { $('status').textContent = `Not current: ${error.message}`; } });
+  // A background tab re-derives nothing; it catches up once when shown. The last view paints
+  // at once on the next visit.
+  const live = createLiveView(whileShown(session), derive, {
+    onError: error => { $('status').textContent = `Not current: ${error.message}`; },
+    persistKey: liveViewKey('commons'), storage: liveViewStorage(browserProfileId(configuration.applicationId)),
+  });
   // Account id -> principal key, matching domain.mjs's identity() and os/commons's signerPrincipal
   let myPrincipal = null;
   const principalOf = async id => {
@@ -681,6 +700,7 @@ async function boot() {
     buildBusy = true; lastBuild = null; render();
     setBuildNote('· compiling with /pkg/tendril-build (Oxc Wasm)…');
     try {
+      const { buildPageOnSandbox, buildSelfContainedPreviewHtml } = await loadBuildTools();
       const built = await buildPageOnSandbox(session, {
         topic: topicOf(COMMONS),
         domain: 'os',
@@ -720,6 +740,7 @@ async function boot() {
     $('build-preview-frame').hidden = true;
     render();
     try {
+      const { handleOsPreview } = await loadBuildTools();
       const staged = await handleOsPreview(session, { osName: COMMONS, branch });
       lastBuild = { ...staged, ok: true, shell: true };
       setBuildNote(`· staged for ~${branch}`, [staged.treeRoot, ...staged.files.map(f => `${f.path} (${f.size} B) ${f.hash}`)].join('\n'));
@@ -751,6 +772,7 @@ async function boot() {
         if (!res.ok) throw new Error(data?.error?.message || `HTTP ${res.status}`);
         return data;
       };
+      const { handleOsPreview, publishSandboxBuild } = await loadBuildTools();
       if (lastBuild.shell) {
         if (branch !== lastBuild.branch) throw Error('Review the selected branch first.');
         await handleOsPreview(session, { request, branch, osName: COMMONS, treeRoot: lastBuild.treeRoot });
@@ -765,7 +787,9 @@ async function boot() {
       buildBusy = false; render();
     }
   });
-  setInterval(render, 30_000);
+  // Relative times refresh while the page is shown
+  setInterval(() => { if (!document.hidden) render(); }, 30_000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) render(); });
   render();
 }
 

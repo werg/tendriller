@@ -12,6 +12,7 @@ import { passkeyButton, passkeyScope, passkeySupported } from './passkey.mjs';
 import { mountNameLine } from './name-line.mjs';
 import { pageHome, requestHomeUnlock } from '@tendriller/core/home-link';
 import { adoptDesign, icon, avatar, toast, copyButton, badge } from '../ui/design.mjs';
+import { useStyle } from '../ui/foundation.mjs';
 const short = key => `${key.slice(0, 8)}…${key.slice(-4)}`;
 const roleOf = member => member.administrator ? 'Administrator' : member.writer ? 'Can edit' : 'Can read';
 const isKeyring = member => member.subject === 'keyring';
@@ -97,7 +98,7 @@ const STYLE = `
 .dv,.dv *{box-sizing:border-box}
 .dv{display:grid;gap:1.1rem;min-width:0}
 .dv .dv-h{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-.dv h3{margin:0;font-size:.78rem;letter-spacing:.06em;text-transform:uppercase;color:var(--ds-muted);display:flex;align-items:center;gap:.4rem}
+.dv h3{margin:0;font-size:.95rem;font-weight:650;letter-spacing:-.01em;color:var(--ds-ink);display:flex;align-items:center;gap:.4rem}
 .dv section{display:grid;gap:.6rem;min-width:0}
 .dv .admission-banner{margin:0;padding:.8rem 1rem;border-radius:14px;border:1px solid color-mix(in srgb,var(--ds-warn) 40%,var(--ds-line));background:color-mix(in srgb,var(--ds-warn) 9%,var(--ds-surface));display:grid;gap:.5rem}
 .dv .admission-banner .row{display:flex;gap:.45rem;flex-wrap:wrap;align-items:center}
@@ -106,7 +107,7 @@ const STYLE = `
 .dv .card{padding:1rem 1.1rem;border-radius:16px;border:1px solid var(--ds-line);background:var(--ds-surface);display:grid;gap:.6rem;justify-items:start}
 .dv .card p{margin:0}
 .dv .card-head{display:flex;gap:.75rem;align-items:center}
-.dv .card-head .bubble{display:grid;place-items:center;width:2.5rem;height:2.5rem;border-radius:12px;background:color-mix(in srgb,var(--ds-accent) 12%,var(--ds-surface));color:var(--ds-accent-ink,var(--ds-accent));flex:none}
+.dv .card-head .bubble{display:grid;place-items:center;width:2.5rem;height:2.5rem;border-radius:12px;background:color-mix(in srgb,var(--ds-accent) 12%,var(--ds-surface));color:var(--ds-accent-ink);flex:none}
 .dv .card-head .bubble .ds-icon{width:1.3rem;height:1.3rem}
 .dv .card-head b{display:block}.dv .card-head span{color:var(--ds-muted);font-size:.88rem}
 .dv .device-link:empty,.dv .passkey-unlock:empty,.dv .home-unlock:empty{display:none}
@@ -158,7 +159,7 @@ const STYLE = `
  */
 export function mountDevices({ root, session, pageUrl = location.href, storage, configuration = null, onAttention = null, onAttentionEnd = null, onHomeRecovery = null }) {
   adoptDesign(document, { page: false });
-  if (!document.getElementById('dv-style')) document.head.append(element('style', { id: 'dv-style', textContent: STYLE }));
+  useStyle('dv-style', STYLE);
   const prefix = root.id || 'devices';
   const ids = { access: `${prefix}-access`, mode: `${prefix}-paranoid`, kind: `${prefix}-invite-kind`, role: `${prefix}-invite-role`, days: `${prefix}-invite-days`, owner: `${prefix}-owner-grant` };
   const PENDING_ATTENTION_KEY = `tendril:devices-pending-attention:${session.applicationId ?? pageUrl}:${prefix}`;

@@ -1,116 +1,559 @@
 // SPDX-License-Identifier: MIT
-import { inputSchema, inputTape } from './fixed-input.mjs';
-import { replayableProcess } from './interaction.mjs';
-import { guiFingerprint } from './gui-runtime.mjs';
-import { fixedSession } from './fixed-session.mjs';
+// Leaderless real-time simulation as a CRDT over Chronolog facts.
+//
+// A match is a deterministic engine plus a set of input facts (seat, tick, input). The state at
+// tick t is a pure function of the starting state and the facts for the ticks before t, so every
+// replica that holds the same facts computes the same state, whatever order they arrived in.
+//
+// - Live: each seat publishes its own inputs, `delay` ticks ahead, as small signed frames in the
+//   window's group (`createLiveLink`). A replica that lacks a remote input predicts it, keeps a
+//   ring of engine snapshots, and when the real input for an earlier tick arrives it restores the
+//   snapshot at or before that tick and re-simulates with rendering off (`createRollback`).
+// - Durable: each seat also commits its inputs, one segment of `segment` ticks at a time, as an
+//   ordinary operation on the shared log. The reducer (`simulationLedger`) folds them with the
+//   freeze rule below; late joiners, rewind, forks and verification read the same facts.
+//
+// Freeze rule. Segment k (ticks [k*segment, (k+1)*segment)) is open until the log folds an
+// accepted input fact for segment k + lag or later, from any seat; that fact seals every segment
+// up to k. A fact for a sealed segment is refused (`wm:sim_sealed`); a fact more than `lag`
+// segments past the first open segment is refused (`wm:sim_ahead`), so one fact seals at most one
+// more segment. Inside a sealed segment a seat that committed nothing contributes the neutral
+// input. The decision depends only on the order of facts on the log and the tick numbers in
+// them, never on a wall clock, so every replica accepts and refuses exactly the same facts.
+// Live frames are predictions; the sealed fold is what every replica converges to.
 
-// A runtime connects one deterministic engine protocol to a fixed clock and an
-// independently verifiable tape. Callers own the transport, seat authority,
-// engine loading, and presentation. Engine plans contain named inputs per seat.
-export function createSimulationRuntime({ hz, seats, maxSeconds, fields }) {
-  const limit = hz * maxSeconds;
-  if (!Number.isSafeInteger(hz) || hz < 1 || !Number.isSafeInteger(maxSeconds) || maxSeconds < 1 ||
-      !Number.isSafeInteger(limit) || !Number.isSafeInteger(seats) || seats < 1 || seats > 16 ||
-      !Array.isArray(fields) || !fields.length)
+const SNAPSHOT_RING = 512;
+
+/** Validate a catalog entry and derive the runtime profile shared by every replica. */
+export function simulationProfile(spec) {
+  const { hz, seats, maxSeconds, fields } = spec ?? {};
+  const delay = spec?.delay ?? 2, lag = spec?.lag ?? 2, every = spec?.every ?? 1;
+  const segment = spec?.segment ?? hz * 2, window = spec?.window ?? segment;
+  const predict = spec?.predict ?? 'repeat', ringMiB = spec?.ringMiB ?? 96;
+  const int = Number.isSafeInteger;
+  if (!int(hz) || hz < 1 || hz > 120 || !int(seats) || seats < 1 || seats > 16 || !int(maxSeconds) || maxSeconds < 1 ||
+      !int(delay) || delay < 0 || delay > hz || !int(segment) || segment < 1 || segment > 1024 ||
+      !int(lag) || lag < 1 || lag > 8 || !int(every) || every < 1 || segment % every !== 0 ||
+      !int(window) || window < 1 || !['repeat', 'neutral'].includes(predict) || !int(ringMiB) || ringMiB < 1 ||
+      !Array.isArray(fields) || !fields.length || fields.length > 16)
     throw Error('Invalid simulation profile.');
   const names = new Set();
   for (const field of fields) {
     if (!Array.isArray(field) || typeof field[0] !== 'string' || !field[0] || names.has(field[0]) ||
-        !Number.isSafeInteger(field[1]) || field[1] < 1 || !Array.isArray(field[2]) ||
-        !Array.isArray(field[3]) || (field[4] !== undefined &&
-          (field[4] !== 'boolean' || field[1] !== 1 || field[2].length)))
+        !int(field[1]) || !int(field[2]) || field[1] > 0 || field[2] < 0 || field[1] === field[2] ||
+        (field[3] !== undefined && (field[3] !== 'boolean' || field[1] !== 0 || field[2] !== 1)))
       throw Error('Invalid simulation input fields.');
     names.add(field[0]);
   }
-  const profile = { hz, seats, maxSeconds, fields: structuredClone(fields) };
-  const schema = inputSchema(profile.fields.map(([, scale, negative]) => [negative.length ? -scale : 0, scale]));
-  const tape = () => inputTape({ schema, seats, limit });
-  const validDigest = digest => typeof digest === 'string' && digest.length > 0 && digest.length <= 256;
+  const neutral = Object.freeze(fields.map(() => 0));
+  return Object.freeze({
+    hz, seats, maxSeconds, limit: hz * maxSeconds, delay, segment, lag, every, window, predict, ringBytes: ringMiB << 20,
+    fields: Object.freeze(fields.map(f => Object.freeze([...f]))), neutral,
+  });
+}
 
-  function validate(record, expectDigest) {
-    const inputs = tape();
-    if (!record || !Number.isSafeInteger(record.tick) || record.tick < 0 ||
-        (expectDigest && !validDigest(record.digest)) || (record.digest !== undefined && !validDigest(record.digest)))
-      throw Error('Incomplete recording.');
-    inputs.restore(record.runs);
-    if (inputs.tick !== record.tick) throw Error('Incomplete recording.');
-    return { runs: inputs.snapshot(), tick: inputs.tick, digest: record.digest };
+/** What the log's reducer needs of a profile: no names, only shapes and bounds. */
+export function ledgerProfile(spec) {
+  const p = simulationProfile(spec);
+  return { seats: p.seats, segment: p.segment, lag: p.lag, limit: p.limit, bounds: p.fields.map(f => [f[1], f[2]]) };
+}
+
+export function acceptsInput(profile, vector) {
+  return Array.isArray(vector) && vector.length === profile.fields.length &&
+    vector.every((x, i) => Number.isSafeInteger(x) && x >= profile.fields[i][1] && x <= profile.fields[i][2]);
+}
+
+const same = (a, b) => a === b || (a.length === b.length && a.every((x, i) => x === b[i]));
+
+/** Run-length encode consecutive input vectors: [[count, vector], ...]. */
+export function encodeRuns(vectors) {
+  const runs = [];
+  for (const vector of vectors) {
+    const last = runs.at(-1);
+    if (last && same(last[1], vector)) last[0]++;
+    else runs.push([1, [...vector]]);
+  }
+  return runs;
+}
+
+/** Expand runs into vectors; throws on anything a profile would not accept. */
+export function decodeRuns(profile, runs, expected) {
+  if (!Array.isArray(runs) || runs.length > 1024) throw Error('Invalid input runs.');
+  const out = [];
+  for (const run of runs) {
+    if (!Array.isArray(run) || run.length !== 2 || !Number.isSafeInteger(run[0]) || run[0] < 1 ||
+        out.length + run[0] > (expected ?? 4096) || !acceptsInput(profile, run[1]))
+      throw Error('Invalid input runs.');
+    const vector = Object.freeze([...run[1]]);
+    for (let i = 0; i < run[0]; i++) out.push(vector);
+  }
+  if (expected !== undefined && out.length !== expected) throw Error('Invalid input runs.');
+  return out;
+}
+
+/** Named engine inputs for one tick. */
+export function namedInputs(profile, vectors) {
+  return vectors.map(vector => Object.fromEntries(profile.fields.map(([name, , , type], i) =>
+    [name, type === 'boolean' ? vector[i] === 1 : vector[i]])));
+}
+
+/**
+ * The rollback core. `engine` is synchronous: tick({ inputs, render }), save(), restore(bytes),
+ * stateDigest(). The engine state is at `tick` (ticks before it are applied). Live facts and the
+ * durable fold go in; `advance(target)` resolves every correction first, then simulates forward.
+ */
+export function createRollback({ profile, engine, tick = 0, state = null, finalsLimit = 64 }) {
+  const { seats, segment, every, window, neutral } = profile;
+  if (!Number.isSafeInteger(tick) || tick < 0) throw Error('Invalid start tick.');
+  if (state) engine.restore(state);
+  const origin = tick;
+  let now = tick, sealedTick = tick, pending = Infinity, lost = false;
+  const live = Array.from({ length: seats }, () => new Map());
+  const durable = Array.from({ length: seats }, () => new Map());
+  const used = new Map();     // tick -> input vectors the engine applied
+  const ring = new Map();     // tick -> { bytes, digest? } (state at that tick)
+  const finals = new Map();   // segment boundary <= sealed tick -> final state digest
+  const vacant = new Set();   // seats without a holder: neutral, never predicted
+  const folded = new Map();   // segment -> its durable facts as last folded
+  let keepFrom = origin;
+  ring.set(now, { bytes: engine.save(), digest: engine.stateDigest() });
+
+  function fact(s, t) {
+    const d = durable[s].get(t);
+    if (d) return d;
+    if (t < sealedTick) return neutral;
+    return live[s].get(t);
+  }
+  function inputAt(s, t) {
+    const known = fact(s, t);
+    if (known) return known;
+    if (profile.predict !== 'repeat' || vacant.has(s)) return neutral;
+    for (let u = t - 1, stop = Math.max(origin, t - window); u >= stop; u--) {
+      const v = fact(s, u);
+      if (v) return v;
+    }
+    return neutral;
+  }
+  const inputs = t => Array.from({ length: seats }, (_, s) => inputAt(s, t));
+  const touch = t => { if (t < pending) pending = t; };
+
+  function step(render) {
+    const vectors = inputs(now);
+    used.set(now, vectors);
+    engine.tick({ inputs: namedInputs(profile, vectors), render });
+    now++;
+    const boundary = now % segment === 0;
+    if (boundary || now % every === 0) {
+      const entry = { bytes: engine.save() };
+      if (boundary) entry.digest = engine.stateDigest();
+      ring.set(now, entry);
+      if (boundary && now <= sealedTick) finals.set(now, entry.digest);
+    }
+    // A long run (joining, verifying) keeps only what a correction could still need
+    if (boundary && now <= sealedTick) prune();
   }
 
-  function plan(runs) {
-    return runs.map(([count, vectors]) => ({
-      count,
-      inputs: vectors.map(vector => Object.fromEntries(profile.fields.map(([name, , , , type], i) =>
-        [name, type === 'boolean' ? Boolean(vector[i]) : vector[i]]))),
-    }));
-  }
-
-  function checkFrame(frame, tick) {
-    if (!frame || frame.tick !== tick || !validDigest(frame.digest)) throw Error('Invalid simulation result at tick ' + tick);
-    return frame;
+  function prune() {
+    // Keep the newest boundary at or before the sealed tick: nothing before it can change
+    const limit = Math.min(sealedTick, now);
+    let floor = origin;
+    for (const t of ring.keys()) if (t <= limit && t > floor && (t % segment === 0)) floor = t;
+    keepFrom = floor;
+    for (const t of ring.keys()) if (t < floor) ring.delete(t);
+    for (const t of used.keys()) if (t < floor) used.delete(t);
+    const drop = floor - window;
+    for (const maps of [live, durable]) for (const map of maps) for (const t of map.keys()) if (t < drop) map.delete(t);
+    // Over budget (a whole-heap engine save is megabytes): thin the older half, keeping the floor
+    // and the newest snapshots; a correction there re-simulates a little more
+    let bytes = 0;
+    for (const entry of ring.values()) bytes += entry.bytes.length;
+    for (let pass = 0; pass < 8 && (ring.size > SNAPSHOT_RING || bytes > profile.ringBytes); pass++) {
+      const ticks = [...ring.keys()].sort((a, b) => a - b);
+      const kept = ring.size;
+      for (let i = 1; i < ticks.length / 2; i += 2) {
+        if (pass < 2 && ticks[i] % segment === 0) continue;
+        bytes -= ring.get(ticks[i]).bytes.length;
+        ring.delete(ticks[i]);
+      }
+      if (ring.size === kept) break;
+    }
+    for (const t of finals.keys()) if (finals.size > finalsLimit) finals.delete(t);
   }
 
   return {
-    encodeRecording(build, snapshot) {
-      const { runs, tick, digest } = validate(snapshot, true);
-      return new TextEncoder().encode(JSON.stringify({ version: 1, build, runs, tick, digest }));
+    get tick() { return now; },
+    get sealed() { return sealedTick; },
+    get origin() { return origin; },
+    get lost() { return lost; },
+    inputs,
+    /** The seats without a holder (predicted neutral). */
+    setVacant(list) {
+      const next = new Set(list);
+      for (const s of new Set([...vacant, ...next])) if (vacant.has(s) !== next.has(s)) touch(sealedTick);
+      vacant.clear();
+      for (const s of next) vacant.add(s);
     },
-    decodeRecording(build, bytes) {
-      const saved = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
-      if (saved?.version !== 1 || saved.build !== build) throw Error('Incompatible recording.');
-      return validate(saved, true);
+    /** A live fact: the first value for (seat, tick) wins; sealed ticks only take the durable fold. */
+    receive(seat, t, vector) {
+      if (!Number.isSafeInteger(seat) || seat < 0 || seat >= seats || !Number.isSafeInteger(t) ||
+          t < Math.max(sealedTick, origin) || t >= profile.limit || live[seat].has(t) || !acceptsInput(profile, vector)) return false;
+      live[seat].set(t, Object.freeze([...vector]));
+      touch(t);
+      return true;
     },
-    async replay(record, boot) {
-      const { runs, tick, digest } = validate(record, record?.tick !== 0);
-      const frame = checkFrame(await boot(plan(runs)), tick);
-      if (digest !== undefined && frame.digest !== digest) throw Error('Replay mismatch at tick ' + tick);
-      return frame;
-    },
-    async compareRuns(build,record,create,signal) {
-      // Runs are atomic pairs of seat vectors. Never split the seats or
-      // rearrange live input. Both copies start from the same tape prefix.
-      const {runs,tick,digest}=validate(record,true);
-      if(runs.length<2)throw Error('Two distinct input runs are required.');
-      const prefix=runs.slice(0,-2);
-      const hash=frame=>guiFingerprint(new TextEncoder().encode(JSON.stringify([frame.tick,frame.digest])));
-      const runtime=replayableProcess({build,surface:'Simulation fingerprint',maxCost:limit*2,
-        async open(){
-          const child=await create();
-          let current, ticks=0;
-          async function advance(slice,boot){
-            const cost=slice.reduce((n,[count])=>n+count,0);
-            ticks+=cost;
-            current=checkFrame(await child.advance(plan(slice),boot),ticks);
-            return {rest:true,effects:[],cost};
+    /**
+     * The durable fold: `segments` are [k, [runs | null per seat]] read from the log, replacing
+     * what was known for those segments; ticks before `sealed` are final.
+     */
+    durable({ sealed = sealedTick, segments = [] }) {
+      if (sealed < sealedTick) return; // an older view of the log
+      for (const [k, perSeat] of segments) {
+        const from = k * segment;
+        if (from + segment <= origin) continue;
+        const text = JSON.stringify(perSeat);
+        if (folded.get(k) === text) continue;
+        // A segment the seal has passed changed: only a reordered log does that
+        if (from + segment <= keepFrom) {
+          if (folded.has(k)) lost = true;
+          continue;
+        }
+        folded.set(k, text);
+        if (folded.size > 256) folded.delete(folded.keys().next().value);
+        for (let s = 0; s < seats; s++) {
+          const runs = perSeat?.[s];
+          const vectors = runs ? decodeRuns(profile, runs, segment) : null;
+          for (let i = 0; i < segment; i++) {
+            const t = from + i;
+            if (t < origin) continue;
+            const prior = durable[s].get(t), next = vectors?.[i];
+            if (prior === next || (prior && next && same(prior, next))) continue;
+            if (next) durable[s].set(t, next); else durable[s].delete(t);
+            if (t < keepFrom) lost = true;
+            touch(t);
           }
-          return {restore:records=>advance(records,true),apply:run=>advance([run],false),
-            observe:()=>hash(current),checkpoint:()=>current,close:()=>child.close()};
-        }});
-      return runtime.experiment({checkpoint:{build,state:prefix},actions:runs.slice(-2),
-        expected:[undefined,undefined,await hash({tick,digest})],swap:true,signal});
+        }
+      }
+      if (sealed > sealedTick) {
+        touch(sealedTick);
+        sealedTick = sealed;
+      }
     },
-    session({ initial, advance, onFrame, onState, ...options }) {
-      const recording = validate(initial, true);
-      let tick = recording.tick;
-      let completed;
-      return fixedSession({
-        ...options, profile, initial: recording,
-        async step(vectors) {
-          const runs = vectors.map(values => [1, values]);
-          completed = checkFrame(await advance(plan(runs)), tick + vectors.length);
-          tick = completed.tick;
-          return completed;
-        },
-        onState(state) {
-          if (state.failed) completed = undefined;
-          if (completed?.tick === state.tick) {
-            const frame = completed;
-            completed = undefined;
-            onFrame?.(frame);
+    /** Resolve corrections, then simulate to `target`, rendering only the last tick. */
+    advance(target, { render = true } = {}) {
+      let rolledBack = 0, resimulated = 0, rendered = false;
+      if (lost) return { tick: now, rolledBack, resimulated, rendered, lost };
+      if (pending < now) {
+        let dirty = now;
+        for (let t = Math.max(pending, keepFrom); t < now; t++) {
+          const was = used.get(t);
+          if (!was || !was.every((v, s) => same(v, inputAt(s, t)))) { dirty = t; break; }
+        }
+        if (dirty < now) {
+          let restore = -1;
+          for (const t of ring.keys()) if (t <= dirty && t > restore) restore = t;
+          if (restore < 0) { lost = true; return { tick: now, rolledBack, resimulated, rendered, lost }; }
+          engine.restore(ring.get(restore).bytes);
+          for (const t of ring.keys()) if (t > restore) ring.delete(t);
+          for (const t of used.keys()) if (t >= restore) used.delete(t);
+          for (const t of finals.keys()) if (t > restore) finals.delete(t);
+          const back = now;
+          rolledBack = back - restore;
+          now = restore;
+          while (now < back) {
+            const last = now === back - 1 && target <= back;
+            step(render && last);
+            rendered ||= render && last;
           }
-          onState?.(state);
-        },
-      });
+          resimulated = rolledBack;
+        }
+      }
+      pending = Infinity;
+      const end = Math.min(target, profile.limit);
+      while (now < end) {
+        const last = now === end - 1;
+        step(render && last);
+        rendered ||= render && last;
+      }
+      for (const [t, entry] of ring) if (entry.digest && t <= sealedTick && !finals.has(t)) finals.set(t, entry.digest);
+      prune();
+      return { tick: now, rolledBack, resimulated, rendered, lost };
+    },
+    digest: () => engine.stateDigest(),
+    /** Final state digests at segment boundaries, oldest first. */
+    finals: () => [...finals].sort((a, b) => a[0] - b[0]),
+    /** The final state at boundary `t`, while the ring holds it. */
+    finalState(t) {
+      const entry = ring.get(t);
+      return entry && finals.has(t) ? { tick: t, bytes: entry.bytes.slice(), digest: finals.get(t) } : null;
     },
   };
+}
+
+/**
+ * Live input exchange for one seat over a group's disposable signals. Each frame carries the
+ * sender's not yet acknowledged inputs (so a lost frame costs nothing), the sender's current tick
+ * and, per seat, the newest tick up to which it holds every input. `packet()` builds the next
+ * frame; `receive()` turns a peer's frame into facts.
+ */
+export function createLiveLink({ profile, seat, now = () => Date.now(), maxBatch = 64, peerMs = 2500 }) {
+  const own = new Map();
+  let ownLast = -1;
+  const acks = new Map();  // authorId -> { tick, at }: what that peer holds of our seat
+  const heard = Array.from({ length: profile.seats }, () => ({ base: -1, contig: -1, have: new Set(), latest: -1, remote: -1, at: -Infinity }));
+  return {
+    push(tick, vector) {
+      if (seat < 0 || !Number.isSafeInteger(tick) || tick <= ownLast || !acceptsInput(profile, vector)) return;
+      for (let t = ownLast + 1; ownLast >= 0 && t < tick; t++) own.set(t, profile.neutral);
+      own.set(tick, Object.freeze([...vector]));
+      ownLast = tick;
+    },
+    packet(tick, sealedTick = 0) {
+      if (seat < 0) return null;
+      const at = now();
+      const peers = [...acks.values()].filter(a => at - a.at < peerMs);
+      let from = peers.length ? Math.min(...peers.map(a => a.tick + 1)) : ownLast - 7;
+      from = Math.max(from, sealedTick, ownLast - maxBatch + 1);
+      for (const t of own.keys()) if (t < Math.min(from, ownLast - maxBatch)) own.delete(t);
+      while (from <= ownLast && !own.has(from)) from++;
+      const vectors = [];
+      for (let t = from; t <= ownLast; t++) vectors.push(own.get(t));
+      return { v: 1, s: seat, n: tick, f: from, r: encodeRuns(vectors), a: heard.map(h => h.contig) };
+    },
+    /** A peer's frame (its author already mapped to `fromSeat`): the facts it carries. */
+    receive(authorId, fromSeat, packet) {
+      if (!packet || packet.v !== 1 || packet.s !== fromSeat || fromSeat === seat || !Number.isSafeInteger(packet.n) ||
+          !Number.isSafeInteger(packet.f) || packet.f < 0) return [];
+      let vectors;
+      try { vectors = decodeRuns(profile, packet.r, undefined); } catch { return []; }
+      if (vectors.length > maxBatch * 2) return [];
+      const at = now();
+      if (seat >= 0 && Array.isArray(packet.a) && Number.isSafeInteger(packet.a[seat]))
+        acks.set(authorId, { tick: Math.max(packet.a[seat], acks.get(authorId)?.tick ?? -1), at });
+      const h = heard[fromSeat];
+      h.remote = packet.n;
+      h.at = at;
+      if (h.base < 0 || packet.f < h.base) {
+        if (h.base < 0) h.contig = packet.f - 1;
+        h.base = packet.f;
+      }
+      const facts = vectors.map((v, i) => [fromSeat, packet.f + i, v]);
+      for (const [, t] of facts) {
+        h.have.add(t);
+        if (t > h.latest) h.latest = t;
+      }
+      while (h.have.has(h.contig + 1)) h.have.delete(++h.contig);
+      for (const t of h.have) if (t <= h.contig) h.have.delete(t);
+      return facts;
+    },
+    forget(authorId) { acks.delete(authorId); },
+    /** Seats heard recently: their tick now (estimated) and their newest input. */
+    peers() {
+      const at = now();
+      return heard.flatMap((h, s) => at - h.at < peerMs
+        ? [{ seat: s, now: h.remote + Math.floor((at - h.at) * profile.hz / 1000), latest: h.latest }] : []);
+    },
+  };
+}
+
+/** Durable segments of a window's fold, oldest first: its sealed tail, then the open ones. */
+export function foldSegments(sim) {
+  return [...sim.tail.map((perSeat, i) => [sim.base + i, perSeat]), ...sim.open];
+}
+
+/**
+ * The log's side of a simulation window: the freeze rule, tape compaction, snapshots and forks.
+ * Self-contained (it is embedded in the window manager's reducer): `profiles` maps an app to its
+ * ledger profile, `sha256(text)` is the reducer's hash. Every function returns { ok: true, ... }
+ * or { ok: false, code }.
+ */
+export function simulationLedger(profiles, sha256) {
+  const TAIL_MAX = 32, TAPE_MAX = 192, SNAPS_MAX = 24, MARKS_MAX = 32, IDLE = 15, INLINE_MAX = 48, RUNS_MAX = 2048;
+  const int = Number.isSafeInteger;
+  const FILE_RE = /^[A-Za-z0-9._-]{1,64}$/, HEX_RE = /^[0-9a-f]{1,64}$/, SHA_RE = /^[0-9a-f]{64}$/;
+  const tapeText = (from, segments) => JSON.stringify(['chronolog-sim-tape/v1', from, segments]);
+  const fail = code => ({ ok: false, code });
+  function validRuns(p, runs) {
+    if (!Array.isArray(runs) || !runs.length || runs.length > p.segment || JSON.stringify(runs).length > RUNS_MAX) return false;
+    let count = 0;
+    for (const run of runs) {
+      if (!Array.isArray(run) || run.length !== 2 || !int(run[0]) || run[0] < 1 || !Array.isArray(run[1]) ||
+          run[1].length !== p.bounds.length || !run[1].every((x, i) => int(x) && x >= p.bounds[i][0] && x <= p.bounds[i][1]))
+        return false;
+      count += run[0];
+    }
+    return count === p.segment;
+  }
+  function validPoint(point) {
+    return point && typeof point === 'object' && FILE_RE.test(point.file) && SHA_RE.test(point.digest) &&
+      int(point.size) && point.size >= 1 && point.size <= 4194304;
+  }
+  function open(app, origin = null) {
+    if (!profiles[app]) return null;
+    const start = origin ? origin.to : 0;
+    return { start, sealed: start, base: start, open: [], tail: [], tape: [], snaps: [], marks: [], split: null, origin };
+  }
+  const seated = (w, author) => (w.seats ?? []).some(s => s?.author === author);
+  /** A holder that committed nothing for IDLE sealed segments has left its seat. */
+  const stale = (w, holder) => Boolean(w.sim && holder && (holder.last ?? holder.since ?? 0) + IDLE < w.sim.sealed);
+
+  function input(w, a, author) {
+    const p = profiles[w.appName], sim = w.sim;
+    if (!p || !sim) return fail('wm:sim_missing');
+    const { seat, k, runs, mark } = a ?? {};
+    if (!int(seat) || seat < 0 || seat >= p.seats || !int(k)) return fail('wm:sim_invalid');
+    const holder = w.seats?.[seat];
+    if (!holder || holder.author !== author) return fail('wm:sim_not_seated');
+    if (k < sim.sealed) return fail('wm:sim_sealed');
+    if (k > sim.sealed + p.lag) return fail('wm:sim_ahead');
+    if ((k + 1) * p.segment > p.limit) return fail('wm:sim_over');
+    if (!validRuns(p, runs)) return fail('wm:sim_invalid');
+    if (sim.sealed - sim.base >= TAIL_MAX) return fail('wm:sim_full');
+    let pending = sim.open.map(([kk, perSeat]) => [kk, perSeat.slice()]);
+    let entry = pending.find(e => e[0] === k);
+    if (entry?.[1][seat]) return fail('wm:sim_duplicate');
+    if (!entry) {
+      entry = [k, Array(p.seats).fill(null)];
+      pending = [...pending, entry].sort((x, y) => x[0] - y[0]);
+    }
+    entry[1][seat] = runs;
+    // The freeze rule: a fact for segment k seals every segment up to k - lag
+    const sealed = Math.max(sim.sealed, k - p.lag + 1);
+    const tail = sim.tail.slice();
+    for (let kk = sim.sealed; kk < sealed; kk++) tail.push(pending.find(e => e[0] === kk)?.[1] ?? Array(p.seats).fill(null));
+    pending = pending.filter(e => e[0] >= sealed);
+    let { marks, split } = sim;
+    if (Array.isArray(mark) && mark.length === 2 && int(mark[0]) && mark[0] % p.segment === 0 &&
+        mark[0] > sim.start * p.segment && mark[0] <= sealed * p.segment && HEX_RE.test(mark[1])) {
+      const [tick, digest] = mark;
+      if (marks.some(m => m[0] === tick && m[1] !== digest) || sim.snaps.some(s => s.tick === tick && s.state !== digest))
+        split = split === null ? tick : Math.min(split, tick);
+      marks = [...marks, [tick, digest, seat]].slice(-MARKS_MAX);
+    }
+    const seats = w.seats.slice();
+    seats[seat] = { ...holder, last: k };
+    return { ok: true, w: { ...w, seats, sim: { ...sim, sealed, open: pending, tail, marks, split } } };
+  }
+
+  function tape(w, a, author) {
+    const p = profiles[w.appName], sim = w.sim;
+    if (!p || !sim) return fail('wm:sim_missing');
+    if (!seated(w, author)) return fail('wm:sim_not_seated');
+    const { from, to, point } = a ?? {};
+    if (from !== sim.base || !int(to) || to <= from || to > sim.sealed || to - from < Math.min(8, sim.sealed - sim.base) ||
+        !validPoint(point)) return fail('wm:sim_stale');
+    if (sim.tape.length >= TAPE_MAX) return fail('wm:sim_full');
+    const text = tapeText(from, sim.tail.slice(0, to - from));
+    if (point.size !== text.length || point.digest !== sha256(text)) return fail('wm:sim_tape_mismatch');
+    const record = { from, to, file: point.file, size: point.size, digest: point.digest };
+    return { ok: true, w: { ...w, sim: { ...sim, base: to, tail: sim.tail.slice(to - from), tape: [...sim.tape, record] } } };
+  }
+
+  /** `write` is the operation id of the write that recorded the snapshot (its preview's fact). */
+  function snapshot(w, a, author, at, write) {
+    const p = profiles[w.appName], sim = w.sim;
+    if (!p || !sim) return fail('wm:sim_missing');
+    if (!seated(w, author)) return fail('wm:sim_not_seated');
+    const { tick, state, point } = a ?? {};
+    if (!int(tick) || tick % p.segment || tick <= sim.start * p.segment || tick > sim.sealed * p.segment ||
+        !HEX_RE.test(state ?? '') || !validPoint(point) || !int(point.length) || point.length < 1 ||
+        point.length > 33554432 || typeof point.gzip !== 'boolean') return fail('wm:sim_invalid');
+    if (tick <= (sim.snaps.at(-1)?.tick ?? -1)) return fail('wm:sim_stale');
+    if (sim.marks.some(m => m[0] === tick && m[1] !== state)) return fail('wm:sim_mismatch');
+    const snaps = [...sim.snaps, { tick, state, file: point.file, size: point.size, length: point.length,
+      digest: point.digest, gzip: point.gzip, time: at, ...(typeof write === 'string' && write && { write }) }];
+    while (snaps.length > SNAPS_MAX) {
+      // Thin evenly: drop the snapshot whose neighbours are closest, never the first or the last
+      let drop = 1;
+      for (let i = 2; i < snaps.length - 1; i++)
+        if (snaps[i + 1].tick - snaps[i - 1].tick < snaps[drop + 1].tick - snaps[drop - 1].tick) drop = i;
+      snaps.splice(drop, 1);
+    }
+    return { ok: true, w: { ...w, sim: { ...sim, snaps } } };
+  }
+
+  /** Where a fork of `src` at `tick` starts: a snapshot and the tape from it to `tick`. */
+  function fork(src, tick) {
+    const p = profiles[src?.appName], sim = src?.sim;
+    if (!p || !sim) return fail('wm:sim_missing');
+    if (!int(tick) || tick % p.segment || tick < sim.start * p.segment || tick > sim.sealed * p.segment)
+      return fail('wm:sim_unsealed');
+    const k = tick / p.segment;
+    const own = sim.snaps.filter(s => s.tick <= tick).at(-1);
+    const snap = own ?? sim.origin?.snap ?? null;
+    const from = own ? own.tick / p.segment : sim.origin ? sim.origin.from : 0;
+    const parts = [];
+    let inline = 0;
+    const add = part => {
+      if (part.to <= from || part.from >= k) return;
+      if (part.segs) {
+        const lo = Math.max(part.from, from), hi = Math.min(part.to, k);
+        const segs = part.segs.slice(lo - part.from, hi - part.from);
+        inline += segs.length;
+        parts.push({ from: lo, to: hi, segs });
+      } else parts.push(part);
+    };
+    if (from < sim.start) for (const part of sim.origin?.parts ?? []) add(part);
+    for (const record of sim.tape) add(record);
+    if (sim.tail.length) add({ from: sim.base, to: sim.base + sim.tail.length, segs: sim.tail });
+    if (inline > INLINE_MAX) return fail('wm:sim_compact_first');
+    return { ok: true, origin: { snap, parts, from, to: k } };
+  }
+
+  /**
+   * Where taking over a recording (sim-recording.mjs) starts, when its match's window is closed:
+   * like a fork's origin, `{ snap, from, to, parts }`, with tape files the taker staged from the
+   * recording's inputs. Readers check every tape file against its digest and the snapshot against
+   * its state; the new match continues the recording as saved, and says it came from one.
+   */
+  function adopt(app, a) {
+    const p = profiles[app];
+    if (!p) return fail('wm:sim_missing');
+    const { snap = null, from, to, parts } = a ?? {};
+    if (!int(from) || from < 0 || !int(to) || to <= from || to * p.segment > p.limit || !Array.isArray(parts) ||
+        !parts.length || parts.length > TAPE_MAX) return fail('wm:sim_invalid');
+    let at = from;
+    for (const part of parts) {
+      if (!part || part.from !== at || !int(part.to) || part.to <= part.from || part.to > to || !validPoint(part)) return fail('wm:sim_invalid');
+      at = part.to;
+    }
+    if (at !== to) return fail('wm:sim_invalid');
+    if (snap === null ? from !== 0 : (!validPoint(snap) || snap.tick !== from * p.segment || !HEX_RE.test(snap.state ?? '') ||
+        !int(snap.length) || snap.length < 1 || snap.length > 33554432 || typeof snap.gzip !== 'boolean')) return fail('wm:sim_invalid');
+    return { ok: true, origin: {
+      snap: snap && { tick: snap.tick, state: snap.state, file: snap.file, size: snap.size, length: snap.length, digest: snap.digest, gzip: snap.gzip },
+      parts: parts.map(({ from: f, to: t, file, size, digest }) => ({ from: f, to: t, file, size, digest })),
+      from, to, recorded: true,
+    } };
+  }
+
+  /**
+   * Claim or release a seat; a stale holder's seat is free. Without `join`, `ready` sets the
+   * holder's own ready flag: no epoch, since it changes no claim, and only the holder may.
+   */
+  function seat(w, a, author, mayRelease) {
+    const { slot, join, client, ready } = a ?? {};
+    if (join === undefined && typeof ready === 'boolean') {
+      if (!w?.seats || !int(slot) || slot < 0 || slot >= w.seats.length) return fail('wm:invalid_seat');
+      const holder = w.seats[slot];
+      if (!holder || holder.author !== author) return fail('wm:seat_owner');
+      const seats = w.seats.slice();
+      seats[slot] = { ...holder, ready };
+      return { ok: true, w: { ...w, seats } };
+    }
+    if (!w?.seats || !int(slot) || slot < 0 || slot >= w.seats.length || typeof join !== 'boolean' ||
+        typeof client !== 'string' || !FILE_RE.test(client)) return fail('wm:invalid_seat');
+    if (w.epoch !== a.epoch) return fail('wm:seat_changed');
+    const seats = w.seats.slice(), occupied = seats[slot];
+    if (join) {
+      if (occupied && occupied.author !== author && !stale(w, occupied)) return fail('wm:seat_taken');
+      if (seats.some((s, i) => i !== slot && s?.author === author)) return fail('wm:already_seated');
+      seats[slot] = { author, client, since: w.sim?.sealed ?? 0, last: null, ready: false };
+    } else {
+      if (!occupied || (occupied.author !== author && !mayRelease && !stale(w, occupied))) return fail('wm:seat_owner');
+      seats[slot] = null;
+    }
+    return { ok: true, w: { ...w, seats, epoch: w.epoch + 1 } };
+  }
+
+  return { tapeText, open, input, tape, snapshot, fork, adopt, seat, stale, validRuns };
 }

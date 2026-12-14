@@ -400,7 +400,7 @@ export class StarterObserver {
       same(snapshot.native.member?.publicKey, snapshot.browser.deviceId, 'browser-grant');
       same(snapshot.native.member.capabilities.includes('write'), true, 'browser-writer-grant');
       if (!this.state.checkpoints['native-process']) this.checkpoint('native-process', { process });
-      if (!(snapshot.native.status?.connectedPeers > 0)) throw new MeasurementError('native-connected-peer-metric');
+      if (!(snapshot.native.status?.online === true || snapshot.native.status?.connectedPeers > 0)) throw new MeasurementError('native-connected-peer-metric');
       // No observer measures which link carries the connection: the host relay it used to observe is
       // gone, and a Chronolog direct link has no evaluator probe yet. Connected stays blocked.
       throw new MeasurementError('direct-link-transport-observer');

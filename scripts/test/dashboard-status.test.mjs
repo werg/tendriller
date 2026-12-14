@@ -7,6 +7,7 @@ function installDom() {
     constructor(tag) { this.tag = tag; this.children = []; this.dataset = {}; this.attributes = {}; this.style = {}; this.className = ''; this.textContent = ''; this.hidden = false;
       this.classList = { toggle() {}, add() {} }; }
     append(...nodes) { this.children.push(...nodes); }
+    prepend(...nodes) { this.children.unshift(...nodes); }
     setAttribute(name, value) { this.attributes[name] = value; }
     addEventListener() {}
     remove() {}
@@ -33,14 +34,14 @@ test('the dashboard connection pill follows the public session count and status 
   for (const fn of linkListeners) fn({ phase: 'failed', error: 'NETWORK_UNAVAILABLE' });
   assert.equal(pill().dataset.tone, 'alert'); assert.equal(pill().children[1].textContent, 'Offline (NETWORK_UNAVAILABLE)');
   for (const fn of listeners) fn({ connectedPeers: 1, phase: 'ready', connectionRevision: 2 });
-  assert.equal(pill().dataset.tone, 'ok'); assert.equal(pill().children[1].textContent, 'Live · 1 peer');
+  assert.equal(pill().dataset.tone, 'ok'); assert.equal(pill().children[1].textContent, 'Live · direct to 1 device');
   for (const fn of listeners) fn({ connectedPeers: 3, phase: 'ready', connectionRevision: 3 });
-  assert.equal(pill().children[1].textContent, 'Live · 3 peers');
+  assert.equal(pill().children[1].textContent, 'Live · direct to 3 devices');
   shell.close();
   assert.equal(listeners.size, 0); assert.equal(linkListeners.size, 0);
 });
 
-test('without a participation controller the dashboard reports only Offline or the connected count', async t => {
+test('without a participation controller the dashboard reports Offline, Live through the host, or its direct links', async t => {
   const { Node_ } = installDom(); t.after(() => { delete globalThis.document; });
   const { mountDashboardShell } = await import('../../docs/tutorial/shared/ui/dashboard.mjs');
   const listeners = new Set();
@@ -49,6 +50,11 @@ test('without a participation controller the dashboard reports only Offline or t
   const pill = () => flatten(shell.element).find(node => node.className === 'td-pill' && node.dataset.tone !== undefined);
   assert.equal(pill().children[1].textContent, 'Offline');
   for (const fn of listeners) fn({ connectedPeers: 2 });
-  assert.equal(pill().children[1].textContent, 'Live · 2 peers');
+  assert.equal(pill().children[1].textContent, 'Live · direct to 2 devices');
+  // Reaching the host with no direct link is live too; neither is Offline
+  for (const fn of listeners) fn({ online: true, connectedPeers: 0 });
+  assert.equal(pill().children[1].textContent, 'Live');
+  for (const fn of listeners) fn({ online: false, connectedPeers: 0 });
+  assert.equal(pill().children[1].textContent, 'Offline');
   shell.close(); assert.equal(listeners.size, 0);
 });

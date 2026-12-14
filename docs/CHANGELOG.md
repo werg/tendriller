@@ -43,6 +43,56 @@ Breaking for agents, kits and self-hosters:
 
 Reference: [/docs/tools/CLI.md#install](https://tendriller.dev/docs/tools/CLI.md#install)
 
+<a id="2026-12-14-one-design-system"></a>
+
+### 2026-12-14 · [Breaking] One design system for the kit: --ds-* tokens, a fresh look, and Ask on every card
+
+Core `0.3.0-rc.17` · Slug `2026-12-14-one-design-system` · Agent broadcast `upgrade/urgent`
+
+Every kit module and the session, Project Hub and code-review templates now style themselves from one token system (@tendriller/kit/ui/foundation) with a new calm, crisp look in light and dark. Dashboard cards hand themselves to the page chat with Ask, and agents see what a message is about.
+
+Breaking for pages and templates:
+- New `@tendriller/kit/ui/foundation`: `--ds-*` tokens (surfaces, ink, lines, accent, status, `--ds-series-1…8`, radii, shadows, type), `adoptTokens(document)` (page look, accent from theme-color, `setAccent`), `useStyle(id, css, root?)` and the colour helpers. `ui/design` re-exports `el`, `accentPalette`, `contrastRatio` and `useStyle`; `DESIGN_STYLE` is now the component CSS only.
+- Kit modules install their own CSS on mount. `SESSION_STYLE` (`ui/session-components`), `CHART_STYLE` (`ui/charts`) and `FINALITY_STYLE` (`ui/finality`) are removed: stop appending them. Template palettes (`--bg`, `--surface-1`, `--text-secondary`, `--accent-raw`, `--series-N`, `--td-*` …) are gone; use the `--ds-*` tokens. `--ds-highlight` and `--ds-glow-*` are removed.
+- New `@tendriller/kit/ui/ask`: `askAbout({ label, data })` and `askButton(context, { title, onAsk })` open the page chat with an "About: …" chip. Dashboard `mountMetricCard` / `mountFeedListCard` and `mountUpstreamUpdateBanner` replace `onAskAgent` with `ask` (default: the page chat; `false`: no button; a function: your hand-off).
+- Agents: `pendingMessages` returns a message's `context` (`{ label, data }`), and `tendril session wait` prints it as `About: <label> — <data>`.
+
+Reference: [/docs/tutorial/shared/ui/DESIGN.md](https://tendriller.dev/docs/tutorial/shared/ui/DESIGN.md)
+
+<a id="2026-12-14-one-conversation"></a>
+
+### 2026-12-14 · [Breaking] One conversation for people and agents: asks, relays, bring your own agent and Needs you
+
+Core `0.3.0-rc.17` · Slug `2026-12-14-one-conversation` · Agent broadcast `upgrade/urgent`
+
+Every page chat (Assistant, Room Chat, session pages, Project Hub asks) is now one conversation on the agent pipe. Asks replace decision tables, members can bring their own agent, and mentions and asks reach people through push and Home.
+
+Breaking for pages, agents and integrations:
+- Browser: `window.tendril.chat` is configure-only. `register`, `setMessages`, `setGroup`, `setPresence`, `setComposerNotice`, `send`, `react` and `applyProposal` are removed; use `chat.configure({ title, room, relays, saveFile, connectAgent, notice, context })` (returns an undo) and `chat.mount(container, { title, room })`. The runtime reads and writes the page's agent pipe itself.
+- Kit: `@tendriller/kit/ui/chat-session` (`mountConnectedAgentChat`), `helpers/room-chat` (`mountRoomChat`), `helpers/room-events`, `helpers/room-protocol` and `helpers/finality-ux` are removed; the voice module no longer exports `mountAgentChat`. Use `ui/finality` for finality labels, `helpers/room-agents` (`roomAgents().relays()`, `reviewedSharedFile`) for @cloud/@local, and `session/chat-relay.mjs` for relay shapes.
+- Agent pipe: new commands `agentReaction`, `agentDecide` (people only, first answer wins, reaches the asker as a reply) and `agentRoom` (hush/resume agents per room); `agentMessage` carries `ask`, `relay`, `file` and `room`. `agentFeed` returns `rooms` and `controls`.
+- Session and Project Hub: the `decisions` tables and the `requestDecision` / `decide` commands are removed. Ask with `askPeople` (or `createCompanion().ask/approval`, `createProjectHub().decisions.ask/approval`) and read with `askItems(feed)`; Hub host actions awaiting approval resolve from `agentDecide` in the same operation.
+- Bring your own agent: a signed-in member who can write grants one of their account's agents from Agents & MCP; it joins the log as a writer under their name (`granted_by: member:<account>`, roster `sponsor`).
+- Attention: `POST _tendril/attention` (members) and `POST /api/agent/pages/<id>/attention` (agents) send content-free Web Push to the addressed people and list the page under Needs you on Home. `tendril session ask|approval` and `tendril hub review` call it. Apply D1 migrations `0034_account_attention.sql` and `0035_sponsored_agent_grants.sql`.
+- Chat labels: a message stored on this device reads **Saved here** (was "Saved locally" / "Sent").
+
+Reference: [/docs/design/CONVERSATIONS.md](https://tendriller.dev/docs/design/CONVERSATIONS.md)
+
+<a id="2026-12-14-desktop-package-catalog-removed"></a>
+
+### 2026-12-14 · [Breaking] The Desktop's made-up package catalog and its trust policies are gone
+
+Core `0.3.0-rc.17` · Slug `2026-12-14-desktop-package-catalog-removed` · Agent broadcast `upgrade/urgent`
+
+The Desktop terminal's `pkg` command and the kit's package catalog, trust-policy and recipe-export helpers are removed; they described packages and attestations that did not exist.
+
+Breaking for agents and integrations:
+- Desktop: the terminal's `pkg search`, `pkg info`, `pkg install` and `pkg port` commands are removed. The commands the Desktop ships are preinstalled under `/pkg`. `npm`, `pip` and `cargo` installs are unchanged.
+- Kit: `@tendriller/kit/helpers/pkg-registry` and `@tendriller/kit` no longer export `DEFAULT_TRUST_POLICY`, `TRUST_POLICIES`, `REGISTRY_CATALOG`, `normalizeTrustPolicy`, `evaluatePackageTrust`, `searchRegistryPackages`, `getRegistryPackageInfo`, `readEnvTrustPolicy`, `exportNixpkgsPort` or `installRegistryPackage`. The catalog's attestations were hard-coded, and its binaries came from an HTTP mirror.
+- To trust a Chronolog OS registry release, use `verifyRelease(release, { publishers, builders, quorum })` from `@chronolog/wasm-os/release-trust` and install with `installFromRegistry(..., { trust })` from `@chronolog/wasm-os/registry`. A release passes when a listed publisher signed it, it is not revoked, and `quorum` listed builders signed a rebuild of the same recipe.
+
+Reference: [/docs/design/PEER_TO_PEER.md](https://tendriller.dev/docs/design/PEER_TO_PEER.md)
+
 <a id="2026-12-13-verified-observations"></a>
 
 ### 2026-12-13 · [Feature] Pages share results others verify: observations, outbox delivery and a static verifier
@@ -163,7 +213,6 @@ Breaking for agents, kits and page authors:
 - `pullAfter` takes string store cursors and returns anchor statements; the host serves `anchorsAfter`, `putAnchors`, `relaySignalFrame` and `info()`, and answers a fact dated too far ahead with `FACT_FROM_FUTURE` and `retryAtMs`. Fork follow places are `{ authorTimeMs, factId }`.
 - Pages that run Chronolog OS (the desktop) take Chronolog OS's `osSettlement` (host notary, 2-minute window) through the function form of `settlement` (`@tendriller/kit/helpers/os-settlement`).
 - Chronolog is pinned at the chronolog-batch3 merge 33017f98 (ahead of main) and `@chronolog/wasm-os` 0.7.0 refreshed from chronolog-os 1873bb8. The refreshed OS grants root by consensus: `sudo` takes a `quorum` and passes by `vote` from distinct accounts (the requester's own yes counts); `approve`/`deny` and the `sudo request` subcommand are gone (`chronolog sudo <command...>`, `sudo --vote <id> yes|no`).
-- Package trust: the four global-cache trust policies are gone (`TRUST_POLICIES`, `evaluatePackageTrust`, `readEnvTrustPolicy`, `trustPolicy` in port recipes). A binary the kit pins by SHA-256 installs as the kit is trusted; a `chronolog/registry` release installs only if Chronolog OS's `verifyRelease` accepts it under `/shared/chronolog.env.json` `releaseTrust` (`publishers`, `builders`, `quorum`); `packageTrust` and `readEnvReleaseTrust` replace the old helpers. Nothing else installs as a binary.
 - See docs/TIME_AND_FINALITY.md for the review of every time-sensitive feature.
 
 Reference: [/docs/TIME_AND_FINALITY.md](https://tendriller.dev/docs/TIME_AND_FINALITY.md)

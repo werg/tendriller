@@ -57,8 +57,12 @@ The desktop puts each shared window it shows in its own group (`joinWindowGroup`
 `@tendriller/kit/helpers/window-group`, topic `window/<id>`): showing the window joins, hiding or
 closing it leaves. Its live input drafts, canvas cursors and previews go to that group alone, so
 they reach exactly the devices that have the window open, and its titlebar shows them
-(`presenceViewers`). The desktop's Freedoom co-op uses a group per game with `createOrderedLane`,
-which numbers, batches, acknowledges and resends its packets so the lockstep never misses a step.
+(`presenceViewers`). The desktop's real-time simulations (Freedoom co-op, Game of Life) send each
+seat's inputs to the window's group with the kit's `simulation-runtime`: every frame repeats the
+inputs no peer has acknowledged yet, so a lost frame costs nothing, and a replica that lacks an
+input predicts it and rolls back when it arrives. The same inputs are committed to the log, which
+seals them; nobody leads and nobody waits. `createOrderedLane` remains for protocols that need
+every packet in order.
 
 ## The page presence
 
@@ -112,7 +116,7 @@ durable retry queue of old sensor readings.
 
 A resolved `send` means the frame left this device, not that a particular member received it.
 For on-demand answers use the starter's `shared/helpers/signal-request.mjs`: it waits until
-`session.status.connectedPeers` reports the log service reachable, re-sends the same request ID
+`session.status.online` reports the log service reachable or `session.status.connectedPeers` reports a direct link, re-sends the same request ID
 until the complete reply arrives, and splits and reassembles replies larger than one signal. While
 new pieces arrive, retries wait. The authenticated reply from the named member is what proves the
 answerer.

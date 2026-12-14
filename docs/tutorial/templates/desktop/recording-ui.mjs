@@ -1,0 +1,261 @@
+// Recordings in a shared simulation window: "Save recording" copies the match's sealed facts to
+// the shared drive (sim-tape.mjs recordMatch), "Recordings" lists the saved ones, and the player
+// plays one like a video on its own simulation worker: play, pause, speed, scrub, frame steps, and
+// "Take over from here" to continue the match in a new shared window. The player always says it is
+// a recording; nothing in it is live and nobody in it is here now (sim-recording.mjs).
+import { simulationProfile } from '@tendriller/kit/helpers/simulation-runtime';
+import { unpackAsset } from './app-assets.mjs';
+import { announce, badge, button, openDialog, toast } from './desktop-design.mjs';
+import { simulations } from './simulation-catalog.mjs';
+import { adoptRecording, recordMatch, simTape } from './sim-tape.mjs';
+import {
+  MAX_RECORDING_BYTES, RECORDINGS_DIR, readRecording, recordingClock, recordingTitle, workerPlayback,
+} from './sim-recording.mjs';
+
+const profiles = Object.fromEntries(simulations.map(spec => [spec.id, simulationProfile(spec)]));
+const SPEEDS = [0.5, 1, 2, 4];
+
+function simulationWorker() {
+  const worker = new Worker(new URL('./sim/simulation-worker.mjs', import.meta.url), { type: 'module' });
+  const calls = new Map();
+  let next = 0;
+  const failAll = error => { for (const call of calls.values()) call.reject(error); calls.clear(); };
+  worker.onmessage = ({ data }) => {
+    const call = calls.get(data.id);
+    if (!call) return;
+    calls.delete(data.id);
+    if (data.error) call.reject(Error(data.error)); else call.resolve(data.result);
+  };
+  worker.onerror = event => failAll(Error(event.message || 'The player stopped'));
+  return {
+    call: (op, args = {}) => new Promise((resolve, reject) => {
+      const id = ++next;
+      calls.set(id, { resolve, reject });
+      worker.postMessage({ id, op, ...args });
+    }),
+    close() { worker.terminate(); failAll(Error('Player closed')); },
+  };
+}
+
+function paint(canvas, frame) {
+  if (!frame) return;
+  if (canvas.width !== frame.width || canvas.height !== frame.height) {
+    canvas.width = frame.width;
+    canvas.height = frame.height;
+  }
+  canvas.getContext('2d', { alpha: false }).putImageData(new ImageData(frame.rgba, frame.width, frame.height), 0, 0);
+}
+
+/** "14 Dec, 09:30" for a recording's file name, from the time in it. */
+export function recordingFileLabel(name, { locale, timeZone } = {}) {
+  const m = /-(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z-[0-9a-f]{6}\.json$/u.exec(name);
+  if (!m) return name;
+  const when = new Date(`${m[1]}T${m[2]}:${m[3]}:${m[4]}.${m[5]}Z`);
+  return 'Recording · ' + when.toLocaleString(locale, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', ...(timeZone ? { timeZone } : {}) });
+}
+const fileName = (app, ms) => `${app}-${new Date(ms).toISOString().replace(/[:.]/gu, '-')}-${crypto.randomUUID().slice(0, 6)}.json`;
+
+/** Save match `win` of `app` as a recording on the shared drive. Resolves to { path, recording }. */
+export async function saveRecording({ os, app, win, people = [], savedBy }) {
+  const recording = await recordMatch({ os, app, profile: profiles[app.id], win, people, savedBy, savedAtMs: Date.now() });
+  const path = `${RECORDINGS_DIR}/${fileName(app.id, recording.savedAtMs)}`;
+  await os.writeFiles([{ path, text: JSON.stringify(recording), mediaType: 'application/json', expectedVersion: 0 }], { settle: false });
+  return { path, recording };
+}
+
+/** The recordings of `appId` on the shared drive, newest first: [{ path, name, size }]. */
+export async function listRecordings(os, appId) {
+  const entries = await os.tree(RECORDINGS_DIR).list().catch(() => []);
+  return entries.filter(e => e.kind === 'file' && e.name.startsWith(appId + '-') && e.name.endsWith('.json') && e.size <= MAX_RECORDING_BYTES)
+    .sort((a, b) => b.name.localeCompare(a.name));
+}
+
+/** A recording read from the shared drive and checked (sim-recording.mjs readRecording). */
+export async function loadRecording(os, path) {
+  const text = await os.file(path).readText();
+  if (text === null) throw Error('That recording is no longer on the drive.');
+  if (text.length > MAX_RECORDING_BYTES) throw Error('That recording is too large to play.');
+  return readRecording(JSON.parse(text), { profiles });
+}
+
+/**
+ * Play `recording` (of catalog entry `app`) in a dialog. `takeOver(tick)` continues the match from
+ * a sealed moment in a new shared window when this device may (null: not offered).
+ */
+export function openRecordingPlayer({ os, app, recording, takeOver = null }) {
+  const profile = profiles[app.id];
+  const S = profile.segment;
+  const doc = document;
+  const canvas = doc.createElement('canvas');
+  canvas.className = 'rec-canvas';
+  canvas.setAttribute('role', 'img');
+  canvas.setAttribute('aria-label', `${recordingTitle(recording)}. Recorded, not live.`);
+  canvas.style.cssText = 'display:block;width:100%;max-height:60vh;object-fit:contain;image-rendering:pixelated;background:#000;border-radius:var(--os-radius-sm,6px)';
+  const label = badge('Recording · not live', 'info', { title: 'A saved copy of a match, played back on this device. Nobody in it is here now.' });
+  const who = doc.createElement('p');
+  who.className = 'rec-who';
+  who.textContent = (recording.people.length ? `Played by ${recording.people.join(', ')}. ` : '') + `Saved by ${recording.savedBy}.`;
+  const range = Object.assign(doc.createElement('input'), { type: 'range', min: String(recording.base.tick), max: String(recording.until), step: '1', value: String(recording.base.tick) });
+  range.setAttribute('aria-label', 'Recording time');
+  range.style.width = '100%';
+  const clock = doc.createElement('output');
+  const status = doc.createElement('p');
+  status.setAttribute('role', 'status');
+  status.className = 'rec-status';
+  const speed = doc.createElement('select');
+  speed.setAttribute('aria-label', 'Speed');
+  for (const s of SPEEDS) speed.append(Object.assign(doc.createElement('option'), { value: String(s), textContent: `${s}×`, selected: s === 1 }));
+  const playBtn = button('Play', { variant: 'primary', size: 'sm', onClick: () => toggle() });
+  const back = button('−1 s', { size: 'sm', title: 'Back one second', onClick: () => jump(-profile.hz) });
+  const fwd = button('+1 s', { size: 'sm', title: 'Forward one second', onClick: () => jump(profile.hz) });
+  const takeBtn = takeOver ? button('Take over from here', { size: 'sm', title: 'Continue the match from this moment in a new shared window', onClick: () => void take() }) : null;
+  const row = doc.createElement('div');
+  row.style.cssText = 'display:flex;gap:var(--os-space-2,8px);align-items:center;flex-wrap:wrap;margin-top:var(--os-space-2,8px)';
+  row.append(playBtn, back, fwd, speed, clock, ...(takeBtn ? [takeBtn] : []));
+  const head = doc.createElement('p');
+  head.append(label, ' ', recording.title);
+
+  const { call, close: closeWorker } = simulationWorker();
+  let playback = null, playing = false, raf = 0, anchor = null, closed = false, shown = recording.base.tick;
+  const { dialog, closed: done } = openDialog({ title: recordingTitle(recording), body: [head, who, canvas, range, row, status], label: 'Recording player' });
+  dialog.classList.add('rec-player');
+
+  const showCheck = () => {
+    const { checked, total, mismatch } = playback.check();
+    if (mismatch) {
+      status.textContent = `This copy differs from the match at ${recordingClock(profile, mismatch.tick)}: it was changed after the match sealed it. What follows is not what was played.`;
+      status.dataset.tone = 'danger';
+      if (playing) toggle();
+    } else if (total) status.textContent = `Matches the match's sealed state at ${checked} of ${total} checkpoints so far.`;
+    else status.textContent = 'This copy has no sealed checkpoints to compare against.';
+  };
+  const setClock = tick => {
+    shown = tick;
+    range.value = String(tick);
+    clock.value = `${recordingClock(profile, tick - recording.base.tick)} / ${recordingClock(profile, recording.until - recording.base.tick)}`;
+  };
+  async function seek(tick) {
+    try {
+      const result = await playback.seek(tick);
+      if (!result || closed) return;
+      paint(canvas, result.frame);
+      setClock(result.tick);
+      showCheck();
+    } catch (error) {
+      if (!closed) status.textContent = error.message;
+      if (playing) toggle();
+    }
+  }
+  function frameLoop(now) {
+    if (!playing || closed) return;
+    anchor ??= { at: now, tick: shown };
+    const target = Math.min(recording.until, anchor.tick + Math.floor((now - anchor.at) / 1000 * profile.hz * Number(speed.value)));
+    if (target !== shown) void seek(target);
+    if (target >= recording.until) { toggle(); return; }
+    raf = requestAnimationFrame(frameLoop);
+  }
+  function toggle() {
+    playing = !playing && shown < recording.until;
+    playBtn.textContent = playing ? 'Pause' : 'Play';
+    anchor = null;
+    cancelAnimationFrame(raf);
+    if (playing) raf = requestAnimationFrame(frameLoop);
+  }
+  function jump(delta) {
+    if (playing) toggle();
+    void seek(shown + delta);
+  }
+  async function take() {
+    // A match is taken over at a sealed segment boundary: the newest at or before this moment
+    const tick = Math.max(recording.base.tick + S, Math.floor(shown / S) * S);
+    if (playing) toggle();
+    takeBtn.disabled = true;
+    try {
+      await takeOver(tick);
+      toast(`Took over the match from ${recordingClock(profile, tick - recording.base.tick)} in a new window`, { tone: 'ok' });
+      dialog.close('took-over');
+    } catch (error) {
+      status.textContent = error.message;
+    } finally { takeBtn.disabled = false; }
+  }
+  range.addEventListener('input', () => { if (playing) toggle(); void seek(Number(range.value)); });
+  speed.addEventListener('change', () => { anchor = null; });
+  dialog.addEventListener('keydown', event => {
+    if (event.target === speed || event.target === range) return;
+    if (event.key === ' ' || event.key === 'k') { event.preventDefault(); toggle(); }
+    else if (event.key === 'ArrowLeft' || event.key === 'j') { event.preventDefault(); jump(-profile.hz); }
+    else if (event.key === 'ArrowRight' || event.key === 'l') { event.preventDefault(); jump(profile.hz); }
+  });
+  void done.then(() => { closed = true; playing = false; cancelAnimationFrame(raf); closeWorker(); });
+
+  status.textContent = 'Loading the recording…';
+  setClock(recording.base.tick);
+  void (async () => {
+    try {
+      const spec = simulations.find(s => s.id === app.id);
+      const { bytes } = await unpackAsset(app.id, app.parts, text => { if (!closed) status.textContent = text; });
+      const state = recording.base.point ? await simTape(os, S).snapshotBytes(recording.base.point) : null;
+      if (closed) return;
+      playback = workerPlayback({ call, spec, bytes, recording, state });
+      await seek(recording.base.tick + 1);
+      announce(`Playing a recording: ${recording.title}. Space plays and pauses.`);
+    } catch (error) {
+      if (!closed) status.textContent = `This recording cannot be played here: ${error.message}`;
+    }
+  })();
+  return { dialog, closed: done };
+}
+
+/**
+ * The "Save recording" and "Recordings" buttons for a simulation window. `current()` is the
+ * window now; `fork(tick)` takes over the window's match at a sealed tick; `adopt(origin)` opens a
+ * new match from a recording (the window manager's `recording` input); `canWrite()`, `people()`
+ * the players' names, `savedBy()` this visitor's name.
+ */
+export function recordingButtons({ os, app, current, fork, adopt = null, canWrite, people = () => [], savedBy = () => 'Someone' }) {
+  const save = button('Save recording', { size: 'sm', title: 'Save this match so far, so anyone can play it back and take it over' });
+  const list = button('Recordings', { size: 'sm', title: 'Play saved matches back' });
+  save.addEventListener('click', async () => {
+    save.disabled = true;
+    try {
+      const { path, recording } = await saveRecording({ os, app, win: current(), people: people(), savedBy: savedBy() });
+      toast(`Saved ${recordingClock(profiles[app.id], recording.until - recording.base.tick)} of this match as a recording`, {
+        tone: 'ok', action: { text: 'Play', onClick: () => openRecordingPlayer({ os, app, recording, takeOver: takeOverFor(recording) }) },
+      });
+      announce('Recording saved to ' + path);
+    } catch (error) { toast(error.message, { tone: 'warn' }); }
+    finally { save.disabled = !canWrite(); }
+  });
+  // Taking over a recording of this window forks its match; any other recording's match continues
+  // in a new window from the recording's own inputs, staged on the drive
+  const takeOverFor = recording => {
+    if (!canWrite()) return null;
+    if (recording.windowId === current().id) return tick => fork(tick);
+    return adopt && (async tick => adopt(await adoptRecording({ os, profile: profiles[app.id], recording, tick })));
+  };
+  list.addEventListener('click', async () => {
+    const files = await listRecordings(os, app.id);
+    const items = doc => {
+      if (!files.length) return [Object.assign(doc.createElement('p'), { textContent: 'No recordings of this app yet. Play a little, then choose Save recording.' })];
+      const ul = doc.createElement('ul');
+      ul.className = 'rec-list';
+      for (const file of files) {
+        const li = doc.createElement('li');
+        const open = button(recordingFileLabel(file.name), { variant: 'ghost', size: 'sm', onClick: async () => {
+          try {
+            const recording = await loadRecording(os, file.path);
+            dialog.close('open');
+            openRecordingPlayer({ os, app, recording, takeOver: takeOverFor(recording) });
+          } catch (error) { toast(error.message, { tone: 'warn' }); }
+        } });
+        li.append(open);
+        ul.append(li);
+      }
+      return [ul];
+    };
+    const { dialog } = openDialog({ title: `Recordings of ${app.title}`, body: items(document) });
+  });
+  const refresh = () => { save.disabled = !canWrite(); };
+  refresh();
+  return { save, list, refresh };
+}

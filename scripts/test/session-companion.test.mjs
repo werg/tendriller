@@ -30,7 +30,7 @@ async function fixture(t, { agentMember = false, groupChat = false } = {}) {
 
 test('a session dashboard can render an empty topic before the browser materializes it', async () => {
   const view = await deriveSessionView({ async query(topic, input) {
-    assert.equal(topic, 'session'); assert.deepEqual(input, { query: 'sessionView', arguments: null });
+    assert.equal(topic, 'session'); assert.ok(['sessionView', 'agentFeed'].includes(input.query)); assert.equal(input.arguments, null);
     return null; // Read succeeded, but this snapshot has no materialized session rows.
   } });
   assert.equal(view.session, null);
@@ -108,19 +108,25 @@ test('the reducer rejects invalid input and unsafe links, and keeps bounded coll
   assert.match(phase.rejectionCode, /^schema:enum\b/);
 });
 
-test('people decide requests in one operation that also reaches the agent inbox; an agent cannot decide', { timeout: 60_000 }, async t => {
+test('people answer asks in one operation that also reaches the agent inbox; an agent cannot decide', { timeout: 60_000 }, async t => {
   const person = await fixture(t);
   const c = createCompanion(person.session, { flushMs: 0 });
   const { id } = await c.approval('Run the database migration?', { detail: 'Adds one column' });
-  const decided = await person.settle(await person.session.command('decide', { id, decision: 'approve', note: 'go ahead', title: 'Run the database migration?' }, { operationId: 'decide-1' }));
+  const [item] = (await deriveSessionView({ query: (topic, input) => person.session.query(input.query, null).then(r => r.value) })).decisions;
+  assert.equal(item.id, id);
+  assert.equal(item.detail, 'Adds one column');
+  const decided = await person.settle(await person.session.command('agentDecide', { ...item.ref, decision: 'approve', note: 'go ahead' }, { operationId: 'decide-1' }));
   assert.equal(decided.outcome, 'accepted');
-  const view = await c.view();
-  assert.equal(view.decisions[0].decision, 'approve');
-  const second = await person.settle(await person.session.command('decide', { id, decision: 'deny' }, { operationId: 'decide-2' }));
-  assert.equal(second.rejectionCode, 'already_decided');
   const feed = (await person.session.query('agentFeed', null)).value;
-  // The deciding device is not the agent here, so the inbox is computed for another signer.
-  const inbox = pendingMessages(feed, { selfPublicKey: 'f'.repeat(64) });
+  assert.equal(feed.asks[0].decision.decision, 'approve');
+  const second = await person.settle(await person.session.command('agentDecide', { ...item.ref, decision: 'deny' }, { operationId: 'decide-2' }));
+  assert.equal(second.rejectionCode, 'AGENT_DECIDE_ALREADY_DECIDED');
+  // The answer is a reply addressed to the asker. Seen from the asker (here the reply is re-signed
+  // by another key, as when a person answers an agent), it is in its inbox; the ask is for people
+  const asker = person.session.identity.publicKey;
+  const answers = feed.messages.filter(message => message.inReplyTo).map(message => ({ ...message, author: 'e'.repeat(64) }));
+  assert.deepEqual(answers[0].to, [asker]);
+  const inbox = pendingMessages({ ...feed, messages: [...feed.messages.filter(message => message.ask), ...answers] }, { selfPublicKey: asker });
   assert.equal(inbox.length, 1);
   assert.equal(inbox[0].kind, 'decision');
   assert.deepEqual(inbox[0].decision, { id, decision: 'approve' });
@@ -128,9 +134,10 @@ test('people decide requests in one operation that also reaches the agent inbox;
 
   const agent = await fixture(t, { agentMember: true });
   const ac = createCompanion(agent.session, { flushMs: 0 });
-  const asked = await ac.approval('Delete the cache?');
-  const refused = await agent.settle(await agent.session.command('decide', { id: asked.id, decision: 'approve' }, { operationId: 'self-approve' }));
-  assert.equal(refused.rejectionCode, 'agent_cannot_decide');
+  await ac.approval('Delete the cache?');
+  const [own] = (await agent.session.query('agentFeed', null)).value.asks;
+  const refused = await agent.settle(await agent.session.command('agentDecide', { messageAuthor: own.author, messageOperationId: own.operationId, decision: 'approve' }, { operationId: 'self-approve' }));
+  assert.equal(refused.rejectionCode, 'AGENT_CANNOT_DECIDE');
 });
 
 test('quick actions are chat messages with structured data; a reply clears them from the inbox', { timeout: 60_000 }, async t => {

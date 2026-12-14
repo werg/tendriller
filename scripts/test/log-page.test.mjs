@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { MemoryBytesStore, createLogIdentity, createBuiltinRuntime } from '@chronolog/peer-session/log-service';
 import { deviceSubjectOf, domainLabel } from '@chronolog/peer-session';
 import { accountRoleOf, grantsTo, registersOf } from '../../session/log-grants.mjs';
-import { PAGE_HOST_SETTLEMENT, bindPageTopics, pageDerive, pageLogDomains, pageSettlement, sameStringMap, watchAccountRoles } from '../../session/log-page.mjs';
+import { PAGE_HOST_SETTLEMENT, bindPageTopics, pageDerive, pageLogDomains, pageRunOptions, pageSettlement, sameStringMap, watchAccountRoles } from '../../session/log-page.mjs';
 import { admissionExtensions, groupExtensions } from '../../session/log-admission.mjs';
 import { keyFingerprint, normalizeSelector } from '../../session/log-groups.mjs';
 import { retireInviteKeyrings } from '../../session/log-invite-keyring.mjs';
@@ -123,6 +123,23 @@ test('pageSettlement: a test host\'s windows (`settlementWindows`) replace the d
   // Only whole-number windows count
   assert.deepEqual(windowsOf(pageSettlement({ ...test, settlementWindows: { slackMs: '1', intervalMs: 0.5 } })), PAGE_HOST_SETTLEMENT);
   assert.notEqual(pageSettlement({ ...test, finality: 'owners' }).slackMs, 30_000);
+});
+
+test('pageRunOptions: a page adds its run lane and a lazy proof verifier to whom it believes, and loads nothing', () => {
+  let loads = 0;
+  const loadVerifier = async () => { loads++; return new Uint8Array(); };
+  const runLane = { run: async () => null, close() {} };
+  const submitters = pageDerive('submitters');
+  const options = pageRunOptions(submitters, { runLane, processProofs: { loadVerifier } });
+  assert.deepEqual(options.policy, submitters.policy);
+  assert.equal(options.attest, true);
+  assert.equal(options.runLane, runLane);
+  assert.equal(options.processProofs.loadVerifier, loadVerifier);
+  assert.equal(options.processProofs.verifierWasm, undefined);
+  assert.equal(loads, 0, 'opening a page fetches no verifier');
+  assert.deepEqual(pageRunOptions(null, { runLane }).policy, { mode: 'execute' }, 'a page that names no policy executes, as before');
+  assert.equal(pageRunOptions(submitters, {}), submitters);
+  assert.equal(pageRunOptions(null), null);
 });
 
 test('pageDerive: a submitter runs and signs its own commands; every device takes a claimed result, and runs the unclaimed or disputed', async () => {

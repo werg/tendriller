@@ -1,11 +1,13 @@
 // Desktop chrome around the tiling window manager: status bar, taskbar,
 // app drawer, desktop shortcuts and the Welcome window. Window placement
 // itself stays in page.mjs.
-import { decorateLauncher, hydrateIcons } from './desktop-icons.mjs';
+import { parseRouteHash } from '@tendriller/kit/helpers/router';
+import { hydrateIcons } from './desktop-icons.mjs';
+import { WELCOME_ANCHORS as ANCHORS, arrivalPlan, desktopLink } from './desktop-links.mjs';
 
 const $ = id => document.getElementById(id);
 const SEEN = 'chronolog.desktop.welcomed';
-const WELCOME_ANCHORS = new Set(['overview', 'featured-apps', 'chronolog-crdt', 'process-reducer', 'shared-input', 'building-tools']);
+const WELCOME_ANCHORS = new Set(ANCHORS);
 
 function remember() { try { localStorage.setItem(SEEN, '1'); } catch {} }
 function seen() { try { return localStorage.getItem(SEEN) === '1'; } catch { return false; } }
@@ -101,14 +103,15 @@ function mountWelcome() {
   new MutationObserver(records => {
     if (records.some(r => [...r.addedNodes].some(n => n.classList?.contains('wm-window')))) closeWelcome();
   }).observe($('desktop'), { childList: true });
-  const fromHash = () => {
-    const id = decodeURIComponent(location.hash.slice(1));
-    if (WELCOME_ANCHORS.has(id)) openWelcome(id);
-  };
-  addEventListener('hashchange', fromHash);
-  const params = new URLSearchParams(location.search);
-  if (WELCOME_ANCHORS.has(location.hash.slice(1))) fromHash();
-  else if (!seen() && !params.has('demo') && !location.hash.startsWith('#fifteen=')) openWelcome();
+  // A Welcome link opens its section; any other desktop link (desktop-links.mjs) keeps the window
+  // closed, so the visitor lands in what the link opens. A plain first visit opens it at the top.
+  const link = () => desktopLink({ route: parseRouteHash(location.hash, { defaultPath: '/' }), search: location.search });
+  addEventListener('hashchange', () => {
+    const next = link();
+    if (next?.kind === 'welcome') openWelcome(next.anchor);
+  });
+  const { welcome: anchor } = arrivalPlan(link(), { seen: seen() });
+  if (anchor) openWelcome(anchor);
 }
 
 function mountDrawer() {
@@ -116,23 +119,19 @@ function mountDrawer() {
   const search = $('drawer-search');
   const toggle = $('dock-toggle');
   const sections = [...drawer.querySelectorAll('.drawer-cat')];
-  const subs = [...drawer.querySelectorAll('.drawer-sub')];
-  let subState = null;
   const filter = () => {
     const query = search.value.trim().toLowerCase();
-    if (query && !subState) subState = subs.map(d => d.open);
-    if (!query && subState) { subs.forEach((d, i) => { d.open = subState[i]; }); subState = null; }
     let any = false;
     for (const section of sections) {
       const buttons = section.querySelectorAll('.dock-grid > button, #room-packages button');
       let shown = 0;
       for (const button of buttons) {
-        const match = !query || button.textContent.toLowerCase().includes(query);
+        // A launcher can list what it contains, e.g. the games in Puzzles.
+        const match = !query || `${button.textContent} ${button.dataset.keywords ?? ''}`.toLowerCase().includes(query);
         button.style.display = match ? '' : 'none';
         if (match && !button.hidden) shown++;
       }
       section.style.display = query && !shown ? 'none' : '';
-      if (query && shown) for (const d of section.querySelectorAll('.drawer-sub')) d.open = true;
       any ||= shown > 0;
     }
     $('drawer-empty').hidden = !query || any;
@@ -164,12 +163,6 @@ function mountDrawer() {
     if (drawer.classList.contains('dock-open')) { closeDrawer(); toggle.focus(); }
     else if (!$('welcome').hidden && !document.querySelector(':popover-open, dialog[open]')) closeWelcome();
   });
-  // Launchers built by other modules get icons and a name element.
-  for (const list of ['local-launchers', 'create-apps', 'puzzle-launchers'].map($)) {
-    const decorate = () => { for (const b of list.querySelectorAll(':scope > button')) decorateLauncher(b); };
-    new MutationObserver(decorate).observe(list, { childList: true });
-    decorate();
-  }
 }
 
 function mountStatusBar() {

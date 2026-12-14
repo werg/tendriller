@@ -399,6 +399,9 @@ export function createOsBridge(session, {
     operationId = 'os.run.' + crypto.randomUUID(),
     consume = null,
     journal = null,
+    // Aborts the run while this device prepares it: a one-shot run on the session's run lane stops at
+    // once, and nothing is recorded (an abort after the write is stored has no effect).
+    signal = null,
   } = {}) => {
     if (journal && (consume || mode !== 'commit')) throw Error('A journal requires a standalone commit.');
     if (consume && (mode !== 'commit' || attest !== true)) throw Error('A derived consumer requires an attested commit.');
@@ -459,7 +462,7 @@ export function createOsBridge(session, {
           const before = mode === 'auto'
             ? await (ownedBranch ? ownedBranch.query(topic, { query: 'accountCount' }) : queryWithView(topic, { query: 'accountCount' }))
             : null;
-          const res = simulate ? await session.simulate(submission) : await ownedBranch.submit({ updates, authorTimeMs });
+          const res = simulate ? await session.simulate({ ...submission, ...(signal ? { signal } : {}) }) : await ownedBranch.submit({ updates, authorTimeMs });
           const outcomes = res.outcomes ?? [];
           const accepted = res.accepted ?? (outcomes.length > 0 && outcomes.every(o => o.outcome === 'accepted'));
           const state = res.states?.[topic];
@@ -473,7 +476,7 @@ export function createOsBridge(session, {
         }
       }
 
-      const op = await session.submit({ ...submission, attest });
+      const op = await session.submit({ ...submission, attest, ...(signal ? { signal } : {}) });
       let done, matched;
       try {
         done = await op.materialized();
@@ -514,8 +517,10 @@ export function createOsBridge(session, {
    * Defaults to `attest: true` so interactive inputs (`deliver`, `resize`, `signal`) fold
    * provisionally locally in ~25ms and carry a signed claim for zero-exec sync to peers, rather
    * than blocking every keystroke on a remote sequencer roundtrip (`attest: 'deferred'`). */
-  const procSubmit = async (updates, { attest = true, operationId = null, authorTimeMs = undefined, assumes = undefined } = {}) => {
+  // `signal` aborts the write while this device prepares it (a one-shot run on a run lane stops at once).
+  const procSubmit = async (updates, { attest = true, operationId = null, authorTimeMs = undefined, assumes = undefined, signal = undefined } = {}) => {
     const op = await session.submit({
+      ...(signal ? { signal } : {}),
       domain,
       operationId: operationId ?? `proc.${crypto.randomUUID()}`,
       ...(authorTimeMs !== undefined ? { authorTimeMs } : {}),

@@ -3,26 +3,27 @@
 // or user-owned dynamic tables. Topics come from the page log's read view; a topic is SQL when it
 // answers `{ query: 'schema' }`.
 
+import { useStyle } from './foundation.mjs';
 const STYLE = `.tse-root{font-size:.9rem;line-height:1.45;display:grid;gap:12px}
 .tse-grid{display:grid;gap:10px;margin-top:8px;grid-template-columns:repeat(auto-fill,minmax(min(100%,15rem),1fr))}
-.tse-card{border:1px solid var(--ds-line,#cbd6cd);border-radius:16px;padding:14px 16px;background:var(--ds-surface,rgba(127,127,127,.04))}
-.tse-grid>div{border-radius:12px;padding:10px 12px;background:var(--ds-surface-2,rgba(127,127,127,.06))}
+.tse-card{border:1px solid var(--ds-line);border-radius:16px;padding:14px 16px;background:var(--ds-surface)}
+.tse-grid>div{border-radius:12px;padding:10px 12px;background:var(--ds-surface-2)}
 .tse-head{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px}
-.tse-head small{color:var(--ds-muted,inherit);font-weight:400}
-.tse-badge{display:inline-block;padding:2px 9px;border-radius:999px;font-size:.75rem;font-weight:650;background:color-mix(in srgb,var(--ds-accent,#14684d) 13%,transparent);color:var(--ds-accent-ink,inherit)}
+.tse-head small{color:var(--ds-muted);font-weight:400}
+.tse-badge{display:inline-block;padding:2px 9px;border-radius:999px;font-size:.75rem;font-weight:650;background:color-mix(in srgb,var(--ds-accent) 13%,transparent);color:var(--ds-accent-ink)}
 .tse-cols{display:flex;flex-wrap:wrap;gap:5px;margin:6px 0}
-.tse-col{padding:2px 8px;border-radius:999px;border:1px solid var(--ds-line,#cbd6cd);background:var(--ds-surface,transparent);font-family:var(--ds-mono,ui-monospace,monospace);font-size:.76rem}
-.tse-rls{font-family:var(--ds-mono,ui-monospace,monospace);font-size:.74rem;color:var(--ds-muted,inherit);margin:4px 0 0;overflow-wrap:anywhere}
-.tse-rls b{font-family:var(--ds-font,inherit);font-weight:650}
+.tse-col{padding:2px 8px;border-radius:999px;border:1px solid var(--ds-line);background:var(--ds-surface);font-family:var(--ds-mono);font-size:.76rem}
+.tse-rls{font-family:var(--ds-mono);font-size:.74rem;color:var(--ds-muted);margin:4px 0 0;overflow-wrap:anywhere}
+.tse-rls b{font-family:var(--ds-font);font-weight:650}
 .tse-list{margin:6px 0 0;padding:0;list-style:none;display:grid;gap:4px}
-.tse-list li{display:flex;gap:6px;flex-wrap:wrap;align-items:baseline;padding:6px 10px;border-radius:10px;background:var(--ds-surface-2,rgba(127,127,127,.06))}
-.tse-list code{font-size:.76rem;color:var(--ds-muted,inherit);overflow-wrap:anywhere}
-.tse-empty{margin:0;color:var(--ds-muted,inherit)}`;
+.tse-list li{display:flex;gap:6px;flex-wrap:wrap;align-items:baseline;padding:6px 10px;border-radius:10px;background:var(--ds-surface-2)}
+.tse-list code{font-size:.76rem;color:var(--ds-muted);overflow-wrap:anywhere}
+.tse-empty{margin:0;color:var(--ds-muted)}`;
 
 export function mountSchemaExplorer({ root, session, sqlTopics } = {}) {
   if (!root || !session) return { refresh: async () => {}, destroy() {} };
-  if (typeof document !== 'undefined' && !document.getElementById('tse-style')) {
-    document.head?.append(Object.assign(document.createElement('style'), { id: 'tse-style', textContent: STYLE }));
+  {
+    useStyle('tse-style', STYLE);
   }
   const container = document.createElement('div');
   container.className = 'tse-root';

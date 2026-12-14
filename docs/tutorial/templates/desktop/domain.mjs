@@ -1,8 +1,12 @@
 import { planBuild, buildPackage, publicationPlan } from '@tendriller/kit/helpers/build-plan';
 import { stepValidation } from './step-program.mjs';
 import { catalog } from './gui-catalog.mjs';
+import { simulations } from './simulation-catalog.mjs';
+import { turnSeatActive, turnSeatFreed, turnSeatRule } from './turn-seats.mjs';
+import { ledgerProfile, simulationLedger } from '@tendriller/kit/helpers/simulation-runtime';
 import { pinApplicationInterface } from '@tendriller/kit/helpers/pinned-interface';
 import { defineApplication, defineCommand, defineQuery } from '@chronolog/peer-session/browser';
+import { agentPipe } from '@tendriller/kit/helpers/agent-pipe';
 
 /**
  * Chronolog Workspace:
@@ -20,13 +24,37 @@ const planBuild = (${planBuild.toString()});
 const buildPackage = (${buildPackage.toString()});
 ${stepValidation}
 const profiles = ${JSON.stringify(Object.fromEntries(catalog.map(app=>[app.id,app.seats||0])))};
+const simApps = new Set(${JSON.stringify(simulations.map(s=>s.id))});
+// Seats in a turn-based window (Chess): only a side's holder moves it (turn-seats.mjs)
+const turnSeatRule = (${turnSeatRule.toString()});
+const turnSeatFreed = (${turnSeatFreed.toString()});
+const turnSeatActive = (${turnSeatActive.toString()});
+// Shared real-time simulations: the freeze rule, tape, snapshots and forks (one definition with the runtime)
+const simLedger = (${simulationLedger.toString()})(${JSON.stringify(Object.fromEntries(simulations.map(s=>[s.id,ledgerProfile(s)])))}, text => sha256(text));
 const WM_FORMAT = 'chronolog-wm/v4';
 const MAX_WINDOWS = 16;
 const MAX_WINDOWS_PER_USER = 10;
+// A guest (no account on the log, signed in or not) keeps fewer shared windows, and never
+// evicts anyone else's: one visitor cannot fill or churn the room.
+const MAX_WINDOWS_PER_GUEST = 4;
+// Whole-computer forks (UX1): each names a shared branch of this log, so a fork link opens for
+// anyone who can read the page. A guest keeps fewer; a full list refuses, it never evicts.
+const MAX_FORKS = 16;
+const MAX_FORKS_PER_USER = 8;
+const MAX_FORKS_PER_GUEST = 2;
+const MAX_GENESIS_CHARS = 16384;
+const HEX64_RE = /^[0-9a-f]{64}$/;
 const ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
-const KINDS = new Set(['gui', 'terminal', 'tui', 'canvas', 'view', 'editor', 'procs', 'sqlite-studio', 'git-viewer', 'markdown-studio']);
+const KINDS = new Set(['gui', 'terminal', 'tui', 'canvas', 'view', 'procs']);
+// A moderation subject, as the log's bans name it: a device key (hex) or account:<id>
+const KEY_RE = /^[0-9a-f]{64,3904}$/;
+const ACCOUNT_SUBJECT_RE = /^account:[^\\s\\0]{1,256}$/;
 
 const isAdmin = (ctx, tx) => Boolean(ctx && typeof ctx.can === 'function' && ctx.can('administrator', tx.author));
+// The runtime marks a fact written under guest standing (guest_writes) with tx.guest
+const isGuest = tx => tx.guest !== undefined && tx.guest !== null;
+// A window an administrator (or its member owner) made watch-only for guests
+const guestReadOnly = (w, tx) => Boolean(w && w.guests === 'read' && isGuest(tx));
 
 function principalOf(tx) {
   if (typeof tx.account === 'string' && tx.account) return tx.account;
@@ -42,6 +70,7 @@ function normalize(state) {
       windows: {},
       apps: {}, packages: {},
       builds: {},
+      forks: {},
     };
   }
   return {
@@ -50,6 +79,7 @@ function normalize(state) {
     windows: { ...(state.windows ?? {}) },
     apps: { ...(state.apps ?? {}) }, packages: { ...(state.packages ?? {}) },
     builds: { ...(state.builds ?? {}) },
+    forks: { ...(state.forks ?? {}) },
   };
 }
 
@@ -170,29 +200,69 @@ const implementation = {
     }
 
     if (input.action === 'setSeat') {
+      // A seat is free, or its holder committed nothing for a while; the owner may free any seat
       const w = cur.windows[input.id];
-      const slot = input.slot;
-      if (!w?.seats || !Number.isInteger(slot) || slot<0 || slot>=w.seats.length ||
-          typeof input.client !== 'string' || !ID_RE.test(input.client) || typeof input.join!=='boolean')
-        return {ok:false,code:'wm:invalid_seat'};
-      if (w.epoch !== input.epoch) return {ok:false,code:'wm:seat_changed'};
-      const seats = w.seats.slice();
-      const occupied = seats[slot];
-      if (input.join) {
-        if (occupied && occupied.author !== tx.author) return {ok:false,code:'wm:seat_taken'};
-        if (seats.some((s,i)=>i!==slot && s?.author===tx.author)) return {ok:false,code:'wm:already_seated'};
-        seats[slot] = {author:tx.author,client:input.client};
-      } else {
-        if (!occupied || (occupied.author!==tx.author && w.owner!==who && !admin))
-          return {ok:false,code:'wm:seat_owner'};
-        seats[slot] = null;
+      // A guest may leave a seat of a watch-only window, never take one
+      if (input.join === true && guestReadOnly(w, tx)) return {ok:false,code:'wm:guest_read_only'};
+      // A turn-based window's seat is free to take once its holder saved nothing for ten minutes
+      const r = simLedger.seat(input.join === true ? turnSeatFreed(w, input.slot, at) : w, input, tx.author, Boolean(w) && (w.owner === who || admin));
+      if (!r.ok) return r;
+      // The holder's principal too, so a kick by account frees the seats of all its keys
+      if (input.join === true && r.w.seats[input.slot]) r.w.seats[input.slot] = {...r.w.seats[input.slot], who};
+      if (input.join === true && !r.w.sim) r.w.seats = turnSeatActive(r.w.seats, tx.author, at);
+      cur.windows[w.id] = {...r.w,updatedAtMs:at};
+      return {ok:true,state:cur};
+    }
+    if (input.action === 'setWindowAccess') {
+      // Watch-only for guests: an administrator, or the window's owner when it is a member.
+      // Only app windows, whose every change goes through this topic. A terminal's commands and
+      // a process's input go to the OS and process topics, whose rules this topic cannot change,
+      // so the flag would claim what it does not enforce (page-wide: guest topics without procs).
+      const w = cur.windows[input.id];
+      if (!w) return {ok:false,code:'wm:window_missing'};
+      if (input.guests !== 'read' && input.guests !== 'write') return {ok:false,code:'wm:invalid_access'};
+      if (!admin && (isGuest(tx) || w.owner !== who)) return {ok:false,code:'wm:not_window_owner'};
+      if (w.kind !== 'gui' || w.pid) return {ok:false,code:'wm:access_unsupported'};
+      const next = {...w,updatedAtMs:at};
+      if (input.guests === 'read') next.guests = 'read'; else delete next.guests;
+      cur.windows[w.id] = next;
+      return {ok:true,state:cur};
+    }
+    if (input.action === 'kick') {
+      // An administrator removes a guest's windows and frees its seats in one step. It does not
+      // stop the guest coming back: a ban does (the log's authority), and the page pairs them.
+      if (!admin) return {ok:false,code:'wm:admin_only'};
+      const subject = typeof input.subject === 'string' ? input.subject : '';
+      const account = ACCOUNT_SUBJECT_RE.test(subject) ? subject.slice('account:'.length) : null;
+      if (account === null && !KEY_RE.test(subject)) return {ok:false,code:'wm:invalid_subject'};
+      if (account === null && ctx.can('administrator', subject)) return {ok:false,code:'wm:kick_admin'};
+      const principal = account ?? subject;
+      for (const w of Object.values(cur.windows)) {
+        if (w.owner === principal) { delete cur.windows[w.id]; continue; }
+        if (!w.seats?.some(s => s && (s.who === principal || (account === null && s.author === subject)))) continue;
+        const seats = w.seats.map(s => s && (s.who === principal || (account === null && s.author === subject)) ? null : s);
+        cur.windows[w.id] = {...w,seats,epoch:w.epoch + 1,updatedAtMs:at};
       }
-      cur.windows[w.id] = {...w,seats,epoch:w.epoch+1,updatedAtMs:at};
+      // Whole-computer forks (UX1): a kicked guest's fork records go too (the branches stay the log's)
+      for (const f of Object.values(cur.forks)) if (f.maker === principal || (account === null && f.author === subject)) delete cur.forks[f.id];
+      return {ok:true,state:cur};
+    }
+    if (input.action === 'simInput' || input.action === 'simTape' || input.action === 'simSnapshot') {
+      // A seat's inputs for one segment, a compacted tape, or a final-state snapshot
+      const w = cur.windows[input.id];
+      if (!w?.sim) return {ok:false,code:'wm:sim_missing'};
+      if (guestReadOnly(w, tx)) return {ok:false,code:'wm:guest_read_only'};
+      const r = input.action === 'simInput' ? simLedger.input(w, input, tx.author)
+        : input.action === 'simTape' ? simLedger.tape(w, input, tx.author)
+        : simLedger.snapshot(w, input, tx.author, at, tx.opId);
+      if (!r.ok) return r;
+      cur.windows[w.id] = {...r.w,updatedAtMs:at};
       return {ok:true,state:cur};
     }
 
     if (input.action === 'commitStep') {
       const w=cur.windows[input.id];
+      if(guestReadOnly(w, tx)) return {ok:false,code:'wm:guest_read_only'};
       if(!w?.pkg || tx.updateIndex!==1 || tx.updates[0].topic!=='runs')
         return {ok:false,code:'wm:missing_execution'};
       const run=ctx.topic('runs'), r=run?.receipt, m=run?.metadata;
@@ -210,8 +280,8 @@ const implementation = {
     if (input.action === 'saveGui') {
       const w = cur.windows[input.id];
       if (!w || w.kind !== 'gui' || w.build !== input.build) return {ok:false,code:'wm:gui_missing'};
-      if (w.seats && (input.epoch!==w.epoch || w.seats[0]?.author!==tx.author || w.seats[0]?.client!==input.client))
-        return {ok:false,code:'wm:stale_clock'};
+      if (guestReadOnly(w, tx)) return {ok:false,code:'wm:guest_read_only'};
+      if (w.sim) return {ok:false,code:'wm:sim_window'};
       if(w.pkg) return {ok:false,code:'wm:derived_only'};
       const head = w.points.at(-1)?.id ?? null;
       if (head !== input.base) return {ok:false,code:'wm:gui_stale'};
@@ -224,13 +294,16 @@ const implementation = {
           !p.action || (p.action.start != null && (!Array.isArray(p.action.start) || p.action.start.length>64 || p.action.start.some(x=>!Number.isSafeInteger(x)))) ||
           typeof p.action.summary !== 'string' || JSON.stringify(p).length > 4096 ||
           (p.parent !== head && !w.points.some(e=>e.id===p.parent))) return {ok:false,code:'wm:gui_invalid'};
+      const seatRefusal = turnSeatRule(w, p, tx.author);
+      if (seatRefusal) return {ok:false,code:seatRefusal};
       // A peer can propose a replay, never a successful local verification.
       const action={...p.action};
       delete action.evidence;
       action.verdict=(action.kind==='input'||action.kind==='recipe') &&
         /^[a-f0-9]{64}$/.test(action.observed) ? 'pending' : 'saved';
       const saved={...p,action,time:at,author:who};
-      cur.windows[w.id] = {...w, points:[...w.points.slice(-47), saved],updatedAtMs:at};
+      cur.windows[w.id] = {...w, points:[...w.points.slice(-47), saved],updatedAtMs:at,
+        ...(w.seats && !w.sim && {seats:turnSeatActive(w.seats, tx.author, at)})};
       return {ok:true,state:cur};
     }
 
@@ -249,11 +322,32 @@ const implementation = {
           gui.pkg=pkg;gui.launcher=tx.author;
         }
         const slots = profiles[input.appName];
-        if (slots) {
+        if (slots && !simApps.has(input.appName)) {
+          // A turn-based app (Chess): seats, no simulation; a fork starts with free seats
           gui.seats = Array(slots).fill(null);
           gui.epoch = 0;
         }
-        if (input.source) {
+        if (slots && simApps.has(input.appName)) {
+          // A simulation starts fresh, or takes over another match at a sealed tick
+          let origin = null;
+          if (input.source) {
+            const src = cur.windows[input.source.id];
+            if (!src?.sim || src.build!==input.build || src.appName!==input.appName) return {ok:false,code:'wm:gui_missing'};
+            const r = simLedger.fork(src, input.source.tick);
+            if (!r.ok) return r;
+            origin = r.origin;
+          }
+          // UX3: take over a recording whose window is closed (simulationLedger adopt, recording-ui.mjs)
+          else if (input.recording) {
+            const r = simLedger.adopt(input.appName, input.recording);
+            if (!r.ok) return r;
+            origin = r.origin;
+          }
+          gui.seats = Array(slots).fill(null);
+          gui.epoch = 0;
+          gui.sim = simLedger.open(input.appName, origin);
+          if (!gui.sim) return {ok:false,code:'wm:gui_invalid'};
+        } else if (input.source) {
           const src = cur.windows[input.source.id];
           const origin = src?.points?.find(p=>p.id===input.source.point);
           if (!origin || src.build!==input.build || src.appName!==input.appName) return {ok:false,code:'wm:gui_missing'};
@@ -262,15 +356,17 @@ const implementation = {
         }
       }
       if (!existing) {
+        const guest = !admin && isGuest(tx);
         if (!admin) {
           const owned = Object.values(cur.windows).filter(w => w.owner === who).length;
-          if (owned >= MAX_WINDOWS_PER_USER) return { ok: false, code: 'wm:window_limit' };
+          if (owned >= (guest ? MAX_WINDOWS_PER_GUEST : MAX_WINDOWS_PER_USER)) return { ok: false, code: 'wm:window_limit' };
         }
         if (Object.keys(cur.windows).length >= MAX_WINDOWS) {
+          // The oldest unpinned window makes room; a guest's open only ever replaces its own
           const evict = Object.values(cur.windows)
-            .filter(w => !w.pinned)
+            .filter(w => !w.pinned && (!guest || w.owner === who))
             .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))[0];
-          if (!evict) return { ok: false, code: 'too_many_windows' };
+          if (!evict) return { ok: false, code: guest ? 'wm:room_full' : 'too_many_windows' };
           delete cur.windows[evict.id];
         }
       }
@@ -288,6 +384,35 @@ const implementation = {
         updatedAtMs: at,
       };
       return { ok: true, state: cur };
+    }
+
+    // Whole-computer forks (UX1): record a shared branch's genesis under a name; its maker or an
+    // administrator discards the record. The branch itself is the log's; this is how others find it.
+    if (input.action === 'recordFork') {
+      const id = typeof input.id === 'string' && ID_RE.test(input.id) ? input.id : '';
+      const name = typeof input.name === 'string' ? input.name.trim() : '';
+      const genesis = input.genesis;
+      let size = Infinity;
+      try { size = JSON.stringify(genesis).length; } catch {}
+      if (!id || !name || name.length > 80 || typeof input.branch !== 'string' || !HEX64_RE.test(input.branch) ||
+          !genesis || typeof genesis !== 'object' || Array.isArray(genesis) || genesis.logId !== input.branch || size > MAX_GENESIS_CHARS ||
+          (input.moment != null && (typeof input.moment !== 'string' || !HEX64_RE.test(input.moment))))
+        return {ok:false,code:'wm:invalid_fork'};
+      if (cur.forks[id]) return {ok:false,code:'wm:fork_exists'};
+      if (!admin) {
+        const mine = Object.values(cur.forks).filter(f => f.maker === who).length;
+        if (mine >= (isGuest(tx) ? MAX_FORKS_PER_GUEST : MAX_FORKS_PER_USER)) return {ok:false,code:'wm:fork_limit'};
+      }
+      if (Object.keys(cur.forks).length >= MAX_FORKS) return {ok:false,code:'wm:fork_limit'};
+      cur.forks[id] = {id,name,branch:input.branch,genesis,moment:input.moment ?? null,maker:who,author:String(tx.author),at,opId:tx.opId};
+      return {ok:true,state:cur};
+    }
+    if (input.action === 'discardFork') {
+      const fork = cur.forks[typeof input.id === 'string' ? input.id : ''];
+      if (!fork) return {ok:true,state:cur};
+      if (fork.maker !== who && !admin) return {ok:false,code:'wm:not_fork_maker'};
+      delete cur.forks[fork.id];
+      return {ok:true,state:cur};
     }
 
     if (input.action === 'closeWindow') {
@@ -320,6 +445,8 @@ const implementation = {
       apps: cur.apps, packages:cur.packages,
       builds: cur.builds,
       buildList,
+      forks: cur.forks,
+      forkList: Object.values(cur.forks).sort((a, b) => (a.at - b.at) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
     };
   },
 };
@@ -338,23 +465,35 @@ const applicationProgram = {
 
 const anyObj = { type: 'object', properties: {}, additionalProperties: true };
 
+// The room's conversation (Room Chat, @cloud/@local relays, asks, reactions) is the agent pipe in `os`
+const conversation = agentPipe({ domain: 'os' });
+
 export const definition = defineApplication({
   id: 'desktop',
-  version: '2',
+  version: '3',
   commands: {
+    ...conversation.commands,
     installPackage: defineCommand({ description: 'Install, upgrade or remove a versioned GUI package.', input: anyObj, topic: 'wm', command: 'installPackage' }),
     recordBuild: defineCommand({description:'Consume a pinned OS compiler result in the same intent.',input:anyObj,topic:'wm',command:'recordBuild'}),
     registerApp: defineCommand({ description: 'Register a pre-compiled proc-tree Wasm app descriptor (admin only).', input: anyObj, topic: 'wm', command: 'registerApp' }),
     openWindow: defineCommand({ description: 'Open a shared multiplayer window in the workspace.', input: anyObj, topic: 'wm', command: 'openWindow' }),
     setSeat: defineCommand({ description: 'Claim or release a control slot at the expected session epoch.', input: anyObj, topic: 'wm', command: 'setSeat' }),
+    simInput: defineCommand({ description: 'Commit one seat\'s inputs for one segment of a shared simulation.', input: anyObj, topic: 'wm', command: 'simInput' }),
+    simTape: defineCommand({ description: 'Move sealed simulation segments into a content-addressed tape file.', input: anyObj, topic: 'wm', command: 'simTape' }),
+    simSnapshot: defineCommand({ description: 'Record a final-state simulation snapshot staged as content-addressed chunks.', input: anyObj, topic: 'wm', command: 'simSnapshot' }),
     commitStep: defineCommand({description:'Advance a window from the current signed derivation.',input:anyObj,topic:'wm',command:'commitStep'}),
     saveGui: defineCommand({ description: 'Append a shared application checkpoint at the expected parent.', input: anyObj, topic: 'wm', command: 'saveGui' }),
     closeWindow: defineCommand({ description: 'Close a shared window.', input: anyObj, topic: 'wm', command: 'closeWindow' }),
+    setWindowAccess: defineCommand({ description: 'Make an app window watch-only for guests, or usable again (an administrator, or its member owner).', input: anyObj, topic: 'wm', command: 'setWindowAccess' }),
+    recordFork: defineCommand({ description: 'Name a shared branch that forks the whole computer, so others can open it.', input: anyObj, topic: 'wm', command: 'recordFork' }),
+    discardFork: defineCommand({ description: 'Remove a fork\'s record (its maker or an administrator).', input: anyObj, topic: 'wm', command: 'discardFork' }),
+    kick: defineCommand({ description: 'Remove a guest\'s shared windows and free its seats (administrators).', input: anyObj, topic: 'wm', command: 'kick' }),
     vfsWrite: defineCommand({ description: 'Write a UTF-8 file directly to the shared VFS.', input: anyObj, topic: 'vfs', command: 'writeFile' }),
     vfsMkdir: defineCommand({ description: 'Create a directory in the shared VFS.', input: anyObj, topic: 'vfs', command: 'mkdir' }),
     vfsDelete: defineCommand({ description: 'Delete a file or directory in the shared VFS.', input: anyObj, topic: 'vfs', command: 'delete' }),
   },
   queries: {
+    ...conversation.queries,
     image: defineQuery({description:'Read the exact bytes of a derived checkpoint.',input:anyObj,topic:'wm',query:'image'}),
     wm: defineQuery({ description: 'All shared windows and registered Wasm apps.', input: { anyOf: [{ type: 'null' }, anyObj] }, topic: 'wm', query: 'wm' }),
     vfsRead: defineQuery({ description: 'Read a range of bytes/text from the shared VFS.', input: anyObj, topic: 'vfs', query: 'readRange' }),
@@ -385,7 +524,9 @@ export default {
       return {ok:false,code:'journal:directory_changed'};
     const {operationId,user,command,result} = row;
     const clip = value => value.length <= 4096 ? value : value.slice(0,4096) + '…';
+    // The fact id and time make each line's provenance: which fact, when (a moment link's \`t\`).
     const entry = {operationId, user, command:{cmd:clip(command.cmd),cwd:command.cwd},
+      by:String(tx.author), ...(typeof row.opId === 'string' ? {opId:row.opId} : {}), ...(Number.isSafeInteger(row.timeMs) ? {at:row.timeMs} : {}),
       result:{cwd:result.cwd,stdout:clip(result.stdout),stderr:clip(result.stderr),exitCode:result.exitCode}};
     const next = [...rows, entry].slice(-64);
     let remaining = 32768;
@@ -399,7 +540,7 @@ export default {
     return q?.stream ? state?.find(s=>s.id===q.stream)?.rows ?? [] : state ?? [];
   }
 }`;
-export const imports = Object.freeze({ 'app/wm': WM_REDUCER_SOURCE, 'app/journals':journalSource });
+export const imports = Object.freeze({ ...conversation.imports, 'app/wm': WM_REDUCER_SOURCE, 'app/journals':journalSource });
 const desktopDrivePolicy = Object.freeze({
   accountsTopic: 'os/desktop',
   homePrefix: '/home',
@@ -413,6 +554,7 @@ export const topics = Object.freeze({
   wm: Object.freeze({ module: 'app/wm', domain: 'os' }),
   vfs: Object.freeze({ module: 'chronolog/vfs', domain: 'os', config: { policy: desktopDrivePolicy } }),
   db: Object.freeze({ module: 'chronolog/sql', domain: 'os' }),
+  ...conversation.topics,
   mail: Object.freeze({ module: null, domain: 'os' }),
   sudo: Object.freeze({ module: null, domain: 'os' }),
 });

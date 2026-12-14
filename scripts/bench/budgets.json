@@ -455,7 +455,7 @@
         "kind": "opt-in",
         "why": "background (void) and opt-in by onSettled: the save returns on materialized(); only a caller keeping a device copy listens for settlement"
       },
-      "docs/tutorial/shared/helpers/finality-ux.mjs: const final = await op.finalized({ signal });": {
+      "docs/tutorial/shared/ui/finality.mjs: const final = await op.finalized({ signal });": {
         "kind": "opt-in",
         "why": "opt-in: confirmTransaction, the documented finality hook for a genuine transaction (payment, unique claim); pages show materialized()"
       },

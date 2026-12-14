@@ -1,7 +1,11 @@
 import { probesAvailable, planAction, verifyAction, reconstruct, tilePath } from './app-actions.mjs';
 import { mountJournal } from './app-journal.mjs';
 import { createAppFrame } from './app-frame.mjs';
-import { guiReplayPlan, replayGuiCommand, guiFingerprint } from '@tendriller/kit/helpers/gui-runtime';
+import { frameHistory } from './frame-history.mjs';
+import { keyName } from './trust-ui.mjs';
+import { guiReplayPlan, replayGuiCommand, guiFingerprint, guiRestoreReply } from '@tendriller/kit/helpers/gui-runtime';
+import { policyPicks, verifyPolicy } from '@tendriller/kit/helpers/demand';
+import { validPreview } from '@tendriller/kit/helpers/previews';
 import { guiCheckpointFormat, guiSameCheckpoint } from '@tendriller/kit/helpers/gui-reconcile';
 
 export function mountLocalApp(body, win, focus) {
@@ -11,6 +15,8 @@ export function mountLocalApp(body, win, focus) {
   let current = null, candidate = null, selected = branch.entries.length - 1;
   let busy = false, disposed = false, waiting = false, unsaved = false;
   let ready = false, manual = false, warning = '', advice = '', timeout, version = 0, interacted = false;
+  // A cell link that arrived before the app was ready: revealed in the first frame that is
+  let wantCell = null;
   const panel = document.createElement('div');
   panel.className = 'local-surface';
   panel.innerHTML = `
@@ -39,9 +45,15 @@ export function mountLocalApp(body, win, focus) {
     range.setAttribute('aria-label','Shared history');
   }
   let playing = false, tour = !!win.tour, sequence = 0, checking;
+  // Steps recorded on open (desktop-scenes.mjs `seed`): performed and saved one by one after the
+  // first point, while the frame takes no input
+  let seed = Array.isArray(win.seed) && win.seed.length ? win.seed : null, seeding = false;
   const queue = [];
   const validations = new Set();
-  const journal = mountJournal(panel, app, index => seek(branch, index), play);
+  const journal = mountJournal(panel, app, index => seek(branch, index), play, index => verifyAt(index));
+  // Whether this device runs someone else's step again: when its user acts on the window, or when
+  // the verification policy picks the step (the window's demand view decides; else the policy).
+  const executes = point => win.demand?.executes(point) ?? policyPicks(point, verifyPolicy());
   const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
   function verifyNext() {
     if (disposed || checking || !queue.length) return;
@@ -59,9 +71,19 @@ export function mountLocalApp(body, win, focus) {
       if (!disposed) { render(); verifyNext(); }
     });
   }
+  // Verify, on demand: replay a point this device took from its signed checkpoint.
+  function verifyAt(index) {
+    const entry = branch.entries[index];
+    if (disposed || entry?.action?.verdict !== 'attested') return;
+    entry.action.verdict = 'pending';
+    render();
+    check(branch, entry);
+    // The session checks the claimed steps the window's state rests on, beside this replay
+    void win.demand?.verify().catch(() => {});
+  }
   function check(record, entry) {
     if (entry?.action?.verdict !== 'pending') return;
-    // Bound the backlog on devices where a fresh Qt instance takes seconds.
+    // Bound the backlog on devices where a fresh app instance takes seconds.
     if (queue.length >= 3) {
       const dropped = queue.shift();
       const point = record.entries.find(e => e.id === dropped.entry.id);
@@ -76,8 +98,11 @@ export function mountLocalApp(body, win, focus) {
     const count = branch.entries.length;
     const position = previewIndex < 0 ? selected : previewIndex;
     const entry = branch.entries[position];
-    const locked = busy || !!candidate || playing;
+    const locked = busy || !!candidate || playing || seeding;
     journal.render(branch.entries, position, locked, playing);
+    // A shared app hears who signed each step up to the point it shows (frame-history.mjs)
+    if (win.shared) current?.history?.(frameHistory(branch.entries.slice(0, position + 1), keyName));
+    tellSeats();
     bar.hidden = !ready && !count;
     const readOnly = win.shared && !win.canWrite();
     if (current && !candidate && !playing && win.shared) current.frame.inert = readOnly || busy;
@@ -104,8 +129,8 @@ export function mountLocalApp(body, win, focus) {
     counter.textContent = count ? (position+1) + ' / ' + count : '0';
     detail.classList.toggle('is-error', !!(warning || recovery));
     const label = entry ? (entry.action?.summary || entry.label) + ' · ' + new Date(entry.time).toLocaleTimeString() : '';
-    detail.textContent = warning || (playing ? (tour ? 'Live demo · ' : 'Playing · ') + (entry?.action?.summary || 'Starting') :
-      !ready && !candidate ? (app.id === 'puzzles' ? 'Choose a puzzle to start a timeline' : 'Waiting for the app') :
+    detail.textContent = warning || (seeding ? 'Recording the first steps…' : playing ? (tour ? 'Live demo · ' : 'Playing · ') + (entry?.action?.summary || 'Starting') :
+      !ready && !candidate ? 'Waiting for the app' :
       candidate ? 'Restoring into a fresh window…' :
       busy ? (win.shared ? 'Sharing checkpoint…' : 'Saving on this device…') :
       advice || recovery?.text || [mode, label || (manual ? (win.shared ? 'Finish the prompts to begin' : 'Save at an idle turn') : 'Ready'), selected < count-1 ? 'Earlier point' : ''].filter(Boolean).join(' · '));
@@ -135,7 +160,7 @@ export function mountLocalApp(body, win, focus) {
     const view = current;
     render();
     try {
-      const {bytes, label, action: info} = snapshot ?? await view.request('save');
+      const {bytes, label, action: info, preview} = snapshot ?? await view.request('save');
       if (disposed || epoch !== version || view !== current) return;
       const previous = branch.entries[selected];
       if (manual && win.shared && info?.observed && info.observed === previous?.action?.observed && !info.command) {
@@ -145,7 +170,8 @@ export function mountLocalApp(body, win, focus) {
       const samePage = previous?.path === view.path;
       const plan = await planAction(app, info, label, bytes, samePage && previous, () => saves.load(branch, previous, app));
       if (disposed || epoch !== version || view !== current) return;
-      applySave(await saves.save(branch, bytes, label, previous?.id, view.path, plan));
+      // An app may hand back a small picture of itself, which others see before they open it
+      applySave(await saves.save(branch, bytes, label, previous?.id, view.path, plan, false, { preview: validPreview(preview) }));
     } catch (error) {
       if (!disposed && epoch === version) {
         warning = error.message;
@@ -156,6 +182,7 @@ export function mountLocalApp(body, win, focus) {
       render();
       if (waiting) { waiting = false; void capture(manual && win.shared); }
       else if (tour && !playing && !disposed && selected === 0 && !warning) void play();
+      else if (seed && !playing && !disposed && selected === 0 && !warning) void applySeed();
     }
   }
   function failed(view, error) {
@@ -176,6 +203,18 @@ export function mountLocalApp(body, win, focus) {
     notice.textContent = restoring ? 'Restoring ' + app.title + '…' : 'Opening ' + app.title + '…';
     const view = createAppFrame(stage, app, branch.id, entry?.path, {
       focus: () => { if (!disposed && view === current) { interacted = true; focus(); } },
+      // The live frame may take or leave a seat of a turn-based window (turn-seats.mjs)
+      seat: win.takeSeat ? (slot, join) => {
+        if (disposed || view !== current) throw Error('This window changed.');
+        return win.takeSeat(slot, join);
+      } : undefined,
+      // The app asks for a link to one of its cells: the Desktop copies one (win.link)
+      link: cell => { if (!disposed && view === current) win.link?.(cell); },
+      // Only the live frame runs kernel requests; replay and check frames have none.
+      kernel: win.kernel ? (request, options) => {
+        if (disposed || (view !== current && view !== candidate)) throw Error('This window changed.');
+        return win.kernel(request, options);
+      } : undefined,
       navigate() {
         if (view === current) { version++; ready = false; render(); }
       },
@@ -186,7 +225,7 @@ export function mountLocalApp(body, win, focus) {
         }
       } : undefined,
       changed() {
-        if (current === view && ready && !playing) { unsaved = true; void capture(); }
+        if (current === view && ready && !playing && !seeding) { unsaved = true; void capture(); }
       },
       async ready(info) {
         if (disposed || (current !== view && candidate !== view)) return;
@@ -223,8 +262,14 @@ export function mountLocalApp(body, win, focus) {
           render();
           onReady?.();
           onReady = null;
+          if (wantCell) { const want = wantCell; wantCell = null; void view.reveal(want.cell).then(want.resolve); }
           if (!resuming && !manual) void capture();
-          if (resuming && !playing && record.id === branch.id && !checking) check(branch,entry);
+          if (resuming && !playing && record.id === branch.id && !checking) {
+            // Checkpoint-first: a restored window shows the points their authors signed. Running
+            // them again is Verify's work, or the policy's; the journal offers Verify on each.
+            if (entry.action?.verdict === 'pending' && !executes(entry)) { entry.action.verdict = 'attested'; render(); }
+            else check(branch,entry);
+          }
         } catch (error) { failed(view, error); }
       },
     });
@@ -254,6 +299,27 @@ export function mountLocalApp(body, win, focus) {
       warning = error.message;
       if (!current) notice.textContent = 'Could not restore this copy.';
     } finally { busy = false; render(); }
+  }
+  async function applySeed() {
+    const commands = seed;
+    seed = null;
+    seeding = true;
+    current.frame.inert = true;
+    render();
+    try {
+      for (const command of commands) {
+        if (disposed) return;
+        await current.request('perform', null, null, command);
+        if (disposed) return;
+        await capture(true);
+        if (warning) break;
+      }
+    } catch (error) {
+      if (!disposed) warning = error.message;
+    } finally {
+      seeding = false;
+      if (!disposed) { current.frame.inert = false; render(); }
+    }
   }
   // Playback runs in a disposable copy. The live app stays mounted throughout.
   let preview, abortOpen, previewIndex = -1;
@@ -415,7 +481,13 @@ export function mountLocalApp(body, win, focus) {
         } catch (error) { finish(error); }
       });
   }
+  // A turn-based window's seats, for the app to show and to gate its own moves (turn-seats.mjs)
+  function tellSeats() {
+    const seats = win.seats?.();
+    if (seats) current?.seats?.(seats);
+  }
   return {
+    seatsChanged: tellSeats,
     settling: () => busy || playing || !!candidate,
     validateCheckpoint,
     async mergeRecovery(recovered) {
@@ -465,18 +537,23 @@ export function mountLocalApp(body, win, focus) {
       // Offscreen frames can indefinitely suspend animation callbacks.
       // Use the saved drawing surfaces and status text in that case.
       const bounds = current.frame.getBoundingClientRect();
-      if (!bounds.height || bounds.top >= innerHeight || bounds.bottom <= 0 || document.hidden) return false;
+      // Off screen or in a background tab: wait until shown, never remount for a point nobody sees.
+      if (!bounds.height || bounds.top >= innerHeight || bounds.bottom <= 0 || document.hidden) return 'later';
       busy = true;
       current.frame.inert = true;
       try {
-        await replayGuiCommand(current, replay);
+        // Checkpoint-first: show the point its author saved and signed. Replaying the step (an
+        // engine's search, say) here is Verify's work, or a sampled audit's.
+        const here = executes(point);
+        if (here) await replayGuiCommand(current, replay);
+        else guiRestoreReply(await current.request('restore', await saves.load(next, point, app), action.observed), action.observed);
         if (disposed) return false;
         for (const entry of next.entries) {
           const prior = branch.entries.find(p=>p.id===entry.id);
           if (prior) entry.action = prior.action;
         }
-        const probe = probesAvailable(app);
-        action.verdict = probe ? 'pending' : 'matched';
+        const probe = here && probesAvailable(app);
+        action.verdict = !here ? 'attested' : probe ? 'pending' : 'matched';
         branch = next;
         selected = next.entries.length-1;
         if (probe) check(branch,point);
@@ -487,6 +564,13 @@ export function mountLocalApp(body, win, focus) {
         if (!disposed) render();
       }
     },
+    /** Scroll the app to `cell` and mark it (a cell link): resolves whether the app found it. */
+    reveal(cell) {
+      if (disposed) return Promise.resolve(false);
+      if (current && ready && !candidate) return current.reveal(cell);
+      wantCell?.resolve(false);
+      return new Promise(resolve => { wantCell = { cell, resolve }; });
+    },
     async flush() {
       if (!win.shared || !win.canWrite()) return;
       if (!busy && !manual && ready && !candidate && !playing && unsaved) await capture();
@@ -494,6 +578,8 @@ export function mountLocalApp(body, win, focus) {
     },
     destroy() {
       disposed = true;
+      wantCell?.resolve(false);
+      wantCell = null;
       for (const cancel of validations) cancel();
       sequence++;
       abortOpen?.();

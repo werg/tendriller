@@ -123,6 +123,17 @@ async function readJson(response) {
  *   write. Nothing has to stay on: no device runs commands for others.
  * Anything else is passed on as Chronolog's own `{ policy, attest? }`.
  */
+/**
+ * How this device runs derivations, added to whom it believes (`pageDerive`): a run lane stops an
+ * aborted one-shot run at once (`createBrowserWasiRunLane` in a Worker, `createNodeWasiRunLane` in
+ * Node), and `processProofs` checks process proofs (its `loadVerifier` is called when a proof is
+ * first checked, never at open).
+ */
+export function pageRunOptions(derive, { runLane, processProofs } = {}) {
+  if (!runLane && !processProofs) return derive;
+  return { ...(derive ?? { policy: { mode: 'execute' } }), ...(runLane ? { runLane } : {}), ...(processProofs ? { processProofs } : {}) };
+}
+
 export function pageDerive(derive) {
   if (derive === undefined || derive === null || derive === 'execute') return null;
   if (derive === 'submitters') return { policy: { mode: 'trust', trustedSigners: '*', threshold: 1 }, attest: true };
@@ -325,7 +336,7 @@ export async function giveAwayAgentCreation(app, owner) {
  * Keep the page's agents' log roles in step with the host's grants (an admin's device does
  * this). An agent's role follows its scopes: `host:manage` makes it an admin, any other grant a
  * writer and courier (it writes, and its always-on device delivers page keys to new members when
- * no person's device is online). A hosted MCP connection's account is a writer or a reader. Devices
+ * no person's device is online); a member's own (sponsored) agent is a writer only. A hosted MCP connection's account is a writer or a reader. Devices
  * of an agent or connection that is gone are removed (the host no longer attests them, so they
  * cannot come back) — except the log's creator, which only the creator can remove.
  */
@@ -333,10 +344,11 @@ export async function syncAgentRoles(app, agents, hosted = []) {
   if (!Array.isArray(agents) || !app.can('admit')) return { granted: 0, removed: 0 };
   const want = new Map();
   for (const a of agents) {
-    // `{ accountId, role }` from the host
+    // `{ accountId, role }` from the host: a member's own (sponsored) agent is a writer
     if (typeof a?.accountId === 'string' && AGENT_ACCOUNT.test(a.accountId)) {
       if (a.role === 'admin') want.set(a.accountId, ['admin']);
       else if (a.role === 'courier') want.set(a.accountId, ['courier', 'writer']);
+      else if (a.role === 'writer') want.set(a.accountId, ['writer']);
     }
   }
   for (const h of Array.isArray(hosted) ? hosted : []) {
@@ -475,7 +487,7 @@ export async function openLogPage({
   base, store, imports, topics, privateLog = true, builtins, prefetch, sandbox, jetRegistry, fetch: doFetch = fetch, signal, syncIntervalMs, settlement,
   identity: givenIdentity, pageInfo, attest, openLog, signals, definition, stateDefinition, inviteEmail: givenInviteEmail, homeSeal: givenHomeSeal,
   homeSource: givenHomeSource, rosterSource: givenRosterSource, groups: givenGroups, forkSeed, fetchName: givenFetchName, derive: givenDerive, builders, compute, checkpoints,
-  peers = {}, fetchIce, presenceTtlMs, now,
+  peers = {}, fetchIce, presenceTtlMs, now, runLane, processProofs,
 } = {}) {
   // Whom this device believes about machine runs (`chronolog:derive`)
   // An opt-in worker executes locally and publishes its own deferred claims.
@@ -490,8 +502,9 @@ export async function openLogPage({
       !Number.isSafeInteger(builders.threshold ?? 1) || (builders.threshold ?? 1) < 1 ||
       (builders.threshold ?? 1) > new Set(builders.builders).size))
     throw Object.assign(Error('Choose a quorum of distinct builder signing keys.'), { code: 'PAGE_BUILDERS_INVALID' });
-  const derive = compute === undefined ? pageDerive(givenDerive) :
+  const policy = compute === undefined ? pageDerive(givenDerive) :
     { policy: { mode: 'execute' }, attest: compute === 'worker' ? 'deferred' : false };
+  const derive = pageRunOptions(policy, { runLane, processProofs });
   // Declared key groups (`tendril.json` "groups"): fixed when the log is created
   const groups = givenGroups ? declaredGroups({ groups: givenGroups }) : {};
   const pageFetch = (input, init = {}) => doFetch(input, { credentials: 'same-origin', cache: 'no-store', ...init, ...(signal ? { signal } : {}) });

@@ -142,6 +142,141 @@ await bundle({
 
 For a bundled facets example, start from `project-hub` (`facets.json`, `facets/stage.mjs`). A call room can use the same pattern to update its stage without dropping video or audio; see the [WebRTC media cookbook](WEBRTC_MEDIA.md).
 
+## Pay for what the visitor looks at
+
+A page costs each visitor in proportion to what that visitor looks at or touches. Every replica
+does the first step below. The others happen only when the visitor asks for them:
+
+1. **Fold the signed facts.** Every replica checks signatures, authority and attestations. This
+   is cheap and always happens.
+2. **Read a view's data only while it is on screen.** Start from the latest checkpoint, not
+   from history.
+3. **Run programs only when the visitor acts** (types, plays, runs a cell), or when the
+   verification policy asks: the Verify button, a page set to `always`, or a sampled audit
+   (about 1 in 20).
+4. **Fetch files and media when they are about to show.** Prefetch only on intent (a pointer
+   resting on a button, or keyboard focus), at most 512 KiB, and never under data saver.
+
+Show how a value was obtained instead of running it again: who signed it, receipts, the notary,
+a zk proof. "Signed by Ada · not replayed here" is a complete answer. Verify is one click away.
+Never make the display wait for a verification.
+
+`@tendriller/kit/helpers/demand` puts this in one place. Each view declares `visible` and
+`interacting`, and the helper does the rest:
+
+```js
+import { createDemand, prefetchOnIntent } from '@tendriller/kit/helpers/demand';
+
+const demand = createDemand({ session: () => session });
+const view = demand.view('board', { target: { topic: 'board' } });
+view.materialize(() => live.subscribe(render));      // subscribed only while shown
+router.onShow(shown => view.set({ visible: shown }));
+editor.onfocus = () => view.set({ interacting: true });
+if (view.executes(step)) await replay(step); else showSigned(step);
+verifyButton.onclick = () => view.verify();
+prefetchOnIntent(openButton, () => import('./editor.mjs'), { bytes: 90_000 });
+```
+
+- A visible view holds a lease on its target. Acting on it acts on the lease. Hiding or closing
+  it releases the lease. A background tab counts as hidden.
+- `executes(step)` is true only while the visitor acts, or when the verification policy picks
+  the step (`never`, `always`, or `{ sample: n }`). It reads the visitor's choice first, then
+  the page's `data-verify`.
+- `view.attestation()` and `demand.costs()` report how values were obtained and what this
+  replica spent: `fetches`, `bytes`, `nodes`, `checkpointBytes`, `instantiations`,
+  `executedSteps`, `trustedSteps`, and more.
+- The leases, Verify, attestation, costs and evidence come from Chronolog's session. A page's
+  session is the page client of its Worker, which serves them as round trips:
+  `session.demand.observe`, `act`, `verify` and `checkProof`, plus `session.attestation`,
+  `session.costs`, `session.derivationEvidence` and `session.previews`. Verify reports the `fuel`
+  it used. If a client is older and lacks a call, `demand-session.mjs` asks the Worker's
+  `demand-worker.mjs` instead. That file is also the page's one bridge for `builds.*`. If the
+  Worker lacks the call too, the stand-in answers: leases are kept locally, Verify answers
+  `unavailable`, attestation is unknown, and costs come from `lazy.counters`.
+- `demand.attestation(target)` and `demand.verify(target)` do the same for a target with no view
+  (a file, a topic), without taking a lease. `demand.checkProof(target)` checks each proof behind
+  the target again here.
+- Each result can have its own badge. `demand.factAttestation(factId)` gives the counts that
+  `trustBadge` reads, for that one fact's steps, with its `basis`, `claimers` and any `proofRef`.
+  `demand.verify({ factId })` re-runs only the claimed steps that fact used. The result is null
+  for a fact this replica did not fold: the checkpoint it started from stands for that fact.
+
+`@tendriller/kit/helpers/trust` turns that evidence into plain words, so every page says the same
+thing the same way:
+
+```js
+import { trustBadge, runVerify, progressText, verifySummary, explainCosts, runCheckProof, checkProofSummary } from '@tendriller/kit/helpers/trust';
+
+const b = trustBadge({ signer: 'Ada', signerKey, mine, attestation: await view.attestation() }, { name });
+const one = trustBadge({ signer: 'Ada', attestation: await demand.factAttestation(point.id) }, { name }); // one result
+// b.state: 'signed' | 'checked' | 'proved' | 'ran-here' | 'pending' | 'overturned' | 'preview' | …
+// b.text:  "Signed by Ada · not checked", "Signed by Ada · checked in your browser", "Proved (zk)"
+// b.tone:  a design-system tone; b.detail: one sentence for a tooltip or screen reader
+const run = await runVerify({ verify: () => view.verify(), costs: () => demand.costs(), evidence: () => demand.evidence(),
+  onProgress: p => { status.textContent = progressText(p); } });   // real counters, read while it runs
+status.textContent = verifySummary(run, { signer: 'Ada' });       // matches / overturned, what differed, the fuel it used
+if (one.canCheckProof) status.textContent = checkProofSummary(await runCheckProof(() => demand.checkProof({ factId: point.id })));
+panel.textContent = explainCosts(await demand.costs()).sentence;   // "You downloaded 1.2 MB; you trusted 14 signed steps and checked 1."
+```
+
+A badge says "checked" only when at least one answer ran again here and matched and none is
+still taken on trust alone, "proved" only with a checked proof and nothing taken on trust, and
+"overturned" whenever any answer did not match. One fact's badge follows its `basis` alone:
+"checked" only for `verified`, "proved" only for `proven`, and a plain fact with no step reads
+"Signed by Ada" with nothing to verify. "Check the proof again" says the proof holds only when it
+checked one and none failed. A peer's preview (`app.previews`) is labelled as
+that person's preview, never as checked. `scripts/test/trust.test.mjs` mutates each guard.
+
+**Previews.** A write may carry a small picture of what its author saw, at most 16 KiB. A
+visitor who has not opened the view sees that picture rather than running anything. It is
+signed with the write, labelled with its author, and never part of the state.
+`@tendriller/kit/helpers/previews` handles this:
+
+- `sessionPreviews(session)` gives `list` and `read`. Listing fetches nothing.
+- `previewOfWrite(previews, topic, factId)` finds the picture for one write.
+- `showPreview(img, preview, { read, shown })` reads its one content node the first time
+  `shown()` is true.
+- To attach one, pass `preview: { bytes, mediaType }` with the write. `previewAttachment(canvas)`
+  makes it from a canvas.
+
+On the Desktop, an app returns one from the frame bridge's optional `preview()`. A peer's window
+summary then shows it, and Open takes an act lease on the window.
+
+**Builds.** A compile is a build that other devices can reuse instead of compiling again.
+`sessionBuilds(session, { domain, topic })` (`@tendriller/kit/helpers/builds-session`) gives
+three calls:
+
+- `key(spec)` names the build: Chronolog's `buildKey` of `{ format, source, profile, limits }`.
+- `find(key)` gives the program's sha256 that this device may take. That is its own build first,
+  else one that enough trusted signers claimed alike. It is null when there is none, when the
+  claims disagree, or when the verification policy picked this build to compile again.
+- `built(key, ref, format)` records this device's own build. **It writes:** the session keeps the
+  build, reports any claim it contradicts, and claims it with this device's next attestations
+  when the device attests on a public domain.
+
+The Worker lets only the page's own documents call `built`, never an app frame or a peer. It
+also accepts only a key it computed from a spec, in that spec's format. Without builds, `key`
+and `find` return null and `built` returns false, so the page shows no comparison. The Desktop's
+terminal records each compile this way (`claimCompile` in `build-note.mjs`, domain `os`, topic
+`os/desktop`). `scripts/test/builds-session.test.mjs` mutates each of these guards.
+
+Page Workers that trust signed answers (`derive: 'submitters'`) set `prefetch: false`, so a
+visitor fetches no program until something runs it. Images below the fold use
+`loading="lazy"`, and media from the log uses `whenNearScreen` with `createMediaUrlCache`
+(`@tendriller/kit/helpers/lazy-media`).
+
+Three tests check this:
+
+- `scripts/test/lazy-budgets.mjs` gives each template a budget for each stage (background,
+  open, interact). `lazy-conformance.test.mjs` replays a second device against that table.
+- `lazy-static.test.mjs` reads the templates for eager patterns: warm-ups at start, prefetch
+  under trust, eager images, or a second copy of these helpers.
+- The same file turns each guard eager, one at a time, and requires the assertion for that
+  guard to fail.
+
+The Chronolog OS audit (`docs/notes/lazy-everywhere-audit.md` in Chronolog OS) lists every
+remaining eager path, with its reason and size bound.
+
 ## Domain views you can import
 
 - **List/detail with stable IDs:** the event notes page derives complete rows from one captured materialized event snapshot. Links select `#note=ID`; the detail is an inspector, while the editor owns separate local drafts per entity. Reordered snapshots do not overwrite textarea values.
@@ -368,7 +503,7 @@ const final = await op.finalized();             // minutes: the log's signer anc
 if (final.outcome === 'accepted') confirmClaim(); else showTaken(final.rejectionCode);
 ```
 
-The kit's `confirmTransaction(op, { onPending, signal })` (`shared/helpers/finality-ux.mjs`)
+The kit's `confirmTransaction(op, { onPending, signal })` (`shared/ui/finality.mjs`)
 does the same thing in one call.
 
 Everything else, including saves, chat, edits, process input, file writes, installs, key
@@ -468,7 +603,7 @@ Camera/file preview and analysis are separate stages. Keep explicit consent befo
 
 For dashboards where an agent runs on a cloud server or home server and the user
 opens the page on a phone, tablet or laptop, compose `shared/ui/dashboard.mjs`,
-`shared/ui/chat-session.mjs` and `shared/helpers/dev-telemetry.mjs`. Live readings
+the page chat (`window.tendril.chat`; every card's "Ask" hands the card to it through `@tendriller/kit/ui/ask`) and `shared/helpers/dev-telemetry.mjs`. Live readings
 travel as signals ([Live application signals](APPLICATION_SIGNALS.md)); on-demand or
 larger answers use `shared/helpers/signal-request.mjs`.
 
@@ -477,10 +612,8 @@ import { mountDashboardShell, mountMetricCard } from '@tendriller/kit/ui/dashboa
 import { mountDevTelemetry } from '@tendriller/kit/helpers/dev-telemetry';
 
 const shell = mountDashboardShell(document.querySelector('#app'), { title: 'Home Server', session });
-const cpuCard = mountMetricCard(shell.grid, {
-  title: 'CPU Load', unit: '%',
-  onAskAgent: ({ title, latest }) => { chat.setContext({ label: title, data: latest }); chat.open(); },
-});
+// "Ask" on the card opens the page chat about it: the agent gets { label: 'CPU Load', data: { value, unit, history, … } }
+const cpuCard = mountMetricCard(shell.grid, { title: 'CPU Load', unit: '%' });
 for await (const reading of session.signals.subscribe({ topics: ['metrics/cpu'], mode: 'latest', signal })) {
   cpuCard.update({ value: reading.payload.pct, fetchedAtMs: reading.payload.atMs });
 }

@@ -31,7 +31,7 @@ export async function approveHomeDevice(session, request, {document:doc=globalTh
     const title = pageTitle ? `Let this device open “${pageTitle}”?` : 'Let this device into your Home?';
     dialog = doc.createElement('dialog');
     dialog.setAttribute('aria-label', title);
-    dialog.style.cssText = 'max-width:34rem;width:calc(100% - 2rem);box-sizing:border-box;background:var(--ds-surface,#fff);color:var(--ds-ink,#111);border:1px solid var(--ds-line,#d4d4d8);border-radius:16px;padding:1.35rem;box-shadow:0 20px 56px rgba(0,0,0,.22);overflow-wrap:anywhere';
+    dialog.style.cssText = 'max-width:34rem;width:calc(100% - 2rem);box-sizing:border-box;background:var(--ds-surface);color:var(--ds-ink);border:1px solid var(--ds-line);border-radius:16px;padding:1.35rem;box-shadow:0 20px 56px rgba(0,0,0,.22);overflow-wrap:anywhere';
     const heading = doc.createElement('h2');
     heading.textContent = title;
     heading.style.margin = '0 0 .5rem';

@@ -1,5 +1,9 @@
 import { openWelcome, closeWelcome } from './desktop-shell.mjs';
 import { displayTitle } from './desktop-icons.mjs';
+import { keyLabel } from './desktop-keys.mjs';
+
+/** What the full-screen button says where a page cannot go full screen (iPhone Safari). */
+export const FULLSCREEN_UNAVAILABLE = 'This browser shows only videos full screen. On an iPhone, Share → Add to Home Screen opens the Desktop without Safari\'s bars.';
 
 const $ = id => document.getElementById(id);
 
@@ -10,38 +14,15 @@ export function closeDesktopDock() {
 
 export function mountDesktopDock({ getOs, canWrite, launchProcApp, launchDemoWorkspace,
   wmCommand, openLocalWorkspaceApp, openFileInWorkspace, focusAnyWindow, syncWindows, reportError = () => {},
-  openConnectAgent = () => {},
+  openConnectAgent = () => {}, openTerminal,
   getTour, setTour, setFocused, getWindows, onFullscreenToggle = () => {}, toggleLayout, toggleFollow }) {
-  $('open-data').onclick = () => void launchProcApp('data-explorer', { kind: 'view' });
+  // One Terminal: shared when new windows open in the shared workspace (page.mjs openTerminal).
   $('open-local-shell').onclick = () => {
     setTour(false);
-    openLocalWorkspaceApp(`local-sh-${crypto.randomUUID().slice(0, 6)}`, 'Private Shell', 'terminal');
+    void openTerminal().catch(reportError);
   };
-  $('open-shared-shell').onclick = () => {
-    setTour(false);
-    const id = `sh-${crypto.randomUUID().slice(0, 6)}`;
-    setFocused(id);
-    void wmCommand('openWindow', { id, title: 'Shared Shell', kind: 'terminal' }).catch(reportError);
-  };
-  $('open-tui').onclick = () => void launchProcApp('tui-repl', { kind: 'tui', tty: { cols: 72, rows: 15, raw: true } });
-  $('open-tui-edit').onclick = () => void launchProcApp('tui-edit', { kind: 'tui', tty: { cols: 72, rows: 15, raw: true } });
-  if ($('open-kilo')) $('open-kilo').onclick = () => void launchProcApp('kilo', { kind: 'tui', tty: { cols: 72, rows: 15, raw: true }, args: ['kilo', '/mnt/shared/notes.txt'] });
   if ($('open-pi')) $('open-pi').onclick = () => void launchProcApp('pi', { kind: 'tui', tty: { cols: 72, rows: 16, raw: true }, args: ['pi', '/mnt/shared'] });
   if ($('open-files')) $('open-files').onclick = () => { setTour(false); openLocalWorkspaceApp('local-files', 'File Explorer', 'file-explorer'); };
-  $('open-canvas').onclick = () => void launchProcApp('canvas-paint', { kind: 'canvas' });
-  $('open-life').onclick = () => void launchProcApp('life-sim', { kind: 'canvas' });
-  if ($('open-chip8')) $('open-chip8').onclick = () => void launchProcApp('chip8', { kind: 'canvas' });
-  if ($('open-calc')) $('open-calc').onclick = () => void launchProcApp('calc-grid', { kind: 'canvas' });
-  if ($('open-diagram')) $('open-diagram').onclick = () => void launchProcApp('canvas-diagram', { kind: 'canvas' });
-  $('open-sqlite').onclick = () => { setTour(false); openLocalWorkspaceApp('local-sqlite', 'SQLite Studio', 'sqlite-studio'); };
-  $('open-git').onclick = () => { setTour(false); openLocalWorkspaceApp('local-git', 'Git History', 'git-viewer'); };
-  $('open-markdown').onclick = () => { setTour(false); void openFileInWorkspace('/shared/notes.txt'); };
-  $('open-editor').onclick = () => {
-    setTour(false);
-    const id = `ed-${crypto.randomUUID().slice(0, 6)}`;
-    setFocused(id);
-    void wmCommand('openWindow', { id, title: 'Code & Build (Oxc Wasm)', kind: 'editor', path: '/shared/app/page.tsx' }).catch(reportError);
-  };
   const openForksGallery = () => {
     setTour(false);
     closeDesktopDock();
@@ -57,20 +38,6 @@ export function mountDesktopDock({ getOs, canWrite, launchProcApp, launchDemoWor
   $('dock-toggle').onclick = () => {
     const open = $('sidebar').classList.toggle('dock-open');
     $('dock-toggle').setAttribute('aria-expanded', String(open));
-  };
-  if ($('open-js-repl')) $('open-js-repl').onclick = () => {
-    setTour(false);
-    closeDesktopDock();
-    openLocalWorkspaceApp(`local-js-${crypto.randomUUID().slice(0, 5)}`, 'QuickJS Shell (/pkg/js)', 'terminal', {
-      banner: '\x1b[33mQuickJS-NG Wasm (/pkg/js). Try: js -e "console.log(6 * 7)"  or  echo "1+2" | js -i\x1b[0m',
-    });
-  };
-  if ($('open-py-repl')) $('open-py-repl').onclick = () => {
-    setTour(false);
-    closeDesktopDock();
-    openLocalWorkspaceApp(`local-py-${crypto.randomUUID().slice(0, 5)}`, 'Python Wasm Shell (/pkg/py)', 'terminal', {
-      banner: '\x1b[32mPython Wasm (/pkg/py). Try: py -c "print([x*x for x in range(6)])"  or  echo "2+2" | py -i\x1b[0m',
-    });
   };
   function updateConfiguration(configuration) {
     if (!configuration?.page_url || !$('open-forks')) return;
@@ -96,7 +63,9 @@ export function mountDesktopDock({ getOs, canWrite, launchProcApp, launchDemoWor
   });
   $('expand-deck').onclick = () => {
     if (document.fullscreenElement) void document.exitFullscreen?.();
-    else void document.documentElement.requestFullscreen?.().catch(reportError);
+    else if (document.fullscreenEnabled && document.documentElement.requestFullscreen) void document.documentElement.requestFullscreen().catch(reportError);
+    // iPhone Safari shows only videos full screen; a Home Screen web app opens without its bars.
+    else void import('./desktop-design.mjs').then(({ toast }) => toast(FULLSCREEN_UNAVAILABLE, { tone: 'info' }));
   };
   $('open-tour').onclick = () => {
     setTour(false);
@@ -120,17 +89,12 @@ export function mountDesktopDock({ getOs, canWrite, launchProcApp, launchDemoWor
         const existing = wins.find(w => w.appName === 'pi');
         if (existing) focusAnyWindow(existing);
         else $('open-pi')?.click();
-      } else if (target === 'canvas') {
-        const existing = wins.find(w => w.appName === 'canvas-paint');
-        if (existing) focusAnyWindow(existing);
-        else $('open-canvas')?.click();
       } else if (target === 'life') {
-        const existing = wins.find(w => w.appName === 'life-sim');
+        const existing = wins.find(w => w.appName === 'life');
         if (existing) focusAnyWindow(existing);
         else $('open-life')?.click();
       } else if (target === 'shell') {
-        if (canWrite() && $('app-scope')?.value === 'shared') $('open-shared-shell')?.click();
-        else $('open-local-shell')?.click();
+        $('open-local-shell')?.click();
       }
     });
   }
@@ -156,7 +120,7 @@ export function mountDesktopDock({ getOs, canWrite, launchProcApp, launchDemoWor
     items.push({ cat: 'Help', label: 'Welcome to Chronolog OS', hint: '', run: () => openWelcome() });
     const allWins = getWindows();
     allWins.forEach((w, idx) => {
-      items.push({ cat: 'Window', label: displayTitle(w), hint: idx < 9 ? `Alt+${idx + 1}` : w.kind, run: () => focusAnyWindow(w) });
+      items.push({ cat: 'Window', label: displayTitle(w), hint: idx < 9 ? keyLabel(`Alt+${idx + 1}`) : w.kind, run: () => focusAnyWindow(w) });
     });
     return items;
   }
@@ -188,6 +152,8 @@ export function mountDesktopDock({ getOs, canWrite, launchProcApp, launchDemoWor
   function openPalette() {
     const seq = ++paletteSeq;
     paletteEl.hidden = false;
+    // A modal: the desktop behind it takes no focus or clicks (desktop-a11y.mjs keeps Tab inside).
+    $('computer-chassis').inert = true;
     paletteInput.value = '';
     paletteIdx = 0;
     paletteItems = buildStaticPaletteItems();
@@ -212,6 +178,7 @@ export function mountDesktopDock({ getOs, canWrite, launchProcApp, launchDemoWor
 
   function closePalette() {
     paletteEl.hidden = true;
+    $('computer-chassis').inert = false;
     $('open-palette').focus();
   }
 
@@ -226,22 +193,8 @@ export function mountDesktopDock({ getOs, canWrite, launchProcApp, launchDemoWor
     else if (ev.key === 'Enter' && buttons[paletteIdx]) { ev.preventDefault(); buttons[paletteIdx].click(); }
   });
 
-  window.addEventListener('keydown', ev => {
-    if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'k') {
-      ev.preventDefault();
-      if (paletteEl.hidden) void openPalette();
-      else closePalette();
-      return;
-    }
-    if (ev.altKey && !ev.ctrlKey && !ev.metaKey && /^[1-9]$/u.test(ev.key)) {
-      const idx = Number(ev.key) - 1;
-      const allWins = getWindows();
-      if (allWins[idx]) {
-        ev.preventDefault();
-        focusAnyWindow(allWins[idx]);
-      }
-    }
-  });
+  // Ctrl/⌘+K and Alt+1…9 are registered with the other Desktop keys (desktop-a11y.mjs).
+  const togglePalette = () => { if (paletteEl.hidden) void openPalette(); else closePalette(); };
 
-  return { updateConfiguration };
+  return { updateConfiguration, togglePalette };
 }

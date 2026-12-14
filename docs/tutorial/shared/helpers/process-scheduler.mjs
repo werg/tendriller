@@ -24,6 +24,30 @@ export function processWake(proc, now) {
   return { args, key: JSON.stringify([proc.pid, c.incarnation, c.stepId, args.deadlineMs ?? null]) };
 }
 
+/**
+ * Lazy by default: the shared processes this device wakes. A device runs a process's next step only
+ * while it shows the process's window or a window of one of its ancestors (`shown`, pids: a shell's
+ * foreground job runs where the shell is shown), or when the process is its own: it started it
+ * (`ownerKey`, the signing key) or its account did (`owner`). Every other device folds the steps
+ * whoever runs them signs, and runs nothing.
+ */
+export function wakeableHere(procs, { shown = new Set(), publicKeyHex = null, principal = null } = {}) {
+  const all = procs ?? {};
+  const seen = new Set();
+  for (const queue = [...shown]; queue.length;) {
+    const pid = queue.pop();
+    if (seen.has(pid) || !Object.hasOwn(all, pid)) continue;
+    seen.add(pid);
+    if (Array.isArray(all[pid]?.children)) queue.push(...all[pid].children);
+  }
+  const out = {};
+  for (const [pid, proc] of Object.entries(all)) {
+    const own = (publicKeyHex !== null && proc?.ownerKey === publicKeyHex) || (principal !== null && proc?.owner === principal);
+    if (own || seen.has(pid)) out[pid] = proc;
+  }
+  return out;
+}
+
 export function processScheduler({
   dispatch,
   onError,

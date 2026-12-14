@@ -22,7 +22,7 @@ import { createBuiltinRuntime, createLog, createLogIdentity, createLogServiceHan
 import { MemoryBytesStore, putBlobDag, putWasmContinuationProgram, putWasiProcV3Descriptor, seedStandardModules, WASI_PROC_V3_DESCRIPTOR_FORMAT, WASI_PROC_V3_PROFILE } from '@chronolog/peer-session/kernel';
 import { bindOsServices } from '@chronolog/wasm-os';
 import { putProcTreeProgram } from '@chronolog/wasm-os/proc-tree';
-import { SQLITE_SAMPLE_STATEMENTS } from '../../docs/tutorial/templates/desktop/workspace-apps.mjs';
+import { observeRows } from '@chronolog/wasm-os/persistent-surface';
 import { imports, topics } from '../../docs/tutorial/templates/desktop/domain.mjs';
 
 let loads = 0;
@@ -62,7 +62,7 @@ test('desktop wm guardrails protect pinned windows and enforce owner-only close'
   let state = null;
 
   // Non-admin cannot registerApp. The window manager has no demo lock or reset.
-  assert.equal(wm.reduce(state, tx('bob', 'registerApp', { name: 'chip8', descriptorRef: 'cas:sha256-' + 'a'.repeat(64) }), ctx()).code, 'wm:admin_only');
+  assert.equal(wm.reduce(state, tx('bob', 'registerApp', { name: 'pi', descriptorRef: 'cas:sha256-' + 'a'.repeat(64) }), ctx()).code, 'wm:admin_only');
   for (const removed of ['setDemoLock', 'resetDemo', 'recordTrial', 'learn'])
     assert.equal(wm.reduce(state, tx('admin', removed, {}), ctx({ admin: true })).code, 'unknown_command');
 
@@ -151,7 +151,10 @@ test('desktop chronolog-db folds independent peers’ rows and exposes FTS5 and 
   const { owner, open } = await newFixture(t);
   const reader = await open();
   const exec = (app, ...statements) => result(app, update('db', 'exec', { statements }));
-  assert.equal((await exec(owner, ...SQLITE_SAMPLE_STATEMENTS)).outcome, 'accepted');
+  assert.equal((await exec(owner,
+    'CREATE VIRTUAL TABLE IF NOT EXISTS tasks USING fts5(title, owner UNINDEXED, status UNINDEXED)',
+    "INSERT INTO tasks (title, owner, status) SELECT 'Review the shared workspace', 'team', 'open' WHERE NOT EXISTS (SELECT 1 FROM tasks)",
+  )).outcome, 'accepted');
   await reader.sync();
   const insert = (app, title) => exec(app,
     { sql: "INSERT INTO tasks (title, owner, status) SELECT ?, author, 'open' FROM chronolog_tx", params: [title] },
@@ -172,12 +175,12 @@ test('desktop chronolog-db folds independent peers’ rows and exposes FTS5 and 
 test('desktop scratchpad faults in cold CAS, keeps all nodes local, and shares one ANSI checkpoint with no replay', async t => {
   const { owner, open, host } = await newFixture(t);
   const std = await seedStandardModules(owner.cas);
-  const bytes = await readFile(resolveWasmArtifact('tui-repl.continuation.wasm'));
-  const manifest = JSON.parse(await readFile(resolveWasmArtifact('tui-repl.continuation.json'), 'utf8'));
+  const bytes = await readFile(resolveWasmArtifact('pi.continuation.wasm'));
+  const manifest = JSON.parse(await readFile(resolveWasmArtifact('pi.continuation.json'), 'utf8'));
   const program = await putWasmContinuationProgram(owner.cas, { ...manifest, bytes }, 'public');
   const descriptorRef = await putWasiProcV3Descriptor(owner.cas, {
     format: WASI_PROC_V3_DESCRIPTOR_FORMAT, profile: WASI_PROC_V3_PROFILE, program,
-    maxMemoryBytes: 4 * 1024 * 1024, maxFuel: 5_000_000,
+    maxMemoryBytes: manifest.maxMemoryBytes, maxFuel: 30_000_000,
   });
   assert.equal((await owner.session.bindTopic({ domain: 'os', topic: 'procs', module: await putProcTreeProgram(owner.cas), imports: std,
     config: { derive: { descriptors: [descriptorRef] } },
@@ -194,13 +197,14 @@ test('desktop scratchpad faults in cold CAS, keeps all nodes local, and shares o
   const programHash = program.slice('cas:sha256-'.length);
   assert.equal(await reader.cas.get(programHash, 'public'), null);
   const entries = await store.entries();
-  const spawn = update('procs', 'spawn', { pid: 'scratch', descriptorRef, lifecycle: 'resident',
-    halt: { mode: 'quantum', fuelPolicy: 'per-transition', maxFuel: 4_000_000, quantumFuel: 2_000_000 },
+  const spawn = update('procs', 'spawn', { pid: 'scratch', descriptorRef, lifecycle: 'resident', argv: ['pi'],
+    halt: { mode: 'quantum', fuelPolicy: 'per-transition', maxFuel: 30_000_000, quantumFuel: 20_000_000 },
     permissions: { compute: 'writers', deliver: 'writers', signal: 'writers', fork: 'writers' },
     tty: { cols: 80, rows: 24, raw: true }, entry: '_start', wasi: true });
   const privateSubmit = updates => scratch.methods['sandbox.submit']({ updates });
   const procQuery = pid => ({ query: 'get', arguments: { pid } });
-  const send = (pid, text) => update('procs', 'deliver', { pid, kind: 'stdin', data: `${text}\n`, step: true });
+  // Pi Agent's /model command sets and shows a value without calling a model.
+  const send = (pid, text) => update('procs', 'deliver', { pid, kind: 'stdin', data: `${text}\r`, step: true });
   let requestedCold = false, faultCold = true;
   const getContent = host.getContent.bind(host);
   // The host withholds the program, asked for or carried in a closure answer (a descriptor's
@@ -219,11 +223,11 @@ test('desktop scratchpad faults in cold CAS, keeps all nodes local, and shares o
   faultCold = false;
   assert.equal((await privateSubmit([spawn])).accepted, true);
   const localPreview = await scratch.methods['sandbox.simulate']({
-    mode: 'private', updates: [send('scratch', 'set city Paris')],
+    mode: 'private', updates: [send('scratch', '/model Paris')],
   });
   assert.equal(localPreview.outcomes[0]?.outcome, 'accepted', localPreview.outcomes[0]?.reason);
   assert.match(localPreview.states.procs.procs.scratch.stdout, /Paris/);
-  assert.match((await privateSubmit([send('scratch', 'set city Paris')])).states.procs.procs.scratch.stdout, /Paris/);
+  assert.match((await privateSubmit([send('scratch', '/model Paris')])).states.procs.procs.scratch.stdout, /Paris/);
   const scratchProc = await scratch.methods['sandbox.query']({ topic: 'procs', input: procQuery('scratch') });
   assert.deepEqual(scratchProc.permissions, { compute: 'owner', deliver: 'owner', signal: 'owner', fork: 'owner' });
   assert.equal(requestedCold, true);
@@ -233,7 +237,7 @@ test('desktop scratchpad faults in cold CAS, keeps all nodes local, and shares o
   assert.equal(await reader.query('procs', procQuery('scratch')), null);
   await assert.rejects(branch.exportCas([scratchProc.checkpointRoot], { maxBytes: 1 }), /BRANCH_EXPORT_LIMIT_EXCEEDED/);
   assert.deepEqual(await store.entries(), entries);
-  const share = { sourcePid: 'scratch', window: { pid: 'shared-copy', appName: 'tui-repl', kind: 'tui', title: 'Shared copy' } };
+  const share = { sourcePid: 'scratch', window: { pid: 'shared-copy', appName: 'pi', kind: 'tui', title: 'Shared copy' } };
   await setOsGuestWrites(owner, null);
   await reader.sync();
   await assert.rejects(scratch.methods['sandbox.shareDesktopProcess'](share), /Sign in/);
@@ -246,7 +250,7 @@ test('desktop scratchpad faults in cold CAS, keeps all nodes local, and shares o
   const writable = localSandboxExtensions({ app: owner });
   t.after(() => writable.close());
   assert.equal((await writable.methods['sandbox.submit']({ updates: [spawn] })).accepted, true);
-  const ran = await writable.methods['sandbox.submit']({ updates: [send('scratch', 'set city Oslo')] });
+  const ran = await writable.methods['sandbox.submit']({ updates: [send('scratch', '/model Oslo')] });
   const selected = ran.states.procs.procs.scratch;
   assert.match(selected.stdout, /Oslo/);
   assert.equal(await owner.cas.get(selected.checkpointRoot.slice(11), 'public'), null);
@@ -270,7 +274,7 @@ test('desktop scratchpad faults in cold CAS, keeps all nodes local, and shares o
     update('wm', 'openWindow', { id: 'win-writer-child', pid: 'writer-child', kind: 'tui', title: 'Child' }),
   ];
   assert.equal((await result(reader, ...fork)).rejectionCode, 'proc:fork_denied');
-  assert.equal((await result(reader, send('shared-copy', 'get city'))).rejectionCode, 'proc:deliver_denied');
+  assert.equal((await result(reader, send('shared-copy', '/model'))).rejectionCode, 'proc:deliver_denied');
   assert.equal(await reader.query('procs', procQuery('writer-child')), null);
   assert.equal((await reader.query('wm', null)).windows['win-writer-child'], undefined);
   const secondIdentity = createLogIdentity();
@@ -279,8 +283,8 @@ test('desktop scratchpad faults in cold CAS, keeps all nodes local, and shares o
   assert.equal((await result(second, ...fork)).outcome, 'accepted');
   assert.equal((await second.query('procs', procQuery('writer-child'))).checkpointRoot, selected.checkpointRoot);
   assert.equal((await second.query('wm', null)).windows['win-writer-child'].pid, 'writer-child');
-  assert.equal((await result(second, send('owner-copy', 'get city'))).rejectionCode, 'proc:deliver_denied');
-  assert.equal((await result(second, send('shared-copy', 'get city'))).outcome, 'accepted');
+  assert.equal((await result(second, send('owner-copy', '/model'))).rejectionCode, 'proc:deliver_denied');
+  assert.equal((await result(second, send('shared-copy', '/model'))).outcome, 'accepted');
   await owner.sync();
   const old = (await owner.query('procs', procQuery('shared-copy'))).stepHistory[0];
   assert.equal(old.checkpointRoot, selected.checkpointRoot);
@@ -535,24 +539,74 @@ test('two shared GUI writers publish exactly one successor, atomically with its 
   }
 });
 
-test('fixed session seats bind the clock to one writer and retire the previous epoch on handoff',async()=>{
+test('simulation windows: free seats, the freeze rule in the reducer, no checkpoint saves, take-over forks',async()=>{
   const wm=await loadWm(),id='game',build='d'.repeat(64);
-  const win={id,kind:'gui',appName:'freedoom',build};
+  const win={id,kind:'gui',appName:'life',build};
   let state=wm.reduce(null,tx('a','openWindow',win),ctx()).state;
+  assert.deepEqual(state.windows[id].sim,{start:0,sealed:0,base:0,open:[],tail:[],tape:[],snaps:[],marks:[],split:null,origin:null});
   const join=(who,slot,epoch,join=true)=>wm.reduce(state,tx(who,'setSeat',{id,client:who,slot,epoch,join}),ctx());
   state=join('a',0,0).state;
   assert.equal(join('b',0,1).code,'wm:seat_taken');
   assert.equal(join('a',1,1).code,'wm:already_seated');
   assert.equal(join('b',1,0).code,'wm:seat_changed');
   state=join('b',1,1).state;
-  const save=(who,epoch)=>wm.reduce(state,tx(who,'saveGui',{id,build,epoch,client:who,base:null,
-    point:{id:'tick',file:'tick',parent:null,size:1,length:1,gzip:false,path:'/',label:'Tick',digest:build,action:{summary:'Tick'}}}),ctx());
-  assert.equal(save('b',2).code,'wm:stale_clock');
-  assert.equal(save('a',2).ok,true);
+  const runs=[[24,[0,0,0,0,0]]];
+  const input=(who,seat,k,r=runs)=>wm.reduce(state,tx(who,'simInput',{id,seat,k,runs:r}),ctx());
+  assert.equal(input('b',0,0).code,'wm:sim_not_seated');
+  assert.equal(input('a',0,0,[[24,[12,0,0,0,0]]]).code,'wm:sim_invalid');
+  // Life's ops end at 11, the glider gun
+  assert.ok(input('a',0,0,[[24,[11,40,20,1,0]]]).ok);
+  // Ready is the holder's own flag on the log, and changes no claim
+  const ready=(who,slot,value)=>wm.reduce(state,tx(who,'setSeat',{id,slot,ready:value}),ctx());
+  assert.equal(ready('a',1,true).code,'wm:seat_owner');
+  const readied=ready('a',0,true).state.windows[id];
+  assert.deepEqual([readied.seats[0].ready,readied.seats[1].ready,readied.epoch],[true,false,2]);
+  for(let k=0;k<3;k++) state=input('a',0,k).state;
+  assert.equal(state.windows[id].sim.sealed,1);
+  assert.equal(input('b',1,0).code,'wm:sim_sealed');
+  state=input('b',1,1).state;
+  const save=wm.reduce(state,tx('a','saveGui',{id,build,base:null,point:{id:'p',file:'p',parent:null,size:1,length:1,
+    gzip:false,path:'/',label:'P',digest:build,action:{summary:'P'}}}),ctx());
+  assert.equal(save.code,'wm:sim_window');
   assert.equal(join('other',1,2,false).code,'wm:seat_owner');
-  state=join('b',1,2,false).state;
-  assert.equal(save('a',2).code,'wm:stale_clock');
-  assert.equal(save('a',3).ok,true);
+  const fork=(tick)=>wm.reduce(state,tx('c','openWindow',{id:'fork',kind:'gui',appName:'life',build,source:{id,tick}}),ctx());
+  assert.equal(fork(48).code,'wm:sim_unsealed');
+  const forked=fork(24).state.windows.fork;
+  assert.deepEqual([forked.sim.start,forked.seats,forked.sim.origin.parts[0].from],[1,[null,null,null,null],0]);
+});
+test('a chess window has White and Black seats: only a side\'s holder saves its move, a watcher saves nothing',async()=>{
+  const wm=await loadWm(),id='chess-1',build='c'.repeat(64);
+  let state=wm.reduce(null,tx('a','openWindow',{id,kind:'gui',appName:'chess',build}),ctx()).state;
+  assert.deepEqual([state.windows[id].seats,state.windows[id].sim],[[null,null],undefined]);
+  const point=(pid,parent,...steps)=>({id:pid,file:pid,parent,size:1,length:1,gzip:false,path:'/',label:pid,digest:build,
+    action:{summary:pid,...(steps.length && {command:['chess','x'.repeat(64),...steps]})}});
+  const save=(who,pid,...steps)=>wm.reduce(state,tx(who,'saveGui',{id,build,base:state.windows[id].points.at(-1)?.id??null,
+    point:point(pid,state.windows[id].points.at(-1)?.id??null,...steps)}),ctx());
+  // The first save sets the game up before anyone can sit
+  state=save('a','start').state;
+  assert.equal(save('a','e4','m:e2e4:w').code,'wm:not_your_seat','nobody moves a side nobody holds');
+  state=wm.reduce(state,tx('a','setSeat',{id,client:'a',slot:0,epoch:0,join:true}),ctx()).state;
+  state=wm.reduce(state,tx('b','setSeat',{id,client:'b',slot:1,epoch:1,join:true}),ctx()).state;
+  assert.equal(save('b','e4','m:e2e4:w').code,'wm:not_your_seat','Black may not move for White');
+  assert.equal(save('c','e4','m:e2e4:w').code,'wm:not_your_seat','a watcher never moves');
+  assert.equal(save('c','engine','e:e2e4:20000:16').code,'wm:not_seated','a watcher never asks the engine');
+  state=save('a','e4','m:e2e4:w').state;
+  // Black answers a minute and a half later
+  state=wm.reduce(state,tx('b','saveGui',{id,build,base:'e4',point:point('e5','e4','e:e7e5:20000:16')},100_000),ctx()).state;
+  assert.deepEqual(state.windows[id].points.map(p=>[p.id,p.author]),[['start','a'],['e4','a'],['e5','b']]);
+  // A holder who saved nothing for over ten minutes leaves the seat free to take; at ten minutes it stays theirs
+  const take=(slot,at)=>wm.reduce(state,tx('c','setSeat',{id,client:'c',slot,epoch:state.windows[id].epoch,join:true},at),ctx());
+  assert.equal(take(0,10_000+600_000).code,'wm:seat_taken');
+  assert.deepEqual(take(0,10_000+600_001).state.windows[id].seats.map(x=>x?.author),['c','b']);
+  assert.equal(take(1,10_000+600_001).code,'wm:seat_taken','Black saved since it sat, so its seat stays');
+  assert.deepEqual(take(1,100_000+600_001).state.windows[id].seats.map(x=>x?.author),['a','c']);
+  // A fork of a chess window starts with free seats
+  const fork=wm.reduce(state,tx('c','openWindow',{id:'chess-2',kind:'gui',appName:'chess',build,source:{id,point:'e5'}}),ctx()).state;
+  assert.deepEqual(fork.windows['chess-2'].seats,[null,null]);
+  // Sitting down counts as activity: a new holder keeps the seat for ten minutes before saving anything
+  const sat=wm.reduce(fork,tx('c','setSeat',{id:'chess-2',client:'c',slot:0,epoch:fork.windows['chess-2'].epoch,join:true},700_000),ctx()).state;
+  const steal=wm.reduce(sat,tx('d','setSeat',{id:'chess-2',client:'d',slot:0,epoch:sat.windows['chess-2'].epoch,join:true},1_300_000),ctx());
+  assert.equal(steal.code,'wm:seat_taken');
 });
 
 test('small repetitive shared checkpoints compress, round trip and reject a false digest', async () => {
@@ -712,11 +766,7 @@ test('desktop GUI launchers use published assets and refuse external frame sourc
     if (runtime === 'fixed') continue;
     const csp = bytes.toString('utf8', 0, 4096).match(/Content-Security-Policy"\s+content="([^"]+)"/)?.[1];
     assert.ok(csp?.includes("default-src 'none'"), id);
-    // OpenSCAD uses a reserved .invalid base for resolving virtual paths.
-    for (const directive of csp.split(';')) {
-      if (directive.trim() === 'base-uri https://chronolog-assets.invalid') continue;
-      assert.doesNotMatch(directive, /https?:|wss?:|\*/, id);
-    }
+    assert.doesNotMatch(csp, /https?:|wss?:|\*/, id);
   }
 });
 
@@ -745,44 +795,6 @@ test('a publisher cannot self-certify a compiler result',async t=>{
   assert.deepEqual((await alice.query('wm',{query:'wm',arguments:{}})).builds,{});
 });
 
-
-test('chronolog/registry search, kit-pinned binaries and verified registry releases', async () => {
-  const pkgReg = await import('../../docs/tutorial/shared/helpers/pkg-registry.mjs');
-  const hits = pkgReg.searchRegistryPackages('cmark');
-  assert.equal(hits[0].name, 'cmark');
-  assert.equal(pkgReg.getRegistryPackageInfo('xxd')?.nixpkgsAttr, 'xxd');
-  assert.equal(pkgReg.getRegistryPackageInfo('brotli')?.casRef, 'cas:sha256-7cc24c054564aec58e58b794fd474a1de289ed60598e95c890adf41e9f295dbb');
-
-  // The kit's catalog: a binary it pins by digest installs; an entry without one exports a recipe
-  assert.deepEqual(pkgReg.packageTrust(pkgReg.getRegistryPackageInfo('cmark')), { allowed: true, reason: 'kit-pinned' });
-  assert.deepEqual(pkgReg.packageTrust(pkgReg.getRegistryPackageInfo('typst')), { allowed: false, reason: 'unpinned' });
-  assert.equal(pkgReg.REGISTRY_CATALOG.some(item => 'attestations' in item), false, 'the catalog asserts no builder signatures');
-
-  // A release from a chronolog/registry log goes through Chronolog OS's verifyRelease
-  const key = n => n.repeat(3904);
-  const [publisher, builderA, builderB, stranger] = ['a', 'b', 'c', 'd'].map(key);
-  const release = {
-    name: 'cmark', pkgRef: 'cas:sha256-' + '2'.repeat(64), publisher, drvRef: 'cas:sha256-' + '1'.repeat(64), runtime: 'wasi-proc-v3',
-    attestations: [builderA, builderB].map(signer => ({ kind: 'build', signer, drvRef: 'cas:sha256-' + '1'.repeat(64), runtime: 'wasi-proc-v3' })),
-  };
-  const trust = { publishers: [publisher], builders: [builderA, builderB], quorum: 2 };
-  assert.deepEqual(pkgReg.packageTrust(release, trust), { allowed: true, reason: 'release-verified', builders: [builderA, builderB] });
-  assert.equal(pkgReg.packageTrust(release, { ...trust, publishers: [stranger] }).reason, 'untrusted-publisher');
-  assert.equal(pkgReg.packageTrust({ ...release, attestations: release.attestations.slice(0, 1) }, trust).reason, 'rebuild-quorum');
-  assert.equal(pkgReg.packageTrust({ ...release, attestations: [...release.attestations, { kind: 'build', signer: stranger, drvRef: release.drvRef, runtime: release.runtime }] },
-    { ...trust, quorum: 3 }).reason, 'rebuild-quorum', 'an unlisted builder never counts');
-  assert.equal(pkgReg.packageTrust({ ...release, revoked: true }, trust).reason, 'revoked');
-  assert.equal(pkgReg.packageTrust({ ...release, attestations: release.attestations.map(a => ({ ...a, drvRef: 'cas:sha256-' + '9'.repeat(64) })) }, trust).reason,
-    'rebuild-quorum', 'a rebuild of another recipe never counts');
-
-  // Nothing trusted by default: a workspace without releaseTrust installs no registry release
-  const os = { file: () => ({ readText: async () => null }) };
-  assert.deepEqual(await pkgReg.readEnvReleaseTrust(os), { publishers: [], builders: [], quorum: 1 });
-  assert.equal(pkgReg.packageTrust(release, await pkgReg.readEnvReleaseTrust(os)).allowed, false);
-  const configured = { file: () => ({ readText: async () => JSON.stringify({ releaseTrust: { publishers: [publisher.toUpperCase()], builders: [builderA], quorum: 1 } }) }) };
-  assert.equal(pkgReg.packageTrust(release, await pkgReg.readEnvReleaseTrust(configured)).allowed, true);
-});
-
 test('process promotion refuses a split domain before exporting private bytes',async()=>{
   const scratch=localSandboxExtensions({app:{
     can:()=>true,
@@ -795,7 +807,7 @@ test('process promotion refuses a split domain before exporting private bytes',a
   }),/same domain/);
 });
 
-test('unrecognized Wasm package compares both orders, rebases a stale peer once, and preserves conflicts', async t => {
+test('unrecognized Wasm package compares both orders, rebases a stale peer once, follows its profile and preserves conflicts', async t => {
   const { grantStep, stepExperiments } = await import('../../docs/tutorial/templates/desktop/step-grants.mjs');
   const { submitStep, readStep } = await import('../../docs/tutorial/templates/desktop/step-program.mjs');
   const { createOsBridge } = await import('../../session/os-bridge.mjs');
@@ -821,13 +833,15 @@ test('unrecognized Wasm package compares both orders, rebases a stale peer once,
   await owner.sync();
   await peer.sync();
   const first = await read(peer);
-  const more = [1,0,0], twice = [2,0,0];
+  const more = [1,0,0], twice = [2,0,0], tap = [-1,0,0];
   await submitStep(owner, first, 'alice', more);
   await owner.sync();
   await peer.sync();
   const compare = stepExperiments(peer);
   const second = await read(peer);
-  const merged = await submitStep(peer, first, 'bob', more, {compare});
+  // A tap also adds one. It differs from More, so without a profile both
+  // orders run on disposable copies.
+  const merged = await submitStep(peer, first, 'bob', tap, {compare});
   assert.equal(merged?.applied, true);
   assert.equal(merged.forward.exact, merged.reverse.exact);
   const third = await read(peer);
@@ -848,26 +862,43 @@ test('unrecognized Wasm package compares both orders, rebases a stale peer once,
   const cold = await open();
   assert.deepEqual((await read(cold)).points, third.points);
   assert.deepEqual(await readStep(cold, {id}, third.points.at(-1)), new Uint8Array([3,0,0,0]));
-  const many = await submitStep(peer,first,'bob',more,{compare});
+  const many = await submitStep(peer,first,'bob',tap,{compare});
   assert.equal(many.compared,2);
   assert.equal(many.applied,true);
   const fourth = await read(peer);
   assert.deepEqual(await readStep(peer,{id},fourth.points.at(-1)),new Uint8Array([4,0,0,0]));
+  // A profile for this build lets the browser skip its comparison or hold
+  // the input at once. The reducer still derives the step and checks the
+  // predicted digest.
+  const profile = async () => ({profileBuild:build, profile:{format:'chronolog/commutation/v1', build,
+    classes:[{name:'Tap',when:[-1,null,null]},{name:'More',when:[1,0,0]},{name:'Twice',when:[2,0,0]}],
+    pairs:[{a:0,b:1,outcome:'always'},{a:0,b:2,outcome:'never'},{a:1,b:2,outcome:'never'}]}});
+  const reviewed = await submitStep(peer,first,'bob',twice,{compare:()=>assert.fail('unexpected comparison'),profile});
+  assert.deepEqual([reviewed.applied,reviewed.review.decision,reviewed.review.pair],[false,'review',['More','Twice']]);
+  assert.deepEqual(await read(peer),fourth);
+  const predicted = await submitStep(peer,first,'bob',more,{compare,profile});
+  assert.deepEqual([predicted.applied,predicted.predicted,predicted.compared,predicted.plan.reason],[true,true,0,'profile']);
+  const fifth = await read(peer);
+  assert.equal(fifth.points.at(-1).action.rebasedFrom,first.points[0].id);
+  assert.deepEqual(await readStep(peer,{id},fifth.points.at(-1)),new Uint8Array([5,0,0,0]));
+  const foreign = async () => ({...await profile(),profileBuild:'0'.repeat(64)});
+  const ignored = await submitStep(peer,first,'bob',twice,{compare:async()=>{throw Error('compared live')},profile:foreign});
+  assert.equal(ignored.unavailable,'compared live','a profile for another build is ignored');
   const held = await submitStep(peer,first,'bob',twice,{compare:async()=>{throw Error('interrupted')}});
   assert.equal(held.unavailable,'interrupted');
-  assert.deepEqual(await read(peer),fourth);
-  await assert.rejects(forged(fourth,{base:'missing',digest:many.forward.exact}), /run:invalid_probe/);
+  assert.deepEqual(await read(peer),fifth);
+  await assert.rejects(forged(fifth,{base:'missing',digest:many.forward.exact}), /run:invalid_probe/);
   const ordered=await submitStep(peer,first,'bob',twice,{allowOrdered:()=>true,compare:()=>assert.fail('unexpected comparison')});
-  assert.deepEqual(ordered,{applied:true,ordered:true,total:3});
+  assert.deepEqual(ordered,{applied:true,ordered:true,total:4});
   const actual=(await read(peer)).points.at(-1);
-  assert.equal(actual.parent,fourth.points.at(-1).id);
+  assert.equal(actual.parent,fifth.points.at(-1).id);
   assert.equal(actual.action.rebasedFrom,undefined);
-  assert.deepEqual(await readStep(peer,{id},actual),new Uint8Array([8,0,0,0]));
+  assert.deepEqual(await readStep(peer,{id},actual),new Uint8Array([10,0,0,0]));
   assert.deepEqual((await read(await open())).points.at(-1),actual);
 });
 
 test('workspace observers show keyed SQL changes and same-size VFS edits without authoring', async t => {
-  const { observeWorkspaceRows, readWorkspaceTree, workspaceComparison } =
+  const { readWorkspaceTree, workspaceComparison } =
     await import('../../docs/tutorial/templates/desktop/workspace-apps.mjs');
   const { owner, open } = await newFixture(t);
   const file = (path, text) => update('vfs', 'writeFile', { path, text });
@@ -880,7 +911,9 @@ test('workspace observers show keyed SQL changes and same-size VFS edits without
     const view = await session.readView();
     try {
       const raw = await view.query('db', { query: 'sql', arguments: { sql } });
-      return observeWorkspaceRows({ scope: session.applicationId, revision: view.topicLastOpId('db'), result: raw, keyText });
+      if (!keyText.trim()) return null;
+      const key = keyText.split(',').map(column => column.trim());
+      return observeRows({ scope: session.applicationId, resource: 'db/query', revision: view.topicLastOpId('db'), key, columns: raw.columns, rows: raw.rows });
     } finally { view.release(); }
   };
   const statement = 'SELECT repo, id, title FROM observed ORDER BY repo DESC';
@@ -995,7 +1028,7 @@ test('command journals survive unrelated runs, reject forged output and fence st
   const source=`export default {reduce(state,tx){
     const command=tx.payload.command;
     return {ok:true,state:{driveOutput:{opId:tx.opId,commands:[]},results:[
-      {operationId:tx.operationId,command,user:'ada',result:{stdout:command.cmd,stderr:'',exitCode:0,cwd:'/mnt'}}
+      {operationId:tx.operationId,opId:tx.opId,timeMs:tx.authorTimestampMs,command,user:'ada',result:{stdout:command.cmd,stderr:'',exitCode:0,cwd:'/mnt'}}
     ]}};
   },query(state){return state}};`;
   const hash=await owner.cas.put(new TextEncoder().encode(source),[],'public');
@@ -1012,6 +1045,11 @@ test('command journals survive unrelated runs, reject forged output and fence st
   const rows=await cold.query('os/journals',{stream:'a'});
   assert.deepEqual(rows.map(row=>[row.result.stdout,row.result.cwd]),[['cd ..','/mnt']]);
   assert.deepEqual(await cold.query('os/journals',{stream:'b'}),[]);
+  // Each line names its fact and time, so the Desktop can say where it came from and link that moment.
+  const facts=(await cold.history({topics:['os/journals']})).commands.filter(c=>c.parts.every(p=>p.outcome==='accepted'));
+  assert.equal(rows[0].opId,facts[0].factId,'a journal line names the fact that ran it');
+  assert.equal(rows[0].at,facts[0].authorTimeMs,'and its time');
+  assert.equal(rows[0].by,facts[0].authorHex,'and the device that signed it');
 });
 
 test('split-domain GUI saves stage bytes before the conditional pointer and never retry ambiguous failures', async () => {

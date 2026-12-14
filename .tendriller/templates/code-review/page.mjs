@@ -1,3 +1,4 @@
+import { adoptTokens } from '@tendriller/kit/ui/foundation';
 import { mountPageForks } from '@tendriller/kit/helpers/forks-view';
 import { openBrowserOwner } from '@tendriller/core/browser-owner';
 import { createApplicationBackend, createLiveView } from '@chronolog/peer-session/browser';
@@ -8,17 +9,17 @@ import { liveViewKey, liveViewStorage, persistedSnapshot, syncState, zeroRecordS
 import { openPageStorage } from '@tendriller/kit/helpers/page-storage';
 import { mountDevices } from '@tendriller/kit/helpers/devices-view';
 import { messageDelivery, watchAgentsPresence } from '@tendriller/kit/helpers/agent-requests';
-import { mountConnectedAgentChat } from '@tendriller/kit/ui/chat-session';
-import { SESSION_STYLE, mountArtifacts, mountControls, mountData, mountDecisions, mountNow, mountTimeline, mountTodos, markZeroRecords, tickRelativeTimes } from '@tendriller/kit/ui/session-components';
+import { mountArtifacts, mountControls, mountData, mountDecisions, mountNow, mountTimeline, mountTodos, markZeroRecords, tickRelativeTimes } from '@tendriller/kit/ui/session-components';
 import { deriveSessionView } from './domain.mjs';
+// Tokens first, so nothing paints unstyled; the configured accent replaces theme-color below.
+const design = adoptTokens(document);
 
 const $ = selector => pageElement(selector);
-document.head.append(Object.assign(document.createElement('style'), { textContent: SESSION_STYLE }));
 const configuration = await loadPublicConfiguration({ url: new URL('./configuration.json', import.meta.url) });
 await untilLocalOpen();
 const params = configuration.params ?? {};
 const accentColor = [params.accent, configuration.theme_color].find(c => typeof c === 'string' && /^#[0-9a-f]{3,8}$/iu.test(c.trim()));
-if (accentColor) document.documentElement.style.setProperty('--accent-raw', accentColor.trim());
+if (accentColor) design.setAccent(accentColor.trim());
 const profileId = browserProfileId(configuration.applicationId);
 const { storage } = openPageStorage({ profileId });
 const viewKey = liveViewKey('code-review');
@@ -124,7 +125,7 @@ const components = [
   mountInTab(mountData(mainCol, { title: 'Verdict & verification' }), 'now'),
   mountInTab(mountNow(mainCol), 'now'),
   mountInTab(mountFindingsBoard(mainCol), 'now'),
-  mountInTab(mountDecisions(mainCol, { onDecide: input => command('decide', input) }), 'now'),
+  mountInTab(mountDecisions(mainCol, { onDecide: ({ ref, decision, note }) => command('agentDecide', { ...ref, decision, ...(note ? { note } : {}) }) }), 'now'),
   mountInTab(mountArtifacts(mainCol), 'now'),
   mountInTab(mountControls(mainCol, { onControl: action => command('sessionControl', { action }) }), 'now'),
   mountInTab(mountTodos(mainCol, { onToggle: (todo, done) => command('upsertTodo', { id: todo.id, state: done ? 'done' : 'pending' }) }), 'tasks'),
@@ -171,7 +172,7 @@ async function mountChat() {
   card.innerHTML = '<header class="sc-card-head"><h2 id="chat-title">Review discussion</h2><p class="sc-card-meta">Reaches the reviewer at its next step.</p></header><div class="sc-card-body"><div id="chat-mount"></div></div>';
   column.append(card);
   try {
-    chat = await mountConnectedAgentChat({ runtime: window.tendril, session, container: $('#chat-mount'), title: params.title || 'Review chat', layout: 'embedded', consentMode: 'auto', autoSendVoice: true, voiceOutput: 'browser' });
+    chat = window.tendril.chat.mount($('#chat-mount'), { title: params.title || 'Review chat' });
   } catch (error) {
     chat = mountFallbackChat($('#chat-mount'), error);
   }
@@ -181,7 +182,7 @@ function mountFallbackChat(container, cause) {
   const wrap = document.createElement('div'); wrap.className = 'fallback-chat';
   wrap.innerHTML = '<p class="status-line" role="status"></p><ol aria-live="polite" aria-label="Messages"></ol><form><label class="skip" for="fallback-text">Message</label><textarea id="fallback-text" rows="1" maxlength="8000" placeholder="Discuss a finding or steer the review…"></textarea><button class="sc-button sc-primary" type="submit">Send</button></form>';
   container.append(wrap);
-  wrap.querySelector('[role=status]').textContent = `Voice unavailable (${cause?.message ?? 'not loaded'}); text chat still reaches the agent.`;
+  wrap.querySelector('[role=status]').textContent = `The page chat is not loaded (${cause?.message ?? 'unavailable'}); this text chat still reaches the reviewer.`;
   const list = wrap.querySelector('ol'), text = wrap.querySelector('textarea');
   wrap.querySelector('form').addEventListener('submit', event => {
     event.preventDefault();
@@ -210,6 +211,7 @@ function mountFallbackChat(container, cause) {
 const PRESENCE_TEXT = { online: 'Agent live', busy: 'Agent reviewing', offline: 'Agent offline', stopped: 'Agent paused', unknown: 'Standby' };
 function watchPresence() {
   presence = watchAgentsPresence(session, { onChange(map) {
+    window.tendril?.agents?.reportLiveStatus?.(map);
     const states = Object.entries(map).filter(([key]) => key !== session.identity.publicKey).map(([, value]) => value.state);
     const state = states.includes('busy') ? 'busy' : states.includes('online') ? 'online' : states.includes('stopped') ? 'stopped' : states.includes('offline') ? 'offline' : 'unknown';
     $('#agent-presence').dataset.state = state; $('#agent-presence').textContent = PRESENCE_TEXT[state];
@@ -229,9 +231,11 @@ async function connect() {
       const syncChanged = syncState(status).kind !== syncState(syncStatus).kind || (status.extensions?.history ?? null) !== (syncStatus?.extensions?.history ?? null);
       syncStatus = status;
       if (syncChanged) renderSync();
-      const state = status.canAuthor ? (status.connectedPeers > 0 ? 'online' : 'offline') : 'unknown';
+      // Reached: the host (`online`) or a device linked directly (`connectedPeers`)
+      const reached = status.online === true || status.connectedPeers > 0;
+      const state = status.canAuthor ? (reached ? 'online' : 'offline') : 'unknown';
       $('#connection').dataset.state = state;
-      $('#connection').textContent = !status.canAuthor ? 'Not admitted yet' : status.connectedPeers > 0 ? 'Synced live' : 'Saved on this device';
+      $('#connection').textContent = !status.canAuthor ? 'Not admitted yet' : reached ? 'Synced live' : 'Saved on this device';
     });
     devices = mountDevices({ root: $('#devices'), session, pageUrl: configuration.page_url, storage, configuration, onAttention: () => { const box = document.querySelector('#devices')?.closest('details'); if (box) { box.open = true; box.scrollIntoView({ block: 'center', behavior: 'smooth' }); } } });
     pageForks = mountPageForks({ root: $('#forks'), session, configuration });

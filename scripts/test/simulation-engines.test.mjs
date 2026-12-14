@@ -1,0 +1,84 @@
+// The real Desktop engines on the rollback runtime: a replica that predicted wrongly and rolled back
+// must hold exactly the state of a straight replay of the same inputs, and a replica that starts
+// from another seat's final save must continue identically. Needs the built engines
+// (life-engine.mjs from Chronolog OS `life-engine-build.mjs`, doom-engine.mjs with save/restore).
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { gunzipSync } from 'node:zlib';
+import test from 'node:test';
+import { createRollback, encodeRuns, simulationProfile } from '../../docs/tutorial/shared/helpers/simulation-runtime.mjs';
+import { simulations } from '../../docs/tutorial/templates/desktop/simulation-catalog.mjs';
+
+const desktop = new URL('../../docs/tutorial/templates/desktop/', import.meta.url);
+const json = async name => JSON.parse(await readFile(new URL(name + '.json', desktop), 'utf8'));
+
+async function appData(spec) {
+  const pack = await json(spec.id);
+  const parts = pack.parts ? await Promise.all(Array.from({ length: pack.parts }, (_, i) => json(spec.id + '-' + i))) : [pack.data];
+  return new Uint8Array(gunzipSync(Buffer.from(parts.join(''), 'base64')));
+}
+
+function rng(seed) {
+  let s = seed >>> 0 || 1;
+  return () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 2 ** 32; };
+}
+
+// A remote seat's real inputs arrive `late` ticks after the local replica first simulated them
+async function rollbackMatches(spec, { ticks, late, inputs, seats = spec.seats }) {
+  const profile = simulationProfile(spec);
+  const { createEngine } = await import(new URL(spec.engine + '.mjs', desktop));
+  const data = await appData(spec);
+  const make = () => createEngine({ [spec.dataKey]: data, seat: 0, seats });
+  const [engine, straight, joiner] = await Promise.all([make(), make(), make()]);
+  const rb = createRollback({ profile, engine });
+  const plan = Array.from({ length: ticks }, (_, t) => Array.from({ length: seats }, (_, s) => inputs(t, s)));
+  let rolled = 0;
+  for (let t = 0; t < ticks; t++) {
+    rb.receive(0, t, plan[t][0]);
+    if (t >= late) for (let s = 1; s < seats; s++) rb.receive(s, t - late, plan[t - late][s]);
+    rolled += rb.advance(t + 1, { render: t % 5 === 0 }).rolledBack;
+  }
+  for (let t = ticks - late; t < ticks; t++) for (let s = 1; s < seats; s++) rb.receive(s, t, plan[t][s]);
+  const boundary = Math.floor((ticks - late) / profile.segment) * profile.segment;
+  // The log seals what every seat committed: the same inputs, as segment runs
+  const segments = Array.from({ length: boundary / profile.segment }, (_, k) => [k, Array.from({ length: seats }, (_, s) =>
+    encodeRuns(plan.slice(k * profile.segment, (k + 1) * profile.segment).map(v => v[s])))]);
+  rb.durable({ sealed: boundary, segments });
+  rb.advance(ticks);
+  for (const vectors of plan) straight.tick({ inputs: vectors.map(v => named(profile, v)), render: false });
+  assert.ok(rolled > 0, 'the late inputs caused rollbacks');
+  assert.equal(rb.digest(), straight.stateDigest(), spec.id + ': rollback equals straight replay');
+  // Join from the final save at a sealed boundary and replay the rest
+  const saved = rb.finalState(boundary);
+  assert.ok(saved, 'the sealed boundary state is retained');
+  const rejoin = createRollback({ profile, engine: joiner, tick: boundary, state: saved.bytes });
+  assert.equal(joiner.stateDigest(), saved.digest);
+  for (let t = boundary; t < ticks; t++) for (let s = 0; s < seats; s++) rejoin.receive(s, t, plan[t][s]);
+  rejoin.advance(ticks);
+  assert.equal(rejoin.digest(), straight.stateDigest(), spec.id + ': join from a save equals the full replay');
+  return { rolled, saveBytes: saved.bytes.length };
+}
+
+function named(profile, vector) {
+  return Object.fromEntries(profile.fields.map(([name, , , type], i) => [name, type === 'boolean' ? vector[i] === 1 : vector[i]]));
+}
+
+test('Life: late paint corrects by rollback and a joiner resumes from a sealed save', async () => {
+  const spec = simulations.find(s => s.id === 'life');
+  const rand = rng(5);
+  const result = await rollbackMatches(spec, { ticks: 160, late: 9, inputs: () => rand() < 0.2
+    ? [1 + Math.floor(rand() * 4), Math.floor(rand() * 96), Math.floor(rand() * 64), Math.floor(rand() * 96), Math.floor(rand() * 64)]
+    : [0, 0, 0, 0, 0] });
+  console.log('life', JSON.stringify(result));
+});
+
+test('Freedoom: four marines with late inputs converge, and a joiner resumes from a sealed save', async () => {
+  const spec = simulations.find(s => s.id === 'freedoom');
+  const rand = rng(9);
+  const held = Array.from({ length: spec.seats }, () => [0, 0, 0, 0, 0]);
+  const result = await rollbackMatches(spec, { ticks: 140, late: 6, inputs: (t, s) => {
+    if (rand() < 0.15) held[s] = [Math.round(rand() * 2 - 1) * 25, 0, Math.round(rand() * 2 - 1) * 820, 0, Number(rand() < 0.3)];
+    return held[s];
+  } });
+  console.log('freedoom', JSON.stringify(result));
+});

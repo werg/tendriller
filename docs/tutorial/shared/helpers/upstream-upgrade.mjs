@@ -24,6 +24,7 @@ import {
   rollbackToRelease,
 } from '@tendriller/core/upstream';
 import { badge, copyButton, el, icon, toast } from '../ui/design.mjs';
+import { askAbout, pageChat } from '../ui/ask.mjs';
 
 function resolvePageBaseUrl(pageBaseUrl) {
   return pageBaseUrl
@@ -347,7 +348,7 @@ export function mountUpstreamUpdateBanner(container, {
   group = 'default',
   branch = 'main',
   fetcher = globalThis.fetch,
-  onAskAgent = null,
+  ask = true,
   onUpgraded = null,
   onPromoted = null,
   onDiscarded = null,
@@ -485,17 +486,25 @@ export function mountUpstreamUpdateBanner(container, {
     }
 
     if (inspection.status === 'diverged') {
-      const askBtn = typeof onAskAgent === 'function'
+      // "Ask" hands the update to an agent: by default through the page chat with the update attached,
+      // or through the page's own hand-off when `ask` is a function.
+      const askContext = {
+        label: `Prepare the ${versionLabel} update`,
+        data: { versionLabel, command: cliCmd, previewBranch: 'upgrade-upstream', page: baseUrl },
+      };
+      const handOff = typeof ask === 'function' ? ask : ask && pageChat() ? context => askAbout(context) : null;
+      const askBtn = handOff
         ? el('button.ds-btn.sm', {
             type: 'button',
             dataset: { action: 'ask-agent-merge' },
             onclick: async () => {
               askBtn.disabled = true;
               try {
-                await onAskAgent({ inspection, cliCmd, versionLabel });
-                toast('Requested agent-assisted merge into upgrade-upstream preview branch.');
+                await handOff({ ...askContext, inspection, cliCmd, versionLabel });
+                if (typeof ask === 'function') toast('Asked an agent to prepare the update as a preview.');
+                else askBtn.disabled = false;
               } catch (err) {
-                toast(err?.message || 'Could not notify agent', { tone: 'danger' });
+                toast(err?.message || 'Could not reach an agent', { tone: 'danger' });
                 askBtn.disabled = false;
               }
             },

@@ -40,9 +40,13 @@ export function normalizePublicKeyHex(value) {
   return null;
 }
 
+/** The reactions a message can carry (one per signer per emoji). */
+export const AGENT_REACTIONS = Object.freeze(['👍', '❤️', '😂', '🎉', '👀', '✅', '🙏', '🚀']);
+const messageRef = { messageAuthor: signingKey, messageOperationId: str(1, 512) };
+
 export const agentRequestCommands = Object.freeze({
   agentMessage: defineCommand({
-    description: 'Post a durable message to a named chat channel or the agent backchannel.',
+    description: 'Post a durable message to a room (`chat`) or the agent backchannel (`agents`). `inReplyTo` threads it; `ask` makes it a question or approval for people; `relay` marks a copy of a model answer the signer relays; `file` carries one reviewable text file.',
     input: {
       type: 'object',
       properties: {
@@ -74,6 +78,33 @@ export const agentRequestCommands = Object.freeze({
           required: ['author', 'operationId'],
           additionalProperties: false,
         },
+        ask: {
+          type: 'object',
+          properties: {
+            kind: { type: 'string', enum: ['approval', 'question'] },
+            id: str(1, 128),
+            title: str(1, 300),
+            options: { type: 'array', maxItems: 8, items: str(1, 80) },
+          },
+          required: ['kind'],
+          additionalProperties: false,
+        },
+        relay: {
+          type: 'object',
+          properties: { handle: { type: 'string', pattern: '^[a-z][a-z0-9_-]{1,31}$' }, label: str(1, 64) },
+          required: ['handle'],
+          additionalProperties: false,
+        },
+        file: {
+          type: 'object',
+          properties: {
+            name: str(3, 64),
+            content: str(1, 10240),
+            language: str(1, 32),
+          },
+          required: ['name', 'content'],
+          additionalProperties: false,
+        },
         hopCount: { type: 'integer', minimum: 0, maximum: 16 },
         expectReply: { type: 'boolean' },
         replyToUser: { type: 'boolean' },
@@ -88,8 +119,7 @@ export const agentRequestCommands = Object.freeze({
     input: {
       type: 'object',
       properties: {
-        messageAuthor: signingKey,
-        messageOperationId: str(1, 512),
+        ...messageRef,
         runId: str(1, 128),
         state: { type: 'string', enum: ['seen', 'thinking', 'done', 'error'] },
       },
@@ -97,6 +127,36 @@ export const agentRequestCommands = Object.freeze({
       additionalProperties: false,
     },
     topic: 'agent/message', command: 'agentReceipt',
+  }),
+  agentReaction: defineCommand({
+    description: 'Set or clear one reaction on a message (one per signer and emoji).',
+    input: {
+      type: 'object',
+      properties: { ...messageRef, emoji: { type: 'string', enum: [...AGENT_REACTIONS] }, active: { type: 'boolean' } },
+      required: ['messageAuthor', 'messageOperationId', 'emoji', 'active'],
+      additionalProperties: false,
+    },
+    topic: 'agent/message', command: 'agentReaction',
+  }),
+  agentDecide: defineCommand({
+    description: 'Answer an ask (people only). The first decision in log order wins; an approval takes one of its options. The answer is also posted as a reply to the asker.',
+    input: {
+      type: 'object',
+      properties: { ...messageRef, decision: str(1, 2000), note: str(1, 2000) },
+      required: ['messageAuthor', 'messageOperationId', 'decision'],
+      additionalProperties: false,
+    },
+    topic: 'agent/message', command: 'agentDecide',
+  }),
+  agentRoom: defineCommand({
+    description: 'Hush or resume agents in a room, or in every room with `*` (people only). Agents cannot post in a hushed room.',
+    input: {
+      type: 'object',
+      properties: { room: str(1, 64), hushed: { type: 'boolean' }, note: str(1, 300) },
+      required: ['room', 'hushed'],
+      additionalProperties: false,
+    },
+    topic: 'agent/message', command: 'agentRoom',
   }),
 });
 
@@ -201,9 +261,13 @@ export function verifiedAgentHandle(message, agents = [], aliases = []) {
  * - General `chat` message (`to.length === 0 && toHandles.length === 0`) triggers ONLY the primary agent in subscribed rooms.
  * - Unaddressed `agents` backchannel message does not trigger automatic replies.
  */
-export function shouldAgentRespond(message, { selfPublicKey, selfHandle, roster, rooms = null, maxHops = 5 } = {}) {
+export function shouldAgentRespond(message, { selfPublicKey, selfHandle, roster, rooms = null, maxHops = 5, controls = null } = {}) {
   const selfHex = normalizePublicKeyHex(selfPublicKey);
   if (!message || !selfHex) return false;
+  // An ask is for people, and its answer comes back as a reply addressed to the asker
+  if (message.ask) return false;
+  // People hushed agents in this room: the reducer would refuse a reply there anyway
+  if (message.channel !== 'agents' && roomHushed(controls, message.room ?? 'main')) return false;
   const authorHex = normalizePublicKeyHex(message.author) ?? message.author;
   const cleanSelfHandle = selfHandle ? String(selfHandle).toLowerCase() : null;
   const agents = Array.isArray(roster) ? roster : (roster?.agents ?? []);
@@ -240,6 +304,80 @@ export function shouldAgentRespond(message, { selfPublicKey, selfHandle, roster,
   return Boolean(selfEntry.is_primary ?? selfEntry.isPrimary);
 }
 
+/** Whether people hushed agents in `room` (the feed's `controls`; `*` covers every room). */
+export function roomHushed(controls, room = 'main') {
+  if (!controls || typeof controls !== 'object') return false;
+  const own = controls[room], all = controls['*'];
+  if (own && all) return (own.atMs ?? 0) >= (all.atMs ?? 0) ? own.hushed === true : all.hushed === true;
+  return (own ?? all)?.hushed === true;
+}
+
+/** Open asks (questions and approvals for people) in a feed, oldest first. */
+export const openAsks = feed => (feed?.asks ?? []).filter(ask => !ask.decision);
+
+/** An ask is a conversation message for people: the title is its question, the detail its text. */
+export const askPeople = (submit, kind, title, { id, options, detail, room, fromHandle } = {}) => submit('agentMessage', {
+  channel: 'chat', to: [], text: String(detail || title).slice(0, 8000),
+  ask: { kind, id, title: String(title).slice(0, 300), ...(options ? { options } : {}) },
+  ...(room && room !== 'main' ? { room } : {}), ...(fromHandle ? { fromHandle } : {}),
+}).then(op => ({ id, op }));
+
+/**
+ * Stored is not received: whether a person's sent chat message still has no confirmed listener
+ * after a 10 s grace (no addressed live worker with an active chat receiver, no receipt, no reply).
+ */
+export function unconfirmedChatDelivery(message, { roster, liveMap, feed, firstObservedAt, now = Date.now() }) {
+  const ageAnchor = Number.isSafeInteger(message?.atMs) ? message.atMs : firstObservedAt;
+  if (!message || message.expectReply === false || !Number.isSafeInteger(ageAnchor)
+    || now - ageAnchor < 10_000 || messageDelivery(message, feed) !== 'delivered') return false;
+  return !(roster?.agents ?? []).some(agent => {
+    const key = normalizePublicKeyHex(agent.public_key);
+    const worker = key ? liveMap?.[key] : null;
+    return worker?.enrolled === true && worker.chatReceiverActive === true
+      && shouldAgentRespond(message, { selfPublicKey: key, selfHandle: agent.handle, roster });
+  });
+}
+
+/**
+ * Every ask in a feed as one item a page renders (Needs you): its question, options, who asked and
+ * when, and its decision once a person answered. `ref` is what `agentDecide` takes.
+ */
+export function askItems(feed) {
+  return (feed?.asks ?? []).map(ask => {
+    const title = ask.ask.title ?? ask.text.split('\n')[0].slice(0, 300);
+    // The message text repeats the title as its first line; the detail is what follows.
+    const rest = ask.text.startsWith(title) ? ask.text.slice(title.length).trim() : ask.text.trim();
+    return Object.freeze({
+      id: ask.ask.id ?? ask.operationId,
+      ref: Object.freeze({ messageAuthor: ask.author, messageOperationId: ask.operationId }),
+      kind: ask.ask.kind, title, detail: rest || null,
+      options: ask.ask.options, room: ask.room, fromHandle: ask.fromHandle ?? null,
+      requestedBy: ask.author, requestedAt: ask.atMs,
+      decision: ask.decision?.decision ?? null, note: ask.decision?.note ?? null,
+      decidedBy: ask.decision?.author ?? null, decidedAt: ask.decision?.atMs ?? null,
+    });
+  });
+}
+
+/** Labels for a sent message's progress, from receipts and replies (`messageDelivery`). */
+export const DELIVERY_LABELS = Object.freeze({ sending: 'Sending…', delivered: 'Sent', seen: 'Seen', thinking: 'Working…', answered: 'Answered', error: 'Not sent' });
+
+/**
+ * What sending this agent a message does now, from its live card (`watchAgentsPresence`): one of
+ * `live` (a verified receiver puts it into the running conversation), `turn` (read when its
+ * current turn ends), `inbox` (read when someone asks it to check), `offline` (nothing is
+ * listening; the message waits) or `unknown`. `wake: 'live'` without verified idle wake evidence
+ * is shown as `turn`: the agent declares how it can be reached, evidence decides what is promised.
+ */
+export function deliveryPromise(live) {
+  if (!live || live.state === 'unknown') return Object.freeze({ mode: 'unknown', label: 'Status unknown', detail: 'This agent has not reported how it receives messages.' });
+  if (live.state === 'stopped' || live.state === 'offline') return Object.freeze({ mode: 'offline', label: 'Away', detail: 'Nothing is listening now. Your message is kept and read when the agent is back.' });
+  const wake = live.wake ?? (live.chatReceiverActive ? 'turn' : 'inbox');
+  if (wake === 'live' && live.idleWakeVerified !== false) return Object.freeze({ mode: 'live', label: 'Live', detail: 'Your message reaches the running conversation now.' });
+  if (wake === 'live' || wake === 'turn') return Object.freeze({ mode: 'turn', label: 'Next turn', detail: 'The agent reads your message when its current turn ends.' });
+  return Object.freeze({ mode: 'inbox', label: 'When asked', detail: 'The agent reads messages when someone asks it to check its inbox.' });
+}
+
 /** Determine delivery status of a user message from receipts and replies. */
 export function messageDelivery(message, feed) {
   if (!message) return 'delivered';
@@ -266,7 +404,8 @@ const presenceStates = new Set(['listening', 'busy', 'stopped']);
 // `routeReachable` only says the worker's delivery route answered a read-only status probe;
 // `idleWakeVerified` says the worker holds durable evidence that a notice delivered to an idle
 // conversation started a follow-up turn that completed. Only the latter means an idle agent wakes.
-const CARD_FIELDS = ['handle', 'bio', 'capabilities', 'isPrimary', 'route', 'routeReachable', 'idleWakeVerified', 'detail'];
+// `wake` declares how a message reaches the agent's conversation: `live`, `turn` or `inbox` (deliveryPromise).
+const CARD_FIELDS = ['handle', 'bio', 'capabilities', 'isPrimary', 'wake', 'route', 'routeReachable', 'idleWakeVerified', 'detail'];
 const MAX_WORKERS = 8;
 // One registry of workers per page presence: the `agent` section lists them all
 const announcers = new WeakMap();
@@ -293,6 +432,7 @@ export function announceAgentPresence(session, {
   bio = '',
   capabilities = ['chat'],
   isPrimary = false,
+  wake = undefined,
   route = undefined,
   routeReachable = undefined,
   idleWakeVerified = undefined,
@@ -303,7 +443,7 @@ export function announceAgentPresence(session, {
   if (!presence) throw Error('AGENT_PRESENCE_SESSION_REQUIRED');
   const cardFrom = value => Object.fromEntries(CARD_FIELDS.filter(field => value[field] !== undefined && !(field === 'detail' && value[field] === ''))
     .map(field => [field, field === 'capabilities' ? [...value[field]] : value[field]]));
-  let card = cardFrom({ handle, bio, capabilities, isPrimary, route, routeReachable, idleWakeVerified, detail });
+  let card = cardFrom({ handle, bio, capabilities, isPrimary, wake, route, routeReachable, idleWakeVerified, detail });
   const selectedTopics = Array.isArray(topics) ? [...new Set(topics)] : topics;
   const worker = { consumerId, role, topics: selectedTopics, state, startedAtMs: Date.now() };
   const registry = agentSection(presence);
@@ -420,6 +560,7 @@ export function watchAgentsPresence(session, { onChange, signal } = {}) {
         bio: card.bio || undefined,
         capabilities: [...card.capabilities],
         isPrimary: card.isPrimary,
+        ...(card.wake !== undefined ? { wake: card.wake } : {}),
         ...(card.route !== undefined ? { route: card.route } : {}),
         ...(card.routeReachable !== undefined ? { routeReachable: card.routeReachable } : {}),
         ...(card.idleWakeVerified !== undefined ? { idleWakeVerified: card.idleWakeVerified } : {}),

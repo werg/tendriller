@@ -118,6 +118,22 @@ function mediaCacheKey(mediaRef) {
 }
 
 /**
+ * Run `load` once, when `element` comes within `rootMargin` of the screen: a list renders every
+ * card, and each card fetches its media only when someone scrolls to it. Without
+ * IntersectionObserver it loads at once. Returns `stop()`.
+ */
+export function whenNearScreen(element, load, { rootMargin = '200px' } = {}) {
+  let done = false;
+  const run = () => { if (done) return; done = true; void Promise.resolve().then(load).catch(() => {}); };
+  if (typeof IntersectionObserver !== 'function' || !element) { run(); return () => {}; }
+  const observer = new IntersectionObserver(entries => {
+    if (entries.some(entry => entry.isIntersecting)) { observer.disconnect(); run(); }
+  }, { rootMargin });
+  observer.observe(element);
+  return () => { done = true; observer.disconnect(); };
+}
+
+/**
  * Managed LRU cache of `blob:` ObjectURLs backed by lazy `getMediaBytes`, ensuring
  * ObjectURLs are deterministically revoked on eviction or component teardown.
  */

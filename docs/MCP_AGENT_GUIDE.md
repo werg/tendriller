@@ -225,9 +225,8 @@ the page's live application state.
 Start `tendril agent run`, then attach with `tendril mcp-stdio`. Pass
 the same `page` slug on every call. Tendriller bundles `@chronolog/wasm-os`
 starter binaries (`chronolog-shell.wasm`, `tendril-build.wasm`, `js`, `py`,
-`sqlite3`, `jq`, `rg`, `fd`, `tree-sitter`, `wasm-tools`, and 9 pre-instrumented
-interactive Asyncify apps: `canvas-paint`, `life-sim`, `data-explorer`,
-`tui-repl`, `tui-edit`, `kilo`, `calc-grid`, `canvas-diagram`, `chip8`) out of
+`sqlite3`, `jq`, `rg`, `fd`, `tree-sitter`, `wasm-tools`, and the pre-instrumented
+`pi` coding agent) out of
 the box; set `TENDRIL_SANDBOX_ROOT` only when overriding them with a local
 Chronolog OS checkout. See [Wasm OS & Desktop](WASM_OS_INTEGRATION.md) for
 `--template desktop --param demoMode=true`, `localSandbox: true`, and Named Forks

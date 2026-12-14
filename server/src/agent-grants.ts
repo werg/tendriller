@@ -1,5 +1,5 @@
 /** Page-object side of agent grants, @handle/bio mirrors, primary-agent selection, and hub events. */
-import { agentScopes, isParticipantGrant, localAgentGrant, type AgentScope, type LocalAgentGrant } from './access';
+import { agentScopes, isParticipantGrant, localAgentGrant, sponsorOf, type AgentGrantor, type AgentScope, type LocalAgentGrant } from './access';
 import { addActivity } from './activity';
 import { HttpError, json, readJson } from './http';
 import { AGENT_ID_RE } from './ids';
@@ -91,6 +91,8 @@ export interface PageAgentEntry {
   public_key: string;
   is_primary: boolean;
   granted_by?: string;
+  /** The member whose own agent this is (`bring your own agent`), by account. */
+  sponsor?: string;
   granted_at: number;
 }
 
@@ -127,15 +129,17 @@ export function mirroredAgents(t: Tendril): string[] {
  * The page's granted agents as page-log accounts (`agent:<id>`) with the role their scopes give
  * them: an agent that may manage the page (`host:manage`) is an admin; any other a courier
  * (and writer on the log), which writes and delivers page keys to new members when no person's device is online,
- * but cannot rebind topics, admit or remove members, or publish releases.
+ * but cannot rebind topics, admit or remove members, or publish releases. A member's own agent
+ * (sponsored) is a writer: it takes part like its sponsor and delivers no keys.
  */
-export function agentLogAccounts(t: Tendril, prefix: string): { accountId: string; role: 'admin' | 'courier' }[] {
-  return t.db.all<{ agent_id: string; scopes: string }>('SELECT agent_id, scopes FROM agent_grants ORDER BY agent_id')
+export function agentLogAccounts(t: Tendril, prefix: string): { accountId: string; role: 'admin' | 'courier' | 'writer' }[] {
+  return t.db.all<{ agent_id: string; scopes: string; granted_by: string }>('SELECT agent_id, scopes, granted_by FROM agent_grants ORDER BY agent_id')
     .map(row => {
       let scopes: unknown = [];
       try { scopes = JSON.parse(row.scopes); } catch { /* no scopes */ }
       const manage = Array.isArray(scopes) && scopes.includes('host:manage');
-      return { accountId: `${prefix}${row.agent_id}`, role: manage ? 'admin' as const : 'courier' as const };
+      const role = sponsorOf(row.granted_by) ? 'writer' as const : manage ? 'admin' as const : 'courier' as const;
+      return { accountId: `${prefix}${row.agent_id}`, role };
     });
 }
 
@@ -175,6 +179,7 @@ export function pageAgents(t: Tendril): PageAgentRoster {
       public_key: row.public_key,
       is_primary: row.agent_id === primaryId,
       granted_by: row.granted_by,
+      ...(sponsorOf(row.granted_by) ? { sponsor: sponsorOf(row.granted_by)! } : {}),
       granted_at: row.granted_at,
     })),
     ...mcpRows.map(row => ({
@@ -254,14 +259,15 @@ export function writeLocalGrant(
   publicKey: string,
   wrapKey: string,
   scopes: AgentScope[],
-  grantedBy: 'creator' | 'owner',
+  grantedBy: AgentGrantor,
 ): LocalAgentGrant {
   const revision = nextRevision(t);
   t.db.run(`INSERT INTO agent_grants(agent_id,handle,bio,public_key,wrap_key,scopes,revision,granted_by,granted_at) VALUES(?,?,?,?,?,?,?,?,?)
     ON CONFLICT(agent_id) DO UPDATE SET handle=excluded.handle,bio=excluded.bio,public_key=excluded.public_key,wrap_key=excluded.wrap_key,
       scopes=excluded.scopes,revision=excluded.revision,granted_by=excluded.granted_by,granted_at=excluded.granted_at`,
     agentId, handle, bio, publicKey, wrapKey, JSON.stringify(scopes), revision, grantedBy, t.now());
-  if (isParticipantGrant(scopes)) {
+  // A member's own agent never becomes the page's primary on its own
+  if (isParticipantGrant(scopes) && !sponsorOf(grantedBy)) {
     if (!t.db.get<string | null>('primary_agent_id', null)) {
       t.db.set('primary_agent_id', agentId);
     }
@@ -294,7 +300,11 @@ export function setPrimaryAgent(t: Tendril, agentId: string | null, by: string):
   return pageAgents(t);
 }
 
-/** Owner grant: mirror first, then the D1 routing row; a D1 failure restores the mirror. */
+/**
+ * Grant an agent: mirror first, then the D1 routing row; a D1 failure restores the mirror. The
+ * owner grants any of its agents; a member (`sponsor`) grants only its own agents, with the
+ * sponsored scopes, and never replaces an agent someone else granted.
+ */
 export async function putAgentGrant(
   t: Tendril,
   account: string,
@@ -304,8 +314,10 @@ export async function putAgentGrant(
   publicKey: string,
   wrapKey: string,
   scopes: AgentScope[],
+  { sponsored = false }: { sponsored?: boolean } = {},
 ): Promise<LocalAgentGrant> {
-  if (account !== t.db.get<string | null>('owner_account', null)) throw new HttpError(403, 'forbidden', 'Only the page owner can grant agents');
+  const ownerAccount = () => t.db.get<string | null>('owner_account', null);
+  if (!sponsored && account !== ownerAccount()) throw new HttpError(403, 'forbidden', 'Only the page owner can grant agents');
   if (!AGENT_ID_RE.test(agentId)) throw new HttpError(400, 'invalid_agent');
   if (!AGENT_PUBLIC_KEY_RE.test(publicKey)) throw new HttpError(400, 'invalid_public_key');
   if (!AGENT_WRAP_KEY_RE.test(wrapKey)) throw new HttpError(400, 'invalid_wrap_key');
@@ -313,14 +325,18 @@ export async function putAgentGrant(
   const cleanBio = validAgentBio(bio);
   const previous = localAgentGrant(t, agentId);
   const previousPrimary = t.db.get<string | null>('primary_agent_id', null);
+  if (sponsored && previous && previous.granted_by !== `member:${account}`) throw new HttpError(409, 'agent_granted_by_another', 'This agent is already on the page under another grant.');
   const grant = t.transaction(() => {
-    if (account !== t.db.get<string | null>('owner_account', null)) throw new HttpError(403, 'forbidden');
+    if (!sponsored && account !== ownerAccount()) throw new HttpError(403, 'forbidden');
     const retainProfile = previous && isCustomAgentProfile(t, agentId);
     const pageHandle = retainProfile ? previous.handle : cleanHandle;
     const pageBio = retainProfile ? previous.bio : cleanBio;
     assertUniquePageHandle(t, pageHandle, agentId);
-    const next = writeLocalGrant(t, agentId, pageHandle, pageBio, publicKey, wrapKey, scopes, previous?.granted_by === 'creator' ? 'creator' : 'owner');
-    if (!previous) addActivity(t, { kind: 'agent_grant', summary: `The owner granted @${cleanHandle} access`, by: `owner:${account}` });
+    const grantor: AgentGrantor = sponsored ? `member:${account}` : previous?.granted_by === 'creator' ? 'creator' : 'owner';
+    const next = writeLocalGrant(t, agentId, pageHandle, pageBio, publicKey, wrapKey, scopes, grantor);
+    if (!previous) addActivity(t, sponsored
+      ? { kind: 'agent_grant', summary: `A member added their agent @${cleanHandle}`, by: `member:${account}` }
+      : { kind: 'agent_grant', summary: `The owner granted @${cleanHandle} access`, by: `owner:${account}` });
     return next;
   });
   try {
@@ -330,7 +346,7 @@ export async function putAgentGrant(
   } catch (error) {
     t.transaction(() => {
       if (localAgentGrant(t, agentId)?.revision !== grant.revision) return;
-      if (previous) writeLocalGrant(t, agentId, previous.handle, previous.bio, previous.public_key, previous.wrap_key, previous.scopes, previous.granted_by as 'creator' | 'owner');
+      if (previous) writeLocalGrant(t, agentId, previous.handle, previous.bio, previous.public_key, previous.wrap_key, previous.scopes, previous.granted_by as AgentGrantor);
       else t.db.run('DELETE FROM agent_grants WHERE agent_id=?', agentId);
       if (previousPrimary) t.db.set('primary_agent_id', previousPrimary);
       else t.db.del('primary_agent_id');

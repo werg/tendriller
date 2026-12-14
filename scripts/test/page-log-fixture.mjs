@@ -10,6 +10,9 @@ import { forSignalSocket } from '../../contract/signal-delivery.mjs';
 import { bindApplicationSession } from '@chronolog/peer-session/browser';
 import { openLogPage } from '../../session/log-page.mjs';
 import { pageSession } from '../../session/page-session.mjs';
+// Harnesses are hermetic: the CLIs and agent programs they spawn find their workspace from their own
+// directory, never a TENDRIL_WORKSPACE the developer's shell or a session hook exports.
+delete process.env.TENDRIL_WORKSPACE;
 
 export const PAGE_BASE = 'https://page.test/';
 /** Windows short enough that the in-memory host makes facts final within a test, long enough that a write pushed after its local fold is not late. */
@@ -116,10 +119,11 @@ export function pageLogHost({ owner = 'acct:owner' } = {}) {
      * the log with `imports`, `topics` and `groups`, private unless `privateLog: false`. A device
      * syncs when told to (`syncAll`, `app.sync()`), or every `syncIntervalMs`.
      */
-    async open({ account = owner, imports = {}, topics = {}, groups, definition, privateLog = true, store = new MemoryBytesStore(), syncIntervalMs = 0, peers, fetchIce, gate, requests } = {}) {
-      // `gate.paused` refuses this device's fact pulls from the service (as Chronolog's mesh tests
-      // do), so whatever it gets meanwhile came over its links; `requests` collects each log
-      // service call this device makes (`<account> <method>`)
+    async open({ account = owner, imports = {}, topics = {}, groups, definition, privateLog = true, store = new MemoryBytesStore(), syncIntervalMs = 0, peers, fetchIce, gate, requests, wrapFetch = f => f } = {}) {
+      // `wrapFetch(fetch)` sees this device's calls to the log service (the lazy conformance tests
+      // count them). `gate.paused` refuses this device's fact pulls from the service (as Chronolog's
+      // mesh tests do), so whatever it gets meanwhile came over its links; `requests` collects each
+      // log service call this device makes (`<account> <method>`)
       const gated = gate || requests ? async (input, init) => {
         const method = new URL(input instanceof URL ? input.href : typeof input === 'string' ? input : input.url).pathname.split('/').at(-1);
         requests?.push(`${account} ${method}`);
@@ -128,7 +132,7 @@ export function pageLogHost({ owner = 'acct:owner' } = {}) {
       } : fetch;
       const page = await openLogPage({
         // The host anchors the log (as a page's host does), with windows short enough for tests
-        base: PAGE_BASE, store, imports, topics, privateLog, settlement: FAST_SETTLEMENT, fetch: gated, signals: signalSockets.Socket, syncIntervalMs,
+        base: PAGE_BASE, store, imports, topics, privateLog, settlement: FAST_SETTLEMENT, fetch: wrapFetch(gated), signals: signalSockets.Socket, syncIntervalMs,
         ...(peers !== undefined ? { peers } : {}),
         // The page host's ICE policy (`peers/ice`): none here, unless a test gives one
         fetchIce: fetchIce ?? (async () => ({ iceServers: [], turnEnabled: false, sfuAvailable: false, expiresAtMs: Date.now() + 3_600_000 })),
