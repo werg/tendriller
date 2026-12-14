@@ -61,9 +61,9 @@ test('a reveal waits for the app\'s document, reaches it once, and resolves with
   // A later reveal replaces an unanswered one; closing the window answers false
   const first = view.reveal(1);
   const second = view.reveal(2);
-  assert.equal(await first, false);
+  assert.equal(await within(first), false, 'a later reveal answers the one it replaces');
   view.destroy();
-  assert.equal(await second, false);
+  assert.equal(await within(second), false, 'closing the window answers a pending reveal');
 });
 
 test('the app asks for a link to a cell and the Desktop hears only a part a link can name', async t => {
