@@ -374,7 +374,8 @@ pages/<slug>/…, origin.json           a source page copied from a template (np
 
 A page's `domain.mjs` states what its page log reads: `definition` (the commands and queries),
 `imports` (the pinned reducer sources), `topics` (the topic bindings: `module`, `export`,
-`initialState`, `config`) and `groups` (declared key groups). Its other exports are code the page's
+`initialState`, `config`), `groups` (declared key groups) and `observations` (the results it
+shares and the pages it follows, [INFORMATION_SHARING.md](INFORMATION_SHARING.md)). Its other exports are code the page's
 own files import (a view function, a reducer source string). A page log ignores nothing it is
 given: `tendril page new` and `tendril page init` fail with `DOMAIN_EXPORT_UNKNOWN`, naming the
 export (or the field of a declaration) that no page log reads, such as
