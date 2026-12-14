@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdtemp, stat } from 'node:fs/promises';
+import { mkdir, mkdtemp, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { runAgent } from '../lib/agent.mjs';
+import { listenLocalIpc } from '@tendriller/core/ipc';
 import {
-  acquireLease, ensureAgentRunning, readDaemonState, releaseLease, spawnLockPath, sweepLeases, touchLease,
+  acquireLease, ensureAgentRunning, isAgentSocketReachable, readDaemonState, releaseLease, spawnLockPath, sweepLeases, touchLease,
 } from '../lib/session-leases.mjs';
 
 async function fakeWorkspace() {
@@ -32,6 +33,30 @@ test('a missing daemon executable rejects startup and releases the spawn lock', 
   const ws = await fakeWorkspace();
   await assert.rejects(ensureAgentRunning(ws, { cli: join(ws.root, 'missing-tendril'), waitMs: 200 }), { code: 'ENOENT' });
   await assert.rejects(stat(spawnLockPath(ws)), { code: 'ENOENT' });
+});
+
+test('a running agent program is found where it listens: a socket moved off a long workspace path, or loopback TCP', async () => {
+  // owner/owner.sock past 100 bytes: the agent program binds its socket in the runtime directory
+  const ws = await fakeWorkspace();
+  const deep = join(ws.root, 'w'.repeat(60), 'x'.repeat(40));
+  Object.assign(ws, { root: deep }, { paths: { ...ws.paths, owner: join(deep, '.tendriller', 'agent', 'owner'), agent: join(deep, '.tendriller', 'agent') } });
+  await mkdir(ws.paths.owner, { recursive: true, mode: 0o700 });
+  for (const preferredTransport of ['auto', 'loopback-tcp']) {
+    assert.equal(await isAgentSocketReachable(ws), false, 'nothing listens yet');
+    const ipc = await listenLocalIpc(ws.paths.owner, socket => socket.destroy(), { preferredTransport, fence: { held: true } });
+    try {
+      assert.equal(ipc.descriptor.transport, preferredTransport === 'auto' ? 'unix-socket' : 'loopback-tcp');
+      if (preferredTransport === 'auto') assert.notEqual(ipc.descriptor.address, join(ws.paths.owner, 'owner.sock'));
+      assert.equal(await isAgentSocketReachable(ws), true);
+      // Found at once: no spawn, no wait for a socket that will never appear at owner/owner.sock
+      const started = Date.now();
+      const ensured = await ensureAgentRunning(ws, { cli: join(ws.root, 'missing-tendril'), waitMs: 5_000 });
+      assert.equal(ensured.running, true);
+      assert.equal(ensured.spawned, false);
+      assert.ok(Date.now() - started < 2_000, `found in ${Date.now() - started} ms`);
+    } finally { await ipc.close(); }
+    assert.equal(await isAgentSocketReachable(ws), false, 'a closed endpoint is not reachable');
+  }
 });
 
 test('sweepLeases evicts dead PIDs, prior-boot leases, and expired TTLs while keeping active leases', async () => {
