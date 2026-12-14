@@ -775,7 +775,7 @@ test('process promotion refuses a split domain before exporting private bytes',a
   }),/same domain/);
 });
 
-test('unrecognized Wasm package compares both orders, rebases a stale peer once, and preserves conflicts', async t => {
+test('unrecognized Wasm package compares both orders, rebases a stale peer once, follows its profile and preserves conflicts', async t => {
   const { grantStep, stepExperiments } = await import('../../docs/tutorial/templates/desktop/step-grants.mjs');
   const { submitStep, readStep } = await import('../../docs/tutorial/templates/desktop/step-program.mjs');
   const { createOsBridge } = await import('../../session/os-bridge.mjs');
@@ -800,12 +800,14 @@ test('unrecognized Wasm package compares both orders, rebases a stale peer once,
   await submitStep(owner, await read(owner), 'alice', [0,0,0]);
   await peer.sync();
   const first = await read(peer);
-  const more = [1,0,0], twice = [2,0,0];
+  const more = [1,0,0], twice = [2,0,0], tap = [-1,0,0];
   await submitStep(owner, first, 'alice', more);
   await peer.sync();
   const compare = stepExperiments(peer);
   const second = await read(peer);
-  const merged = await submitStep(peer, first, 'bob', more, {compare});
+  // A tap also adds one. It differs from More, so without a profile both
+  // orders run on disposable copies.
+  const merged = await submitStep(peer, first, 'bob', tap, {compare});
   assert.equal(merged?.applied, true);
   assert.equal(merged.forward.exact, merged.reverse.exact);
   const third = await read(peer);
@@ -826,21 +828,38 @@ test('unrecognized Wasm package compares both orders, rebases a stale peer once,
   const cold = await open();
   assert.deepEqual((await read(cold)).points, third.points);
   assert.deepEqual(await readStep(cold, {id}, third.points.at(-1)), new Uint8Array([3,0,0,0]));
-  const many = await submitStep(peer,first,'bob',more,{compare});
+  const many = await submitStep(peer,first,'bob',tap,{compare});
   assert.equal(many.compared,2);
   assert.equal(many.applied,true);
   const fourth = await read(peer);
   assert.deepEqual(await readStep(peer,{id},fourth.points.at(-1)),new Uint8Array([4,0,0,0]));
+  // A profile for this build lets the browser skip its comparison or hold
+  // the input at once. The reducer still derives the step and checks the
+  // predicted digest.
+  const profile = async () => ({profileBuild:build, profile:{format:'chronolog/commutation/v1', build,
+    classes:[{name:'Tap',when:[-1,null,null]},{name:'More',when:[1,0,0]},{name:'Twice',when:[2,0,0]}],
+    pairs:[{a:0,b:1,outcome:'always'},{a:0,b:2,outcome:'never'},{a:1,b:2,outcome:'never'}]}});
+  const reviewed = await submitStep(peer,first,'bob',twice,{compare:()=>assert.fail('unexpected comparison'),profile});
+  assert.deepEqual([reviewed.applied,reviewed.review.decision,reviewed.review.pair],[false,'review',['More','Twice']]);
+  assert.deepEqual(await read(peer),fourth);
+  const predicted = await submitStep(peer,first,'bob',more,{compare,profile});
+  assert.deepEqual([predicted.applied,predicted.predicted,predicted.compared,predicted.plan.reason],[true,true,0,'profile']);
+  const fifth = await read(peer);
+  assert.equal(fifth.points.at(-1).action.rebasedFrom,first.points[0].id);
+  assert.deepEqual(await readStep(peer,{id},fifth.points.at(-1)),new Uint8Array([5,0,0,0]));
+  const foreign = async () => ({...await profile(),profileBuild:'0'.repeat(64)});
+  const ignored = await submitStep(peer,first,'bob',twice,{compare:async()=>{throw Error('compared live')},profile:foreign});
+  assert.equal(ignored.unavailable,'compared live','a profile for another build is ignored');
   const held = await submitStep(peer,first,'bob',twice,{compare:async()=>{throw Error('interrupted')}});
   assert.equal(held.unavailable,'interrupted');
-  assert.deepEqual(await read(peer),fourth);
-  await assert.rejects(forged(fourth,{base:'missing',digest:many.forward.exact}), /run:invalid_probe/);
+  assert.deepEqual(await read(peer),fifth);
+  await assert.rejects(forged(fifth,{base:'missing',digest:many.forward.exact}), /run:invalid_probe/);
   const ordered=await submitStep(peer,first,'bob',twice,{allowOrdered:()=>true,compare:()=>assert.fail('unexpected comparison')});
-  assert.deepEqual(ordered,{applied:true,ordered:true,total:3});
+  assert.deepEqual(ordered,{applied:true,ordered:true,total:4});
   const actual=(await read(peer)).points.at(-1);
-  assert.equal(actual.parent,fourth.points.at(-1).id);
+  assert.equal(actual.parent,fifth.points.at(-1).id);
   assert.equal(actual.action.rebasedFrom,undefined);
-  assert.deepEqual(await readStep(peer,{id},actual),new Uint8Array([8,0,0,0]));
+  assert.deepEqual(await readStep(peer,{id},actual),new Uint8Array([10,0,0,0]));
   assert.deepEqual((await read(await open())).points.at(-1),actual);
 });
 

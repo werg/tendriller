@@ -1,12 +1,13 @@
 import { submitStep, validStep } from './step-program.mjs';
+import { cardText, loadPackage, packageCard } from './portable-apps.mjs';
 
 export function mountPackage(
   body,
-  { win, session, tabId, processStorage, canWrite, allowOrdered, record, saves, fork, opening }
+  { win, session, os, tabId, processStorage, canWrite, allowOrdered, record, saves, fork, opening }
 ) {
   const root = document.createElement('section');
   root.className = 'portable-view';
-  root.innerHTML = `<header><strong></strong><span></span></header><main><canvas hidden></canvas><div class="pkg-empty-cta" hidden></div></main>
+  root.innerHTML = `<header><strong></strong><span></span><details class="pkg-card"><summary>What this app can do here</summary></details></header><main><canvas hidden></canvas><div class="pkg-empty-cta" hidden></div></main>
     <div class="pkg-actions"></div><footer></footer><aside hidden class="pkg-comparison" aria-live="polite"></aside><small role="status"></small>`;
   body.replaceChildren(root);
   const el = (s) => root.querySelector(s),
@@ -23,6 +24,16 @@ export function mountPackage(
     closed = false,
     generation = 0;
   const head = () => branch.entries.at(-1);
+  // The commutation profile inside this window's pinned package. Without
+  // readable package bytes, Desktop compares orders live as before.
+  let known;
+  const profile = () => (known ??= loadPackage(os, win.pkg).then(
+    (pkg) => ({ profile: pkg.profile, profileBuild: pkg.profileBuild }), () => null));
+  void profile().then((pkg) => {
+    if (closed) return;
+    const lines = cardText(packageCard(pkg ?? { profile: null, profileBuild: null })).split('\n');
+    el('.pkg-card').append(...lines.map((text) => Object.assign(document.createElement('div'), { textContent: text })));
+  });
   const report = (e) => {
     if (!closed) note.textContent = e.message || String(e);
   };
@@ -127,6 +138,20 @@ export function mountPackage(
     if (result?.ordered) {
       panel.dataset.match='ordered';
       line('High trust · Applied after '+result.total+' intervening edits. Order may affect the result.');
+    } else if (result?.review) {
+      // The profile settled this pair before any local run.
+      const { pair, index, total, counterexample } = result.review;
+      panel.dataset.match = 'different';
+      line('Order changes the result · from the package profile');
+      line(pair[0] + ' and ' + pair[1] + ' never commute · intervening edit ' + (index + 1) + ' of ' + total);
+      if (counterexample?.follow?.length)
+        line('The sampled difference appeared after ' + counterexample.follow.length + ' more inputs');
+    } else if (result?.predicted) {
+      panel.dataset.match = 'exact';
+      line(result.plan?.reason === 'identical' ? (result.applied ? 'Merged · ' : '') + 'The same input in either order'
+        : (result.applied ? 'Merged · ' : '') + 'The package profile says these inputs commute');
+      line(b + ' at the new head   ' + result.forward.exact.slice(0, 10));
+      line(result.cost.toLocaleString() + ' Wasm ops · no order comparison across ' + result.total + ' edits');
     } else if (result) {
       panel.dataset.match = result.exact ? 'exact' : 'different';
       line(result.exact ? (result.applied ? 'Merged · both orders agree' : 'Same checkpoint in both orders')
@@ -196,7 +221,7 @@ export function mountPackage(
     const base = branch.head;
     if (!panel.hidden && panel.querySelector('[data-pkg="keep"]'))
       throw Error('Keep or discard your held input before adding another.');
-    const result = await submitStep(session, current, tabId, args, {compare,allowOrdered,live:() => !closed && canWrite()});
+    const result = await submitStep(session, current, tabId, args, {compare,allowOrdered,profile,live:() => !closed && canWrite()});
     if (result && !closed) {
       showOrders(result.unavailable ? null : result, result.applied ? null : {base,args});
       if (result.unavailable) line(result.unavailable);

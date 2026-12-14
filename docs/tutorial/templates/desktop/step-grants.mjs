@@ -58,7 +58,10 @@ export function stepExperiments(app) {
   };
 }
 
-async function compare(app, { id, build, base, args, head }) {
+// predict runs only the proposal once at the head, for a stale input whose
+// package profile says it commutes with every intervening input. The reducer
+// still re-executes it and requires the same digest.
+async function compare(app, { id, build, base, args, head, predict = false }) {
   const view = await app.readView();
   try {
     const win = (await view.query('wm', { query:'wm', arguments:{} })).windows[id];
@@ -88,6 +91,13 @@ async function compare(app, { id, build, base, args, head }) {
       parent:p.parent, digest:p.digest, label:p.label,
       operation:{ scope:id, build, basis:points[i].digest, id:'edit.'+i, intent:p.action.command },
     }));
+    const label = args[0] === -1 ? 'Tap '+args[1]+', '+args[2] : buttons[args[0]-1];
+    if (predict && !inspect) {
+      const image = await view.query('wm',{query:'image', arguments:{id,point:last.id}});
+      const output = await run(btoa(String.fromCharCode(...args.map(n => n & 255))) + image);
+      return { exact:true, predicted:true, forward:await observer(output.stdout), head:last.id,
+        compared:0, total:history.length, cost:output.usage.wasmOps, labels:[last.label, label] };
+    }
     const {swaps,...result} = await reconcileHistory({
       history, observer, proposal:{ scope:id, build, basis:first.digest, id:'proposal', intent:args },
       load:entry => view.query('wm',{query:'image', arguments:{id,point:entry.parent}}),
@@ -101,6 +111,6 @@ async function compare(app, { id, build, base, args, head }) {
       throw Error('Recorded execution did not reproduce.');
     return { ...result, head:last.id, compared:swaps.length, total:history.length,
       counterexample:result.witness.map(([n])=>buttons[n-1]).join(' → '),
-      labels:[history[swaps.length-1].label, args[0] === -1 ? 'Tap '+args[1]+', '+args[2] : buttons[args[0]-1]] };
+      labels:[history[swaps.length-1].label, label] };
   } finally { view.release(); }
 }

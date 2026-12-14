@@ -9,6 +9,7 @@ import { mountLocalApp } from './app-timeline.mjs';
 import { appSaves, encode } from './app-saves.mjs';
 import { guiCheckpointFormat, guiRecoveryBasis, reconcileGuiCheckpoint } from '@tendriller/kit/helpers/gui-reconcile';
 import { operation } from '@tendriller/kit/helpers/operation';
+import { rebasePlan } from '@tendriller/kit/helpers/interaction';
 
 // The WM orders edits. Small checkpoints and their parent check are one log
 // operation. Larger immutable data is staged before the head becomes visible.
@@ -151,7 +152,14 @@ export function sharedGui({
           const path=intervening(current.entries,parent);
           const ordered=allowOrdered() && path && parent===branch.head &&
             path.every(p=>p.path===route) && latest.build===win.build && latest.epoch===term;
-          const replay=ordered && action.kind==='input' && action.command;
+          // Strict mode replays the input at the head only when the app's
+          // commutation profile says it commutes with every intervening input.
+          // The profile skips holding it for review, never a check: the copy
+          // must still restore and resave, and the WM admits it as any save.
+          const commutes=!ordered && path && parent===branch.head && path.every(p=>p.path===route) &&
+            latest.build===win.build && latest.epoch===term && action.kind==='input' && action.command &&
+            rebasePlan(app?.profile,app?.build,path.map(p=>p.action?.command),action.command).decision==='skip';
+          const replay=(ordered || commutes) && action.kind==='input' && action.command;
           if (!inverse && cause.rejected && cause.code==='wm:gui_stale' && canWrite() && !closed &&
               (format || replay) && base && head?.path===route && head.id!==base.id) {
             try {

@@ -49,7 +49,10 @@ async function load(spec,report) {
     return { ...spec, build, digest, engineDigest: engine };
   }
   const { bytes, digest } = await unpackAsset(id, parts,report);
-  return { ...spec, build: digest, document: new TextDecoder().decode(bytes) };
+  // A commutation profile measured for this exact build, if the catalog names
+  // one. rebasePlan ignores a profile whose build differs.
+  const profile = spec.profile ? await asset(spec.profile).catch(() => null) : null;
+  return { ...spec, build: digest, document: new TextDecoder().decode(bytes), profile };
 }
 export async function builtin(id = 'fifteen', report = () => {}) {
   const spec = catalog.find((app) => app.id === id);
