@@ -106,10 +106,14 @@ test('a line that is one compile with a read set is recorded as a build; the not
   assert.deepEqual(same.calls, [[`key${same.salt}:${SOURCE}`, `cas:sha256-${DIGEST}`, 'chronolog-build/cc/v1']], 'the read set\'s /mnt paths, the output left out');
   assert.deepEqual(matched.heard, [{ key: `key${same.salt}:${SOURCE}`, sha256: DIGEST, claimed: DIGEST, matches: true, claimers: ['ada'], path: 'hello' }],
     'the claimers are those who claimed the bytes found');
-  // Built again on this page: the build found is this device's own, not someone's claim.
+  // Built again on this page: what `find` gives is this device's own build, but Ada's claim still matches.
   const again = await compiled(same);
-  assert.equal(again.text, plainNote);
-  assert.deepEqual(again.heard, [{ key: `key${same.salt}:${SOURCE}`, sha256: DIGEST, claimed: null, matches: null, path: 'hello' }]);
+  assert.deepEqual(again.heard, [{ key: `key${same.salt}:${SOURCE}`, sha256: DIGEST, claimed: DIGEST, matches: true, claimers: ['ada'], path: 'hello' }]);
+  const lonely = programBuilds();
+  await compiled(lonely);
+  const own = await compiled(lonely);
+  assert.equal(own.text, plainNote, 'its own build alone is no one\'s claim');
+  assert.deepEqual(own.heard.map(b => [b.claimed, b.matches]), [[null, null]]);
 
   const other = programBuilds({ [SOURCE]: 'f'.repeat(64) }, { signers: { [SOURCE]: [claim('eve', 'f'.repeat(64))] } });
   const differs = await compiled(other);
@@ -119,6 +123,10 @@ test('a line that is one compile with a read set is recorded as a build; the not
   const alone = await compiled(first);
   assert.equal(alone.text, plainNote, 'no claim to compare with: no claim line');
   assert.equal(first.calls.length, 1, 'still recorded as this device\'s build');
+  // No trusted build to take, but an untrusted signer claimed the same bytes: a match with anyone counts.
+  const untrustedSame = await compiled(programBuilds({}, { signers: { [SOURCE]: [claim('mallory', 'f'.repeat(64)), claim('bob', DIGEST)] } }));
+  assert.ok(untrustedSame.text.endsWith('\n  Same bytes as the build claimed for these inputs.'), untrustedSame.text);
+  assert.deepEqual(untrustedSame.heard.map(b => [b.claimed, b.matches, b.claimers]), [[DIGEST, true, ['bob']]]);
   // A session that cannot list claims: the build found is compared, with nobody named.
   const unlisted = await compiled(programBuilds({ [SOURCE]: DIGEST }, { listsClaims: false }));
   assert.equal(unlisted.heard[0].matches, true);
@@ -136,7 +144,7 @@ test('nearest refusals: no read set or only its count, a line that does more tha
   }
   assert.deepEqual(builds.calls, [], 'a line that does more than compile is not claimed');
   // Found, but nobody claimed those bytes: this device's own earlier build, so no comparison.
-  const mine = await compiled(programBuilds({ [SOURCE]: DIGEST }, { signers: { [SOURCE]: [claim('eve', 'f'.repeat(64))] } }));
+  const mine = await compiled(programBuilds({ [SOURCE]: DIGEST }, { signers: { [SOURCE]: [] } }));
   assert.equal(mine.text, plainNote, "a build found that nobody claimed is this device's own");
   assert.deepEqual(mine.heard.map(b => [b.claimed, b.matches]), [[null, null]]);
   // builds-session's stand-in: no key, so nothing is looked up or claimed, and nobody hears of a build.
@@ -164,13 +172,37 @@ const GUARDS = {
     const b = await mod.withClaimers({ claims: async () => [claim('eve', 'f'.repeat(64))] }, { key: 'k', sha256: DIGEST, claimed: DIGEST, matches: true });
     return b.claimed === null && b.matches === null;
   },
+  'an untrusted difference is not evidence': async mod => {
+    const b = await mod.withClaimers({ claims: async () => [claim('eve', 'f'.repeat(64))] }, { key: 'k', sha256: DIGEST, claimed: null, matches: null });
+    const text = await compiled(programBuilds({}, { signers: { [SOURCE]: [claim('eve', 'f'.repeat(64))] } }), { module: mod }).then(r => r.text);
+    return b.claimed === null && b.matches === null && !/recorded the difference/u.test(text);
+  },
 };
 const MUTANTS = [
   ["if (claims && compileAlone(line) && files.length === 1", "if (claims && files.length === 1", 'a line that does more than compile is not claimed'],
   ["return !/[|&;<>`$'\"\\\\*?[\\]{}()~\\n]/u.test(text) && compilesOf(text).length === 1", 'return compilesOf(text).length >= 1', 'a line that does more than compile is not claimed'],
-  ["c?.outputRoot === ref && typeof c.signerHex === 'string'", "typeof c?.signerHex === 'string'", 'the claimers are those who claimed the bytes found'],
-  ["return claimers.length ? { ...claim, claimers } : { ...claim, claimed: null, matches: null };", 'return { ...claim, claimers };', "a build found that nobody claimed is this device's own"],
+  ['const claimers = signers(c => c.outputRoot === found);', 'const claimers = signers(() => true);', 'the claimers are those who claimed the bytes found'],
+  ['if (claimers.length) return { ...claim, claimers };', 'return { ...claim, claimers };', "a build found that nobody claimed is this device's own"],
+  ['return { ...claim, claimed: null, matches: null, ...(differ.length', 'return { ...claim, claimed: differ.length ? \'f\'.repeat(64) : null, matches: differ.length ? false : null, ...(differ.length',
+    'an untrusted difference is not evidence'],
 ];
+
+test('an untrusted signer whose bytes differ is named neutrally, never as evidence against this build; a trusted difference is', async () => {
+  // No trusted build to take (`find` gives nothing): Eve's and Mallory's different bytes are only listed.
+  const one = await compiled(programBuilds({}, { signers: { [SOURCE]: [claim('eve', 'f'.repeat(64))] } }));
+  assert.equal(one.text, `${plainNote}\n  Another builder's build differs; only trusted builders' results count.`);
+  assert.deepEqual(one.heard.map(b => [b.claimed, b.matches, b.untrusted]), [[null, null, ['eve']]], 'an untrusted difference is not evidence');
+  const two = await compiled(programBuilds({}, { signers: { [SOURCE]: [claim('eve', 'f'.repeat(64)), claim('mallory', 'e'.repeat(64)), claim('eve', 'd'.repeat(64))] } }));
+  assert.match(two.text, /\n {2}2 other builders' builds differ; only trusted builders' results count\.$/u);
+  assert.doesNotMatch(two.text, /recorded the difference/u);
+  // Own earlier build found, nobody claimed it, Eve differs: still no evidence.
+  const ownFound = await compiled(programBuilds({ [SOURCE]: DIGEST }, { signers: { [SOURCE]: [claim('eve', 'f'.repeat(64))] } }));
+  assert.deepEqual(ownFound.heard.map(b => [b.claimed, b.matches, b.untrusted]), [[null, null, ['eve']]]);
+  // Nearest case that is evidence: the build `find` took from trusted signers differs.
+  const trusted = await compiled(programBuilds({ [SOURCE]: 'f'.repeat(64) }, { signers: { [SOURCE]: [claim('eve', 'f'.repeat(64))] } }));
+  assert.match(trusted.text, /your browser recorded the difference/u);
+  assert.deepEqual(trusted.heard.map(b => [b.matches, b.claimers]), [[false, ['eve']]]);
+});
 
 test('every claim guard holds, and each guard mutation is caught by its designated assertion', async () => {
   const failing = async mod => {

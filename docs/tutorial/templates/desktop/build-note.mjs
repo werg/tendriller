@@ -108,18 +108,29 @@ export async function claimCompile({ builds, spec, sha256 }) {
 const builtHere = new Set();
 
 /**
- * Who claimed the build `claim` found (`builds.claims(key)`, earliest first): `claim` with
- * `claimers` (their signer keys), or, when the session lists claims and nobody claimed that output,
- * with no comparison, since what was found is this device's own earlier build. As it was when the
- * session cannot say.
+ * Who claimed a build of `claim.key` (`builds.claims(key)`, earliest first, trusted or not), as
+ * `claim` with `claimers` (signer keys). `find` takes a build only from enough trusted signers, so
+ * the build it found, when someone claimed it, is compared either way. Without one (nothing found,
+ * or only this device's own earlier build), a match with anyone's claim still counts, but another
+ * signer's different bytes are no evidence against this build: no comparison, and `untrusted`
+ * names who differs. As it was when the session cannot say.
  */
 export async function withClaimers(builds, claim) {
-  if (!claim?.key || claim.claimed === null || typeof builds?.claims !== 'function') return claim;
+  if (!claim?.key || typeof builds?.claims !== 'function') return claim;
   const listed = await Promise.resolve(builds.claims(claim.key)).catch(() => null);
   if (!Array.isArray(listed)) return claim;
-  const ref = `cas:sha256-${claim.claimed}`;
-  const claimers = [...new Set(listed.filter(c => c?.outputRoot === ref && typeof c.signerHex === 'string').map(c => c.signerHex))];
-  return claimers.length ? { ...claim, claimers } : { ...claim, claimed: null, matches: null };
+  const valid = listed.filter(c => typeof c?.signerHex === 'string' && typeof c.outputRoot === 'string');
+  const signers = test => [...new Set(valid.filter(test).map(c => c.signerHex))];
+  if (claim.claimed !== null) {
+    const found = `cas:sha256-${claim.claimed}`;
+    const claimers = signers(c => c.outputRoot === found);
+    if (claimers.length) return { ...claim, claimers };
+  }
+  const mine = `cas:sha256-${claim.sha256}`;
+  const same = signers(c => c.outputRoot === mine);
+  if (same.length) return { ...claim, claimed: claim.sha256, matches: true, claimers: same };
+  const differ = signers(c => c.outputRoot !== mine);
+  return { ...claim, claimed: null, matches: null, ...(differ.length ? { untrusted: differ } : {}) };
 }
 
 /**
@@ -140,9 +151,15 @@ export function desktopBuildClaims({ builds, image }) {
   return { builds, image, buildSpec: async args => (await import('@chronolog/wasm-os/build-claims')).ccBuildSpec(args) };
 }
 
-const claimLine = ({ matches }) => matches === null ? null : matches
-  ? '  Same bytes as the build claimed for these inputs.'
-  : "  \x1b[33mNot the bytes claimed for these inputs: your browser recorded the difference.\x1b[0m";
+const claimLine = ({ matches, untrusted = [] }) => {
+  if (matches === true) return '  Same bytes as the build claimed for these inputs.';
+  if (matches === false) return "  \x1b[33mNot the bytes claimed for these inputs: your browser recorded the difference.\x1b[0m";
+  // Bytes from signers no trust rule names: said, but not held against this build.
+  if (!untrusted.length) return null;
+  return untrusted.length === 1
+    ? "  Another builder's build differs; only trusted builders' results count."
+    : `  ${untrusted.length} other builders' builds differ; only trusted builders' results count.`;
+};
 
 /**
  * The note for a finished terminal line, or null. `result` is the OS run's ({ accepted, exitCode,
