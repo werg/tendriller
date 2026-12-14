@@ -4,6 +4,7 @@ import { importWasmOs, provisionDeclarativeSandbox } from '@tendriller/kit/helpe
 import { STARTER_BUILD_APPS } from '@tendriller/kit/helpers/wasm-builder';
 import { openNativePage } from '@tendriller/kit/native-page';
 import { definition, imports, topics } from './domain.mjs';
+import { REPORT_PATH, REPORT_SCRIPT } from './desktop-scenes.mjs';
 
 const STARTER_INDEX = '<!doctype html><html><body style="margin:0;padding:12px;color-scheme:light dark;background:light-dark(#fffdf7,#111c17);color:CanvasText;font-family:system-ui,sans-serif"><div id="app">Loading…</div><script type="module" src="./page.mjs"></script></body></html>';
 const STARTER_PAGE = [
@@ -25,7 +26,7 @@ const STARTER_CSV = [
 const STARTER_NOTES = [
   '# Chronolog Workspace Notes',
   '',
-  'Edit this file in **Markdown Preview**, `tui-edit`, or via an MCP agent.',
+  'Edit this file in **Files**, from the **Terminal**, or ask **Pi Agent**.',
   '',
   '## Included Tools',
   '- `/pkg/tendril-build` — Oxc Wasm TypeScript/JSX compiler',
@@ -49,7 +50,7 @@ export const DESKTOP_SANDBOX = Object.freeze({
   dirs: [
     '/shared', '/shared/app', '/shared/assets', '/shared/packages', '/shared/builds',
     '/shared/apps', '/shared/apps/plasma-c', '/shared/apps/mandelbrot-wat',
-    '/shared/apps/wordstats-c', '/shared/apps/rust-life', '/shared/apps/rust-life/src',
+    '/shared/apps/wordstats-c', '/shared/apps/rust-life', '/shared/apps/rust-life/src', '/shared/demo',
   ],
   seed: [
     { path: '/shared/app/index.html', text: STARTER_INDEX, mediaType: 'text/html' },
@@ -57,6 +58,8 @@ export const DESKTOP_SANDBOX = Object.freeze({
     { path: '/shared/app/tendril.json', text: STARTER_MANIFEST, mediaType: 'application/json' },
     { path: '/shared/sales.csv', text: STARTER_CSV, mediaType: 'text/csv' },
     { path: '/shared/notes.txt', text: STARTER_NOTES, mediaType: 'text/markdown' },
+    // The program the Welcome scene "Fork a running program" runs
+    { path: REPORT_PATH, text: REPORT_SCRIPT, mediaType: 'text/x-python' },
     ...STARTER_BUILD_APPS.flatMap(app => [
       { path: app.sourcePath, text: app.source, mediaType: 'text/plain' },
       ...(app.manifestPath && app.manifest ? [{ path: app.manifestPath, text: app.manifest, mediaType: 'text/plain' }] : []),
@@ -74,24 +77,22 @@ export const DESKTOP_SANDBOX = Object.freeze({
     { name: 'wcc', description: 'Self-hosted C-to-Wasm compiler (XCC, 340 KiB, Nix-built) with libc/headers' },
   ],
   apps: [
-    { name: 'tui-repl', kind: 'tui' },
-    { name: 'tui-edit', kind: 'tui' },
-    { name: 'kilo', kind: 'tui' },
     { name: 'pi', kind: 'tui' },
-    { name: 'canvas-paint', kind: 'canvas' },
-    { name: 'data-explorer', kind: 'view' },
     { name: 'life-sim', kind: 'canvas' },
-    { name: 'chip8', kind: 'canvas' },
-    { name: 'calc-grid', kind: 'canvas' },
-    { name: 'canvas-diagram', kind: 'canvas' },
   ],
 });
 
+// A new desktop is a demo to share: unless `--access` says otherwise, anyone with the link can use
+// it without an account (write-anonymous). An existing page keeps the access its owner chose.
 export async function initializePage(context, { groups = null, browserFirst = false, ownerGrant, access, paranoid } = {}) {
   const prepared = await prepareHost(context, { definition });
-  const data = await initializePageData(context, { imports, topics, groups, browserFirst, ownerGrant, access, paranoid });
+  if (access === undefined && !browserFirst) {
+    const page = await context.host.request('/log/page', { signal: context.signal });
+    if (typeof page?.logId !== 'string') access = 'write-anonymous';
+  }
+  const data = await initializePageData(context, { imports, topics, groups, browserFirst, ownerGrant, access: access ?? null, paranoid });
   if (data.dataInitialized) await setUpDesktop(context);
-  return { ...prepared, ...data };
+  return { ...prepared, ...data, ...(access ? { access } : {}) };
 }
 
 async function setUpDesktop(context) {

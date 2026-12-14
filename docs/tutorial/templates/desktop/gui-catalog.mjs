@@ -1,12 +1,17 @@
 import { simulations } from './simulation-catalog.mjs';
 import { puzzles } from './puzzle-catalog.mjs';
+
+// The Puzzles app is a picker. Each game stays its own app with its own
+// lazily loaded asset, checkpoints and history. Its Fifteen is the bundled
+// demo build, addressed as `fifteen` by the replay link.
+export const puzzleGames = puzzles.map(({ id, title, description }) => id === 'puzzle-fifteen'
+  ? { id: 'fifteen', title, description, runtime: 'puzzle', preview: true, prestart: true }
+  : { id, title, description, runtime: 'puzzle' });
+
+// Bundled document apps. A drawer launcher with `data-app="<id>"` appears
+// once its id has an entry here.
 export const catalog = [
   ...simulations,
-  {id:'fifteen',title:'Fifteen',runtime:'puzzle',preview:true,prestart:true},
-  {id:'vector',title:'Vector Studio',project:'json'},
-  {id:'art',title:'Piskel',project:'json'},
-  {id:'cad',title:'OpenSCAD',parts:5,project:'json'},
-  {id:'nethack',title:'NetHack'},
-  {id:'qt',title:'Qt Robot Arm',parts:6},
-  ...puzzles.filter(p=>p.id!=='puzzle-fifteen').map(p=>({...p,runtime:'puzzle'})),
+  { id: 'nethack', title: 'NetHack' },
+  ...puzzleGames,
 ];

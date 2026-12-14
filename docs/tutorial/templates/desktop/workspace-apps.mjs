@@ -1,29 +1,11 @@
 // SPDX-License-Identifier: MIT
 /**
- * High-utility `chronolog-view/v1` workspace apps built on `@tendriller/core/os-bridge`
- * and `@tendriller/kit/helpers/view-renderer`:
- * - SQLite Studio (shared SQL statements over chronolog-db)
- * - Git History & Diff Viewer (CAS-native `git` inside `chronolog-shell.wasm`)
- * - Live Markdown & Code Split Preview (direct VFS edit + live render)
+ * The Files app: a VFS explorer over `@tendriller/core/os-bridge` with a
+ * CodeMirror editor, uploads, media previews and a read-only change summary.
  */
 
-import { createChronologView } from '@tendriller/kit/helpers/view-renderer';
 import { createCodeEditor } from '@tendriller/kit/helpers/code-editor';
-import { diffSurface, observePaths, observeRows } from '@tendriller/kit/helpers/interaction';
-
-function cardDoc(title, subtitle, children) {
-  return {
-    format: 'chronolog-view/v1',
-    root: {
-      type: 'card',
-      title,
-      children: [
-        ...(subtitle ? [{ type: 'text', tone: 'muted', text: subtitle }] : []),
-        ...children,
-      ],
-    },
-  };
-}
+import { diffSurface, observePaths } from '@tendriller/kit/helpers/interaction';
 
 /** A read-only comparison. Keep the last meaningful change through duplicate refreshes. */
 export function workspaceComparison(before, after, previous = null) {
@@ -64,376 +46,6 @@ function makeSurfaceOverview(kind) {
     }));
     summary.textContent = changes.length > 20 ? `Show 20 of ${changes.length} changes` : 'Show changes';
   } };
-}
-
-export function observeWorkspaceRows({ scope, revision, result, keyText }) {
-  if (!keyText.trim()) return null;
-  const key = keyText.split(',').map(column => column.trim());
-  return observeRows({ scope, resource: 'db/query', revision, key, columns: result.columns, rows: result.rows });
-}
-
-const TASKS_SQL = 'SELECT rowid AS id, title, owner, status FROM tasks ORDER BY rowid';
-const TASKS_SEARCH_SQL = "SELECT rowid AS id, title FROM tasks WHERE tasks MATCH 'workspace'";
-export const SQLITE_SAMPLE_STATEMENTS = [
-  'CREATE VIRTUAL TABLE IF NOT EXISTS tasks USING fts5(title, owner UNINDEXED, status UNINDEXED)',
-  "INSERT INTO tasks (title, owner, status) SELECT 'Review the shared workspace', 'team', 'open' WHERE NOT EXISTS (SELECT 1 FROM tasks)",
-];
-
-/** Read queries never author a fact; a write submits a batch of statements, not a database file. */
-export function createSqliteStudio(container, { session, canWrite }) {
-  const root = document.createElement('div');
-  root.className = 'studio-wrap';
-  const controls = document.createElement('div');
-  controls.className = 'studio-pane';
-  const bar = document.createElement('div');
-  bar.className = 'pane-row';
-  const queryRow = document.createElement('div');
-  queryRow.className = 'pane-row';
-  const sqlInput = document.createElement('input');
-  sqlInput.type = 'text';
-  sqlInput.style.flex = '1';
-  sqlInput.value = TASKS_SQL;
-  sqlInput.setAttribute('aria-label', 'SQL statement');
-  const keyInput = document.createElement('input');
-  keyInput.type = 'text';
-  keyInput.placeholder = 'Row key, e.g. id or repo, id';
-  keyInput.setAttribute('aria-label', 'Row key columns');
-  const overview = makeSurfaceOverview('rows');
-  overview.render(null, 'Enter key columns to compare query results.');
-  const viewHost = document.createElement('div');
-  viewHost.className = 'studio-pane';
-  const view = createChronologView(viewHost);
-  const button = (parent, label, action, callback) => {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.textContent = label;
-    btn.dataset.sqliteAction = action;
-    btn.onclick = () => void callback();
-    parent.append(btn);
-    return btn;
-  };
-  controls.append(bar, queryRow, keyInput, overview.root);
-  queryRow.append(sqlInput);
-  root.append(controls, viewHost);
-  container.replaceChildren(root);
-
-  let lastQuery = null, lastRoot, busy = false, disposed = false, refreshPending = false;
-  let comparedQuery, observedRows, rowComparison;
-  const render = (title, text, rows = [], columns = []) => {
-    if (!disposed) view.update(cardDoc(`SQLite Studio · ${title}`, text, [
-      columns.length ? { type: 'table', columns: columns.map((label, index) => ({ key: String(index), label })),
-        rows: rows.map(row => Object.fromEntries(row.map((value, index) => [String(index), value]))) }
-        : { type: 'text', text: 'No rows returned.' },
-    ]));
-  };
-  const query = async sql => {
-    // A peer may open the query just before setup or another write settles.
-    lastQuery = sql;
-    const keyText = keyInput.value;
-    const identity = JSON.stringify([sql, keyText.split(',').map(column => column.trim())]);
-    if (comparedQuery !== identity) {
-      comparedQuery = identity;
-      observedRows = null;
-      rowComparison = null;
-    }
-    let readView;
-    try {
-      readView = await session.readView();
-      const result = await readView.query('db', { query: 'sql', arguments: { sql } });
-      if (disposed) return;
-      render(`${result.rows.length} rows`, sql, result.rows, result.columns);
-      try {
-        const next = observeWorkspaceRows({ scope: session.applicationId, revision: readView.topicLastOpId?.('db') ?? null, result, keyText });
-        rowComparison = next ? workspaceComparison(observedRows, next, rowComparison) : null;
-        observedRows = next;
-        overview.render(rowComparison, !next ? 'Enter key columns to compare query results.'
-          : rowComparison.phase === 'schema' ? 'Query columns changed. Comparison restarted.' : 'Query result captured for comparison.');
-      } catch (error) {
-        observedRows = null;
-        rowComparison = null;
-        overview.render(null, `Comparison unavailable. ${error.message}`);
-      }
-    } catch (error) {
-      observedRows = null;
-      rowComparison = null;
-      if (!disposed) overview.render(null, 'Query result unavailable for comparison.');
-      throw error;
-    } finally { readView?.release?.(); }
-  };
-  const write = async statements => {
-    if (!canWrite()) throw new Error('Sign in with access to the Shared Workspace to make changes.');
-    const op = await session.write('db', 'exec', { command: 'exec', arguments: { statements } });
-    const done = await op.materialized();
-    if (done.outcome !== 'accepted') throw new Error(done.rejectionCode ?? 'SQL write refused');
-  };
-  const perform = async callback => {
-    if (busy || disposed) return;
-    busy = true;
-    enable();
-    try { await callback(); }
-    catch (error) { render('Error', error?.message ?? String(error)); }
-    finally {
-      busy = false;
-      if (!disposed) enable();
-      if (refreshPending && lastQuery) { refreshPending = false; void perform(() => query(lastQuery)); }
-    }
-  };
-  const select = sql => { sqlInput.value = sql; return perform(() => query(sql)); };
-  const seed = button(bar, 'Init Sample DB', 'seed', () => perform(async () => { await write(SQLITE_SAMPLE_STATEMENTS); await query(TASKS_SQL); }));
-  button(bar, 'Tables', 'tables', () => select("SELECT name, type FROM sqlite_master WHERE type IN ('table','index') ORDER BY name"));
-  button(bar, 'Tasks', 'tasks', () => select(TASKS_SQL));
-  button(bar, 'Search Tasks', 'search', () => select(TASKS_SEARCH_SQL));
-  const insert = button(bar, '+ Insert Task', 'insert', () => perform(async () => {
-    await write(["INSERT INTO tasks (title, owner, status) SELECT 'New workspace task', substr(author, 1, 12), 'open' FROM chronolog_tx"]);
-    await query(TASKS_SQL);
-  }));
-  const read = button(queryRow, 'Run Query', 'run', () => perform(() => query(sqlInput.value.trim())));
-  const apply = button(queryRow, 'Apply Write', 'write', () => perform(async () => {
-    await write([sqlInput.value.trim()]);
-    if (lastQuery) await query(lastQuery);
-    else render('Write accepted', 'Everyone in the workspace can now see the change.');
-  }));
-  function enable() {
-    read.disabled = busy;
-    keyInput.disabled = busy;
-    for (const btn of [seed, insert, apply]) btn.disabled = busy || !canWrite();
-  }
-  sqlInput.addEventListener('keydown', ev => { if (ev.key === 'Enter') read.click(); });
-  keyInput.addEventListener('keydown', ev => { if (ev.key === 'Enter') read.click(); });
-  view.update(cardDoc('SQLite Studio', 'A shared database. Run a read query or explicitly apply a write.', [
-    { type: 'text', text: 'Initialize the sample to try live task edits and full-text search.' },
-  ]));
-  enable();
-  return {
-    update(dbRoot) {
-      enable();
-      if (lastRoot === dbRoot) return;
-      lastRoot = dbRoot;
-      if (!lastQuery) return;
-      if (busy) refreshPending = true;
-      else void perform(() => query(lastQuery));
-    },
-    destroy() { disposed = true; view.destroy(); },
-  };
-}
-
-/** CAS-native Git History & Diff Viewer over `chronolog-shell.wasm` built-in `git`. */
-export function createGitViewer(container, { os } = {}) {
-  const repoDir = '/mnt/shared/app';
-  const root = document.createElement('div');
-  root.className = 'studio-wrap';
-
-  const barWrap = document.createElement('div');
-  barWrap.className = 'studio-pane';
-  barWrap.style.paddingBottom = '0';
-  const bar = document.createElement('div');
-  bar.className = 'pane-row';
-  const refreshBtn = document.createElement('button');
-  refreshBtn.type = 'button';
-  refreshBtn.textContent = 'Refresh Status & Log';
-  const commitBtn = document.createElement('button');
-  commitBtn.type = 'button';
-  commitBtn.className = 'primary';
-  commitBtn.dataset.gitAction = 'commit';
-  commitBtn.textContent = 'Init / Commit Snapshot';
-  const msgInput = document.createElement('input');
-  msgInput.type = 'text';
-  msgInput.style.flex = '1';
-  msgInput.value = 'Snapshot /shared/app from Desktop Git Viewer';
-  msgInput.placeholder = 'Commit message…';
-  bar.append(refreshBtn, msgInput, commitBtn);
-  barWrap.appendChild(bar);
-
-  const viewHost = document.createElement('div');
-  viewHost.className = 'studio-pane';
-  const view = createChronologView(viewHost);
-
-  root.append(barWrap, viewHost);
-  container.replaceChildren(root);
-
-  const refresh = async () => {
-    refreshBtn.disabled = true;
-    try {
-      const sep1 = '__CHRONOLOG_GIT_LOG__';
-      const sep2 = '__CHRONOLOG_GIT_DIFF__';
-      const res = await os.run(
-        `git status && printf '\\n${sep1}\\n' && (git log || true) && printf '\\n${sep2}\\n' && (git diff || true)`,
-        { cwd: repoDir, mode: 'ephemeral' },
-      );
-      const rawOut = res.stdout || '';
-      const hasRepo = res.ok && rawOut.includes(sep1) && !/not a git repository/i.test(res.stderr + rawOut);
-      if (!hasRepo) {
-        view.update(cardDoc(
-          'CAS-Native Git · /shared/app',
-          'No repository initialized yet in /shared/app.',
-          [
-            { type: 'badge', text: 'uninitialized', tone: 'warn' },
-            { type: 'text', text: 'Click "Init / Commit Snapshot" to run `git init && git add . && git commit` directly inside Chronolog CAS.' },
-          ],
-        ));
-        return;
-      }
-      const [statusOut, rest = ''] = rawOut.split(sep1);
-      const [logOut, diffOut = ''] = rest.split(sep2);
-      const logLines = logOut.trim().split('\n').filter(Boolean);
-      const commits = logLines.slice(0, 20).map((line, i) => {
-        const m = /^([0-9a-f]{7,40})\s+(.*)$/u.exec(line.trim());
-        return m ? { idx: String(i + 1), sha: m[1].slice(0, 10), message: m[2] } : { idx: String(i + 1), sha: 'commit', message: line.trim() };
-      });
-      const diffText = diffOut.trim();
-      view.update(cardDoc(
-        'CAS-Native Git · /shared/app',
-        'Backed by Chronolog Content-Addressed Storage (zero external Git server).',
-        [
-          {
-            type: 'metrics',
-            items: [
-              { label: 'Commits', value: String(commits.length) },
-              { label: 'Working Tree', value: diffText ? 'modified' : 'clean' },
-            ],
-          },
-          { type: 'code', language: 'text', text: (statusOut || 'clean').trim() },
-          commits.length
-            ? { type: 'table', columns: [{ key: 'idx', label: '#' }, { key: 'sha', label: 'Hash' }, { key: 'message', label: 'Commit' }], rows: commits }
-            : { type: 'text', text: 'No commits yet.' },
-          ...(diffText ? [{ type: 'diff', diff: diffText }] : []),
-        ],
-      ));
-    } finally {
-      refreshBtn.disabled = false;
-    }
-  };
-
-  commitBtn.onclick = async () => {
-    commitBtn.disabled = true;
-    try {
-      const msg = msgInput.value.trim() || 'Workspace snapshot';
-      const quotedMsg = `'${msg.replace(/'/gu, `'\\''`)}'`;
-      await os.run(`git init; git add . && git commit -m ${quotedMsg}`, { cwd: repoDir, mode: 'commit' });
-      await refresh();
-    } finally {
-      commitBtn.disabled = false;
-    }
-  };
-  refreshBtn.onclick = () => void refresh();
-  void refresh();
-  return { refresh, destroy() { view.destroy(); } };
-}
-
-/** Live Markdown & Code Split Preview directly over VFS (`os.file`). */
-export function createMarkdownStudio(container, { os, initialPath = '/shared/notes.txt', onOpenInTuiEdit = null } = {}) {
-  let currentPath = initialPath;
-  const root = document.createElement('div');
-  root.className = 'studio-wrap';
-
-  const top = document.createElement('div');
-  top.className = 'studio-pane';
-  top.style.paddingBottom = '0';
-
-  const bar = document.createElement('div');
-  bar.className = 'pane-row';
-  const pathInput = document.createElement('input');
-  pathInput.type = 'text';
-  pathInput.style.flex = '1';
-  pathInput.style.fontFamily = 'ui-monospace,SFMono-Regular,Menlo,monospace';
-  pathInput.value = currentPath;
-  const loadBtn = document.createElement('button');
-  loadBtn.type = 'button';
-  loadBtn.textContent = 'Load';
-  const saveBtn = document.createElement('button');
-  saveBtn.type = 'button';
-  saveBtn.className = 'primary';
-  saveBtn.dataset.mdAction = 'save';
-  saveBtn.textContent = 'Save to VFS';
-  const tuiBtn = document.createElement('button');
-  tuiBtn.type = 'button';
-  tuiBtn.textContent = 'Open in tui-edit';
-  tuiBtn.hidden = !onOpenInTuiEdit;
-  bar.append(pathInput, loadBtn, saveBtn, tuiBtn);
-
-  const statusEl = document.createElement('div');
-  statusEl.className = 'cterm-meta';
-  top.append(bar, statusEl);
-
-  const splitWrap = document.createElement('div');
-  splitWrap.className = 'studio-pane';
-  const split = document.createElement('div');
-  split.className = 'md-split';
-  const editorHost = document.createElement('div');
-  editorHost.style.cssText = 'min-height:0;height:100%;overflow:hidden';
-  const previewHost = document.createElement('div');
-  previewHost.style.cssText = 'overflow:auto;min-height:0';
-  const preview = createChronologView(previewHost);
-  split.append(editorHost, previewHost);
-  splitWrap.appendChild(split);
-
-  root.append(top, splitWrap);
-  container.replaceChildren(root);
-
-  const renderPreview = () => {
-    const text = editor.getValue();
-    const isCode = /\.(tsx|ts|mjs|js|json|html|css|csv|rs)$/u.test(currentPath);
-    const lines = text ? text.split('\n').length : 0;
-    preview.update(cardDoc(
-      currentPath,
-      `${lines} lines · ${text.length} chars`,
-      [isCode
-        ? { type: 'code', language: currentPath.split('.').pop() || 'text', text }
-        : { type: 'markdown', text }],
-    ));
-  };
-
-  let loaded, generation = 0, saving = false;
-  const saveFile = async () => {
-    if (saving) return;
-    saving = saveBtn.disabled = true;
-    const path = pathInput.value.trim() || currentPath;
-    const text = editor.getValue(), sequence = ++generation;
-    try {
-      const done = await os.file(path).writeText(text, {
-        ...(loaded?.path === path ? loaded : {expectedVersion:0}),
-        mediaType: path.endsWith('.md') ? 'text/markdown' : 'text/plain',
-      });
-      if (sequence !== generation) return;
-      currentPath = path;
-      loaded = {path,expectedVersion:done.version};
-      statusEl.textContent = text === editor.getValue() ? 'Saved ' + path : 'Newer edits unsaved';
-    } catch (e) {
-      statusEl.textContent = 'Save failed. Choose a new name to keep your draft. ' + e.message;
-    } finally { saving = saveBtn.disabled = false; }
-  };
-
-  const editor = createCodeEditor(editorHost, {
-    value: '',
-    language: currentPath,
-    onChange: renderPreview,
-    onSave: () => void saveFile(),
-  });
-
-  const loadFile = async path => {
-    const target = path || '/shared/notes.txt';
-    const seq = ++generation, draft = editor.getValue();
-    pathInput.value = target;
-    try {
-      const snap = await os.file(target).readSnapshot();
-      if (seq !== generation || pathInput.value !== target) return;
-      if (draft !== editor.getValue()) { statusEl.textContent = 'Kept your edits during load'; return; }
-      loaded = {path:target,...snap};
-      currentPath = target;
-      editor.setLanguage(target);
-      editor.setValue(snap.text ?? '');
-      statusEl.textContent = (snap.text === null ? 'New file ' : 'Loaded ') + target;
-      renderPreview();
-    } catch (e) { if (seq === generation) statusEl.textContent = 'Load failed. ' + e.message; }
-  };
-
-  loadBtn.onclick = () => void loadFile(pathInput.value.trim());
-  pathInput.addEventListener('keydown', ev => { if (ev.key === 'Enter') void loadFile(pathInput.value.trim()); });
-  saveBtn.onclick = () => void saveFile();
-  if (onOpenInTuiEdit) tuiBtn.onclick = () => void onOpenInTuiEdit(currentPath);
-
-  void loadFile(initialPath);
-  return { openPath: loadFile, destroy() { generation++; editor.destroy(); preview.destroy(); } };
 }
 
 function formatBytes(n) {
@@ -497,8 +109,6 @@ export function createFileExplorer(container, {
   os,
   session,
   canWrite = () => true,
-  onOpenMarkdown = null,
-  onOpenInKilo = null,
 } = {}) {
   const root = document.createElement('div');
   root.className = 'fe-wrap';
@@ -583,15 +193,11 @@ export function createFileExplorer(container, {
   fileBtns.className = 'fe-file-btns';
   const saveBtn = makeBtn('Save', 'Save changes to VFS (Ctrl/Cmd+S)', 'save', 'primary');
   const svgToggleBtn = makeBtn('Source', 'Toggle SVG preview / source', 'svg-toggle');
-  const mdBtn = makeBtn('Markdown', 'Open in Markdown Studio', 'open-md');
-  const kiloBtn = makeBtn('Kilo', 'Open in Kilo terminal editor', 'open-kilo');
   const delBtn = makeBtn('Delete', 'Delete this file from VFS', 'delete');
   saveBtn.hidden = true;
   svgToggleBtn.hidden = true;
-  mdBtn.hidden = true;
-  kiloBtn.hidden = true;
   delBtn.hidden = true;
-  fileBtns.append(saveBtn, svgToggleBtn, mdBtn, kiloBtn, delBtn);
+  fileBtns.append(saveBtn, svgToggleBtn, delBtn);
   fileHead.append(fileMeta, fileBtns);
 
   const viewerBody = document.createElement('div');
@@ -808,8 +414,6 @@ export function createFileExplorer(container, {
 
     svgToggleBtn.hidden = !isSvg;
     svgToggleBtn.textContent = svgSourceMode ? 'Preview' : 'Source';
-    mdBtn.hidden = !onOpenMarkdown || isBin;
-    kiloBtn.hidden = !onOpenInKilo || isBin;
     delBtn.hidden = false;
 
     if (isImg && (!isSvg || !svgSourceMode)) {
@@ -966,8 +570,6 @@ export function createFileExplorer(container, {
     svgSourceMode = !svgSourceMode;
     if (selectedPath) void openFile(selectedPath);
   };
-  if (onOpenMarkdown) mdBtn.onclick = () => { if (selectedPath) void onOpenMarkdown(selectedPath); };
-  if (onOpenInKilo) kiloBtn.onclick = () => { if (selectedPath) void onOpenInKilo(selectedPath); };
   delBtn.onclick = async () => {
     if (!selectedPath || !canWrite()) return;
     if (!pendingDelete) {
@@ -1030,7 +632,8 @@ export function createFileExplorer(container, {
   filterInput.addEventListener('input', renderTree);
 
   syncWriteButtons();
-  void refreshTree({ keepSelection: false });
+  // Keep a file opened by the caller before the first tree read lands.
+  void refreshTree({ keepSelection: true });
   return {
     refresh: () => refreshTree({ keepSelection: true }),
     openPath: openFile,

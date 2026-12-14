@@ -458,22 +458,11 @@ test('provisional-proc compacts ops and builds coalesced vs per-op updates', asy
   assert.equal(ops[1].cols, 120);
   assert.equal(ops[1].rows, 36);
 
-  // Canvas undo cancels trailing uncommitted shape; clear supersedes uncommitted shapes
-  let canvasOps = [];
-  canvasOps = compactProvisionalOps(canvasOps, { opKind: 'message', data: { type: 'line', x1: 0, y1: 0, x2: 10, y2: 10 } }, { appName: 'canvas-paint' });
-  canvasOps = compactProvisionalOps(canvasOps, { opKind: 'message', data: { type: 'circle', x: 20, y: 20, r: 5 } }, { appName: 'canvas-paint' });
-  canvasOps = compactProvisionalOps(canvasOps, { opKind: 'message', data: { type: 'undo' } }, { appName: 'canvas-paint' });
-  assert.equal(canvasOps.length, 1);
-  assert.equal(canvasOps[0].data.type, 'line');
-  canvasOps = compactProvisionalOps(canvasOps, { opKind: 'message', data: { type: 'clear' } }, { appName: 'canvas-paint' });
-  assert.equal(canvasOps.length, 1);
-  assert.equal(canvasOps[0].data.type, 'clear');
-
-  // Spreadsheet cell replacement via replaceKey
+  // Replacement by key
   let calcOps = [];
-  calcOps = compactProvisionalOps(calcOps, { opKind: 'message', data: { type: 'set_cell', cell: 'A1', expr: '10' }, replaceKey: 'cell:A1' }, { appName: 'calc-grid' });
-  calcOps = compactProvisionalOps(calcOps, { opKind: 'message', data: { type: 'set_cell', cell: 'B1', expr: '=A1*2' }, replaceKey: 'cell:B1' }, { appName: 'calc-grid' });
-  calcOps = compactProvisionalOps(calcOps, { opKind: 'message', data: { type: 'set_cell', cell: 'A1', expr: '42' }, replaceKey: 'cell:A1' }, { appName: 'calc-grid' });
+  calcOps = compactProvisionalOps(calcOps, { opKind: 'message', data: { type: 'set_cell', cell: 'A1', expr: '10' }, replaceKey: 'cell:A1' });
+  calcOps = compactProvisionalOps(calcOps, { opKind: 'message', data: { type: 'set_cell', cell: 'B1', expr: '=A1*2' }, replaceKey: 'cell:B1' });
+  calcOps = compactProvisionalOps(calcOps, { opKind: 'message', data: { type: 'set_cell', cell: 'A1', expr: '42' }, replaceKey: 'cell:A1' });
   assert.equal(calcOps.length, 2);
   assert.equal(calcOps[0].data.cell, 'B1');
   assert.equal(calcOps[1].data.cell, 'A1');
@@ -556,7 +545,6 @@ test('provisional-proc exchanges replaceable ephemeral ops between peers and pro
   const alice = createProvisionalProcController({
     pid: 'kilo-1',
     mode: 'shared',
-    appName: 'kilo',
     authorId: 'alice',
     authorLabel: 'Alice',
     signals: makeBus(),
@@ -582,7 +570,6 @@ test('provisional-proc exchanges replaceable ephemeral ops between peers and pro
   const bob = createProvisionalProcController({
     pid: 'kilo-1',
     mode: 'shared',
-    appName: 'kilo',
     authorId: 'bob',
     authorLabel: 'Bob',
     signals: makeBus(),
@@ -637,7 +624,6 @@ test('provisional-proc handles pipelined input during commit, partial conflict f
   const pipeCtrl = createProvisionalProcController({
     pid: 'p-pipe',
     mode: 'private',
-    appName: 'kilo',
     authorId: 'me',
     getCommittedProc: () => committed,
     previewProvisional: async ({ batches }) => {
@@ -677,7 +663,6 @@ test('provisional-proc handles pipelined input during commit, partial conflict f
   const confCtrl = createProvisionalProcController({
     pid: 'p-conf',
     mode: 'shared',
-    appName: 'canvas-paint',
     authorId: 'alice',
     getCommittedProc: () => proc,
     previewProvisional: async ({ batches }) => {
@@ -746,7 +731,6 @@ test('provisional-proc coalesces Wasm previews for predicted TUI keystrokes and 
   const ctrl = createProvisionalProcController({
     pid: 'kilo-fast',
     mode: 'private',
-    appName: 'kilo',
     authorId: 'me',
     getCommittedProc: () => committed,
     previewProvisional: async ({ batches }) => {

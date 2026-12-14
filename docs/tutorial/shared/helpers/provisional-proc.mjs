@@ -12,10 +12,6 @@ export const PROVISIONAL_SIGNAL_FORMAT = 'chronolog-provisional-proc/v1';
 
 export const provisionalTopicFor = pid => `os-proc-provisional:${pid}`;
 
-const DRAWABLE_CANVAS_TYPES = new Set([
-  'line', 'polyline', 'rect', 'circle', 'box', 'sticky', 'arrow', 'text',
-]);
-
 const RETRYABLE_CONFLICT_PATTERNS = [
   'proc:http_pending',
   'proc:inbox_full',
@@ -49,12 +45,10 @@ const MAX_ASSUMPTION_RETRIES = 8;
  * Preserve the order of terminal interactions while reducing redundant draft updates:
  * - Adjacent `stdin` chunks concatenate into a single atomic burst.
  * - Consecutive resizes replace one another. Across terminal input, preserve both.
- * - Ops carrying `replaceKey` (e.g. `cell:A1`, `view:filter`) overwrite earlier pending ops
+ * - Ops carrying `replaceKey` (e.g. `view:filter`) overwrite earlier pending ops
  *   with the same key.
- * - In canvas/diagram apps, `clear` supersedes earlier uncommitted shapes and `undo` cancels
- *   an immediately preceding uncommitted drawable shape locally.
  */
-export function compactProvisionalOps(existingOps, incomingOp, { appName = '', orderedInput = false } = {}) {
+export function compactProvisionalOps(existingOps, incomingOp, { orderedInput = false } = {}) {
   const ops = Array.isArray(existingOps) ? existingOps.map(op => ({ ...op })) : [];
   if (!incomingOp || typeof incomingOp !== 'object') return ops;
 
@@ -86,30 +80,11 @@ export function compactProvisionalOps(existingOps, incomingOp, { appName = '', o
     return [...ops.filter(item => item.opKind !== 'resize'), op];
   }
 
-  // 3. Explicit replacement key (e.g. calc-grid cell edit, data-explorer filter/sort)
+  // 3. Explicit replacement key (e.g. a view's filter or sort)
   if (typeof op.replaceKey === 'string' && op.replaceKey.length > 0) {
     const filtered = ops.filter(item => item.replaceKey !== op.replaceKey);
     filtered.push(op);
     return filtered;
-  }
-
-  // 4. Canvas / diagram local compaction (`clear` supersedes earlier uncommitted shapes;
-  //    `undo` cancels a trailing uncommitted drawable shape in the same burst)
-  const isCanvasFamily = appName === 'canvas-paint' || appName === 'canvas-diagram';
-  if (isCanvasFamily && op.opKind === 'message' && op.data && typeof op.data === 'object') {
-    const msgType = op.data.type;
-    if (msgType === 'clear') {
-      const kept = ops.filter(item => !(item.opKind === 'message' && item.data && (DRAWABLE_CANVAS_TYPES.has(item.data.type) || item.data.type === 'undo' || item.data.type === 'clear')));
-      kept.push(op);
-      return kept;
-    }
-    if (msgType === 'undo') {
-      const last = ops[ops.length - 1];
-      if (last && last.opKind === 'message' && last.data && DRAWABLE_CANVAS_TYPES.has(last.data.type)) {
-        ops.pop();
-        return ops;
-      }
-    }
   }
 
   ops.push(op);
@@ -214,7 +189,6 @@ function defaultMakeId() {
 export function createProvisionalProcController({
   pid,
   mode = 'shared',
-  appName = '',
   topic = 'procs',
   authorId,
   authorLabel = 'peer',
@@ -1268,10 +1242,10 @@ export function createProvisionalProcController({
           conflict: false,
           forceImmediate: false,
           lastPredicted: Boolean(op.predicted),
-          ops: compactProvisionalOps([], op, { appName, orderedInput }),
+          ops: compactProvisionalOps([], op, { orderedInput }),
         };
       } else {
-        localDraft.ops = compactProvisionalOps(localDraft.ops, op, { appName, orderedInput });
+        localDraft.ops = compactProvisionalOps(localDraft.ops, op, { orderedInput });
         localDraft.rev += 1;
         localDraft.updatedAtMs = t;
         localDraft.authorTimeMs = t;

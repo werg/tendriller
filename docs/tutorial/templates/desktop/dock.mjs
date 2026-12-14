@@ -12,36 +12,18 @@ export function mountDesktopDock({ getOs, canWrite, launchProcApp, launchDemoWor
   wmCommand, openLocalWorkspaceApp, openFileInWorkspace, focusAnyWindow, syncWindows, reportError = () => {},
   openConnectAgent = () => {},
   getTour, setTour, setFocused, getWindows, onFullscreenToggle = () => {}, toggleLayout, toggleFollow }) {
-  $('open-data').onclick = () => void launchProcApp('data-explorer', { kind: 'view' });
+  // One Terminal: shared when new windows open in the shared workspace.
   $('open-local-shell').onclick = () => {
     setTour(false);
-    openLocalWorkspaceApp(`local-sh-${crypto.randomUUID().slice(0, 6)}`, 'Private Shell', 'terminal');
+    if (canWrite() && $('app-scope')?.value === 'shared') {
+      const id = `sh-${crypto.randomUUID().slice(0, 6)}`;
+      setFocused(id);
+      void wmCommand('openWindow', { id, title: 'Shared Shell', kind: 'terminal' }).catch(reportError);
+    } else openLocalWorkspaceApp(`local-sh-${crypto.randomUUID().slice(0, 6)}`, 'Private Shell', 'terminal');
   };
-  $('open-shared-shell').onclick = () => {
-    setTour(false);
-    const id = `sh-${crypto.randomUUID().slice(0, 6)}`;
-    setFocused(id);
-    void wmCommand('openWindow', { id, title: 'Shared Shell', kind: 'terminal' }).catch(reportError);
-  };
-  $('open-tui').onclick = () => void launchProcApp('tui-repl', { kind: 'tui', tty: { cols: 72, rows: 15, raw: true } });
-  $('open-tui-edit').onclick = () => void launchProcApp('tui-edit', { kind: 'tui', tty: { cols: 72, rows: 15, raw: true } });
-  if ($('open-kilo')) $('open-kilo').onclick = () => void launchProcApp('kilo', { kind: 'tui', tty: { cols: 72, rows: 15, raw: true }, args: ['kilo', '/mnt/shared/notes.txt'] });
   if ($('open-pi')) $('open-pi').onclick = () => void launchProcApp('pi', { kind: 'tui', tty: { cols: 72, rows: 16, raw: true }, args: ['pi', '/mnt/shared'] });
   if ($('open-files')) $('open-files').onclick = () => { setTour(false); openLocalWorkspaceApp('local-files', 'File Explorer', 'file-explorer'); };
-  $('open-canvas').onclick = () => void launchProcApp('canvas-paint', { kind: 'canvas' });
   $('open-life').onclick = () => void launchProcApp('life-sim', { kind: 'canvas' });
-  if ($('open-chip8')) $('open-chip8').onclick = () => void launchProcApp('chip8', { kind: 'canvas' });
-  if ($('open-calc')) $('open-calc').onclick = () => void launchProcApp('calc-grid', { kind: 'canvas' });
-  if ($('open-diagram')) $('open-diagram').onclick = () => void launchProcApp('canvas-diagram', { kind: 'canvas' });
-  $('open-sqlite').onclick = () => { setTour(false); openLocalWorkspaceApp('local-sqlite', 'SQLite Studio', 'sqlite-studio'); };
-  $('open-git').onclick = () => { setTour(false); openLocalWorkspaceApp('local-git', 'Git History', 'git-viewer'); };
-  $('open-markdown').onclick = () => { setTour(false); void openFileInWorkspace('/shared/notes.txt'); };
-  $('open-editor').onclick = () => {
-    setTour(false);
-    const id = `ed-${crypto.randomUUID().slice(0, 6)}`;
-    setFocused(id);
-    void wmCommand('openWindow', { id, title: 'Code & Build (Oxc Wasm)', kind: 'editor', path: '/shared/app/page.tsx' }).catch(reportError);
-  };
   const openForksGallery = () => {
     setTour(false);
     closeDesktopDock();
@@ -57,20 +39,6 @@ export function mountDesktopDock({ getOs, canWrite, launchProcApp, launchDemoWor
   $('dock-toggle').onclick = () => {
     const open = $('sidebar').classList.toggle('dock-open');
     $('dock-toggle').setAttribute('aria-expanded', String(open));
-  };
-  if ($('open-js-repl')) $('open-js-repl').onclick = () => {
-    setTour(false);
-    closeDesktopDock();
-    openLocalWorkspaceApp(`local-js-${crypto.randomUUID().slice(0, 5)}`, 'QuickJS Shell (/pkg/js)', 'terminal', {
-      banner: '\x1b[33mQuickJS-NG Wasm (/pkg/js). Try: js -e "console.log(6 * 7)"  or  echo "1+2" | js -i\x1b[0m',
-    });
-  };
-  if ($('open-py-repl')) $('open-py-repl').onclick = () => {
-    setTour(false);
-    closeDesktopDock();
-    openLocalWorkspaceApp(`local-py-${crypto.randomUUID().slice(0, 5)}`, 'Python Wasm Shell (/pkg/py)', 'terminal', {
-      banner: '\x1b[32mPython Wasm (/pkg/py). Try: py -c "print([x*x for x in range(6)])"  or  echo "2+2" | py -i\x1b[0m',
-    });
   };
   function updateConfiguration(configuration) {
     if (!configuration?.page_url || !$('open-forks')) return;
@@ -120,17 +88,12 @@ export function mountDesktopDock({ getOs, canWrite, launchProcApp, launchDemoWor
         const existing = wins.find(w => w.appName === 'pi');
         if (existing) focusAnyWindow(existing);
         else $('open-pi')?.click();
-      } else if (target === 'canvas') {
-        const existing = wins.find(w => w.appName === 'canvas-paint');
-        if (existing) focusAnyWindow(existing);
-        else $('open-canvas')?.click();
       } else if (target === 'life') {
         const existing = wins.find(w => w.appName === 'life-sim');
         if (existing) focusAnyWindow(existing);
         else $('open-life')?.click();
       } else if (target === 'shell') {
-        if (canWrite() && $('app-scope')?.value === 'shared') $('open-shared-shell')?.click();
-        else $('open-local-shell')?.click();
+        $('open-local-shell')?.click();
       }
     });
   }

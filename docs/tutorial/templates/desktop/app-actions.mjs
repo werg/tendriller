@@ -7,7 +7,7 @@ import { compareGuiSuccessors, guiCommand, guiDigest, guiReplayPlan, replayGuiCo
 const encode = value => new TextEncoder().encode(value);
 const decode = bytes => new TextDecoder('utf-8', { fatal: true }).decode(bytes);
 
-function describeProject(id, before, after) {
+function describeProject(before, after) {
   if (Array.isArray(before.documents) && Array.isArray(after.documents) && Number.isInteger(after.active)) {
     const n = after.active;
     if (before.documents.length !== after.documents.length) return 'Tabs · ' + after.documents.length;
@@ -17,23 +17,6 @@ function describeProject(id, before, after) {
     if (a.text === b.text) return b.cursor === b.anchor ? 'Cursor to ' + b.cursor : 'Select ' + Math.abs(b.cursor-b.anchor) + ' characters';
     return count ? (count > 0 ? 'Insert ' : 'Delete ') + Math.abs(count) +
       (Math.abs(count) === 1 ? ' character' : ' characters') : 'Replace text';
-  }
-  if (id === 'art') {
-    for (const [field, name] of Object.entries({tool:'Tool', primary:'Ink', secondary:'Background', penSize:'Brush size'})) {
-      if (before[field] !== after[field]) return name + ' · ' + before[field] + ' → ' + after[field];
-    }
-    const a = before.project.piskel, b = after.project.piskel;
-    if (a.fps !== b.fps) return 'Playback · ' + b.fps + ' fps';
-    if (a.layers.length !== b.layers.length) return 'Layers · ' + b.layers.length;
-    return 'Edit sprite · frame ' + (after.frame + 1) + ', layer ' + (after.layer + 1);
-  }
-  if (id === 'cad') {
-    const file = p => p.project.params.sources.find(s => s.path === p.project.params.activePath);
-    const a = file(before), b = file(after);
-    const name = b.path.split('/').pop();
-    if (a.path !== b.path) return 'Open ' + name;
-    if (a.content !== b.content) return 'Edit ' + name;
-    return 'Change model settings';
   }
 }
 
@@ -111,8 +94,7 @@ export async function reconstruct(bytes, command, digest) {
 }
 
 export async function planAction(app, info, label, bytes, previous, load) {
-  const scope = info?.scope || ({art:'Sprite project and tools', cad:'Project sources and settings',
-    nethack:'Native dungeon save', qt:'Robot controls'}[app.id] || 'Saved application state');
+  const scope = info?.scope || (app.id === 'nethack' ? 'Native dungeon save' : 'Saved application state');
   const observed = guiDigest(info?.observed) ? info.observed : undefined;
   const action = {scope, summary:info?.summary || label, observed,
     kind:'snapshot', verdict:'saved', command:null};
@@ -120,14 +102,12 @@ export async function planAction(app, info, label, bytes, previous, load) {
   const command = info?.executable && observed && guiCommand(info.command);
   if (command) {
     Object.assign(action, {kind:'input', command, verdict:'pending'});
-  } else if (app.id === 'qt' && observed) {
-    Object.assign(action, {kind:'recipe', command:guiCommand(info.command), verdict:'pending'});
-  } else if ((app.project==='json' || ['art','cad'].includes(app.id)) && bytes.length <= 2**21 && previous.length <= 2**21) {
+  } else if (app.project === 'json' && bytes.length <= 2**21 && previous.length <= 2**21) {
     try {
       const old = await load();
       const a = decode(old), b = decode(bytes);
       const x = JSON.parse(a), y = JSON.parse(b);
-      action.summary = (describeProject(app.id, x, y) || action.summary).slice(0,120);
+      action.summary = (describeProject(x, y) || action.summary).slice(0,120);
       const digest = await fingerprint(bytes);
       const candidates = [spliceCommand(a,b)];
       try { candidates.unshift(fieldChanges(x,y)); } catch { /* Structural change. */ }
@@ -141,16 +121,15 @@ export async function planAction(app, info, label, bytes, previous, load) {
       }
     } catch { /* Missing ancestor or binary format. Retain the independent snapshot. */ }
   }
-  action.size = action.kind === 'recipe' ? bytes.length :
-    action.command ? encode(JSON.stringify(action.command)).length : 0;
+  action.size = action.command ? encode(JSON.stringify(action.command)).length : 0;
   return action;
 }
 
 export function probesAvailable(app) {
-  return ['controls','puzzle'].includes(app.runtime) || ['fifteen','qt','nethack'].includes(app.id);
+  return ['controls','puzzle'].includes(app.runtime) || ['fifteen','nethack'].includes(app.id);
 }
 
-export function successorSteps(app, bytes, record, point) {
+export function successorSteps(app, record, point) {
   if (app.runtime === 'controls') {
     // Use up to three recorded control operations. Only the bounded control
     // interpreter in the opaque frame can apply them. Never synthesize clicks.
@@ -175,14 +154,6 @@ export function successorSteps(app, bytes, record, point) {
     {label:'Redo a move',command:['menu','redo']},
   ];
   if (app.id === 'nethack') return [{label:'Wait one turn',command:['turns','.']}];
-  if (app.id === 'qt') {
-    const angle = JSON.parse(decode(bytes)).pose.angles[0];
-    return [
-      {label:'Set rotation 1',command:[`Set rotation 1 to ${angle === 0 ? 1 : 0}°`]},
-      {label:'Return to the saved joint angle',command:[`Set rotation 1 to ${angle}°`]},
-      {label:'Refuse an out-of-range angle',command:['Set rotation 1 to 999°'],rejection:'Invalid Robot Arm angle'},
-    ];
-  }
   return [];
 }
 
@@ -240,7 +211,7 @@ export function verifyAction(stage, app, record, point, saves, complete) {
     if (result.observed !== action.observed) { finish('fallback'); return; }
     if (input && probesAvailable(app)) {
       const bytes = await saves.load(record,point,app);
-      const steps = successorSteps(app,bytes,record,point);
+      const steps = successorSteps(app,record,point);
       const target = await open(point,bytes);
       const evidence = await compareGuiSuccessors(origin.view,target.view,steps,action.observed);
       finish(evidence.mismatch ? 'fallback' : 'matched',evidence);

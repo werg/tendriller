@@ -24,7 +24,7 @@ const WM_FORMAT = 'chronolog-wm/v4';
 const MAX_WINDOWS = 16;
 const MAX_WINDOWS_PER_USER = 10;
 const ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
-const KINDS = new Set(['gui', 'terminal', 'tui', 'canvas', 'view', 'editor', 'procs', 'sqlite-studio', 'git-viewer', 'markdown-studio']);
+const KINDS = new Set(['gui', 'terminal', 'tui', 'canvas', 'view', 'procs']);
 
 const isAdmin = (ctx, tx) => Boolean(ctx && typeof ctx.can === 'function' && ctx.can('administrator', tx.author));
 
