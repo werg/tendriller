@@ -90,6 +90,13 @@ const clockIcon = doc => {
   svg.append(path);
   return svg;
 };
+// Why the files at a moment cannot show, in plain words (Chronolog's TIME_TRAVEL_* refusals)
+const PAST_REFUSED = {
+  TIME_TRAVEL_UNAVAILABLE: 'Files at this moment need a newer Chronolog. The windows show what each one kept of it.',
+  TIME_TRAVEL_BEFORE_HISTORY: 'This moment is older than the history this device holds. The windows show what each one kept of it.',
+  TIME_TRAVEL_NO_ACCESS: 'This moment includes a private part you cannot see, so its files are not shown.',
+  TIME_TRAVEL_UNKNOWN_FACT: 'This moment is not in this computer\'s history on this device.',
+};
 const stamp = ms => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }).replace(':', '.');
 const depth = path => path.split('/').length - 2;
 const parentOf = path => path.slice(0, path.lastIndexOf('/')) || '/';
@@ -298,28 +305,41 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
 
     function renderPast(state) {
       const moment = state.selected;
-      const canFork = typeof deps.session.readViewAt === 'function' && Boolean(state.past);
+      // A step at or before the moment that this device never answered: a fork would have to run it
+      const unanswered = state.past?.at?.pending?.some(p => p.domain === 'os') === true;
+      const canFork = typeof deps.session.readViewAt === 'function' && Boolean(state.past) && !unanswered;
       const banner = el(doc, 'div', { className: 'tt-banner' },
         badge('Earlier moment', 'warn', { title: 'Nothing you do here changes the present' }),
         el(doc, 'strong', {}, momentText(moment, { who })),
         button('Back to now', { variant: 'primary', onClick: () => timeline.backToNow() }),
         button('Compare with now', { disabled: !state.past, title: state.past ? 'What changed since this moment' : 'Needs a newer Chronolog', onClick: () => void showCompare(state) }),
-        button('Fork from here', { variant: 'shared', disabled: !canFork, title: canFork ? 'Open a copy of the whole computer as it was here' : 'Forking an earlier moment needs a newer Chronolog',
+        button('Fork from here', { variant: 'shared', disabled: !canFork, title: canFork ? 'Open a copy of the whole computer as it was here' : unanswered ? 'A step here was never run on this device, so it cannot be forked from here' : 'Forking an earlier moment needs a newer Chronolog',
           onClick: () => void forkHere(state) }),
         button('Copy link', { title: 'A link that opens this moment', onClick: () => void copyLink({ at: moment.id }, 'this moment') }));
       banner.querySelectorAll('button').forEach(b => { if (b.textContent === 'Back to now') b.dataset.action = 'tt-back-to-now'; if (b.textContent === 'Fork from here') b.dataset.action = 'tt-fork'; });
       const body = el(doc, 'div', { className: 'tt-grid' });
-      pastLayer.replaceChildren(banner, body);
+      pastLayer.replaceChildren(banner, ...pastNotes(state.past?.at), body);
       if (state.opening) { body.append(el(doc, 'p', { className: 'tt-note', role: 'status' }, 'Opening this moment…')); return; }
       body.append(filesPanel(state), windowsPanel(state));
+    }
+
+    // What this view of the moment could not show, said plainly (Chronolog's LogMoment)
+    function pastNotes(at) {
+      if (!at) return [];
+      const notes = [];
+      if (at.final === false) notes.push(['provisional', 'This moment may still change: a change made earlier elsewhere can still arrive.']);
+      if (at.pending?.length) notes.push(['pending', `Some changes here were never run on this device, so ${at.pending.length === 1 ? 'one part shows' : 'those parts show'} how things were just before them.`]);
+      const then = at.withheld?.filter(w => w.access === 'then') ?? [];
+      const now = at.withheld?.filter(w => w.access !== 'then') ?? [];
+      if (then.length) notes.push(['withheld-then', `${then.length === 1 ? 'One private part is' : `${then.length} private parts are`} left out: you could not see ${then.length === 1 ? 'it' : 'them'} at that moment.`]);
+      if (now.length) notes.push(['withheld-now', `${now.length === 1 ? 'One private part is' : `${now.length} private parts are`} left out: you can no longer see ${now.length === 1 ? 'it' : 'them'}.`]);
+      return notes.map(([kind, text]) => el(doc, 'p', { className: 'tt-note', dataset: { ttMoment: kind } }, text));
     }
 
     // Files then: the drive at that moment, from one tree query; a file's preview reads 16 KiB
     function filesPanel(state) {
       if (!state.past) {
-        const why = state.pastError?.code === 'TIME_TRAVEL_UNAVAILABLE'
-          ? 'Files at this moment need a newer Chronolog. The windows show what each one kept of it.'
-          : state.pastError?.message ?? 'The files at this moment are not available.';
+        const why = PAST_REFUSED[state.pastError?.code] ?? state.pastError?.message ?? 'The files at this moment are not available.';
         return panel({ title: 'Files then', body: [el(doc, 'p', { className: 'tt-note', dataset: { ttFiles: 'unavailable' } }, why)], doc });
       }
       const source = pastSource(state);
@@ -536,6 +556,13 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
   }
 
   // ─────────────────────────────────────────────── forks
+  const FORK_AT_REFUSED = {
+    TIME_TRAVEL_UNAVAILABLE: 'Forking an earlier moment needs a newer Chronolog.',
+    BRANCH_AT_PENDING: 'A change at that moment was never run on this device, so it cannot be forked from there.',
+    TIME_TRAVEL_BEFORE_HISTORY: 'That moment is older than the history this device holds.',
+    TIME_TRAVEL_NO_ACCESS: 'That moment includes a private part you cannot see.',
+    TIME_TRAVEL_UNKNOWN_FACT: 'That moment is not in this computer\'s history.',
+  };
   async function makeFork({ at = null, label = null } = {}) {
     try {
       const entry = await shelf.make({ at, label: label ?? `Fork ${stamp(Date.now())}` });
@@ -545,7 +572,7 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
         { tone: 'ok', ...(separate ? { action: separate } : {}) });
       return entry;
     } catch (error) {
-      toast(error.code === 'TIME_TRAVEL_UNAVAILABLE' ? 'Forking an earlier moment needs a newer Chronolog.' : 'Could not fork: ' + error.message, { tone: 'danger' });
+      toast(FORK_AT_REFUSED[error.code] ?? 'Could not fork: ' + error.message, { tone: 'danger' });
       return null;
     }
   }
@@ -672,7 +699,12 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
         await deps.openFile?.(path);
         return { status: 'ok' };
       },
-      ...(deps.openCell ? { cell: cell => deps.openCell(link.window, cell) } : {}),
+      // A cell opens in its window's app in the present (the page's openCell)
+      ...(deps.openCell ? { cell: cell => {
+        if (forkLinked) return { status: 'unsupported', message: 'Cells open in the computer now, not in a fork. The fork\'s files are shown.' };
+        if (timeline?.state.mode === 'past') return { status: 'not-yet', message: 'The cell opens in the present. Go back to now to see it.' };
+        return deps.openCell(link.window, cell);
+      } } : {}),
     });
     syncAddress();
     const notice = deepLinkNotice(resolution);

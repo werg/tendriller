@@ -54,7 +54,8 @@ export function sharedGui({
       throw error;
     }
   }
-  function mount(body, win, status, setFork = () => {}, { visible = true, demand = null } = {}) {
+  function mount(body, win, status, setFork = () => {}, { visible = true, demand = null, link = null } = {}) {
+    let wantCell = null; // a cell link that came before the app mounted
     const lifetime=new AbortController();
     let simulation,
       advancing = false,
@@ -310,7 +311,7 @@ export function sharedGui({
         );
       controller = mountLocalApp(
         body,
-        { app, saves, branch, refresh() {}, fork, setFork, shared: true, canWrite, recovery:() => recovery, demand,
+        { app, saves, branch, refresh() {}, fork, setFork, shared: true, canWrite, recovery:() => recovery, demand, link,
           tour: !head && opening?.tour, seed: !head && opening?.seed,
           // White and Black in a turn-based window (Chess): told to the app, claimed by setSeat
           ...(latest.seats && !latest.sim && {
@@ -321,6 +322,7 @@ export function sharedGui({
           kernel: app.kernel && kernelFor ? kernelFor(latest, 'shared') : undefined },
         () => focus(latest)
       );
+      if (wantCell) { const want = wantCell; wantCell = null; void controller.reveal(want.cell).then(want.resolve); }
       if (error) {
         status({ phase:recovery.phase, text:'Edit kept in Apps → Resume' });
         error = null;
@@ -411,6 +413,13 @@ export function sharedGui({
         else if (visible) sync();
       },
       machinePoint: () => controller?.machinePoint(),
+      // A cell link: the app as it is mounted now (a restore remounts it), or false
+      reveal(cell) {
+        if (controller?.reveal) return controller.reveal(cell);
+        if (closed) return Promise.resolve(false);
+        wantCell?.resolve(false);
+        return new Promise(resolve => { wantCell = { cell, resolve }; });
+      },
       flush: () => controller?.flush?.() || Promise.resolve(),
       destroy() {
         lifetime.abort();

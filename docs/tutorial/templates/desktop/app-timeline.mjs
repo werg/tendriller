@@ -15,6 +15,8 @@ export function mountLocalApp(body, win, focus) {
   let current = null, candidate = null, selected = branch.entries.length - 1;
   let busy = false, disposed = false, waiting = false, unsaved = false;
   let ready = false, manual = false, warning = '', advice = '', timeout, version = 0, interacted = false;
+  // A cell link that arrived before the app was ready: revealed in the first frame that is
+  let wantCell = null;
   const panel = document.createElement('div');
   panel.className = 'local-surface';
   panel.innerHTML = `
@@ -206,6 +208,8 @@ export function mountLocalApp(body, win, focus) {
         if (disposed || view !== current) throw Error('This window changed.');
         return win.takeSeat(slot, join);
       } : undefined,
+      // The app asks for a link to one of its cells: the Desktop copies one (win.link)
+      link: cell => { if (!disposed && view === current) win.link?.(cell); },
       // Only the live frame runs kernel requests; replay and check frames have none.
       kernel: win.kernel ? (request, options) => {
         if (disposed || (view !== current && view !== candidate)) throw Error('This window changed.');
@@ -258,6 +262,7 @@ export function mountLocalApp(body, win, focus) {
           render();
           onReady?.();
           onReady = null;
+          if (wantCell) { const want = wantCell; wantCell = null; void view.reveal(want.cell).then(want.resolve); }
           if (!resuming && !manual) void capture();
           if (resuming && !playing && record.id === branch.id && !checking) {
             // Checkpoint-first: a restored window shows the points their authors signed. Running
@@ -559,6 +564,13 @@ export function mountLocalApp(body, win, focus) {
         if (!disposed) render();
       }
     },
+    /** Scroll the app to `cell` and mark it (a cell link): resolves whether the app found it. */
+    reveal(cell) {
+      if (disposed) return Promise.resolve(false);
+      if (current && ready && !candidate) return current.reveal(cell);
+      wantCell?.resolve(false);
+      return new Promise(resolve => { wantCell = { cell, resolve }; });
+    },
     async flush() {
       if (!win.shared || !win.canWrite()) return;
       if (!busy && !manual && ready && !candidate && !playing && unsaved) await capture();
@@ -566,6 +578,8 @@ export function mountLocalApp(body, win, focus) {
     },
     destroy() {
       disposed = true;
+      wantCell?.resolve(false);
+      wantCell = null;
       for (const cancel of validations) cancel();
       sequence++;
       abortOpen?.();

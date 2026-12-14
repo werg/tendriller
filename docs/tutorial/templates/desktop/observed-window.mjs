@@ -110,6 +110,8 @@ export function mountObservedWindow(body, win, { open, live, isPart, who = short
     fit() { app?.fit?.(); },
     focus(...args) { return app?.focus?.(...args); },
     openPath(...args) { return app?.openPath?.(...args); },
+    // A cell link reaches the app once it is open (`start`); a picture has no cells
+    reveal(cell) { return app?.reveal?.(cell) ?? Promise.resolve(false); },
     machinePoint() { return app?.machinePoint?.(); },
     flush(...args) { return app?.flush?.(...args) ?? Promise.resolve(); },
     destroy() { stopPicture(); app?.destroy?.(); pad.remove(); },
