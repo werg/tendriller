@@ -123,7 +123,7 @@ describe('Log Service HTTP Wire Fuzzing, Concurrency & Persistent Cold-Wake Chao
       creator: owner,
       domains: [
         { domain: 'feed', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['feed'] },
-        { domain: 'team', privacy: { content: { group } }, isDefaultDomain: true, topics: ['notes'] },
+        { domain: 'team', privacy: { content: { group }, authorTime: 'sealed', author: 'pseudonym' }, isDefaultDomain: true, topics: ['notes'] },
       ],
       initialGroups: [groupEpoch(group, key1, 1, [aliceP1.publicKey, bobP1.publicKey])],
     });
@@ -163,8 +163,7 @@ describe('Log Service HTTP Wire Fuzzing, Concurrency & Persistent Cold-Wake Chao
           { domain: 'feed', topic: 'feed', programHash: notes.hash, initialState: [] },
           { domain: 'team', topic: 'notes', programHash: notes.hash, initialState: [] },
         ],
-        hideMetadata: true,
-      });
+        });
 
     const aliceS = makeSession(alice);
     const bobS = makeSession(bob);

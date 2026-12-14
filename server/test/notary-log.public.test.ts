@@ -15,7 +15,7 @@ import {
   signHostRequest,
   notaryPolicy,
 } from '@chronolog/peer-session/log-service';
-import { createAuthorityFact, signLogSignalFrame } from '@chronolog/peer-session';
+import { createAuthorityFact, deviceSubjectOf, signLogSignalFrame } from '@chronolog/peer-session';
 import { anchorDutyDue, runPageAnchorDuty } from '../src/log-service';
 import { computeCasHash, encodeCasNode } from '@chronolog/peer-session/kernel';
 import { route } from '../src/router';
@@ -74,7 +74,7 @@ it('serves complete signed log RPCs without obtaining a page DO stub', async () 
           logId,
           author: owner,
           authorTimeMs: Date.now(),
-          assertions: [{ relation: 'open_roles', roles: ['reader'] }],
+          assertions: [{ relation: 'grant', subject: '@anyone', role: 'reader', target: 'page' }],
         }),
       )
     ).ok,
@@ -215,7 +215,7 @@ it('pushes one post-commit notice only to the live room, with no SQLite log writ
             logId,
             author: owner,
             authorTimeMs: Date.now(),
-            assertions: [{ relation: 'open_roles', roles: ['reader'] }],
+            assertions: [{ relation: 'grant', subject: '@anyone', role: 'reader', target: 'page' }],
           }),
         )
       ).ok,
@@ -236,10 +236,9 @@ it('preserves authenticated read nonces and shares durable guest budgets across 
     creator: owner,
     domains: [{ domain: 'feed', topics: ['feed'], privacy: { content: 'public' }, isDefaultDomain: true }],
     initialAuthority: [
-      {
-        relation: 'guest_writes',
-        guestWrites: { who: 'anyone', topics: null, limits: { windowMs: 3600_000, perKey: 2, perLog: 10, perAccount: 2 } },
-      },
+      // Anyone writes in the feed as a guest, within these limits
+      { relation: 'grant', subject: '@anyone', role: 'writer', target: 'domain:feed' },
+      { relation: 'guest_limits', limits: { windowMs: 3600_000, perKey: 2, perLog: 10, perAccount: 2 } },
     ],
   });
   const proof = signHostRequest({
@@ -315,7 +314,7 @@ it('relays a signed signal frame through the page object to its listeners, once'
   const host = connectLogService(`${h.page_url}_tendril/log`, { fetch: req, signals: false });
   const { logId } = await createLog(host, {
     creator: owner,
-    initialAuthority: [{ relation: 'admit', principalHex: member.publicKeyHex, role: 'reader' }],
+    initialAuthority: [{ relation: 'admit', principalHex: member.publicKeyHex }, { relation: 'grant', subject: deviceSubjectOf(member.publicKeyHex), role: 'reader', target: 'page' }],
   });
   const answer = await req(`${h.page_url}_tendril/log/signals`, {
     headers: { Upgrade: 'websocket', 'Sec-WebSocket-Protocol': LOG_SIGNAL_PROTOCOL },
@@ -365,7 +364,7 @@ it('refuses a member removed through the Worker at once, with no notice to the p
   const { logId } = await createLog(host, {
     creator: owner,
     domains: [{ domain: 'feed', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['feed'] }],
-    initialAuthority: [{ relation: 'admit', principalHex: member.publicKeyHex, role: 'writer' }],
+    initialAuthority: [{ relation: 'admit', principalHex: member.publicKeyHex }, { relation: 'grant', subject: deviceSubjectOf(member.publicKeyHex), role: 'writer', target: 'page' }],
   });
   const frame = (seq: number) => {
     const issuedAtMs = Date.now();
@@ -416,7 +415,7 @@ it('keeps a write dated too far ahead queued with a retry time instead of storin
   const ahead = Date.now() + 10 * 60_000;
   const result = await host.submitAuthorityFact(
     logId,
-    createAuthorityFact({ logId, author: owner, authorTimeMs: ahead, assertions: [{ relation: 'open_roles', roles: ['reader'] }] }),
+    createAuthorityFact({ logId, author: owner, authorTimeMs: ahead, assertions: [{ relation: 'grant', subject: '@anyone', role: 'reader', target: 'page' }] }),
   );
   expect(result).toMatchObject({ ok: false, code: 'FACT_FROM_FUTURE' });
   expect((result as { retryAtMs?: number }).retryAtMs).toBeGreaterThan(Date.now());
@@ -436,7 +435,7 @@ it('anchors a page log by default as its only signer, debounced on the page obje
   // The genesis fixes it from now on
   expect((await finality({ finality: 'owners' })).status).toBe(409);
   expect(await (await finality()).json()).toEqual({ finality: 'host', fixed: true });
-  const fact = createAuthorityFact({ logId, author: owner, authorTimeMs: Date.now(), assertions: [{ relation: 'open_roles', roles: ['reader'] }] });
+  const fact = createAuthorityFact({ logId, author: owner, authorTimeMs: Date.now(), assertions: [{ relation: 'grant', subject: '@anyone', role: 'reader', target: 'page' }] });
   expect((await host.submitAuthorityFact(logId, fact)).ok).toBe(true);
   // A write made the duty due on the page object; its alarm (or this run) signs a statement covering it
   await vi.waitFor(async () => expect(await inDO(h.id, (t) => anchorDutyDue(t))).not.toBeNull());
@@ -465,7 +464,7 @@ it('signs the closing statement once the window behind the last write passes, th
   const slackMs = 1_500;
   const { logId } = await createLog(host, { creator: owner, domains, finality: notaryPolicy(anchorKeyHex, { intervalMs: 200, slackMs }) });
   const writtenAt = Date.now();
-  const fact = createAuthorityFact({ logId, author: owner, authorTimeMs: writtenAt, assertions: [{ relation: 'open_roles', roles: ['reader'] }] });
+  const fact = createAuthorityFact({ logId, author: owner, authorTimeMs: writtenAt, assertions: [{ relation: 'grant', subject: '@anyone', role: 'reader', target: 'page' }] });
   expect((await host.submitAuthorityFact(logId, fact)).ok).toBe(true);
   const last = (await host.pullAfter(logId, 'authority', '')).entries.at(-1)!.factId;
   const statements = async () => (await host.anchorsAfter(logId, 'authority', '')).anchors;
@@ -495,7 +494,7 @@ it('signs nothing for a page log its owners anchor, and refuses to be named its 
   expect(put.status).toBe(200);
   await expect(createLog(host, { creator: owner, finality: notaryPolicy(anchorKeyHex) })).rejects.toThrow(/keeps its host out/u);
   const { logId } = await createLog(host, { creator: owner });
-  const fact = createAuthorityFact({ logId, author: owner, authorTimeMs: Date.now(), assertions: [{ relation: 'open_roles', roles: ['reader'] }] });
+  const fact = createAuthorityFact({ logId, author: owner, authorTimeMs: Date.now(), assertions: [{ relation: 'grant', subject: '@anyone', role: 'reader', target: 'page' }] });
   expect((await host.submitAuthorityFact(logId, fact)).ok).toBe(true);
   expect(await inDO(h.id, (t) => anchorDutyDue(t))).toBeNull();
   expect((await host.anchorsAfter(logId, 'authority', '')).anchors).toEqual([]);

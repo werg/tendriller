@@ -224,7 +224,7 @@ async function publisher(h: Handle) {
     sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }) });
   const openRead = async () => {
     const result = await host.submitAuthorityFact(genesis.logId, createAuthorityFact({
-      logId: genesis.logId, author: owner, authorTimeMs: Date.now(), assertions: [{ relation: 'open_roles', roles: ['reader'] }],
+      logId: genesis.logId, author: owner, authorTimeMs: Date.now(), assertions: [{ relation: 'grant', subject: '@anyone', role: 'reader', target: 'page' }],
     }));
     expect(result).toMatchObject({ ok: true });
   };

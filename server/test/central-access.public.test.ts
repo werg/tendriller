@@ -41,9 +41,8 @@ async function privatePage(h: Handle, settlement?: (page: { anchorKeyHex: string
   const genesis = await createLog(client(h), {
     creator: owner,
     domains: [{ domain: 'page', privacy: { content: { group } }, isDefaultDomain: true, topics: ['notes'] }],
-    admissionPreset: 'attestedAdmission',
     trustedIssuers: [page.issuerPublicKeyHex],
-    defaultSelfAdmitRole: 'writer',
+    grants: [{ subject: '@signed-in', role: 'writer', target: 'page' }],
     initialGroups: [groupEpoch(group, key)],
     ...(settlement ? { settlement: settlement(page) } : {}),
   });
@@ -140,14 +139,14 @@ describe('central access (the host as a key courier on a private page log)', () 
     try {
       const offer = (await getJson(h, 'page')).body.centralAccess as { keyring: string; wrapKey: string };
       await syncCentralAccess(app, offer);
-      await app.setOpenRoles(['reader']);
+      await app.setOpenRole('reader');
       await app.sync();
       await app.close();
       // A throwaway key, no account: joins as a reader and reads with nobody online. The page
       // object's alarm runs the host's anchoring duty; once the join is final the keyring seals the keys
       const visitor = await open(genesis, createLogIdentity(), h);
       devices.push(visitor);
-      await visitor.join({ openRole: 'reader' });
+      await visitor.join({ open: true });
       await visitor.sync();
       const keyed = await eventually(async () => {
         await inDO(h.id, t => deliverCentralKeys(t));

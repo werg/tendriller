@@ -162,7 +162,7 @@ describe('published branches from the page log', () => {
       await publish('main', '<!doctype html><title>Main</title><body>Main View</body>');
       await publish('core', '<!doctype html><title>Core</title><body>Core Team</body>');
       // Signed-in devices join as readers; the host attests each device's verified organization groups
-      await app.setOpenRoles(['reader']);
+      await app.setOpenRole('reader');
       const now = Date.now();
       /** A signed-in guest whose device joined the log, holding `groups` verified when it joined. */
       const joined = async (email: string, groups: string[]) => {
@@ -185,7 +185,7 @@ describe('published branches from the page log', () => {
       const nora = await joined('nora@other.test', ['google-domain:other.com']);
       const ada = await joined('ada@other.test', []);
       await app.sync();
-      await settle([{ relation: 'account_role', accountId: ada.account, role: 'admin' }]);
+      await settle([{ relation: 'grant', subject: `acct:${ada.account}`, role: 'admin', target: 'page' }]);
       await app.setBranchPolicy('core', { kind: 'shared', read: { mode: 'restricted', groups: ['google-domain:acme.com'] } });
 
       // A member of the group reads the branch; another group's member is refused; an administrator reads every branch
