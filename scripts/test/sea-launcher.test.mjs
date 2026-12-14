@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
-import { chmodSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { tmpdir } from 'node:os'
+import { tempDirSync } from './helpers/temp-dir.mjs'
 import { join } from 'node:path'
 import test from 'node:test'
 
@@ -10,8 +10,8 @@ const { esbuildServiceScript, privateDirectory, ensurePrivateDirectory } = requi
 
 const posix = typeof process.getuid === 'function'
 
-test('the SEA cache is used only when it is a real directory no other user can write', { skip: !posix }, () => {
-  const base = mkdtempSync(join(tmpdir(), 'sea-launcher-'))
+test('the SEA cache is used only when it is a real directory no other user can write', { skip: !posix }, t => {
+  const base = tempDirSync(t, 'sea-launcher-')
   const own = join(base, 'own')
   assert.equal(ensurePrivateDirectory(own), true)
   const shared = join(base, 'shared')
@@ -26,12 +26,12 @@ test('the SEA cache is used only when it is a real directory no other user can w
   assert.equal(privateDirectory(join(base, 'missing')), false)
 })
 
-test('only the hydrated runtime\'s own esbuild-wasm service script runs in-process', () => {
-  const runtime = mkdtempSync(join(tmpdir(), 'sea-runtime-'))
+test('only the hydrated runtime\'s own esbuild-wasm service script runs in-process', t => {
+  const runtime = tempDirSync(t, 'sea-runtime-')
   const bin = join(runtime, 'node_modules', 'esbuild-wasm', 'bin')
   mkdirSync(bin, { recursive: true })
   writeFileSync(join(bin, 'esbuild'), '')
-  const elsewhere = join(mkdtempSync(join(tmpdir(), 'sea-elsewhere-')), 'esbuild-wasm', 'bin')
+  const elsewhere = join(tempDirSync(t, 'sea-elsewhere-'), 'esbuild-wasm', 'bin')
   mkdirSync(elsewhere, { recursive: true })
   writeFileSync(join(elsewhere, 'esbuild'), '')
   const env = { TENDRIL_SEA_RUNTIME_DIR: runtime }

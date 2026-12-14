@@ -331,3 +331,15 @@ The Worker, readiness check, page origins and claim redirects use that same port
 Do not reuse or stop another session's fixture to make a test pass. Full Chrome
 installability tests keep their temporary data inside the selected scratch directory;
 on Linux a short directory-descriptor alias avoids Unix socket path limits.
+
+## Temporary directories
+
+A test removes every temporary directory it makes, however it ends: make them with
+`tempDir(t, prefix)` or `tempDirSync(t, prefix)` from `scripts/test/helpers/temp-dir.mjs`,
+which register their removal with the test. A script that keeps a directory for its whole run
+(`scripts/e2e-server.mjs`, the first-app and chaos harnesses) uses `ownedTempDir(prefix)` from
+`scripts/lib/owned-temp-dir.mjs`: it goes on exit, on an uncaught error and on SIGINT, SIGTERM or
+SIGHUP, and the next run sweeps what a process killed outright left. The node test suites run
+through `scripts/private-tmp.mjs`, which gives the run its own `TMPDIR` and fails it on anything
+left there, naming each entry. Test workspaces copy the starter's templates without the desktop's
+content packs (`tools/cli/test/support/starter-templates.mjs`): they are about 60 MB.
