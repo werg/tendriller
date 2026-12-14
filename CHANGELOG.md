@@ -9,6 +9,11 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
 
 ## Unreleased
 
+- **A branch restricted to an organization group opens for that group's members.** The host's
+  member records named only each device's account, so a branch read rule by group (`read.groups`,
+  `tendril ... --read-groups`) let nobody but administrators in. A member's record now carries the
+  organization groups its join attestation named, and a device removed from the log carries none.
+
 - **A public copy of a private page opens for anyone.** A copy listed as a public fork had no app
   ("Encrypted publication needs a private page") and its host sent signed-out visitors to the
   sign-in page. Its owner now publishes the app as public content in the copy's own public domain,
