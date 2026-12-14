@@ -24,7 +24,7 @@ const ALL = ['cold', 'warm', 'converge', 'fresh-large', 'large', 'navigation', '
 const DEFAULT_SCENARIOS = ALL.filter(name => name !== 'large');
 const LARGE_FLAGS = LARGE_FLAG_NAMES.map(name => largeFlagName(name, 'large-'));
 // Report rows of the large-page load scenarios.
-const LARGE_LOADS = ['large', 'large-warm', 'large-phone', 'large-phone-warm'];
+const LARGE_LOADS = ['large', 'large-warm', 'large-catchup', 'large-phone', 'large-phone-warm'];
 const LARGE_KEYS = ['historyCurrent', 'backgroundMs', 'backgroundSpanMs', 'backgroundBytes', 'backgroundRequests', 'releaseSaved', 'documentFromServiceWorker'];
 const USAGE = `Usage: npm run bench -- [options]
   --runs N            repetitions per load scenario (default 5)
@@ -52,6 +52,8 @@ const USAGE = `Usage: npm run bench -- [options]
   --large-ops N, --large-notes N, --large-deletes N, --large-records N, --large-state-bytes N, --large-seed N
                       the large page's fixture (scripts/bench/large-page.mjs; defaults 5000 ops,
                       ~5 MiB of notes of at most 2,000 characters)
+  --large-gap N       catch-up: after the first desktop warm reopen the owner writes N notes, then the
+                      device reopens (scenario large-catchup; default 0, off)
   --large-phone-cpu N CPU slowdown of the phone variant (default 4; viewport 390x844)
   --skip-cold-object  skip the large page's cold page-object visit (restarts the local host)
   --headed            show the browser
@@ -59,7 +61,7 @@ const USAGE = `Usage: npm run bench -- [options]
 const { values } = parseArgs({ options: {
   runs: { type: 'string', default: '5' }, ops: { type: 'string', default: '10' }, scenarios: { type: 'string', default: DEFAULT_SCENARIOS.join(',') },
   ...Object.fromEntries(LARGE_FLAGS.map(name => [name, { type: 'string' }])),
-  'large-runs': { type: 'string' }, 'large-phone-cpu': { type: 'string', default: '4' }, 'skip-cold-object': { type: 'boolean' },
+  'large-runs': { type: 'string' }, 'large-gap': { type: 'string', default: '0' }, 'large-phone-cpu': { type: 'string', default: '4' }, 'skip-cold-object': { type: 'boolean' },
   items: { type: 'string', default: '200' }, 'small-items': { type: 'string', default: '10' }, shape: { type: 'string', default: 'plain' },
   throttle: { type: 'boolean' }, cpu: { type: 'string' }, latency: { type: 'string' },
   port: { type: 'string', default: '8795' }, root: { type: 'string' }, out: { type: 'string' }, headed: { type: 'boolean' }, keep: { type: 'boolean' }, 'cpu-profile': { type: 'boolean' }, h1: { type: 'boolean' }, frames: { type: 'boolean' }, 'rate-limit': { type: 'string', default: '100000' },
@@ -68,7 +70,7 @@ const { values } = parseArgs({ options: {
 if (values.help) { console.log(USAGE); process.exit(0); }
 const int = (name, min = 1) => { const value = Number(values[name]); if (!Number.isSafeInteger(value) || value < min) throw Error(`--${name} must be an integer >= ${min}`); return value; };
 const runs = int('runs'), ops = int('ops'), items = int('items'), smallItems = int('small-items'), port = int('port', 1024);
-const largeRuns = values['large-runs'] === undefined ? runs : int('large-runs'), largePhoneCpu = int('large-phone-cpu');
+const largeRuns = values['large-runs'] === undefined ? runs : int('large-runs'), largePhoneCpu = int('large-phone-cpu'), largeGap = int('large-gap', 0);
 const scenarios = values.scenarios.split(',').map(value => value.trim()).filter(Boolean);
 for (const scenario of scenarios) if (!ALL.includes(scenario)) throw Error(`Unknown scenario ${scenario}. ${USAGE}`);
 // Validated now, so a bad --large-* flag fails before the world is set up.
@@ -230,13 +232,13 @@ setInterval(() => {
     if (timedOut.length) throw Error(`${name}: ${timedOut.length} load(s) timed out: ${timedOut[0].timedOut}`);
     log(`bench: ${name}: dataRendered median ${summary.dataRendered?.median} ms p90 ${summary.dataRendered?.p90} ms`);
   };
-  const coldLoad = async (slug, expected, label, { viewport, cpu = throttle.cpu, initScript, timeoutMs } = {}) => {
+  const coldLoad = async (slug, expected, label, { viewport, cpu = throttle.cpu, initScript, timeoutMs, profileUntil } = {}) => {
     const fresh = await profile({ label, expected, ...(viewport ? { viewport } : {}) });
     if (initScript) await fresh.context.addInitScript(initScript);
     const page = await fresh.context.newPage();
     await throttlePage(page, { cpu });
     const load = await measureLoad({ profile: fresh, page, url: world.pages[slug].page_url, hostLog, ...(timeoutMs ? { timeoutMs } : {}),
-      ...(profileDir && !profiled.has(slug) ? { cpuProfile: join(profileDir, `${label}`) } : {}) });
+      ...(profileDir && !profiled.has(slug) ? { cpuProfile: join(profileDir, `${label}`), ...(profileUntil ? { profileUntil } : {}) } : {}) });
     profiled.add(slug);
     load.errors = fresh.errors;
     // The admitting owner tab's timeline during this load, rebased onto the new device's clock
@@ -385,10 +387,10 @@ setInterval(() => {
     const desktop = { width: 1280, height: 900 }, phone = { width: 390, height: 844 };
     let keep = null;
     for (const [name, viewport, cpu] of [['large', desktop, throttle.cpu], ['large-phone', phone, largePhoneCpu]]) {
-      const loads = [], reopens = [];
+      const loads = [], reopens = [], catchups = [];
       for (let index = 0; index < largeRuns; index++) {
         log(`bench: ${name} cold first visit ${index + 1}/${largeRuns} (cpu ${cpu}x)`);
-        const { fresh, page, load } = await coldLoad('bulk', plan.expectedNotes, `${name}-${index}`, { viewport, cpu, initScript: watchHistory, timeoutMs });
+        const { fresh, page, load } = await coldLoad('bulk', plan.expectedNotes, `${name}-${index}`, { viewport, cpu, initScript: watchHistory, timeoutMs, profileUntil: 'historyCurrent' });
         load.errors = fresh.errors;
         loads.push(await settle(page, load, fresh));
         const saved = await releaseSaved(page);
@@ -398,15 +400,43 @@ setInterval(() => {
         const reopen = await fresh.context.newPage();
         await throttlePage(reopen, { cpu });
         log(`bench: ${name} warm reopen ${index + 1}/${largeRuns}`);
-        const warmLoad = await measureLoad({ profile: fresh, page: reopen, url, hostLog, timeoutMs });
+        const warmLoad = await measureLoad({ profile: fresh, page: reopen, url, hostLog, timeoutMs,
+          ...(profileDir && index === 0 ? { cpuProfile: join(profileDir, `${name}-warm`), profileUntil: 'historyCurrent' } : {}) });
         reopens.push(await settle(reopen, warmLoad, fresh));
         await reopen.close();
+        // Catch-up after a gap: the owner writes while this device is away, then it reopens.
+        if (name === 'large' && largeGap > 0 && index === 0) {
+          log(`bench: large catch-up: the owner writes ${largeGap} notes while the device is away`);
+          const gapStarted = Date.now();
+          for (let from = 0; from < largeGap; from += 16) {
+            const refused = await ownerTabs.bulk.evaluate(async ({ from, count }) => {
+              const backend = window.tendril.application.backend, pending = [];
+              for (let j = 0; j < count; j++) pending.push(await backend.submit({ operationId: crypto.randomUUID(), updates: [{ topic: 'notes',
+                input: { command: 'putNote', arguments: { noteId: `gap-${from + j}`, text: `gap note ${from + j} ${'lorem ipsum dolor '.repeat(12)}` } } }] }));
+              const done = await Promise.all(pending.map(operation => operation.materialized()));
+              return done.filter(item => item.outcome !== 'accepted').length;
+            }, { from, count: Math.min(16, largeGap - from) });
+            if (refused) throw Error(`large catch-up: ${refused} writes rejected`);
+          }
+          await ownerTabs.bulk.waitForFunction(() => { try { return window.tendril.application.backend.status?.pendingOperations === 0; } catch { return false; } },
+            null, { timeout: 180_000, polling: 250 }).catch(() => log('bench: large catch-up: the owner still holds writes'));
+          await sleep(5_000);
+          const back = await fresh.context.newPage();
+          await throttlePage(back, { cpu });
+          log(`bench: large catch-up reopen (${largeGap} new notes)`);
+          const gapLoad = await measureLoad({ profile: fresh, page: back, url, hostLog, timeoutMs,
+            ...(profileDir ? { cpuProfile: join(profileDir, 'large-catchup'), profileUntil: 'historyCurrent' } : {}) });
+          catchups.push(await settle(back, gapLoad, fresh));
+          await back.close();
+          result.setup.largeGap = { ops: largeGap, writeMs: Date.now() - gapStarted };
+        }
         // The last desktop profile (admitted, release saved) makes the cold page-object visit.
         if (name === 'large' && index === largeRuns - 1 && !values['skip-cold-object']) keep = fresh;
         else { await fresh.context.close(); profiles.splice(profiles.indexOf(fresh), 1); }
       }
       loadScenario(name, loads);
       loadScenario(`${name}-warm`, reopens);
+      if (catchups.length) loadScenario(`${name}-catchup`, catchups);
       await checkpoint();
     }
 
