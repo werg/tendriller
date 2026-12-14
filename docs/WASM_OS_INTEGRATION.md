@@ -23,7 +23,7 @@ Or add a declarative `"sandbox"` block to any custom page's `tendril.json` — `
     "os": "desktop",
     "drive": "vfs",
     "procTopic": "procs",
-    "packages": ["js", "py", "sqlite3", "rg", "fd", "jq", "tree-sitter", "wasm-tools", "tendril-build"],
+    "packages": ["js", "sqlite3", "rg", "fd", "jq", "tree-sitter", "wasm-tools", "tendril-build"],
     "apps": ["pi"]
   }
 }
@@ -61,7 +61,7 @@ await session.presence.set('activity', { phase: 'editing', path: '/shared/app/pa
 
 ## Interactive Wasm apps, UI widgets & Time-Travel
 
-`@chronolog/wasm-os-apps` ships the pre-instrumented Asyncify continuation app `pi` (plus `-i` interactive REPL support in `/pkg/js`, `/pkg/py`, and `/pkg/sqlite3`):
+`@chronolog/wasm-os-apps` ships the pre-instrumented Asyncify continuation app `pi` (plus `-i` interactive REPL support in `/pkg/js` and `/pkg/sqlite3`; Python is the image's CPython at `/pkg/python3`, run as `python`, `python3` or `py`, and `python`/`ipython` run as foreground jobs):
 
 | App | Kind | Browser widget | Highlights |
 | --- | --- | --- | --- |

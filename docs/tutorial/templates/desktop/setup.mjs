@@ -73,7 +73,6 @@ export const DESKTOP_SANDBOX = Object.freeze({
   ],
   tools: [
     { name: 'js', description: 'JavaScript (QuickJS)' },
-    { name: 'py', description: 'Python (RustPython)' },
     { name: 'jq', description: 'jaq JSON processor (wasm32-wasip1)' },
     { name: 'rg', description: 'ripgrep fast recursive search (wasm32-wasip1)' },
     { name: 'fd', description: 'fd fast file finder (wasm32-wasip1)' },

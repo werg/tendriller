@@ -211,7 +211,6 @@ export async function buildPublicArtifacts() {
     'chronolog-shell.wasm',
     'tendril-build.wasm',
     'js.wasm',
-    'py.wasm',
     'jq.wasm',
     'sqlite3.wasm',
     'rg.wasm',
