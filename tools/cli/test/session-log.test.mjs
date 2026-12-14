@@ -150,7 +150,7 @@ test('admission recovery-* names trusted contacts on the log, lists requests, an
   const contacts = [createLogIdentity(), createLogIdentity()];
   const setup = JSON.stringify({ guardians: contacts.map((c, i) => ({ publicKey: c.publicKeyHex, wrapKey: bytesToHex(c.wrapPublicKey), label: `contact ${i}` })), threshold: 2 });
   const set = await run('admission', ['recovery-setup', setup]);
-  assert.deepEqual([set.guardians.threshold, set.guardians.role, set.guardians.contacts.map(c => c.label)], [2, 'admin', ['contact 0', 'contact 1']]);
+  assert.deepEqual([set.guardians.threshold, set.guardians.contacts.map(c => c.label)], [2, ['contact 0', 'contact 1']]);
   assert.equal(app.guardians.threshold, 2);
   await assert.rejects(run('admission', ['recovery-setup', JSON.stringify({ guardians: [{ publicKey: 'ab', wrapKey: 'cd' }] })]), error => error.code === 'RECOVERY_GUARDIAN_INVALID');
   await assert.rejects(run('admission', ['recovery-approve']), /publicKey/u);

@@ -73,7 +73,6 @@ export const EXACT = Object.freeze({
   RECOVERY_KEYRING_MISMATCH: 'The contacts\' answers rebuild a different keyring than the log names: the contacts changed after they answered. Ask your trusted contacts again for the current request.',
   RECOVERY_GUARDIANS_REQUIRED: 'Choose at least one trusted contact who has accepted the invitation before turning on recovery with trusted contacts.',
   RECOVERY_THRESHOLD_INVALID: 'The number of contacts who must help is between one and the number of contacts chosen. Pick a value in that range (two of three is a good default).',
-  RECOVERY_ROLE_INVALID: 'A recovered device gets at most administrator, and at most the role of the device setting up the contacts. Choose administrator, writer or reader, from a device that holds it.',
   RECOVERY_SHARE_INVALID: 'A trusted contact\'s answer was not a valid share for this request. Ask that contact to approve again from their own Home.',
   RECOVERY_GUARDIAN_INVALID: 'Each trusted contact is named by its ML-DSA-65 key (publicKey, 3904 hex) and its ML-KEM-768 key (wrapKey, 2368 hex). Correct the contact list and set it again.',
   RECOVERY_GUARDIAN_DUPLICATE: 'The same trusted contact was listed twice. List each contact once and set them again.',
