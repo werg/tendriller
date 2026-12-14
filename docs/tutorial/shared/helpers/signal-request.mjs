@@ -40,9 +40,10 @@ function sleep(ms, signal) {
 
 export function whenConnected(session, peer, { signal } = {}) {
   signal?.throwIfAborted();
-  // The session reports a connected-peer COUNT. A count only permits an attempt;
-  // replies still authenticate the named peer and request identity below.
-  const source = session, routed = status => Number(status?.connectedPeers) > 0;
+  // Signals leave this device when it reaches the host (`online`) or has a direct link
+  // (`connectedPeers`). That only permits an attempt; replies still authenticate the named peer
+  // and request identity below.
+  const source = session, routed = status => status?.online === true || Number(status?.connectedPeers) > 0;
   if (routed(source.status)) return Promise.resolve();
   return new Promise((resolve, reject) => {
     let off, settled = false;
