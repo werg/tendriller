@@ -52,7 +52,7 @@ test('repeat public pulls can advance finality without a new notice', async () =
   const pull = base+'_tendril/log/pullAfter?a=wire&s=notice.1';
   const route = (url,now,method='GET') => pageRequestUrl(base,url,method,now);
   assert.equal(route(pull,1000),route(pull,1200),'peers in one wave share the response');
-  assert.notEqual(route(pull,1000),route(pull,6000),'a past watermark cannot mask the next settlement');
+  assert.notEqual(route(pull,1000),route(pull,6000),'an earlier pull cannot mask the next anchor');
   assert.equal(new URL(route(pull,6000)).searchParams.get('a'),'wire');
   for(const url of [pull.split('&')[0],pull.replace('room','elsewhere'),pull.replace('pullAfter','getContent')])
     assert.equal(route(url,6000),url);

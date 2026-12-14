@@ -1364,7 +1364,7 @@ async function checkGuiReconciliation(a,b) {
   await expect(win(b)).toBeVisible();
   await expect(shelf.locator('[data-resume]').filter({hasText:'recovered edit'})).toContainText('3 points');
   await merge.evaluate(button => button.click());
-  // A verified receipt follows the notary watermark, which itself lags by 5 s.
+  // A verified receipt follows the host's anchor statement, debounced to one per 5 s.
   await seen(a,'6 / 6');
   await expect(b.locator('#local-app-status')).toContainText('Recovered edit merged',{timeout:30000});
   for (const page of [a,b]) {
