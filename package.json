@@ -65,9 +65,9 @@
     "bump:chronolog": "node scripts/bump-chronolog.mjs"
   },
   "devDependencies": {
-    "@chronolog/authority": "file:test/artifacts/chronolog-authority-33017f98.tgz",
-    "@chronolog/pack": "file:test/artifacts/chronolog-pack-33017f98.tgz",
-    "@chronolog/peer-session": "file:test/artifacts/chronolog-peer-session-33017f98.tgz",
+    "@chronolog/authority": "file:test/artifacts/chronolog-authority-a20f857a.tgz",
+    "@chronolog/pack": "file:test/artifacts/chronolog-pack-a20f857a.tgz",
+    "@chronolog/peer-session": "file:test/artifacts/chronolog-peer-session-a20f857a.tgz",
     "@chronolog/wasm-os": "file:test/artifacts/chronolog-wasm-os-0.7.0.tgz",
     "@chronolog/wasm-os-apps": "file:test/artifacts/chronolog-wasm-os-apps-0.6.0.tgz",
     "@chronolog/wasm-os-tools": "file:test/artifacts/chronolog-wasm-os-tools-0.6.0.tgz",
