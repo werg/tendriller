@@ -1,6 +1,6 @@
 // Benchmark world: packed host + downloaded first-app workspace with published
 // notes pages, following the non-kit path of scripts/test-first-app.mjs
-// (explicit --session-archive/--authority-archive): the starter is downloaded
+// (explicit --session-archive): the starter is downloaded
 // from the isolated host itself, the public archives from dist/ are installed,
 // one workspace agent is registered, and every page is created, prepared
 // browser-first and published before any browser opens it.
@@ -21,7 +21,7 @@ const jsonFile = async path => JSON.parse(await readFile(path, 'utf8'));
 /** The Chronolog archives that match the repository's installed (engine-bundled) packages. */
 export async function selectChronologArchives(root) {
   const archives = {};
-  for (const [role, name] of [['session', 'peer-session'], ['authority', 'authority'], ['pack', 'pack']]) {
+  for (const [role, name] of [['session', 'peer-session'], ['pack', 'pack']]) {
     const proof = await jsonFile(join(root, 'node_modules/@chronolog', name, 'provenance.json'));
     const candidates = [join(root, 'test/artifacts', `chronolog-${name}-${proof.source.slice(0, 8)}.tgz`),
       join(root, 'dist', `chronolog-${name}-${proof.source}.tgz`)];
@@ -85,7 +85,7 @@ export async function prepareWorld({ root, directory, port, pages, log = console
     };
     const esbuild = [await pack('esbuild'), await pack(`@esbuild/${process.platform}-${process.arch}`)];
     await run('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', '--prefer-offline', ...cacheArgs,
-      archive('sdk'), archive('kit'), archive('tools'), chronolog.authority, chronolog.pack, chronolog.session, ...esbuild]);
+      archive('sdk'), archive('kit'), archive('tools'), chronolog.pack, chronolog.session, ...esbuild]);
 
     const preload = await writeLocalNetworkPreload(join(directory, 'local-network.mjs'));
     const cli = join(app, 'node_modules/@tendriller/tools/bin/tendril.mjs');

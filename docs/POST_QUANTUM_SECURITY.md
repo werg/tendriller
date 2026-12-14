@@ -23,7 +23,7 @@ and the key exchange that protects application data.
 | Hosted MCP key material, external OAuth token handoffs and tunnel frames | Chronolog ML-KEM-768 HPKE with an application-specific authenticated purpose and context | Same ML-KEM-768 sizes; ciphertext includes a 16-byte GCM tag |
 
 Chronolog owns application identity, signed records and HPKE. Tendriller consumes
-its public authority and session interfaces. Broadcasts use the same fixed
+its public session interfaces (`@chronolog/peer-session/signing` for signed records). Broadcasts use the same fixed
 FIPS context `chronolog/ML-DSA-65/v1`; their signed message is
 `tendriller.broadcast.v1`, a newline and the canonical broadcast payload.
 The browser broadcast verifier imports only the precisely pinned

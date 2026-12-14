@@ -24,7 +24,6 @@ on:
       - 'package.json'
       - 'package-lock.json'
       - 'test/artifacts/chronolog-peer-session-*.tgz'
-      - 'test/artifacts/chronolog-authority-*.tgz'
       - 'test/artifacts/chronolog-pack-*.tgz'
       - 'scripts/bootstrap/**'
       - 'scripts/tendriller-bootstrap.mjs'

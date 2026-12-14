@@ -14,26 +14,27 @@ function fixture(t) {
   };
   for (const name of ['scripts', 'server/src', 'runtime/src', 'contract', 'dist/sdk']) mkdirSync(join(root, name), { recursive: true });
   copyFileSync(resolve(import.meta.dirname, '../check-boundaries.mjs'), join(root, 'scripts/check-boundaries.mjs'));
-  write('server/src/log-service.ts', "import {evaluateAdmission} from '@chronolog/authority';\n");
+  write('server/src/host-attestation.ts', "import {signRecord} from '@chronolog/peer-session/signing';\n");
   write('session/home-link.mjs', "export { link } from './home-link-helper.mjs';\n");
   write('session/home-link-helper.mjs', "export { link } from '@chronolog/peer-session/browser';\n");
-  write('dist/engine/inputs.json', ['server/src/index.ts', 'node_modules/@chronolog/authority/index.mjs']);
+  write('dist/engine/inputs.json', ['server/src/index.ts', 'node_modules/@chronolog/peer-session/signing.mjs']);
   write('dist/engine/worker.mjs', 'export default {};\n');
   write('dist/sdk/client.mjs', 'export const client = true;\n');
   write('dist/runtime/inputs.json', ['runtime/src/kernel.ts']);
-  write('dist/tools-inputs.json', ['tools/cli/lib/session.mjs', 'node_modules/@chronolog/authority/index.mjs', 'node_modules/@chronolog/peer-session/browser.mjs']);
+  write('dist/tools-inputs.json', ['tools/cli/lib/session.mjs', 'node_modules/@chronolog/peer-session/signing.mjs', 'node_modules/@chronolog/peer-session/browser.mjs']);
   return { write, run: () => spawnSync(process.execPath, [join(root, 'scripts/check-boundaries.mjs')], { encoding: 'utf8' }),
     succeed: () => execFileSync(process.execPath, [join(root, 'scripts/check-boundaries.mjs')], { encoding: 'utf8' }) };
 }
 
-test('portable authority is allowed in declared host controls and tools consume public companions', t => {
+test('portable signing is allowed in declared host controls and tools consume public companions', t => {
   assert.match(fixture(t).succeed(), /boundaries passed/);
 });
 
 for (const [name, file, source] of [
   ['host cannot import an application session', 'server/src/log-service.ts', "import {bindApplicationSession} from '@chronolog/peer-session';"],
-  ['unrelated host files cannot import authority', 'server/src/unrelated.ts', "import {evaluateAdmission} from '@chronolog/authority';"],
-  ['browser runtime cannot import authority', 'runtime/src/kernel.ts', "import {evaluateAdmission} from '@chronolog/authority';"],
+  ['unrelated host files cannot import signing', 'server/src/unrelated.ts', "import {signRecord} from '@chronolog/peer-session/signing';"],
+  ['browser runtime cannot import signing', 'runtime/src/kernel.ts', "import {signRecord} from '@chronolog/peer-session/signing';"],
+  ['the retired authority package is not portable', 'server/src/host-attestation.ts', "import {signRecord} from '@chronolog/authority';"],
   ['retired ordering packages are not authority', 'server/src/log-service.ts', "import {select} from '@chronolog/peer-generation/control';"],
   ['host cannot import tools', 'server/src/log-service.ts', "import {pack} from '../../tools/pack.mjs';"],
 ]) test(name, t => {
@@ -67,7 +68,7 @@ test('contract codecs may use only their declared portable Chronolog entry point
 });
 
 test('the compiled host Worker cannot include participant-owner code', t => {
-  const f = fixture(t); f.write('dist/engine/inputs.json', ['server/src/index.ts', 'session/keyring.mjs', 'node_modules/@chronolog/authority/index.mjs']);
+  const f = fixture(t); f.write('dist/engine/inputs.json', ['server/src/index.ts', 'session/keyring.mjs', 'node_modules/@chronolog/peer-session/signing.mjs']);
   const result = f.run(); assert.notEqual(result.status, 0); assert.match(result.stderr, /Worker includes participant-owner code session\/keyring\.mjs/);
 });
 
@@ -75,8 +76,9 @@ for (const [name, path] of [
   ['host cannot bundle native engine', 'node_modules/@chronolog/peer-session/native.mjs'],
   ['host cannot bundle a source checkout', '../chronolog/packages/peer-session/src/session.ts'],
   ['host cannot bundle retired controls', 'node_modules/@chronolog/peer-generation/control.mjs'],
+  ['host cannot bundle the retired authority package', 'node_modules/@chronolog/authority/index.mjs'],
 ]) test(name, t => {
-  const f = fixture(t); f.write('dist/engine/inputs.json', ['node_modules/@chronolog/authority/index.mjs', path]);
+  const f = fixture(t); f.write('dist/engine/inputs.json', ['node_modules/@chronolog/peer-session/signing.mjs', path]);
   const result = f.run(); assert.notEqual(result.status, 0); assert.match(result.stderr, /Worker includes application\/tool dependency/);
 });
 

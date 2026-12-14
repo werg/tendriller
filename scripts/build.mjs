@@ -664,20 +664,21 @@ const noNodeDynamicImports = { name: 'no-node-dynamic-imports', setup(builder) {
 
 async function buildEngine() {
   mkdirSync(join(dist, "engine"), { recursive: true });
-  const authorityRoot = join(root, 'node_modules/@chronolog/authority');
-  const authoritySnapshot = () => {
-    const bytes = readFileSync(join(authorityRoot, 'provenance.json'));
+  // The engine binds the exact Chronolog session package its Worker is compiled from.
+  const sessionRoot = join(root, 'node_modules/@chronolog/peer-session');
+  const sessionSnapshot = () => {
+    const bytes = readFileSync(join(sessionRoot, 'provenance.json'));
     const proof = JSON.parse(bytes.toString('utf8'));
-    if (proof.profile !== 'chronolog-interpretation-v1' || proof.format !== 'chronolog-authority-package/v3')
-      throw new Error('Build requires the Chronolog authority package');
+    if (proof.profile !== 'chronolog-interpretation-v1' || proof.format !== 'chronolog-peer-session-package/v3')
+      throw new Error('Build requires the Chronolog session package');
     const files = Object.fromEntries(Object.entries(proof.sha256).map(([name, expected]) => {
-      const actual = sha256(readFileSync(join(authorityRoot, name)));
-      if (actual !== expected) throw new Error(`Authority package content changed: ${name}`);
+      const actual = sha256(readFileSync(join(sessionRoot, name)));
+      if (actual !== expected) throw new Error(`Session package content changed: ${name}`);
       return [name, actual];
     }));
     return { provenanceSha256: sha256(bytes), files };
   };
-  const authority = authoritySnapshot();
+  const session = sessionSnapshot();
   const wasmAssets = new Set();
   const wasmBundlePlugin = createWorkerdWasmPlugin({
     outDir: join(dist, 'engine'),
@@ -697,8 +698,8 @@ async function buildEngine() {
     metafile: true,
     logLevel: "warning",
   });
-  if (JSON.stringify(authoritySnapshot()) !== JSON.stringify(authority)) throw new Error('Authority package changed while building the Worker');
-  writeJson(join(dist, "engine/authority-inputs.json"), authority);
+  if (JSON.stringify(sessionSnapshot()) !== JSON.stringify(session)) throw new Error('Session package changed while building the Worker');
+  writeJson(join(dist, "engine/session-inputs.json"), session);
   writeJson(join(dist, "engine/wasm-assets.json"), [...wasmAssets].sort());
   writeJson(join(dist, "engine/inputs.json"), Object.keys(result.metafile.inputs).sort());
 }

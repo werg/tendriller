@@ -140,11 +140,11 @@ contains the review app (`review-app.mjs`, `review-domain.mjs`,
 the canonical public starter helpers copied byte-for-byte. For a source checkout,
 `installReviewFixtureSources` in `scripts/review/fixture.mjs` prepares the same
 enumerated files; do not invent a separate lifecycle, bootstrap or provisioning
-helper. Install the qualified public `@tendriller/core`, `@tendriller/tools`,
-`@chronolog/authority` and events-capable `@chronolog/peer-session` archives
-there, all four from the same release composition and never from a registry
-(`npm install --ignore-scripts SDK.tgz TOOLS.tgz AUTHORITY.tgz SESSION.tgz`), confirm
-`node_modules/@chronolog/*/provenance.json` names the composition's clean
+helper. Install the qualified public `@tendriller/core`, `@tendriller/tools`
+and events-capable `@chronolog/peer-session` archives there, all three from the
+same release composition and never from a registry
+(`npm install --ignore-scripts SDK.tgz TOOLS.tgz SESSION.tgz`), confirm
+`node_modules/@chronolog/peer-session/provenance.json` names the composition's clean
 checkpoint, then install `esbuild` for the one-time page build
 (`node review-app.mjs build` imports it). Then:
 

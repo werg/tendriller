@@ -45,11 +45,11 @@ async function fixture(t) {
     const value = Buffer.from(content); bytes.set(file, value);
     return { role, file, url: base + file, sha256: hash(value), size: value.length };
   };
-  const components = ['sdk', 'runtime', 'engine', 'tools', 'kit', 'authority', 'session', 'starter']
+  const components = ['sdk', 'runtime', 'engine', 'tools', 'kit', 'session', 'starter']
     .map(role => artifact(role, `${role}-${version}.tgz`));
   const body = { format: 'tendriller-release-composition-v1', version, contract: 3,
     core: { repository: 'werg/tendriller', source, sourceTree: tree, dirty: false }, runtime, profiles:FIRST_APP_PROFILES,
-    chronolog:Object.fromEntries(['authority','session'].map(role=>[role,{repository:'werg/chronolog',source:'d'.repeat(40),sourceTree:'e'.repeat(40),dirty:false}])),
+    chronolog:{session:{repository:'werg/chronolog',source:'d'.repeat(40),sourceTree:'e'.repeat(40),dirty:false}},
     components: components.map(({ role, file, sha256, size }) => ({ role, file, sha256, size })) };
   const composition = { ...body, id: hash(JSON.stringify(body)) };
   const kit = packTarGz([{ path: 'package.json', bytes: json({ name: 'local-app', private: true }) },

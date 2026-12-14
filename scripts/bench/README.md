@@ -51,7 +51,7 @@ not comparable with a quiet run.
 1. **World setup** (`workspace.mjs`, ~20 s): untar the engine archive (a snapshot), start
    `startPackedHost` (`scripts/first-app-fixture.mjs`) with persistent temp storage,
    download `/downloads/tendriller-first-app.tgz` from that host, `npm install` the
-   dist SDK/tools archives plus the Chronolog session/authority archives that match
+   dist SDK/tools archives plus the Chronolog session/pack archives that match
    `node_modules/@chronolog/*` (from `test/artifacts/` or `dist/`), register one
    workspace agent, and create/`init --browser-first`/`deploy` two notes pages,
    `small` (10 notes) and `large` (200 notes). This is the same path as

@@ -17,13 +17,12 @@ function fixture() {
       type: file.endsWith('.tgz') ? 'application/gzip' : 'application/json' };
   };
   const components = ['sdk', 'runtime', 'engine', 'tools', 'kit'].map(role => artifact(role, `tendriller-${role}-${version}.tgz`));
-  components.push(artifact('authority', `chronolog-authority-${'d'.repeat(40)}.tgz`));
   components.push(artifact('session', `chronolog-peer-session-${'d'.repeat(40)}.tgz`));
   components.push(artifact('starter', `tendriller-starter-${version}.tgz`));
   const body = { format: 'tendriller-release-composition-v1', version, contract: 3,
     core: { repository: 'werg/tendriller', source, sourceTree: tree, dirty: false }, runtime,
     profiles: FIRST_APP_PROFILES,
-    chronolog: Object.fromEntries(['authority', 'session'].map(role => [role, {repository:'werg/chronolog',source:'d'.repeat(40),sourceTree:'e'.repeat(40),dirty:false}])),
+    chronolog: { session: { repository: 'werg/chronolog', source: 'd'.repeat(40), sourceTree: 'e'.repeat(40), dirty: false } },
     components: components.map(({ role, file, sha256, size }) => ({ role, file, sha256, size })) };
   const composition = { ...body, id: hash(JSON.stringify(body)) };
   const firstApp = { file: `tendriller-first-app-${version}.tgz`, profile: 'universal', packages: FIRST_APP_PROFILES.events.packages, build_dependency: 'esbuild@0.28.2' };
@@ -53,20 +52,20 @@ function fixture() {
 test('the same exact published composition verifies the kit and every public component anonymously', async () => {
   const f = fixture(), result = await f.check();
   assert.equal(result.compositionId, f.expected.compositionId);
-  assert.equal(result.artifacts, 13);
-  assert.equal(f.calls.length, 14, 'Manifest plus every asset, with no fallback lookup.');
+  assert.equal(result.artifacts, 12);
+  assert.equal(f.calls.length, 13, 'Manifest plus every asset, with no fallback lookup.');
   for (const item of f.manifest.artifacts) assert(f.calls.some(call => call.url === item.url));
   assert(f.calls.every(call => call.url.startsWith(f.base + '/')));
 });
 
-test('current baseline rejects missing profiles, mismatched source trees and incomplete kit package selection', async () => {
+test('current baseline rejects missing profiles, a dirty session and incomplete kit package selection', async () => {
   for (const mutate of [
     f => { delete f.composition.profiles; },
-    f => { f.composition.chronolog.session.sourceTree = 'f'.repeat(40); },
-    f => { f.manifest.first_app.packages = ['sdk', 'tools', 'authority', 'session']; },
+    f => { f.composition.chronolog.session.dirty = true; },
+    f => { f.manifest.first_app.packages = ['sdk', 'tools', 'session']; },
     f => { f.manifest.first_app.profile = 'events'; },
     // The split kit with its own browser SQL session is not a release shape any more
-    f => { f.composition.profiles.sql = { session: 'session-sql-browser', packages: ['sdk', 'kit', 'tools', 'authority', 'session-sql-browser'] }; },
+    f => { f.composition.profiles.sql = { session: 'session-sql-browser', packages: ['sdk', 'kit', 'tools', 'session-sql-browser'] }; },
   ]) {
     const f = fixture();
     f.composition.profiles = structuredClone(f.composition.profiles);
@@ -90,7 +89,7 @@ test('missing or old public manifests stop before any fallback or asset acquisit
 });
 
 test('a published manifest with a missing kit or companion cannot pass', async t => {
-  for (const role of ['first-app', 'authority', 'session', 'sdk', 'tools']) await t.test(role, async () => {
+  for (const role of ['first-app', 'session', 'sdk', 'tools']) await t.test(role, async () => {
     const f = fixture(); f.bytes.delete(f.manifest.artifacts.find(item => item.role === role).file);
     await assert.rejects(f.check(), { code: 'release_unavailable' });
   });
@@ -278,11 +277,11 @@ test('a published release can require its single-file executables, downloads the
     f.saveManifest();
   };
   await assert.rejects(f.check({ requireSea: true }), { code: 'release_metadata_invalid' }, 'required executables are missing');
-  assert.equal((await f.check()).artifacts, 13, 'an older release without them still verifies when they are not required');
+  assert.equal((await f.check()).artifacts, 12, 'an older release without them still verifies when they are not required');
   addSea();
   const limits = { ...RELEASE_DOWNLOAD_LIMITS, totalBytes: 10 * 1024 * 1024 };   // the ordinary aggregate bound is far below the executables' bytes
   const result = await f.check({ requireSea: true, limits });
-  assert.equal(result.artifacts, 18);
+  assert.equal(result.artifacts, 17);
   f.manifest.artifacts = f.manifest.artifacts.filter(item => item.role !== seaRole('darwin-arm64')); f.saveManifest();
   await assert.rejects(f.check({ requireSea: true }), { code: 'release_metadata_invalid' }, 'a platform is missing');
 });

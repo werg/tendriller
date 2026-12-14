@@ -24,14 +24,13 @@ const root = resolve(import.meta.dirname, '..');
 const require = createRequire(import.meta.url);
 const execute = promisify(execFile);
 const { values } = parseArgs({ options: {
-  'session-archive': { type: 'string' }, 'authority-archive': { type: 'string' }, 'first-app-archive': { type: 'string' },
+  'session-archive': { type: 'string' }, 'first-app-archive': { type: 'string' },
   profile: { type: 'string' }, 'ux-second-pass': { type: 'boolean' }, diagnostic: { type: 'boolean' },
   'native-workspace':{type:'boolean'},'native-only':{type:'boolean'},'feedback-qualification':{type:'boolean'},'network-lab-profile':{type:'string'},
   report: { type: 'string' }, keep: { type: 'boolean' }, transport: { type: 'string', default: 'direct' },
 } });
-if (!values['session-archive'] && !values['first-app-archive']) throw Error('Use --first-app-archive FILE or explicit --session-archive FILE --authority-archive FILE. Select --profile events|sql for the app to qualify.');
+if (!values['session-archive'] && !values['first-app-archive']) throw Error('Use --first-app-archive FILE or explicit --session-archive FILE. Select --profile events|sql for the app to qualify.');
 if (values['session-archive'] && values['first-app-archive']) throw Error('Do not override the session in an immutable first-app kit');
-if (values['session-archive'] && !values['authority-archive']) throw Error('An explicitly selected session also needs its matching public --authority-archive');
 if (!['direct','relay'].includes(values.transport)) throw Error('Choose --transport direct or relay');
 const selectedKitProfile = values['first-app-archive'] ? JSON.parse((await execute('tar', ['-xOf', resolve(values['first-app-archive']), 'first-app-profile.json'], { maxBuffer: 16 * 1024 })).stdout) : null;
 if (selectedKitProfile && selectedKitProfile.profile !== 'universal') throw Error('The first-app kit must be the universal kit (first-app-profile.json profile universal)');
@@ -105,7 +104,6 @@ try {
   const toolsProof = await jsonFile(join(root, 'dist/tools-manifest.json'));
   const archives = Object.fromEntries(['sdk', 'kit', 'tools', 'engine', 'runtime'].map(name =>
     [name, join(root, 'dist', `tendriller-${name}-${version}.tgz`)]));
-  if (values['authority-archive']) archives.authority = resolve(values['authority-archive']);
   if (sessionArchive) archives[profileSpec.session] = sessionArchive;
   if (!values.diagnostic) assert.equal(proof.dirty, false, 'A release qualification requires clean core artifacts');
   for (const artifact of [...proof.artifacts, ...toolsProof.artifacts]) {
@@ -150,7 +148,7 @@ try {
     assert.equal(sha256(await readFile(join(engine, 'package', path))), hash, `Packed engine changed: ${path}`);
 
   // Decode only the actual canonical publication envelope in this private
-  // qualifier. Bundle the exact selected PUBLIC authority archive, not host or
+  // qualifier. Bundle the exact selected PUBLIC Chronolog session archive, not host or
   // kernel sources. The raw/dev proxy remains dependency-free and gate-inert.
   checkpoint('start isolated packed host');
   let existing;
@@ -200,13 +198,9 @@ try {
     report.composition = { id: composition.id, first_app_sha256: record.sha256 };
   } else await run('tar', ['-xzf', sourceArchive, '-C', app]);
   await run('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund',
-    '--cache', npmCache, archives.sdk, archives.kit, archives.tools, archives.authority, sessionArchive]);
+    '--cache', npmCache, archives.sdk, archives.kit, archives.tools, sessionArchive]);
   const sessionProof = await jsonFile(join(app, 'node_modules/@chronolog/peer-session/provenance.json'));
   if (!values.diagnostic) assert.equal(sessionProof.dirty, false, 'Use a clean, explicitly selected public Chronolog archive.');
-  const authorityProof = await jsonFile(join(app, 'node_modules/@chronolog/authority/provenance.json'));
-  if (!values.diagnostic) assert.equal(authorityProof.dirty, false, 'Use matching clean public authority artifacts');
-  assert.equal(authorityProof.source, sessionProof.source, 'Authority and session must share a source checkpoint');
-  assert.equal(authorityProof.sourceTree, sessionProof.sourceTree, 'Authority and session must share a source tree');
   report.chronolog = { source: sessionProof.source, dirty: sessionProof.dirty, sha256: sha256(await readFile(sessionArchive)) };
   report.profile = selectedProfile;
 

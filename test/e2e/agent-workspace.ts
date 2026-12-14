@@ -43,7 +43,7 @@ export async function createAgentWorkspace(prefix = 'tendriller-e2e-ws-'): Promi
   }
   const modules = join(app, 'node_modules');
   const closure = new Set<string>();
-  const pending = ['@chronolog/peer-session', '@chronolog/authority', '@chronolog/pack', 'ws', 'esbuild', `@esbuild/${process.platform}-${process.arch}`];
+  const pending = ['@chronolog/peer-session', '@chronolog/pack', 'ws', 'esbuild', `@esbuild/${process.platform}-${process.arch}`];
   for (let name; (name = pending.pop());) {
     if (closure.has(name)) continue;
     closure.add(name);

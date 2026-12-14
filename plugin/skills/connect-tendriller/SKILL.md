@@ -10,7 +10,7 @@ Start with `tendril_guide` (`topic: "start"`), then `topic: "build"`, `topic: "c
 
 For every interactive page you create, connect a real agent receive route for addressed requests and meaningful app-defined updates unless the person opts out or the app is clearly passive. **Identify your current agent harness, then find and read its setup guide before choosing a listener:** open `/agents` on the selected `serviceOrigin`, and follow `tendril_guide` (`topic: "conversation"`) or its same-origin `/docs/CONVERSATION_DELIVERY.md#qualify-the-host-during-setup`. If the harness is not listed, qualify the capabilities the current host actually exposes. Browser-first changes who creates the data, not whether the agent listens.
 
-Before downloading/installing, read the exact service origin's `/api/service`, `/.well-known/tendriller.json` and `/api/readiness`. Require same-origin `mode:"open"` and `creation.available:true`. Otherwise stop and report its next action. Use the immutable `firstApp.release` kit, matching SDK/tools/**authority**/session archives, source/tree/hash composition and exact lockfile—not private kernel imports or mixed same-version builds.
+Before downloading/installing, read the exact service origin's `/api/service`, `/.well-known/tendriller.json` and `/api/readiness`. Require same-origin `mode:"open"` and `creation.available:true`. Otherwise stop and report its next action. Use the immutable `firstApp.release` kit, matching SDK/kit/tools/session archives, source/tree/hash composition and exact lockfile—not private kernel imports or mixed same-version builds.
 
 ## Register the agent, create, initialize, publish, then admit the browser
 

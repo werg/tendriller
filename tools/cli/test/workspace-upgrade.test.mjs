@@ -27,7 +27,7 @@ async function makeFakeTarball(dir, filename, pkgJson, extraFiles = {}) {
   }
 }
 
-async function buildFakeKit(dir, { version = '0.3.0-rc.17', sourceCommit, runtimeId, marker, files = {}, manifest = false }) {
+async function buildFakeKit(dir, { version = '0.3.0-rc.17', sourceCommit, runtimeId, marker, files = {}, manifest = false, extra = [] }) {
   await mkdir(join(dir, 'packages'), { recursive: true });
   const sdk = await makeFakeTarball(join(dir, 'packages'), `tendriller-sdk-${version}.tgz`, {
     name: '@tendriller/core',
@@ -52,6 +52,7 @@ async function buildFakeKit(dir, { version = '0.3.0-rc.17', sourceCommit, runtim
     components: [
       { role: 'sdk', ...sdk },
       { role: 'tools', ...tools },
+      ...await Promise.all(extra.map(async ([role, file, pkgJson]) => ({ role, ...await makeFakeTarball(join(dir, 'packages'), file, pkgJson) }))),
     ],
   };
   const composition = { ...body, id: sha256(Buffer.from(JSON.stringify(body))) };
@@ -358,6 +359,30 @@ test('describeWorkspace flags composition_missing and upgradeWorkspace prunes st
   assert.equal(upgraded.upgraded, true);
   assert.equal(await exists(join(work, 'packages/chronolog-peer-session-55dc78de.tgz')), false, 'stale managed tarball pruned');
   assert.equal(await exists(join(work, 'packages/app-vendor.tgz')), true, 'custom vendor tarball preserved');
+});
+
+test('a package the new kit no longer ships leaves packages/ and the workspace dependencies', async t => {
+  const work = await mkdtemp(join(tmpdir(), 'ws-retired-'));
+  const kitOldDir = await mkdtemp(join(tmpdir(), 'kit-retired-old-'));
+  const kitNewDir = await mkdtemp(join(tmpdir(), 'kit-retired-new-'));
+  t.after(() => Promise.all([work, kitOldDir, kitNewDir].map(d => rm(d, { recursive: true, force: true }))));
+  const retired = 'chronolog-authority-1111111.tgz';
+  await buildFakeKit(kitOldDir, { sourceCommit: '5'.repeat(40), runtimeId: '5'.repeat(64), marker: 'old',
+    extra: [['authority', retired, { name: '@chronolog/authority', version: '0.0.0-g1111111' }]] });
+  await buildFakeKit(kitNewDir, { sourceCommit: '6'.repeat(40), runtimeId: '6'.repeat(64), marker: 'new' });
+  await upgradeWorkspace(work, { kit: kitOldDir });
+  assert.equal(await exists(join(work, 'packages', retired)), true);
+  // The release that shipped the archive also installed it as a dependency.
+  const pkgPath = join(work, 'package.json'), pkg = JSON.parse(await readFile(pkgPath, 'utf8'));
+  pkg.dependencies['@chronolog/authority'] = `file:packages/${retired}`;
+  await writeFile(pkgPath, JSON.stringify(pkg, null, 2) + '\n');
+
+  const upgraded = await upgradeWorkspace(work, { kit: kitNewDir });
+  assert.equal(upgraded.upgraded, true);
+  assert.equal(await exists(join(work, 'packages', retired)), false, 'the installed composition owned the retired archive');
+  assert.equal(JSON.parse(await readFile(pkgPath, 'utf8')).dependencies['@chronolog/authority'], undefined);
+  assert.equal(await exists(join(work, 'node_modules/@chronolog/authority')), false);
+  assert.match(await readFile(join(work, 'node_modules/@tendriller/tools/index.mjs'), 'utf8'), /new/);
 });
 
 test('upgradeWorkspace auto-fetches and SHA-256-verifies the host kit when --kit is omitted', async t => {

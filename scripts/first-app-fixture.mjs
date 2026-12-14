@@ -117,8 +117,8 @@ export function fixtureBrowserOptions({ certificatePin, port = DEFAULT_FIXTURE_P
  * are seeded. `restart()` disposes and reopens the same storage (same OAuth key).
  */
 export async function startPackedHost({ root, engine, directory, kit, port = DEFAULT_FIXTURE_PORT, seed = true,
-  // The isolated first-app qualifier supplies a bundle carrying the public authority publication
-  // decoder (same selected authority archive); the default proxy is dependency-free and gate-inert.
+  // Callers may supply their own proxy (the bench counts frames, chaos tracks sockets); the
+  // default proxy is dependency-free and gate-inert.
   proxyScript = FIRST_APP_WEBSOCKET_PROXY_WORKER,
   // Scopes the synthetic OAuth client may hold (chaos adds applications:read/write for hosted MCP).
   oauthScopes = ['tendrils:create', 'tendrils:list'] }) {

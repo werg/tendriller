@@ -69,7 +69,7 @@ export function reviewComposition(root, { source = sourceIdentity(root) } = {}) 
     assert(recorded && recorded.role === item.role && recorded.sha256 === item.sha256 && recorded.size === item.size, 'Component differs from release manifest');
     components.set(item.role, item);
   }
-  for (const role of ['sdk', 'runtime', 'engine', 'tools', 'kit', 'authority', 'session', 'starter']) assert(components.has(role), 'Missing composition role: ' + role);
+  for (const role of ['sdk', 'runtime', 'engine', 'tools', 'kit', 'session', 'starter']) assert(components.has(role), 'Missing composition role: ' + role);
   verifyFirstAppProfiles(composition, manifest);
   const sdk = components.get('sdk'), tools = components.get('tools'), session = components.get('session'), sessionSource = composition.chronolog?.session;
   assert.equal(sessionSource?.repository, 'werg/chronolog');
@@ -80,20 +80,13 @@ export function reviewComposition(root, { source = sourceIdentity(root) } = {}) 
   const pinnedPath = resolve(root, pin.slice(5)), scoped = relative(root, pinnedPath);
   assert(scoped && !isAbsolute(scoped) && scoped !== '..' && !scoped.startsWith('..' + sep), 'Session pin escapes the source checkout');
   assert.equal(hash(readFileSync(pinnedPath)), session.sha256, 'Composition uses a different session than the source pin');
-  // The review helpers import @chronolog/authority directly, so the exact authority archive of this same composition is pinned and installed with the session.
-  const authority = components.get('authority'), authorityPin = pkg.devDependencies?.['@chronolog/authority'];
-  assert(typeof authorityPin === 'string' && authorityPin.startsWith('file:'), 'Use the pinned public authority archive');
-  const authorityPath = resolve(root, authorityPin.slice(5)), authorityScoped = relative(root, authorityPath);
-  assert(authorityScoped && !isAbsolute(authorityScoped) && authorityScoped !== '..' && !authorityScoped.startsWith('..' + sep), 'Authority pin escapes the source checkout');
-  assert.equal(hash(readFileSync(authorityPath)), authority.sha256, 'Composition uses a different authority than the source pin');
   return {
     build: { coreRelease: manifest.version, runtimeId: manifest.runtime, sourceCommit: source.source, compositionId: id },
     sourceTree: source.sourceTree,
     sdk: { file: sdk.file, sha256: sdk.sha256 },
     tools: { file: tools.file, sha256: tools.sha256 },
     session: { file: session.file, sha256: session.sha256, sourceCommit: sessionSource.source, sourceTree: sessionSource.sourceTree },
-    authority: { file: authority.file, sha256: authority.sha256 },
-    packagePaths: { sdk: resolve(root, 'dist', sdk.file), tools: resolve(root, 'dist', tools.file), authority: resolve(root, 'dist', authority.file), session: resolve(root, 'dist', session.file) },
+    packagePaths: { sdk: resolve(root, 'dist', sdk.file), tools: resolve(root, 'dist', tools.file), session: resolve(root, 'dist', session.file) },
   };
 }
 
@@ -122,7 +115,7 @@ export function preflightReviewDeployment(origin, composition, options) {
 export function reviewProvenance(composition, readiness) {
   return { sourceRevision: composition.build.sourceCommit, sourceTree: composition.sourceTree,
     sdkVersion: composition.build.coreRelease, compositionId: composition.build.compositionId,
-    runtimeId: composition.build.runtimeId, sdkArtifact: composition.sdk, authorityArtifact: composition.authority, sessionArtifact: composition.session,
+    runtimeId: composition.build.runtimeId, sdkArtifact: composition.sdk, sessionArtifact: composition.session,
     deployment: { serviceOrigin: readiness.serviceOrigin, build: readiness.build, mode: readiness.mode, checkedAt: readiness.checkedAt } };
 }
 

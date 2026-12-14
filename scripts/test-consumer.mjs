@@ -56,9 +56,12 @@ try {
   assert.equal(kit.dependencies, undefined);
   for (const artifact of packagesProof.artifacts)
     assert.equal(createHash('sha256').update(readFileSync(join(root, 'dist', artifact.file))).digest('hex'), artifact.sha256);
-  const peerProof = JSON.parse(readFileSync(join(directory, 'node_modules/@tendriller/engine/authority-provenance.json')));
-  assert.equal(peerProof.dirty, false); assert.equal(peerProof.profile, 'chronolog-interpretation-v1');
-  assert.ok(peerProof.inputs.every(input => !/(?:materializer|peer-session|transport-ssb|node-core\/src\/node\.ts|node:)/.test(input)));
+  // The engine records the Chronolog session package its Worker was compiled from, and installs none.
+  const sessionProof = JSON.parse(readFileSync(join(directory, 'node_modules/@tendriller/engine/session-provenance.json')));
+  assert.equal(sessionProof.dirty, false); assert.equal(sessionProof.profile, 'chronolog-interpretation-v1');
+  assert.equal(sessionProof.format, 'chronolog-peer-session-package/v3');
+  assert.equal(readFileSync(join(directory, 'node_modules/@tendriller/engine/session-provenance.json'), 'utf8'),
+    readFileSync(join(root, 'node_modules/@chronolog/peer-session/provenance.json'), 'utf8'), 'The engine is compiled from the pinned session');
   assert.equal(existsSync(join(directory, 'node_modules/@chronolog')), false, 'The engine embeds its portable participant dependency');
   for (const key of ['./records', './members', './scopes', './host', './assistant']) assert.equal(core.exports[key], undefined);
   assert.equal(runtime.exports['./preview-support'], undefined);

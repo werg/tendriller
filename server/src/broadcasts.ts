@@ -521,13 +521,12 @@ export async function recordAgentVersions(env: Env, agentId: string, rawVersions
   catch (error) { throw new HttpError(400, 'bad_request', error instanceof Error ? error.message : 'Invalid client versions'); }
   const now = Date.now();
   await env.ACCOUNTS.prepare(`INSERT INTO agent_versions (
-      agent_id, core_version, tools_version, chronolog_version, authority_version, node_version, kit_id, packages_json, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      agent_id, core_version, tools_version, chronolog_version, node_version, kit_id, packages_json, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(agent_id) DO UPDATE SET
       core_version = excluded.core_version,
       tools_version = excluded.tools_version,
       chronolog_version = excluded.chronolog_version,
-      authority_version = excluded.authority_version,
       node_version = excluded.node_version,
       kit_id = excluded.kit_id,
       packages_json = excluded.packages_json,
@@ -537,7 +536,6 @@ export async function recordAgentVersions(env: Env, agentId: string, rawVersions
       versions.core ?? null,
       versions.tools ?? null,
       versions.chronolog ?? null,
-      versions.authority ?? null,
       versions.node ?? null,
       versions.kit ?? null,
       versions.packages ? JSON.stringify(versions.packages) : null,
@@ -548,14 +546,13 @@ export async function recordAgentVersions(env: Env, agentId: string, rawVersions
 
 export async function getAgentVersions(env: Env, agentId: string): Promise<(ClientVersions & { updated_at: number }) | null> {
   if (!env.ACCOUNTS) return null;
-  const row = await env.ACCOUNTS.prepare('SELECT core_version, tools_version, chronolog_version, authority_version, node_version, kit_id, packages_json, updated_at FROM agent_versions WHERE agent_id = ?')
-    .bind(agentId).first<{ core_version: string | null; tools_version: string | null; chronolog_version: string | null; authority_version: string | null; node_version: string | null; kit_id: string | null; packages_json: string | null; updated_at: number }>();
+  const row = await env.ACCOUNTS.prepare('SELECT core_version, tools_version, chronolog_version, node_version, kit_id, packages_json, updated_at FROM agent_versions WHERE agent_id = ?')
+    .bind(agentId).first<{ core_version: string | null; tools_version: string | null; chronolog_version: string | null; node_version: string | null; kit_id: string | null; packages_json: string | null; updated_at: number }>();
   if (!row) return null;
   return {
     ...(row.core_version ? { core: row.core_version } : {}),
     ...(row.tools_version ? { tools: row.tools_version } : {}),
     ...(row.chronolog_version ? { chronolog: row.chronolog_version } : {}),
-    ...(row.authority_version ? { authority: row.authority_version } : {}),
     ...(row.node_version ? { node: row.node_version } : {}),
     ...(row.kit_id ? { kit: row.kit_id } : {}),
     ...(row.packages_json ? { packages: JSON.parse(row.packages_json) as Record<string, string> } : {}),

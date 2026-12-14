@@ -72,7 +72,7 @@ async function inWelcome(page, selector) {
 
 async function chronologArchives() {
   const out = {};
-  for (const [role, name] of [['session', 'peer-session'], ['authority', 'authority'], ['pack', 'pack']]) {
+  for (const [role, name] of [['session', 'peer-session'], ['pack', 'pack']]) {
     const proof = await jsonFile(join(root, 'node_modules/@chronolog', name, 'provenance.json'));
     out[role] = join(root, 'test/artifacts', `chronolog-${name}-${proof.source.slice(0, 8)}${proof.dirty ? "-dirty" : ""}.tgz`);
   }
@@ -197,7 +197,7 @@ async function world(directory) {
     const chronolog = await chronologArchives();
     if (process.env.DESKTOP_TEST_SESSION) chronolog.session = process.env.DESKTOP_TEST_SESSION;
     await run('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', '--prefer-offline',
-      archive('sdk'), archive('kit'), archive('tools'), chronolog.authority, chronolog.pack, chronolog.session,
+      archive('sdk'), archive('kit'), archive('tools'), chronolog.pack, chronolog.session,
       await pack('esbuild'), await pack(`@esbuild/${process.platform}-${process.arch}`)]);
     const preload = await writeLocalNetworkPreload(join(directory, 'local-network.mjs'));
     // Large Desktop bootstrap uploads can exhaust the local host's write

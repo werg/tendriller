@@ -112,7 +112,7 @@ async function run(command, args, options = {}) {
 
 /** Prepare the golden fixture directory. Returns its description (also written to golden.json). */
 // Authored-time CRDT first-app lifecycle, following scripts/test-first-app.mjs:
-// events profile kit packages (sdk/tools/authority/session) extracted and verified;
+// events profile kit packages (sdk/kit/tools/session) extracted and verified;
 // register the workspace agent; per page `new`/`init`/`deploy` (signed v1 before any
 // browser key); the first authorized browser (a dedicated harness "owner" profile kept
 // in the golden copy) creates each page's data (`init --browser-first`); the agent
@@ -182,7 +182,7 @@ export async function prepareGolden({ root, firstAppArchive, directory, port, pa
     for (let attempt = 1; ; attempt++) {
       try {
         await run('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', '--cache', npmCache,
-          archives.sdk, ...(profileSpec.packages.includes('kit') ? [archives.kit] : []), archives.tools, archives.authority, archives[profileSpec.session]], { cwd: app });
+          archives.sdk, ...(profileSpec.packages.includes('kit') ? [archives.kit] : []), archives.tools, archives[profileSpec.session]], { cwd: app });
         break;
       } catch (error) {
         if (attempt >= 3 || !/ETIMEDOUT|ECONNRESET|EAI_AGAIN|network/i.test(String(error.stderr ?? error.message))) throw error;
@@ -194,8 +194,6 @@ export async function prepareGolden({ root, firstAppArchive, directory, port, pa
     const nativeEsbuild = existsSync(join(app, 'node_modules/esbuild/package.json'));
     log(`chaos setup: kit install brings ${nativeEsbuild ? 'native esbuild' : 'no native esbuild (page builds use esbuild-wasm)'}`);
     const sessionProof = await jsonFile(join(app, 'node_modules/@chronolog/peer-session/provenance.json'));
-    const authorityProof = await jsonFile(join(app, 'node_modules/@chronolog/authority/provenance.json'));
-    assert.equal(authorityProof.source, sessionProof.source, 'Authority and session must share a source checkpoint');
     const preload = await writeLocalNetworkPreload(join(directory, 'local-network.mjs'));
     const cli = join(app, 'node_modules/@tendriller/tools/bin/tendril.mjs');
     const node = args => run(process.execPath, ['--import', preload, ...args], { cwd: app });
@@ -347,7 +345,7 @@ export async function prepareGolden({ root, firstAppArchive, directory, port, pa
       ...(withOpen ? { open } : {}),
       ownerProfile: OWNER_PROFILE, profile,
       core: { source: proof.source, dirty: proof.dirty, version },
-      chronolog: { source: sessionProof.source, dirty: sessionProof.dirty, authority: authorityProof.source },
+      chronolog: { source: sessionProof.source, dirty: sessionProof.dirty },
       composition: { id: composition.id, first_app_sha256: record.sha256 }, createdAt: new Date().toISOString() };
     await writeFile(join(directory, 'golden.json'), JSON.stringify(golden, null, 2) + '\n');
     return golden;

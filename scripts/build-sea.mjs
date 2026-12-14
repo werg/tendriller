@@ -2,8 +2,8 @@
 //
 // The release builds all platforms from its own verified archives (`npm run release:artifacts`, scripts/release-sea.mjs). This is the same
 // build for one platform from the artifacts of `npm run build:artifacts`: each input archive is hashed against the build's own records
-// (dist/provenance.json and dist/tools-manifest.json for the SDK, kit and tools; the pinned Chronolog archives named in package.json for
-// the authority and session), the third-party packages come from package-lock.json integrity, and Node is the official binary pinned in
+// (dist/provenance.json and dist/tools-manifest.json for the SDK, kit and tools; the pinned Chronolog session archive named in
+// package.json), the third-party packages come from package-lock.json integrity, and Node is the official binary pinned in
 // scripts/sea-node.json. Output: dist/sea/tendriller-sea-<platform>-<version>.tgz (the artifact) and the executable unpacked beside it.
 //
 //   node scripts/build-sea.mjs [--target linux-x64|linux-arm64|darwin-arm64|darwin-x64|win32-x64]
