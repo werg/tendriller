@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setTimeout as sleep } from 'node:timers/promises';
 import * as log from '@chronolog/peer-session/log-service';
-import { MemoryBytesStore } from '@chronolog/peer-session';
+import { MemoryBytesStore, createAuthorityFact, signLogSignalFrame } from '@chronolog/peer-session';
 import { createNodeLogServiceServer } from '../../server/node-service.mjs';
 
 const poll = async (read, expected, timeoutMs = 10_000) => {
@@ -163,4 +163,46 @@ test('a bystander signal socket skips device-addressed setup in catch-up and liv
       } finally {stop.abort();await Promise.all(captures.map(c=>c.watching));}
     } finally {await Promise.all(receivers.map(app=>app.close()));}
   } finally {await a.close();}
+});
+
+test('the Node signal socket answers relayed frames on it and closes a removed listener with 4003 before pushing it more', { timeout: 30_000 }, async t => {
+  const server = await createNodeLogServiceServer({ port: 0, host: '127.0.0.1' });
+  t.after(() => server.close());
+  const host = log.connectLogService(`${server.url}/log`, { signals: false });
+  const owner = log.createLogIdentity(), member = log.createLogIdentity();
+  const genesis = await log.createLog(host, { creator: owner, domains: [{ domain: 'feed', label: 'private', isDefaultDomain: true, topics: ['feed'] }] });
+  await log.admitPrincipal(host, genesis.logId, { admitter: owner, principalHex: member.publicKeyHex, role: 'reader' });
+  const url = `${server.url.replace(/^http/, 'ws')}/log/signals`;
+  const watch = async who => {
+    const ws = new WebSocket(url, log.LOG_SIGNAL_PROTOCOL);
+    const frames = [];
+    let closed = null;
+    ws.addEventListener('message', event => frames.push(log.decodeLogWire(String(event.data))));
+    ws.addEventListener('close', event => { closed = { code: event.code, reason: event.reason }; });
+    ws.addEventListener('error', () => {});
+    await new Promise(resolve => ws.addEventListener('open', resolve, { once: true }));
+    ws.send(log.encodeLogWire(log.signHostRequest({ action: 'signal_poll', logId: genesis.logId, body: { ring: null, after: 0 }, issuedAtMs: Date.now(), signer: who })));
+    await poll(() => frames.length > 0 && Array.isArray(frames[0].signals), true);
+    return { ws, frames, closed: () => closed };
+  };
+  let seq = 0;
+  const frame = () => {
+    const issuedAtMs = Date.now();
+    return signLogSignalFrame(owner.signingSeed, { logId: genesis.logId, author: owner.publicKeyHex, session: 'ab'.repeat(16), seq: ++seq, issuedAtMs,
+      expiresAtMs: issuedAtMs + 30_000, topic: 'ping', to: null, body: { kind: 'clear', text: '{"hi":1}' } }).bytes;
+  };
+  const listener = await watch(member), sender = await watch(owner);
+  const pings = () => listener.frames.flatMap(f => (f.signals ?? []).filter(s => s.topic === 'ping'));
+  sender.ws.send(log.encodeLogWire({ relay: 1, args: [genesis.logId, frame(), null] }));
+  await poll(() => sender.frames.some(f => f.relayed === 1 && f.result?.seq > 0), true);
+  await poll(() => pings().length, 1);
+  // Removed: the next push for it re-checks and closes its socket instead
+  const removal = createAuthorityFact({ logId: genesis.logId, author: owner, authorTimeMs: Date.now(), assertions: [{ relation: 'revoke_device', principalHex: member.publicKeyHex }] });
+  assert.equal((await host.submitAuthorityFact(genesis.logId, removal)).ok, true);
+  sender.ws.send(log.encodeLogWire({ relay: 2, args: [genesis.logId, frame(), null] }));
+  await poll(() => sender.frames.some(f => f.relayed === 2 && f.result?.seq > 0), true);
+  await poll(() => listener.closed()?.code, 4003);
+  assert.equal(listener.closed().reason, 'Signal access revoked');
+  assert.equal(pings().length, 1);
+  sender.ws.close();
 });
