@@ -30,6 +30,7 @@ import { browserProfileId } from './browser-profile.mjs';
 import { pageApiBase } from './page-api.mjs';
 import { localSandboxExtensions } from './local-sandbox.mjs';
 import { countingFetch, lazyCounters } from './lazy-counters.mjs';
+import { savesData } from './demand.mjs';
 import { fetchBootJsonOnce, fetchBootResponse, startPageLookup, pageRequestUrl, pageRequestCache } from './boot-fetch.mjs';
 
 // A Worker the page runtime started from the document (runtime/src/prestart.ts) gets the WASM
@@ -108,6 +109,8 @@ async function loadSqliteWasm(context) {
 let builtinRuntime = null;
 const workerBuiltins = () => (builtinRuntime ??= createBuiltinRuntime({
   providers: [sqliteProvider({ load: loadSqliteWasm }), machineProvider()],
+  // No prefetch under data saver or on a 2G link (Chronolog's default reads only `saveData`)
+  saveData: () => savesData(),
 }));
 
 /**
