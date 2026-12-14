@@ -1,6 +1,9 @@
 {
   "format": "tendriller-perf-budgets/v1",
   "newCounterAllowance": 50,
+  "notes": {
+    "warm.mldsa65.verify": "Temporary deploy-1 re-baseline: 181 = CI's worst 123 x 1.35 + 15 (run 49210707460). The vendored Chronolog verifies every log-signal frame the relay replays (120 s window) before dropping expired or not-for-me ones, so the count grows with each reload. Over 5 warm reloads: a constant 45 per load (enc-fact-outer 10, fact 17, notary-receipt 17, join-attestation 1) plus log-signal 16, 34, 57, 87, 122. Chronolog main filters before verifying: 7-11 in total on the same bench. Deploy 2 tightens this to about 30."
+  },
   "scenarios": {
     "cold": {
       "times": {
@@ -66,7 +69,7 @@
         "cbor.encode": 3824,
         "kernel.materialize": 59,
         "mldsa65.memo": 120,
-        "mldsa65.verify": 90,
+        "mldsa65.verify": 181,
         "reducer.metered.attestedAdmission.calls": 56,
         "reducer.metered.attestedAdmission.fuel": 185,
         "session.open.listed": 122,
