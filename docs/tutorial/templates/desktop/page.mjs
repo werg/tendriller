@@ -637,13 +637,14 @@ const boot = async () => {
     ...demand.views(v => v.visible && v.target).map(v => ({ id: v.id, title: mounted.get(v.id)?.titleSpan?.textContent || v.id, target: v.target })),
   ] });
   document.getElementById('sb-settings')?.before(desktopTrust.trayButton());
-  // A compile is claimed as a build of its inputs on the OS topic (build-note.mjs). Inert until a
-  // run's result carries its read set: until then compileNote claims nothing.
+  // A compile is claimed as a build of its inputs on the OS topic (build-note.mjs), when the line is
+  // the compile alone and its run kept its read set; the toast names who claimed the same build.
   let buildsHeld = null;
   const buildsNow = () => (buildsHeld?.session === session ? buildsHeld
     : (buildsHeld = { session, builds: sessionBuilds(session, { domain: 'os', topic: OS_TOPIC }) })).builds;
   const buildClaims = desktopBuildClaims({
-    builds: { key: spec => buildsNow().key(spec), find: key => buildsNow().find(key), built: (...args) => buildsNow().built(...args) },
+    builds: { key: spec => buildsNow().key(spec), find: key => buildsNow().find(key), built: (...args) => buildsNow().built(...args),
+      claims: key => buildsNow().claims(key) },
     image: async () => {
       const view = await session.readView();
       try { return await view.query(OS_TOPIC, { query: 'image' }).catch(() => null); } finally { view.release?.(); }

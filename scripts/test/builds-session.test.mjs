@@ -25,6 +25,7 @@ function fakeApp({ claimed = new Map() } = {}) {
         return {
           find: key => (own.get(key) ?? claimed.get(key))?.slice('cas:sha256-'.length),
           built: (key, ref, format) => { log.push(['built', key, ref, format]); own.set(key, ref); },
+          claims: key => (claimed.has(key) ? [{ signerHex: 'ada', outputRoot: claimed.get(key), atMs: 5, extra: 'dropped' }, { signerHex: 7 }] : []),
         };
       },
     },
@@ -96,6 +97,25 @@ test('without builds the page claims nothing and shows no comparison', async () 
   assert.equal(key, buildKey(spec()));
   assert.equal(await noBuilds.find(key), null);
   assert.equal(await noBuilds.built(key, `cas:sha256-${sha('b')}`, 'chronolog-build/cc/v1'), false);
+});
+
+test('who claimed a build reaches a read-only port as plain claims; a Worker or session that cannot say answers null', async () => {
+  const theirs = `cas:sha256-${sha('their bytes')}`;
+  const app = fakeApp({ claimed: new Map([[buildKey(spec()), theirs]]) });
+  const worker = demandExtensions(app, { buildKey });
+  assert.equal(worker.access['builds.claims'], 'read');
+  const builds = sessionBuilds(pageOver(worker, 'read'), AT);
+  const key = await builds.key(spec());
+  assert.deepEqual(await builds.claims(key), [{ signerHex: 'ada', outputRoot: theirs, atMs: 5 }], 'plain claims, a malformed one left out');
+  assert.deepEqual(await builds.claims(await builds.key(spec(sha('other.c')))), []);
+  await assert.rejects(worker.methods['builds.claims'](AT, 'nope'), { code: 'BUILD_KEY_INVALID' });
+  // Nearest refusals: an older Worker, a session without claims, the stand-in, a session in this thread without them
+  assert.equal(await sessionBuilds(pageOver({ methods: {}, access: {} }), AT).claims(key), null);
+  const noList = { session: { programBuilds: async () => ({ find: () => undefined, built: () => {} }) } };
+  assert.equal(await sessionBuilds(pageOver(demandExtensions(noList, { buildKey })), AT).claims(key), null);
+  assert.equal(await sessionBuilds(null, AT).claims(key), null);
+  assert.equal(await sessionBuilds(noList, AT, { buildKey }).claims(key), null);
+  assert.deepEqual(await sessionBuilds(app, AT, { buildKey }).claims(key), [{ signerHex: 'ada', outputRoot: theirs, atMs: 5, extra: 'dropped' }, { signerHex: 7 }]);
 });
 
 test('a session in this thread is used as is', async () => {
