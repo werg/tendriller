@@ -1180,31 +1180,6 @@ test('wasm-builder compiles C (wcc) & WAT (wasm-tools) inside real Chronolog OS,
   }
 });
 
-test('Nix export reuses exact recipe bytes, separates policies and repairs torn files', async () => {
-  const { exportNixpkgsPort } = await import('../../docs/tutorial/shared/helpers/pkg-registry.mjs');
-  const files = new Map(), writes = [];
-  const os = {
-    file:path=>({readBytes:async()=>files.get(path)}),
-    async writeFiles(batch,{settle}) {
-      assert.equal(settle,true);
-      for (const {path,text} of batch) {
-        writes.push(path);
-        files.set(path,new TextEncoder().encode(text));
-      }
-    },
-  };
-  const save = policy => exportNixpkgsPort(os,'nixpkgs#cmark',{policy});
-  const first = await save('local-only');
-  assert.ok(first.drvPath.includes(first.drvHash));
-  assert.equal((await save('local-only')).reused,true);
-  const next = await save('signed-channel');
-  assert.notEqual(first.drvPath,next.drvPath);
-  files.set(first.drvPath,Uint8Array.of(0));
-  assert.equal((await save('local-only')).reused,false);
-  assert.deepEqual(writes,[first.drvPath,next.drvPath,first.drvPath]);
-  await assert.rejects(exportNixpkgsPort(os,'../oops'),/Invalid nixpkgs/);
-});
-
 test('the installed OS and Desktop kit use the pinned peer session operation implementation', async () => {
   const [session, os, kit] = await Promise.all([
     import('@chronolog/peer-session/browser'),

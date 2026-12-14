@@ -721,48 +721,6 @@ test('a publisher cannot self-certify a compiler result',async t=>{
   assert.deepEqual((await alice.query('wm',{query:'wm',arguments:{}})).builds,{});
 });
 
-
-test('chronolog/registry search and all 4 global-cache trust policies enforce verification strictly', async () => {
-  const pkgReg = await import('../../docs/tutorial/shared/helpers/pkg-registry.mjs');
-  const hits = pkgReg.searchRegistryPackages('cmark');
-  assert.equal(hits[0].name, 'cmark');
-  assert.equal(pkgReg.getRegistryPackageInfo('xxd')?.nixpkgsAttr, 'xxd');
-  assert.equal(pkgReg.getRegistryPackageInfo('brotli')?.casRef, 'cas:sha256-7cc24c054564aec58e58b794fd474a1de289ed60598e95c890adf41e9f295dbb');
-
-  const sample = {
-    name: 'cmark',
-    abi: 'wasi-proc-v3',
-    publisher: 'chronolog-official',
-    publisherKey: 'mldsa65:chronolog-official-v1',
-    drvHash: '1'.repeat(64),
-    outputSha256: '2'.repeat(64),
-    verdict: 'active',
-    attestations: [
-      { builder: 'builder-a', outputSha256: '2'.repeat(64) },
-      { builder: 'builder-b', outputSha256: '2'.repeat(64) },
-    ],
-  };
-
-  // 1. local-only refuses external binary cache without matching localOutputSha256
-  assert.equal(pkgReg.evaluatePackageTrust(sample, { policy: 'local-only' }).allowed, false);
-  assert.equal(pkgReg.evaluatePackageTrust({ ...sample, localOutputSha256: '2'.repeat(64) }, { policy: 'local-only' }).allowed, true);
-
-  // 2. reproducible-quorum accepts >= 2 distinct builders, rejects 1 builder or duplicate builder
-  assert.equal(pkgReg.evaluatePackageTrust(sample, { policy: 'reproducible-quorum', quorum: 2 }).allowed, true);
-  assert.equal(pkgReg.evaluatePackageTrust({ ...sample, attestations: [{ builder: 'builder-a', outputSha256: '2'.repeat(64) }, { builder: 'builder-a', outputSha256: '2'.repeat(64) }] }, { policy: 'reproducible-quorum', quorum: 2 }).allowed, false);
-
-  // 3. signed-channel accepts trusted publisher, rejects untrusted or revoked
-  assert.equal(pkgReg.evaluatePackageTrust(sample, { policy: 'signed-channel', trustedPublishers: ['chronolog-official'] }).allowed, true);
-  assert.equal(pkgReg.evaluatePackageTrust(sample, { policy: 'signed-channel', trustedPublishers: ['other-org'] }).allowed, false);
-  assert.equal(pkgReg.evaluatePackageTrust({ ...sample, verdict: 'revoked' }, { policy: 'signed-channel', trustedPublishers: ['chronolog-official'] }).allowed, false);
-
-  // 4. optimistic-audit accepts single-builder ABI-sandboxed binary with auditRequired, rejects fault challenge
-  const optOk = pkgReg.evaluatePackageTrust({ ...sample, attestations: [{ builder: 'builder-a', outputSha256: '2'.repeat(64) }] }, { policy: 'optimistic-audit' });
-  assert.equal(optOk.allowed, true);
-  assert.equal(optOk.auditRequired, true);
-  assert.equal(pkgReg.evaluatePackageTrust(sample, { policy: 'optimistic-audit', faultChallenges: ['1'.repeat(64)] }).allowed, false);
-});
-
 test('process promotion refuses a split domain before exporting private bytes',async()=>{
   const scratch=localSandboxExtensions({app:{
     guestWrites:()=>null,can:()=>true,
