@@ -65,7 +65,7 @@ export const LAZY_BUDGETS = Object.freeze([
 /**
  * A peer's picture of a window (a preview signed into the write, at most 16 KiB): a visitor whose
  * summary is hidden fetches none of it; one whose summary shows it fetches exactly its one node.
- * scripts/test/pin-pending/preview-budgets.test.mjs (registered once the Chronolog pin has previews).
+ * scripts/test/preview-budgets.test.mjs.
  */
 export const PREVIEW_BUDGETS = Object.freeze({
   hidden: { instantiations: 0, fetches: 0, bytes: 0, nodes: 0 },
