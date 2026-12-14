@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runInNewContext } from 'node:vm';
 import { build } from 'esbuild';
-import { generateBroadcastKeyPair, signBroadcastPayload } from '../../contract/broadcasts.mjs';
+import { generateBroadcastKeyPair, signBroadcastPayload, verifyBroadcastSignature } from '../../contract/broadcasts.mjs';
 
 const built = await build({
   entryPoints: [new URL('../src/broadcasts.ts', import.meta.url).pathname],
@@ -11,6 +11,12 @@ const built = await build({
   globalName: 'Broadcasts',
   platform: 'browser',
   write: false,
+  metafile: true,
+});
+
+test('the runtime\'s broadcasts carry no ML-DSA implementation: it loads Chronolog\'s beside the runtime when a broadcast arrives', () => {
+  assert.deepEqual(Object.keys(built.metafile.inputs).filter(path => /@chronolog\/|@noble\//u.test(path)), []);
+  assert.match(built.outputFiles[0].text, /broadcast-verify\.mjs/u);
 });
 
 function setup({ broadcastKeys, fetchImpl }) {
@@ -38,7 +44,8 @@ function setup({ broadcastKeys, fetchImpl }) {
     application: { id: 'a'.repeat(64) },
     features: { speech: null, shared_by: 'Owner' },
     broadcastKeys,
-  });
+  // The verifier the runtime loads as `broadcast-verify.mjs` (a vm context has no dynamic import)
+  }, { verify: verifyBroadcastSignature });
   return { controller, api: controller.api, storage };
 }
 

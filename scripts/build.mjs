@@ -57,6 +57,14 @@ export async function buildPublicArtifacts() {
     const inputs = Object.keys(result.metafile.inputs).map(path => relative(root, join(process.cwd(), path)).replaceAll("\\", "/")).sort();
     graphs[target] = { inputs, bytes: readFileSync(join(assets, target)).length, gzip: gzipSync(readFileSync(join(assets, target))).length };
   }
+  // Broadcast verification (Chronolog's ML-DSA-65) beside the runtime, loaded once a broadcast arrives.
+  // The tab realm loads no peer-session root entry, which does not tree-shake (about 1.3 MB): this
+  // asset takes ML-DSA from its portable `@chronolog/peer-session/signing` entry alone
+  {
+    const result = await build({ ...common, format: "esm", stdin: { contents: "export { verifyBroadcastSignature } from './contract/broadcasts.mjs';", resolveDir: root, loader: "js" },
+      outfile: join(assets, "broadcast-verify.mjs"), metafile: true });
+    graphs["broadcast-verify.mjs"] = { inputs: Object.keys(result.metafile.inputs).map(path => relative(root, join(process.cwd(), path)).replaceAll("\\", "/")).sort(), bytes: readFileSync(join(assets, "broadcast-verify.mjs")).length, gzip: gzipSync(readFileSync(join(assets, "broadcast-verify.mjs"))).length };
+  }
   writeJson(join(runtime, "inputs.json"), graphs["kernel.mjs"].inputs);
   writeJson(join(runtime, "build-metrics.json"), graphs);
   cpSync(join(root, "node_modules/phonon-tts"), join(assets, "tts"), { recursive: true });

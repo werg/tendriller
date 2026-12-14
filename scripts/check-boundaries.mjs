@@ -21,6 +21,8 @@ const authorityImports = new Set([
 // share one implementation. They may use only these portable Chronolog entry points; the
 // `.d.mts` declarations may also name the types of those entry points.
 const contractCodecImports = new Map([
+  // Broadcast signatures: Chronolog's one ML-DSA-65 (the browser runtime loads it as a separate asset)
+  ['contract/signatures.mjs', new Set(['@chronolog/peer-session/signing'])],
   ['contract/keyring.mjs', new Set(['@chronolog/peer-session'])],
   ['contract/keyring.d.mts', new Set(['@chronolog/peer-session'])],
   ['contract/source.mjs', new Set(['@chronolog/peer-session', '@chronolog/peer-session/kernel'])],
