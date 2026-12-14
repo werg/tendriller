@@ -338,7 +338,11 @@ test('the Worker fallback answers one fact\'s badge and checks proofs again', as
 // Guard mutations on the per-fact badge: each must be caught by its designated assertion.
 test('each per-fact badge guard mutation is caught by its designated assertion', async () => {
   const GUARDS = {
-    'a fact behind the fold stop is pending': fc => trustBadge({ signer: 'Ada', attestation: fc({ factId: 'b', basis: 'pending', claimers: [], steps: [] }) }).state === 'pending',
+    // The badge follows the basis (trust.mjs); the counts must say the same, one pending step
+    'a fact behind the fold stop is pending': fc => {
+      const counts = fc({ factId: 'b', basis: 'pending', claimers: [], steps: [{ drvHash: 'd', basis: 'executed', claimers: [] }] });
+      return counts.pending === 1 && counts.executed === 1 && trustBadge({ signer: 'Ada', attestation: counts }).state === 'pending';
+    },
     'a plain fact did not run here': fc => fc({ factId: 'p', basis: 'executed', claimers: [], steps: [] }).executed === 0,
     'only a fact has a badge': fc => fc({ claimed: 2 }) === null,
   };
