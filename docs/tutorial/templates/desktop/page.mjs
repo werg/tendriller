@@ -2242,8 +2242,6 @@ const boot = async () => {
         revision = snap.revision;
         index.record(snapshot.wm?.list);
         together?.changed();
-          // Who can do what, and administrators' moderation (reads the page's rules only when opened)
-          mountModeration({ session, people: () => people, wm: () => snapshot.wm, procs: () => snapshot.procs, onChanged: () => void live.refresh() });
         if (!workspaceReady) {
           workspaceReady = true;
           if (!localWindows.size && restoreFocus && snapshot.wm?.list?.some(w=>w.id===restoreFocus))
@@ -2252,6 +2250,8 @@ const boot = async () => {
           $('open-room-chat').disabled = !window.tendril?.chat?.hasProvider;
           performance.mark('desktop.session-ready');
           startPresence();
+          // Who can do what, and administrators' moderation (reads the page's rules only when opened)
+          mountModeration({ session, people: () => people, wm: () => snapshot.wm, procs: () => snapshot.procs, onChanged: () => void live.refresh() });
           timeTravel.attach({
             session: attachment.session, windows: allWindows, procOf,
             focusWindow: id => { const win = allWindows().find(w => w.id === id); if (win) focusAnyWindow(win); return Boolean(win); },
