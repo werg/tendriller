@@ -271,18 +271,22 @@ export function createXtermTerminal(container, {
       if (sel && navigator.clipboard?.writeText) void navigator.clipboard.writeText(sel).catch(() => {});
       return false;
     }
+    // Paste is the browser's own: xterm leaves the key alone and the browser fires a paste event
+    // (below), so Firefox and Safari need no clipboard permission prompt.
     const isPaste = ((ev.ctrlKey && ev.shiftKey) || ev.metaKey) && ev.key.toLowerCase() === 'v';
-    if (isPaste && navigator.clipboard?.readText) {
-      ev.preventDefault();
-      void navigator.clipboard.readText().then(text => {
-        if (!text) return;
-        if (rawKeys && onRawData) void onRawData(text);
-        else if (isInlineShell && !busy) insertInlineText(text);
-      }).catch(() => {});
-      return false;
-    }
+    if (isPaste) return false;
     return true;
   });
+  // Any paste (keys, the context menu, a phone's Paste) arrives as one event with its text.
+  const onPaste = ev => {
+    const text = ev.clipboardData?.getData('text/plain') ?? '';
+    ev.preventDefault();
+    ev.stopImmediatePropagation();
+    if (!text) return;
+    if (rawKeys && onRawData) void onRawData(text);
+    else if (isInlineShell && !busy) insertInlineText(text);
+  };
+  wrap.addEventListener('paste', onPaste, true);
 
   // Drag-and-drop file upload straight into VFS
   const onDragOver = ev => {
@@ -791,6 +795,7 @@ export function createXtermTerminal(container, {
       wrap.removeEventListener('dragover', onDragOver);
       wrap.removeEventListener('dragleave', onDragLeave);
       wrap.removeEventListener('drop', onDrop);
+      wrap.removeEventListener('paste', onPaste, true);
       term.dispose();
     },
   };

@@ -382,7 +382,7 @@ test('the panel says who each visitor is and what they may do, from the page rul
   const bindings = { domains: [{ topics: ['wm', 'vfs', 'procs', 'os/desktop', 'os/journals', 'mail'] }, { topics: ['db'] }] };
   assert.deepEqual(m.guestTopics(bindings, false), ['db', 'mail', 'vfs', 'wm']);
   assert.equal(m.guestTopics(bindings, true), null);
-  assert.deepEqual(m.kickUpdates(guestKey, ['p1']).procs[0][0].input, { command: 'signal', arguments: { pid: 'p1', signal: 'SIGKILL' } });
+  assert.deepEqual(m.kickUpdates(guestKey, ['p1']).procs[0][0].input, { command: 'signal', arguments: { pid: 'p1', signal: 'SIGKILL', step: true } });
   assert.equal(m.moderationRefusal('rejected: wm:guest_read_only'), 'An administrator made this window watch-only for guests.');
   assert.equal(m.moderationRefusal('quota'), 'Too many changes this minute. Wait a moment and try again.');
   assert.equal(m.moderationRefusal('wm:gui_stale'), null);
