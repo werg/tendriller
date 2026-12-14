@@ -255,6 +255,10 @@ globalThis.fetch=async(...args)=>{
 `);
     const cli = join(app, 'node_modules/@tendriller/tools/bin/tendril.mjs');
     const node = async args => JSON.parse(await run(process.execPath, ['--import', setupPreload, ...args]));
+    // As a deploy does: the host gets the release's OS images from this checkout before the page
+    // (the workspace, like a user's, has no image package; docs/design/SHARED_OS_IMAGE.md)
+    await execute(process.execPath, ['--import', setupPreload, join(root, 'scripts/fill-shared-images.mjs'), host.service],
+      { cwd: root, env, timeout: 1_800_000, maxBuffer: 64 * 1024 * 1024 });
     await node([cli, 'workspace', 'init', '--service', host.service, '--owner', FIXTURE_OWNER.email, '--handle', 'desktop-pilot']);
     const page = await node([join(app, 'setup.mjs'), 'new', 'desktop', '--template', 'desktop', '--name', 'Chronolog Desktop', '--icon', '🖥️']);
     await node([join(app, 'setup.mjs'), 'init', 'desktop', '--access', anonTest || moderationTest ? 'write-anonymous' : 'write']);
@@ -303,7 +307,7 @@ const scenarioName = [
   [true, 'Desktop WM E2E private shell, Shared Terminal, Game of Life, forks and promotion'],
 ].find(([enabled]) => enabled)[1];
 
-test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP_BROWSER})`, { timeout: 420_000 }, async () => {
+test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP_BROWSER})`, { timeout: 900_000 }, async () => { // the world's setup fills the host's OS images first
   const directory = await mkdtemp(join(tmpdir(), 'tdesktop-'));
   let w, browser, agent, launched;
   const contexts = [];

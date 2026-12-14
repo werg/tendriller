@@ -264,8 +264,12 @@ Pages still bound to a collected image keep working. Their peers serve the nodes
   holds whole; otherwise the OS pins its image in the page as before.
 - **Release and deploy.** `scripts/build.mjs` writes the roots of the installed image (base and
   `wasm-eh-v1` profiles, cached in `.cache/os-images.json` by package integrity) as `osImages`.
-  After each deploy, `scripts/fill-shared-images.mjs <service>` fills the host (idempotent: a
-  complete host answers at once). `npm run bench:desktop-create` records the bytes each new
+  After each deploy, `scripts/fill-shared-images.mjs <service>` fills the host. It asks first
+  and hashes the checkout's image only when a root is lacking, so a filled host costs a few
+  requests. Local hosts fill themselves the same way: `npm run dev` once its Worker answers,
+  `npm run dev:host` before it reports ready, and the bench and Desktop e2e before their first
+  page. A host that was never filled refuses a Desktop set up on a device without the image
+  package (`OS_IMAGE_UNAVAILABLE`, naming the fill command). `npm run bench:desktop-create` records the bytes each new
   Desktop page sends.
 - **Known race.** If one image is filled while another that shares nodes with it is collected,
   a shared node can be deleted under the filling image. A reader then misses the node at the

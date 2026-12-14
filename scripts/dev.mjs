@@ -35,6 +35,34 @@ function ensureAttestationKey() {
   appendFileSync(vars, `${current && !current.endsWith("\n") ? "\n" : ""}HOST_ATTESTATION_KEY='${JSON.stringify(key)}'\n`, { mode: 0o600 });
   console.log(`Generated a local host attestation key in server/.dev.vars (public key ${key.publicKey}).`);
 }
+/** The local Worker's origin, as `wrangler dev` serves it with these arguments. */
+function localOrigin(extra) {
+  let protocol = "http", port = "8787";
+  for (let i = 0; i < extra.length; i++) {
+    const arg = extra[i];
+    if (arg === "--local-protocol" && extra[i + 1]) protocol = extra[++i];
+    else if (arg.startsWith("--local-protocol=")) protocol = arg.slice("--local-protocol=".length);
+    else if (arg === "--port" && extra[i + 1]) port = extra[++i];
+    else if (arg.startsWith("--port=")) port = arg.slice("--port=".length);
+  }
+  return { origin: `${protocol}://localhost:${port}`, https: protocol === "https" };
+}
+/**
+ * Once the local Worker answers, give it the release's OS images from this checkout's image package
+ * (scripts/fill-shared-images.mjs; a filled host answers at once), so a Desktop created on it names
+ * the host's copy instead of failing for want of one.
+ */
+async function fillSharedImagesWhenReady(extra) {
+  const { origin, https } = localOrigin(extra);
+  const env = { ...process.env, ...(https ? { NODE_TLS_REJECT_UNAUTHORIZED: "0" } : {}) };
+  for (let tries = 0; tries < 150 && !stopping; tries++) {
+    try { if ((await fetch(`${origin}/api/readiness`, { signal: AbortSignal.timeout(2000) })).ok) break; } catch { /* not up yet */ }
+    await new Promise(resolve => setTimeout(resolve, 2000));
+  }
+  if (stopping) return;
+  try { await run(["scripts/fill-shared-images.mjs", origin, "--best-effort"], { stdio: ["ignore", "inherit", "inherit"], env }); }
+  catch (error) { console.warn(`Warning: could not fill the local host's OS images (${error.message}); run node scripts/fill-shared-images.mjs ${origin} before creating a Desktop.`); }
+}
 function defaultLocalVars(extra) {
   let protocol = "http", port = "8787";
   let hasPublicBase = false, hasLocalDevAuth = false;
@@ -76,5 +104,6 @@ try {
       process.once("error", error => { console.error(error); stop(1); });
       process.once("exit", code => { if (!stopping) stop(code || 1); });
     }
+    void fillSharedImagesWhenReady(extra);
   }
 } catch (error) { console.error(error.message); stop(1); }

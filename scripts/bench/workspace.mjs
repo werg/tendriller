@@ -42,7 +42,7 @@ export async function buildIdentity(root) {
     source: proof?.source ?? null, dirty: proof?.dirty ?? null };
 }
 
-export async function prepareWorld({ root, directory, port, pages, log = console.log, rateLimit, frames = false, trackSockets = false, pageSettlement, aroundPage = (_slug, _service, work) => work() }) {
+export async function prepareWorld({ root, directory, port, pages, log = console.log, rateLimit, frames = false, trackSockets = false, pageSettlement, aroundPage = (_slug, _service, work) => work(), fillImages = pages.some(page => page?.template === 'desktop') }) {
   const version = (await jsonFile(join(root, 'package.json'))).version;
   const archive = name => join(root, 'dist', `tendriller-${name}-${version}.tgz`);
   const chronolog = await selectChronologArchives(root);
@@ -93,6 +93,18 @@ export async function prepareWorld({ root, directory, port, pages, log = console
     const tendril = async args => JSON.parse(await node([cli, ...args]));
     const setup = async args => JSON.parse(await node([join(app, 'setup.mjs'), ...args]));
 
+    // As a deploy does (scripts/fill-shared-images.mjs): the host gets the release's OS images
+    // once, from this checkout, before any page; the workspace, like a user's, has no image package
+    let fill = null;
+    if (fillImages) {
+      log('bench: fill the host\'s shared OS images');
+      const started = Date.now();
+      const output = (await execute(process.execPath, ['--import', preload, join(root, 'scripts/fill-shared-images.mjs'), SERVICE],
+        { cwd: root, timeout: 1_800_000, maxBuffer: 64 * 1024 * 1024 })).stdout;
+      fill = { ms: Date.now() - started, output: output.trim().split('\n').slice(-4) };
+      log(`bench: filled in ${fill.ms} ms: ${fill.output.at(-1) ?? ''}`);
+    }
+
     log('bench: register workspace agent');
     await tendril(['workspace', 'init', '--service', SERVICE, '--owner', 'owner@example.test', '--handle', 'bench']);
     const created = {};
@@ -117,6 +129,6 @@ export async function prepareWorld({ root, directory, port, pages, log = console
     const distFiles = [];
     for (const { slug } of specs) for (const entry of await readdir(join(app, 'pages', slug, 'dist'), { recursive: true }))
       distFiles.push(`${slug}/${entry}`);
-    return { host, service: SERVICE, app, preload, cli, tendril, pages: created, chronolog, distFiles };
+    return { host, service: SERVICE, app, preload, cli, tendril, pages: created, chronolog, distFiles, fill };
   } catch (error) { await host.dispose().catch(() => {}); throw error; }
 }

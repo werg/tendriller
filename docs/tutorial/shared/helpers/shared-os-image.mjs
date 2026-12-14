@@ -49,7 +49,12 @@ export async function sharedOsImage(app, os, host, { exceptions } = {}) {
   }
   const held = images.find(image => image.state === 'complete');
   if (held === undefined) {
-    throw new Error('OS_IMAGE_UNAVAILABLE: this device has no OS image (@chronolog/wasm-os-nixpkgs) and the host holds none; install it, or ask the host\'s operator to admit and fill one');
+    const filling = images.some(image => image.state === 'filling');
+    throw new Error(filling
+      ? 'OS_IMAGE_UNAVAILABLE: the host is still receiving its OS image; try again in a few minutes'
+      : 'OS_IMAGE_UNAVAILABLE: this device has no OS image (@chronolog/wasm-os-nixpkgs) and the host holds none yet; '
+        + 'its operator fills it with `node scripts/fill-shared-images.mjs <service>` from a Tendriller checkout (local hosts do this when they start), '
+        + 'or install @chronolog/wasm-os-nixpkgs in this workspace');
   }
   return `cas:sha256-${held.root}`;
 }

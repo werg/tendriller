@@ -41,6 +41,14 @@ email, local sign-in URL, kit directory, network preload path and state director
 Keep it running. By default the service is `https://service.localhost:8790`;
 `--port 8791` selects another unprivileged loopback port.
 
+Before it reports ready, the runner gives the host the release's OS images from
+this checkout's `@chronolog/wasm-os-nixpkgs` (`scripts/fill-shared-images.mjs`).
+That happens once per state directory; a later start finds them held at once.
+Every Desktop on the host then names that one copy, so a workspace needs no image
+package. If this checkout's image is not the release's, the runner warns, and a
+Desktop needs a device with the release's image package. `npm run dev` fills its
+local Worker the same way once it answers.
+
 `--open` launches a separate retained Chromium profile. It maps only `.localhost`
 names to this machine and trusts the local host certificate by its public-key
 fingerprint, including requests made by Workers. It preserves the release's

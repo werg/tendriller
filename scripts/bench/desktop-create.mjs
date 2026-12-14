@@ -1,10 +1,10 @@
 #!/usr/bin/env node
-// Bytes per new Desktop page (docs/design/SHARED_OS_IMAGE.md): create Desktop pages one after
-// another on the bench's isolated packed host, as a workspace agent does (setup new, init, deploy),
-// and record what each creation sent the host: requests, request bytes, the bytes of the shared OS
-// image route (`shared-images`) and of the page's own routes. The first page on a fresh host sends
-// the image once (when the release admits it and this checkout has it); every later page should
-// send only its own nodes.
+// Bytes per new Desktop page (docs/design/SHARED_OS_IMAGE.md): fill the bench's isolated packed
+// host with the release's OS images as a deploy does (scripts/fill-shared-images.mjs, recorded as
+// `fill`), then create Desktop pages one after another, as a workspace agent does (setup new, init,
+// deploy), from a workspace that, like a user's, has no image package. Each page records what its
+// creation sent the host: requests, request bytes, the bytes of the shared image routes and the
+// routes it used. No page should send any of the image.
 //
 //   node scripts/bench/desktop-create.mjs [--root DIR] [--pages 3] [--out FILE] [--max-page-bytes N]
 //
@@ -51,6 +51,7 @@ try {
     log(`${slug}: ${sample.requests} requests, ${(sample.requestBytes / 1e6).toFixed(2)} MB sent (${(sample.imageRequestBytes / 1e6).toFixed(2)} MB to the shared image), ${sample.ms} ms`);
     return done;
   } });
+  result.fill = world.fill;
   const later = result.pages.slice(1);
   result.summary = {
     firstPageRequestBytes: result.pages[0]?.requestBytes ?? null,

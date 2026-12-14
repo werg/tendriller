@@ -117,3 +117,19 @@ test('the deploy fill sends a host each node it lacks once, in frames the host r
   assert.equal(await fillSharedImage('https://host.test', cas, root, { fetch }), 0);
   assert.deepEqual(posts, [0], 'one empty ask, answered complete');
 });
+
+test('a host that holds its images whole, or lists none, is not filled and its image is never hashed', async () => {
+  const { fillHostImages } = await import('../fill-shared-images.mjs');
+  const roots = ['ab'.repeat(32), 'cd'.repeat(32)];
+  const asked = [];
+  const whole = async url => {
+    asked.push(new URL(url).pathname);
+    return new URL(url).pathname === '/_tendril/shared/roots' ? Response.json({ images: roots }) : Response.json({ state: 'complete' });
+  };
+  const started = Date.now();
+  assert.deepEqual(await fillHostImages('https://host.test/', { fetch: whole }), { filled: [], complete: roots, missing: [] });
+  assert.deepEqual(asked, ['/_tendril/shared/roots', ...roots.map(root => `/_tendril/shared/roots/${root}`)]);
+  assert.ok(Date.now() - started < 2_000, 'no image was hashed');
+  const older = async () => new Response('not found', { status: 404 });
+  assert.deepEqual(await fillHostImages('https://host.test', { fetch: older }), { filled: [], complete: [], missing: [] });
+});
