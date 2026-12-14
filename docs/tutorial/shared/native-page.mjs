@@ -7,7 +7,7 @@ import { nativeJets } from './helpers/native-jets.mjs';
 import { join } from 'node:path';
 import { describeApplication, exportSigningPrivateKey, hexToBytes } from '@chronolog/peer-session';
 import { bindApplicationSession } from '@chronolog/peer-session/browser';
-import { NativeBytesStore } from '@chronolog/peer-session/native';
+import { NativeBytesStore, createNodeWasiRunLane } from '@chronolog/peer-session/native';
 import { connectLogService, createBuiltinRuntime, createLogIdentity, decodeLogWire, encodeLogWire, machineProvider, serveLogApplication, sqliteProvider } from '@chronolog/peer-session/log-service';
 import { openLogPage, readPageBuilderPolicy, watchAccountRoles } from '@tendriller/core/log-page';
 import { pageOwnerExtensions } from '@tendriller/core/log-admission';
@@ -99,6 +99,13 @@ export function publicationControl(context, definition, app) {
  */
 let nativeBuiltins = null;
 const agentBuiltins = () => (nativeBuiltins ??= createBuiltinRuntime({ providers: [sqliteProvider(), machineProvider()] }));
+/**
+ * The process's run lane, shared by every page it opens: a one-shot run that a write prepares with
+ * an AbortSignal runs on a worker thread of its own, which an abort terminates at once. No thread
+ * starts until such a run.
+ */
+let nativeRunLane = null;
+const agentRunLane = () => (nativeRunLane ??= createNodeWasiRunLane({ workerUrl: new URL(import.meta.resolve('@chronolog/peer-session/reducer-worker')) }));
 
 export async function openNativePage(context, { definition, imports, topics, privateLog, groups, derive, builders, compute, checkpoints = { publishEvery: 64 } } = {}) {
   context.signal?.throwIfAborted();
@@ -119,7 +126,7 @@ export async function openNativePage(context, { definition, imports, topics, pri
       ...(groups ? { groups } : {}),
       identity,
       ...(privateLog === undefined ? {} : { privateLog }),
-      builtins: agentBuiltins(), builders, compute, checkpoints,
+      builtins: agentBuiltins(), runLane: agentRunLane(), builders, compute, checkpoints,
       jetRegistry: compute === 'audit' ? null : await nativeJets(),
       // `'submitters'` when submitters run and attest their own machine commands (see `pageDerive`)
       ...(derive !== undefined ? { derive } : {}),

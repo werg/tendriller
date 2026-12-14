@@ -89,13 +89,16 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
           assumes: Object.entries(reads).map(([name, lastOpId]) => ({ topic: name, lastOpId })),
         };
         let all = updates;
-        let preview = await simulate(mode, { updates: all, ...options });
+        // Interrupt aborts the run this device prepares: on a run lane a one-shot run stops at once,
+        // and an aborted preview or write leaves nothing behind.
+        const abortable = signal ? { signal } : {};
+        let preview = await simulate(mode, { updates: all, ...options, ...abortable });
         const refused = result => result?.outcomes?.length !== all.length || result.outcomes.find(item => item?.outcome !== 'accepted');
         if (refused(preview)) throw refusal('kernel:refused', String(refused(preview)?.reason ?? 'The kernel operation was refused.'));
         // A cell that wrote files under /mnt publishes them in the same operation.
         if (preview.states?.[topic]?.driveOutput?.commands?.length) {
           all = [...updates, { topic: 'vfs', command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic } } }];
-          preview = await simulate(mode, { updates: all, ...options });
+          preview = await simulate(mode, { updates: all, ...options, ...abortable });
           if (refused(preview)) throw refusal('kernel:refused', String(refused(preview)?.reason ?? 'The kernel operation was refused.'));
         }
         const procs = preview.states?.[topic]?.procs ?? {};
@@ -103,11 +106,12 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
         // Interrupt: nothing was signed, so the kernel keeps its last checkpoint.
         if (signal?.aborted) throw interrupted();
         try {
-          await submit(mode, all, { ...options, attest: true });
+          await submit(mode, all, { ...options, attest: true, ...abortable });
           // The run a cell's record names is the last operation it signed (after any spawn or fork).
           runs?.push({ operationId: options.operationId, at: options.authorTimeMs });
           signedHere.add(options.operationId);
         } catch (error) {
+          if (signal?.aborted) throw interrupted();
           // The log refused the read assumptions: a run was accepted in between.
           const now = expected ? kernelBasis((await read(mode, expected.pid)).proc, expected.pid) : null;
           if (expected && !sameKernelState(now, expected)) throw refusal('kernel:stale', 'Another run was accepted first.', { head: now });

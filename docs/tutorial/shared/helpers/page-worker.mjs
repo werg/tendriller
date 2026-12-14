@@ -6,7 +6,7 @@
 // shared by its tabs, and the page's log service (`/_tendril/log/*`) for every read and write it syncs.
 import quickJsWasmUrl from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import sqliteWasmUrl from '@chronolog/peer-session/sqlite-cas.wasm';
-import { isReducerWorkerScope } from '@chronolog/peer-session/worker';
+import { createBrowserWasiRunLane, isReducerWorkerScope } from '@chronolog/peer-session/worker';
 import {
   IndexedDbBytesStore,
   QuickJsSandbox,
@@ -115,6 +115,14 @@ const workerBuiltins = () => (builtinRuntime ??= createBuiltinRuntime({
 }));
 
 /**
+ * The Worker's run lane, shared by every session it opens: a one-shot run that a write or preview
+ * prepares with an AbortSignal (Interrupt, closing a window) runs on a nested Worker of this script
+ * (`chronolog-reducer:run`), which an abort terminates at once. It starts no Worker until such a run.
+ */
+let runLane = null;
+const workerRunLane = () => (runLane ??= createBrowserWasiRunLane());
+
+/**
  * Start the page's dedicated browser owner Worker: it opens the page's log application session
  * (`openLogPage`) over the profile's IndexedDB store and serves it to the tab. SQL and machine
  * programs load their builtins when they first run; the tab shows that while a fold waits on one.
@@ -131,6 +139,8 @@ export function servePageWorker({
   derive = undefined, builders, compute,
   localSandbox = false,
   prefetch,
+  // `{ loadVerifier }` to check process proofs (`@chronolog/wasm-os/zk-verifier`); loaded on first use.
+  processProofs,
 } = {}) {
   return serveBrowserOwner({
     async load({ signal, configuration: inlineConfig }) {
@@ -169,6 +179,8 @@ export function servePageWorker({
               sandbox,
               builtins,
               ...(derive !== undefined ? { derive } : {}),
+              runLane: workerRunLane(),
+              ...(processProofs ? { processProofs } : {}),
               ...(definition ? { definition } : {}),
               // A copy of another page: its data arrives from the source page's tab
               ...(configuration.forkHandoff ? { forkSeed: ({ identity }) => receiveForkSeed({ configuration, identity, signal: openSignal }) } : {}),

@@ -328,6 +328,36 @@ test('createOsBridge drops cross-domain writeTopics gracefully on legacy split-d
   assert.deepEqual(seen[3], ['os/desktop', 'vfs']);
 });
 
+test('a run or process write given an AbortSignal hands it to the preview and the write, and an abort while preparing records nothing', async () => {
+  const seen = [];
+  const mockSession = {
+    async readView() {
+      return { async query(topic, req) { return { operationId: req.operationId, result: { stdout: '', stderr: '', exitCode: 0, cwd: '/mnt/shared' } }; }, release() {} };
+    },
+    async simulate(submission) {
+      seen.push(['simulate', submission.signal]);
+      return { accepted: true, outcomes: [{ outcome: 'accepted' }], states: { 'os/desktop': {
+        results: [{ result: { stdout: '', stderr: '', exitCode: 0, cwd: '/mnt/shared' } }], driveOutput: { commands: [{ command: 'writeFile' }] } } } };
+    },
+    async submit(submission) {
+      seen.push(['submit', submission.signal]);
+      submission.signal?.throwIfAborted();
+      return { materialized: async () => ({ outcome: 'accepted' }) };
+    },
+  };
+  const os = createOsBridge(mockSession, { topic: 'os/desktop' });
+  const stop = new AbortController();
+  await os.run('echo hi > /mnt/shared/out.txt', { mode: 'auto', signal: stop.signal });
+  await os.job.submitBatch([{ topic: 'procs', command: 'step', input: { command: 'step', arguments: { pid: 'p' } } }], { signal: stop.signal });
+  assert.deepEqual(seen, [['simulate', stop.signal], ['submit', stop.signal], ['submit', stop.signal]], 'the signal reaches every preview and write');
+  stop.abort();
+  seen.length = 0;
+  await assert.rejects(os.run('echo hi > /mnt/shared/out.txt', { mode: 'commit', signal: stop.signal }), error => error.name === 'AbortError',
+    'an aborted run rejects with the abort, not as an unknown status');
+  await os.run('ls', { mode: 'auto' });
+  assert.equal(seen.at(-1)[1], undefined, 'a run without a signal passes none');
+});
+
 test('os.job.deliver defaults to attest: true for instant local provisional fold and supports explicit override', async () => {
   const submissions = [];
   const mockSession = {
