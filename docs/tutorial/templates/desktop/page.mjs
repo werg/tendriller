@@ -77,6 +77,8 @@ function mountLazyController(body, loader, label = 'Loading…') {
 const $ = id => document.getElementById(id);
 const OS_TOPIC = 'os/desktop';
 const PROCS_TOPIC = 'procs';
+// Where `pip install` puts pure wheels on the shared drive (pkg-registry's installPypiPackage).
+const PYTHON_VENV = '/mnt/shared/.venv/site-packages';
 const bytesToBase64 = bytes => {
   let text = '';
   for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
@@ -90,7 +92,7 @@ const boot = async () => {
   await untilLocalOpen();
   const status = $('status');
   let session, os, configuration, signInUrl, processStorage;
-  let roomProcessPermissions, submitProcessWindow, createTerminalWidget, createChronologView, foregroundArgv, mountTuiBody, mountCanvasBody, mountViewBody;
+  let roomProcessPermissions, submitProcessWindow, createTerminalWidget, createChronologView, foregroundArgv, IPYTHON_LIBS, pythonEnv, mountTuiBody, mountCanvasBody, mountViewBody;
   let gui, live, roomAgent, launchRoomPackage, syncRoomChat = () => {};
   let workspaceReady = false;
   const startup = new Map();
@@ -795,17 +797,16 @@ const boot = async () => {
           term.appendBlock({ command: cmd, text: lines.join('\n'), error: failed, meta: 'cargo FOD -> CAS VFS', promptLabel: beforePrompt });
           return;
         }
-        // Ergonomic aliases (`node` -> `/pkg/js`, `python`/`python3` -> `/pkg/py`) + auto module env!
+        // `node` runs /pkg/js; `python`, `python3` and `py` are the image's CPython. Each finds its installed modules.
         let execCmd = cmd === 'cd' ? 'cd /mnt/shared' : cmd;
         if (/^node(?:\s|$)/u.test(execCmd)) execCmd = `js${execCmd.slice(4)}`;
-        else if (/^python3?(?:\s|$)/u.test(execCmd)) execCmd = `py${execCmd.replace(/^python3?/u, '')}`;
         const extraEnv = {};
         if (/\b(?:js|node)\b/u.test(cmd)) {
           const mapText = await os.file('/shared/.chronolog/js-modules.json').readText();
           if (mapText && mapText.trim().startsWith('{')) extraEnv.CHRONOLOG_JS_MODULES = mapText.trim();
         }
         if (/\b(?:py|python|python3)\b/u.test(cmd)) {
-          extraEnv.PYTHONPATH = '/mnt/shared/.venv/site-packages';
+          extraEnv.PYTHONPATH = PYTHON_VENV;
         }
         const envOpt = Object.keys(extraEnv).length ? extraEnv : null;
 
@@ -924,7 +925,11 @@ const boot = async () => {
       const pid = `${argv[0].split('/').pop().replace(/[^A-Za-z0-9_-]/gu, '').slice(0, 16) || 'job'}-${crypto.randomUUID().slice(0, 5)}`;
       const size = term.getSize();
       const tty = { cols: Math.min(512, Math.max(20, size.cols || 80)), rows: Math.min(512, Math.max(5, size.rows || 24)) };
-      const exec = { topic: OS_TOPIC, command: 'exec', input: { command: { argv, cwd }, pid, tty } };
+      // A Python job finds what `pip install` put in the shared venv, ahead of its own path.
+      const name = argv[0].split('/').pop();
+      const env = ['python', 'python3', 'ipython'].includes(name)
+        ? { PYTHONPATH: `${PYTHON_VENV}:${pythonEnv(name === 'ipython' ? IPYTHON_LIBS : []).PYTHONPATH}` } : null;
+      const exec = { topic: OS_TOPIC, command: 'exec', input: { command: { argv, cwd, ...(env && { env }) }, pid, tty } };
       const spawn = command(PROCS_TOPIC, 'applyFrom', { topic: OS_TOPIC });
       term.appendBlock({ command: raw, text: '', meta: 'job', promptLabel });
       if (win.isLocal) {
@@ -1930,7 +1935,7 @@ const boot = async () => {
     });
     await untilLocalOpen();
     session = attachment.session;
-    ({roomProcessPermissions, submitProcessWindow, createTerminalWidget, createChronologView, foregroundArgv} = runtime);
+    ({roomProcessPermissions, submitProcessWindow, createTerminalWidget, createChronologView, foregroundArgv, IPYTHON_LIBS, pythonEnv} = runtime);
     processStorage = openPageStorage({profileId});
     const rebasing = rebasePreference($('rebase-mode'), $('rebase-help'), processStorage.storage,
       configuration.applicationId, configuration.params?.demoMode === true);
