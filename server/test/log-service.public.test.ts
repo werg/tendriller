@@ -268,7 +268,7 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     // Private-domain logs refuse outsider watches outright.
     const priv = await create();
     const privOwner = createLogIdentity({ accountId: priv.account! });
-    const privGenesis = await createLog(client(priv), { creator: privOwner, domains: [{ domain: 'app', privacy: { content: { group: 'private' } }, isDefaultDomain: true, topics: ['app'] }] });
+    const privGenesis = await createLog(client(priv), { creator: privOwner, domains: [{ domain: 'app', privacy: { content: { group: 'default' } }, isDefaultDomain: true, topics: ['app'] }] });
     const refused = await watch(priv, privGenesis.logId, outsider);
     expect(await refused.next(1)).toMatchObject({ error: expect.stringMatching(/SIGNAL_UNAUTHORIZED/u) });
   });
@@ -279,7 +279,7 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     const owner = createLogIdentity({ accountId: h.account! });
     const member = createLogIdentity();
     const outsider = createLogIdentity();
-    const genesis = await createLog(api, { creator: owner, domains: [{ domain: 'feed', privacy: { content: { group: 'private' } }, isDefaultDomain: true, topics: ['feed'] }] });
+    const genesis = await createLog(api, { creator: owner, domains: [{ domain: 'feed', privacy: { content: { group: 'default' } }, isDefaultDomain: true, topics: ['feed'] }] });
     await admitPrincipal(api, genesis.logId, { admitter: owner, principalHex: member.publicKeyHex, role: 'writer' });
     const watch = async (who: LogPrincipalIdentity) => {
       const res = await req(`${logBase(h)}/signals`, { headers: { Upgrade: 'websocket', 'Sec-WebSocket-Protocol': LOG_SIGNAL_PROTOCOL } });
@@ -342,7 +342,7 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     const api = client(h);
     const owner = createLogIdentity({ accountId: h.account! });
     const member = createLogIdentity();
-    const genesis = await createLog(api, { creator: owner, domains: [{ domain: 'feed', privacy: { content: { group: 'private' } }, isDefaultDomain: true, topics: ['feed'] }] });
+    const genesis = await createLog(api, { creator: owner, domains: [{ domain: 'feed', privacy: { content: { group: 'default' } }, isDefaultDomain: true, topics: ['feed'] }] });
     await admitPrincipal(api, genesis.logId, { admitter: owner, principalHex: member.publicKeyHex, role: 'reader' });
     const watch = async (who: LogPrincipalIdentity) => {
       const res = await req(`${logBase(h)}/signals`, { headers: { Upgrade: 'websocket', 'Sec-WebSocket-Protocol': LOG_SIGNAL_PROTOCOL } });

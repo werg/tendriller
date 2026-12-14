@@ -1076,7 +1076,7 @@ test('wasm-builder compiles C (wcc) & WAT (wasm-tools) inside real Chronolog OS,
   const identity = createLogIdentity({ accountId: 'builder-test' });
   const genesis = await createLog(host, {
     creator: identity,
-    settlement: notaryPolicy(hostIdentity.publicKeyHex, { slackMs: 3_000, intervalMs: 20 }),
+    finality: notaryPolicy(hostIdentity.publicKeyHex, { slackMs: 3_000, intervalMs: 20 }),
     domains: [{ domain: 'os', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['os/desktop', 'vfs','wm'] }],
   });
   const {nativeJets}=await import('../../docs/tutorial/shared/helpers/native-jets.mjs');

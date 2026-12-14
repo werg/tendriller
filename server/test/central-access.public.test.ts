@@ -44,7 +44,7 @@ async function privatePage(h: Handle, settlement?: (page: { anchorKeyHex: string
     trustedIssuers: [page.issuerPublicKeyHex],
     grants: [{ subject: '@signed-in', role: 'writer', target: 'page' }],
     initialGroups: [groupEpoch(group, key)],
-    ...(settlement ? { settlement: settlement(page) } : {}),
+    ...(settlement ? { finality: settlement(page) } : {}),
   });
   const app = await open(genesis, owner, h);
   app.session.setGroupKey(group, 1, key);
@@ -223,7 +223,6 @@ describe('central access (the host as a key courier on a private page log)', () 
     const grant = (role: string) => ({ role, accountId: 'x' });
     const regs = (grants: [string, ReturnType<typeof grant>][], extra: Record<string, unknown> = {}) => ({
       revoked: new Set<string>(), wrapKeys: new Map([['k1', 'w1']]), groups: new Map([['g', { currentEpoch: 1 }]]),
-      delegatedJoins: new Map(grants.map(([k]) => [`dev-${k}`, k])),
       imports: new Map([['roster', { sourceLogId: 's', viewName: 'roster', exporterHex: 'e', cutTimeMs: grants.length, root: `r${grants.length}`, grants: new Map(grants) }]]),
       ...extra,
     });
