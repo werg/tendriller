@@ -30,7 +30,7 @@ export function kernelRequest(request) {
   if (request.op === 'trust') {
     if (typeof request.operationId !== 'string' || request.operationId.length > 128)
       throw refusal('kernel:invalid_request', 'The notebook names no run.');
-    return { op: 'trust', operationId: request.operationId };
+    return { op: 'trust', operationId: request.operationId, by: typeof request.by === 'string' ? request.by.slice(0, 64) : null };
   }
   if (request.op === 'end-comparisons' || request.op === 'sweep-comparisons') return { op: request.op };
   if (request.op === 'end-as-of') {
@@ -65,13 +65,15 @@ export function kernelRequest(request) {
  *   writeFiles(mode, files)        write { path, bytes, mediaType } files to the shared drive
  *   readFile(mode, path)           a drive file's bytes (fetched from a peer when need be), or null
  *   who(mode)                      the display name of the person running cells here
- *   trust(mode, operationId)       { state, label } of a signed run (the Desktop's trust badge)
+ *   trust(mode, { operationId, by, mine })  the Desktop's trust badge of a signed run: { state, label, tone?, detail? }
  *   now()                          the time, for "as of" (Date.now)
  *   list(mode)                     every process, { [pid]: proc } (to find comparisons left running)
  *   deviceKey(mode)                this device's signing key, as forks record it in `ownerKey`
  */
 export function notebookKernels({ programs, read, simulate, submit, permissions = async () => undefined, topic = 'procs',
   writeFiles = null, readFile = null, who = () => null, trust = null, now = () => Date.now(), list = null, deviceKey = null }) {
+  // The operations this tab signed: its device ran them.
+  const signedHere = new Set();
   function transport(mode, runs = null) {
     return {
       async get(pid) { return (await read(mode, pid)).proc ?? null; },
@@ -104,6 +106,7 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
           await submit(mode, all, { ...options, attest: true });
           // The run a cell's record names is the last operation it signed (after any spawn or fork).
           runs?.push({ operationId: options.operationId, at: options.authorTimeMs });
+          signedHere.add(options.operationId);
         } catch (error) {
           // The log refused the read assumptions: a run was accepted in between.
           const now = expected ? kernelBasis((await read(mode, expected.pid)).proc, expected.pid) : null;
@@ -205,9 +208,11 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
         return { value: await outputValue(request.mime, request.ref, bytes) };
       }
       if (request.op === 'trust') {
-        // Until the Desktop's trust badge answers, say only that nothing was checked here.
-        const answer = typeof trust === 'function' ? await trust(mode, request.operationId) : null;
-        return answer ?? { state: 'unknown', label: 'Not checked here' };
+        const mine = signedHere.has(request.operationId);
+        const answer = typeof trust === 'function' ? await trust(mode, { operationId: request.operationId, by: request.by, mine }) : null;
+        if (!answer) return mine ? { state: 'ran-here', label: 'Ran here' } : { state: 'unknown', label: 'Not checked here' };
+        return { state: String(answer.state), label: String(answer.label),
+          ...(typeof answer.tone === 'string' && { tone: answer.tone }), ...(typeof answer.detail === 'string' && { detail: answer.detail }) };
       }
       const { cell, source, intent, named } = request;
       const program = programs()?.[KERNEL_PROGRAM];

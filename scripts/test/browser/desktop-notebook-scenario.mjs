@@ -76,8 +76,10 @@ export async function checkNotebook(a, b, { launch }) {
 
   // Each run cell says who ran it; the window that ran it says so, a peer's badge says what it checked.
   await expect(cell(original(a), 'walk').locator('.ran')).toContainText('Ran by', { timeout: 45_000 });
-  await expect(cell(original(b), 'walk').locator('.ran .trust')).toHaveText('Run in this window');
-  await expect(cell(original(a), 'walk').locator('.ran .trust')).toHaveText(/Not checked here|checked|proved/, { timeout: 45_000 });
+  // The badge is the Desktop's (trustBadge): Bob's browser ran it; Ada's says who signed it and what it checked.
+  await expect(cell(original(b), 'walk').locator('.ran .trust')).toHaveAttribute('data-state', 'ran-here', { timeout: 45_000 });
+  await expect(cell(original(b), 'walk').locator('.ran .trust')).toContainText(/ran in your browser/i);
+  await expect(cell(original(a), 'walk').locator('.ran .trust')).toHaveAttribute('data-state', /^(signed|checked|proved|pending|unknown)$/, { timeout: 45_000 });
 
   // A library this OS does not have says so and names the command that would install it.
   // When the image ships matplotlib (DX12), this cell draws a plot instead: see the CHECK REQUEST.

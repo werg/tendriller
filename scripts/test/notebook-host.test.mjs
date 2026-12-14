@@ -154,7 +154,13 @@ test('a run names who ran it and its signed operation, and a large plot is store
   const local = notebookKernels(deps)({ id: 'w2', isLocal: true }, 'private');
   const privateRun = await local({ op: 'execute', cell: 'a', source: 'plot' }).catch(error => error);
   assert.equal(privateRun.reply?.outputs?.[0]?.data?.['image/png'], PLOT, 'a private window keeps its plots in its notebook');
-  assert.deepEqual(await run({ op: 'trust', operationId: signed.operationId }), { state: 'unknown', label: 'Not checked here' });
+  assert.deepEqual(await run({ op: 'trust', operationId: signed.operationId }), { state: 'ran-here', label: 'Ran here' }, 'this tab signed it');
+  assert.deepEqual(await run({ op: 'trust', operationId: 'someone-else' }), { state: 'unknown', label: 'Not checked here' });
+  const asked = [];
+  const badged = notebookKernels({ ...deps, trust: async (mode, run) => { asked.push(run); return { state: 'signed', label: 'Signed by Ana · not checked', tone: 'neutral', detail: 'x', extra: 1 }; } });
+  assert.deepEqual(await badged({ id: 'w1' }, 'shared')({ op: 'trust', operationId: 'op-9', by: 'Ana' }),
+    { state: 'signed', label: 'Signed by Ana · not checked', tone: 'neutral', detail: 'x' });
+  assert.deepEqual(asked, [{ operationId: 'op-9', by: 'Ana', mine: false }]);
 });
 
 test('as of a time runs the cell on a fork of the kernel from then, and the present kernel stays as it is', async () => {
