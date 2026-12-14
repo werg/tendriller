@@ -90,11 +90,11 @@ export function rightsOf({ admission, names, watchOnly = [] } = {}) {
   add('Change shared files', writes || (guest && mayWriteTopic(guests, 'vfs')),
     writes || guest ? 'Under /shared and your own home folder. /system is for administrators.' : 'Only people who may use the page.');
   if (watchOnly.length) add(`Use ${watchOnly.length === 1 ? `“${watchOnly[0]}”` : `${watchOnly.length} watch-only windows`}`, writes,
-    writes ? 'Watch-only applies to guests, not to you.' : 'An administrator made this for watching only, for guests.');
+    writes ? 'Watch-only applies to guests, not to you.' : 'An administrator made it watch-only for guests.');
   if (guest) add('How much you can change', true,
     `Up to ${limits.perKey} changes a minute from this device, and ${limits.perLog} a minute from all guests together. More are refused until the minute ends.`);
-  add('Run a command as root (sudo)', writes, writes ? 'Only with a yes from at least one other member.' : 'Members only: guests are easy to create, so their votes do not count.');
-  add('Kick, ban, undo vandalism, change who can use the page', role === 'admin', role === 'admin' ? 'See the guest list below.' : 'Administrators only.');
+  add('Run a command as root (sudo)', writes, writes ? 'Only with a yes from at least one other member.' : 'Members only: anyone can make a new guest, so guests do not vote.');
+  add('Kick, ban and undo guests, and set who can use the page', role === 'admin', role === 'admin' ? 'See the guest list below.' : 'Administrators only.');
   return lines;
 }
 
@@ -148,15 +148,15 @@ export function moderationRefusal(code) {
   if (text.includes('wm:guest_read_only')) return 'An administrator made this window watch-only for guests.';
   if (text.includes('wm:room_full')) return 'The shared desktop is full. Close one of your windows, or open this one just for you.';
   if (text.includes('wm:window_limit')) return 'You have as many shared windows as you can have. Close one first.';
-  if (text.includes('sudo:voter_not_allowed')) return 'Only members ask for root or vote on it here.';
+  if (text.includes('sudo:voter_not_allowed')) return 'Only members of this page ask for root or vote on it.';
   if (/\bquota\b/u.test(text)) return 'Too many changes this minute. Wait a moment and try again.';
   if (/AUTHORITY_UNAUTHORIZED|wm:admin_only|wm:kick_admin/u.test(text)) return 'Only an administrator of this page can do that.';
   return null;
 }
 
 const ACCESS = [
-  ['write-anonymous', 'Anyone with the link can use it', 'No account needed. Cheapest for vandals: a ban can be dodged by clearing the browser.'],
-  ['write', 'Signed-in visitors can use it', 'Bans then follow the account, which is much harder to replace.'],
+  ['write-anonymous', 'Anyone with the link can use it', 'No account needed. Someone banned can come back by clearing their browser.'],
+  ['write', 'Signed-in visitors can use it', 'A ban also covers their account, which is much harder to replace than a browser.'],
   ['read', 'Visitors can only watch', 'Nobody but members changes anything.'],
   ['private', 'Only people let in', 'Visitors see nothing until the owner lets them in.'],
 ];
@@ -237,7 +237,7 @@ function panelBody(ctx, { admission, names, bindings }, refresh) {
       el('span', { class: 'mod-why', text: line.why })))),
   ];
   if (role.role === 'admin') out.push(...adminSections(ctx, { admission, bindings, wm }, refresh));
-  else if (role.role === 'guest') out.push(el('p', { class: 'mod-note', text: 'Guests are named by their device. Clearing this browser makes a new guest, which administrators can see and limit.' }));
+  else if (role.role === 'guest') out.push(el('p', { class: 'mod-note', text: 'Your guest name comes from this browser. Clearing this browser makes a new guest with a new name.' }));
   return out;
 }
 
