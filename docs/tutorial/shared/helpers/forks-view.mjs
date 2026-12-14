@@ -8,6 +8,7 @@ import { createBrowserPageForkProvider } from '@tendriller/core/browser-forks';
 import { openPageStorage } from './page-storage.mjs';
 import { browserProfileId } from './browser-profile.mjs';
 import { adoptDesign, icon, badge, toast } from '../ui/design.mjs';
+import { pageApiBase } from './page-api.mjs';
 
 const element = (tag, properties = {}, ...children) => {
   const node = document.createElement(tag);
@@ -240,7 +241,7 @@ export function mountPageForks({ root, session, configuration, onFork, onBluepri
   }
   async function listCopies() {
     if (!configuration?.page_url) return;
-    const res = await fetch(new URL('_tendril/forks', configuration.page_url), { credentials: 'same-origin', cache: 'no-store' }).catch(() => null);
+    const res = await fetch(new URL('_tendril/forks', pageApiBase(configuration)), { credentials: 'same-origin', cache: 'no-store' }).catch(() => null);
     const listed = res?.ok ? (await res.json().catch(() => null))?.forks : null;
     if (closed || !Array.isArray(listed)) return;
     const publicCopies = listed.filter(fork => fork.publicRead === true);

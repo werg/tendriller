@@ -22,6 +22,7 @@ import {
 import { deriveNotes } from './domain.mjs';
 import { preparePhotoSource } from './evidence.mjs';
 import { mountNameLine } from '@tendriller/kit/helpers/name-line';
+import { pageApiBase } from '@tendriller/kit/helpers/page-api';
 
 // A shared notebook: write on any device, even offline. Every note opens on its own page (#/notes/<id>);
 // saves that need attention wait in "Needs attention" with a retry of the exact original save; system tools
@@ -585,7 +586,7 @@ async function connect() {
     telemetry = mountDevTelemetry({ session, runtime: window.tendril });
     unregisterFlush = registerLifecycleFlush(() => telemetry.sendSnapshot());
     devices = mountDevices({
-      root: $('#devices'), session, pageUrl: configuration.page_url, storage, configuration,
+      root: $('#devices'), session, pageUrl: pageApiBase(configuration), storage, configuration,
       onAttention: () => { if (!document.querySelector('dialog[open] #devices')) { autoOpenedDevices = true; system.open('devices'); } },
       onAttentionEnd: () => { if (autoOpenedDevices && document.querySelector('dialog[open] #devices')) { autoOpenedDevices = false; system.close(); } },
     });

@@ -12,6 +12,7 @@ import { mountPageForks } from '@tendriller/kit/helpers/forks-view';
 import { mountDiagnosticsPanel } from '@tendriller/kit/helpers/diagnostics-panel';
 import { mountRecoveryRequest, mountTrustedContacts, recoveryRequestNotices } from '@tendriller/kit/ui/trusted-contacts';
 import { mountBootRollbackPrompt, mountRollbackControl, mountUpstreamUpdateBanner } from '@tendriller/kit/helpers/upstream-upgrade';
+import { pageApiBase } from '@tendriller/kit/helpers/page-api';
 import {
   adoptDesign, mountAppShell, mountSheet, mountCollection, mountFieldEditor, localSuggestions,
   badge, copyButton, confirmInPlace, toast, whatsThis, el, icon,
@@ -254,7 +255,7 @@ const systemSheet = mountSheet({
       return () => handle.close();
     }
     if (id === 'forks') {
-      const handle = mountPageForks({ root: body, session, pageUrl: configuration?.page_url || location.href, configuration });
+      const handle = mountPageForks({ root: body, session, pageUrl: configuration?.page_url ? pageApiBase(configuration) : location.href, configuration });
       return () => handle?.close?.();
     }
     if (id === 'diagnostics') {
@@ -2843,7 +2844,7 @@ try {
     root: eagerDevicesHost,
     session,
     storage: pageStorage,
-    pageUrl: configuration?.page_url || location.href,
+    pageUrl: configuration?.page_url ? pageApiBase(configuration) : location.href,
     configuration,
     onHomeRecovery: async () => {
       const manager = admissionState?.administrator === true;
