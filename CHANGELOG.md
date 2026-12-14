@@ -9,6 +9,11 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
 
 ## Unreleased
 
+- **Fix: the Devices sheet no longer stays open by itself once a device holds the page keys.** A
+  device that needs Home to open the page brings Devices & access forward; it now puts it away again
+  when the keys arrive. Turning central access off made this happen on the next reopen: the device
+  rotates the page keys and, for a moment, reads as waiting for the new key, so the sheet opened
+  over the page and stayed.
 - **Fix: a call participant whose link opened before their presence arrived is seen and heard.**
   The call room takes only the link to the session in the call, so a link that was already open
   (a mesh neighbour) was passed over while that session was still unknown, and nothing attached it

@@ -37,7 +37,7 @@ const baseState = phase => ({
   pending: [], invites: [], notices: [], error: null,
 });
 
-async function mount(browser, { phase, viewport, mobile = false, hash = '', state = {}, configuration = null, confirmAnswer = true }) {
+async function mount(browser, { phase, viewport, mobile = false, hash = '', state = {}, configuration = null, confirmAnswer = true, recordAttention = false }) {
   const context = await browser.newContext({ viewport, isMobile: mobile, hasTouch: mobile });
   const page = await context.newPage();
   const { view, qr } = await bundles;
@@ -50,8 +50,11 @@ async function mount(browser, { phase, viewport, mobile = false, hash = '', stat
   // A real origin (like the scanned link), so the view can drop the fragment with history.replaceState.
   await page.route('https://notes.pages.example/**', route => route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>Notes</title><body></body>' }));
   await page.goto(`https://notes.pages.example/${hash ? '#' + hash : ''}`);
-  await page.evaluate(async ({ view, qr, initial, configuration }) => {
+  await page.evaluate(async ({ view, qr, initial, configuration, recordAttention }) => {
     document.body.innerHTML = '<section id="devices"></section>';
+    // What the page hears: the view asking to be brought forward, and saying it no longer needs to be
+    window.attention = [];
+    const attention = recordAttention ? { onAttention: () => window.attention.push('start'), onAttentionEnd: () => window.attention.push('end') } : {};
     (0, eval)(qr);
     window.calls = [];
     let state = initial; const listeners = new Set();
@@ -68,8 +71,8 @@ async function mount(browser, { phase, viewport, mobile = false, hash = '', stat
         return state;
       } } };
     const module = await import(URL.createObjectURL(new Blob([view], { type: 'text/javascript' })));
-    window.view = module.mountDevices({ root: document.getElementById('devices'), session, pageUrl: 'https://notes.pages.example/', storage: null, configuration });
-  }, { view, qr, initial: { ...baseState(phase), ...state }, configuration });
+    window.view = module.mountDevices({ root: document.getElementById('devices'), session, pageUrl: 'https://notes.pages.example/', storage: null, configuration, ...attention });
+  }, { view, qr, initial: { ...baseState(phase), ...state }, configuration, recordAttention });
   return { context, page };
 }
 
@@ -121,6 +124,30 @@ test('a configured Home bridge exposes device authorization without any passkey 
     await page.evaluate(()=>window.setAdmission({homeSharing:false}));
     assert.equal(await page.locator('[data-home-unlock="none"]').count(),1);
   }finally{await context.close();}
+});
+
+// A device that turns central access off rotates the page keys as it reopens: for a moment its
+// state shows the new epoch before it holds that epoch's key (waiting for keys). The view asks to be
+// brought forward for Home's unlock, and must say so once the keys are there, or the page keeps
+// the Devices sheet open over everything (dashboard-pages e2e: "More" could never be clicked).
+test('a device that stops waiting for keys ends the attention its Home unlock asked for', async () => {
+  const { context, page } = await mount(browser, { phase: 'admitted', viewport: { width: 820, height: 1180 }, recordAttention: true,
+    state: { homeSharing: true, keyrings: [{ publicKey: 'c'.repeat(64), scope: 'home' }] } });
+  try {
+    await page.getByText('Home Tendril unlock is on', { exact: true }).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.attention), []);
+    await page.evaluate(() => window.setAdmission({ waitingForKeys: true }));
+    await page.locator('[data-home-unlock="unlock"]').waitFor();
+    assert.deepEqual(await page.evaluate(() => window.attention), ['start']);
+    await page.evaluate(() => window.setAdmission({ waitingForKeys: false }));
+    await page.getByText('Home Tendril unlock is on', { exact: true }).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.attention), ['start', 'end']);
+    // Waiting again asks again, once
+    await page.evaluate(() => window.setAdmission({ waitingForKeys: true }));
+    await page.locator('[data-home-unlock="unlock"]').waitFor();
+    await page.evaluate(() => window.setAdmission({ phase: 'admitted' }));
+    assert.deepEqual(await page.evaluate(() => window.attention), ['start', 'end', 'start']);
+  } finally { await context.close(); }
 });
 
 test('connecting to Home shows as saving until the host holds the keyring\'s keys, then as on', async () => {
