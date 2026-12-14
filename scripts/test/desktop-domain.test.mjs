@@ -757,6 +757,35 @@ test('desktop GUI launchers use published assets and refuse external frame sourc
   assert.equal(ids.size, catalog.length);
   const html = await readFile(new URL('index.html', desktop), 'utf8');
   for (const [, id] of html.matchAll(/data-studio="([^"]+)"/g)) assert.ok(ids.has(id), id);
+  // The Puzzles card opens the picker (not an app); the picker lists exactly the puzzle catalog,
+  // and each of its cards launches that game, a catalog app with its own payload (checked below)
+  assert.deepEqual([...html.matchAll(/data-picker="([^"]+)"/g)].map(([, id]) => id), ['puzzles']);
+  const { puzzles } = await import(new URL('puzzle-catalog.mjs', desktop));
+  const { puzzleGames } = await import(new URL('gui-catalog.mjs', desktop));
+  assert.equal(puzzles.length, 40);
+  assert.deepEqual(puzzleGames.map(game => game.title), puzzles.map(p => p.title));
+  for (const game of puzzleGames) assert.ok(ids.has(game.id), game.id);
+  const { mountPuzzlePicker } = await import(new URL('puzzle-picker.mjs', desktop));
+  const element = () => {
+    const node = { dataset: {}, children: [], hidden: false, attributes: {}, listeners: {},
+      append: (...kids) => node.children.push(...kids), setAttribute: (k, v) => { node.attributes[k] = v; },
+      removeAttribute: k => { delete node.attributes[k]; }, addEventListener: (t, fn) => { node.listeners[t] = fn; },
+      click: () => node.onclick?.(), focus() {} };
+    return node;
+  };
+  const previous = globalThis.document;
+  globalThis.document = { createElement: element };
+  try {
+    const chosen = [];
+    const body = { replaceChildren: root => { body.root = root; } };
+    mountPuzzlePicker(body, { choose: async id => { chosen.push(id); } });
+    const cards = body.root.children.find(node => node.className === 'puzzle-grid').children;
+    assert.deepEqual(cards.map(card => card.dataset.puzzle), puzzleGames.map(game => game.id), 'the picker lists exactly the puzzle catalog');
+    for (const card of cards) { card.click(); await new Promise(r => setTimeout(r, 0)); }
+    assert.deepEqual(chosen, puzzleGames.map(game => game.id), 'every puzzle launches from the picker');
+  } finally {
+    globalThis.document = previous;
+  }
   assert.throws(() => createAppFrame(null, { src: 'https://external.invalid/' }), /bundled application/);
   for (const { id, parts, runtime } of catalog) {
     const { data, digest } = await read(id);

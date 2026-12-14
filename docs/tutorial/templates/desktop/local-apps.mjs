@@ -170,9 +170,13 @@ export function connectLocalApps({page, open, close, windows, focus, shared, mer
   puzzles.dataset.keywords = puzzleGames.map(game => game.title).join(' ');
   puzzles.onclick = openPuzzles;
   puzzles.disabled = false;
+  // The Puzzles card opens the picker, which is not an app: every game in it is
+  for (const card of document.querySelectorAll('[data-picker="puzzles"]')) {
+    card.hidden = card.disabled = false;
+    card.onclick = openPuzzles;
+  }
   for (const card of document.querySelectorAll('[data-studio]')) {
     const id = card.dataset.studio;
-    if (id === 'puzzles') { card.hidden = card.disabled = false; card.onclick = openPuzzles; continue; }
     if (!catalog.some(app => app.id === id)) continue;
     card.hidden = card.disabled = false;
     card.onclick = async () => {
