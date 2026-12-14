@@ -2,9 +2,9 @@
 // new devices. It runs no process, network, compute or build service: every
 // browser runs its own operations.
 import { openNativePage } from '@tendriller/kit/native-page';
-import { upgradeWasmOsTopic } from '@tendriller/kit/helpers/wasm-os-setup';
+import { upgradeWasmOsServices, upgradeWasmOsTopic } from '@tendriller/kit/helpers/wasm-os-setup';
 import { definition, imports, topics } from './domain.mjs';
-import { DESKTOP_SANDBOX } from './setup.mjs';
+import { DESKTOP_SANDBOX, DESKTOP_SUDO } from './setup.mjs';
 export { definition, imports, topics };
 
 // The owner's device also brings the Desktop's OS to the image this checkout ships, so a page made
@@ -18,7 +18,12 @@ export const openPage = async context => {
     upgradeWasmOsTopic(owner.app, DESKTOP_SANDBOX).then(
       result => { if (result.upgraded) context.report?.({ state: 'os_upgraded', image: result.image }); },
       error => context.report?.({ error: { code: 'os_upgrade_failed',
-        message: `The Desktop's OS could not be upgraded to this checkout's image: ${String(error?.message ?? error).slice(0, 300)}` } }));
+        message: `The Desktop's OS could not be upgraded to this checkout's image: ${String(error?.message ?? error).slice(0, 300)}` } }))
+      // Mail and the root vote get this checkout's reducer and the Desktop's root-vote rules
+      .then(() => upgradeWasmOsServices(owner.app, { name: DESKTOP_SANDBOX.name, ...DESKTOP_SUDO }))
+      .then(result => { if (result.upgraded.length) context.report?.({ state: 'os_services_upgraded', topics: result.upgraded }); },
+        error => context.report?.({ error: { code: 'os_services_upgrade_failed',
+          message: `The Desktop's mail and root vote could not be upgraded: ${String(error?.message ?? error).slice(0, 300)}` } }));
   }, 0);
   return owner;
 };
