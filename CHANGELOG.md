@@ -9,8 +9,8 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
 
 ## Unreleased
 
-- **Breaking: direct links and calls address one session of a device.** Chronolog (multi-session,
-  af2670f1) links every tab and process of a device on its own. `attachment.rtc` and
+- **Breaking: direct links and calls address one session of a device.** Chronolog (multi-session on
+  a20f857a: ms-n2-vendor 0c8b1453) links every tab and process of a device on its own. `attachment.rtc` and
   `nativePeerHandles` hold one handle per linked session (`peerSession`).
   `getPeer(peer, session?)`, `connect(peer, session?)` and `release(peer, session?)` take the
   session, and `peers.connect`/`peers.release` hold per member. `pagePresence` gains `members()`
