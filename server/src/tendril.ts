@@ -41,6 +41,7 @@ import { accountLimits } from './service-state';
 import { getAccountEntitlements, quotaError } from './billing/entitlements';
 import { handlePage, pageAccessDenied } from './page';
 import { sweepNotaryGarbage } from './log-r2-store';
+import { releasePageImages } from './log-builtins';
 import { centralDue, deliverCentralIfDue } from './central-access';
 import { handleHomeDelegationInternal, nextFollowerDeadline, retryBehindFollowers } from "./home-delegation";
 import { handleGuardianInternal } from "./home-guardians";
@@ -1570,6 +1571,7 @@ export class Tendril extends DurableObject<Env> {
       catch (error) { console.error("Ending an SFU session with its page failed", error); }
     }
     if (id) {
+      await releasePageImages(this, id).catch(error => console.error("Releasing a deleted page's shared images failed", error));
       let cursor: string | undefined;
       do {
         const list = await this.env.FILES.list({ prefix: `t/${id}/`, cursor, limit: 1000 });

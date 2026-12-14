@@ -5,12 +5,13 @@ import { encodeCasNode, hashCasNode } from '@chronolog/peer-session/kernel';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Env } from '../src/env';
 import runtimeRelease from '../src/runtime-release.json';
-import { encodeSharedFrames, handleSharedContent } from '../src/shared-content-http';
+import { encodeSharedFrames, handleSharedContent, sendSharedNodes, sharedRootStatus } from '../src/shared-content-http';
 import {
-  SHARED_GRACE_DAYS, admitSharedRoot, advanceSharedRoot, clearSharedContentCaches, holdsWhole, putSharedNodes,
-  readSharedNode, referenceSharedRoot, releaseSharedRoot, sweepSharedRoots,
+  SHARED_GRACE_DAYS, admitSharedRoot, advanceSharedRoot, boundImageRoots, clearSharedContentCaches, holdsWhole, notePageImages,
+  putSharedNodes, readSharedNode, referenceSharedRoot, releaseSharedRoot, sharedContentSource, sweepSharedRoots,
 } from '../src/shared-content';
-import { req } from './helpers';
+import { connectLogService, createLog, createLogIdentity } from '@chronolog/peer-session/log-service';
+import { agentReq, create, req } from './helpers';
 
 const DAY = 86_400_000;
 const T0 = Date.parse('2027-01-01T12:00:00Z');
@@ -152,6 +153,74 @@ describe('shared OS image store', () => {
     expect(statuses.slice(40)).toEqual([429, 429, 429, 429, 429]);
     // Another requester is not affected
     expect((await fetchAs('203.0.113.3'))!.status).toBe(200);
+  });
+});
+
+describe('the store as a page log service reads it', () => {
+  it('serves public CAS keys of a held root and answers whole only for a complete root; it takes no write', async () => {
+    const img = image();
+    const source = sharedContentSource(env);
+    await admitSharedRoot(env, img.root.hash, T0);
+    await putSharedNodes(env, img.root.hash, [img.root, img.a]);
+    expect(await source.holdsWhole(img.root.hash)).toBe(false);
+    expect(await source.store.get(`cas/pub/${img.a.hash}`)).toEqual(img.a.bytes);
+    await putSharedNodes(env, img.root.hash, img.all.filter(n => n !== img.root && n !== img.a));
+    expect((await advanceSharedRoot(env, img.root.hash, T0)).state).toBe('complete');
+    expect(await source.holdsWhole(img.root.hash)).toBe(true);
+    expect(await source.holdsWhole(img.a1.hash)).toBe(true);
+    expect(await source.store.get(`cas/pub/${img.a1.hash}`)).toEqual(img.a1.bytes);
+    expect(await source.store.get(`cas/priv/${img.a1.hash}`)).toBeNull();
+    expect(await source.store.get(`cas/pub/${node(random(8)).hash}`)).toBeNull();
+    await expect(source.store.put()).rejects.toThrow('SHARED_CONTENT_READ_ONLY');
+  });
+
+  it('a page naming a held root in its OS binding keeps it hot, and releases it when it stops', async () => {
+    const img = image();
+    await fill(img);
+    const unknown = node(random(8)).hash;
+    const bindings = [{ config: { osImage: `cas:sha256-${img.root.hash}` } }, { config: { osImage: `cas:sha256-${unknown}` } }, { config: null }, {}];
+    expect(boundImageRoots(bindings)).toEqual([img.root.hash, unknown].sort());
+    await notePageImages(env, 'page-one', [], boundImageRoots(bindings));
+    const refs = async (root: string) => (await env.FILES.list({ prefix: `shared/refs/v1/${root}/` })).objects.map(o => o.key.split('/').at(-1));
+    expect(await refs(img.root.hash)).toEqual(['page-one']);
+    expect(await refs(unknown)).toEqual([]);
+    expect((await sweepSharedRoots(env, { current: new Set(), now: T0 + 400 * DAY })).kept).toEqual([img.root.hash]);
+    await notePageImages(env, 'page-one', boundImageRoots(bindings), []);
+    expect(await refs(img.root.hash)).toEqual([]);
+    expect((await sweepSharedRoots(env, { current: new Set(), now: T0 + 400 * DAY })).collected).toEqual([img.root.hash]);
+  });
+});
+
+describe('a page log reads through to the host\'s images', () => {
+  it('serves a held image\'s nodes to every page, says it holds the root whole, and stores none of it per page', async () => {
+    const img = image();
+    await fill(img);
+    clearSharedContentCaches();
+    const h = await create();
+    const host = connectLogService(new URL('/_tendril/log', h.page_url).href, { signals: false, fetch: req });
+    const { logId } = await createLog(host, { creator: createLogIdentity({ accountId: h.account! }), domains: [{ domain: 'os', isDefaultDomain: true, topics: ['os'] }] });
+    const got = await host.getContent(logId, [img.root.hash, img.a1.hash]);
+    expect(new Map(got.nodes.map(n => [n.hash, n.encoded]))).toEqual(new Map([[img.root.hash, img.root.bytes], [img.a1.hash, img.a1.bytes]]));
+    expect(await host.holdsContent(logId, [img.root.hash, node(random(8)).hash])).toEqual({ held: [img.root.hash] });
+    expect((await env.FILES.list({ prefix: `t/${h.id}/` })).objects.filter(o => o.key.includes(img.a1.hash))).toEqual([]);
+
+    // The page's setup asks the same through its agent route
+    const status = await agentReq(h.token, 'GET', `/api/agent/pages/${h.id}/shared-images`);
+    expect(status.status).toBe(200);
+    expect(await status.json()).toEqual({ images: await Promise.all((release.osImages ?? []).map(root => sharedRootStatus(env, root))) });
+    const refused = await agentReq(h.token, 'POST', `/api/agent/pages/${h.id}/shared-images/${img.root.hash}`, { nodes: [{ hash: img.root.hash, bytes: btoa(String.fromCharCode(...img.root.bytes)) }] });
+    expect(refused.status).toBe(403);
+  });
+});
+
+describe('the setup route', () => {
+  it('says what the host holds of a root, and takes no node of a root its release does not admit', async () => {
+    const img = image();
+    expect(await sharedRootStatus(env, img.root.hash)).toEqual({ root: img.root.hash, admitted: false, state: null });
+    await expect(sendSharedNodes(env, img.root.hash, [img.root])).rejects.toMatchObject({ status: 403, code: 'shared_root_not_admitted' });
+    expect(await readSharedNode(env, img.root.hash)).toBeNull();
+    await fill(img);
+    expect((await sharedRootStatus(env, img.root.hash)).state).toBe('complete');
   });
 });
 

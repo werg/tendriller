@@ -106,6 +106,8 @@ async function setUpDesktop(context) {
     const app = owner.app;
     const { registeredApps } = await provisionDeclarativeSandbox(app, DESKTOP_SANDBOX, {
       callerDir: import.meta.dirname,
+      // The host's one shared copy of the OS image: the page stores and uploads none of it
+      host: context.host,
     });
     const { bindOsServices } = await importWasmOs('os.mjs', { callerDir: import.meta.dirname });
     const bindings = app.session.authority.latest().registers.bindings;

@@ -42,7 +42,7 @@ export async function buildIdentity(root) {
     source: proof?.source ?? null, dirty: proof?.dirty ?? null };
 }
 
-export async function prepareWorld({ root, directory, port, pages, log = console.log, rateLimit, frames = false, trackSockets = false, pageSettlement }) {
+export async function prepareWorld({ root, directory, port, pages, log = console.log, rateLimit, frames = false, trackSockets = false, pageSettlement, aroundPage = (_slug, _service, work) => work() }) {
   const version = (await jsonFile(join(root, 'package.json'))).version;
   const archive = name => join(root, 'dist', `tendriller-${name}-${version}.tgz`);
   const chronolog = await selectChronologArchives(root);
@@ -104,10 +104,13 @@ export async function prepareWorld({ root, directory, port, pages, log = console
       if (template !== 'notes') {
         for (const name of new Set([template, 'commons'])) await run('cp', ['-rT', join(root, 'docs/tutorial/templates', name), join(app, 'templates', name)]).catch(() => {});
       }
-      const page = await setup(['new', slug, '--template', template, '--name', `Bench ${slug}`, '--icon', '📝', ...(template === 'notes' ? ['--agent-handle', `bench-${slug}`] : [])]);
-      // Browser-first: the owner's first browser creates the page's data (no agent program needed to admit it).
-      await setup(browserFirst ? ['init', slug, '--browser-first'] : ['init', slug, '--access', access]);
-      const publication = await setup(['deploy', slug]);
+      // `aroundPage` wraps each page's creation (scripts/bench/desktop-create.mjs measures it)
+      const { page, publication } = await aroundPage(slug, SERVICE, async () => {
+        const page = await setup(['new', slug, '--template', template, '--name', `Bench ${slug}`, '--icon', '📝', ...(template === 'notes' ? ['--agent-handle', `bench-${slug}`] : [])]);
+        // Browser-first: the owner's first browser creates the page's data (no agent program needed to admit it).
+        await setup(browserFirst ? ['init', slug, '--browser-first'] : ['init', slug, '--access', access]);
+        return { page, publication: await setup(['deploy', slug]) };
+      });
       const record = await jsonFile(join(app, '.tendriller/pages', page.id, 'page.json'));
       created[slug] = { slug, id: page.id, template, page_url: record.page_url, open_url: record.open_url, publicationId: publication.publicationId };
     }

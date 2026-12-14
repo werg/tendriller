@@ -4,13 +4,21 @@
 > "Shared OS image".
 >
 > - Built in Chronolog: the `holdsContent` probe, the service's read-through to a host's shared
->   store (`LogServiceOptions.sharedContent`), and descriptors that name an image
->   (`putWasiImage`, `wasiProcV3Packages`).
-> - Built in Tendriller: the shared store, admission, `put_shared_content`, cross-host serving
->   and retention ([below](#as-built-in-tendriller)).
-> - Still to do: the Chronolog pin that carries the above into Tendriller and chronolog-os, the
->   OS image root in chronolog-os, the page service reading through to the store, the deploy
->   fill step, and setup's probe-then-upload.
+>   store (`LogServiceOptions.sharedContent`), descriptors that name an image (`putWasiImage`,
+>   `wasiProcV3Packages`), and a content read's fallback to linked peers (a `node-want` lane) and
+>   other hosts (`LogSessionOptions.contentSources`) when the host is down or sends a node that
+>   does not hash to its name (396061fc).
+> - Built in chronolog-os: the OS image root (`putOsImageRoot`, `osImageRoot`), descriptors and
+>   job builds that name the image, and `createOs({ image })` / `upgradeOs({ image })`, which
+>   read only the root node (fa86769).
+> - Built in Tendriller: the shared store, admission, `put_shared_content`, cross-host serving,
+>   retention, the page service reading through to the store, page references, the setup's
+>   probe-then-upload, the release's `osImages`, the deploy fill step and the creation
+>   benchmark ([below](#as-built-in-tendriller)).
+> - Still to do: the Chronolog pin carrying 396061fc, the wasm-os repack carrying fa86769 (until
+>   then setup finds no `osImageRoot` and pins the image in the page as before), passing another
+>   host's shared route as a `contentSources` entry in the page runtime, and a run of
+>   `npm run bench:desktop-create` for the measured bytes per page.
 
 ## Problem
 
@@ -243,6 +251,22 @@ Pages still bound to a collected image keep working. Their peers serve the nodes
 - **Retention.** The 15-minute cron runs `sweepSharedRoots`. It never collects a root the current
   release lists. A collecting root the release lists again is collected to the end, then filled
   again.
+- **Pages.** Every page's log service reads through to the store (`sharedContentSource(env)` in
+  `openStatelessLogHost`), so `getContent` serves a held image's nodes and `holdsContent` names
+  a held root, and nothing of the image is stored under the page. When a page's bindings change,
+  the roots its bindings name as `config.osImage` (and the host holds) are recorded under
+  `refs/v1/`, and released when it stops naming them or is deleted.
+- **Setup** (`docs/tutorial/shared/helpers/shared-os-image.mjs`, called by
+  `provisionDeclarativeSandbox` with `context.host`): `GET /api/agent/pages/<id>/shared-images`
+  lists the release's roots and what the host holds of each. A device whose image the release
+  admits sends the nodes the host lacks (`POST .../shared-images/<root>`, JSON, 64 a call, any
+  agent of the page) and names the root; a device without the image package names a root the host
+  holds whole; otherwise the OS pins its image in the page as before.
+- **Release and deploy.** `scripts/build.mjs` writes the roots of the installed image (base and
+  `wasm-eh-v1` profiles, cached in `.cache/os-images.json` by package integrity) as `osImages`.
+  After each deploy, `scripts/fill-shared-images.mjs <service>` fills the host (idempotent: a
+  complete host answers at once). `npm run bench:desktop-create` records the bytes each new
+  Desktop page sends.
 - **Known race.** If one image is filled while another that shares nodes with it is collected,
   a shared node can be deleted under the filling image. A reader then misses the node at the
   host and takes it from a peer. Both are rare, operator-paced events.

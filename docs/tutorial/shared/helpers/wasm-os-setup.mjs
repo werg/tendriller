@@ -25,6 +25,7 @@ import {
   WASI_PROC_V3_PROFILE,
 } from '@chronolog/peer-session/kernel';
 import { inflateRawSync } from 'node:zlib';
+import { sharedOsImage } from './shared-os-image.mjs';
 
 function extractLibZip(zipBytes) {
   const buf = Buffer.from(zipBytes.buffer, zipBytes.byteOffset, zipBytes.byteLength);
@@ -229,7 +230,9 @@ export async function upgradeWasmOsServices(app, { name, mail = 'mail', sudo = '
 
 /**
  * Bind an `os/<name>` topic on `app` (idempotent) and pre-install `/pkg/tendril-build`,
- * `/pkg/tendriller-sdk`, and any requested starter WASI tool packages.
+ * `/pkg/tendriller-sdk`, and any requested starter WASI tool packages. With `host` (a setup
+ * context's), the OS names the host's shared copy of its image (`sharedOsImage`): the page stores
+ * and uploads none of it.
  */
 export async function ensureWasmOsTopic(app, {
   name,
@@ -242,16 +245,22 @@ export async function ensureWasmOsTopic(app, {
   tools = [],
   exceptions,
   callerDir = null,
+  host = null,
 }) {
   const wasmOsDir = resolveWasmOsDir({ callerDir });
-  const { createOs, osTopic } = await import(pathToFileURL(join(wasmOsDir, 'src/os.mjs')).href);
+  const os = await import(pathToFileURL(join(wasmOsDir, 'src/os.mjs')).href);
+  const { createOs, osTopic } = os;
   const topic = osTopic(name);
+  const image = await sharedOsImage(app, os, host, { exceptions });
 
   if (!app.session.authority?.latest().registers.bindings?.has(topic)) {
-    // The image's /pkg commands and the job builds of its terminal programs (nano, sqlite3, bc).
-    await createOs(app, { name, domain, drive, claimedAccounts, anonymousNames, ...(exceptions ? { exceptions } : {}) });
-  } else {
+    // The image's /pkg commands and the job builds of its terminal programs (nano, sqlite3, bc),
+    // by one root the host shares when it does.
+    await createOs(app, { name, domain, drive, claimedAccounts, anonymousNames, ...(exceptions ? { exceptions } : {}), ...(image ? { image } : {}) });
+  } else if (image) {
     // A log bound with an older image gets this one; its state and settings stay.
+    await os.upgradeOs(app, { name, domain, image, ...(exceptions ? { exceptions } : {}) });
+  } else {
     await upgradeWasmOsTopic(app, { name, domain, exceptions }, { callerDir });
   }
   if (installBuilder) {
@@ -428,7 +437,7 @@ export async function ensureSourceRepoTopic(app, { topic, domain = 'os', allowPu
  * custom write topics, interactive Asyncify apps (`procs`), starter VFS dirs/files, and
  * CAS-native Git repos (`source/<name>`) directly in `tendril.json` without a custom `setup.mjs`.
  */
-export async function provisionDeclarativeSandbox(app, spec, { callerDir = null } = {}) {
+export async function provisionDeclarativeSandbox(app, spec, { callerDir = null, host = null } = {}) {
   if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return null;
   const name = typeof spec.name === 'string' && /^[a-z0-9][a-z0-9._-]{0,63}$/u.test(spec.name) ? spec.name : 'sandbox';
   const domain = typeof spec.domain === 'string' && spec.domain.trim() ? spec.domain.trim() : 'os';
@@ -478,6 +487,7 @@ export async function provisionDeclarativeSandbox(app, spec, { callerDir = null 
     tools: Array.isArray(spec.tools) ? spec.tools : [],
     ...(spec.exceptions ? { exceptions: spec.exceptions } : {}),
     callerDir,
+    host,
   });
 
   // 5. Apply optional OS policy (`writes`, `env`, `maxFuel`) atomically if declared. Outbound HTTP is

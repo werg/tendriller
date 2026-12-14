@@ -1,3 +1,4 @@
+import { sharedContentSource } from './shared-content';
 import {
   guestLimitsOf,
   opensWrites,
@@ -161,7 +162,9 @@ export function openStatelessLogHost(env: Env, tid: string, opts: HostOptions = 
   // its own outlives it, so anchoring runs on the page object's alarm (log-anchors.ts)
   // `pageRpc` is this host's own; Chronolog refuses an option it does not know (OPTION_UNKNOWN)
   const { onAnchorDue, pageRpc: _pageRpc, ...serviceOpts } = opts;
-  const open = (store: BytesStore, casStore: BytesStore) => openLogServiceHost({ ...serviceOpts, identity, store, casStore, autoAnchor: false });
+  // Every page's service reads through to the host's one copy of its admitted OS images (shared-content.ts)
+  const sharedContent = sharedContentSource(env);
+  const open = (store: BytesStore, casStore: BytesStore) => openLogServiceHost({ ...serviceOpts, identity, store, casStore, autoAnchor: false, sharedContent });
   const front = open(createPureR2LogStore(env, tid), createPureR2LogStore(env, tid, 'casStore'));
   const listeners = front.service;
   const run = async (method: keyof typeof front.service, args: unknown[]): Promise<unknown> => {

@@ -1,0 +1,119 @@
+// A page's setup and the host's shared OS image (docs/design/SHARED_OS_IMAGE.md): the setup asks
+// the host which images it holds, sends the nodes of its own image only when the host admits it and
+// lacks them, and a device without the image package names the host's copy.
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { ContentAddressedStore, MemoryBytesStore, decodeCasNode } from '@chronolog/peer-session/kernel';
+import { sharedOsImage, uploadSharedImage } from '../../docs/tutorial/shared/helpers/shared-os-image.mjs';
+
+const utf8 = text => new TextEncoder().encode(text);
+
+/** An image: a root over packages over chunks, in a device's store. */
+async function image(cas) {
+  const chunks = await Promise.all(Array.from({ length: 70 }, (_, i) => cas.put(utf8(`chunk ${i}`), [], 'public')));
+  const a = await cas.put(utf8('pkg a'), chunks.slice(0, 40), 'public');
+  const b = await cas.put(utf8('pkg b'), chunks.slice(30), 'public');
+  return { root: await cas.put(utf8('image'), [a, b], 'public'), nodes: new Set([a, b, ...chunks]) };
+}
+
+/** A host as `context.host` reaches it: what its release admits, and a store filled root first. */
+function fakeHost({ admitted, held = new Map() }) {
+  const requests = [];
+  const status = root => {
+    if (!held.has(root)) return null;
+    const missing = [];
+    const seen = new Set();
+    const walk = hash => {
+      if (seen.has(hash)) return;
+      seen.add(hash);
+      const bytes = held.get(hash);
+      if (bytes === undefined) { missing.push(hash); return; }
+      for (const link of decodeCasNode(bytes).links) walk(link);
+    };
+    walk(root);
+    return missing;
+  };
+  return {
+    requests,
+    held,
+    async request(path, { method = 'GET', body } = {}) {
+      requests.push({ path, method, nodes: body?.nodes?.length ?? 0 });
+      if (path === '/shared-images') return { images: admitted.map(root => ({ root, admitted: true, state: status(root)?.length === 0 ? 'complete' : held.has(root) ? 'filling' : null })) };
+      const root = /^\/shared-images\/([0-9a-f]{64})$/u.exec(path)?.[1];
+      assert.ok(root && admitted.includes(root), `asked about an admitted root: ${path}`);
+      if (!held.has(root)) held.set(root, undefined);
+      for (const node of body.nodes) held.set(node.hash, new Uint8Array(Buffer.from(node.bytes, 'base64')));
+      if (held.get(root) === undefined) return { state: 'filling', missing: [root] };
+      const missing = status(root);
+      return missing.length === 0 ? { state: 'complete', missing: [] } : { state: 'filling', missing: missing.slice(0, 64) };
+    },
+  };
+}
+
+const osOf = (cas, ref) => ({ osImageRoot: async () => { if (ref === null) throw new Error('PREINSTALLED_IMAGE_MISSING: no image'); return { ref }; } });
+
+test('a device with the image fills a host that admits and lacks it, once, and names it; a device without it names the host\'s copy', async () => {
+  const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
+  const { root, nodes } = await image(cas);
+  const ref = `cas:sha256-${root}`;
+  const host = fakeHost({ admitted: [root] });
+  const app = { cas };
+
+  assert.equal(await sharedOsImage(app, osOf(cas, ref), host), ref, 'the OS names the shared image');
+  for (const hash of [root, ...nodes]) assert.ok(host.held.get(hash) instanceof Uint8Array, `the host holds ${hash}`);
+  const sent = host.requests.reduce((n, r) => n + r.nodes, 0);
+  assert.equal(sent, nodes.size + 1, 'each node is sent once');
+
+  // A second page: the host holds the image whole; nothing is sent
+  host.requests.length = 0;
+  assert.equal(await sharedOsImage(app, osOf(cas, ref), host), ref);
+  assert.deepEqual(host.requests.map(r => r.path), ['/shared-images'], 'one probe, no upload');
+
+  // A device without the image package names what the host holds
+  assert.equal(await sharedOsImage({ cas: new ContentAddressedStore({ store: new MemoryBytesStore() }) }, osOf(null, null), host), ref);
+});
+
+test('no shared image: no host, an older wasm-os, an image the host does not admit, or nothing anywhere', async () => {
+  const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
+  const { root } = await image(cas);
+  const ref = `cas:sha256-${root}`;
+  assert.equal(await sharedOsImage({ cas }, osOf(cas, ref), null), null);
+  assert.equal(await sharedOsImage({ cas }, {}, fakeHost({ admitted: [root] })), null);
+  const other = fakeHost({ admitted: ['ab'.repeat(32)] });
+  assert.equal(await sharedOsImage({ cas }, osOf(cas, ref), other), null, 'an image the release does not admit stays on the page');
+  assert.deepEqual(other.requests.map(r => r.path), ['/shared-images']);
+  // An older host without the route: the page pins its image as before
+  assert.equal(await sharedOsImage({ cas }, osOf(cas, ref), { request: async () => { throw new Error('HTTP 404'); } }), null);
+  await assert.rejects(sharedOsImage({ cas }, osOf(null, null), fakeHost({ admitted: [root] })), /OS_IMAGE_UNAVAILABLE/);
+});
+
+test('an upload stops when the device lacks a node the host asks for', async () => {
+  const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
+  const host = fakeHost({ admitted: ['cd'.repeat(32)] });
+  await assert.rejects(uploadSharedImage(cas, host, 'cd'.repeat(32)), /SHARED_IMAGE_NODE_MISSING/);
+});
+
+test('the deploy fill sends a host each node it lacks once, in frames the host reads, and nothing to a host that holds the image', async () => {
+  const { fillSharedImage } = await import('../fill-shared-images.mjs');
+  const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
+  const { root, nodes } = await image(cas);
+  const host = fakeHost({ admitted: [root] });
+  const posts = [];
+  // The host's route (server/src/shared-content-http.ts): frames of hash (32), length (u32 BE), node
+  const fetch = async (url, { body }) => {
+    const view = new DataView(body.buffer, body.byteOffset, body.byteLength);
+    const frames = [];
+    for (let at = 0; at < body.byteLength;) {
+      const length = view.getUint32(at + 32);
+      frames.push({ hash: Buffer.from(body.subarray(at, at + 32)).toString('hex'), bytes: Buffer.from(body.subarray(at + 36, at + 36 + length)).toString('base64') });
+      at += 36 + length;
+    }
+    posts.push(frames.length);
+    return Response.json(await host.request(new URL(url).pathname.replace('/_tendril/shared/roots/', '/shared-images/'), { method: 'POST', body: { nodes: frames } }));
+  };
+  assert.equal(await fillSharedImage('https://host.test', cas, root, { fetch }), nodes.size + 1);
+  for (const hash of [root, ...nodes]) assert.ok(host.held.get(hash) instanceof Uint8Array, `the host holds ${hash}`);
+  posts.length = 0;
+  assert.equal(await fillSharedImage('https://host.test', cas, root, { fetch }), 0);
+  assert.deepEqual(posts, [0], 'one empty ask, answered complete');
+});
