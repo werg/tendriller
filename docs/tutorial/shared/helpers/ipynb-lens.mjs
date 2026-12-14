@@ -148,7 +148,7 @@ export function describeNotebookChange(before, after) {
 
 /**
  * App side: join the Desktop bridge. `app` is
- *   { load(doc), serialize() -> notebook, subscribe(onChange(fingerprint?)) }
+ *   { load(doc), serialize() -> notebook, subscribe(onChange(fingerprint?)), preview?() -> canvas | null }
  * Returns { kernel(request, { signal }), describe(), current() }. `kernel`
  * sends one run to the window's kernel process through the Desktop; aborting
  * `signal` abandons a run that is not yet signed.
@@ -173,6 +173,8 @@ export function connectNotebook(app, bridge = globalThis.chronologDesktop) {
     label: () => label || 'Notebook',
     describe: () => ({ summary: label, scope: ipynbLens.scope }),
     observe: () => canonicalText(read()),
+    // The small picture signed into each save for others' summaries, when the app draws one.
+    ...(typeof app.preview === 'function' && { preview: () => app.preview() }),
     save() {
       const doc = read();
       label = describeNotebookChange(last, doc);
