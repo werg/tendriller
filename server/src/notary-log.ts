@@ -160,7 +160,8 @@ export function openStatelessLogHost(env: Env, tid: string, opts: HostOptions = 
   const identity = serviceIdentityForPage(env, tid);
   // Each call runs on a service built for its transaction, which ends with the call: no timer of
   // its own outlives it, so anchoring runs on the page object's alarm (log-anchors.ts)
-  const { onAnchorDue, ...serviceOpts } = opts;
+  // `pageRpc` is this host's own; Chronolog refuses an option it does not know (OPTION_UNKNOWN)
+  const { onAnchorDue, pageRpc: _pageRpc, ...serviceOpts } = opts;
   const open = (store: BytesStore, casStore: BytesStore) => openLogServiceHost({ ...serviceOpts, identity, store, casStore, autoAnchor: false });
   const front = open(createPureR2LogStore(env, tid), createPureR2LogStore(env, tid, 'casStore'));
   const listeners = front.service;

@@ -277,9 +277,13 @@ it('preserves authenticated read nonces and shares durable guest budgets across 
       }),
     );
   expect(await upload()).toMatchObject({ stored: 1 });
-  expect(await host.submitEntries(logId, { domain: 'feed', items: [first, await item(2)] })).toMatchObject([
+  // A guest's facts count against its budget (two per key here); an upload counts against the same
+  // budget with its facts (Chronolog meters uploads on top of facts, not facts on top of uploads)
+  expect(await host.submitEntries(logId, { domain: 'feed', items: [first, await item(2), await item(3)] })).toMatchObject([
     { ok: true },
-    { ok: false, code: 'INGRESS_RATE_LIMITED' },
+    { ok: true },
+    // Over a guest limit the log refuses the fact as over quota
+    { ok: false, code: 'quota' },
   ]);
   await expect(upload()).rejects.toThrow(/CONTENT_RATE_LIMITED/u);
 });
