@@ -307,7 +307,7 @@ export async function putOutputTree(cas, files, partition = 'public') {
 }
 
 /**
- * The verifier: a `wasiRunners[PAGE_BUILDER_REF]` runner that re-derives a release from CAS alone.
+ * The verifier: a `runners['wasi-cas-v1'][PAGE_BUILDER_REF]` runner that re-derives a release from CAS alone.
  * A private page's source is not public CAS: pass `readSource(sourceRef)` (a member's
  * `Map<path, bytes>` of that tree) to verify one.
  */
