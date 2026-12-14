@@ -240,14 +240,17 @@ const pagePath = path => path.startsWith('page/') && path.split('/').every(part 
 /** Record only public inputs. Never import the page owner's log, credentials or signing authority. */
 export async function recordRuntimeBuild(cas, { files, runtime, params, wasm }) {
   if (![...files.keys()].every(pagePath)) throw fail('runtime_page_layout', 'Expected a public page/ source mount.');
-  const { putTreeDag, putPublicationDerivation } = await import('@chronolog/peer-session/kernel');
+  const { derivationInputs, putDerivationNode, putTreeDag } = await import('@chronolog/peer-session/kernel');
   const fn = await builderPin(params.protocol, wasm, cas);
   const sdk = await putTreeDag(cas, Object.fromEntries(runtime.files), 'public');
   if (sdk.ref !== runtime.treeRoot) throw fail('runtime_tree_mismatch', 'SDK inputs differ from the pin');
   const source = await putTreeDag(cas, Object.fromEntries(files), 'public');
-  const { ref } = await putPublicationDerivation(cas, {
-    profile: 'wasi-cas-v1', fn, source: source.ref, inputs: { sdk: sdk.ref }, params,
-  });
+  // A publication derivation: the public source tree and SDK in, the published tree out (verifiable: its builder is pinned)
+  const { ref } = await putDerivationNode(cas, {
+    format: 'chronolog-drv/v2', profile: 'wasi-cas-v1', fn,
+    inputs: await derivationInputs([{ name: 'source', ref: source.ref }, { name: 'sdk', ref: sdk.ref }]),
+    params, limits: { maxMemoryBytes: 256 * 1024 * 1024, maxFuel: 10_000_000 }, verifiable: true,
+  }, 'public');
   return { drvRef: ref, builderRef: fn, sourceRoot: source.ref };
 }
 

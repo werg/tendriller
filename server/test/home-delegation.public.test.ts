@@ -145,7 +145,7 @@ describe("Home's list of people and the team's roster, followed by the account's
       const pageApp = await privateLog(pageSide.client, pageInfo.issuerPublicKeyHex, createLogIdentity({ accountId: account }));
       apps.push(pageApp);
       const offer = (await pageSide.json('page')).body.centralAccess as { keyring: string; wrapKey: string };
-      await pageApp.admitMember({ principalHex: offer.keyring, role: 'key-courier', accountId: 'keyring:central', wrapKeyHex: offer.wrapKey });
+      await pageApp.admitMember({ principalHex: offer.keyring, role: 'courier', accountId: 'keyring:central', wrapKeyHex: offer.wrapKey });
       const homeSource = connectLogService(`${logBase(p)}/home`, { fetch: pageSide.fetcher });
       const anonymousHome = await req(`${logBase(p)}/home/readExportedView`, { method: 'POST', anonymous: true, body: JSON.stringify([homeApp.logId, 'delegation']) });
       expect(anonymousHome.status).toBe(401);
@@ -298,7 +298,7 @@ describe("Home's list of people and the team's roster, followed by the account's
         const app = await privateLog(side.client, info.issuerPublicKeyHex, createLogIdentity({ accountId: account }));
         apps.push(app);
         const offer = (await side.json('page')).body.centralAccess as { keyring: string; wrapKey: string };
-        await app.admitMember({ principalHex: offer.keyring, role: 'key-courier', accountId: 'keyring:central', wrapKeyHex: offer.wrapKey });
+        await app.admitMember({ principalHex: offer.keyring, role: 'courier', accountId: 'keyring:central', wrapKeyHex: offer.wrapKey });
         await app.importView({ alias: 'roster', sourceHost: connectLogService(`${logBase(handle)}/roster`, { fetch: side.fetcher, signals: false }), sourceLogId: rosterLogId, viewName: 'roster' });
         await app.setDelegation('roster', 'admin');
         await app.setDefaultJoinRole(null);
@@ -405,7 +405,7 @@ describe("Home's list of people and the team's roster, followed by the account's
       const pageApp = await privateLog(pageSide.client, info.issuerPublicKeyHex, createLogIdentity({ accountId: account }));
       apps.push(pageApp);
       const offer = (await pageSide.json('page')).body.centralAccess as { keyring: string; wrapKey: string };
-      await pageApp.admitMember({ principalHex: offer.keyring, role: 'key-courier', accountId: 'keyring:central', wrapKeyHex: offer.wrapKey });
+      await pageApp.admitMember({ principalHex: offer.keyring, role: 'courier', accountId: 'keyring:central', wrapKeyHex: offer.wrapKey });
       await pageApp.importView({ alias: 'roster', sourceHost: connectLogService(`${logBase(p)}/roster`, { fetch: pageSide.fetcher, signals: false }), sourceLogId: record.logId, viewName: 'roster' });
       await pageApp.setDelegation('roster', 'admin');
       await pageApp.setDefaultJoinRole(null);

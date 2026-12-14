@@ -1,6 +1,6 @@
 // Page log finality: who anchors a page's log, and the host's debounced anchoring duty.
 //
-// A page log is final through the cut its settlement signers' anchor statements seal (Chronolog
+// A page log is final through the cut its finality signers' anchor statements seal (Chronolog
 // docs/FINALITY.md). By default the page's host is that signer: a page log names
 // `notaryPolicy(<the page's service key>)` (`host`), so it finalizes whether or not any owner
 // device is online, and the host is trusted for that liveness and could censor (refuse a fact by
@@ -62,13 +62,16 @@ type Policy = Exclude<SettlementPolicy, 'none'>;
 const policyKeys = (p: SettlementPolicy | undefined): readonly string[] =>
   p !== undefined && p !== 'none' && typeof p === 'object' ? ((p as Policy).signers?.keys ?? []) : [];
 
-/** The policies of a genesis that name `keyHex` as a signer (the log's own, and each domain's override). */
+/** A genesis's finality policies: the authority domain's, and each application domain's. */
+const genesisPolicies = (genesis: Partial<Pick<DomainLogGenesis, 'authorityFinality' | 'domains'>>): (SettlementPolicy | undefined)[] =>
+  [genesis.authorityFinality?.policy, ...(genesis.domains ?? []).map(d => d.finality?.policy)];
+
+/** The policies of a genesis that name `keyHex` as a signer (the authority domain's, and each domain's). */
 function hostPolicies(genesis: DomainLogGenesis, keyHex: string): Policy[] {
-  const all: (SettlementPolicy | undefined)[] = [genesis.settlement, ...genesis.domains.map(d => d.settlement)];
-  return all.filter((p): p is Policy => policyKeys(p).includes(keyHex));
+  return genesisPolicies(genesis).filter((p): p is Policy => policyKeys(p).includes(keyHex));
 }
 
-/** Whether the log's settlement names the page's service key: the host then anchors it. */
+/** Whether the log's finality names the page's service key: the host then anchors it. */
 export function hostAnchorsLog(genesis: DomainLogGenesis, keyHex: string): boolean {
   return hostPolicies(genesis, keyHex).length > 0;
 }
@@ -80,8 +83,7 @@ export function hostAnchorsLog(genesis: DomainLogGenesis, keyHex: string): boole
  * `recordLogFinality` keeps the page's setting equal to it.
  */
 export function refuseSettlement(genesis: Partial<DomainLogGenesis>, keyHex: string, finality: PageFinality): string | null {
-  const policies: (SettlementPolicy | undefined)[] = [genesis.settlement, ...(genesis.domains ?? []).map(d => d.settlement)];
-  if (finality === 'owners' && policies.some(p => policyKeys(p).includes(keyHex))) return "this page keeps its host out of finality (owners): its log's settlement must not name the page's service key";
+  if (finality === 'owners' && genesisPolicies(genesis).some(p => policyKeys(p).includes(keyHex))) return "this page keeps its host out of finality (owners): its log's finality must not name the page's service key";
   return null;
 }
 

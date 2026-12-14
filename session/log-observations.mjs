@@ -73,7 +73,8 @@ function consentTargets(app, to) {
 
 /** The first public domain of the page's log (where an outbox can live), or null on a private page. */
 export function publicDomainOf(genesis) {
-  return genesis.domains.find(d => d.label === 'public' && d.isDefaultDomain)?.domain ?? genesis.domains.find(d => d.label === 'public')?.domain ?? null;
+  const open = d => d.privacy?.content === 'public';
+  return genesis.domains.find(d => open(d) && d.isDefaultDomain)?.domain ?? genesis.domains.find(open)?.domain ?? null;
 }
 
 const plainVerdict = verdict => JSON.parse(JSON.stringify({

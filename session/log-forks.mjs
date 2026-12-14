@@ -14,7 +14,9 @@
 // (`forks.familyFacts` on the parent, `forks.importFamily` on the copy); merging back imports the
 // copy's into the parent. Each page's own rules decide every imported command. Private domains
 // keep their writes on their own log, so a private page's copies neither follow nor merge.
-import { bytesToHex, decodeSignedFact, encodeSignedFact, hexToBytes } from '@chronolog/peer-session';
+import { bytesToHex, decodeSignedFact, domainLabel, encodeSignedFact, hexToBytes } from '@chronolog/peer-session';
+import { groupPolicyOf } from './log-groups.mjs';
+import { setGuestDeciders } from './log-grants.mjs';
 import { connectLogService, decodeLogWire, encodeLogWire } from '@chronolog/peer-session/log-service';
 import { openPublicLog } from './log-public-reader.mjs';
 import { openKeyBytes, sealKeyBytes } from '../contract/key-envelope.mjs';
@@ -208,12 +210,12 @@ async function dumpDatabase(app, dbRoot, rootHash, partition) {
  * topics and programs stay out of it.
  */
 async function privateLayout(app, { publicCopy = false } = {}) {
-  const defaultLabel = app.genesis.domains.find(d => d.isDefaultDomain)?.label;
-  const kept = app.genesis.domains.filter(d => !publicCopy || d.label === defaultLabel);
+  const defaultLabel = domainLabel(app.genesis.domains.find(d => d.isDefaultDomain));
+  const kept = app.genesis.domains.filter(d => !publicCopy || domainLabel(d) === defaultLabel);
   const keptDomains = new Set(kept.map(d => d.domain));
   const domains = kept.map(d => ({
     domain: d.domain, isDefaultDomain: d.isDefaultDomain === true, topics: [...(d.topics ?? [])],
-    ...(d.label === defaultLabel ? { page: true } : { policy: app.groupPolicy(d.label) ?? null }),
+    ...(domainLabel(d) === defaultLabel ? { page: true } : { policy: groupPolicyOf(app.session.authority?.latest().registers, domainLabel(d)) }),
   }));
   const bindings = {}, modules = {};
   let bytes = 0;
@@ -246,8 +248,8 @@ export function layoutDomains(layout, { group, newGroup, privateLog = true }) {
   for (const d of layout?.domains ?? []) {
     if (!privateLog && !d.page) continue;
     const label = !privateLog ? 'public' : d.page ? group : newGroup();
-    domains.push({ domain: d.domain, label, isDefaultDomain: d.isDefaultDomain === true, topics: [...d.topics] });
-    if (!d.page && d.policy) policies.push({ relation: 'group_policy', group: label, policy: d.policy });
+    domains.push({ domain: d.domain, privacy: { content: label === 'public' ? 'public' : { group: label } }, isDefaultDomain: d.isDefaultDomain === true, topics: [...d.topics] });
+    if (!d.page && label !== 'public') policies.push({ group: label, policy: d.policy ?? null });
   }
   if (!domains.some(d => d.isDefaultDomain)) throw refused('PAGE_FORK_SEED_INVALID', 'The copy’s data is damaged. Retry from the source page.');
   return { domains, policies };
@@ -273,8 +275,8 @@ export async function captureForkSeed(app, { starter = 'state', parentUrl = null
   skipped.push(...unreadable, ...withheld);
   if (starter === 'state') {
     const bindings = app.session.authority?.latest().registers.bindings ?? new Map();
-    const publicDomains = new Set(app.genesis.domains.filter(d => d.label === 'public').map(d => d.domain));
-    const ownGroup = app.genesis.domains.find(d => d.isDefaultDomain)?.label ?? null;
+    const publicDomains = new Set(app.genesis.domains.filter(d => domainLabel(d) === 'public').map(d => d.domain));
+    const ownGroup = domainLabel(app.genesis.domains.find(d => d.isDefaultDomain)) ?? null;
     for (const topic of [...bindings.keys()].sort()) {
       // The app's releases come along as `releases`, sealed again for the copy
       if (isReleasesTopic(topic)) continue;
@@ -331,12 +333,12 @@ export async function captureForkSeed(app, { starter = 'state', parentUrl = null
     skipped,
     ...(releases.length > 0 ? { releases } : {}),
     // A private page's tabs know its topics only from its sealed app: the copy's come from its log
-    ...(app.genesis.domains.some(d => d.label === 'public') ? {} : { layout: await privateLayout(app, { publicCopy }) }),
+    ...(app.genesis.domains.some(d => domainLabel(d) === 'public') ? {} : { layout: await privateLayout(app, { publicCopy }) }),
     ...(parentUrl && publicCasRoots.length > 0 ? { parentUrl, publicCasRoots, publicBindings } : {}),
     // A public copy opens to readers (the host serves it to anyone once its log says so); one with
-    // anonymous participation also takes anyone's writes
-    ...(publicCopy || publicWrite ? { publicAccess: { openRead: true,
-      ...(publicWrite ? { guestWrites: { who: 'anyone', topics: null }, derivationDeciders: { roles: ['writer'], guests: 'anyone' } } : {}) } } : {}),
+    // anonymous participation also takes anyone's writes, as guests (`writer` on each public domain
+    // for `@anyone`, which also lets them decide derivations there)
+    ...(publicCopy || publicWrite ? { publicAccess: { openRead: true, ...(publicWrite ? { anyoneWrites: true } : {}) } } : {}),
   };
 }
 
@@ -348,8 +350,9 @@ export async function captureForkSeed(app, { starter = 'state', parentUrl = null
  */
 export function familyPlace(app) {
   const place = {};
-  for (const { domain, label } of app.genesis.domains) {
-    if (label !== 'public') continue;
+  for (const record of app.genesis.domains) {
+    const { domain } = record;
+    if (domainLabel(record) !== 'public') continue;
     const through = app.session.finality(domain).finalThroughMs;
     if (through !== null) place[domain] = { authorTimeMs: through, factId: 'f'.repeat(64) };
   }
@@ -479,12 +482,14 @@ export async function seedForkLog(app, store, seed, { contentImports, parentUrl 
     await store.put(seedKey(app.logId), textEncoder.encode(encodeLogWire(pending)));
   }
   if (pending.publicAccess && !pending.publicAccessApplied && app.can?.('admin')) {
-    if (pending.publicAccess.openRead && !app.openRoles.includes('reader')) await app.setOpenRoles([...app.openRoles, 'reader']);
-    if (typeof app.setGuestWrites === 'function' && pending.publicAccess.guestWrites) {
-      await app.setGuestWrites(pending.publicAccess.guestWrites);
-    }
-    if (typeof app.setDerivationDeciders === 'function' && pending.publicAccess.derivationDeciders) {
-      await app.setDerivationDeciders(pending.publicAccess.derivationDeciders);
+    if (pending.publicAccess.openRead && app.openRole === null) await app.setOpenRole('reader');
+    if (pending.publicAccess.anyoneWrites) {
+      // Anyone writes as a guest, and decides derivations (a public demo's visitors run its programs)
+      await setGuestDeciders(app, 'anyone');
+      const held = new Set(app.grants().filter(g => g.subject === '@anyone' && g.role === 'writer').map(g => g.target));
+      for (const d of app.genesis.domains) {
+        if (domainLabel(d) === 'public' && !held.has(`domain:${d.domain}`)) await app.grant({ subject: '@anyone', role: 'writer', target: `domain:${d.domain}` });
+      }
     }
     pending.publicAccessApplied = true;
     await store.put(seedKey(app.logId), textEncoder.encode(encodeLogWire(pending)));
@@ -507,7 +512,7 @@ export function forkExtensions(app, { configuration = null, store, fetch: doFetc
         return { logId: app.logId, parentLogId: app.genesis.origin?.parentLogId ?? handoff?.parentLogId ?? null,
           familyRootLogId: app.familyRootLogId, label: handoff?.label ?? null, starter: handoff?.starter ?? null,
           // Following and merging carry public commands; a private page's writes stay on its own log
-          canFollow: app.genesis.domains.some(d => d.label === 'public') && (!configuration || configuration.privateLog === false), follows: follower !== null, forks: [] };
+          canFollow: app.genesis.domains.some(d => domainLabel(d) === 'public') && (!configuration || configuration.privateLog === false), follows: follower !== null, forks: [] };
       },
       /** This page's final family commands after `after` (a previous call's `next`), as signed. */
       'forks.familyFacts': async (input = {}) => {
@@ -542,7 +547,7 @@ export function forkExtensions(app, { configuration = null, store, fetch: doFetc
         }
         // A copy that follows starts from the current data and takes the page's later public commands
         const follows = request.mode === 'open' || request.starter === 'follow';
-        if (follows && !app.genesis.domains.some(d => d.label === 'public')) {
+        if (follows && !app.genesis.domains.some(d => domainLabel(d) === 'public')) {
           throw refused('PAGE_FORK_FOLLOW_PRIVATE', 'A copy of a private page cannot follow it: its writes stay under its own keys. Make an independent copy.');
         }
         const starter = request.starter === 'follow' ? 'state' : request.starter ?? 'state';

@@ -184,7 +184,7 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
       expect(res).toMatchObject({ ok: true });
     };
     await settle([{ relation: 'open_roles', roles: ['reader'] }]);
-    await settle([{ relation: 'org_group_role', group: 'github-team:acme/core', role: 'key-courier' }]);
+    await settle([{ relation: 'org_group_role', group: 'github-team:acme/core', role: 'courier' }]);
     const mirrored = () => inDO(h.id, t => ({ readers: t.db.get('open_readers', false), writers: t.db.get('open_writers', false), rules: t.db.get('onlog_group_rules', null) }));
     expect(await mirrored()).toEqual({ readers: true, writers: false, rules: [{ ruleId: 'github-team-acme-core', group: 'github-team:acme/core', role: 'writer' }] });
     expect((await env.ACCOUNTS.prepare('SELECT open_readers FROM tendrils WHERE id = ?').bind(h.id).first<{ open_readers: number }>())?.open_readers).toBe(1);

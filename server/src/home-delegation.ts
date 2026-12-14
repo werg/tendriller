@@ -22,9 +22,9 @@
 //   lists, the roster's only through the roster route (log-service.ts), and both through the
 //   internal routes only to Home's own pages.
 // - Host access: an account a page's verified delegations list may sign in on the page. A page
-//   that follows Home has no default join role (session/log-home-delegation.mjs), so once a later
-//   cut drops an account its devices hold no role on the page's log itself, and the host's mirror
-//   of who may sign in (`member_account_ids`, log-service.ts) follows the log's effective roles:
+//   that follows Home grants `@signed-in` nothing (session/log-home-delegation.mjs), so once a
+//   later cut drops an account its devices hold no grant on the page's log itself, and the host's
+//   mirror of who may sign in (`member_account_ids`, log-service.ts) follows the log's members:
 //   the host keeps no list of its own and refuses nothing the log would grant.
 // - Team pages: a page a team owns follows the team's (organization) Home and roster, as a personal
 //   page follows its owner's Personal Home (`homeOfPage`).
@@ -75,7 +75,7 @@ const HOME_CACHE_MS = 5 * 60_000;
 const SUBSCRIBED_KEY = 'home_delegation_subscribed';
 
 interface DelegationRegisters {
-  readonly delegations?: ReadonlyMap<string, { readonly maxRole: string }>;
+  readonly delegations?: ReadonlyMap<string, { readonly max: string }>;
   readonly imports: ReadonlyMap<string, { readonly sourceLogId: string; readonly cutTimeMs: number; readonly grants?: ReadonlyMap<string, { readonly role: string; readonly expiresAtMs?: number }> }>;
 }
 
@@ -100,7 +100,7 @@ export function delegationSummary(regs: unknown, alias: FollowedAlias): { source
   const d = r.delegations?.get(alias);
   const imp = r.imports.get(alias);
   if (!d || !imp) return null;
-  return { sourceLogId: imp.sourceLogId, maxRole: d.maxRole, cutTimeMs: imp.cutTimeMs, grants: imp.grants?.size ?? 0 };
+  return { sourceLogId: imp.sourceLogId, maxRole: d.max, cutTimeMs: imp.cutTimeMs, grants: imp.grants?.size ?? 0 };
 }
 
 /**

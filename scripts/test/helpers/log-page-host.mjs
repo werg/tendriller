@@ -68,7 +68,7 @@ export function pageHost({ owner = 'acct:owner' } = {}) {
       let genesisWire;
       if (logId) try { genesisWire = encodeLogWire(await service.genesisOf(logId)); } catch { /* lost: the device asks */ }
       return Response.json({ logId, ...(genesisWire ? { genesisWire } : {}), issuerPublicKeyHex: identity.publicKeyHex, anchorKeyHex: identity.publicKeyHex, finality: 'host', accountId: account, role: role ?? (account === owner ? 'owner' : account ? 'guest' : null),
-        ...(account === owner ? { agents: [...agents].map(accountId => ({ accountId, role: managers.has(accountId) ? 'admin' : 'key-courier' })), homeInbox, homeSeal: homeSeal.hint() } : {}), ...(invitedGuests.has(account) ? { invite: invitedGuests.get(account) } : {}) });
+        ...(account === owner ? { agents: [...agents].map(accountId => ({ accountId, role: managers.has(accountId) ? 'admin' : 'courier' })), homeInbox, homeSeal: homeSeal.hint() } : {}), ...(invitedGuests.has(account) ? { invite: invitedGuests.get(account) } : {}) });
     }
     if (url.pathname === '/_tendril/log/home-seal') {
       if (request.method !== 'GET' && account !== owner) return Response.json({ error: 'forbidden' }, { status: 403 });

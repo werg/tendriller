@@ -21,28 +21,37 @@ export async function governed(app, change) {
   }
 }
 
-const roleWord = { owner: 'owner', admin: 'administrator', 'key-courier': 'key courier', writer: 'writer', reader: 'reader' };
+const roleWord = { owner: 'owner', admin: 'administrator', courier: 'key courier', writer: 'writer', reader: 'reader' };
 const short = key => (typeof key === 'string' ? `${key.slice(0, 8)}…` : 'a device');
 
 /** One plain sentence for a proposed assertion (the panel shows the exact assertions under Technical details). */
 export function describeAssertion(a, { name = key => short(key) } = {}) {
+  const role = r => roleWord[r] ?? r;
+  const subject = x => (x === '@anyone' ? 'anyone' : x === '@signed-in' ? 'signed-in accounts the page names no other way'
+    : x?.startsWith('acct:') ? x.slice(5) : x?.startsWith('keyring:') ? `the ${x.slice(8)} keyrings` : x?.startsWith('org:') ? `members of ${x.slice(4)}`
+      : x?.startsWith('grp:') ? `group ${x.slice(4)}` : x?.startsWith('pid:') ? `device ${x.slice(4, 12)}…` : x);
+  const where = t => (t === 'page' ? '' : t?.startsWith('keys:') ? ' on a key group' : t?.startsWith('topic:') ? ` on ${t.slice(6)}` : t?.startsWith('domain:') ? ` in ${t.slice(7)}` : ` on ${t}`);
   switch (a?.relation) {
-    case 'admit': return `Let ${a.accountId ?? name(a.principalHex)} in as ${roleWord[a.role] ?? a.role}`;
+    case 'admit': return `Let ${a.accountId ?? (a.keyringScope ? `a ${a.keyringScope} keyring` : name(a.principalHex))} in`;
     case 'revoke_device': return `Remove ${name(a.principalHex)}`;
-    case 'account_role': return a.role === null ? `Take ${a.accountId}'s role away` : `Make ${a.accountId} ${roleWord[a.role] ?? a.role}`;
+    case 'grant': return a.target?.startsWith('keys:') ? 'Change who holds a key group' : `Make ${subject(a.subject)} ${role(a.role)}${where(a.target)}`;
+    case 'revoke_grant': return a.target?.startsWith('keys:') ? 'Change who holds a key group' : `Take ${role(a.role)}${where(a.target)} from ${subject(a.subject)}`;
+    case 'target_policy': return a.target?.startsWith('keys:') ? 'Change who holds a key group' : `Change what ${a.target} inherits`;
+    case 'default_role': return a.role === null ? 'Approve waiting devices with no role of their own' : `Approve waiting devices as ${role(a.role)}`;
+    case 'guest_limits': return 'Change how much guests may write';
+    case 'role': return a.caps === null ? `Delete the role ${a.name}` : `Define the role ${a.name}`;
+    case 'group_member': return a.remove ? `Take ${subject(a.member)} out of group ${a.group}` : `Add ${subject(a.member)} to group ${a.group}`;
     case 'admission_mode': return a.mode === 'approval' ? 'Require approval for new devices' : 'Let signed-in devices join without approval';
     case 'approval_scope': return a.scope === 'every' ? 'Hold every account back for approval' : 'Let named accounts join without approval';
-    case 'approve_join': return `Let ${name(a.principalHex)} in with the role its account is given`;
-    case 'default_join_role': return a.role === null ? 'Give signed-in accounts the page does not name no role (they ask to join)' : `Give signed-in accounts the page does not name the ${roleWord[a.role] ?? a.role} role`;
-    case 'owner_grant': return `Give the owner's new devices the ${roleWord[a.role] ?? a.role} role`;
-    case 'open_roles': return a.roles?.length ? `Let anyone join as ${a.roles.map(r => roleWord[r] ?? r).join(' or ')}` : 'Let nobody join without an account or invite';
-    case 'org_group_role': return a.role === null ? `Stop admitting ${a.group} by its group` : `Admit members of ${a.group} as ${roleWord[a.role] ?? a.role}`;
-    case 'group_policy': return 'Change who holds a key group';
+    case 'approve_join': return `Let ${name(a.principalHex)} in${a.role ? ` as ${role(a.role)}` : ' with the role its account is given'}`;
     case 'branch_policy': return `Change who reads branch ${a.branch}`;
     case 'route': return `Route ${a.key} to ${a.branch ?? 'the default branch'}`;
     case 'quorum': return a.quorum ? `Require ${a.quorum.threshold} approvals for access changes` : 'Let each owner device change access alone';
     case 'seal': return `Seal ${a.action ?? 'a setting'} for good`;
-    case 'delegate': return a.maxRole === null ? `Stop following ${a.alias === 'home' ? "Home's" : `${a.alias}'s`} list of people` : `Let ${a.alias === 'home' ? "Home's" : `${a.alias}'s`} list give roles up to ${roleWord[a.maxRole] ?? a.maxRole}`;
+    case 'delegate': {
+      const whose = a.alias === 'home' ? "Home's" : `${a.alias}'s`;
+      return a.delegation === null ? `Stop following ${whose} list of people` : `Let ${whose} list give roles up to ${role(a.delegation?.max)}`;
+    }
     default: return `Change ${a?.relation ?? 'governance'}`;
   }
 }

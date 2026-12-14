@@ -11,7 +11,7 @@ In Chronolog, cryptographic membership, capabilities, invites, key groups, bindi
 
 ## Roles and `can`
 
-A page log's members hold a role from their account's role or an admitter's grant: `owner`, `admin`, `writer` or `reader`, and `key-courier` for the agents and the host's central access keyring that deliver keys. Owners and admins hold `bind` (bind topics, publish releases). Every permission check — in reducers (`ctx.can(action, resource)`), SQL RLS (`chronolog_can(action, resource)`), services, sync, and signals — answers one query: `can(principal, action, resource) @ position`, reporting its position, committed view cut and on-demand provenance proof.
+A page log's members hold a role from their account's role or an admitter's grant: `owner`, `admin`, `writer` or `reader`, and `courier` (read, deliver keys; no writes) for the agents and the host's central access keyring that deliver keys; agents hold `writer` beside it. Owners and admins hold `bind` (bind topics, publish releases). Every permission check — in reducers (`ctx.can(action, resource)`), SQL RLS (`chronolog_can(action, resource)`), services, sync, and signals — answers one query: `can(principal, action, resource) @ position`, reporting its position, committed view cut and on-demand provenance proof.
 
 Invite caps (`maxUses`) use deterministic Datalog ordered **`rank`** by position, and coarse `O(1)` ingress rate limits use Datalog **tumbling rate windows** with deterministic bucket expiry/GC (`chronolog/quotas` remains as a standard-library fold reducer/helper for application-level continuous token buckets, variable costs, and cooldowns).
 

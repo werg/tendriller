@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Verify detached builder attestations separately from authority to publish.
+import { domainLabel } from '@chronolog/peer-session';
 import { preparePublication, uploadReleaseAssets, releaseFileRecord } from './publication.mjs';
 
 const fail = code => { throw Object.assign(Error(code), { code }); };
@@ -8,7 +9,7 @@ const ref = /^cas:sha256-[0-9a-f]{64}$/u;
 /** Full independent replay for a verifiable derivation. Never sign or submit
  * evidence automatically. The reviewer decides whether to open a challenge. */
 export async function auditPageBuild(app, claim, { runners } = {}) {
-  if (!app.genesis?.domains?.length || app.genesis.domains.some(d => d.label !== 'public')) fail('PAGE_COMPUTE_PRIVATE');
+  if (!app.genesis?.domains?.length || app.genesis.domains.some(d => domainLabel(d) !== 'public')) fail('PAGE_COMPUTE_PRIVATE');
   const copy = structuredClone(claim);
   const { verifyClaim, QuickJsSandbox, evaluateDerivation, createDerivationChallenge } = await import('@chronolog/peer-session/kernel');
   if (!verifyClaim(copy, 'build')) fail('COMPUTE_INVALID_CLAIM');

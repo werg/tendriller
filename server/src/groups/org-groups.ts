@@ -1,8 +1,8 @@
 /**
  * GitHub Organization/Team & Google Workspace Domain identity tie-ins and org offboarding.
  *
- * A page's org-group rules are the page log's `org_group_role` rules (set by an administrator,
- * `app.setOrgGroupRole`), mirrored into `onlog_group_rules` as the log settles them. An account's
+ * A page's org-group rules are the page log's grants to `org:<kind>:<id>` on the page (set by an administrator,
+ * `app.grant`), mirrored into `onlog_group_rules` as the log settles them. An account's
  * verified groups reach the log inside its join attestation (`/log/attest`), so a member of a
  * ruled group joins with the rule's role; when the account leaves the group, signed departures ask
  * administrators to remove its devices.

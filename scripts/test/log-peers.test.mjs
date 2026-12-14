@@ -79,12 +79,16 @@ test('a role another member gives over a link reaches this device\'s status at o
   const stop = agent.app.onStatus(status => heard.push(status.canAuthor));
   t.after(() => stop());
 
-  // The owner makes the agent's account a reader; the fact reaches the agent over its link alone
+  // The owner makes signed-in accounts the page names no other way (the agent's) readers; the fact
+  // reaches the agent over its link alone
   gate.paused = true;
   const asked = requests.length;
-  const res = await owner.app.session.submitAuthority([{ relation: 'account_role', accountId: 'agent:scribe', role: 'reader' }]);
+  const res = await owner.app.session.submitAuthority([
+    { relation: 'grant', subject: '@signed-in', role: 'reader', target: 'page' },
+    { relation: 'revoke_grant', subject: '@signed-in', role: 'writer', target: 'page' },
+  ]);
   assert.equal(res.ok, true);
-  await until(() => agent.app.session.authority?.latest().registers.accountRoles.get('agent:scribe') === 'reader', 'the role reaches the agent over the link', 30_000);
+  await until(() => !agent.app.isWriter() && agent.app.isReader(), 'the role reaches the agent over the link', 30_000);
   // Its status says so within moments, not at a sync ten minutes on
   await until(() => heard.includes(false), 'the agent\'s status drops canAuthor', 10_000);
   assert.equal(agent.app.status.canAuthor, false);

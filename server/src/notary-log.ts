@@ -1,9 +1,7 @@
+import { guestContentStanding, isJoined } from '@chronolog/peer-session';
 import {
-  credentialPart,
-  credentialOf,
-  effectiveRole,
-  guestStanding,
   guestLimitsOf,
+  opensWrites,
   deriveLogPrincipal,
   LOG_SERVICE_METHODS,
   openLogServiceHost,
@@ -96,36 +94,27 @@ type Service = LogServiceHost['service'];
 type FactInput = Parameters<Service['submitEntry']>[1];
 type Upload = Parameters<Service['putContent']>[0];
 
-// The protocol library meters guests in RAM. Mirror its window in the manifest transaction,
-// counting only newly notarized guest facts and non-empty authenticated guest uploads.
-async function guestMeter(service: Service, store: BytesStore, id: string, now: number) {
+// Chronolog counts guest facts from the log itself (log-guest-quota.ts: every replica and the
+// service refuse one past a limit as `quota`), but a guest's content uploads only in the service's
+// RAM, which here lasts one call. Count those in the manifest transaction instead: non-empty
+// authenticated uploads of keys that write without joining, per key, account and log.
+async function guestUploadMeter(service: Service, store: BytesStore, id: string, now: number) {
   const regs = await service.authorityRegisters(id);
-  if (!regs.guestWrites) return null;
+  if (!opensWrites(regs)) return null;
   const genesis = await service.genesisOf(id),
-    limits = guestLimitsOf(regs.guestWrites);
+    limits = guestLimitsOf(regs.guestLimits);
   const bucket = Math.floor(now / limits.windowMs),
-    key = `tendriller/guest-writes/${id}`;
+    key = `tendriller/guest-uploads/${id}`;
   const saved = await store.get(key);
   let w: { bucket: number; windowMs: number; counts: Record<string, number> } = saved
     ? JSON.parse(new TextDecoder().decode(saved))
     : null;
   if (!w || w.bucket !== bucket || w.windowMs !== limits.windowMs) w = { bucket, windowMs: limits.windowMs, counts: {} };
-  return async (author: Uint8Array, credential: Upload['body']['credential'] | null | undefined, charge: boolean) => {
+  return async (author: Uint8Array, credential: Upload['body']['credential'] | null | undefined) => {
     const hex = Array.from(author, (b) => b.toString(16).padStart(2, '0')).join('');
-    const role = effectiveRole(regs, genesis, hex);
-    if (role && role !== 'reader') return;
-    // Guest content, including deferred claims, uses the same credential checks but no topic restriction.
-    const standing = guestStanding(
-      genesis,
-      { guestWrites: { ...regs.guestWrites!, topics: null }, banned: regs.banned },
-      {
-        author,
-        parts: credential ? [credentialPart(credential.accountId, credential)] : [],
-        target: { kind: 'log', logId: id },
-      },
-      '',
-      now,
-    );
+    // A joined device uploads as itself; a key that has not joined, as a guest of its grants
+    if (isJoined(regs, hex)) return;
+    const standing = guestContentStanding(genesis, regs, hex, credential ?? null, now);
     if (!standing) return;
     const subjects: [string, number][] = [
       ['log', limits.perLog],
@@ -141,10 +130,8 @@ async function guestMeter(service: Service, store: BytesStore, id: string, now: 
           bucket: BigInt(bucket),
           expiredTuples: 0,
         };
-    if (charge) {
-      for (const [k] of subjects) w.counts[k] = (w.counts[k] ?? 0) + 1;
-      await store.put(key, encoder.encode(JSON.stringify(w)));
-    }
+    for (const [k] of subjects) w.counts[k] = (w.counts[k] ?? 0) + 1;
+    await store.put(key, encoder.encode(JSON.stringify(w)));
   };
 }
 
@@ -203,52 +190,19 @@ export function openStatelessLogHost(env: Env, tid: string, opts: HostOptions = 
       const invoke = () =>
         Reflect.apply(service[method] as (...a: unknown[]) => unknown, service, args);
       let value: unknown;
-      const meter =
-        id && ['putContent', 'submitEntry', 'submitEntries'].includes(method)
-          ? await guestMeter(service, store, id, opts.now?.() ?? Date.now())
-          : null;
-      if (meter && method === 'putContent') {
+      const meter = id && method === 'putContent' ? await guestUploadMeter(service, store, id, opts.now?.() ?? Date.now()) : null;
+      if (meter) {
         const req = args[0] as Upload;
         value = await invoke(); // validate request, including credentials, before accounting
         if (req.body.roots.length || req.body.nodes.length)
-          if (await meter(req.signer, req.body.credential, true)) throw Error('CONTENT_RATE_LIMITED:INGRESS_RATE_LIMITED');
-      } else if (meter && id && (method === 'submitEntry' || method === 'submitEntries')) {
+          if (await meter(req.signer, req.body.credential)) throw Error('CONTENT_RATE_LIMITED:INGRESS_RATE_LIMITED');
+      } else if (id && (method === 'submitEntry' || method === 'submitEntries')) {
         const input = args[1] as FactInput & Parameters<Service['submitEntries']>[1];
-        const items = method === 'submitEntry' ? [input] : input.items;
-        if (items.length > 256) throw Error('SUBMIT_BATCH_TOO_LARGE: at most 256 entries');
-        const results = [];
-        for (const item of items) {
-          const fact = item.publicFact;
-          // A refusal rolls back this item, not the other valid items in the same RPC.
-          const before = new Map(dirty),
-            notices = notify.length;
-          const memberHost = open(store, casStore).service;
-          memberHost.signalListener = service.signalListener;
-          const result = await memberHost.submitEntry(id, { ...item, domain: input.domain });
-          await finishSubmits(memberHost, store, id, [result]);
-          const entryKey = result.ok ? `l:log/${id}/d/${encodeURIComponent(input.domain)}/f/${result.entry.factId}` : '';
-          if (result.ok && fact && dirty.has(entryKey) && !before.has(entryKey)) {
-            const refused = await meter(fact.author, credentialOf(fact), true);
-            if (refused) {
-              dirty.clear();
-              for (const [k, v] of before) dirty.set(k, v);
-              notify.length = notices;
-              results.push(refused);
-              continue;
-            }
-          }
-          results.push(result);
-        }
-        value = method === 'submitEntry' ? results[0] : results;
+        if (method === 'submitEntries' && input.items.length > 256) throw Error('SUBMIT_BATCH_TOO_LARGE: at most 256 entries');
+        value = await invoke();
+        await finishSubmits(service, store, id, (method === 'submitEntries' ? value : [value]) as Awaited<ReturnType<Service['submitEntries']>>);
       } else {
         value = await invoke();
-        if (id && (method === 'submitEntry' || method === 'submitEntries'))
-          await finishSubmits(
-            service,
-            store,
-            id,
-            (method === 'submitEntries' ? value : [value]) as Awaited<ReturnType<Service['submitEntries']>>,
-          );
       }
       if (id && WRITES.has(method) && onAnchorDue) wrote = await service.genesisOf(id).catch(() => null);
       if (method === 'sweepUnretainedRoots') {
@@ -290,6 +244,8 @@ export function openStatelessLogHost(env: Env, tid: string, opts: HostOptions = 
 
 import { createLogServiceHandler, encodeLogWire, type DomainLogGenesis, type RelayedSignal } from '@chronolog/peer-session/log-service';
 import { anchorDutyAfterWrite } from './log-anchors';
+import { openRolesOf, orgGroupGrantsOf } from './log-authority';
+import { CENTRAL_KEYRING_SCOPE } from './central-access';
 import { TtlCache } from './isolate-cache';
 import { json } from './http';
 import type { PageRoute } from './urls';
@@ -483,15 +439,15 @@ export async function handleStatelessLogRoute(
     const { before, after } = authority as Parameters<NonNullable<typeof host.service.authorityListener>>[1];
     authorityMark = crypto.randomUUID();
     await env.ACCOUNTS.prepare('UPDATE tendrils SET open_readers=?,open_writers=?,authority_mark=? WHERE id=?')
-      .bind(+after.openRoles.includes('reader'), +after.openRoles.includes('writer'), authorityMark, tid)
+      .bind(+openRolesOf(after).includes('reader'), +openRolesOf(after).includes('writer'), authorityMark, tid)
       .run();
     invalidateNotaryPage(tid);
     const changed = (a: unknown, b: unknown) => encodeLogWire(a) !== encodeLogWire(b);
-    const central = [...after.accounts.values(), ...before.accounts.values()].includes('keyring:central');
+    const central = [...after.keyringScopes.values(), ...before.keyringScopes.values()].includes(CENTRAL_KEYRING_SCOPE);
     if (
       changed(before.imports, after.imports) ||
       changed(before.delegations, after.delegations) ||
-      changed(before.orgGroupRoles, after.orgGroupRoles) ||
+      changed(orgGroupGrantsOf(before), orgGroupGrantsOf(after)) ||
       changed(before.routes, after.routes) ||
       changed(before.releases, after.releases) ||
       changed(before.guardians, after.guardians) ||

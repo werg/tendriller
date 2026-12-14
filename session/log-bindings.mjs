@@ -2,6 +2,7 @@
 // to (its pinned program), which actions are sealed, and binding topics to new modules. An
 // attached terminal (`tendril reducers`, `tendril seals`) calls them through the owner port's
 // extensions; the log checks `can(bind)` on every binding, whoever asks.
+import { domainLabel } from '@chronolog/peer-session';
 import { bindPageTopics, contentImports } from './log-page.mjs';
 
 const refused = (code, message) => Object.assign(Error(message), { code });
@@ -17,7 +18,7 @@ export function logBindings(app) {
   }
   // A domain's topics: those the log was created with and those bound into it since
   const bound = [...(registers?.bindings ?? new Map())];
-  const domains = app.genesis.domains.map(d => ({ domain: d.domain, label: d.label === 'public' ? 'public' : 'group',
+  const domains = app.genesis.domains.map(d => ({ domain: d.domain, label: domainLabel(d) === 'public' ? 'public' : 'group',
     topics: [...new Set([...d.topics, ...bound.filter(([, b]) => b.domain === d.domain).map(([t]) => t)])].sort() }));
   return { logId: app.logId, domains, topics, sealed: [...(registers?.seals ?? [])].sort() };
 }

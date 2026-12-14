@@ -1,5 +1,5 @@
 // Declared key groups on a page log (`tendril.json` "groups"), as pure data: a declaration by
-// label and who it is for, the genesis domain each group becomes, and the log's `group_policy`.
+// label and who it is for, the genesis domain each group becomes, and the grants on its key group.
 //
 //   "groups": {
 //     "journal": { "members": ["owner"], "agents": false, "topics": ["journal"] },
@@ -7,11 +7,10 @@
 //   }
 //
 // Each declared group is a domain of the log's genesis (`g-<label>`) encrypted under its own key
-// group, and a `group_policy` says who holds that key group. Domain and topic names and the
-// policy are public metadata on the log (as every page log's topic names are); contents are not.
-// Whoever starts a group's epoch knows its key, so the log lets only a member the policy admits
-// start one: an excluded creator (an agent, with `agents: false`) leaves the group unkeyed and the
-// owner's first device keys it.
+// group, and grants on the key group (`keys:<group>`, below a cut of the page's inheritance) say
+// who holds it. Domain and topic names and the grants are public metadata on the log (as every
+// page log's topic names are); contents are not. The log's creator governs it, so it reads and
+// keys every group.
 
 const failure = (code, message, extra = {}) => Object.assign(new Error(message), { code, ...extra });
 const LABEL = /^[a-z][a-z0-9-]{0,63}$/u;
@@ -21,25 +20,25 @@ const SIGNING = /^[0-9a-f]{3904}$/u;
 const ROLE_ALIASES = Object.freeze({ admin: 'role:admin', writer: 'role:writer', reader: 'role:reader', administrator: 'role:admin' });
 
 /**
- * A device key's fingerprint, as a `pk:` selector names the device: SHA-256 of the key's bytes in
- * 64 hex (Chronolog's `keyFingerprint`; a group policy entry holds at most 256 characters, a whole
- * ML-DSA-65 key is 3,904 hex).
+ * A device key's principal id, as a `pk:` selector names the device: Chronolog's `pid:` subject of
+ * the key (SHA-256 over its bytes with the principal domain tag, 64 hex; a whole ML-DSA-65 key is
+ * 3,904 hex).
  */
 export async function keyFingerprint(publicKeyHex) {
   if (typeof publicKeyHex !== 'string' || !SIGNING.test(publicKeyHex)) throw failure('group_member_invalid', 'A device key is 3,904 lowercase hex.');
-  const bytes = Uint8Array.from(publicKeyHex.match(/../gu), pair => parseInt(pair, 16));
-  return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), b => b.toString(16).padStart(2, '0')).join('');
+  const { deviceSubjectOf } = await import('@chronolog/peer-session');
+  return deviceSubjectOf(publicKeyHex).slice('pid:'.length);
 }
 
 /**
  * One member selector: `owner`, `agents`, `role:admin|writer|reader` (or `admin`...),
- * `account:<id>`, `pk:<fingerprint>` (or a bare fingerprint; `keyFingerprint` of the device key).
+ * `account:<id>`, `pk:<principal id>` (or a bare one; `keyFingerprint` of the device key).
  */
 export function normalizeSelector(value) {
   const raw = typeof value === 'string' ? value.trim() : '';
-  if (SIGNING.test(raw.replace(/^pk:/u, ''))) throw failure('group_member_whole_key', 'Name a device by its key\'s fingerprint, pk:<64 hex> (keyFingerprint of the key), not by the whole key.');
+  if (SIGNING.test(raw.replace(/^pk:/u, ''))) throw failure('group_member_whole_key', 'Name a device by its principal id, pk:<64 hex> (keyFingerprint of the key), not by the whole key.');
   const selector = FINGERPRINT.test(raw) ? `pk:${raw}` : ROLE_ALIASES[raw] ?? raw.replace(/^role:administrator$/u, 'role:admin');
-  if (!SELECTOR.test(selector)) throw failure('group_member_invalid', `Group member "${raw}" is not owner, agents, role:admin|writer|reader, account:<id> or pk:<key fingerprint>.`);
+  if (!SELECTOR.test(selector)) throw failure('group_member_invalid', `Group member "${raw}" is not owner, agents, role:admin|writer|reader, account:<id> or pk:<principal id>.`);
   return selector;
 }
 
@@ -71,37 +70,76 @@ export const groupDomainName = label => `g-${label}`;
 /** The label of a declared group's domain (null for the page's own domain). */
 export const groupLabelOfDomain = domain => (typeof domain === 'string' && domain.startsWith('g-') ? domain.slice(2) : null);
 
-const ROLES_AT_LEAST = { 'role:admin': ['owner', 'admin'], 'role:writer': ['owner', 'admin', 'writer'], 'role:reader': ['owner', 'admin', 'writer', 'reader'] };
-// Passkey keyrings, Home's keyring and the host's central access keyring unlock the owner's own
-// devices: they hold what the owner holds
-const OWNER_KEYRINGS = ['keyring:account', 'keyring:page', 'keyring:home', 'keyring:central'];
+// Passkey keyrings and Home's keyring unlock the owner's own devices: they read what the owner
+// reads. The host's central access keyring delivers the group's keys too (`courier`).
+const OWNER_KEYRINGS = Object.freeze([['keyring:account', 'reader'], ['keyring:page', 'reader'], ['keyring:home', 'reader'], ['keyring:central', 'courier']]);
+
+/** The target of a key group's authority: who reads it (`read` on `keys:<group>`). */
+export const keysTarget = group => `keys:${group}`;
 
 /**
- * The log's `group_policy` for a declaration: `owner` (the owner accounts, their passkey
- * keyrings), `home-recovery` (the recovery keyring), `agents` (agent accounts), `role:X` (X or a
- * stronger role), `account:<id>`, `pk:<fingerprint>` (one device, by `keyFingerprint`); `agents: false`
- * excludes agent and hosted accounts.
+ * Who holds a declared group's keys, as the grants on its key group (Chronolog's authority model:
+ * the page's inheritance is cut at `keys:<group>`, so only grants there, and governing the page,
+ * give `read`). `null`: no cut, so every member that reads the page reads the group.
+ * - `owner`: the page's owners read it as governors; their passkey keyrings, Home's keyring and the
+ *   central access keyring are granted it (`keyring:<scope>`);
+ * - `home-recovery`: the recovery keyrings (`keyring:recovery`);
+ * - `agents`: the page's agents group (`grp:agents`);
+ * - `role:reader`: every member, so no cut;
+ * - `role:writer`, `role:admin`: the subjects `pageGrants` names with that role or a stronger one
+ *   (the page's own grants when the policy is written: `@signed-in`'s, an account's);
+ * - `account:<id>`: that account (`acct:<id>`); `pk:<principal id>`: that device (`pid:<id>`).
+ * `agents: false` grants no agent subject (an agent that governs the page still reads it).
+ * Returns the grants sorted, each `{ subject, role }`.
  */
-export function logGroupPolicy(decl) {
-  const roles = new Set(), accounts = new Set(), principals = new Set(), prefixes = new Set();
-  let owners = false;
+export function logGroupPolicy(decl, { pageGrants = [] } = {}) {
+  if (decl.members.includes('role:reader')) return null;
+  const grants = new Map();
+  const add = (subject, role) => { if (!grants.has(subject) || role === 'courier') grants.set(subject, role); };
   for (const selector of decl.members) {
-    if (selector === 'owner') { owners = true; for (const k of OWNER_KEYRINGS) accounts.add(k); }
-    else if (selector === 'home-recovery') accounts.add('keyring:recovery');
-    else if (selector === 'agents') prefixes.add('agent:');
-    else if (ROLES_AT_LEAST[selector]) for (const r of ROLES_AT_LEAST[selector]) roles.add(r);
-    else if (selector.startsWith('account:')) accounts.add(selector.slice('account:'.length));
-    else if (selector.startsWith('pk:')) principals.add(selector.slice(3));
+    if (selector === 'owner') for (const [subject, role] of OWNER_KEYRINGS) add(subject, role);
+    else if (selector === 'home-recovery') add('keyring:recovery', 'reader');
+    else if (selector === 'agents') { if (decl.agents !== false) add('grp:agents', 'reader'); }
+    else if (selector === 'role:writer' || selector === 'role:admin') {
+      const strong = selector === 'role:admin' ? ['owner', 'admin'] : ['owner', 'admin', 'writer'];
+      for (const g of pageGrants) if (g.target === 'page' && strong.includes(g.role) && !(decl.agents === false && /^acct:(?:agent|mcp):/u.test(g.subject))) add(g.subject, 'reader');
+    }
+    else if (selector.startsWith('account:')) add(`acct:${selector.slice('account:'.length)}`, 'reader');
+    else if (selector.startsWith('pk:')) add(`pid:${selector.slice(3)}`, 'reader');
   }
-  const sorted = set => [...set].sort();
-  return {
-    ...(roles.size ? { roles: sorted(roles) } : {}),
-    ...(owners ? { owners: true } : {}),
-    ...(accounts.size ? { accounts: sorted(accounts) } : {}),
-    ...(principals.size ? { principals: sorted(principals) } : {}),
-    ...(prefixes.size ? { accountPrefixes: sorted(prefixes) } : {}),
-    ...(decl.agents === false ? { excludeAccountPrefixes: ['agent:', 'mcp:'] } : {}),
-  };
+  return [...grants].map(([subject, role]) => ({ subject, role })).sort((x, y) => (x.subject < y.subject ? -1 : x.subject > y.subject ? 1 : 0));
+}
+
+/** The authority assertions that write `policy` (`logGroupPolicy`) for key group `group` on a new log. */
+export function groupPolicyAssertions(group, policy) {
+  if (policy === null) return [];
+  const target = keysTarget(group);
+  return [{ relation: 'target_policy', target, inherit: false }, ...policy.map(g => ({ relation: 'grant', subject: g.subject, role: g.role, target }))];
+}
+
+/** Key group `group`'s policy as the log holds it (`registers`: the authority registers), `logGroupPolicy`'s form. */
+export function groupPolicyOf(registers, group) {
+  const target = keysTarget(group);
+  if (!registers?.cuts?.has(target)) return null;
+  return [...registers.grants.values()].filter(g => g.target === target && (g.untilMs === undefined || g.untilMs > registers.timeMs))
+    .map(g => ({ subject: g.subject, role: g.role })).sort((x, y) => (x.subject < y.subject ? -1 : x.subject > y.subject ? 1 : 0));
+}
+
+/**
+ * Move key group `group`'s policy on the log to `policy` (`logGroupPolicy`'s form, or null: every
+ * member reads it): grants first, then the cut, so the group never stands without its readers.
+ * A narrower policy rotates the group's key (Chronolog rotates on a grant that narrows a reader set).
+ */
+export async function setGroupPolicy(app, group, policy) {
+  const registers = app.session.authority?.latest().registers;
+  const current = groupPolicyOf(registers, group) ?? [];
+  const target = keysTarget(group);
+  const key = g => `${g.subject} ${g.role}`;
+  const wanted = new Set((policy ?? []).map(key));
+  for (const g of policy ?? []) if (!current.some(c => key(c) === key(g))) await app.grant({ subject: g.subject, role: g.role, target });
+  for (const g of current) if (!wanted.has(key(g))) await app.revokeGrant({ subject: g.subject, role: g.role, target });
+  const cut = registers?.cuts?.has(target) ?? false;
+  if (cut !== (policy !== null)) await app.setTargetPolicy(target, { inherit: policy === null });
 }
 
 /** Every declared group of a manifest (`{ [label]: declaration }`), validated, with no topic in two groups. */

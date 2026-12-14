@@ -24,6 +24,7 @@
 // The page Worker (and the agent program) serve `privatePub.*` (privateReleaseExtensions): the
 // loader lists and opens releases through them, and `tendril page publish` publishes through them.
 // Group keys never leave the session that holds them.
+import { domainLabel } from '@chronolog/peer-session';
 import { contentImports } from './log-page.mjs';
 
 export const RELEASES_MODULE = 'tendriller/releases';
@@ -118,8 +119,8 @@ export async function privateReleaseTreeRoot(files) {
  */
 function privateDomains(app) {
   return (app.session.domains ?? [])
-    .filter(spec => typeof spec.label === 'string' && HEX32.test(spec.label))
-    .map(spec => ({ domain: spec.domain, group: spec.label, key: spec.isDefaultDomain ? 'default' : spec.label }));
+    .filter(spec => HEX32.test(domainLabel(spec)))
+    .map(spec => ({ domain: spec.domain, group: domainLabel(spec), key: spec.isDefaultDomain ? 'default' : domainLabel(spec) }));
 }
 
 /**
@@ -129,7 +130,7 @@ function privateDomains(app) {
 function releaseDomains(app) {
   const domains = privateDomains(app);
   if (domains.some(d => d.key === 'default')) return domains;
-  const own = (app.session.domains ?? []).find(spec => spec.isDefaultDomain && spec.label === 'public');
+  const own = (app.session.domains ?? []).find(spec => spec.isDefaultDomain && domainLabel(spec) === 'public');
   return own ? [...domains, { domain: own.domain, group: null, key: 'default', public: true }] : domains;
 }
 

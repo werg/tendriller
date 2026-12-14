@@ -5,6 +5,7 @@ import { STARTER_BUILD_APPS } from '@tendriller/kit/helpers/wasm-builder';
 import { openNativePage } from '@tendriller/kit/native-page';
 import { osSettlement } from '@tendriller/kit/helpers/os-settlement';
 import { definition, imports, topics } from './domain.mjs';
+import { guestsOf, setGuestDeciders } from '@tendriller/core/log-admission';
 
 const STARTER_INDEX = '<!doctype html><html><body style="margin:0;padding:12px;color-scheme:light dark;background:light-dark(#fffdf7,#111c17);color:CanvasText;font-family:system-ui,sans-serif"><div id="app">Loading…</div><script type="module" src="./page.mjs"></script></body></html>';
 const STARTER_PAGE = [
@@ -107,10 +108,10 @@ async function setUpDesktop(context) {
     const mail = bindings.has('mail') ? null : 'mail';
     const sudo = bindings.has('sudo') ? null : 'sudo';
     if (mail || sudo) await bindOsServices(app, { name: 'desktop', mail, sudo });
-    const guestWho = app.guestWrites?.()?.who ?? null;
-    if ((guestWho === 'anyone' || guestWho === 'signed-in') && typeof app.setDerivationDeciders === 'function') {
-      await app.setDerivationDeciders({ roles: ['writer'], guests: guestWho });
-    }
+    // Guests of a page that takes guest writes decide derivations too (their runs count for
+    // trusting readers): the owner opts them in
+    const guestWho = guestsOf(app)?.who ?? null;
+    if (guestWho !== null) await setGuestDeciders(app, guestWho);
     if (registeredApps.length > 0) {
       const op = await app.submit({
         domain: 'os',
