@@ -116,7 +116,7 @@ export function followCall(session, {
 
   // Who else is in the call, from the page's presence
   const readParticipants = async () => {
-    participants = new Map(callParticipants(presence.members?.() ?? presence.entries(), callId).map(info => [info.peerId, info]));
+    participants = new Map(callParticipants(presence.members(), callId).map(info => [info.peerId, info]));
     // A newcomer's name is read before its first utterance is labelled (bounded wait).
     if ([...participants.keys()].some(key => !membersByKey.has(key.toLowerCase())) && Date.now() - membersReadAt >= MEMBERS_REFRESH_EVERY_MS) {
       await Promise.race([refreshMembers(), new Promise(resolve => setTimeout(resolve, 2_000).unref?.())]);
@@ -218,7 +218,8 @@ export function followCall(session, {
       if (info.kind === 'agent') continue;
       const hold = held.get(peerId);
       if (hold && (hold.pending || hold.failedAt === null || now - hold.failedAt < DIRECT_RETRY_MS)) continue;
-      const next = { pending: true, failedAt: null, session: info.session ?? null };
+      // A participant is dialed at its session in the call
+      const next = { pending: true, failedAt: null, session: info.session };
       held.set(peerId, next);
       void Promise.resolve().then(() => rtc.connect(peerId, next.session)).then(() => { next.pending = false; }, () => { next.pending = false; next.failedAt = Date.now(); });
     }
@@ -228,8 +229,7 @@ export function followCall(session, {
     offPeers = rtc.onPeer(({ type, peer }) => {
       if (type === 'connected') {
         // Only the link to the participant's session in the call (not another tab of its device)
-        const session = participants.get(peer.peerId)?.session ?? null;
-        if (session === null || peer.peerSession == null || peer.peerSession === session) attachLink(peer);
+        if (peer.peerSession === participants.get(peer.peerId)?.session) attachLink(peer);
       }
       // A replaced link's late `disconnected` must not drop its successor.
       else if (directLinks.get(peer.peerId) === peer) {
@@ -283,7 +283,7 @@ export function followCall(session, {
       if (directTimer) { clearInterval(directTimer); directTimer = null; }
       offPresence();
       await presence.set('call', null).catch(() => {});
-      for (const peerId of held.keys()) rtc?.release?.(peerId);
+      for (const [peerId, hold] of held) rtc?.release?.(peerId, hold.session);
       held.clear();
       stop.abort(new Error('CALL_FOLLOWER_CLOSED'));
       offChanges?.();

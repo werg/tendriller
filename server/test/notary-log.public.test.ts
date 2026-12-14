@@ -40,7 +40,7 @@ it('serves complete signed log RPCs without obtaining a page DO stub', async () 
   const base = new URL('/_tendril/log', h.page_url).href;
   const calls = new Set<string>();
   const host = connectLogService(base, {
-    webSocket: false,
+    signals: false,
     fetch: (url, init) => {
       calls.add(new URL(url).pathname.split('/').pop()!);
       return route(new Request(url, init), e);
@@ -204,7 +204,7 @@ it('pushes one post-commit notice only to the live room, with no SQLite log writ
     }));
     const e = { ...env, TENDRIL: { get, idFromName: (id: string) => env.TENDRIL.idFromName(id) } } as unknown as Env;
     const api = connectLogService(new URL('/_tendril/log', h.page_url).href, {
-      webSocket: false,
+      signals: false,
       fetch: (url, init) => route(new Request(url, init), e),
     });
     expect(
@@ -285,11 +285,34 @@ it('preserves authenticated read nonces and shares durable guest budgets across 
   await expect(upload()).rejects.toThrow(/CONTENT_RATE_LIMITED/u);
 });
 
+/** A signal socket of `signer` on the page's log: frames go out on it (the only way to send one), answered on it. */
+async function signalSocket(pageUrl: string, logId: string, signer: ReturnType<typeof createLogIdentity>) {
+  const answer = await req(`${pageUrl}_tendril/log/signals`, { headers: { Upgrade: 'websocket', 'Sec-WebSocket-Protocol': LOG_SIGNAL_PROTOCOL } });
+  expect(answer.status).toBe(101);
+  const ws = answer.webSocket!;
+  const frames: { relayed?: number; result?: unknown; error?: string }[] = [];
+  const waiters: (() => void)[] = [];
+  ws.addEventListener('message', ev => { frames.push(decodeLogWire(String(ev.data)) as never); for (const w of waiters.splice(0)) w(); });
+  ws.accept();
+  const nth = async (n: number) => { while (frames.length < n) await new Promise<void>(resolve => waiters.push(resolve)); return frames[n - 1]!; };
+  ws.send(encodeLogWire(signHostRequest({ logId, signer, action: 'signal_poll', issuedAtMs: Date.now(), body: {} })));
+  await nth(1);
+  let relays = 0;
+  return {
+    async send(frame: Uint8Array) {
+      const relay = ++relays;
+      ws.send(encodeLogWire({ relay, args: [logId, frame, null] }));
+      for (let n = 1; ; n++) { const f = await nth(n); if (f.relayed === relay) return f; }
+    },
+    close: () => ws.close(),
+  };
+}
+
 it('relays a signed signal frame through the page object to its listeners, once', async () => {
   const h = await create(),
     owner = createLogIdentity({ accountId: h.account! }),
     member = createLogIdentity();
-  const host = connectLogService(`${h.page_url}_tendril/log`, { fetch: req, webSocket: false });
+  const host = connectLogService(`${h.page_url}_tendril/log`, { fetch: req, signals: false });
   const { logId } = await createLog(host, {
     creator: owner,
     initialAuthority: [{ relation: 'admit', principalHex: member.publicKeyHex, role: 'reader' }],
@@ -320,12 +343,15 @@ it('relays a signed signal frame through the page object to its listeners, once'
       body: { kind: 'clear', text: '"hi"' },
     }).bytes;
     const received = next();
-    expect(await host.relaySignalFrame(logId, frame, null)).toMatchObject({ seq: expect.any(Number) });
-    const [signal] = (await received).signals;
-    expect(signal).toMatchObject({ from: owner.publicKeyHex, topic: 'chat' });
-    expect(signal!.payload.f).toEqual(frame);
-    // The same frame again is a replay, refused before anyone hears it
-    await expect(host.relaySignalFrame(logId, frame, null)).rejects.toThrow(/SIGNAL_REQUEST_REPLAYED/u);
+    const sender = await signalSocket(h.page_url, logId, owner);
+    try {
+      expect(await sender.send(frame)).toMatchObject({ result: { seq: expect.any(Number) } });
+      const [signal] = (await received).signals;
+      expect(signal).toMatchObject({ from: owner.publicKeyHex, topic: 'chat' });
+      expect(signal!.payload.f).toEqual(frame);
+      // The same frame again is a replay, refused before anyone hears it
+      expect(await sender.send(frame)).toMatchObject({ error: expect.stringMatching(/SIGNAL_REQUEST_REPLAYED/u) });
+    } finally { sender.close(); }
   } finally {
     ws.close();
   }
@@ -335,7 +361,7 @@ it('refuses a member removed through the Worker at once, with no notice to the p
   const h = await create(),
     owner = createLogIdentity({ accountId: h.account! }),
     member = createLogIdentity();
-  const host = connectLogService(`${h.page_url}_tendril/log`, { fetch: req, webSocket: false });
+  const host = connectLogService(`${h.page_url}_tendril/log`, { fetch: req, signals: false });
   const { logId } = await createLog(host, {
     creator: owner,
     domains: [{ domain: 'feed', label: 'public', isDefaultDomain: true, topics: ['feed'] }],
@@ -349,7 +375,8 @@ it('refuses a member removed through the Worker at once, with no notice to the p
     }).bytes;
   };
   // The object relays the member's frames from its memory copy of the log's head
-  expect(await host.relaySignalFrame(logId, frame(1), null)).toMatchObject({ seq: expect.any(Number) });
+  const sender = await signalSocket(h.page_url, logId, member);
+  expect(await sender.send(frame(1))).toMatchObject({ result: { seq: expect.any(Number) } });
   // A Worker whose notices to the page object never arrive
   const lost = new Set<string>();
   const real = env.TENDRIL;
@@ -372,19 +399,19 @@ it('refuses a member removed through the Worker at once, with no notice to the p
       },
     },
   } as unknown as Env;
-  const lossy = connectLogService(`${h.page_url}_tendril/log`, { webSocket: false, fetch: (url, init) => route(new Request(url, init), e) });
+  const lossy = connectLogService(`${h.page_url}_tendril/log`, { signals: false, fetch: (url, init) => route(new Request(url, init), e) });
   const removal = createAuthorityFact({ logId, author: owner, authorTimeMs: Date.now(), assertions: [{ relation: 'revoke_device', principalHex: member.publicKeyHex }] });
   expect((await lossy.submitAuthorityFact(logId, removal)).ok).toBe(true);
-  // The Worker sends the object nothing for it (no listener holds a socket here)
-  expect([...lost]).toEqual([]);
-  // The next relay call names the committed authority: the object reads the head again first
-  await expect(host.relaySignalFrame(logId, frame(2), null)).rejects.toThrow(/SIGNAL_UNAUTHORIZED/u);
+  // Whatever notice the Worker sent the object was lost. The next frame on the socket reads the
+  // authority the Worker committed, so the object reads the head again first and refuses it.
+  expect(await sender.send(frame(2))).toMatchObject({ error: expect.stringMatching(/SIGNAL_UNAUTHORIZED/u) });
+  sender.close();
 }, 60_000);
 
 it('keeps a write dated too far ahead queued with a retry time instead of storing it', async () => {
   const h = await create(),
     owner = createLogIdentity({ accountId: h.account! });
-  const host = connectLogService(`${h.page_url}_tendril/log`, { fetch: req, webSocket: false });
+  const host = connectLogService(`${h.page_url}_tendril/log`, { fetch: req, signals: false });
   const { logId } = await createLog(host, { creator: owner });
   const ahead = Date.now() + 10 * 60_000;
   const result = await host.submitAuthorityFact(
@@ -399,7 +426,7 @@ it('keeps a write dated too far ahead queued with a retry time instead of storin
 it('anchors a page log by default as its only signer, debounced on the page object\'s alarm', async () => {
   const h = await create(),
     owner = createLogIdentity({ accountId: h.account! });
-  const host = connectLogService(`${h.page_url}_tendril/log`, { fetch: req, webSocket: false });
+  const host = connectLogService(`${h.page_url}_tendril/log`, { fetch: req, signals: false });
   const { anchorKeyHex } = await host.info();
   const finality = (body?: unknown) =>
     req(`${h.page_url}_tendril/log/finality`, body === undefined ? {} : { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
@@ -432,7 +459,7 @@ it('anchors a page log by default as its only signer, debounced on the page obje
 it('signs the closing statement once the window behind the last write passes, then owes nothing until the next write', async () => {
   const h = await create(),
     owner = createLogIdentity({ accountId: h.account! });
-  const host = connectLogService(`${h.page_url}_tendril/log`, { fetch: req, webSocket: false });
+  const host = connectLogService(`${h.page_url}_tendril/log`, { fetch: req, signals: false });
   const { anchorKeyHex } = await host.info();
   const domains = [{ domain: 'feed', label: 'public' as const, isDefaultDomain: true, topics: ['feed'] }];
   const slackMs = 1_500;
@@ -462,7 +489,7 @@ it('signs the closing statement once the window behind the last write passes, th
 it('signs nothing for a page log its owners anchor, and refuses to be named its signer there', async () => {
   const h = await create(),
     owner = createLogIdentity({ accountId: h.account! });
-  const host = connectLogService(`${h.page_url}_tendril/log`, { fetch: req, webSocket: false });
+  const host = connectLogService(`${h.page_url}_tendril/log`, { fetch: req, signals: false });
   const { anchorKeyHex } = await host.info();
   const put = await req(`${h.page_url}_tendril/log/finality`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ finality: 'owners' }) });
   expect(put.status).toBe(200);

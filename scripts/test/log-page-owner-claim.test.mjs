@@ -36,7 +36,7 @@ function pageHost() {
     claim(account) { owner = account; },
     open(account) {
       return openLogPage({
-        base: BASE, store: new MemoryBytesStore(), imports: book, topics, privateLog: false, fetch, webSocket: false, syncIntervalMs: 0, builtins,
+        base: BASE, store: new MemoryBytesStore(), imports: book, topics, privateLog: false, fetch, signals: false, syncIntervalMs: 0, builtins,
         pageInfo: pageInfo(account),
         attest: async deviceHex => service.issueJoinAttestation(logId, { deviceHex, accountId: account, issuedAtMs: Date.now() }),
         fetchName: async () => ({ confirmed: null, suggested: null, choice: null }),

@@ -65,6 +65,49 @@ test('the Node service pushes notices of new facts on its signal socket: a reade
   } finally { await server.close(); }
 });
 
+test('signals travel over the Node signal socket only: a dropped socket reconnects within seconds and presence arrives with no signal request', { timeout: 60_000 }, async () => {
+  const server = await createNodeLogServiceServer({ port: 0, host: '127.0.0.1' });
+  // Every signal request a session might make by HTTP, and every socket it opens
+  const signalPosts = [];
+  const counted = (input, init) => { if (/\/log\/(?:relaySignalFrame|readSignals|pollSignals)$/u.test(String(input))) signalPosts.push(String(input)); return fetch(input, init); };
+  const sockets = [];
+  class Recorded extends WebSocket { constructor(url, protocols) { super(url, protocols); sockets.push(this); } }
+  const connect = () => log.connectLogService(`${server.url}/log`, { fetch: counted, signals: Recorded });
+  const host = connect();
+  try {
+    const owner = log.createLogIdentity(), bob = log.createLogIdentity();
+    const genesis = await log.createLog(host, { creator: owner, domains: [{ domain: 'notes', label: 'public', isDefaultDomain: true, topics: ['notes'] }] });
+    const open = (identity, through) => log.LogApplicationSession.open({ genesis, identity, host: through, store: new MemoryBytesStore(), syncIntervalMs: 600_000 });
+    const a = await open(owner, host);
+    await a.sync();
+    await a.admitMember({ principalHex: bob.publicKeyHex, role: 'writer' });
+    const b = await open(bob, connect());
+    try {
+      await b.sync();
+      assert.equal(a.signals.canSend, true);
+      // A frame from one device reaches the other over the sockets
+      const heard = (async () => { for await (const signal of b.signals.subscribe({ topics: ['hello'] })) return signal; })();
+      let delivered = null;
+      for (let attempt = 0; attempt < 50 && !delivered; attempt++) {
+        await a.signals.send('hello', 'up', { ttlMs: 10_000 }).catch(() => {});
+        delivered = await Promise.race([heard, sleep(200).then(() => null)]);
+      }
+      assert.equal(delivered?.payload, 'up');
+      // Every socket drops at once (a restart, a network change): each session opens another after
+      // SIGNAL_STREAM_RETRY_MS, doubling up to SIGNAL_STREAM_RETRY_MAX_MS
+      const before = sockets.length;
+      const dropped = Date.now();
+      for (const ws of sockets) ws.close();
+      await poll(() => sockets.slice(before).filter(ws => ws.readyState === WebSocket.OPEN).length >= 2, true, 3_000);
+      assert.ok(Date.now() - dropped <= 3_000, 'both sessions reconnect within three seconds');
+      // A presence frame set after the reconnect arrives over the new sockets
+      await a.presence.set({ status: 'back' });
+      await poll(() => b.presence.get(owner.publicKeyHex)?.state?.status ?? null, 'back', 10_000);
+      assert.deepEqual(signalPosts, [], 'no signal goes by request');
+    } finally { await a.close(); await b.close(); }
+  } finally { await server.close(); }
+});
+
 test('the Node signal socket refuses a missing protocol and an unsigned watch', async () => {
   const server = await createNodeLogServiceServer({ port: 0, host: '127.0.0.1' });
   try {

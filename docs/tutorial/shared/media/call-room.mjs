@@ -28,17 +28,27 @@ export function createDirectTransport(rtc) {
   if (typeof rtc?.connect !== 'function') throw Error('DIRECT_MEDIA_TRANSPORT_REQUIRES_ATTACHMENT_RTC');
   let sessionOf = () => null;
   const sessionFor = peerId => { try { return sessionOf(peerId) ?? null; } catch { return null; } };
-  // A link to another session of a participant's device is not the call's
-  const ours = peer => { const session = sessionFor(peer.peerId); return session === null || peer.peerSession == null || peer.peerSession === session; };
+  // Only the link to the participant's session in the call is the call's (not another tab of its device)
+  const ours = peer => { const session = sessionFor(peer.peerId); return session !== null && peer.peerSession === session; };
   const held = new Map(); // peerId -> the session its hold was asked for (released with the same)
   return Object.freeze({
     kind: 'direct',
     useSessions(fn) { sessionOf = typeof fn === 'function' ? fn : () => null; },
     peers: () => rtc.peers().filter(ours),
-    getPeer: peerId => rtc.getPeer(peerId, sessionFor(peerId)),
+    getPeer: peerId => { const session = sessionFor(peerId); return session === null ? undefined : rtc.getPeer(peerId, session); },
     onPeer: listener => rtc.onPeer(event => { if (ours(event.peer)) listener(event); }),
-    connect: peerId => { const session = sessionFor(peerId); held.set(peerId, session); return rtc.connect(peerId, session); },
-    release: peerId => { const session = held.has(peerId) ? held.get(peerId) : sessionFor(peerId); held.delete(peerId); return rtc.release(peerId, session); },
+    // A participant whose session the call doesn't know yet (its presence hasn't arrived) is not dialed
+    connect: async peerId => {
+      const session = sessionFor(peerId);
+      if (session === null) throw Object.assign(Error('This participant has no session in the call yet'), { code: 'CALL_SESSION_UNKNOWN' });
+      held.set(peerId, session);
+      return rtc.connect(peerId, session);
+    },
+    release: async peerId => {
+      const session = held.get(peerId);
+      held.delete(peerId);
+      if (session !== undefined) return rtc.release(peerId, session);
+    },
   });
 }
 
@@ -522,7 +532,7 @@ export function createMediaRoom({
   // what each is sent, and who asks for audio.
   const readParticipants = () => {
     const previous = participants;
-    participants = new Map(callParticipants(presence?.members?.() ?? presence?.entries() ?? [], callId).map(info => [info.peerId, info]));
+    participants = new Map(callParticipants(presence?.members() ?? [], callId).map(info => [info.peerId, info]));
     for (const info of participants.values()) {
       const prev = previous.get(info.peerId);
       refreshMembersFor(info.peerId);

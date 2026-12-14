@@ -59,14 +59,14 @@ function rememberSignedRead(method: string, args: unknown[], tid: string, clock:
       ? last?.authProof
       : ['listLockboxes', 'lockboxPresence'].includes(method)
         ? (args[1] as Proof)
-        : ['readSignals', 'authorizeSignalWatch'].includes(method)
+        : method === 'authorizeSignalWatch'
           ? (args[0] as Proof)
           : ['pullAfter', 'anchorsAfter', 'reconcileUnsequenced', 'getEntriesByFactIds', 'fetchLockbox'].includes(method)
             ? last?.reader
             : undefined;
   const now = clock();
   if (method === 'relaySignalFrame' && args[1] instanceof Uint8Array) {
-    // A signed frame authenticates itself; the same bytes again inside its freshness are a replay
+    // A frame a signal socket relays (the object's host call) authenticates itself; the same bytes again inside its freshness are a replay
     rememberNonce(tid + ':SIGNAL_FRAME:' + btoa(String.fromCharCode(...sha256(args[1]))), now, now + 300_000, 'SIGNAL_REQUEST');
     return;
   }
@@ -352,8 +352,8 @@ export async function grantedNotaryAccounts(env: Env, tid: string) {
   return (_logId: string, id: string) => /^(?:agent|mcp):/.test(id) && !allowed.has(id);
 }
 const internalOnly = new Set(['push-signal', 'sync-authority', 'check-link', 'check-session', 'anchor-due']);
-// The relay goes through the page's object, which keeps the ring its listeners are pushed and read
-const onObject = new Set(['openLog', 'relaySignalFrame', 'readSignals']);
+// Opening a log goes through the page's object (signals travel over its sockets, not log calls)
+const onObject = new Set(['openLog']);
 const notaryMethods = LOG_SERVICE_METHODS.filter((m) => !onObject.has(m));
 const restores = new Set(['beginRestore', 'restoreRecords', 'completeRestore', 'abortRestore']);
 

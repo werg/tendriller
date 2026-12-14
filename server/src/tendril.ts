@@ -44,7 +44,7 @@ import { sweepNotaryGarbage } from './log-r2-store';
 import { centralDue, deliverCentralIfDue } from './central-access';
 import { handleHomeDelegationInternal, nextFollowerDeadline, retryBehindFollowers } from "./home-delegation";
 import { handleGuardianInternal } from "./home-guardians";
-import { logWire, pushSignal, noteAuthorityMark, signalHostWarm, holdSignalLease, signalLeaseRenewAt, handleNotaryControl, refreshNotaryProjection, checkLogInvite, logBranchState, pageLogId, pageLogParanoid, sweepPageLogContent, closeLogSignalSocket, evictLogServiceHost, handleLogService, handleLogSignalMessage, handleOwnerLogProxy, isLogSignalSocket, anchorDutyDue, runPageAnchorDuty } from './log-service';
+import { logWire, pushSignal, noteAuthorityMark, holdSignalLease, signalLeaseRenewAt, handleNotaryControl, refreshNotaryProjection, checkLogInvite, logBranchState, pageLogId, pageLogParanoid, sweepPageLogContent, closeLogSignalSocket, evictLogServiceHost, handleLogService, handleLogSignalMessage, handleOwnerLogProxy, isLogSignalSocket, anchorDutyDue, runPageAnchorDuty } from './log-service';
 import { serveIconBlob } from './page-icon';
 import { isEmojiIcon } from './pwa';
 import { enforceOrgDepartureOnPage, matchingPageGroupRule } from './groups/org-groups';
@@ -244,9 +244,7 @@ export class Tendril extends DurableObject<Env> {
         if (kind === "page") return pageAccessDenied(401);
         throw new HttpError(404, "not_found", "No such tendril");
       }
-      // Relay calls skip the R2 read while the relay host's copy of the log's head is fresh
-      const relayCall = url.pathname === '/log/relaySignalFrame' || url.pathname === '/log/readSignals';
-      if (!relayCall || !signalHostWarm(this)) await refreshNotaryProjection(this);
+      await refreshNotaryProjection(this);
       if (['/log/check-link','/log/check-session','/log/sync-authority','/log/anchor-due'].includes(url.pathname)) return await handleNotaryControl(this,req,url.pathname);
       if (kind === "lifecycle") return await handleLifecycle(this, req, url);
       if (kind === "steward" && url.pathname === "/steward/bootstrap" && req.method === "POST") {

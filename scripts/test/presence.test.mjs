@@ -75,19 +75,22 @@ test('presenceViewers lists who joined a shared window\'s signal group', () => {
   assert.deepEqual(presenceViewers(entries, 'window:other'), []);
 });
 
-test('callParticipants reads the call section of each online device, and a malformed one as absent', () => {
+test('callParticipants reads the call section of each online session, and a malformed one as absent', () => {
+  const at = c => ({ session: c.repeat(32) });
   const list = callParticipants([
-    entry('b', { call: { id: 'main', mode: 'av', camera: true, muted: true, screen: 'scr-1', speaking: true, saving: true, sfu: { session: 's-1', tracks: ['t-1'] } } }),
-    entry('a', { who: { kind: 'agent' }, call: { id: 'main', mode: 'transcript', handle: 'scribe' } }),
-    entry('c', { call: { id: 'other', mode: 'av' } }),
-    entry('d', { call: { id: 'main', mode: 'lobby' } }),
-    entry('e', { call: { id: 'main', mode: 'av' } }, { online: false }),
-    entry('f', { call: { id: 'main', mode: 'audio', handle: 'Not A Handle', sfu: { session: 's', tracks: 'nope' } } }),
+    entry('b', { call: { id: 'main', mode: 'av', camera: true, muted: true, screen: 'scr-1', speaking: true, saving: true, sfu: { session: 's-1', tracks: ['t-1'] } } }, at('b')),
+    entry('a', { who: { kind: 'agent' }, call: { id: 'main', mode: 'transcript', handle: 'scribe' } }, at('a')),
+    entry('c', { call: { id: 'other', mode: 'av' } }, at('c')),
+    entry('d', { call: { id: 'main', mode: 'lobby' } }, at('d')),
+    entry('e', { call: { id: 'main', mode: 'av' } }, { online: false, ...at('e') }),
+    entry('f', { call: { id: 'main', mode: 'audio', handle: 'Not A Handle', sfu: { session: 's', tracks: 'nope' } } }, at('f')),
+    // A device entry names no session: it is no participant
+    entry('n', { call: { id: 'main', mode: 'av' } }),
   ], 'main');
   assert.deepEqual(list.map(p => p.peerId), ['a', 'b', 'f']);
-  assert.deepEqual(list[0], { peerId: 'a', session: null, kind: 'agent', handle: 'scribe', mode: 'transcript', muted: false, cameraOn: false, screenStreamId: null,
+  assert.deepEqual(list[0], { peerId: 'a', session: 'a'.repeat(32), kind: 'agent', handle: 'scribe', mode: 'transcript', muted: false, cameraOn: false, screenStreamId: null,
     speaking: false, savingTranscript: false, sfu: null, issuedAtMs: 1 });
-  assert.deepEqual({ ...list[1], sfu: { ...list[1].sfu, tracks: [...list[1].sfu.tracks] } }, { peerId: 'b', session: null, kind: 'human', handle: null, mode: 'av', muted: true, cameraOn: true,
+  assert.deepEqual({ ...list[1], sfu: { ...list[1].sfu, tracks: [...list[1].sfu.tracks] } }, { peerId: 'b', session: 'b'.repeat(32), kind: 'human', handle: null, mode: 'av', muted: true, cameraOn: true,
     screenStreamId: 'scr-1', speaking: true, savingTranscript: true, sfu: { session: 's-1', tracks: ['t-1'] }, issuedAtMs: 1 });
   assert.equal(list[2].handle, null);
   assert.equal(list[2].sfu, null);
@@ -102,10 +105,10 @@ test('callParticipants from presence members: one participant per device, naming
     // Two tabs of another, both in the call: the same one every time, however they refresh
     entry('h', { call: { id: 'main', mode: 'av' } }, { session: s(4), issuedAtMs: 7 }),
     entry('h', { call: { id: 'main', mode: 'audio' } }, { session: s(3), issuedAtMs: 1 }),
-    // A malformed session names none
+    // A malformed session is no participant
     entry('k', { call: { id: 'main', mode: 'av' } }, { session: 'not-a-session' }),
   ], 'main');
-  assert.deepEqual(list.map(p => [p.peerId, p.session, p.mode]), [['g', s(2), 'av'], ['h', s(3), 'audio'], ['k', null, 'av']]);
+  assert.deepEqual(list.map(p => [p.peerId, p.session, p.mode]), [['g', s(2), 'av'], ['h', s(3), 'audio']]);
 });
 
 test('agentCardOf checks every field of an agent card, and presenceAgents keeps only valid ones', () => {

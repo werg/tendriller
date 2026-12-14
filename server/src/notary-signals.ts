@@ -5,8 +5,8 @@ const SIGNAL_TTL_MS = 120_000;
 
 /**
  * The page's relay ring in its object's memory: relayed signal frames and the log's `$log` change
- * notices. Signal sockets are pushed what it appends; a session without one reads it by plain request
- * (`readSignals`), answered at once.
+ * notices. Signal sockets are pushed what it appends, and a socket that connects (or reconnects)
+ * first hears what it holds after the socket's cursor. Signals travel over sockets only.
  */
 export class NotarySignalRoom {
   readonly id = crypto.randomUUID();
@@ -14,8 +14,6 @@ export class NotarySignalRoom {
   private items: RelayedSignal[] = [];
   /** Until when the page's D1 row says it has listeners (the Worker then pushes it `$log` notices). */
   leaseUntil = 0;
-  /** Until when a session reading by plain request is presumed (it reads at least once a minute). */
-  readersUntil = 0;
 
   append(signal: RelayedSignal) {
     const item = { ...signal, seq: ++this.cursor };

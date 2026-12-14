@@ -215,7 +215,7 @@ export function watchHomeDelegation(app, grantsOf, { delayMs = 500, onError = ()
 
 /** A page's route to a log it follows through its host: `_tendril/log/home/*` (its Home) or `_tendril/log/roster/*` (its team's roster). */
 function delegationSource(base, route, fetcher) {
-  return connectLogService(new URL(`_tendril/log/${route}`, base).href, { fetch: (input, init = {}) => fetcher(input, { credentials: 'same-origin', cache: 'no-store', ...init }), webSocket: false });
+  return connectLogService(new URL(`_tendril/log/${route}`, base).href, { fetch: (input, init = {}) => fetcher(input, { credentials: 'same-origin', cache: 'no-store', ...init }), signals: false });
 }
 /** A page's route to its owner's Home log (`_tendril/log/home/*` on the page origin): `genesisOf`, `readExportedView`. */
 export function homeDelegationSource(base, fetcher = globalThis.fetch) {

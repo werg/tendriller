@@ -66,7 +66,7 @@ export default {
       // As hosted sessions do: SQLite-CAS from the statically injected module, loaded on first use
       const builtins = createBuiltinRuntime({ providers: [sqliteProvider({ module: sqliteCasWasm }), machineProvider()], prefetch: false });
       const page = await openLogPage({
-        base: 'https://page.test/', store: new MemoryBytesStore(), fetch, webSocket: false, syncIntervalMs: 0,
+        base: 'https://page.test/', store: new MemoryBytesStore(), fetch, signals: false, syncIntervalMs: 0,
         imports: { 'app/inventory': REDUCER }, topics: { inventory: { module: 'app/inventory' } },
         builtins, sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm, builtins }),
         pageInfo: async () => ({ logId, issuerPublicKeyHex: sequencer.publicKeyHex, anchorKeyHex: sequencer.publicKeyHex, finality: 'host', accountId: 'acct:owner', role: 'owner' }),

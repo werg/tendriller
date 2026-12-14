@@ -28,7 +28,7 @@ setGlobalDispatcher(createLocalDispatcher());
 
 async function chronologArchives() {
   const out = {};
-  for (const [role, name] of [['session', 'peer-session'], ['authority', 'authority'], ['pack', 'pack']]) {
+  for (const [role, name] of [['session', 'peer-session'], ['pack', 'pack']]) {
     const proof = await jsonFile(join(root, 'node_modules/@chronolog', name, 'provenance.json'));
     out[role] = join(root, 'test/artifacts', `chronolog-${name}-${proof.source.slice(0, 8)}.tgz`);
   }
@@ -53,7 +53,7 @@ async function world(directory) {
       return join(directory, result[0].filename);
     };
     const chronolog = await chronologArchives();
-    await run('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', '--prefer-offline', archive('sdk'), archive('kit'), archive('tools'), chronolog.authority, chronolog.pack, chronolog.session,
+    await run('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', '--prefer-offline', archive('sdk'), archive('kit'), archive('tools'), chronolog.pack, chronolog.session,
       await pack('esbuild'), await pack(`@esbuild/${process.platform}-${process.arch}`)]);
     const preload = await writeLocalNetworkPreload(join(directory, 'local-network.mjs'));
     const cli = join(app, 'node_modules/@tendriller/tools/bin/tendril.mjs');
@@ -99,7 +99,8 @@ test('the notes starter runs on the page log: save, reload, phone width', { time
   const signalTraffic = { polls: 0, logCalls: 0 };
   context.on('request', request => {
     if (request.url().includes('/_tendril/log/')) signalTraffic.logCalls += 1;
-    if (request.url().endsWith('/_tendril/log/readSignals')) signalTraffic.polls += 1;
+    // Signals travel over the page's signal socket only: no relay or read request, ever
+    if (/\/_tendril\/log\/(?:readSignals|relaySignalFrame|pollSignals)$/u.test(new URL(request.url()).pathname)) signalTraffic.polls += 1;
   });
   const tab = await context.newPage();
   try {

@@ -598,10 +598,13 @@ test('a signed-in visitor of a write page writes as a guest under its account wi
   const secondWrite = await (await visitor.app.write('book', 'sign', { text: 'two' })).finalized();
   assert.equal(secondWrite.outcome, 'accepted', secondWrite.rejectionCode);
   const third = await visitor.app.write('book', 'sign', { text: 'three' });
-  // Pushed and refused (INGRESS_RATE_LIMITED is retryable: it stays held, never accepted)
+  // Pushed and refused as quota (INGRESS_RATE_LIMITED): recorded as refused, and re-authored only in
+  // the next metering window (a revision of the same operation), which this test never reaches
   await handKeys(visitor);
   await visitor.app.sync();
-  assert.equal((await third.inspect()).status, 'provisional');
+  const refused = await third.inspect();
+  assert.equal(refused.status, 'refused');
+  assert.deepEqual(refused.revisions, []);
   await owner.app.sync();
   assert.equal((await owner.app.query('book', null)).length, 2);
 

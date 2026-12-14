@@ -65,7 +65,8 @@ export interface OpenLogPageOptions {
   readonly pageInfo?: () => Promise<PageLogInfo>;
   readonly attest?: (deviceHex: string) => Promise<unknown>;
   readonly openLog?: (param: unknown) => Promise<unknown>;
-  readonly webSocket?: unknown;
+  /** The signal stream (`connectLogService` `signals`): `false` syncs facts only, with no signals at all. */
+  readonly signals?: false | (new (url: string, protocols?: string | string[]) => WebSocket);
   /** The app's definition, stated to the host for hosted MCP by the owner's device or a managing agent. */
   readonly definition?: unknown;
   readonly stateDefinition?: (body: { readonly definition: unknown }) => Promise<unknown>;

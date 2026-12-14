@@ -98,7 +98,7 @@ export function homeGuardianExtensions(app, { links, accessHolder, route }) {
     if (!open) {
       open = (async () => {
         const identity = await ownGuardian();
-        const host = connectLogService(route.logUrl(home.homeId), { fetch: route.fetch, webSocket: false });
+        const host = connectLogService(route.logUrl(home.homeId), { fetch: route.fetch, signals: false });
         try {
           // On this device's clock (the Home session's): the approval's author time is what the
           // recovery delay is measured against

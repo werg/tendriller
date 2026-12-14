@@ -134,7 +134,7 @@ export async function pullPublicCasFromParent(app, { parentUrl, parentLogId, roo
   };
   const host = connectLogService(new URL('_tendril/log', parentUrl).href, {
     fetch: (input, init = {}) => doFetch(input, { ...init, credentials: 'omit', cache: 'no-store' }),
-    webSocket: false,
+    signals: false,
     pullByGet: true,
   });
   try {

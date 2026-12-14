@@ -139,7 +139,7 @@ describe('trusted contacts between Personal Homes', () => {
     const stranger = createAuthorityFact({ logId: genesis.logId, author: eveKey, authorTimeMs: Date.now(),
       assertions: [{ relation: 'recovery_share', principalHex: device.publicKeyHex, sealedShare: { encapsulatedKeyHex: 'ab'.repeat(1088), ciphertextHex: 'cd'.repeat(64) } } as never] });
     expect((await call(ana, 'submitAuthorityFact', [genesis.logId, stranger, {}])).status).toBe(403);
-    const guardian = await LogApplicationSession.open({ genesis, identity: anaKey, host: connectLogService(route(ana), { fetch: ana.fetcher, webSocket: false }),
+    const guardian = await LogApplicationSession.open({ genesis, identity: anaKey, host: connectLogService(route(ana), { fetch: ana.fetcher, signals: false }),
       store: new MemoryBytesStore(), syncIntervalMs: 0, sandbox: sandbox() });
     await guardian.sync();
     expect(guardian.recoveryRequests().map(r => [r.label, r.matchCode])).toEqual([['new laptop', asked.matchCode]]);

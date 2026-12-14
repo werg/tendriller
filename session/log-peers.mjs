@@ -22,18 +22,17 @@ const invalidPeer = () => Object.assign(Error('Expected a peer device key'), { c
 const invalidSession = () => Object.assign(Error('Expected a peer session id'), { code: 'LOG_RTC_SESSION_INVALID' });
 const PEER_KEY = /^[0-9a-f]{64,4000}$/u;
 const SESSION = /^[0-9a-f]{32}$/u;
-/** One session of a device, or the device (any of its sessions) when `session` is null. */
-const memberKey = (peer, session) => `${peer}:${session ?? ''}`;
+/** One session of a device: a link always names the session it is for. */
+const memberKey = (peer, session) => `${peer}:${session}`;
 const sessionArg = session => {
-  if (session === undefined || session === null) return null;
   if (typeof session !== 'string' || !SESSION.test(session)) throw invalidSession();
   return session;
 };
 
 /**
  * Links asked for by this session's own code (a call's participants), kept beside the mesh's
- * neighbourhood until released: `hold(peer, session?)` resolves once the link is open (to that
- * session of `peer`, or to any of its sessions without one); `release(peer, session?)` drops one
+ * neighbourhood until released: `hold(peer, session)` resolves once the link to that session of
+ * `peer` is open; `release(peer, session)` drops one
  * hold (each hold counts).
  */
 export function peerHolds(app) {
@@ -47,7 +46,7 @@ export function peerHolds(app) {
       if (!held) holds.set(key, held = { peer, session: only, count: 0, stop: new AbortController() });
       held.count++;
       try {
-        await app.peers.connect(peer, { signal: held.stop.signal, ...(only === null ? {} : { session: only }) });
+        await app.peers.connect(peer, { signal: held.stop.signal, session: only });
       } catch (error) {
         if (holds.get(key) === held && --held.count === 0) { holds.delete(key); held.stop.abort(); }
         throw error;
@@ -68,8 +67,8 @@ export function peerHolds(app) {
 /**
  * The owner extensions a page session serves for its links (a page Worker to its tab; the agent
  * program to an attached terminal):
- * - `peers.connect(peer, session?)`: hold a link to `peer` (to that session of it; resolves once
- *   open); `peers.release(peer, session?)`;
+ * - `peers.connect(peer, session)`: hold a link to that session of `peer` (resolves once open);
+ *   `peers.release(peer, session)`;
  * - `peers.ice()`: the ICE policy's status (`{ turn, sfuAvailable, expiresAtMs, error }`), and
  *   `peers.iceConfiguration()`: the configuration a dial would use now (the call SFU's own
  *   connection takes it); each change of the status is pushed as `{ topic: 'peers.ice', status }`.
@@ -93,8 +92,8 @@ export function logPeerExtensions(app, { ice }) {
 /**
  * The page's direct peers as native code sees them (the agent program's `owner.rtc`): the open
  * links with their Werift media, `app:*` streams and live lanes (`peers()`, `getPeer(peer,
- * session?)`, `onPeer`; one handle per linked session), `connect(peer, session?)` /
- * `release(peer, session?)` to hold a link beside the neighbourhood, and the ICE status.
+ * session)`, `onPeer`; one handle per linked session), `connect(peer, session)` /
+ * `release(peer, session)` to hold a link beside the neighbourhood, and the ICE status.
  */
 export function nativePeerHandles(app, { ice } = {}) {
   const holds = peerHolds(app);
@@ -127,12 +126,8 @@ export function nativePeerHandles(app, { ice } = {}) {
       emit('connected', handle);
     }
   };
-  /** The handle of `session` of `peer`; without a session, the one of its sessions linked first. */
-  const getPeer = (peer, session) => {
-    if (session !== undefined && session !== null) return handles.get(memberKey(peer, session));
-    for (const handle of handles.values()) if (handle.peerId === peer) return handle;
-    return undefined;
-  };
+  /** The handle of `session` of `peer`. */
+  const getPeer = (peer, session) => handles.get(memberKey(peer, session));
   const stop = app.peers.onChange(sync);
   sync();
   return Object.freeze({
