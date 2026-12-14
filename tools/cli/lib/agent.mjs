@@ -191,22 +191,24 @@ export async function runAgent(workspace, {
   };
   const client = await workspace.client();
   const binding = await workspace.attachBinding({ create: true });
-  const [{ createNativeWorkspaceSupervisor }, { mergeSessionChanges }] = await Promise.all([
-    import('@tendriller/core/native-owner'), import('@chronolog/peer-session')]);
+  const { createNativeWorkspaceSupervisor } = await import('@tendriller/core/native-owner');
   const supervisor = await (openOwnerSupervisor ?? createNativeWorkspaceSupervisor)({ directory: workspace.paths.owner,
     workspaceId: workspace.config.agent.id.replace(/[^A-Za-z0-9_.:-]/gu, '_'), bindings: [binding], signal });
   const pages = new Map(); // id -> { slug, state, owner?, retryTimer?, failures }
-  // One change feed for every running page; a page's own feed ends with its session.
-  const changes = mergeSessionChanges([], { signal, onError: () => {} });
-  const pageOf = new Map(); // applicationId -> { id, slug }
-  const changeReport = (async () => {
-    try {
-      for await (const change of changes) {
-        const page = pageOf.get(change.applicationId);
-        if (page) report({ page: page.id, slug: page.slug, revision: change.revision, change: change.kind });
-      }
-    } catch { /* each session's signal reports its own cause */ }
-  })();
+  /**
+   * Report a running page's changes until its session ends or the page stops (its session's
+   * `changes()` coalesces, so a slow report never queues more than one change).
+   */
+  const reportChanges = (entry, id, session, pageSignal) => {
+    const feed = new AbortController();
+    entry.stopChanges = () => feed.abort();
+    void (async () => {
+      try {
+        for await (const change of session.changes({ signal: AbortSignal.any([feed.signal, pageSignal]) }))
+          report({ page: id, slug: entry.slug, revision: change.revision, change: change.kind });
+      } catch { /* the session's signal reports its own cause */ }
+    })();
+  };
   let granted = null, participantGranted = null, stopping = false, rescanTimer;
   /** Pages the host archived (closed here, kept locally) and pages waiting for this agent to re-seed them. */
   const archived = new Set(), reseeding = new Set();
@@ -580,8 +582,7 @@ export async function runAgent(workspace, {
         report,
         signal: pageSignal,
       });
-      pageOf.set(owner.session.applicationId, { id, slug: entry.slug });
-      changes.add(owner.session);
+      reportChanges(entry, id, owner.session, pageSignal);
       await new Promise(resolve => {
         if (owner.session.signal?.aborted || pageSignal.aborted) resolve();
         owner.session.signal?.addEventListener('abort', resolve, { once: true });
@@ -593,7 +594,7 @@ export async function runAgent(workspace, {
       report({ page: id, slug: entry.slug, state: 'page_failed', code: safeCode(error), message: String(error?.message ?? error).slice(0, 300) });
       if (entry.owner) { try { if (!await supervisor.removePage(id)) await entry.owner.close(); } catch { try { await entry.owner.close(); } catch {} } entry.owner = undefined; }
     }
-    if (entry.owner) changes.remove(entry.owner.session);
+    entry.stopChanges?.();
     if (stopping || pages.get(id) !== entry || pageSignal.aborted) return;
     entry.procTimers?.close(); entry.stopPeerLinks?.(); entry.stopStatus?.(); entry.contentPinner?.close(); entry.pageErrorCollector?.close();
     if (entry.owner) { try { if (!await supervisor.removePage(id)) await entry.owner.close(); } catch {} entry.owner = undefined; }
@@ -608,7 +609,7 @@ export async function runAgent(workspace, {
     pages.delete(id);
     clearTimeout(entry.retryTimer); entry.lifetime?.abort();
     entry.procTimers?.close(); entry.stopPeerLinks?.(); entry.stopStatus?.(); entry.contentPinner?.close(); entry.pageErrorCollector?.close();
-    if (entry.owner) changes.remove(entry.owner.session);
+    entry.stopChanges?.();
     try { if (entry.owner && !await supervisor.removePage(id)) await entry.owner.close(); } catch {}
     report({ page: id, slug: entry.slug, state: 'closed', reason });
   }
@@ -733,7 +734,6 @@ export async function runAgent(workspace, {
     clearTimeout(idleTimer); clearInterval(leaseSweepTimer); leaseWatcher?.close(); watcher?.close(); configWatcher?.close();
     stopEvents(); stopBroadcasts(); stopStatus();
     await Promise.allSettled([...pages.keys()].map(id => closePage(id, 'stopping')));
-    changes.close(); await changeReport;
     hub.close(); client.close?.();
     await supervisor.close();
     if (onDemand) await clearDaemonState(workspace, process.pid).catch(() => {});
