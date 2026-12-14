@@ -52,7 +52,7 @@ export function sharedGui({
       throw error;
     }
   }
-  function mount(body, win, status, setFork = () => {}, { visible = true } = {}) {
+  function mount(body, win, status, setFork = () => {}, { visible = true, demand = null } = {}) {
     const lifetime=new AbortController();
     let simulation,
       advancing = false,
@@ -277,6 +277,8 @@ export function sharedGui({
         advancing = false;
         if (closed || controller !== replica) return;
         if (ok === null) retrySync();
+        // Not on screen: the point waits until the window is shown (`visibility`, the tab, a scroll)
+        else if (ok === 'later') laterSync();
         else if (ok) {
           applied = head;
           sync();
@@ -286,6 +288,11 @@ export function sharedGui({
     function retrySync() {
       clearTimeout(retryTimer);
       retryTimer = setTimeout(sync,180);
+    }
+    // A slow look while the frame is off screen (scrolled away, background tab): cheap, no remount.
+    function laterSync() {
+      clearTimeout(retryTimer);
+      retryTimer = setTimeout(sync, document.hidden ? 5000 : 1500);
     }
     function restore() {
       if (!app || closed || writing || hold) return;
@@ -300,7 +307,7 @@ export function sharedGui({
         );
       controller = mountLocalApp(
         body,
-        { app, saves, branch, refresh() {}, fork, setFork, shared: true, canWrite, recovery:() => recovery,
+        { app, saves, branch, refresh() {}, fork, setFork, shared: true, canWrite, recovery:() => recovery, demand,
           tour: !head && opening?.tour, seed: !head && opening?.seed,
           // A notebook runs its cells in the window's shared kernel process (notebook-host.mjs).
           kernel: app.kernel && kernelFor ? kernelFor(latest, 'shared') : undefined },

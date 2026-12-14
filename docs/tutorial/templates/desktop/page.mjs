@@ -2,7 +2,7 @@ import { desktopIndex } from './startup.mjs';
 import { rebasePreference } from './rebase.mjs';
 import { processScheduler, wakeableHere } from '@tendriller/kit/helpers/process-scheduler';
 import { mountAppearance } from './appearance.mjs';
-import { connectLocalApps, mountLocalApp, mountPuzzlePicker, warmLocalApp } from './local-apps.mjs';
+import { connectLocalApps, mountLocalApp, mountPuzzlePicker } from './local-apps.mjs';
 import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
 import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
 import { openPageStorage } from '@tendriller/kit/helpers/page-storage';
@@ -20,6 +20,8 @@ import {
 } from './desktop-scenes.mjs';
 import { catalog as guiCatalog } from './gui-catalog.mjs';
 import { showInvite } from './invite.mjs';
+import { mountObservedWindow, partOfWindow } from './observed-window.mjs';
+import { createDemand } from '@tendriller/kit/helpers/demand';
 import { guestName } from './guest-name.mjs';
 import { osUpdateAvailable, osUpdateNote } from './os-update.mjs';
 
@@ -545,7 +547,18 @@ const boot = async () => {
     if (focusInput) entry.controller?.focus?.();
   }
 
+  // Shared app windows this visitor chose to open here (a tab, Open, a link). Others show their
+  // latest signed step without loading the app (observed-window.mjs).
+  const openedHere = new Set();
+  const partHere = win => partOfWindow(win, { opened: openedHere,
+    me: [names?.account, session?.publicKeyHex, session?.identity?.publicKey] });
+  // What this visitor does with each window: shown (read its state), acting on it (run steps here),
+  // Verify. A shown window holds a lease on its topic (demand.mjs).
+  const demand = createDemand({ session: () => session });
+  const windowView = win => demand.get(win.id) ?? demand.view(win.id, { pid: win.pid,
+    target: win.kind === 'gui' ? { topic: 'wm' } : win.pid && !win.isLocal ? { topic: PROCS_TOPIC } : null });
   function focusAnyWindow(win) {
+    if (win.kind === 'gui') openedHere.add(win.id);
     localFocusedId = win.id;
     announceSelf('focused', { path: win.id, summary: win.title });
     syncWindows();
@@ -1185,6 +1198,7 @@ const boot = async () => {
 
     for (const [id, entry] of mounted.entries()) {
       if (!activeIds.has(id)) {
+        demand.get(id)?.close();
         entry.controller.destroy?.();
         entry.group?.close();
         entry.el.remove();
@@ -1386,7 +1400,9 @@ const boot = async () => {
         let controller;
         if (win.kind === 'gui') {
           el.dataset.sharedApp = win.appName;
-          controller = gui.mount(body,win,onSyncStatus,forkSetter(win),{visible:visibleIds.has(win.id)});
+          const live = () => gui.mount(body,win,onSyncStatus,forkSetter(win),{visible:visibleIds.has(win.id),demand:windowView(win)});
+          controller = partHere(win) ? live() : mountObservedWindow(body, win, { live, isPart: partHere,
+            open: () => { openedHere.add(win.id); mounted.get(win.id)?.controller.start(); focusAnyWindow(win); } });
         } else if (win.isLocal && win.kind === 'local-app') {
           el.dataset.localApp = win.app.id;
           controller = mountLocalApp(body, {...win,setFork:forkSetter(win),...(win.app.kernel && {kernel:kernelOf(win,'private')})}, () => {
@@ -1438,6 +1454,8 @@ const boot = async () => {
         entry.shown = !shouldHide;
         entry.controller.visibility?.(!shouldHide);
       }
+      // Acting on a window: it is focused here, and for a shared app, this visitor is part of it
+      windowView(win).set({ visible: !shouldHide, interacting: win.id === focused && (win.kind !== 'gui' || partHere(win)) });
       // In the window's group while it is shown here
       if (entry.group && entry.group.isOpen === shouldHide) {
         if (shouldHide) entry.group.hide(); else entry.group.open();
@@ -1926,7 +1944,7 @@ const boot = async () => {
   for (const launch of document.querySelectorAll('[data-quick-exp="pi"]')) launch.disabled = false;
   syncWindows();
   performance.mark('desktop.interactive');
-  void warmLocalApp('fifteen');
+  // Nothing warms at start: a launcher warms its app on hover or focus (local-apps.mjs)
 
   try {
     const [openedConfiguration, runtime] = await Promise.all([configurationReady, import('./desktop-session.mjs')]);

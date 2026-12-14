@@ -2,7 +2,7 @@ import { probesAvailable, planAction, verifyAction, reconstruct, tilePath } from
 import { mountJournal } from './app-journal.mjs';
 import { createAppFrame } from './app-frame.mjs';
 import { guiReplayPlan, replayGuiCommand, guiFingerprint, guiRestoreReply } from '@tendriller/kit/helpers/gui-runtime';
-import { replaysPoint } from './verify-policy.mjs';
+import { policyPicks, verifyPolicy } from '@tendriller/kit/helpers/demand';
 import { guiCheckpointFormat, guiSameCheckpoint } from '@tendriller/kit/helpers/gui-reconcile';
 
 export function mountLocalApp(body, win, focus) {
@@ -46,6 +46,9 @@ export function mountLocalApp(body, win, focus) {
   const queue = [];
   const validations = new Set();
   const journal = mountJournal(panel, app, index => seek(branch, index), play, index => verifyAt(index));
+  // Whether this device runs someone else's step again: when its user acts on the window, or when
+  // the verification policy picks the step (the window's demand view decides; else the policy).
+  const executes = point => win.demand?.executes(point) ?? policyPicks(point, verifyPolicy());
   const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
   function verifyNext() {
     if (disposed || checking || !queue.length) return;
@@ -70,6 +73,8 @@ export function mountLocalApp(body, win, focus) {
     entry.action.verdict = 'pending';
     render();
     check(branch, entry);
+    // The session checks the claimed steps the window's state rests on, beside this replay
+    void win.demand?.verify().catch(() => {});
   }
   function check(record, entry) {
     if (entry?.action?.verdict !== 'pending') return;
@@ -242,7 +247,12 @@ export function mountLocalApp(body, win, focus) {
           onReady?.();
           onReady = null;
           if (!resuming && !manual) void capture();
-          if (resuming && !playing && record.id === branch.id && !checking) check(branch,entry);
+          if (resuming && !playing && record.id === branch.id && !checking) {
+            // Checkpoint-first: a restored window shows the points their authors signed. Running
+            // them again is Verify's work, or the policy's; the journal offers Verify on each.
+            if (entry.action?.verdict === 'pending' && !executes(entry)) { entry.action.verdict = 'attested'; render(); }
+            else check(branch,entry);
+          }
         } catch (error) { failed(view, error); }
       },
     });
@@ -504,13 +514,14 @@ export function mountLocalApp(body, win, focus) {
       // Offscreen frames can indefinitely suspend animation callbacks.
       // Use the saved drawing surfaces and status text in that case.
       const bounds = current.frame.getBoundingClientRect();
-      if (!bounds.height || bounds.top >= innerHeight || bounds.bottom <= 0 || document.hidden) return false;
+      // Off screen or in a background tab: wait until shown, never remount for a point nobody sees.
+      if (!bounds.height || bounds.top >= innerHeight || bounds.bottom <= 0 || document.hidden) return 'later';
       busy = true;
       current.frame.inert = true;
       try {
         // Checkpoint-first: show the point its author saved and signed. Replaying the step (an
         // engine's search, say) here is Verify's work, or a sampled audit's.
-        const here = replaysPoint(point);
+        const here = executes(point);
         if (here) await replayGuiCommand(current, replay);
         else guiRestoreReply(await current.request('restore', await saves.load(next, point, app), action.observed), action.observed);
         if (disposed) return false;
