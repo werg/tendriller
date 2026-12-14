@@ -208,11 +208,11 @@ function serveSignalSockets(server, host) {
   host.service.signalListener = (logId, signal) => {
     for (const entry of sockets) {
       const state = entry.state;
-      if (state === null || state.logId !== logId || !forSignalSocket(signal, state.signerHex)) continue;
-      // A removed reader stops hearing the log
-      host.service.canReadLog(logId, state.signerHex).then(allowed => {
-        if (!allowed) close(entry, 4003, 'Signal access revoked');
-        else send(entry, { ring: state.ring, cursor: signal.seq, signals: [signal] });
+      if (state === null || state.logId !== logId || !forSignalSocket(signal, state.signerId)) continue;
+      // As this listener may see it: a removed reader stops hearing the log, a guest hears no private part
+      host.service.signalFor(logId, state.signerHex, signal).then(seen => {
+        if (seen === null) close(entry, 4003, 'Signal access revoked');
+        else send(entry, { ring: state.ring, cursor: signal.seq, signals: [seen] });
       }, () => {});
     }
   };
@@ -276,8 +276,8 @@ function serveSignalSockets(server, host) {
             const request = decodeLogWire(text);
             const answer = await host.service.authorizeSignalWatch(request);
             if (entry.closed) return;
-            entry.state = { logId: request.logId, signerHex: answer.signerHex, ring: answer.ring };
-            send(entry, { ring: answer.ring, cursor: answer.cursor, signals: answer.signals.filter(item => forSignalSocket(item, answer.signerHex)) });
+            entry.state = { logId: request.logId, signerHex: answer.signerHex, signerId: answer.signerId, ring: answer.ring };
+            send(entry, { ring: answer.ring, cursor: answer.cursor, signals: answer.signals.filter(item => forSignalSocket(item, answer.signerId)) });
           } catch (err) {
             send(entry, { error: err instanceof Error ? err.message : String(err) });
             close(entry, 1008, 'Signal watch refused');

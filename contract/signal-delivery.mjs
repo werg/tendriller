@@ -1,11 +1,7 @@
-// The current SDK puts device addressing inside the v1 envelope. On a
-// public log we can narrow delivery before writing to sockets. Preserve
-// opaque, digest-addressed and future envelopes for client filtering.
-// This is a bandwidth optimization. Authorization stays with the log.
-export function forSignalSocket(message, signerHex) {
-  if (message.from === signerHex || (message.to != null && message.to !== signerHex)) return false;
-  const wire = message.payload;
-  const recipient = wire?.v === 1 ? wire.clear?.to : null;
-  return typeof recipient !== 'string' || recipient.length <= 64 ||
-    recipient.length !== signerHex.length || recipient === signerHex;
+// Which pushed signals a signal socket hears. Chronolog's relayed signals name their sender and
+// recipient by key id (`signalKeyId`: the principal id, 64 hex), and `authorizeSignalWatch` answers
+// the listener's own (`signerId`): a socket hears what another key sent to everyone or to it.
+// Authorization stays with the log (`signalFor` / `canReadLog` take the whole key, `signerHex`).
+export function forSignalSocket(message, signerId) {
+  return message.from !== signerId && (message.to == null || message.to === signerId);
 }
