@@ -110,6 +110,11 @@ async function setUpDesktop(context) {
     if ((guestWho === 'anyone' || guestWho === 'signed-in') && typeof app.setDerivationDeciders === 'function') {
       await app.setDerivationDeciders({ roles: ['writer'], guests: guestWho });
     }
+    // The notebook kernel (`python3 -u -m chronolog_kernel`) runs on the OS's CPython process
+    // program: the same descriptor, packages and per-input budget as `python` in a terminal.
+    const python = bindings.get('os/desktop')?.config?.jobs?.python3;
+    const pythonDescriptor = typeof python === 'string' ? python : python?.descriptor;
+    if (typeof pythonDescriptor === 'string') registeredApps.push({ name: 'python-kernel', kind: 'kernel', descriptorRef: pythonDescriptor });
     if (registeredApps.length > 0) {
       const op = await app.submit({
         domain: 'os',
