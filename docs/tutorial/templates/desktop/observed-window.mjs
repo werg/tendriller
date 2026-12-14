@@ -98,6 +98,9 @@ export function mountWhenShown(mount) {
     fit() { inner?.fit?.(); },
     focus(...args) { return ensure()?.focus?.(...args); },
     openPath(...args) { return ensure()?.openPath?.(...args); },
+    // A terminal's scene hint and commands (the fork scene, the tour) mount it
+    note(...args) { return ensure()?.note?.(...args); },
+    runCommand(...args) { return ensure()?.runCommand?.(...args); },
     flush(...args) { return inner?.flush?.(...args) ?? Promise.resolve(); },
     destroy() { destroyed = true; inner?.destroy?.(); },
   };

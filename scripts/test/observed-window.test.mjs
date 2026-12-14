@@ -66,4 +66,11 @@ test('a process window nobody shows is not mounted; it mounts on first show with
   assert.deepEqual(calls.at(-1), ['update', 'c']);
   const opened = mountWhenShown(() => ({ openPath: path => path.toUpperCase() }));
   assert.equal(opened.openPath('x'), 'X', 'opening a path mounts it');
+  // A scene or the tour runs a command in a terminal that may not be shown yet (the fork scene's
+  // `terminal.note(...)` then `terminal.runCommand(...)`): both mount it and reach the shell
+  const ran = [];
+  const shell = mountWhenShown(() => ({ note: text => ran.push(['note', text]), runCommand: cmd => ran.push(['run', cmd]) }));
+  shell.note('hint');
+  shell.runCommand('python report.py');
+  assert.deepEqual(ran, [['note', 'hint'], ['run', 'python report.py']]);
 });

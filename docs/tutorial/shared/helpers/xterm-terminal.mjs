@@ -739,6 +739,10 @@ export function createXtermTerminal(container, {
     }
   });
 
+  // The command line as typed, for live presence ("Calm Otter is typing: ls"): after each key,
+  // a bubbling `terminal-line` event with the line (helpers run after the handler above)
+  if (isInlineShell) term.onData(() => wrap.dispatchEvent(new CustomEvent('terminal-line', { bubbles: true, detail: { line: lineBuf } })));
+
   if (isInlineShell) {
     // Draw initial prompt right after any synchronous banner appendBlock() runs
     queueMicrotask(() => { if (!promptActive && !busy) redrawInlinePrompt(); });

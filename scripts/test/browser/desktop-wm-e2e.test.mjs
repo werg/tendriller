@@ -20,6 +20,8 @@ import { chromium, expect } from '@playwright/test';
 import { checkChess } from './desktop-chess-scenario.mjs';
 import { checkNotebook } from './desktop-notebook-scenario.mjs';
 import { checkLazy } from './desktop-lazy-scenario.mjs';
+import { checkOnboard } from './desktop-onboard-scenario.mjs';
+import { checkOffline } from './desktop-offline-scenario.mjs';
 import { setGlobalDispatcher } from 'undici';
 import {
   chooseSeparateAccess,
@@ -46,9 +48,13 @@ const chessTest = process.env.DESKTOP_CHESS === '1';
 const notebookTest = process.env.DESKTOP_NOTEBOOK === '1';
 // A visitor with Ada's windows closed folds her terminal and notebook without running or loading them
 const lazyTest = process.env.DESKTOP_LAZY === '1';
+// Alone: the invitation; then a second device joins and presence shows in the Shared Terminal
+const onboardTest = process.env.DESKTOP_ONBOARD === '1';
+// Edits made offline wait on the device and sync on reconnect
+const offlineTest = process.env.DESKTOP_OFFLINE === '1';
 // Two visitors without accounts on a write-anonymous page: shared by default, links, Invite
 const anonTest = process.env.DESKTOP_ANON === '1';
-const coop = !startupTest && !anonTest && (lifeTest || directTest || dungeon || shellTest || piTest || !!controlsFile || chatTest || reconcileGui || chessTest || notebookTest || lazyTest || process.env.DESKTOP_COOP === '1' || !!packageFile);
+const coop = !startupTest && !anonTest && (lifeTest || directTest || dungeon || shellTest || piTest || !!controlsFile || chatTest || reconcileGui || chessTest || notebookTest || lazyTest || onboardTest || offlineTest || process.env.DESKTOP_COOP === '1' || !!packageFile);
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const require = createRequire(import.meta.url);
 const execute = promisify(execFile);
@@ -262,6 +268,8 @@ const scenarioName = [
   [chessTest, 'Desktop Chess: shared moves, a refused concurrent move, a verified engine move and a fork'],
   [notebookTest, 'Desktop Notebook: merged cell edits, one shared kernel, and a forked kernel that diverges'],
   [lazyTest, 'Desktop lazy replicas: closed windows fold without running, opening renders, acting runs'],
+  [onboardTest, 'Desktop onboarding: alone invitation, a second device joins, live presence and the tour'],
+  [offlineTest, 'Desktop offline: edits wait on the device and sync on reconnect'],
   [packageFile, 'Desktop package installation, own-browser steps and recovery'],
   [coop, 'Desktop WM E2E co-op, admission, replay and disconnect'],
   [true, 'Desktop WM E2E private shell, Shared Terminal, Game of Life, forks and promotion'],
@@ -336,6 +344,12 @@ test(scenarioName, { timeout: 420_000 }, async () => {
     if (coop) {
       // Early returns in individual flows must still fail on either peer's crash.
       const owner = await openUser('ada', FIXTURE_OWNER.token, w.pageUrl);
+      if (onboardTest) {
+        // Bob opens the link Ada's invitation shows
+        await checkOnboard(owner, link => openUser('bob', BOB.token, link), { launch });
+        assertHealthy();
+        return;
+      }
       const visitor = await openUser('bob', BOB.token, w.publicUrl);
       const keys = await Promise.all([owner,visitor].map(page=>page.evaluate(()=>window.fixtureKey)));
       for (const key of keys) assert.ok(key,'missing signed browser identity');
@@ -867,6 +881,7 @@ async function exercisePeers(owner,visitor) {
   if(chessTest)return await checkChess(owner,visitor,{launch});
   if(notebookTest)return await checkNotebook(owner,visitor,{launch});
   if(lazyTest)return await checkLazy(owner,visitor,{launch});
+  if(offlineTest)return await checkOffline(owner,visitor,{launch});
   if(packageFile)return await checkPackage(owner,visitor);
   return await checkCoop(owner, visitor);
 }
