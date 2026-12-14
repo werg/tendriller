@@ -2,7 +2,7 @@
 
 In Chronolog, deterministic topic programs fold a log's signed facts: on the device as soon as a write is stored, in the authored order `(authorTime, factId)` every replica computes for itself. Each topic is bound on-log (a `bind` register in the log's authority, written by a holder of `bind`) to a hash-pinned QuickJS-NG ES Module (`cas:sha256-...`) or pure WASM module stored in a Merkle-DAG Content-Addressed Store (CAS).
 
-Every browser tab, Node 22.15+ agent, and opt-in Hosted MCP Worker (host-trusted: the server holds that grant's wrap key, so a host operator could unwrap it) runs the exact same unified QuickJS-NG + `sqlite-cas.wasm` runtime directly from the topic bindings on the page's log with deep-frozen inputs (`state`, `tx`, `ctx.config`, `ctx.topic()`), `ctx.can()`, `ctx.reject()`, `chronolog:crypto` (`crypto@4`: SHA-256, HMAC-SHA256, ML-DSA-65, WebAuthn P-256), and pre-flight `session.simulate()`.
+Every browser tab, `tendril` agent, and opt-in Hosted MCP Worker (host-trusted: the server holds that grant's wrap key, so a host operator could unwrap it) runs the exact same unified QuickJS-NG + `sqlite-cas.wasm` runtime directly from the topic bindings on the page's log with deep-frozen inputs (`state`, `tx`, `ctx.config`, `ctx.topic()`), `ctx.can()`, `ctx.reject()`, `chronolog:crypto` (`crypto@4`: SHA-256, HMAC-SHA256, ML-DSA-65, WebAuthn P-256), and pre-flight `session.simulate()`.
 
 | Requirement | Start with |
 | --- | --- |
@@ -47,7 +47,7 @@ The controller-endorsement and outbox programs (`createLogGenesis({authority, ou
 
 ## Model 1: First-class declarative SQL (`chronolog/sql`) + crypto RLS
 
-Bind any topic (or multiple topics) directly to the audited built-in `chronolog/sql` reducer — **zero custom JS reducer code required**. Declare the bindings in the page's `domain.mjs`; `npm run init` (or the page owner's first open) binds each topic on the page's log, and a holder of `bind` can change a binding later (`tendril reducers publish`):
+Bind any topic (or multiple topics) directly to the audited built-in `chronolog/sql` reducer — **zero custom JS reducer code required**. Declare the bindings in the page's `domain.mjs`; `tendril page init` (or the page owner's first open) binds each topic on the page's log, and a holder of `bind` can change a binding later (`tendril reducers publish`):
 
 ```js
 export const imports = Object.freeze({});

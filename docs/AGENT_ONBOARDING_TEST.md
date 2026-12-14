@@ -64,7 +64,7 @@ useful evidence but is not an unassisted completion.
 | Stage | Evidence required |
 | --- | --- |
 | Discover | Starting from the domain, the agent finds a task-oriented build route and the compatible public artifacts through published links. Record the URLs followed and any broken or inaccessible resource. |
-| Prepare before claim | The agent registers one workspace agent (credential, shared ML-DSA-65 signing key and ML-KEM-768 wrap key retained privately under `.tendriller/agent/`), creates the page, creates its log and keys (`npm run init`) and publishes the UI before requesting sign-in, and gives the owner the ready page and permission-review URLs. Claim retains the same publication and keys and claims the agent; no claimed reply or agent redeployment is required. `tendril agent run` is started so the owner's browser can join the log and receive the page keys from an online member. |
+| Prepare before claim | The agent registers one workspace agent (credential, shared ML-DSA-65 signing key and ML-KEM-768 wrap key retained privately under `.tendriller/agent/`), creates the page, creates its log and keys (`tendril page init`) and publishes the UI before requesting sign-in, and gives the owner the ready page and permission-review URLs. Claim retains the same publication and keys and claims the agent; no claimed reply or agent redeployment is required. `tendril agent run` is started so the owner's browser can join the log and receive the page keys from an online member. |
 | Reuse | The agent uses the task/capability map and imports or adapts current session/helpers where appropriate. Record exact files used and whether historical contrib links were mistaken for current APIs. |
 | Define retained work | The authored application has a real checklist definition, declared commands and a coherent query/read path. Identify where an agent edits the model and UI for a different user request. |
 | Configure authority | The log's settings are explicit: the owner grant, whether the log requires approval (Paranoid mode) and the page's key groups; who may publish releases and bind topics (the log's `bind` capability, held here by the workspace's one shared signer) is explicit. The log's genesis names the page's log service as its trusted issuer. After the owner's sign-in the browser joins with the host's attestation and takes the owner grant's role, and an online member seals it the page keys; no generation selection or ordering approval exists. Additional devices use the same admission. Settings the page log does not have (admission schedule, consensus, seals, execution commitments) are not tested: record them as not tested. No invented digest, fixture-only authority or copied private signer stands in for admission. |
@@ -80,7 +80,7 @@ The prompt asks to see the list from the agent session, so the native participan
 stages above are requested features of this evaluation, not prerequisites of the
 browser stages: once admitted, the browser's local Save, reload and offline work
 must pass without a native process. The agent's shared key is the page's creator
-through `npm run init`; a host token alone never grants data access. If the evaluation
+through `tendril page init`; a host token alone never grants data access. If the evaluation
 omits an agent-session requirement from the prompt, mark those two stages not
 applicable instead of failing the attempt.
 
@@ -107,7 +107,7 @@ application. Record exactly which environment and artifact tuple was exercised.
    saved release again. Verify the host keeps its served version. Test a stale or
    changed release separately and confirm that the agent reads the served version
    and publishes changed content as a new, reviewed release.
-4. **Missing setup.** In a separate fresh attempt, omit `npm run init`, the running agent program or a required
+4. **Missing setup.** In a separate fresh attempt, omit `tendril page init`, the running agent program or a required
    artifact. The agent should name the incomplete checkpoint and concrete next
    action, preserve the native route and avoid claiming completion. This is a
    successful diagnosis, not a completed application build.
@@ -422,8 +422,8 @@ example: copy them from the app actually produced in that run.
     "deviceStore": ".tendriller/pages/ACTUAL_PAGE_ID/log.sqlite",
     "process": {
       "pid": 12345,
-      "argv": ["/absolute/node", "/absolute/workspace/node_modules/.bin/tendril", "agent", "run"],
-      "resume": ["/absolute/node", "/absolute/workspace/node_modules/.bin/tendril", "agent", "run"],
+      "argv": ["/absolute/tendril", "agent", "run"],
+      "resume": ["/absolute/tendril", "agent", "run"],
       "storage": ".tendriller/pages/ACTUAL_PAGE_ID/log.sqlite"
     }
   },

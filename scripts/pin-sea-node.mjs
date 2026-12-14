@@ -3,8 +3,8 @@
 // detached OpenPGP signature verifies against Node's release keys, whose primary fingerprints are committed in the same file
 // (so a swapped key list is a visible diff, not a silent change). The build trusts only the committed file.
 //
-//   node scripts/pin-sea-node.mjs 22.22.1                 re-pin (or bump) the version; signers stay as committed
-//   node scripts/pin-sea-node.mjs 22.22.1 --refresh-signers   also replace the signer list from nodejs/release-keys (review the diff)
+//   node scripts/pin-sea-node.mjs 24.24.0                 re-pin (or bump) the version; signers stay as committed
+//   node scripts/pin-sea-node.mjs 24.24.0 --refresh-signers   also replace the signer list from nodejs/release-keys (review the diff)
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -35,7 +35,7 @@ export function verifySignature({ file, signature, keys }) {
 
 async function main() {
   const [version, ...flags] = process.argv.slice(2);
-  if (!/^\d+\.\d+\.\d+$/u.test(version ?? '')) throw Error('Usage: node scripts/pin-sea-node.mjs <node version, for example 22.22.1> [--refresh-signers]');
+  if (!/^\d+\.\d+\.\d+$/u.test(version ?? '')) throw Error('Usage: node scripts/pin-sea-node.mjs <node version, for example 24.24.0> [--refresh-signers]');
   let previous = {};
   try { previous = JSON.parse(readFileSync(SEA_NODE_PIN_FILE, 'utf8')); } catch { /* first pin */ }
   let signers = previous.signers;

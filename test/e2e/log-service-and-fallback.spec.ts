@@ -5,7 +5,7 @@
 //      `bootFromHost()` unwrapping ML-KEM lockboxes, `hideMetadata: true` encrypted writes,
 //      `rotateGroupEpoch` + offline-writer auto-rewrap, and `proveGroupEpoch` verified in Chromium
 //      via pure-JS `verifyGroupEpochProof`.
-// 2. Live Standalone Node 22+ Fallback Server (`createNodeLogServiceServer` from `server/node-service.mjs`):
+// 2. Live Standalone Node 24+ Fallback Server (`createNodeLogServiceServer` from `server/node-service.mjs`):
 //    - Identical `connectLogService` + `LogSession` + `proveGroupEpoch` + `verifyGroupEpochProof`
 //      parity over real HTTP (`tier: 'node-service'`, `hosting: 'persistent'`).
 import { test, expect } from '@playwright/test';
@@ -158,7 +158,7 @@ async function buildBrowserLogBundle(): Promise<string> {
 
 const HARNESS_HTML = '<!doctype html><html><body><h1>Log Service E2E</h1><script type="module" src="./harness.mjs"></script></body></html>';
 
-test.describe('Unified Log Service E2E (Cloudflare Worker DO + Node 22+ Fallback Parity)', () => {
+test.describe('Unified Log Service E2E (Cloudflare Worker DO + Node 24+ Fallback Parity)', () => {
   test('live Cloudflare Worker DO /_tendril/log/* runs persistent LogSession, /attest, epoch rotation rewrap, and browser-verified Prolly group epoch proof', async ({ page, context }) => {
     test.setTimeout(90_000);
     const handle = await createPage();
@@ -192,7 +192,7 @@ test.describe('Unified Log Service E2E (Cloudflare Worker DO + Node 22+ Fallback
     }
   });
 
-  test('live standalone Node 22+ fallback server (server/node-service.mjs) provides identical LogSession & Prolly proof parity in Chromium', async ({ page }) => {
+  test('live standalone Node 24+ fallback server (server/node-service.mjs) provides identical LogSession & Prolly proof parity in Chromium', async ({ page }) => {
     test.setTimeout(90_000);
     const harnessJs = await buildBrowserLogBundle();
     const nodeSrv = await createNodeLogServiceServer({ port: 0, host: '127.0.0.1' });

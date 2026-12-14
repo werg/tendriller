@@ -51,17 +51,22 @@ const embeddedRuntimeKey = sha256(JSON.stringify({ runtimeManifest, assets }));
 const previewLibrary = { name: 'shared-preview-library', setup(builder) {
   builder.onResolve({ filter: /^\.\.\/lib\/preview\.mjs$/ }, () => ({ path: '../lib/preview.mjs', external: true }));
 } };
+// An executable checks the Node version before it loads the command (lib/cli.mjs, lib/git-remote.mjs), so an npm install
+// on an older Node is refused with a message rather than failing on a missing built-in.
+const commandLibraries = { name: 'command-libraries', setup(builder) {
+  builder.onResolve({ filter: /^\.\.\/lib\/(?:cli|git-remote|node-version)\.mjs$/ }, args => ({ path: args.path, external: true }));
+} };
 
 async function bundle(source, target, plugins = []) {
   const result = await buildCache.build({ absWorkingDir: root, entryPoints: [join(root, source)], outfile: join(out, target),
-    bundle: true, platform: 'node', format: 'esm', target: 'node22', logLevel: 'warning', metafile: true,
+    bundle: true, platform: 'node', format: 'esm', target: 'node24', logLevel: 'warning', metafile: true,
     // Native ownership loads the application's own Chronolog and core packages at run time.
     // @chronolog/pack (the pinned page and reducer builds) is bundled: it is tooling, not part of
     // the application's session, and it loads its pinned esbuild-wasm from this package's own
     // dependencies (see `dependencies` below).
     external: ['bufferutil', 'utf-8-validate', '@chronolog/peer-session', '@chronolog/peer-session/*', 'esbuild-wasm', 'esbuild', '@tendriller/core/native-owner', '@tendriller/core/ipc', '@tendriller/core/source', '@tendriller/core/source-tools', '@tendriller/core/upstream', '@tendriller/core/publication', '@tendriller/core/sandbox-build', '@tendriller/core/os-bridge', '@tendriller/core/view-protocol', '@tendriller/kit', '@tendriller/kit/*'], plugins: [embeddedRuntime, ...plugins],
     banner: { js: "import {createRequire as bundleRequire} from 'node:module'; const require=bundleRequire(import.meta.url);" },
-  }, { name: `tools:${target}`, pluginKeys: { 'target-preview-runtime': embeddedRuntimeKey, 'shared-preview-library': 'v1' } });
+  }, { name: `tools:${target}`, pluginKeys: { 'target-preview-runtime': embeddedRuntimeKey, 'shared-preview-library': 'v1', 'command-libraries': 'v1' } });
   for (const input of Object.keys(result.metafile.inputs)) inputs.add(input);
   recordNotices(result.metafile.inputs);
 }
@@ -73,8 +78,11 @@ await bundle('tools/cli/lib/session.mjs', 'lib/session.mjs');
 await bundle('tools/cli/lib/workspace.mjs', 'lib/workspace.mjs');
 await bundle('tools/cli/lib/templates.mjs', 'lib/templates.mjs');
 await bundle('tools/cli/lib/source-git.mjs', 'lib/source-git.mjs');
+await bundle('tools/cli/lib/node-version.mjs', 'lib/node-version.mjs');
+await bundle('tools/cli/lib/cli.mjs', 'lib/cli.mjs');
+await bundle('tools/cli/lib/git-remote.mjs', 'lib/git-remote.mjs');
 const entries = { tendril: 'cli/bin/tendril.mjs', 'tendril-preview': 'preview/bin/tendril-preview.mjs', 'git-remote-tendril': 'cli/bin/git-remote-tendril.mjs' };
-for (const [name, source] of Object.entries(entries)) await bundle('tools/' + source, 'bin/' + name + '.mjs', [previewLibrary]);
+for (const [name, source] of Object.entries(entries)) await bundle('tools/' + source, 'bin/' + name + '.mjs', [previewLibrary, commandLibraries]);
 writeFileSync(join(out, 'README.md'), readFileSync(join(root, 'tools/README.md'), 'utf8').replaceAll('../docs/tools/', 'docs/'));
 mkdirSync(join(out, 'docs'), { recursive: true });
 for (const name of readdirSync(join(root, 'docs/tools')).filter(name => name.endsWith('.md')))

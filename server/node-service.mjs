@@ -1,5 +1,5 @@
 import { forSignalSocket } from '../contract/signal-delivery.mjs';
-// Standalone Node 22+ Chronolog Log Service: the same `@chronolog/peer-session/log-service` the
+// Standalone Node 24+ Chronolog Log Service: the same `@chronolog/peer-session/log-service` the
 // page Durable Objects host (server/src/log-service.ts), for a self-hosted or fallback notary.
 // One service over a store in `node:sqlite`, each call committed in one transaction; a restart
 // goes on at once, loading only the head records of each log it is asked about;

@@ -1,13 +1,14 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- The agent program of the workspace in /Users/Shared/tendriller-app, run by the standalone tendril binary
+     (curl -fsSL https://YOUR_SERVICE/install.sh | sh installs it as ~/.local/bin/tendril; use its absolute path below). -->
 <plist version="1.0">
 <dict>
   <key>Label</key><string>dev.tendriller.agent</string>
   <key>WorkingDirectory</key><string>/Users/Shared/tendriller-app</string>
   <key>ProgramArguments</key>
   <array>
-    <string>/usr/local/bin/node</string>
-    <string>/Users/Shared/tendriller-app/node_modules/@tendriller/tools/bin/tendril.mjs</string>
+    <string>/usr/local/bin/tendril</string>
     <string>agent</string>
     <string>run</string>
   </array>

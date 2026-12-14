@@ -80,7 +80,9 @@ function fixture(t, { sessionDirty = false, sqlEngines = [], nativeRtc = true, w
         'session-inputs.json': digest(JSON.stringify(sessionInputs)) } },
       'session-provenance.json': compiledSession, 'session-inputs.json': sessionInputs },
     tools: { 'package.json': { ...metadata('@tendriller/tools'), tendriller: { contract, runtime: runtime.id },
-      exports: { './pack': './index.mjs', './session': './index.mjs', './preview': './index.mjs' } }, 'index.mjs': 'export const tools = true;' },
+      bin: { tendril: 'bin/tendril.mjs' }, engines: { node: '>=24' },
+      exports: { './pack': './index.mjs', './session': './index.mjs', './preview': './index.mjs' } }, 'index.mjs': 'export const tools = true;',
+      'bin/tendril.mjs': '#!/usr/bin/env node\n' },
     kit: { 'package.json': { ...metadata('@tendriller/kit'), peerDependencies: { '@tendriller/core': version },
       exports: Object.fromEntries(REQUIRED_KIT_EXPORTS.map(key => [key, './index.mjs'])) }, 'index.mjs': 'export const kit = true;' },
   };

@@ -1,6 +1,6 @@
 # Develop and verify Tendriller
 
-Use Node 22.15 or newer and `npm ci`. Core builds independently of contrib. There is one application contract and one fresh host storage baseline.
+Use Node 24 or newer and `npm ci`. Core builds independently of contrib. There is one application contract and one fresh host storage baseline.
 
 | Command | Result |
 | --- | --- |
@@ -99,7 +99,7 @@ Commit and push incremental changes before publishing clean artifacts. A source 
 
 The Public service workflow builds and checks once on Node 24 ([incremental checks](#incremental-checks)), seals a deployment
 bundle into the manifest, then qualifies those same bytes in browser, exact-kit
-and native jobs. Browser qualification runs the exact first-app kit in independent contexts and checks retained state, direct RTC and relay. Node 22 retains a separate compatibility check. PR and branch
+and native jobs. Browser qualification runs the exact first-app kit in independent contexts and checks retained state, direct RTC and relay. PR and branch
 jobs have read-only permissions and never publish or deploy. Push and PR events
 both qualify, in separate full-ref concurrency groups, so one cannot cancel the
 other's checks at the same source commit. Newer runs supersede older runs for the
@@ -352,7 +352,7 @@ The Worker suite (`test:server`, workerd) and `test:consumer` (npm installs) alw
 
 **Builds.** `scripts/lib/build-cache.mjs` keys each esbuild build in `build.mjs`, `package-engine.mjs` and `build-tools.mjs` on its options (absolute paths made repository-relative, each plugin replaced by the key its caller declares for the state it closes over) and validates the same kind of recorded inputs, including the build script itself; a hit writes back the exact stored bytes and modes. Builds whose plugins declare no key always run. The engine Worker embeds the commit, so it is reused only within one commit. `npm run typecheck` (`scripts/typecheck.mjs`) is incremental, with its `.tsbuildinfo` files in `.cache/tsc/`. `TENDRILLER_BUILD_CACHE=0` turns both off.
 
-**CI.** The Public service workflow runs `check:build` once on Node 24 (`build`), packs its output (`scripts/build-output.mjs`), and assigns every test unit (test files, plus the Worker suite in two vitest shards) to four shards by measured duration (`run.mjs --plan`; deterministic for the plan's inputs). The shards run their units with the store the plan was made with; `check` then requires every unit at the commit, recomputed from the suites, to appear in exactly one shard report as run-and-passed or validly reused, merges the shards' new passes into the store and saves it. Branches read main's newest store. The artifact job packages the build job's output; on main the build audit rebuilds from scratch with every cache off and fails on any byte that differs from the cached build, and publication requires it. A weekly scheduled run, and a manual run with `full`, ignores the test cache and reports every divergence. Node 22.15 runs the whole `npm run check` in its own job with its own caches.
+**CI.** The Public service workflow runs `check:build` once on Node 24 (`build`), packs its output (`scripts/build-output.mjs`), and assigns every test unit (test files, plus the Worker suite in two vitest shards) to four shards by measured duration (`run.mjs --plan`; deterministic for the plan's inputs). The shards run their units with the store the plan was made with; `check` then requires every unit at the commit, recomputed from the suites, to appear in exactly one shard report as run-and-passed or validly reused, merges the shards' new passes into the store and saves it. Branches read main's newest store. The artifact job packages the build job's output; on main the build audit rebuilds from scratch with every cache off and fails on any byte that differs from the cached build, and publication requires it. A weekly scheduled run, and a manual run with `full`, ignores the test cache and reports every divergence.
 
 ## Temporary directories
 

@@ -41,7 +41,7 @@ import { agentPlatformHtml, agentPlatformIndexHtml, agentPlatformIndexMd, agentP
 import { internalHeaders, routeAgentApi } from "./agents";
 import { serviceDescriptor } from "./descriptor";
 import { hostAttestationKey } from "./host-attestation";
-import { onboardingDescriptor, onboardingLinks } from "./onboarding";
+import { cliInstallScript, onboardingDescriptor, onboardingLinks } from "./onboarding";
 import { capabilityCatalog } from "./capability-catalog";
 import { isBranchPreview, parseBarePagePath, parseKeyedPagePath, parsePageHostLabel, publicBase, type PageRoute } from "./urls";
 import { serviceReadiness } from "./service-state";
@@ -766,6 +766,13 @@ async function routeInner(
     const descriptor = onboardingDescriptor(publicBase(env), env.GLOBAL_TEMPLATE_CATALOG_URL ? { templateCatalogUrl: env.GLOBAL_TEMPLATE_CATALOG_URL } : undefined);
     const response = json({ ...descriptor, attestationKey: hostAttestationKey(env), ...(keys.length ? { broadcast_keys: keys } : {}) }, 200, { Link: onboardingLinks(publicBase(env)) });
     return req.method === "HEAD" ? new Response(null, response) : response;
+  }
+  // The standalone CLI's installers: they fetch this build's release binary and verify it against the release SHA256SUMS.
+  if ((path === "/install.sh" || path === "/install.ps1") && publicRead) {
+    const body = cliInstallScript(publicBase(env), path === "/install.sh" ? "sh" : "ps1");
+    return new Response(req.method === "HEAD" ? null : body, {
+      headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff", Link: onboardingLinks(publicBase(env)) },
+    });
   }
   if (path === "/.well-known/tendriller-broadcast-keys.json" && publicRead) {
     const response = withCors(json(await publicBroadcastKeys(env), 200, { "Cache-Control": "public, max-age=300", Link: onboardingLinks(publicBase(env)) }));

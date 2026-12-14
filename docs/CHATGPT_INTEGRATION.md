@@ -340,7 +340,7 @@ workspace plugin do not create a directory listing.
    owner can submit, or can assign Apps Management Write in
    [Organization roles](https://platform.openai.com/settings/organization/people/roles).
 2. From the repository root, run
-   `node plugin/build.mjs` with Node 22.15 or newer and
+   `node plugin/build.mjs` with Node 24 or newer and
    `zip` installed. Upload `dist/tendriller-chatgpt-plugin.zip` at
    [OpenAI Platform Plugins](https://platform.openai.com/plugins) through
    **Upload new or existing plugin**. Select the verified **Developer identity**

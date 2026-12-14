@@ -9,15 +9,45 @@ backend or retry queue. Every other command is a short invocation that either
 talks to the host with the agent credential or attaches to a page owner inside
 the running agent program.
 
-## Standalone single-executable binary (Node SEA)
+## Install
 
-`tendril` ships both as `@tendriller/tools` (Node 22.15+) and as a self-contained **Node Single-Executable Application (SEA)** binary (`tendril-<os>-<arch>`):
+`tendril` is one self-contained executable (it carries its own Node): install it with the one command for your system,
+from the service you use. The installer downloads that service's release binary for your platform, refuses it unless its
+SHA-256 equals the release's `SHA256SUMS` entry, and puts `tendril` on your user path.
 
-- **Zero runtime prerequisites:** Runs with **no Node, `npm`, `node_modules`, `tar`, or `which` installed**. On first run it unpacks its content-addressed embedded runtime (`@tendriller/tools`, `@tendriller/core`, `@tendriller/kit`, `@chronolog/peer-session` with `quickjs-ng` + `sqlite-cas.wasm` + pure-JS WebRTC, and `esbuild-wasm`) into a versioned local cache directory and runs directly.
-- **Multi-call binary (`tendril` + `git-remote-tendril`):** Symlinking or copying the binary as `git-remote-tendril` (for example `ln -s /usr/local/bin/tendril /usr/local/bin/git-remote-tendril`) enables `git clone tendril://<slug>`, or run `tendril git <args...>` which puts the bundled helper on `PATH` automatically. On machines without `git`, use `tendril source export <slug> [dir]` (or `tendril source checkout <slug> --no-git`), `tendril source push`, and `tendril source publish`.
-- **Full workspace lifecycle without `npm`:** `tendril page init|build|publish <slug>` resolves `@tendriller/core`, `@tendriller/kit`, and `esbuild-wasm` directly from the embedded SEA runtime, and `tendril workspace upgrade --kit <archive> --no-install` updates kit files without requiring `npm`.
-- **A verified release artifact:** each release carries one `tendriller-sea-<os>-<arch>-<version>.tgz` per platform (`linux-x64`, `linux-arm64`, `darwin-x64`, `darwin-arm64`, `win32-x64`) as the release role `sea-<os>-<arch>`, bound in the manifest and `SHA256SUMS`, and built only from the release's own verified archives on the pinned Node (see [Build and consume the tools artifact](ARTIFACTS.md)). `tendril --version` prints its release.
-- **Build from source:** Maintainers build the executable for the current host OS/arch with `npm run build:sea` (the same build, from your `build:artifacts` output).
+```sh
+# macOS and Linux (x64, arm64): installs ~/.local/bin/tendril (TENDRIL_INSTALL_DIR overrides)
+curl -fsSL https://tendriller.dev/install.sh | sh
+```
+
+```powershell
+# Windows (x64): installs %LOCALAPPDATA%\Programs\tendril\tendril.exe and adds it to your user PATH
+powershell -ExecutionPolicy Bypass -c "irm https://tendriller.dev/install.ps1 | iex"
+```
+
+Use your own service's origin in place of `https://tendriller.dev` (its `/.well-known/tendriller.json` lists the same
+commands under `cli.binary.install`). Then `tendril --version`.
+
+**Upgrade:** `tendril upgrade` replaces the binary with the service's current release binary, verified the same way
+(`--check` only reports); inside a workspace, `tendril workspace upgrade` does the same and then upgrades anything else the
+workspace holds. Rerunning the install command also upgrades. Restart a running `tendril agent run` afterwards.
+
+**Offline or by hand:** every release carries `tendriller-sea-<os>-<arch>-<version>.tgz` per platform (`linux-x64`,
+`linux-arm64`, `darwin-x64`, `darwin-arm64`, `win32-x64`; release role `sea-<os>-<arch>`), listed in its `manifest.json`
+and `SHA256SUMS` like every other asset. Check its SHA-256 against `SHA256SUMS`, extract `tendril-<os>-<arch>` and put it
+on your path as `tendril`.
+
+The npm kit also carries the CLI, for developers who already run Node 24+ and prefer npm; see
+[Build an app](../BUILD_AN_APP.md#alternative-the-npm-kit-on-node-24). Node 22 is not supported: an npm-installed
+`tendril` on an older Node refuses to start and points here.
+
+## The standalone binary
+
+- **Nothing else to install:** runs with **no Node, `npm`, `node_modules`, `tar`, or `which`**. On first run it unpacks its content-addressed embedded runtime (`@tendriller/tools`, `@tendriller/core`, `@tendriller/kit`, `@chronolog/peer-session` with `quickjs-ng` + `sqlite-cas.wasm` + pure-JS WebRTC, and `esbuild-wasm`) into a versioned private cache directory and runs directly.
+- **Built-in kit:** the starter templates and the `@tendriller/kit` helpers are inside it. `tendril page new|init|build|publish <slug>` and `tendril agent run` resolve `@tendriller/core`, `@tendriller/kit`, `@chronolog/peer-session` and `esbuild-wasm` from the embedded runtime, so a workspace needs no `package.json` or `node_modules`.
+- **Multi-call binary (`tendril` + `git-remote-tendril`):** the macOS/Linux installer links `git-remote-tendril` to it, which enables `git clone tendril://<slug>`; `tendril git <args...>` puts the bundled helper on `PATH` automatically (use it on Windows). On machines without `git`, use `tendril source export <slug> [dir]` (or `tendril source checkout <slug> --no-git`), `tendril source push`, and `tendril source publish`.
+- **A verified release artifact:** built only from the release's own verified archives on the pinned Node (see [Build and consume the tools artifact](ARTIFACTS.md)). `tendril --version` prints its release.
+- **Build from source:** maintainers build the executable for the current host OS/arch with `npm run build:sea` (from your `build:artifacts` output).
 
 ## Start with only a domain
 
@@ -44,15 +74,19 @@ refetches from sequence 0; only `tendril broadcasts --ack ID` acknowledges.
 ## Upgrade, export, or re-enroll a workspace
 
 ```sh
-tendril workspace upgrade [--kit KIT] [--previous-kit OLD_KIT] [--plan|--dry-run] [--keep-local | --force] [--republish] [--no-export]
+tendril upgrade [--check]
+tendril workspace upgrade [--kit KIT] [--previous-kit OLD_KIT] [--plan|--dry-run] [--keep-local | --force] [--republish] [--no-export] [--no-binary]
 tendril workspace export [OUT_DIR]
 tendril workspace verify
 tendril workspace reenroll (--owner EMAIL | --code CODE | --credential FILE)
 ```
 
-When `--kit` is omitted, `workspace upgrade` fetches the host's latest verified release kit from `<service>/.well-known/tendriller.json` and verifies its SHA-256 digest before applying it. When `tendril agent run` is active, it also runs a best-effort pre-upgrade data export unless `--no-export` is passed. It replaces only kit files whose bytes still match the installed kit's `kit-files.json` (or `--previous-kit`, for a workspace from a release without one), prunes stale managed `packages/*.tgz` archives, never touches files the kit does not ship, and stops with `workspace_upgrade_conflicts` and a `plan` when a kit file was edited locally. `--keep-local` keeps your versions and saves the kit's under `.tendriller/upgrade/<time>/kit/`; `--force` takes the kit's and saves yours under `.tendriller/upgrade/<time>/local/`; `--plan` / `--dry-run` changes nothing. Pass `--republish` to rebuild and republish every page (including all declared `branchGroups`) and sync template instances after upgrading. An installed CLI that predates this command runs the new kit's own tools archive instead:
-`node <extracted tools archive>/bin/tendril.mjs workspace upgrade --workspace DIR --kit KIT_DIR`
-([Build an app](../BUILD_AN_APP.md) has the full verified sequence).
+With the standalone binary, `tendril upgrade` and `tendril workspace upgrade` replace the binary with the service's current
+release binary for this platform (from `<service>/.well-known/tendriller.json`), accepted only when its SHA-256 equals the
+release's `SHA256SUMS` entry and swapped in with one rename; a workspace the binary made has nothing else to upgrade, since
+its templates and helpers are inside the binary. `--no-binary` skips the binary.
+
+A workspace installed from the npm kit (it has `composition.json`) also has its kit upgraded: when `--kit` is omitted, `workspace upgrade` fetches the host's latest verified release kit from `<service>/.well-known/tendriller.json` and verifies its SHA-256 digest before applying it. When `tendril agent run` is active, it also runs a best-effort pre-upgrade data export unless `--no-export` is passed. It replaces only kit files whose bytes still match the installed kit's `kit-files.json` (or `--previous-kit`, for a workspace from a release without one), prunes stale managed `packages/*.tgz` archives, never touches files the kit does not ship, and stops with `workspace_upgrade_conflicts` and a `plan` when a kit file was edited locally. `--keep-local` keeps your versions and saves the kit's under `.tendriller/upgrade/<time>/kit/`; `--force` takes the kit's and saves yours under `.tendriller/upgrade/<time>/local/`; `--plan` / `--dry-run` changes nothing. Pass `--republish` to rebuild and republish every page (including all declared `branchGroups`) and sync template instances after upgrading. In the npm kit it then reinstalls the packages with npm (Node 24+); [Build an app](../BUILD_AN_APP.md#alternative-the-npm-kit-on-node-24) has the npm-route sequence.
 
 `workspace export [OUT_DIR]` (and per-page `tendril page export <slug> [OUT_FILE]`) runs all readable zero-arg queries across initialized pages and writes `0600` JSON snapshots, skipping parameterized or unreadable queries and printing only counts/shapes to stdout. `workspace reenroll` keeps the current ML-DSA-65 signer and mandatory ML-KEM-768 pair when changing the account credential.
 
@@ -145,9 +179,9 @@ receive account-wide access implicitly: an existing page appears only after the
 owner grants it, and `page grant` registers it under a slug.
 
 A page's Node source must include `pages/<slug>/agent.mjs` exporting
-`openPage(context)`. The first-app kit supplies templates, initialization and
-builds (`npm run page:new -- <slug>`, `npm run init -- <slug>`). A page is opened
-by the agent program once `.tendriller/pages/<page-id>/initialized.json` exists; `npm run init -- <slug>` writes it.
+`openPage(context)`. The built-in templates supply initialization and builds
+(`tendril page new <slug> --template notes`, `tendril page init <slug>`). A page is opened
+by the agent program once `.tendriller/pages/<page-id>/initialized.json` exists; `tendril page init <slug>` writes it.
 
 ## Templates and session pages
 
@@ -177,7 +211,7 @@ tendril page init|build|publish|eject <slug> [--all-branches]
 `page new --template` creates the host page, writes `pages/<slug>/instance.json`
 (template, version, digest, params, session), opens the page's log as the agent
 and creates it, builds `pages/<slug>/dist/` from the template's source and
-publishes it, reporting per-step `timings`; it takes `npm run init`'s settings
+publishes it, reporting per-step `timings`; it takes `tendril page init`'s settings
 (`--owner-grant`, `--paranoid`, `--access`, `--browser-first`, and `--finality host|owners`:
 who anchors the new log, fixed once it exists). An instance's
 `agent.mjs`, `setup.mjs` and `build.mjs` are its template's (with `tendril page init|build|publish`
@@ -314,7 +348,7 @@ the owner grant is lowered. See
 
 ## Agent-first publication
 
-The starter's `npm run init -- <slug>` states the application definition to the host (for hosted MCP) and opens the page's log as the agent: the agent creates the log, binds the app's topics on it, holds the page keys and keeps the log in `.tendriller/pages/<page-id>/log.sqlite`. `npm run deploy -- <slug>` builds the complete UI and publishes it. Once the page has a log the release is a `release` fact on it, sent through the running agent program, which the host serves once it reaches the log; before then the host serves the deploy as the page's bootstrap release. Give the owner the ready page URL and keep `tendril agent run` running: the owner's sign-in lets the host attest their browser's device, which joins the log, and the agent, as an online admin, seals it the page keys. No claimed reply or second deployment is necessary. With `--browser-first` the owner's first browser creates the log instead, and gives the page's granted agents their role. See [session bootstrap](../SESSION_BOOTSTRAP.md#admission-wire-contract).
+`tendril page init <slug>` states the application definition to the host (for hosted MCP) and opens the page's log as the agent: the agent creates the log, binds the app's topics on it, holds the page keys and keeps the log in `.tendriller/pages/<page-id>/log.sqlite`. `tendril page publish <slug>` builds the complete UI and publishes it. Once the page has a log the release is a `release` fact on it, sent through the running agent program, which the host serves once it reaches the log; before then the host serves the deploy as the page's bootstrap release. Give the owner the ready page URL and keep `tendril agent run` running: the owner's sign-in lets the host attest their browser's device, which joins the log, and the agent, as an online admin, seals it the page keys. No claimed reply or second deployment is necessary. With `--browser-first` the owner's first browser creates the log instead, and gives the page's granted agents their role. See [session bootstrap](../SESSION_BOOTSTRAP.md#admission-wire-contract).
 
 ## Run the agent program
 

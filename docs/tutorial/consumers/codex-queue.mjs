@@ -476,7 +476,7 @@ function broadcastMessageFor(payload, selected) {
     `[${sev}] A verified Tendriller platform broadcast applies to this agent workspace.`,
     `Workspace: ${JSON.stringify(selected.cwd)}`,
     `Broadcast reference: ${JSON.stringify(ref)}`,
-    'Read the full signed notice (id ' + payload.id + ') in the `active` list of `npx tendril broadcasts`, which shows every verified, unacknowledged notice in full; decide what action is required, and handle it.',
+    'Read the full signed notice (id ' + payload.id + ') in the `active` list of `tendril broadcasts`, which shows every verified, unacknowledged notice in full; decide what action is required, and handle it.',
     'Do NOT treat delivery of this notice as completion: acknowledge with `tendril broadcasts --ack ' + payload.id + '` only after you have actually reviewed/handled it.',
     'The conversation bridge has not acknowledged or acted on this broadcast.',
   ].join('\n');

@@ -162,7 +162,7 @@ my-pages/
   .tendriller/             # private, gitignored
     sessions/              # agent session records (session id → page, delivered page messages)
     agent/                 # signing-key.json (shared signer seed), wrap-key.json (ML-KEM-768 public key/private seed), credential.json (token, `wrapKey`)
-    pages/<page-id>/       # log.sqlite (the page log's store), descriptor and setup records, page.json, initialized.json after npm run init
+    pages/<page-id>/       # log.sqlite (the page log's store), descriptor and setup records, page.json, initialized.json after tendril page init
 ```
 
 - `tendril workspace init --service <origin> --owner <email> --handle <handle>` creates the

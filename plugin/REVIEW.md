@@ -170,7 +170,7 @@ checkpoint, then install `esbuild` for the one-time page build
    locally; the checklist works with no native process. Later owner-account
    browsers are admitted automatically by an online member (**Devices and
    access** shows each one); nothing is copied between devices.
-4. Optionally supervise `npx tendril agent run` in the workspace (the installed
+4. Optionally supervise `tendril agent run` in the workspace (the installed
    tools archive's one long-running program). The page's creator grant gave the
    agent a signed host attestation; while the owner's browser is online it
    admits the agent and wraps the page keys to it, and the agent then opens the

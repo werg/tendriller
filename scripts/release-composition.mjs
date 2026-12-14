@@ -234,6 +234,9 @@ export function prepareRelease({ root, version, contract }) {
   packageExports(packages.kit, REQUIRED_KIT_EXPORTS, 'Kit');
   if (packages.kit.package.peerDependencies?.['@tendriller/core'] !== version)
     fail('The kit must pair with the exact @tendriller/core of its release.');
+  // The npm kit's CLI: the tendril executable, for Node 24+ only (the standalone binary is the route for anything older).
+  if (packages.tools.package.bin?.tendril !== 'bin/tendril.mjs' || packages.tools.package.engines?.node !== '>=24' || !packages.tools.has('bin/tendril.mjs'))
+    fail('The tools package must ship the tendril executable and require Node 24 or newer.');
   const runtime = verifyRuntimeManifest(packages.runtime.json('assets/manifest.json'));
   for (const asset of runtime.assets) {
     const bytes = packages.runtime.read(`assets/${asset.path}`);

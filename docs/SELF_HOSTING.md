@@ -9,7 +9,7 @@ Tendriller is open-source and runs on a single Cloudflare Worker with D1, R2, an
 
 ## 1. Provision Worker, D1, R2, and domains
 
-Requires Node 22.15+ and a Cloudflare account with your service and page domains active:
+Requires Node 24+ and a Cloudflare account with your service and page domains active:
 
 ```sh
 git clone https://github.com/werg/tendriller.git
@@ -67,7 +67,7 @@ Every self-hosted instance automatically unlocks both Tier A (`agent-held`), Tie
 ## 4. Move an existing workspace to your self-hosted instance
 
 1. Download your account export from `/dashboard/export` on your previous host if you want an archive.
-2. In your workspace, point `tendriller.json` (or initialize a fresh workspace via `npx tendril workspace init --service https://app.yourdomain.com ...`) to your new service origin.
-3. Run `npm run init -- <slug>` and `npm run deploy -- <slug>` for each page you want to host there.
+2. In your workspace, point `tendriller.json` (or initialize a fresh workspace via `tendril workspace init --service https://app.yourdomain.com ...`) to your new service origin.
+3. Run `tendril page init <slug>` and `tendril page publish <slug>` for each page you want to host there.
 
 See [Host operations](OPERATIONS.md) for deployment verification, OAuth setup, and storage schema details, and [WebRTC media](WEBRTC_MEDIA.md) for direct media rooms.

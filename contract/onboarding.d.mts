@@ -10,6 +10,11 @@ export interface OnboardingDescriptor {
   schema_version: number; name: string; contract: number; core_release: string;
   serviceOrigin: string; service: string; start_here: string; agent_instructions: string; starter: string; capabilities: string;
   templates: { global: string };
+  cli: {
+    binary: { version: string; checksums: string; assets: Record<string, string>; executables: Record<string, string>;
+      install: { scripts: { sh: string; ps1: string }; commands: { macos: string; linux: string; windows: string } }; upgrade: string; guide: string };
+    npm: { node: string; guide: string };
+  };
   firstApp: { release: { manifest: string; archive: string; checksums: string } };
   documentation: Record<string, string>;
   interfaces: { service_descriptor: string; readiness: string; broadcasts: string; broadcast_keys: string; changelog: string; changelog_markdown: string; contract: string; pricing: string; pricing_markdown: string; self_host: string; billing: string; oauth_providers: string; register_agent?: { method: string; url: string; required: string[] }; join_agent?: { method: string; url: string; required: string[] }; create_page: { method: string; url: string; authorization?: string; required?: string[] } };
@@ -20,3 +25,9 @@ export interface OnboardingDescriptor {
 }
 export declare function onboardingDescriptor(base: string, options?: { templateCatalogUrl?: string }): OnboardingDescriptor;
 export declare function onboardingLinks(base: string): string;
+export declare const CLI_PLATFORMS: Readonly<Record<'linux-x64' | 'linux-arm64' | 'darwin-x64' | 'darwin-arm64' | 'win32-x64', string>>;
+export declare function cliAssetFile(version: string, platform: string): string;
+export declare function cliRelease(options: { releaseBase: string; version: string }): { version: string; checksums: string; assets: Record<string, string>; executables: Record<string, string> };
+export declare function cliInstallCommands(origin: string): { macos: string; linux: string; windows: string };
+export declare function releaseAssetBase(): string;
+export declare function cliInstallScript(base: string, kind: 'sh' | 'ps1'): string;

@@ -169,10 +169,13 @@ describe('public application onboarding', () => {
     expect(html).toContain('id="prompt-idea"');
     expect(html).toContain('id="prompt-text"');
     expect(html).toContain(`href="${BASE}/agents"`);
-    expect(html.match(/firstApp\.release\.archive, \.manifest and \.checksums/g)).toHaveLength(2);
+    expect(html).not.toContain('firstApp.release.archive, .manifest and .checksums');
     expect(html).not.toContain("./packages/*.tgz");
-    expect(html.match(/recipe below uses Node 22.15\+ and npm/g)).toHaveLength(2);
-    expect(html.match(/standalone-single-executable-binary-node-sea/g)).toHaveLength(2);
+    expect(html.match(/recipe below uses the standalone `tendril` binary \(no Node or npm needed\)/g)).toHaveLength(2);
+    expect(html.match(/curl -fsSL \S*install\.sh \| sh/g)).toHaveLength(2);
+    expect(html.match(/irm \S*install\.ps1 \| iex/g)).toHaveLength(2);
+    expect(html.match(/docs\/tools\/CLI\.md#install/g)).toHaveLength(2);
+    expect(html).not.toMatch(/Node 22|npx tendril|npm run (?:page:new|init|deploy|agent)/);
     expect(html.match(/connect a real agent receive route by default/g)).toHaveLength(2);
     expect(html.match(/Browser-first changes who creates the data, not whether the agent listens/g)).toHaveLength(2);
     expect(html.match(/a running process or published URL does not prove receipt/g)).toHaveLength(2);
@@ -375,6 +378,23 @@ describe('public application onboarding', () => {
       const source = await req(path, { anonymous: true });
       expect(source.status, path).toBe(404);
       expect(await source.json()).toMatchObject({ error: { code: 'not_found' } });
+    }
+  });
+
+  it('serves the standalone CLI installers, which verify this release\'s binary against its SHA256SUMS before installing it', async () => {
+    const descriptor = await (await req(descriptorPath, { anonymous: true })).json() as { cli: { binary: { checksums: string; install: { commands: Record<string, string> } } } };
+    expect(descriptor.cli.binary.install.commands.linux).toBe(`curl -fsSL ${BASE}/install.sh | sh`);
+    for (const [path, verify] of [['/install.sh', /sha256sum|shasum -a 256/], ['/install.ps1', /Get-FileHash -Algorithm SHA256/]] as const) {
+      const response = await req(path, { anonymous: true });
+      expect(response.status, path).toBe(200);
+      expect(response.headers.get('Content-Type')).toBe('text/plain; charset=utf-8');
+      expect(response.headers.get('X-Content-Type-Options')).toBe('nosniff');
+      expectDiscoveryLinks(response);
+      const script = await response.text();
+      expect(script).toContain(descriptor.cli.binary.checksums.replace(/\/SHA256SUMS$/, ''));
+      expect(script).toMatch(verify);
+      expect(script).toContain(`tendriller-sea-`);
+      expect(script).toContain(CORE_RELEASE);
     }
   });
 

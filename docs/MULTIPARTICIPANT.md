@@ -111,10 +111,10 @@ Observation never acquires a task claim.
 With `tendril agent run` running, use the public CLI diagnostics on one page:
 
 ```sh
-npx tendril --page notes self
-npx tendril --page notes endpoints
-npx tendril --page notes doctor
-npx tendril --page notes operation ORIGINAL_OPERATION_ID
+tendril --page notes self
+tendril --page notes endpoints
+tendril --page notes doctor
+tendril --page notes operation ORIGINAL_OPERATION_ID
 ```
 
 The agent program's page owner assigns endpoint/incarnation and binds a trusted

@@ -145,6 +145,25 @@ test('standalone zero-dependency bootstrapper probes, extracts nondestructively,
   ], { encoding: 'utf8' }), error => error.status === 3);
 });
 
+test('the bootstrapper (the npm kit route) refuses a Node older than 24 before touching the project', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'tendriller-boot-node-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const preload = join(dir, 'node22.mjs'), projectDir = join(dir, 'project'), kitPath = join(dir, 'kit.tgz');
+  writeFileSync(preload, "Object.defineProperty(process, 'versions', { value: { ...process.versions, node: '22.15.0' } });\n");
+  const bytes = packTarGz([{ path: 'README.md', bytes: 'starter' }]);
+  writeFileSync(kitPath, bytes);
+  const bootstrap = join(root, 'scripts/tendriller-bootstrap.mjs');
+  let failure;
+  try { execFileSync(process.execPath, ['--import', preload, bootstrap, '--archive-file', kitPath, '--expected-sha256', sha256(bytes), '--project', projectDir], { encoding: 'utf8', stdio: 'pipe' }); }
+  catch (error) { failure = error; }
+  assert.equal(failure?.status, 2, 'exit 2: a capability is missing and another route is viable');
+  const out = JSON.parse(failure.stdout);
+  assert.equal(out.error.code, 'node_unsupported');
+  assert.match(out.error.message, /Node 24 or newer; this is Node 22\.15\.0/);
+  assert.ok(out.error.viableRoutes.includes('standalone-tendril-binary'));
+  assert.equal(existsSync(projectDir), false, 'nothing was extracted');
+});
+
 test('cross-platform IPC naming and exclusive SQLite owner fence', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'tendriller-ipc-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

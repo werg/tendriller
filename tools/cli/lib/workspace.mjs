@@ -1616,12 +1616,14 @@ export async function describeWorkspace(workspace, { signal, remote = true } = {
       const coreBehind = Boolean(installedCore && hostCore && compareSemver(installedCore, hostCore) === -1);
       const installedCompositionId = compositionCheck.compositionId;
       const hostCompositionId = readinessInfo?.build?.compositionId ?? null;
-      const fallbackBuild = !compositionCheck.present ? await detectInstalledPackageBuild(workspace.root) : null;
+      // A workspace the standalone binary made has no kit of its own: the binary's embedded packages are its installed build.
+      const binaryRuntime = !compositionCheck.present && process.env.TENDRIL_SEA === '1' && process.env.TENDRIL_SEA_RUNTIME_DIR ? process.env.TENDRIL_SEA_RUNTIME_DIR : null;
+      const fallbackBuild = !compositionCheck.present ? await detectInstalledPackageBuild(binaryRuntime ?? workspace.root) : null;
       const installedSourceCommit = compositionCheck.sourceCommit ?? fallbackBuild?.sourceCommit ?? null;
       const installedRuntimeId = compositionCheck.runtimeId ?? fallbackBuild?.runtimeId ?? null;
       const hostSourceCommit = readinessInfo?.build?.sourceCommit ?? null;
       const hostRuntimeId = readinessInfo?.build?.runtimeId ?? null;
-      const compositionMissing = !compositionCheck.present && Boolean(hostCompositionId || hostSourceCommit);
+      const compositionMissing = !compositionCheck.present && !binaryRuntime && Boolean(hostCompositionId || hostSourceCommit);
       const compositionBehind = Boolean(
         (installedCompositionId && hostCompositionId && installedCompositionId !== hostCompositionId) ||
         (installedSourceCommit && hostSourceCommit && installedSourceCommit !== hostSourceCommit) ||
@@ -1666,7 +1668,9 @@ export async function describeWorkspace(workspace, { signal, remote = true } = {
           counts,
           changelogUrl: `${origin}/changelog.md`,
           nextAction: (compositionBehind || compositionMissing || archiveMismatch)
-            ? `Workspace composition or installed archives do not match the host release. Run ${cmdHint} (fetches and verifies the host kit, regenerates package-lock.json, and verifies installed archives) and review ${origin}/changelog.md.`
+            ? binaryRuntime
+              ? `This tendril binary is behind the host release. Run ${cmdHint} (replaces the binary with the host's release binary, verified against its SHA256SUMS) and review ${origin}/changelog.md.`
+              : `Workspace composition or installed archives do not match the host release. Run ${cmdHint} (fetches and verifies the host kit, regenerates package-lock.json, and verifies installed archives) and review ${origin}/changelog.md.`
             : `Run ${cmdHint} or read ${origin}/changelog.md before modifying or redeploying this workspace.`,
         };
       }

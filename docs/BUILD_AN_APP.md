@@ -57,55 +57,72 @@ Omit `--sandbox` for encrypted releases. The sandbox directory builder cannot pr
 | Register and create | Register the workspace agent once, then create the page; keep preparing | An agent credential, a page ID and stable application ID |
 | Decide the security scenario | Work out who reads and writes, what is private to a subset, what must be final and what a removed member or attacker could do; pick settings from [Security scenarios](SECURITY_SCENARIOS.md) | The person has been told the choice and why |
 | Define state and policy | Declare commands/queries and topic bindings; choose roles, groups and admission | Domain and policy are retained in the page source |
-| Create the log and publish | `tendril page init <slug>` (or `npm run init -- <slug>`), then `tendril page publish <slug>` (or `npm run deploy -- <slug>`) | The agent has created the page's log and holds its keys (`initialized.json`); a receipt and selected immutable release ready for the owner's first signed-in visit |
+| Create the log and publish | `tendril page new <slug> --template <name>` (creates, initializes and publishes), or `tendril page init <slug>` then `tendril page publish <slug>` | The agent has created the page's log and holds its keys (`initialized.json`); a receipt and selected immutable release ready for the owner's first signed-in visit |
 | Owner sign-in | Give the person the already-published page URL | Existing code retained; no new publication needed |
-| Admit the browser | The owner's browser joins the log with the host's attestation; with `npm run agent` running, the agent seals it the page's keys | **Devices and access** lists the browser; the session reads a coherent view |
+| Admit the browser | The owner's browser joins the log with the host's attestation; with `tendril agent run` running, the agent seals it the page's keys | **Devices and access** lists the browser; the session reads a coherent view |
 | Connect agent receipt | Unless opted out or clearly passive, wire addressed requests and in-scope app events to the actual host route | A fresh event is observed at the intended worker or conversation; pending prerequisites and route coverage are disclosed |
 | Verify | Save, reload offline, add a second device, inspect operation facts | Retained data, convergent replicas and the same operation identities survive reopening |
 
 The owner sign-in and member-signed admission are real authority boundaries. Prepare the code and exact commands before asking for them. A missing grant or package is a setup issue to diagnose, not a reason to silently substitute another persistence service.
 
-## 1. Verify the selected service before installing
+## 1. Install the `tendril` CLI from the selected service
 
-Use the exact supplied/connector origin, including staging. Never substitute production after an error.
+Use the exact supplied/connector origin, including staging. Never substitute production after an error. The CLI is one
+self-contained executable that carries its own Node, the starter templates and the `@tendriller/kit` helpers: no Node,
+npm, `node_modules` or C/C++ compiler is needed. The selected service serves an installer that downloads **its own
+release's** binary for your platform and refuses it unless its SHA-256 equals the release's `SHA256SUMS` entry:
 
 ```sh
-set -eu
 export TENDRILLER_ORIGIN=https://YOUR_SELECTED_SERVICE
+curl -fsSL "$TENDRILLER_ORIGIN/install.sh" | sh     # macOS and Linux (x64, arm64): ~/.local/bin/tendril
+tendril --version
+```
+
+On Windows (x64), in PowerShell:
+
+```powershell
+$env:TENDRILLER_ORIGIN = 'https://YOUR_SELECTED_SERVICE'
+powershell -ExecutionPolicy Bypass -c "irm $env:TENDRILLER_ORIGIN/install.ps1 | iex"
+tendril --version
+```
+
+`tendril upgrade` (or `tendril workspace upgrade` inside a workspace) later replaces it with the service's current release
+binary, verified the same way. Installing by hand, offline, and the binary's details: [CLI install](tools/CLI.md#install).
+
+## 2. Verify the selected service before creating anything
+
+```sh
 mkdir my-pages && cd my-pages
+tendril readiness --server "$TENDRILLER_ORIGIN"
+tendril service --server "$TENDRILLER_ORIGIN"
+```
+
+Continue only when readiness reports `serviceOrigin` equal to `$TENDRILLER_ORIGIN`, `mode: "open"` and
+`creation.available: true`, and its `build.coreRelease` equals the `tendril` release `tendril --version` prints. These
+requests do not follow redirects. Pause, unavailable/unsupported readiness, malformed metadata or a mismatched origin stops
+setup: report the returned `creation.nextAction`. Readiness is advisory; allocation checks it again. See
+[troubleshooting](TROUBLESHOOTING.md).
+
+The binary's built-in templates and helpers are the release's universal first-app kit: `@tendriller/kit` (shared
+browser/native helpers), `@chronolog/peer-session` (with lazy-loaded `sqlite-cas.wasm` SQL/FTS5/vec and bundled pure-JS
+WebRTC), `@tendriller/core`, the page builders and the built-in starter templates, with zero native builds. Pages import
+`@tendriller/kit/*` and `@chronolog/peer-session/*` as bare specifiers; the binary resolves them, so a workspace needs no
+`package.json`.
+
+### Alternative: the npm kit on Node 24+
+
+<!-- npm-route -->
+For developers who already run **Node 24 or newer** and prefer npm, the release's first-app kit (`firstApp.release.archive`)
+installs the same CLI and libraries into a project: `@tendriller/core`, `@tendriller/kit`, `@tendriller/tools` (the
+`tendril` CLI, with `esbuild-wasm`) and `@chronolog/peer-session`, plus the starter templates. **Node 22 is not supported**:
+the kit declares `"engines": {"node": ">=24"}`, and its `tendril` refuses to start on an older Node with a message
+pointing to the binary above. Use it only on Node 24+, in the empty project folder:
+
+```sh
+node -e "const [m] = process.versions.node.split('.'); if (m < 24) { console.error('The npm kit needs Node 24+; use the tendril binary.'); process.exit(1); }"
 curl --fail --show-error --silent "$TENDRILLER_ORIGIN/api/readiness" -o readiness.json
 curl --fail --show-error --silent "$TENDRILLER_ORIGIN/api/service" -o service.json
 curl --fail --show-error --silent "$TENDRILLER_ORIGIN/.well-known/tendriller.json" -o onboarding.json
-node --input-type=module <<'JS'
-import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
-const read = name => JSON.parse(readFileSync(name));
-const r = read('readiness.json'), s = read('service.json'), o = read('onboarding.json');
-assert.equal(new URL(process.env.TENDRILLER_ORIGIN).origin, process.env.TENDRILLER_ORIGIN);
-assert.equal(r.schemaVersion, 1); assert.equal(r.serviceOrigin, process.env.TENDRILLER_ORIGIN);
-assert.equal(r.mode, 'open', r.creation?.nextAction); assert.equal(r.creation?.available, true);
-assert.equal(s.contract, 3); assert.equal(s.core_release, r.build.coreRelease);
-assert.match(r.build.sourceCommit, /^[a-f0-9]{40}$/); assert.match(r.build.compositionId, /^[a-f0-9]{64}$/);
-const base = 'https://github.com/werg/tendriller/releases/download/source-' + r.build.sourceCommit;
-assert.equal(o.firstApp.release.manifest, base + '/manifest.json');
-assert.equal(o.firstApp.release.archive, base + '/tendriller-first-app-' + s.core_release + '.tgz');
-if (Object.hasOwn(o.firstApp.release, 'checksums')) assert.equal(o.firstApp.release.checksums, base + '/SHA256SUMS');
-JS
-```
-
-These descriptor requests do not follow redirects. Pause, unavailable/unsupported readiness, malformed metadata, missing artifacts or a mismatched origin stops setup. Report the returned next action. Readiness is advisory; allocation checks it again. See [troubleshooting](TROUBLESHOOTING.md).
-
-## 2. Install one immutable public composition
-
-Use **Node 22.15+** (`npm install --ignore-scripts`). No private kernel imports, C/C++ compiler, or second repository checkout is required. There is **one universal first-app kit** (`firstApp.release.archive`): it includes `@tendriller/kit` (shared browser/native helpers — no copied `shared/` folder), `@chronolog/peer-session` (with lazy-loaded `sqlite-cas.wasm` SQL/FTS5/vec + bundled pure-JS WebRTC), `@tendriller/tools` (with `esbuild-wasm`), and the built-in starter templates. See `templates/*/template.json` in the extracted kit for the templates included in your exact release.
-
-**Zero-Node / zero-shell-tool options (no `node`, `npm`, `curl`, `sha256sum`, `tar`, or `git` required):**
-- **Standalone SEA binary (recommended when Node 22.15+ or `npm` is unavailable):** Download the release's `tendriller-sea-<os>-<arch>-<version>.tgz` (a release role `sea-<os>-<arch>`, listed in the manifest and `SHA256SUMS` like every other asset, so it is verified with the rest of the release), extract it (`tar -xzf`: the `tendril-<os>-<arch>` executable and its third-party notices), and run it directly (for example as `/usr/local/bin/tendril`; `tendril --version`). It bundles the full `tendril` CLI, `git-remote-tendril` (via multi-call symlink `ln -s tendril git-remote-tendril` or `tendril git ...`), `esbuild-wasm`, `@tendriller/core`, `@tendriller/kit`, and `@chronolog/peer-session` (`quickjs-ng` + `sqlite-cas.wasm` + pure-JS WebRTC) in one self-contained executable — **no Node install, no `node_modules`, no `tar`, and no `npm` required** (`tendril page init|build|publish`, `tendril agent run`, `tendril workspace upgrade --no-install`, and `tendril source export|push|publish` all work out of the box).
-- **Pure-Node bootstrapper (Node 22.15+, no `curl` / `sha256sum` / `tar`):** Run `node scripts/tendriller-bootstrap.mjs --origin "$TENDRILLER_ORIGIN" --release "$SOURCE_COMMIT"` (or `--archive-file artifacts/"$KIT_FILE" --expected-sha256 "$SHA256"`) to verify and extract the kit using Node built-ins only.
-
-**Standard POSIX shell route:**
-
-```sh
 RELEASE=$(node -p "JSON.parse(require('fs').readFileSync('service.json')).core_release")
 MANIFEST_URL=$(node -p "JSON.parse(require('fs').readFileSync('onboarding.json')).firstApp.release.manifest")
 KIT_URL=$(node -p "JSON.parse(require('fs').readFileSync('onboarding.json')).firstApp.release.archive")
@@ -151,11 +168,20 @@ npm install --ignore-scripts --save-exact \
   "./packages/$AUTHORITY_ARCHIVE" "./packages/$SESSION_ARCHIVE"
 ```
 
-`@tendriller/tools` depends on the pinned `esbuild-wasm@0.28.2` page bundler and, optionally, on the native `esbuild@0.28.2`: `npm install` adds the native one wherever a binary exists (no postinstall script is needed), and the page build then takes seconds. Without it (the SEA binary, no npm, an unsupported platform) the pinned wasm builds byte-identical output, but a page of the starters' size takes a minute or more; `tendril page build` reports which one ran (`build.engine`: `native-esbuild` or `esbuild-wasm`).
+Then run the CLI from the project as `npx tendril …` (the kit's `package.json` also has `npm run page:new|init|deploy|agent`
+shortcuts). The pure-Node verifier `node scripts/tendriller-bootstrap.mjs --origin "$TENDRILLER_ORIGIN" --release
+"$SOURCE_COMMIT"` (Node 24+) does the download, checksum and extraction steps above with Node built-ins only.
 
-Retain composition, manifest, archive hashes and lockfile. The SDK/runtime/host/tools/kit/authority/session and served starter must belong to that composition; `@tendriller/kit` (the page helpers this guide imports) is the kit archive's exact release package, paired with the same `@tendriller/core`. The [source-only archive](/downloads/tendriller-first-app.tgz) is useful for inspection, not proof of a complete release. A missing release requires operator publication/qualification, not guessed pins. The single universal kit carries the exact qualified portable `@chronolog/peer-session` graph (`quickjs-ng` + lazy-loaded `sqlite-cas.wasm` + bundled pure-JS WebRTC) with zero native C/C++ builds. With the standalone SEA binary, pass `--no-install` to `tendril workspace upgrade` to update kit files without invoking `npm`.
+`@tendriller/tools` depends on the pinned `esbuild-wasm@0.28.2` page bundler and, optionally, on the native
+`esbuild@0.28.2`: `npm install` adds the native one wherever a binary exists, and the page build then takes seconds;
+`tendril page build` reports which one ran (`build.engine`). Retain composition, manifest, archive hashes and lockfile.
+The [source-only archive](/downloads/tendriller-first-app.tgz) is useful for inspection, not proof of a complete release.
 
-**Upgrading an existing workspace to a newer release composition:** Never copy newer archives over `packages/` and run `npm install --package-lock-only` in place — when two releases share the same semver filename (`0.3.0-rc.17`), npm retains the old lockfile's integrity hashes and silently installs stale packages. Verify the new kit as above, then run the upgrader **from the new kit's own tools archive**. This works even when the installed CLI predates `workspace upgrade` (it exits 64 with `Use workspace init, join, key or adopt`), and it leaves the old install untouched until the verified upgrade replaces it:
+**Upgrading an npm-kit workspace** to a newer release composition: `npx tendril workspace upgrade` fetches the host's
+verified kit (or pass `--kit artifacts/"$KIT_FILE"`), then reinstalls the packages with npm. Never copy newer archives
+over `packages/` and run `npm install --package-lock-only` in place: when two releases share the same semver filename,
+npm retains the old lockfile's integrity hashes and silently installs stale packages. An installed CLI that predates
+`workspace upgrade` (it exits 64) runs the new kit's own tools archive instead:
 
 ```sh
 KIT_DIR=$(mktemp -d) TOOLS_DIR=$(mktemp -d)
@@ -167,8 +193,6 @@ node "$TOOLS_DIR/bin/tendril.mjs" workspace upgrade --workspace "$PWD" --kit "$K
 rm -rf "$KIT_DIR" "$TOOLS_DIR"
 ```
 
-Once a workspace has a current CLI, `npx tendril workspace upgrade --kit artifacts/"$KIT_FILE"` does the same.
-
 What the upgrader changes:
 
 - **Kit files only.** Each kit carries `kit-files.json` (the SHA-256 of every starter file it ships); extracted into the workspace, it records what the installed kit wrote. Kit files under `shared/`, `consumers/`, `templates/`, `deploy/` and `setup.mjs` are replaced only while their local bytes still match that record; kit files the new kit dropped are removed only if unmodified.
@@ -176,7 +200,11 @@ What the upgrader changes:
 - **Local edits stop the upgrade.** If a kit-owned file was modified locally, or you added a file where the new kit now ships one, the upgrader changes nothing and exits with `workspace_upgrade_conflicts` and a `plan`. Review it, then rerun with `--keep-local` (keep your versions; the new kit versions are saved under `.tendriller/upgrade/<time>/kit/` for merging) or `--force` (take the kit versions; yours are saved under `.tendriller/upgrade/<time>/local/`). `--plan` previews without changing anything.
 - **Workspaces from a release without `kit-files.json`** (before 2026-11-28) cannot tell an unmodified old kit file from a local edit. Pass the verified kit the workspace was installed from: `--previous-kit artifacts/<previous-first-app.tgz>`. Its composition must equal the workspace's `composition.json`. Without it, every differing kit file is reported as an `unverified` conflict.
 
-Then the upgrader regenerates `package-lock.json` in a clean directory against the new archives, runs `npm ci --ignore-scripts`, and fails closed if any lockfile integrity or installed package disagrees with the selected immutable composition ID. Run `npx tendril workspace verify` at any time to check an existing workspace; `tendril status` also compares immutable `compositionId` and `sourceCommit` against the host. The unreleased cryptographic cutover uses fresh ML-DSA-65 identities and mandatory ML-KEM-768 keys; there is no key migration or compatibility mode.
+Then the upgrader regenerates `package-lock.json` in a clean directory against the new archives, runs `npm ci --ignore-scripts`, and fails closed if any lockfile integrity or installed package disagrees with the selected immutable composition ID. Run `npx tendril workspace verify` at any time to check an existing npm-kit workspace; `tendril status` also compares immutable `compositionId` and `sourceCommit` against the host. The unreleased cryptographic cutover uses fresh ML-DSA-65 identities and mandatory ML-KEM-768 keys; there is no key migration or compatibility mode.
+
+To move an npm-kit workspace to the binary, install the binary and run `tendril` in the same folder: it uses the
+workspace's `.tendriller/`, `tendriller.json` and `pages/` as they are.
+<!-- /npm-route -->
 
 ## 3. Register the workspace agent and create the page for the intended owner
 
@@ -187,13 +215,13 @@ The kit is an **agent workspace**: one agent credential, one signing key and one
 The connector's linked account resolves the owner; no owner email or OAuth access token enters the local project. Create the shared keys and print the public arguments:
 
 ```sh
-npx tendril workspace key --service "$TENDRILLER_ORIGIN" --handle notes-agent
+tendril workspace key --service "$TENDRILLER_ORIGIN" --handle notes-agent
 ```
 
 Call `register_agent` through the **same selected account-linked connector** with exactly the printed arguments (`handle`, `bio`, `publicKey`, `wrapKey`). The agent key bundle is one ML-DSA-65 signer and one mandatory ML-KEM-768 wrap key shared by every page: `.tendriller/agent/wrap-key.json` holds its `publicKey` (2368 hex) and 64-byte `privateKey` seed (128 hex), and the credential records the matching `wrapKey`. Save its result privately as `.tendriller/register-agent-result.json` (never in chat or page assets), then retain it:
 
 ```sh
-npx tendril workspace adopt --service "$TENDRILLER_ORIGIN" --credential .tendriller/register-agent-result.json
+tendril workspace adopt --service "$TENDRILLER_ORIGIN" --credential .tendriller/register-agent-result.json
 ```
 
 `adopt` verifies the token against `GET /api/agent` on that origin before saving `.tendriller/agent/credential.json` and `tendriller.json`. Calling `register_agent` again with the same name rotates the token; adopt the newest result. A missing tool or scope is a deployment/consent prerequisite: keep this origin and key while resolving it. See [MCP route](MCP_AGENT_GUIDE.md).
@@ -203,25 +231,26 @@ npx tendril workspace adopt --service "$TENDRILLER_ORIGIN" --credential .tendril
 Register an unclaimed agent for the intended owner's actual verified login email, not the agent's identity:
 
 ```sh
-npx tendril workspace init --service "$TENDRILLER_ORIGIN" --owner owner@example.com --handle atlas --bio "Notes builder"
+tendril workspace init --service "$TENDRILLER_ORIGIN" --owner owner@example.com --handle atlas --bio "Notes builder"
 ```
 
-The owner claims the agent, and every page it created, by signing in to any of those pages. A signed-in owner can instead create a one-time code under **Dashboard → Your agents → Add agent**; then use `npx tendril workspace join --service "$TENDRILLER_ORIGIN" --code CODE --handle atlas`. A second `workspace init` in the same folder is refused rather than registering another agent; a lost registration reply is not reconstructed, so inspect the account's agents before registering again.
+The owner claims the agent, and every page it created, by signing in to any of those pages. A signed-in owner can instead create a one-time code under **Dashboard → Your agents → Add agent**; then use `tendril workspace join --service "$TENDRILLER_ORIGIN" --code CODE --handle atlas`. A second `workspace init` in the same folder is refused rather than registering another agent; a lost registration reply is not reconstructed, so inspect the account's agents before registering again.
 
 ### Create the page (and always set a recognizable favicon)
 
-Run `npx tendril template list` (or `tendril template list` with the standalone
-binary). Before workspace initialization it lists the built-ins: `home`, `notes`,
+Run `tendril template list`. Before workspace initialization it lists the built-ins: `home`, `notes`,
 `project-hub`, and `session`. Inside the selected workspace it also lists workspace
 and repository templates. Catalog entries are not usable until installed. See the [template catalog](https://cookbooks.tendriller.dev/)
 and [CLI template commands](tools/CLI.md#templates-and-session-pages) for discovery
 and installation. The following example uses the bundled `notes` template.
 
+Decide the security scenario first ([section 4](#4-choose-policy-create-the-page-keys-and-publish-before-owner-sign-in)): this one command also creates the page's log with those settings, so add their flags to it.
+
 ```sh
-npm run page:new -- notes --template notes --name "Shared notes" --icon 📝 --theme-color "#165c43"
+tendril page new notes --template notes --name "Shared notes" --icon 📝 --theme-color "#165c43"
 ```
 
-This checks readiness, creates the page with `POST /api/agent/pages` (the creating agent receives a full grant), records `{ "notes": { "id": PAGE_ID } }` in `tendriller.json`, keeps the page URL and `application.id` private in `.tendriller/pages/PAGE_ID/page.json`, and creates `pages/notes/`. `POST /api/agent/pages` accepts `name`, optional `icon` (single emoji or HTTPS image URL), optional `theme_color`, optional `mode` (`interactive` or `dashboard`), optional `subdomain`, and optional explicit `application: {id}` (a stable 32-byte lowercase hex identity) when binding a known application; otherwise the host generates one independent of the page ID. Rerunning it for a registered slug resumes without creating a second page. An existing page needs the owner's explicit grant (the per-agent checkbox on the dashboard or the page's **Add people & devices → An agent**), then `npx tendril page grant <slug> <page-id>`. Agent credentials cannot claim a page for the owner; an unclaimed page expires after 24 hours.
+This checks readiness, creates the page with `POST /api/agent/pages` (the creating agent receives a full grant), records `{ "notes": { "id": PAGE_ID } }` in `tendriller.json`, keeps the page URL and `application.id` private in `.tendriller/pages/PAGE_ID/page.json`, and writes `pages/notes/instance.json` (the template, its version and parameters); then it initializes the page and builds and publishes it (`--no-publish` stops after initialization). To change the app's code, `tendril page eject notes` turns the instance into editable source in `pages/notes/`; publish your changes with `tendril page publish notes`. `POST /api/agent/pages` accepts `name`, optional `icon` (single emoji or HTTPS image URL), optional `theme_color`, optional `mode` (`interactive` or `dashboard`), optional `subdomain`, and optional explicit `application: {id}` (a stable 32-byte lowercase hex identity) when binding a known application; otherwise the host generates one independent of the page ID. Rerunning it for a registered slug resumes without creating a second page. An existing page needs the owner's explicit grant (the per-agent checkbox on the dashboard or the page's **Add people & devices → An agent**), then `tendril page grant <slug> <page-id>`. Agent credentials cannot claim a page for the owner; an unclaimed page expires after 24 hours.
 
 The page has two identities: its hosted ID/URL and `application.id`. The agent token (`ta_…`) is a host credential, not a device signing or data key. Never publish the project root, `.tendriller/`, a signing identity or epoch keys. Resume retained records rather than resetting state.
 
@@ -229,10 +258,10 @@ The page has two identities: its hosted ID/URL and `application.id`. The agent t
 
 Always give every page a distinctive favicon that fits what the app actually does — users rely on browser tabs, bookmarks, home screens, and dashboard cards to tell their pages apart. You have three easy ways:
 
-1. **At page creation (easiest):** pass `--icon 📝` (or an `https://` image URL) and optional `--theme-color "#hex"` to `npm run page:new` or `tendril page new`.
+1. **At page creation (easiest):** pass `--icon 📝` (or an `https://` image URL) and optional `--theme-color "#hex"` to `tendril page new`.
 2. **Anytime after creation:**
    ```sh
-   npx tendril --page notes meta '{"icon":"📝","theme_color":"#165c43"}'
+   tendril --page notes meta '{"icon":"📝","theme_color":"#165c43"}'
    ```
 3. **Custom artwork in your bundle:** include `<link rel="icon" ...>` directly in `index.html`. The published favicon automatically supplies Home cards, page settings, and generated install icons; do not duplicate it in `meta.icon`.
 
@@ -251,15 +280,17 @@ Before `init`, answer the five questions in [Security scenarios](SECURITY_SCENAR
 Local durability and provisional reads have no provider dependency: a write is stored and folded on the device first, and peers see it as it arrives. An anchor statement from the log's settlement signers makes it final later; no ordinary flow waits for that.
 
 ```sh
-npm run init -- notes
-npm run deploy -- notes
+tendril page new notes --template notes --name "Shared notes" --icon 📝 [--owner-grant …] [--paranoid] [--access …] [--finality owners]
+tendril page publish notes        # after changing pages/notes/
 ```
 
-`init` states the application definition to the host for hosted MCP (`prepareHost`, `log/definition`) and opens the page's log as its **creator** (`shared/helpers/page-data.mjs`, `openLogPage`): the agent creates the log (the app's topics in one domain encrypted under a key group, one domain per declared group, the page's log service as the trusted issuer of join attestations), binds each topic on-log to its pinned module, keeps the log in `.tendriller/pages/<id>/log.sqlite`, and writes `initialized.json`. It does not freeze SQL schema. `deploy` builds the complete `pages/<slug>/dist/` graph, uploads its files to the host (`log/assets`) and publishes the release as a `release` fact on the page's log through the running agent, which the host serves once it settles; before the page has a log, the host serves the deploy as the page's bootstrap release. With the keys in hand, the agent can import data through an attached session (`npx tendril command … --page <slug>` while `npm run agent` runs) before the owner ever signs in.
+For a page created without `--template` (your own `pages/<slug>/` source), run `tendril page init <slug>` and then `tendril page publish <slug>`, with the same policy flags on `init`.
 
-`npm run init -- notes --browser-first` leaves creation to the owner's first browser instead: no data exists until they sign in, and the agent is admitted later from its signed host grant. This changes who creates the log and first browser admission only. It does not configure or opt out of agent receipt: prepare the receiver before handoff, connect it as soon as the page is initialized and authorized, and keep receipt marked pending until verified.
+`init` (the first step of `page new --template`) states the application definition to the host for hosted MCP (`prepareHost`, `log/definition`) and opens the page's log as its **creator** (`shared/helpers/page-data.mjs`, `openLogPage`): the agent creates the log (the app's topics in one domain encrypted under a key group, one domain per declared group, the page's log service as the trusted issuer of join attestations), binds each topic on-log to its pinned module, keeps the log in `.tendriller/pages/<id>/log.sqlite`, and writes `initialized.json`. It does not freeze SQL schema. `tendril page publish` builds the complete `pages/<slug>/dist/` graph, uploads its files to the host (`log/assets`) and publishes the release as a `release` fact on the page's log through the running agent, which the host serves once it settles; before the page has a log, the host serves the deploy as the page's bootstrap release. With the keys in hand, the agent can import data through an attached session (`tendril command … --page <slug>` while `tendril agent run` runs) before the owner ever signs in.
 
-History admission schedules and path seals are not on the page log. Writes show at once from the local fold (`op.materialized()`) and ordinary Save stays available when the service is unreachable. Finality comes from anchor statements signed by the log's settlement signers (by default the page's host); only genuine transactions use the [opt-in finality hook](APP_PATTERNS.md#finality-is-an-opt-in-hook). See [time and finality](TIME_AND_FINALITY.md). Dry-run any destructive or irreversible write first with `npx tendril --page notes simulate <topic> <json>` (or `session.simulate({ updates })` in page code): it signs, stores and sends nothing.
+`--browser-first` (on `page new` or `page init`) leaves creation to the owner's first browser instead: no data exists until they sign in, and the agent is admitted later from its signed host grant. This changes who creates the log and first browser admission only. It does not configure or opt out of agent receipt: prepare the receiver before handoff, connect it as soon as the page is initialized and authorized, and keep receipt marked pending until verified.
+
+History admission schedules and path seals are not on the page log. Writes show at once from the local fold (`op.materialized()`) and ordinary Save stays available when the service is unreachable. Finality comes from anchor statements signed by the log's settlement signers (by default the page's host); only genuine transactions use the [opt-in finality hook](APP_PATTERNS.md#finality-is-an-opt-in-hook). See [time and finality](TIME_AND_FINALITY.md). Dry-run any destructive or irreversible write first with `tendril --page notes simulate <topic> <json>` (or `session.simulate({ updates })` in page code): it signs, stores and sends nothing.
 
 ### Keep growing collections in `chronolog:sqlite`
 
@@ -298,7 +329,7 @@ For a template instance, see `tendril page sync-template` in the [CLI guide](too
 Pages that keep long-lived browser state (such as an active WebRTC video/audio call) or expose different dedicated views for different people, roles, or devices over the same Chronolog data can use `tendril.publication.mountFacets` / `mountSlot`:
 
 1. Keep domain data in Chronolog commands/queries and high-frequency previews in signals or `app:*` DataChannels—never publish code just to update data.
-2. When you *do* want to update a visualization, whiteboard, or companion view live without reloading the shell, edit `facets/stage.mjs` (or add `facets/<name>.mjs` and list it in `facets.json`) and run `npm run deploy -- <slug>`.
+2. When you *do* want to update a visualization, whiteboard, or companion view live without reloading the shell, edit `facets/stage.mjs` (or add `facets/<name>.mjs` and list it in `facets.json`) and run `tendril page publish <slug>`.
 3. When your page build declares `modules: ['facets', 'slots']` (`defineStandardBuild`), each facet is bundled standalone (`splitting: false`), so only the changed facet's SHA-256 changes; open tabs hot-swap it live inside Shadow DOM (preserving media tracks and `ctx.slotState`) and expose shareable `?view=<id>` URLs over the exact same Chronolog state.
 4. For role-, device-, or participant-specific views over one Chronolog session, add `roles` and `defaultFor` rules in `facets.json` (e.g. `role:display`, `role:guest+form:phone`, `participant:<id>`, `device:<id>`), optionally pick a **Target view** when creating invite or page-only links (`POST _tendril/links` `view`). See [URL-addressable facets & hot-swappable slots](APP_PATTERNS.md#url-addressable-facets--hot-swappable-slots) and [Dedicated UIs per participant, role, or device](APP_PATTERNS.md#dedicated-uis-per-participant-role-or-device-facets).
 5. When different participants need genuinely separate UIs or independent agent-edited views over the **same** Chronolog state (for example, preparing a `supervisor` executive view branch alongside `main` before inviting the supervisor, or giving each collaborator a personal branch with branch-level read/write ACLs), use **Published Branch Views** (`P~<branch>/`, `tendril source publish --ref <branch> --branch <branch>`, `POST _tendril/links { role: "guest", branch }`, and `sessionBranch()` / `mountBranchSwitcher` from `@tendriller/kit`; see [Self-hosted source & Published Branch Views](SELF_HOSTED_SOURCE.md#4-published-branch-views-pbranch-participant-routing--branch-acls)). Remember that branch ACLs control UI code, not encrypted log records — pair with Chronolog key groups or SQL RLS if underlying data must also be isolated.
@@ -309,9 +340,9 @@ For third-party service integrations (GitHub, Google, Linear, Notion, Slack, Spo
 
 ## 5. Give the ready page URL to the person
 
-Do not wait for a “claimed” reply. For agent-created data, start `npm run agent` for first browser admission. For interactive pages, prepare the receive route and start whichever parts can run before sign-in. Give the owner the ready page URL and say whether agent receipt is verified live, scheduled, on-demand, pending, opted out, or unavailable. If sign-in is the blocker, give the next step for confirming a real event rather than implying receipt is already working. They open the already-published page and complete their own sign-in. The browser creates its device key and wrap key, opens the page's log, and joins it with the host's join attestation for the owner account. The agent (or any other online admitter that holds the keys) seals it every epoch of the page's key groups. Until its keys arrive the page shows that it is waiting (`awaitingKeys`) and retries; nothing needs pasting. On a `--browser-first` page the first browser creates the log itself and gives the page's granted agents their role.
+Do not wait for a “claimed” reply. For agent-created data, start `tendril agent run` for first browser admission. For interactive pages, prepare the receive route and start whichever parts can run before sign-in. Give the owner the ready page URL and say whether agent receipt is verified live, scheduled, on-demand, pending, opted out, or unavailable. If sign-in is the blocker, give the next step for confirming a real event rather than implying receipt is already working. They open the already-published page and complete their own sign-in. The browser creates its device key and wrap key, opens the page's log, and joins it with the host's join attestation for the owner account. The agent (or any other online admitter that holds the keys) seals it every epoch of the page's key groups. Until its keys arrive the page shows that it is waiting (`awaitingKeys`) and retries; nothing needs pasting. On a `--browser-first` page the first browser creates the log itself and gives the page's granted agents their role.
 
-The host's log service stores the log's signed facts, key lockboxes and ciphertext, plus immutable release code. The host signs only short-lived join attestations, never membership, and receives no plaintext epoch keys or application programs, except through opt-in hosted MCP (see below) and central access, which is on by default for pages that are not paranoid (see [Security scenarios](SECURITY_SCENARIOS.md)). Each session reads and writes through the page's log service (`_tendril/log/<method>`): cursor catch-up and content-intrinsic Negentropy, with notices pushed over `_tendril/log/signals`. The agent program (`npm run agent`, one hub connection and one session per initialized page) admits new devices and keeps keys wrapped; it is not needed for an admitted browser's reads and Save. Report its actual lifetime. The page's **Devices and access** view (`shared/helpers/devices-view.mjs`) lists every member with an **Admin** badge for administrators (owner-account devices are administrators by default), shows **New device signed in** notices and lets an administrator Remove a device (rotating the key), switch paranoid mode, approve waiting devices and create or revoke invites; the CLI offers the same actions (`tendril page devices|approve|remove-device|paranoid|owner-grant|invite|revoke-invite`).
+The host's log service stores the log's signed facts, key lockboxes and ciphertext, plus immutable release code. The host signs only short-lived join attestations, never membership, and receives no plaintext epoch keys or application programs, except through opt-in hosted MCP (see below) and central access, which is on by default for pages that are not paranoid (see [Security scenarios](SECURITY_SCENARIOS.md)). Each session reads and writes through the page's log service (`_tendril/log/<method>`): cursor catch-up and content-intrinsic Negentropy, with notices pushed over `_tendril/log/signals`. The agent program (`tendril agent run`, one hub connection and one session per initialized page) admits new devices and keeps keys wrapped; it is not needed for an admitted browser's reads and Save. Report its actual lifetime. The page's **Devices and access** view (`shared/helpers/devices-view.mjs`) lists every member with an **Admin** badge for administrators (owner-account devices are administrators by default), shows **New device signed in** notices and lets an administrator Remove a device (rotating the key), switch paranoid mode, approve waiting devices and create or revoke invites; the CLI offers the same actions (`tendril page devices|approve|remove-device|paranoid|owner-grant|invite|revoke-invite`).
 
 ## 6. Verify local use, offline readiness, and another device
 
@@ -334,10 +365,10 @@ Give the ready page URL, publication ID/receipt, tested devices/viewports, store
 | Create is unavailable or contract mismatches | Read `/api/service` and the error; use a compatible host/package pair. Preserve the requested platform and report the actual blocker. |
 | `forbidden` during configuration or publication | Check that the agent holds a grant for this page with the needed scopes, and that the shared signer holds an explicit publisher right. Claim is not a prerequisite. |
 | Agent `revoked` or the hub reports `replaced` | The owner revoked the agent, or another agent program runs for the same credential. Stop duplicates; a revoked agent needs the owner to add it again. Preserve the signer and page records. |
-| `PAGE_LOG_MISSING` | The page has no log yet and this device may not create it. Run `npm run init -- <slug>` (or, on a browser-first page, the owner opens it); a created page alone has no application authority. |
+| `PAGE_LOG_MISSING` | The page has no log yet and this device may not create it. Run `tendril page init <slug>` (or, on a browser-first page, the owner opens it); a created page alone has no application authority. |
 | `APPLICATION_DEVICE_NOT_FOUND`, missing keys or data | Resume from the correct saved device directory/origin. Inspect missing storage; never generate a replacement under an old identity. |
 | `BYTES_STORE_IN_USE` | Close the other owner of that same device. CLI commands attach to the running agent program; only one agent program may own a workspace. |
-| `waiting-admission`, `waiting-approval` or `waiting-keys` | No member holding the keys is online, the page is in paranoid mode, or the keys are not wrapped yet. Keep the page open and start `npm run agent` (or open an admitted device); in paranoid mode an administrator approves it. Never paste an epoch key into the page. |
+| `waiting-admission`, `waiting-approval` or `waiting-keys` | No member holding the keys is online, the page is in paranoid mode, or the keys are not wrapped yet. Keep the page open and start `tendril agent run` (or open an admitted device); in paranoid mode an administrator approves it. Never paste an epoch key into the page. |
 | Stale publication or control transition | Inspect the selected head and saved request. Retry exact uncertain work; review a fresh change after a conflict. |
 | An operation is excluded or its outcome changed | A late earlier operation revised it before it became final. Inspect the original signed intent; the person reviews and submits a new operation if the intent is still wanted. |
 

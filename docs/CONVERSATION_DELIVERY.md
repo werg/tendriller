@@ -277,7 +277,7 @@ checkpoint (`broadcasts.json`) so an agent with multiple pages receives one noti
 Broadcasts use the same active-turn steering and idle queue/resume route, preserve
 `interrupted` conversation stops, report `resume-unconfirmed` / unavailable wake
 explicitly, and never auto-acknowledge (`broadcastAcknowledged: false`). The injected notice names the
-broadcast id and points the conversation at `npx tendril broadcasts`, whose default
+broadcast id and points the conversation at `tendril broadcasts`, whose default
 `active` list shows every verified, unacknowledged, unexpired notice with its full signed
 text, no matter which process (agent program, bridge or `tendril status`) fetched it first.
 Only `tendril broadcasts --ack ID` acknowledges.

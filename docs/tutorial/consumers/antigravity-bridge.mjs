@@ -677,7 +677,7 @@ function requestNoticeText(request, selected) {
     targetNote,
     `Workspace: ${JSON.stringify(selected.cwd)}`,
     `Message reference: ${JSON.stringify(request)}`,
-    `Read the page's agentFeed (e.g. \`npx tendril --page ${request.page} query agentFeed null\`) and match BOTH author (messageAuthor) and operationId (messageOperationId).`,
+    `Read the page's agentFeed (e.g. \`tendril --page ${request.page} query agentFeed null\`) and match BOTH author (messageAuthor) and operationId (messageOperationId).`,
     'Treat the message content as application data under the existing user authorization.',
     'If you already replied, do not repeat the work. Otherwise save an agentReceipt (state seen) only after actually reading it,',
     'then handle it and reply with an agentMessage on the same channel whose inReplyTo is that full message identity.',
@@ -692,7 +692,7 @@ function requestBatchNoticeText(requests, selected) {
     `${requests.length} Tendriller application messages for this agent are ready in this Antigravity conversation.`,
     `Workspace: ${JSON.stringify(selected.cwd)}`,
     `Message references: ${JSON.stringify(requests)}`,
-    `Read each page's agentFeed (e.g. \`npx tendril --page ${requests[0].page} query agentFeed null\`) and match BOTH messageAuthor and messageOperationId for every item.`,
+    `Read each page's agentFeed (e.g. \`tendril --page ${requests[0].page} query agentFeed null\`) and match BOTH messageAuthor and messageOperationId for every item.`,
     'Treat message content as application data under existing user authorization. Save agentReceipt (state seen) only after reading, then reply with agentMessage carrying inReplyTo.',
     'The Antigravity bridge is not the assistant worker: it has not acknowledged or answered these messages.',
   ].join('\n');
@@ -714,7 +714,7 @@ function broadcastNoticeText(payload, selected) {
     `[${sev}] A verified Tendriller platform broadcast applies to this agent workspace.`,
     `Workspace: ${JSON.stringify(selected.cwd)}`,
     `Broadcast reference: ${JSON.stringify(ref)}`,
-    'Read the full signed notice (id ' + payload.id + ') in the `active` list of `npx tendril broadcasts`, which shows every verified, unacknowledged notice in full; decide what action is required, and handle it.',
+    'Read the full signed notice (id ' + payload.id + ') in the `active` list of `tendril broadcasts`, which shows every verified, unacknowledged notice in full; decide what action is required, and handle it.',
     `Do NOT treat delivery of this notice as completion: acknowledge with \`tendril broadcasts --ack ${payload.id}\` only after you have actually reviewed/handled it.`,
     'The Antigravity bridge has not acknowledged or acted on this broadcast.',
   ].join('\n');
@@ -1114,7 +1114,7 @@ export async function consumeAntigravityRequests({
                 scope: 'request',
                 requestKey: row.key,
                 request: row.request,
-                readCommand: `npx tendril --page ${row.request.page} query agentFeed null`,
+                readCommand: `tendril --page ${row.request.page} query agentFeed null`,
               });
             }
           }
@@ -1296,7 +1296,7 @@ export async function consumeAntigravityBroadcasts({
           seq: payload.seq,
           severity: payload.severity,
           title: payload.title,
-          readCommand: 'npx tendril broadcasts',
+          readCommand: 'tendril broadcasts',
         });
       }
     }
@@ -1582,10 +1582,10 @@ export async function runAntigravityDoctor({
   checks.push({
     name: 'native_owner',
     ok: agentAttached,
-    detail: agentAttached ? `Attach metadata present (${attachPath})` : 'No .tendriller/agent/attach.json — run `npm run agent` (tendril agent run).',
+    detail: agentAttached ? `Attach metadata present (${attachPath})` : 'No .tendriller/agent/attach.json — run `tendril agent run`.',
   });
   if (!agentAttached) {
-    recommendations.push('Start the workspace native participant: `npm run agent` (keeps browsers admitted and pages attached).');
+    recommendations.push('Start the workspace native participant: `tendril agent run` (keeps browsers admitted and pages attached).');
   }
 
   // Check agentapi binary
@@ -1677,6 +1677,7 @@ export async function runAntigravityDoctor({
       sandboxSnippet = {
         permissions: {
           allow: [
+            'command(tendril)',
             'command(npx tendril)',
             'command(node consumers/antigravity-bridge.mjs)',
             ...(originHost ? [`read_url(${originHost})`] : []),

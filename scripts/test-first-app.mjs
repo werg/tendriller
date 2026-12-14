@@ -1,4 +1,5 @@
-// Exercise the downloaded first-app source as an independent public-package consumer.
+// Exercise the downloaded first-app source as an independent public-package consumer (the npm kit on Node 24+), or, with
+// --tendril-binary, the release's standalone tendril executable for this platform in an empty workspace folder.
 // The local host has synthetic account sessions; no OAuth provider or live service is used.
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
@@ -6,6 +7,7 @@ import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { cp, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 import { setGlobalDispatcher } from 'undici';
 import { chromium, expect } from '@playwright/test';
@@ -17,6 +19,7 @@ import { chooseSeparateAccess, createLocalDispatcher, localCertificatePin, start
   fixtureBrowserOptions, FIRST_APP_PAGE_SETTLEMENT, FIRST_APP_SETTLE_WAIT_MS } from './first-app-fixture.mjs';
 import { verifyFirstAppComposition } from './first-app-composition.mjs';
 import { FIRST_APP_PROFILES } from './release-composition.mjs';
+import { CLI_PLATFORMS } from '../contract/cli-install.mjs';
 import {prepareWorkspaceQualification,qualifyFirstAppWorkspace} from './first-app-workspace.mjs';
 import { CONTRACT_VERSION } from '../contract/index.mjs';
 
@@ -27,7 +30,7 @@ const { values } = parseArgs({ options: {
   'session-archive': { type: 'string' }, 'first-app-archive': { type: 'string' },
   profile: { type: 'string' }, 'ux-second-pass': { type: 'boolean' }, diagnostic: { type: 'boolean' },
   'native-workspace':{type:'boolean'},'native-only':{type:'boolean'},'feedback-qualification':{type:'boolean'},'network-lab-profile':{type:'string'},
-  report: { type: 'string' }, keep: { type: 'boolean' }, transport: { type: 'string', default: 'direct' },
+  report: { type: 'string' }, keep: { type: 'boolean' }, transport: { type: 'string', default: 'direct' }, 'tendril-binary': { type: 'boolean' },
 } });
 if (!values['session-archive'] && !values['first-app-archive']) throw Error('Use --first-app-archive FILE or explicit --session-archive FILE. Select --profile events|sql for the app to qualify.');
 if (values['session-archive'] && values['first-app-archive']) throw Error('Do not override the session in an immutable first-app kit');
@@ -43,6 +46,9 @@ const feedbackQualification=Boolean(values['feedback-qualification']),networkLab
 const nativeWorkspace=Boolean(values['native-workspace']||values['native-only']||feedbackQualification||networkLab);
 if(nativeWorkspace&&sqlBrowser)throw Error('Native workspace, feedback and network qualification use the events profile; the sql profile qualifies the browser journey');
 if(networkLab&&(process.env.TENDRILLER_NETWORK_LAB!=='1'||values.transport!=='direct'||!values['first-app-archive']))throw Error('Network lab requires an isolated container, real RTC and an immutable first-app kit');
+// The binary route: the release's own executable runs every CLI step; the kit only proves the release graph.
+const binaryRoute=Boolean(values['tendril-binary']);
+if(binaryRoute&&(nativeWorkspace||!values['first-app-archive']))throw Error('--tendril-binary qualifies the release executable on the browser journey: use it with --first-app-archive and without native workspace options');
 let sessionArchive = values['session-archive'] ? resolve(values['session-archive']) : undefined;
 const reportPath = resolve(values.report ?? join(root, `.results/${sqlBrowser ? 'first-app-sql-browser' : 'first-app'}.json`));
 // Removed however the run ends, unless --keep (a run killed outright is swept by the next one)
@@ -176,18 +182,20 @@ try {
   if (kit) {
     const { archive: firstAppArchive, composition, record } = kit;
     assert.equal(sha256(await readFile(firstAppArchive)), record.sha256, 'The first-app archive changed after preflight.');
-    await run('tar', ['-xzf', firstAppArchive, '-C', app]);
-    assert.deepEqual(await jsonFile(join(app, 'composition.json')), composition, 'Extracted first-app identity changed after preflight.');
+    // The binary route keeps the kit out of the workspace: the executable carries its own templates and packages.
+    const kitRoot = binaryRoute ? join(directory, 'kit') : app; if (binaryRoute) await mkdir(kitRoot);
+    await run('tar', ['-xzf', firstAppArchive, '-C', kitRoot]);
+    assert.deepEqual(await jsonFile(join(kitRoot, 'composition.json')), composition, 'Extracted first-app identity changed after preflight.');
     assert.equal(composition.components.find(item => item.role === 'starter')?.sha256, report.tutorial_sha256,
       'The isolated host must serve the starter bound by the release composition.');
     // Compare every extracted source file with the actual served archive, then
     // install the archives carried by the release kit, not checkout dependencies.
     for (const file of TUTORIAL_FILES) {
       const original = await execute('tar', ['-xOf', sourceArchive, file], { encoding: 'buffer', maxBuffer: 16 * 1024 * 1024 });
-      assert.equal(sha256(await readFile(join(app, file))), sha256(original.stdout), `First-app source changed: ${file}`);
+      assert.equal(sha256(await readFile(join(kitRoot, file))), sha256(original.stdout), `First-app source changed: ${file}`);
     }
     for (const item of composition.components.filter(item => profileSpec.packages.includes(item.role))) {
-      const path = join(app, 'packages', item.file);
+      const path = join(kitRoot, 'packages', item.file);
       assert.equal(sha256(await readFile(path)), item.sha256, `First-app package changed: ${item.role}`);
       if (item.role === profileSpec.session) { sessionArchive = path; archives[item.role] = path; }
       else {
@@ -198,20 +206,43 @@ try {
     assert.ok(sessionArchive, 'The first-app archive must carry its pinned session package.');
     report.composition = { id: composition.id, first_app_sha256: record.sha256 };
   } else await run('tar', ['-xzf', sourceArchive, '-C', app]);
-  await run('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund',
+  if (!binaryRoute) await run('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund',
     '--cache', npmCache, archives.sdk, archives.kit, archives.tools, sessionArchive]);
-  const sessionProof = await jsonFile(join(app, 'node_modules/@chronolog/peer-session/provenance.json'));
+  const sessionProof = binaryRoute ? JSON.parse(await run('tar', ['-xzOf', sessionArchive, 'package/provenance.json']))
+    : await jsonFile(join(app, 'node_modules/@chronolog/peer-session/provenance.json'));
   if (!values.diagnostic) assert.equal(sessionProof.dirty, false, 'Use a clean, explicitly selected public Chronolog archive.');
   report.chronolog = { source: sessionProof.source, dirty: sessionProof.dirty, sha256: sha256(await readFile(sessionArchive)) };
   report.profile = selectedProfile;
 
 
   const preload = await writeLocalNetworkPreload(join(directory, 'local-network.mjs'));
-  const slug=sqlBrowser?'stock':'notes',project=join(app,'pages',slug);
+  const slug=sqlBrowser?'stock':'notes',mainSlug=slug,project=join(app,'pages',slug);
   const node=async(args,options={})=>run(process.execPath,['--import',preload,...args],{cwd:app,...options});
   const cli=join(app,'node_modules/@tendriller/tools/bin/tendril.mjs');
-  const tendril=async(args,options)=>JSON.parse(await node([cli,...args],options));
-  const setup=async args=>JSON.parse(await node([join(app,'setup.mjs'),...args]));
+  let tendril=async(args,options)=>JSON.parse(await node([cli,...args],options));
+  let setup=async args=>JSON.parse(await node([join(app,'setup.mjs'),...args]));
+  if(binaryRoute){
+    // The release's executable for this platform, verified against the release manifest, with the same loopback preload.
+    const platform=`${process.platform}-${process.arch}`,record=kit.release.artifacts.find(item=>item.role===`sea-${platform}`);
+    assert.ok(record&&CLI_PLATFORMS[platform],`The release must carry the ${platform} executable`);
+    const asset=join(root,'dist',record.file);assert.equal(sha256(await readFile(asset)),record.sha256,'The executable asset must match the release manifest');
+    const bin=join(directory,'bin');await mkdir(bin);await run('tar',['-xzf',asset,'-C',bin,CLI_PLATFORMS[platform]]);
+    const executable=join(bin,CLI_PLATFORMS[platform]);
+    const env={...process.env,NODE_OPTIONS:`--import=${pathToFileURL(preload).href}`,TENDRIL_SEA_CACHE_DIR:join(directory,'sea-cache'),TENDRIL_WORKSPACE:'',TENDRIL_SERVER:''};
+    tendril=async(args,options={})=>JSON.parse(await run(executable,args,{env,timeout:600_000,...options}));
+    // setup.mjs's new/init/deploy, as the binary does them: `page new --no-publish` creates and initializes, `page publish` deploys.
+    const creators=new Map();
+    setup=async([action,slug,...args])=>{
+      if(action==='new'){const made=await tendril(['page','new',slug,...args,'--no-publish',...(slug===mainSlug?['--browser-first']:[])]);if(!made.resumed)creators.set(slug,made.creator);return made;}
+      if(action==='init'){assert.ok(creators.has(slug),`page new initialized ${slug}`);return{slug,creator:creators.get(slug)};}
+      if(action==='deploy')return tendril(['page','publish',slug]);
+      throw Error(`No binary step for setup ${action}`);
+    };
+    report.cli={route:'binary',platform,file:record.file,sha256:record.sha256};
+  } else report.cli={route:'npm',node:process.versions.node};
+  const cliVersion=await tendril(['--version']);
+  assert.equal(cliVersion.tendril,version,'The CLI reports the release version');assert.equal(cliVersion.contract,CONTRACT_VERSION);
+  passed(`tendril --version from the ${binaryRoute?'release executable':'npm kit on Node '+process.versions.node}`);
   passed('domain-served workspace templates/shared helpers and independently installed exact public packages');
   checkpoint('register one workspace agent, grant pages, prepare and publish before browser roots or native agent');
   const enrolled=await tendril(['workspace','init','--service',SERVICE,'--owner','owner@example.test','--handle','first-app']);

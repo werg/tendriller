@@ -1,6 +1,6 @@
 // Node-only workspace state. This module is never bundled into a page.
 // The kit folder is the workspace: tendriller.json, pages/<slug>/ and the private
-// .tendriller/ created by `npx tendril workspace init`.
+// .tendriller/ created by `tendril workspace init`.
 import { readdir } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -20,7 +20,7 @@ export const workspaceRoot = resolveWorkspaceRoot();
 export const SLUG = /^[a-z0-9][a-z0-9-]{0,47}$/u;
 
 export function requireSlug(slug) {
-  if (typeof slug !== 'string' || !SLUG.test(slug)) throw Object.assign(Error('Name the page with a slug of lowercase letters, digits and dashes, e.g. npm run init -- notes'), { code: 'page_slug_required' });
+  if (typeof slug !== 'string' || !SLUG.test(slug)) throw Object.assign(Error('Name the page with a slug of lowercase letters, digits and dashes, e.g. tendril page init notes'), { code: 'page_slug_required' });
   return slug;
 }
 /** The slug of the page folder that contains `moduleUrl` (pages/<slug>/...). */

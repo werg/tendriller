@@ -5,8 +5,16 @@ import { serviceIdentity } from './service-identity';
 import { serviceReadiness } from './service-state';
 
 export { ASSISTANT_GUIDES as assistantGuides } from '../../contract/onboarding.mjs';
-import { ASSISTANT_GUIDES as assistantGuides } from '../../contract/onboarding.mjs';
+import { ASSISTANT_GUIDES as assistantGuides, cliInstallCommands } from '../../contract/onboarding.mjs';
 export type AssistantGuideTopic = keyof typeof assistantGuides;
+
+// The CLI install commands for this service, ahead of a start or build guide that does not already carry them.
+function installNotice(origin: string, guide: string): string {
+  const commands = cliInstallCommands(origin);
+  if (guide.includes(commands.macos)) return '';
+  return `Install the tendril CLI from this service first (one verified command, no Node or npm needed; \`tendril upgrade\` updates it later):\n` +
+    `  macOS and Linux: ${commands.macos}\n  Windows (x64): ${commands.windows}\n\n`;
+}
 
 export async function assistantGuide(env: Env, origin: string, topic: unknown = 'start') {
   if (typeof topic !== 'string' || !Object.hasOwn(assistantGuides, topic))
@@ -23,9 +31,11 @@ export async function assistantGuide(env: Env, origin: string, topic: unknown = 
   const notice = !discovery.readiness.creation.available && ['start', 'build'].includes(topic)
     ? `New application setup is blocked: ${discovery.readiness.creation.message}\n${discovery.readiness.creation.nextAction}\nExisting applications remain governed by their current permissions and write availability.\n\n`
     : '';
-  const text = notice + (await response.text()).replaceAll('https://tendriller.dev', origin)
+  const body = (await response.text()).replaceAll('https://tendriller.dev', origin)
     .replace(/(\[[^\]\n]*\]\()([^\s)]+)(\))/g,
       (_match, before, target, after) => `${before}${new URL(target, url).href}${after}`);
+  const install = !notice && ['start', 'build'].includes(topic) ? installNotice(origin, body) : '';
+  const text = notice + install + body;
   return { topic, ...discovery, url, text, onboarding: onboardingDescriptor(origin) };
 }
 
