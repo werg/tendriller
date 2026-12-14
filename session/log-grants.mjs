@@ -4,7 +4,7 @@
 // `org:<group>`, `@signed-in`, `@anyone`). Pure reads over the registers; writes go through the
 // session's `grant` / `revokeGrant`.
 
-import { ANYONE, PAGE, SIGNED_IN, accountSubject } from '@chronolog/peer-session';
+import { ANYONE, PAGE, SIGNED_IN, accountSubject, deviceSubjectOf } from '@chronolog/peer-session';
 
 export { ANYONE, PAGE, SIGNED_IN, accountSubject };
 
@@ -78,13 +78,25 @@ export function guestWritesOf(regs) {
 }
 
 /**
- * Replace the page's grants of `subject` on `target` with `role` (null: none): grant first, then
- * revoke what else it held there, so the subject is never left between two roles with nothing.
+ * Submit authority assertions as one fact. A refusal throws its code; under a quorum
+ * (`AUTHORITY_QUORUM_REQUIRED`) the error carries the assertions, so `governed` proposes them whole.
+ */
+export async function submitAssertions(app, assertions) {
+  if (assertions.length === 0) return;
+  const res = await app.session.submitAuthority(assertions);
+  if (!res.ok) throw Object.assign(Error(`${res.code}: ${res.reason ?? ''}`), { code: res.code, ...(res.code === 'AUTHORITY_QUORUM_REQUIRED' ? { assertions } : {}) });
+}
+
+/**
+ * Replace the page's grants of `subject` on `target` with `role` (null: none), in one fact: the
+ * grant first, then revoking what else it held there, so the subject is never left with nothing.
  */
 export async function setGrant(app, subject, role, target = PAGE) {
   const held = grantsTo(registersOf(app), subject, target);
-  if (role !== null && !held.includes(role)) await app.grant({ subject, role, target });
-  for (const r of held) if (r !== role) await app.revokeGrant({ subject, role: r, target });
+  await submitAssertions(app, [
+    ...(role !== null && !held.includes(role) ? [{ relation: 'grant', subject, role, target }] : []),
+    ...held.filter(r => r !== role).map(r => ({ relation: 'revoke_grant', subject, role: r, target })),
+  ]);
 }
 
 /**
@@ -132,9 +144,15 @@ const inOwners = (regs, accountId) => [...(regs?.groupMembers?.values() ?? [])].
 
 /** Put the owner's account in `grp:owners`, which then holds the owner grant (`owner` unless set otherwise). */
 export async function addOwnerAccount(app, accountId) {
-  const regs = registersOf(app);
-  if (!inOwners(regs, accountId)) await app.addGroupMember(OWNERS_GROUP, accountSubject(accountId));
-  if (grantsTo(registersOf(app), OWNERS_GROUP).length === 0) await app.grant({ subject: OWNERS_GROUP, role: 'owner', target: PAGE });
+  await submitAssertions(app, ownerAccountAssertions(registersOf(app), accountId));
+}
+
+/** What makes `accountId` an owner account: membership of `grp:owners`, and the group's grant if it has none. */
+function ownerAccountAssertions(regs, accountId, role = 'owner') {
+  return [
+    ...(inOwners(regs, accountId) ? [] : [{ relation: 'group_member', group: OWNERS_GROUP, member: accountSubject(accountId) }]),
+    ...(grantsTo(regs, OWNERS_GROUP).length === 0 ? [{ relation: 'grant', subject: OWNERS_GROUP, role, target: PAGE }] : []),
+  ];
 }
 
 /**
@@ -149,10 +167,16 @@ export async function setOwnerGrant(app, role) {
     if (app.publicKeyHex !== app.genesis.creatorPublicKeyHex) {
       throw Object.assign(Error("Change the owner grant from the device that created this page: its account's owner grant is that device's."), { code: 'ADMISSION_GRANT_CREATOR' });
     }
-    await app.grant({ subject: app.publicKeyHex, role: 'owner', target: PAGE });
-    await addOwnerAccount(app, creatorAccount);
-    await setGrant(app, OWNERS_GROUP, role);
-    await app.revokeGrant({ subject: accountSubject(creatorAccount), role: 'owner', target: PAGE });
+    // One fact: the creator device keeps owning, its account joins the owner accounts at `role`
+    const regs = registersOf(app);
+    const device = deviceSubjectOf(app.publicKeyHex);
+    await submitAssertions(app, [
+      ...(grantsTo(regs, device).includes('owner') ? [] : [{ relation: 'grant', subject: device, role: 'owner', target: PAGE }]),
+      ...ownerAccountAssertions(regs, creatorAccount, role),
+      ...(grantsTo(regs, OWNERS_GROUP).length > 0 && !grantsTo(regs, OWNERS_GROUP).includes(role) ? [{ relation: 'grant', subject: OWNERS_GROUP, role, target: PAGE }] : []),
+      ...grantsTo(regs, OWNERS_GROUP).filter(r => r !== role).map(r => ({ relation: 'revoke_grant', subject: OWNERS_GROUP, role: r, target: PAGE })),
+      { relation: 'revoke_grant', subject: accountSubject(creatorAccount), role: 'owner', target: PAGE },
+    ]);
     return;
   }
   if (grantsTo(registersOf(app), OWNERS_GROUP).length === 0 && role === 'owner') return;

@@ -5,6 +5,7 @@
 // (server/src/page-names.ts) are kept in memory here.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { accountSubject } from '../../session/log-grants.mjs';
 import { LogService, MemoryBytesStore, createLogIdentity, createBuiltinRuntime, createLogServiceHandler } from '@chronolog/peer-session/log-service';
 import { openLogPage } from '../../session/log-page.mjs';
 import { admissionExtensions, pageOwnerExtensions } from '../../session/log-admission.mjs';
@@ -192,7 +193,7 @@ test('a guest whose account an administrator makes a writer joins while the page
   const guest = await host.open('acct:guest');
   assert.equal(guest.app.isMember(), false);
   await (await guest.app.write('book', 'sign', { text: 'as a guest' })).finalized();
-  const res = await owner.app.session.submitAuthority([{ relation: 'account_role', accountId: 'acct:guest', role: 'writer' }]);
+  const res = await owner.app.session.submitAuthority([{ relation: 'grant', subject: accountSubject('acct:guest'), role: 'writer', target: 'page' }]);
   assert.equal(res.ok, true);
   const deadline = Date.now() + 30_000;
   while (!guest.app.isMember() && Date.now() < deadline) {

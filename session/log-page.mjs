@@ -295,7 +295,6 @@ export async function syncOwnerRole(app, owner) {
   const before = JSON.stringify([...(registersOf(app)?.grants?.keys() ?? []), ...(registersOf(app)?.groupMembers.keys() ?? [])]);
   // The owner account holds the owner grant as a member of `grp:owners`
   await addOwnerAccount(app, owner);
-  await giveAwayAgentCreation(app, owner);
   return JSON.stringify([...(registersOf(app)?.grants?.keys() ?? []), ...(registersOf(app)?.groupMembers.keys() ?? [])]) !== before;
 }
 
@@ -303,10 +302,12 @@ export async function syncOwnerRole(app, owner) {
  * An agent (or hosted connection) that created the page for its owner owns the log until the
  * owner claims it. Once the owner's account holds the owner grant, the creator device gives up its
  * own (only it may): its account keeps `admin` until the owner's devices give it the role its host
- * grant names (`syncAgentRoles`). Owning, it would govern, and so read every key group, those
+ * grant names (`syncAgentRoles`). It does so after linking the page to Home: following Home's list
+ * is governance (`setDelegation`), which only an owner sets. Owning, it would govern, and so read every key group, those
  * declared `agents: false` too.
  */
-async function giveAwayAgentCreation(app, owner) {
+export async function giveAwayAgentCreation(app, owner) {
+  if (typeof owner !== 'string' || !owner) return;
   const creator = app.genesis.creatorAccountId;
   if (!creator || owner === creator || app.publicKeyHex !== app.genesis.creatorPublicKeyHex) return;
   if (!AGENT_ACCOUNT.test(creator) && !HOSTED_ACCOUNT.test(creator)) return;
@@ -812,6 +813,7 @@ export async function openLogPage({
       if (info.owner) await step('owner-role', () => syncOwnerRole(app, info.owner));
       await step('home-link', () => linkHome(info));
       await step('home-follow', followHome);
+      if (info.owner) await step('owner-handover', () => giveAwayAgentCreation(app, info.owner));
       // Central access: admit the host's keyring the owner is offered (or remove a withdrawn one)
       await step('central-access', () => syncCentralAccess(app, info.centralAccess));
       await step('invite-keyrings', () => retireInviteKeyrings(app));
@@ -846,6 +848,7 @@ export async function openLogPage({
       if (now.owner) await syncOwnerRole(app, now.owner);
       await linkHome(now).catch(() => null);
       await followHome().catch(() => null);
+      if (now.owner) await giveAwayAgentCreation(app, now.owner);
       await syncCentralAccess(app, now.centralAccess).catch(() => null);
       await retireInviteKeyrings(app).catch(() => {});
     };
