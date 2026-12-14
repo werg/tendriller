@@ -12,6 +12,7 @@ import { admissionExtensions, groupExtensions } from '../../session/log-admissio
 import { keyFingerprint, normalizeSelector } from '../../session/log-groups.mjs';
 import { retireInviteKeyrings } from '../../session/log-invite-keyring.mjs';
 import { BASE, imports, openLogPage, pageHost, topics, handKeys } from './helpers/log-page-host.mjs';
+import { pageLogHost } from './page-log-fixture.mjs';
 
 test('the owner creates the page log, a second device of the account joins, a visitor cannot', { timeout: 120_000 }, async () => {
   const host = pageHost();
@@ -489,6 +490,41 @@ test('binding the same sources again writes nothing: the comparison ignores the 
   assert.equal(await bindPageTopics(again.app, { cas: again.app.cas, imports: changed, topics }), 1);
   assert.deepEqual(later.map(a => a.relation), ['bind']);
   await again.app.close();
+});
+
+// A device the host pushes to does not poll. Facts settle when the host's anchor statements seal
+// them, and the closing statement comes a window after the last write with nothing else written:
+// the host announces it as it announces facts (a `$log` notice), so another device's write settles
+// on this device without a sync it asks for, and an idle page then makes no request.
+test('another device\'s write settles on a pushed device with nothing else written, then both devices make no request', { timeout: 60_000 }, async () => {
+  const host = pageLogHost();
+  const requests = [];
+  try {
+    // A sync interval, as a page has: a device then keeps the host's change stream open, and polls
+    // only while it is not pushed to
+    const writer = await host.open({ imports, topics, requests, syncIntervalMs: 1_000 });
+    const reader = await host.open({ account: 'acct:guest', imports, topics, requests, syncIntervalMs: 1_000 });
+    await host.syncAll();
+    const domain = reader.app.genesis.domains.find(d => d.isDefaultDomain).domain;
+    const finalBefore = reader.app.finality(domain).finalCount;
+    await (await writer.app.write('notes', 'add', { command: 'add', arguments: { text: 'later' } })).materialized();
+    // The write reaches the reader by its notice, unsettled: the window behind it is still open
+    const holds = () => reader.app.topic('notes')?.some(n => n.text === 'later');
+    for (const until = Date.now() + 10_000; Date.now() < until && !holds();) await new Promise(r => setTimeout(r, 50));
+    assert.ok(holds(), 'the reader holds the write it was told of');
+    assert.equal(reader.app.finality(domain).finalCount, finalBefore);
+    // Nobody asks for a sync and nobody writes: the closing statement's notice settles the write
+    const settled = () => reader.app.finality(domain).finalCount === finalBefore + 1;
+    for (const until = Date.now() + 15_000; Date.now() < until && !settled();) await new Promise(r => setTimeout(r, 50));
+    assert.ok(settled(), `the reader's ${domain} is final through the write`);
+    // Settled, both devices go idle: no request to the host, from the writer or the reader
+    await new Promise(r => setTimeout(r, 3_000));
+    const quiet = requests.length;
+    await new Promise(r => setTimeout(r, 4_000));
+    assert.deepEqual(requests.slice(quiet), []);
+  } finally {
+    await host.close();
+  }
 });
 
 // Readers start from checkpoints (docs/VERIFIED_CHECKPOINTS.md): never let opening a page go back to

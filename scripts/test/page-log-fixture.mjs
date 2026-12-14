@@ -116,12 +116,14 @@ export function pageLogHost({ owner = 'acct:owner' } = {}) {
      * the log with `imports`, `topics` and `groups`, private unless `privateLog: false`. A device
      * syncs when told to (`syncAll`, `app.sync()`), or every `syncIntervalMs`.
      */
-    async open({ account = owner, imports = {}, topics = {}, groups, definition, privateLog = true, store = new MemoryBytesStore(), syncIntervalMs = 0, peers, fetchIce, gate } = {}) {
+    async open({ account = owner, imports = {}, topics = {}, groups, definition, privateLog = true, store = new MemoryBytesStore(), syncIntervalMs = 0, peers, fetchIce, gate, requests } = {}) {
       // `gate.paused` refuses this device's fact pulls from the service (as Chronolog's mesh tests
-      // do), so whatever it gets meanwhile came over its links
-      const gated = gate ? async (input, init) => {
+      // do), so whatever it gets meanwhile came over its links; `requests` collects each log
+      // service call this device makes (`<account> <method>`)
+      const gated = gate || requests ? async (input, init) => {
         const method = new URL(input instanceof URL ? input.href : typeof input === 'string' ? input : input.url).pathname.split('/').at(-1);
-        if (gate.paused && FACT_PULLS.has(method)) { gate.refused = (gate.refused ?? 0) + 1; return new Response(JSON.stringify({ error: 'PULL_PAUSED' }), { status: 503 }); }
+        requests?.push(`${account} ${method}`);
+        if (gate?.paused && FACT_PULLS.has(method)) { gate.refused = (gate.refused ?? 0) + 1; return new Response(JSON.stringify({ error: 'PULL_PAUSED' }), { status: 503 }); }
         return fetch(input, init);
       } : fetch;
       const page = await openLogPage({
