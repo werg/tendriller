@@ -338,6 +338,60 @@ export function watchAccountRoles(app, refreshRoles, { delayMs = 2_000, onError 
 }
 
 /**
+ * Keep this device's settled view current on a log the host's notary settles by watermark. A fact
+ * settles once the notary signs a watermark past the time it received the fact, one lag after it.
+ * The host announces new facts to a device that it pushes to, but no signal comes when the
+ * watermark passes them, and a device that is pushed to does not poll. So the device's settled
+ * history (`history`, an attached `watch --events`) and its view of others' writes stayed behind
+ * until the next write anywhere on the log. Here the device pulls once, one lag after the latest
+ * fact it holds that is not settled yet. It backs off while the watermark stays behind (offline,
+ * or another clock). Nothing waits on this: it only brings the settled view up to date.
+ * Returns a stop function.
+ */
+export function followNotaryFinality(app, { marginMs = 250, maxDelayMs = 60_000 } = {}) {
+  const lag = app.genesis?.watermarkLagMs;
+  if (!(lag > 0) || typeof app.session?.watermarkOf !== 'function') return () => {};
+  const domains = ['authority', ...app.genesis.domains.map(d => d.domain)];
+  const now = () => (typeof app.session.serviceNowMs === 'function' ? app.session.serviceNowMs() : Date.now());
+  let timer = null, dueAt = Infinity, misses = 0, stopped = false, pulling = false;
+  const behind = () => {
+    let due = Infinity;
+    for (const domain of domains) {
+      const mark = app.session.watermarkOf(domain);
+      if (mark && mark.lastReceivedAtMs > mark.throughMs) due = Math.min(due, mark.lastReceivedAtMs + lag + marginMs);
+    }
+    return due;
+  };
+  const stop = () => { stopped = true; clearTimeout(timer); timer = null; stopChange(); stopStatus(); };
+  const check = () => {
+    if (stopped || pulling) return;
+    if (app.status?.phase === 'closed') { stop(); return; }
+    const due = behind();
+    if (due === Infinity) { misses = 0; return; }
+    if (due >= dueAt) return;
+    clearTimeout(timer);
+    dueAt = due;
+    // A pull that left the watermark behind waits longer each time
+    const delay = Math.max(due - now(), misses === 0 ? 0 : Math.min(maxDelayMs, marginMs * 2 ** misses));
+    timer = setTimeout(() => {
+      const fired = dueAt;
+      timer = null; dueAt = Infinity; pulling = true;
+      void app.sync().catch(() => {}).finally(() => {
+        pulling = false;
+        // A miss leaves a fact due by then unsettled; a fact received since is due later
+        misses = behind() <= fired ? misses + 1 : 0;
+        check();
+      });
+    }, delay);
+    timer.unref?.();
+  };
+  const stopChange = app.onChange(check);
+  const stopStatus = app.onStatus(check);
+  check();
+  return stop;
+}
+
+/**
  * Open the page's application session.
  *
  * - `base`: the page's own URL (its `_tendril/` routes are relative to it).
@@ -536,6 +590,8 @@ export async function openLogPage({
         : { checkpoints: { minIntervalMs: 5 * 60_000 } }),
     ...(syncIntervalMs !== undefined ? { syncIntervalMs } : {}),
   });
+  // Facts others wrote settle once the notary's watermark passes them, and nothing announces that
+  followNotaryFinality(app);
   try {
     if (created) {
       const kept = await store.get(`${PAGE_GROUP_KEY}/${genesis.logId}`);
