@@ -160,7 +160,8 @@ async function world(directory) {
           interrupted: [...app.session.interruptedFolds.keys()],
           online:app.session.online, error:app.status.syncError ?? null, writer:app.status.canAuthor,
         }),`));
-      const marker = 'session = attachment.session;';
+      // The page's session (guarded while the History bar shows the past) is what the fixtures use
+      const marker = 'session = timeTravel.guard(attachment.session);';
       const source = await readFile(page, 'utf8');
       assert.ok(source.includes(marker));
       let fixture = source.replace(marker,marker + `
@@ -181,6 +182,15 @@ async function world(directory) {
         window.fixtureFile=async path=>{const view=await session.readView();try{return await view.query('vfs',{query:'readRange',arguments:{path,encoding:'utf8'}})}finally{view.release?.()}};
         window.fixtureAdmit = principalHex => session.admitMember({principalHex,role:'writer'});
         window.fixtureReader = () => session.isReader();
+        // The fact ids the page log's history lists for these topics (what a moment link may name)
+        window.fixtureFacts = async topics => {
+          const ids = [];
+          for (let cursor, page; !page || page.more; cursor = page.next) {
+            page = await session.history({ topics, limit: 200, ...(cursor ? { cursor } : {}) });
+            for (const command of page.commands ?? []) if (!command.withdrawn) ids.push(command.factId);
+          }
+          return ids;
+        };
         window.fixtureWriter = () => session.can('write');
         window.fixtureLazy = refs => session.extensions.call('lazy.counters',[refs]);
         window.fixtureProcRoots = () => Object.values(snapshot.procs ?? {}).map(p => ({pid:p.pid,checkpointRoot:p.checkpointRoot ?? null}));

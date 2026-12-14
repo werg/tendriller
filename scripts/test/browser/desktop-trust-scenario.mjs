@@ -3,8 +3,8 @@
 // · not checked" (his browser trusted her signed step). Bob opens "Who ran what", picks the result
 // and presses Verify: his browser runs the step again, reports what it fetched, and the badge
 // becomes "checked in your browser". Bob then asks the File Explorer where the file came from: it
-// names Ada's command, links that moment (UX1's deep link `#/?t=<fact id>…`) and lists the file's
-// history. "What my browser did" counts at least one checked step.
+// names Ada's command, links that moment (UX1's deep link `#/?t=<fact id>…`, a fact Bob's history
+// lists) and lists the file's history. "What my browser did" counts at least one checked step.
 // Wired into desktop-wm-e2e.test.mjs as checkTrust(owner, visitor, {launch}).
 import assert from 'node:assert/strict';
 import { expect } from '@playwright/test';
@@ -45,6 +45,10 @@ export async function checkTrust(a, b, { launch }) {
   await expect(where.locator('[data-trust]')).toHaveText(/ · checked in your browser$/);
   const moment = await where.locator('[data-action="trust-jump"]').getAttribute('href');
   assert.match(moment, /[?&]t=[0-9a-f]{64}/u, 'the moment link names the fact that ran the command');
+  // ... a fact Bob's own history lists, never the write's id (which no moment names)
+  const at = /[?&]t=([0-9a-f]{64})/u.exec(moment)[1];
+  await expect.poll(() => b.evaluate(() => window.fixtureFacts(['os/desktop'])), { timeout: 30_000 })
+    .toContain(at);
   // What the command read: the redirect looked up trust.txt before it existed, so it is listed as not there
   await where.locator('[data-action="trust-reads"]').click();
   await expect(where.locator('.trust-progress').last()).toHaveText(/^It read \d+ paths? from the drive and looked for [1-9]\d* that (?:was|were) not there\.$/, { timeout: 30_000 });
