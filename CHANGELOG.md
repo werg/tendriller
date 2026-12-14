@@ -14,7 +14,8 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
   arrived over their direct link, and Chronolog takes link-carried facts without a sync, while a
   device with links puts off its next sync for up to ten minutes. Until then the page saw the old
   status (`canAuthor` false), and an admin did not seal the page keys for a member admitted the
-  same way. A page session now syncs as soon as a link brings it authority facts.
+  same way. Chronolog now applies authority facts from a link at once: it refreshes the status and
+  hands linked members their keys over the link, without a request to the service.
 - **Fix: the Devices sheet no longer stays open by itself once a device holds the page keys.** A
   device that needs Home to open the page brings Devices & access forward; it now puts it away again
   when the keys arrive. Turning central access off made this happen on the next reopen: the device

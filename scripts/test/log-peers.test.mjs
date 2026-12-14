@@ -63,13 +63,14 @@ test('two members link by themselves and carry a fact over the link while the se
   gate.paused = false;
 });
 
-test('a role another member gives over a link reaches this device\'s status at once, with no sync of its own due', { timeout: 120_000 }, async t => {
+test('a role another member gives over a link reaches this device\'s status at once, with no service request', { timeout: 120_000 }, async t => {
   const host = pageLogHost();
   t.after(() => host.close());
   const owner = await host.open({ ...PAGE, peers: PEERS, syncIntervalMs: 500 });
   // The agent's device syncs on nothing but what it hears: no timer
   const gate = { paused: false };
-  const agent = await host.open({ ...PAGE, account: 'agent:scribe', peers: PEERS, gate });
+  const requests = [];
+  const agent = await host.open({ ...PAGE, account: 'agent:scribe', peers: PEERS, gate, requests });
   await host.syncAll();
   await until(() => owner.app.isReader(agent.app.publicKeyHex) && agent.app.isReader(owner.app.publicKeyHex), 'both members');
   await until(() => owner.app.peers.list().some(info => info.peer === agent.app.publicKeyHex) && agent.app.peers.list().some(info => info.peer === owner.app.publicKeyHex), 'the members link', 60_000);
@@ -80,12 +81,15 @@ test('a role another member gives over a link reaches this device\'s status at o
 
   // The owner makes the agent's account a reader; the fact reaches the agent over its link alone
   gate.paused = true;
+  const asked = requests.length;
   const res = await owner.app.session.submitAuthority([{ relation: 'account_role', accountId: 'agent:scribe', role: 'reader' }]);
   assert.equal(res.ok, true);
   await until(() => agent.app.session.authority?.latest().registers.accountRoles.get('agent:scribe') === 'reader', 'the role reaches the agent over the link', 30_000);
   // Its status says so within moments, not at a sync ten minutes on
   await until(() => heard.includes(false), 'the agent\'s status drops canAuthor', 10_000);
   assert.equal(agent.app.status.canAuthor, false);
+  // Chronolog takes the change locally: the agent asked the service for nothing (no sync per fact)
+  assert.deepEqual(requests.slice(asked), []);
   gate.paused = false;
 });
 
