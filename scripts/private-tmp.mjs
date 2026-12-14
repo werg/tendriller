@@ -26,7 +26,8 @@ async function main(argv) {
   // (removed when this process ends; directories of earlier runs that were killed outright go first)
   const dir = ownedTempDir(RUN_PREFIX);
   const cache = process.env.PLAYWRIGHT_TRANSFORM_CACHE_DIR ? null : ownedTempDir(CACHE_PREFIX);
-  const env = { ...process.env, TMPDIR: dir, TMP: dir, TEMP: dir, ...(cache ? { PLAYWRIGHT_TRANSFORM_CACHE_DIR: cache } : {}) };
+  // Tools such as vite turn on Node's compile cache, which lands in TMPDIR and outlives the command.
+  const env = { ...process.env, TMPDIR: dir, TMP: dir, TEMP: dir, NODE_DISABLE_COMPILE_CACHE: '1', ...(cache ? { PLAYWRIGHT_TRANSFORM_CACHE_DIR: cache } : {}) };
   const child = spawn(argv[0], argv.slice(1), { stdio: 'inherit', env });
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, () => child.kill(signal));
   const code = await new Promise(resolve => {

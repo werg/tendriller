@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { awake, pageCost, reachesObject } from '../bench/cost-model.mjs';
@@ -108,8 +108,9 @@ test('desktop budgets fail on a failed step or more host requests, and gate time
   assert.equal(checkDesktop(result(0, false, 9000), budgets, { enforceTimes: true }).filter(row => !row.ok && row.enforced).length, 1);
 });
 
-test('the finality guard fails an unlisted finalized() call and counts listed debt', () => {
+test('the finality guard fails an unlisted finalized() call and counts listed debt', t => {
   const root = mkdtempSync(join(tmpdir(), 'finality-guard-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(join(root, 'session/test'), { recursive: true });
   writeFileSync(join(root, 'session/a.mjs'), 'export async function f(op) {\n  // await op.finalized() in a comment\n  return op.finalized();\n}\nexport const g = op => op.finalized();\nexport const h = op => op.finalized();\n');
   writeFileSync(join(root, 'session/test/a.test.mjs'), 'await op.finalized();\n');
