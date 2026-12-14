@@ -14,7 +14,7 @@ export const simulations = [
     source: 'doom-source',
     parts: 5,
     licenses: 'freedoom-licenses',
-    seats: 2,
+    seats: 4,
     hz: 35,
     delay: 2,
     segment: 35,
@@ -49,7 +49,7 @@ export const simulations = [
   },
   {
     id: 'life',
-    title: 'Life · Together',
+    title: 'Game of Life',
     runtime: 'fixed',
     engine: 'life-engine',
     parts: 0,
