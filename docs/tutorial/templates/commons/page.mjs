@@ -6,6 +6,8 @@ const loadBuildTools = () => Promise.all([import('@tendriller/core/os-bridge'), 
 import { createLiveView } from '@chronolog/peer-session/browser';
 import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
 import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
+import { whileShown } from '@tendriller/kit/helpers/demand';
+import { liveViewKey, liveViewStorage } from '@tendriller/kit/helpers/persisted-view';
 import { untilLocalOpen } from '@tendriller/kit/helpers/page-element';
 import { presencePeople } from '@tendriller/kit/helpers/presence';
 
@@ -498,7 +500,12 @@ async function boot() {
     if (moved) { localStorage.setItem(cwdKey(name), moved); render(); }
   }
 
-  const live = createLiveView(session, derive, { onError: error => { $('status').textContent = `Not current: ${error.message}`; } });
+  // A background tab re-derives nothing; it catches up once when shown. The last view paints
+  // at once on the next visit.
+  const live = createLiveView(whileShown(session), derive, {
+    onError: error => { $('status').textContent = `Not current: ${error.message}`; },
+    persistKey: liveViewKey('commons'), storage: liveViewStorage(browserProfileId(configuration.applicationId)),
+  });
   // Account id -> principal key, matching domain.mjs's identity() and os/commons's signerPrincipal
   let myPrincipal = null;
   const principalOf = async id => {

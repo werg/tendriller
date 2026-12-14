@@ -64,8 +64,9 @@ const handlers = {
 for (const name of layout) {
   if (name === 'chat') continue;
   const mounted = handlers[name]($('#main-column'));
-  $('#main-column').lastElementChild.dataset.tab = TAB_OF[name];
-  components.push(mounted);
+  const element = $('#main-column').lastElementChild;
+  element.dataset.tab = TAB_OF[name];
+  components.push(Object.assign(mounted, { element, stale: false }));
 }
 function renderSync() {
   if (!shown || viewProblem) return;
@@ -77,7 +78,7 @@ function renderSync() {
 }
 function render(snapshot) {
   current = snapshot.value; shown = snapshot; viewProblem = false;
-  for (const component of components) component.update(current);
+  updatePanels();
   renderSync();
   const waiting = current.decisions.filter(item => item.decision === null).length;
   $('#needs-count').hidden = waiting === 0; $('#needs-count').textContent = String(waiting);
@@ -87,6 +88,17 @@ function render(snapshot) {
 }
 
 // Views: the hash names a tab (#now, #tasks, #activity, #chat) or an item (#todo-ID, #decision-ID).
+// A panel renders while it is displayed (a phone shows one tab); a hidden one renders when shown
+function updatePanels() {
+  if (!current) return;
+  for (const component of components) {
+    const displayed = component.element?.checkVisibility?.() ?? true;
+    component.stale = !displayed;
+    if (displayed) component.update(current);
+  }
+}
+const showPanels = () => { if (components.some(component => component.stale)) updatePanels(); };
+matchMedia('(max-width: 860px)').addEventListener?.('change', showPanels);
 const TABS = ['now', 'tasks', 'activity', 'chat'];
 function route({ focus = false } = {}) {
   const hash = decodeURIComponent(location.hash.slice(1));
@@ -97,6 +109,7 @@ function route({ focus = false } = {}) {
   const scrollTarget = target ?? (matchMedia('(max-width: 860px)').matches ? null : document.querySelector(`[data-tab="${tab}"]`));
   if (scrollTarget && hash) scrollTarget.scrollIntoView({ block: 'start' });
   if (focus && tab === 'chat') chat?.focus?.();
+  showPanels();
 }
 window.addEventListener('hashchange', () => route({ focus: true }));
 
