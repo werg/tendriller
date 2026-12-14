@@ -3,11 +3,7 @@
 import { createServer } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { EventEmitter, once } from 'node:events';
-import {
-  directedRequest,
-  requestKey,
-  roomResult,
-} from '../../../docs/tutorial/shared/helpers/room-protocol.mjs';
+import { directedRequest, relayedAnswer, requestKey } from '../../../session/chat-relay.mjs';
 import { serveStdioMcp } from './mcp-stdio.mjs';
 
 const schema = (properties = {}, required = []) => ({
@@ -155,7 +151,7 @@ export async function roomBroker(origin, { now = Date.now } = {}) {
     if (name !== 'room_reply' || !active()) throw Error('Pair with a room first.');
     const item = requests.get(args.requestId);
     if (!item || item.result || now() - item.started >= 180000) throw Error('No matching pending request.');
-    item.result = roomResult(args, item.requestId);
+    item.result = { requestId: item.requestId, ...relayedAnswer(args) };
     return { queued: true };
   }
   return {

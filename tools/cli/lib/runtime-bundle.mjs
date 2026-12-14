@@ -33,7 +33,7 @@ const defaultModules = [
     'retained-feed', 'router', 'session-companion', 'signal-request', 'submission-state',
     'tunnel', 'upstream-upgrade', 'view-renderer', 'xterm-terminal',
   ].map(name => '@tendriller/kit/helpers/' + name),
-  '@tendriller/kit/media/panel', '@tendriller/kit/ui/charts', '@tendriller/kit/ui/chat-session',
+  '@tendriller/kit/media/panel', '@tendriller/kit/ui/charts', '@tendriller/kit/ui/foundation',
   '@tendriller/kit/ui/design', '@tendriller/kit/ui/session-components',
 ];
 

@@ -49,7 +49,8 @@ Safari device-qualification guarantee.
 | `capabilities(filter?)` | Inspect selected browser APIs and permissions in parallel without requesting access |
 | `sensors` | Observe tracked use and cancel active or pending acquisitions |
 | `assetUrl(path)` | Resolve an explicit dependency in the pinned runtime |
-| `loadVoice()` | Lazily import the typed runtime voice and streaming ASR module (`dictate`, `bindDictation`, `transcribeAudio`, `createVoice`, `createStreamTranscriber`, `mountVoiceControls`, `mountAgentChat`, `decodeAudioToPcm16k`) sharing one per-tab Cactus Whistle v4 streaming WASM worker + origin-scoped `tendril-models-v1` cache |
+| `loadVoice()` | Lazily import the typed runtime voice and streaming ASR module (`dictate`, `bindDictation`, `transcribeAudio`, `createVoice`, `createStreamTranscriber`, `mountVoiceControls`, `decodeAudioToPcm16k`) sharing one per-tab Cactus Whistle v4 streaming WASM worker + origin-scoped `tendril-models-v1` cache |
+| `chat.open()`, `close()`, `mount(container, { title, room })`, `configure({ title, room, relays, saveFile, connectAgent, notice, context })`, `snapshot()`, `onChange()` | The page's one conversation (the agent pipe) for people and agents. A page configures how it presents and what it adds; it never supplies messages. `configure` returns an undo. See [Room Chat](ROOM_CHAT.md#use-the-room-in-another-app) |
 | `installation` | Observe browser installation state and explicitly request an available native prompt |
 | `notifications.status()`, `enable()`, `disable()`, `setBadge(count?)` | Explicit opt-in Web Push subscription and supported app badging; see [notification gates](#web-push-notifications) |
 | `documentUrl(reference)` | Build a document or fragment URL in this page’s current live or explicitly pinned context; performs no navigation |

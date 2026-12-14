@@ -296,8 +296,8 @@ export async function syncAgentRoles(app, agents, hosted = []) {
   if (!Array.isArray(agents) || !app.can('admin')) return { granted: 0, removed: 0 };
   const want = new Map();
   for (const a of agents) {
-    // `{ accountId, role }` from the host
-    if (typeof a?.accountId === 'string' && AGENT_ACCOUNT.test(a.accountId) && (a.role === 'admin' || a.role === 'key-courier')) want.set(a.accountId, a.role);
+    // `{ accountId, role }` from the host: a member's own (sponsored) agent is a writer
+    if (typeof a?.accountId === 'string' && AGENT_ACCOUNT.test(a.accountId) && ['admin', 'key-courier', 'writer'].includes(a.role)) want.set(a.accountId, a.role);
   }
   for (const h of Array.isArray(hosted) ? hosted : []) {
     if (typeof h?.accountId === 'string' && HOSTED_ACCOUNT.test(h.accountId) && (h.role === 'writer' || h.role === 'reader')) want.set(h.accountId, h.role);

@@ -571,7 +571,7 @@ Camera/file preview and analysis are separate stages. Keep explicit consent befo
 
 For dashboards where an agent runs on a cloud server or home server and the user
 opens the page on a phone, tablet or laptop, compose `shared/ui/dashboard.mjs`,
-`shared/ui/chat-session.mjs` and `shared/helpers/dev-telemetry.mjs`. Live readings
+the page chat (`window.tendril.chat`; every card's "Ask" hands the card to it through `@tendriller/kit/ui/ask`) and `shared/helpers/dev-telemetry.mjs`. Live readings
 travel as signals ([Live application signals](APPLICATION_SIGNALS.md)); on-demand or
 larger answers use `shared/helpers/signal-request.mjs`.
 
@@ -580,10 +580,8 @@ import { mountDashboardShell, mountMetricCard } from '@tendriller/kit/ui/dashboa
 import { mountDevTelemetry } from '@tendriller/kit/helpers/dev-telemetry';
 
 const shell = mountDashboardShell(document.querySelector('#app'), { title: 'Home Server', session });
-const cpuCard = mountMetricCard(shell.grid, {
-  title: 'CPU Load', unit: '%',
-  onAskAgent: ({ title, latest }) => { chat.setContext({ label: title, data: latest }); chat.open(); },
-});
+// "Ask" on the card opens the page chat about it: the agent gets { label: 'CPU Load', data: { value, unit, history, … } }
+const cpuCard = mountMetricCard(shell.grid, { title: 'CPU Load', unit: '%' });
 for await (const reading of session.signals.subscribe({ topics: ['metrics/cpu'], mode: 'latest', signal })) {
   cpuCard.update({ value: reading.payload.pct, fetchedAtMs: reading.payload.atMs });
 }

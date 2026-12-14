@@ -8,7 +8,7 @@ import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
 import { createSubmissionState } from '@tendriller/kit/helpers/submission-state';
 import { mountDevices } from '@tendriller/kit/helpers/devices-view';
 import { listPendingProposals } from '@tendriller/kit/helpers/proposals';
-import { listUnresolvedConflicts, resolveConflictEntry } from '@tendriller/kit/helpers/finality-ux';
+import { listUnresolvedConflicts, resolveConflictEntry } from '@tendriller/kit/ui/finality';
 import { renderProposalCard } from '@tendriller/kit/ui/proposal-card';
 import { mountPageRecovery } from '@tendriller/kit/ui/trusted-contacts';
 import { definition, deriveInventory } from './domain.mjs';

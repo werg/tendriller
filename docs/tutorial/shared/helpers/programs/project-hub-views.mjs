@@ -156,12 +156,6 @@ export function shapeHubView(raw = {}) {
       sessionId: sessionId ? String(sessionId) : null, channel: channel ? String(channel) : null,
       status: String(status), updatedAt: Number(updatedTs),
     })),
-    decisions: (raw.decisions ?? []).map(([id, kind, title, detail, options, by, ts, decision, note, decidedBy, decidedTs]) => ({
-      id: String(id), kind: String(kind), title: String(title), detail: detail ? String(detail) : null,
-      options: parseJsonSafe(String(options), []), requestedByRef: identityRef(by), requestedAt: Number(ts),
-      decision: decision ? String(decision) : null, note: note ? String(note) : null,
-      decidedByRef: identityRef(decidedBy), decidedAt: decidedTs === null ? null : Number(decidedTs),
-    })),
     hostActions: (raw.hostActions ?? []).map(([id, kind, targetMachine, payloadJson, status, by, ts, resultJson, updatedTs]) => ({
       id: String(id), kind: String(kind), targetMachine: targetMachine ? String(targetMachine) : null,
       payload: parseJsonSafe(String(payloadJson), {}), status: String(status),

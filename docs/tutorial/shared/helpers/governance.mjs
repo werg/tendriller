@@ -3,13 +3,14 @@
 // and tells people plainly when the page deviates from the default: private, end-to-end
 // encrypted, members only.
 
-const BANNER_STYLE = `.tg-banner{display:flex;gap:.75rem;align-items:flex-start;justify-content:space-between;flex-wrap:wrap;padding:.85rem 1.05rem;margin:.75rem 0;border-radius:16px;border:1px solid var(--ds-line,#d2dce6);background:var(--ds-surface,#f7fafc);color:var(--ds-ink,#102a43)}
-.tg-banner[data-tone=warn]{border-color:color-mix(in srgb,var(--ds-warn,#c98810) 40%,var(--ds-line,#e5c387));background:color-mix(in srgb,var(--ds-warn,#c98810) 8%,var(--ds-surface,#fff8eb))}
-.tg-banner[data-tone=info]{border-color:color-mix(in srgb,var(--ds-accent,#2b6cb0) 35%,var(--ds-line,#c6d9e8));background:color-mix(in srgb,var(--ds-accent,#2b6cb0) 6%,var(--ds-surface,#f0f7fc))}
+import { useStyle } from '../ui/foundation.mjs';
+const BANNER_STYLE = `.tg-banner{display:flex;gap:.75rem;align-items:flex-start;justify-content:space-between;flex-wrap:wrap;padding:.85rem 1.05rem;margin:.75rem 0;border-radius:16px;border:1px solid var(--ds-line);background:var(--ds-surface);color:var(--ds-ink)}
+.tg-banner[data-tone=warn]{border-color:color-mix(in srgb,var(--ds-warn) 40%,var(--ds-line));background:color-mix(in srgb,var(--ds-warn) 8%,var(--ds-surface))}
+.tg-banner[data-tone=info]{border-color:color-mix(in srgb,var(--ds-accent) 35%,var(--ds-line));background:color-mix(in srgb,var(--ds-accent) 6%,var(--ds-surface))}
 .tg-banner>div{flex:1 1 16rem;min-width:0}
 .tg-banner strong{font-weight:700}
-.tg-banner-badge{display:inline-flex;align-items:center;padding:.2rem .6rem;border-radius:999px;font-size:.75rem;font-weight:700;background:var(--ds-surface-2,rgba(0,0,0,.08));white-space:nowrap}
-.tg-banner p{margin:.25rem 0 0;font-size:.9rem;color:var(--ds-muted,inherit)}`;
+.tg-banner-badge{display:inline-flex;align-items:center;padding:.2rem .6rem;border-radius:999px;font-size:.75rem;font-weight:700;background:var(--ds-surface-2);white-space:nowrap}
+.tg-banner p{margin:.25rem 0 0;font-size:.9rem;color:var(--ds-muted)}`;
 
 /**
  * Describe this page's access model from its log: whether it has key groups (end-to-end
@@ -60,8 +61,8 @@ export async function describeGovernance(session, { hostedMcpCount = 0 } = {}) {
  */
 export function mountGovernanceBanner({ root, session, runtime = globalThis.window?.tendril, getHostedMcpCount, showDefault = false }) {
   if (!root || !session) return { update() {}, destroy() {} };
-  if (typeof document !== 'undefined' && !document.getElementById('tg-banner-style')) {
-    document.head?.append(Object.assign(document.createElement('style'), { id: 'tg-banner-style', textContent: BANNER_STYLE }));
+  {
+    useStyle('tg-banner-style', BANNER_STYLE);
   }
   const el = document.createElement('aside');
   el.className = 'tg-banner';

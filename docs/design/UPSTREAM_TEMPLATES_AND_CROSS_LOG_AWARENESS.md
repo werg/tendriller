@@ -153,7 +153,7 @@ A small, composable watcher built directly on `session.observations` and `follow
 - `tools/cli/lib/upstream-merge.mjs`:
   - `tendril source merge-upstream <slug> [--preview-branch upgrade-upstream] [--publish-preview] [--dry-run]`: fetches upstream via `git-remote-tendril`, performs 3-way merge, runs QuickJS reducer dry-run, publishes a preview branch (`P~upgrade-upstream/`), or outputs structured conflict metadata for coding agents.
   - `tendril source propagate <template-slug>`: audits downstream pages tracking a template (`up-to-date` / `fast-forward-ready` / `diverged`) across workspace & Home.
-- `docs/tutorial/templates/project-hub/page.mjs`: wire `onAskAgent` in `mountUpstreamUpdateBanner()` so clicking **Ask agent to merge** posts a structured `@handle` merge request with preview-branch expectations into `#main`.
+- `docs/tutorial/templates/project-hub/page.mjs`: pass `ask` to `mountUpstreamUpdateBanner()` so clicking **Ask agent to prepare update** posts a structured `@handle` merge request with preview-branch expectations into `#main`, the update attached as the message's context (other pages default to the page chat).
 - `tendriller-contrib`: add cookbook `cookbooks/upstream-templates-and-cross-log-updates/COOKBOOK.md` and keep `catalog.json` + source pins in step.
 
 ---

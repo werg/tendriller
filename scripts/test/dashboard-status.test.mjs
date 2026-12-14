@@ -7,6 +7,7 @@ function installDom() {
     constructor(tag) { this.tag = tag; this.children = []; this.dataset = {}; this.attributes = {}; this.style = {}; this.className = ''; this.textContent = ''; this.hidden = false;
       this.classList = { toggle() {}, add() {} }; }
     append(...nodes) { this.children.push(...nodes); }
+    prepend(...nodes) { this.children.unshift(...nodes); }
     setAttribute(name, value) { this.attributes[name] = value; }
     addEventListener() {}
     remove() {}

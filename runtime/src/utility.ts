@@ -6,6 +6,7 @@ import type { IconName } from "./utility/icons";
 import { UTILITY_CSS } from "./utility/styles";
 import { observePageTheme } from "./utility/theme";
 import { createChatModal, type TalkDockState } from "./utility/chat-modal";
+import { chatView } from "./chat";
 import {
   createAgentsModal,
   createAppModal,
@@ -1058,6 +1059,39 @@ export function mountUtility(api: RuntimeApi): () => void {
   const offTransportMeta = api.transport?.onChange?.(() => updateMenuMeta()) ?? (() => {});
   const offSession = api.on?.("session", renderSignIn) ?? (() => {});
   const offStorageNotice = api.on?.("storage_notice", renderStorageNotice) ?? (() => {});
+  // A page can embed the same chat in its own layout (`tendril.chat.mount(container)`): the modal's
+  // body in a shadow root that carries the runtime's styles, under the page's theme.
+  chatView(api.chat)?.setMounter(container => {
+    const embedHost = document.createElement("tendril-chat");
+    embedHost.style.cssText = "display:flex!important;flex-direction:column!important;min-height:0!important;height:100%!important;";
+    const embedRoot = embedHost.attachShadow({ mode: "open" });
+    const embedStyle = document.createElement("style");
+    embedStyle.textContent = UTILITY_CSS + ":host{position:static!important}.modal.embedded{position:static;inset:auto;transform:none;width:100%;height:100%;max-height:none;box-shadow:none;border-radius:0;pointer-events:auto}";
+    const embedTheme = document.createElement("style");
+    const frame = el("section", undefined, "modal modal-chat embedded");
+    const head = el("header", undefined, "modal-head");
+    const embedded = createChatModal(api, {
+      onDockStateChange: () => {},
+      onOpenAgentsModal: () => openModal("agents", talkBtn, "add"),
+      onOpenVoiceModal: () => openModal("voice", talkBtn),
+      onRequestOpen: () => {},
+    });
+    const copy = el("div", undefined, "modal-head-copy");
+    copy.append(embedded.headerTitle, embedded.headerSub);
+    head.append(copy, embedded.headerExtra);
+    const slot = el("div");
+    slot.style.cssText = "display:flex;flex-direction:column;flex:1;min-height:0;overflow:hidden";
+    slot.append(embedded.body);
+    frame.append(head, slot);
+    embedRoot.append(embedStyle, embedTheme, frame);
+    container.append(embedHost);
+    const offEmbedTheme = observePageTheme(embedHost, embedTheme);
+    embedded.onOpen();
+    return {
+      focus: () => embedded.focusInput(),
+      close: () => { embedded.onClose(); embedded.dispose(); offEmbedTheme(); embedHost.remove(); },
+    };
+  });
   const offChatOpen = api.chat?.onOpenRequest?.(open => { if (open) openModal("chat", talkBtn); else if (activeModal === "chat") closeModal(false); }) ?? (() => {});
 
   applyCorner();
@@ -1081,6 +1115,7 @@ export function mountUtility(api: RuntimeApi): () => void {
     disposed = true;
     clearHoldTimer();
     stopFollowing();
+    chatView(api.chat)?.setMounter(null);
     chatModal.dispose();
     shareModal.dispose();
     agentsModal.dispose();

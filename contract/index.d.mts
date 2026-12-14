@@ -330,6 +330,11 @@ export interface AgentLiveStatus {
   readonly route?: "worker" | "same-conversation" | (string & {});
   readonly idleWakeReachable?: boolean;
   readonly detail?: string;
+  /** A worker that takes chat messages is running for this agent. */
+  readonly chatReceiverActive?: boolean;
+  /** When a message reaches the agent: now (live), at its next turn, or when someone asks it to check. */
+  readonly wake?: "live" | "turn" | "inbox";
+  readonly idleWakeVerified?: boolean;
 }
 export interface PagePersonEntry {
   readonly id: string;
@@ -376,41 +381,41 @@ export interface RuntimeChatMessage {
   readonly isSelf?: boolean;
   readonly isPrimary?: boolean;
   readonly toHandles?: readonly string[];
-  readonly contextLabel?: string;
+  readonly room?: string;
+  /** The signed message this entry is: what a reaction or a decision names. */
+  readonly ref?: { readonly author: string; readonly operationId: string };
   readonly attachments?: readonly RuntimeChatAttachment[];
-  readonly actions?: ReadonlyArray<{ readonly id: string; readonly label: string; readonly primary?: boolean }>;
   readonly replyTo?: string;
   readonly reactions?: readonly RuntimeChatReaction[];
-  readonly proposal?: RuntimeChatProposal;
+  /** A person posted an agent's answer (@cloud, @local): the agent did not sign it. */
+  readonly relay?: { readonly handle: string; readonly label: string; readonly by: string };
+  /** An approval or question for people; the first person's decision answers it. */
+  readonly ask?: RuntimeChatAsk;
+  /** One text file the message carries, which a page may save to its shared files. */
+  readonly file?: { readonly name: string; readonly content: string; readonly language?: string };
+}
+export interface RuntimeChatAsk {
+  readonly kind: "approval" | "question";
+  readonly id?: string;
+  readonly title: string;
+  readonly options: readonly string[];
+  readonly decision?: { readonly decision: string; readonly note?: string; readonly by: string; readonly at?: number };
+  /** Whether this viewer may decide it (a person, not an agent). */
+  readonly forMe?: boolean;
 }
 export interface RuntimeChatReaction {
   readonly emoji: string;
   readonly count: number;
   readonly isSelf?: boolean;
 }
-export interface RuntimeChatProposal {
-  readonly id: string;
-  readonly title: string;
-  readonly path?: string;
-  readonly summary?: string;
-  readonly status?: "pending" | "applied" | "rejected";
-  readonly applyLabel?: string;
-  readonly preview?: { readonly code: string; readonly language?: string };
-}
 export interface RuntimeChatGroup {
-  readonly replies?: boolean;
-  readonly cloud?: boolean;
-  readonly local?: boolean;
-  readonly attachments?: boolean;
-}
-export interface RuntimeChatReactionInput {
-  readonly messageId: string;
-  readonly emoji: string;
-  readonly active: boolean;
-}
-export interface RuntimeChatProposalInput {
-  readonly messageId: string;
-  readonly proposalId: string;
+  readonly replies: boolean;
+  readonly reactions: boolean;
+  readonly attachments: boolean;
+  readonly cloud: boolean;
+  readonly local: boolean;
+  readonly files: boolean;
+  readonly connectAgent: boolean;
 }
 export interface RuntimeChatStream {
   readonly id: string;
@@ -424,26 +429,33 @@ export interface RuntimeChatActivity {
   readonly text: string;
   readonly at?: number;
 }
-export interface RuntimeChatSendInput {
-  readonly text: string;
-  readonly via: "text" | "voice";
-  readonly target?: string | null | "*";
-  readonly to?: readonly string[];
-  readonly files?: readonly File[];
-  readonly attachments?: readonly RuntimeChatAttachment[];
-  readonly replyTo?: string;
+/** An agent reached through a person's browser (@cloud, @local); its answer is posted as a relay. */
+export interface RuntimeChatRelay {
+  request(input: { readonly requestId: string; readonly text: string }): Promise<{ readonly answer: string; readonly file?: { readonly name: string; readonly content: string } }>;
 }
-export interface RuntimeChatProvider {
+/** How a page presents its conversation and what the chat can do beyond messages. */
+export interface RuntimeChatOptions {
   readonly title?: string;
-  readonly group?: RuntimeChatGroup;
-  onSend(input: RuntimeChatSendInput): void | Promise<void>;
-  onAction?(action: { messageId: string; actionId: string; label: string }): void | Promise<void>;
-  onAttach?(file: File): void | Promise<void>;
-  onSelectTarget?(target: string | null | "*"): void;
-  onSetPrimary?(agentId: string | null): void | Promise<void>;
-  onReact?(input: RuntimeChatReactionInput): void | Promise<void>;
-  onApplyProposal?(input: RuntimeChatProposalInput): void | Promise<void>;
-  onConnectAgent?(): void | Promise<void>;
+  /** The conversation room the chat shows and posts to (default "main"). */
+  readonly room?: string;
+  readonly relays?: { readonly cloud?: RuntimeChatRelay | null; readonly local?: RuntimeChatRelay | null };
+  /** Save a message's file to the page's shared files; returns where it went. */
+  saveFile?(file: { readonly name: string; readonly content: string; readonly messageId: string }): Promise<{ readonly path?: string } | void>;
+  connectAgent?(): void | Promise<void>;
+  readonly notice?: RuntimeChatComposerNotice | null;
+  /**
+   * What the next message is about (a dashboard card, a selection): shown as an "About: …" chip,
+   * sent once in the message's `data` as `{ context: { label, data } }` (16 KiB at most), then cleared.
+   */
+  readonly context?: { readonly label: string; readonly data?: unknown } | null;
+}
+export interface RuntimeChatMountOptions {
+  readonly title?: string;
+  readonly room?: string;
+}
+export interface RuntimeChatEmbed {
+  focus(): void;
+  close(): void;
 }
 export interface RuntimeChatComposerNotice {
   readonly message: string;
@@ -452,42 +464,39 @@ export interface RuntimeChatComposerNotice {
   readonly disableComposer?: boolean;
 }
 export interface RuntimeChatSnapshot {
-  readonly connected: boolean;
   readonly title: string;
+  readonly room: string;
   readonly messages: readonly RuntimeChatMessage[];
   readonly streams: readonly RuntimeChatStream[];
   readonly activity: readonly RuntimeChatActivity[];
   readonly people: readonly PagePersonEntry[];
   readonly userHandle: string;
   readonly unreadCount: number;
-  readonly pingIds?: readonly string[];
+  /** Mentions, replies to me and open asks I have not looked at. */
+  readonly pingIds: readonly string[];
   readonly lastIncomingAt: number;
   readonly targetId: string | null | "*";
-  readonly presence?: { readonly status: "online" | "busy" | "offline" | "unknown"; readonly label?: string };
   readonly composerNotice?: RuntimeChatComposerNotice;
-  readonly group?: RuntimeChatGroup & { readonly reactions: boolean; readonly proposals: boolean; readonly connectAgent: boolean };
+  readonly group: RuntimeChatGroup;
 }
+/**
+ * The page's one conversation (the agent pipe: `agentMessage`, `agentFeed` and the commands beside
+ * them), shown by the runtime's chat. A page configures it; messages only come from the conversation.
+ */
 export interface RuntimeChat {
   snapshot(): RuntimeChatSnapshot;
   onChange(listener: (snapshot: RuntimeChatSnapshot) => void): () => void;
-  register(provider: RuntimeChatProvider): () => void;
-  setGroup?(options: RuntimeChatGroup | null): void;
-  readonly hasProvider: boolean;
-  setMessages(messages: readonly RuntimeChatMessage[]): void;
-  setStreams(streams: readonly RuntimeChatStream[]): void;
-  setActivity(items: readonly RuntimeChatActivity[]): void;
-  setPeople(people: readonly PagePersonEntry[]): void;
-  setPresence(presence: { status: "online" | "busy" | "offline" | "unknown"; label?: string } | undefined): void;
-  setComposerNotice?(notice: RuntimeChatComposerNotice | null | undefined): void;
+  /** Merge options; returns a function that removes what this call set. */
+  configure(options: RuntimeChatOptions): () => void;
+  /**
+   * Show the chat inside a page element (a side panel, a tab) as well as behind the dock: the same
+   * conversation, composer and voice. `title`/`room` configure the chat until the embed closes.
+   */
+  mount(container: HTMLElement, options?: RuntimeChatMountOptions): RuntimeChatEmbed;
   setTarget(targetId: string | null | "*"): void;
   setUserHandle(handle: string): void;
-  notifyIncoming(info?: { id?: string; senderHandle?: string; text?: string }): void;
   clearUnread(): void;
-  acknowledgePing?(id: string): void;
-  send(input: RuntimeChatSendInput): Promise<void>;
-  react?(input: RuntimeChatReactionInput): Promise<void>;
-  applyProposal?(input: RuntimeChatProposalInput): Promise<void>;
-  connectAgent?(): Promise<void>;
+  acknowledgePing(id: string): void;
   onOpenRequest(listener: (open: boolean) => void): () => void;
   open(): void;
   close(): void;

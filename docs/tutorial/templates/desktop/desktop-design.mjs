@@ -98,6 +98,18 @@ export const LEGACY = Object.freeze({
   '--ds-ink': 'ink', '--ds-muted': 'muted', '--ds-faint': 'faint', '--ds-line': 'line', '--ds-line-strong': 'line-strong',
   '--ds-accent': 'accent', '--ds-on-accent': 'on-accent', '--ds-ok': 'ok', '--ds-ok-soft': 'ok-soft', '--ds-warn': 'warn', '--ds-warn-soft': 'warn-soft',
   '--ds-danger': 'danger', '--ds-danger-soft': 'danger-soft', '--ds-info': 'info', '--ds-info-soft': 'info-soft',
+  // The kit's accent tint and the text on it (@tendriller/kit/ui/foundation): accent on accent-soft is a tested pair
+  '--ds-accent-soft': 'accent-soft', '--ds-accent-ink': 'accent',
+});
+/**
+ * The kit's shape, type and glass tokens (@tendriller/kit/ui/foundation) take the Desktop's, so kit
+ * panels in a window match the chrome. Glass is the 88% tint that keeps text at 4.5:1 over any
+ * wallpaper. Declared in both theme blocks, because the kit redeclares them for dark.
+ */
+export const KIT_SHAPE = Object.freeze({
+  '--ds-r-xs': 'r-xs', '--ds-r-sm': 'r-sm', '--ds-r': 'r-md', '--ds-r-lg': 'r-lg',
+  '--ds-font': 'font-sans', '--ds-mono': 'font-mono', '--ds-ease': 'motion-ease',
+  '--ds-shadow-sm': 'shadow-sm', '--ds-shadow': 'shadow-md', '--ds-shadow-lg': 'shadow-lg', '--ds-glass': 'glass-strong',
 });
 
 const decl = (vars, indent) => Object.entries(vars).map(([k, v]) => `${indent}${k}: ${v};`).join('\n');
@@ -118,7 +130,7 @@ const glass = {
   '--os-press': 'color-mix(in srgb, var(--os-ink) 13%, transparent)',
   '--os-ring': '0 0 0 2px var(--os-surface), 0 0 0 4px var(--os-focus)',
 };
-const legacy = () => Object.fromEntries(Object.entries(LEGACY).map(([k, token]) => [k, `var(--os-${token})`]));
+const legacy = () => Object.fromEntries(Object.entries({ ...LEGACY, ...KIT_SHAPE }).map(([k, token]) => [k, `var(--os-${token})`]));
 const opaqueGlass = { '--os-glass': 'var(--os-surface)', '--os-glass-strong': 'var(--os-surface)', '--glass': 'var(--os-surface)', '--glass-strong': 'var(--os-surface)', '--glass-line': 'var(--os-line-strong)' };
 
 // Accessibility rules for the whole Desktop: focus rings, reduced motion (system or the

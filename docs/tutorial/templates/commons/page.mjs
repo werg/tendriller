@@ -1,4 +1,5 @@
 import { mountProcesses } from './processes.mjs';
+import { adoptTokens } from '@tendriller/kit/ui/foundation';
 import { openBrowserOwner } from '@tendriller/core/browser-owner';
 // Build, preview and publish load their code on first use, not for every reader
 const loadBuildTools = () => Promise.all([import('@tendriller/core/os-bridge'), import('@tendriller/core/sandbox-build')])
@@ -11,6 +12,8 @@ import { liveViewKey, liveViewStorage } from '@tendriller/kit/helpers/persisted-
 import { untilLocalOpen } from '@tendriller/kit/helpers/page-element';
 import { presencePeople } from '@tendriller/kit/helpers/presence';
 
+// The page wears the kit's tokens; its amber accent comes from <meta name="theme-color">.
+adoptTokens(document);
 const $ = id => document.getElementById(id);
 const node = (tag, props = {}, ...children) => {
   const el = Object.assign(document.createElement(tag), props);

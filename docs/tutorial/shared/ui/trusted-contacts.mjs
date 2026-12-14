@@ -14,24 +14,25 @@
 // `homeGuardians.*` / `homeGuardian.*` (session/log-home-guardians.mjs) and the page owner's
 // `recovery.*` (session/log-recovery.mjs).
 import { adoptDesign, badge, confirmInPlace, copyButton, el, icon, toast, whatsThis } from './design.mjs';
+import { useStyle } from './foundation.mjs';
 
 const STYLE = `
 .tc{display:grid;gap:1rem;min-width:0}
-.tc h4{margin:0;font-size:.78rem;letter-spacing:.06em;text-transform:uppercase;color:var(--ds-muted)}
+.tc h4{margin:0;font-size:.95rem;font-weight:650;letter-spacing:-.01em;color:var(--ds-ink)}
 .tc ul{list-style:none;margin:0;padding:0;display:grid;gap:.4rem}
 .tc .person{display:flex;gap:.6rem;align-items:center;flex-wrap:wrap;padding:.55rem .75rem;border-radius:12px;border:1px solid var(--ds-line);background:var(--ds-surface)}
 .tc .person .who{flex:1;min-width:10rem;overflow-wrap:anywhere}.tc .person small{display:block;color:var(--ds-muted)}
 .tc .card{display:grid;gap:.6rem;padding:.9rem 1rem;border-radius:14px;border:1px solid var(--ds-line);background:var(--ds-surface)}
 .tc .card p{margin:0;font-size:.9rem}
 .tc .ask{border-color:color-mix(in srgb,var(--ds-warn) 45%,var(--ds-line));background:color-mix(in srgb,var(--ds-warn) 8%,var(--ds-surface))}
-.tc .code{font:700 1.6rem/1 var(--ds-mono,ui-monospace,monospace);letter-spacing:.18em;padding:.5rem .8rem;border-radius:12px;background:var(--ds-surface-2);justify-self:start}
+.tc .code{font:700 1.6rem/1 var(--ds-mono);letter-spacing:.18em;padding:.5rem .8rem;border-radius:12px;background:var(--ds-surface-2);justify-self:start}
 .tc .row{display:flex;gap:.5rem;flex-wrap:wrap;align-items:center}
 .tc .hint{margin:0;font-size:.84rem;color:var(--ds-muted)}
 `;
 
 function styled(container) {
   adoptDesign(document, { page: false });
-  if (!document.getElementById('tc-style')) document.head.append(el('style', { id: 'tc-style' }, STYLE));
+  useStyle('tc-style', STYLE);
   container.classList.add('tc');
 }
 

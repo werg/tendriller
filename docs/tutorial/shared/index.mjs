@@ -46,7 +46,6 @@ export {
 } from './helpers/provisional-proc.mjs';
 export { createCanvasAppView, drawDisplayList } from './helpers/canvas-view.mjs';
 export { createVfsBridge } from './helpers/vfs-bridge.mjs';
-export { mountRoomChat } from './helpers/room-chat.mjs';
 export {
   DERIVATION_FORMAT,
   BUILD_RECEIPT_FORMAT,

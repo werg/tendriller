@@ -2,33 +2,10 @@ import { createServer, type Server } from "node:http";
 import { build } from "esbuild";
 import { test, expect } from "@playwright/test";
 
-const voiceAdapter = `
-export function createVoice(runtime, handlers) {
-  let listening = false, speaking = false, muted = true;
-  return {
-    get listening() { return listening; }, get speaking() { return speaking; },
-    get muted() { return muted; }, language() {},
-    async startCapture() { listening = true; handlers.status({kind:'capture',state:'recording'}); return true; },
-    finishCapture() { listening = false; handlers.status({kind:'capture',state:'idle'}); },
-    cancelCapture() { listening = false; handlers.status({kind:'capture',state:'idle'}); },
-    stop() { listening = false; speaking = false; }, mute() { muted = true; },
-    async enableOutput() { muted = false; return true; }, speak() {},
-    dispose() { listening = false; },
-  };
-}`;
-
 let origin: string, server: Server;
 
 test.beforeAll(async () => {
-  const [chat, utility, agents] = await Promise.all([
-    build({
-      entryPoints: [new URL('../src/voice/chat.ts', import.meta.url).pathname],
-      bundle: true, format: 'esm', platform: 'browser', write: false,
-      plugins: [{ name: 'voice-fixture', setup(builder) {
-        builder.onResolve({ filter: /^\.\/index$/ }, args => args.importer.endsWith('/voice/chat.ts') ? { path: 'voice-fixture', namespace: 'voice-fixture' } : undefined);
-        builder.onLoad({ filter: /.*/, namespace: 'voice-fixture' }, () => ({ contents: voiceAdapter, loader: 'js' }));
-      } }],
-    }),
+  const [utility, agents] = await Promise.all([
     build({
       entryPoints: [new URL('../src/utility.ts', import.meta.url).pathname],
       bundle: true, format: 'esm', platform: 'browser', write: false,
@@ -41,7 +18,6 @@ test.beforeAll(async () => {
 
   server = createServer((req, res) => {
     const url = req.url ?? '/';
-    if (url === '/chat.js') { res.writeHead(200, { 'Content-Type': 'text/javascript' }); res.end(chat.outputFiles[0].text); return; }
     if (url === '/utility.js') { res.writeHead(200, { 'Content-Type': 'text/javascript' }); res.end(utility.outputFiles[0].text); return; }
     if (url === '/agents.js') { res.writeHead(200, { 'Content-Type': 'text/javascript' }); res.end(agents.outputFiles[0].text); return; }
     res.writeHead(200, { 'Content-Type': 'text/html' });
@@ -49,7 +25,6 @@ test.beforeAll(async () => {
       <style>body{margin:0;padding:1rem;font-family:system-ui}</style>
       <main id="app"><h1>Multi-agent fixture</h1></main>
       <script type="module">
-        import { mountAgentChat } from '/chat.js';
         import { mountUtility } from '/utility.js';
         import { createAgentsStore } from '/agents.js';
 
@@ -61,11 +36,16 @@ test.beforeAll(async () => {
         window.mcpDisconnected = [];
         let primaryId = 'ag_atlas';
         let mcpConnected = false;
+        // ?member: a signed-in member who does not manage the page, bringing their own agent
+        const member = new URL(location.href).searchParams.has('member');
+        let scoutGranted = false;
+        window.grantPosts = [];
 
         const baseAgents = () => [
           { id: 'ag_atlas', handle: 'atlas', bio: 'Primary workspace planner', public_key: 'a'.repeat(64), kind: 'workspace', is_primary: primaryId === 'ag_atlas', granted_at: 1 },
           { id: 'ag_reviewer', handle: 'reviewer', bio: 'Code & data auditor', public_key: 'b'.repeat(64), kind: 'workspace', is_primary: primaryId === 'ag_reviewer', granted_at: 2 },
           ...(mcpConnected ? [{ id: 'mcp:og_1', handle: 'chatgpt', bio: 'Hosted MCP (ChatGPT)', public_key: 'c'.repeat(64), kind: 'hosted-mcp', is_primary: primaryId === 'mcp:og_1', granted_at: 3 }] : []),
+          ...(scoutGranted ? [{ id: 'ag_scout', handle: 'scout', bio: 'My research agent', public_key: 'f'.repeat(64), kind: 'workspace', is_primary: false, granted_at: 4, granted_by: 'member:acct_bob', sponsor: 'acct_bob' }] : []),
         ];
 
         const origFetch = window.fetch.bind(window);
@@ -78,14 +58,22 @@ test.beforeAll(async () => {
             return Response.json({
               primary_agent_id: primaryId,
               agents: baseAgents(),
-              can_manage: true,
+              can_manage: !member,
               dashboard: '/dashboard#agents',
               connections: '/connections',
-              account_agents: [
-                { id: 'ag_atlas', handle: 'atlas', bio: 'Primary workspace planner', public_key: 'a'.repeat(64), granted: true },
-                { id: 'ag_reviewer', handle: 'reviewer', bio: 'Code & data auditor', public_key: 'b'.repeat(64), granted: true },
-              ],
+              account_agents: member
+                ? [{ id: 'ag_scout', handle: 'scout', bio: 'My research agent', public_key: 'f'.repeat(64), granted: scoutGranted, role: scoutGranted ? 'sponsored' : null }]
+                : [
+                    { id: 'ag_atlas', handle: 'atlas', bio: 'Primary workspace planner', public_key: 'a'.repeat(64), granted: true },
+                    { id: 'ag_reviewer', handle: 'reviewer', bio: 'Code & data auditor', public_key: 'b'.repeat(64), granted: true },
+                  ],
             });
+          }
+          if (href.endsWith('_tendril/agents') && init.method === 'POST') {
+            const body = JSON.parse(init.body);
+            window.grantPosts.push(body);
+            if (body.agent === 'ag_scout') scoutGranted = body.granted;
+            return Response.json({ agent: body.agent, granted: body.granted, roster: { primary_agent_id: primaryId, agents: baseAgents() } });
           }
           if (href.endsWith('_tendril/agents/primary') && init.method === 'PUT') {
             const body = JSON.parse(init.body);
@@ -147,31 +135,6 @@ test.beforeAll(async () => {
         mountUtility(runtime);
         await store.api.refresh();
 
-        window.chat = mountAgentChat(runtime, {
-          title: 'Team chat',
-          voiceOutput: false,
-          onSend: async input => { window.sent.push(input); },
-          onSetPrimary: async id => { await store.api.setPrimary(id); },
-        });
-        const syncChatRoster = () => {
-          const snap = store.api.snapshot();
-          window.chat.setRoster({
-            primaryId: snap.primary_agent_id,
-            canSetPrimary: true,
-            agents: snap.agents.map(a => ({
-              id: a.id,
-              handle: a.handle,
-              bio: a.bio,
-              publicKey: a.public_key,
-              kind: a.kind,
-              isPrimary: a.id === snap.primary_agent_id,
-              state: a.id === 'ag_atlas' ? 'offline' : 'online',
-              enrolled: true,
-            })),
-          });
-        };
-        store.api.onChange(syncChatRoster);
-        syncChatRoster();
         window.ready = true;
       </script></html>`);
   });
@@ -188,95 +151,29 @@ test.afterAll(async () => {
   await closed;
 });
 
-test('multi-agent chat supports @handle autocomplete, target chip, concurrent streams, activity drawer and failover banner', async ({ page }) => {
+test('a member who does not manage the page brings their own agent into the conversation and can remove it', async ({ page }) => {
   const pageErrors: string[] = [];
   page.on('pageerror', err => pageErrors.push(String(err)));
-  await page.goto(origin);
+  await page.goto(`${origin}/?member`);
   await page.waitForFunction(() => (window as any).ready || false, null, { timeout: 5000 }).catch(e => { throw Error(`Boot failed: ${pageErrors.join('; ') || e.message}`); });
 
-  await page.getByRole('button', { name: 'Team chat', exact: true }).click();
-  const input = page.getByLabel('Message');
-  await expect(input).toBeVisible();
+  await page.getByRole('button', { name: 'Page options' }).click();
+  await page.getByRole('button', { name: /Agents & MCP/ }).click();
+  await page.getByRole('tab', { name: 'Add agent' }).click();
+  await expect(page.getByText('Bring your agent', { exact: true })).toBeVisible();
+  await expect(page.getByText(/joins this page's conversation as a writer, listed under your name/)).toBeVisible();
+  // A member chooses no role: a sponsored agent is always a writer
+  await expect(page.getByLabel('Access role for @scout')).toBeHidden();
+  await expect(page.getByText('Connect your own agent', { exact: true })).toBeHidden();
 
-  // Keyboard @handle autocomplete selects @reviewer
-  await input.fill('@rev');
-  const listbox = page.getByRole('listbox', { name: 'Mention an agent' });
-  await expect(listbox).toBeVisible();
-  await expect(listbox).toContainText('@reviewer');
-  await input.press('Enter');
-  await expect(listbox).toBeHidden();
-  await expect(input).toHaveValue('@reviewer ');
-  await input.fill('@reviewer audit the totals');
-  await input.press('Enter');
-  expect(await page.evaluate(() => (window as any).sent)).toEqual([
-    { text: '@reviewer audit the totals', via: 'text' },
-  ]);
+  await page.getByLabel('@scout', { exact: true }).check();
+  await expect(page.getByText('@scout joined this page\'s conversation as your agent.')).toBeVisible();
+  expect(await page.evaluate(() => (window as any).grantPosts)).toEqual([{ agent: 'ag_scout', granted: true }]);
 
-  // Header roster popover picks a direct To: target chip and switches primary
-  await page.locator('.target-chip').click();
-  const popover = page.locator('.roster-popover');
-  await expect(popover).toBeVisible();
-  await expect(popover).toContainText('@atlas');
-  await expect(popover).toContainText('@reviewer');
-  await popover.getByRole('button', { name: 'Make primary' }).click();
-  expect(await page.evaluate(() => (window as any).primaryChanges)).toEqual(['ag_reviewer']);
-
-  // Select @atlas from roster popover -> shows To: @atlas chip -> send includes target -> switch to @all
-  await popover.getByRole('button', { name: 'Message', exact: true }).first().click();
-  await expect(page.locator('.target-chip')).toContainText('To: @atlas');
-  await input.fill('Ping when back online');
-  await input.press('Enter');
-  expect(await page.evaluate(() => (window as any).sent[1])).toEqual({
-    text: 'Ping when back online', via: 'text', target: 'ag_atlas',
-  });
-  await page.locator('.target-chip').click();
-  await popover.getByRole('button', { name: 'Message @all' }).click();
-  await expect(page.locator('.target-chip')).toContainText('To: @all');
-
-  // Concurrent multi-agent streaming previews render simultaneously
-  await page.evaluate(() => {
-    (window as any).chat.setStreamingReplies([
-      { id: 's1', senderHandle: 'atlas', text: 'Checking budget...' },
-      { id: 's2', senderHandle: 'reviewer', text: 'Verifying row totals...' },
-    ]);
-  });
-  await expect(page.locator('.feed')).toContainText('@atlas');
-  await expect(page.locator('.feed')).toContainText('Checking budget...');
-  await expect(page.locator('.feed')).toContainText('@reviewer');
-  await expect(page.locator('.feed')).toContainText('Verifying row totals...');
-
-  // Collapsible Agent activity backchannel drawer
-  await page.evaluate(() => {
-    (window as any).chat.setActivity([
-      { id: 'act1', senderHandle: 'atlas', toHandles: ['reviewer'], text: 'Please audit section 2', at: Date.now() },
-    ]);
-  });
-  const activityDrawer = page.locator('.activity-drawer');
-  await expect(activityDrawer).toBeVisible();
-  await expect(activityDrawer.locator('summary')).toContainText('Agent activity (1)');
-  await expect(page.locator('.activity-list')).toBeHidden();
-  await activityDrawer.locator('summary').click();
-  await expect(page.locator('.activity-list')).toBeVisible();
-  await expect(page.locator('.activity-list')).toContainText('@atlas → @reviewer');
-  await expect(page.locator('.activity-list')).toContainText('Please audit section 2');
-
-  // Non-blocking failover banner invokes action and supports dismiss
-  await page.evaluate(() => {
-    (window as any).chat.setBanner({
-      kind: 'warning',
-      message: '@atlas appears offline. @reviewer is online.',
-      actions: [{ id: 'switch', label: 'Switch primary to @reviewer', primary: true }],
-      onAction(id: string) { (window as any).bannerActions.push(id); },
-      onDismiss() { (window as any).bannerDismissed++; (window as any).chat.setBanner(null); },
-    });
-  });
-  const banner = page.locator('.banner');
-  await expect(banner).toBeVisible();
-  await banner.getByRole('button', { name: 'Switch primary to @reviewer' }).click();
-  expect(await page.evaluate(() => (window as any).bannerActions)).toEqual(['switch']);
-  await banner.getByRole('button', { name: 'Dismiss notice' }).click();
-  await expect(banner).toBeHidden();
-  expect(await page.evaluate(() => (window as any).bannerDismissed)).toBe(1);
+  await page.getByLabel('@scout', { exact: true }).uncheck();
+  await expect(page.getByText('@scout left this page.')).toBeVisible();
+  expect(await page.evaluate(() => (window as any).grantPosts.at(-1))).toEqual({ agent: 'ag_scout', granted: false });
+  expect(pageErrors).toEqual([]);
 });
 
 test('Page options -> Agents & MCP supports primary selection and one-click Hosted MCP connect/disconnect', async ({ page }) => {
