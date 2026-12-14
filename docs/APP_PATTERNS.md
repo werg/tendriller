@@ -185,17 +185,21 @@ prefetchOnIntent(openButton, () => import('./editor.mjs'), { bytes: 90_000 });
 - `view.attestation()` and `demand.costs()` report how values were obtained and what this
   replica spent: `fetches`, `bytes`, `nodes`, `checkpointBytes`, `instantiations`,
   `executedSteps`, `trustedSteps`, and more.
-- The leases, Verify, attestation and costs come from Chronolog's session (`session.demand`,
-  `session.attestation`, `session.costs`). A page's session is a client of its Worker, so until
-  Chronolog's client serves them the page asks the Worker (`demand.observe`, `demand.act`,
-  `demand.calm`, `demand.release`, `demand.verify`, `demand.attestation`, `demand.costs`,
-  `demand.evidence`, `previews.list`, `previews.read`, `builds.key`, `builds.find`, all
-  read-only, and `builds.built`, served by `servePageWorker` from `demand-worker.mjs`). Where the
-  Worker's session lacks
-  them too, `demand-session.mjs` stands in: leases are kept locally, Verify answers
+- The leases, Verify, attestation, costs and evidence come from Chronolog's session. A page's
+  session is the page client of its Worker, which serves them as round trips:
+  `session.demand.observe`, `act`, `verify` and `checkProof`, plus `session.attestation`,
+  `session.costs`, `session.derivationEvidence` and `session.previews`. Verify reports the `fuel`
+  it used. If a client is older and lacks a call, `demand-session.mjs` asks the Worker's
+  `demand-worker.mjs` instead. That file is also the page's one bridge for `builds.*`. If the
+  Worker lacks the call too, the stand-in answers: leases are kept locally, Verify answers
   `unavailable`, attestation is unknown, and costs come from `lazy.counters`.
 - `demand.attestation(target)` and `demand.verify(target)` do the same for a target with no view
-  (a badge on one result, a file), without taking a lease.
+  (a file, a topic), without taking a lease. `demand.checkProof(target)` checks each proof behind
+  the target again here.
+- Each result can have its own badge. `demand.factAttestation(factId)` gives the counts that
+  `trustBadge` reads, for that one fact's steps, with its `basis`, `claimers` and any `proofRef`.
+  `demand.verify({ factId })` re-runs only the claimed steps that fact used. The result is null
+  for a fact this replica did not fold: the checkpoint it started from stands for that fact.
 
 `@tendriller/kit/helpers/trust` turns that evidence into plain words, so every page says the same
 thing the same way:
@@ -204,6 +208,7 @@ thing the same way:
 import { trustBadge, runVerify, progressText, verifySummary, explainCosts } from '@tendriller/kit/helpers/trust';
 
 const b = trustBadge({ signer: 'Ada', signerKey, mine, attestation: await view.attestation() }, { name });
+const one = trustBadge({ signer: 'Ada', attestation: await demand.factAttestation(point.id) }, { name }); // one result
 // b.state: 'signed' | 'checked' | 'proved' | 'ran-here' | 'pending' | 'overturned' | 'preview' | …
 // b.text:  "Signed by Ada · not checked", "Signed by Ada · checked in your browser", "Proved (zk)"
 // b.tone:  a design-system tone; b.detail: one sentence for a tooltip or screen reader

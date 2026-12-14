@@ -7,7 +7,9 @@
 //   demand.calm(id)                   the user stopped acting; the lease only observes again
 //   demand.release(id)                the view was hidden or closed
 //   demand.verify(target)             the user's Verify: run the target's steps here again now
-//   demand.attestation(target)        how the answers behind the target were obtained
+//   demand.checkProof(target)         the user's "check the proof": adopt its proofs again here
+//   demand.attestation(target)        how the answers behind the target were obtained; for
+//                                     `{ factId }`, that one result's badge
 //   demand.costs()                    what this session ran and fetched since it opened (numbers)
 //   demand.evidence()                 the overturns and disputes it saw, newest last (at most 64)
 //   previews.list(topic, {author})    the signed previews of a topic (fetches nothing)
@@ -17,7 +19,11 @@
 //                                     else one enough trusted signers claimed alike (hex sha256)
 //   builds.built(at, key, ref, fmt)   this device built `key` as `ref`: kept, and CLAIMED
 //
-// A target is `{ topic }` and/or `{ domain }`, short names; a build's `at` names both. Each method
+// Chronolog's page client serves the same itself (`session.demand`, `session.attestation`, ...);
+// demand-session.mjs asks the client first and these only when it lacks a call.
+//
+// A target is `{ topic }` and/or `{ domain }`, or `{ factId }`, short names; a build's `at` names
+// a domain and a topic. Each method
 // answers null where the Worker's session lacks the call, so the page stands in and says "unknown"
 // or "unavailable" rather than guessing. All but one are local reads or local work, granted with
 // read access: Verify re-runs steps on this device and folds again if one was wrong.
@@ -33,7 +39,7 @@ const EVIDENCE_KEPT = 64;
 function targetOf(raw) {
   if (!raw || typeof raw !== 'object') return null;
   const out = {};
-  for (const key of ['topic', 'domain']) {
+  for (const key of ['topic', 'domain', 'factId']) {
     if (raw[key] === undefined || raw[key] === null) continue;
     if (typeof raw[key] !== 'string' || !raw[key] || raw[key].length > 200) return null;
     out[key] = raw[key];
@@ -124,9 +130,20 @@ export function demandExtensions(app, { buildKey = null } = {}) {
     'demand.attestation': (raw = null) => {
       const target = raw === null ? {} : targetOf(raw);
       if (target === null) throw targetError();
-      // The session takes a target; the application takes a topic name
+      if (target.factId !== undefined) {
+        if (typeof session()?.factAttestation === 'function') return session().factAttestation(target.factId) ?? null;
+        return null;
+      }
+      // The session takes a target; an older application takes a topic name
       if (typeof session()?.attestation === 'function') return session().attestation(target);
       if (typeof app?.attestation === 'function' && target.domain === undefined) return app.attestation(target.topic);
+      return null;
+    },
+    'demand.checkProof': async (raw = null) => {
+      const target = raw === null ? {} : targetOf(raw);
+      if (target === null) throw targetError();
+      if (typeof demand()?.checkProof === 'function') return demand().checkProof(target);
+      if (typeof session()?.checkProofs === 'function') return session().checkProofs(target);
       return null;
     },
     'demand.costs': () => {
