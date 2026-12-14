@@ -287,12 +287,3 @@ test('idle canvas removes disconnected cursors without another pointer or proces
   t.mock.timers.tick(10000);
   assert.equal(calls.length,0);
 });
-
-test('Life toggles a clicked cell and sends its toolbar actions', t => {
-  const { actions, clickAt, control, view } = mockView(t, 'life-sim');
-  view.update({ width: 400, height: 200, step: 0, grid: false });
-  clickAt(40, 20);
-  control('Step').onclick();
-  control('+ Glider').onclick();
-  assert.deepEqual(actions, [{ type: 'toggle', x: 40, y: 20 }, { type: 'step' }, { type: 'glider' }]);
-});

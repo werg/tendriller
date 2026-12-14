@@ -270,7 +270,7 @@ const capabilities = [
     guide: '/docs/WASM_OS_INTEGRATION.md', example: 'templates/desktop/; templates/commons/; tendril.json "sandbox"',
     boundary: 'Read-only os.run commands auto-execute ephemerally on session.simulate() with zero shared log writes (~15 ms); mutating commands commit atomically with vfs.applyFrom. Passing localSandbox: true to servePageWorker gives even unsigned-out visitors a private in-memory Chronolog log forked from live bindings and public CAS blobs. Desktop guest processes have no outbound HTTP: an await_http wait stays pending.' },
   { id: 'interactive-wasm-apps', title: 'Chronolog Desktop: resumable Asyncify Wasm apps, Time-Travel + O(1) Fork & Named Forks Gallery',
-    keywords: ['desktop', 'window manager', 'Canvas2D', 'TUI', 'xterm', 'life-sim', 'pi', 'time-travel', 'fork', 'O(1) fork', 'demoMode', 'forks gallery'],
+    keywords: ['desktop', 'window manager', 'Canvas2D', 'TUI', 'xterm', 'Game of Life', 'pi', 'time-travel', 'fork', 'O(1) fork', 'demoMode', 'forks gallery'],
     owner: 'Chronolog proc-tree (`wasi-proc-v3` + Asyncify), Desktop WM reducer, and page fork announcements (`_tendril/forks`)', availability: 'provided-with-example',
     imports: ['@tendriller/kit/helpers/canvas-view', '@tendriller/kit/helpers/view-renderer', '@tendriller/kit/helpers/xterm-terminal', '@tendriller/kit/helpers/forks-view', '@tendriller/core/os-bridge'],
     api: ['tendril page new --template desktop --param demoMode=true', 'createCanvasAppView', 'createChronologView', 'createTerminalWidget', 'mountPageForks', 'page_proc_list|spawn|deliver|signal|fork', 'page_presence_announce', 'tendril page fork --description --announce'],

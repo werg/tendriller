@@ -409,7 +409,6 @@ export function desktopProcessViews({
     });
 
     const view = createCanvasAppView(host, {
-      appName: win.appName,
       authorLabel: shortWho(),
       onCursor: cursor => {
         if (!group?.viewers().length) return;

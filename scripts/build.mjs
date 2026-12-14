@@ -220,8 +220,6 @@ export async function buildPublicArtifacts() {
     'wasm-tools.wasm',
     'wcc.wasm',
     'wcc.lib.zip',
-    'life-sim.continuation.wasm',
-    'life-sim.continuation.json',
     'pi.continuation.wasm',
     'pi.continuation.json',
   ]) {

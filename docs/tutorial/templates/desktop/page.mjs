@@ -105,7 +105,7 @@ const boot = async () => {
     onRetry: ({delayMs}) => showOpening(`retry in ${Math.ceil(delayMs / 1000)}s`),
   });
   const queuedControls = new Set([
-    'launch-demo', 'deck-launch-demo', 'open-local-shell', 'deck-open-shell', 'open-pi', 'open-life',
+    'launch-demo', 'deck-launch-demo', 'open-local-shell', 'deck-open-shell', 'open-pi',
     'open-files', 'open-connect-agent', 'open-connect-agent-side', 'open-forks',
   ]);
   let opening = 'connecting to workspace';
@@ -1538,7 +1538,6 @@ const boot = async () => {
       // Playable immediately even signed out (runs on local ephemeral session.branch)!
       btn.disabled = !present;
     };
-    bindAppBtn('open-life', 'life-sim');
     bindAppBtn('open-pi', 'pi');
     for (const launch of document.querySelectorAll('[data-quick-exp="pi"]')) launch.disabled = $('open-pi').disabled;
 
@@ -2049,7 +2048,7 @@ const boot = async () => {
         }
         if (!sandboxWarmed && Object.keys(snapshot.wm?.apps ?? {}).length > 0) {
           sandboxWarmed = true;
-          const casRefs = ['life-sim']
+          const casRefs = ['pi']
             .map(name => snapshot.wm?.apps?.[name]?.descriptorRef)
             .filter(Boolean);
           void session.extensions.call('sandbox.warm', [{ domain: 'os', casRefs }]).catch(() => {});

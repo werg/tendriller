@@ -43,14 +43,17 @@ test('the drawer registers flagship launchers by id and drops removed apps', asy
   const drawer = html.slice(html.indexOf('<aside id="sidebar"'), html.indexOf('</aside>'));
   const headings = [...drawer.matchAll(/<h3 id="cat-[a-z]+">([^<]+)/gu)].map(match => match[1].trim());
   assert.deepEqual(headings, ['Start here', 'Games', 'Workspace apps', 'System']);
-  for (const id of ['excalidraw', 'chess', 'freedoom', 'nethack']) {
+  for (const id of ['excalidraw', 'chess', 'freedoom', 'life', 'nethack']) {
     assert.match(drawer, new RegExp(`<button type="button" id="open-${id}" data-app="${id}" hidden>`, 'u'), id);
   }
-  for (const id of ['local-shell', 'life', 'pi', 'puzzles', 'files', 'room-chat', 'connect-agent', 'procs', 'forks']) {
+  // One Game of Life: the shared simulation
+  assert.equal(drawer.match(/data-icon="life"/gu)?.length, 1);
+  assert.doesNotMatch(html, /life-sim/u);
+  for (const id of ['local-shell', 'pi', 'puzzles', 'files', 'room-chat', 'connect-agent', 'procs', 'forks']) {
     assert.match(drawer, new RegExp(`id="open-${id}"`, 'u'), id);
   }
   for (const id of ['shared-shell', 'canvas', 'diagram', 'calc', 'chip8', 'editor', 'tui', 'tui-edit', 'kilo',
-    'sqlite', 'git', 'data', 'markdown', 'fifteen']) {
+    'sqlite', 'git', 'data', 'markdown', 'fifteen', 'life-together']) {
     assert.doesNotMatch(html, new RegExp(`id="open-${id}"`, 'u'), id);
   }
   for (const asset of ['qt.json', 'art.json', 'cad.json', 'vector.json']) {

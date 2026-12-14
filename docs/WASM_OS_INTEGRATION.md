@@ -24,7 +24,7 @@ Or add a declarative `"sandbox"` block to any custom page's `tendril.json` — `
     "drive": "vfs",
     "procTopic": "procs",
     "packages": ["js", "py", "sqlite3", "rg", "fd", "jq", "tree-sitter", "wasm-tools", "tendril-build"],
-    "apps": ["life-sim", "pi"]
+    "apps": ["pi"]
   }
 }
 ```
@@ -61,12 +61,13 @@ await session.presence.set('activity', { phase: 'editing', path: '/shared/app/pa
 
 ## Interactive Wasm apps, UI widgets & Time-Travel
 
-`@chronolog/wasm-os-apps` ships **2 pre-instrumented Asyncify continuation apps** (plus `-i` interactive REPL support in `/pkg/js`, `/pkg/py`, and `/pkg/sqlite3`):
+`@chronolog/wasm-os-apps` ships the pre-instrumented Asyncify continuation app `pi` (plus `-i` interactive REPL support in `/pkg/js`, `/pkg/py`, and `/pkg/sqlite3`):
 
 | App | Kind | Browser widget | Highlights |
 | --- | --- | --- | --- |
-| `life-sim` | `canvas` | `createCanvasAppView` (`@tendriller/kit/helpers/canvas-view`) | Deterministic Conway Game of Life with Play timer, live remote cursors & O(1) Fork |
 | `pi` | `tui` | `createTerminalWidget` (`@tendriller/kit/helpers/xterm-terminal`) | Full-screen coding agent blocking on WASI `fd_read(0)`, with resize, its session saved to `/mnt` and model calls over the in-browser virtual HTTP path |
+
+A program of kind `canvas` draws `chronolog-canvas/v1` display lists in `createCanvasAppView` (`@tendriller/kit/helpers/canvas-view`). The Desktop's Game of Life is not a program: it is the shared rollback simulation `life` (`templates/desktop/simulation-catalog.mjs`).
 
 Every Canvas window in Chronolog Desktop includes a **Time-Travel Frame Scrubber** (scrub locally through step history at 0 log cost, or click **Fork step** to branch a parallel window from any historical step).
 
