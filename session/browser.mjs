@@ -35,6 +35,13 @@ const WIPE_ATTEMPTS = 8, WIPE_RETRY_MS = 25;
  * `wipe()` with the page runtime (`runtime.local.registerWipe`, default `globalThis.tendril`),
  * so a confirmed on-log removal or "Sign out and remove" deletes this profile's local data.
  *
+ * `timeoutMs` (default 30 s) is how long the Worker may stay silent while it opens, not how long
+ * opening may take: the Worker posts a heartbeat every 5 s until its session is open, and every
+ * message it sends resets the limit, so a Worker folding a long history is never restarted (that
+ * restart began the fold again from zero, forever, on a page whose fold outlasts the limit).
+ * Only a silent Worker fails with `BOOT_TIMEOUT`; `onProgress({ elapsedMs })` reports each
+ * heartbeat. Opening as a whole is bounded at 15 minutes.
+ *
  * An open that fails for a transient reason (host unreachable, timeout, 429, 5xx) retries
  * by itself with jittered backoff from 1 s doubling to 30 s, honouring Retry-After, until it
  * opens or `signal` aborts; `onRetry({ attempt, delayMs, error })` reports each wait. A
@@ -98,6 +105,21 @@ export function openRetryDelay(attempt, error, random = Math.random) {
   return Number.isFinite(after) && after > 0 ? Math.max(jittered, Math.min(after, 5 * 60_000)) : jittered;
 }
 
+/** How long one open may take in all while its Worker keeps answering. */
+export const OPEN_CEILING_MS = 15 * 60_000;
+const OPEN_SILENCE_MS = 30_000;
+
+/**
+ * The tab's side of a Worker's open: `beat()` on every message from the Worker; after `silenceMs`
+ * without one, `onSilent()` once. `stop()` when the open settles.
+ */
+export function createOpenWatchdog({ silenceMs = OPEN_SILENCE_MS, onSilent }) {
+  let timer = null, stopped = false;
+  const arm = () => { clearTimeout(timer); if (!stopped) timer = setTimeout(() => { stopped = true; onSilent(); }, silenceMs); };
+  arm();
+  return { beat: arm, stop() { stopped = true; clearTimeout(timer); } };
+}
+
 function waitForRetry(ms, signal) {
   return new Promise((resolve, reject) => {
     const done = () => { clearTimeout(timer); globalThis.removeEventListener?.('online', done); signal?.removeEventListener('abort', aborted); resolve(); };
@@ -119,21 +141,30 @@ async function openOwnerOnce(options) {
   // of connectTabWorkerOwner attaches its listeners (the take replays buffered messages after).
   let worker;
   try { worker = runtime?.takeWorker?.(options.workerUrl); } catch {}
-  const attachment = await connectTabWorkerOwner({
+  // A Worker that stops answering is given up (a transient `BOOT_TIMEOUT`, retried with backoff);
+  // one that keeps answering, however long its open takes, is waited for
+  const silent = new AbortController();
+  const watchdog = createOpenWatchdog({ silenceMs: options.timeoutMs ?? OPEN_SILENCE_MS,
+    onSilent: () => silent.abort(Object.assign(Error('The session worker stopped answering while it opened'), { code: 'BOOT_TIMEOUT' })) });
+  const signal = options.signal ? AbortSignal.any([options.signal, silent.signal]) : silent.signal;
+  let attachment;
+  try { attachment = await connectTabWorkerOwner({
     profileId: options.profileId,
     workerUrl: options.workerUrl,
     ...(options.configuration !== undefined ? { configuration: options.configuration } : {}),
     protocol: TAB_OWNER_PROTOCOL,
     workerName: `tendriller-tab-${tabId}`,
     ...(worker ? { worker } : {}),
-    ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
-    ...(options.signal ? { signal: options.signal } : {}),
+    timeoutMs: OPEN_CEILING_MS,
+    signal,
     pagehide: 'retire',
     onWorker(worker, { signal }) {
       // The Worker forwards its boot/admission timeline; replay it onto this page's timeline.
       const onMessage = ({ data }) => {
         if (data?.protocol !== TAB_OWNER_PROTOCOL) return;
-        if (data.type === 'timeline') replayTimeline(data.entries, { source: 'worker' });
+        watchdog.beat();
+        if (data.type === 'alive') { try { options.onProgress?.({ elapsedMs: data.elapsedMs }); } catch {} }
+        else if (data.type === 'timeline') replayTimeline(data.entries, { source: 'worker' });
         else if (data.type === 'ready') { readyAt = now(); measure('owner:worker-ready', openedAt); }
       };
       worker.addEventListener('message', onMessage);
@@ -148,7 +179,7 @@ async function openOwnerOnce(options) {
         },
       };
     },
-  });
+  }); } finally { watchdog.stop(); }
   measure('owner:attach', readyAt);
   // The Worker's log application session, as page code reads it (identity, page history)
   const session = pageSession(attachment.session, options.applicationId ? { applicationId: options.applicationId } : {});
