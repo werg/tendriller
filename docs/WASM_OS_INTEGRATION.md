@@ -24,7 +24,7 @@ Or add a declarative `"sandbox"` block to any custom page's `tendril.json` — `
     "drive": "vfs",
     "procTopic": "procs",
     "packages": ["js", "py", "sqlite3", "rg", "fd", "jq", "tree-sitter", "wasm-tools", "tendril-build"],
-    "apps": ["canvas-paint", "life-sim", "data-explorer", "tui-repl", "tui-edit", "kilo", "calc-grid", "canvas-diagram", "chip8"]
+    "apps": ["life-sim", "pi"]
   }
 }
 ```
@@ -61,19 +61,14 @@ await session.presence.set('activity', { phase: 'editing', path: '/shared/app/pa
 
 ## Interactive Wasm apps, UI widgets & Time-Travel
 
-`@chronolog/wasm-os` bundles **9 pre-instrumented Asyncify continuation apps** (plus `-i` interactive REPL support in `/pkg/js`, `/pkg/py`, and `/pkg/sqlite3`):
+`@chronolog/wasm-os-apps` ships **2 pre-instrumented Asyncify continuation apps** (plus `-i` interactive REPL support in `/pkg/js`, `/pkg/py`, and `/pkg/sqlite3`):
 
 | App | Kind | Browser widget | Highlights |
 | --- | --- | --- | --- |
-| `canvas-paint` | `canvas` | `createCanvasAppView` (`@tendriller/kit/helpers/canvas-view`) | Multiplayer vector canvas (pen/line/rect/circle), live remote cursors, O(1) Fork |
-| `life-sim` | `canvas` | `createCanvasAppView` | Deterministic Conway Game of Life with Play timer & O(1) Fork |
-| `calc-grid` | `canvas` | `createCanvasAppView` | Reactive spreadsheet with formulas (`=SUM(...)`), CSV export & O(1) Fork |
-| `canvas-diagram` | `canvas` | `createCanvasAppView` | Nodes & arrows architecture diagrammer, Auto Layout, SVG export & O(1) Fork |
-| `chip8` | `canvas` | `createCanvasAppView` | Deterministic 64×32 CHIP-8 emulator (RLE1 bitmap frames, keypad, ROMs) |
-| `data-explorer` | `view` | `createChronologView` (`@tendriller/kit/helpers/view-renderer`) | Native HTML tables + SVG charts via `chronolog-view/v1` |
-| `tui-repl`, `tui-edit`, `kilo` | `tui` | `createTerminalWidget` (`@tendriller/kit/helpers/xterm-terminal`) | Full-screen VT100/ANSI apps blocking on WASI `fd_read(0)` with resize & VFS I/O |
+| `life-sim` | `canvas` | `createCanvasAppView` (`@tendriller/kit/helpers/canvas-view`) | Deterministic Conway Game of Life with Play timer, live remote cursors & O(1) Fork |
+| `pi` | `tui` | `createTerminalWidget` (`@tendriller/kit/helpers/xterm-terminal`) | Full-screen coding agent blocking on WASI `fd_read(0)`, with resize, its session saved to `/mnt` and model calls over the in-browser virtual HTTP path |
 
-Every Canvas and View window in Chronolog Desktop includes a **Time-Travel Frame Scrubber** (scrub locally through step history at 0 log cost, or click **Fork Here** to branch a parallel window from any historical step).
+Every Canvas window in Chronolog Desktop includes a **Time-Travel Frame Scrubber** (scrub locally through step history at 0 log cost, or click **Fork step** to branch a parallel window from any historical step).
 
 ## Zero-sign-in Worker Local Sandbox & public-demo guardrails
 
@@ -83,7 +78,7 @@ Pass `localSandbox: true` to `servePageWorker` (`@tendriller/kit/helpers/page-wo
 servePageWorker({ definition, imports, topics, derive: 'submitters', localSandbox: true });
 ```
 
-This exposes `sandbox.submit`, `sandbox.query`, `sandbox.state`, and `sandbox.reset` (`access: 'read'`). On first use, the Worker lazily forks a private in-memory `LogApplicationSession` owned by the visitor's browser key from the live domain's bindings, state, and public CAS blobs. **Unsigned-out visitors on any public page** can launch and play every Wasm app, Time-Travel scrub, O(1) Fork, and run Local Shell commands with **zero shared log writes** and zero sign-in friction. Signed-in users can click **Share** on a local Canvas window or **Publish (N)** on a Local Shell to promote work to the shared log.
+This exposes `sandbox.submit`, `sandbox.query`, `sandbox.state`, and `sandbox.reset` (`access: 'read'`). On first use, the Worker lazily forks a private in-memory `LogApplicationSession` owned by the visitor's browser key from the live domain's bindings, state, and public CAS blobs. **Unsigned-out visitors on any public page** can launch and play every Wasm app, Time-Travel scrub, O(1) Fork, and run Local Shell commands with **zero shared log writes** and zero sign-in friction. Signed-in users can click **Share** on a private Game of Life window or **Publish (N)** on a Local Shell to promote work to the shared log.
 
 Desktop's `wm` and `vfs` reducers ([desktop/domain.mjs](https://github.com/werg/tendriller/blob/main/docs/tutorial/templates/desktop/domain.mjs)) enforce:
 - Window bounds (`MAX_WINDOWS = 16` with LRU eviction of unpinned windows, `MAX_WINDOWS_PER_USER = 10`, owner-only `closeWindow`, `/system/*` admin-only, 256 KiB per-file VFS cap)
