@@ -86,6 +86,7 @@
     "@lezer/highlight": "^1.2.5",
     "@playwright/test": "^1.65.0",
     "acorn": "^8.15.0",
+    "axe-core": "4.14.1",
     "esbuild": "^0.28.2",
     "miniflare": "5.20261110.2-beta",
     "postject": "1.0.0-alpha.6",
