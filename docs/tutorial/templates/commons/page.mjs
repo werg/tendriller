@@ -138,13 +138,12 @@ async function boot() {
   let lastBuild = null, buildBusy = false;
 
   async function derive(view) {
-    const [commons, processes, rawHomes, board, shared, sourceRefs, sharedShownText] = await Promise.all([
+    const [commons, processes, rawHomes, board, shared, sharedShownText] = await Promise.all([
       machineOf(view, COMMONS),
       view.query('procs', { query: 'tree', arguments: {} }).catch(() => null),
       view.query('vfs', { query: 'homes', arguments: {} }).catch(() => null),
       view.query('wall', { query: 'wall', arguments: null }).catch(() => null),
       readdir(view, '/shared').catch(() => []),
-      view.query(SOURCE_TOPIC, { kind: 'refs' }).catch(() => null),
       shown && shown.startsWith('/shared/') ? readText(view, shown).catch(() => null) : null,
     ]);
     // A home's owner is its Linux user on the commons machine (principal -> user there)
@@ -162,7 +161,6 @@ async function boot() {
     ]);
     const mine = own ? { plan: ownPlan, files: ownFiles ?? [] } : null;
     const machines = { [COMMONS]: commons };
-    const hasSource = sourceRefs !== null;
     const finger = fingerTarget
       ? {
           name: fingerTarget,
@@ -172,7 +170,7 @@ async function boot() {
         }
       : null;
     return {
-      homes, wall, shared, mine, processes, machines, hasSource, finger,
+      homes, wall, shared, mine, processes, machines, finger,
       sharedShown: shown && shown.startsWith('/shared/') ? { path: shown, text: sharedShownText } : null,
     };
   }
@@ -401,9 +399,19 @@ async function boot() {
     if (atBottom) box.scrollTop = box.scrollHeight;
   }
 
+  // Whether the page's source topic is bound. Its program runs on SQLite, so only someone running
+  // a command asks (a visitor who only reads the commons loads no SQLite). Once bound it stays bound.
+  let sourceBound = null;
+  async function hasSource() {
+    if (sourceBound) return true;
+    const view = await session.readView();
+    try { sourceBound = (await view.query(SOURCE_TOPIC, { kind: 'refs' }).catch(() => null)) !== null; } finally { view.release?.(); }
+    return sourceBound;
+  }
+
   async function runOnMachine(name, cmd) {
     const topic = topicOf(name), cwd = cwdOf(name);
-    const useSource = Boolean(data.hasSource);
+    const useSource = await hasSource();
     const operationId = `os.${crypto.randomUUID()}`;
     const runInput = {
       command: { cmd, cwd },
