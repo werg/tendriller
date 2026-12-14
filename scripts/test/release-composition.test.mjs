@@ -50,7 +50,7 @@ function fixture(t, { sessionDirty = false, sqlEngines = [], nativeRtc = true, w
     }
     execFileSync('tar', ['--sort=name', '--mtime=@0', '--owner=0', '--group=0', '--numeric-owner', '-czf', destination, '-C', directory, 'package']);
   };
-  pack('session', { 'package.json': { name: '@chronolog/peer-session', dependencies: { werift }, exports: Object.fromEntries(['.', './native', './browser', './worker', './kernel', './webrtc', './webrtc-native', './websocket'].map(key => [key, './index.mjs'])) },
+  pack('session', { 'package.json': { name: '@chronolog/peer-session', dependencies: { werift }, exports: Object.fromEntries(['.', './native', './browser', './worker', './kernel', './webrtc', './webrtc-native'].map(key => [key, './index.mjs'])) },
     'index.mjs': sessionSource, 'provenance.json': archivedSession }, join(root, 'session.tgz'));
   // Copy only the enumerated public plugin sources: the authoritative review fixture list plus the manifest files.
   // Nothing is wildcard-copied, so private device state or generated data can never enter the ZIP inventory.

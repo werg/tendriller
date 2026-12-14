@@ -268,7 +268,7 @@ export function prepareRelease({ root, version, contract }) {
     fail('The first-app composition requires the pinned zero-native-build Chronolog session package.');
   if (digest(sessionArchive.read('provenance.json')) !== digest(compiledBytes))
     fail('The first-app session archive must exactly match the Chronolog session compiled into the Worker.');
-  packageExports(sessionArchive, ['.', './native', './browser', './worker', './kernel', './webrtc', './webrtc-native', './websocket'], 'Chronolog session');
+  packageExports(sessionArchive, ['.', './native', './browser', './worker', './kernel', './webrtc', './webrtc-native'], 'Chronolog session');
   const hasBundledWerift = sessionProof.nativeRtc === true && sessionProof.bundledNativeRtc === 'werift@0.27.0' && sessionArchive.package.dependencies?.werift === undefined;
   const hasPinnedWerift = sessionArchive.package.dependencies?.werift === '0.27.0';
   if ((!hasBundledWerift && !hasPinnedWerift) ||
