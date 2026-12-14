@@ -531,7 +531,14 @@ test('simulation windows: free seats, the freeze rule in the reducer, no checkpo
   const runs=[[24,[0,0,0,0,0]]];
   const input=(who,seat,k,r=runs)=>wm.reduce(state,tx(who,'simInput',{id,seat,k,runs:r}),ctx());
   assert.equal(input('b',0,0).code,'wm:sim_not_seated');
-  assert.equal(input('a',0,0,[[24,[11,0,0,0,0]]]).code,'wm:sim_invalid');
+  assert.equal(input('a',0,0,[[24,[12,0,0,0,0]]]).code,'wm:sim_invalid');
+  // Life's ops end at 11, the glider gun
+  assert.ok(input('a',0,0,[[24,[11,40,20,1,0]]]).ok);
+  // Ready is the holder's own flag on the log, and changes no claim
+  const ready=(who,slot,value)=>wm.reduce(state,tx(who,'setSeat',{id,slot,ready:value}),ctx());
+  assert.equal(ready('a',1,true).code,'wm:seat_owner');
+  const readied=ready('a',0,true).state.windows[id];
+  assert.deepEqual([readied.seats[0].ready,readied.seats[1].ready,readied.epoch],[true,false,2]);
   for(let k=0;k<3;k++) state=input('a',0,k).state;
   assert.equal(state.windows[id].sim.sealed,1);
   assert.equal(input('b',1,0).code,'wm:sim_sealed');

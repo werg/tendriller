@@ -717,6 +717,35 @@
     .sim-view .sim-timeline input {flex:1;min-width:12ch;}
     .sim-view .sim-thumbs {display:flex;gap:4px;overflow-x:auto;width:100%;}
     .sim-view .sim-thumb {padding:0;width:64px;height:44px;flex:none;}
+    /* sim-lobby:begin (UX5: seats, ready, watching, connection readout, stamp preview, feed, touch controls) */
+    .sim-view .sim-lobby {display:flex;flex-wrap:wrap;align-items:center;gap:var(--os-space-2);padding:var(--os-space-1) var(--os-space-3);}
+    .sim-view .sim-seats {display:flex;flex-wrap:wrap;gap:var(--os-space-2);margin:0;padding:0;list-style:none;}
+    .sim-view .sim-seat {display:flex;align-items:center;gap:var(--os-space-1);padding:2px var(--os-space-1) 2px var(--os-space-2);
+      border:1px solid var(--os-line-strong);border-left:6px solid var(--seat);border-radius:var(--os-r-sm);background:var(--os-surface-2);color:var(--os-ink);}
+    .sim-view .sim-seat[data-state=free] .sim-seat-who {color:var(--os-muted);}
+    .sim-view .sim-seat[data-state=mine] {box-shadow:0 0 0 2px var(--seat);}
+    .sim-view .sim-seat.offered {outline:2px dashed var(--os-focus);outline-offset:2px;}
+    .sim-view .sim-seat-who {max-width:16ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+    .sim-view .sim-offer {color:var(--os-info);font-weight:var(--os-weight-medium);}
+    .sim-view .sim-board-by {color:var(--os-muted);}
+    .sim-view .sim-scene {position:relative;}
+    .sim-view .sim-ghost {pointer-events:none;opacity:.55;}
+    .sim-view .sim-watching {align-self:start;justify-self:end;margin:var(--os-space-2);padding:2px var(--os-space-2);border-radius:var(--os-r-pill);
+      background:var(--os-info-soft);color:var(--os-ink);font-weight:var(--os-weight-medium);pointer-events:none;}
+    .sim-view .sim-net {display:flex;align-items:center;gap:var(--os-space-2);padding:0 var(--os-space-3) var(--os-space-1);color:var(--os-muted);font-size:var(--os-text-xs);}
+    .sim-view .sim-net-dot {width:8px;height:8px;border-radius:50%;background:var(--os-muted);flex:none;}
+    .sim-view .sim-net[data-level=good] .sim-net-dot {background:var(--os-ok);}
+    .sim-view .sim-net[data-level=fair] .sim-net-dot {background:var(--os-warn);}
+    .sim-view .sim-net[data-level=poor] .sim-net-dot {background:var(--os-danger);}
+    .sim-view .sim-feed {display:flex;flex-wrap:wrap;gap:var(--os-space-1) var(--os-space-3);margin:0;padding:0 var(--os-space-3) var(--os-space-1);list-style:none;font-size:var(--os-text-xs);color:var(--os-ink);}
+    .sim-view .sim-feed li {border-left:3px solid var(--seat);padding-left:var(--os-space-1);}
+    .sim-view .sim-touch {display:flex;align-self:end;justify-content:space-between;width:100%;padding:var(--os-space-3);pointer-events:none;}
+    .sim-view .sim-stick {width:112px;height:112px;border-radius:50%;background:var(--os-glass);border:1px solid var(--os-line-strong);display:grid;place-items:center;touch-action:none;pointer-events:auto;}
+    .sim-view .sim-stick span {width:44px;height:44px;border-radius:50%;background:var(--os-accent);opacity:.8;}
+    .sim-view .sim-touch-buttons {display:grid;grid-template-columns:repeat(2,56px);gap:var(--os-space-2);align-content:end;pointer-events:auto;}
+    .sim-view .sim-touch-buttons button {min-height:48px;touch-action:none;user-select:none;-webkit-user-select:none;}
+    @media (prefers-reduced-motion: no-preference) { .sim-view .sim-stick span {transition:transform var(--os-motion-fast) var(--os-motion-ease);} }
+    /* sim-lobby:end */
     #rebase-help {display:block;line-height:1.35;color:var(--deck-subtle);font-size:.76rem}
     @container (width < 535px) {
       .local-history { padding:5px; gap:3px; flex-wrap:wrap; }

@@ -56,6 +56,17 @@ test('window, app and scene links round-trip and wait for the workspace', () => 
   assert.throws(() => desktopLinkPath({ kind: 'window', id: '' }), /plain id/u);
 });
 
+test('a seat invite names a window and one of its seats, P1 to P16', () => {
+  const link = { kind: 'window', id: 'gui-0d9b2f1e', seat: 2 };
+  assert.equal(hrefOf(link), '#/window/gui-0d9b2f1e/seat/3');
+  for (const branch of [null, 'team']) assert.deepEqual(linkOf('/P~demo/' + hrefOf(link, branch)), link);
+  assert.deepEqual(linkOf('/#/window/w1/seat/16'), { kind: 'window', id: 'w1', seat: 15 });
+  assert.deepEqual(arrivalPlan(link), { welcome: null, when: 'workspace' });
+  for (const bad of ['/#/window/w1/seat/0', '/#/window/w1/seat/17', '/#/window/w1/seat/02', '/#/window/w1/seat/x',
+    '/#/window/w1/chair/1', '/#/app/freedoom/seat/1']) assert.equal(linkOf(bad), null, bad);
+  for (const seat of [-1, 16, 1.5, '1']) assert.throws(() => desktopLinkPath({ kind: 'window', id: 'w1', seat }), /seat 1 to 16/u);
+});
+
 test('?demo= links: 1 starts the primary scene and history the rewind scene; the hash wins over both', () => {
   assert.deepEqual(linkOf('/?demo=1'), { kind: 'demo' });
   assert.deepEqual(linkOf('/?demo=history'), { kind: 'scene', id: 'rewind' });

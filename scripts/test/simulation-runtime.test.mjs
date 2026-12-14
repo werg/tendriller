@@ -259,6 +259,38 @@ test('a stale seat is free to take; a live one is not', () => {
   assert.equal(claim(1, 'd'), 'wm:seat_taken');
 });
 
+test('a seat holder marks itself ready; nobody else can, and a spectator never writes a seat\'s inputs', () => {
+  let w = { appName: 'test', epoch: 0, sim: ledger.open('test'), seats: [null, null, null] };
+  w = ledger.seat(w, { slot: 0, join: true, client: 'tab', epoch: 0 }, 'a', false).w;
+  w = ledger.seat(w, { slot: 1, join: true, client: 'tab', epoch: 1 }, 'b', false).w;
+  assert.deepEqual(w.seats, [{ author: 'a', client: 'tab', since: 0, last: null, ready: false },
+    { author: 'b', client: 'tab', since: 0, last: null, ready: false }, null]);
+  assert.equal(w.epoch, 2);
+  // Ready changes no claim: no epoch needed, none bumped, and only the holder's own flag
+  const ready = ledger.seat(w, { slot: 0, ready: true }, 'a', false);
+  assert.ok(ready.ok);
+  assert.deepEqual([ready.w.seats[0].ready, ready.w.seats[1].ready, ready.w.epoch], [true, false, 2]);
+  assert.equal(ledger.seat(w, { slot: 0, ready: true }, 'b', false).code, 'wm:seat_owner', 'only the holder readies its seat');
+  assert.equal(ledger.seat(w, { slot: 0, ready: true }, 'b', true).code, 'wm:seat_owner', 'even the owner cannot ready a seat for someone');
+  assert.equal(ledger.seat(w, { slot: 2, ready: true }, 'c', false).code, 'wm:seat_owner');
+  assert.equal(ledger.seat(w, { slot: 3, ready: true }, 'a', false).code, 'wm:invalid_seat');
+  assert.equal(ledger.seat(w, { slot: 0, ready: 'yes' }, 'a', false).code, 'wm:invalid_seat');
+  w = ready.w;
+  // Taking a seat again (another tab of the same device) starts it not ready
+  w = ledger.seat(w, { slot: 0, join: true, client: 'other', epoch: 2 }, 'a', false).w;
+  assert.deepEqual([w.seats[0].client, w.seats[0].ready, w.epoch], ['other', false, 3]);
+  // A spectator ('s', holding no seat) and a player writing for another seat are both refused,
+  // and the refused facts leave the fold untouched
+  const runs = [[S, [1, 0]]];
+  for (const [seat, author] of [[0, 's'], [1, 's'], [2, 's'], [1, 'a'], [0, 'b']])
+    assert.equal(ledger.input(w, { seat, k: 0, runs }, author).code, 'wm:sim_not_seated', `seat ${seat} by ${author}`);
+  assert.equal(ledger.tape(w, { from: 0, to: 1, point: { file: 'f', digest: 'a'.repeat(64), size: 1 } }, 's').code, 'wm:sim_not_seated');
+  assert.deepEqual(w.sim.open, []);
+  const own = ledger.input(w, { seat: 1, k: 0, runs }, 'b');
+  assert.ok(own.ok);
+  assert.deepEqual(own.w.sim.open, [[0, [null, runs, null]]]);
+});
+
 test('the snapshot ring restores the newest snapshot before a correction; corrections behind the seal are lost', () => {
   const engine = tinyEngine(spec.seats);
   const rb = createRollback({ profile, engine });

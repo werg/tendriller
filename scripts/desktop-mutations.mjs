@@ -7,6 +7,10 @@ import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:f
 import { join, resolve } from 'node:path';
 
 const timeline = 'docs/tutorial/templates/desktop/machine-timeline.mjs';
+const runtime = 'docs/tutorial/shared/helpers/simulation-runtime.mjs';
+const runtimeTest = 'scripts/test/simulation-runtime.test.mjs';
+const lobby = 'docs/tutorial/templates/desktop/sim-lobby.mjs';
+const lobbyTest = 'scripts/test/sim-lobby.test.mjs';
 const timelineTest = 'scripts/test/machine-timeline.test.mjs';
 
 /** [test file, test name, source file, [[from, to, assertion message that must fail]]] */
@@ -26,9 +30,25 @@ export const sites = [
     ['        return (...args) => (timeline.canWrite() ? value.apply(target, args) : refuse());',
       '        return (...args) => value.apply(target, args);', 'a topic write from the past is refused'],
   ]],
+  [runtimeTest, 'a seat holder marks itself ready; nobody else can, and a spectator never writes a seat\'s inputs', runtime, [
+    ["    if (!holder || holder.author !== author) return fail('wm:sim_not_seated');", "    if (!holder) return fail('wm:sim_not_seated');",
+      'seat 0 by s'],
+    ["      if (!holder || holder.author !== author) return fail('wm:seat_owner');", "      if (!holder) return fail('wm:seat_owner');",
+      'only the holder readies its seat'],
+  ]],
+  [lobbyTest, 'a spectator watches, may take a free seat, never a held one; a reader may take none', lobby, [
+    ["    const disabled = !canWrite || !action || (action !== 'leave' && seat >= 0);", "    const disabled = !action || (action !== 'leave' && seat >= 0);",
+      'a reader may take no seat'],
+  ]],
+  [lobbyTest, 'a gated match holds its clock only before its first input, until everyone seated is ready', lobby, [
+    ['  return seat >= 0 && !started && !allReady && !override && !peerAhead;', '  return !started && !allReady && !override && !peerAhead;',
+      'a spectator never holds the clock'],
+    ['  return seat >= 0 && !started && !allReady && !override && !peerAhead;', '  return seat >= 0 && !started && !allReady && !peerAhead;',
+      'Start now'],
+  ]],
 ];
 export const inputs = ['docs/tutorial/templates/desktop', 'docs/tutorial/shared/helpers'];
-const EXPECTED = 5;
+const EXPECTED = 10;
 
 const escape = text => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
 
