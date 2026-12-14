@@ -215,6 +215,9 @@ test('multi-user email invite on the page log and live two-user + agent converge
 
 // The invite's route and the branch's restriction land in one page log authority fact
 test('atomic restricted hidden branch invite', async () => {
+  // Creating the workspace and page and starting the agent program alone can take most of the
+  // default 45 s; the agent's own readiness wait allows 90 s
+  test.setTimeout(180_000);
   const ws = await createAgentWorkspace('e2e-branch-invite-');
   let pageId = '';
   try {

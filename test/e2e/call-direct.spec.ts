@@ -3,7 +3,7 @@
 // - two browser devices of the owner's account (the second is let in by the first);
 // - both join the call: each page's Worker signs the rendezvous over the page log's signals, each
 //   tab holds its RTCPeerConnection, and each sees the other's camera, not "Relay (no video)";
-// - the page's transport report lists the link as direct.
+// - the page's transport report lists the other device among its direct mesh links.
 import { test, expect, type Page } from '@playwright/test';
 import { cp } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
@@ -63,10 +63,16 @@ test('two devices in a call connect directly and show each other\'s video, not t
       expect(tile?.label).not.toContain('Relay (no video)');
       expect(tile?.width).toBeGreaterThan(0);
       await expect(tab.locator('.tr-pill.relay')).toHaveCount(0);
-      // The page's transport report lists the link as direct
+      // The page's transport report lists the other device among its mesh links. Every link is a
+      // direct one (there is no relay kind any more). The page's agent is a member too, so it may
+      // hold a link of its own.
       const report = await tab.evaluate(() => (window as any).tendril.transport.refresh());
-      expect(report.authenticatedPeers).toBe(1);
-      expect(report.connections.map((link: { kind: string }) => link.kind)).toEqual(['direct']);
+      expect(report).toMatchObject({ protocol: 'tendriller.transport-diagnostics.v2', state: 'available', phase: 'connected' });
+      expect(report.authenticatedPeers).toBe(report.connections.length);
+      const devices = report.connections.filter((link: { peer: { role: string } }) => link.peer.role === 'own-device');
+      expect(devices).toHaveLength(1);
+      // The call asked for it, from this side or the other
+      expect(devices[0].via.filter((why: string) => why === 'requested' || why === 'accepted')).not.toHaveLength(0);
     }
   } finally {
     await first.close().catch(() => {});
