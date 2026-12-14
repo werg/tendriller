@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildAgreement, explainCosts, formatBytes, namesText, progressText, runVerify, trustBadge, TRUST_STATES, TRUST_TONES, verifySummary, windowWork } from '../../docs/tutorial/shared/helpers/trust.mjs';
+import { buildAgreement, buildMatch, explainCosts, formatBytes, namesText, progressText, runVerify, trustBadge, TRUST_STATES, TRUST_TONES, verifySummary, windowWork } from '../../docs/tutorial/shared/helpers/trust.mjs';
 
 const ADA = 'a'.repeat(64), BO = 'b'.repeat(64), CY = 'c'.repeat(64);
 const names = { [ADA]: 'Ada', [BO]: 'Bo', [CY]: 'Cy' };
@@ -155,6 +155,20 @@ test('builds of one recipe agree bit for bit, differ, or have one builder', () =
   assert.equal(buildAgreement([], {}).state, 'none');
 });
 
+test("a compile matches a claimed build only when the two hashes are equal, whatever the caller's flag says", () => {
+  const mine = '9'.repeat(64), other = '8'.repeat(64);
+  assert.deepEqual(buildMatch({ sha256: mine, claimed: mine, path: 'hello', claimers: [ADA] }, { name }),
+    { state: 'matches', tone: 'ok', text: `Your build of hello matches Ada's bit for bit (SHA-256 ${mine.slice(0, 12)}…).` });
+  assert.deepEqual(buildMatch({ sha256: mine, claimed: 'cas:sha256-' + mine }, { name }).state, 'matches', 'a content ref names the same bytes');
+  assert.equal(buildMatch({ sha256: mine, claimed: mine }, { name }).text, `Your build matches the build others claimed bit for bit (SHA-256 ${mine.slice(0, 12)}…).`);
+  assert.deepEqual(buildMatch({ sha256: mine, claimed: other, path: 'hello', claimers: [ADA, BO], matches: true }, { name }),
+    { state: 'differs', tone: 'danger', text: `Your build of hello differs from Ada and Bo's for the same inputs (yours ${mine.slice(0, 12)}…, claimed ${other.slice(0, 12)}…). Your browser recorded the difference.` },
+    'a caller saying it matches does not make it match');
+  assert.equal(buildMatch({ sha256: mine, claimed: null }, { name }).state, 'alone');
+  assert.equal(buildMatch({ sha256: mine, claimed: 'not-a-hash', matches: true }, { name }).state, 'alone', 'a malformed claim is no claim');
+  assert.equal(buildMatch({ sha256: 'short' }), null);
+});
+
 // Guard mutations: each changes one guard in trust.mjs, and its designated assertion must fail.
 // They run here, on the module's own source, since this repository has no mutation runner.
 const SOURCE = new URL('../../docs/tutorial/shared/helpers/trust.mjs', import.meta.url);
@@ -165,6 +179,7 @@ const GUARDS = {
   'proved needs a proof': make => make({ signer: 'Ada', attestation: att({ verified: 1 }) }).state !== 'proved',
   'an overturn always shows': make => make({ signer: 'Ada', attestation: att({ proven: 1, overturned: 1 }) }).state === 'overturned',
   "a preview is only its author's assertion": make => make({ signer: 'Ada', preview: true, attestation: att({ verified: 1, proven: 1 }) }).state === 'preview',
+  'a build matches only by equal hashes': (make, mod) => mod.buildMatch({ sha256: '9'.repeat(64), claimed: '8'.repeat(64), matches: true })?.state === 'differs',
   'malformed counts are no evidence': make => make({ signer: 'Ada', attestation: { verified: 1.5 } }).state === 'signed',
 };
 const MUTANTS = [
@@ -174,17 +189,18 @@ const MUTANTS = [
   ['  if (a.proven > 0 && a.verified === 0 && a.executed === 0) {', '  if (a.verified + a.proven > 0 && a.executed === 0) {', 'proved needs a proof'],
   ['  if (a && a.overturned > 0) {', '  if (a && a.overturned > 0 && a.proven === 0) {', 'an overturn always shows'],
   ['  if (preview) {', '  if (preview && !a) {', "a preview is only its author's assertion"],
+  ['  if (theirs === mine) {', '  if (theirs === mine || theirs !== null) {', 'a build matches only by equal hashes'],
   ['const count = value => (Number.isSafeInteger(value) && value > 0 ? value : 0);', 'const count = value => (value > 0 ? value : 0);', 'malformed counts are no evidence'],
 ];
 
 test('every trust guard holds, and each guard mutation is caught by its designated assertion', async () => {
-  const failing = make => Object.entries(GUARDS).filter(([, holds]) => !holds(make)).map(([label]) => label);
-  assert.deepEqual(failing(badge), [], 'the module as shipped keeps every guard');
+  const failing = mod => Object.entries(GUARDS).filter(([, holds]) => !holds(evidence => mod.trustBadge(evidence, { name }), mod)).map(([label]) => label);
+  assert.deepEqual(failing({ trustBadge, buildMatch }), [], 'the module as shipped keeps every guard');
   const source = await (await import('node:fs/promises')).readFile(SOURCE, 'utf8');
   for (const [from, to, designated] of MUTANTS) {
     assert.equal(source.split(from).length - 1, 1, `the mutation site occurs once: ${from}`);
     const mutant = await import('data:text/javascript,' + encodeURIComponent(source.replace(from, to)));
-    const caught = failing(evidence => mutant.trustBadge(evidence, { name }));
+    const caught = failing(mutant);
     assert.ok(caught.includes(designated), `"${designated}" catches: ${to.trim()} (caught: ${caught.join(', ') || 'nothing'})`);
   }
 });
