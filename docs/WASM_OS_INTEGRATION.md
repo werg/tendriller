@@ -97,7 +97,13 @@ Both local `tendril mcp-stdio` and Hosted `/mcp` expose direct sandbox & studio 
 
 ## Outbound HTTP (`await_http`)
 
-Desktop guest processes have no outbound HTTP. A process that calls `await_http` waits until it is signalled or killed. Chronolog's process tree accepts an HTTP response only as a signed `chronolog-http-response/v1` receipt delivered by a page administrator, and Tendriller runs no gateway on anyone's computer. The Pi agent's model calls use the separate in-browser virtual HTTP path.
+A desktop guest reaches the internet through the browser of the person who started it. A process that calls `await_http` (an `https://` URL only) waits; the Desktop tab of the process owner's account runs the portable gateway from `@chronolog/wasm-os/http` (kit `helpers/http-egress.mjs`) for that account's processes only. Other members' tabs never touch the request.
+
+1. The tab asks once per origin: **<program> wants to reach https://host — Allow once / Always for this origin / Deny**. "Always" is remembered in this browser profile's page storage; revoke it under **Settings → Internet access**.
+2. The tab fetches with the browser's own `fetch` (no cookies, no redirects, writes always preflighted). No host relays the request: an origin that refuses cross-origin requests answers with a `network` error.
+3. The tab delivers a `chronolog-http-response/v2` receipt recording the origin, the approval (`once`, `origin` or `denied`), `via: direct` and the response or an error. The Worker-signed fact covers it, Chronolog's process tree accepts it only from a device of the owning account, and every replica replays those bytes without fetching. A denial or failed fetch completes the wait with an error, so the program never hangs.
+
+Nothing fetches while the owner's tab is closed: there is no background gateway, and administrators cannot answer other members' requests. `DESKTOP_SANDBOX.egress` was removed; declaring it is an error. The Pi agent's model calls use the separate in-browser virtual HTTP path.
 
 ---
 

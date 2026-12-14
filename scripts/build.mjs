@@ -271,6 +271,9 @@ export async function buildPublicArtifacts() {
   writeFileSync(interaction, readFileSync(interaction, 'utf8')
     .replace("'@chronolog/wasm-os/interaction'", "'../wasm-os/src/interaction.mjs'")
     .replace("'@chronolog/wasm-os/persistent-surface'", "'../wasm-os/src/persistent-surface.mjs'"));
+  // The desktop's internet access runs the one portable gateway shipped in wasm-os/src.
+  const kitHttpEgress = join(kit, 'helpers/http-egress.mjs');
+  writeFileSync(kitHttpEgress, readFileSync(kitHttpEgress, 'utf8').replace("'@chronolog/wasm-os/http'", "'../wasm-os/src/http.mjs'"));
   const kitPkgRegistry = join(kit, 'helpers/pkg-registry.mjs');
   if (existsSync(kitPkgRegistry)) {
     writeFileSync(

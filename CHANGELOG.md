@@ -9,6 +9,15 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
 
 ## Unreleased
 
+- **Desktop programs can reach the internet, from their owner's browser.** A guest's `await_http`
+  request (https only) is released by the Desktop tab of the account that owns the process, after a
+  per-origin prompt: Allow once, Always for this origin, or Deny. "Always" is remembered per browser
+  profile and revoked under Settings → Internet access. The tab fetches directly; no host relays
+  the request, so an origin that refuses cross-origin requests answers with an error. The answer is
+  recorded as a `chronolog-http-response/v2` receipt (approval, origin, `via: direct`) that every
+  replica replays; a denial or failure completes the wait with an error. Other members' tabs,
+  administrators and the agent program never release someone else's request. Breaking:
+  `DESKTOP_SANDBOX.egress` is removed and rejected; the kit helper is `@tendriller/kit/helpers/http-egress`.
 - **Fix: verified-poll shows the asked question, and a device admitted after the page opened can
   vote.** The page read the poll query's envelope instead of its value ("No question yet" for owner
   and visitors), and decided once at open whether the device may vote, so the owner of a newly
