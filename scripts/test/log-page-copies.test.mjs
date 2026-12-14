@@ -378,7 +378,8 @@ test('a public copy of a private page publishes its app as public content a sign
   assert.ok(release.files.every(f => f.content.profile === 'chronolog-blob-v2' && f.content.visibility === 'public'));
   assert.equal(await childHost.serviceStore.holds('PUBLIC_COPY_APP'), true, 'the public app is unencrypted');
   for (const secret of ['JOURNAL_SECRET', 'GROUP_APP_SECRET']) assert.equal(await childHost.serviceStore.holds(secret), false, secret);
-  await admissionExtensions(child.app).methods['admission.access']('read');
+  // Listed as a public fork, the copy is open to readers: its host serves it to anyone
+  assert.equal((await admissionExtensions(child.app).methods['admission.access']()).access, 'read');
   await child.app.sync();
 
   // A signed-out visitor opens the copy's app and its notes, as the generic shell does
