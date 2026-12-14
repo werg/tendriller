@@ -21,7 +21,7 @@ async function pageLog() {
   const agent = p.createLogIdentity({ accountId: 'acct:agent' }), browser = p.createLogIdentity({ accountId: 'acct:owner' });
   const group = 'e'.repeat(64), key = p.generateEpochKey();
   const genesis = await p.createLog(service, {
-    creator: agent, domains: [{ domain: 'notes', label: group, isDefaultDomain: true, topics: ['notes'] }],
+    creator: agent, domains: [{ domain: 'notes', privacy: { content: { group } }, isDefaultDomain: true, topics: ['notes'] }],
     initialGroups: [p.groupEpoch(group, key)],
   });
   const lockbox = await p.sealGroupLockbox({ logId: genesis.logId, group, epoch: 1, epochKey: key, recipientPublicKeyHex: browser.publicKeyHex, recipientWrapPublicKey: browser.wrapPublicKey });
@@ -138,7 +138,7 @@ async function fixture(t, { native = true, settle = true } = {}) {
 test('page-log genesis pins the log id; an exported write verifies against the sequencer and its author\'s write grant', async t => {
   const f = await fixture(t), authority = await verifiedAuthority(f.log.genesis, f.loaded.descriptor, p);
   assert.equal(authority.logId, f.applicationId);
-  assert.deepEqual(authority.finality, { kind: 'anchors', settlement: f.log.genesis.settlement ?? null });
+  assert.deepEqual(authority.finality, { kind: 'anchors', verifier: f.log.genesis.authorityFinality ?? null });
   const other = await pageLog();
   await assert.rejects(verifiedAuthority(other.genesis, f.loaded.descriptor, p), /pinned-genesis-mismatch/);
   await assert.rejects(verifiedAuthority({ ...f.log.genesis, createdAtMs: f.log.genesis.createdAtMs + 1 }, f.loaded.descriptor, p), /genesis-record-format/);

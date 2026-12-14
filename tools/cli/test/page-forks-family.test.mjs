@@ -12,7 +12,7 @@ const BOARD = `export default {
   reduce(state, tx) { return { ok: true, state: [...(Array.isArray(state) ? state : []), String(tx.payload.text)] }; },
   query(state) { return Array.isArray(state) ? state : []; },
 };`;
-const DOMAINS = [{ domain: 'app', label: 'public', isDefaultDomain: true, topics: ['board'] }];
+const DOMAINS = [{ domain: 'app', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['board'] }];
 
 async function page(host, owner, origin) {
   // Following carries the final history (`familyFacts`): the host anchors these logs, as a page's host

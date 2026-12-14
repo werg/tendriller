@@ -40,7 +40,7 @@ async function privatePage(h: Handle, settlement?: (page: { anchorKeyHex: string
   const key = generateEpochKey();
   const genesis = await createLog(client(h), {
     creator: owner,
-    domains: [{ domain: 'page', label: group, isDefaultDomain: true, topics: ['notes'] }],
+    domains: [{ domain: 'page', privacy: { content: { group } }, isDefaultDomain: true, topics: ['notes'] }],
     admissionPreset: 'attestedAdmission',
     trustedIssuers: [page.issuerPublicKeyHex],
     defaultSelfAdmitRole: 'writer',

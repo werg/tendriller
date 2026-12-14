@@ -3,6 +3,7 @@
 // the owner's account its role without reopening.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { accountRoleOf, registersOf } from '../../session/log-grants.mjs';
 import { LogService, MemoryBytesStore, createLogIdentity, createBuiltinRuntime, createLogServiceHandler } from '@chronolog/peer-session/log-service';
 import { openLogPage, watchAccountRoles } from '../../session/log-page.mjs';
 import { admissionExtensions } from '../../session/log-admission.mjs';
@@ -67,7 +68,7 @@ test('the owner of a public page claimed while its agent runs joins and gets the
   // Before: the owner took the guest path (its account had no role on the log yet), never joined,
   // and the agent, seeing no member without a role, never asked the host who owns the page.
   assert.equal(owner.app.isMember(), true, 'the owner joins');
-  await until(async () => { await agent.app.sync(); return agent.app.session.authority?.latest().registers.accountRoles.get(OWNER) === 'owner'; }, 'the owner role on the log');
+  await until(async () => { await agent.app.sync(); return accountRoleOf(registersOf(agent.app), OWNER) === 'owner'; }, 'the owner role on the log');
   await until(async () => { await owner.app.sync(); return owner.app.can('admin'); }, 'the owner device administers the page');
   await owner.app.write('book', 'add', { text: 'from the owner' });
 

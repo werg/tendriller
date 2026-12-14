@@ -76,8 +76,8 @@ test('offline owner devices and collaborator rewrap across epoch rotation with p
   // 1. Owner laptop creates the private log; owner phone, collaborator (carol) and soon-to-be-removed (eve) join
   const laptop = await host.open({ tag: 'laptop', account: 'acct:owner', role: 'owner' });
   const roles = await laptop.app.session.submitAuthority([
-    { relation: 'account_role', accountId: 'acct:carol', role: 'writer' },
-    { relation: 'account_role', accountId: 'acct:eve', role: 'writer' },
+    { relation: 'grant', subject: 'acct:acct:carol', role: 'writer', target: 'page' },
+    { relation: 'grant', subject: 'acct:acct:eve', role: 'writer', target: 'page' },
   ]);
   assert.equal(roles.ok, true);
   await host.syncOnline();

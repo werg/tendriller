@@ -185,7 +185,7 @@ async function ownPrivateLog(t: Tendril, owner: LogPrincipalIdentity) {
   const { issuerPublicKeyHex } = await service.info();
   const genesis = await createLog(service, {
     creator: owner,
-    domains: [{ domain: 'page', label: group, isDefaultDomain: true, topics: ['notes'] }],
+    domains: [{ domain: 'page', privacy: { content: { group } }, isDefaultDomain: true, topics: ['notes'] }],
     admissionPreset: 'attestedAdmission', trustedIssuers: [issuerPublicKeyHex], defaultSelfAdmitRole: 'writer',
     initialGroups: [groupEpoch(group, key)],
   });

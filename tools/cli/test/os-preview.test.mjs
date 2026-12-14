@@ -13,7 +13,7 @@ test('shell preview through stdio reviews and publishes only an exact, public, n
   const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
   const identity = createLogIdentity({ accountId: 'builder' });
   const genesis = await createLog(host, { creator: identity, domains: [
-    { domain: 'os', label: 'public', isDefaultDomain: true, topics: ['vfs', 'os/dev'] },
+    { domain: 'os', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['vfs', 'os/dev'] },
   ] });
   const app = await LogApplicationSession.open({ host, identity, genesis, syncIntervalMs: 0,
     store: new MemoryBytesStore(), derive: { policy: { mode: 'execute' }, attest: false } });

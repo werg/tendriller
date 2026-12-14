@@ -188,7 +188,7 @@ test('connectOrStartNativeSession supports bounded zero-IPC mode and concurrent 
   const { connectPageOwner } = await import('../../session/native.mjs');
   const host = new log.LogService({ identity: log.createLogIdentity(), store: new log.MemoryBytesStore() });
   const identity = log.createLogIdentity();
-  const genesis = await log.createLog(host, { creator: identity, domains: [{ domain: 'values', label: 'public', isDefaultDomain: true, topics: ['values'] }] });
+  const genesis = await log.createLog(host, { creator: identity, domains: [{ domain: 'values', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['values'] }] });
   const setupStore = new log.MemoryBytesStore();
   const cas = new log.ContentAddressedStore({ store: setupStore });
   const setup = new log.LogSession({ logId: genesis.logId, identity, host, domains: genesis.domains, modules: { cas, sandbox: new log.QuickJsSandbox() } });

@@ -141,8 +141,8 @@ test('real signed log replays a resident Asyncify wait, then a single agent wake
   const service = createLogIdentity();
   const host = new LogService({ identity: service, store: new MemoryBytesStore() });
   const identity = createLogIdentity({ accountId: 'worker' });
-  const genesis = await createLog(host, { creator: identity, settlement: { signers: { keys: [service.publicKeyHex] }, quorum: 1, slackMs: 180_000, intervalMs: 5_000 }, domains: [
-    { domain: 'os', label: 'public', isDefaultDomain: true, topics: ['procs'] },
+  const genesis = await createLog(host, { creator: identity, finality: { signers: { keys: [service.publicKeyHex] }, quorum: 1, slackMs: 180_000, intervalMs: 5_000 }, domains: [
+    { domain: 'os', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['procs'] },
   ] });
   const app = await LogApplicationSession.open({ host, identity, genesis, syncIntervalMs: 0,
     store: new MemoryBytesStore(), derive: { policy: { mode: 'execute' }, attest: true } });

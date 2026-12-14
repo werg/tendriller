@@ -110,8 +110,8 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     const genesis = await createLog(api, {
       creator: owner,
       domains: [
-        { domain: 'feed', label: 'public', isDefaultDomain: true, topics: ['feed'] },
-        { domain: 'team', label: group, isDefaultDomain: true, topics: ['notes'] },
+        { domain: 'feed', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['feed'] },
+        { domain: 'team', privacy: { content: { group } }, isDefaultDomain: true, topics: ['notes'] },
       ],
       initialGroups: [groupEpoch(group, key, 1, [memberPseudonym.publicKey])],
     });
@@ -232,7 +232,7 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     const owner = createLogIdentity({ accountId: h.account! });
     const reader = createLogIdentity();
     const outsider = createLogIdentity();
-    const genesis = await createLog(api, { creator: owner, domains: [{ domain: 'feed', label: 'public', isDefaultDomain: true, topics: ['feed'] }] });
+    const genesis = await createLog(api, { creator: owner, domains: [{ domain: 'feed', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['feed'] }] });
     await admitPrincipal(api, genesis.logId, { admitter: owner, principalHex: reader.publicKeyHex, role: 'reader' });
     const watch = async (handle: typeof h, logId: string, who: LogPrincipalIdentity) => {
       const res = await req(`${logBase(handle)}/signals`, { headers: { Upgrade: 'websocket', 'Sec-WebSocket-Protocol': LOG_SIGNAL_PROTOCOL } });
@@ -269,7 +269,7 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     // Private-domain logs refuse outsider watches outright.
     const priv = await create();
     const privOwner = createLogIdentity({ accountId: priv.account! });
-    const privGenesis = await createLog(client(priv), { creator: privOwner, domains: [{ domain: 'app', label: 'private', isDefaultDomain: true, topics: ['app'] }] });
+    const privGenesis = await createLog(client(priv), { creator: privOwner, domains: [{ domain: 'app', privacy: { content: { group: 'private' } }, isDefaultDomain: true, topics: ['app'] }] });
     const refused = await watch(priv, privGenesis.logId, outsider);
     expect(await refused.next(1)).toMatchObject({ error: expect.stringMatching(/SIGNAL_UNAUTHORIZED/u) });
   });
@@ -280,7 +280,7 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     const owner = createLogIdentity({ accountId: h.account! });
     const member = createLogIdentity();
     const outsider = createLogIdentity();
-    const genesis = await createLog(api, { creator: owner, domains: [{ domain: 'feed', label: 'private', isDefaultDomain: true, topics: ['feed'] }] });
+    const genesis = await createLog(api, { creator: owner, domains: [{ domain: 'feed', privacy: { content: { group: 'private' } }, isDefaultDomain: true, topics: ['feed'] }] });
     await admitPrincipal(api, genesis.logId, { admitter: owner, principalHex: member.publicKeyHex, role: 'writer' });
     const watch = async (who: LogPrincipalIdentity) => {
       const res = await req(`${logBase(h)}/signals`, { headers: { Upgrade: 'websocket', 'Sec-WebSocket-Protocol': LOG_SIGNAL_PROTOCOL } });
@@ -343,7 +343,7 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     const api = client(h);
     const owner = createLogIdentity({ accountId: h.account! });
     const member = createLogIdentity();
-    const genesis = await createLog(api, { creator: owner, domains: [{ domain: 'feed', label: 'private', isDefaultDomain: true, topics: ['feed'] }] });
+    const genesis = await createLog(api, { creator: owner, domains: [{ domain: 'feed', privacy: { content: { group: 'private' } }, isDefaultDomain: true, topics: ['feed'] }] });
     await admitPrincipal(api, genesis.logId, { admitter: owner, principalHex: member.publicKeyHex, role: 'reader' });
     const watch = async (who: LogPrincipalIdentity) => {
       const res = await req(`${logBase(h)}/signals`, { headers: { Upgrade: 'websocket', 'Sec-WebSocket-Protocol': LOG_SIGNAL_PROTOCOL } });
@@ -464,7 +464,7 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     const owner = createLogIdentity({ accountId: h.account! });
     const genesis = await createLog(client(h), {
       creator: owner,
-      domains: [{ domain: 'app', label: 'public', isDefaultDomain: true, topics: ['notes'] }],
+      domains: [{ domain: 'app', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['notes'] }],
     });
     const html = new TextEncoder().encode('<!doctype html><html><head><title>log release</title></head><body><p>served from the page log</p></body></html>');
     const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', html))].map(b => b.toString(16).padStart(2, '0')).join('');
@@ -497,7 +497,7 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     const owner = createLogIdentity({ accountId: h.account! });
     const genesis = await createLog(api, {
       creator: owner,
-      domains: [{ domain: 'feed', label: 'public', isDefaultDomain: true, topics: ['feed'] }],
+      domains: [{ domain: 'feed', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['feed'] }],
     });
     const writers = Array.from({ length: 4 }, () => createLogIdentity());
     for (const w of writers) await admitPrincipal(api, genesis.logId, { admitter: owner, principalHex: w.publicKeyHex, role: 'writer' });
@@ -521,7 +521,7 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     const owner = createLogIdentity({ accountId: h.account! });
     const genesis = await createLog(api, {
       creator: owner,
-      domains: [{ domain: 'feed', label: 'public', isDefaultDomain: true, topics: ['feed'] }],
+      domains: [{ domain: 'feed', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['feed'] }],
     });
     const visitor = client(h, true);
     const writer = new LogSession({
@@ -562,7 +562,7 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
   it('sweeps log content no checkpoint retains only when a checkpoint released some, from the daily cleanup', async () => {
     const h = await create();
     const owner = createLogIdentity({ accountId: h.account! });
-    await createLog(client(h), { creator: owner, domains: [{ domain: 'feed', label: 'public', isDefaultDomain: true, topics: ['feed'] }] });
+    await createLog(client(h), { creator: owner, domains: [{ domain: 'feed', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['feed'] }] });
     expect(await inDO(h.id, t => sweepPageLogContent(t))).toBe(0);
     const swept = await inDO(h.id, async t => {
       t.db.set('log_sweep_due', true);
@@ -578,7 +578,7 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     const owner = createLogIdentity({ accountId: h.account! });
     const genesis = await createLog(client(h), {
       creator: owner,
-      domains: [{ domain: 'feed', label: 'public', isDefaultDomain: true, topics: ['feed'] }],
+      domains: [{ domain: 'feed', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['feed'] }],
     });
     const logId = genesis.logId;
     const replica = (identity: LogPrincipalIdentity, store: MemoryBytesStore) => LogSession.open({
@@ -646,7 +646,7 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     const owner = createLogIdentity({ accountId: h.account! });
     const genesis = await createLog(client(h), {
       creator: owner,
-      domains: [{ domain: 'feed', label: 'public', isDefaultDomain: true, topics: ['feed'] }],
+      domains: [{ domain: 'feed', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['feed'] }],
     });
     const lost = genesis.logId;
     await apiJson(h, 'POST', 'archive', undefined, 200);

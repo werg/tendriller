@@ -83,7 +83,7 @@ export const UNIFIED_EXECUTORS = {
       const p1 = createPseudonym();
       const genesis = await createLog(api, {
         creator: owner,
-        domains: [{ domain: 'team', label: group, isDefaultDomain: true, topics: ['notes'] }],
+        domains: [{ domain: 'team', privacy: { content: { group } }, isDefaultDomain: true, topics: ['notes'] }],
         initialGroups: [groupEpoch(group, k1, 1, [p1.publicKey])],
       });
       const lb1 = await sealGroupLockbox({

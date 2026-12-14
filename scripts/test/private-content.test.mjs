@@ -42,7 +42,7 @@ async function privatePage(t) {
   const host = new LogService({ identity: createLogIdentity(), store });
   const owner = createLogIdentity();
   const group = Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, '0')).join('');
-  const genesis = await createLog(host, { creator: owner, domains: [{ domain: 'app', label: group, isDefaultDomain: true, topics: ['notes', PAGE_SOURCE_TOPIC] }] });
+  const genesis = await createLog(host, { creator: owner, domains: [{ domain: 'app', privacy: { content: { group } }, isDefaultDomain: true, topics: ['notes', PAGE_SOURCE_TOPIC] }] });
   const app = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0 });
   await app.sync();
   const { port1, port2 } = new MessageChannel();
