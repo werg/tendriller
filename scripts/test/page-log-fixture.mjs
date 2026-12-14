@@ -5,7 +5,8 @@
 // the log's default role, writer). `pageClient()` is the session a page's code sees: the page
 // session with the app's definition bound, so `command(name, input)` and `query(name, input)`
 // follow its routes.
-import { LogService, MemoryBytesStore, createLogIdentity, createBuiltinRuntime, createLogServiceHandler } from '@chronolog/peer-session/log-service';
+import { LogService, MemoryBytesStore, createLogIdentity, createBuiltinRuntime, createLogServiceHandler, decodeLogWire, encodeLogWire } from '@chronolog/peer-session/log-service';
+import { forSignalSocket } from '../../contract/signal-delivery.mjs';
 import { bindApplicationSession } from '@chronolog/peer-session/browser';
 import { openLogPage } from '../../session/log-page.mjs';
 import { pageSession } from '../../session/page-session.mjs';
@@ -20,9 +21,84 @@ let runtime = null;
 /** The process's heavy builtins (SQLite-CAS from the installed file), shared by every device a test opens. */
 export const testBuiltins = () => (runtime ??= createBuiltinRuntime());
 
+/**
+ * The host's signal socket (`_tendril/log/signals`) in memory, as the page host and the Node
+ * service serve it: the first message is the listener's signed `signal_poll`; the service then
+ * pushes it the signals relayed for it (re-checking that it may still read the log), and each later
+ * message is a frame its session relays (`{ relay, args }`, answered `{ relayed, result | error }`).
+ * Returns the WebSocket class a device's `signals` option takes, and `closeAll`.
+ */
+export function memorySignalSockets(service) {
+  const sockets = new Set();
+  // An open socket keeps the process alive, as a real one does
+  let alive = null;
+  const held = () => {
+    if (sockets.size > 0 && alive === null) alive = setInterval(() => {}, 1 << 30);
+    if (sockets.size === 0 && alive !== null) { clearInterval(alive); alive = null; }
+  };
+  service.signalListener = (logId, signal) => { for (const socket of sockets) socket.heard(logId, signal); };
+  class MemorySignalSocket extends EventTarget {
+    readyState = 0;
+    #state = null;
+    constructor(url, protocol) {
+      super();
+      this.url = url;
+      this.protocol = protocol;
+      sockets.add(this);
+      held();
+      queueMicrotask(() => {
+        if (this.readyState !== 0) return;
+        this.readyState = 1;
+        this.dispatchEvent(new Event('open'));
+      });
+    }
+    #deliver(value) {
+      if (this.readyState !== 1) return;
+      const data = encodeLogWire(value);
+      queueMicrotask(() => this.dispatchEvent(new MessageEvent('message', { data })));
+    }
+    heard(logId, signal) {
+      const state = this.#state;
+      if (state === null || state.logId !== logId || !forSignalSocket(signal, state.signerHex)) return;
+      service.canReadLog(logId, state.signerHex).then(
+        allowed => allowed ? this.#deliver({ ring: state.ring, cursor: signal.seq, signals: [signal] }) : this.close(4003, 'Signal access revoked'),
+        () => {});
+    }
+    send(text) {
+      if (this.readyState !== 1) throw new Error('InvalidStateError: the socket is not open');
+      const message = decodeLogWire(String(text));
+      if (this.#state === null) {
+        service.authorizeSignalWatch(message).then(answer => {
+          this.#state = { logId: message.logId, signerHex: answer.signerHex, ring: answer.ring };
+          this.#deliver({ ring: answer.ring, cursor: answer.cursor, signals: answer.signals.filter(item => forSignalSocket(item, answer.signerHex)) });
+        }, err => {
+          this.#deliver({ error: err instanceof Error ? err.message : String(err) });
+          queueMicrotask(() => this.close(1008, 'Signal watch refused'));
+        });
+        return;
+      }
+      const { relay, args } = message;
+      if (!Number.isSafeInteger(relay) || !Array.isArray(args)) return this.close(1008, 'Signal sockets take relayed frames only');
+      if (args[0] !== this.#state.logId) return this.#deliver({ relayed: relay, error: 'SIGNAL_UNAUTHORIZED: not the log this socket listens to' });
+      service.relaySignalFrame(...args).then(
+        result => this.#deliver({ relayed: relay, result }),
+        err => this.#deliver({ relayed: relay, error: err instanceof Error ? err.message : String(err) }));
+    }
+    close(code = 1000, reason = '') {
+      if (this.readyState >= 2) return;
+      this.readyState = 3;
+      sockets.delete(this);
+      held();
+      queueMicrotask(() => this.dispatchEvent(Object.assign(new Event('close'), { code, reason })));
+    }
+  }
+  return { Socket: MemorySignalSocket, closeAll: () => { for (const socket of [...sockets]) socket.close(1001, 'Service closing'); } };
+}
+
 export function pageLogHost({ owner = 'acct:owner' } = {}) {
   const identity = createLogIdentity({ accountId: 'page-host' });
   const service = new LogService({ identity, store: new MemoryBytesStore() });
+  const signalSockets = memorySignalSockets(service);
   const handler = createLogServiceHandler({ service, call: (method, args) => service[method](...args) }, { prefix: '/_tendril/log' });
   let logId = null;
   const fetch = async (input, init = {}) => {
@@ -50,7 +126,7 @@ export function pageLogHost({ owner = 'acct:owner' } = {}) {
       } : fetch;
       const page = await openLogPage({
         // The host anchors the log (as a page's host does), with windows short enough for tests
-        base: PAGE_BASE, store, imports, topics, privateLog, settlement: FAST_SETTLEMENT, fetch: gated, signals: false, syncIntervalMs,
+        base: PAGE_BASE, store, imports, topics, privateLog, settlement: FAST_SETTLEMENT, fetch: gated, signals: signalSockets.Socket, syncIntervalMs,
         ...(peers !== undefined ? { peers } : {}),
         // The page host's ICE policy (`peers/ice`): none here, unless a test gives one
         fetchIce: fetchIce ?? (async () => ({ iceServers: [], turnEnabled: false, sfuAvailable: false, expiresAtMs: Date.now() + 3_600_000 })),
@@ -82,6 +158,7 @@ export function pageLogHost({ owner = 'acct:owner' } = {}) {
     },
     async close() {
       for (const page of opened.splice(0)) await page.app.close().catch(() => {});
+      signalSockets.closeAll();
     },
   };
 }
