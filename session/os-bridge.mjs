@@ -303,7 +303,8 @@ export function createOsBridge(session, {
       const op = await session.write(vfsTopic, 'writeFile', {
         command:'writeFile', arguments:{path, ...data, ...check},
       });
-      const done = acceptedWrite(await (op.finalized ? op.finalized() : op.materialized()));
+      // The local fold's outcome (the version guard is checked there); finality only when asked for
+      const done = acceptedWrite(await (options.settle && op.finalized ? op.finalized() : op.materialized()));
       return {...done, version:check.expectedVersion + 1};
     };
     return {
@@ -324,9 +325,9 @@ export function createOsBridge(session, {
       writeBytes(bytes, options = {}) {
         return write({base64:bytesToBase64(new Uint8Array(bytes)),mediaType:options.mediaType ?? 'application/octet-stream'}, options);
       },
-      async remove() {
+      async remove(options = {}) {
         const op = await session.write(vfsTopic, 'delete', {command:'delete', arguments:{path}});
-        return acceptedWrite(await (op.finalized ? op.finalized() : op.materialized()));
+        return acceptedWrite(await (options.settle && op.finalized ? op.finalized() : op.materialized()));
       },
     };
   };

@@ -104,7 +104,10 @@ export function createOwnerConnection({ configuration, connect, onState = () => 
         // Pass `onRetry` to `openBrowserOwner`: transient failures retry by themselves.
         const onRetry = ({ delayMs, error }) => emit({ phase: 'opening', title: 'Waiting for the host',
           detail: `Opening retries in ${Math.ceil(delayMs / 1000)} s. Your local work stays on this device.`, technical: codeOf(error) });
-        const connected = await connect({ signal: lifetime.signal, onRetry }); lifetime.signal.throwIfAborted();
+        // A long open (a large history folding on this device) says it is still working
+        const onProgress = ({ elapsedMs }) => { if (elapsedMs >= 10_000) emit({ phase: 'opening', title: 'Opening this device…',
+          detail: `Loading this page’s history on this device (${Math.round(elapsedMs / 1000)} s). It continues by itself.` }); };
+        const connected = await connect({ signal: lifetime.signal, onRetry, onProgress }); lifetime.signal.throwIfAborted();
         const session = connected?.session ?? connected;
         let lastStatus = session?.status, admission = null;
         let awaitingAdmission = typeof session?.extensions?.call === 'function';
