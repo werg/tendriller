@@ -197,9 +197,9 @@ test('a failed database initialization pins partial state to its source and mani
   // its deliberately incomplete account schema. This is a partial start, not
   // an early metadata or command-line validation rejection.
   const worker = Buffer.from(`import { DurableObject } from 'cloudflare:workers';
-    export class TendrilS21 extends DurableObject { fetch() { return new Response('fixture'); } }
-    export class AdmissionS21 extends DurableObject { fetch() { return new Response('fixture'); } }
-    export class AgentHubS21 extends DurableObject { fetch() { return new Response('fixture'); } }
+    export class TendrilS22 extends DurableObject { fetch() { return new Response('fixture'); } }
+    export class AdmissionS22 extends DurableObject { fetch() { return new Response('fixture'); } }
+    export class AgentHubS22 extends DurableObject { fetch() { return new Response('fixture'); } }
     export default { fetch() { return new Response('fixture'); } };`);
   f.files.set('dist/engine/worker.mjs', worker); f.proof.files['worker.mjs'] = hash(worker); f.seal();
   const port = await freePort();
@@ -224,9 +224,9 @@ test('a failed database initialization pins partial state to its source and mani
 test('the listening host forwards to the packed Worker, serves assets and resumes its synthetic owner database', { timeout: 20_000 }, async t => {
   const f = await fixture(t), port = await freePort();
   const worker = Buffer.from(`import { DurableObject } from 'cloudflare:workers';
-    export class TendrilS21 extends DurableObject {}
-    export class AdmissionS21 extends DurableObject {}
-    export class AgentHubS21 extends DurableObject {
+    export class TendrilS22 extends DurableObject {}
+    export class AdmissionS22 extends DurableObject {}
+    export class AgentHubS22 extends DurableObject {
       fetch() { return Response.json({ hub: 'ok' }); }
     }
     export default { async fetch(request, env) {

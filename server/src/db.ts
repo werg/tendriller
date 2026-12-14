@@ -5,7 +5,7 @@
  * change bumps it, and a release with a new revision deploys to a fresh Durable Object namespace
  * (`docs/OPERATIONS.md`). Storage of any other revision is rejected, never read or converted.
  */
-export const STORAGE_SCHEMA_REVISION = 21;
+export const STORAGE_SCHEMA_REVISION = 22;
 
 export class StorageSchemaError extends Error {
   readonly code = 'storage_schema_mismatch';

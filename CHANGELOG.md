@@ -9,10 +9,14 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
 
 ## Unreleased
 
-- **Breaking: access mode is stored, never inferred.** An account that chose a Personal Home before
-  access modes existed no longer gets Home access by a lookup on every sign-in. Migration
-  `0035_access_mode_backfill` records `unified` for those accounts once. Naming a Personal Home
-  without having chosen a mode records it too. Apply the migration before deploying.
+- **Breaking: storage revision 22, a fresh start.** Staging and production move to fresh Durable
+  Object classes (`TendrilS22`, `AdmissionS22`, `AgentHubS22`, migration `storage-22`) and fresh
+  accounts databases (`tendriller-{staging,production}-s22-accounts`). No page or account carries
+  over from revision 21: their owners create them again. Revision 21's classes stay alive, unbound
+  and inert (`RetiredStorage`), until the next deploy's `storage-22-drop-old` deletes them.
+- **Breaking: access mode is stored, never inferred.** Sign-in no longer looks up a Personal Home
+  to grant Home access to an account without an access mode. Naming a Personal Home without
+  having chosen a mode records `unified`.
 - **Breaking: an ICE policy answer must carry `expiresAtMs`.** Every host has sent it; an answer
   without one is now `ICE_POLICY_INVALID` instead of standing ten minutes.
 

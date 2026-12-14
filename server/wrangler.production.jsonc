@@ -23,15 +23,15 @@
     "bindings": [
       {
         "name": "TENDRIL",
-        "class_name": "TendrilS21"
+        "class_name": "TendrilS22"
       },
       {
         "name": "ADMISSION",
-        "class_name": "AdmissionS21"
+        "class_name": "AdmissionS22"
       },
       {
         "name": "AGENT_HUB",
-        "class_name": "AgentHubS21"
+        "class_name": "AgentHubS22"
       }
     ]
   },
@@ -53,14 +53,17 @@
       "TendrilS16", "AdmissionS16", "AgentHubS16",
       "TendrilS18", "AdmissionS18", "AgentHubS18",
       "TendrilS19", "AdmissionS19", "AgentHubS19"
-    ] }
+    ] },
+    { "tag": "storage-22", "new_sqlite_classes": ["TendrilS22", "AdmissionS22", "AgentHubS22"] }
   ],
   "ai": { "binding": "AI" },
   "d1_databases": [
     {
       "binding": "ACCOUNTS",
-      "database_name": "tendriller-production-s21-accounts",
-      "database_id": "d95a0ff8-9bff-47f2-ad6b-1ce36c947950",
+      "database_name": "tendriller-production-s22-accounts",
+      // Storage revision 22's fresh accounts database: `npx wrangler d1 create tendriller-production-s22-accounts`
+      // names its id (docs/OPERATIONS.md, storage revision cutover). Until then the deploy's migration step fails.
+      "database_id": "00000000-0000-0000-0000-000000000000",
       "migrations_dir": "migrations"
     }
   ],
