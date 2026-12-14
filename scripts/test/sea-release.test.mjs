@@ -102,6 +102,26 @@ test('the executable runtime is staged only from release archives that hash to t
   assert.equal(readFileSync(join(f.directory, 'node_modules/dep/index.js'), 'utf8'), 'module.exports = 1');
 });
 
+test('the executable embeds Binaryen\'s library, not its command-line tools; any other package keeps its files', async t => {
+  const f = stageFixture(t);
+  const binaryen = Buffer.from(packTarGz([
+    { path: 'package/package.json', bytes: JSON.stringify({ name: 'binaryen', version: '123.0.0', main: 'index.js' }) },
+    { path: 'package/index.js', bytes: 'export default {};' }, { path: 'package/LICENSE', bytes: 'Apache-2.0' },
+    { path: 'package/bin/wasm-opt', bytes: 'tool' }, { path: 'package/index.d.ts', bytes: 'types' },
+  ]));
+  // The session package declares it, as Chronolog's does for its continuation compiler
+  const archives = { ...f.archives, session: Buffer.from(packTarGz([{ path: 'package/package.json', bytes: JSON.stringify({ name: '@chronolog/peer-session', version: '1.0.0', dependencies: { binaryen: '123.0.0' } }) }])) };
+  const components = f.components.map(item => item.role !== 'session' ? item
+    : (writeFileSync(join(f.dist, 'session.tgz'), archives.session), { ...item, size: archives.session.length, sha256: sha256Hex(archives.session) }));
+  const lock = { packages: { ...f.lock.packages, 'node_modules/binaryen': { version: '123.0.0', resolved: 'https://registry.example/binaryen-123.0.0.tgz', integrity: srI(binaryen) } } };
+  const fetcher = async url => new Response(String(url).includes('binaryen') ? binaryen : f.dep, { status: 200 });
+  await stageSeaRuntime({ dist: f.dist, components, lock, directory: f.directory, fetcher });
+  const staged = path => existsSync(join(f.directory, 'node_modules', path));
+  assert.deepEqual(['binaryen/index.js', 'binaryen/LICENSE', 'binaryen/package.json'].filter(staged).length, 3, 'the library stays');
+  assert.equal(staged('binaryen/bin/wasm-opt'), false, 'its tools do not');
+  assert.equal(staged('dep/index.js'), true, 'another package keeps its files');
+});
+
 test('a tampered release archive, a lock that disagrees, or a package that fails its integrity stops the build', async t => {
   const f = stageFixture(t);
   writeFileSync(join(f.dist, 'sdk.tgz'), Buffer.concat([f.archives.sdk, Buffer.from([0])]));

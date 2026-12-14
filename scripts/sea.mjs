@@ -38,6 +38,18 @@ const seaKitOnly = path =>
   && !/(?:^|\/)templates\/desktop\//u.test(path)
   && (!/(?:^|\/)wasm-os\/artifacts\//u.test(path) || /(?:^|\/)wasm-os\/artifacts\/(?:chronolog-shell|tendril-build)\.wasm$/u.test(path));
 
+/**
+ * Third-party packages the executable embeds only in part, by what the CLI runs of them.
+ * - esbuild-wasm: its Wasm build and the Node driver.
+ * - binaryen (Chronolog's continuation compiler, reached by `import('binaryen')`): the library
+ *   alone. Its `bin/` holds the wasm-opt, wasm-merge, … command-line tools (84 MB, 23 MiB gzipped),
+ *   which nothing calls; with them each platform archive exceeded the 64 MiB release bound.
+ */
+const SEA_KEEP = Object.freeze({
+  'esbuild-wasm': path => ['package.json', 'esbuild.wasm', 'lib/main.js', 'bin/esbuild', 'wasm_exec.js', 'wasm_exec_node.js', 'LICENSE.md'].includes(path),
+  binaryen: path => ['package.json', 'index.js', 'LICENSE'].includes(path),
+});
+
 function listFiles(directory, prefix = '') {
   return readdirSync(directory, { withFileTypes: true }).flatMap(entry => entry.isDirectory()
     ? listFiles(join(directory, entry.name), `${prefix}${entry.name}/`) : [`${prefix}${entry.name}`]);
@@ -95,9 +107,7 @@ export async function stageSeaRuntime({ dist, components, lock, directory, cache
     for (const [dependency, range] of Object.entries(manifest.dependencies ?? {})) want(dependency, range, name);
   while (pending.length) {
     const name = pending.shift(), { entry, bytes } = await npmTarball(lock, name, { cacheDirectory, fetcher });
-    const keep = name === 'esbuild-wasm'
-      ? path => ['package.json', 'esbuild.wasm', 'lib/main.js', 'bin/esbuild', 'wasm_exec.js', 'wasm_exec_node.js', 'LICENSE.md'].includes(path)
-      : noDevJunk;
+    const keep = SEA_KEEP[name] ?? noDevJunk;
     const destination = join(nodeModules, name);
     extractVerifiedTarGz(bytes, destination, { stripPrefix: 'package/', maxTotalBytes: 512 * 1024 * 1024 });
     for (const file of listFiles(destination)) if (!keep(file)) rmSync(join(destination, file), { force: true });
