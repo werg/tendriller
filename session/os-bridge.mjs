@@ -439,6 +439,10 @@ export function createOsBridge(session, {
           stdout,
           stderr,
           cwd: out?.cwd ?? cwd,
+          // What the run read: each drive path it looked up (`/mnt/…`) by content, null where
+          // nothing was (wasm-os `result.reads`); `readsOver` instead when it read more than the OS keeps
+          ...(out?.reads && typeof out.reads === 'object' ? { reads: out.reads } : {}),
+          ...(Number.isSafeInteger(out?.readsOver) ? { readsOver: out.readsOver } : {}),
           reason: reason ?? null,
           ephemeral,
           json: parsed,

@@ -13,7 +13,7 @@
 // Display never waits on verification: a result shows at once, and its badge improves later.
 
 import { badge, button, openDialog, announce, toast } from './desktop-design.mjs';
-import { buildMatch, checkProofSummary, explainCosts, formatBytes, progressText, runCheckProof, runVerify, trustBadge, verifySummary, windowWork } from '@tendriller/kit/helpers/trust';
+import { buildMatch, checkProofSummary, describeReads, explainCosts, formatBytes, progressText, runCheckProof, runVerify, trustBadge, verifySummary, windowWork } from '@tendriller/kit/helpers/trust';
 import { formatDeepLink } from '@tendriller/kit/helpers/deep-link';
 import { guestName } from './guest-name.mjs';
 import { registerTourStep } from './tour.mjs';
@@ -156,9 +156,10 @@ export function checkProofControl({ checkProof, onDone = () => {}, doc = documen
  * - `verify`, `costs`, `evidence`: the Verify backend (omit `verify` for none)
  * - `checkProof()`: re-checks the proofs behind it, offered while its badge says proved (omit for none)
  * - `history()`: the file's earlier writes (provenance.mjs `fileHistory`), or null for none
+ * - `reads()`: what the command read (`{ reads, readsOver }` from its OS run), read when asked
  * - `window`: the window id for the moment link; `onJump(link)` opens it (else the link navigates)
  */
-export function openProvenance({ title = 'Where this came from', record, badgeOf, verify = null, checkProof = null, costs, evidence, history = null,
+export function openProvenance({ title = 'Where this came from', record, badgeOf, verify = null, checkProof = null, costs, evidence, history = null, reads = null,
   window: windowId = null, onJump = null, name, doc = document }) {
   installStyle(doc);
   const facts = el(doc, 'dl', { className: 'trust-facts' });
@@ -206,6 +207,25 @@ export function openProvenance({ title = 'Where this came from', record, badgeOf
     actions.append(jump);
   }
   const historyHost = el(doc, 'div');
+  if (reads) {
+    const open = button('What it read', { variant: 'ghost', size: 'sm', doc, title: 'Every drive path the command looked up, and what it found there', onClick: async () => {
+      open.disabled = true;
+      historyHost.replaceChildren(el(doc, 'p', { className: 'trust-progress', textContent: 'Reading what it read…' }));
+      const run = await Promise.resolve().then(reads).catch(() => null);
+      if (!run) { historyHost.replaceChildren(el(doc, 'p', { className: 'trust-progress', textContent: 'What it read could not be found here: the OS keeps only its latest runs.' })); return; }
+      const { summary, rows } = describeReads(run.reads, { readsOver: run.readsOver });
+      const list = el(doc, 'ul', { className: 'trust-list' });
+      list.setAttribute('aria-label', 'Drive paths the command read');
+      for (const row of rows) {
+        list.append(el(doc, 'li', {}, [el(doc, 'div', { className: 'trust-row' }, [el(doc, 'code', { textContent: row.path }), el(doc, 'small', { textContent: row.text })])]));
+      }
+      historyHost.replaceChildren(el(doc, 'p', { className: 'trust-progress', textContent: summary }), ...(rows.length ? [list] : []));
+      historyHost.dataset.trustReads = String(rows.length);
+      announce(summary);
+    } });
+    open.dataset.action = 'trust-reads';
+    actions.append(open);
+  }
   if (history) {
     const open = button('History of this file', { variant: 'ghost', size: 'sm', doc, onClick: async () => {
       open.disabled = true;
@@ -348,6 +368,12 @@ export function createDesktopTrust({ session, demand, windows = () => [], doc = 
   const verifyOf = id => () => demand.verify(targetOf(id));
   const checkProofOf = id => (typeof demand.checkProof === 'function' ? () => demand.checkProof(targetOf(id)) : null);
 
+  /** What one run read (`{ reads, readsOver }`), from the OS's kept result for its fact; null when no longer kept. */
+  const runReadsOf = async opId => {
+    const found = await session()?.query(OS_TOPIC, { query: 'result', opId });
+    return found?.result ? { reads: found.result.reads ?? null, readsOver: found.result.readsOver ?? null } : null;
+  };
+
   /** A terminal row's badge: signed by its user, from its own fact's evidence; this tab's own runs ran here. */
   const rowBadge = async (row, checking = false) => trustBadge({
     signer: row.user ?? null, signerKey: row.by ?? null, mine: submitted.has(row.operationId), checking,
@@ -359,7 +385,8 @@ export function createDesktopTrust({ session, demand, windows = () => [], doc = 
       exitCode: row.result?.exitCode ?? null, opId: row.opId ?? null, source: 'command' };
     const mine = submitted.has(row.operationId);
     return openProvenance({ title: 'Where this result came from', record, badgeOf: checking => rowBadge(row, checking),
-      verify: mine ? null : verifyOf(row.opId), checkProof: mine ? null : checkProofOf(row.opId), window: windowId, ...backend });
+      verify: mine ? null : verifyOf(row.opId), checkProof: mine ? null : checkProofOf(row.opId), window: windowId,
+      reads: isFact(row.opId) && session() ? () => runReadsOf(row.opId) : null, ...backend });
   }
 
   return {
@@ -389,7 +416,8 @@ export function createDesktopTrust({ session, demand, windows = () => [], doc = 
         attestation: byCommand || perFact(record.opId) ? await evidenceOf(record.opId) : null }, { name });
       return openProvenance({ title: 'Where this file came from', record, badgeOf, verify: byCommand && !mine ? verifyOf(record.opId) : null,
         checkProof: byCommand && !mine ? checkProofOf(record.opId) : null,
-        history: () => fileHistory(query, path, { os: OS_TOPIC }), ...backend });
+        history: () => fileHistory(query, path, { os: OS_TOPIC }),
+        reads: byCommand ? async () => ({ reads: record.reads ?? null, readsOver: record.readsOver ?? null }) : null, ...backend });
     },
     /**
      * A compile this browser made, against the build claimed for the same inputs (build-note.mjs

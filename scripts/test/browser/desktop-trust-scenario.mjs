@@ -45,6 +45,10 @@ export async function checkTrust(a, b, { launch }) {
   await expect(where.locator('[data-trust]')).toHaveText(/ · checked in your browser$/);
   const moment = await where.locator('[data-action="trust-jump"]').getAttribute('href');
   assert.match(moment, /[?&]t=[0-9a-f]{64}/u, 'the moment link names the fact that ran the command');
+  // What the command read: the redirect looked up trust.txt before it existed, so it is listed as not there
+  await where.locator('[data-action="trust-reads"]').click();
+  await expect(where.locator('.trust-progress').last()).toHaveText(/^It read \d+ paths? from the drive and looked for [1-9]\d* that (?:was|were) not there\.$/, { timeout: 30_000 });
+  await expect(where.locator('.trust-row', { hasText: '/mnt/shared/trust.txt' })).toContainText('not there');
   await where.locator('button[aria-label="Close"]').click();
   await expect(strip.locator('[data-trust]')).toHaveAttribute('data-trust', 'checked', { timeout: 30_000 });
 
