@@ -208,7 +208,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
       <button data-sim="rewind" title="Scrub through the match">Rewind</button>
       <button data-sim="verify" title="Replay the latest sealed stretch in a separate engine and compare digests">Verify</button>
     </div>
-    <div class="sim-lobby"><ul class="sim-seats" aria-label="Seats"></ul>
+    <div class="sim-lobby"><p class="sim-invite" hidden><span></span></p><ul class="sim-seats" aria-label="Seats"></ul>
       <span class="sim-offer" hidden></span>
       <button data-sim="ready" hidden>I'm ready</button>
       <button data-sim="start" hidden title="Start the match without waiting for the others; they join as they come">Start now</button>
@@ -240,7 +240,8 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
   const timeline = el('.sim-timeline'), range = timeline.querySelector('input');
   el('.sim-bar strong').textContent = app.title;
   el('.sim-intro b').textContent = app.seats + ' seats · ' + app.hz + ' ticks a second';
-  el('.sim-intro p').textContent = 'Everyone watching runs the match. Take a free seat to play; it has no host and no one to wait for.';
+  el('.sim-intro p').textContent = (app.intro ? app.intro + ' ' : '') +
+    'Everyone watching runs the match. Take a free seat to play; it has no host and no one to wait for.';
   canvas.setAttribute('aria-label', app.title + ' · ' + app.help);
   el('.sim-help span').textContent = (app.pointer ? '' : 'Click the view for controls · ') + app.help;
   if (app.licenses) {
@@ -479,12 +480,13 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     return result;
   }
 
-  // A seat's invite link: this window, offering that seat (desktop-links.mjs, seat-invites.mjs)
+  // A seat's invite link: this window, offering that seat (desktop-links.mjs, seat-invites.mjs);
+  // without a slot, the window itself
   function seatLinkUrl(slot) {
     const url = new URL(location.href);
     url.searchParams.delete('demo');
     const { branch } = parseRouteHash(location.hash, { defaultPath: '/' });
-    url.hash = formatRouteHash(desktopLinkPath({ kind: 'window', id: current.id, seat: slot }), { branch, defaultPath: '/' });
+    url.hash = formatRouteHash(desktopLinkPath({ kind: 'window', id: current.id, ...(slot != null && { seat: slot }) }), { branch, defaultPath: '/' });
     return url.href;
   }
   function renderLobby() {
@@ -529,6 +531,19 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
       }
       return li;
     }));
+    // An empty lobby asks for friends, with one prominent Invite: the window's link, any free seat
+    const inviting = el('.sim-invite');
+    inviting.hidden = !view.invite;
+    if (view.invite) {
+      inviting.firstElementChild.textContent = view.invite;
+      if (!inviting.querySelector('button')) {
+        const all = button('Invite friends', { variant: 'primary', title: 'Show a link and a QR code for this game' });
+        all.dataset.sim = 'invite';
+        all.onclick = () => showInvite({ url: seatLinkUrl(null), title: app.title,
+          note: 'This link opens this game. Each friend takes a free seat and plays at once, from their own browser.' });
+        inviting.append(all);
+      }
+    }
     // A followed seat invite: highlight the seat and focus its button once
     const offer = el('.sim-offer'), card = offered === null ? null : view.cards[offered];
     offer.hidden = !card;

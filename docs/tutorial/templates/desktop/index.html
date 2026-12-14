@@ -734,6 +734,8 @@
     .sim-view .sim-seat.offered {outline:2px dashed var(--os-focus);outline-offset:2px;}
     .sim-view .sim-seat-who {max-width:16ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
     .sim-view .sim-offer {color:var(--os-info);font-weight:var(--os-weight-medium);}
+    .sim-view .sim-invite {display:flex;margin:0;flex-wrap:wrap;align-items:center;gap:var(--os-space-2);flex-basis:100%;font-weight:var(--os-weight-medium);color:var(--os-ink);}
+    .sim-view .sim-invite[hidden] {display:none;}
     .sim-view .sim-board-by {color:var(--os-muted);}
     .sim-view .sim-scene {position:relative;}
     .sim-view .sim-ghost {pointer-events:none;opacity:.55;}
@@ -775,6 +777,10 @@
     .scene-grid .app-icon {grid-row:span 2;width:34px;height:34px}
     .scene-grid strong {font-size:14px}
     .scene-grid small {font-size:12.5px;line-height:1.4;color:var(--muted)}
+    .scene-grid .scene-headline {grid-column:1/-1;border-color:var(--accent);padding:16px}
+    .scene-grid .scene-headline strong {font-size:17px}
+    .scene-grid .scene-headline small {font-size:13.5px;color:var(--ink)}
+    .scene-grid .scene-headline .app-icon {width:44px;height:44px}
     .invite-dialog {width:min(26rem,calc(100vw - 32px));padding:18px;border:1px solid var(--deck-line-strong);border-radius:14px;background:var(--deck-surface);color:var(--deck-ink);font:13px/1.45 var(--sans)}
     .invite-dialog::backdrop {background:#0b142080}
     .invite-dialog h2 {margin:0 0 6px;font-size:15px}
@@ -1606,7 +1612,7 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
               <div class="dock-grid">
                 <button type="button" id="open-local-shell"><span class="app-icon" data-icon="terminal"></span><span class="app-name">Terminal</span></button>
                 <button type="button" id="open-excalidraw" data-app="excalidraw" hidden><span class="app-icon" data-icon="whiteboard"></span><span class="app-name">Excalidraw</span></button>
-                <button type="button" id="open-freedoom" data-app="freedoom" hidden><span class="app-icon" data-icon="target"></span><span class="app-name">Freedoom co-op</span></button>
+                <button type="button" id="open-freedoom" data-app="freedoom" hidden><span class="app-icon" data-icon="target"></span><span class="app-name">Freedoom: 4-player co-op</span></button>
                 <button type="button" id="open-life" data-app="life" hidden><span class="app-icon" data-icon="life"></span><span class="app-name">Game of Life</span></button>
                 <button type="button" id="open-notebook" data-app="notebook" hidden><span class="app-icon" data-icon="chart"></span><span class="app-name">Notebook</span></button>
                 <button type="button" id="open-chess" data-app="chess" hidden><span class="app-icon" data-icon="chess"></span><span class="app-name">Chess</span></button>
@@ -1714,7 +1720,7 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
       <div class="gui-intro"><strong>Things to try</strong><span>New windows are shared with everyone on this page. Choose Private on the desktop to keep one to yourself.</span></div>
       <div class="scene-grid">
         <button type="button" id="scene-fork" data-scene="fork" hidden><span class="app-icon" data-icon="remix"></span><strong>Fork a running program</strong><small>A test run stops to ask for a format. Fork it and answer csv in one copy and json in the other.</small></button>
-        <button type="button" id="scene-freedoom" data-scene="freedoom" hidden><span class="app-icon" data-icon="target"></span><strong>Freedoom co-op</strong><small>Start a game, choose Invite and send the link. Your friend joins the same level.</small></button>
+        <button type="button" id="scene-freedoom" class="scene-headline" data-scene="freedoom" hidden><span class="app-icon" data-icon="target"></span><strong>Play Doom-style co-op together, live</strong><small>Freedoom, the free Doom-engine game: up to 4 players in real time, no server, every browser runs the game. Start one, choose Invite and send the link.</small></button>
         <button type="button" id="scene-excalidraw" data-scene="excalidraw" hidden><span class="app-icon" data-icon="whiteboard"></span><strong>Excalidraw</strong><small>Sketch a diagram while a friend draws on the same board.</small></button>
         <button type="button" id="scene-chess" data-scene="chess" hidden><span class="app-icon" data-icon="chess"></span><strong>Chess</strong><small>Play Stockfish. Rewind a bad move and try another line.</small></button>
         <button type="button" id="scene-life" data-scene="life" hidden><span class="app-icon" data-icon="life"></span><strong>Game of Life</strong><small>Paint cells with friends and watch them grow. Rewind to any moment and take over from there.</small></button>

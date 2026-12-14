@@ -83,7 +83,11 @@ export function lobbyView({ seats = [], sim = null, me, canWrite = false, stale 
   else if (allReady) headline = 'Everyone is ready';
   else headline = 'Waiting for ' + waitingFor.map(c => (c.slot === seat ? 'you' : `${c.name} (${c.label})`)).join(', ') +
     ' to be ready';
-  return Object.freeze({ seat, role, started, allReady, free, headline, cards: Object.freeze(cards),
+  // Before a gated match starts, a writer is asked to bring friends: every free seat but its own
+  const friends = free - (seat >= 0 ? 0 : 1);
+  const invite = gated && !started && canWrite && friends > 0
+    ? `Invite up to ${friends} ${friends === 1 ? 'friend' : 'friends'} to play together in real time` : null;
+  return Object.freeze({ seat, role, started, allReady, free, headline, invite, cards: Object.freeze(cards),
     waitingFor: Object.freeze(waitingFor.map(c => c.slot)) });
 }
 

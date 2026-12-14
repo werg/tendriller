@@ -990,6 +990,10 @@ async function checkCoop(a, b) {
   assert.ok(await seat(b, 0).isDisabled(), "a spectator cannot take a held seat");
   await expect(seat(b, 0)).toHaveText('● P1');
   await expect(view(b).locator('.sim-seat[data-slot="1"] [data-invite-seat]')).toHaveCount(1);
+  // Before the match starts the empty lobby asks for friends, with one prominent Invite
+  await expect(view(a).locator('.sim-invite')).toContainText('Invite up to 3 friends to play together in real time');
+  await expect(control(a, 'invite')).toHaveText('Invite friends');
+  await expect(view(b).locator('.sim-invite')).toContainText('Invite up to 2 friends');
   // Sound: on for the seated player, off for the spectator until it turns it on (doom-sound.mjs)
   await expect(control(a, 'sound')).toHaveAttribute('aria-pressed', 'true', { timeout: 30000 });
   await expect(control(b, 'sound')).toHaveAttribute('aria-pressed', 'false', { timeout: 30000 });
