@@ -54,6 +54,8 @@ workspace, the same command also lists workspace and repository templates.
 See the [template catalog](https://cookbooks.tendriller.dev/) for optional
 templates; install one before using it with `--template`.
 
+Every template is lazy by default: a visitor pays only for what they look at or touch. See [Pay for what the visitor looks at](../APP_PATTERNS.md#pay-for-what-the-visitor-looks-at) before adding a view, a program or a prefetch.
+
 `npm run page:new` copies a template into `pages/<slug>/` for an app you will edit. For pages you produce repeatedly, `npx tendril page new [slug] --handle <distinct-handle> --template NAME --param key=value` makes a thin instance and creates, initializes, builds and publishes it in one call; `npx tendril page sync-template` follows template changes. For agentic sessions, design bespoke repo templates in `.tendriller/templates/` (`npx tendril template new <name> --from session --repo .`) and run `npx tendril session start --handle <distinct-handle> --template <name> --title "…"` (status, structured verdicts/checks, tasks, burn-down, key points, timeline, charts, machine metrics, decisions, chat and voice); see `/docs/SESSION_PAGES.md`.
 
 ## Genesis choices

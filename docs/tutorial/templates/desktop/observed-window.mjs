@@ -1,0 +1,78 @@
+// A shared app window someone else opened, shown without loading its app. A visitor sees what the
+// window is, its latest step, who signed it and whether this device ran it, and opens the app
+// only by choosing to (Open, a tab, a link). The app loads at once for whoever is part of the
+// window: the device that opened it, a seated player, or a visitor who already opened it here.
+
+const shortId = who => (typeof who === 'string' && who.length > 16 ? who.slice(0, 8) + '…' : String(who ?? 'someone'));
+
+/** Whether this visitor is part of `win`: it opened it, holds a seat in it, or chose to open it here. */
+export function partOfWindow(win, { me = [], opened = new Set() } = {}) {
+  if (!win || win.isLocal || win.kind !== 'gui' || win.pkg) return true;
+  if (opened.has(win.id)) return true;
+  const mine = new Set(me.filter(Boolean));
+  if (mine.has(win.owner)) return true;
+  return Array.isArray(win.seats) && win.seats.some(seat => seat && mine.has(seat.author));
+}
+
+/** What the window shows before its app loads: plain text from the window record alone. */
+export function observedSummary(win, { who = shortId } = {}) {
+  const point = win?.points?.at?.(-1) ?? null;
+  const seats = Array.isArray(win?.seats) ? win.seats : null;
+  const lines = [];
+  if (seats) lines.push(`${seats.filter(Boolean).length} of ${seats.length} seats taken`);
+  if (point) {
+    lines.push(`Latest: ${point.action?.summary || point.label || 'a saved step'}`);
+    lines.push(`Signed by ${who(point.author)}${Number.isFinite(point.time) ? ' · ' + new Date(point.time).toLocaleTimeString() : ''} · not replayed here`);
+  } else if (!seats) lines.push('No saved steps yet');
+  lines.push(`Opened by ${who(win?.owner)}`);
+  return lines;
+}
+
+/**
+ * Mount `win` as a summary with an Open button; `open()` is the visitor's choice. `live()` mounts
+ * the app (a window controller). The controller swaps to the app when `update(win)` finds this
+ * visitor part of the window (`isPart(win)`), and passes everything to the app from then on.
+ */
+export function mountObservedWindow(body, win, { open, live, isPart, who = shortId }) {
+  let current = win, app = null, shown = true;
+  const pad = document.createElement('div');
+  pad.className = 'pane-pad observed-window';
+  const title = document.createElement('strong');
+  const facts = document.createElement('div');
+  facts.className = 'observed-facts';
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.dataset.action = 'open-observed';
+  button.textContent = 'Open';
+  button.title = 'Load this app here. Until then this device only shows what others signed.';
+  button.onclick = () => open();
+  pad.append(title, facts, button);
+  body.replaceChildren(pad);
+  const render = () => {
+    title.textContent = current.title || current.appName || 'Shared app';
+    facts.replaceChildren(...observedSummary(current, { who }).map(text => Object.assign(document.createElement('div'), { textContent: text })));
+  };
+  render();
+  const start = () => {
+    if (app) return;
+    pad.remove();
+    app = live();
+    app.visibility?.(shown);
+  };
+  return {
+    get live() { return Boolean(app); },
+    start,
+    update(next) {
+      current = next;
+      if (!app && isPart(next)) start();
+      if (app) app.update?.(next); else render();
+    },
+    visibility(value) { shown = value; app?.visibility?.(value); },
+    fit() { app?.fit?.(); },
+    focus(...args) { return app?.focus?.(...args); },
+    openPath(...args) { return app?.openPath?.(...args); },
+    machinePoint() { return app?.machinePoint?.(); },
+    flush(...args) { return app?.flush?.(...args) ?? Promise.resolve(); },
+    destroy() { app?.destroy?.(); pad.remove(); },
+  };
+}

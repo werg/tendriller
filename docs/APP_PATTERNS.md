@@ -142,6 +142,70 @@ await bundle({
 
 For a bundled facets example, start from `project-hub` (`facets.json`, `facets/stage.mjs`). A call room can use the same pattern to update its stage without dropping video or audio; see the [WebRTC media cookbook](WEBRTC_MEDIA.md).
 
+## Pay for what the visitor looks at
+
+A page costs each visitor in proportion to what that visitor looks at or touches. Every replica
+does the first step below. The others happen only when the visitor asks for them:
+
+1. **Fold the signed facts.** Every replica checks signatures, authority and attestations. This
+   is cheap and always happens.
+2. **Read a view's data only while it is on screen.** Start from the latest checkpoint, not
+   from history.
+3. **Run programs only when the visitor acts** (types, plays, runs a cell), or when the
+   verification policy asks: the Verify button, a page set to `always`, or a sampled audit
+   (about 1 in 20).
+4. **Fetch files and media when they are about to show.** Prefetch only on intent (a pointer
+   resting on a button, or keyboard focus), at most 512 KiB, and never under data saver.
+
+Show how a value was obtained instead of running it again: who signed it, receipts, the notary,
+a zk proof. "Signed by Ada · not replayed here" is a complete answer. Verify is one click away.
+Never make the display wait for a verification.
+
+`@tendriller/kit/helpers/demand` puts this in one place. Each view declares `visible` and
+`interacting`, and the helper does the rest:
+
+```js
+import { createDemand, prefetchOnIntent } from '@tendriller/kit/helpers/demand';
+
+const demand = createDemand({ session: () => session });
+const view = demand.view('board', { target: { topic: 'board' } });
+view.materialize(() => live.subscribe(render));      // subscribed only while shown
+router.onShow(shown => view.set({ visible: shown }));
+editor.onfocus = () => view.set({ interacting: true });
+if (view.executes(step)) await replay(step); else showSigned(step);
+verifyButton.onclick = () => view.verify();
+prefetchOnIntent(openButton, () => import('./editor.mjs'), { bytes: 90_000 });
+```
+
+- A visible view holds a lease on its target. Acting on it acts on the lease. Hiding or closing
+  it releases the lease. A background tab counts as hidden.
+- `executes(step)` is true only while the visitor acts, or when the verification policy picks
+  the step (`never`, `always`, or `{ sample: n }`). It reads the visitor's choice first, then
+  the page's `data-verify`.
+- `view.attestation()` and `demand.costs()` report how values were obtained and what this
+  replica spent: `fetches`, `bytes`, `nodes`, `checkpointBytes`, `instantiations`,
+  `executedSteps`, `trustedSteps`, and more.
+- The leases, Verify, attestation and costs come from Chronolog's session (`session.demand`,
+  `session.attestation`, `session.costs`). Until the pinned session has them, `demand-session.mjs`
+  stands in: leases are kept locally, and costs come from the page Worker's `lazy.counters`.
+
+Page Workers that trust signed answers (`derive: 'submitters'`) set `prefetch: false`, so a
+visitor fetches no program until something runs it. Images below the fold use
+`loading="lazy"`, and media from the log uses `whenNearScreen` with `createMediaUrlCache`
+(`@tendriller/kit/helpers/lazy-media`).
+
+Three tests check this:
+
+- `scripts/test/lazy-budgets.mjs` gives each template a budget for each stage (background,
+  open, interact). `lazy-conformance.test.mjs` replays a second device against that table.
+- `lazy-static.test.mjs` reads the templates for eager patterns: warm-ups at start, prefetch
+  under trust, eager images, or a second copy of these helpers.
+- The same file turns each guard eager, one at a time, and requires the assertion for that
+  guard to fail.
+
+The Chronolog OS audit (`docs/notes/lazy-everywhere-audit.md` in Chronolog OS) lists every
+remaining eager path, with its reason and size bound.
+
 ## Domain views you can import
 
 - **List/detail with stable IDs:** the event notes page derives complete rows from one captured materialized event snapshot. Links select `#note=ID`; the detail is an inspector, while the editor owns separate local drafts per entity. Reordered snapshots do not overwrite textarea values.
