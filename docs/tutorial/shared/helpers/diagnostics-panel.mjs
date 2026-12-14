@@ -97,7 +97,7 @@ export function mountDiagnosticsPanel(container, { appName = 'Tendriller app' } 
     connectionList.replaceChildren(
       row(s.phase === 'ready' ? true : s.phase === 'unknown' ? 'unknown' : false, `Local copy: ${PHASES[s.phase] ?? s.phase}`, state.localOwnerStatus !== 'unknown' ? `owner ${state.localOwnerStatus}` : null),
       row(Boolean(s.canAuthor), s.canAuthor ? 'This device can make changes' : 'This device can’t make changes yet'),
-      row(s.connectedPeers > 0 ? true : 'unknown', s.connectedPeers > 0 ? `Connected to ${s.connectedPeers} other ${s.connectedPeers === 1 ? 'device' : 'devices'}` : 'No other device connected right now', s.connectedPeers > 0 ? null : 'changes sync when one comes online'),
+      row(s.connectedPeers > 0 ? true : 'unknown', s.connectedPeers > 0 ? `Connected to ${s.connectedPeers} other ${s.connectedPeers === 1 ? 'device' : 'devices'}` : 'No other device linked directly right now', s.connectedPeers > 0 ? null : 'changes still sync through the host'),
       ...(state.lastStoredOperationId ? [row(true, 'Last saved change', String(state.lastStoredOperationId).slice(0, 8) + '…')] : []));
     const tone = missing.length ? 'bad' : !s.canAuthor || caps.storagePersisted === false ? 'warn' : 'ok';
     head.dataset.tone = tone;

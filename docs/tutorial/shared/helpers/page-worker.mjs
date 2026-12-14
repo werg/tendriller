@@ -200,7 +200,7 @@ export function servePageWorker({
             const local = localSandbox ? localSandboxExtensions({ app: opened.app, names: opened.names }) : null;
             // What this device ran and fetched (`lazy.counters`): every page stays lazy, and shows it
             const lazy = lazyCounters(opened.app, { fetch: logFetch });
-            // Leases, Verify, costs and previews from Chronolog's session (`demand.*`, `previews.*`)
+            // Leases, Verify, attestation, costs, evidence and previews from Chronolog's session (`demand.*`, `previews.*`)
             const demand = demandExtensions(opened.app);
             const owned = { methods: { ...page.methods, ...forks.methods, ...releases.methods, ...branches.methods, ...rtc.methods, ...loading.methods, ...lazy.methods, ...demand.methods, ...(local?.methods ?? {}) }, access: { ...page.access, ...forks.access, ...releases.access, ...branches.access, ...rtc.access, ...loading.access, ...lazy.access, ...demand.access, ...(local?.access ?? {}) },
               subscribe: emit => { const stopPage = page.subscribe(emit), stopRtc = rtc.subscribe(emit), stopLoading = loading.subscribe(emit); return () => { stopPage(); stopRtc(); stopLoading(); }; } };

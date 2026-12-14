@@ -1983,8 +1983,10 @@ async function connect() {
       } else if (hub) {
         setOpenStatus('', { hidden: true });
       }
-      const state = status.canAuthor ? (status.connectedPeers > 0 ? 'online' : 'offline') : 'unknown';
-      const label = !status.canAuthor ? 'Waiting for approval' : status.connectedPeers > 0 ? 'Synced live' : 'Saved on this device';
+      // Reached: the host (`online`) or a device linked directly (`connectedPeers`)
+      const reached = status.online === true || status.connectedPeers > 0;
+      const state = status.canAuthor ? (reached ? 'online' : 'offline') : 'unknown';
+      const label = !status.canAuthor ? 'Waiting for approval' : reached ? 'Synced live' : 'Saved on this device';
       for (const node of [$('#connection'), $('#mobile-connection')]) {
         if (!node) continue;
         node.dataset.state = state;

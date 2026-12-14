@@ -498,9 +498,20 @@ export function simulationLedger(profiles, sha256) {
     return { ok: true, origin: { snap, parts, from, to: k } };
   }
 
-  /** Claim or release a seat; a stale holder's seat is free. */
+  /**
+   * Claim or release a seat; a stale holder's seat is free. Without `join`, `ready` sets the
+   * holder's own ready flag: no epoch, since it changes no claim, and only the holder may.
+   */
   function seat(w, a, author, mayRelease) {
-    const { slot, join, client } = a ?? {};
+    const { slot, join, client, ready } = a ?? {};
+    if (join === undefined && typeof ready === 'boolean') {
+      if (!w?.seats || !int(slot) || slot < 0 || slot >= w.seats.length) return fail('wm:invalid_seat');
+      const holder = w.seats[slot];
+      if (!holder || holder.author !== author) return fail('wm:seat_owner');
+      const seats = w.seats.slice();
+      seats[slot] = { ...holder, ready };
+      return { ok: true, w: { ...w, seats } };
+    }
     if (!w?.seats || !int(slot) || slot < 0 || slot >= w.seats.length || typeof join !== 'boolean' ||
         typeof client !== 'string' || !FILE_RE.test(client)) return fail('wm:invalid_seat');
     if (w.epoch !== a.epoch) return fail('wm:seat_changed');
@@ -508,7 +519,7 @@ export function simulationLedger(profiles, sha256) {
     if (join) {
       if (occupied && occupied.author !== author && !stale(w, occupied)) return fail('wm:seat_taken');
       if (seats.some((s, i) => i !== slot && s?.author === author)) return fail('wm:already_seated');
-      seats[slot] = { author, client, since: w.sim?.sealed ?? 0, last: null };
+      seats[slot] = { author, client, since: w.sim?.sealed ?? 0, last: null, ready: false };
     } else {
       if (!occupied || (occupied.author !== author && !mayRelease && !stale(w, occupied))) return fail('wm:seat_owner');
       seats[slot] = null;

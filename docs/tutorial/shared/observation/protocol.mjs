@@ -63,12 +63,13 @@ export function validRequest(value, now = Date.now()) {
 }
 
 /**
- * The public session reports how many peers are connected, not who they are. A connection permits an attempt;
+ * The public session reports whether it reaches the host (`online`) and how many devices it is linked to
+ * directly (`connectedPeers`), not who is there. Either permits an attempt;
  * the authenticated author of each frame, its sample age and its expiry define whether the actual target is
  * available. A count is never evidence that a particular remote peer is present.
  */
 export function connected(session) {
-  return (session.status?.connectedPeers ?? 0) > 0;
+  return session.status?.online === true || (session.status?.connectedPeers ?? 0) > 0;
 }
 
 export function observeConnection(session, callback) {

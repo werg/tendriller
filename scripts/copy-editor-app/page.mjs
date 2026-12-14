@@ -94,7 +94,8 @@ let editing = true;
 let session, attachment, live, devices;
 let state = { edits: [], submitted: [], batches: [] };
 let canAuthor = false;
-let connectedPeers = 0;
+// Reached: the host (`online`) or a device linked directly (`connectedPeers`)
+let reached = false;
 const origRaw = new Map();
 const inflightRaw = new Map();
 const pendingSaves = new Set();
@@ -351,7 +352,7 @@ async function persistElementEdit(el, { formatDom = false, forceRaw } = {}) {
         await op.materialized?.().catch(() => {});
         await live?.refresh?.().catch(() => {});
         setStatus(raw
-          ? (connectedPeers > 0 ? 'Saved & synced via Chronolog' : 'Saved locally in Chronolog')
+          ? (reached ? 'Saved & synced via Chronolog' : 'Saved locally in Chronolog')
           : `Marked ${key} as removed`);
       } else if (current) {
         const op = await session.command('undoEdit', { key }, { operationId: crypto.randomUUID() });
@@ -635,7 +636,7 @@ sendBtn.addEventListener('click', async () => {
     });
     noteEl.value = '';
     local.writeDraft('', 'note');
-    setStatus(connectedPeers > 0 ? `Sent to agent (${batchId})` : `Signed & queued (${batchId})`);
+    setStatus(reached ? `Sent to agent (${batchId})` : `Signed & queued (${batchId})`);
   } catch (err) {
     setStatus(err.message ?? String(err));
   } finally {
@@ -684,7 +685,7 @@ const connection = createOwnerConnection({
     session = attachment.session;
     let lastSyncErr = null;
     session.onStatus?.((st) => {
-      connectedPeers = st?.connectedPeers ?? 0;
+      reached = st?.online === true || (st?.connectedPeers ?? 0) > 0;
       const syncErr = st?.connectionError ?? st?.error ?? st?.materializationError ?? null;
       if (syncErr) {
         lastSyncErr = String(syncErr);
@@ -695,11 +696,11 @@ const connection = createOwnerConnection({
         lastSyncErr = null;
         if (canAuthor) {
           dotEl.className = 'tce-dot ok';
-          dotEl.title = connectedPeers > 0 ? `Chronolog synced (${connectedPeers} peer${connectedPeers === 1 ? '' : 's'})` : 'Chronolog local ready';
-          setStatus(connectedPeers > 0 ? 'Reconnected & synced via Chronolog' : 'Chronolog ready — edits saved locally');
+          dotEl.title = reached ? 'Chronolog synced' : 'Chronolog local ready';
+          setStatus(reached ? 'Reconnected & synced via Chronolog' : 'Chronolog ready — edits saved locally');
         }
       } else if (canAuthor) {
-        dotEl.title = connectedPeers > 0 ? `Chronolog synced (${connectedPeers} peer${connectedPeers === 1 ? '' : 's'})` : 'Chronolog local ready';
+        dotEl.title = reached ? 'Chronolog synced' : 'Chronolog local ready';
       }
       if (st?.canAuthor && live) void live.refresh?.().catch(() => {});
     });

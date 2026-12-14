@@ -1,5 +1,6 @@
 import { openWelcome, closeWelcome } from './desktop-shell.mjs';
 import { displayTitle } from './desktop-icons.mjs';
+import { keyLabel } from './desktop-keys.mjs';
 
 const $ = id => document.getElementById(id);
 
@@ -114,7 +115,7 @@ export function mountDesktopDock({ getOs, canWrite, launchProcApp, launchDemoWor
     items.push({ cat: 'Help', label: 'Welcome to Chronolog OS', hint: '', run: () => openWelcome() });
     const allWins = getWindows();
     allWins.forEach((w, idx) => {
-      items.push({ cat: 'Window', label: displayTitle(w), hint: idx < 9 ? `Alt+${idx + 1}` : w.kind, run: () => focusAnyWindow(w) });
+      items.push({ cat: 'Window', label: displayTitle(w), hint: idx < 9 ? keyLabel(`Alt+${idx + 1}`) : w.kind, run: () => focusAnyWindow(w) });
     });
     return items;
   }
@@ -146,6 +147,8 @@ export function mountDesktopDock({ getOs, canWrite, launchProcApp, launchDemoWor
   function openPalette() {
     const seq = ++paletteSeq;
     paletteEl.hidden = false;
+    // A modal: the desktop behind it takes no focus or clicks (desktop-a11y.mjs keeps Tab inside).
+    $('computer-chassis').inert = true;
     paletteInput.value = '';
     paletteIdx = 0;
     paletteItems = buildStaticPaletteItems();
@@ -170,6 +173,7 @@ export function mountDesktopDock({ getOs, canWrite, launchProcApp, launchDemoWor
 
   function closePalette() {
     paletteEl.hidden = true;
+    $('computer-chassis').inert = false;
     $('open-palette').focus();
   }
 
@@ -184,22 +188,8 @@ export function mountDesktopDock({ getOs, canWrite, launchProcApp, launchDemoWor
     else if (ev.key === 'Enter' && buttons[paletteIdx]) { ev.preventDefault(); buttons[paletteIdx].click(); }
   });
 
-  window.addEventListener('keydown', ev => {
-    if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'k') {
-      ev.preventDefault();
-      if (paletteEl.hidden) void openPalette();
-      else closePalette();
-      return;
-    }
-    if (ev.altKey && !ev.ctrlKey && !ev.metaKey && /^[1-9]$/u.test(ev.key)) {
-      const idx = Number(ev.key) - 1;
-      const allWins = getWindows();
-      if (allWins[idx]) {
-        ev.preventDefault();
-        focusAnyWindow(allWins[idx]);
-      }
-    }
-  });
+  // Ctrl/⌘+K and Alt+1…9 are registered with the other Desktop keys (desktop-a11y.mjs).
+  const togglePalette = () => { if (paletteEl.hidden) void openPalette(); else closePalette(); };
 
-  return { updateConfiguration };
+  return { updateConfiguration, togglePalette };
 }
