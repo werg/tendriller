@@ -281,7 +281,9 @@ export class Tendril extends DurableObject<Env> {
       if (kind === "agent" || kind === "page" || kind === "claim" || kind === "log") {
         await recoverLifetimeChange(this);
         const owner = this.db.get<string | null>("owner_account", null);
-        if (owner && kind !== "page" && url.pathname !== "/claim/check") {
+        // A Team's session withdrawal only removes access (a held page takes it too); its own read
+        // of the page's row is the one it needs
+        if (owner && kind !== "page" && url.pathname !== "/claim/check" && url.pathname !== "/claim/team-revoke") {
           if (await this.checkPagePolicy() === "page") {
             throw new HttpError(403, "disabled", "This tendril is unavailable");
           }
@@ -1055,7 +1057,8 @@ export class Tendril extends DurableObject<Env> {
     if (url.pathname === "/claim/team-revoke" && req.method === "POST") {
       const b = await readJson(req, 4096);
       if (typeof b.account_id !== "string" || typeof b.token !== 'string') throw new HttpError(400, "bad_request");
-      return json({ revoked: await reconcilePageSessionRevocation(this,b.account_id,b.token) });
+      // Applied here; the Team change acknowledges every page's withdrawal at once (`revoked`)
+      return json({ revoked: await reconcilePageSessionRevocation(this,b.account_id,b.token,false) });
     }
     if (url.pathname === "/claim/org" && req.method === "POST") {
       const b = await readJson(req, 4096);
