@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
 import {
-  buildEnv, buildNoteText, compileNote, compilesOf, drivePath, pipNote, readBranchBytes, wheelsBuilt,
+  buildEnv, buildNoteText, claimCompile, compileNote, compilesOf, drivePath, pipNote, readBranchBytes, wheelsBuilt,
 } from '../../docs/tutorial/templates/desktop/build-note.mjs';
 
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -62,4 +62,53 @@ test('a private terminal\'s outputs are read from its branch', async () => {
   assert.deepEqual(await readBranchBytes(branch({ '/shared/a': { base64: 'AGFzbQ==' } }), '/shared/a'), new Uint8Array([0, 97, 115, 109]));
   assert.deepEqual(await readBranchBytes(branch({ '/shared/t': { text: 'hi' } }), '/shared/t'), new TextEncoder().encode('hi'));
   assert.equal(await readBranchBytes(branch({}), '/shared/none'), null);
+});
+
+// Chronolog's ProgramBuilds as the session gives it: claims by key, this device's own builds.
+function programBuilds(claimed = {}) {
+  const own = new Map(), calls = [];
+  return {
+    calls, own,
+    key: async spec => `key:${spec.source}`,
+    find: async key => own.get(key) ?? claimed[key],
+    built: async (key, ref, format) => { calls.push([key, ref, format]); own.set(key, ref.slice('cas:sha256-'.length)); },
+  };
+}
+// build-claims' ccBuildSpec, as far as this note needs it: null without a read set.
+const buildSpec = async ({ argv, image, reads, output }) => reads ? { format: 'chronolog-build/cc/v1', source: JSON.stringify([argv, image, Object.keys(reads).filter(p => p !== output)]), profile: {}, limits: {} } : null;
+
+test('a single-output compile with a read set is recorded as a build, and the note says whether it matches the claimed bytes', async () => {
+  const bytes = new Uint8Array([1, 2, 3]);
+  const digest = sha(bytes);
+  const reads = { '/mnt/shared/hello.c': 'a'.repeat(64), '/mnt/shared/hello': null };
+  const source = JSON.stringify([['cc', 'hello.c', '-o', 'hello'], 'img', ['/mnt/shared/hello.c']]);
+  const run = async (builds, extra = {}) => {
+    const heard = [];
+    const text = await compileNote({ line: 'cc hello.c -o hello && ./hello', cwd: '/mnt/shared', ms: 1000, result: { accepted: true, exitCode: 0, reads },
+      readBytes: async () => bytes, claims: { builds, image: 'img', buildSpec }, onBuild: b => heard.push(b), ...extra });
+    return { text, heard };
+  };
+  const same = programBuilds({ [`key:${source}`]: digest });
+  const matched = await run(same);
+  assert.ok(matched.text.endsWith('\n  Same bytes as the build claimed for these inputs.'), matched.text);
+  assert.deepEqual(same.calls, [[`key:${source}`, `cas:sha256-${digest}`, 'chronolog-build/cc/v1']], 'the output of the compile, not of ./hello');
+  assert.deepEqual(matched.heard, [{ key: `key:${source}`, sha256: digest, claimed: digest, matches: true, path: 'hello' }]);
+
+  const other = programBuilds({ [`key:${source}`]: 'f'.repeat(64) });
+  assert.match((await run(other)).text, /Not the bytes claimed for these inputs: your browser recorded the difference\./u);
+  const first = programBuilds();
+  const alone = await run(first);
+  assert.equal(alone.text, `\x1b[32m✓ Compiled in your browser in 1.0 s\x1b[0m\n  hello  sha256 ${digest}`, 'no claim to compare with: no claim line');
+  assert.equal(first.calls.length, 1, 'still recorded as this device\'s build');
+  assert.deepEqual(await claimCompile({ builds: first, spec: { format: 'chronolog-build/cc/v1', source }, sha256: digest }),
+    { key: `key:${source}`, sha256: digest, claimed: digest, matches: true }, 'its own build comes first');
+});
+
+test('nearest refusals: no read set, two compiles in one line, or a failed compile record no build', async () => {
+  const builds = programBuilds();
+  const base = { cwd: '/mnt/shared', ms: 10, readBytes: async () => new Uint8Array([1]), claims: { builds, image: 'img', buildSpec } };
+  await compileNote({ ...base, line: 'cc hello.c -o hello', result: { accepted: true, exitCode: 0 } });
+  await compileNote({ ...base, line: 'cc a.c -o a && cc b.c -o b', result: { accepted: true, exitCode: 0, reads: {} } });
+  await compileNote({ ...base, line: 'cc bad.c -o bad', result: { accepted: true, exitCode: 1, reads: {} } });
+  assert.deepEqual(builds.calls, []);
 });
