@@ -96,7 +96,12 @@ owner tab; load 5-8): warm-base-3 vs warm-int-4, 5 runs each. tendrilReady **120
 (+48 %, p 0.15)**. Host requests 16 -> 22 (p 0.008). `sendSignal` 2-3 -> 6-7 per reload. That
 is the same magnitude as in the full sequence, so the regression does not need extra peers
 online. An earlier 3-run int warm-only run (warm-int-3: 1254 ms, worker busy 767 ms) was the
-fast outlier and is not used.
+fast outlier and is not used. The profiles of the first warm reload in this pair show the worker
+**equally busy on both builds (1154 vs 1169 ms)**. Signing grows by 126 ms (257 -> 383 ms) and
+other JS shrinks. `worker:log-open` grows by 345 ms (839 -> 1184 ms) and the longest idle gap
+by 190 ms. So at moderate load the regression is time spent waiting on serial host round trips
+(the signed rendezvous POSTs sent during log open), not CPU. Under heavy load (ab-1) signing
+CPU added to it.
 
 The mesh does what it is for: writes reach other members 4x faster and before the writer's own
 CLI returns. Page opens pay for it: a warm reload is 1.3 s slower and makes twice the host
