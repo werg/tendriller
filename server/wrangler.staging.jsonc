@@ -26,10 +26,6 @@
         "class_name": "TendrilS22"
       },
       {
-        "name": "ADMISSION",
-        "class_name": "AdmissionS22"
-      },
-      {
         "name": "AGENT_HUB",
         "class_name": "AgentHubS22"
       }
@@ -65,7 +61,7 @@
       "TendrilS18", "AdmissionS18", "AgentHubS18",
       "TendrilS19", "AdmissionS19", "AgentHubS19"
     ] },
-    { "tag": "storage-22", "new_sqlite_classes": ["TendrilS22", "AdmissionS22", "AgentHubS22"] }
+    { "tag": "storage-22", "new_sqlite_classes": ["TendrilS22", "AgentHubS22"] }
   ],
   "ai": { "binding": "AI" },
   "d1_databases": [

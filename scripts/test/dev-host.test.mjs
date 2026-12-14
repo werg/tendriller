@@ -198,7 +198,6 @@ test('a failed database initialization pins partial state to its source and mani
   // an early metadata or command-line validation rejection.
   const worker = Buffer.from(`import { DurableObject } from 'cloudflare:workers';
     export class TendrilS22 extends DurableObject { fetch() { return new Response('fixture'); } }
-    export class AdmissionS22 extends DurableObject { fetch() { return new Response('fixture'); } }
     export class AgentHubS22 extends DurableObject { fetch() { return new Response('fixture'); } }
     export default { fetch() { return new Response('fixture'); } };`);
   f.files.set('dist/engine/worker.mjs', worker); f.proof.files['worker.mjs'] = hash(worker); f.seal();
@@ -225,7 +224,6 @@ test('the listening host forwards to the packed Worker, serves assets and resume
   const f = await fixture(t), port = await freePort();
   const worker = Buffer.from(`import { DurableObject } from 'cloudflare:workers';
     export class TendrilS22 extends DurableObject {}
-    export class AdmissionS22 extends DurableObject {}
     export class AgentHubS22 extends DurableObject {
       fetch() { return Response.json({ hub: 'ok' }); }
     }
