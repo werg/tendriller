@@ -371,7 +371,7 @@ test('pageForkRequest schema and captureForkSeed carry public CAS OS state while
   const fakeApp = ({ privateTopic = false, attachment = false } = {}) => ({
     logId: '1'.repeat(64),
     familyRootLogId: '1'.repeat(64),
-    genesis: { domains: [{ domain: 'other', label: 'public' }, { domain: 'os', label: privateTopic ? 'team' : 'public' }] },
+    genesis: { domains: [{ domain: 'other', privacy: { content: 'public' } }, { domain: 'os', privacy: { content: privateTopic ? { group: 'team' } : 'public' } }] },
     session: {
       authority: {
         latest: () => ({
@@ -393,11 +393,8 @@ test('pageForkRequest schema and captureForkSeed carry public CAS OS state while
   assert.equal(pubSeed.parentUrl, 'https://demo.example/');
   assert.deepEqual(pubSeed.publicCasRoots, [hashA, hashB]);
   assert.equal(pubSeed.publicBindings.vfs.module, hashA);
-  assert.deepEqual(pubSeed.publicAccess, {
-    openRead: true,
-    guestWrites: { who: 'anyone', topics: null },
-    derivationDeciders: { roles: ['writer'], guests: 'anyone' },
-  });
+  // Opened to readers, and anyone writes (and decides derivations) as a guest
+  assert.deepEqual(pubSeed.publicAccess, { openRead: true, anyoneWrites: true });
 
   const roSeed = await captureForkSeed(fakeApp(), { starter: 'state', parentUrl: 'https://demo.example/', publicWrite: false });
   assert.equal(roSeed.publicAccess, undefined);
@@ -413,18 +410,19 @@ test('pageForkRequest schema and captureForkSeed carry public CAS OS state while
   );
 });
 
-test('per-log derivation_deciders defaults to writer+ only and supports signed-in, public demo opt-in, and reset', async t => {
+test('derivation deciders: writers by default; guests decide only by the page\'s opt-in (`decider` granted to @signed-in or @anyone), and back', async t => {
   const { LogApplicationSession } = await import('@chronolog/peer-session');
   const { LogService, canDecideDerivation, createLog, createLogIdentity, notaryPolicy } = await import('@chronolog/peer-session/log-service');
   const { MemoryBytesStore } = await import('@chronolog/peer-session/kernel');
+  const { guestDecidersOf, registersOf, setGuestDeciders } = await import('../../session/log-grants.mjs');
 
   const hostIdentity = createLogIdentity();
   const host = new LogService({ identity: hostIdentity, store: new MemoryBytesStore() });
   const owner = createLogIdentity({ accountId: 'acct:owner' });
   const anon = createLogIdentity();
   const genesis = await createLog(host, {
-    creator: owner, settlement: notaryPolicy(hostIdentity.publicKeyHex, { slackMs: 3_000, intervalMs: 20 }),
-    domains: [{ domain: 'os', label: 'public', isDefaultDomain: true, topics: ['vfs', 'os/sandbox'] }],
+    creator: owner, finality: notaryPolicy(hostIdentity.publicKeyHex, { slackMs: 3_000, intervalMs: 20 }),
+    domains: [{ domain: 'os', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['vfs', 'os/sandbox'] }],
   });
   const app = await LogApplicationSession.open({
     genesis,
@@ -436,38 +434,36 @@ test('per-log derivation_deciders defaults to writer+ only and supports signed-i
   });
   t.after(() => app.close());
   await app.sync();
+  // As Chronolog's authorityGenesisOf
+  const authGenesis = { logId: genesis.logId, creatorPublicKeyHex: genesis.creatorPublicKeyHex, creatorAccountId: genesis.creatorAccountId, authorityRules: genesis.authorityRules,
+    roles: genesis.roles, grants: genesis.grants, trustedIssuers: genesis.trustedIssuers, maxAttestationSkewMs: genesis.maxAttestationSkewMs, domains: genesis.domains };
+  const decides = hex => canDecideDerivation(authGenesis, app.session.authority.latest().registers, hex);
 
-  const authGenesis = {
-    logId: genesis.logId,
-    trustedIssuers: [],
-    creatorPublicKeyHex: owner.publicKeyHex,
-    defaultSelfAdmitRole: 'reader',
-  };
-
-  // Default per-log derivation_deciders excludes guests even after guest_writes is opened
-  assert.deepEqual(app.derivationDeciders(), { roles: ['writer'], guests: 'none' });
-  await app.setGuestWrites({ who: 'anyone', topics: null });
+  // Guests writing (`writer` on the domain for @anyone) do not decide
+  assert.equal(guestDecidersOf(registersOf(app)), 'none');
+  await app.grant({ subject: '@anyone', role: 'writer', target: 'domain:os' });
   await app.sync();
-  assert.equal(canDecideDerivation(authGenesis, app.session.authority.latest().registers.toRecord(), owner.publicKeyHex), true);
-  assert.equal(canDecideDerivation(authGenesis, app.session.authority.latest().registers.toRecord(), anon.publicKeyHex), false);
+  assert.equal(decides(owner.publicKeyHex), true);
+  assert.equal(decides(anon.publicKeyHex), false);
 
-  // Signed-in guest opt-in keeps anonymous visitors excluded
-  await app.setDerivationDeciders({ roles: ['writer'], guests: 'signed-in' });
+  // Signed-in guests opted in: anonymous visitors still do not decide
+  await setGuestDeciders(app, 'signed-in');
   await app.sync();
-  assert.deepEqual(app.derivationDeciders(), { roles: ['writer'], guests: 'signed-in' });
-  assert.equal(canDecideDerivation(authGenesis, app.session.authority.latest().registers.toRecord(), anon.publicKeyHex), false);
+  assert.equal(guestDecidersOf(registersOf(app)), 'signed-in');
+  assert.equal(decides(anon.publicKeyHex), false);
 
-  // Public free-for-all demo opt-in permits anonymous visitors
-  await app.setDerivationDeciders({ roles: ['writer'], guests: 'anyone' });
+  // A public free-for-all demo: anyone decides
+  await setGuestDeciders(app, 'anyone');
   await app.sync();
-  assert.deepEqual(app.derivationDeciders(), { roles: ['writer'], guests: 'anyone' });
-  assert.equal(canDecideDerivation(authGenesis, app.session.authority.latest().registers.toRecord(), anon.publicKeyHex), true);
+  assert.equal(guestDecidersOf(registersOf(app)), 'anyone');
+  assert.equal(decides(anon.publicKeyHex), true);
 
-  // Resetting via null restores default writer+ policy
-  await app.setDerivationDeciders(null);
+  // Back to writers only
+  await setGuestDeciders(app, 'none');
   await app.sync();
-  assert.deepEqual(app.derivationDeciders(), { roles: ['writer'], guests: 'none' });
-  assert.equal(canDecideDerivation(authGenesis, app.session.authority.latest().registers.toRecord(), anon.publicKeyHex), false);
+  assert.equal(guestDecidersOf(registersOf(app)), 'none');
+  assert.equal(decides(anon.publicKeyHex), false);
+  await assert.rejects(setGuestDeciders(app, 'everyone'), { code: 'DERIVATION_DECIDERS_INVALID' });
 });
 
 test('shared GUI rejects a stale cascade and forks a retained point without changing the source', async () => {
@@ -772,8 +768,8 @@ test('chronolog/registry search, kit-pinned binaries and verified registry relea
 
 test('process promotion refuses a split domain before exporting private bytes',async()=>{
   const scratch=localSandboxExtensions({app:{
-    guestWrites:()=>null,can:()=>true,
-    genesis:{domains:[{domain:'os',label:'public'}]},
+    can:()=>true,
+    genesis:{domains:[{domain:'os',privacy:{content:'public'}}]},
     session:{domainOfTopic:topic=>topic==='procs'?'os':'windows'},
     branch:async()=>assert.fail('accessed private checkpoint before validating the destination'),
   }});
