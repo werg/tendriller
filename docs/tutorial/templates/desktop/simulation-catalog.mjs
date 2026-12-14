@@ -19,6 +19,8 @@ export const simulations = [
     licenses: 'freedoom-licenses',
     seats: 4,
     lobby: true,
+    // The engine lists the sounds each tick starts; the page plays them from the WAD (doom-sound.mjs)
+    sound: true,
     hz: 35,
     delay: 2,
     segment: 35,

@@ -15,6 +15,7 @@ import {
 import { decodePoint, encode, fingerprint } from './app-saves.mjs';
 import { readChunks, writeChunked } from './shared-points.mjs';
 import { previewAttachment } from '@tendriller/kit/helpers/previews';
+import { createSoundPlayer } from './doom-sound.mjs';
 import { announce, badge, button } from './desktop-design.mjs';
 import { desktopShortcuts } from './desktop-keys.mjs';
 import { mountCanvasDescription } from './game-descriptions.mjs';
@@ -203,6 +204,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
   root.innerHTML = `
     <div class="sim-bar"><strong></strong><span class="sim-role" aria-live="polite"></span>
       <button data-sim="touch" hidden aria-pressed="false" title="Show on-screen controls for a touch screen">Touch controls</button>
+      <button data-sim="sound" hidden aria-pressed="false"></button>
       <button data-sim="rewind" title="Scrub through the match">Rewind</button>
       <button data-sim="verify" title="Replay the latest sealed stretch in a separate engine and compare digests">Verify</button>
     </div>
@@ -551,6 +553,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
 
   function stop() {
     generation++;
+    sound?.hush();
     live?.close();
     live = null;
     canvas.dataset.input = 'off';
@@ -570,6 +573,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     status.textContent = 'Loading the match…';
     try {
       const bytes = await data();
+      if (app.sound) sound ??= createSoundPlayer({ wad: bytes });
       let sim = current.sim, base, booted;
       const skip = new Set();
       for (;;) {
@@ -591,6 +595,8 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
       if (!valid()) return;
       paint(canvas, booted.frame);
       showPlayers(booted.frame.players);
+      soundable = !!booted.sound;
+      renderSound();
       canvas.hidden = false;
       intro.hidden = true;
       addDurable(segments);
@@ -746,6 +752,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
         if (step.lost) { void play(); return; }
         lastTarget = step.tick;
         durable.sealed = step.sealed;
+        hear(step);
         if (step.frame) {
           paint(canvas, step.frame);
           showPlayers(step.frame.players);
@@ -916,6 +923,42 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
   // below). A window mounted off stage starts parked: nothing boots until it is shown.
   let onStage = visible;
   const shownHere = () => onStage && !document.hidden;
+
+  // Sound (catalog `sound`, Freedoom): on for a seated player, off for a spectator until turned on;
+  // the button overrides either. Browsers allow audio only after a click or key press in the page,
+  // so the player starts on the first one in this view. Hidden or muted, nothing plays.
+  let sound = null, soundChoice = null, lastPlayers = null, soundable = false;
+  const soundOn = () => soundChoice ?? seat >= 0;
+  function renderSound() {
+    // Shown once the booted engine reports its sounds (an engine built without them has none)
+    const b = btn('sound');
+    b.hidden = !app.sound || !soundable;
+    if (b.hidden) return;
+    const on = soundOn(), waiting = on && sound && !sound.running;
+    b.setAttribute('aria-pressed', String(on));
+    b.textContent = on ? 'Sound on' : 'Sound off';
+    b.title = on ? (waiting ? 'Sound starts after you click or press a key in the game' : 'Mute this game')
+      : seat < 0 ? 'Hear the match while you watch' : 'Turn the game sound on';
+  }
+  const unlockSound = () => { if (app.sound && soundOn()) { sound?.unlock(); setTimeout(renderSound, 50); } };
+  if (app.sound) {
+    root.addEventListener('pointerdown', unlockSound, true);
+    root.addEventListener('keydown', unlockSound, true);
+    btn('sound').onclick = () => {
+      soundChoice = !soundOn();
+      if (soundChoice) unlockSound();
+      else sound?.hush();
+      renderSound();
+      announce(soundChoice ? 'Sound on' : 'Sound off');
+    };
+    renderSound();
+  }
+  // What a step started, heard as the viewed marine hears it, only while this window is shown
+  function hear(step) {
+    if (step.frame?.players) lastPlayers = step.frame.players;
+    if (!step.sounds || !sound || !soundOn() || !shownHere()) return;
+    sound.play(step.sounds, lastPlayers?.[Math.max(seat, 0)]);
+  }
   let parked = !shownHere();
   function update(w) {
     const prior = current;
@@ -932,6 +975,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     if (next !== seat && (joined || next < 0)) {
       seat = joined ? next : -1;
       root.dataset.seat = String(seat);
+      renderSound();
       if (!parked || seat >= 0) {
         parked = false;
         void play();
@@ -983,6 +1027,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
       controls.close();
       described.destroy();
       stop();
+      sound?.close();
       replayer?.close();
     },
   };
