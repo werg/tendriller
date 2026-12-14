@@ -296,8 +296,6 @@ export async function bindPageTopics(app, { cas, imports, topics }) {
   return bound;
 }
 
-// Chronolog's domain of authority facts (`AUTHORITY_DOMAIN`, not exported by its log-service entry)
-const AUTHORITY_DOMAIN = 'authority';
 const AGENT_ACCOUNT = /^agent:/u;
 const HOSTED_ACCOUNT = /^mcp:/u;
 
@@ -589,14 +587,6 @@ export async function openLogPage({
     ...(syncIntervalMs !== undefined ? { syncIntervalMs } : {}),
     // The device's clock for author times (Chronolog's default is Date.now)
     ...(now !== undefined ? { now } : {}),
-  });
-  // Authority facts a link carried (a member admitting someone, giving an account a role) change
-  // what this device may do and whom it owes keys, but Chronolog takes them with no sync: its
-  // status (`canAuthor`), mesh and key delivery follow only the next one, which a member with
-  // links defers up to ten minutes. Sync after each such batch, so a device given a role over a
-  // link can write at once and an admin seals the keys a newly admitted member waits for.
-  app.session.onPeerFacts(event => {
-    if (event.source === 'peer' && event.domain === AUTHORITY_DOMAIN) app.sync().catch(() => {});
   });
   try {
     if (created) {
