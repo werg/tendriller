@@ -148,7 +148,7 @@ export function describeNotebookChange(before, after) {
 
 /**
  * App side: join the Desktop bridge. `app` is
- *   { load(doc), serialize() -> notebook, subscribe(onChange(fingerprint?)), preview?() -> canvas | null }
+ *   { load(doc), serialize() -> notebook, subscribe(onChange(fingerprint?)), preview?() -> canvas | null, reveal?(cell) -> boolean }
  * Returns { kernel(request, { signal }), describe(), current() }. `kernel`
  * sends one run to the window's kernel process through the Desktop; aborting
  * `signal` abandons a run that is not yet signed.
@@ -175,6 +175,8 @@ export function connectNotebook(app, bridge = globalThis.chronologDesktop) {
     observe: () => canonicalText(read()),
     // The small picture signed into each save for others' summaries, when the app draws one.
     ...(typeof app.preview === 'function' && { preview: () => app.preview() }),
+    // A link to a cell opened (c=): the app scrolls to it and marks it; true when it has the cell.
+    ...(typeof app.reveal === 'function' && { reveal: cell => app.reveal(cell) }),
     save() {
       const doc = read();
       label = describeNotebookChange(last, doc);
@@ -194,5 +196,7 @@ export function connectNotebook(app, bridge = globalThis.chronologDesktop) {
       ? bridge.kernel(request, options) : Promise.reject(Error('This window has no kernel.')),
     describe: () => label,
     current: read,
+    // Ask the Desktop to copy a link to a cell (its id or 0-based index); absent outside a Desktop that offers links.
+    ...(typeof bridge.link === 'function' && { link: cell => bridge.link(cell) }),
   };
 }

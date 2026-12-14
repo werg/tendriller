@@ -146,3 +146,18 @@ test('the notebook adapter offers the app\'s save picture to the bridge', async 
     { register(api) { registered = api; }, changed() {} });
   assert.equal(await registered.preview(), picture);
 });
+
+test('the notebook adapter reveals a linked cell and asks the Desktop for a cell link', () => {
+  let registered;
+  const links = [], revealed = [];
+  const view = connectNotebook({ serialize: base, load() {}, subscribe() {}, reveal: cell => { revealed.push(cell); return cell === 'total'; } },
+    { register(api) { registered = api; }, changed() {}, link: cell => links.push(cell) });
+  assert.equal(registered.reveal('total'), true);
+  assert.equal(registered.reveal(9), false);
+  assert.deepEqual(revealed, ['total', 9]);
+  view.link('total');
+  assert.deepEqual(links, ['total']);
+  const bare = connectNotebook({ serialize: base, load() {}, subscribe() {} }, { register(api) { registered = api; }, changed() {} });
+  assert.equal(registered.reveal, undefined, 'an app that cannot reveal offers nothing');
+  assert.equal(bare.link, undefined, 'a Desktop without links offers none');
+});
