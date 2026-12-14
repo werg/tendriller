@@ -72,10 +72,10 @@ test('Life: late paint corrects by rollback and a joiner resumes from a sealed s
   console.log('life', JSON.stringify(result));
 });
 
-test('Freedoom: two marines with late inputs converge, and a joiner resumes from a sealed save', async () => {
+test('Freedoom: four marines with late inputs converge, and a joiner resumes from a sealed save', async () => {
   const spec = simulations.find(s => s.id === 'freedoom');
   const rand = rng(9);
-  const held = [[0, 0, 0, 0, 0], [0, 0, 0, 0, 0]];
+  const held = Array.from({ length: spec.seats }, () => [0, 0, 0, 0, 0]);
   const result = await rollbackMatches(spec, { ticks: 140, late: 6, inputs: (t, s) => {
     if (rand() < 0.15) held[s] = [Math.round(rand() * 2 - 1) * 25, 0, Math.round(rand() * 2 - 1) * 820, 0, Number(rand() < 0.3)];
     return held[s];
