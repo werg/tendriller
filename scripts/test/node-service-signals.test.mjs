@@ -137,7 +137,7 @@ test('a bystander signal socket skips device-addressed setup in catch-up and liv
   t.after(()=>server.close());
   const host=log.connectLogService(server.url+'/log');
   const [owner,bob,observer]=Array.from({length:3},()=>log.createLogIdentity());
-  const genesis=await log.createLog(host,{creator:owner,domains:[{domain:'notes',label:'public',isDefaultDomain:true,topics:['notes']}]});
+  const genesis=await log.createLog(host,{creator:owner,domains:[{domain:'notes',privacy:{content:'public'},isDefaultDomain:true,topics:['notes']}]});
   const open=identity=>log.LogApplicationSession.open({genesis,identity,host,store:new MemoryBytesStore(),syncIntervalMs:600000});
   const a=await open(owner);
   try {
