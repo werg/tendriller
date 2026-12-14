@@ -9,6 +9,7 @@ import { LogService, MemoryBytesStore, createLogIdentity, createBuiltinRuntime, 
 import { openLogPage } from '../../session/log-page.mjs';
 import { admissionExtensions, pageOwnerExtensions } from '../../session/log-admission.mjs';
 import { guestDisplayName, joinDisplayName, nameExtensions, pageNameTarget } from '../../session/log-names.mjs';
+import { FAST_SETTLEMENT } from './page-log-fixture.mjs';
 
 const BASE = 'https://page.test/';
 
@@ -61,7 +62,7 @@ function namesHost({ owner = 'acct:owner' } = {}) {
     accounts, choices,
     async open(account, { store = new MemoryBytesStore(), privateLog = false } = {}) {
       return openLogPage({
-        base: BASE, store, imports: book, topics, privateLog, fetch, signals: false, syncIntervalMs: 0,
+        base: BASE, store, imports: book, topics, privateLog, fetch, signals: false, syncIntervalMs: 0, settlement: FAST_SETTLEMENT,
         builtins,
         pageInfo: async () => ({ logId, issuerPublicKeyHex: identity.publicKeyHex, anchorKeyHex: identity.publicKeyHex, finality: 'host', accountId: account,
           role: account === owner ? 'owner' : account ? 'guest' : null, ...(account ? { name: info(account) } : {}) }),

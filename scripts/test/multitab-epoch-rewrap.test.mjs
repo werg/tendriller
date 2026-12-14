@@ -112,7 +112,8 @@ test('offline owner devices and collaborator rewrap across epoch rotation with p
 
   // 3. While they are offline, laptop removes eve -> rotates the page key group to epoch 2 and bumps minWriteEpoch!
   await laptop.app.removeMember(eve.app.publicKeyHex);
-  await (await laptop.app.write('notes', 'add', { command: 'add', arguments: { id: 'laptop-e2', text: 'written after rotation' } })).finalized();
+  // (applied, not awaited to finality: the offline devices' writes stay inside the log's window)
+  await (await laptop.app.write('notes', 'add', { command: 'add', arguments: { id: 'laptop-e2', text: 'written after rotation' } })).materialized();
   await host.syncOnline();
 
   // 4. Reconnect phone, carol, and eve
@@ -129,7 +130,7 @@ test('offline owner devices and collaborator rewrap across epoch rotation with p
   // Wait for honest operations to finalize
   for (const op of [phoneOp1, phoneOp2, carolOp]) {
     const done = await op.finalized({ signal: AbortSignal.timeout(15_000) });
-    assert.equal(done.outcome, 'accepted', `offline op ${op.operationId} should rewrap and settle`);
+    assert.equal(done.outcome, 'accepted', `offline op ${op.operationId} should rewrap and settle: ${JSON.stringify(done)}`);
   }
 
   // Eve's offline write must NOT be accepted
