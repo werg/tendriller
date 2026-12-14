@@ -114,6 +114,8 @@ test('bumpChronologPins updates package.json, prunes old archives and the packag
     mkdirSync(join(targetDir, 'test/artifacts'), { recursive: true });
     writeFileSync(join(targetDir, 'test/artifacts/chronolog-peer-session-00000000.tgz'), 'stale');
     writeFileSync(join(targetDir, 'test/artifacts/chronolog-authority-00000000.tgz'), 'stale');
+    // A Chronolog OS package, pinned elsewhere: the bump never touches it
+    writeFileSync(join(targetDir, 'test/artifacts/chronolog-wasm-os-0.7.0.tgz'), 'kept');
     writeFileSync(join(targetDir, 'test/artifacts/chronolog-pack-00000000.tgz'), 'stale');
     writeFileSync(
       join(targetDir, 'package.json'),
@@ -123,6 +125,7 @@ test('bumpChronologPins updates package.json, prunes old archives and the packag
         devDependencies: {
           '@chronolog/peer-session': 'file:test/artifacts/chronolog-peer-session-00000000.tgz',
           '@chronolog/authority': 'file:test/artifacts/chronolog-authority-00000000.tgz',
+          '@chronolog/wasm-os': 'file:test/artifacts/chronolog-wasm-os-0.7.0.tgz',
           '@chronolog/pack': 'file:test/artifacts/chronolog-pack-00000000.tgz',
         },
       }, null, 2)}\n`,
@@ -160,12 +163,14 @@ test('bumpChronologPins updates package.json, prunes old archives and the packag
     const updated = JSON.parse(readFileSync(join(targetDir, 'package.json'), 'utf8'));
     assert.equal(updated.devDependencies['@chronolog/peer-session'], 'file:test/artifacts/chronolog-peer-session-5597b626.tgz');
     assert.equal(Object.hasOwn(updated.devDependencies, '@chronolog/authority'), false);
+    assert.equal(updated.devDependencies['@chronolog/wasm-os'], 'file:test/artifacts/chronolog-wasm-os-0.7.0.tgz');
     assert.equal(updated.devDependencies['@chronolog/pack'], 'file:test/artifacts/chronolog-pack-5597b626.tgz');
 
     const files = readdirSync(join(targetDir, 'test/artifacts')).sort();
     assert.deepEqual(files, [
       'chronolog-pack-5597b626.tgz',
       'chronolog-peer-session-5597b626.tgz',
+      'chronolog-wasm-os-0.7.0.tgz',
     ]);
 
     // Mismatched source commit across packages must throw
