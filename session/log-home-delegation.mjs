@@ -365,7 +365,8 @@ export function homeListsAccount(app, accountId) {
  * `fallback` (a device nothing names would otherwise hold no role at all).
  */
 export function approvalRole(app, request, fallback = 'writer') {
-  if (request?.accountId && homeListsAccount(app, request.accountId)) return 'inherit';
+  // A device of an account Home lists, or the page grants a role: it holds what its account holds
+  if (request?.accountId && (homeListsAccount(app, request.accountId) || accountRoleOf(registersOf(app), request.accountId) !== null)) return 'inherit';
   return request?.role ?? fallback;
 }
 

@@ -26,7 +26,7 @@ import { retireInviteKeyrings } from './log-invite-keyring.mjs';
 import { pageNames } from './log-names.mjs';
 import { createIcePolicy, pageIceFetch } from './ice-policy.mjs';
 import { mark } from './timeline.mjs';
-import { PAGE, accountRoleOf, accountRoles, accountSubject, addOwnerAccount, grantsTo, guestWritesOf, orgGroupRolesOf, registersOf } from './log-grants.mjs';
+import { PAGE, accountRoleOf, accountRoles, accountSubject, addOwnerAccount, grantsTo, guestWritesOf, liveGrants, orgGroupRolesOf, registersOf } from './log-grants.mjs';
 
 const IDENTITY_KEY = 'tendriller/log-identity';
 const PAGE_GROUP_KEY = 'tendriller/log-page-group';
@@ -134,17 +134,10 @@ export async function fetchPageLog(base, { fetch: doFetch = fetch, signal } = {}
   return readJson(await doFetch(new URL('_tendril/log/page', base), { credentials: 'same-origin', cache: 'no-store', ...(signal ? { signal } : {}) }));
 }
 
-// The log service does not inject a kernel replay verdict. A writer must
-// never supply that verdict. Check proofs locally and resolve disputes
-// through the standard reducer's independently signed verifier quorum.
+// The standard builders program: no writer supplies a replay verdict (Chronolog's has no `prove`).
+// Proofs are checked locally and disputes settle by its independently signed verifier quorum.
 const PAGE_BUILDERS_PROGRAM = `import { attestedBuilders } from 'chronolog/builders';
-export default {
-  reduce(state, tx, ctx) {
-    if (tx.payload?.action === 'prove') return { ok: false, code: 'builder_quorum_required' };
-    return attestedBuilders.reduce(state, tx, ctx);
-  },
-  query(state, input) { return attestedBuilders.query(state, input); },
-};`;
+export default attestedBuilders;`;
 
 // Only a final policy under the standard governance binding may authorize
 // a public cache hit. Check the live policy again before using a restored tree.
@@ -174,6 +167,9 @@ export async function verifyPageBuilderStep(app, { claim, proof }) {
   const { verifyClaim, verifyReplayStep } = await import('@chronolog/peer-session/kernel');
   if (!verifyClaim(claim, 'build') || !claim.payload.steps || proof?.steps !== claim.payload.steps)
     throw new Error('PAGE_BUILD_PROOF_INVALID');
+  // The pinned Chronolog has no replay-step verifier (its v2 replay steps went with eb972c8e): a
+  // step proof is refused, never taken unchecked
+  if (typeof verifyReplayStep !== 'function') throw Object.assign(new Error('PAGE_BUILD_PROOF_UNVERIFIABLE'), { code: 'PAGE_BUILD_PROOF_UNVERIFIABLE' });
   const { drvRef, outputRef, runtime } = claim.payload;
   return verifyReplayStep({ cas: app.cas, proof, derivation: { drvRef, outputRef, runtime }, fuelBudget: 10_000_000 });
 }
@@ -296,10 +292,31 @@ const HOSTED_ACCOUNT = /^mcp:/u;
 export async function syncOwnerRole(app, owner) {
   if (typeof owner !== 'string' || !owner || !app.can('admin')) return false;
   if (accountRoleOf(registersOf(app), owner) !== null && owner === app.genesis.creatorAccountId) return false;
-  const before = JSON.stringify([...(registersOf(app)?.groupMembers.keys() ?? [])]);
+  const before = JSON.stringify([...(registersOf(app)?.grants?.keys() ?? []), ...(registersOf(app)?.groupMembers.keys() ?? [])]);
   // The owner account holds the owner grant as a member of `grp:owners`
   await addOwnerAccount(app, owner);
-  return JSON.stringify([...(registersOf(app)?.groupMembers.keys() ?? [])]) !== before;
+  await giveAwayAgentCreation(app, owner);
+  return JSON.stringify([...(registersOf(app)?.grants?.keys() ?? []), ...(registersOf(app)?.groupMembers.keys() ?? [])]) !== before;
+}
+
+/**
+ * An agent (or hosted connection) that created the page for its owner owns the log until the
+ * owner claims it. Once the owner's account holds the owner grant, the creator device gives up its
+ * own (only it may): its account keeps `admin` until the owner's devices give it the role its host
+ * grant names (`syncAgentRoles`). Owning, it would govern, and so read every key group, those
+ * declared `agents: false` too.
+ */
+async function giveAwayAgentCreation(app, owner) {
+  const creator = app.genesis.creatorAccountId;
+  if (!creator || owner === creator || app.publicKeyHex !== app.genesis.creatorPublicKeyHex) return;
+  if (!AGENT_ACCOUNT.test(creator) && !HOSTED_ACCOUNT.test(creator)) return;
+  const regs = registersOf(app), subject = accountSubject(creator);
+  if (!grantsTo(regs, subject).includes('owner') || accountRoleOf(regs, owner) !== 'owner') return;
+  const res = await app.session.submitAuthority([
+    ...(grantsTo(regs, subject).includes('admin') ? [] : [{ relation: 'grant', subject, role: 'admin', target: PAGE }]),
+    { relation: 'revoke_grant', subject, role: 'owner', target: PAGE },
+  ]);
+  if (!res.ok) throw Object.assign(Error(`Giving the page to its owner was refused: ${res.code}`), { code: res.code });
 }
 
 /**
@@ -324,13 +341,21 @@ export async function syncAgentRoles(app, agents, hosted = []) {
     if (typeof h?.accountId === 'string' && HOSTED_ACCOUNT.test(h.accountId) && (h.role === 'writer' || h.role === 'reader')) want.set(h.accountId, [h.role]);
   }
   const regs = registersOf(app);
-  // An agent that created the log keeps the owner grant its genesis gave it
+  // An agent that created the log keeps the owner grant its genesis gave it, until it gives the
+  // page to its owner (`giveAwayAgentCreation`); only the creator may change that grant
+  const owning = accountId => accountId === app.genesis.creatorAccountId && grantsTo(regs, accountSubject(accountId)).includes('owner');
   const assertions = [];
   for (const [accountId, roles] of [...want].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
-    if (accountId === app.genesis.creatorAccountId) continue;
+    if (owning(accountId)) continue;
     const subject = accountSubject(accountId), held = grantsTo(regs, subject);
     for (const role of roles) if (!held.includes(role)) assertions.push({ relation: 'grant', subject, role, target: PAGE });
     for (const role of held) if (!roles.includes(role)) assertions.push({ relation: 'revoke_grant', subject, role, target: PAGE });
+  }
+  // An agent or connection the host no longer grants: its account's grants go (its devices below)
+  const gone = new Set(liveGrants(regs).filter(g => g.target === PAGE && g.subject.startsWith('acct:')).map(g => g.subject.slice('acct:'.length))
+    .filter(accountId => (AGENT_ACCOUNT.test(accountId) || HOSTED_ACCOUNT.test(accountId)) && !want.has(accountId) && !owning(accountId)));
+  for (const accountId of [...gone].sort()) {
+    for (const role of grantsTo(regs, accountSubject(accountId))) assertions.push({ relation: 'revoke_grant', subject: accountSubject(accountId), role, target: PAGE });
   }
   // The page's agents group (`grp:agents`: a key group declared for `agents` reads through it)
   const agentsGroup = new Set([...(regs?.groupMembers.values() ?? [])].filter(m => m.group === AGENTS_GROUP).map(m => m.member));
@@ -546,7 +571,9 @@ export async function openLogPage({
     const grants = [{ subject: '@signed-in', role: 'writer', target: 'page' }];
     const pageGrants = [...grants, ...(identity.accountId ? [{ subject: `acct:${identity.accountId}`, role: 'owner', target: 'page' }] : [])];
     const policies = layout ? layout.policies : Object.values(groups).map(decl => ({ group: groupIds[decl.label], policy: logGroupPolicy(decl, { pageGrants }) }));
-    // The creator governs the page, so it reads and keys the page's group and every declared group
+    // The creator governs the page, so it keys the page's group and every declared group. An agent
+    // that creates the page for its owner gives it away once the owner claims it (`syncOwnerRole`):
+    // the groups it no longer reads go stale, and the next write rekeys them without it.
     const keys = [
       ...(privateLog ? [{ group, key: generateEpochKey() }] : []),
       ...policies.map(p => ({ group: p.group, key: generateEpochKey() })),
