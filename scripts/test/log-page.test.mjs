@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { MemoryBytesStore, createLogIdentity, createBuiltinRuntime } from '@chronolog/peer-session/log-service';
 import { keyFingerprint as chronologKeyFingerprint } from '@chronolog/peer-session';
-import { bindPageTopics, pageDerive, pageLogDomains, sameStringMap, watchAccountRoles } from '../../session/log-page.mjs';
+import { PAGE_HOST_SETTLEMENT, bindPageTopics, pageDerive, pageLogDomains, pageSettlement, sameStringMap, watchAccountRoles } from '../../session/log-page.mjs';
 import { admissionExtensions, groupExtensions } from '../../session/log-admission.mjs';
 import { keyFingerprint, normalizeSelector } from '../../session/log-groups.mjs';
 import { retireInviteKeyrings } from '../../session/log-invite-keyring.mjs';
@@ -108,6 +108,20 @@ test('a topic that names a domain folds in a domain of its own, with the page\'s
     assert.deepEqual(other.app.topic('notes').map(n => n.text), ['hello']);
     for (const s of [owner, other]) await s.app.close();
   }
+});
+
+test('pageSettlement: a test host\'s windows (`settlementWindows`) replace the default; the page\'s own windows still win; an owners page never takes them', () => {
+  const anchorKeyHex = 'ab'.repeat(16), windowsOf = ({ slackMs, intervalMs }) => ({ slackMs, intervalMs });
+  // A deployed host names no windows: five minutes
+  assert.deepEqual(windowsOf(pageSettlement({ anchorKeyHex, finality: 'host' })), PAGE_HOST_SETTLEMENT);
+  const test = { anchorKeyHex, finality: 'host', settlementWindows: { slackMs: 30_000, intervalMs: 1_000 } };
+  const policy = pageSettlement(test);
+  assert.deepEqual(windowsOf(policy), { slackMs: 30_000, intervalMs: 1_000 });
+  assert.deepEqual(policy.signers.keys, [anchorKeyHex]);
+  assert.deepEqual(windowsOf(pageSettlement(test, { slackMs: 3_000 })), { slackMs: 3_000, intervalMs: 1_000 });
+  // Only whole-number windows count
+  assert.deepEqual(windowsOf(pageSettlement({ ...test, settlementWindows: { slackMs: '1', intervalMs: 0.5 } })), PAGE_HOST_SETTLEMENT);
+  assert.notEqual(pageSettlement({ ...test, finality: 'owners' }).slackMs, 30_000);
 });
 
 test('pageDerive: a submitter runs and signs its own commands; every device takes a claimed result, and runs the unclaimed or disputed', async () => {

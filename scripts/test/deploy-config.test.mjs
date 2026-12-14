@@ -82,3 +82,17 @@ test('the creation gate has no Durable Object: revision 22 never creates one, an
   }
   assert.equal('ADMISSION' in durableObjectClasses(await requiredStorageSchema()), false);
 });
+
+test('deployed hosts keep the default page-log windows: no deployment config names the test windows, and none is a loopback origin', () => {
+  // server/src/log-anchors.ts `testSettlementWindows` honours TEST_PAGE_SETTLEMENT_JSON only on a loopback origin
+  const configs = ['wrangler.public-test.jsonc', 'wrangler.staging.jsonc', 'wrangler.production.jsonc']
+    .map(file => [file, readFileSync(new URL(`../../server/${file}`, import.meta.url), 'utf8')]);
+  configs.push(['scripts/provision.mjs', JSON.stringify(deploymentConfig({ worker: 'w', service: 'service.tendriller.dev', pages: 'tendriller.site', database: 'd', bucket: 'b' }, 'id', 'account'))]);
+  for (const [file, text] of configs) {
+    assert.doesNotMatch(text, /TEST_PAGE_SETTLEMENT_JSON/, `${file} names the test hosts' page-log windows`);
+    const config = JSON.parse(text.replace(/^\s*\/\/.*$/gm, ''));
+    const hosts = [config.vars?.PUBLIC_BASE, ...Object.values(config.env ?? {}).map(env => env?.vars?.PUBLIC_BASE)].filter(Boolean).map(base => new URL(base).hostname);
+    assert.ok(hosts.length > 0, `${file} names its service origin`);
+    for (const host of hosts) assert.doesNotMatch(host, /^(?:localhost|127\.0\.0\.1|[\w.-]+\.localhost)$/u, `${file} serves a loopback origin`);
+  }
+});

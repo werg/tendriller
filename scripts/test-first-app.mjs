@@ -14,7 +14,7 @@ import { TUTORIAL_FILES } from './onboarding.mjs';
 import { ownedTempDir } from './lib/owned-temp-dir.mjs';
 import { readBrowserRtcEvidence, hasNonTurnTraffic } from './first-app-rtc-evidence.mjs';
 import { chooseSeparateAccess, createLocalDispatcher, localCertificatePin, startPackedHost, writeLocalNetworkPreload,
-  fixtureBrowserOptions } from './first-app-fixture.mjs';
+  fixtureBrowserOptions, FIRST_APP_PAGE_SETTLEMENT, FIRST_APP_SETTLE_WAIT_MS } from './first-app-fixture.mjs';
 import { verifyFirstAppComposition } from './first-app-composition.mjs';
 import { FIRST_APP_PROFILES } from './release-composition.mjs';
 import {prepareWorkspaceQualification,qualifyFirstAppWorkspace} from './first-app-workspace.mjs';
@@ -155,7 +155,7 @@ try {
   let existing;
   try { existing = await fetch(`${SERVICE}/health`, { signal: AbortSignal.timeout(1_000) }); } catch {}
   if (existing) { await existing.body?.cancel(); throw Error(`Port ${PORT} already serves a host. Choose an unused FIRST_APP_PORT for this isolated test; do not stop another session’s process.`); }
-  host = await startPackedHost({ root, engine, directory, kit, port: PORT });
+  host = await startPackedHost({ root, engine, directory, kit, port: PORT, pageSettlement: FIRST_APP_PAGE_SETTLEMENT });
   const { ownerToken, oauthToken } = host;
   if (kit) {
     const readiness = await (await fetch(SERVICE + '/api/readiness')).json();
@@ -353,11 +353,13 @@ try {
     await page.locator('#note').fill('unsent draft survives earlier operation');
     if(values['ux-second-pass']){await page.keyboard.press('Home');await page.keyboard.press('ArrowRight');}
     const selectedCaret=values['ux-second-pass']?await page.locator('#note').evaluate(node=>[node.selectionStart,node.selectionEnd]):null;
-    await page.evaluate(async authorTimeMs => {
+    // How long after its author time the late note reached the log: the host's window must outlast it
+    report.late_earlier_note = { submittedAfterMs: await page.evaluate(async authorTimeMs => {
       const operation = await window.tendril.application.backend.submit({ operationId: 'late-earlier-note', authorTimeMs,
         updates: [{ topic: 'notes', input: { command: 'putNote', arguments: { noteId: 'earlier-stable-id', text: 'late earlier note'  } } }] });
       await operation.materialized();
-    }, openedAtMs);
+      return Date.now() - authorTimeMs;
+    }, openedAtMs) };
     await expect(page.locator('#notes a.ds-item')).toHaveCount(2);
     // Newest first: the late, earlier-authored note slots in below, by its author time.
     await expect(page.locator('#notes a.ds-item').last()).toContainText('late earlier note');
@@ -517,13 +519,18 @@ try {
   await expect.poll(() => page.evaluate(async id => {
     const operation = await window.tendril.application.backend.operations.get(id);
     return operation ? (await operation.inspect()).finalized : false;
-  }, originalOperation), { timeout: 30_000 }).toBe(true);
+  }, originalOperation), { timeout: FIRST_APP_SETTLE_WAIT_MS }).toBe(true);
   passed('the second browser holds the first browser\'s write, which the page log service settled');
   const selectedOperation = await page.evaluate(async id => { const operation = await window.tendril.application.backend.operations.get(id); return operation ? operation.inspect() : null; }, originalOperation);
   assert.ok(selectedOperation?.stored); report.operation_facts = { stored: selectedOperation.stored, materialized: selectedOperation.materialized?.outcome, retained: selectedOperation.retained.length, finalized: selectedOperation.finalized, excluded: selectedOperation.excluded };
   // The page's log service settles every write: the final wait resolves with the settled outcome
   const settled = await page.evaluate(async id => (await (await window.tendril.application.backend.operations.get(id)).finalized()).outcome, originalOperation);
   assert.equal(settled, 'accepted'); passed('the page log settles the browser\'s write: its final wait resolves with the settled outcome');
+  if (!sqlBrowser) {
+    // The late, earlier note reached the host inside its window, so the host settles it as accepted (not late)
+    report.late_earlier_note.final = await page.evaluate(async id => (await (await window.tendril.application.backend.operations.get(id)).finalized()).outcome, 'late-earlier-note');
+    assert.equal(report.late_earlier_note.final, 'accepted', `The late, earlier note was refused once final (${report.late_earlier_note.submittedAfterMs} ms after its author time): the host's window is shorter than the run's late writes`);
+  }
   await screenshot(second.page, 'phone-after');
   assert.equal(await second.page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, '320px must not horizontally scroll');
   await second.page.reload(); await expect(saveButton(second.page)).toBeEnabled({ timeout: 60_000 }); await expect(second.page.locator('#public-key')).toHaveValue(secondKey);
