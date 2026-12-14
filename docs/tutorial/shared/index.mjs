@@ -29,8 +29,6 @@ export { createLocalLlmServer } from './helpers/local-llm-server.mjs';
 export {
   installNpmPackage,
   installNpmFromManifest,
-  installPypiPackage,
-  installPypiFromRequirements,
   installCargoCrate,
   installCargoFromManifest,
   cratesIndexPath,

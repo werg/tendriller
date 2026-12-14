@@ -100,8 +100,6 @@ function mountLazyController(body, loader, label = 'Loading…') {
 const $ = id => document.getElementById(id);
 const OS_TOPIC = 'os/desktop';
 const PROCS_TOPIC = 'procs';
-// Where `pip install` puts pure wheels on the shared drive (pkg-registry's installPypiPackage).
-const PYTHON_VENV = '/mnt/shared/.venv/site-packages';
 const bytesToBase64 = bytes => {
   let text = '';
   for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
@@ -116,7 +114,7 @@ const boot = async () => {
   await untilLocalOpen();
   const status = $('status');
   let session, os, configuration, signInUrl, processStorage;
-  let roomProcessPermissions, submitProcessWindow, createTerminalWidget, createChronologView, foregroundArgv, IPYTHON_LIBS, pythonEnv, mountTuiBody, mountCanvasBody, mountViewBody;
+  let roomProcessPermissions, submitProcessWindow, createTerminalWidget, createChronologView, foregroundArgv, mountTuiBody, mountCanvasBody, mountViewBody;
   let gui, live, roomAgent, launchRoomPackage, syncRoomChat = () => {};
   let workspaceReady = false;
   const startup = new Map();
@@ -772,7 +770,7 @@ const boot = async () => {
           term.appendBlock({ command: cmd, text: cwd, meta: 'cwd', promptLabel: beforePrompt });
           return;
         }
-        // Native browser-bridge `npm`, `pip`, and `cargo` dependency commands -> SHA-256 FOD into shared CAS VFS!
+        // Native browser-bridge `npm` and `cargo` dependency commands -> SHA-256 FOD into shared CAS VFS (`pip` is the image's, a job).
         const npmBare = /^npm\s+(?:i|install)$/u.exec(cmd);
         if (npmBare) {
           try {
@@ -827,45 +825,6 @@ const boot = async () => {
           term.appendBlock({ command: cmd, text: lines.join('\n'), error: failed, meta: 'npm -> CAS VFS', promptLabel: beforePrompt });
           return;
         }
-        const pipReqMatch = /^pip3?\s+install\s+-r\s+(\S+)$/u.exec(cmd);
-        if (pipReqMatch) {
-          try {
-            const { installPypiFromRequirements } = await loadPkgRegistry();
-            const out = await installPypiFromRequirements(os, normalizeMountPath(cwd, pipReqMatch[1]));
-            const text = out.installed.map(i => `\x1b[32m+ ${i.name}==${i.version}\x1b[0m (sha256:${(i.sha256 || '').slice(0, 12)})`).join('\n') || 'Nothing to install.';
-            await live.refresh();
-            term.appendBlock({ command: cmd, text, meta: 'pip -r -> CAS VFS', promptLabel: beforePrompt });
-          } catch (err) {
-            term.appendBlock({ command: cmd, text: `\x1b[31mpip ERR!\x1b[0m ${err?.message ?? err}`, error: true, meta: 'pip', promptLabel: beforePrompt });
-          }
-          return;
-        }
-        const pipMatch = /^pip3?\s+install\s+(.+)$/u.exec(cmd);
-        if (pipMatch) {
-          const specs = pipMatch[1].split(/\s+/u).filter(tok => tok && !tok.startsWith('-'));
-          if (specs.length === 0) {
-            term.appendBlock({ command: cmd, text: 'Usage: pip install <package> [package2 ...] | pip install -r requirements.txt', error: true, meta: 'pip', promptLabel: beforePrompt });
-            return;
-          }
-          const { installPypiPackage } = await loadPkgRegistry();
-          const lines = [];
-          let failed = false;
-          for (const spec of specs) {
-            try {
-              const info = await installPypiPackage(os, spec);
-              const mod = info.name.toLowerCase().replace(/-/gu, '_');
-              const extra = info.transitive?.length ? ` (+${info.transitive.length} deps)` : '';
-              lines.push(`\x1b[32m+ ${info.name}==${info.version}${extra}\x1b[0m (sha256:${(info.sha256 || '').slice(0, 12)} -> ${info.sitePackages})`);
-              lines.push(`  Try: py -c "import ${mod}; print(${mod})"`);
-            } catch (err) {
-              failed = true;
-              lines.push(`\x1b[31mpip ERR!\x1b[0m ${spec}: ${err?.message ?? err}`);
-            }
-          }
-          await live.refresh();
-          term.appendBlock({ command: cmd, text: lines.join('\n'), error: failed, meta: 'pip -> CAS VFS', promptLabel: beforePrompt });
-          return;
-        }
         const cargoFetch = /^cargo\s+(?:fetch|vendor)$/u.exec(cmd);
         if (cargoFetch) {
           try {
@@ -904,16 +863,14 @@ const boot = async () => {
           term.appendBlock({ command: cmd, text: lines.join('\n'), error: failed, meta: 'cargo FOD -> CAS VFS', promptLabel: beforePrompt });
           return;
         }
-        // `node` runs /pkg/js; `python`, `python3` and `py` are the image's CPython. Each finds its installed modules.
+        // `node` runs /pkg/js; `python`, `python3` and `py` are the image's CPython, which finds what pip
+        // installed in the shared drive's user site (/mnt/shared/.venv) by itself.
         let execCmd = cmd === 'cd' ? 'cd /mnt/shared' : cmd;
         if (/^node(?:\s|$)/u.test(execCmd)) execCmd = `js${execCmd.slice(4)}`;
         const extraEnv = { ...buildEnv(cmd) };
         if (/\b(?:js|node)\b/u.test(cmd)) {
           const mapText = await os.file('/shared/.chronolog/js-modules.json').readText();
           if (mapText && mapText.trim().startsWith('{')) extraEnv.CHRONOLOG_JS_MODULES = mapText.trim();
-        }
-        if (/\b(?:py|python|python3)\b/u.test(cmd)) {
-          extraEnv.PYTHONPATH = PYTHON_VENV;
         }
         const envOpt = Object.keys(extraEnv).length ? extraEnv : null;
         // A compile's note: how long it took in this browser and the sha256 of what it made (build-note.mjs).
@@ -1048,11 +1005,8 @@ const boot = async () => {
       const pid = `${argv[0].split('/').pop().replace(/[^A-Za-z0-9_-]/gu, '').slice(0, 16) || 'job'}-${crypto.randomUUID().slice(0, 5)}`;
       const size = term.getSize();
       const tty = { cols: Math.min(512, Math.max(20, size.cols || 80)), rows: Math.min(512, Math.max(5, size.rows || 24)) };
-      // A Python job finds what `pip install` put in the shared venv, ahead of its own path.
-      const name = argv[0].split('/').pop();
-      const env = ['python', 'python3', 'ipython'].includes(name)
-        ? { PYTHONPATH: `${PYTHON_VENV}:${pythonEnv(name === 'ipython' ? IPYTHON_LIBS : []).PYTHONPATH}` } : null;
-      const exec = { topic: OS_TOPIC, command: 'exec', input: { command: { argv, cwd, ...(env && { env }) }, pid, tty } };
+      // `pip` is a job too: it waits for the owner's approval of each origin it fetches from.
+      const exec = { topic: OS_TOPIC, command: 'exec', input: { command: { argv, cwd }, pid, tty } };
       const spawn = command(PROCS_TOPIC, 'applyFrom', { topic: OS_TOPIC });
       term.appendBlock({ command: raw, text: '', meta: 'job', promptLabel });
       if (win.isLocal) {
@@ -2167,7 +2121,7 @@ const boot = async () => {
     });
     await untilLocalOpen();
     session = timeTravel.guard(attachment.session);
-    ({roomProcessPermissions, submitProcessWindow, createTerminalWidget, createChronologView, foregroundArgv, IPYTHON_LIBS, pythonEnv} = runtime);
+    ({roomProcessPermissions, submitProcessWindow, createTerminalWidget, createChronologView, foregroundArgv} = runtime);
     processStorage = openPageStorage({profileId});
     const rebasing = rebasePreference($('rebase-mode'), $('rebase-help'), processStorage.storage,
       configuration.applicationId, configuration.params?.demoMode === true);
