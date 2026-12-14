@@ -95,6 +95,9 @@ export async function checkNotebook(a, b, { launch }) {
   await expect(cell(original(b), 'walk').locator('.compare h4').first()).toHaveText('Now');
   await cell(original(b), 'walk').getByRole('button', { name: 'Close comparison' }).click();
   await expect(cell(original(b), 'walk').locator('.compare')).toBeEmpty();
+  // Closing it ends the fork's process (a signed SIGKILL); a refused end would say so here.
+  await b.waitForTimeout(2_000);
+  await expect(cell(original(b), 'walk').locator('.note')).not.toContainText('could not be ended');
   for (const page of [a, b]) await expect(output(original(page), 'walk')).toContainText('50 steps');
 
   // Publish page: one HTML file of the cells and outputs that loads and runs nothing.

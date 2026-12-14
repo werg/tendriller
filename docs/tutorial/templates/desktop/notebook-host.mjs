@@ -4,7 +4,7 @@
 // Peers see the recorded outputs in the shared notebook and may re-execute the
 // operation. Nothing here hosts a kernel: between runs the process is a
 // checkpoint in the log, and any member's browser can take the next run.
-import { KERNEL_LIMITS, createKernelSession, interrupted, kernelBasis, kernelPointAt, sameKernelState, waitingForHttp } from '@chronolog/wasm-os/notebook-kernel';
+import { KERNEL_LIMITS, createKernelSession, interrupted, kernelBasis, kernelPid, kernelPointAt, sameKernelState, waitingForHttp } from '@chronolog/wasm-os/notebook-kernel';
 import { externalizeOutputs, outputValue } from '@chronolog/wasm-os/notebook-outputs';
 
 export const NOTEBOOK_APP = 'notebook';
@@ -31,6 +31,12 @@ export function kernelRequest(request) {
     if (typeof request.operationId !== 'string' || request.operationId.length > 128)
       throw refusal('kernel:invalid_request', 'The notebook names no run.');
     return { op: 'trust', operationId: request.operationId };
+  }
+  if (request.op === 'end-comparisons') return { op: 'end-comparisons' };
+  if (request.op === 'end-as-of') {
+    if (typeof request.cell !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/u.test(request.cell))
+      throw refusal('kernel:invalid_request', 'The notebook names an invalid cell.');
+    return { op: 'end-as-of', cell: request.cell };
   }
   if (request.op !== 'execute' && request.op !== 'execute-as-of') throw refusal('kernel:invalid_request', 'Unknown kernel request.');
   const { cell, source, named = null, intent = 'run' } = request;
@@ -131,9 +137,37 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
     return { ...reply, outputs };
   }
 
+  // The kernel forks this tab made to compare a cell "as of" an earlier time, by window and cell.
+  // Each is ended (SIGKILL) when its comparison closes, when the cell is compared again, and when
+  // the window closes, so none runs on unseen.
+  const comparisons = new Map();
+  const comparisonsOf = (mode, win) => {
+    const key = mode + ':' + win.id;
+    if (!comparisons.has(key)) comparisons.set(key, new Map());
+    return comparisons.get(key);
+  };
+  async function endComparison(mode, win, cell) {
+    const open = comparisonsOf(mode, win);
+    const pid = open.get(cell);
+    if (!pid) return false;
+    const program = programs()?.[KERNEL_PROGRAM];
+    const ended = await createKernelSession({ transport: transport(mode), window: `${win.id}-asof`,
+      descriptorRef: program?.descriptorRef ?? null, topic }).end(pid);
+    open.delete(cell);
+    return ended;
+  }
+
   return function kernelFor(win, mode = win.isLocal ? 'private' : 'shared') {
     return async (raw, { signal = null, progress = null } = {}) => {
       const request = kernelRequest(raw);
+      if (request.op === 'end-as-of') return { ended: await endComparison(mode, win, request.cell) };
+      if (request.op === 'end-comparisons') {
+        const cells = [...comparisonsOf(mode, win).keys()];
+        const results = await Promise.allSettled(cells.map(cell => endComparison(mode, win, cell)));
+        const failed = results.find(result => result.status === 'rejected');
+        if (failed) throw failed.reason;
+        return { ended: results.filter(result => result.value).length };
+      }
       if (request.op === 'output') {
         if (typeof readFile !== 'function') throw refusal('kernel:no_output', 'This Desktop cannot read stored outputs.');
         const bytes = await readFile(mode, request.ref.path);
@@ -151,9 +185,9 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
         throw refusal('kernel:no_program', 'This Desktop has no CPython kernel program yet.');
       const runs = [];
       const granted = mode === 'shared' ? await permissions() : undefined;
-      const session = window => createKernelSession({
+      const session = (window, newId) => createKernelSession({
         transport: transport(mode, runs), window, descriptorRef: program.descriptorRef, topic,
-        ...(mode === 'shared' && { permissions: granted }),
+        ...(mode === 'shared' && { permissions: granted }), ...(newId && { newId }),
       });
       if (request.op === 'execute-as-of') {
         // A fork of the kernel as it was then, in a window of its own: the present kernel and
@@ -165,8 +199,17 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
           throw refusal('kernel:no_point', 'The kernel kept no state from that long ago' +
             (Number.isFinite(first) ? `; its earliest kept state is from ${new Date(first).toLocaleTimeString()}.` : '.'));
         }
-        const result = await session(`${win.id}-asof`).execute({
-          named: { ...named, ...point }, cell, source, intent: 'restore', signal, onProgress: progress });
+        // Comparing the cell again replaces its comparison: the earlier fork ends first.
+        await endComparison(mode, win, cell);
+        // The fork's pid is known before it exists, so a run that fails after forking still ends it.
+        const id = globalThis.crypto.randomUUID();
+        comparisonsOf(mode, win).set(cell, kernelPid(`${win.id}-asof`, id));
+        const result = await session(`${win.id}-asof`, () => id).execute({
+          named: { ...named, ...point }, cell, source, intent: 'restore', signal, onProgress: progress,
+        }).catch(async error => {
+          await endComparison(mode, win, cell).catch(() => {});
+          throw error;
+        });
         return { reply: await stored(mode, result.reply), kernel: result.kernel, point: { step: point.step, timeMs: point.timeMs } };
       }
       const result = await session(win.id).execute({ named, cell, source, intent, signal, onProgress: progress });
