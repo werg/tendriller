@@ -6,8 +6,9 @@
 // fades out after `ttlMs`.
 //
 // Each tab sends its own state on one lane (`presence`): `{ v: 1, tab, n, label, at, on, caret,
-// typing, cell }` (`at` is [x, y] in 0..1 of the window body, or of its canvas when `on` is
-// 'canvas'), the newest first by `n`. What a peer sends is untrusted, so every field is
+// typing, cell }` (`at` is [x, y] in 0..1 of the window body, of its canvas when `on` is
+// 'canvas', of the app's own surface when 'app'; `cell` is an app-defined place such as "12,7" or
+// a notebook cell id, at most 64 of `A-Za-z0-9_.:,-`), the newest first by `n`. What a peer sends is untrusted, so every field is
 // checked and bounded here, and a malformed frame is dropped whole.
 //
 //   createPresenceRoom({ selfTab })          the merge: apply(frame), prune(), list()
@@ -17,8 +18,9 @@
 export const PRESENCE_LANE = 'presence';
 const MAX_LABEL = 48, MAX_TYPING = 160, MAX_CELL = 64, MAX_TAB = 32;
 
-// What `at` is relative to: the window's body, or the drawing surface (the first canvas) in it
-const SURFACES = new Set(['body', 'canvas']);
+// What `at` is relative to: the window's body, the drawing surface (the first canvas) in it, or
+// the app that posted it (the window's presence target: its frame, or an element the app marks)
+const SURFACES = new Set(['body', 'canvas', 'app']);
 const finite01 = value => typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1;
 const shortText = (value, limit) => typeof value === 'string' && value.length <= limit ? value : undefined;
 // Control and bidirectional-override characters never reach a label or a typing preview
@@ -72,7 +74,7 @@ export function readPresencePayload(payload) {
   }
   if (payload.cell !== undefined) {
     if (payload.cell === null) out.cell = null;
-    else if (shortText(payload.cell, MAX_CELL) !== undefined && /^[A-Za-z0-9_.:-]+$/u.test(payload.cell)) out.cell = payload.cell;
+    else if (shortText(payload.cell, MAX_CELL) !== undefined && /^[A-Za-z0-9_.:,-]+$/u.test(payload.cell)) out.cell = payload.cell;
     else return null;
   }
   return out;

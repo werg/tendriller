@@ -28,12 +28,11 @@ import { mountObservedWindow, mountWhenShown, partOfWindow } from './observed-wi
 import { createDemand, savesData } from '@tendriller/kit/helpers/demand';
 import { sessionPreviews } from '@tendriller/kit/helpers/previews';
 import { createDesktopTrust } from './trust-ui.mjs';
-import { trustBadge } from '@tendriller/kit/helpers/trust';
 import { guestName } from './guest-name.mjs';
 import { mountTogether } from './together.mjs';
 // Time travel (UX1): the machine timeline, its write guard and deep links
 import { createTimeTravel } from './time-travel.mjs';
-import { parseDeepLink } from '@tendriller/kit/helpers/deep-link';
+import { deepLinkUrl, parseDeepLink } from '@tendriller/kit/helpers/deep-link';
 import { osUpdateAvailable, osUpdateNote } from './os-update.mjs';
 import { buildEnv, compileNote, pipNote, readBranchBytes } from './build-note.mjs';
 
@@ -553,14 +552,8 @@ const boot = async () => {
     together?.changed();
   }
 
-  // The link that opens this desktop (the invitation to a second screen)
-  function pageLinkUrl() {
-    const url = new URL(location.href);
-    url.searchParams.delete('demo');
-    const { branch } = parseRouteHash(location.hash, { defaultPath: '/' });
-    url.hash = formatRouteHash('/', { branch, defaultPath: '/' });
-    return url.href;
-  }
+  // The link that opens this desktop (the invitation to a second screen): UX1's link format
+  const pageLinkUrl = () => deepLinkUrl({});
   // Run `cmd` in a shared terminal, opening one if there is none (the tour's "Run it for me")
   async function runInSharedTerminal(cmd) {
     const existing = allWindows().find(w => w.kind === 'terminal' && !w.isLocal);
@@ -2141,12 +2134,6 @@ const boot = async () => {
       // Comparison forks left running are found among this device's forks (notebook-host.mjs).
       list: async mode => (mode === 'private' ? localProcs : snapshot.procs) ?? {},
       deviceKey: () => session?.publicKeyHex ?? null,
-      // A cell's badge, as the terminal's: who signed it, whether this tab ran it, what was checked.
-      async trust(mode, { by, mine }) {
-        const attestation = mode === 'shared' ? await Promise.resolve(demand.attestation({ topic: PROCS_TOPIC })).catch(() => null) : null;
-        const b = trustBadge({ signer: by, mine: mine || mode === 'private', attestation }, { name: desktopTrust.name });
-        return { state: b.state, label: b.text, tone: b.tone, detail: b.detail };
-      },
       async read(mode, pid) {
         if (mode === 'private') return { proc: localProcs[pid] ?? null, reads: {} };
         const view = await session.readView();

@@ -18,6 +18,11 @@ export function createAppFrame(stage, app, branch, path, callbacks) {
   frame.name = JSON.stringify({ protocol, token, branch, origin: location.origin, theme: theme() });
   frame.title = app.title;
   frame.referrerPolicy = 'no-referrer';
+  // The other viewers' presence reaches the app as { type: 'presence', viewers } (presence-ui.mjs)
+  frame.dataset.presenceTarget = '';
+  frame.addEventListener('live-presence', event => {
+    port?.postMessage({ type: 'presence', viewers: event.detail });
+  });
   frame.sandbox = 'allow-scripts allow-downloads';
   const pending = new Map();
   const kernelRuns = new Map();
@@ -54,6 +59,11 @@ export function createAppFrame(stage, app, branch, path, callbacks) {
       if (data.type === 'ready') { manual = !!data.manual; callbacks.ready(data); }
       else if (data.type === 'changed') callbacks.changed();
       else if (data.type === 'focus') callbacks.focus();
+      // The app's own live presence (an exact board cell, a notebook cell): it bubbles to the
+      // window's presence (presence-ui.mjs), which checks it like any peer's field
+      else if (data.type === 'presence') {
+        frame.dispatchEvent(new CustomEvent('app-presence', { bubbles: true, detail: { cell: data.cell, at: data.at } }));
+      }
       else if (pending.has(data.id)) {
         const task = pending.get(data.id);
         pending.delete(data.id);

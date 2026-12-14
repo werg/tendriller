@@ -33,13 +33,17 @@ test('the room keeps each viewer\'s newest state, drops late and malformed frame
   room.apply(frame(A, { tab: 't0', n: 1, label: 'Calm Otter 3f' }));
   assert.deepEqual(room.list().map(v => v.key), [`${A}/t0`, `${A}/t1`, `${B}/t2`]);
   assert.equal(room.list()[2].cell, 'cell-3');
+  // An app's own place (a Life board cell) and its own surface
+  room.apply(frame(B, { tab: 't2', n: 2, cell: '12,7', at: [0.5, 0.25], on: 'app' }));
+  assert.deepEqual([room.list()[2].cell, room.list()[2].on], ['12,7', 'app']);
+  assert.equal(room.apply(frame(B, { tab: 't2', n: 3, on: 'iframe' })), false, 'an unknown surface is refused');
   // Control characters never reach a label
-  room.apply(frame(B, { tab: 't2', n: 2, label: 'Evil‮Guy' }));
+  room.apply(frame(B, { tab: 't2', n: 4, label: 'Evil\u202eGuy' }));
   assert.equal(room.list()[2].label, 'EvilGuy');
   // A viewer that leaves says so; a silent one fades out after ttlMs
   assert.equal(room.apply(frame(A, { tab: 't0', n: 2, gone: true })), true);
   clock += 4_000;
-  room.apply(frame(B, { tab: 't2', n: 3, at: [0.1, 0.1] }));
+  room.apply(frame(B, { tab: 't2', n: 5, at: [0.1, 0.1] }));
   clock += 1_500;
   assert.equal(room.prune(), true);
   assert.deepEqual(room.list().map(v => v.key), [`${B}/t2`]);
