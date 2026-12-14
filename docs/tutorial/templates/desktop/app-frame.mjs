@@ -4,6 +4,13 @@ import { guiCheckpointBytes, guiCommand, guiDigest, guiRestoreReply } from '@ten
 
 export { builtin } from './app-assets.mjs';
 
+/** The frame's accessible name: the app, then the document's own title when it adds something. */
+export function frameTitle(appTitle, documentTitle) {
+  const own = String(documentTitle ?? '').replace(/\s+/g, ' ').trim().slice(0, 100);
+  return !own || own.toLowerCase() === appTitle.toLowerCase() ? appTitle
+    : own.toLowerCase().includes(appTitle.toLowerCase()) ? own : `${appTitle}: ${own}`;
+}
+
 export function createAppFrame(stage, app, branch, path, callbacks) {
   if (typeof app.document !== 'string' || !app.document) throw Error('Expected a bundled application document.');
   if (app === prepared?.app && branch === prepared.branch && !path && !callbacks.idle) {
@@ -15,7 +22,7 @@ export function createAppFrame(stage, app, branch, path, callbacks) {
   const protocol = 'chronolog-desktop/1';
   const origin = 'null';
   const theme = () => document.documentElement.dataset.theme;
-  frame.name = JSON.stringify({ protocol, token, branch, origin: location.origin, theme: theme() });
+  frame.name = JSON.stringify({ protocol, token, branch, origin: location.origin, theme: theme(), title: app.title });
   frame.title = app.title;
   frame.referrerPolicy = 'no-referrer';
   // The other viewers' presence reaches the app as { type: 'presence', viewers } (presence-ui.mjs)
@@ -59,6 +66,8 @@ export function createAppFrame(stage, app, branch, path, callbacks) {
       if (data.type === 'ready') { manual = !!data.manual; callbacks.ready(data); }
       else if (data.type === 'changed') callbacks.changed();
       else if (data.type === 'focus') callbacks.focus();
+      // The app document's own title names the frame for screen readers (bridge.mjs label())
+      else if (data.type === 'label') frame.title = frameTitle(app.title, data.title);
       // The app's own live presence (an exact board cell, a notebook cell): it bubbles to the
       // window's presence (presence-ui.mjs), which checks it like any peer's field
       else if (data.type === 'presence') {
