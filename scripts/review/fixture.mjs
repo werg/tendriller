@@ -27,6 +27,8 @@ export const REVIEW_FIXTURE_FILES = [
   ['support/boot-fetch.mjs', 'docs/tutorial/shared/helpers/boot-fetch.mjs'],
   ['support/prepare-host.mjs', 'docs/tutorial/shared/helpers/prepare-host.mjs'],
   ['support/publish.mjs', 'docs/tutorial/shared/publish.mjs'],
+  // publish.mjs refuses a page link key in a published release (helpers/public-links.mjs)
+  ['support/helpers/public-links.mjs', 'docs/tutorial/shared/helpers/public-links.mjs'],
   ['support/page-data.mjs', 'docs/tutorial/shared/helpers/page-data.mjs'],
   ['support/page-api.mjs', 'docs/tutorial/shared/helpers/page-api.mjs'],
   ['support/browser-profile.mjs', 'docs/tutorial/shared/helpers/browser-profile.mjs'],
