@@ -229,14 +229,23 @@ predates both.
   still never opens.** Seeding the 2,000 operations took 711.6 ms per operation, against 133.7
   (base) and 129 (int). The cold first visit was ready in 6.6 s, with the list rendered at
   55.9 s (base 3.2 / 28.6 s). The first warm reopen timed out after 300 s, with 7 boots and 148
-  relay POSTs, as int's second one did. The cause shows in the code: with no notary nothing turns
-  final, and `#rebuildDomainEngineNow` caches only the settled prefix (`#settledEngines`). Every
-  rebuild applies all provisional facts again onto a clone, so on a no-notary page each rebuild
-  costs O(history), and so does every open. Chronolog `perf-fold` keeps the live fold across
+  relay POSTs, as int's second one did. The cause shows in the code: `#rebuildDomainEngineNow`
+  caches only the settled prefix (`#settledEngines`). Every rebuild applies all provisional facts
+  again onto a clone, so each rebuild costs O(provisional facts), and so does every open. On N2
+  everything written in the last 5 minutes is provisional (the host's slack), and while the bench
+  seeds, that is the whole history. Chronolog `perf-fold` keeps the live fold across
   reopen, which covers the open. A rebuild inside a session still refolds every provisional fact.
   The next cut is to cache the live fold the way the settled one is cached: reuse it while the
   provisional facts keep their prefix, and keep authored writes off it. (The run warned that
   `~/tendriller-n2` was rebuilt while it ran, and load rose from 5 to 12.)
+- **Finality on N2 works: a write is final 305 s after it is made** (`mesh.mjs --members 2
+  --finality-minutes 8` on c21e90c8, which is 28e30da5 plus the a20f857a pin). Both members listed the write
+  among the log's final commands (`history({ final: true })`) 305,382 ms after it was submitted,
+  which is the host settlement's slack (300 s) plus its interval (5 s). So the local stack has its
+  anchor key (the service key), and the Durable Object alarm anchors. "Nothing becomes final" in
+  the earlier note was wrong: runs that end within 5 minutes of their last write never see
+  finality. What that note described is the 5-minute provisional tail, and the fold now handles it
+  (Chronolog `perf-batch5`, the live fold goes on from itself).
 
 ## Harness extensions (tendriller `perf-harness`)
 
