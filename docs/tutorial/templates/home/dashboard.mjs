@@ -2861,7 +2861,18 @@ try {
   observeAdmission(session, renderAdmissionRecoveryBanner);
 
 
-  session.onChange?.(() => void renderDirectory());
+  // The directory feeds every tab's counts, so it follows changes while the page is shown; a
+  // background tab reads it once when shown again
+  let directoryStale = false;
+  session.onChange?.(() => {
+    if (document.hidden) directoryStale = true;
+    else void renderDirectory();
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden || !directoryStale) return;
+    directoryStale = false;
+    void renderDirectory();
+  });
   void renderDirectory();
   void refreshAccountOverview();
   void refreshTeamOverview();

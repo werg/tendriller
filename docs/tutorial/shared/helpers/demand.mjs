@@ -107,6 +107,34 @@ export function prefetchOnIntent(elements, load, { bytes, delayMs = 180, maxByte
 }
 
 /**
+ * `session` for `createLiveView`, paused while `active()` is false (default: the page is shown).
+ * Changes while paused are held as one, delivered when the page is shown again, so a background
+ * tab re-derives nothing and catches up once. Chronolog's live views will pause themselves (U12);
+ * until then this wrapper does it.
+ */
+export function whileShown(session, { document = globalThis.document, active = () => !document?.hidden } = {}) {
+  return {
+    readView: (...args) => session.readView(...args),
+    onStatus: listener => session.onStatus(listener),
+    onChange(listener) {
+      let held = null;
+      const stop = session.onChange(change => {
+        if (active()) listener(change);
+        else held = { kind: 'resume', changedTopics: undefined };
+      });
+      const resume = () => {
+        if (!held || !active()) return;
+        const change = held;
+        held = null;
+        listener(change);
+      };
+      document?.addEventListener?.('visibilitychange', resume);
+      return () => { stop?.(); document?.removeEventListener?.('visibilitychange', resume); };
+    },
+  };
+}
+
+/**
  * The page's views and what their user does with them. `session` (or a function giving it) gives the leases, Verify,
  * attestation and costs (`sessionDemand`); `policy()` the verification policy, read at each check.
  */
