@@ -1,12 +1,24 @@
 import {
   evaluateBroadcastMatch,
   validateBroadcastKey,
-  verifyBroadcastSignature,
   type BroadcastPublicKey,
   type SignedBroadcast,
-} from "../../contract/broadcasts.mjs";
+} from "../../contract/broadcast-codec.mjs";
+import type { verifyBroadcastSignature } from "../../contract/broadcasts.mjs";
 import type { RuntimeBroadcastEntry, RuntimeBroadcasts } from "../../contract/index.mjs";
+import { runtimeAsset } from "./assets";
 import type { TendrilConfig } from "./types";
+
+type VerifyBroadcast = typeof verifyBroadcastSignature;
+/**
+ * Chronolog's ML-DSA-65 verifier, loaded beside the runtime (`broadcast-verify.mjs`, built from
+ * contract/broadcasts.mjs) only once a broadcast arrives: every page carries the runtime, few see a broadcast.
+ */
+const loadVerifier = (cfg: TendrilConfig): (() => Promise<VerifyBroadcast>) => {
+  let loading: Promise<VerifyBroadcast> | null = null;
+  return () => loading ??= (import(/* @vite-ignore */ runtimeAsset(cfg, "broadcast-verify.mjs")) as Promise<{ verifyBroadcastSignature: VerifyBroadcast }>)
+    .then(module => module.verifyBroadcastSignature, error => { loading = null; throw error; });
+};
 
 const VISIBILITY_THROTTLE_MS = 5 * 60 * 1000;
 
@@ -36,7 +48,8 @@ interface PageBroadcastResponse {
   broadcasts: SignedBroadcast[];
 }
 
-export function createBroadcastsStore(cfg: TendrilConfig, options: { autoFetch?: boolean } = {}) {
+export function createBroadcastsStore(cfg: TendrilConfig, options: { autoFetch?: boolean; verify?: VerifyBroadcast } = {}) {
+  const verifier = options.verify ? () => Promise.resolve(options.verify!) : loadVerifier(cfg);
   const listeners = new Set<(entries: RuntimeBroadcastEntry[]) => void>();
   const storageKey = `tendril:broadcasts-dismissed:${cfg.base}`;
   let entries: RuntimeBroadcastEntry[] = [];
@@ -96,8 +109,9 @@ export function createBroadcastsStore(cfg: TendrilConfig, options: { autoFetch?:
         const publishedAt = typeof data.page?.published_at === "number" ? data.page.published_at : null;
         const activeAgents = typeof data.page?.agent_count === "number" ? data.page.agent_count : null;
         const next: RuntimeBroadcastEntry[] = [];
+        const verifyBroadcastSignature = data.broadcasts.length ? await verifier() : null;
         for (const item of data.broadcasts) {
-          const check = await verifyBroadcastSignature(item, trustedKeys, { issuer: data.issuer });
+          const check = await verifyBroadcastSignature!(item, trustedKeys, { issuer: data.issuer });
           if (!check.valid) continue;
           const safeDocsUrl = isSafeDocsUrl(item.payload.docs_url) ? item.payload.docs_url : null;
           const match = evaluateBroadcastMatch(item.payload, {
