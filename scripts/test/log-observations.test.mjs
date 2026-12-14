@@ -36,7 +36,7 @@ function pageHost(base) {
   const fetchAs = account => async (input, init = {}) => {
     const url = new URL(input instanceof URL ? input.href : typeof input === 'string' ? input : input.url);
     if (url.origin !== new URL(base).origin) throw Error(`unexpected request to ${url.origin}`);
-    if (url.pathname === '/_tendril/log/page') return Response.json({ logId, notaryPublicKeyHex: identity.publicKeyHex, accountId: account, role: account === 'acct:owner' ? 'owner' : null });
+    if (url.pathname === '/_tendril/log/page') return Response.json({ logId, issuerPublicKeyHex: identity.publicKeyHex, anchorKeyHex: identity.publicKeyHex, finality: 'host', accountId: account, role: account === 'acct:owner' ? 'owner' : null });
     const res = await handler(new Request(url, init));
     if (url.pathname === '/_tendril/log/openLog' && res.ok) logId = JSON.parse(await res.clone().text()).result?.logId ?? logId;
     return res;
