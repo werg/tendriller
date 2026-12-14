@@ -2037,6 +2037,10 @@ const boot = async () => {
       simulate: simulateSubmission,
       submit: (mode, updates, options) => mode === 'private' ? submitLocalProcBatch(updates, options) : os.job.submitBatch(updates, options),
       permissions: async () => roomProcessPermissions((await session.extensions.call('admission.state', [])).guests),
+      // Plots: files on the shared drive named by their sha256, read when a cell shows them.
+      writeFiles: (mode, files) => os.writeFiles(files.map(({path, bytes, mediaType}) => ({path, bytes, mediaType})), {settle:true}),
+      readFile: async (mode, path) => mode === 'shared' ? os.file(path).readBytes() : null,
+      who: () => shortWho(),
       async read(mode, pid) {
         if (mode === 'private') return { proc: localProcs[pid] ?? null, reads: {} };
         const view = await session.readView();
