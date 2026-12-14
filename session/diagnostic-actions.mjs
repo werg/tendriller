@@ -360,6 +360,7 @@ export const EXACT = Object.freeze({
   HOME_PAGE_SILENT: 'The page that asked Home stopped answering. Return to that page, keep it open, and start Connect to Home or Open via Home again.',
   HOME_REFUSED: 'Home declined this request, for example because the page is not linked to it or the device is not on Home. Read Home’s message, then connect the page to Home from an administrator’s device.',
   BRANCH_AT_PENDING: 'A step at or before that moment is still waiting to run on this device, so a branch cannot start there yet. Branch from a later moment, or keep the page open until this device has run it.',
+  DEMAND_TARGET: 'A view asked the page\'s worker for data without naming a topic, a domain or a fact. Reload the page; if it keeps happening, report it with the view that asked.',
   DEMAND_LEASE_RELEASED: 'This view stopped asking for the data (its lease was released, usually because the view or tab closed). Open the view again to ask for it.',
   LOG_NETWORK_PAUSED: 'The network is paused on this device, so it connects to nobody. Resume it to sync; what you write meanwhile stays saved here.',
   PREVIEW_PRIVATE_DOMAIN: 'Previews are public: a write to a private part of the page cannot carry one. Leave the preview off, or attach it to a write on a public topic.',
