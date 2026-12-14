@@ -7,7 +7,7 @@ import { LogService, MemoryBytesStore, createLogIdentity, createLogServiceHandle
 import { bindApplicationSession } from '@chronolog/peer-session';
 import { openLogPage } from '../../session/log-page.mjs';
 import * as poll from '../../docs/tutorial/templates/verified-poll/domain.mjs';
-import { readBallotCount, readPoll } from '../../docs/tutorial/templates/verified-poll/view.mjs';
+import { readBallotCount, readPoll, readVoterCount } from '../../docs/tutorial/templates/verified-poll/view.mjs';
 
 test('the verified-poll page reads the asked question and the ballot count through its definition session', { timeout: 120_000 }, async () => {
   const identity = createLogIdentity({ accountId: 'page-sequencer' });
@@ -32,7 +32,20 @@ test('the verified-poll page reads the asked question and the ballot count throu
     assert.deepEqual(await readPoll(session), { question: 'Ship the zk tally?', options: ['Yes', 'No'] });
     await session.command('vote', { choice: 'Yes' }, { operationId: 'vote-1' });
     assert.equal(await readBallotCount(session), 1);
+    assert.equal(await readVoterCount(session), 1, 'an author holding the ballots key votes');
   } finally {
     await opened.app.close();
   }
+});
+
+test('a device votes once it can author and fold the ballots: before that, and without the key, it cannot', async () => {
+  const status = { canAuthor: false };
+  let asked = 0, keyed = false;
+  const session = { status, query: async name => { asked++; if (!keyed) throw Object.assign(new Error('no key'), { code: 'GROUP_KEY_MISSING' }); return { value: name === 'count' ? 2 : null }; } };
+  assert.equal(await readVoterCount(session), null, 'a device still joining cannot vote');
+  assert.equal(asked, 0, 'and is not asked to fold ballots it cannot read');
+  status.canAuthor = true;
+  assert.equal(await readVoterCount(session), null, 'admitted, but without the ballots key yet');
+  keyed = true;
+  assert.equal(await readVoterCount(session), 2, 'read again on the status change: it votes');
 });
