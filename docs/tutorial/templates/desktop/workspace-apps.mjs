@@ -111,6 +111,8 @@ export function createFileExplorer(container, {
   canWrite = () => true,
   // "Where from?": the command or save that made the selected file (trust-ui.mjs)
   whereFrom = null,
+  // "Copy link": a link that opens the selected file (time-travel.mjs, deep-link.mjs)
+  copyLink = null,
 } = {}) {
   const root = document.createElement('div');
   root.className = 'fe-wrap';
@@ -202,7 +204,10 @@ export function createFileExplorer(container, {
   const whereBtn = makeBtn('Where from?', 'Which command made this file, who ran it, when, and whether your browser checked it', 'where-from');
   whereBtn.hidden = true;
   if (whereFrom) whereBtn.onclick = () => { if (selectedPath) void whereFrom(selectedPath); };
-  fileBtns.append(whereBtn, saveBtn, svgToggleBtn, delBtn);
+  const linkBtn = makeBtn('Copy link', 'Copy a link that opens this file', 'copy-link');
+  linkBtn.hidden = true;
+  if (copyLink) linkBtn.onclick = () => { if (selectedPath) void copyLink(selectedPath); };
+  fileBtns.append(whereBtn, linkBtn, saveBtn, svgToggleBtn, delBtn);
   fileHead.append(fileMeta, fileBtns);
 
   const viewerBody = document.createElement('div');
@@ -421,6 +426,7 @@ export function createFileExplorer(container, {
     svgToggleBtn.textContent = svgSourceMode ? 'Preview' : 'Source';
     delBtn.hidden = false;
     whereBtn.hidden = !whereFrom;
+    linkBtn.hidden = !copyLink;
 
     if (isImg && (!isSvg || !svgSourceMode)) {
       saveBtn.hidden = true;
