@@ -853,10 +853,10 @@ const boot = async () => {
           : '\x1b[33mShared terminal · everyone on this page sees the commands, their output and the folder. What you type stays yours until you press Enter.\x1b[0m',
     });
 
-    // The window's foreground job: a shared window records it in its `pid`, so every peer sees
-    // the same screen; a private window keeps it here.
+    // The window's foreground job is its `pid`: a shared window records it, so every peer sees the
+    // same screen, and either kind of window can fork it while it waits.
     let job = null;
-    let jobPidHere = win.isLocal ? null : win.pid ?? null;
+    let jobPidHere = win.pid ?? null;
     const detached = new Set();
     const jobPid = () => jobPidHere;
     const jobProc = pid => pid ? procOf({ isLocal: win.isLocal, pid }) : null;
@@ -930,6 +930,9 @@ const boot = async () => {
       if (win.isLocal) {
         await submitLocalProcBatch([exec, spawn]);
         jobPidHere = pid;
+        const local = localWindows.get(win.id);
+        if (local) localWindows.set(win.id, { ...local, pid, appName: argv[0].slice(0, 64) });
+        syncWindows();
       } else {
         exec.input.permissions = roomProcessPermissions((await session.extensions.call('admission.state', [])).guests);
         const op = await session.submit({ domain: 'os', operationId: `job.${win.id}.${pid}`, attest: true, updates: [exec, spawn,
@@ -948,7 +951,7 @@ const boot = async () => {
       runCommand: cmd => void term.runCommand(cmd),
       note: text => term.appendBlock({ text: `\x1b[36m${text}\x1b[0m` }),
       update(next) {
-        if (!win.isLocal && next && next.pid !== jobPidHere) jobPidHere = next.pid ?? null;
+        if (next && next.pid !== jobPidHere) jobPidHere = next.pid ?? null;
         receive();
         followJob();
       },
